@@ -7,6 +7,7 @@
 //! `Axis::Horizontal` places the two children side by side (`a` left, `b` right) and
 //! `Axis::Vertical` stacks them (`a` above, `b` below).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
@@ -457,6 +458,11 @@ const TAB_ICON: IconSize = IconSize::Chrome;
 /// An inactive tab's flex shrink against the active tab's 1: in a strip too narrow for its tabs
 /// the inactive tabs give their width first.
 const INACTIVE_TAB_SHRINK: f32 = 1000.0;
+// ## m4b-demofix-2 fix round 1 (I1)
+/// A hovered inactive tab's close button and the gap before it.
+fn hover_close_w() -> f32 {
+    TAB_ICON.px() + TAB_GAP
+}
 
 // ## m4b-t21-shots (named items; ruling (d), R-T2-5 d)
 /// The width `text` shapes to on one line in `style`.
@@ -582,6 +588,8 @@ fn floor_width(tab: &TabSpec, active: bool, measured: Option<Measured>, title: f
 }
 
 /// [`floor_width`] for tests that hold a laid-out tab against it.
+// ## m4b-demofix-2 fix round 1 (M5): a test seam.
+#[doc(hidden)]
 pub fn planned_tab_floor(tab: &TabSpec, active: bool, window: &Window, cx: &App) -> f32 {
     let t = Theme::get(cx).tokens;
     let style = tab_style(tab.title_source, t);
@@ -599,6 +607,7 @@ pub fn planned_tab_floor(tab: &TabSpec, active: bool, window: &Window, cx: &App)
 }
 
 /// The width of an inactive tab collapsed to its icon and marks ([`Fit::Collapsed`]).
+#[doc(hidden)]
 pub fn collapsed_tab_width(tab: &TabSpec) -> f32 {
     chrome(tab, false, false)
 }
@@ -618,7 +627,8 @@ fn tab_style(source: TextSource, t: &hacivat_ui_core::theme::ThemeTokens) -> Typ
 /// Plans each tab's [`Fit`] for a strip `room` px wide (the last frame's; `None`: everything
 /// as built). Ruling (d) and R-T21-1: the tabs fit whole, else the inactive tabs give way
 /// (their file names first, by flex), else the inactive two-part tabs collapse to their icons,
-/// and only then does the active tab show its short connection.
+/// and only then does the active tab show its short connection. Since demofix-2 fix round 1
+/// (I1) the titles stay only where one hovered inactive tab's close button fits too.
 fn plan(
     tabs: &[TabSpec],
     active: usize,
@@ -632,7 +642,16 @@ fn plan(
     };
     let natural = |i: usize| natural_width(&tabs[i], i == active, measured[i], titles[i]);
     let min = |i: usize| floor_width(&tabs[i], i == active, measured[i], titles[i]);
-    if (0..tabs.len()).map(natural).sum::<f32>() <= room {
+    // ## m4b-demofix-2 fix round 1 (I1): the close button of the one inactive tab the pointer
+    // may rest on. Where the inactive two-part titles keep their titles, the strip holds that
+    // tab at its floor plus its close button, so it is budgeted here, hovered or not (the plan
+    // never changes under the pointer).
+    let hover_close = if (0..tabs.len()).any(|i| i != active && measured[i].is_some()) {
+        hover_close_w()
+    } else {
+        0.0
+    };
+    if (0..tabs.len()).map(natural).sum::<f32>() + hover_close <= room {
         return fits;
     }
     let others_min: f32 = (0..tabs.len()).filter(|&i| i != active).map(min).sum();
@@ -641,7 +660,7 @@ fn plan(
     } else {
         0.0
     };
-    if active_min + others_min <= room {
+    if active_min + others_min + hover_close <= room {
         return fits;
     }
     let mut others = 0.0;
@@ -662,6 +681,15 @@ fn plan(
     fits
 }
 
+// ## m4b-demofix-2 fix round 1 (C1)
+/// Where an inactive two-part title reports to the strip's reveal: its row's width and its
+/// head's truncation.
+struct TitleRecord {
+    reveal: Entity<Reveal>,
+    tab: TabId,
+    truncated: Rc<Cell<bool>>,
+}
+
 /// A two-part tab title: `head` ellipsizes to its floor (its first [`HEAD_FLOOR_CHARS`]
 /// visible characters), `tail` never ellipsizes. An inactive tab's parts sit in a wrapping row
 /// behind a zero-width first item, so if the plan was wrong and the tab is narrower than the
@@ -678,10 +706,20 @@ fn two_part_title(
     ink: Hsla,
     active: bool,
     // ## m4b-demofix-2 (F12): the strip's reveal, which reads whether the title is whole.
-    record: Option<(Entity<Reveal>, TabId)>,
+    record: Option<TitleRecord>,
 ) -> AnyElement {
     let natural = m.head + 1.0 + m.tail;
     let min = m.floor + m.tail;
+    let head_label = Label::new(head, source, style, ink)
+        .truncate(true)
+        // ## m4b-demofix-2 (F12): an inactive tab's full title is its reveal.
+        .full_text_tooltip(active)
+        .id(TAB_TITLE_ID);
+    // ## m4b-demofix-2 fix round 1 (C1): whether the head ellipsized.
+    let head_label = match &record {
+        Some(r) => head_label.report_truncation(r.truncated.clone()),
+        None => head_label,
+    };
     let parts = div()
         .flex()
         .flex_row()
@@ -693,13 +731,7 @@ fn two_part_title(
                 .flex_shrink(1.0)
                 .min_w(px(m.floor))
                 .overflow_hidden()
-                .child(
-                    Label::new(head, source, style, ink)
-                        .truncate(true)
-                        // ## m4b-demofix-2 (F12): an inactive tab's full title is its reveal.
-                        .full_text_tooltip(active)
-                        .id(TAB_TITLE_ID),
-                ),
+                .child(head_label),
         )
         .child(
             div()
@@ -722,13 +754,14 @@ fn two_part_title(
         .overflow_hidden()
         .child(div().w(px(0.0)).h(line))
         .child(parts.flex_basis(px(min)).flex_grow(1.0))
-        // ## m4b-demofix-2 (F12): the width the title was laid out at.
-        .children(record.map(|(reveal, tab)| {
+        // ## m4b-demofix-2 (F12): the width the title's row was laid out at (the row has no
+        // border, so its absolute child is exactly as wide).
+        .children(record.map(|TitleRecord { reveal, tab, .. }| {
             div().absolute().top_0().left_0().size_full().child(
                 canvas(
                     move |bounds, _, cx| {
                         reveal.update(cx, |r, _| {
-                            r.titles.insert(tab, f32::from(bounds.size.width));
+                            r.rows.insert(tab, f32::from(bounds.size.width));
                         });
                     },
                     |_, _, _, _| {},
@@ -784,13 +817,15 @@ pub const TAB_REVEAL_TAIL_ID: &str = "tab-reveal-conn";
 fn feed(
     reveal: &Entity<Reveal>,
     cx: &mut App,
-    event: impl FnOnce(&mut RevealMachine) -> Option<RevealTimer>,
+    event: impl FnOnce(&mut RevealMachine) -> Vec<RevealTimer>,
 ) {
     reveal.update(cx, |r, cx| {
-        let before = (r.machine.shown(), r.machine.reveals());
-        let timer = event(&mut r.machine);
-        Reveal::start(timer, cx);
-        if (r.machine.shown(), r.machine.reveals()) != before {
+        let state = |m: &RevealMachine| (m.shown(), m.reveals(), m.armed());
+        let before = state(&r.machine);
+        let timers = event(&mut r.machine);
+        Reveal::start(timers, cx);
+        // Armed: the next frame decides whether the tab is shortened (M1).
+        if state(&r.machine) != before {
             cx.notify();
         }
     });
@@ -980,31 +1015,30 @@ impl TabStrip {
                 (hover, hovered)
             })
             .collect();
-        // ## m4b-demofix-2 (F11): the floor each tab is laid out at, and the room left over.
+        // ## m4b-demofix-2 (F11): the floor each tab is laid out at.
         let floors: Vec<f32> = (0..self.tabs.len())
             .map(|i| floor_width(&self.tabs[i], i == self.active, measured[i], titles[i]))
             .collect();
-        let slack = room.map(|r| r - floors.iter().sum::<f32>());
-        let close_w = TAB_ICON.px() + TAB_GAP;
-        // ## m4b-demofix-2 (F12): the tabs whose titles are shortened (collapsed, or laid out
-        // narrower than whole in the last frame), and the focus a reveal showed under.
+        // ## m4b-demofix-2 (F12; fix round 1, C1, M1): the tabs whose titles are shortened in
+        // the last frame (collapsed, a label that drew ellipsized, or a two-part row narrower
+        // than its head's floor plus its tail), where an armed reveal shows; the focus a
+        // reveal showed under.
         let focused = window.focused(cx);
-        let (shown, reveals, shown_at) = reveal.update(cx, |r, _| {
+        let (shown, reveals, shown_at, truncation) = reveal.update(cx, |r, _| {
             let live: HashSet<TabId> = self.tabs.iter().map(|t| t.id).collect();
             r.bounds.retain(|id, _| live.contains(id));
-            r.titles.retain(|id, _| live.contains(id));
-            let shortened = |i: usize, tab: &TabSpec| match measured[i] {
-                // A two-part title is whole when its row holds both labels (each measured
-                // with its pixel of slack); else its head is ellipsized or it wrapped away.
-                Some(m) => r
-                    .titles
-                    .get(&tab.id)
-                    .is_some_and(|&w| w < m.head + m.tail - 1.5),
-                None => r.bounds.get(&tab.id).is_some_and(|&(b, closing)| {
-                    f32::from(b.size.width) < natural_width(tab, closing, None, titles[i]) - 0.5
-                }),
+            r.rows.retain(|id, _| live.contains(id));
+            r.truncated.retain(|id, _| live.contains(id));
+            let shortened = |i: usize, tab: &TabSpec| {
+                let ellipsized = r.truncated.get(&tab.id).is_some_and(|c| c.get());
+                let wrapped = measured[i].is_some_and(|m| {
+                    r.rows
+                        .get(&tab.id)
+                        .is_some_and(|&w| w < m.floor + m.tail - 0.5)
+                });
+                ellipsized || wrapped
             };
-            let eligible = self
+            let eligible: HashSet<TabId> = self
                 .tabs
                 .iter()
                 .enumerate()
@@ -1013,7 +1047,13 @@ impl TabStrip {
                 })
                 .map(|(_, tab)| tab.id)
                 .collect();
-            r.machine.set_eligible(eligible);
+            r.machine.set_eligible(&eligible);
+            let truncation: Vec<Option<Rc<Cell<bool>>>> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(i, tab)| (i != self.active).then(|| r.truncation_of(tab.id)))
+                .collect();
             if r.machine.shown().is_some() {
                 match &r.focus {
                     Some((n, f)) if *n == r.machine.reveals() => {
@@ -1026,7 +1066,7 @@ impl TabStrip {
             }
             let shown = r.machine.shown();
             let at = shown.and_then(|t| r.bounds.get(&t).map(|&(b, _)| b));
-            (shown, r.machine.reveals(), at)
+            (shown, r.machine.reveals(), at, truncation)
         });
         let viewport = f32::from(window.viewport_size().width);
         for ((index, tab), (fit, measured)) in self
@@ -1098,7 +1138,11 @@ impl TabStrip {
                                 style,
                                 ink,
                                 active,
-                                (!active).then(|| (reveal.clone(), tab_id)),
+                                truncation[index].clone().map(|truncated| TitleRecord {
+                                    reveal: reveal.clone(),
+                                    tab: tab_id,
+                                    truncated,
+                                }),
                             ))
                         }
                         Fit::Title => Some(two_part_title(
@@ -1109,16 +1153,25 @@ impl TabStrip {
                             style,
                             ink,
                             active,
-                            (!active).then(|| (reveal.clone(), tab_id)),
+                            truncation[index].clone().map(|truncated| TitleRecord {
+                                reveal: reveal.clone(),
+                                tab: tab_id,
+                                truncated,
+                            }),
                         )),
                     },
-                    _ => Some(
-                        Label::new(tab.title, tab.title_source, style, ink)
+                    _ => {
+                        let label = Label::new(tab.title, tab.title_source, style, ink)
                             .truncate(true)
                             .full_text_tooltip(active)
-                            .id(TAB_TITLE_ID)
-                            .into_any_element(),
-                    ),
+                            .id(TAB_TITLE_ID);
+                        // ## m4b-demofix-2 fix round 1 (C1): whether it ellipsized.
+                        let label = match truncation[index].clone() {
+                            Some(flag) => label.report_truncation(flag),
+                            None => label,
+                        };
+                        Some(label.into_any_element())
+                    }
                 });
             // ## m3c-narrow (F12; design/m3b-safe surface 24): a strip narrower than its tabs
             // (a pane at the split floor) is a declared give-way: the inactive tabs shrink first,
@@ -1136,20 +1189,17 @@ impl TabStrip {
                 // tab is laid out no narrower than the floor the plan counted for it. Flex
                 // shrinks the inactive tabs in proportion to their widths, so without it a tab
                 // with a short file name went under its head's floor plus its connection and
-                // its title wrapped out of sight: a wide tab showing its icon only. A hovered
-                // two-part tab keeps room for its close button where the strip has it.
-                match room {
-                    Some(_) => {
-                        let close =
-                            if hovered && measured.is_some() && slack.is_some_and(|s| s >= close_w)
-                            {
-                                close_w
-                            } else {
-                                0.0
-                            };
+                // its title wrapped out of sight: a wide tab showing its icon only.
+                // Fix round 1: only a two-part title has that floor (I2: a one-part title
+                // still gives way to nothing, as before, so a narrow strip's active tab keeps
+                // its room); a hovered one also keeps room for its close button, which the
+                // plan budgets (I1).
+                match (room, measured) {
+                    (Some(_), Some(_)) => {
+                        let close = if hovered { hover_close_w() } else { 0.0 };
                         el.min_w(px(floors[index] + close))
                     }
-                    None => el,
+                    _ => el,
                 }
             };
             // No left border on the first tab: the strip starts at a tile seam (or the window
@@ -1209,17 +1259,25 @@ impl TabStrip {
             let record = reveal.clone();
             let closing = active || hovered;
             el = el.child(
-                div().absolute().top_0().left_0().size_full().child(
-                    canvas(
-                        move |bounds, _, cx| {
-                            record.update(cx, |r, _| {
-                                r.bounds.insert(tab_id, (bounds, closing));
-                            });
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .size_full(),
-                ),
+                // Fix round 1 (C1): an absolute child's insets are from inside the tab's right
+                // seam; this one spans the whole border box (where the layer is anchored).
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right(px(-TAB_BORDER))
+                    .child(
+                        canvas(
+                            move |bounds, _, cx| {
+                                record.update(cx, |r, _| {
+                                    r.bounds.insert(tab_id, (bounds, closing));
+                                });
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    ),
             );
             if let Some(layer) = layer {
                 el = el.child(layer);

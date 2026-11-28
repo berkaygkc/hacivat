@@ -11,7 +11,9 @@
 //! [`RevealMachine`] is the pointer state machine; the strip holds one per pane in keyed state
 //! ([`Reveal`]) and draws the layer.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use hacivat_ui_core::gpui_surface::{Bounds, Context, FocusHandle, Pixels, Subscription};
@@ -37,8 +39,13 @@ pub enum RevealTimer {
     Warm(u64),
 }
 
-/// The pointer state behind a strip's reveal. Pure: the owner feeds it pointer events and
-/// starts the timers it returns.
+/// The pointer state behind a strip's reveal. Pure: the owner feeds it pointer events, starts
+/// the timers it returns, and tells it each frame which tabs are shortened
+/// ([`RevealMachine::set_eligible`]), where an armed reveal is promoted to shown.
+///
+/// ## m4b-demofix-2 fix round 1 (M1): a hover always arms (after the dwell, or at once while
+/// the strip is warm); whether the tab is shortened is decided in the frame that draws it, so a
+/// tab that becomes shortened while the pointer rests on it is still revealed.
 #[derive(Debug, Default, Clone)]
 pub struct RevealMachine {
     /// The tab under the pointer.
@@ -48,6 +55,9 @@ pub struct RevealMachine {
     /// A press, a scroll or a key ended the reveal; it comes back only when the pointer
     /// enters a tab again.
     suppressed: bool,
+    /// The hovered tab waited long enough (or the strip was warm): it is revealed in the
+    /// first frame that finds it shortened.
+    armed: bool,
     /// The tab whose title is revealed.
     shown: Option<TabId>,
     /// A reveal hid a moment ago (moving along the strip): the next one shows at once.
@@ -56,8 +66,6 @@ pub struct RevealMachine {
     warm_seq: u64,
     /// How many reveals began (the layer's animation restarts with each).
     reveals: u64,
-    /// The tabs a reveal is drawn for (their titles are shortened), from the last frame.
-    eligible: HashSet<TabId>,
 }
 
 impl RevealMachine {
@@ -71,106 +79,118 @@ impl RevealMachine {
         self.reveals
     }
 
-    /// Sets the tabs whose titles are shortened (drawn this frame).
-    pub fn set_eligible(&mut self, eligible: HashSet<TabId>) {
-        self.eligible = eligible;
-        if self.shown.is_some_and(|t| !self.eligible.contains(&t)) {
-            self.shown = None;
-        }
+    /// Whether the hovered tab is armed (revealed once a frame finds it shortened).
+    pub fn armed(&self) -> bool {
+        self.armed
     }
 
-    fn show(&mut self, tab: TabId) {
-        if self.shown != Some(tab) {
-            self.reveals += 1;
+    /// The frame's shortened tabs: an armed hovered tab among them is revealed; a revealed
+    /// tab no longer among them hides (and comes back if it is shortened again while armed).
+    pub fn set_eligible(&mut self, eligible: &HashSet<TabId>) {
+        if self.shown.is_some_and(|t| !eligible.contains(&t)) {
+            self.shown = None;
         }
-        self.shown = Some(tab);
+        if self.shown.is_none()
+            && self.armed
+            && !self.over_close
+            && !self.suppressed
+            && let Some(tab) = self.hovered.filter(|t| eligible.contains(t))
+        {
+            self.reveals += 1;
+            self.shown = Some(tab);
+        }
     }
 
     /// Hides the reveal; a shown one leaves the strip warm for a moment.
-    fn hide(&mut self) -> Option<RevealTimer> {
-        self.shown.take()?;
-        self.warm = true;
-        self.warm_seq += 1;
-        Some(RevealTimer::Warm(self.warm_seq))
+    fn hide(&mut self, timers: &mut Vec<RevealTimer>) {
+        if self.shown.take().is_some() {
+            self.warm = true;
+            self.warm_seq += 1;
+            timers.push(RevealTimer::Warm(self.warm_seq));
+        }
+    }
+
+    /// Arms the hovered tab: at once while the strip is warm, else after the dwell.
+    fn arm(&mut self, timers: &mut Vec<RevealTimer>) {
+        self.dwell += 1;
+        if self.warm {
+            self.armed = true;
+        } else {
+            self.armed = false;
+            timers.push(RevealTimer::Dwell(self.dwell));
+        }
     }
 
     /// The pointer entered `tab`.
-    pub fn enter(&mut self, tab: TabId) -> Option<RevealTimer> {
+    pub fn enter(&mut self, tab: TabId) -> Vec<RevealTimer> {
+        let mut timers = Vec::new();
         self.hovered = Some(tab);
         self.over_close = false;
         self.suppressed = false;
-        self.dwell += 1;
-        if !self.eligible.contains(&tab) {
-            // A tab drawn whole reveals nothing; one shown elsewhere goes.
-            return self.hide();
-        }
-        if self.shown.is_some() || self.warm {
-            self.show(tab);
-            return None;
-        }
-        Some(RevealTimer::Dwell(self.dwell))
+        // Another tab's reveal shows: it goes, and this one follows at once.
+        self.hide(&mut timers);
+        self.arm(&mut timers);
+        timers
     }
 
     /// The pointer left `tab`.
-    pub fn leave(&mut self, tab: TabId) -> Option<RevealTimer> {
+    pub fn leave(&mut self, tab: TabId) -> Vec<RevealTimer> {
+        let mut timers = Vec::new();
         if self.hovered == Some(tab) {
             self.hovered = None;
             self.over_close = false;
+            self.armed = false;
             self.dwell += 1;
         }
         if self.shown == Some(tab) {
-            return self.hide();
+            self.hide(&mut timers);
         }
-        None
+        timers
     }
 
     /// The pointer moved onto (`over`) or off `tab`'s close button.
-    pub fn close_hover(&mut self, tab: TabId, over: bool) -> Option<RevealTimer> {
+    pub fn close_hover(&mut self, tab: TabId, over: bool) -> Vec<RevealTimer> {
+        let mut timers = Vec::new();
         if over {
             self.over_close = true;
+            self.armed = false;
             self.dwell += 1;
             if self.shown == Some(tab) {
-                return self.hide();
+                self.hide(&mut timers);
             }
-            return None;
+            return timers;
         }
         self.over_close = false;
-        if self.hovered != Some(tab) || self.suppressed || !self.eligible.contains(&tab) {
-            return None;
+        if self.hovered == Some(tab) && !self.suppressed {
+            self.arm(&mut timers);
         }
-        self.dwell += 1;
-        if self.warm {
-            self.show(tab);
-            return None;
-        }
-        Some(RevealTimer::Dwell(self.dwell))
+        timers
     }
 
     /// A press, a scroll, a key or a focus change: the reveal goes and stays away until the
     /// pointer enters a tab again. Whether anything changed.
     pub fn dismiss(&mut self) -> bool {
-        let changed = self.shown.is_some() || self.warm;
+        let changed = self.shown.is_some() || self.warm || self.armed;
         self.shown = None;
         self.warm = false;
+        self.armed = false;
         self.suppressed = true;
         self.dwell += 1;
         changed
     }
 
-    /// The dwell started by `seq` ended. Whether the reveal now shows.
+    /// The dwell started by `seq` ended: the hovered tab is armed. Whether that changed
+    /// anything (the owner redraws, and the frame decides whether it shows).
     pub fn dwell_elapsed(&mut self, seq: u64) -> bool {
-        let Some(tab) = self.hovered else {
-            return false;
-        };
         if seq != self.dwell
+            || self.hovered.is_none()
             || self.over_close
             || self.suppressed
-            || self.shown.is_some()
-            || !self.eligible.contains(&tab)
+            || self.armed
         {
             return false;
         }
-        self.show(tab);
+        self.armed = true;
         true
     }
 
@@ -183,15 +203,27 @@ impl RevealMachine {
 }
 
 /// A strip's reveal: the machine, the tabs' bounds in the last frame (where the layer is
-/// anchored), and the focus when the reveal showed (a focus change ends it).
+/// anchored), whether each title was shortened, and the focus when the reveal showed (a focus
+/// change ends it).
+#[doc(hidden)]
 pub struct Reveal {
+    #[doc(hidden)]
     pub machine: RevealMachine,
-    /// Each tab's bounds and whether its close button was drawn in them.
+    /// Each tab's border box and whether its close button was drawn in it.
+    #[doc(hidden)]
     pub bounds: HashMap<TabId, (Bounds<Pixels>, bool)>,
-    /// The width each inactive two-part title was laid out at.
-    pub titles: HashMap<TabId, f32>,
+    // ## m4b-demofix-2 fix round 1 (C1): eligibility from the labels' own truncation.
+    /// Each title's label sets its cell to whether it drew ellipsized.
+    #[doc(hidden)]
+    pub truncated: HashMap<TabId, Rc<Cell<bool>>>,
+    /// The width each inactive two-part title's row was laid out at (narrower than its head's
+    /// floor plus its tail: wrapped out of sight).
+    #[doc(hidden)]
+    pub rows: HashMap<TabId, f32>,
     /// How many reveals had begun when the focus was read, and the focus then.
+    #[doc(hidden)]
     pub focus: Option<(u64, Option<FocusHandle>)>,
+    #[doc(hidden)]
     pub _keys: Option<Subscription>,
 }
 
@@ -207,33 +239,38 @@ impl Reveal {
         Reveal {
             machine: RevealMachine::default(),
             bounds: HashMap::new(),
-            titles: HashMap::new(),
+            truncated: HashMap::new(),
+            rows: HashMap::new(),
             focus: None,
             _keys: Some(keys),
         }
     }
 
-    /// Starts `timer`; its end feeds the machine and redraws on a change.
-    pub fn start(timer: Option<RevealTimer>, cx: &mut Context<Reveal>) {
-        let Some(timer) = timer else {
-            return;
-        };
-        let wait = match timer {
-            RevealTimer::Dwell(_) => REVEAL_DWELL,
-            RevealTimer::Warm(_) => REVEAL_WARM,
-        };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            let _ = this.update(cx, |r, cx| match timer {
-                RevealTimer::Dwell(seq) => {
-                    if r.machine.dwell_elapsed(seq) {
-                        cx.notify();
+    /// The cell `tab`'s title label reports its truncation in.
+    pub fn truncation_of(&mut self, tab: TabId) -> Rc<Cell<bool>> {
+        self.truncated.entry(tab).or_default().clone()
+    }
+
+    /// Starts `timers`; each one's end feeds the machine and redraws on a change.
+    pub fn start(timers: Vec<RevealTimer>, cx: &mut Context<Reveal>) {
+        for timer in timers {
+            let wait = match timer {
+                RevealTimer::Dwell(_) => REVEAL_DWELL,
+                RevealTimer::Warm(_) => REVEAL_WARM,
+            };
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |r, cx| match timer {
+                    RevealTimer::Dwell(seq) => {
+                        if r.machine.dwell_elapsed(seq) {
+                            cx.notify();
+                        }
                     }
-                }
-                RevealTimer::Warm(seq) => r.machine.warm_elapsed(seq),
-            });
-        })
-        .detach();
+                    RevealTimer::Warm(seq) => r.machine.warm_elapsed(seq),
+                });
+            })
+            .detach();
+        }
     }
 }
 
@@ -262,47 +299,65 @@ pub fn cubic_bezier(p: [f32; 4], x: f32) -> f32 {
 mod tests {
     use super::*;
 
-    fn machine(eligible: &[u32]) -> RevealMachine {
-        let mut m = RevealMachine::default();
-        m.set_eligible(eligible.iter().map(|&t| TabId(t)).collect());
-        m
+    fn set(tabs: &[u32]) -> HashSet<TabId> {
+        tabs.iter().map(|&t| TabId(t)).collect()
     }
 
-    fn dwell(timer: Option<RevealTimer>) -> u64 {
-        match timer {
-            Some(RevealTimer::Dwell(seq)) => seq,
+    fn dwell(timers: &[RevealTimer]) -> u64 {
+        match timers {
+            [.., RevealTimer::Dwell(seq)] => *seq,
             other => panic!("a dwell, not {other:?}"),
         }
     }
 
+    /// A frame in which `eligible` are shortened.
+    fn frame(m: &mut RevealMachine, eligible: &[u32]) -> Option<TabId> {
+        m.set_eligible(&set(eligible));
+        m.shown()
+    }
+
     #[test]
     fn a_shortened_tab_is_revealed_after_the_dwell() {
-        let mut m = machine(&[1, 2]);
-        let seq = dwell(m.enter(TabId(1)));
-        assert_eq!(m.shown(), None, "not before the dwell");
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
+        assert_eq!(frame(&mut m, &[1, 2]), None, "not before the dwell");
         assert!(m.dwell_elapsed(seq));
-        assert_eq!(m.shown(), Some(TabId(1)));
+        assert_eq!(frame(&mut m, &[1, 2]), Some(TabId(1)));
         assert_eq!(m.reveals(), 1);
     }
 
     #[test]
     fn a_tab_drawn_whole_reveals_nothing() {
-        let mut m = machine(&[2]);
-        assert_eq!(m.enter(TabId(1)), None, "no dwell for a full title");
-        assert_eq!(m.shown(), None);
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
+        assert!(m.dwell_elapsed(seq));
+        assert_eq!(frame(&mut m, &[2]), None);
+    }
+
+    /// M1: a tab that becomes shortened while the pointer rests on it is revealed then.
+    #[test]
+    fn a_tab_shortened_after_the_pointer_came_is_still_revealed() {
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
+        assert_eq!(frame(&mut m, &[]), None);
+        assert!(m.dwell_elapsed(seq));
+        assert_eq!(frame(&mut m, &[]), None, "whole");
+        assert_eq!(frame(&mut m, &[1]), Some(TabId(1)), "shortened now");
+        assert_eq!(frame(&mut m, &[]), None, "whole again");
+        assert_eq!(frame(&mut m, &[1]), Some(TabId(1)), "and back");
     }
 
     #[test]
     fn leaving_before_the_dwell_reveals_nothing() {
-        let mut m = machine(&[1]);
-        let seq = dwell(m.enter(TabId(1)));
-        assert_eq!(m.leave(TabId(1)), None);
-        assert!(!m.dwell_elapsed(seq));
-        assert_eq!(m.shown(), None);
-        // A stale dwell from an earlier hover never reveals the next one early.
-        let first = dwell(m.enter(TabId(1)));
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
         m.leave(TabId(1));
-        let second = dwell(m.enter(TabId(1)));
+        assert!(!m.dwell_elapsed(seq));
+        assert_eq!(frame(&mut m, &[1]), None);
+        // A stale dwell from an earlier hover never reveals the next one early.
+        let first = dwell(&m.enter(TabId(1)));
+        m.leave(TabId(1));
+        let second = dwell(&m.enter(TabId(1)));
         assert!(!m.dwell_elapsed(first));
         assert!(m.dwell_elapsed(second));
     }
@@ -311,71 +366,82 @@ mod tests {
     fn the_next_tab_is_revealed_at_once_while_one_shows() {
         // Either order of the two hover events in one pointer move.
         for leave_first in [true, false] {
-            let mut m = machine(&[1, 2]);
-            let seq = dwell(m.enter(TabId(1)));
-            assert!(m.dwell_elapsed(seq));
+            let mut m = RevealMachine::default();
+            let seq = dwell(&m.enter(TabId(1)));
+            m.dwell_elapsed(seq);
+            frame(&mut m, &[1, 2]);
             if leave_first {
-                assert!(matches!(m.leave(TabId(1)), Some(RevealTimer::Warm(_))));
-                assert_eq!(m.enter(TabId(2)), None, "no dwell");
+                assert!(matches!(m.leave(TabId(1))[..], [RevealTimer::Warm(_)]));
+                assert!(
+                    !m.enter(TabId(2))
+                        .iter()
+                        .any(|t| matches!(t, RevealTimer::Dwell(_))),
+                    "no dwell"
+                );
             } else {
-                assert_eq!(m.enter(TabId(2)), None, "no dwell");
+                m.enter(TabId(2));
                 m.leave(TabId(1));
             }
-            assert_eq!(m.shown(), Some(TabId(2)), "leave first: {leave_first}");
+            assert_eq!(
+                frame(&mut m, &[1, 2]),
+                Some(TabId(2)),
+                "leave first: {leave_first}"
+            );
             assert_eq!(m.reveals(), 2);
         }
     }
 
     #[test]
     fn the_strip_cools_after_the_warm_moment() {
-        let mut m = machine(&[1, 2]);
-        let seq = dwell(m.enter(TabId(1)));
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
         m.dwell_elapsed(seq);
-        let Some(RevealTimer::Warm(w)) = m.leave(TabId(1)) else {
+        frame(&mut m, &[1, 2]);
+        let [RevealTimer::Warm(w)] = m.leave(TabId(1))[..] else {
             panic!("warm");
         };
         m.warm_elapsed(w);
-        assert!(matches!(m.enter(TabId(2)), Some(RevealTimer::Dwell(_))));
-        assert_eq!(m.shown(), None, "a cold strip waits for the dwell again");
+        dwell(&m.enter(TabId(2)));
+        assert_eq!(
+            frame(&mut m, &[1, 2]),
+            None,
+            "a cold strip waits for the dwell again"
+        );
     }
 
     #[test]
     fn the_close_button_is_never_under_a_reveal() {
-        let mut m = machine(&[1]);
-        let seq = dwell(m.enter(TabId(1)));
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
         m.dwell_elapsed(seq);
+        frame(&mut m, &[1]);
         m.close_hover(TabId(1), true);
-        assert_eq!(m.shown(), None, "the close button shows where it was");
+        assert_eq!(frame(&mut m, &[1]), None, "the close button shows");
         // Back on the title: at once (the strip is warm).
-        assert_eq!(m.close_hover(TabId(1), false), None);
-        assert_eq!(m.shown(), Some(TabId(1)));
-        // A dwell that ends while the pointer is on the close button reveals nothing.
-        let mut m = machine(&[1]);
-        let seq = dwell(m.enter(TabId(1)));
+        m.close_hover(TabId(1), false);
+        assert_eq!(frame(&mut m, &[1]), Some(TabId(1)));
+        // A dwell that ends while the pointer is on the close button arms nothing.
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
         m.close_hover(TabId(1), true);
         assert!(!m.dwell_elapsed(seq));
+        assert_eq!(frame(&mut m, &[1]), None);
     }
 
     #[test]
     fn a_press_scroll_or_key_dismisses_until_the_pointer_enters_again() {
-        let mut m = machine(&[1, 2]);
-        let seq = dwell(m.enter(TabId(1)));
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
         m.dwell_elapsed(seq);
+        frame(&mut m, &[1, 2]);
         assert!(m.dismiss());
-        assert_eq!(m.shown(), None);
+        assert_eq!(frame(&mut m, &[1, 2]), None);
         assert!(!m.dwell_elapsed(seq));
         // Not warm: the next tab waits for its dwell.
-        let seq = dwell(m.enter(TabId(2)));
+        let seq = dwell(&m.enter(TabId(2)));
+        assert_eq!(frame(&mut m, &[1, 2]), None);
         assert!(m.dwell_elapsed(seq));
-    }
-
-    #[test]
-    fn a_tab_that_stops_being_shortened_loses_its_reveal() {
-        let mut m = machine(&[1]);
-        let seq = dwell(m.enter(TabId(1)));
-        m.dwell_elapsed(seq);
-        m.set_eligible(HashSet::new());
-        assert_eq!(m.shown(), None);
+        assert_eq!(frame(&mut m, &[1, 2]), Some(TabId(2)));
     }
 
     #[test]

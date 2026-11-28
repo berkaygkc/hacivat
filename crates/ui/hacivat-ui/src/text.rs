@@ -368,6 +368,8 @@ pub struct Label {
     italic: bool,
     // ## m4b-demofix-2 (F12, R-DF-2)
     tooltip: bool,
+    // ## m4b-demofix-2 fix round 1 (C1)
+    truncation: Option<Rc<Cell<bool>>>,
 }
 
 impl Label {
@@ -390,6 +392,7 @@ impl Label {
             location: Location::caller(),
             italic: false,
             tooltip: true,
+            truncation: None,
         }
     }
 
@@ -424,6 +427,14 @@ impl Label {
     /// the full text is revealed another way (a shortened tab's hover reveal).
     pub fn full_text_tooltip(mut self, tooltip: bool) -> Self {
         self.tooltip = tooltip;
+        self
+    }
+
+    // ## m4b-demofix-2 fix round 1 (C1)
+    /// A truncating label sets `flag` each frame to whether it drew its text ellipsized (the
+    /// tab strip reveals a shortened tab's title from it).
+    pub fn report_truncation(mut self, flag: Rc<Cell<bool>>) -> Self {
+        self.truncation = Some(flag);
         self
     }
 
@@ -469,7 +480,10 @@ impl IntoElement for Label {
         }
         // A truncating label sits in a stateful wrapper that carries the tooltip; the tooltip
         // shows the full text only while the label is actually ellipsized.
-        let truncated = Rc::new(Cell::new(false));
+        let truncated = self
+            .truncation
+            .clone()
+            .unwrap_or_else(|| Rc::new(Cell::new(false)));
         let id = self.id.clone().unwrap_or_else(|| {
             ElementId::Name(format!("label:{}:{}", self.path(), self.text).into())
         });

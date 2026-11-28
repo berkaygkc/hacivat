@@ -1705,23 +1705,61 @@ fn the_strip_is_replanned_after_a_title_or_language_change(cx: &mut TestAppConte
     );
 }
 
-/// F11 with the pointer on an inactive tab: the hovered tab's close button never pushes its
-/// title out of sight while the strip has the room.
+// ## m4b-demofix-2 fix round 1 (I1)
+/// F11 with the pointer on an inactive tab, at the plan's edge: in a strip from the sum of the
+/// tabs' floors to 25 px more, whichever inactive tab the pointer rests on, its close button
+/// never pushes its title out of sight (every connection drawn is visible: none wrapped onto
+/// the hidden line). Either the strip keeps the titles with room for that close button, or
+/// the inactive script tabs collapse.
 #[gpui::test]
-fn a_hovered_tab_keeps_its_title_beside_its_close_button(cx: &mut TestAppContext) {
+fn a_hovered_tab_keeps_its_title_at_the_plans_edge(cx: &mut TestAppContext) {
     let tabs = demo_tabs();
-    let vcx = draw_strip_at(cx, 2000.0, tabs.clone(), 0);
-    hover(vcx, "tab-2");
-    vcx.update(|window, _| window.refresh());
-    vcx.run_until_parked();
-    assert!(vcx.debug_bounds("tab-close-2").is_some(), "hovered");
-    let laid = f32::from(vcx.debug_bounds("tab-2").unwrap().size.width);
-    let floor =
-        vcx.update(|window, cx| hacivat_ui::panes::planned_tab_floor(&tabs[1], true, window, cx));
-    assert!(
-        laid >= floor - 0.5,
-        "laid out {laid}, floor with its close button {floor}"
-    );
+    let floors: f32 = {
+        let vcx = draw_strip_at(cx, 2000.0, tabs.clone(), 0);
+        vcx.update(|window, cx| {
+            tabs.iter()
+                .enumerate()
+                .map(|(i, t)| hacivat_ui::panes::planned_tab_floor(t, i == 0, window, cx))
+                .sum()
+        })
+    };
+    for extra in 0..=25 {
+        let width = floors + extra as f32;
+        for (k, spec) in tabs.iter().enumerate().skip(1) {
+            if spec.parts.is_none() {
+                continue;
+            }
+            let selector: &'static str = Box::leak(format!("tab-{}", spec.id.0).into_boxed_str());
+            let vcx = draw_strip_at(cx, width, tabs.clone(), 0);
+            hover(vcx, selector);
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            let close: &'static str =
+                Box::leak(format!("tab-close-{}", spec.id.0).into_boxed_str());
+            assert!(vcx.debug_bounds(close).is_some(), "{selector} hovered");
+            let frame = vcx.cx.read(|cx| cx.global::<TextRegistry>().frame.clone());
+            for r in conns(&frame) {
+                assert!(
+                    r.visible && !r.clipped,
+                    "{width} px (floors + {extra}), tab {k} hovered: a connection wrapped \
+                     out of sight: {r:?}"
+                );
+            }
+        }
+    }
+}
+
+// ## m4b-demofix-2 fix round 1 (I2)
+/// A narrow strip gives the active tab what it had before F11: a one-part inactive title
+/// still gives way to nothing (only a two-part title has a floor). 68 px is what the active
+/// tab gets on the base commit (0f74bb83) at 400 px.
+#[gpui::test]
+fn a_narrow_strips_active_tab_keeps_its_room(cx: &mut TestAppContext) {
+    let vcx = draw_strip_at(cx, 400.0, demo_tabs(), 0);
+    let active = f32::from(vcx.debug_bounds("tab-1").unwrap().size.width);
+    assert!(active >= 68.0 - 0.5, "the active tab is {active} px");
+    let strip = vcx.debug_bounds("tab-strip").unwrap();
+    assert!(strip.right() <= px(400.5), "{strip:?}");
 }
 
 // ## m4b-demofix-2 (F12, R-DF-2)
@@ -1814,16 +1852,79 @@ fn a_shortened_tab_reveals_its_whole_title_without_moving_the_strip(cx: &mut Tes
     );
 }
 
-/// R-DF-2: a tab drawn whole reveals nothing; the active tab never does.
+/// R-DF-2: a tab drawn whole reveals nothing; the active tab never does. Fix round 1 (C1):
+/// one-part titles too (the Settings tab beside script tabs, and a strip of one-part tabs
+/// only).
 #[gpui::test]
 fn a_whole_title_reveals_nothing(cx: &mut TestAppContext) {
     let tabs = demo_tabs();
     let vcx = draw_strip_at(cx, 2600.0, tabs.clone(), 0);
-    for selector in ["tab-2", "tab-1"] {
+    for selector in ["tab-2", "tab-6", "tab-1"] {
         hover(vcx, selector);
         advance(vcx, DWELL + GROW);
         assert!(vcx.debug_bounds("tab-reveal").is_none(), "{selector}");
     }
+    let plain = vec![tab(1, "orders.sql"), tab(2, "scratch.sql")];
+    let vcx = draw_strip_at(cx, 1200.0, plain, 0);
+    hover(vcx, "tab-2");
+    advance(vcx, DWELL + GROW);
+    assert!(
+        vcx.debug_bounds("tab-reveal").is_none(),
+        "a whole one-part title"
+    );
+}
+
+// ## m4b-demofix-2 fix round 1 (C1, M2)
+/// A one-part inactive title that is ellipsized is revealed (its label's own truncation).
+#[gpui::test]
+fn an_ellipsized_one_part_title_is_revealed(cx: &mut TestAppContext) {
+    let plain = vec![
+        tab(1, "orders_reporting_replica.sql"),
+        tab(2, "scratch_notes_for_the_quarterly_report.sql"),
+    ];
+    let vcx = draw_strip_at(cx, 420.0, plain, 0);
+    hover(vcx, "tab-2");
+    advance(vcx, DWELL + GROW);
+    assert!(vcx.debug_bounds("tab-reveal").is_some(), "revealed");
+}
+
+// ## m4b-demofix-2 fix round 1 (M1)
+/// A tab that becomes shortened while the pointer rests on it is revealed then (the dwell
+/// arms; the frame decides).
+#[gpui::test]
+fn a_tab_shortened_under_the_pointer_is_revealed(cx: &mut TestAppContext) {
+    let width = Rc::new(Cell::new(2600.0f32));
+    let w = width.clone();
+    let tabs = demo_tabs();
+    cx.update(|cx| {
+        cx.set_global(TextRegistry {
+            enabled: true,
+            frame: Vec::new(),
+        })
+    });
+    let vcx = host(cx, move |_, _| {
+        div()
+            .w(px(w.get()))
+            .flex()
+            .flex_row()
+            .child(TabStrip::new(PaneId(0), tabs.clone()).active(0))
+            .into_any_element()
+    });
+    vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    hover(vcx, "tab-2");
+    advance(vcx, DWELL + GROW);
+    assert!(vcx.debug_bounds("tab-reveal").is_none(), "whole: nothing");
+    // The window narrows under the pointer (tab-2 keeps its left edge: the active tab before
+    // it stays whole).
+    width.set(1800.0);
+    advance(vcx, GROW);
+    advance(vcx, GROW);
+    assert!(
+        vcx.debug_bounds("tab-reveal").is_some(),
+        "shortened under the pointer: revealed"
+    );
 }
 
 /// R-DF-2: with a reveal showing, the next shortened tab reveals at once; leaving the strip
