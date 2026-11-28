@@ -32,6 +32,8 @@ pub mod segmented;
 pub mod select;
 pub mod statusbar;
 pub mod step_trail;
+// ## m4b-demofix-2 (F12, R-DF-2): the hover reveal of a shortened tab's title.
+pub mod tab_reveal;
 pub mod text;
 pub mod titlebar;
 pub mod toast;

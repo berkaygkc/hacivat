@@ -1526,3 +1526,448 @@ fn the_plans_tab_widths_are_the_laid_out_widths(cx: &mut TestAppContext) {
         }
     }
 }
+
+// ## m4b-demofix-2 (F11)
+
+/// The PO's demo strip (F11): eight tabs, the first active, two-part script titles with a
+/// staging connection, a Settings tab, some dirty, in a strip about 1376 px wide.
+fn demo_tabs() -> Vec<TabSpec> {
+    let conn = " · \u{2068}orders-staging\u{2069}";
+    let script = |id: u32, file: &str, dirty: bool| TabSpec {
+        env: Some(EnvKind::Staging),
+        dirty,
+        ..script_tab(id, &format!("\u{2068}{file}\u{2069}"), conn, None)
+    };
+    vec![
+        script(1, "report.sql", false),
+        script(2, "new_x.sql", true),
+        script(3, "orders_q.sql", true),
+        script(4, "müşteri_raporu.sql", false),
+        script(5, "scratch.sql", false),
+        TabSpec {
+            title_source: TextSource::Fluent,
+            ..tab(6, "Ayarlar")
+        },
+        script(7, "deneme.sql", false),
+        script(8, "untitled.sql", false),
+    ]
+}
+
+/// Draws `tabs` (`active` active) in a strip `width` px wide, with the pointer away from it,
+/// and lets the strip plan with its own width (the next frame).
+fn draw_strip_at(
+    cx: &mut TestAppContext,
+    width: f32,
+    tabs: Vec<TabSpec>,
+    active: usize,
+) -> &mut VisualTestContext {
+    cx.update(|cx| {
+        cx.set_global(TextRegistry {
+            enabled: true,
+            frame: Vec::new(),
+        })
+    });
+    let vcx = host(cx, move |_, _| {
+        div()
+            .w(px(width))
+            .flex()
+            .flex_row()
+            .child(TabStrip::new(PaneId(0), tabs.clone()).active(active))
+            .into_any_element()
+    });
+    vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    vcx
+}
+
+/// F11's invariant: an inactive two-part tab is either collapsed to exactly its icon and
+/// marks, or at least as wide as its head's floor plus its tail (so its title shows); never a
+/// wide tab with its title wrapped out of sight. Returns how many inactive two-part tabs show
+/// their title.
+fn assert_no_wide_icon_only_tab(
+    vcx: &mut VisualTestContext,
+    tabs: &[TabSpec],
+    active: usize,
+) -> usize {
+    let mut titled = 0;
+    for (i, spec) in tabs.iter().enumerate() {
+        if i == active || spec.parts.is_none() {
+            continue;
+        }
+        let selector: &'static str = Box::leak(format!("tab-{}", spec.id.0).into_boxed_str());
+        let laid = f32::from(
+            vcx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"))
+                .size
+                .width,
+        );
+        let floor =
+            vcx.update(|window, cx| hacivat_ui::panes::planned_tab_floor(spec, false, window, cx));
+        let icon = hacivat_ui::panes::collapsed_tab_width(spec);
+        if (laid - icon).abs() <= 0.5 {
+            continue;
+        }
+        assert!(
+            laid >= floor - 0.5,
+            "{selector}: laid out {laid} px, under its floor {floor} px and wider than its icon \
+             ({icon} px): an icon-only tab with room for its name"
+        );
+        titled += 1;
+    }
+    let frame = vcx.cx.read(|cx| cx.global::<TextRegistry>().frame.clone());
+    let heads = frame
+        .iter()
+        .filter(|r| r.path.ends_with("#tab-title") && r.visible)
+        .count();
+    let one_part = tabs.iter().filter(|t| t.parts.is_none()).count();
+    // The active tab's head, each titled inactive tab's head, and the one-part titles that
+    // still show.
+    assert!(
+        (titled + 1..=titled + 1 + one_part).contains(&heads),
+        "{heads} visible heads for {titled} titled inactive tabs: {frame:#?}"
+    );
+    titled
+}
+
+/// F11 (PO demo): in the demo's 1376 px strip of eight tabs, no inactive tab shows only its
+/// icon while it is wide enough for its name.
+#[gpui::test]
+fn no_inactive_tab_is_wide_and_icon_only(cx: &mut TestAppContext) {
+    let tabs = demo_tabs();
+    for width in (14..=48).map(|w| w as f32 * 50.0) {
+        let vcx = draw_strip_at(cx, width, tabs.clone(), 0);
+        assert_no_wide_icon_only_tab(vcx, &tabs, 0);
+    }
+}
+
+/// F11: the strip is replanned from its titles every frame: after the titles change (a
+/// language switch rewords the tails and the Settings tab, a rename changes a file name), the
+/// next frame still holds every inactive tab at its floor or at its icon, and the strip never
+/// runs past its room.
+#[gpui::test]
+fn the_strip_is_replanned_after_a_title_or_language_change(cx: &mut TestAppContext) {
+    let titles = Rc::new(std::cell::RefCell::new(demo_tabs()));
+    let shown = titles.clone();
+    cx.update(|cx| {
+        cx.set_global(TextRegistry {
+            enabled: true,
+            frame: Vec::new(),
+        })
+    });
+    let width = 1800.0;
+    let vcx = host(cx, move |_, _| {
+        div()
+            .w(px(width))
+            .flex()
+            .flex_row()
+            .child(TabStrip::new(PaneId(0), shown.borrow().clone()).active(0))
+            .into_any_element()
+    });
+    let redraw = |vcx: &mut VisualTestContext| {
+        vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    };
+    redraw(vcx);
+    let before = assert_no_wide_icon_only_tab(vcx, &titles.borrow(), 0);
+    // A language switch: every other tail and the Settings tab read longer; a rename.
+    {
+        let mut tabs = titles.borrow_mut();
+        for spec in tabs.iter_mut() {
+            if let Some(parts) = spec.parts.as_mut()
+                && spec.id.0 % 2 == 0
+            {
+                parts.tail = " · bağlantı yok (çevrimdışı)".into();
+            }
+            if spec.parts.is_none() {
+                spec.title = "Ayarlar ve tercihler".into();
+            }
+        }
+        tabs[1].parts.as_mut().unwrap().head = "\u{2068}new.sql\u{2069}".into();
+    }
+    redraw(vcx);
+    assert_no_wide_icon_only_tab(vcx, &titles.borrow(), 0);
+    let strip = vcx.debug_bounds("tab-strip").expect("the strip");
+    assert!(
+        f32::from(strip.right()) <= width + 0.5,
+        "the strip stays in its room: {strip:?}"
+    );
+    // And back: the plan follows.
+    *titles.borrow_mut() = demo_tabs();
+    redraw(vcx);
+    assert_eq!(
+        assert_no_wide_icon_only_tab(vcx, &titles.borrow(), 0),
+        before
+    );
+}
+
+/// F11 with the pointer on an inactive tab: the hovered tab's close button never pushes its
+/// title out of sight while the strip has the room.
+#[gpui::test]
+fn a_hovered_tab_keeps_its_title_beside_its_close_button(cx: &mut TestAppContext) {
+    let tabs = demo_tabs();
+    let vcx = draw_strip_at(cx, 2000.0, tabs.clone(), 0);
+    hover(vcx, "tab-2");
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("tab-close-2").is_some(), "hovered");
+    let laid = f32::from(vcx.debug_bounds("tab-2").unwrap().size.width);
+    let floor =
+        vcx.update(|window, cx| hacivat_ui::panes::planned_tab_floor(&tabs[1], true, window, cx));
+    assert!(
+        laid >= floor - 0.5,
+        "laid out {laid}, floor with its close button {floor}"
+    );
+}
+
+// ## m4b-demofix-2 (F12, R-DF-2)
+
+const DWELL: std::time::Duration = hacivat_ui::tab_reveal::REVEAL_DWELL;
+const GROW: std::time::Duration = hacivat_ui::tab_reveal::REVEAL_GROW;
+
+fn advance(vcx: &mut VisualTestContext, by: std::time::Duration) {
+    vcx.executor().advance_clock(by);
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+}
+
+fn hover(vcx: &mut VisualTestContext, selector: &'static str) {
+    let at = vcx.debug_bounds(selector).unwrap();
+    vcx.simulate_mouse_move(
+        point(at.left() + px(20.0), at.center().y),
+        None,
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+}
+
+fn tab_bounds(vcx: &mut VisualTestContext, tabs: &[TabSpec]) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    tabs.iter()
+        .map(|t| {
+            let s: &'static str = Box::leak(format!("tab-{}", t.id.0).into_boxed_str());
+            vcx.debug_bounds(s).unwrap()
+        })
+        .collect()
+}
+
+fn reveal_texts(vcx: &mut VisualTestContext) -> Vec<RenderedText> {
+    vcx.cx.read(|cx| {
+        cx.global::<TextRegistry>()
+            .frame
+            .iter()
+            .filter(|r| r.path.contains("#tab-reveal-"))
+            .cloned()
+            .collect()
+    })
+}
+
+/// R-DF-2: resting on a shortened inactive tab for the dwell reveals its whole title over the
+/// strip, grown from the tab's width to the title's; the strip under it does not move.
+#[gpui::test]
+fn a_shortened_tab_reveals_its_whole_title_without_moving_the_strip(cx: &mut TestAppContext) {
+    let tabs = demo_tabs();
+    let vcx = draw_strip_at(cx, 1800.0, tabs.clone(), 0);
+    hover(vcx, "tab-2");
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let laid = tab_bounds(vcx, &tabs);
+    let close = vcx
+        .debug_bounds("tab-close-2")
+        .expect("the hovered tab's close button");
+    advance(vcx, DWELL / 2);
+    assert!(
+        vcx.debug_bounds("tab-reveal").is_none(),
+        "not before the dwell"
+    );
+    advance(vcx, DWELL / 2);
+    let start = vcx
+        .debug_bounds("tab-reveal")
+        .expect("revealed after the dwell");
+    let two = laid[1];
+    assert!(
+        (start.left() - two.left()).abs() < px(0.5),
+        "anchored to the tab's left edge: {start:?} {two:?}"
+    );
+    advance(vcx, GROW);
+    let grown = vcx.debug_bounds("tab-reveal").unwrap();
+    let full =
+        vcx.update(|window, cx| hacivat_ui::panes::planned_tab_width(&tabs[1], false, window, cx));
+    assert!(
+        (f32::from(grown.size.width) - full).abs() < 0.5 && grown.size.width > start.size.width,
+        "grown from {start:?} to the whole title ({full}): {grown:?}"
+    );
+    let texts = reveal_texts(vcx);
+    assert_eq!(texts.len(), 2, "head and connection: {texts:?}");
+    for r in texts {
+        assert!(r.visible && !r.truncated && !r.clipped, "{r:?}");
+    }
+    assert_eq!(tab_bounds(vcx, &tabs), laid, "no tab moved");
+    assert_eq!(
+        vcx.debug_bounds("tab-close-2"),
+        Some(close),
+        "the close button did not move"
+    );
+}
+
+/// R-DF-2: a tab drawn whole reveals nothing; the active tab never does.
+#[gpui::test]
+fn a_whole_title_reveals_nothing(cx: &mut TestAppContext) {
+    let tabs = demo_tabs();
+    let vcx = draw_strip_at(cx, 2600.0, tabs.clone(), 0);
+    for selector in ["tab-2", "tab-1"] {
+        hover(vcx, selector);
+        advance(vcx, DWELL + GROW);
+        assert!(vcx.debug_bounds("tab-reveal").is_none(), "{selector}");
+    }
+}
+
+/// R-DF-2: with a reveal showing, the next shortened tab reveals at once; leaving the strip
+/// hides it; a cold strip waits for the dwell again.
+#[gpui::test]
+fn moving_along_the_strip_reveals_at_once_and_leaving_hides(cx: &mut TestAppContext) {
+    let tabs = demo_tabs();
+    let vcx = draw_strip_at(cx, 1376.0, tabs.clone(), 0);
+    hover(vcx, "tab-3");
+    advance(vcx, DWELL);
+    let first = vcx.debug_bounds("tab-reveal").expect("revealed");
+    let three = vcx.debug_bounds("tab-3").unwrap();
+    assert!((first.left() - three.left()).abs() < px(0.5));
+    hover(vcx, "tab-4");
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let next = vcx.debug_bounds("tab-reveal").expect("at once, no dwell");
+    let four = vcx.debug_bounds("tab-4").unwrap();
+    assert!(
+        (next.left() - four.left()).abs() < px(0.5),
+        "{next:?} {four:?}"
+    );
+    vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
+    advance(vcx, DWELL);
+    assert!(
+        vcx.debug_bounds("tab-reveal").is_none(),
+        "gone on mouse-out"
+    );
+    hover(vcx, "tab-5");
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("tab-reveal").is_none(),
+        "cold: the dwell again"
+    );
+    advance(vcx, DWELL);
+    assert!(vcx.debug_bounds("tab-reveal").is_some());
+}
+
+/// R-DF-2: a reveal that would leave the window grows leftwards from the tab's right edge.
+#[gpui::test]
+fn a_reveal_at_the_windows_edge_flips_left(cx: &mut TestAppContext) {
+    let tabs = demo_tabs();
+    let vcx = draw_strip_at(cx, 800.0, tabs.clone(), 0);
+    vcx.simulate_resize(gpui::size(px(800.0), px(400.0)));
+    vcx.run_until_parked();
+    // The last tab: collapsed at the strip's right end.
+    hover(vcx, "tab-8");
+    advance(vcx, DWELL + GROW);
+    let last = vcx.debug_bounds("tab-8").unwrap();
+    let layer = vcx.debug_bounds("tab-reveal").expect("revealed");
+    assert!(
+        (layer.right() - last.right()).abs() < px(0.5),
+        "anchored to the tab's right edge: {layer:?} {last:?}"
+    );
+    assert!(
+        layer.right() <= px(800.5) && layer.left() >= px(-0.5),
+        "{layer:?}"
+    );
+    assert!(layer.size.width > last.size.width * 2.0, "{layer:?}");
+}
+
+/// R-DF-2: under reduced motion the reveal appears at its full width, without growing.
+#[gpui::test]
+fn reduced_motion_reveals_at_once_at_full_width(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let tabs = demo_tabs();
+    let vcx = draw_strip_at(cx, 1800.0, tabs.clone(), 0);
+    hover(vcx, "tab-2");
+    advance(vcx, DWELL);
+    let layer = vcx.debug_bounds("tab-reveal").expect("revealed");
+    let full =
+        vcx.update(|window, cx| hacivat_ui::panes::planned_tab_width(&tabs[1], false, window, cx));
+    assert!(
+        (f32::from(layer.size.width) - full).abs() < 0.5,
+        "{layer:?} {full}"
+    );
+}
+
+/// R-DF-2: a click on the reveal activates the tab under it (and ends the reveal); the close
+/// button is never under a reveal; a key ends it (R-T22-2: focus is never obscured).
+#[gpui::test]
+fn the_reveal_clicks_through_to_its_tab_and_keys_end_it(cx: &mut TestAppContext) {
+    let log = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let sink = log.clone();
+    let specs = demo_tabs();
+    cx.update(|cx| {
+        cx.set_global(TextRegistry {
+            enabled: true,
+            frame: Vec::new(),
+        })
+    });
+    let vcx = host(cx, move |_, _| {
+        let (a, c) = (sink.clone(), sink.clone());
+        div()
+            .w(px(1800.0))
+            .flex()
+            .flex_row()
+            .child(
+                TabStrip::new(PaneId(0), specs.clone())
+                    .active(0)
+                    .on_activate(move |_, tab, _, _| {
+                        a.borrow_mut().push(format!("activate {}", tab.0))
+                    })
+                    .on_close(move |_, tab, _, _| c.borrow_mut().push(format!("close {}", tab.0))),
+            )
+            .into_any_element()
+    });
+    vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    hover(vcx, "tab-2");
+    advance(vcx, DWELL + GROW);
+    assert!(vcx.debug_bounds("tab-reveal").is_some(), "revealed");
+    let two = vcx.debug_bounds("tab-2").unwrap();
+    vcx.simulate_click(
+        point(two.left() + px(20.0), two.center().y),
+        gpui::Modifiers::none(),
+    );
+    assert_eq!(*log.borrow(), vec!["activate 2".to_string()]);
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("tab-reveal").is_none(), "a press ends it");
+    // The pointer moves on: revealed after the dwell; onto the close button: gone, and the
+    // close button closes.
+    hover(vcx, "tab-3");
+    advance(vcx, DWELL);
+    assert!(vcx.debug_bounds("tab-reveal").is_some());
+    let close = vcx.debug_bounds("tab-close-3").expect("hovered");
+    vcx.simulate_mouse_move(close.center(), None, gpui::Modifiers::none());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("tab-reveal").is_none(),
+        "the close button shows"
+    );
+    vcx.simulate_click(close.center(), gpui::Modifiers::none());
+    assert_eq!(log.borrow().last().map(String::as_str), Some("close 3"));
+    // A key ends a reveal.
+    hover(vcx, "tab-4");
+    advance(vcx, DWELL);
+    assert!(vcx.debug_bounds("tab-reveal").is_some());
+    vcx.simulate_keystrokes("a");
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("tab-reveal").is_none(), "a key ends it");
+}

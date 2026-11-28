@@ -13,10 +13,10 @@ use std::rc::Rc;
 use hacivat_ui_core::fonts::{font_for, small_caps_glyphs, small_caps_tracking_px};
 use hacivat_ui_core::gpui_surface::{
     AnyElement, AnyView, App, AppContext as _, Bounds, ContentMask, Context, Div, Element,
-    ElementId, FontStyle, Global, GlobalElementId, Hsla, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, ParentElement, Pixels, Point, Render, ShapedLine, SharedString,
-    StatefulInteractiveElement as _, Style, Styled, TextAlign, TextRun, UnderlineStyle, Window,
-    canvas, div, point, px, relative,
+    ElementId, FluentBuilder as _, FontStyle, Global, GlobalElementId, Hsla, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Point, Render, ShapedLine,
+    SharedString, StatefulInteractiveElement as _, Style, Styled, TextAlign, TextRun,
+    UnderlineStyle, Window, canvas, div, point, px, relative,
 };
 use hacivat_ui_core::theme::{Caps, Theme, TypeStyle, popover_surface};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -366,6 +366,8 @@ pub struct Label {
     location: &'static Location<'static>,
     // ## m2b-t22-live
     italic: bool,
+    // ## m4b-demofix-2 (F12, R-DF-2)
+    tooltip: bool,
 }
 
 impl Label {
@@ -387,6 +389,7 @@ impl Label {
             highlight_color: None,
             location: Location::caller(),
             italic: false,
+            tooltip: true,
         }
     }
 
@@ -413,6 +416,14 @@ impl Label {
 
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    // ## m4b-demofix-2 (F12, R-DF-2)
+    /// Whether a truncating label shows its full text as a tooltip (on by default). Off where
+    /// the full text is revealed another way (a shortened tab's hover reveal).
+    pub fn full_text_tooltip(mut self, tooltip: bool) -> Self {
+        self.tooltip = tooltip;
         self
     }
 
@@ -467,10 +478,13 @@ impl IntoElement for Label {
             source: self.source,
             shown: truncated.clone(),
         };
+        let with_tooltip = self.tooltip;
         InteractiveElement::id(div(), id)
             .flex()
             .min_w(px(0.0))
-            .tooltip(move |_, cx| AnyView::from(cx.new(|_| tooltip.clone())))
+            .when(with_tooltip, |el| {
+                el.tooltip(move |_, cx| AnyView::from(cx.new(|_| tooltip.clone())))
+            })
             .child(LabelElement {
                 label: self,
                 truncated: Some(truncated),
