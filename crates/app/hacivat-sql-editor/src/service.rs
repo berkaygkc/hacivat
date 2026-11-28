@@ -82,6 +82,10 @@ pub(crate) struct DocShared {
     // ## m3b-t24-exec-ui (named exception: CHOOSE-06)
     /// The console's run policy ("Customize…"): the preview asks Run's question under it.
     policy: Cell<RunPolicy>,
+    // ## m4b-demofix-3 fix round 1 (I2)
+    /// Bumped by every change of the SQL context, the remembered kind or the run policy
+    /// (`LanguageService::preview_epoch`).
+    epoch: Cell<u64>,
 }
 
 struct StatementsCache {
@@ -106,6 +110,7 @@ impl DocShared {
             selection: RefCell::new(None),
             asked: RefCell::new(None),
             policy: Cell::new(RunPolicy::default()),
+            epoch: Cell::new(0),
         }
     }
 
@@ -316,6 +321,8 @@ impl SqlLanguageService {
         e.ctx = ctx;
         e.flavor = flavor;
         e.shared.sql_set.set(true);
+        // ## m4b-demofix-3 fix round 1 (I2)
+        e.shared.epoch.set(e.shared.epoch.get() + 1);
         let generation = e.shared.generation.get() + 1;
         e.shared.generation.set(generation);
         *e.shared.statements.borrow_mut() = None;
@@ -339,10 +346,12 @@ impl SqlLanguageService {
         }
         let mut docs = self.docs.borrow_mut();
         let e = docs.entry(doc).or_insert_with(DocEntry::new);
-        if e.shared.remembered.replace(kind) != kind
-            && let Some(notify) = e.shared.notifier()
-        {
-            cx.defer(move |cx| notify(cx));
+        if e.shared.remembered.replace(kind) != kind {
+            // ## m4b-demofix-3 fix round 1 (I2)
+            e.shared.epoch.set(e.shared.epoch.get() + 1);
+            if let Some(notify) = e.shared.notifier() {
+                cx.defer(move |cx| notify(cx));
+            }
         }
     }
 
@@ -356,10 +365,12 @@ impl SqlLanguageService {
         }
         let mut docs = self.docs.borrow_mut();
         let e = docs.entry(doc).or_insert_with(DocEntry::new);
-        if e.shared.policy.replace(policy) != policy
-            && let Some(notify) = e.shared.notifier()
-        {
-            cx.defer(move |cx| notify(cx));
+        if e.shared.policy.replace(policy) != policy {
+            // ## m4b-demofix-3 fix round 1 (I2)
+            e.shared.epoch.set(e.shared.epoch.get() + 1);
+            if let Some(notify) = e.shared.notifier() {
+                cx.defer(move |cx| notify(cx));
+            }
         }
     }
 
@@ -618,6 +629,14 @@ impl LanguageService for SqlLanguageService {
             Some(e) => crate::folds::at(&e.shared, version),
             None => Arc::from([]),
         }
+    }
+
+    // ## m4b-demofix-3 fix round 1 (I2)
+    fn preview_epoch(&self, doc: DocId) -> u64 {
+        self.docs
+            .borrow()
+            .get(&doc)
+            .map_or(0, |e| e.shared.epoch.get())
     }
 
     fn decoration_sources(&self, doc: DocId) -> SmallVec<[Rc<dyn DecorationSource>; 2]> {

@@ -411,20 +411,35 @@ fn table_follows_text(grid: &Entity<GridView>, cx: &mut App) {
 }
 
 // ## m4b-demofix-3 (F15)
-/// The Transposed view's focus moves to the table's focus (as the transposed grid shows it);
-/// nothing without a table focus or when it is already there.
+/// The Transposed view's focus moves to the table's focus (as the transposed grid shows it):
+/// its row in its column, or in the first column shown when that column is hidden.
+/// ## m4b-demofix-3 fix round 1 (I3): with no table focus, or a focus on a row the table does
+/// not show (a filter hides it), the Transposed view focuses nothing (as the text view selects
+/// no line), so it never opens on a record it was left on, and leaving it hands the table
+/// nothing.
 fn transposed_follows_table(table: &Entity<GridView>, cx: &mut App) {
-    let Some(focus) = table.read(cx).selection().focus() else {
-        return;
-    };
-    let Some((grid, cell)) = tab_of(table.entity_id(), cx)
+    let Some((grid, source)) = tab_of(table.entity_id(), cx)
         .and_then(|t| t.transposed.as_ref())
-        .and_then(|t| Some((t.grid.clone(), t.source.transposed_cell(focus)?)))
+        .map(|t| (t.grid.clone(), t.source.clone()))
     else {
         return;
     };
-    if grid.read(cx).selection().focus() != Some(cell) {
-        grid.update(cx, |g, cx| g.focus_cell(cell, cx));
+    let cell = table.read(cx).selection().focus().and_then(|f| {
+        source.transposed_cell(f).or_else(|| {
+            let first = *source.table_cols().first()?;
+            source.transposed_cell(ModelCell {
+                row: f.row,
+                col: first,
+            })
+        })
+    });
+    match cell {
+        Some(cell) => {
+            if grid.read(cx).selection().focus() != Some(cell) {
+                grid.update(cx, |g, cx| g.focus_cell(cell, cx));
+            }
+        }
+        None => grid.update(cx, |g, cx| g.clear_selection(cx)),
     }
 }
 
@@ -610,12 +625,17 @@ fn ensure_transposed(
     if let Some((_, grid)) = current {
         // ## m3c-t38 fix round 1 (m3): the record it was on (a table cell), wherever the new
         // order puts it.
-        let kept = transposed_focus(table, cx).and_then(|c| source.transposed_cell(c));
+        // ## m4b-demofix-3 fix round 1 (I3): a record the new rows do not show leaves no focus,
+        // never the old cell (another record under the new rows). A focus on no record (the
+        // name column) stays as it is.
+        let kept = transposed_focus(table, cx).map(|c| source.transposed_cell(c));
         grid.update(cx, |g, cx| {
             g.set_source(dyn_source, false, cx);
             g.set_frozen(1, cx);
-            if let Some(cell) = kept {
-                g.focus_cell(cell, cx);
+            match kept {
+                Some(Some(cell)) => g.focus_cell(cell, cx),
+                Some(None) => g.clear_selection(cx),
+                None => {}
             }
         });
         if let Some(t) = cx
@@ -1283,6 +1303,13 @@ impl TextView {
         let input = text_input(grid, adapter, cx);
         let rows = input.rows.len() as u64;
         self.key = Some(key);
+        // ## m4b-demofix-3 fix round 1 (M4): a rebuild while the text is shown (a re-sort, a
+        // column shown or hidden) keeps the selected line's row selected.
+        if self.follow.is_none()
+            && let Some(row) = self.selected_row(cx)
+        {
+            self.follow = Some(Some(row));
+        }
         if rows > TEXT_ASK_ROWS && !asked {
             self.job = None;
             self.state = TextState::Asking {

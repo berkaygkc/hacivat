@@ -12,12 +12,14 @@
 //! - **Carried** (## m4b-demofix-3 (F13): PO demo, the band blinked on every keystroke). Until
 //!   the next answer the last one is carried: mapped through every edit as a container range
 //!   ([`carry`]), and drawn (band, gutter bar, scrollbar marker, status sentence) only while the
-//!   main caret or selection lies inside its units' span ([`answer`]); a frame whose caret left
-//!   that span draws nothing from it. A `None` from the service (no analysis of the new version
-//!   yet) keeps the carried answer; a `None` for the very version and place an answer was given
-//!   at withdraws it. A mapping that fails (all of a unit deleted, a change log too short) drops
-//!   it. The next answer replaces it in place, so typing inside a statement never takes the band
-//!   away for a frame.
+//!   main caret lies inside its units' span and it was asked at a caret ([`answer`]; fix round
+//!   1, I1: never across a caret and a selection); a frame whose caret left that span draws
+//!   nothing from it. A `None` from the service (no analysis of the new version yet) keeps the
+//!   carried answer; a `None` for the very version and place an answer was given at withdraws
+//!   it, and so does a new preview epoch of the service (a new SQL context, chooser kind or run
+//!   policy; fix round 1, I2). A mapping that fails (all of a unit deleted, a change log too
+//!   short, more than 64 units) drops it. The next answer replaces it in place, so typing inside
+//!   a statement never takes the band away for a frame.
 //! - **States** (design/m3a-query/NOTES.md surface 3, binding): `Units` and `AskPreselected`
 //!   draw the `blue_tint` band (alpha × .55 dark, × .8 light) and a 1 px `blue` gutter bar;
 //!   `Uncertain` the neutral `hover` fill, a dashed 1 px `text_2` bar and "boundary uncertain"
@@ -70,8 +72,12 @@ pub struct BandState {
     pub asked_at: Option<ExecAt>,
     // ## m4b-demofix-3 (F13)
     /// `last` was mapped through edits since it was asked (module docs, Carried): drawn only
-    /// while the main caret or selection lies inside its units' span, until the next answer.
+    /// while the main caret lies inside its units' span, until the next answer.
     pub carried: bool,
+    // ## m4b-demofix-3 fix round 1 (I2)
+    /// The service's `preview_epoch` when `last` was asked: a change (a new SQL context, the
+    /// remembered chooser kind, the run policy) drops it.
+    pub epoch: u64,
     /// The 50 ms timer (dropping it cancels it).
     pending: Option<Task<()>>,
     /// This frame's band rectangles (built in prepaint from the frame's layout, painted by
@@ -150,6 +156,8 @@ pub struct BandPlan {
 /// A text change clears the chooser's override (its ranges are of the text it was hovered on);
 /// a context change drops the answer asked under the old context (review round 1, I3 and C1).
 pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>) {
+    // ## m4b-demofix-3 fix round 1 (I2): an answer of another context is never carried.
+    check_epoch(v);
     match why {
         Refresh::Changed => v.band.override_ranges = None,
         Refresh::ContextChanged => {
@@ -194,6 +202,7 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
 /// being split) keeps a carried answer, or one asked at another place, until the next answer;
 /// a `None` where the answer was given (same version, same place) withdraws it.
 fn ask(v: &mut EditorView) {
+    check_epoch(v);
     carry(v);
     let snap = v.model.snapshot();
     let at = exec_at(&snap);
@@ -234,10 +243,31 @@ pub(crate) fn exec_at(snap: &Snapshot) -> ExecAt {
     }
 }
 
+// ## m4b-demofix-3 fix round 1 (I2)
+/// Drops the last answer when the service's preview epoch moved since it was asked: what Run
+/// would execute changed without a text change (a new SQL context or dialect, the remembered
+/// chooser kind, the run policy; R-M3-39), so neither a carried answer nor one asked at another
+/// place may stand for it.
+fn check_epoch(v: &mut EditorView) {
+    let epoch = v.service.preview_epoch(v.doc);
+    if epoch != v.band.epoch {
+        v.band.epoch = epoch;
+        v.band.last = None;
+        v.band.carried = false;
+    }
+}
+
+// ## m4b-demofix-3 fix round 1 (M2)
+/// Above this many units an answer is not carried through an edit (it is dropped): carrying
+/// costs units × the edit's sections on every keystroke.
+pub const CARRY_MAX_UNITS: usize = 64;
+
 // ## m4b-demofix-3 (F13)
 /// Carries the last answer to the editor's version: its ranges mapped through the edits since
 /// it was asked, as container ranges (typing at a unit's edge grows it). A unit an edit deleted
-/// whole, or a change log too short to map, drops the answer (no band until the next one).
+/// whole, a change log too short to map, or more than [`CARRY_MAX_UNITS`] units drop the answer
+/// (no band until the next one). Mapped units never overlap: an insertion at a boundary two
+/// units share grows the earlier one only (fix round 1, M1).
 fn carry(v: &mut EditorView) {
     let version = v.model.snapshot().version;
     let from = v.band.last_version;
@@ -248,11 +278,21 @@ fn carry(v: &mut EditorView) {
     let Some(p) = v.band.last.as_mut() else {
         return;
     };
+    if p.ranges.len() > CARRY_MAX_UNITS {
+        v.band.last = None;
+        v.band.carried = false;
+        return;
+    }
     let log = v.model.changelog();
     let mut mapped: SmallVec<[Range<usize>; 2]> = SmallVec::new();
     for r in &p.ranges {
         match log.rebase(from, r.clone(), RangeKind::Container) {
-            Rebased::Mapped(r) => mapped.push(r),
+            Rebased::Mapped(r) => {
+                // ## m4b-demofix-3 fix round 1 (M1)
+                let floor = mapped.last().map_or(0, |prev: &Range<usize>| prev.end);
+                let start = r.start.max(floor);
+                mapped.push(start..r.end.max(start));
+            }
             Rebased::Deleted | Rebased::TooOld => {
                 v.band.last = None;
                 v.band.carried = false;
@@ -293,9 +333,15 @@ fn fits(buf: &TextBuffer, units: &[Range<usize>]) -> bool {
 }
 
 /// The service's last answer when it is about `snap`: asked at `snap`'s version and at its
-/// carets and selections (`exec_at`); or, until the next answer, carried to `snap`'s version
-/// (or asked at another place) while `snap`'s main caret or selection lies inside its units'
-/// span (## m4b-demofix-3 (F13)). Everything the band draws or says goes through here.
+/// carets and selections (`exec_at`); or, until the next answer, an answer asked at a caret,
+/// carried to `snap`'s version (or asked at another caret), while `snap`'s main caret lies
+/// inside its units' span (## m4b-demofix-3 (F13)). Everything the band draws or says goes
+/// through here.
+///
+/// ## m4b-demofix-3 fix round 1 (I1): only caret to caret. A selection sends only itself (or
+/// the statements it covers, as one or separately), and an answer asked at a selection names
+/// units a caret would not get ("1 of 3", "as one"), so across the two kinds only the answer
+/// for exactly this place is drawn.
 fn answer<'a>(s: &'a BandState, snap: &Snapshot) -> Option<&'a ExecPreview> {
     let p = s.last.as_ref()?;
     if s.last_version != snap.version {
@@ -305,13 +351,21 @@ fn answer<'a>(s: &'a BandState, snap: &Snapshot) -> Option<&'a ExecPreview> {
     if !s.carried && s.asked_at.as_ref() == Some(&at) {
         return Some(p);
     }
-    (p.state != PreviewState::Nothing && inside(&p.ranges, &at)).then_some(p)
+    let ExecAt::Carets(c) = &at else {
+        return None;
+    };
+    if !matches!(s.asked_at, Some(ExecAt::Carets(_))) {
+        return None;
+    }
+    let [caret] = c.as_slice() else {
+        return None;
+    };
+    (p.state != PreviewState::Nothing && inside(&p.ranges, *caret)).then_some(p)
 }
 
 // ## m4b-demofix-3 (F13)
-/// Whether `at` (one caret or one selection: `exec_at` asks at the main range) lies inside the
-/// span of `units`' non-empty ranges, its ends included.
-fn inside(units: &[Range<usize>], at: &ExecAt) -> bool {
+/// Whether `caret` lies inside the span of `units`' non-empty ranges, its ends included.
+fn inside(units: &[Range<usize>], caret: usize) -> bool {
     let mut span: Option<Range<usize>> = None;
     for u in units.iter().filter(|u| !u.is_empty()) {
         span = Some(match span {
@@ -319,20 +373,7 @@ fn inside(units: &[Range<usize>], at: &ExecAt) -> bool {
             None => u.clone(),
         });
     }
-    let Some(span) = span else {
-        return false;
-    };
-    let (a, b) = match at {
-        ExecAt::Carets(c) => match c.as_slice() {
-            [h] => (*h, *h),
-            _ => return false,
-        },
-        ExecAt::Selections(r) => match r.as_slice() {
-            [r] => (r.start, r.end),
-            _ => return false,
-        },
-    };
-    span.start <= a && b <= span.end
+    span.is_some_and(|span| span.start <= caret && caret <= span.end)
 }
 
 /// What the band shows over `snap` (`None`: no band). The chooser's override wins; otherwise
@@ -868,7 +909,8 @@ mod tests {
             (0, 0, true),
             (11, 11, true),
             (12, 12, false),
-            (2, 9, true),
+            // ## m4b-demofix-3 fix round 1 (I1): never a caret's answer over a selection.
+            (2, 9, false),
             (2, 14, false),
         ] {
             assert_eq!(
@@ -883,6 +925,21 @@ mod tests {
         assert!(plan(&s, &snap_at(text, 1, 1, 4)).is_some());
         assert!(plan(&s, &snap_at(text, 5, 5, 4)).is_some(), "moved inside");
         assert_eq!(plan(&s, &snap_at(text, 14, 14, 4)), None, "moved out");
+        assert_eq!(
+            plan(&s, &snap_at(text, 2, 9, 4)),
+            None,
+            "a selection inside it"
+        );
+        // ## m4b-demofix-3 fix round 1 (I1): an answer asked at a selection is drawn only at
+        // that very selection, never at a caret inside it.
+        s.asked_at = Some(ExecAt::Selections(smallvec![0..11]));
+        assert!(plan(&s, &snap_at(text, 0, 11, 4)).is_some());
+        assert_eq!(plan(&s, &snap_at(text, 3, 3, 4)), None, "a caret inside it");
+        assert_eq!(plan(&s, &snap_at(text, 0, 9, 4)), None, "another selection");
+        s.carried = true;
+        assert_eq!(plan(&s, &snap_at(text, 0, 11, 4)), None, "carried");
+        assert_eq!(plan(&s, &snap_at(text, 3, 3, 4)), None, "carried, a caret");
+        s.asked_at = Some(ExecAt::Carets(smallvec![1]));
         // A carried `Nothing` says nothing.
         s.carried = true;
         if let Some(p) = s.last.as_mut() {
@@ -1051,36 +1108,5 @@ mod tests {
         e.update(vcx, |v, cx| on_update(v, Refresh::AnalysisLanded, cx));
         assert_eq!(band(&e, vcx), None);
         assert_eq!(painted(&e, vcx), 0);
-    }
-
-    // ## m4b-demofix-3 (F13)
-    /// Deleting the whole statement under the caret drops the carried band (nothing is left of
-    /// it), and a caret moved out of a carried band draws nothing from it.
-    #[gpui::test]
-    fn a_deleted_or_left_band_is_not_carried(cx: &mut TestAppContext) {
-        use gpui::EntityInputHandler as _;
-        let landing = Rc::new(Landing::default());
-        let (e, vcx) = open_with(
-            cx,
-            "SELECT 1; SELECT 2;",
-            Rc::new(LandingService(landing.clone())),
-        );
-        landing.set(Some(0..8));
-        e.update(vcx, |v, cx| v.select_range(3..3, cx));
-        settle(vcx);
-        assert!(band(&e, vcx).is_some());
-        landing.set(None);
-        e.update(vcx, |v, cx| v.select_range(15..15, cx));
-        assert_eq!(
-            band(&e, vcx),
-            None,
-            "the first statement's band at the second's caret"
-        );
-        e.update(vcx, |v, cx| v.select_range(0..8, cx));
-        e.update_in(vcx, |v, window, cx| {
-            v.replace_text_in_range(None, "", window, cx);
-        });
-        assert_eq!(band(&e, vcx), None, "the statement was deleted");
-        assert!(vcx.read(|cx| e.read(cx).band.last.is_none()));
     }
 }

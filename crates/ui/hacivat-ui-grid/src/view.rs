@@ -832,6 +832,19 @@ impl GridView {
         cx.notify();
     }
 
+    // ## m4b-demofix-3 fix round 1 (I3, named exception)
+    /// Selects nothing and drops the focus (the host hears [`GridEvent::FocusChanged`] with
+    /// `None`): a Transposed view whose table focus is not shown.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection.focus().is_none() && self.selection.is_empty() {
+            return;
+        }
+        self.selection.clear();
+        self.selection_dirty = true;
+        cx.emit(GridEvent::FocusChanged(None));
+        cx.notify();
+    }
+
     /// Goes to `target` (1-based **view** rows: a filter's rows count 1…n): the cell in its
     /// column (else the focus column, else the first visible one) takes the focus
     /// ([`focus_cell`](Self::focus_cell)). A hidden column is refused; past the fetched rows of
