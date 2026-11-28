@@ -270,7 +270,7 @@ fn history_recall_at_the_last_line(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui::test]
 fn the_palette_recalls_a_statement_into_the_console_it_opened_over(cx: &mut TestAppContext) {
-    let (vcx, id, profile, editor) = console(cx, Vec::new());
+    let (vcx, id, profile, _) = console(cx, Vec::new());
     wait_until(vcx, "the history store", |vcx| {
         vcx.cx.read(|cx| hacivat_app::history::store(cx).is_some())
     });
