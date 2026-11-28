@@ -1,9 +1,9 @@
 //! The editor commands as `ActionDef`s (Task 32): every `hacivat_ui_editor::commands()` entry,
 //! context `Editor`, enabled while an editor is focused, run on the `FocusedEditor`; the editor's
 //! focus handle registered with `register_focus_context` (by the console host, `view.rs`). The
-//! Edit menu shows the clipboard, find, line, folding and history recall ones (`menus::layout`;
-//! ## m4b-demofix-4 (F18)), and the palette lists them for the editor it was opened over
-//! ([`with_command_target`]).
+//! Edit menu shows the clipboard, find, comment, folding and history recall ones
+//! (`menus::layout`; ## m4b-demofix-4 (F18)), and the palette lists them for the editor it was
+//! opened over ([`with_command_target`]).
 //!
 //! Also here, because they serve the same commands:
 //! - the context menu's key hints (`ShortcutHints`, from the active keymap);

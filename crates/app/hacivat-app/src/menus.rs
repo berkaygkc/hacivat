@@ -79,9 +79,11 @@ fn layout() -> [(&'static str, Vec<MenuEntry>); 6] {
                 A("editor.paste"),
                 S,
                 A("editor.select_all"),
-                // ## m4b-demofix-4 (F18): the editor's own commands, in groups: find, lines,
-                // folding, history recall. Caret movement and selection stay keys and palette
-                // rows (a menu of them would only repeat the keyboard).
+                // ## m4b-demofix-4 (F18): the editor's own commands, in groups: find (the
+                // macOS Edit menu's four), comment, folding (Fold all and Unfold all have no
+                // chord), history recall (its chord may belong to the window manager). Caret
+                // moves, selections and the line edits stay keys and palette rows: on Windows
+                // and Linux this menu is one popup with every group, kept short.
                 S,
                 A("editor.find"),
                 A("editor.find_next"),
@@ -89,10 +91,6 @@ fn layout() -> [(&'static str, Vec<MenuEntry>); 6] {
                 A("editor.use_selection_for_find"),
                 S,
                 A("editor.toggle_comment"),
-                A("editor.duplicate_line"),
-                A("editor.delete_line"),
-                A("editor.move_line_up"),
-                A("editor.move_line_down"),
                 S,
                 A("editor.fold"),
                 A("editor.unfold"),

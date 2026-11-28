@@ -255,6 +255,67 @@ fn history_recall_at_the_last_line(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     command(vcx, &editor, "editor.history_prev");
     assert_eq!(editor_text(vcx, id), "SELECT 1 FROM newest WHERE x");
+    // ## m4b-demofix-4 (F16): refused for the text, it says why in the status line.
+    assert_eq!(
+        said(vcx, &editor),
+        "History recall works in an empty console."
+    );
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F16, F18)
+/// PO demo F16: the recall chord may belong to the window manager (Magnet, Rectangle, GNOME),
+/// so the palette reaches the recall too: "Previous statement from history" is listed for the
+/// empty console the palette opened over, and recalls into it.
+#[cfg(unix)]
+#[gpui::test]
+fn the_palette_recalls_a_statement_into_the_console_it_opened_over(cx: &mut TestAppContext) {
+    let (vcx, id, profile, editor) = console(cx, Vec::new());
+    wait_until(vcx, "the history store", |vcx| {
+        vcx.cx.read(|cx| hacivat_app::history::store(cx).is_some())
+    });
+    let store = vcx
+        .cx
+        .read(hacivat_app::history::store)
+        .expect("the history store");
+    store
+        .sink()
+        .try_send(Arc::new(record(profile, "SELECT 1 FROM newest", 1_000)))
+        .expect("room in the sink");
+    wait_until(vcx, "the record in the store", |_| {
+        futures::executor::block_on(store.recall(profile, String::new(), 10))
+            .is_ok_and(|r| r.len() == 1)
+    });
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    vcx.simulate_input("statement from history");
+    vcx.run_until_parked();
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    let rows: Vec<String> = vcx.cx.read(|cx| {
+        palette
+            .read(cx)
+            .items()
+            .iter()
+            .map(|i| i.id.to_string())
+            .collect()
+    });
+    assert!(
+        rows.iter().any(|r| r == "editor.history_prev"),
+        "listed: {rows:?}"
+    );
+    in_window(vcx, |_, cx| {
+        palette.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::palette::PaletteEvent::Confirmed(
+                "editor.history_prev".into(),
+            ))
+        })
+    });
+    wait_until(vcx, "the recalled statement", |vcx| {
+        editor_text(vcx, id) == "SELECT 1 FROM newest"
+    });
     stop_core_runtime_test(cx);
 }
 
