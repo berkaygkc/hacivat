@@ -17,6 +17,8 @@ mod gen_fn_catalog;
 mod gen_pg_visitor;
 // ## m4-t01a-model: the system-catalog snapshots (exit-2 stubs but an empty `check`; Task 23).
 mod minicat;
+// ## m4b-demofix-4 (F19): the dev `.app` around a built binary.
+mod bundle_macos;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -56,6 +58,8 @@ fn main() -> ExitCode {
         Some("fetch-pg-regress") => fetch_pg_regress::run(),
         // ## m4-t01a-model
         Some("minicat") => minicat::run(),
+        // ## m4b-demofix-4 (F19)
+        Some("bundle-macos") => bundle_macos::run(),
         other => {
             eprintln!(
                 "unknown xtask command: {other:?}\navailable: bench-report, check-deps, check-update-key, docker, gen-sql, l10n, shot-diff, tokens, vf"
@@ -68,6 +72,8 @@ fn main() -> ExitCode {
             );
             // ## m4-t01a-model
             eprintln!("also available: minicat");
+            // ## m4b-demofix-4 (F19)
+            eprintln!("also available: bundle-macos");
             ExitCode::from(2)
         }
     }
