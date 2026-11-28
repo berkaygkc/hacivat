@@ -104,7 +104,7 @@ SELECT ad FROM demo_sehir ORDER BY ad COLLATE "tr-x-icu";
   noktasına göre karşılaştırılır.`
 - Veritabanının Türkçe sırası farklıdır: `Ankara, Bursa, Çorum, Iğdır, ılıca, İzmir, Ödemiş,
   Şanlıurfa, Uşak, Zonguldak`. Fark beklenen ve onaylı durumdur (M3c-06).
-- `nufus` azalan: `ılıca` (NULL) en sonda.
+- `nufus` azalan: `ılıca` (NULL) en başta. NULL'lar motorun yerinde durur: PostgreSQL artanda sonda, azalanda başta, `ORDER BY nufus DESC` gibi (PO kararı 2026-11-28, F14).
 - Başlığa düz tıklamak sütunu seçer, sıralamaz.
 - Kopyalanan üç değer **ekrandaki sırayla** gelir.
 
@@ -231,7 +231,7 @@ INSERT INTO demo_buyuk VALUES (1, repeat('ab', 1000000)) RETURNING v;
 ## 6. Geçmiş: arama ve geri çağırma (E1)
 
 **Yap:** ⌘⇧H, arama alanına `izmir` yazın; bir satırı seçip **Insert** / **Ekle**. Sonra
-düzenleyicide boş bir satırda ⌃⌥↑ üç kez, ⌃⌥↓ bir kez.
+düzenleyiciyi tamamen boşaltın (⌘A, ⌫; geri çağırma yalnızca boş düzenleyicide çalışır) ve ⌃⌥↑ üç kez, ⌃⌥↓ bir kez.
 
 **İyi görünüm:**
 - `izmir` → `İzmir` geçen ifadeler bulunur (Türkçe katlama).
@@ -251,12 +251,12 @@ Satır numarasına sağ tıklayın → **Show as record** / **Kayıt olarak gös
 tık → **Raw display** / **Ham görünüm**. Klavyeyle: bir hücreye gidip ⇧F10.
 
 **İyi görünüm:**
-- Hücre menüsü: `Copy`, `Copy with headers`, `Copy rows`, `Copy column name`, `Open value viewer`,
-  `Sort ascending`, `Sort descending`, `Freeze up to here`, `Hide column`, `Fit width`,
-  `Raw display`, `Go to row…`, `Show as record` (TR: `Kopyala`, `Başlıklarla kopyala`,
-  `Satırları kopyala`, `Sütun adını kopyala`, `Değer görüntüleyiciyi aç`, `Artan sırala`,
-  `Azalan sırala`, `Buraya kadar dondur`, `Sütunu gizle`, `Genişliği sığdır`, `Ham görünüm`,
-  `Satıra git…`, `Kayıt olarak göster`).
+- Üç ayrı menü vardır (NOTES yüzey 23):
+  - **hücre:** `Copy` · `Copy with headers` | `Open value viewer` · `Raw display` (bu sütun) |
+    `Sort ascending` · `Sort descending` · `Clear sort` | `Go to row…`;
+  - **başlık:** sıralama satırları | `Freeze up to here` · `Hide column` · `Show all columns` ·
+    `Fit width` | `Raw display` · `Copy column name`;
+  - **satır numarası:** `Copy rows` · `Copy with headers` | `Show as record` · `Go to row…`.
 - Kullanılamayan satırlar gri ve nedenli: örneğin sıralı değilken `Clear sort` → `Not sorted` /
   `Sıralı değil`; gizli sütun yokken `Show all columns` → `None hidden` / `Gizli sütun yok`.
 - Ham görünüm: `5,800,000` → `5800000` yalnız o sütunda.
@@ -539,23 +539,23 @@ Ayrıca: kenar ▶ ve katlama düğmeleri ile değer görüntüleyici/kayıt pan
 
 | Adım | Geçti / Kaldı | Not |
 |---|---|---|
-| 1 Sıralama, ipucu, kopya | | |
-| 2 Izgarada bul, süz | | |
-| 3 Satıra git | | |
-| 4 Görünümler, kayıt | | |
-| 5 Değer görüntüleyici, Re-run, ret | | |
-| 6 Geçmiş, geri çağırma | | |
-| 7 Bağlam menüsü | | |
-| 8 Donmuş sütunlar, çoklu seçim | | |
-| 9 MySQL ve SQLite | | |
-| 10 Çoklu imleç | | |
-| 11 IME listesi | | |
-| 12 Katlama | | |
-| 13 Bul, satır komutları, ▶ | | |
-| 14 Güven sinyalleri 120 px TR | | |
-| 15 EN ↔ TR | | |
-| 16 B1/B3 ölçümleri | | (m3c.md bölüm 6) |
-| 17 VoiceOver (isteğe bağlı) | | |
+| 1 Sıralama, ipucu, kopya | Geçti (2026-11-28) | F13 vurgu titremesi (demofix-3); F14 NULL sırası: PO motor sırasını seçti, beklenti düzeltildi |
+| 2 Izgarada bul, süz | Geçti | |
+| 3 Satıra git | Geçti | |
+| 4 Görünümler, kayıt | Geçti | F15 Record satırı takılı kalıyor (demofix-3) |
+| 5 Değer görüntüleyici, Re-run, ret | Geçti | |
+| 6 Geçmiş, geri çağırma | Geçti | F16 ⌃⌥↑/↓ Magnet ile çakışıyor, boş olmayan düzenleyicide sessiz (demofix-4); belge düzeltildi |
+| 7 Bağlam menüsü | Geçti | belgede üç menü birleştirilmişti; düzeltildi |
+| 8 Donmuş sütunlar, çoklu seçim | Geçti | |
+| 9 MySQL ve SQLite | Geçti | F17 SQLite yolunda `~` açılmıyor (demofix-4) |
+| 10 Çoklu imleç | Geçti | |
+| 11 IME listesi | Atlandı | PO kararı R-PO-IME-1: elle IME listesi kapı şartı değil; CI izleri sürüyor |
+| 12 Katlama | Geçti (kenar oku) | F18 düzenleyici komutları palette ve Edit menüsünde yok (demofix-4) |
+| 13 Bul, satır komutları, ▶ | Geçti | |
+| 14 Güven sinyalleri 120 px TR | Beklemede | F21 bölme ayırıcısı sürüklenmiyor, F22 bölme 120 px altına iniyor; düzeltmeden sonra |
+| 15 EN ↔ TR | Geçti | F19 menü çubuğu, F20 koyu modda ince yazı (demofix-4 araştırma) |
+| 16 B1/B3 ölçümleri | Beklemede | (m3c.md bölüm 6); sakin makinede T44/G1/E12 ile birlikte |
+| 17 VoiceOver (isteğe bağlı) | Sonra | |
 
 Bittiğinde: demo tablolarını isterseniz dev profilinden silin
 (`DROP TABLE demo_sehir; DROP TABLE demo_buyuk;`; MySQL ve SQLite'ta da `DROP TABLE demo_sehir;`).
