@@ -1568,7 +1568,10 @@ pub fn sqlite_identity(path: &std::path::Path) -> Option<SqliteFile> {
 /// The database file of a SQLite profile.
 pub(crate) fn sqlite_path(p: &hacivat_session::profile::Profile) -> Option<std::path::PathBuf> {
     match &p.endpoint {
-        hacivat_session::profile::ProfileEndpoint::File { path, .. } => Some(path.clone()),
+        hacivat_session::profile::ProfileEndpoint::File { path, .. } => {
+            // ## m4b-demofix-4 (F17): the file the session opened, `~` expanded.
+            Some(hacivat_session::pipeline::sqlite_open_path(path))
+        }
         _ => None,
     }
 }

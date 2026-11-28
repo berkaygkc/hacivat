@@ -988,6 +988,58 @@ fn creating_a_file_opened_read_only_is_an_issue(cx: &mut TestAppContext) {
     assert!(profile_names(vcx).is_empty());
 }
 
+// ## m4b-demofix-4 (F17)
+/// PO demo F17: `~/…` in the File field is the home folder's file (the same expansion as the
+/// SSH key field); a refused path says why under the field.
+#[gpui::test]
+fn a_sqlite_file_under_tilde_is_accepted_and_a_refused_one_says_why(cx: &mut TestAppContext) {
+    let vcx = open_new(cx, "en");
+    choose_engine(vcx, DbmsKind::Sqlite);
+    type_into(vcx, "name", "demo");
+    click_selector(vcx, "checkbox-conn-sqlite-create");
+    let refusals = [
+        (
+            "db/hv-demo.sqlite",
+            "Enter the full path to the file, or start it with ~/ for your home folder.",
+        ),
+        (
+            "~someone/hv-demo.sqlite",
+            "Hacivat only reads ~/ as your own home folder. Write the full path instead.",
+        ),
+        (
+            "file:~/hv-demo.sqlite",
+            "Enter the file's path here, not a file: URL. A URL goes in the URL field.",
+        ),
+        (
+            "//server/share/hv-demo.sqlite",
+            "Hacivat won't open a file on a network share. Choose a file on this computer.",
+        ),
+    ];
+    for (typed, why) in refusals {
+        set_field(vcx, "file", typed);
+        keys(vcx, &primary("s"));
+        wait(vcx);
+        assert_eq!(issue_under(vcx, "file").as_deref(), Some(why), "{typed}");
+        assert!(profile_names(vcx).is_empty(), "{typed}");
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    set_field(vcx, "file", &dir.path().to_string_lossy());
+    keys(vcx, &primary("s"));
+    wait(vcx);
+    assert_eq!(
+        issue_under(vcx, "file").as_deref(),
+        Some("This is a folder. Choose a database file.")
+    );
+    // `~/…` (a file to create in the home folder; nothing is created by saving).
+    if std::env::home_dir().is_some() {
+        set_field(vcx, "file", "~/hv-demofix4-never-created.sqlite");
+        keys(vcx, &primary("s"));
+        wait(vcx);
+        assert_eq!(issue_under(vcx, "file"), None);
+        assert_eq!(profile_names(vcx), ["demo"]);
+    }
+}
+
 // ## m2b-t19-tls: the key passphrase field shows with the client certificate (B25).
 #[gpui::test]
 fn client_certificate_has_a_passphrase_field_and_a_pasted_one_is_kept(cx: &mut TestAppContext) {

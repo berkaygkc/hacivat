@@ -688,6 +688,31 @@ fn issue_text(cx: &App, issue: &ValidationIssue) -> SharedString {
     tr(cx, msg, NoArgs)
 }
 
+// ## m4b-demofix-4 (F17)
+/// The sentence of a refused SQLite file under the File field: why, when the path tells (a
+/// `file:` URL, a share, `~name`, a relative path, a folder), else the general one (a file
+/// outside the approved roots of an imported profile, a device, `~` without a home folder).
+/// The folder check reads the file system only while this issue shows, and only for a local
+/// path the text rules let through.
+fn file_refused_text(cx: &App, p: &Profile) -> SharedString {
+    use hacivat_session::pipeline::{SqlitePathRefusal as Why, sqlite_open_path};
+    let ProfileEndpoint::File { path, .. } = &p.endpoint else {
+        return tr(cx, ids::hv::CONN_ISSUE_PATH_REFUSED, NoArgs);
+    };
+    let msg = match hacivat_session::pipeline::sqlite_path_refusal(path) {
+        Some(Why::FileUri) => ids::hv::CONN_ISSUE_PATH_FILE_URI,
+        Some(Why::Network) => ids::hv::CONN_ISSUE_PATH_NETWORK,
+        Some(Why::OtherUsersHome) => ids::hv::CONN_ISSUE_PATH_OTHER_HOME,
+        Some(Why::Relative) => ids::hv::CONN_ISSUE_PATH_RELATIVE,
+        Some(Why::NoHome) => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        None if std::fs::metadata(sqlite_open_path(path)).is_ok_and(|m| m.is_dir()) => {
+            ids::hv::CONN_ISSUE_PATH_FOLDER
+        }
+        None => ids::hv::CONN_ISSUE_PATH_REFUSED,
+    };
+    tr(cx, msg, NoArgs)
+}
+
 // ## m4-t20-scope (fix round 1, M-3; named lines): one place maps a save problem to its
 // sentence (the form's top notice, and tests).
 /// The sentence of save problem `problem`.
@@ -1069,7 +1094,12 @@ impl ConnectionDialog {
                         )
                         .child(
                             Label::new(
-                                issue_text(cx, issue),
+                                // ## m4b-demofix-4 (F17): a refused SQLite file says why.
+                                if field == Field::File && issue.code == IssueCode::PathRefused {
+                                    file_refused_text(cx, &self.draft.profile)
+                                } else {
+                                    issue_text(cx, issue)
+                                },
                                 TextSource::Fluent,
                                 t.type_ramp.caption,
                                 c.text.to_hsla(),

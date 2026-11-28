@@ -551,19 +551,89 @@ fn sqlite_path_issue(path: &Path, create_if_missing: bool) -> Option<IssueCode> 
     if text.is_empty() {
         return Some(IssueCode::FileMissing);
     }
-    let file_uri = text
-        .as_bytes()
-        .get(..5)
-        .is_some_and(|head| head.eq_ignore_ascii_case(b"file:"));
-    if file_uri || network_path(path) || !path.is_absolute() {
+    if sqlite_path_refusal(path).is_some() {
         return Some(IssueCode::PathRefused);
     }
-    match std::fs::metadata(path) {
+    // ## m4b-demofix-4 (F17): the file checked is the one the connect opens, `~` expanded.
+    let path = sqlite_open_path(path);
+    match std::fs::metadata(&path) {
         Ok(meta) if meta.is_file() => None,
         Ok(_) => Some(IssueCode::PathRefused),
         Err(_) if create_if_missing => None,
         Err(_) => Some(IssueCode::FileMissing),
     }
+}
+
+// ## m4b-demofix-4 (F17)
+/// Why a SQLite file path is refused, as far as its text tells (PO demo F17: the form said only
+/// "won't open this path").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SqlitePathRefusal {
+    /// A `file:` URL: SQLite would read its query (`?vfs=`, `?mode=`); a URL goes in the
+    /// dialog's URL field, which reads it.
+    FileUri,
+    /// A share or a device (`\\host\share`, `//host/share`, `\\?\UNC\…`, `\\.\…`), as typed or
+    /// once `~` is expanded (a home folder on a share).
+    Network,
+    /// `~name/…`: only `~` and `~/…` (the user's own home folder) are expanded, as for the SSH
+    /// key files (`ssh::config::expand_path` refuses `~user` too).
+    OtherUsersHome,
+    /// `~` with no home folder to expand it to.
+    NoHome,
+    /// A relative path: it would name a file under whatever folder the app was started in.
+    Relative,
+}
+
+// ## m4b-demofix-4 (F17)
+/// Why Hacivat never opens the SQLite file `path` names, from its text alone (no file system
+/// call, so a share is never touched); `None` for a path it may open, the empty path and
+/// `:memory:`. A leading `~` or `~/` is the user's home folder (`sqlite_open_path`).
+pub fn sqlite_path_refusal(path: &Path) -> Option<SqlitePathRefusal> {
+    let text = path.to_string_lossy();
+    if text.is_empty() || text == SQLITE_MEMORY {
+        return None;
+    }
+    let file_uri = text
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"file:"));
+    if file_uri {
+        return Some(SqlitePathRefusal::FileUri);
+    }
+    if network_path(path) {
+        return Some(SqlitePathRefusal::Network);
+    }
+    let first = path
+        .components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy());
+    if first
+        .as_deref()
+        .is_some_and(|c| c.starts_with('~') && c != "~")
+    {
+        return Some(SqlitePathRefusal::OtherUsersHome);
+    }
+    let Some(full) = local_path(path) else {
+        // `~` expanded: no home folder, or one on a share.
+        return Some(if std::env::home_dir().is_none() {
+            SqlitePathRefusal::NoHome
+        } else {
+            SqlitePathRefusal::Network
+        });
+    };
+    (!full.is_absolute()).then_some(SqlitePathRefusal::Relative)
+}
+
+// ## m4b-demofix-4 (F17)
+/// The file the connect opens for SQLite path `path`: a leading `~` component is the user's
+/// home folder (`hacivat_net::paths::local_path`, the expansion the TLS and SSH key files
+/// get), so `~/hv.sqlite` is checked and opened as `/Users/me/hv.sqlite`. `:memory:`, and a path
+/// with no local form (a share, `~` without a home), stay as typed: the driver refuses them.
+pub fn sqlite_open_path(path: &Path) -> PathBuf {
+    if path.as_os_str() == SQLITE_MEMORY {
+        return path.to_path_buf();
+    }
+    local_path(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 /// A path that never names a local file, on any OS (`hacivat_net::is_network_path`): a UNC
