@@ -117,6 +117,27 @@ fn kind_rank(kind: MatchKind) -> u8 {
 
 /// The enabled registered actions, titled in the UI language with their bound keys.
 pub fn command_entries(cx: &App) -> Vec<CommandEntry> {
+    command_entries_for(None, cx)
+}
+
+// ## m4b-demofix-4 (F18)
+/// [`command_entries`] with the editor commands enabled for `editor` (the editor the palette
+/// was opened over; its focus is the palette field's while the palette is open).
+pub fn command_entries_for(
+    editor: Option<&WeakEntity<hacivat_ui_editor::EditorView>>,
+    cx: &App,
+) -> Vec<CommandEntry> {
+    let enabled: Vec<&'static str> = crate::console::commands::with_command_target(editor, || {
+        cx.try_global::<ActionRegistry>()
+            .map(|reg| {
+                reg.all()
+                    .iter()
+                    .filter(|d| (d.enabled)(cx))
+                    .map(|d| d.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
     let (Some(reg), Some(global)) = (
         cx.try_global::<ActionRegistry>(),
         cx.try_global::<L10nGlobal>(),
@@ -125,7 +146,7 @@ pub fn command_entries(cx: &App) -> Vec<CommandEntry> {
     };
     reg.all()
         .iter()
-        .filter(|d| (d.enabled)(cx))
+        .filter(|d| enabled.contains(&d.id))
         // ## m3c-t40 fix round 1 (m6): Tab's grid commands keep their keys, not a palette row.
         .filter(|d| !hacivat_ui_grid::commands::hidden_in_palette(d.id))
         .map(|d| CommandEntry {
@@ -166,18 +187,34 @@ pub fn search_opts(cx: &App) -> SearchOpts {
     }
 }
 
-fn ranked(query: &str, cx: &App) -> Vec<PaletteItem> {
+// ## m4b-demofix-4 (F18): `editor`, the editor the palette was opened over.
+fn ranked(
+    query: &str,
+    editor: Option<&WeakEntity<hacivat_ui_editor::EditorView>>,
+    cx: &App,
+) -> Vec<PaletteItem> {
     let recent = cx
         .try_global::<RecentCommands>()
         .map(|r| r.0.clone())
         .unwrap_or_default();
-    rank_commands(query, &command_entries(cx), &recent, &search_opts(cx))
+    rank_commands(
+        query,
+        &command_entries_for(editor, cx),
+        &recent,
+        &search_opts(cx),
+    )
 }
 
 /// The rows of `items` again, in the same order, with titles and keys in the current language
 /// and keymap (a language switch keeps the query and the rows, F16).
-fn relabelled(items: &[PaletteItem], query: &str, cx: &App) -> Vec<PaletteItem> {
-    let entries = command_entries(cx);
+// ## m4b-demofix-4 (F18): `editor`, the editor the palette was opened over.
+fn relabelled(
+    items: &[PaletteItem],
+    query: &str,
+    editor: Option<&WeakEntity<hacivat_ui_editor::EditorView>>,
+    cx: &App,
+) -> Vec<PaletteItem> {
+    let entries = command_entries_for(editor, cx);
     let opts = search_opts(cx);
     items
         .iter()
@@ -233,14 +270,18 @@ impl PaletteHost {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let palette =
             cx.new(|cx| Palette::new(cx, text_fn(hacivat_l10n::ids::hv::TITLEBAR_PALETTE)));
-        let items = ranked("", cx);
+        // ## m3c-t41-chrome; m4b-demofix-4 (F18): read before the palette's field takes the
+        // focus, and every listing reads the editor commands for it.
+        let editor = crate::console::commands::focused_editor(cx).map(|e| e.downgrade());
+        let items = ranked("", editor.as_ref(), cx);
         palette.update(cx, |p, _| p.set_items(items));
         let subscription = cx.subscribe_in(
             &palette,
             window,
             |this, palette, event: &PaletteEvent, window, cx| match event {
                 PaletteEvent::QueryChanged(query) => {
-                    let items = ranked(query, cx);
+                    // ## m4b-demofix-4 (F18)
+                    let items = ranked(query, this.editor.as_ref(), cx);
                     palette.update(cx, |p, cx| {
                         p.set_items(items);
                         cx.notify();
@@ -272,7 +313,7 @@ impl PaletteHost {
         Self {
             palette,
             // ## m3c-t41-chrome
-            editor: crate::console::commands::focused_editor(cx).map(|e| e.downgrade()),
+            editor,
             built_with: signature(cx),
             _subscription: subscription,
         }
@@ -285,7 +326,8 @@ impl Render for PaletteHost {
         if now != self.built_with {
             self.built_with = now;
             let p = self.palette.read(cx);
-            let items = relabelled(p.items(), &p.query(), cx);
+            // ## m4b-demofix-4 (F18)
+            let items = relabelled(p.items(), &p.query(), self.editor.as_ref(), cx);
             self.palette.update(cx, |p, _| p.set_items(items));
         }
         let t = Theme::get(cx).tokens;

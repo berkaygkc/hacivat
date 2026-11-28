@@ -1,7 +1,9 @@
 //! The editor commands as `ActionDef`s (Task 32): every `hacivat_ui_editor::commands()` entry,
 //! context `Editor`, enabled while an editor is focused, run on the `FocusedEditor`; the editor's
 //! focus handle registered with `register_focus_context` (by the console host, `view.rs`). The
-//! Edit menu then shows them.
+//! Edit menu shows the clipboard, find, line, folding and history recall ones (`menus::layout`;
+//! ## m4b-demofix-4 (F18)), and the palette lists them for the editor it was opened over
+//! ([`with_command_target`]).
 //!
 //! Also here, because they serve the same commands:
 //! - the context menu's key hints (`ShortcutHints`, from the active keymap);
@@ -16,6 +18,8 @@ use std::rc::Rc;
 // ## m3c-t34-editor
 use std::collections::HashMap;
 use std::sync::Arc;
+// ## m4b-demofix-4 (F18)
+use std::cell::RefCell;
 
 use hacivat_l10n::ids;
 // ## m3c-t34-editor
@@ -26,6 +30,8 @@ use hacivat_ui::actions::{ActionDef, ActionRegistry};
 use hacivat_ui_core::gpui_surface::{App, Entity, Global, SharedString, Subscription, Window};
 // ## m3c-t34-editor
 use hacivat_ui_core::gpui_surface::EntityId;
+// ## m4b-demofix-4 (F18)
+use hacivat_ui_core::gpui_surface::WeakEntity;
 use hacivat_ui_editor::commands::{ShortcutHints, can_redo, can_undo, redo_kind, undo_kind};
 use hacivat_ui_editor::{EDITOR_CONTEXT, EditorEvent, EditorView, FocusedEditor};
 
@@ -38,9 +44,44 @@ use crate::shell::keymap_state::shortcut_label;
 /// The command behind Edit > Emoji & Symbols (macOS).
 pub const CHARACTER_PALETTE: &str = "app.character_palette";
 
-/// The focused editor, while it is alive.
+/// The focused editor, while it is alive. While the command palette reads which commands are
+/// enabled ([`with_command_target`]), the editor the palette was opened over.
 pub fn focused_editor(cx: &App) -> Option<Entity<EditorView>> {
-    cx.try_global::<FocusedEditor>()?.0.as_ref()?.upgrade()
+    // ## m4b-demofix-4 (F18): the palette's field has the focus while the palette lists and
+    // filters the commands, so the editor commands are read for the editor it was opened over.
+    COMMAND_TARGET
+        .with(|t| t.borrow().as_ref().and_then(WeakEntity::upgrade))
+        .or_else(|| cx.try_global::<FocusedEditor>()?.0.as_ref()?.upgrade())
+}
+
+// ## m4b-demofix-4 (F18)
+thread_local! {
+    /// The editor the commands' enabled states are read for while [`with_command_target`]
+    /// runs (the palette's listing). GPUI's app state lives on one thread.
+    static COMMAND_TARGET: RefCell<Option<WeakEntity<EditorView>>> = const { RefCell::new(None) };
+}
+
+// ## m4b-demofix-4 (F18)
+/// Runs `f` with the editor commands enabled as if `editor` had the focus. The command palette
+/// lists and filters the commands for the editor it was opened over, whose focus the palette's
+/// own field took (PO demo F18: once a query was typed, no editor command was listed). Only
+/// the palette's reading of `enabled` goes through here: running a command still needs the
+/// editor's focus back, which `PaletteHost` restores first. `None` changes nothing.
+pub fn with_command_target<R>(editor: Option<&WeakEntity<EditorView>>, f: impl FnOnce() -> R) -> R {
+    /// Puts the earlier target back, also when `f` unwinds.
+    struct Restore(Option<WeakEntity<EditorView>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            COMMAND_TARGET.with(|t| *t.borrow_mut() = previous);
+        }
+    }
+    let Some(editor) = editor else {
+        return f();
+    };
+    let previous = COMMAND_TARGET.with(|t| t.borrow_mut().replace(editor.clone()));
+    let _restore = Restore(previous);
+    f()
 }
 
 /// An editor command is enabled while an editor has the focus.

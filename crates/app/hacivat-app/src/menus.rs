@@ -79,6 +79,28 @@ fn layout() -> [(&'static str, Vec<MenuEntry>); 6] {
                 A("editor.paste"),
                 S,
                 A("editor.select_all"),
+                // ## m4b-demofix-4 (F18): the editor's own commands, in groups: find, lines,
+                // folding, history recall. Caret movement and selection stay keys and palette
+                // rows (a menu of them would only repeat the keyboard).
+                S,
+                A("editor.find"),
+                A("editor.find_next"),
+                A("editor.find_prev"),
+                A("editor.use_selection_for_find"),
+                S,
+                A("editor.toggle_comment"),
+                A("editor.duplicate_line"),
+                A("editor.delete_line"),
+                A("editor.move_line_up"),
+                A("editor.move_line_down"),
+                S,
+                A("editor.fold"),
+                A("editor.unfold"),
+                A("editor.fold_all"),
+                A("editor.unfold_all"),
+                S,
+                A("editor.history_prev"),
+                A("editor.history_next"),
                 // ## m3a-f4-ime (E7 row 6b): last, where macOS apps have it (registered on
                 // macOS only).
                 S,

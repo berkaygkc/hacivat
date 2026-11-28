@@ -1289,6 +1289,107 @@ fn palette_runs_editor_commands_in_the_editor(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## m4b-demofix-4 (F18)
+/// The ids of the open palette's rows for the query typed into its field.
+fn palette_rows_for(vcx: &mut VisualTestContext, query: &str) -> Vec<String> {
+    vcx.simulate_input(query);
+    vcx.run_until_parked();
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    vcx.cx.read(|cx| {
+        palette
+            .read(cx)
+            .items()
+            .iter()
+            .map(|i| i.id.to_string())
+            .collect()
+    })
+}
+
+// ## m4b-demofix-4 (F18)
+/// PO demo F18: the palette's field takes the focus from the editor it opens over, and its
+/// rows are filtered as the user types. The editor commands are listed for that editor (Fold
+/// all has no chord: the palette is its only way in), and the row runs in it.
+#[gpui::test]
+fn the_palette_lists_editor_commands_for_the_editor_it_opened_over(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_text("/* one\n   two\n   three */\nSELECT 1;", cx);
+            e.select_range(0..0, cx);
+        })
+    });
+    focus_console(vcx, staging);
+    // The comment folds once the language service has read the text.
+    wait_until(vcx, "the comment to be foldable", |vcx| {
+        in_window(vcx, |_, cx| {
+            editor.update(cx, |e, cx| e.toggle_fold_at(0, cx))
+        })
+    });
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            assert!(e.toggle_fold_at(0, cx), "unfolded again")
+        })
+    });
+    let folded =
+        |vcx: &VisualTestContext| vcx.cx.read(|cx| editor.read(cx).folds().folded().to_vec());
+    assert!(folded(vcx).is_empty());
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    let rows = palette_rows_for(vcx, "fold all");
+    assert!(
+        rows.iter().any(|r| r == "editor.fold_all"),
+        "Fold all is listed: {rows:?}"
+    );
+    assert!(rows.iter().any(|r| r == "editor.unfold_all"), "{rows:?}");
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    in_window(vcx, |_, cx| {
+        palette.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::palette::PaletteEvent::Confirmed(
+                "editor.fold_all".into(),
+            ))
+        })
+    });
+    vcx.run_until_parked();
+    assert!(!folded(vcx).is_empty(), "Fold all ran in the editor");
+    // The editor has its focus back.
+    assert!(in_window(vcx, |window, cx| {
+        editor.read(cx).focus_handle(cx).is_focused(window)
+    }));
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18)
+/// Without an editor under it, the palette lists no editor command.
+#[gpui::test]
+fn the_palette_lists_no_editor_command_without_an_editor(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    // `shell_two` leaves the Settings tab in front: no editor has the focus.
+    assert!(
+        vcx.cx
+            .read(hacivat_app::console::commands::focused_editor)
+            .is_none()
+    );
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    let rows = palette_rows_for(vcx, "fold all");
+    assert!(
+        !rows.iter().any(|r| r.starts_with("editor.")),
+        "no editor command without an editor: {rows:?}"
+    );
+    stop_core_runtime_test(cx);
+}
+
 #[gpui::test]
 fn closing_a_console_unregisters_its_focus_context(cx: &mut TestAppContext) {
     let vcx = shell_two(cx);
