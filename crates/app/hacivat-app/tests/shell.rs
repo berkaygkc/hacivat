@@ -481,3 +481,241 @@ fn every_seam_has_a_visible_grip_and_a_hover_line(cx: &mut TestAppContext) {
     assert_eq!(layout(vcx).1.editor_h, after - RESULTS_STEP_PX);
 }
 // ## demofix-1
+
+// ## m4b-demofix-5 (F21, F22, R-DF-4): pane splits have a draggable divider and a 120 px floor.
+
+/// The ratio of the split at `path` (`PaneTree::node_at`).
+fn split_ratio(vcx: &gpui::VisualTestContext, path: &[bool]) -> f32 {
+    match layout(vcx).0.node_at(path) {
+        Some(hacivat_ui::panes::PaneNode::Split { ratio, .. }) => *ratio,
+        other => panic!("no split at {path:?}: {other:?}"),
+    }
+}
+
+/// The bounds the last frame drew `selector` at.
+fn drawn(vcx: &mut gpui::VisualTestContext, selector: &str) -> gpui::Bounds<gpui::Pixels> {
+    vcx.debug_bounds(Box::leak(selector.to_string().into_boxed_str()))
+        .unwrap_or_else(|| panic!("`{selector}` is drawn"))
+}
+
+/// Presses at `from`, moves to `to` with the button held, and releases there.
+fn drag(
+    vcx: &mut gpui::VisualTestContext,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+) {
+    use gpui::{Modifiers, MouseButton};
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+}
+
+/// After "Split right" the seam between the two panes is a tile seam's divider: an 8 px band
+/// centred on it with the grip on its middle. Dragging it moves the seam live, stops where
+/// either pane would be under 120 px, never moves the focus, and the ratio is saved. The
+/// palette's "Pane: larger / smaller" move it from the keyboard.
+#[gpui::test]
+fn a_split_has_a_divider_that_drags_and_keeps_each_pane_at_120_px(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    use hacivat_app::commands::registry::PANE_STEP_PX;
+    use hacivat_app::shell::tiles::{GRIP_LONG_PX, GRIP_SHORT_PX, SEAM_GRAB_PX};
+    use hacivat_ui::panes::MIN_PANE_PX;
+    let root = temp_root();
+    let vcx = shell_at(cx, root.as_path(), "en");
+    assert!(
+        !run(vcx, "workspace.pane_larger"),
+        "one pane: nothing to resize"
+    );
+    assert!(run(vcx, "workspace.split_right"));
+    let split = drawn(vcx, "pane-split-pane-root");
+    let band = drawn(vcx, "seam-grab-pane-root");
+    let grip = drawn(vcx, "seam-grip-pane-root");
+    let w = f32::from(split.size.width);
+    assert_eq!(f32::from(band.size.width), SEAM_GRAB_PX);
+    assert_eq!(band.size.height, split.size.height);
+    assert_eq!(
+        (f32::from(grip.size.width), f32::from(grip.size.height)),
+        (GRIP_SHORT_PX, GRIP_LONG_PX)
+    );
+    assert!(band.contains(&grip.center()), "the grip on its band");
+    // Centred on the 1 px seam right of the first pane.
+    let seam = f32::from(split.left()) + 0.5 * w + 0.5;
+    assert!(
+        (f32::from(band.center().x) - seam).abs() < 0.5,
+        "{band:?} {seam}"
+    );
+    // A press on the band's left edge (over the first pane) is the divider's, not the pane's:
+    // the second pane keeps the focus, and so does its content.
+    let focused = layout(vcx).0.focused;
+    let focus = in_window(vcx, |window, cx| window.focused(cx));
+    let first = 0.5 * w;
+    let from = point(band.left() + px(1.0), band.center().y);
+    drag(vcx, from, point(from.x + px(100.0), from.y));
+    let moved = split_ratio(vcx, &[]) * w;
+    assert!((moved - (first + 100.0)).abs() < 4.0, "{first} -> {moved}");
+    assert_eq!(layout(vcx).0.focused, focused, "the pane focus stays");
+    assert_eq!(in_window(vcx, |window, cx| window.focused(cx)), focus);
+    // The floor on either side.
+    let band = drawn(vcx, "seam-grab-pane-root");
+    drag(
+        vcx,
+        band.center(),
+        point(split.right() - px(10.0), band.center().y),
+    );
+    let right = w - 1.0 - split_ratio(vcx, &[]) * w;
+    assert!((right - MIN_PANE_PX).abs() < 0.01, "{right}");
+    let band = drawn(vcx, "seam-grab-pane-root");
+    drag(
+        vcx,
+        band.center(),
+        point(split.left() + px(3.0), band.center().y),
+    );
+    let left = split_ratio(vcx, &[]) * w;
+    assert!((left - MIN_PANE_PX).abs() < 0.01, "{left}");
+    // The keyboard: the focused (second) pane grows and shrinks by a step, within the floor.
+    assert!(run(vcx, "workspace.pane_larger"));
+    assert!(
+        (split_ratio(vcx, &[]) * w - left).abs() < 0.01,
+        "at its widest already"
+    );
+    assert!(run(vcx, "workspace.pane_smaller"));
+    let after = split_ratio(vcx, &[]) * w;
+    assert!((after - (left + PANE_STEP_PX)).abs() < 0.01, "{after}");
+    // The ratio is saved like every other layout change.
+    vcx.executor().advance_clock(Duration::from_millis(600));
+    vcx.run_until_parked();
+    let before = layout(vcx);
+    close_all_windows(vcx);
+    let vcx2 = shell_at(cx, root.as_path(), "en");
+    assert_eq!(layout(vcx2), before);
+}
+
+/// Nested splits each get their own divider; dragging the inner one leaves the outer one.
+#[gpui::test]
+fn nested_splits_each_have_their_own_divider(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    use hacivat_ui::panes::MIN_PANE_PX;
+    let vcx = shell(cx, "en");
+    // pane 0 | (pane 1 over pane 2).
+    assert!(run(vcx, "workspace.split_right"));
+    assert!(run(vcx, "workspace.split_down"));
+    let outer = drawn(vcx, "pane-split-pane-root");
+    let inner = drawn(vcx, "pane-split-pane-1");
+    let band = drawn(vcx, "seam-grab-pane-1");
+    assert_eq!(
+        band.size.width, inner.size.width,
+        "the inner seam runs across its split"
+    );
+    let h = f32::from(inner.size.height);
+    let ratio = split_ratio(vcx, &[]);
+    drag(
+        vcx,
+        band.center(),
+        point(band.center().x, band.center().y + px(40.0)),
+    );
+    let top = split_ratio(vcx, &[true]) * h;
+    assert!((top - (0.5 * h + 40.0)).abs() < 2.0, "{top}");
+    assert_eq!(split_ratio(vcx, &[]), ratio, "the outer seam stays");
+    // The outer one, dragged to the right edge, leaves the stacked panes 120 px.
+    let band = drawn(vcx, "seam-grab-pane-root");
+    drag(
+        vcx,
+        band.center(),
+        point(outer.right() - px(2.0), band.center().y),
+    );
+    let w = f32::from(outer.size.width);
+    let right = w - 1.0 - split_ratio(vcx, &[]) * w;
+    assert!((right - MIN_PANE_PX).abs() < 0.01, "{right}");
+}
+
+/// R-DF-4: "Split right" and "Split down" are refused where a half of the focused pane would be
+/// under 120 px, and allowed again when the window grows. A seam or divider drag ends when the
+/// window goes inactive.
+#[gpui::test]
+fn a_split_is_refused_where_a_half_would_be_under_120_px(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px, size};
+    // The centre column is 1163 px: three halvings leave the focused pane 143 px.
+    let vcx = shell(cx, "en");
+    for _ in 0..3 {
+        assert!(run(vcx, "workspace.split_right"));
+    }
+    assert!(!run(vcx, "workspace.split_right"), "refused at the floor");
+    assert_eq!(layout(vcx).0.panes.len(), 4);
+    // The 322 px editor tile is split down once; its lower half (160 px) is not.
+    assert!(run(vcx, "workspace.split_down"));
+    assert!(!run(vcx, "workspace.split_down"), "refused at the floor");
+    assert_eq!(layout(vcx).0.panes.len(), 5);
+    // The direct call is refused too (the command's body checks the same room).
+    workspace(vcx).update_in(vcx, |w, win, cx| w.split_focused(Axis::Vertical, win, cx));
+    assert_eq!(layout(vcx).0.panes.len(), 5);
+    // A wider window has room for another split right of the focused pane.
+    vcx.simulate_resize(size(px(2400.0), px(900.0)));
+    vcx.run_until_parked();
+    assert!(run(vcx, "workspace.split_right"), "room again");
+    // A drag ends when the window goes inactive: a later move with the button down moves
+    // nothing.
+    in_window(vcx, |window, _| window.activate_window());
+    vcx.run_until_parked();
+    let band = drawn(vcx, "seam-grab-pane-root");
+    vcx.simulate_mouse_down(band.center(), MouseButton::Left, Modifiers::none());
+    vcx.deactivate_window();
+    let ratio = split_ratio(vcx, &[]);
+    vcx.simulate_mouse_move(
+        point(band.center().x + px(80.0), band.center().y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert_eq!(split_ratio(vcx, &[]), ratio, "the drag ended");
+}
+
+/// A restored layout too wide for a shrunk window keeps every pane 120 px: the panes past the
+/// centre column's edge are clipped, never squeezed (gpui sets a window's minimum size only at
+/// open, so it cannot grow to fit them).
+#[gpui::test]
+fn panes_keep_120_px_when_the_window_is_too_narrow_for_them(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+    use hacivat_ui::panes::{MIN_PANE_PX, PaneId, PaneTree, TabId};
+    let root = temp_root();
+    // Six panes side by side (725 px at the floor) in a 960 px window (a 683 px centre).
+    let mut panes = PaneTree::new(TabId(0));
+    let mut last = PaneId(0);
+    for tab in 1..6 {
+        last = panes.split(last, Axis::Horizontal, TabId(tab));
+    }
+    let tabs: Vec<_> = (0..6)
+        .map(|n| serde_json::json!({"id": n, "kind": "console", "n": n + 1}))
+        .collect();
+    let value = serde_json::json!({
+        "tiles": serde_json::to_value(hacivat_app::shell::TileLayout::default()).unwrap(),
+        "panes": serde_json::to_value(&panes).unwrap(),
+        "tabs": tabs,
+    });
+    let paths = hacivat_settings::LocalPaths::under(root.as_path());
+    paths.ensure_dirs().unwrap();
+    hacivat_settings::workspace_state::save(
+        &paths.workspace_json(),
+        hacivat_app::shell::workspace::WORKSPACE_STATE_VERSION,
+        &value,
+    )
+    .unwrap();
+    let vcx = shell_at(cx, root.as_path(), "en");
+    assert_eq!(layout(vcx).0.panes.len(), 6, "the layout was restored");
+    vcx.simulate_resize(size(px(960.0), px(600.0)));
+    vcx.run_until_parked();
+    let mut path = String::from("pane-root");
+    let mut left = drawn(vcx, "pane-split-pane-root").left();
+    for _ in 0..5 {
+        let band = drawn(vcx, &format!("seam-grab-{path}"));
+        let pane = f32::from(band.center().x - left) - 0.5;
+        assert!(pane >= MIN_PANE_PX - 0.5, "{path}: a pane {pane} px wide");
+        left = band.center().x + px(0.5);
+        path = if path == "pane-root" {
+            "pane-1".to_string()
+        } else {
+            format!("{path}1")
+        };
+    }
+}
+// ## m4b-demofix-5

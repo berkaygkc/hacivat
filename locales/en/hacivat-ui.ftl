@@ -5379,6 +5379,12 @@ hv-cmd-input-redo = Field: redo
 # The palette's way to move the seam between the editor and the results (PO demo F7, review m5).
 hv-cmd-workspace-results-larger = Results: larger
 hv-cmd-workspace-results-smaller = Results: smaller
+## m4b-demofix-5
+# The palette's way to move the divider of the focused pane's split (PO demo F21): the focused
+# pane gets larger or smaller. Listed only while the focused pane is in a split.
+hv-cmd-workspace-pane-larger = Pane: larger
+hv-cmd-workspace-pane-smaller = Pane: smaller
+## demofix-1
 # The status bar's server version segment: its tooltip's second line (PO demo F9, review m7).
 hv-status-version-copy-tip = Click to copy the whole version.
 # The toast after that click.

@@ -66,6 +66,50 @@ pub enum FocusDir {
 pub const MIN_RATIO: f32 = 0.1;
 pub const MAX_RATIO: f32 = 0.9;
 
+// ## m4b-demofix-5 (F21, F22, R-DF-4): the 120 px floor in pixels.
+/// The least a pane gets along either axis: the shell's tile floor (`MIN_TILE_PX`). A split
+/// is refused where a half would get less ([`can_split`]), a dragged seam stops there
+/// ([`PaneTree::drag_split`]), a restored layout is repaired to it ([`PaneTree::fit`]), and the
+/// view lays every pane out at least this large, clipping what a too small area cannot hold.
+pub const MIN_PANE_PX: f32 = 120.0;
+/// The seam between the two sides of a split.
+pub const PANE_SEAM_PX: f32 = 1.0;
+
+/// The ratios a split `extent` px long on its axis may take with its first side at least
+/// `min_a` px and its second at least `min_b` px (the first side gets `ratio × extent`, the
+/// second the rest less the seam): within `[MIN_RATIO, MAX_RATIO]` where that range leaves both
+/// sides their floors, else the pixel bounds alone. `None` when the two floors do not fit.
+pub fn ratio_range(extent: f32, min_a: f32, min_b: f32) -> Option<(f32, f32)> {
+    if !extent.is_finite() || extent <= 0.0 || min_a + PANE_SEAM_PX + min_b > extent {
+        return None;
+    }
+    let lo = min_a / extent;
+    let hi = (extent - PANE_SEAM_PX - min_b) / extent;
+    let (clo, chi) = (lo.max(MIN_RATIO), hi.min(MAX_RATIO));
+    Some(if clo <= chi { (clo, chi) } else { (lo, hi) })
+}
+
+/// Whether a pane `extent` px long on an axis can be split in two along it: a split starts
+/// even, and both halves must keep [`MIN_PANE_PX`] (so 242 px or more).
+pub fn can_split(extent: f32) -> bool {
+    ratio_range(extent, MIN_PANE_PX, MIN_PANE_PX).is_some_and(|(lo, hi)| lo <= 0.5 && 0.5 <= hi)
+}
+
+impl PaneNode {
+    // ## m4b-demofix-5 (F21, F22)
+    /// The least room this node takes on `along` with every pane at [`MIN_PANE_PX`]: a split on
+    /// that axis adds its sides and the seam, a split across it takes its larger side.
+    pub fn min_extent(&self, along: Axis) -> f32 {
+        match self {
+            PaneNode::Leaf(_) => MIN_PANE_PX,
+            PaneNode::Split { axis, a, b, .. } if *axis == along => {
+                a.min_extent(along) + PANE_SEAM_PX + b.min_extent(along)
+            }
+            PaneNode::Split { a, b, .. } => a.min_extent(along).max(b.min_extent(along)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTree {
     pub root: PaneNode,
@@ -250,6 +294,109 @@ impl PaneTree {
         if let PaneNode::Split { ratio: r, .. } = node {
             *r = ratio.clamp(MIN_RATIO, MAX_RATIO);
         }
+    }
+
+    // ## m4b-demofix-5 (F21, F22, R-DF-4)
+
+    /// The node at `path` (`false` = first child, `true` = second, from the root).
+    pub fn node_at(&self, path: &[bool]) -> Option<&PaneNode> {
+        let mut node = &self.root;
+        for &second in path {
+            match node {
+                PaneNode::Split { a, b, .. } => node = if second { b } else { a },
+                PaneNode::Leaf(_) => return None,
+            }
+        }
+        Some(node)
+    }
+
+    /// The innermost split holding `pane`: its path, and whether the pane is on its second
+    /// side. `None` for the only pane or an unknown one.
+    pub fn split_of(&self, pane: PaneId) -> Option<(Vec<bool>, bool)> {
+        fn walk(node: &PaneNode, pane: PaneId, path: &mut Vec<bool>) -> Option<Option<bool>> {
+            match node {
+                PaneNode::Leaf(id) => (*id == pane).then_some(None),
+                PaneNode::Split { a, b, .. } => {
+                    for (second, child) in [(false, a), (true, b)] {
+                        path.push(second);
+                        if let Some(found) = walk(child, pane, path) {
+                            if found.is_none() {
+                                // The leaf itself: this split is its innermost one.
+                                path.pop();
+                                return Some(Some(second));
+                            }
+                            return Some(found);
+                        }
+                        path.pop();
+                    }
+                    None
+                }
+            }
+        }
+        let mut path = Vec::new();
+        let second = walk(&self.root, pane, &mut path)??;
+        Some((path, second))
+    }
+
+    /// Moves the seam of the split at `path`, `extent` px long on its axis, to `at` px from
+    /// its start: each side keeps its floor ([`PaneNode::min_extent`]); where the two floors do
+    /// not fit, the sides share the room in proportion to them. Whether the ratio changed.
+    pub fn drag_split(&mut self, path: &[bool], extent: f32, at: f32) -> bool {
+        if !at.is_finite() {
+            return false;
+        }
+        let mut node = &mut self.root;
+        for &second in path {
+            match node {
+                PaneNode::Split { a, b, .. } => node = if second { b } else { a },
+                PaneNode::Leaf(_) => return false,
+            }
+        }
+        let PaneNode::Split { axis, ratio, a, b } = node else {
+            return false;
+        };
+        let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
+        let next = match ratio_range(extent, min_a, min_b) {
+            Some((lo, hi)) => (at / extent).clamp(lo, hi),
+            None => min_a / (min_a + min_b),
+        };
+        let changed = next != *ratio;
+        *ratio = next;
+        changed
+    }
+
+    /// Repairs every split ratio for an area `width` × `height` px: each side keeps its floor
+    /// where it fits (a ratio that already does is kept exactly); where it does not, the sides
+    /// share the room in proportion to their floors (the view then lays every pane out at the
+    /// floor and clips what does not fit).
+    pub fn fit(&mut self, width: f32, height: f32) {
+        fn fit_node(node: &mut PaneNode, w: f32, h: f32) {
+            let PaneNode::Split { axis, ratio, a, b } = node else {
+                return;
+            };
+            let extent = match axis {
+                Axis::Horizontal => w,
+                Axis::Vertical => h,
+            };
+            let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
+            *ratio = match ratio_range(extent, min_a, min_b) {
+                Some((lo, hi)) => ratio.clamp(lo, hi),
+                None => min_a / (min_a + min_b),
+            };
+            let first = *ratio * extent.max(0.0);
+            let second = (extent - PANE_SEAM_PX - first).max(0.0);
+            match axis {
+                Axis::Horizontal => {
+                    fit_node(a, first, h);
+                    fit_node(b, second, h);
+                }
+                Axis::Vertical => {
+                    fit_node(a, w, first);
+                    fit_node(b, w, second);
+                }
+            }
+        }
+        fit_node(&mut self.root, width, height);
     }
 
     /// Activates tab `idx` of `pane` and focuses the pane. An out-of-range index changes nothing.
@@ -855,6 +1002,8 @@ fn reveal_layer(
     at: Bounds<Pixels>,
     viewport: f32,
     reveals: u64,
+    // ## m4b-demofix-5 (M-b): the reveal came back under the pointer (drawn at once).
+    resumed: bool,
     theme: &Theme,
     height: Pixels,
 ) -> AnyElement {
@@ -928,6 +1077,13 @@ fn reveal_layer(
         layer.left_0()
     };
     let ease = t.motion.m_ease_out;
+    // ## m4b-demofix-5 (M-b): a reveal shown again after a frame drew its tab whole (a live
+    // resize) does not grow again: its animation's state went with the frame that hid it.
+    if resumed {
+        return deferred(layer.w(px(to)))
+            .with_priority(1)
+            .into_any_element();
+    }
     deferred(layer.with_animation(
         ElementId::from((SharedString::from("tab-reveal-grow"), reveals as usize)),
         Animation::new(REVEAL_GROW).with_easing(move |x| cubic_bezier(ease, x)),
@@ -1024,7 +1180,7 @@ impl TabStrip {
         // than its head's floor plus its tail), where an armed reveal shows; the focus a
         // reveal showed under.
         let focused = window.focused(cx);
-        let (shown, reveals, shown_at, truncation) = reveal.update(cx, |r, _| {
+        let (shown, reveals, resumed, shown_at, truncation) = reveal.update(cx, |r, _| {
             let live: HashSet<TabId> = self.tabs.iter().map(|t| t.id).collect();
             r.bounds.retain(|id, _| live.contains(id));
             r.rows.retain(|id, _| live.contains(id));
@@ -1065,8 +1221,14 @@ impl TabStrip {
                 }
             }
             let shown = r.machine.shown();
-            let at = shown.and_then(|t| r.bounds.get(&t).map(|&(b, _)| b));
-            (shown, r.machine.reveals(), at, truncation)
+            let at = shown.and_then(|t| r.bounds.get(&t).copied());
+            (
+                shown,
+                r.machine.reveals(),
+                r.machine.resumed(),
+                at,
+                truncation,
+            )
         });
         let viewport = f32::from(window.viewport_size().width);
         for ((index, tab), (fit, measured)) in self
@@ -1094,6 +1256,7 @@ impl TabStrip {
                         at,
                         viewport,
                         reveals,
+                        resumed,
                         &theme,
                         height,
                     )
@@ -1254,10 +1417,11 @@ impl TabStrip {
                         ),
                 );
             }
-            // ## m4b-demofix-2 (F12): the tab's bounds (where its reveal is anchored) and
-            // whether its close button was in them; the reveal layer over it.
+            // ## m4b-demofix-2 (F12): the tab's bounds (where its reveal is anchored); the
+            // reveal layer over it.
+            // ## m4b-demofix-5 (M-a): only the bounds are kept (whether the close button was
+            // drawn in them was recorded but never read).
             let record = reveal.clone();
-            let closing = active || hovered;
             el = el.child(
                 // Fix round 1 (C1): an absolute child's insets are from inside the tab's right
                 // seam; this one spans the whole border box (where the layer is anchored).
@@ -1271,7 +1435,7 @@ impl TabStrip {
                         canvas(
                             move |bounds, _, cx| {
                                 record.update(cx, |r, _| {
-                                    r.bounds.insert(tab_id, (bounds, closing));
+                                    r.bounds.insert(tab_id, bounds);
                                 });
                             },
                             |_, _, _, _| {},

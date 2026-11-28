@@ -5292,6 +5292,14 @@ hv-cmd-input-redo = Alan: yinele
 hv-cmd-workspace-results-larger = Sonuçlar: büyüt
 # Review: PO
 hv-cmd-workspace-results-smaller = Sonuçlar: küçült
+
+## m4b-demofix-5
+# Review: PO
+hv-cmd-workspace-pane-larger = Bölme: büyüt
+# Review: PO
+hv-cmd-workspace-pane-smaller = Bölme: küçült
+
+## demofix-1
 # Review: PO
 hv-status-version-copy-tip = Sürümün tamamını kopyalamak için tıklayın.
 # Review: PO

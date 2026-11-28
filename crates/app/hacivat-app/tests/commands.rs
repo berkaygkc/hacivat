@@ -942,6 +942,9 @@ fn show_menu_is_the_only_platform_gated_action() {
             // ## demofix-1 fix round 1 (named exception, review m5): the editor / results seam.
             "workspace.results_larger",
             "workspace.results_smaller",
+            // ## m4b-demofix-5 (named exception, F21): the focused pane's divider.
+            "workspace.pane_larger",
+            "workspace.pane_smaller",
             "workspace.toggle_theme",
             "workspace.next_language",
             "workspace.reload_translations",
@@ -1103,4 +1106,31 @@ fn file_menu_appears_once_connection_new_is_registered() {
             "hv-menu-help"
         ]
     );
+}
+
+// ## m4b-demofix-5 (F22, R-DF-4)
+/// A split refused at the 120 px floor is left out of the palette (the palette lists only the
+/// commands that can run); the other direction, with room, stays. "Pane: larger / smaller" are
+/// listed only while the focused pane is in a split.
+#[gpui::test]
+fn a_refused_split_is_left_out_of_the_palette(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    let listed = |vcx: &mut VisualTestContext, id: &str| {
+        open_palette(vcx);
+        let found = palette_items(vcx).iter().any(|i| i.id == id);
+        vcx.simulate_keystrokes("escape");
+        found
+    };
+    assert!(listed(vcx, "workspace.split_right"));
+    assert!(!listed(vcx, "workspace.pane_larger"), "one pane");
+    for _ in 0..3 {
+        assert!(run(vcx, "workspace.split_right"));
+    }
+    assert!(
+        !listed(vcx, "workspace.split_right"),
+        "refused at the floor"
+    );
+    assert!(listed(vcx, "workspace.split_down"));
+    assert!(listed(vcx, "workspace.pane_larger"));
+    assert!(listed(vcx, "workspace.pane_smaller"));
 }

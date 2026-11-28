@@ -3,6 +3,7 @@
 //! layer stack, and saves the layout to `workspace.json` (debounced, on the background
 //! executor) whenever it changes.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -19,17 +20,19 @@ use hacivat_ui::menu::{MenuItemSpec, PopupMenu, PopupMenuEvent};
 use hacivat_ui::panes::{
     Axis, MAX_RATIO, MIN_RATIO, PaneId, PaneNode, PaneTree, TabId, TabSpec, TabStrip,
 };
+// ## m4b-demofix-5 (F21, F22, R-DF-4)
+use hacivat_ui::panes::{PANE_SEAM_PX, can_split};
 use hacivat_ui::segmented::{SegmentContent, SegmentItem, Segmented};
 use hacivat_ui::statusbar::{StatusBar, status_label};
 use hacivat_ui::text::{Label, TextSource};
 use hacivat_ui::titlebar::TitleBar;
 use hacivat_ui::toast::ToastStack;
 use hacivat_ui_core::gpui_surface::{
-    AnyElement, AnyView, App, AppContext as _, Context, Decorations, Div, Entity, EntityId,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Decorations, Div, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ResizeEdge,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowHandle,
-    anchored, div, point, px, relative,
+    anchored, canvas, div, point, px, relative,
 };
 use hacivat_ui_core::keymap::ContextStack;
 use hacivat_ui_core::theme::{Theme, ThemeMode, popover_surface};
@@ -180,6 +183,11 @@ pub struct Workspace {
     // default, where a control outside every home hands the focus when it stops being drawn.
     pane_home: HomeSlot,
     drag: Option<Seam>,
+    // ## m4b-demofix-5 (F21): the pane split whose divider is being dragged (its path from the
+    // root, `PaneTree::node_at`), and each split's bounds as the last frame laid it out (the
+    // divider's drag and the keyboard's steps measure the split with them).
+    pane_drag: Option<Vec<bool>>,
+    split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
     state_path: Option<PathBuf>,
     /// Writes `workspace.json`; a pending state is flushed on quit and when the view goes.
     saver: LatestWriter<(PathBuf, serde_json::Value)>,
@@ -226,8 +234,16 @@ impl Workspace {
                 async {}
             }),
         ];
+        let mut subscriptions = subscriptions;
         // ... and before the window's view goes (the window closed).
         cx.on_release(|this, _| this.saver.flush()).detach();
+        // ## m4b-demofix-5 (F21): a seam or divider drag ends when the window stops being the
+        // active one (the release may land in another window, which this one never sees).
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.end_drags(cx);
+            }
+        }));
         // ## m3a-t01b-seams (fix round 1): the platform's close asks the quit guard (D-014).
         window.on_window_should_close(cx, |window, cx| {
             crate::commands::request_window_close(window, cx) == CloseDecision::Proceed
@@ -258,6 +274,9 @@ impl Workspace {
             focus: cx.focus_handle(),
             pane_home: HomeSlot::new(),
             drag: None,
+            // ## m4b-demofix-5 (F21)
+            pane_drag: None,
+            split_bounds: Rc::default(),
             state_path,
             saver: LatestWriter::new(write_state),
             save_task: None,
@@ -627,6 +646,10 @@ impl Workspace {
     /// Splits the focused pane along `axis`; the new pane opens a new console and takes the
     /// focus.
     pub fn split_focused(&mut self, axis: Axis, _window: &mut Window, cx: &mut Context<Self>) {
+        // ## m4b-demofix-5 (F22, R-DF-4): refused where a half would be under 120 px.
+        if !split_allowed(axis, cx) {
+            return;
+        }
         let n = self.next_console();
         // ## m3a-t01b-seams: bound like a new console tab (R-M3-37).
         let profile = hooks(cx).console_binding.and_then(|binding| binding(cx));
@@ -673,7 +696,60 @@ impl Workspace {
             top,
             t.spacing.statusbar_height,
         );
+        // ## m4b-demofix-5 (F22)
+        self.keep_pane_room(window_px, top, t.spacing.statusbar_height);
         self.layout_changed(cx);
+    }
+
+    // ## m4b-demofix-5 (F21): the focused pane's split from the keyboard (palette commands
+    // "Pane: larger" and "Pane: smaller"), as a drag of its divider would move it.
+    /// Grows the focused pane by `delta` px (negative: shrinks it) at the seam of its
+    /// innermost split, each side keeping 120 px. Nothing for the only pane.
+    pub fn resize_focused_pane(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let Some((path, second)) = self.panes.split_of(self.panes.focused) else {
+            return;
+        };
+        let Some(bounds) = self.split_bounds.borrow().get(&path).copied() else {
+            return;
+        };
+        let Some(PaneNode::Split { axis, ratio, .. }) = self.panes.node_at(&path) else {
+            return;
+        };
+        let extent = f32::from(along(*axis, bounds.size.width, bounds.size.height));
+        let seam = ratio * extent;
+        let at = if second { seam - delta } else { seam + delta };
+        if self.panes.drag_split(&path, extent, at) {
+            self.layout_changed(cx);
+        }
+    }
+
+    // ## m4b-demofix-5 (F22): a tile seam leaves the panes their 120 px.
+    /// After a tile seam moved in a window `window` px large (the tiles `top` px down and
+    /// `bottom` px above its bottom edge): the explorer leaves the centre column room for the
+    /// panes side by side, and the editor area keeps room for the panes stacked, where the
+    /// window holds them (else the view clips what does not fit).
+    fn keep_pane_room(&mut self, window: (f32, f32), top: f32, bottom: f32) {
+        let wide = self.panes.root.min_extent(Axis::Horizontal);
+        let tall = self.panes.root.min_extent(Axis::Vertical);
+        if self.tiles.explorer_visible {
+            let max = window.0 - PANE_SEAM_PX - wide;
+            if max >= tiles::MIN_TILE_PX && self.tiles.explorer_w > max {
+                self.tiles.explorer_w = max;
+            }
+        }
+        let max_tall = window.1 - top - bottom - tiles::MIN_TILE_PX;
+        if tall <= max_tall && self.tiles.editor_h < tall {
+            self.tiles.editor_h = tall;
+        }
+    }
+
+    /// Ends a seam or divider drag (the button was released, or the window went inactive).
+    fn end_drags(&mut self, cx: &mut Context<Self>) {
+        let tile = self.drag.take().is_some();
+        let pane = self.pane_drag.take().is_some();
+        if tile || pane {
+            self.layout_changed(cx);
+        }
     }
 
     pub fn toggle_explorer(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1113,6 +1189,79 @@ pub struct ActiveTab(pub Option<TabId>);
 
 impl Global for ActiveTab {}
 
+// ## m4b-demofix-5 (F21, F22, R-DF-4)
+/// What the focused pane allows, for the commands' enabled checks (which read only the app):
+/// `right` and `down` whether "Split right" and "Split down" leave both halves 120 px (as the
+/// last frame laid the pane out), `resizable` whether it is in a split ("Pane: larger /
+/// smaller"). Without a frame yet, the splits are allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitRoom {
+    pub right: bool,
+    pub down: bool,
+    pub resizable: bool,
+}
+
+impl Default for SplitRoom {
+    fn default() -> Self {
+        Self {
+            right: true,
+            down: true,
+            resizable: false,
+        }
+    }
+}
+
+impl Global for SplitRoom {}
+
+impl SplitRoom {
+    /// The room now.
+    pub fn get(cx: &App) -> SplitRoom {
+        cx.try_global::<SplitRoom>().copied().unwrap_or_default()
+    }
+
+    /// Changes the room; the macOS menus, which grey the split commands, follow a change of
+    /// `right` or `down` once this update is done.
+    fn update(cx: &mut App, f: impl FnOnce(&mut SplitRoom)) {
+        let before = SplitRoom::get(cx);
+        let mut now = before;
+        f(&mut now);
+        if now == before {
+            return;
+        }
+        cx.set_global(now);
+        if (now.right, now.down) != (before.right, before.down) {
+            rebuild_menus_later(cx);
+        }
+    }
+}
+
+/// Whether "Split right" (`Horizontal`) or "Split down" (`Vertical`) may run now (R-DF-4).
+pub fn split_allowed(axis: Axis, cx: &App) -> bool {
+    let room = SplitRoom::get(cx);
+    match axis {
+        Axis::Horizontal => room.right,
+        Axis::Vertical => room.down,
+    }
+}
+
+/// `horizontal` for a split side by side, `vertical` for one stacked.
+fn along<T>(axis: Axis, horizontal: T, vertical: T) -> T {
+    match axis {
+        Axis::Horizontal => horizontal,
+        Axis::Vertical => vertical,
+    }
+}
+
+/// The name of the split at `path` in debug selectors and hover groups: `pane-root`, else
+/// `pane-` and a `0` (first side) or `1` (second) per step from the root.
+pub fn split_seam_name(path: &[bool]) -> String {
+    if path.is_empty() {
+        return "pane-root".to_string();
+    }
+    let steps: String = path.iter().map(|&b| if b { '1' } else { '0' }).collect();
+    format!("pane-{steps}")
+}
+
 /// Places a popover view at its anchor and reports a press outside it (`open_anchored`).
 struct AnchoredHost {
     anchor: Point<Pixels>,
@@ -1267,6 +1416,17 @@ fn validate(
         pane.active = pane.active.min(pane.tabs.len().saturating_sub(1));
     }
     repair_ratios(&mut panes.root);
+    // ## m4b-demofix-5 (F22, R-DF-4): every pane at least 120 px where the editor area holds
+    // it: the area is the centre column (the window less the explorer and its seam) by the
+    // editor tile's height.
+    let tiles = tiles.sanitized(bounds);
+    let centre_w = bounds.window.0
+        - if tiles.explorer_visible {
+            tiles.explorer_w + PANE_SEAM_PX
+        } else {
+            0.0
+        };
+    panes.fit(centre_w, tiles.editor_h);
     if !panes.panes.contains_key(&panes.focused) {
         panes.focused = panes.leaves().first().copied().unwrap_or(PaneId(0));
     }
@@ -1276,7 +1436,7 @@ fn validate(
         .filter(|(id, _)| panes.panes.values().any(|p| p.tabs.contains(id)))
         .collect();
     Ok(Restored {
-        tiles: tiles.sanitized(bounds),
+        tiles,
         panes,
         tabs,
         next_tab,
@@ -1353,6 +1513,34 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // ## m4b-demofix-5 (F21): a pane split's divider.
+        if let Some(path) = self.pane_drag.clone() {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.end_drags(cx);
+                return;
+            }
+            let Some(bounds) = self.split_bounds.borrow().get(&path).copied() else {
+                return;
+            };
+            let Some(PaneNode::Split { axis, .. }) = self.panes.node_at(&path) else {
+                self.pane_drag = None;
+                return;
+            };
+            // Window coordinates, as the bounds are (no inset to take off).
+            let extent = along(*axis, bounds.size.width, bounds.size.height);
+            let at = along(
+                *axis,
+                event.position.x - bounds.origin.x,
+                event.position.y - bounds.origin.y,
+            );
+            if self
+                .panes
+                .drag_split(&path, f32::from(extent), f32::from(at))
+            {
+                cx.notify();
+            }
+            return;
+        }
         let Some(seam) = self.drag else {
             return;
         };
@@ -1380,13 +1568,18 @@ impl Workspace {
             t.spacing.titlebar_height,
             t.spacing.statusbar_height,
         );
+        // ## m4b-demofix-5 (F22)
+        self.keep_pane_room(
+            window_px,
+            t.spacing.titlebar_height,
+            t.spacing.statusbar_height,
+        );
         cx.notify();
     }
 
     fn on_drag_end(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
-            self.layout_changed(cx);
-        }
+        // ## m4b-demofix-5 (F21): a divider's drag too.
+        self.end_drags(cx);
     }
 
     fn title_bar(&self, theme: &Theme, window: &Window, cx: &App) -> TitleBar {
@@ -1515,7 +1708,9 @@ impl Workspace {
                 )
         });
         let root = self.panes.root.clone();
-        let editor = self.pane_node(&root, theme, window, cx);
+        // ## m4b-demofix-5 (F21): each split's bounds are recorded anew as this frame lays out.
+        self.split_bounds.borrow_mut().clear();
+        let editor = self.pane_node(&root, &mut Vec::new(), theme, window, cx);
         let centre = div()
             .flex()
             .flex_col()
@@ -1572,9 +1767,12 @@ impl Workspace {
             .into_any_element()
     }
 
+    // ## m4b-demofix-5 (F21, F22): `path` is the node's path from the root (each split's
+    // divider is addressed by it).
     fn pane_node(
         &mut self,
         node: &PaneNode,
+        path: &mut Vec<bool>,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1582,30 +1780,128 @@ impl Workspace {
         match node {
             PaneNode::Leaf(pane) => self.pane(*pane, theme, window, cx),
             PaneNode::Split { axis, ratio, a, b } => {
-                let first = self.pane_node(a, theme, window, cx);
-                let second = self.pane_node(b, theme, window, cx);
-                let (container, sized) = match axis {
-                    Axis::Horizontal => {
-                        (div().flex().flex_row(), div().h_full().w(relative(*ratio)))
+                path.push(false);
+                let first = self.pane_node(a, path, theme, window, cx);
+                path.pop();
+                path.push(true);
+                let second = self.pane_node(b, path, theme, window, cx);
+                path.pop();
+                // ## m4b-demofix-5 (F22, R-DF-4): each side is laid out at least as large as
+                // the panes it holds need (120 px each); the first side gives way to the
+                // second's floor, and what a too small area cannot hold is clipped. A ratio
+                // that leaves both sides their floors lays out exactly as before.
+                let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
+                let sides = |basis: Div, rest: Div| -> (Div, Div) {
+                    let basis = basis
+                        .flex_basis(relative(*ratio))
+                        .flex_grow_0()
+                        .flex_shrink_1();
+                    let rest = rest.flex_1();
+                    match axis {
+                        Axis::Horizontal => (
+                            basis.h_full().min_w(px(min_a)),
+                            rest.h_full().min_w(px(min_b)),
+                        ),
+                        Axis::Vertical => (
+                            basis.w_full().min_h(px(min_a)),
+                            rest.w_full().min_h(px(min_b)),
+                        ),
                     }
-                    Axis::Vertical => (div().flex().flex_col(), div().w_full().h(relative(*ratio))),
                 };
-                container
+                let flex = |d: Div| match axis {
+                    Axis::Horizontal => d.flex().flex_row(),
+                    Axis::Vertical => d.flex().flex_col(),
+                };
+                let (sized, rest) = sides(div(), div());
+                let divider = self.split_divider(*axis, path.clone(), theme, cx);
+                // The divider's overlay repeats the two sides' layout (same sizes, same floors)
+                // with the 1 px seam between them, so its band sits on the seam the sides
+                // leave; it is drawn after both, so the band is above either pane, and only
+                // the band takes the pointer.
+                let (spacer, filler) = sides(div(), div());
+                let record = self.split_bounds.clone();
+                let key = path.clone();
+                let overlay = flex(div())
+                    .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full()
-                    .gap(px(1.0))
-                    .bg(theme.tokens.colors.seam.to_hsla())
-                    .child(sized.flex_none().overflow_hidden().child(first))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .min_h(px(0.0))
-                            .overflow_hidden()
-                            .child(second),
+                        canvas(
+                            move |bounds, _, _| {
+                                record.borrow_mut().insert(key, bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
                     )
+                    .child(spacer)
+                    .child(divider)
+                    .child(filler);
+                let name = split_seam_name(path);
+                flex(div())
+                    .debug_selector(move || format!("pane-split-{name}"))
+                    .relative()
+                    .size_full()
+                    .gap(px(PANE_SEAM_PX))
+                    .bg(theme.tokens.colors.seam.to_hsla())
+                    .child(sized.overflow_hidden().child(first))
+                    .child(rest.overflow_hidden().child(second))
+                    .child(overlay)
                     .into_any_element()
             }
         }
+    }
+
+    // ## m4b-demofix-5 (F21): a pane split's divider, as the tile seams have (demofix-1 F7).
+    /// The 1 px seam of the split at `path` with its grab band: [`tiles::SEAM_GRAB_PX`] wide,
+    /// centred on the seam, the grip on its middle, the `blue` line while hovered or dragged,
+    /// the resize cursor across the split's axis. A press starts the drag (it never moves the
+    /// focus: the press goes no further).
+    fn split_divider(
+        &self,
+        axis: Axis,
+        path: Vec<bool>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let half = tiles::SEAM_GRAB_PX / 2.0;
+        let start = PANE_SEAM_PX / 2.0 - half;
+        let hot = self.pane_drag.as_deref() == Some(path.as_slice());
+        let band = div().absolute();
+        let band = match axis {
+            // Side by side: the seam runs top to bottom.
+            Axis::Horizontal => band
+                .top_0()
+                .bottom_0()
+                .left(px(start))
+                .w(px(tiles::SEAM_GRAB_PX))
+                .cursor_col_resize(),
+            Axis::Vertical => band
+                .left_0()
+                .right_0()
+                .top(px(start))
+                .h(px(tiles::SEAM_GRAB_PX))
+                .cursor_row_resize(),
+        };
+        let name: SharedString = split_seam_name(&path).into();
+        let band = tiles::seam_band(band, name, axis == Axis::Horizontal, hot, theme)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.pane_drag = Some(path.clone());
+                    cx.stop_propagation();
+                    // The dragged divider is drawn highlighted.
+                    cx.notify();
+                }),
+            );
+        let holder = div().relative().flex_none();
+        let holder = match axis {
+            Axis::Horizontal => holder.w(px(PANE_SEAM_PX)).h_full(),
+            Axis::Vertical => holder.h(px(PANE_SEAM_PX)).w_full(),
+        };
+        holder.child(band)
     }
 
     fn pane(
@@ -1677,16 +1973,35 @@ impl Workspace {
             None => editor_empty(theme, cx),
         };
         // ## m4-t33d-fr1 (ruling R-T33d-5, named exception): the active pane's default.
-        let content = if id == self.panes.focused {
+        let focused = id == self.panes.focused;
+        let content = if focused {
             focus_home::first_stop_home(&self.pane_home, content).into_any_element()
         } else {
             content
         };
+        // ## m4b-demofix-5 (F22, R-DF-4): the focused pane's size as this frame lays it out
+        // decides whether it can be split (both halves 120 px or more).
+        let room = focused.then(|| {
+            canvas(
+                |bounds, _, cx| {
+                    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    SplitRoom::update(cx, |room| {
+                        room.right = can_split(w);
+                        room.down = can_split(h);
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        });
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(c.panel.to_hsla())
+            .children(room)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -1797,6 +2112,16 @@ impl Render for Workspace {
         // ## m3a-t34-status-follows (fix round 1, C1): every path to a new active tab (a
         // restored layout included) is mirrored before the status bar and capsule are built.
         self.mirror_active_tab(cx);
+        // ## m4b-demofix-5 (F21, F22): whether the focused pane is in a split; with no pane
+        // (every tab closed) a split starts the tree over, so it is allowed.
+        let resizable = self.panes.split_of(self.panes.focused).is_some();
+        let alone = !self.panes.panes.contains_key(&self.panes.focused);
+        SplitRoom::update(cx, |room| {
+            room.resizable = resizable;
+            if alone {
+                (room.right, room.down) = (true, true);
+            }
+        });
         // ## m4b-t22-pre (named line, T21 r2): a closed pane's tab-strip width goes.
         hacivat_ui::panes::keep_strip_widths(window, self.panes.panes.keys().copied(), cx);
         let theme = *Theme::get(cx);
@@ -2317,6 +2642,62 @@ mod validate_tests {
             validate(exhausted, none, bounds()).unwrap().next_tab,
             u32::MAX
         );
+    }
+
+    // ## m4b-demofix-5 (F22, R-DF-4)
+    /// The panes' sides as the view lays a split `extent` px long out at `ratio`.
+    fn sides(extent: f32, ratio: f32) -> (f32, f32) {
+        (ratio * extent, extent - PANE_SEAM_PX - ratio * extent)
+    }
+
+    fn ratio_at(panes: &PaneTree, path: &[bool]) -> f32 {
+        match panes.node_at(path) {
+            Some(PaneNode::Split { ratio, .. }) => *ratio,
+            other => panic!("no split at {path:?}: {other:?}"),
+        }
+    }
+
+    /// A saved layout with panes under 120 px (an older build split them that far, F22) is
+    /// repaired at load to the floor in the restored window, nested splits included; the
+    /// centre column is the window less the explorer and its seam.
+    #[test]
+    fn an_over_narrow_saved_layout_is_repaired_to_120_px_panes() {
+        use hacivat_ui::panes::MIN_PANE_PX;
+        // pane 0 | (pane 1 | (pane 2 over pane 3)).
+        let mut panes = PaneTree::new(TabId(0));
+        let right = panes.split(PaneId(0), Axis::Horizontal, TabId(1));
+        let inner = panes.split(right, Axis::Horizontal, TabId(2));
+        panes.split(inner, Axis::Vertical, TabId(3));
+        panes.set_ratio(&[], 0.9);
+        panes.set_ratio(&[true], 0.9);
+        panes.set_ratio(&[true, true], 0.1);
+        let saved = SavedState {
+            tiles: TileLayout::default(),
+            panes,
+            tabs: vec![console(0, 1), console(1, 2), console(2, 3), console(3, 4)],
+        };
+        let r = validate(saved, none, bounds()).unwrap();
+        let centre = 1440.0 - 276.0 - 1.0;
+        let (left, rest) = sides(centre, ratio_at(&r.panes, &[]));
+        assert!(left >= MIN_PANE_PX, "{left}");
+        assert!((rest - (2.0 * MIN_PANE_PX + 1.0)).abs() < 1e-2, "{rest}");
+        let (mid, last) = sides(rest, ratio_at(&r.panes, &[true]));
+        assert!((mid - MIN_PANE_PX).abs() < 1e-2, "{mid}");
+        assert!((last - MIN_PANE_PX).abs() < 1e-2, "{last}");
+        let (top, bottom) = sides(322.0, ratio_at(&r.panes, &[true, true]));
+        assert!((top - MIN_PANE_PX).abs() < 1e-2, "{top}");
+        assert!(bottom >= MIN_PANE_PX, "{bottom}");
+        // A layout that already fits is kept exactly (`a_valid_state_is_kept`), and so is one
+        // the floors cannot fit: its sides share the room in proportion to their floors.
+        let mut tight = two_panes();
+        tight.tiles.explorer_w = 560.0;
+        let small = TileBounds {
+            window: (700.0, 900.0),
+            top: 40.0,
+            bottom: 24.0,
+        };
+        let r = validate(tight, none, small).unwrap();
+        assert_eq!(ratio_at(&r.panes, &[]), 0.5);
     }
 
     #[test]
