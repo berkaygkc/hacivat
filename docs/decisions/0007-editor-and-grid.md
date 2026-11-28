@@ -1597,3 +1597,51 @@ PO demo findings F1 (a `TextInput` had only ←/→, ⌫, ⌘A/C/X/V, ↩ and �
   - **Not covered.**
     - Check (n) sees only the fields some shot focuses (m9).
     - The accessibility tree carries no text selection, so VoiceOver and Narrator do not announce a selection. This is carried to M9 (m10).
+
+## m4b-demofix-3 — the carried preview band, and the views follow the table's row
+
+**F13 (PO demo: the Run preview band blinked on every keystroke).** This amends the m3a-t28
+preview rule above and its two rejections ("keeping the old band until the new answer",
+"rebasing the last answer through every edit"). Typing took the band away for every frame
+between the edit and the next answer (the 50 ms timer, then the analysis of the new text), so a
+typist saw it flash off and on.
+
+- **Carried answer.** Until the next answer, the last one is carried. Its ranges are mapped
+  through each edit as container ranges (typing at a unit's edge grows it), and a composition's
+  edits map the same way.
+- **When a carried answer draws.** It is drawn (band, gutter bar, scrollbar marker, status
+  sentence) only while the main caret or selection lies inside its units' span, ends included.
+  The same rule covers an answer asked at another place of the same text, such as an arrow key
+  inside the statement. A caret outside the span draws nothing until the new answer, as the
+  review round's Critical 1 asked.
+- **What drops it.** An edit that deletes a unit whole drops it, and so does a change log too
+  short to map it. A `None` from the service (no analysis of the new text yet) keeps it. A
+  `None` for the very version and place an answer was given at withdraws it; for example, a new
+  SQL context's split is pending.
+- **Why this is not the wrong-range anti-goal.** Run never reads the band: it asks at its own
+  snapshot (`commands/run.rs`). A carried band can differ from Run only for the few frames
+  before the next answer, and only when the edit moved a boundary, such as a typed `;`. Typing
+  inside a statement maps exactly to what the next answer says, so nothing jumps when it lands.
+- **Held by.** `typing_never_takes_the_band_away_for_a_frame` (every keystroke's frame paints
+  the band, also after the timer asked before the analysis landed),
+  `a_carried_answer_is_drawn_only_while_the_caret_is_inside_it`,
+  `a_deleted_or_left_band_is_not_carried`, `typing_keeps_the_band_under_the_caret` and
+  `a_stale_answer_is_carried_and_a_foreign_range_draws_no_band`.
+  `a_caret_move_hides_the_old_band_until_the_new_answer` still holds.
+
+**F15 (PO demo: the record row followed the user into later views).** The PO selected row 4,
+pressed Record, then switched to Transposed. Every later switch to Transposed or Text opened on
+row 4, even after the user had selected another row in the table.
+
+- **Cause.** Each view kept its own focus. A Transposed grid that was already built (same rows,
+  order and columns) was reused with the focus it was left on. A text view kept its selected
+  line. Only the first build started on the table's focus.
+- **Rule.** The table grid's focus is the one row every view opens on (`views::set_mode`).
+  - Leaving Transposed or Text moves the table's focus to that view's: its focused cell, or its
+    selected line, in the focused column.
+  - Showing Transposed or Text moves that view's focus to the table's. The text view selects
+    that row's line, or no line when the table has no focus; when its text is still building,
+    the line is selected once the build finishes.
+  - So the last row selected, in whichever view, is the row that Table, Transposed, Text and
+    the record inspector show.
+- **Held by.** `every_view_opens_on_the_row_last_selected` (`results_views.rs`).

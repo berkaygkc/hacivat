@@ -1326,6 +1326,86 @@ fn a_rebuilt_transposed_view_keeps_its_record_and_frames_read_no_fields(cx: &mut
     assert_eq!(t.vcx.cx.read(views::record_reads), reads);
 }
 
+// ## m4b-demofix-3 (F15): PO demo. Record on row 4, then Transposed and Text always opened on
+// row 4, even after the user selected another row in the table.
+
+/// The table's focus is the one row every view opens on: the row last selected, whichever view
+/// selected it. Row 4 → Record → Transposed (row 4) → Table → row 7 → Transposed and Text open
+/// on row 7 and so does the record; a line picked in the text view is the table's row after
+/// it, and the record reopened shows it.
+#[gpui::test]
+fn every_view_opens_on_the_row_last_selected(cx: &mut TestAppContext) {
+    let t = tile(cx);
+    let grid = t.show(store(schema(), numbered(10)));
+    let record_row = |t: &Tile| {
+        t.vcx
+            .cx
+            .read(|cx| views::record(t.console, cx))
+            .map(|r| (r.row, plain(&r.position)))
+    };
+    let transposed_row = |t: &Tile| {
+        t.vcx.cx.read(|cx| {
+            let tg = views::transposed_grid(t.console, cx)?;
+            let f = tg.read(cx).selection().focus()?;
+            Some(views::transposed_source(t.console, cx)?.table_cell(f)?.row)
+        })
+    };
+    let text_line = |t: &Tile| t.vcx.cx.read(|cx| views::text_selection(t.console, cx));
+    let line_of = |row: u64| format!("|   {row} | r{row}   |\n");
+
+    // Row 4 (model row 3), then Record.
+    t.focus(&grid, 3, 1);
+    in_window(t.vcx, views::toggle_record);
+    t.redraw();
+    assert_eq!(record_row(&t), Some((ModelRow(3), "Row 4 of 10".into())));
+    assert!(t.set_mode(ViewMode::Transposed));
+    assert_eq!(transposed_row(&t), Some(ModelRow(3)));
+    assert!(t.set_mode(ViewMode::Table));
+    // Row 7 in the table: every view opens on it.
+    t.focus(&grid, 6, 1);
+    assert_eq!(record_row(&t), Some((ModelRow(6), "Row 7 of 10".into())));
+    assert!(t.set_mode(ViewMode::Transposed));
+    assert_eq!(
+        transposed_row(&t),
+        Some(ModelRow(6)),
+        "Transposed opens on row 7"
+    );
+    assert_eq!(record_row(&t), Some((ModelRow(6), "Row 7 of 10".into())));
+    assert!(t.set_mode(ViewMode::Text));
+    t.redraw();
+    assert_eq!(
+        text_line(&t).as_deref(),
+        Some(line_of(6).as_str()),
+        "Text opens on row 7"
+    );
+    assert_eq!(record_row(&t), Some((ModelRow(6), "Row 7 of 10".into())));
+    // Back to the table, row 2; the text view (already built) opens on it too.
+    assert!(t.set_mode(ViewMode::Table));
+    t.focus(&grid, 1, 1);
+    assert!(t.set_mode(ViewMode::Text));
+    assert_eq!(text_line(&t).as_deref(), Some(line_of(1).as_str()));
+    // A line picked in the text view (row 9) is the row after it: the table, Transposed and
+    // the record reopened all show it.
+    in_window(t.vcx, |_, cx| {
+        views::text_select(t.console, 3 + 8, false, cx)
+    });
+    assert!(t.set_mode(ViewMode::Table));
+    assert_eq!(
+        t.vcx.cx.read(|cx| grid.read(cx).selection().focus()),
+        Some(cell(8, 1))
+    );
+    in_window(t.vcx, views::toggle_record);
+    t.redraw();
+    in_window(t.vcx, views::toggle_record);
+    t.redraw();
+    assert_eq!(record_row(&t), Some((ModelRow(8), "Row 9 of 10".into())));
+    assert!(t.set_mode(ViewMode::Transposed));
+    assert_eq!(transposed_row(&t), Some(ModelRow(8)));
+    // From Transposed straight to Text: the text view opens on the transposed focus's row.
+    assert!(t.set_mode(ViewMode::Text));
+    assert_eq!(text_line(&t).as_deref(), Some(line_of(8).as_str()));
+}
+
 /// m5: the view switch and the record toggle are reachable by keyboard: ←/→ move between the
 /// segments and show the view, Enter or Space presses the toggle.
 #[gpui::test]
