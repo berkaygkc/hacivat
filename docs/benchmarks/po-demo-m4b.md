@@ -468,24 +468,25 @@ HACIVAT_PERF=1 cargo test --release -p hacivat-ui-editor --lib reload_ui_share -
 
 | # | Step | Expected (short) | Pre-run | PO result |
 |---|---|---|---|---|
-| 1 | Attach | Exact bytes shown; three keys; never rewritten | tests | |
-| 2 | Prod and staging | Shared badge; pg17 vs pg16 version; PRODUCTION / STAGING capsule; full connection name in the title | tests; Docker on CI | |
-| 3 | `@production/` | Prod only; Go to script asks, nothing preselected | tests | |
-| 4 | VS Code | Reload within 1 s; bar when dirty; Overwrite? | tests; latency measured | PO (VS Code) |
-| 5 | Finder | Tab follows the rename; "deleted on disk" | tests | PO (Finder) |
-| 6 | Secret | Gutter glyph; "Line 1", no value; Cancel default; allow comment saves | tests | |
-| 7 | Git | Badges = `git status`; commit clears them | tests | |
-| 8 | TR Go to script | `musteri` finds `müşteri_raporu.sql`; staging preselected | tests | |
-| 9 | 150 MB | Banner; two passes; Stop wording; flat memory; Stop reachable in a small tile; Roll back wording decided | tests; Docker on CI | PO (Docker up) |
-| 10 | Quit / recover | Save prompt; recovered after force-quit | tests | |
-| 11 | Library audit | Only `workspace.toml`; grep empty | tests; Docker on CI | |
-| 12 | EN ↔ TR | Every new surface follows | l10n, shots | |
+| 1 | Attach | Exact bytes shown; three keys; never rewritten | tests | PASS (11-27); F1 input keys, F2 focus ring, F3 info icons found here, fixed, re-checked PASS (11-28) |
+| 2 | Prod and staging | Shared badge; pg17 vs pg16 version; PRODUCTION / STAGING capsule; full connection name in the title | tests; Docker on CI | PASS (11-27) |
+| 3 | `@production/` | Prod only; Go to script asks, nothing preselected | tests | PASS (11-27) |
+| 4 | VS Code | Reload within 1 s; bar when dirty; Overwrite? | tests; latency measured | PASS (11-27) |
+| 5 | Finder | Tab follows the rename; "deleted on disk" | tests | F4: deleted bar stayed after the file came back; fixed (demofix-1), re-checked PASS (11-28) |
+| 6 | Secret | Gutter glyph; "Line 1", no value; Cancel default; allow comment saves | tests | PASS (11-27) |
+| 7 | Git | Badges = `git status`; commit clears them | tests | PASS (11-27); F5 badge colours asked, done, re-checked PASS |
+| 8 | TR Go to script | `musteri` finds `müşteri_raporu.sql`; staging preselected | tests | PASS (11-28, 9b6a1825) |
+| 9 | 150 MB | Banner; two passes; Stop wording; flat memory; Stop reachable in a small tile; Roll back wording decided | tests; Docker on CI | 9a: F6 attributed (see 4.2), F7 grip and F8 sticky scroll fixed and re-checked PASS, F9 version fixed PASS; 9b PASS; Roll back wording: keep current (F10); small-tile Stop PASS (11-28) |
+| 10 | Quit / recover | Save prompt; recovered after force-quit | tests | PASS (11-28) |
+| 11 | Library audit | Only `workspace.toml`; grep empty | tests; Docker on CI | PASS (11-27; audit run read-only by the controller) |
+| 12 | EN ↔ TR | Every new surface follows | l10n, shots | PASS (11-28); F11 tab titles vanish + F12 hover reveal (R-DF-2) go to demofix-2 |
 
 ### 4.2 Measurements
 
 | Measurement | Value |
 |---|---|
-| Machine and build hash | |
+| Machine and build hash | PO's Mac, release build `9b6a1825` |
+| F6 memory, 150 MB staging Run as script (footprint every 5 s) | App heap +3 MB over the run. The 120 MB swing is the active window: "Owned physical footprint (unmapped) (graphics)" 4.5 MB in background vs 116 MB active, released on deactivation; running or not makes no difference (PO: 130–150 MB background, 250–270 MB active). Closed; optional M5 look at the GPU texture footprint. |
 | `--smoke` ×3, no library: first frame / idle RSS | |
 | `--smoke` ×3, 3 libraries: first frame / idle RSS | |
 | Idle CPU, 10 samples (ms per minute) | |
