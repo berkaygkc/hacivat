@@ -1640,8 +1640,9 @@ row 4, even after the user had selected another row in the table.
   - Leaving Transposed or Text moves the table's focus to that view's: its focused cell, or its
     selected line, in the focused column.
   - Showing Transposed or Text moves that view's focus to the table's. The text view selects
-    that row's line, or no line when the table has no focus; when its text is still building,
-    the line is selected once the build finishes.
+    that row's line, or no line when the table has no focus. When its text is still building,
+    the line is selected once the build finishes, and until then no line of the old text stays
+    selected, so leaving the view early hands the table no stale row.
   - So the last row selected, in whichever view, is the row that Table, Transposed, Text and
     the record inspector show.
 - **Held by.** `every_view_opens_on_the_row_last_selected` (`results_views.rs`).
