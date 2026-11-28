@@ -6,12 +6,18 @@
 //!   editor's version (Run, `Execute1`, at the selections or else the carets, as Run asks). A
 //!   fresh analysis or a new document context asks at once (unless the timer is pending).
 //! - **Truth.** The answer is kept with the version and the place (`exec_at`: the carets and
-//!   selections) it was asked at; a frame whose text is of another version, or whose carets or
-//!   selections moved, draws no band, no gutter bar, no scrollbar marker and no status sentence
-//!   until the new answer ([`plan`], review round 1). `None` from the service (no analysis of
-//!   this version) draws no band. A range outside the text or off a character boundary draws no
+//!   selections) it was asked at. A range outside the text or off a character boundary draws no
 //!   band (fail closed). A new document context drops the answer; a text change clears the
 //!   chooser's override.
+//! - **Carried** (## m4b-demofix-3 (F13): PO demo, the band blinked on every keystroke). Until
+//!   the next answer the last one is carried: mapped through every edit as a container range
+//!   ([`carry`]), and drawn (band, gutter bar, scrollbar marker, status sentence) only while the
+//!   main caret or selection lies inside its units' span ([`answer`]); a frame whose caret left
+//!   that span draws nothing from it. A `None` from the service (no analysis of the new version
+//!   yet) keeps the carried answer; a `None` for the very version and place an answer was given
+//!   at withdraws it. A mapping that fails (all of a unit deleted, a change log too short) drops
+//!   it. The next answer replaces it in place, so typing inside a statement never takes the band
+//!   away for a frame.
 //! - **States** (design/m3a-query/NOTES.md surface 3, binding): `Units` and `AskPreselected`
 //!   draw the `blue_tint` band (alpha × .55 dark, × .8 light) and a 1 px `blue` gutter bar;
 //!   `Uncertain` the neutral `hover` fill, a dashed 1 px `text_2` bar and "boundary uncertain"
@@ -24,10 +30,9 @@
 //!   units (a selection run as separate statements) get one gutter bar each with a 2 px gap, a
 //!   `panel` separator line between their bands and "1 of 3" at the end of each unit's first line.
 //! - **The chooser's override** (hover in the D-011 chooser) wins over the service's answer.
-//! - **Composing.** While an IME composition is open the band is frozen at its last resolved
-//!   range, mapped through the edits as a container range; it asks again after the commit. Only
-//!   an answer that was current when the composition began is kept (none while a query was
-//!   pending), and a mapped answer is drawn only while frozen: it goes when the composition ends.
+//! - **Composing.** While an IME composition is open the band asks nothing: its answer is
+//!   carried through the composition's edits like any other, and it asks again after the commit
+//!   (## m4b-demofix-3 (F13): the carried answer outlives the freeze until the next answer).
 
 use std::ops::Range;
 use std::time::Duration;
@@ -60,12 +65,13 @@ pub struct BandState {
     /// The text version `last` was asked at (or, while frozen, mapped to).
     pub last_version: u64,
     // ## m3a-t28-gutter (fix round 1)
-    /// Where `last` was asked (`exec_at` of the snapshot it was asked on): an answer is drawn
-    /// only while the carets and selections are still there (review round 1, Critical 1).
+    /// Where `last` was asked (`exec_at` of the snapshot it was asked on): there it is the
+    /// answer (review round 1, Critical 1).
     pub asked_at: Option<ExecAt>,
-    /// `last` was mapped through a composition's edits, not resolved: drawn only while frozen
-    /// and dropped when the composition ends (review round 1, Critical 2).
-    pub mapped: bool,
+    // ## m4b-demofix-3 (F13)
+    /// `last` was mapped through edits since it was asked (module docs, Carried): drawn only
+    /// while the main caret or selection lies inside its units' span, until the next answer.
+    pub carried: bool,
     /// The 50 ms timer (dropping it cancels it).
     pending: Option<Task<()>>,
     /// This frame's band rectangles (built in prepaint from the frame's layout, painted by
@@ -81,7 +87,7 @@ impl std::fmt::Debug for BandState {
             .field("last", &self.last)
             .field("last_version", &self.last_version)
             .field("asked_at", &self.asked_at)
-            .field("mapped", &self.mapped)
+            .field("carried", &self.carried)
             .field("override_ranges", &self.override_ranges)
             .field("frozen", &self.frozen)
             .field("pending", &self.pending.is_some())
@@ -148,16 +154,18 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
         Refresh::Changed => v.band.override_ranges = None,
         Refresh::ContextChanged => {
             v.band.last = None;
-            v.band.mapped = false;
+            v.band.carried = false;
         }
         Refresh::SelectionMoved | Refresh::AnalysisLanded => {}
     }
+    // ## m4b-demofix-3 (F13): the last answer follows the text until the next one.
+    carry(v);
     // A composition that ended on a path that did not say so (an unmark) ends the freeze too.
     if v.band.frozen && !v.ime.is_composing() {
         on_composition(&mut v.band, false);
     }
     if v.band.frozen || v.ime.is_composing() {
-        follow_frozen(v);
+        on_composition(&mut v.band, true);
         return;
     }
     match why {
@@ -181,16 +189,35 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
 }
 
 /// Asks the service for the preview at the editor's version.
+///
+/// ## m4b-demofix-3 (F13): a `None` (no analysis of this version yet, a long selection still
+/// being split) keeps a carried answer, or one asked at another place, until the next answer;
+/// a `None` where the answer was given (same version, same place) withdraws it.
 fn ask(v: &mut EditorView) {
+    carry(v);
     let snap = v.model.snapshot();
     let at = exec_at(&snap);
     let answer = v
         .service
         .exec_preview(v.doc, snap.version, &at, ExecAction::Execute1);
-    v.band.last = answer;
-    v.band.last_version = snap.version;
-    v.band.asked_at = Some(at);
-    v.band.mapped = false;
+    let s = &mut v.band;
+    match answer {
+        Some(p) => {
+            s.last = Some(p);
+            s.last_version = snap.version;
+            s.asked_at = Some(at);
+            s.carried = false;
+        }
+        None => {
+            let given_here = !s.carried && s.asked_at.as_ref() == Some(&at);
+            if s.last.is_none() || given_here {
+                s.last = None;
+                s.carried = false;
+                s.last_version = snap.version;
+                s.asked_at = Some(at);
+            }
+        }
+    }
 }
 
 /// Where Run is asked on `snap`: the main range only (## m3c-t31-multi, controller ruling 2:
@@ -207,64 +234,45 @@ pub(crate) fn exec_at(snap: &Snapshot) -> ExecAt {
     }
 }
 
-/// Enters the freeze (once per composition, whichever comes first: the view's
-/// `composition_changed(true)` or the first marked text). Only an answer that was true when the
-/// composition began is kept: outside a freeze an answer is current exactly when no query is
-/// pending (every change or move since the last answer starts the timer), and a mapped answer
-/// never outlives its freeze. Otherwise there is no band while composing (review round 1,
-/// Critical 2).
-fn enter_freeze(s: &mut BandState) {
-    if s.frozen {
-        return;
-    }
-    s.frozen = true;
-    if s.pending.take().is_some() || s.asked_at.is_none() || s.mapped {
-        s.last = None;
-        s.mapped = false;
-    }
-}
-
-/// The frozen band follows the composition's edits as container ranges; a range the edit
-/// deleted (or a change log too short to map) leaves no band.
-fn follow_frozen(v: &mut EditorView) {
-    enter_freeze(&mut v.band);
+// ## m4b-demofix-3 (F13)
+/// Carries the last answer to the editor's version: its ranges mapped through the edits since
+/// it was asked, as container ranges (typing at a unit's edge grows it). A unit an edit deleted
+/// whole, or a change log too short to map, drops the answer (no band until the next one).
+fn carry(v: &mut EditorView) {
     let version = v.model.snapshot().version;
-    if v.band.last_version == version {
-        return;
-    }
-    let log = v.model.changelog();
     let from = v.band.last_version;
-    if let Some(p) = v.band.last.as_mut() {
-        let mut mapped = SmallVec::new();
-        for r in &p.ranges {
-            match log.rebase(from, r.clone(), RangeKind::Container) {
-                Rebased::Mapped(r) => mapped.push(r),
-                Rebased::Deleted | Rebased::TooOld => {
-                    v.band.last = None;
-                    break;
-                }
-            }
-        }
-        if let Some(p) = v.band.last.as_mut() {
-            p.ranges = mapped;
-            v.band.mapped = true;
-        }
+    if from == version {
+        return;
     }
     v.band.last_version = version;
+    let Some(p) = v.band.last.as_mut() else {
+        return;
+    };
+    let log = v.model.changelog();
+    let mut mapped: SmallVec<[Range<usize>; 2]> = SmallVec::new();
+    for r in &p.ranges {
+        match log.rebase(from, r.clone(), RangeKind::Container) {
+            Rebased::Mapped(r) => mapped.push(r),
+            Rebased::Deleted | Rebased::TooOld => {
+                v.band.last = None;
+                v.band.carried = false;
+                return;
+            }
+        }
+    }
+    p.ranges = mapped;
+    v.band.carried = true;
 }
 
-/// Called by the view when an IME composition opens or closes: the band freezes while composing
-/// (a pending query, and the answer it would have replaced, are dropped), and when it closes
-/// a mapped band goes at once; the view's refresh after the commit asks again.
+/// Called by the view when an IME composition opens or closes: while composing the band asks
+/// nothing (a pending query is dropped) and its answer is carried through the composition's
+/// edits; when it closes, the view's refresh after the commit asks again.
+/// ## m4b-demofix-3 (F13): the carried answer is kept through both (it is drawn only while the
+/// caret is inside it), so a composition never takes the band away for a frame.
 pub fn on_composition(s: &mut BandState, composing: bool) {
+    s.frozen = composing;
     if composing {
-        enter_freeze(s);
-        return;
-    }
-    s.frozen = false;
-    if s.mapped {
-        s.last = None;
-        s.mapped = false;
+        s.pending = None;
     }
 }
 
@@ -285,17 +293,46 @@ fn fits(buf: &TextBuffer, units: &[Range<usize>]) -> bool {
 }
 
 /// The service's last answer when it is about `snap`: asked at `snap`'s version and at its
-/// carets and selections (`exec_at`), or, while a composition is open, mapped through its edits
-/// to `snap`'s version. Everything the band draws or says goes through here.
+/// carets and selections (`exec_at`); or, until the next answer, carried to `snap`'s version
+/// (or asked at another place) while `snap`'s main caret or selection lies inside its units'
+/// span (## m4b-demofix-3 (F13)). Everything the band draws or says goes through here.
 fn answer<'a>(s: &'a BandState, snap: &Snapshot) -> Option<&'a ExecPreview> {
     let p = s.last.as_ref()?;
     if s.last_version != snap.version {
         return None;
     }
-    if s.mapped {
-        return s.frozen.then_some(p);
+    let at = exec_at(snap);
+    if !s.carried && s.asked_at.as_ref() == Some(&at) {
+        return Some(p);
     }
-    (s.asked_at.as_ref() == Some(&exec_at(snap))).then_some(p)
+    (p.state != PreviewState::Nothing && inside(&p.ranges, &at)).then_some(p)
+}
+
+// ## m4b-demofix-3 (F13)
+/// Whether `at` (one caret or one selection: `exec_at` asks at the main range) lies inside the
+/// span of `units`' non-empty ranges, its ends included.
+fn inside(units: &[Range<usize>], at: &ExecAt) -> bool {
+    let mut span: Option<Range<usize>> = None;
+    for u in units.iter().filter(|u| !u.is_empty()) {
+        span = Some(match span {
+            Some(s) => s.start.min(u.start)..s.end.max(u.end),
+            None => u.clone(),
+        });
+    }
+    let Some(span) = span else {
+        return false;
+    };
+    let (a, b) = match at {
+        ExecAt::Carets(c) => match c.as_slice() {
+            [h] => (*h, *h),
+            _ => return false,
+        },
+        ExecAt::Selections(r) => match r.as_slice() {
+            [r] => (r.start, r.end),
+            _ => return false,
+        },
+    };
+    span.start <= a && b <= span.end
 }
 
 /// What the band shows over `snap` (`None`: no band). The chooser's override wins; otherwise
@@ -701,6 +738,15 @@ mod tests {
         cx: &'a mut TestAppContext,
         text: &str,
     ) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+        open_with(cx, text, Rc::new(Statements))
+    }
+
+    // ## m4b-demofix-3 (F13): over any service.
+    fn open_with<'a>(
+        cx: &'a mut TestAppContext,
+        text: &str,
+        service: Rc<dyn LanguageService>,
+    ) -> (Entity<EditorView>, &'a mut VisualTestContext) {
         let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::default();
         let out = slot.clone();
         let text = text.to_string();
@@ -710,7 +756,7 @@ mod tests {
                     DocId(28),
                     &text,
                     EditorConfig::default(),
-                    Rc::new(Statements),
+                    service,
                     Rc::new(|_: &App| "Console 1".into()),
                     window,
                     cx,
@@ -735,9 +781,10 @@ mod tests {
         })
     }
 
-    /// The chooser's hover wins over the service; an open composition freezes the band at its
-    /// last resolved range (mapped through the composition's edits, never asked again), and the
-    /// band asks again after the commit.
+    /// The chooser's hover wins over the service; an open composition asks nothing and carries
+    /// the band through the composition's edits (never asked again), and the band asks again
+    /// after the commit. ## m4b-demofix-3 (F13): the carried band stays through the end of the
+    /// composition until that answer (it never goes for a frame).
     #[gpui::test]
     fn chooser_override_wins_and_composition_freezes(cx: &mut TestAppContext) {
         let (e, vcx) = open(cx, "SELECT 1; SELECT 2;");
@@ -768,32 +815,42 @@ mod tests {
         assert!(!frozen, "no query while composing");
         // The band grew with the marked text (a container range): 0..11, never re-asked.
         assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![0..11]));
-        // The composition ends: the mapped band goes at once (nobody resolved it), and the band
-        // asks again (the service answers 0..8 here). Review round 1, Critical 2.
+        // The composition ends: the carried band stays until the band's next answer (the
+        // service answers 0..8 here).
         e.update(vcx, |v, cx| {
             v.ime.unmark(&mut v.model);
             v.composition_changed(false, cx);
         });
-        assert_eq!(band(&e, vcx), None, "the mapped band after the composition");
+        assert_eq!(
+            band(&e, vcx).map(|p| p.units.to_vec()),
+            Some(vec![0..11]),
+            "the carried band right after the composition"
+        );
         assert!(vcx.read(|cx| e.read(cx).band.is_pending()));
         settle(vcx);
         assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![0..8]));
     }
 
-    /// Each of the two guards on a mapped answer holds on its own: `plan` never draws one outside
-    /// a freeze, and the end of a composition drops it. Review round 1, Critical 2.
-    #[test]
-    fn a_mapped_answer_is_drawn_only_while_frozen() {
-        let snap = Snapshot {
-            buffer: TextBuffer::from_str("SELECT 1; SELECT 2;"),
+    fn snap_at(text: &str, anchor: usize, head: usize, version: u64) -> Snapshot {
+        Snapshot {
+            buffer: TextBuffer::from_str(text),
             selection: hacivat_text::SelectionSet::single(hacivat_text::SelectionRange {
-                anchor: 3,
-                head: 3,
+                anchor,
+                head,
                 goal_x: None,
                 assoc: Bias::After,
             }),
-            version: 4,
-        };
+            version,
+        }
+    }
+
+    // ## m4b-demofix-3 (F13)
+    /// A carried answer (mapped through edits, or asked at another place) is drawn only while
+    /// the main caret or selection lies inside its units' span, ends included; a `Nothing` is
+    /// never carried; an answer of another version is never drawn.
+    #[test]
+    fn a_carried_answer_is_drawn_only_while_the_caret_is_inside_it() {
+        let text = "SELECT 1; SELECT 2;";
         let mut s = BandState {
             last: Some(ExecPreview {
                 ranges: smallvec![0..11],
@@ -803,23 +860,43 @@ mod tests {
             }),
             last_version: 4,
             asked_at: Some(ExecAt::Carets(smallvec![1])),
-            mapped: true,
-            frozen: true,
+            carried: true,
             ..BandState::default()
         };
-        assert!(plan(&s, &snap).is_some(), "frozen: the mapped band");
-        s.frozen = false;
-        assert_eq!(plan(&s, &snap), None, "a mapped answer outside a freeze");
-        s.frozen = true;
-        on_composition(&mut s, false);
-        assert!(s.last.is_none() && !s.mapped && !s.frozen);
+        for (a, h, drawn) in [
+            (3, 3, true),
+            (0, 0, true),
+            (11, 11, true),
+            (12, 12, false),
+            (2, 9, true),
+            (2, 14, false),
+        ] {
+            assert_eq!(
+                plan(&s, &snap_at(text, a, h, 4)).is_some(),
+                drawn,
+                "carried, at {a}..{h}"
+            );
+        }
+        assert_eq!(plan(&s, &snap_at(text, 3, 3, 5)), None, "another version");
+        // Not carried: at the place it was asked it is the answer; elsewhere, only inside it.
+        s.carried = false;
+        assert!(plan(&s, &snap_at(text, 1, 1, 4)).is_some());
+        assert!(plan(&s, &snap_at(text, 5, 5, 4)).is_some(), "moved inside");
+        assert_eq!(plan(&s, &snap_at(text, 14, 14, 4)), None, "moved out");
+        // A carried `Nothing` says nothing.
+        s.carried = true;
+        if let Some(p) = s.last.as_mut() {
+            p.state = PreviewState::Nothing;
+        }
+        assert_eq!(plan(&s, &snap_at(text, 3, 3, 4)), None);
     }
 
-    /// Typing, then composing within 50 ms: the answer was not of the text the composition began
-    /// on, so it is never mapped into a band, whichever comes first, the freeze or the first
-    /// marked text. Review round 1, Critical 2.
+    /// Typing, then composing within 50 ms: the band asks nothing while composing, and the
+    /// answer of the text before the typing is carried through the typing and the composition,
+    /// whichever comes first, the freeze or the first marked text; it asks again after the
+    /// composition. ## m4b-demofix-3 (F13) (was: no band, review round 1, Critical 2).
     #[gpui::test]
-    fn a_composition_begun_while_a_query_is_pending_shows_no_band(cx: &mut TestAppContext) {
+    fn a_composition_begun_while_a_query_is_pending_carries_the_band(cx: &mut TestAppContext) {
         use gpui::EntityInputHandler as _;
         for freeze_first in [true, false] {
             let (e, vcx) = open(cx, "SELECT 1; SELECT 2;");
@@ -844,9 +921,166 @@ mod tests {
                     v.composition_changed(true, cx);
                 }
             });
-            assert_eq!(band(&e, vcx), None, "freeze first: {freeze_first}");
+            assert!(!vcx.read(|cx| e.read(cx).band.is_pending()));
+            assert_eq!(
+                band(&e, vcx).map(|p| p.units.to_vec()),
+                Some(vec![0..12]),
+                "freeze first: {freeze_first}"
+            );
             settle(vcx);
-            assert_eq!(band(&e, vcx), None, "freeze first: {freeze_first}, settled");
+            assert_eq!(
+                band(&e, vcx).map(|p| p.units.to_vec()),
+                Some(vec![0..12]),
+                "freeze first: {freeze_first}, settled: nothing asked while composing"
+            );
         }
+    }
+
+    // ## m4b-demofix-3 (F13): a service whose analysis of the new text lands when the test says.
+
+    /// Answers `answer` (the test sets it; `None`: no analysis of this version yet).
+    #[derive(Default)]
+    struct Landing {
+        answer: RefCell<Option<ExecPreview>>,
+    }
+
+    impl Landing {
+        fn set(&self, r: Option<Range<usize>>) {
+            *self.answer.borrow_mut() = r.map(|r| ExecPreview {
+                ranges: smallvec![r],
+                state: PreviewState::Units,
+                choices: 0,
+                as_one: 0,
+            });
+        }
+    }
+
+    struct LandingService(Rc<Landing>);
+
+    impl LanguageService for LandingService {
+        fn open(&self, _: DocId, _: &Snapshot, _: DocContext, _: &mut App) {}
+        fn set_context(&self, _: DocId, _: DocContext, _: &mut App) {}
+        fn change(&self, _: DocId, _: &Snapshot, _: &ChangeDesc, _: &mut App) {}
+        fn close(&self, _: DocId) {}
+        fn on_update(&self, _: DocId, _: InvalidateFn) {}
+        fn statements(&self, _: DocId, _: u64, _: Range<usize>) -> Arc<[StatementSpan]> {
+            Arc::from(Vec::new())
+        }
+        fn exec_preview(&self, _: DocId, _: u64, _: &ExecAt, _: ExecAction) -> Option<ExecPreview> {
+            self.0.answer.borrow().clone()
+        }
+        fn token_oracle(&self, _: DocId) -> Rc<dyn TokenOracle> {
+            Rc::new(NoTokens)
+        }
+        fn decoration_sources(&self, _: DocId) -> SmallVec<[Rc<dyn DecorationSource>; 2]> {
+            SmallVec::new()
+        }
+    }
+
+    /// Draws a frame and returns how many band rectangles it painted for the text on screen
+    /// (rectangles of another version are never painted: `paint_band`).
+    fn painted(e: &Entity<EditorView>, vcx: &mut VisualTestContext) -> usize {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let v = e.read(cx);
+            let version = v.model.snapshot().version;
+            if v.band.rects_version == Some(version) {
+                v.band.rects.len()
+            } else {
+                0
+            }
+        })
+    }
+
+    // ## m4b-demofix-3 (F13)
+    /// PO demo F13: the band under the caret never goes for a frame while typing. Each
+    /// keystroke's frame paints the last answer carried through the edit (the statement grown by
+    /// what was typed), also after the 50 ms timer asks while the analysis of the new text has
+    /// not landed (`None`); the answer that lands is the same range, so nothing jumps.
+    #[gpui::test]
+    fn typing_never_takes_the_band_away_for_a_frame(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let landing = Rc::new(Landing::default());
+        let (e, vcx) = open_with(
+            cx,
+            "SELECT 1; SELECT 2;",
+            Rc::new(LandingService(landing.clone())),
+        );
+        landing.set(Some(0..8));
+        e.update(vcx, |v, cx| v.select_range(8..8, cx));
+        settle(vcx);
+        assert_eq!(painted(&e, vcx), 1);
+        // The analysis of each new text lags: nothing answers until the test says.
+        landing.set(None);
+        for (i, ch) in ["0", "0", "0"].into_iter().enumerate() {
+            e.update_in(vcx, |v, window, cx| {
+                v.replace_text_in_range(None, ch, window, cx);
+            });
+            assert_eq!(
+                band(&e, vcx).map(|p| p.units.to_vec()),
+                Some(vec![0..9 + i]),
+                "keystroke {i}: the band carried through the edit"
+            );
+            assert_eq!(
+                painted(&e, vcx),
+                1,
+                "keystroke {i}: its frame paints the band"
+            );
+            // Half the timer: a fast typist's next key comes before it fires.
+            vcx.executor().advance_clock(PREVIEW_DELAY / 2);
+            vcx.run_until_parked();
+            assert_eq!(painted(&e, vcx), 1, "keystroke {i}, 25 ms on");
+        }
+        // The timer fires with no analysis yet: the carried band stays.
+        settle(vcx);
+        assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![0..11]));
+        assert_eq!(painted(&e, vcx), 1, "asked before the analysis landed");
+        // The analysis lands with the same range: the band does not move.
+        landing.set(Some(0..11));
+        e.update(vcx, |v, cx| on_update(v, Refresh::AnalysisLanded, cx));
+        let p = band(&e, vcx).unwrap();
+        assert_eq!(p.units.to_vec(), vec![0..11]);
+        assert!(
+            !vcx.read(|cx| e.read(cx).band.carried),
+            "the answer, not a carried one"
+        );
+        assert_eq!(painted(&e, vcx), 1);
+        // A `None` where the answer was given withdraws it (a new SQL context's split pending).
+        landing.set(None);
+        e.update(vcx, |v, cx| on_update(v, Refresh::AnalysisLanded, cx));
+        assert_eq!(band(&e, vcx), None);
+        assert_eq!(painted(&e, vcx), 0);
+    }
+
+    // ## m4b-demofix-3 (F13)
+    /// Deleting the whole statement under the caret drops the carried band (nothing is left of
+    /// it), and a caret moved out of a carried band draws nothing from it.
+    #[gpui::test]
+    fn a_deleted_or_left_band_is_not_carried(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let landing = Rc::new(Landing::default());
+        let (e, vcx) = open_with(
+            cx,
+            "SELECT 1; SELECT 2;",
+            Rc::new(LandingService(landing.clone())),
+        );
+        landing.set(Some(0..8));
+        e.update(vcx, |v, cx| v.select_range(3..3, cx));
+        settle(vcx);
+        assert!(band(&e, vcx).is_some());
+        landing.set(None);
+        e.update(vcx, |v, cx| v.select_range(15..15, cx));
+        assert_eq!(
+            band(&e, vcx),
+            None,
+            "the first statement's band at the second's caret"
+        );
+        e.update(vcx, |v, cx| v.select_range(0..8, cx));
+        e.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, "", window, cx);
+        });
+        assert_eq!(band(&e, vcx), None, "the statement was deleted");
+        assert!(vcx.read(|cx| e.read(cx).band.last.is_none()));
     }
 }

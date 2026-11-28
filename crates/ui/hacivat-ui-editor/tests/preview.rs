@@ -252,28 +252,34 @@ fn every_preview_state_renders(cx: &mut TestAppContext) {
     assert_eq!(band(&e, vcx), None);
 }
 
-/// The band is never drawn from an answer about other text: after an edit it is gone until the
-/// service answers at the new version, a `None` (no analysis of this version yet) draws none,
-/// and a range that is not of this text (past its end, inside a character) draws none.
+/// ## m4b-demofix-3 (F13) (was `stale_service_answer_draws_no_band`): after an edit the last
+/// answer is carried, mapped through the edit, until the service answers at the new version,
+/// also through a `None` (no analysis of this version yet); a range that is not of this text
+/// (past its end, inside a character) draws none.
 #[gpui::test]
-fn stale_service_answer_draws_no_band(cx: &mut TestAppContext) {
+fn a_stale_answer_is_carried_and_a_foreign_range_draws_no_band(cx: &mut TestAppContext) {
     let service = Rc::new(Scripted::default());
     let (e, vcx) = open(cx, "SELECT 'ş';\nSELECT 2;\n", service.clone());
     service.answer(PreviewState::Units, &[0..11]);
     caret_at(&e, vcx, 3);
     assert!(band(&e, vcx).is_some());
-    // Type: the answer is of the old version, so no band, even before the timer fires.
+    // Type: the answer is of the old version; it is carried through the edit before the timer
+    // fires.
     e.update_in(vcx, |v, window, cx| {
         gpui::EntityInputHandler::replace_text_in_range(v, None, "x", window, cx);
     });
     draw(vcx);
-    assert_eq!(band(&e, vcx), None, "the old version's band");
-    // The service has no analysis of the new version yet.
+    assert_eq!(
+        band(&e, vcx).map(|p| p.units.to_vec()),
+        Some(vec![0..12]),
+        "the old version's band, carried"
+    );
+    // The service has no analysis of the new version yet: still carried.
     *service.answer.borrow_mut() = None;
     vcx.executor().advance_clock(PREVIEW_DELAY);
     vcx.run_until_parked();
     draw(vcx);
-    assert_eq!(band(&e, vcx), None);
+    assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![0..12]));
     // A range inside 'ş' (now bytes 9..11) or past the end is refused.
     service.answer(PreviewState::Units, &[0..10]);
     caret_at(&e, vcx, 2);
@@ -433,6 +439,52 @@ fn a_caret_move_hides_the_old_band_until_the_new_answer(cx: &mut TestAppContext)
     assert_eq!(band(&e, vcx), None);
 }
 
+// ## m4b-demofix-3 (F13): the PO's demo, the band blinking on every keystroke.
+
+/// Typing inside the statement under the caret never takes its band away: right after each
+/// keystroke (before the 50 ms answer) the band is the statement grown by what was typed, as
+/// the next answer says, so nothing moves when it lands. Moving the caret inside the statement
+/// keeps the band too; only a caret outside it waits for the new answer
+/// (`a_caret_move_hides_the_old_band_until_the_new_answer`).
+#[gpui::test]
+fn typing_keeps_the_band_under_the_caret(cx: &mut TestAppContext) {
+    let (e, vcx) = open_with(cx, THREE, Rc::new(AroundService(Rc::default())));
+    caret_at(&e, vcx, 18);
+    assert_eq!(band(&e, vcx).unwrap().units.to_vec(), vec![10..18]);
+    for (i, ch) in [" ", "+", " ", "1"].into_iter().enumerate() {
+        e.update_in(vcx, |v, window, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(v, None, ch, window, cx);
+        });
+        draw(vcx);
+        assert_eq!(
+            band(&e, vcx).map(|p| p.units.to_vec()),
+            Some(vec![10..19 + i]),
+            "right after keystroke {i}"
+        );
+        vcx.executor().advance_clock(PREVIEW_DELAY / 2);
+        vcx.run_until_parked();
+        assert!(band(&e, vcx).is_some(), "25 ms after keystroke {i}");
+    }
+    vcx.executor().advance_clock(PREVIEW_DELAY);
+    vcx.run_until_parked();
+    draw(vcx);
+    assert_eq!(
+        band(&e, vcx).map(|p| p.units.to_vec()),
+        Some(vec![10..22]),
+        "the answer is the carried band: nothing moves"
+    );
+    // Arrow keys inside the statement: the band stays through the moves.
+    for at in [17, 12, 21] {
+        e.update(vcx, |v, cx| v.select_range(at..at, cx));
+        draw(vcx);
+        assert_eq!(
+            band(&e, vcx).map(|p| p.units.to_vec()),
+            Some(vec![10..22]),
+            "at {at}"
+        );
+    }
+}
+
 /// A new document context drops the answer asked under the old one, even when the caret went
 /// back to where it was asked and a timer is pending: "not connected" never survives a connect.
 #[gpui::test]
@@ -476,7 +528,14 @@ fn a_text_change_clears_the_chooser_override(cx: &mut TestAppContext) {
     e.update_in(vcx, |v, window, cx| {
         gpui::EntityInputHandler::replace_text_in_range(v, None, "x", window, cx);
     });
-    assert_eq!(band(&e, vcx), None, "the override at old offsets");
+    // ## m4b-demofix-3 (F13): not the override at old offsets; the service's last answer,
+    // carried through the edit.
+    let p = band(&e, vcx).expect("the carried answer");
+    assert_eq!(
+        (p.units.to_vec(), p.from_override),
+        (vec![0..9], false),
+        "the override at old offsets"
+    );
     vcx.executor().advance_clock(PREVIEW_DELAY);
     vcx.run_until_parked();
     let p = band(&e, vcx).unwrap();
