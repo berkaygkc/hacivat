@@ -616,6 +616,42 @@ fn history_recall_at_the_last_line(cx: &mut TestAppContext) {
     assert_eq!(o.text(), "");
 }
 
+// ## m4b-demofix-4 (F16)
+/// PO demo F16: a recall refused because the console holds text says why in the status line
+/// (no provider here: the message's ID); one refused for the caret stays silent.
+#[gpui::test]
+fn a_recall_refused_for_the_text_says_why(cx: &mut TestAppContext) {
+    let said = |o: &Opened<'_>| {
+        o.vcx
+            .read(|cx| hacivat_ui_editor::commands::status_message(o.editor.read(cx)))
+            .map(|s| s.to_string())
+    };
+    let asked = |o: &Opened<'_>| {
+        o.events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, EditorEvent::HistoryRecall { .. }))
+    };
+    let mut o = open(cx, "SELECT 1;┃");
+    o.run("editor.history_prev");
+    assert!(!asked(&o));
+    assert_eq!(said(&o).as_deref(), Some("hv-editor-recall-empty-only"));
+    o.run("editor.history_next");
+    assert!(!asked(&o));
+    assert_eq!(said(&o).as_deref(), Some("hv-editor-recall-empty-only"));
+    // A recalled text whose caret left the last line: refused for the caret, silently.
+    o.editor.update(o.vcx, |v, cx| v.set_text("", cx));
+    o.editor.update(o.vcx, |v, cx| {
+        v.show_recalled("SELECT 1\nFROM t;", "recalled".into(), cx);
+    });
+    o.editor.update(o.vcx, |v, cx| v.select_range(2..2, cx));
+    draw(o.vcx);
+    o.events.borrow_mut().clear();
+    o.run("editor.history_prev");
+    assert!(!asked(&o));
+    assert_ne!(said(&o).as_deref(), Some("hv-editor-recall-empty-only"));
+}
+
 #[gpui::test]
 fn drag_past_the_edge_autoscrolls(cx: &mut TestAppContext) {
     let text: String = (0..300).map(|i| format!("line {i}\n")).collect();

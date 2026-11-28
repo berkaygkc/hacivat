@@ -655,13 +655,28 @@ fn recall_ready(v: &EditorView) -> bool {
     if buf.byte_to_line(sel.main().head) != last {
         return false;
     }
-    let empty = buf.len_bytes() == 0;
-    empty || v.commands.lines.recalled == Some(v.model.version())
+    recall_text(v)
+}
+
+// ## m4b-demofix-4 (F16)
+/// Whether the text lets a recall go on: it is empty, or it is the text the last recall put
+/// in, unedited since.
+fn recall_text(v: &EditorView) -> bool {
+    v.model.buffer().len_bytes() == 0 || v.commands.lines.recalled == Some(v.model.version())
 }
 
 fn recall(v: &mut EditorView, older: bool, cx: &mut Cx<'_>) {
     super::acted(v);
-    if v.config.read_only || v.ime.is_composing() || !recall_ready(v) {
+    if v.config.read_only || v.ime.is_composing() {
+        return;
+    }
+    if !recall_ready(v) {
+        // ## m4b-demofix-4 (F16): a recall refused for the text says so in the status line
+        // (it did nothing silently before); one refused for the caret stays silent.
+        if !recall_text(v) {
+            let text = super::message(cx, "hv-editor-recall-empty-only", &[]);
+            super::say(v, text, cx);
+        }
         return;
     }
     cx.emit(EditorEvent::HistoryRecall { older });
