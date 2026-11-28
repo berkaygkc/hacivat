@@ -239,7 +239,9 @@ fn history_labels(cx: &App) -> HistoryLabels {
 #[derive(Default)]
 struct MenuFollow {
     shown: HistoryLabels,
-    editor: Option<(Entity<EditorView>, Subscription)>,
+    // ## m4b-demofix-4 (F16, F18): by ID, so a kept subscription never keeps a closed
+    // console's editor alive.
+    editor: Option<(EntityId, Subscription)>,
 }
 
 impl Global for MenuFollow {}
@@ -254,9 +256,14 @@ fn install_menu_follow(cx: &mut App) {
         let same = cx
             .try_global::<MenuFollow>()
             .and_then(|f| f.editor.as_ref())
-            .map(|(e, _)| e.entity_id())
+            .map(|(e, _)| *e)
             == editor.as_ref().map(Entity::entity_id);
-        if !same {
+        // ## m4b-demofix-4 (F16, F18): while no editor has the focus (the palette's field has
+        // it) the last editor's subscription stays. A palette row runs in that editor right as
+        // its focus comes back, and a subscription made then is live only after the row's
+        // event (GPUI activates a new subscription in a later effect): a recall asked from the
+        // palette was lost. Another editor taking the focus replaces the subscription.
+        if !same && editor.is_some() {
             let follow = editor.map(|editor| {
                 let sub = cx.subscribe(&editor, |editor, event: &EditorEvent, cx| {
                     if matches!(
@@ -270,7 +277,7 @@ fn install_menu_follow(cx: &mut App) {
                         recall(editor, *older, cx);
                     }
                 });
-                (editor, sub)
+                (editor.entity_id(), sub)
             });
             cx.default_global::<MenuFollow>().editor = follow;
         }
