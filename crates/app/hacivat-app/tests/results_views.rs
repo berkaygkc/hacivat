@@ -1404,6 +1404,53 @@ fn every_view_opens_on_the_row_last_selected(cx: &mut TestAppContext) {
     // From Transposed straight to Text: the text view opens on the transposed focus's row.
     assert!(t.set_mode(ViewMode::Text));
     assert_eq!(text_line(&t).as_deref(), Some(line_of(8).as_str()));
+    // The table's order changes while the text is hidden: the text is built again, and the
+    // line of the table's row is selected once the build finishes.
+    assert!(t.set_mode(ViewMode::Table));
+    in_window(t.vcx, |_, cx| {
+        grid.update(cx, |g, cx| g.request_sort(SortSpec::by(ColId(0), true), cx))
+    });
+    t.redraw();
+    t.redraw();
+    t.focus(&grid, 2, 1);
+    assert!(t.set_mode(ViewMode::Text));
+    t.redraw();
+    t.redraw();
+    let lines = t.vcx.cx.read(|cx| views::text_lines(t.console, cx));
+    assert_eq!(
+        format!("{}\n", lines[3]),
+        line_of(9),
+        "built in the new order"
+    );
+    assert_eq!(text_line(&t).as_deref(), Some(line_of(2).as_str()));
+    // While a build is in progress no line of the old text stays selected, so leaving the view
+    // hands the table no stale row: row 9 picked in the text, row 5 in the table, the order
+    // changes, the build is held.
+    in_window(t.vcx, |_, cx| views::text_select(t.console, 3, false, cx));
+    assert!(t.set_mode(ViewMode::Table));
+    t.focus(&grid, 4, 1);
+    in_window(t.vcx, |_, cx| {
+        grid.update(cx, |g, cx| {
+            g.request_sort(SortSpec::by(ColId(0), false), cx)
+        })
+    });
+    t.redraw();
+    t.redraw();
+    in_window(t.vcx, |_, cx| views::hold_builds(cx));
+    assert!(t.set_mode(ViewMode::Text));
+    t.redraw();
+    let state = t.vcx.cx.read(|cx| views::text_state(t.console, cx));
+    assert!(
+        matches!(state, Some(TextState::Building { .. })),
+        "{state:?}"
+    );
+    assert_eq!(text_line(&t), None, "no line of the old text");
+    assert!(t.set_mode(ViewMode::Table));
+    assert_eq!(
+        t.vcx.cx.read(|cx| grid.read(cx).selection().focus()),
+        Some(cell(4, 1)),
+        "the row last selected"
+    );
 }
 
 /// m5: the view switch and the record toggle are reachable by keyboard: ←/→ move between the

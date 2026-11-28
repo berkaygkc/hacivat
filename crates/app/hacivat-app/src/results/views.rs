@@ -1244,12 +1244,14 @@ impl TextView {
 
     // ## m4b-demofix-3 (F15)
     /// Selects the line of `row` (none: no line), at once when the text is `built` for the
-    /// table as it stands, else when the build finishes.
+    /// table as it stands, else when the build finishes. Until then no line of the old text
+    /// stays selected (leaving the view would hand its row to the table).
     fn follow(&mut self, row: Option<ModelRow>, built: bool, cx: &mut Context<Self>) {
         if built {
             self.follow = None;
             self.select_model_row(row, cx);
         } else {
+            self.select_model_row(None, cx);
             self.follow = Some(row);
         }
     }
