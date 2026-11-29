@@ -4,7 +4,7 @@
 //! executor) whenever it changes.
 
 // ## m4b-demofix-5 (F21): the frame's recorded split and pane bounds.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -196,6 +196,10 @@ pub struct Workspace {
     // the split refusal and the focus's visibility measure with them).
     split_bounds: SplitGeometry,
     pane_bounds: Rc<RefCell<HashMap<PaneId, Bounds<Pixels>>>>,
+    // ## m4b-demofix-5 fix round 2 (N-1, N-3): the editor tile's bounds as the last frame laid
+    // it out, and whether a focus move into view is already on its way.
+    tile_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    in_view_pending: Rc<Cell<bool>>,
     // ## m4b-demofix-5 fix round 1 (I-4): the size a split just gave its new (focused) pane,
     // until a frame measures it.
     predicted: Option<(PaneId, f32, f32)>,
@@ -255,13 +259,8 @@ impl Workspace {
                 this.end_drags(cx);
             }
         }));
-        // ## m4b-demofix-5 fix round 1 (I-3): a resized window leaves the panes their 120 px
-        // where it holds them (the explorer narrows, the editor tile grows).
-        subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
-            if this.keep_pane_room_in(window, cx) {
-                this.layout_changed(cx);
-            }
-        }));
+        // ## m4b-demofix-5 fix round 2 (N-2): a resized window gives the panes their room in
+        // the tiles as drawn (`effective_tiles`), never in the saved ones.
         // ## m3a-t01b-seams (fix round 1): the platform's close asks the quit guard (D-014).
         window.on_window_should_close(cx, |window, cx| {
             crate::commands::request_window_close(window, cx) == CloseDecision::Proceed
@@ -295,6 +294,9 @@ impl Workspace {
             // ## m4b-demofix-5 (F21)
             split_bounds: Rc::default(),
             pane_bounds: Rc::default(),
+            // ## m4b-demofix-5 fix round 2 (N-1, N-3)
+            tile_bounds: Rc::default(),
+            in_view_pending: Rc::default(),
             predicted: None,
             state_path,
             saver: LatestWriter::new(write_state),
@@ -720,12 +722,48 @@ impl Workspace {
     }
 
     /// Moves the focus to the next pane in reading order, wrapping around.
+    // ## m4b-demofix-5 fix round 2 (N-1): past the panes the last frame drew outside the
+    // editor tile (a window too small for every pane at 120 px clips them), which could not
+    // keep the focus.
     pub fn focus_next_pane(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let leaves = self.panes.leaves();
         if let Some(at) = leaves.iter().position(|p| *p == self.panes.focused) {
-            self.panes.focused = leaves[(at + 1) % leaves.len()];
+            let n = leaves.len();
+            let next = (1..=n)
+                .map(|step| leaves[(at + step) % n])
+                .find(|pane| self.pane_in_view(*pane))
+                .unwrap_or(leaves[(at + 1) % n]);
+            self.panes.focused = next;
             self.layout_changed(cx);
         }
+    }
+
+    // ## m4b-demofix-5 fix round 2 (N-1, N-3)
+    /// Whether the last frame drew `pane` whole inside the editor tile (`true` before a frame
+    /// measured it).
+    fn pane_in_view(&self, pane: PaneId) -> bool {
+        match (self.tile_bounds.get(), self.pane_bounds.borrow().get(&pane)) {
+            (Some(tile), Some(at)) => within(tile, *at),
+            _ => true,
+        }
+    }
+
+    // ## m4b-demofix-5 (F22; fix round 2, N-2)
+    /// The tiles as this window draws them: the saved ones (what the user dragged), with the
+    /// panes' room where the window holds it (the explorer narrower, the editor tile taller).
+    /// Never saved: a window grown back draws the user's sizes again.
+    fn effective_tiles(&self, window: &Window, cx: &App) -> TileLayout {
+        let t = Theme::get(cx).tokens;
+        let (_, size) = content_size(window);
+        let mut l = self.tiles;
+        keep_pane_room(
+            &mut l,
+            &self.panes,
+            size,
+            t.spacing.titlebar_height,
+            t.spacing.statusbar_height,
+        );
+        l
     }
 
     // ## demofix-1 fix round 1 (m5): the editor / results seam from the keyboard (palette
@@ -743,7 +781,8 @@ impl Workspace {
             f32::from(size.height) - 2.0 * inset,
         );
         let top = t.spacing.titlebar_height;
-        let y = top + self.tiles.editor_h + delta;
+        // ## m4b-demofix-5 fix round 2 (N-2): from the seam as drawn.
+        let y = top + self.effective_tiles(window, cx).editor_h + delta;
         self.tiles.drag(
             Seam::Editor,
             point(px(0.0), px(y)),
@@ -752,8 +791,9 @@ impl Workspace {
             t.spacing.statusbar_height,
         );
         // ## m4b-demofix-5 (F22)
-        keep_pane_room(
+        keep_seam_room(
             &mut self.tiles,
+            Seam::Editor,
             &self.panes,
             window_px,
             top,
@@ -783,22 +823,6 @@ impl Workspace {
         }
     }
 
-    // ## m4b-demofix-5 fix round 1 (I-3)
-    /// [`keep_pane_room`] for `window` as it is now; whether the tiles changed.
-    fn keep_pane_room_in(&mut self, window: &Window, cx: &App) -> bool {
-        let t = Theme::get(cx).tokens;
-        let (_, size) = content_size(window);
-        let before = self.tiles;
-        keep_pane_room(
-            &mut self.tiles,
-            &self.panes,
-            size,
-            t.spacing.titlebar_height,
-            t.spacing.statusbar_height,
-        );
-        self.tiles != before
-    }
-
     /// Ends a seam or divider drag (the button was released, or the window went inactive).
     fn end_drags(&mut self, cx: &mut Context<Self>) {
         if self.drag.take().is_some() {
@@ -806,10 +830,10 @@ impl Workspace {
         }
     }
 
-    pub fn toggle_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // ## m4b-demofix-5 fix round 2 (N-2): a shown explorer leaves the panes their room in the
+    // tiles as drawn (`effective_tiles`).
+    pub fn toggle_explorer(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.tiles.explorer_visible = !self.tiles.explorer_visible;
-        // ## m4b-demofix-5 fix round 1 (I-3): a shown explorer leaves the panes their room.
-        self.keep_pane_room_in(window, cx);
         self.layout_changed(cx);
     }
 
@@ -1329,6 +1353,44 @@ fn keep_pane_room(
     }
 }
 
+// ## m4b-demofix-5 fix round 2 (N-2)
+/// [`keep_pane_room`] for a drag of `seam` alone: only the dragged size takes the panes' room
+/// (it is saved, as every drag is); the other sizes stay as the user left them.
+fn keep_seam_room(
+    tiles: &mut TileLayout,
+    seam: Seam,
+    panes: &PaneTree,
+    window: (f32, f32),
+    top: f32,
+    bottom: f32,
+) {
+    let mut room = *tiles;
+    keep_pane_room(&mut room, panes, window, top, bottom);
+    match seam {
+        Seam::Explorer => tiles.explorer_w = room.explorer_w,
+        Seam::Editor => tiles.editor_h = room.editor_h,
+        Seam::Connection => {}
+    }
+}
+
+/// The tiles of a restored layout as a window of `bounds` draws them ([`keep_pane_room`] on a
+/// copy; the saved sizes are kept).
+fn room_for_panes(tiles: TileLayout, panes: &PaneTree, bounds: TileBounds) -> TileLayout {
+    let mut l = tiles;
+    keep_pane_room(&mut l, panes, bounds.window, bounds.top, bounds.bottom);
+    l
+}
+
+// ## m4b-demofix-5 fix round 2 (N-1, N-3)
+/// Whether `at` lies whole inside `tile` (half a pixel of rounding allowed).
+fn within(tile: Bounds<Pixels>, at: Bounds<Pixels>) -> bool {
+    let e = px(0.5);
+    at.left() >= tile.left() - e
+        && at.right() <= tile.right() + e
+        && at.top() >= tile.top() - e
+        && at.bottom() <= tile.bottom() + e
+}
+
 // ## m4b-demofix-5 fix round 1 (I-1, I-3)
 /// The Linux client-decoration inset and the window's content size inside it (logical px).
 fn content_size(window: &Window) -> (f32, (f32, f32)) {
@@ -1559,17 +1621,18 @@ fn validate(
     // ## m4b-demofix-5 (F22, R-DF-4): every pane at least 120 px where the editor area holds
     // it: the area is the centre column (the window less the explorer and its seam) by the
     // editor tile's height.
-    let mut tiles = tiles.sanitized(bounds);
-    // Fix round 1 (I-2): the tiles first leave the panes their room where the window holds it
-    // (an editor tile too short for stacked panes grows), as a seam drag would.
-    keep_pane_room(&mut tiles, &panes, bounds.window, bounds.top, bounds.bottom);
+    let tiles = tiles.sanitized(bounds);
+    // Fix round 1 (I-2): against the tiles as drawn, which leave the panes their room where
+    // the window holds it (an editor tile too short for stacked panes is drawn taller).
+    // Fix round 2 (N-2): the saved sizes themselves are kept (what the user dragged).
+    let drawn = room_for_panes(tiles, &panes, bounds);
     let centre_w = bounds.window.0
-        - if tiles.explorer_visible {
-            tiles.explorer_w + PANE_SEAM_PX
+        - if drawn.explorer_visible {
+            drawn.explorer_w + PANE_SEAM_PX
         } else {
             0.0
         };
-    panes.fit(centre_w, tiles.editor_h);
+    panes.fit(centre_w, drawn.editor_h);
     if !panes.panes.contains_key(&panes.focused) {
         panes.focused = panes.leaves().first().copied().unwrap_or(PaneId(0));
     }
@@ -1713,9 +1776,10 @@ impl Workspace {
                     t.spacing.titlebar_height,
                     t.spacing.statusbar_height,
                 );
-                // ## m4b-demofix-5 (F22)
-                keep_pane_room(
+                // ## m4b-demofix-5 (F22; fix round 2, N-2: the dragged size alone)
+                keep_seam_room(
                     &mut self.tiles,
+                    seam,
                     &self.panes,
                     window_px,
                     t.spacing.titlebar_height,
@@ -1737,7 +1801,8 @@ impl Workspace {
     ) {
         let t = Theme::get(cx).tokens;
         let (inset, (_, height)) = content_size(window);
-        let l = &self.tiles;
+        // ## m4b-demofix-5 fix round 2 (N-2): where the seam is drawn.
+        let l = &self.effective_tiles(window, cx);
         // Where the seam is, as `TileLayout::drag` reads the pointer.
         let at = match seam {
             Seam::Explorer => l.explorer_w,
@@ -1798,8 +1863,10 @@ impl Workspace {
             |_, _, _| {},
             move |_, _, window, _| {
                 let on_move = weak.clone();
+                // ## m4b-demofix-5 fix round 2 (N-4): in the capture phase, before any element
+                // could stop the event.
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-                    if !phase.bubble() {
+                    if !phase.capture() {
                         return;
                     }
                     let Some(ws) = on_move.upgrade() else {
@@ -1811,7 +1878,7 @@ impl Workspace {
                 });
                 let on_up = weak.clone();
                 window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                    if !phase.bubble() || ev.button != MouseButton::Left {
+                    if !phase.capture() || ev.button != MouseButton::Left {
                         return;
                     }
                     let Some(ws) = on_up.upgrade() else {
@@ -1830,12 +1897,37 @@ impl Workspace {
 
     // ## m4b-demofix-5 fix round 1 (I-3)
     /// The focused pane no longer fits the editor tile (a window too small for every pane at
-    /// 120 px clips the ones past its edge): the focus moves to `target`, a pane in view, and a
-    /// toast says so. Nothing when the focus moved meanwhile.
-    fn focus_pane_in_view(&mut self, was: PaneId, target: PaneId, cx: &mut Context<Self>) {
-        if self.panes.focused != was || !self.panes.panes.contains_key(&target) {
+    /// 120 px clips the ones past its edge): the focus moves to the nearest pane in view, and
+    /// a toast says so. ## m4b-demofix-5 fix round 2 (N-3): decided on the bounds as they are
+    /// when the task runs; nothing when the focused pane is in view by then.
+    fn focus_pane_in_view(&mut self, cx: &mut Context<Self>) {
+        self.in_view_pending.set(false);
+        let Some(tile) = self.tile_bounds.get() else {
             return;
-        }
+        };
+        let focused = self.panes.focused;
+        let target = {
+            let panes = self.pane_bounds.borrow();
+            let Some(at) = panes.get(&focused).copied() else {
+                return;
+            };
+            if within(tile, at) {
+                return;
+            }
+            let centre = at.center();
+            let distance = |b: &Bounds<Pixels>| {
+                let d = b.center() - centre;
+                f32::from(d.x).powi(2) + f32::from(d.y).powi(2)
+            };
+            panes
+                .iter()
+                .filter(|(id, b)| self.panes.panes.contains_key(*id) && within(tile, **b))
+                .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+                .map(|(id, _)| *id)
+        };
+        let Some(target) = target else {
+            return;
+        };
         self.panes.focused = target;
         ToastQueue::push(
             cx,
@@ -1939,7 +2031,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = &theme.tokens.colors;
-        let l = self.tiles;
+        // ## m4b-demofix-5 fix round 2 (N-2): the tiles as drawn (the panes' room), never saved.
+        let l = self.effective_tiles(window, cx);
         let explorer = match &self.explorer_view {
             Some(view) => view.clone().into_any_element(),
             None => tiles::explorer(theme, cx).into_any_element(),
@@ -1984,41 +2077,24 @@ impl Workspace {
         // never out of sight).
         let in_view = {
             let panes = self.pane_bounds.clone();
+            let tile_bounds = self.tile_bounds.clone();
+            let pending = self.in_view_pending.clone();
             let focused = self.panes.focused;
             let weak = cx.entity().downgrade();
             canvas(
                 move |tile, _, cx| {
-                    let inside = |b: &Bounds<Pixels>| {
-                        let e = px(0.5);
-                        b.left() >= tile.left() - e
-                            && b.right() <= tile.right() + e
-                            && b.top() >= tile.top() - e
-                            && b.bottom() <= tile.bottom() + e
-                    };
-                    let panes = panes.borrow();
-                    let Some(at) = panes.get(&focused) else {
-                        return;
-                    };
-                    if inside(at) {
-                        return;
-                    }
-                    let centre = at.center();
-                    let distance = |b: &Bounds<Pixels>| {
-                        let d = b.center() - centre;
-                        f32::from(d.x).powi(2) + f32::from(d.y).powi(2)
-                    };
-                    let target = panes
-                        .iter()
-                        .filter(|(_, b)| inside(b))
-                        .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
-                        .map(|(id, _)| *id);
-                    if let Some(target) = target {
+                    tile_bounds.set(Some(tile));
+                    let out = panes
+                        .borrow()
+                        .get(&focused)
+                        .is_some_and(|at| !within(tile, *at));
+                    // Fix round 2 (N-3): one task at a time; it decides on the bounds then.
+                    if out && !pending.replace(true) {
                         let weak = weak.clone();
                         // A task, not `defer`: a frame drawn outside an update flushes no
                         // deferred effects until the next event.
                         cx.spawn(async move |cx| {
-                            let _ = weak
-                                .update(cx, |ws, cx| ws.focus_pane_in_view(focused, target, cx));
+                            let _ = weak.update(cx, |ws, cx| ws.focus_pane_in_view(cx));
                         })
                         .detach();
                     }
@@ -3073,9 +3149,12 @@ mod validate_tests {
         assert_eq!(saved.tiles.editor_h, 322.0);
         let r = validate(saved, none, bounds()).unwrap();
         let floor = 4.0 * MIN_PANE_PX + 3.0 * PANE_SEAM_PX;
-        assert!(r.tiles.editor_h >= floor, "{}", r.tiles.editor_h);
+        // ## m4b-demofix-5 fix round 2 (N-2): drawn taller; the saved size is the user's.
+        assert_eq!(r.tiles.editor_h, 322.0, "the saved size is kept");
+        let drawn = room_for_panes(r.tiles, &r.panes, bounds());
+        assert!(drawn.editor_h >= floor, "{}", drawn.editor_h);
         // Each pane down the chain: the first side of each split, then the last side.
-        let mut extent = r.tiles.editor_h;
+        let mut extent = drawn.editor_h;
         let mut path = Vec::new();
         for _ in 0..3 {
             let (top, rest) = sides(extent, ratio_at(&r.panes, &path));

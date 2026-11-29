@@ -6,7 +6,7 @@ mod support;
 
 use std::time::Duration;
 
-use gpui::TestAppContext;
+use gpui::{Focusable as _, TestAppContext};
 use hacivat_app::theme_pref::theme_mode_for;
 use hacivat_l10n::{LoadDiag, ids};
 use hacivat_settings::ThemePref;
@@ -670,13 +670,14 @@ fn a_split_is_refused_where_a_half_would_be_under_120_px(cx: &mut TestAppContext
     assert_eq!(split_ratio(vcx, &[]), ratio, "the drag ended");
 }
 
-/// Writes `workspace.json` under `root` with `n` panes side by side (the last focused) and
-/// opens a shell over it.
+/// A shell (with the app's consoles, over a fake driver) restored from a `workspace.json` with
+/// `n` panes side by side, the last focused.
 fn shell_with_panes_side_by_side(
     cx: &mut TestAppContext,
-    root: &std::path::Path,
     n: u32,
 ) -> &'static mut gpui::VisualTestContext {
+    use hacivat_driver::fake::FakeDriver;
+    use hacivat_proto::DbmsKind;
     use hacivat_ui::panes::{PaneId, PaneTree, TabId};
     let mut panes = PaneTree::new(TabId(0));
     let mut last = PaneId(0);
@@ -691,15 +692,19 @@ fn shell_with_panes_side_by_side(
         "panes": serde_json::to_value(&panes).unwrap(),
         "tabs": tabs,
     });
-    let paths = hacivat_settings::LocalPaths::under(root);
-    paths.ensure_dirs().unwrap();
-    hacivat_settings::workspace_state::save(
-        &paths.workspace_json(),
-        hacivat_app::shell::workspace::WORKSPACE_STATE_VERSION,
-        &value,
-    )
-    .unwrap();
-    let vcx = shell_at(cx, root, "en");
+    let vcx = shell_with_fake_prepared(
+        cx,
+        "en",
+        FakeDriver::new(DbmsKind::Postgres),
+        move |paths| {
+            hacivat_settings::workspace_state::save(
+                &paths.workspace_json(),
+                hacivat_app::shell::workspace::WORKSPACE_STATE_VERSION,
+                &value,
+            )
+            .expect("workspace.json");
+        },
+    );
     assert_eq!(
         layout(vcx).0.panes.len(),
         n as usize,
@@ -708,34 +713,65 @@ fn shell_with_panes_side_by_side(
     vcx
 }
 
-/// A shrunk window first narrows the explorer so the panes keep 120 px (fix round 1, I-3); a
-/// window too small for that too keeps every pane 120 px, the panes past the centre column's
-/// edge clipped, never squeezed (gpui sets a window's minimum size only at open, so it cannot
-/// grow to fit them), and the focused pane, cut off, hands the focus to the nearest pane in
-/// view with a toast (R-T22-2).
+/// The explorer's right edge as the last frame drew it (its seam's band is centred on the
+/// 1 px seam right of it).
+fn drawn_explorer_w(vcx: &mut gpui::VisualTestContext) -> f32 {
+    f32::from(drawn(vcx, "seam-grab-explorer").center().x) - 0.5
+}
+
+/// A shrunk window draws the explorer narrower so the panes keep 120 px (fix round 1, I-3),
+/// without changing the saved width (fix round 2, N-2); a window too small for that too keeps
+/// every pane 120 px, the panes past the centre column's edge clipped, never squeezed (gpui
+/// sets a window's minimum size only at open, so it cannot grow to fit them), and the focused
+/// pane, cut off, hands the focus (the keyboard's too) to the nearest pane in view with a toast
+/// (R-T22-2). "Focus next pane" then cycles through the panes in view only (N-1).
 #[gpui::test]
 fn panes_keep_120_px_when_the_window_is_too_narrow_for_them(cx: &mut TestAppContext) {
     use gpui::{px, size};
+    use hacivat_app::console::Consoles;
     use hacivat_ui::panes::{MIN_PANE_PX, PaneId};
     // Six panes (725 px at the floor) fit a 960 px window once the explorer gives way.
-    let root = temp_root();
-    let vcx = shell_with_panes_side_by_side(cx, root.as_path(), 6);
+    let vcx = shell_with_panes_side_by_side(cx, 6);
     vcx.simulate_resize(size(px(960.0), px(600.0)));
     vcx.run_until_parked();
-    let explorer = layout(vcx).1.explorer_w;
     assert_eq!(
-        explorer,
+        drawn_explorer_w(vcx),
         960.0 - 1.0 - (6.0 * MIN_PANE_PX + 5.0),
         "the explorer gave way"
+    );
+    assert_eq!(
+        layout(vcx).1.explorer_w,
+        276.0,
+        "the saved width is the user's"
     );
     assert!(toast_texts(vcx).is_empty(), "the focused pane is in view");
     // The toasts are the app's: one window at a time.
     close_all_windows(vcx);
     // Eight (967 px) do not: they keep 120 px each, and the focus moves into view.
-    let root = temp_root();
-    let vcx = shell_with_panes_side_by_side(cx, root.as_path(), 8);
+    let vcx = shell_with_panes_side_by_side(cx, 8);
     let last = layout(vcx).0.focused;
     assert_eq!(last, PaneId(7), "the last pane is focused");
+    // Pane 4 (the nearest in view once the window shrinks) shows a console with an editor.
+    {
+        use hacivat_app::console::view::fixtures;
+        use hacivat_proto::EnvTag;
+        use hacivat_ui::panes::TabId;
+        add_profile(
+            vcx,
+            test_profile("orders-dev", Some(EnvTag::Dev), "10.0.4.11"),
+        );
+        let id = profile_id(vcx, "orders-dev");
+        with_ws(vcx, |w, _, cx| assert!(w.focus_tab(TabId(4), cx)));
+        let tab = in_window(vcx, |window, cx| {
+            fixtures::open(id, "SELECT 1;", window, cx)
+        })
+        .expect("a console tab");
+        wait_until(vcx, "the fixture console", |vcx| {
+            vcx.cx.read(|cx| Consoles::by_tab(cx, tab)).is_some()
+        });
+        with_ws(vcx, |w, _, cx| assert!(w.focus_tab(TabId(7), cx)));
+        vcx.run_until_parked();
+    }
     vcx.simulate_resize(size(px(960.0), px(600.0)));
     vcx.run_until_parked();
     let mut path = String::from("pane-root");
@@ -754,15 +790,117 @@ fn panes_keep_120_px_when_the_window_is_too_narrow_for_them(cx: &mut TestAppCont
     let focused = layout(vcx).0.focused;
     assert_ne!(focused, last, "the focus left the clipped pane");
     let tile = drawn(vcx, "editor-tile");
-    let pane = drawn(vcx, &format!("pane-{}", focused.0));
+    let in_tile = |vcx: &mut gpui::VisualTestContext, pane: PaneId| {
+        let at = drawn(vcx, &format!("pane-{}", pane.0));
+        at.left() >= tile.left() - px(0.5) && at.right() <= tile.right() + px(0.5)
+    };
     assert!(
-        pane.left() >= tile.left() - px(0.5) && pane.right() <= tile.right() + px(0.5),
-        "the focused pane {pane:?} is inside the editor tile {tile:?}"
+        in_tile(vcx, focused),
+        "the focused pane is inside the editor tile"
     );
     assert_eq!(
         toast_texts(vcx),
         ["The focused pane no longer fits the window: the focus moved to a pane in view."]
     );
+    // ## m4b-demofix-5 fix round 2 (N-5): the keyboard went with it, to the console editor of
+    // the pane now focused.
+    let keyboard_on_editor = |vcx: &gpui::VisualTestContext| {
+        let tab = workspace(vcx)
+            .read_with(vcx, |w, _| w.active_tab())
+            .expect("a tab");
+        let editor = vcx.cx.read(|cx| {
+            Consoles::by_tab(cx, tab)
+                .and_then(|id| Consoles::get(cx, id))
+                .and_then(|c| c.editor.clone())
+        });
+        let Some(editor) = editor else {
+            return false;
+        };
+        let handle = vcx.cx.read(|cx| editor.focus_handle(cx));
+        in_window(vcx, |window, _| handle.is_focused(window))
+    };
+    wait_until(
+        vcx,
+        "the focused pane's editor to take the keyboard",
+        |vcx| keyboard_on_editor(vcx),
+    );
+    // ## m4b-demofix-5 fix round 2 (N-1): "Focus next pane" goes round the panes in view and
+    // wraps to the first, never to a clipped one.
+    let visible: Vec<PaneId> = (0..8).map(PaneId).filter(|p| in_tile(vcx, *p)).collect();
+    assert!(visible.len() >= 2 && visible.len() < 8, "{visible:?}");
+    let at = visible.iter().position(|p| *p == focused).expect("in view");
+    for step in 1..=visible.len() + 1 {
+        assert!(run(vcx, "workspace.focus_next_pane"));
+        let want = visible[(at + step) % visible.len()];
+        assert_eq!(layout(vcx).0.focused, want, "step {step}");
+    }
+    assert_eq!(toast_texts(vcx).len(), 1, "no toast from the cycle");
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-5 fix round 2 (N-2)
+/// A window shrunk and grown back draws the user's sizes again, and a layout saved while it is
+/// shrunk keeps them: the room the panes take in a small window is never saved.
+#[gpui::test]
+fn a_shrunk_window_never_saves_the_room_it_gives_the_panes(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+    use hacivat_ui::panes::{MIN_PANE_PX, PaneId, PaneTree, TabId};
+    // Six columns side by side, the last split into four stacked panes: 725 px wide and
+    // 483 px tall at the floor, more than the default 322 px editor tile.
+    let root = temp_root();
+    let mut panes = PaneTree::new(TabId(0));
+    let mut last = PaneId(0);
+    for tab in 1..6 {
+        last = panes.split(last, Axis::Horizontal, TabId(tab));
+    }
+    for tab in 6..9 {
+        last = panes.split(last, Axis::Vertical, TabId(tab));
+    }
+    let tabs: Vec<_> = (0..9)
+        .map(|n| serde_json::json!({"id": n, "kind": "console", "n": n + 1}))
+        .collect();
+    let value = serde_json::json!({
+        "tiles": serde_json::to_value(hacivat_app::shell::TileLayout::default()).unwrap(),
+        "panes": serde_json::to_value(&panes).unwrap(),
+        "tabs": tabs,
+    });
+    let paths = hacivat_settings::LocalPaths::under(root.as_path());
+    paths.ensure_dirs().unwrap();
+    hacivat_settings::workspace_state::save(
+        &paths.workspace_json(),
+        hacivat_app::shell::workspace::WORKSPACE_STATE_VERSION,
+        &value,
+    )
+    .unwrap();
+    let vcx = shell_at(cx, root.as_path(), "en");
+    let user = layout(vcx).1;
+    assert_eq!((user.explorer_w, user.editor_h), (276.0, 322.0));
+    let tall = 4.0 * MIN_PANE_PX + 3.0;
+    // Drawn: the editor tile tall enough for the stacked panes.
+    let tile_h =
+        |vcx: &mut gpui::VisualTestContext| f32::from(drawn(vcx, "editor-tile").size.height);
+    assert_eq!(tile_h(vcx), tall);
+    // Shrunk: the explorer gives way too.
+    vcx.simulate_resize(size(px(960.0), px(700.0)));
+    vcx.run_until_parked();
+    assert_eq!(
+        drawn_explorer_w(vcx),
+        960.0 - 1.0 - (6.0 * MIN_PANE_PX + 5.0)
+    );
+    assert_eq!(tile_h(vcx), tall);
+    // A save now (a new tab is a layout change) keeps the user's sizes.
+    workspace(vcx).update_in(vcx, |w, win, cx| w.new_console_tab(win, cx));
+    vcx.executor().advance_clock(Duration::from_millis(600));
+    vcx.run_until_parked();
+    let saved = std::fs::read_to_string(paths.workspace_json()).unwrap();
+    assert!(saved.contains("\"explorer_w\": 276.0"), "{saved}");
+    assert!(saved.contains("\"editor_h\": 322.0"), "{saved}");
+    assert_eq!(layout(vcx).1, user);
+    // Grown back: the user's explorer width is drawn again.
+    vcx.simulate_resize(size(px(1440.0), px(900.0)));
+    vcx.run_until_parked();
+    assert_eq!(drawn_explorer_w(vcx), 276.0);
+    assert_eq!(layout(vcx).1, user);
 }
 
 // ## m4b-demofix-5 fix round 1 (I-1)
