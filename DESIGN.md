@@ -561,7 +561,7 @@ Keyword (lilac / indigo), function (cyan / teal), string (green), number (amber 
 
 **The 11px Floor Rule.** No text renders below 11px, including key hints, inlays and column-type subtitles.
 
-**The Crisp Text Rule.** Text is drawn without platform stroke dilation, matching the approved mock (antialiased, thin). On macOS the app sets its own `AppleFontSmoothing` preference to 0 at startup. A user setting can switch to the heavier platform-standard rendering (PO decision, M0, 2026-11-12).
+**The Crisp Text Rule.** <!-- ## m4b-demofix-4 (R-DF-5) -->By default text is drawn with the platform's standard rendering ("macOS standard": the user's own font smoothing; PO decision 2026-11-28, demo F19 and F20: with crisp text the macOS menu bar drew unlike other apps' while Hacivat was frontmost, and thin light-on-dark text looked rough). Crisp, the opt-in, draws text without platform stroke dilation, matching the approved M0 mock (antialiased, thin): on macOS the app then sets its own `AppleFontSmoothing` preference to 0 at startup, and with the standard setting it removes that value again. The setting applies after a restart (original rule: PO decision, M0, 2026-11-12). The screenshot harness keeps rendering crisp, the mock's rendering the shots are compared with.
 
 **The Synthesized Small Caps Rule.** Section labels are small caps at weight 600 with 0.075em tracking, drawn as pre-cased capitals at 0.7× size. They are never uppercased body text at full size.
 
