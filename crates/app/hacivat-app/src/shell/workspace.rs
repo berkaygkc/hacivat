@@ -203,6 +203,9 @@ pub struct Workspace {
     // ## m4b-demofix-5 fix round 1 (I-4): the size a split just gave its new (focused) pane,
     // until a frame measures it.
     predicted: Option<(PaneId, f32, f32)>,
+    // ## m4b-demofix-5 pre-merge (M-1): where the drag's press was, until the pointer moves
+    // [`DRAG_DEAD_ZONE_PX`] from it (a shaky click moves nothing).
+    drag_press: Option<Point<Pixels>>,
     state_path: Option<PathBuf>,
     /// Writes `workspace.json`; a pending state is flushed on quit and when the view goes.
     saver: LatestWriter<(PathBuf, serde_json::Value)>,
@@ -298,6 +301,8 @@ impl Workspace {
             tile_bounds: Rc::default(),
             in_view_pending: Rc::default(),
             predicted: None,
+            // ## m4b-demofix-5 pre-merge (M-1)
+            drag_press: None,
             state_path,
             saver: LatestWriter::new(write_state),
             save_task: None,
@@ -782,7 +787,9 @@ impl Workspace {
         );
         let top = t.spacing.titlebar_height;
         // ## m4b-demofix-5 fix round 2 (N-2): from the seam as drawn.
-        let y = top + self.effective_tiles(window, cx).editor_h + delta;
+        let drawn = self.effective_tiles(window, cx).editor_h;
+        let saved = self.tiles.editor_h;
+        let y = top + drawn + delta;
         self.tiles.drag(
             Seam::Editor,
             point(px(0.0), px(y)),
@@ -799,6 +806,12 @@ impl Workspace {
             top,
             t.spacing.statusbar_height,
         );
+        // ## m4b-demofix-5 pre-merge (M-2): a step the panes' room absorbs (the seam is drawn
+        // where it was) writes nothing.
+        if self.tiles.editor_h == drawn {
+            self.tiles.editor_h = saved;
+            return;
+        }
         self.layout_changed(cx);
     }
 
@@ -825,6 +838,8 @@ impl Workspace {
 
     /// Ends a seam or divider drag (the button was released, or the window went inactive).
     fn end_drags(&mut self, cx: &mut Context<Self>) {
+        // ## m4b-demofix-5 pre-merge (M-1)
+        self.drag_press = None;
         if self.drag.take().is_some() {
             self.layout_changed(cx);
         }
@@ -1381,6 +1396,24 @@ fn room_for_panes(tiles: TileLayout, panes: &PaneTree, bounds: TileBounds) -> Ti
     l
 }
 
+// ## m4b-demofix-5 pre-merge (M-2)
+/// The size tile `seam` sets.
+fn seam_size(tiles: &TileLayout, seam: Seam) -> f32 {
+    match seam {
+        Seam::Explorer => tiles.explorer_w,
+        Seam::Connection => tiles.conn_panel_h,
+        Seam::Editor => tiles.editor_h,
+    }
+}
+
+fn set_seam_size(tiles: &mut TileLayout, seam: Seam, size: f32) {
+    match seam {
+        Seam::Explorer => tiles.explorer_w = size,
+        Seam::Connection => tiles.conn_panel_h = size,
+        Seam::Editor => tiles.editor_h = size,
+    }
+}
+
 // ## m4b-demofix-5 fix round 2 (N-1, N-3)
 /// Whether `at` lies whole inside `tile` (half a pixel of rounding allowed).
 fn within(tile: Bounds<Pixels>, at: Bounds<Pixels>) -> bool {
@@ -1425,7 +1458,14 @@ pub fn split_refused_notice(cx: &mut App) {
 #[derive(Debug, Clone, PartialEq)]
 enum Drag {
     /// A tile seam; `grab` is the pointer's offset from the seam at the press, on its axis.
-    Tile { seam: Seam, grab: f32 },
+    /// ## m4b-demofix-5 pre-merge (M-2): `saved` is the seam's saved size at the press and
+    /// `drawn` its drawn size then; a drag back to `drawn` keeps `saved` (nothing moved).
+    Tile {
+        seam: Seam,
+        grab: f32,
+        saved: f32,
+        drawn: f32,
+    },
     /// The divider of the split at `path`, named by its first pane and axis (a drag whose split
     /// is no longer there ends); `grab` as for a tile seam.
     Pane {
@@ -1435,6 +1475,10 @@ enum Drag {
         grab: f32,
     },
 }
+
+// ## m4b-demofix-5 pre-merge (M-1)
+/// How far the pointer moves from a seam's or divider's press before the drag moves anything.
+const DRAG_DEAD_ZONE_PX: f32 = 3.0;
 
 /// `horizontal` for a split side by side, `vertical` for one stacked.
 fn along<T>(axis: Axis, horizontal: T, vertical: T) -> T {
@@ -1728,6 +1772,15 @@ impl Workspace {
             self.end_drags(cx);
             return;
         }
+        // ## m4b-demofix-5 pre-merge (M-1): a shaky click is not a drag.
+        if let Some(press) = self.drag_press {
+            let d = event.position - press;
+            let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+            if dx.hypot(dy) < DRAG_DEAD_ZONE_PX {
+                return;
+            }
+            self.drag_press = None;
+        }
         match drag {
             // ## m4b-demofix-5 (F21): a pane split's divider.
             Drag::Pane {
@@ -1763,7 +1816,12 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            Drag::Tile { seam, grab } => {
+            Drag::Tile {
+                seam,
+                grab,
+                saved,
+                drawn,
+            } => {
                 let t = Theme::get(cx).tokens;
                 // Under Linux client decorations the content sits inside the resize inset.
                 let (inset, window_px) = content_size(window);
@@ -1785,6 +1843,11 @@ impl Workspace {
                     t.spacing.titlebar_height,
                     t.spacing.statusbar_height,
                 );
+                // ## m4b-demofix-5 pre-merge (M-2): back where it was drawn at the press, the
+                // seam keeps its saved size (the room it is drawn with is not saved).
+                if seam_size(&self.tiles, seam) == drawn {
+                    set_seam_size(&mut self.tiles, seam, saved);
+                }
                 cx.notify();
             }
         }
@@ -1810,7 +1873,15 @@ impl Workspace {
             Seam::Editor => t.spacing.titlebar_height + l.editor_h,
         };
         let grab = tile_axis_value(seam, position, inset) - at;
-        self.drag = Some(Drag::Tile { seam, grab });
+        // ## m4b-demofix-5 pre-merge (M-1, M-2)
+        let (saved, drawn) = (seam_size(&self.tiles, seam), seam_size(l, seam));
+        self.drag_press = Some(position);
+        self.drag = Some(Drag::Tile {
+            seam,
+            grab,
+            saved,
+            drawn,
+        });
         // demofix-1 (F7): the dragged seam is drawn highlighted.
         cx.notify();
     }
@@ -1834,6 +1905,8 @@ impl Workspace {
             }
             None => 0.0,
         };
+        // ## m4b-demofix-5 pre-merge (M-1)
+        self.drag_press = Some(position);
         self.drag = Some(Drag::Pane {
             path,
             first,

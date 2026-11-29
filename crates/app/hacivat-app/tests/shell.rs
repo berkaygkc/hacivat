@@ -903,6 +903,91 @@ fn a_shrunk_window_never_saves_the_room_it_gives_the_panes(cx: &mut TestAppConte
     assert_eq!(layout(vcx).1, user);
 }
 
+// ## m4b-demofix-5 pre-merge (M-1, M-2)
+/// A shell restored with six columns, the last split into four stacked panes (the editor tile
+/// is drawn 483 px tall, its saved size stays the default 322 px).
+fn shell_with_stacked_panes(cx: &mut TestAppContext) -> &'static mut gpui::VisualTestContext {
+    use hacivat_ui::panes::{PaneId, PaneTree, TabId};
+    let root = temp_root();
+    let mut panes = PaneTree::new(TabId(0));
+    let mut last = PaneId(0);
+    for tab in 1..6 {
+        last = panes.split(last, Axis::Horizontal, TabId(tab));
+    }
+    for tab in 6..9 {
+        last = panes.split(last, Axis::Vertical, TabId(tab));
+    }
+    let tabs: Vec<_> = (0..9)
+        .map(|n| serde_json::json!({"id": n, "kind": "console", "n": n + 1}))
+        .collect();
+    let value = serde_json::json!({
+        "tiles": serde_json::to_value(hacivat_app::shell::TileLayout::default()).unwrap(),
+        "panes": serde_json::to_value(&panes).unwrap(),
+        "tabs": tabs,
+    });
+    let paths = hacivat_settings::LocalPaths::under(root.as_path());
+    paths.ensure_dirs().unwrap();
+    hacivat_settings::workspace_state::save(
+        &paths.workspace_json(),
+        hacivat_app::shell::workspace::WORKSPACE_STATE_VERSION,
+        &value,
+    )
+    .unwrap();
+    let vcx = shell_at(cx, root.as_path(), "en");
+    assert_eq!(layout(vcx).1.editor_h, 322.0);
+    assert_eq!(f32::from(drawn(vcx, "editor-tile").size.height), 483.0);
+    vcx
+}
+
+/// A shaky click (2 px of jitter) on a tile seam or a pane divider moves and saves nothing.
+#[gpui::test]
+fn a_shaky_click_on_a_seam_saves_nothing(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    let vcx = shell_with_stacked_panes(cx);
+    let before = layout(vcx);
+    for band in [
+        "seam-grab-editor",
+        "seam-grab-explorer",
+        "seam-grab-pane-root",
+    ] {
+        let at = drawn(vcx, band).center();
+        drag(vcx, at, point(at.x + px(1.0), at.y + px(1.5)));
+        assert_eq!(layout(vcx), before, "{band}");
+    }
+    // Past the dead zone the seam moves.
+    let at = drawn(vcx, "seam-grab-explorer").center();
+    drag(vcx, at, point(at.x + px(3.0), at.y));
+    assert_eq!(layout(vcx).1.explorer_w, before.1.explorer_w + 3.0);
+}
+
+/// Where the panes' room holds the editor tile taller than its saved size, a "Results:
+/// larger" step it absorbs, and a seam drag back to where it was drawn, save nothing.
+#[gpui::test]
+fn a_step_or_drag_the_panes_room_absorbs_saves_nothing(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    let vcx = shell_with_stacked_panes(cx);
+    assert!(run(vcx, "workspace.results_larger"));
+    assert_eq!(layout(vcx).1.editor_h, 322.0, "the step is absorbed");
+    assert_eq!(f32::from(drawn(vcx, "editor-tile").size.height), 483.0);
+    // Down 10 px and back: the drawn size is where it started, the saved one too.
+    let at = drawn(vcx, "seam-grab-editor").center();
+    let below = point(at.x, at.y + px(10.0));
+    {
+        use gpui::{Modifiers, MouseButton};
+        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(below, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(layout(vcx).1.editor_h, 493.0, "dragged down");
+        vcx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+    }
+    assert_eq!(layout(vcx).1.editor_h, 322.0, "back where it began");
+    // A real step still moves it.
+    assert!(run(vcx, "workspace.results_smaller"));
+    assert_eq!(layout(vcx).1.editor_h, 523.0);
+}
+
 // ## m4b-demofix-5 fix round 1 (I-1)
 /// A slow leftward drag of a divider, 1 to 8 px a step, over real editor consoles: the steps
 /// that land on the left pane's scrollbar track (a hitbox that blocks the pointer) still move
@@ -947,11 +1032,13 @@ fn a_slow_drag_over_an_editor_scrollbar_track_follows_the_pointer(cx: &mut TestA
         vcx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
         let now = split_ratio(vcx, &[]) * w;
+        // ## m4b-demofix-5 pre-merge (M-1): nothing moves within 3 px of the press.
+        let want = if moved < 3.0 { 0.0 } else { moved };
         assert!(
-            (now - (start - moved)).abs() < 0.01,
+            (now - (start - want)).abs() < 0.01,
             "after {moved} px the seam is {} px left, not {}",
             start - now,
-            moved
+            want
         );
     }
     // The release lands over the left pane's track, 6 px left of the seam.
