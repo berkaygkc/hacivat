@@ -27,7 +27,7 @@
 //!   (`EditorEvent::LineEndingsChanged`, [`after_commit`]); `editor.normalize_line_endings`
 //!   rewrites every break to the dominant ending in one undo group, and
 //!   [`EditorView::normalize_line_endings_to`] to a chosen one (the status bar's menu).
-//! - **History recall** (⌃⌥↑ / ⌃⌥↓) at the last line of an empty or recalled editor asks the
+//! - **History recall** (⌃⌘↑ / ⌃⌘↓) at the last line of an empty or recalled editor asks the
 //!   host (`EditorEvent::HistoryRecall`), which owns the history; the host answers with
 //!   [`EditorView::show_recalled`] (one transaction, said in the status bar).
 

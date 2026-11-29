@@ -557,7 +557,7 @@ fn normalize_line_endings_to_the_dominant_one(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn history_recall_at_the_last_line(cx: &mut TestAppContext) {
-    // An empty editor: ⌃⌥↑ asks the host for an older statement.
+    // An empty editor: ⌃⌘↑ asks the host for an older statement.
     let mut o = open(cx, "┃");
     o.run("editor.history_prev");
     assert!(matches!(

@@ -866,7 +866,7 @@ fn the_connection_menu_clears_the_selected_connections_history(cx: &mut TestAppC
 }
 
 // ## m4-t32-shots (fix round 1, review M-1): a console in the middle of a recall forgets the
-// cleared statements: ⌃⌥↑ no longer steps to one.
+// cleared statements: ⌃⌘↑ no longer steps to one.
 #[gpui::test]
 fn a_recall_in_progress_forgets_a_cleared_history(cx: &mut TestAppContext) {
     let h = history(cx, &["SELECT 'newest'", "SELECT 'older'"]);

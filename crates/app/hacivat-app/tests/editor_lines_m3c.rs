@@ -1,6 +1,6 @@
 //! M3c Task 34: the app's side of the editor's line commands and gutter (NOTES surface 17): the
 //! gutter ▶'s gate follows whether Run would be enabled (M3c-15), history recall at the last
-//! line of an empty or recalled console reads the profile's history (⌃⌥↑ / ⌃⌥↓) and says where
+//! line of an empty or recalled console reads the profile's history (⌃⌘↑ / ⌃⌘↓) and says where
 //! it is, and the mixed line endings menu offers the dominant ending first.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
@@ -198,8 +198,8 @@ fn said(vcx: &VisualTestContext, editor: &Entity<EditorView>) -> String {
     })
 }
 
-/// ⌃⌥↑ at the last line of an empty console puts the profile's newest statement in the
-/// editor and says "From history: statement 1 of 2"; again, the older one; ⌃⌥↓ comes back.
+/// ⌃⌘↑ at the last line of an empty console puts the profile's newest statement in the
+/// editor and says "From history: statement 1 of 2"; again, the older one; ⌃⌘↓ comes back.
 /// Typing into the recalled text ends the recall.
 #[cfg(unix)]
 #[gpui::test]

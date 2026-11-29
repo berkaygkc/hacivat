@@ -2988,12 +2988,12 @@ hv-eol-counts = Line endings: LF { $lf }, CRLF { $crlf }
 hv-eol-to = Normalize to { $ending }
 # The hint beside the dominant ending's row.
 hv-eol-most = most lines
-# The status bar's sentence after a history recall (⌃⌥↑ / ⌃⌥↓ at the last line of an empty or recalled console).
+# The status bar's sentence after a history recall (⌃⌘↑ / ⌃⌘↓ at the last line of an empty or recalled console).
 # Variables:
 #   $i (Number) - the recalled statement's place, newest first, e.g. 2.
 #   $n (Number) - the statements recalled, e.g. 48.
-#   $older (String) - the key for an older statement, e.g. ⌃⌥↑.
-#   $newer (String) - the key for a newer statement, e.g. ⌃⌥↓.
+#   $older (String) - the key for an older statement, e.g. ⌃⌘↑.
+#   $newer (String) - the key for a newer statement, e.g. ⌃⌘↓.
 hv-history-recall = From history: statement { $i } of { $n } · { $older } older · { $newer } newer
 # A statement's end-of-line status after its change was rolled back (Roll back, Undo, the deadline or a close; the gutter's undo glyph).
 hv-editor-mark-rolled-back = rolled back

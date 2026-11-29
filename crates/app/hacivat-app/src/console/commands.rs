@@ -419,7 +419,7 @@ struct Recalls(HashMap<EntityId, Recall>);
 impl Global for Recalls {}
 
 // ## m4-t32-shots (fix round 1, review M-1; named exception)
-/// Forgets the recalls of every console on `profile` (its history was cleared): ⌃⌥↑ / ⌃⌥↓
+/// Forgets the recalls of every console on `profile` (its history was cleared): ⌃⌘↑ / ⌃⌘↓
 /// no longer step through statements that are gone.
 pub(crate) fn forget_recalls(profile: hacivat_proto::ProfileId, cx: &mut App) {
     // ## m4-t33b-carries (T32 re-review RR-1): a read already on its way is dropped too.
@@ -534,7 +534,7 @@ fn recall(editor: Entity<EditorView>, older: bool, cx: &mut App) {
 }
 
 /// Puts statement `index` of `list` in `editor`, saying where it is ("From history: statement
-/// 2 of 48 · ⌃⌥↑ older · ⌃⌥↓ newer").
+/// 2 of 48 · ⌃⌘↑ older · ⌃⌘↓ newer").
 fn show_recalled(editor: &Entity<EditorView>, list: Arc<[Arc<str>]>, index: usize, cx: &mut App) {
     let Some(text) = list.get(index).cloned() else {
         return;

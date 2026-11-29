@@ -478,8 +478,10 @@ context = "Console"
 # cancelling escalates (Task 23): same chord, no new row. Select all occurrences is
 # `ctrl-shift-l`: DataGrip's `ctrl-alt-shift-j` types `<` through AltGr on TR-F (the
 # datagrip preset keeps it as accepted shadowing; P-M3b-T1b-2).
-# `ctrl-alt-up`/`ctrl-alt-down` (history recall) switch workspaces on some Linux desktops,
-# which then never pass them on: the commands stay in the palette.
+# ## m4b-demofix-4 (R-DF-6, PO demo F16): history recall is `alt-up`/`alt-down` (Editor
+# context only; a text field keeps its own `alt-up`/`alt-down`). The earlier
+# `ctrl-alt-up`/`ctrl-alt-down` switch workspaces on GNOME and rotate the screen on some
+# Windows machines. The commands are also in the palette and the Edit menu.
 
 [[binding]]
 chord = "ctrl-alt-shift-up"
@@ -542,12 +544,12 @@ command = "editor.move_line_down"
 context = "Editor"
 
 [[binding]]
-chord = "ctrl-alt-up"
+chord = "alt-up"
 command = "editor.history_prev"
 context = "Editor"
 
 [[binding]]
-chord = "ctrl-alt-down"
+chord = "alt-down"
 command = "editor.history_next"
 context = "Editor"
 

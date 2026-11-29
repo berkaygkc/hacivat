@@ -543,13 +543,16 @@ chord = "alt-shift-down"
 command = "editor.move_line_down"
 context = "Editor"
 
+# ## m4b-demofix-4 (R-DF-6, PO demo F16): history recall moved off `ctrl-alt-up`/`-down`, which
+# window managers take (macOS Magnet and Rectangle; Windows screen rotation). Editor context
+# only.
 [[binding]]
-chord = "ctrl-alt-up"
+chord = "alt-up"
 command = "editor.history_prev"
 context = "Editor"
 
 [[binding]]
-chord = "ctrl-alt-down"
+chord = "alt-down"
 command = "editor.history_next"
 context = "Editor"
 
