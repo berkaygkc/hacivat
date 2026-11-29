@@ -1669,14 +1669,20 @@ row 4, even after the user had selected another row in the table.
     the record inspector show.
 - **Held by.** `every_view_opens_on_the_row_last_selected` (`results_views.rs`).
 - **Fix round 1 (I3, M4).**
-  - When the table has no focus, or its focus is on a row the table does not show (a filter
-    hides it), the Transposed view focuses nothing, as the text view selects no line. It never
-    opens on the record it was left on, read through the new rows, and leaving it hands the
-    table nothing. A focus in a hidden column opens on its row in the first column shown
-    (`GridView::clear_selection`, a named exception in the grid crate). An in-place rebuild of
-    the Transposed view whose record the new rows do not show clears its focus the same way.
+  - When the table has no focus, or its focus is on a row the table does not show as the view
+    opens (no focus at all, or a re-run's focus still pending until its rows arrive), the
+    Transposed view focuses nothing, as the text view selects no line. It never opens on the
+    record it was left on, read through the new rows, and leaving it hands the table nothing. A
+    filter does not get here: showing Transposed closes the find bar and its filter first, so
+    the table's row shows again. A focus in a hidden column opens on its row in the first
+    column shown (`GridView::clear_selection`, a named exception in the grid crate).
+  - An in-place rebuild of the Transposed view for the same result (a re-sort, a column shown
+    or hidden) whose record the new rows do not show clears its focus the same way. A re-run's
+    rebuild leaves the focus alone: its rows may still be streaming in, and the grid's own
+    pending-focus handling places it (pre-merge m2).
   - A rebuild while the text view is shown (a re-sort, a column shown or hidden) keeps the
     selected line's row selected.
-  - Held by `transposed_opens_on_no_record_when_the_tables_row_is_hidden`,
-    `transposed_opens_on_the_row_of_a_hidden_column` and
-    `a_rebuild_while_the_text_is_shown_keeps_the_selected_row`.
+  - Held by `transposed_opens_on_the_tables_row_after_a_filter`,
+    `transposed_follows_a_hidden_column_and_no_focus`,
+    `a_rebuild_while_the_text_is_shown_keeps_the_selected_row` (`results_views.rs`) and
+    `a_streaming_rerun_keeps_the_transposed_focus` (`results_m3c_int.rs`).

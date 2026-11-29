@@ -605,6 +605,8 @@ fn ensure_transposed(
         Some((false, _, false)) if !force && streaming(adapter) => return,
         _ => {}
     }
+    // ## m4b-demofix-3 (pre-merge m2): whether this is a re-run (a new adapter generation).
+    let rerun = current.as_ref().is_some_and(|(_, _, rerun)| *rerun);
     let current = current.map(|(same, grid, _)| (same, grid));
     let name_title = message(cx, "hv-transposed-col", vec![]);
     let inner: Rc<dyn hacivat_ui_grid::GridDataSource> = adapter.clone();
@@ -627,15 +629,17 @@ fn ensure_transposed(
         // order puts it.
         // ## m4b-demofix-3 fix round 1 (I3): a record the new rows do not show leaves no focus,
         // never the old cell (another record under the new rows). A focus on no record (the
-        // name column) stays as it is.
+        // name column) stays as it is. ## m4b-demofix-3 (pre-merge m2): only for the same
+        // result (a re-sort, a column shown or hidden); a re-run's rows may still be streaming
+        // in, and its focus is left to the grid's own pending-focus handling.
         let kept = transposed_focus(table, cx).map(|c| source.transposed_cell(c));
         grid.update(cx, |g, cx| {
             g.set_source(dyn_source, false, cx);
             g.set_frozen(1, cx);
             match kept {
                 Some(Some(cell)) => g.focus_cell(cell, cx),
-                Some(None) => g.clear_selection(cx),
-                None => {}
+                Some(None) if !rerun => g.clear_selection(cx),
+                Some(None) | None => {}
             }
         });
         if let Some(t) = cx
