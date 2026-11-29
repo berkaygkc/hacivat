@@ -208,7 +208,19 @@ fn on_key_down(ev: &KeyDownEvent, ctx: &ContextStack, window: &mut Window, cx: &
     match outcome {
         DispatchOutcome::Run(id) => {
             set_pending_chord(cx, None);
-            ActionRegistry::run(&id, window, cx)
+            let ran = ActionRegistry::run(&id, window, cx);
+            // ## m4b-demofix-5 fix round 1 (M-5): a split chord refused at the 120 px floor
+            // says why (the command is disabled, so it did not run); the key is used.
+            if !ran
+                && matches!(
+                    id.as_str(),
+                    "workspace.split_right" | "workspace.split_down"
+                )
+            {
+                crate::shell::workspace::split_refused_notice(cx);
+                return true;
+            }
+            ran
         }
         DispatchOutcome::Pending(label) => {
             set_pending_chord(cx, Some(label));

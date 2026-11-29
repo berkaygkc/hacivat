@@ -108,6 +108,16 @@ impl PaneNode {
             PaneNode::Split { a, b, .. } => a.min_extent(along).max(b.min_extent(along)),
         }
     }
+
+    // ## m4b-demofix-5 fix round 1 (M-3)
+    /// The first pane in layout order under this node (with the axis, it names a split while
+    /// the tree around it changes).
+    pub fn first_leaf(&self) -> PaneId {
+        match self {
+            PaneNode::Leaf(id) => *id,
+            PaneNode::Split { a, .. } => a.first_leaf(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -338,9 +348,45 @@ impl PaneTree {
         Some((path, second))
     }
 
+    // ## m4b-demofix-5 fix round 1 (I-5)
+    /// The nearest split on `axis` above `pane`: its path, and whether the pane is on its
+    /// second side. `None` when no split on that axis holds it.
+    pub fn split_on(&self, pane: PaneId, axis: Axis) -> Option<(Vec<bool>, bool)> {
+        fn walk(
+            node: &PaneNode,
+            pane: PaneId,
+            axis: Axis,
+            path: &mut Vec<bool>,
+            best: &mut Option<(Vec<bool>, bool)>,
+        ) -> bool {
+            match node {
+                PaneNode::Leaf(id) => *id == pane,
+                PaneNode::Split { axis: on, a, b, .. } => {
+                    for (second, child) in [(false, a), (true, b)] {
+                        path.push(second);
+                        let found = walk(child, pane, axis, path, best);
+                        path.pop();
+                        if found {
+                            // The deepest split on the axis is met first on the way back up.
+                            if *on == axis && best.is_none() {
+                                *best = Some((path.clone(), second));
+                            }
+                            return true;
+                        }
+                    }
+                    false
+                }
+            }
+        }
+        let mut best = None;
+        walk(&self.root, pane, axis, &mut Vec::new(), &mut best);
+        best
+    }
+
     /// Moves the seam of the split at `path`, `extent` px long on its axis, to `at` px from
     /// its start: each side keeps its floor ([`PaneNode::min_extent`]); where the two floors do
-    /// not fit, the sides share the room in proportion to them. Whether the ratio changed.
+    /// not fit, nothing moves (## m4b-demofix-5 fix round 1, I-2: the user's ratio is kept).
+    /// Whether the ratio changed.
     pub fn drag_split(&mut self, path: &[bool], extent: f32, at: f32) -> bool {
         if !at.is_finite() {
             return false;
@@ -356,19 +402,19 @@ impl PaneTree {
             return false;
         };
         let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
-        let next = match ratio_range(extent, min_a, min_b) {
-            Some((lo, hi)) => (at / extent).clamp(lo, hi),
-            None => min_a / (min_a + min_b),
+        let Some((lo, hi)) = ratio_range(extent, min_a, min_b) else {
+            return false;
         };
+        let next = (at / extent).clamp(lo, hi);
         let changed = next != *ratio;
         *ratio = next;
         changed
     }
 
     /// Repairs every split ratio for an area `width` × `height` px: each side keeps its floor
-    /// where it fits (a ratio that already does is kept exactly); where it does not, the sides
-    /// share the room in proportion to their floors (the view then lays every pane out at the
-    /// floor and clips what does not fit).
+    /// where it fits (a ratio that already does is kept exactly); where it does not, the ratio
+    /// is kept as the user left it (## m4b-demofix-5 fix round 1, I-2; the view then lays every
+    /// pane out at the floor and clips what does not fit).
     pub fn fit(&mut self, width: f32, height: f32) {
         fn fit_node(node: &mut PaneNode, w: f32, h: f32) {
             let PaneNode::Split { axis, ratio, a, b } = node else {
@@ -379,10 +425,9 @@ impl PaneTree {
                 Axis::Vertical => h,
             };
             let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
-            *ratio = match ratio_range(extent, min_a, min_b) {
-                Some((lo, hi)) => ratio.clamp(lo, hi),
-                None => min_a / (min_a + min_b),
-            };
+            if let Some((lo, hi)) = ratio_range(extent, min_a, min_b) {
+                *ratio = ratio.clamp(lo, hi);
+            }
             let first = *ratio * extent.max(0.0);
             let second = (extent - PANE_SEAM_PX - first).max(0.0);
             match axis {
@@ -1462,7 +1507,9 @@ impl TabStrip {
                     });
                 })
                 // ## m4b-demofix-2 (F12): a press (a click or the start of a drag) ends it.
-                .on_any_mouse_down(move |_, _, cx| dismiss(&press_reveal, cx))
+                // ## m4b-demofix-5 fix round 1 (M-2): in the capture phase, so a press that an
+                // element over the tab takes (a pane divider's band) still ends it.
+                .capture_any_mouse_down(move |_, _, cx| dismiss(&press_reveal, cx))
                 .on_click(move |_, window, cx| {
                     if let Some(handler) = &on_activate {
                         handler(pane, tab_id, window, cx);

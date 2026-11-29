@@ -524,7 +524,7 @@ fn a_split_has_a_divider_that_drags_and_keeps_each_pane_at_120_px(cx: &mut TestA
     let root = temp_root();
     let vcx = shell_at(cx, root.as_path(), "en");
     assert!(
-        !run(vcx, "workspace.pane_larger"),
+        !run(vcx, "workspace.pane_wider"),
         "one pane: nothing to resize"
     );
     assert!(run(vcx, "workspace.split_right"));
@@ -574,12 +574,12 @@ fn a_split_has_a_divider_that_drags_and_keeps_each_pane_at_120_px(cx: &mut TestA
     let left = split_ratio(vcx, &[]) * w;
     assert!((left - MIN_PANE_PX).abs() < 0.01, "{left}");
     // The keyboard: the focused (second) pane grows and shrinks by a step, within the floor.
-    assert!(run(vcx, "workspace.pane_larger"));
+    assert!(run(vcx, "workspace.pane_wider"));
     assert!(
         (split_ratio(vcx, &[]) * w - left).abs() < 0.01,
         "at its widest already"
     );
-    assert!(run(vcx, "workspace.pane_smaller"));
+    assert!(run(vcx, "workspace.pane_narrower"));
     let after = split_ratio(vcx, &[]) * w;
     assert!((after - (left + PANE_STEP_PX)).abs() < 0.01, "{after}");
     // The ratio is saved like every other layout change.
@@ -670,21 +670,20 @@ fn a_split_is_refused_where_a_half_would_be_under_120_px(cx: &mut TestAppContext
     assert_eq!(split_ratio(vcx, &[]), ratio, "the drag ended");
 }
 
-/// A restored layout too wide for a shrunk window keeps every pane 120 px: the panes past the
-/// centre column's edge are clipped, never squeezed (gpui sets a window's minimum size only at
-/// open, so it cannot grow to fit them).
-#[gpui::test]
-fn panes_keep_120_px_when_the_window_is_too_narrow_for_them(cx: &mut TestAppContext) {
-    use gpui::{px, size};
-    use hacivat_ui::panes::{MIN_PANE_PX, PaneId, PaneTree, TabId};
-    let root = temp_root();
-    // Six panes side by side (725 px at the floor) in a 960 px window (a 683 px centre).
+/// Writes `workspace.json` under `root` with `n` panes side by side (the last focused) and
+/// opens a shell over it.
+fn shell_with_panes_side_by_side(
+    cx: &mut TestAppContext,
+    root: &std::path::Path,
+    n: u32,
+) -> &'static mut gpui::VisualTestContext {
+    use hacivat_ui::panes::{PaneId, PaneTree, TabId};
     let mut panes = PaneTree::new(TabId(0));
     let mut last = PaneId(0);
-    for tab in 1..6 {
+    for tab in 1..n {
         last = panes.split(last, Axis::Horizontal, TabId(tab));
     }
-    let tabs: Vec<_> = (0..6)
+    let tabs: Vec<_> = (0..n)
         .map(|n| serde_json::json!({"id": n, "kind": "console", "n": n + 1}))
         .collect();
     let value = serde_json::json!({
@@ -692,7 +691,7 @@ fn panes_keep_120_px_when_the_window_is_too_narrow_for_them(cx: &mut TestAppCont
         "panes": serde_json::to_value(&panes).unwrap(),
         "tabs": tabs,
     });
-    let paths = hacivat_settings::LocalPaths::under(root.as_path());
+    let paths = hacivat_settings::LocalPaths::under(root);
     paths.ensure_dirs().unwrap();
     hacivat_settings::workspace_state::save(
         &paths.workspace_json(),
@@ -700,13 +699,48 @@ fn panes_keep_120_px_when_the_window_is_too_narrow_for_them(cx: &mut TestAppCont
         &value,
     )
     .unwrap();
-    let vcx = shell_at(cx, root.as_path(), "en");
-    assert_eq!(layout(vcx).0.panes.len(), 6, "the layout was restored");
+    let vcx = shell_at(cx, root, "en");
+    assert_eq!(
+        layout(vcx).0.panes.len(),
+        n as usize,
+        "the layout was restored"
+    );
+    vcx
+}
+
+/// A shrunk window first narrows the explorer so the panes keep 120 px (fix round 1, I-3); a
+/// window too small for that too keeps every pane 120 px, the panes past the centre column's
+/// edge clipped, never squeezed (gpui sets a window's minimum size only at open, so it cannot
+/// grow to fit them), and the focused pane, cut off, hands the focus to the nearest pane in
+/// view with a toast (R-T22-2).
+#[gpui::test]
+fn panes_keep_120_px_when_the_window_is_too_narrow_for_them(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+    use hacivat_ui::panes::{MIN_PANE_PX, PaneId};
+    // Six panes (725 px at the floor) fit a 960 px window once the explorer gives way.
+    let root = temp_root();
+    let vcx = shell_with_panes_side_by_side(cx, root.as_path(), 6);
+    vcx.simulate_resize(size(px(960.0), px(600.0)));
+    vcx.run_until_parked();
+    let explorer = layout(vcx).1.explorer_w;
+    assert_eq!(
+        explorer,
+        960.0 - 1.0 - (6.0 * MIN_PANE_PX + 5.0),
+        "the explorer gave way"
+    );
+    assert!(toast_texts(vcx).is_empty(), "the focused pane is in view");
+    // The toasts are the app's: one window at a time.
+    close_all_windows(vcx);
+    // Eight (967 px) do not: they keep 120 px each, and the focus moves into view.
+    let root = temp_root();
+    let vcx = shell_with_panes_side_by_side(cx, root.as_path(), 8);
+    let last = layout(vcx).0.focused;
+    assert_eq!(last, PaneId(7), "the last pane is focused");
     vcx.simulate_resize(size(px(960.0), px(600.0)));
     vcx.run_until_parked();
     let mut path = String::from("pane-root");
     let mut left = drawn(vcx, "pane-split-pane-root").left();
-    for _ in 0..5 {
+    for _ in 0..7 {
         let band = drawn(vcx, &format!("seam-grab-{path}"));
         let pane = f32::from(band.center().x - left) - 0.5;
         assert!(pane >= MIN_PANE_PX - 0.5, "{path}: a pane {pane} px wide");
@@ -717,5 +751,174 @@ fn panes_keep_120_px_when_the_window_is_too_narrow_for_them(cx: &mut TestAppCont
             format!("{path}1")
         };
     }
+    let focused = layout(vcx).0.focused;
+    assert_ne!(focused, last, "the focus left the clipped pane");
+    let tile = drawn(vcx, "editor-tile");
+    let pane = drawn(vcx, &format!("pane-{}", focused.0));
+    assert!(
+        pane.left() >= tile.left() - px(0.5) && pane.right() <= tile.right() + px(0.5),
+        "the focused pane {pane:?} is inside the editor tile {tile:?}"
+    );
+    assert_eq!(
+        toast_texts(vcx),
+        ["The focused pane no longer fits the window: the focus moved to a pane in view."]
+    );
+}
+
+// ## m4b-demofix-5 fix round 1 (I-1)
+/// A slow leftward drag of a divider, 1 to 8 px a step, over real editor consoles: the steps
+/// that land on the left pane's scrollbar track (a hitbox that blocks the pointer) still move
+/// the seam, the seam keeps the pointer's offset from the press, and the release over the
+/// track ends the drag. The tile seams follow the same listeners.
+#[gpui::test]
+fn a_slow_drag_over_an_editor_scrollbar_track_follows_the_pointer(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    use hacivat_app::console::Consoles;
+    use hacivat_app::console::view::fixtures;
+    use hacivat_driver::fake::FakeDriver;
+    use hacivat_proto::{DbmsKind, EnvTag};
+    // The left pane shows a real editor console (its scrollbar track runs down its right
+    // edge, beside the divider); the right pane is a new console.
+    let vcx = shell_with_fake_prepared(cx, "en", FakeDriver::new(DbmsKind::Postgres), |_| {});
+    add_profile(
+        vcx,
+        test_profile("orders-dev", Some(EnvTag::Dev), "10.0.4.11"),
+    );
+    let id = profile_id(vcx, "orders-dev");
+    let text = "SELECT id, name FROM orders WHERE id = 1;\n".repeat(400);
+    let tab =
+        in_window(vcx, |window, cx| fixtures::open(id, &text, window, cx)).expect("a console tab");
+    wait_until(vcx, "the fixture console", |vcx| {
+        vcx.cx.read(|cx| Consoles::by_tab(cx, tab)).is_some()
+    });
+    assert!(run(vcx, "workspace.split_right"));
+    for _ in 0..3 {
+        in_window(vcx, |window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+    let split = drawn(vcx, "pane-split-pane-root");
+    let w = f32::from(split.size.width);
+    let band = drawn(vcx, "seam-grab-pane-root");
+    let start = split_ratio(vcx, &[]) * w;
+    let mut at = point(band.center().x + px(2.0), band.center().y);
+    vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    let mut moved = 0.0;
+    for step in (1..=8).cycle().take(24) {
+        at.x -= px(step as f32);
+        moved += step as f32;
+        vcx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let now = split_ratio(vcx, &[]) * w;
+        assert!(
+            (now - (start - moved)).abs() < 0.01,
+            "after {moved} px the seam is {} px left, not {}",
+            start - now,
+            moved
+        );
+    }
+    // The release lands over the left pane's track, 6 px left of the seam.
+    let release = point(at.x - px(8.0), at.y);
+    vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    let ended = split_ratio(vcx, &[]);
+    vcx.simulate_mouse_move(
+        point(release.x - px(40.0), release.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert_eq!(split_ratio(vcx, &[]), ended, "the release ended the drag");
+    // A tile seam: the editor / results seam dragged up in small steps keeps its offset.
+    let band = drawn(vcx, "seam-grab-editor");
+    let before = layout(vcx).1.editor_h;
+    let mut at = point(band.center().x, band.center().y + px(3.0));
+    vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    for step in [1.0, 3.0, 8.0, 2.0, 6.0] {
+        at.y -= px(step);
+        vcx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    }
+    vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(layout(vcx).1.editor_h, before - 20.0);
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-5 fix round 1 (I-4)
+/// Two splits before a frame measures the first: the second reads the size the first gave
+/// the new pane, and is refused where its halves would be under 120 px (with a toast).
+#[gpui::test]
+fn a_second_split_before_a_frame_is_refused_at_the_floor(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    // The centre column is 1163 px: three halvings leave 143 px, which a fourth cannot split.
+    workspace(vcx).update_in(vcx, |w, win, cx| {
+        for _ in 0..4 {
+            w.split_focused(Axis::Horizontal, win, cx);
+        }
+    });
+    vcx.run_until_parked();
+    assert_eq!(layout(vcx).0.panes.len(), 4, "the fourth split was refused");
+    assert_eq!(
+        toast_texts(vcx),
+        ["No room for another pane: each keeps 120 px."]
+    );
+}
+
+// ## m4b-demofix-5 fix round 1 (I-5)
+/// In `(A over B) | (C over D)` every divider is reached from the keyboard: from A, "wider"
+/// and "narrower" move the column divider, "taller" and "shorter" A's own.
+#[gpui::test]
+fn every_divider_of_a_two_by_two_layout_is_reached_from_the_keyboard(cx: &mut TestAppContext) {
+    use hacivat_app::commands::registry::PANE_STEP_PX;
+    use hacivat_ui::panes::PaneId;
+    let vcx = shell(cx, "en");
+    assert!(run(vcx, "workspace.split_right"));
+    assert!(run(vcx, "workspace.split_down"));
+    with_ws(vcx, |w, win, cx| {
+        assert!(w.focus_tab(hacivat_ui::panes::TabId(0), cx));
+        w.split_focused(Axis::Vertical, win, cx);
+        assert!(w.focus_tab(hacivat_ui::panes::TabId(0), cx));
+    });
+    vcx.run_until_parked();
+    assert_eq!(layout(vcx).0.focused, PaneId(0), "A is focused");
+    let columns = f32::from(drawn(vcx, "pane-split-pane-root").size.width);
+    let column = f32::from(drawn(vcx, "pane-split-pane-0").size.height);
+    let (outer, inner) = (split_ratio(vcx, &[]), split_ratio(vcx, &[false]));
+    assert!(run(vcx, "workspace.pane_wider"));
+    let wider = split_ratio(vcx, &[]) * columns;
+    assert!(
+        (wider - (outer * columns + PANE_STEP_PX)).abs() < 0.5,
+        "{wider}"
+    );
+    assert_eq!(split_ratio(vcx, &[false]), inner, "A's own divider stays");
+    assert!(run(vcx, "workspace.pane_narrower"));
+    assert!((split_ratio(vcx, &[]) * columns - outer * columns).abs() < 0.5);
+    assert!(run(vcx, "workspace.pane_shorter"));
+    let shorter = split_ratio(vcx, &[false]) * column;
+    assert!(
+        (shorter - (inner * column - PANE_STEP_PX)).abs() < 0.5,
+        "{shorter}"
+    );
+    assert!(run(vcx, "workspace.pane_taller"));
+    assert!((split_ratio(vcx, &[false]) * column - inner * column).abs() < 0.5);
+}
+
+// ## m4b-demofix-5 fix round 1 (M-5)
+/// A split chord refused at the floor says why.
+#[gpui::test]
+fn a_refused_split_chord_says_why(cx: &mut TestAppContext) {
+    use hacivat_ui_core::keymap::KeymapPlatform;
+    let user = "[[binding]]\nchord=\"ctrl-alt-f9\"\ncommand=\"workspace.split_right\"\ncontext=\"Workspace\"";
+    let vcx = shell_with_keymap(cx, KeymapPlatform::Linux, "us", Some(user));
+    for _ in 0..3 {
+        assert!(run(vcx, "workspace.split_right"));
+    }
+    assert!(toast_texts(vcx).is_empty());
+    vcx.simulate_keystrokes("ctrl-alt-f9");
+    vcx.run_until_parked();
+    assert_eq!(layout(vcx).0.panes.len(), 4);
+    assert_eq!(
+        toast_texts(vcx),
+        ["No room for another pane: each keeps 120 px."]
+    );
 }
 // ## m4b-demofix-5

@@ -247,12 +247,39 @@ fn fit_repairs_an_over_narrow_layout_and_keeps_one_that_fits() {
     // A layout that fits is untouched.
     let mut fits = sample_tree();
     fits.set_ratio(&[], 0.37);
+    fits.set_ratio(&[true], 0.42);
     let before = fits.clone();
     fits.fit(1000.0, 400.0);
     assert_eq!(fits, before);
-    // An area too small for the floors: the sides share it in proportion to them.
+    // ## m4b-demofix-5 fix round 1 (I-2): an area too small for the floors keeps the user's
+    // ratios (the view clips what does not fit), and a drag there moves nothing.
     let mut tight = sample_tree();
+    tight.set_ratio(&[], 0.3);
+    tight.set_ratio(&[true], 0.7);
+    let before = tight.clone();
     tight.fit(200.0, 200.0);
-    assert_eq!(ratio_at(&tight, &[]), 0.5);
-    assert!(ratio_at(&tight, &[]).is_finite() && ratio_at(&tight, &[true]).is_finite());
+    assert_eq!(tight, before);
+    assert!(!tight.drag_split(&[], 200.0, 150.0));
+    assert_eq!(tight, before);
+}
+
+// ## m4b-demofix-5 fix round 1 (I-5, M-3)
+/// In `(A over B) | (C over D)` each pane's nearest split on each axis: the column divider
+/// across, its own column's divider down.
+#[test]
+fn each_pane_finds_its_nearest_split_on_each_axis() {
+    let mut t = PaneTree::new(TabId(0));
+    let c = t.split(PaneId(0), Axis::Horizontal, TabId(1));
+    let d = t.split(c, Axis::Vertical, TabId(2));
+    let b = t.split(PaneId(0), Axis::Vertical, TabId(3));
+    let (a, c) = (PaneId(0), c);
+    assert_eq!(t.split_on(a, Axis::Horizontal), Some((vec![], false)));
+    assert_eq!(t.split_on(a, Axis::Vertical), Some((vec![false], false)));
+    assert_eq!(t.split_on(b, Axis::Vertical), Some((vec![false], true)));
+    assert_eq!(t.split_on(c, Axis::Horizontal), Some((vec![], true)));
+    assert_eq!(t.split_on(d, Axis::Vertical), Some((vec![true], true)));
+    assert_eq!(PaneTree::new(TabId(0)).split_on(a, Axis::Vertical), None);
+    // A split is named by its first pane: the column divider's is A, the right column's C.
+    assert_eq!(t.root.first_leaf(), a);
+    assert_eq!(t.node_at(&[true]).map(PaneNode::first_leaf), Some(c));
 }

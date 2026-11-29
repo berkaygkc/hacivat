@@ -116,7 +116,7 @@ const SETTINGS_TAB: &str = "settings";
 /// How far "Results: larger" / "Results: smaller" move the editor / results seam.
 pub const RESULTS_STEP_PX: f32 = 40.0;
 // ## m4b-demofix-5 (F21)
-/// How far "Pane: larger" / "Pane: smaller" move the focused pane's divider.
+/// How far "Pane: wider / narrower / taller / shorter" move the focused pane's divider.
 pub const PANE_STEP_PX: f32 = 40.0;
 
 fn on_workspace(
@@ -143,9 +143,14 @@ fn can_split_down(cx: &App) -> bool {
     crate::shell::workspace::split_allowed(Axis::Vertical, cx)
 }
 
-// ## m4b-demofix-5 (F21): "Pane: larger / smaller" exist while the focused pane is in a split.
-fn in_split(cx: &App) -> bool {
-    crate::shell::workspace::SplitRoom::get(cx).resizable
+// ## m4b-demofix-5 (F21; fix round 1, I-5): "Pane: wider / narrower" exist while a split side
+// by side holds the focused pane, "Pane: taller / shorter" while a stacked one does.
+fn in_row(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).in_row
+}
+
+fn in_column(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).in_column
 }
 
 /// `app.show_menu` exists where the title bar draws the app-menu button (F14); macOS has the
@@ -241,18 +246,31 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
             on_workspace(|ws, window, cx| ws.move_results_seam(RESULTS_STEP_PX, window, cx)),
             always,
         ),
-        // ## m4b-demofix-5 (F21): the focused pane's divider from the keyboard.
+        // ## m4b-demofix-5 (F21; fix round 1, I-5): the focused pane's dividers from the
+        // keyboard, one command per direction.
         (
-            "workspace.pane_larger",
-            ids::hv::CMD_WORKSPACE_PANE_LARGER.id,
-            on_workspace(|ws, _, cx| ws.resize_focused_pane(PANE_STEP_PX, cx)),
-            in_split,
+            "workspace.pane_wider",
+            ids::hv::CMD_WORKSPACE_PANE_WIDER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Horizontal, PANE_STEP_PX, cx)),
+            in_row,
         ),
         (
-            "workspace.pane_smaller",
-            ids::hv::CMD_WORKSPACE_PANE_SMALLER.id,
-            on_workspace(|ws, _, cx| ws.resize_focused_pane(-PANE_STEP_PX, cx)),
-            in_split,
+            "workspace.pane_narrower",
+            ids::hv::CMD_WORKSPACE_PANE_NARROWER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Horizontal, -PANE_STEP_PX, cx)),
+            in_row,
+        ),
+        (
+            "workspace.pane_taller",
+            ids::hv::CMD_WORKSPACE_PANE_TALLER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Vertical, PANE_STEP_PX, cx)),
+            in_column,
+        ),
+        (
+            "workspace.pane_shorter",
+            ids::hv::CMD_WORKSPACE_PANE_SHORTER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Vertical, -PANE_STEP_PX, cx)),
+            in_column,
         ),
         // ## demofix-1
         (
