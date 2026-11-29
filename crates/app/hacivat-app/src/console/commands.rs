@@ -1,7 +1,9 @@
 //! The editor commands as `ActionDef`s (Task 32): every `hacivat_ui_editor::commands()` entry,
 //! context `Editor`, enabled while an editor is focused, run on the `FocusedEditor`; the editor's
 //! focus handle registered with `register_focus_context` (by the console host, `view.rs`). The
-//! Edit menu then shows them.
+//! Edit menu shows the clipboard, find, comment, folding and history recall ones
+//! (`menus::layout`; ## m4b-demofix-4 (F18)), and the palette lists them for the editor it was
+//! opened over ([`with_command_target`]).
 //!
 //! Also here, because they serve the same commands:
 //! - the context menu's key hints (`ShortcutHints`, from the active keymap);
@@ -16,6 +18,8 @@ use std::rc::Rc;
 // ## m3c-t34-editor
 use std::collections::HashMap;
 use std::sync::Arc;
+// ## m4b-demofix-4 (F18)
+use std::cell::RefCell;
 
 use hacivat_l10n::ids;
 // ## m3c-t34-editor
@@ -23,9 +27,13 @@ use hacivat_l10n::ArgValue;
 use hacivat_session::session::SessionState;
 use hacivat_text::UserEvent;
 use hacivat_ui::actions::{ActionDef, ActionRegistry};
-use hacivat_ui_core::gpui_surface::{App, Entity, Global, SharedString, Subscription, Window};
+use hacivat_ui_core::gpui_surface::{
+    App, Context, Entity, Global, SharedString, Subscription, Window,
+};
 // ## m3c-t34-editor
 use hacivat_ui_core::gpui_surface::EntityId;
+// ## m4b-demofix-4 (F18)
+use hacivat_ui_core::gpui_surface::WeakEntity;
 use hacivat_ui_editor::commands::{ShortcutHints, can_redo, can_undo, redo_kind, undo_kind};
 use hacivat_ui_editor::{EDITOR_CONTEXT, EditorEvent, EditorView, FocusedEditor};
 
@@ -38,9 +46,82 @@ use crate::shell::keymap_state::shortcut_label;
 /// The command behind Edit > Emoji & Symbols (macOS).
 pub const CHARACTER_PALETTE: &str = "app.character_palette";
 
-/// The focused editor, while it is alive.
+/// The focused editor, while it is alive. While [`with_command_target`] runs (a palette or
+/// in-window menu reading or running its rows), the editor that layer was opened over.
 pub fn focused_editor(cx: &App) -> Option<Entity<EditorView>> {
-    cx.try_global::<FocusedEditor>()?.0.as_ref()?.upgrade()
+    // ## m4b-demofix-4 (F18): the palette's field (the menu) has the focus while the layer
+    // lists and runs the commands, so they are read and run for the editor it was opened over.
+    COMMAND_TARGET
+        .with(|t| {
+            t.borrow()
+                .as_ref()
+                .and_then(|t| t.editor.as_ref().and_then(WeakEntity::upgrade))
+        })
+        .or_else(|| cx.try_global::<FocusedEditor>()?.0.as_ref()?.upgrade())
+}
+
+// ## m4b-demofix-4 (F18)
+/// What had the focus when a palette or an in-window menu opened over it: an editor, or a
+/// console's find field. Its commands are listed and run for it while the layer's own focus
+/// hides it ([`with_command_target`]).
+#[derive(Debug, Clone, Default)]
+pub struct CommandTarget {
+    pub editor: Option<WeakEntity<EditorView>>,
+    /// The console whose find field had the focus (fix round 1: the find rows were dropped
+    /// from a palette opened from the find field once a query was typed).
+    pub find_bar: Option<ConsoleId>,
+}
+
+impl CommandTarget {
+    /// What has the focus now (read before a layer takes it).
+    pub fn capture(cx: &App) -> Self {
+        Self {
+            editor: focused_editor(cx).map(|e| e.downgrade()),
+            find_bar: crate::console::find_bar::focused_bar(cx),
+        }
+    }
+
+    /// The editor, while it is alive.
+    pub fn editor(&self) -> Option<Entity<EditorView>> {
+        self.editor.as_ref().and_then(WeakEntity::upgrade)
+    }
+}
+
+// ## m4b-demofix-4 (F18)
+thread_local! {
+    /// The target the commands are read and run for while [`with_command_target`] runs.
+    /// GPUI's app state lives on one thread.
+    static COMMAND_TARGET: RefCell<Option<CommandTarget>> = const { RefCell::new(None) };
+}
+
+// ## m4b-demofix-4 (F18)
+/// The find bar of the current [`CommandTarget`], if one is set (`find_bar::focused_bar`
+/// reads it first).
+pub(crate) fn target_find_bar() -> Option<ConsoleId> {
+    COMMAND_TARGET.with(|t| t.borrow().as_ref().and_then(|t| t.find_bar))
+}
+
+// ## m4b-demofix-4 (F18)
+/// Runs `f` with the commands enabled, and run, as if `target` had the focus. A palette or an
+/// in-window menu lists and runs the commands for what it was opened over, whose focus its own
+/// field took (PO demo F18: once a query was typed, no editor command was listed; a chosen
+/// Edit menu row found no editor). The earlier target comes back afterwards, also when `f`
+/// unwinds. `None` changes nothing.
+pub fn with_command_target<R>(target: Option<&CommandTarget>, f: impl FnOnce() -> R) -> R {
+    /// Puts the earlier target back, also when `f` unwinds.
+    struct Restore(Option<CommandTarget>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            COMMAND_TARGET.with(|t| *t.borrow_mut() = previous);
+        }
+    }
+    let Some(target) = target else {
+        return f();
+    };
+    let previous = COMMAND_TARGET.with(|t| t.borrow_mut().replace(target.clone()));
+    let _restore = Restore(previous);
+    f()
 }
 
 /// An editor command is enabled while an editor has the focus.
@@ -209,7 +290,11 @@ impl Global for MenuFollow {}
 fn install_menu_follow(cx: &mut App) {
     cx.set_global(MenuFollow::default());
     cx.observe_global::<FocusedEditor>(|cx| {
-        let editor = focused_editor(cx);
+        // ## m4b-demofix-4 (F18 fix round 1): the focus itself, never a palette's target.
+        let editor = cx
+            .try_global::<FocusedEditor>()
+            .and_then(|f| f.0.as_ref())
+            .and_then(WeakEntity::upgrade);
         let same = cx
             .try_global::<MenuFollow>()
             .and_then(|f| f.editor.as_ref())
@@ -217,16 +302,12 @@ fn install_menu_follow(cx: &mut App) {
             == editor.as_ref().map(Entity::entity_id);
         if !same {
             let follow = editor.map(|editor| {
-                let sub = cx.subscribe(&editor, |editor, event: &EditorEvent, cx| {
+                let sub = cx.subscribe(&editor, |_, event: &EditorEvent, cx| {
                     if matches!(
                         event,
                         EditorEvent::Changed { .. } | EditorEvent::StatusChanged
                     ) {
                         refresh_menu(cx);
-                    }
-                    // ## m3c-t34-editor: history recall comes from the focused editor's keys.
-                    if let EditorEvent::HistoryRecall { older } = event {
-                        recall(editor, *older, cx);
                     }
                 });
                 (editor, sub)
@@ -234,6 +315,23 @@ fn install_menu_follow(cx: &mut App) {
             cx.default_global::<MenuFollow>().editor = follow;
         }
         refresh_menu(cx);
+    })
+    .detach();
+    // ## m4b-demofix-4 (F16, F18 fix round 1, M2): history recall is every editor's, from its
+    // creation to its release, not the focused one's: a palette or menu row runs in the editor
+    // it was opened over while another may have the focus, and a subscription made when the
+    // focus comes back is live only after the row's event (GPUI activates a new subscription
+    // in a later effect).
+    cx.observe_new(|_: &mut EditorView, _, cx: &mut Context<EditorView>| {
+        let editor = cx.entity();
+        cx.defer(move |cx| {
+            cx.subscribe(&editor, |editor, event: &EditorEvent, cx| {
+                if let EditorEvent::HistoryRecall { older } = event {
+                    recall(editor, *older, cx);
+                }
+            })
+            .detach();
+        });
     })
     .detach();
 }
@@ -321,7 +419,7 @@ struct Recalls(HashMap<EntityId, Recall>);
 impl Global for Recalls {}
 
 // ## m4-t32-shots (fix round 1, review M-1; named exception)
-/// Forgets the recalls of every console on `profile` (its history was cleared): ⌃⌥↑ / ⌃⌥↓
+/// Forgets the recalls of every console on `profile` (its history was cleared): ⌃⌘↑ / ⌃⌘↓
 /// no longer step through statements that are gone.
 pub(crate) fn forget_recalls(profile: hacivat_proto::ProfileId, cx: &mut App) {
     // ## m4-t33b-carries (T32 re-review RR-1): a read already on its way is dropped too.
@@ -436,7 +534,7 @@ fn recall(editor: Entity<EditorView>, older: bool, cx: &mut App) {
 }
 
 /// Puts statement `index` of `list` in `editor`, saying where it is ("From history: statement
-/// 2 of 48 · ⌃⌥↑ older · ⌃⌥↓ newer").
+/// 2 of 48 · ⌃⌘↑ older · ⌃⌘↓ newer").
 fn show_recalled(editor: &Entity<EditorView>, list: Arc<[Arc<str>]>, index: usize, cx: &mut App) {
     let Some(text) = list.get(index).cloned() else {
         return;

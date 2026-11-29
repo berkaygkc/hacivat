@@ -1517,8 +1517,10 @@ impl M3c {
                             vec![
                                 ("i", hacivat_l10n::ArgValue::Count(2)),
                                 ("n", hacivat_l10n::ArgValue::Count(48)),
-                                ("older", hacivat_l10n::ArgValue::Text("⌃⌥↑".into())),
-                                ("newer", hacivat_l10n::ArgValue::Text("⌃⌥↓".into())),
+                                // ## m4b-demofix-4 (R-DF-6; named exception): the chords
+                                // moved off `ctrl-alt-up`/`-down` (macOS `ctrl-cmd`).
+                                ("older", hacivat_l10n::ArgValue::Text("⌃⌘↑".into())),
+                                ("newer", hacivat_l10n::ArgValue::Text("⌃⌘↓".into())),
                             ],
                         );
                         editor.update(cx, |e, cx| {

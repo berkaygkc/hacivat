@@ -705,6 +705,8 @@ fn issue_sentence(f: &Fmt, code: &IssueCode) -> String {
         IssueCode::PortInvalid => ids::hv::CONN_ISSUE_PORT_INVALID,
         IssueCode::FileMissing => ids::hv::CONN_ISSUE_FILE_MISSING,
         IssueCode::PathRefused => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        // ## m4b-demofix-4 (F17 fix round 1, I1)
+        IssueCode::PathIsFolder => ids::hv::CONN_ISSUE_PATH_FOLDER,
         IssueCode::CreateAndReadOnly => ids::hv::CONN_ISSUE_CREATE_AND_READ_ONLY,
         IssueCode::TransportUnavailable => ids::hv::CONN_ISSUE_TRANSPORT_UNAVAILABLE,
         IssueCode::TlsCaUnreadable => ids::hv::CONN_ISSUE_TLS_CA_UNREADABLE,

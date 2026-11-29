@@ -35,6 +35,11 @@ pub enum IssueCode {
     /// a device), not a regular file, or, for a profile from an untrusted origin, outside the
     /// approved roots (DRV-05).
     PathRefused,
+    // ## m4b-demofix-4 (F17 fix round 1, I1)
+    /// The SQLite path names a folder, not a file: refused like `PathRefused`, told apart so
+    /// the form can say why without looking at the file system itself (Validate runs off the
+    /// UI thread; the form only reads the issue).
+    PathIsFolder,
     CreateAndReadOnly,
     TransportUnavailable,
     TlsCaUnreadable,
@@ -551,19 +556,113 @@ fn sqlite_path_issue(path: &Path, create_if_missing: bool) -> Option<IssueCode> 
     if text.is_empty() {
         return Some(IssueCode::FileMissing);
     }
-    let file_uri = text
-        .as_bytes()
-        .get(..5)
-        .is_some_and(|head| head.eq_ignore_ascii_case(b"file:"));
-    if file_uri || network_path(path) || !path.is_absolute() {
+    if sqlite_path_refusal(path).is_some() {
         return Some(IssueCode::PathRefused);
     }
-    match std::fs::metadata(path) {
+    // ## m4b-demofix-4 (F17): the file checked is the one the connect opens, `~` expanded.
+    let path = sqlite_open_path(path);
+    match std::fs::metadata(&path) {
         Ok(meta) if meta.is_file() => None,
+        // ## m4b-demofix-4 (F17 fix round 1, I1): a folder says so.
+        Ok(meta) if meta.is_dir() => Some(IssueCode::PathIsFolder),
         Ok(_) => Some(IssueCode::PathRefused),
         Err(_) if create_if_missing => None,
         Err(_) => Some(IssueCode::FileMissing),
     }
+}
+
+// ## m4b-demofix-4 (F17)
+/// Why a SQLite file path is refused, as far as its text tells (PO demo F17: the form said only
+/// "won't open this path").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SqlitePathRefusal {
+    /// A `file:` URL: SQLite would read its query (`?vfs=`, `?mode=`); a URL goes in the
+    /// dialog's URL field, which reads it.
+    FileUri,
+    /// A share or a device (`\\host\share`, `//host/share`, `\\?\UNC\…`, `\\.\…`), as typed or
+    /// once `~` is expanded (a home folder on a share).
+    Network,
+    /// `~name/…`: only `~` and `~/…` (the user's own home folder) are expanded, as for the SSH
+    /// key files (`ssh::config::expand_path` refuses `~user` too).
+    OtherUsersHome,
+    /// `~` with no home folder to expand it to, or one that is no full path (a relative
+    /// `HOME`).
+    NoHome,
+    /// A relative path: it would name a file under whatever folder the app was started in.
+    Relative,
+}
+
+// ## m4b-demofix-4 (F17)
+/// Why Hacivat never opens the SQLite file `path` names, from its text alone (no file system
+/// call, so a share is never touched); `None` for a path it may open, the empty path and
+/// `:memory:`. A leading `~` or `~/` is the user's home folder (`sqlite_open_path`).
+pub fn sqlite_path_refusal(path: &Path) -> Option<SqlitePathRefusal> {
+    refusal_with_home(path, std::env::home_dir())
+}
+
+// ## m4b-demofix-4 (F17 fix round 1, M5)
+/// [`sqlite_path_refusal`] with `home` as the user's home folder (tests give their own). The
+/// expansion is `local_path`'s: a leading `~` component is `home`.
+fn refusal_with_home(path: &Path, home: Option<PathBuf>) -> Option<SqlitePathRefusal> {
+    let text = path.to_string_lossy();
+    if text.is_empty() || text == SQLITE_MEMORY {
+        return None;
+    }
+    let file_uri = text
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"file:"));
+    if file_uri {
+        return Some(SqlitePathRefusal::FileUri);
+    }
+    if network_path(path) {
+        return Some(SqlitePathRefusal::Network);
+    }
+    let mut components = path.components();
+    let first = components
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+    // ## m4b-demofix-4 (F17 fix round 1, M5): `~name/…` only with a folder after it; a lone
+    // `~backup.sqlite` is a relative file name.
+    let tilde = first.as_deref() == Some("~");
+    if first
+        .as_deref()
+        .is_some_and(|c| c.starts_with('~') && c != "~")
+        && components.next().is_some()
+    {
+        return Some(SqlitePathRefusal::OtherUsersHome);
+    }
+    if !tilde {
+        return (!path.is_absolute()).then_some(SqlitePathRefusal::Relative);
+    }
+    // `~` or `~/…`: the home folder must exist, be no share, and be a full path (with a
+    // relative `HOME`, "Enter the full path" would blame the user's typing).
+    let Some(home) = home else {
+        return Some(SqlitePathRefusal::NoHome);
+    };
+    let full = match path.strip_prefix("~") {
+        Ok(rest) => home.join(rest),
+        Err(_) => home,
+    };
+    if network_path(&full) {
+        Some(SqlitePathRefusal::Network)
+    } else if !full.is_absolute() {
+        Some(SqlitePathRefusal::NoHome)
+    } else {
+        None
+    }
+}
+
+// ## m4b-demofix-4 (F17)
+/// The file the connect opens for SQLite path `path`: a leading `~` component is the user's
+/// home folder (`hacivat_net::paths::local_path`, the expansion the TLS and SSH key files
+/// get), so `~/hv.sqlite` is checked and opened as `/Users/me/hv.sqlite`. `:memory:`, and a path
+/// with no local form (a share, `~` without a home), stay as typed: the driver refuses them.
+pub fn sqlite_open_path(path: &Path) -> PathBuf {
+    if path.as_os_str() == SQLITE_MEMORY {
+        return path.to_path_buf();
+    }
+    local_path(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 /// A path that never names a local file, on any OS (`hacivat_net::is_network_path`): a UNC
@@ -715,6 +814,36 @@ mod tests {
         }
     }
 
+    // ## m4b-demofix-4 (F17 fix round 1, M5)
+    /// The reason matches the path: a lone `~backup.sqlite` is a relative name, not another
+    /// user's home; `~/x` under a relative `HOME` is the home folder's fault, not the typing's.
+    #[cfg(unix)]
+    #[test]
+    fn sqlite_refusal_reasons_match_the_path() {
+        use SqlitePathRefusal as Why;
+        let abs_home = || Some(PathBuf::from("/home/me"));
+        for (typed, home, want) in [
+            ("~backup.sqlite", abs_home(), Some(Why::Relative)),
+            ("~bob/a.sqlite", abs_home(), Some(Why::OtherUsersHome)),
+            ("~/a.sqlite", abs_home(), None),
+            ("~", abs_home(), None),
+            (
+                "~/a.sqlite",
+                Some(PathBuf::from("rel/home")),
+                Some(Why::NoHome),
+            ),
+            ("~/a.sqlite", None, Some(Why::NoHome)),
+            (
+                "~/a.sqlite",
+                Some(PathBuf::from("//srv/home")),
+                Some(Why::Network),
+            ),
+            ("db/a.sqlite", abs_home(), Some(Why::Relative)),
+        ] {
+            assert_eq!(refusal_with_home(Path::new(typed), home), want, "{typed}");
+        }
+    }
+
     #[test]
     fn sqlite_paths_must_be_absolute_local_regular_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -723,9 +852,10 @@ mod tests {
         assert_eq!(sqlite_path_issue(&file, false), None);
         assert_eq!(sqlite_path_issue(Path::new(SQLITE_MEMORY), false), None);
         // A directory exists but is not a regular file.
+        // ## m4b-demofix-4 (F17 fix round 1, I1; named exception): its own code.
         assert_eq!(
             sqlite_path_issue(dir.path(), true),
-            Some(IssueCode::PathRefused)
+            Some(IssueCode::PathIsFolder)
         );
         // Missing: only when it may be created.
         let new = dir.path().join("new.db");

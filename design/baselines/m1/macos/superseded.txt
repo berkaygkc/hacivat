@@ -7,7 +7,9 @@
 # docs/benchmarks/m2a.md, section 7 ("The 24 M1 baselines that breach the shot-diff"):
 #
 #   dialog-about  M2a Task 9: the modal scrim starts below the title bar (R27).
-#   menu-app      M2a Task 18 (P18): File gained "New connection"; M3a added rows again.
+#   menu-app      M2a Task 18 (P18): File gained "New connection"; M3a added rows again; M4b
+#                 demofix-4 (PO demo F18): the Edit group lists find, comment, folding and
+#                 history recall (16 changed against base 0f74bb83, 2.7-6.6 % of pixels).
 #   toast-info    M2a Task 9: the dismiss mark is an icon Button, a few px further left.
 #   settings-general  M3c Task 42: the navigation lists 7 sections and row titles wrap
 #                 (docs/benchmarks/m3c.md, section 5.2, "T42 settings"; PO P2-13).

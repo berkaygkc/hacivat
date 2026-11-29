@@ -114,14 +114,15 @@ const BOUND: &[(&str, &str, Option<&str>, Option<&str>)] = &[
     (
         "editor.history_prev",
         "Editor",
-        Some("ctrl-alt-up"),
-        Some("ctrl-alt-up"),
+        // ## m4b-demofix-4 (R-DF-6; named exception): off the window managers' chords.
+        Some("ctrl-cmd-up"),
+        Some("alt-up"),
     ),
     (
         "editor.history_next",
         "Editor",
-        Some("ctrl-alt-down"),
-        Some("ctrl-alt-down"),
+        Some("ctrl-cmd-down"),
+        Some("alt-down"),
     ),
     (
         "grid.select_column",

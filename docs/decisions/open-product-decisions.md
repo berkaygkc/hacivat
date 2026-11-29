@@ -28,6 +28,7 @@
   - **Mismatch warning.** A heuristic check that uses no LLM shows a warning when the statement and the summary disagree.
   - **No effect on decisions.** The statement never changes the classification, the AI write mode or the session allowance. It is audited together with the SQL.
 - **2026-11-12 (M0):** Small caps are synthesized like the mock (design doc L11). Text is drawn crisp/thin by default, and a Settings option switches to macOS-standard heavier rendering (L12).
+- **2026-11-28 (M4b demo, F19 and F20):** Text rendering defaults to macOS standard; crisp (the M0 mock's thin text) becomes the opt-in. This overrides the L12 default. With crisp, the macOS menu bar drew unlike other apps' while Hacivat was frontmost, and thin light-on-dark text looked rough.
 - **2026-11-12:** The v1 design doc (`docs/superpowers/specs/2026-11-12-hacivat-v1-design.md`) is approved by the product owner.
 - **2026-11-11:** UI copy: the title-bar environment label for production reads "PROD" in Turkish ("PRODUCTION" in English).
 

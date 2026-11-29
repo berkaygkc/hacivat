@@ -27,7 +27,7 @@
 //!   (`EditorEvent::LineEndingsChanged`, [`after_commit`]); `editor.normalize_line_endings`
 //!   rewrites every break to the dominant ending in one undo group, and
 //!   [`EditorView::normalize_line_endings_to`] to a chosen one (the status bar's menu).
-//! - **History recall** (⌃⌥↑ / ⌃⌥↓) at the last line of an empty or recalled editor asks the
+//! - **History recall** (⌃⌘↑ / ⌃⌘↓) at the last line of an empty or recalled editor asks the
 //!   host (`EditorEvent::HistoryRecall`), which owns the history; the host answers with
 //!   [`EditorView::show_recalled`] (one transaction, said in the status bar).
 
@@ -655,13 +655,32 @@ fn recall_ready(v: &EditorView) -> bool {
     if buf.byte_to_line(sel.main().head) != last {
         return false;
     }
-    let empty = buf.len_bytes() == 0;
-    empty || v.commands.lines.recalled == Some(v.model.version())
+    recall_text(v)
+}
+
+// ## m4b-demofix-4 (F16)
+/// Whether the text lets a recall go on: it is empty, or it is the text the last recall put
+/// in, unedited since.
+fn recall_text(v: &EditorView) -> bool {
+    v.model.buffer().len_bytes() == 0 || v.commands.lines.recalled == Some(v.model.version())
 }
 
 fn recall(v: &mut EditorView, older: bool, cx: &mut Cx<'_>) {
     super::acted(v);
-    if v.config.read_only || v.ime.is_composing() || !recall_ready(v) {
+    if v.config.read_only || v.ime.is_composing() {
+        return;
+    }
+    if !recall_ready(v) {
+        // ## m4b-demofix-4 (F16): a recall refused for the text says so in the status line
+        // (it did nothing silently before); one refused for the caret stays silent.
+        if !recall_text(v) {
+            let text = super::message(cx, "hv-editor-recall-empty-only", &[]);
+            // ## m4b-demofix-4 (F16 fix round 1, M3): said once, not again on every repeat
+            // of a held key while it still shows.
+            if super::status_message(v).as_ref() != Some(&text) {
+                super::say(v, text, cx);
+            }
+        }
         return;
     }
     cx.emit(EditorEvent::HistoryRecall { older });

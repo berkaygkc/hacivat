@@ -5296,3 +5296,17 @@ hv-cmd-workspace-results-smaller = Sonuçlar: küçült
 hv-status-version-copy-tip = Sürümün tamamını kopyalamak için tıklayın.
 # Review: PO
 hv-status-version-copied = Sunucu sürümü kopyalandı
+
+## demofix-4
+# Review: PO
+hv-editor-recall-empty-only = Geçmişten çağırma boş konsolda çalışır.
+# Review: PO
+hv-conn-issue-path-file-uri = Buraya file: URL'si değil, dosyanın yolunu yazın. URL'ler URL alanına yazılır.
+# Review: PO
+hv-conn-issue-path-network = { -brand-hacivat } ağ paylaşımındaki bir dosyayı açmaz. Bu bilgisayardaki bir dosyayı seçin.
+# Review: PO
+hv-conn-issue-path-other-home = { -brand-hacivat } ~/ yolunu yalnızca sizin ana klasörünüz olarak okur. Bunun yerine tam yolu yazın.
+# Review: PO
+hv-conn-issue-path-relative = Dosyanın tam yolunu yazın ya da ana klasörünüz için ~/ ile başlayın.
+# Review: PO
+hv-conn-issue-path-folder = Bu bir klasör. Bir veritabanı dosyası seçin.

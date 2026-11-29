@@ -2988,12 +2988,12 @@ hv-eol-counts = Line endings: LF { $lf }, CRLF { $crlf }
 hv-eol-to = Normalize to { $ending }
 # The hint beside the dominant ending's row.
 hv-eol-most = most lines
-# The status bar's sentence after a history recall (⌃⌥↑ / ⌃⌥↓ at the last line of an empty or recalled console).
+# The status bar's sentence after a history recall (⌃⌘↑ / ⌃⌘↓ at the last line of an empty or recalled console).
 # Variables:
 #   $i (Number) - the recalled statement's place, newest first, e.g. 2.
 #   $n (Number) - the statements recalled, e.g. 48.
-#   $older (String) - the key for an older statement, e.g. ⌃⌥↑.
-#   $newer (String) - the key for a newer statement, e.g. ⌃⌥↓.
+#   $older (String) - the key for an older statement, e.g. ⌃⌘↑.
+#   $newer (String) - the key for a newer statement, e.g. ⌃⌘↓.
 hv-history-recall = From history: statement { $i } of { $n } · { $older } older · { $newer } newer
 # A statement's end-of-line status after its change was rolled back (Roll back, Undo, the deadline or a close; the gutter's undo glyph).
 hv-editor-mark-rolled-back = rolled back
@@ -5383,3 +5383,17 @@ hv-cmd-workspace-results-smaller = Results: smaller
 hv-status-version-copy-tip = Click to copy the whole version.
 # The toast after that click.
 hv-status-version-copied = Server version copied
+
+## demofix-4
+# Said in the editor's status line when Previous or Next statement from history is used in a console that already holds text: recall only fills an empty console (PO demo F16).
+hv-editor-recall-empty-only = History recall works in an empty console.
+# Why a SQLite file path is refused, under the File field (PO demo F17). A file: URL typed into the File field.
+hv-conn-issue-path-file-uri = Enter the file's path here, not a file: URL. A URL goes in the URL field.
+# A path on another machine (\\server\share or //server/share).
+hv-conn-issue-path-network = { -brand-hacivat } won't open a file on a network share. Choose a file on this computer.
+# A path that starts with ~ followed by a user name (~name/…): only ~/ (the user's own home folder) is read.
+hv-conn-issue-path-other-home = { -brand-hacivat } only reads ~/ as your own home folder. Write the full path instead.
+# A relative path (db/app.sqlite): it would depend on the folder the app was started from.
+hv-conn-issue-path-relative = Enter the full path to the file, or start it with ~/ for your home folder.
+# The path names a folder, not a file.
+hv-conn-issue-path-folder = This is a folder. Choose a database file.

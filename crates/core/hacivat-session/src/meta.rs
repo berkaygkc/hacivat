@@ -1132,7 +1132,8 @@ async fn connect_sqlite(manager: &SessionManager) -> Result<(Conn, ServerInfo), 
         .ok_or(MetaError::Unavailable)?;
     let req = DriverConnect {
         endpoint: Endpoint::File {
-            path: path.clone(),
+            // ## m4b-demofix-4 (F17): the file the user session opened, `~` expanded.
+            path: crate::pipeline::sqlite_open_path(path),
             create_if_missing: false,
             read_only: true,
         },

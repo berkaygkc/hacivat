@@ -1289,6 +1289,250 @@ fn palette_runs_editor_commands_in_the_editor(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## m4b-demofix-4 (F18)
+/// The ids of the open palette's rows for the query typed into its field.
+fn palette_rows_for(vcx: &mut VisualTestContext, query: &str) -> Vec<String> {
+    vcx.simulate_input(query);
+    vcx.run_until_parked();
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    vcx.cx.read(|cx| {
+        palette
+            .read(cx)
+            .items()
+            .iter()
+            .map(|i| i.id.to_string())
+            .collect()
+    })
+}
+
+// ## m4b-demofix-4 (F18)
+/// PO demo F18: the palette's field takes the focus from the editor it opens over, and its
+/// rows are filtered as the user types. The editor commands are listed for that editor (Fold
+/// all has no chord: the palette is its only way in), and the row runs in it.
+#[gpui::test]
+fn the_palette_lists_editor_commands_for_the_editor_it_opened_over(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_text("/* one\n   two\n   three */\nSELECT 1;", cx);
+            e.select_range(0..0, cx);
+        })
+    });
+    focus_console(vcx, staging);
+    // The comment folds once the language service has read the text.
+    wait_until(vcx, "the comment to be foldable", |vcx| {
+        in_window(vcx, |_, cx| {
+            editor.update(cx, |e, cx| e.toggle_fold_at(0, cx))
+        })
+    });
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            assert!(e.toggle_fold_at(0, cx), "unfolded again")
+        })
+    });
+    let folded =
+        |vcx: &VisualTestContext| vcx.cx.read(|cx| editor.read(cx).folds().folded().to_vec());
+    assert!(folded(vcx).is_empty());
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    let rows = palette_rows_for(vcx, "fold all");
+    assert!(
+        rows.iter().any(|r| r == "editor.fold_all"),
+        "Fold all is listed: {rows:?}"
+    );
+    assert!(rows.iter().any(|r| r == "editor.unfold_all"), "{rows:?}");
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    in_window(vcx, |_, cx| {
+        palette.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::palette::PaletteEvent::Confirmed(
+                "editor.fold_all".into(),
+            ))
+        })
+    });
+    vcx.run_until_parked();
+    assert!(!folded(vcx).is_empty(), "Fold all ran in the editor");
+    // The editor has its focus back.
+    assert!(in_window(vcx, |window, cx| {
+        editor.read(cx).focus_handle(cx).is_focused(window)
+    }));
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18)
+/// Without an editor under it, the palette lists no editor command.
+#[gpui::test]
+fn the_palette_lists_no_editor_command_without_an_editor(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    // `shell_two` leaves the Settings tab in front: no editor has the focus.
+    assert!(
+        vcx.cx
+            .read(hacivat_app::console::commands::focused_editor)
+            .is_none()
+    );
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    let rows = palette_rows_for(vcx, "fold all");
+    assert!(
+        !rows.iter().any(|r| r.starts_with("editor.")),
+        "no editor command without an editor: {rows:?}"
+    );
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18 fix round 1)
+/// A console whose editor holds a foldable comment, focused, its fold offer read.
+fn foldable_console(
+    vcx: &VisualTestContext,
+) -> (ConsoleId, gpui::Entity<hacivat_ui_editor::EditorView>) {
+    let staging = console_of(vcx, STAGING);
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_text("/* one\n   two\n   three */\nSELECT 1;", cx);
+            e.select_range(0..0, cx);
+        })
+    });
+    focus_console(vcx, staging);
+    wait_until(vcx, "the comment to be foldable", |vcx| {
+        in_window(vcx, |_, cx| {
+            editor.update(cx, |e, cx| e.toggle_fold_at(0, cx))
+        })
+    });
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            assert!(e.toggle_fold_at(0, cx), "unfolded again")
+        })
+    });
+    (staging, editor)
+}
+
+// ## m4b-demofix-4 (F18 fix round 1, I2)
+/// The Windows/Linux in-window menu takes the focus, and the focus it gives back lands only
+/// with the next frame: Edit > Fold all, chosen there, still folds the editor the menu opened
+/// over (it found no focused editor and did nothing before).
+#[gpui::test]
+fn the_in_window_menu_runs_editor_rows_in_the_editor_it_opened_over(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let (_, editor) = foldable_console(vcx);
+    let ws = workspace(vcx);
+    let menu = in_window(vcx, |window, cx| {
+        let items = hacivat_app::commands::in_window_menu_items(window, cx).expect("the menu");
+        let row = items
+            .iter()
+            .find(|i| i.action.as_ref() == "editor.fold_all")
+            .expect("Edit > Fold all");
+        assert!(!row.disabled, "enabled over the editor");
+        let anchor = hacivat_app::menus::in_window_menu_anchor(&items, window, cx);
+        ws.update(cx, |ws, cx| ws.open_popup_menu(anchor, items, window, cx))
+    });
+    vcx.run_until_parked();
+    assert!(
+        vcx.cx
+            .read(hacivat_app::console::commands::focused_editor)
+            .is_none(),
+        "the menu has the focus"
+    );
+    in_window(vcx, |_, cx| {
+        menu.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::menu::PopupMenuEvent::Chosen(
+                "editor.fold_all".into(),
+            ))
+        })
+    });
+    vcx.run_until_parked();
+    assert!(
+        vcx.cx
+            .read(|cx| !editor.read(cx).folds().folded().is_empty()),
+        "Fold all ran in the editor"
+    );
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18 fix round 1, M6)
+/// A command target never outlives its scope, also when the scope unwinds.
+#[gpui::test]
+fn a_command_target_is_dropped_when_its_scope_panics(cx: &mut TestAppContext) {
+    use hacivat_app::console::commands::{CommandTarget, focused_editor, with_command_target};
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    // No editor has the focus (`shell_two` leaves Settings in front).
+    assert!(vcx.cx.read(focused_editor).is_none());
+    let target = CommandTarget {
+        editor: Some(editor.downgrade()),
+        find_bar: None,
+    };
+    vcx.cx.read(|cx| {
+        let inside = with_command_target(Some(&target), || focused_editor(cx));
+        assert_eq!(
+            inside.map(|e| e.entity_id()),
+            Some(editor.entity_id()),
+            "the target is the focused editor inside"
+        );
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_command_target(Some(&target), || panic!("a command panicked"))
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            focused_editor(cx).is_none(),
+            "the target went with its scope"
+        );
+    });
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18 fix round 1, M1)
+/// Edit > Find and View > Focus connection filter share Cmd/Ctrl+F: the menu shows the key
+/// only on the item the key runs now (Find over an editor, the filter elsewhere).
+#[gpui::test]
+fn a_shared_chord_shows_only_on_the_item_it_runs(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let keys_of = |vcx: &VisualTestContext| {
+        vcx.cx.read(|cx| {
+            let items = hacivat_app::menus::popup_items(
+                &hacivat_app::menus::menu_model(cx.global::<hacivat_ui::actions::ActionRegistry>()),
+                cx,
+            );
+            let key = |id: &str| {
+                items
+                    .iter()
+                    .find(|i| i.action.as_ref() == id)
+                    .unwrap_or_else(|| panic!("{id} is in the menu"))
+                    .keys
+                    .as_ref()
+                    .map(|k| k(cx).to_string())
+            };
+            (key("editor.find"), key("explorer.focus_filter"))
+        })
+    };
+    let (find, filter) = keys_of(vcx);
+    assert_eq!(find, None, "no editor: Find shows no key");
+    assert!(filter.is_some(), "the filter keeps it");
+    let staging = console_of(vcx, STAGING);
+    focus_console(vcx, staging);
+    let (find, filter) = keys_of(vcx);
+    assert!(find.is_some(), "over an editor Find shows it");
+    assert_eq!(filter, None);
+    stop_core_runtime_test(cx);
+}
+
 #[gpui::test]
 fn closing_a_console_unregisters_its_focus_context(cx: &mut TestAppContext) {
     let vcx = shell_two(cx);

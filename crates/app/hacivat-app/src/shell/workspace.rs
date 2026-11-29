@@ -974,6 +974,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
         let restore = window.focused(cx);
+        // ## m4b-demofix-4 (F18 fix round 1, I2): the menu takes the focus, and the focus it
+        // gives back lands only with the next frame, after the chosen row ran: an editor (or
+        // find field) row runs for what had the focus when the menu opened.
+        let target = crate::console::commands::CommandTarget::capture(cx);
         let menu = PopupMenu::new(anchor, items, window, cx);
         let view = menu.entity_id();
         let subscription = cx.subscribe_in(
@@ -986,9 +990,13 @@ impl Workspace {
                 cx.defer(move |_| drop(keep));
                 if let PopupMenuEvent::Chosen(action) = event {
                     let action = action.clone();
+                    // ## m4b-demofix-4 (F18 fix round 1, I2)
+                    let target = target.clone();
                     // Runs once this update is done, so an action may update the workspace.
                     window.defer(cx, move |window, cx| {
-                        ActionRegistry::run(&action, window, cx);
+                        crate::console::commands::with_command_target(Some(&target), || {
+                            ActionRegistry::run(&action, window, cx)
+                        });
                     });
                 }
             },

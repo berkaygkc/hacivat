@@ -45,9 +45,11 @@ fn settings_tab_with(
     // The temp root lives until the test ends; the shell writes `workspace.json` there.
     let root = temp_root();
     let paths = LocalPaths::under(&root);
+    // ## m4b-demofix-4 (R-DF-5; named exception): the process runs Crisp, so the file says
+    // so (Standard is the default now).
     write(
         paths.settings_toml(),
-        &format!("version = 1\n\n[ui]\ntime_zone = \"{time_zone}\"\n"),
+        &format!("version = 1\n\n[ui]\ntime_zone = \"{time_zone}\"\ntext_rendering = \"crisp\"\n"),
     );
     let vcx = shell_at(cx, &root, "en");
     let layout = KeyboardLayoutId(layout.to_string());
@@ -965,7 +967,8 @@ fn written_keys() -> Vec<String> {
     s.ui.regional_format = LanguagePref::Tag("tr-TR".into());
     s.ui.time_zone = TimeZonePref::Iana("Europe/Istanbul".into());
     s.ui.theme = ThemePref::Light;
-    s.ui.text_rendering = TextRenderingPref::Standard;
+    // ## m4b-demofix-4 (R-DF-5; named exception): Standard is the default now.
+    s.ui.text_rendering = TextRenderingPref::Crisp;
     s.keymap.preset = KeymapPreset::Datagrip;
     s.editor.tab_size = TabSize::new(2).unwrap();
     s.editor.insert_spaces = false;

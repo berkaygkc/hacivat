@@ -14,6 +14,8 @@ use hacivat_ui_core::gpui_surface::{
 use hacivat_ui_core::keymap::Keymap;
 use hacivat_ui_core::theme::Theme;
 
+// ## m4b-demofix-4 (F18)
+use crate::console::commands::CommandTarget;
 use crate::l10n_global::{L10nGlobal, text_fn};
 use crate::shell::keymap_state::shortcut_label;
 use crate::shell::{ActiveKeymap, Layer, Workspace};
@@ -117,6 +119,24 @@ fn kind_rank(kind: MatchKind) -> u8 {
 
 /// The enabled registered actions, titled in the UI language with their bound keys.
 pub fn command_entries(cx: &App) -> Vec<CommandEntry> {
+    command_entries_for(None, cx)
+}
+
+// ## m4b-demofix-4 (F18)
+/// [`command_entries`] with the editor and find commands enabled for `target` (what the
+/// palette was opened over; its focus is the palette field's while the palette is open).
+pub fn command_entries_for(target: Option<&CommandTarget>, cx: &App) -> Vec<CommandEntry> {
+    let enabled: Vec<&'static str> = crate::console::commands::with_command_target(target, || {
+        cx.try_global::<ActionRegistry>()
+            .map(|reg| {
+                reg.all()
+                    .iter()
+                    .filter(|d| (d.enabled)(cx))
+                    .map(|d| d.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
     let (Some(reg), Some(global)) = (
         cx.try_global::<ActionRegistry>(),
         cx.try_global::<L10nGlobal>(),
@@ -125,7 +145,7 @@ pub fn command_entries(cx: &App) -> Vec<CommandEntry> {
     };
     reg.all()
         .iter()
-        .filter(|d| (d.enabled)(cx))
+        .filter(|d| enabled.contains(&d.id))
         // ## m3c-t40 fix round 1 (m6): Tab's grid commands keep their keys, not a palette row.
         .filter(|d| !hacivat_ui_grid::commands::hidden_in_palette(d.id))
         .map(|d| CommandEntry {
@@ -166,18 +186,30 @@ pub fn search_opts(cx: &App) -> SearchOpts {
     }
 }
 
-fn ranked(query: &str, cx: &App) -> Vec<PaletteItem> {
+// ## m4b-demofix-4 (F18): `target`, what the palette was opened over.
+fn ranked(query: &str, target: Option<&CommandTarget>, cx: &App) -> Vec<PaletteItem> {
     let recent = cx
         .try_global::<RecentCommands>()
         .map(|r| r.0.clone())
         .unwrap_or_default();
-    rank_commands(query, &command_entries(cx), &recent, &search_opts(cx))
+    rank_commands(
+        query,
+        &command_entries_for(target, cx),
+        &recent,
+        &search_opts(cx),
+    )
 }
 
 /// The rows of `items` again, in the same order, with titles and keys in the current language
 /// and keymap (a language switch keeps the query and the rows, F16).
-fn relabelled(items: &[PaletteItem], query: &str, cx: &App) -> Vec<PaletteItem> {
-    let entries = command_entries(cx);
+// ## m4b-demofix-4 (F18): `target`, what the palette was opened over.
+fn relabelled(
+    items: &[PaletteItem],
+    query: &str,
+    target: Option<&CommandTarget>,
+    cx: &App,
+) -> Vec<PaletteItem> {
+    let entries = command_entries_for(target, cx);
     let opts = search_opts(cx);
     items
         .iter()
@@ -215,7 +247,8 @@ pub struct PaletteHost {
     palette: Entity<Palette>,
     // ## m3c-t41-chrome
     /// The editor that had the focus when the palette opened: its commands run in it.
-    editor: Option<WeakEntity<hacivat_ui_editor::EditorView>>,
+    /// ## m4b-demofix-4 (F18 fix round 1): or the console find field that had it.
+    target: CommandTarget,
     /// The localization generation and keymap the rows were built with.
     built_with: (u64, Option<Arc<Keymap>>),
     _subscription: Subscription,
@@ -233,14 +266,18 @@ impl PaletteHost {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let palette =
             cx.new(|cx| Palette::new(cx, text_fn(hacivat_l10n::ids::hv::TITLEBAR_PALETTE)));
-        let items = ranked("", cx);
+        // ## m3c-t41-chrome; m4b-demofix-4 (F18): read before the palette's field takes the
+        // focus, and every listing reads the editor commands for it.
+        let target = CommandTarget::capture(cx);
+        let items = ranked("", Some(&target), cx);
         palette.update(cx, |p, _| p.set_items(items));
         let subscription = cx.subscribe_in(
             &palette,
             window,
             |this, palette, event: &PaletteEvent, window, cx| match event {
                 PaletteEvent::QueryChanged(query) => {
-                    let items = ranked(query, cx);
+                    // ## m4b-demofix-4 (F18)
+                    let items = ranked(query, Some(&this.target), cx);
                     palette.update(cx, |p, cx| {
                         p.set_items(items);
                         cx.notify();
@@ -251,19 +288,23 @@ impl PaletteHost {
                     // opened over: its focus comes back first, and it is the focused editor
                     // again before the command is dispatched (the focus event itself arrives
                     // with the next frame).
-                    let editor = this.editor.clone();
+                    // ## m4b-demofix-4 (F18 fix round 1): and it runs for the palette's target
+                    // (the editor, or the find field), whatever the focus says by then.
+                    let target = this.target.clone();
                     close_palette(window, cx);
                     remember(cx, id);
                     let id = id.clone();
                     window.defer(cx, move |window, cx| {
-                        if let Some(editor) = editor.and_then(|e| e.upgrade()) {
+                        if let Some(editor) = target.editor() {
                             let handle = editor.read(cx).focus_handle(cx);
                             window.focus(&handle, cx);
                             cx.set_global(hacivat_ui_editor::FocusedEditor(Some(
                                 editor.downgrade(),
                             )));
                         }
-                        ActionRegistry::run(&id, window, cx);
+                        crate::console::commands::with_command_target(Some(&target), || {
+                            ActionRegistry::run(&id, window, cx)
+                        });
                     });
                 }
                 PaletteEvent::Dismissed => close_palette(window, cx),
@@ -272,7 +313,7 @@ impl PaletteHost {
         Self {
             palette,
             // ## m3c-t41-chrome
-            editor: crate::console::commands::focused_editor(cx).map(|e| e.downgrade()),
+            target,
             built_with: signature(cx),
             _subscription: subscription,
         }
@@ -285,7 +326,8 @@ impl Render for PaletteHost {
         if now != self.built_with {
             self.built_with = now;
             let p = self.palette.read(cx);
-            let items = relabelled(p.items(), &p.query(), cx);
+            // ## m4b-demofix-4 (F18)
+            let items = relabelled(p.items(), &p.query(), Some(&self.target), cx);
             self.palette.update(cx, |p, _| p.set_items(items));
         }
         let t = Theme::get(cx).tokens;

@@ -690,6 +690,40 @@ mod tests {
         );
     }
 
+    // ## m4b-demofix-4 (R-DF-5)
+    /// The default is macOS standard text: an install that never chose (no key; a default
+    /// value is never written) runs Standard, a stored `"crisp"` (a choice) stays Crisp, and
+    /// choosing Crisp writes it.
+    #[test]
+    fn text_rendering_unset_is_standard_and_a_chosen_crisp_stays() {
+        let unset = write_tmp("version = 1\n[ui]\ntheme = \"light\"\n");
+        let s = load(&unset).settings;
+        assert_eq!(s.ui.text_rendering, TextRenderingPref::Standard);
+        save_changes(&unset, &s).unwrap();
+        assert!(
+            !std::fs::read_to_string(&unset)
+                .unwrap()
+                .contains("text_rendering")
+        );
+        let chosen = write_tmp("version = 1\n[ui]\ntext_rendering = \"crisp\"\n");
+        assert_eq!(
+            load(&chosen).settings.ui.text_rendering,
+            TextRenderingPref::Crisp
+        );
+        let mut s = load(&unset).settings;
+        s.ui.text_rendering = TextRenderingPref::Crisp;
+        save_changes(&unset, &s).unwrap();
+        assert!(
+            std::fs::read_to_string(&unset)
+                .unwrap()
+                .contains("text_rendering = \"crisp\"")
+        );
+        assert_eq!(
+            load(&unset).settings.ui.text_rendering,
+            TextRenderingPref::Crisp
+        );
+    }
+
     #[test]
     fn invalid_language_tag_falls_back_to_system() {
         let o = load(&write_tmp("[ui]\nlanguage = \"klingon!!\"\n"));

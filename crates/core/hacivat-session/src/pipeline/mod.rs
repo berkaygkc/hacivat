@@ -52,6 +52,8 @@ pub use trail::{Progress, StepOutcome, StepTrace, TrailStep};
 pub use validate::{
     ApprovedRoots, IssueCode, ValidationIssue, validate, validate_with, validate_with_passphrase,
 };
+// ## m4b-demofix-4 (F17)
+pub use validate::{SqlitePathRefusal, sqlite_open_path, sqlite_path_refusal};
 
 pub(crate) use steps::{CLOSE_BUDGET, error, short_version};
 use steps::{Deadline, MAX_REJECTIONS, StepState, builtin_steps, close_bounded};

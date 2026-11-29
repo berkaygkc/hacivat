@@ -650,6 +650,8 @@ fn issue_text(cx: &App, issue: &ValidationIssue) -> SharedString {
         IssueCode::PortInvalid => ids::hv::CONN_ISSUE_PORT_INVALID,
         IssueCode::FileMissing => ids::hv::CONN_ISSUE_FILE_MISSING,
         IssueCode::PathRefused => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        // ## m4b-demofix-4 (F17 fix round 1, I1)
+        IssueCode::PathIsFolder => ids::hv::CONN_ISSUE_PATH_FOLDER,
         IssueCode::CreateAndReadOnly => ids::hv::CONN_ISSUE_CREATE_AND_READ_ONLY,
         IssueCode::TransportUnavailable => ids::hv::CONN_ISSUE_TRANSPORT_UNAVAILABLE,
         IssueCode::TlsCaUnreadable => ids::hv::CONN_ISSUE_TLS_CA_UNREADABLE,
@@ -684,6 +686,30 @@ fn issue_text(cx: &App, issue: &ValidationIssue) -> SharedString {
         IssueCode::TlsKeyLegacyEncrypted => ids::hv::CONN_ISSUE_TLS_KEY_LEGACY_ENCRYPTED,
         // ## m2b-t19-tls
         IssueCode::TlsDisableIgnoresPin => ids::hv::CONN_ISSUE_TLS_DISABLE_IGNORES_PIN,
+    };
+    tr(cx, msg, NoArgs)
+}
+
+// ## m4b-demofix-4 (F17)
+/// The sentence of a refused SQLite file under the File field: why, when the path's text tells
+/// (a `file:` URL, a share, `~name`, a relative path), else the general one (a file outside
+/// the approved roots of an imported profile, a device, `~` without a home folder). A folder
+/// has its own issue (`IssueCode::PathIsFolder`).
+///
+/// ## m4b-demofix-4 (F17 fix round 1, I1): render never touches the file system. Only
+/// Validate, off the UI thread, looks at the file; a stat here froze the UI on every frame on
+/// a hung share or automounter path.
+fn file_refused_text(cx: &App, p: &Profile) -> SharedString {
+    use hacivat_session::pipeline::SqlitePathRefusal as Why;
+    let ProfileEndpoint::File { path, .. } = &p.endpoint else {
+        return tr(cx, ids::hv::CONN_ISSUE_PATH_REFUSED, NoArgs);
+    };
+    let msg = match hacivat_session::pipeline::sqlite_path_refusal(path) {
+        Some(Why::FileUri) => ids::hv::CONN_ISSUE_PATH_FILE_URI,
+        Some(Why::Network) => ids::hv::CONN_ISSUE_PATH_NETWORK,
+        Some(Why::OtherUsersHome) => ids::hv::CONN_ISSUE_PATH_OTHER_HOME,
+        Some(Why::Relative) => ids::hv::CONN_ISSUE_PATH_RELATIVE,
+        Some(Why::NoHome) | None => ids::hv::CONN_ISSUE_PATH_REFUSED,
     };
     tr(cx, msg, NoArgs)
 }
@@ -1069,7 +1095,12 @@ impl ConnectionDialog {
                         )
                         .child(
                             Label::new(
-                                issue_text(cx, issue),
+                                // ## m4b-demofix-4 (F17): a refused SQLite file says why.
+                                if field == Field::File && issue.code == IssueCode::PathRefused {
+                                    file_refused_text(cx, &self.draft.profile)
+                                } else {
+                                    issue_text(cx, issue)
+                                },
                                 TextSource::Fluent,
                                 t.type_ramp.caption,
                                 c.text.to_hsla(),

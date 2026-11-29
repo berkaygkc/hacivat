@@ -96,10 +96,14 @@ pub enum ThemePref {
 }
 
 /// `"crisp"` or `"standard"` (L12).
+///
+/// ## m4b-demofix-4 (R-DF-5): `"standard"` is the default (PO decision 2026-11-28). A file
+/// without the key (every install that never chose) now runs Standard; the key is written
+/// only when it differs from the default, so a stored `"crisp"` is always a choice and stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TextRenderingPref {
-    #[default]
     Crisp,
+    #[default]
     Standard,
 }
 
@@ -398,7 +402,8 @@ mod tests {
             (
                 1,
                 ThemePref::Dark,
-                TextRenderingPref::Crisp,
+                // ## m4b-demofix-4 (R-DF-5; named exception)
+                TextRenderingPref::Standard,
                 KeymapPreset::Hacivat
             )
         );

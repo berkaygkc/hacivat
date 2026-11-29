@@ -9,7 +9,9 @@
 //! - A plain path is taken only when its last component has a SQLite extension (`.db`,
 //!   `.sqlite`, `.sqlite3`, `.db3`, `.s3db`, `.sl3`, ASCII case ignored), so a socket directory
 //!   or a host name is not mistaken for a file. It is kept exactly as typed: no decoding, and no
-//!   expansion of `~` or `%USERNAME%`.
+//!   expansion of `~` or `%USERNAME%` here (## m4b-demofix-4 (F17): a leading `~` stays in the
+//!   profile, and Validate and the connect read it as the home folder,
+//!   `hacivat_session::pipeline::sqlite_open_path`).
 //! - A network path (`//host/…`, `\\host\…`, `\\?\UNC\…`, `\\.\…`), in any form, is refused:
 //!   on Windows, opening one sends the user's NTLM hash to the named host.
 

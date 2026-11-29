@@ -79,6 +79,26 @@ fn layout() -> [(&'static str, Vec<MenuEntry>); 6] {
                 A("editor.paste"),
                 S,
                 A("editor.select_all"),
+                // ## m4b-demofix-4 (F18): the editor's own commands, in groups: find (the
+                // macOS Edit menu's four), comment, folding (Fold all and Unfold all have no
+                // chord), history recall (its chord may belong to the window manager). Caret
+                // moves, selections and the line edits stay keys and palette rows: on Windows
+                // and Linux this menu is one popup with every group, kept short.
+                S,
+                A("editor.find"),
+                A("editor.find_next"),
+                A("editor.find_prev"),
+                A("editor.use_selection_for_find"),
+                S,
+                A("editor.toggle_comment"),
+                S,
+                A("editor.fold"),
+                A("editor.unfold"),
+                A("editor.fold_all"),
+                A("editor.unfold_all"),
+                S,
+                A("editor.history_prev"),
+                A("editor.history_next"),
                 // ## m3a-f4-ime (E7 row 6b): last, where macOS apps have it (registered on
                 // macOS only).
                 S,
@@ -215,6 +235,8 @@ pub fn build_menus(model: &[MenuGroup], cx: &App) -> Vec<Menu> {
 /// The Windows/Linux in-window menu for `model`: the groups one after another, separated, with
 /// labels and keys re-read on every render.
 pub fn popup_items(model: &[MenuGroup], cx: &App) -> Vec<MenuItemSpec> {
+    // ## m4b-demofix-4 (F18 fix round 1, M1)
+    let shadowed = shadowed_keys(model, cx);
     let mut out: Vec<MenuItemSpec> = Vec::new();
     for group in model {
         if !out.is_empty() && !group.items.is_empty() {
@@ -228,7 +250,7 @@ pub fn popup_items(model: &[MenuGroup], cx: &App) -> Vec<MenuItemSpec> {
                         continue;
                     };
                     let mut item = MenuItemSpec::new(text_fn_id(title_id), id).disabled(!enabled);
-                    if shortcut_label(cx, id).is_some() {
+                    if shortcut_label(cx, id).is_some() && !shadowed.contains(&id) {
                         let keys: TextFn = Rc::new(move |cx: &App| {
                             shortcut_label(cx, id).unwrap_or_default().into()
                         });
@@ -238,6 +260,44 @@ pub fn popup_items(model: &[MenuGroup], cx: &App) -> Vec<MenuItemSpec> {
                 }
             }
         }
+    }
+    out
+}
+
+// ## m4b-demofix-4 (F18 fix round 1, M1)
+/// The items of `model` that show no key: their chord is another item's too, and it does not
+/// run them now. Of the items sharing a chord, the first one enabled now keeps it (else the
+/// first): Edit > Find and View > Focus connection filter are both Cmd/Ctrl+F, which runs Find
+/// while an editor has the focus (the `Editor` context comes first) and the filter otherwise,
+/// so each menu shows the key on the item it runs. The macOS menu bar is rebuilt when an
+/// editor takes or loses the focus; the in-window menu decides as it opens.
+pub fn shadowed_keys(model: &[MenuGroup], cx: &App) -> Vec<&'static str> {
+    let mut by_chord: Vec<(String, Vec<&'static str>)> = Vec::new();
+    for id in model
+        .iter()
+        .flat_map(|g| g.items.iter())
+        .filter_map(|e| match *e {
+            MenuEntry::Action(id) => Some(id),
+            MenuEntry::Separator => None,
+        })
+    {
+        let Some(label) = shortcut_label(cx, id) else {
+            continue;
+        };
+        match by_chord.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, ids)) if !ids.contains(&id) => ids.push(id),
+            Some(_) => {}
+            None => by_chord.push((label, vec![id])),
+        }
+    }
+    let mut out = Vec::new();
+    for (_, ids) in by_chord.into_iter().filter(|(_, ids)| ids.len() > 1) {
+        let keep = ids
+            .iter()
+            .copied()
+            .find(|id| action(id, cx).is_some_and(|(_, enabled)| enabled))
+            .unwrap_or(ids[0]);
+        out.extend(ids.into_iter().filter(|id| *id != keep));
     }
     out
 }
@@ -325,6 +385,8 @@ fn menu_key_bindings(model: &[MenuGroup], cx: &App) -> Vec<KeyBinding> {
         return Vec::new();
     };
     let modal = modal_open(cx);
+    // ## m4b-demofix-4 (F18 fix round 1, M1)
+    let shadowed = shadowed_keys(model, cx);
     let mut seen = Vec::new();
     model
         .iter()
@@ -336,7 +398,7 @@ fn menu_key_bindings(model: &[MenuGroup], cx: &App) -> Vec<KeyBinding> {
         .filter(|id| {
             let fresh = !seen.contains(id);
             seen.push(*id);
-            fresh && !NO_KEY_EQUIVALENT.contains(id)
+            fresh && !NO_KEY_EQUIVALENT.contains(id) && !shadowed.contains(id)
         })
         .filter_map(|id| {
             let binding = active

@@ -436,6 +436,50 @@ fn keyboard_loop_through_the_bar(cx: &mut TestAppContext) {
     assert!(editor_has_focus(vcx, &editor));
 }
 
+// ## m4b-demofix-4 (F18 fix round 1)
+/// A palette opened from the find field keeps listing the find rows once a query is typed
+/// (they were read for the palette's own field and dropped), and Find next runs in the bar.
+#[cfg(unix)]
+#[gpui::test]
+fn the_palette_over_the_find_field_lists_and_runs_the_find_rows(cx: &mut TestAppContext) {
+    let (vcx, id, editor) = console_with(cx, "en", TEXT, 0);
+    vcx.simulate_keystrokes(primary_f());
+    vcx.run_until_parked();
+    vcx.simulate_input("FROM");
+    vcx.run_until_parked();
+    assert!(is_open(vcx, id));
+    let before = main_range(vcx, &editor);
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    vcx.simulate_input("find next");
+    vcx.run_until_parked();
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    let rows: Vec<String> = vcx.cx.read(|cx| {
+        palette
+            .read(cx)
+            .items()
+            .iter()
+            .map(|i| i.id.to_string())
+            .collect()
+    });
+    assert!(
+        rows.iter().any(|r| r == "editor.find_next"),
+        "listed: {rows:?}"
+    );
+    in_window(vcx, |_, cx| {
+        palette.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::palette::PaletteEvent::Confirmed(
+                "editor.find_next".into(),
+            ))
+        })
+    });
+    vcx.run_until_parked();
+    assert_ne!(main_range(vcx, &editor), before, "Find next stepped");
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn select_all_occurrences_from_the_bar(cx: &mut TestAppContext) {
