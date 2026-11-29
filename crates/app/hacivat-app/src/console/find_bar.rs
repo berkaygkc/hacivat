@@ -612,6 +612,10 @@ pub fn render(console: ConsoleId, cx: &App) -> Option<AnyElement> {
 
 /// The console whose find field has the keyboard focus.
 pub fn focused_bar(cx: &App) -> Option<ConsoleId> {
+    // ## m4b-demofix-4 (F18 fix round 1): the bar a palette or menu was opened over.
+    if let Some(console) = crate::console::commands::target_find_bar() {
+        return Some(console);
+    }
     let focused = cx.try_global::<FocusedInput>()?.entity?;
     let bars = cx.try_global::<Bars>()?;
     bars.0

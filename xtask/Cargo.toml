@@ -30,8 +30,7 @@ twox-hash.workspace = true
 # (Task 23; canonical JSON in zstd frames, R-M4-33).
 serde.workspace = true
 zstd.workspace = true
-
-[dev-dependencies]
+# ## m4b-demofix-4 (F19 fix round 1, M4): `bundle-macos` builds its iconset in a temporary folder.
 tempfile.workspace = true
 
 [lints]

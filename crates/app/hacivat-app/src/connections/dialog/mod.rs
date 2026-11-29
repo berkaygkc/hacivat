@@ -789,6 +789,15 @@ impl ConnectionDialog {
         &self.issues
     }
 
+    // ## m4b-demofix-4 (F17 fix round 1, I1)
+    /// Shows `issues` as if Validate had found them (tests: what the form draws for an issue
+    /// it did not look up itself).
+    #[cfg(feature = "test-support")]
+    pub fn show_issues_for_test(&mut self, issues: Vec<ValidationIssue>, cx: &mut Context<Self>) {
+        self.issues = issues;
+        cx.notify();
+    }
+
     /// The Remember select.
     pub fn remember_select(&self) -> Entity<Select> {
         self.remember.clone()

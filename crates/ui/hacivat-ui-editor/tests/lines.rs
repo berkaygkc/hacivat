@@ -636,9 +636,20 @@ fn a_recall_refused_for_the_text_says_why(cx: &mut TestAppContext) {
     o.run("editor.history_prev");
     assert!(!asked(&o));
     assert_eq!(said(&o).as_deref(), Some("hv-editor-recall-empty-only"));
+    // ## m4b-demofix-4 (F16 fix round 1, M3): a held key's repeats say it once.
+    o.events.borrow_mut().clear();
     o.run("editor.history_next");
+    o.run("editor.history_prev");
     assert!(!asked(&o));
     assert_eq!(said(&o).as_deref(), Some("hv-editor-recall-empty-only"));
+    assert!(
+        o.events
+            .borrow()
+            .iter()
+            .all(|e| !matches!(e, EditorEvent::StatusChanged)),
+        "said again: {:?}",
+        o.events.borrow()
+    );
     // A recalled text whose caret left the last line: refused for the caret, silently.
     o.editor.update(o.vcx, |v, cx| v.set_text("", cx));
     o.editor.update(o.vcx, |v, cx| {

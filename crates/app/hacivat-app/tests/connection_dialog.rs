@@ -1040,6 +1040,58 @@ fn a_sqlite_file_under_tilde_is_accepted_and_a_refused_one_says_why(cx: &mut Tes
     }
 }
 
+// ## m4b-demofix-4 (F17 fix round 1, I1)
+/// The form never looks at the file system to word a refusal: a refused path whose reason its
+/// text does not tell (here a folder refused for the roots, as an imported profile's file
+/// outside them is) shows the general sentence, frame after frame. Only Validate, off the UI
+/// thread, tells a folder apart (`PathIsFolder`). Before the fix the render stat-ed the path
+/// and said "This is a folder.", on every frame.
+#[gpui::test]
+fn the_form_words_a_refused_file_without_touching_the_file_system(cx: &mut TestAppContext) {
+    use hacivat_session::pipeline::{IssueCode, ValidationIssue};
+    let vcx = open_new(cx, "en");
+    choose_engine(vcx, DbmsKind::Sqlite);
+    let dir = tempfile::tempdir().expect("temp dir");
+    type_into(vcx, "file", &dir.path().to_string_lossy());
+    let d = dialog(vcx);
+    in_window(vcx, |_, cx| {
+        d.update(cx, |d, cx| {
+            d.show_issues_for_test(
+                vec![ValidationIssue {
+                    field: Some(hacivat_driver::url::FieldId::File),
+                    code: IssueCode::PathRefused,
+                }],
+                cx,
+            )
+        })
+    });
+    for _ in 0..3 {
+        in_window(vcx, |window, _| window.refresh());
+        vcx.run_until_parked();
+        assert_eq!(
+            issue_under(vcx, "file").as_deref(),
+            Some("Hacivat won't open this path. Choose a local file.")
+        );
+    }
+    // Validate's own verdict on the same folder.
+    in_window(vcx, |_, cx| {
+        d.update(cx, |d, cx| {
+            d.show_issues_for_test(
+                vec![ValidationIssue {
+                    field: Some(hacivat_driver::url::FieldId::File),
+                    code: IssueCode::PathIsFolder,
+                }],
+                cx,
+            )
+        })
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        issue_under(vcx, "file").as_deref(),
+        Some("This is a folder. Choose a database file.")
+    );
+}
+
 // ## m2b-t19-tls: the key passphrase field shows with the client certificate (B25).
 #[gpui::test]
 fn client_certificate_has_a_passphrase_field_and_a_pasted_one_is_kept(cx: &mut TestAppContext) {

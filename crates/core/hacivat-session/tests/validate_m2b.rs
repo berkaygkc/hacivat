@@ -570,7 +570,7 @@ fn a_sqlite_path_under_tilde_is_the_home_folder() {
 #[test]
 fn sqlite_path_refusals_still_hold_and_say_why() {
     use hacivat_session::pipeline::{SqlitePathRefusal as Why, sqlite_path_refusal};
-    let cases: [(&str, Why); 7] = [
+    let cases: [(&str, Why); 8] = [
         ("file:~/a.sqlite", Why::FileUri),
         ("FILE:/tmp/a.sqlite", Why::FileUri),
         (r"\\server\share\a.sqlite", Why::Network),
@@ -578,6 +578,8 @@ fn sqlite_path_refusals_still_hold_and_say_why() {
         ("~bob/a.sqlite", Why::OtherUsersHome),
         ("db/a.sqlite", Why::Relative),
         ("a.sqlite", Why::Relative),
+        // ## m4b-demofix-4 (F17 fix round 1, M5): a lone `~name` is a relative file name.
+        ("~backup.sqlite", Why::Relative),
     ];
     for (typed, why) in cases {
         let path = Path::new(typed);
@@ -586,12 +588,13 @@ fn sqlite_path_refusals_still_hold_and_say_why() {
             assert!(codes(&p).contains(&IssueCode::PathRefused), "{typed}");
         }
     }
-    // A folder: refused once looked at (its text says nothing).
+    // A folder: refused once looked at, with its own code (its text says nothing; fix round 1,
+    // I1).
     let dir = tempdir();
     assert_eq!(sqlite_path_refusal(dir.path()), None);
-    assert!(codes(&sqlite_existing(dir.path())).contains(&IssueCode::PathRefused));
+    assert!(codes(&sqlite_existing(dir.path())).contains(&IssueCode::PathIsFolder));
     // The home folder itself (`~`) is a folder too.
     if std::env::home_dir().is_some() {
-        assert!(codes(&sqlite_existing(Path::new("~"))).contains(&IssueCode::PathRefused));
+        assert!(codes(&sqlite_existing(Path::new("~"))).contains(&IssueCode::PathIsFolder));
     }
 }

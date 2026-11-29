@@ -2,7 +2,7 @@
 //! for development on macOS (## m4b-demofix-4 (F19)).
 //!
 //! ```text
-//! cargo xtask bundle-macos [--bin <binary>] [--out <dir>] [--no-icon]
+//! cargo xtask bundle-macos [--bin <binary>] [--out <dir>] [--no-icon] [--force]
 //! ```
 //!
 //! A bare binary has no bundle: the menu bar names the process ("hacivat"), and macOS keeps
@@ -22,7 +22,9 @@
 //!
 //! `--bin` defaults to `<target dir>/release/hacivat` (the target dir is `CARGO_TARGET_DIR`, else
 //! `target/`); `--out` defaults to the binary's folder, so the bundle lands next to it inside
-//! the target dir: `<target dir>/release/Hacivat.app`. An existing bundle there is replaced.
+//! the target dir: `<target dir>/release/Hacivat.app`. An existing bundle there is replaced only when this
+//! command wrote it (its Info.plist has `HacivatDevBundle`; else `--force`), and a binary
+//! inside that bundle is refused (## m4b-demofix-4 (F19 fix round 1, M4)).
 //! Nothing is signed. Exit 0 when the bundle was written, 2 on an error.
 
 use std::path::{Path, PathBuf};
@@ -43,7 +45,15 @@ pub struct Opts {
     pub bin: PathBuf,
     pub out: PathBuf,
     pub icon: bool,
+    // ## m4b-demofix-4 (F19 fix round 1, M4)
+    /// Replace a `Hacivat.app` this command did not write (no [`DEV_MARKER`]).
+    pub force: bool,
 }
+
+// ## m4b-demofix-4 (F19 fix round 1, M4)
+/// The Info.plist key that marks a bundle this command wrote: only such a bundle is replaced
+/// without `--force` (`--out /Applications` never deletes an installed Hacivat).
+pub const DEV_MARKER: &str = "HacivatDevBundle";
 
 /// What a bundle got.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,15 +89,17 @@ pub fn parse_args(args: &[String], root: &Path) -> Result<Opts> {
     let mut bin: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut icon = true;
+    let mut force = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--bin" => bin = Some(it.next().context("--bin needs a path")?.into()),
             "--out" => out = Some(it.next().context("--out needs a folder")?.into()),
             "--no-icon" => icon = false,
+            "--force" => force = true,
             other => bail!(
                 "unknown argument {other:?}\nusage: cargo xtask bundle-macos [--bin <binary>] \
-                 [--out <dir>] [--no-icon]"
+                 [--out <dir>] [--no-icon] [--force]"
             ),
         }
     }
@@ -104,7 +116,12 @@ pub fn parse_args(args: &[String], root: &Path) -> Result<Opts> {
             .map(Path::to_path_buf)
             .context("the binary has no folder")?,
     };
-    Ok(Opts { bin, out, icon })
+    Ok(Opts {
+        bin,
+        out,
+        icon,
+        force,
+    })
 }
 
 /// Writes `<opts.out>/Hacivat.app` around `opts.bin`, the version and minimum macOS read from
@@ -118,7 +135,27 @@ pub fn bundle(opts: &Opts, root: &Path) -> Result<Bundled> {
     let version = workspace_version(root)?;
     let min_macos = minimum_macos(root)?;
     let app = opts.out.join(format!("{BUNDLE_NAME}.app"));
-    if app.exists() {
+    // ## m4b-demofix-4 (F19 fix round 1, M4): never the binary's own bundle, and never a
+    // bundle this command did not write unless told to.
+    if let (Ok(bin), Ok(app_dir)) = (
+        std::fs::canonicalize(&opts.bin),
+        std::fs::canonicalize(&app),
+    ) && bin.starts_with(&app_dir)
+    {
+        bail!(
+            "the binary {} lies inside {}, which bundling replaces; build it elsewhere",
+            opts.bin.display(),
+            app.display()
+        );
+    }
+    if app.symlink_metadata().is_ok() {
+        if !opts.force && !is_dev_bundle(&app) {
+            bail!(
+                "{} exists and is not a development bundle of this command; pass --force to \
+                 replace it",
+                app.display()
+            );
+        }
         std::fs::remove_dir_all(&app).with_context(|| format!("remove {}", app.display()))?;
     }
     let contents = app.join("Contents");
@@ -139,7 +176,6 @@ pub fn bundle(opts: &Opts, root: &Path) -> Result<Bundled> {
         build_icns(
             &root.join("packaging/icons/hacivat-512.png"),
             &resources.join(format!("{BUNDLE_NAME}.icns")),
-            &opts.out,
         )
     } else {
         Err("--no-icon".to_string())
@@ -170,7 +206,10 @@ pub fn info_plist(version: &str, min_macos: &str, icon: bool) -> String {
         ("NSHighResolutionCapable", Value::Bool(true)),
         ("NSPrincipalClass", Value::Str("NSApplication")),
         ("NSSupportsAutomaticGraphicsSwitching", Value::Bool(true)),
+        // ## m4b-demofix-4 (F19 fix round 1, M4)
+        (DEV_MARKER, Value::Bool(true)),
     ];
+    keys.sort_by_key(|(k, _)| *k);
     if icon {
         keys.push(("CFBundleIconFile", Value::Str(BUNDLE_NAME)));
         keys.sort_by_key(|(k, _)| *k);
@@ -191,6 +230,14 @@ pub fn info_plist(version: &str, min_macos: &str, icon: bool) -> String {
     }
     out.push_str("</dict>\n</plist>\n");
     out
+}
+
+// ## m4b-demofix-4 (F19 fix round 1, M4)
+/// Whether `app` is a bundle this command wrote: its Info.plist carries [`DEV_MARKER`] set to
+/// true.
+fn is_dev_bundle(app: &Path) -> bool {
+    std::fs::read_to_string(app.join("Contents/Info.plist"))
+        .is_ok_and(|plist| plist.contains(&format!("<key>{DEV_MARKER}</key>\n\t<true/>")))
 }
 
 /// A plist value this bundle uses.
@@ -247,12 +294,13 @@ const ICONSET: [(&str, u32); 9] = [
     ("icon_512x512.png", 512),
 ];
 
-/// Builds `icns` from the square PNG `source` through an iconset in a scratch folder under
-/// `scratch` (removed afterwards). `Err` says why there is no icon.
-fn build_icns(source: &Path, icns: &Path, scratch: &Path) -> Result<PathBuf, String> {
+/// Builds `icns` from the square PNG `source` through an iconset in a fresh temporary folder,
+/// removed afterwards (## m4b-demofix-4 (F19 fix round 1, M4): never one next to the output,
+/// which may be the user's). `Err` says why there is no icon.
+fn build_icns(source: &Path, icns: &Path) -> Result<PathBuf, String> {
     let img = image::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
-    let set = scratch.join(format!("{BUNDLE_NAME}.iconset"));
-    let _ = std::fs::remove_dir_all(&set);
+    let scratch = tempfile::tempdir().map_err(|e| format!("temporary folder: {e}"))?;
+    let set = scratch.path().join(format!("{BUNDLE_NAME}.iconset"));
     std::fs::create_dir_all(&set).map_err(|e| format!("{}: {e}", set.display()))?;
     let made = (|| {
         for (name, px) in ICONSET {
@@ -274,7 +322,7 @@ fn build_icns(source: &Path, icns: &Path, scratch: &Path) -> Result<PathBuf, Str
             Err(format!("iconutil failed ({status})"))
         }
     })();
-    let _ = std::fs::remove_dir_all(&set);
+    drop(scratch);
     made
 }
 
@@ -348,9 +396,70 @@ mod tests {
             bin: dir.path().join("nope"),
             out: dir.path().to_path_buf(),
             icon: false,
+            force: false,
         };
         assert!(bundle(&opts, &root).is_err());
         assert!(parse_args(&["--sign".into()], &root).is_err());
         assert!(parse_args(&["--bin".into()], &root).is_err());
+    }
+
+    // ## m4b-demofix-4 (F19 fix round 1, M4)
+    /// A `Hacivat.app` this command did not write (an installed one) is never replaced without
+    /// `--force`; one it wrote is; a binary inside the bundle is refused before anything is
+    /// deleted; the iconset never lands next to the output.
+    #[test]
+    fn bundling_deletes_only_its_own_output() {
+        let root = crate::workspace_root();
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("hacivat");
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        let opts = |force: bool| Opts {
+            bin: bin.clone(),
+            out: dir.path().to_path_buf(),
+            icon: false,
+            force,
+        };
+        // An installed bundle (no marker).
+        let installed = dir.path().join("Hacivat.app/Contents");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(installed.join("Info.plist"), "<plist><dict></dict></plist>").unwrap();
+        std::fs::write(installed.join("keep"), b"user data").unwrap();
+        let refused = bundle(&opts(false), &root).unwrap_err().to_string();
+        assert!(refused.contains("--force"), "{refused}");
+        assert!(
+            installed.join("keep").is_file(),
+            "the installed bundle is untouched"
+        );
+        // With --force it goes; the new bundle carries the marker and is replaced freely.
+        bundle(&opts(true), &root).unwrap();
+        assert!(!installed.join("keep").exists());
+        let plist = std::fs::read_to_string(installed.join("Info.plist")).unwrap();
+        assert!(
+            plist.contains("<key>HacivatDevBundle</key>\n\t<true/>"),
+            "{plist}"
+        );
+        bundle(&opts(false), &root).unwrap();
+        // A binary inside the bundle: refused, and the bundle (and the binary) stay.
+        let inner = installed.join("MacOS/hacivat");
+        let inside = Opts {
+            bin: inner.clone(),
+            ..opts(true)
+        };
+        let refused = bundle(&inside, &root).unwrap_err().to_string();
+        assert!(refused.contains("inside"), "{refused}");
+        assert!(inner.is_file());
+        // An iconset of the user's next to the output survives an icon build.
+        let user_set = dir.path().join("Hacivat.iconset");
+        std::fs::create_dir_all(&user_set).unwrap();
+        std::fs::write(user_set.join("mine.png"), b"x").unwrap();
+        bundle(
+            &Opts {
+                icon: true,
+                ..opts(false)
+            },
+            &root,
+        )
+        .unwrap();
+        assert!(user_set.join("mine.png").is_file());
     }
 }

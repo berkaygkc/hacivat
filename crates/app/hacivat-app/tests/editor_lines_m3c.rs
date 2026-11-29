@@ -319,6 +319,146 @@ fn the_palette_recalls_a_statement_into_the_console_it_opened_over(cx: &mut Test
     stop_core_runtime_test(cx);
 }
 
+// ## m4b-demofix-4 (F16, F18 fix round 1)
+/// `profile`'s history holds one statement, "SELECT 1 FROM newest".
+fn one_statement_of_history(vcx: &VisualTestContext, profile: ProfileId) {
+    wait_until(vcx, "the history store", |vcx| {
+        vcx.cx.read(|cx| hacivat_app::history::store(cx).is_some())
+    });
+    let store = vcx
+        .cx
+        .read(hacivat_app::history::store)
+        .expect("the history store");
+    store
+        .sink()
+        .try_send(Arc::new(record(profile, "SELECT 1 FROM newest", 1_000)))
+        .expect("room in the sink");
+    wait_until(vcx, "the record in the store", |_| {
+        futures::executor::block_on(store.recall(profile, String::new(), 10))
+            .is_ok_and(|r| r.len() == 1)
+    });
+}
+
+// ## m4b-demofix-4 (F16, F18 fix round 1, I2)
+/// Edit > Previous statement from history, chosen in the Windows/Linux in-window menu (which
+/// takes the focus), recalls into the console the menu opened over.
+#[cfg(unix)]
+#[gpui::test]
+fn the_in_window_menu_recalls_into_the_console_it_opened_over(cx: &mut TestAppContext) {
+    let (vcx, id, profile, _) = console(cx, Vec::new());
+    one_statement_of_history(vcx, profile);
+    let ws = workspace(vcx);
+    let menu = in_window(vcx, |window, cx| {
+        let items = hacivat_app::commands::in_window_menu_items(window, cx).expect("the menu");
+        assert!(
+            items
+                .iter()
+                .any(|i| i.action.as_ref() == "editor.history_prev" && !i.disabled),
+            "Edit > Previous statement from history is enabled"
+        );
+        let anchor = hacivat_app::menus::in_window_menu_anchor(&items, window, cx);
+        ws.update(cx, |ws, cx| ws.open_popup_menu(anchor, items, window, cx))
+    });
+    vcx.run_until_parked();
+    in_window(vcx, |_, cx| {
+        menu.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::menu::PopupMenuEvent::Chosen(
+                "editor.history_prev".into(),
+            ))
+        })
+    });
+    wait_until(vcx, "the recalled statement", |vcx| {
+        editor_text(vcx, id) == "SELECT 1 FROM newest"
+    });
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F16, F18 fix round 1, M2)
+/// The palette opened over console A; console B's editor took the focus before the row was
+/// confirmed. The recall still reaches A (it was lost when only the focused editor's events
+/// were heard), and B stays empty.
+#[cfg(unix)]
+#[gpui::test]
+fn a_palette_recall_reaches_its_console_while_another_editor_has_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let (vcx, a, profile, _) = console(cx, Vec::new());
+    one_statement_of_history(vcx, profile);
+    let p = vcx.cx.read(|cx| {
+        (*cx.global::<hacivat_app::connections::ConnectionsModel>()
+            .get(profile)
+            .expect("the profile"))
+        .clone()
+    });
+    let rt = vcx.cx.read(|cx| {
+        cx.global::<hacivat_app::connections::ConnectionsModel>()
+            .core_runtime()
+            .handle()
+    });
+    let (session, _fake) = futures::executor::block_on(hacivat_session::testing::fake_session(
+        rt,
+        answers_probe_with(FakeDriver::new(DbmsKind::Postgres), Vec::new()),
+        p,
+    ));
+    let b = register_test_console(vcx, profile, session);
+    let editor_of = |vcx: &VisualTestContext, id: ConsoleId| {
+        vcx.cx.read(|cx| {
+            Consoles::get(cx, id)
+                .and_then(|s| s.editor.clone())
+                .expect("an editor")
+        })
+    };
+    let (ea, eb) = (editor_of(vcx, a), editor_of(vcx, b));
+    // Shows the console's tab (an editor off screen never takes the focus) and focuses its
+    // editor.
+    let focus = |vcx: &VisualTestContext, id: ConsoleId, e: &Entity<EditorView>| {
+        let tab = vcx
+            .cx
+            .read(|cx| Consoles::get(cx, id).map(|s| s.tab))
+            .expect("a registered console");
+        for _ in 0..8 {
+            if with_ws(vcx, |ws, _, _| ws.active_tab()) == Some(tab) {
+                break;
+            }
+            with_ws(vcx, |ws, window, cx| ws.activate_next_tab(window, cx));
+            vcx.run_until_parked();
+        }
+        in_window(vcx, |window, cx| {
+            let handle = gpui::Focusable::focus_handle(e.read(cx), cx);
+            window.focus(&handle, cx);
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            vcx.cx
+                .read(hacivat_app::console::commands::focused_editor)
+                .map(|f| f.entity_id()),
+            Some(e.entity_id()),
+            "the editor took the focus"
+        );
+    };
+    focus(vcx, a, &ea);
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    focus(vcx, b, &eb);
+    in_window(vcx, |_, cx| {
+        palette.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::palette::PaletteEvent::Confirmed(
+                "editor.history_prev".into(),
+            ))
+        })
+    });
+    wait_until(vcx, "the recall into A", |vcx| {
+        editor_text(vcx, a) == "SELECT 1 FROM newest"
+    });
+    assert_eq!(editor_text(vcx, b), "");
+    stop_core_runtime_test(cx);
+}
+
 /// Mixed line endings: the editor says so, and the menu lists the counts, then the dominant
 /// ending first with "most lines"; its row normalises in one undo group.
 #[cfg(unix)]

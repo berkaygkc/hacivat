@@ -675,7 +675,11 @@ fn recall(v: &mut EditorView, older: bool, cx: &mut Cx<'_>) {
         // (it did nothing silently before); one refused for the caret stays silent.
         if !recall_text(v) {
             let text = super::message(cx, "hv-editor-recall-empty-only", &[]);
-            super::say(v, text, cx);
+            // ## m4b-demofix-4 (F16 fix round 1, M3): said once, not again on every repeat
+            // of a held key while it still shows.
+            if super::status_message(v).as_ref() != Some(&text) {
+                super::say(v, text, cx);
+            }
         }
         return;
     }
