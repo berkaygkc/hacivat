@@ -1326,6 +1326,260 @@ fn a_rebuilt_transposed_view_keeps_its_record_and_frames_read_no_fields(cx: &mut
     assert_eq!(t.vcx.cx.read(views::record_reads), reads);
 }
 
+// ## m4b-demofix-3 (F15): PO demo. Record on row 4, then Transposed and Text always opened on
+// row 4, even after the user selected another row in the table.
+
+/// The table's focus is the one row every view opens on: the row last selected, whichever view
+/// selected it. Row 4 → Record → Transposed (row 4) → Table → row 7 → Transposed and Text open
+/// on row 7 and so does the record; a line picked in the text view is the table's row after
+/// it, and the record reopened shows it.
+#[gpui::test]
+fn every_view_opens_on_the_row_last_selected(cx: &mut TestAppContext) {
+    let t = tile(cx);
+    let grid = t.show(store(schema(), numbered(10)));
+    let record_row = |t: &Tile| {
+        t.vcx
+            .cx
+            .read(|cx| views::record(t.console, cx))
+            .map(|r| (r.row, plain(&r.position)))
+    };
+    let transposed_row = |t: &Tile| {
+        t.vcx.cx.read(|cx| {
+            let tg = views::transposed_grid(t.console, cx)?;
+            let f = tg.read(cx).selection().focus()?;
+            Some(views::transposed_source(t.console, cx)?.table_cell(f)?.row)
+        })
+    };
+    let text_line = |t: &Tile| t.vcx.cx.read(|cx| views::text_selection(t.console, cx));
+    let line_of = |row: u64| format!("|   {row} | r{row}   |\n");
+
+    // Row 4 (model row 3), then Record.
+    t.focus(&grid, 3, 1);
+    in_window(t.vcx, views::toggle_record);
+    t.redraw();
+    assert_eq!(record_row(&t), Some((ModelRow(3), "Row 4 of 10".into())));
+    assert!(t.set_mode(ViewMode::Transposed));
+    assert_eq!(transposed_row(&t), Some(ModelRow(3)));
+    assert!(t.set_mode(ViewMode::Table));
+    // Row 7 in the table: every view opens on it.
+    t.focus(&grid, 6, 1);
+    assert_eq!(record_row(&t), Some((ModelRow(6), "Row 7 of 10".into())));
+    assert!(t.set_mode(ViewMode::Transposed));
+    assert_eq!(
+        transposed_row(&t),
+        Some(ModelRow(6)),
+        "Transposed opens on row 7"
+    );
+    assert_eq!(record_row(&t), Some((ModelRow(6), "Row 7 of 10".into())));
+    assert!(t.set_mode(ViewMode::Text));
+    t.redraw();
+    assert_eq!(
+        text_line(&t).as_deref(),
+        Some(line_of(6).as_str()),
+        "Text opens on row 7"
+    );
+    assert_eq!(record_row(&t), Some((ModelRow(6), "Row 7 of 10".into())));
+    // Back to the table, row 2; the text view (already built) opens on it too.
+    assert!(t.set_mode(ViewMode::Table));
+    t.focus(&grid, 1, 1);
+    assert!(t.set_mode(ViewMode::Text));
+    assert_eq!(text_line(&t).as_deref(), Some(line_of(1).as_str()));
+    // A line picked in the text view (row 9) is the row after it: the table, Transposed and
+    // the record reopened all show it.
+    in_window(t.vcx, |_, cx| {
+        views::text_select(t.console, 3 + 8, false, cx)
+    });
+    assert!(t.set_mode(ViewMode::Table));
+    assert_eq!(
+        t.vcx.cx.read(|cx| grid.read(cx).selection().focus()),
+        Some(cell(8, 1))
+    );
+    in_window(t.vcx, views::toggle_record);
+    t.redraw();
+    in_window(t.vcx, views::toggle_record);
+    t.redraw();
+    assert_eq!(record_row(&t), Some((ModelRow(8), "Row 9 of 10".into())));
+    assert!(t.set_mode(ViewMode::Transposed));
+    assert_eq!(transposed_row(&t), Some(ModelRow(8)));
+    // From Transposed straight to Text: the text view opens on the transposed focus's row.
+    assert!(t.set_mode(ViewMode::Text));
+    assert_eq!(text_line(&t).as_deref(), Some(line_of(8).as_str()));
+    // The table's order changes while the text is hidden: the text is built again, and the
+    // line of the table's row is selected once the build finishes.
+    assert!(t.set_mode(ViewMode::Table));
+    in_window(t.vcx, |_, cx| {
+        grid.update(cx, |g, cx| g.request_sort(SortSpec::by(ColId(0), true), cx))
+    });
+    t.redraw();
+    t.redraw();
+    t.focus(&grid, 2, 1);
+    assert!(t.set_mode(ViewMode::Text));
+    t.redraw();
+    t.redraw();
+    let lines = t.vcx.cx.read(|cx| views::text_lines(t.console, cx));
+    assert_eq!(
+        format!("{}\n", lines[3]),
+        line_of(9),
+        "built in the new order"
+    );
+    assert_eq!(text_line(&t).as_deref(), Some(line_of(2).as_str()));
+    // While a build is in progress no line of the old text stays selected, so leaving the view
+    // hands the table no stale row: row 9 picked in the text, row 5 in the table, the order
+    // changes, the build is held.
+    in_window(t.vcx, |_, cx| views::text_select(t.console, 3, false, cx));
+    assert!(t.set_mode(ViewMode::Table));
+    t.focus(&grid, 4, 1);
+    in_window(t.vcx, |_, cx| {
+        grid.update(cx, |g, cx| {
+            g.request_sort(SortSpec::by(ColId(0), false), cx)
+        })
+    });
+    t.redraw();
+    t.redraw();
+    in_window(t.vcx, |_, cx| views::hold_builds(cx));
+    assert!(t.set_mode(ViewMode::Text));
+    t.redraw();
+    let state = t.vcx.cx.read(|cx| views::text_state(t.console, cx));
+    assert!(
+        matches!(state, Some(TextState::Building { .. })),
+        "{state:?}"
+    );
+    assert_eq!(text_line(&t), None, "no line of the old text");
+    assert!(t.set_mode(ViewMode::Table));
+    assert_eq!(
+        t.vcx.cx.read(|cx| grid.read(cx).selection().focus()),
+        Some(cell(4, 1)),
+        "the row last selected"
+    );
+}
+
+// ## m4b-demofix-3 fix round 1 (I3, M4)
+
+/// The model row the Transposed view's focus shows (`None`: no focus, or the name column).
+fn transposed_record(t: &Tile) -> Option<ModelRow> {
+    t.vcx.cx.read(|cx| {
+        let tg = views::transposed_grid(t.console, cx)?;
+        let f = tg.read(cx).selection().focus()?;
+        Some(views::transposed_source(t.console, cx)?.table_cell(f)?.row)
+    })
+}
+
+/// I3, the review's path: row 4 → Transposed → Table → row 7 → Filter rows hiding row 7 →
+/// Transposed. Showing Transposed closes the find bar and its filter first, so the table's row
+/// 7 is shown again and the Transposed view opens on it (never on row 4, where it was left);
+/// leaving it keeps the table's focus. (The hidden-row branch, no record, is reached only when
+/// the table's focused row is not shown as the view opens.)
+#[gpui::test]
+fn transposed_opens_on_the_tables_row_after_a_filter(cx: &mut TestAppContext) {
+    use hacivat_app::results::find::{self, Toggle};
+    let t = tile(cx);
+    let grid = t.show(store(schema(), numbered(10)));
+    t.focus(&grid, 3, 1);
+    assert!(t.set_mode(ViewMode::Transposed));
+    assert_eq!(transposed_record(&t), Some(ModelRow(3)));
+    assert!(t.set_mode(ViewMode::Table));
+    t.focus(&grid, 6, 1);
+    // Filter rows: every row but r6.
+    let console = t.console;
+    in_window(t.vcx, move |_, cx| {
+        find::open(console, cx);
+        find::flip(console, Toggle::Regex, cx);
+        find::set_query(console, "^r[0-57-9]$", cx);
+        find::flip(console, Toggle::Filter, cx);
+    });
+    t.redraw();
+    t.redraw();
+    let shown = t.vcx.cx.read(|cx| grid.read(cx).view_map().len());
+    assert_eq!(shown, 9, "the filter hides row 7");
+    // The find moved the focus to its next hit; the review's path leaves it on the row the
+    // filter hid (a focus a filter hides stays, `Selection::on_view_map_changed`).
+    t.focus(&grid, 6, 1);
+    assert_eq!(
+        t.vcx.cx.read(|cx| grid.read(cx).selection().focus()),
+        Some(cell(6, 1))
+    );
+    assert!(t.set_mode(ViewMode::Transposed));
+    t.redraw();
+    let record = transposed_record(&t);
+    assert_eq!(
+        record,
+        Some(ModelRow(6)),
+        "the table's row, not the one it was left on"
+    );
+    let shown = t.vcx.cx.read(|cx| grid.read(cx).view_map().len());
+    assert_eq!(
+        shown, 10,
+        "showing Transposed closed the find bar and its filter"
+    );
+    assert!(t.set_mode(ViewMode::Table));
+    assert_eq!(
+        t.vcx.cx.read(|cx| grid.read(cx).selection().focus()),
+        Some(cell(6, 1)),
+        "leaving Transposed hands back nothing"
+    );
+}
+
+/// I3: the table's focus is in a hidden column: the Transposed view opens on its row, in the
+/// first column shown. Without a table focus it opens on no record (as the text view selects
+/// no line), and leaving it hands the table nothing.
+#[gpui::test]
+fn transposed_follows_a_hidden_column_and_no_focus(cx: &mut TestAppContext) {
+    let t = tile(cx);
+    let grid = t.show(store(schema(), numbered(10)));
+    t.focus(&grid, 3, 1);
+    assert!(t.set_mode(ViewMode::Transposed));
+    assert!(t.set_mode(ViewMode::Table));
+    t.focus(&grid, 5, 1);
+    in_window(t.vcx, |_, cx| {
+        grid.update(cx, |g, cx| g.set_column_hidden(ColId(1), true, cx))
+    });
+    t.redraw();
+    t.redraw();
+    assert!(t.set_mode(ViewMode::Transposed));
+    t.redraw();
+    assert_eq!(transposed_record(&t), Some(ModelRow(5)));
+    // The table has no focus (a re-run's new rows, say): the Transposed view opens on no
+    // record, never on row 6 where it was left, and leaving it hands the table nothing.
+    assert!(t.set_mode(ViewMode::Table));
+    in_window(t.vcx, |_, cx| {
+        grid.update(cx, |g, cx| g.clear_selection(cx))
+    });
+    t.redraw();
+    assert!(t.set_mode(ViewMode::Transposed));
+    t.redraw();
+    assert_eq!(transposed_record(&t), None, "no table focus, no record");
+    assert!(t.set_mode(ViewMode::Table));
+    assert_eq!(
+        t.vcx.cx.read(|cx| grid.read(cx).selection().focus()),
+        None,
+        "leaving Transposed hands back nothing"
+    );
+}
+
+/// M4: the text is rebuilt while it is shown (the table's order changes): the selected line's
+/// row stays selected.
+#[gpui::test]
+fn a_rebuild_while_the_text_is_shown_keeps_the_selected_row(cx: &mut TestAppContext) {
+    let t = tile(cx);
+    let grid = t.show(store(schema(), numbered(10)));
+    assert!(t.set_mode(ViewMode::Text));
+    t.redraw();
+    in_window(t.vcx, |_, cx| {
+        views::text_select(t.console, 3 + 4, false, cx)
+    });
+    let line = |t: &Tile| t.vcx.cx.read(|cx| views::text_selection(t.console, cx));
+    assert_eq!(line(&t).as_deref(), Some("|   4 | r4   |\n"));
+    in_window(t.vcx, |_, cx| {
+        grid.update(cx, |g, cx| g.request_sort(SortSpec::by(ColId(0), true), cx))
+    });
+    t.redraw();
+    t.redraw();
+    t.redraw();
+    let lines = t.vcx.cx.read(|cx| views::text_lines(t.console, cx));
+    assert_eq!(lines[3], "|   9 | r9   |", "rebuilt in the new order");
+    assert_eq!(line(&t).as_deref(), Some("|   4 | r4   |\n"));
+}
+
 /// m5: the view switch and the record toggle are reachable by keyboard: ←/→ move between the
 /// segments and show the view, Enter or Space presses the toggle.
 #[gpui::test]

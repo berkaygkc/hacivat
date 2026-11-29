@@ -410,3 +410,37 @@ fn comment_tokens_follow_the_dialect(cx: &mut TestAppContext) {
         hacivat_ui_editor::CommentTokens::SQL
     );
 }
+
+// ## m4b-demofix-3 fix round 1 (I2)
+/// The preview epoch moves with every change of what Run would execute without a text change:
+/// the SQL context (dialect), the remembered chooser kind and the run policy; setting the same
+/// value again moves nothing.
+#[gpui::test]
+fn the_preview_epoch_follows_the_context_the_kind_and_the_policy(cx: &mut TestAppContext) {
+    let d = Doc::open(cx, "SELECT 1;", None);
+    let epoch = |d: &Doc| d.svc.preview_epoch(DOC);
+    let (p, f) = pg();
+    cx.update(|cx| d.svc.set_sql_context(DOC, p, f, cx));
+    let e0 = epoch(&d);
+    cx.update(|cx| d.svc.set_sql_context(DOC, p, f, cx));
+    assert_eq!(epoch(&d), e0, "the same context");
+    let (my, my_flavor) = mysql();
+    cx.update(|cx| d.svc.set_sql_context(DOC, my, my_flavor, cx));
+    let e1 = epoch(&d);
+    assert_ne!(e1, e0, "a new dialect");
+    let kind = Some(sql_split::exec_range::CandidateKind::Statement);
+    cx.update(|cx| d.svc.set_remembered_kind(DOC, kind, cx));
+    let e2 = epoch(&d);
+    assert_ne!(e2, e1, "a new remembered kind");
+    cx.update(|cx| d.svc.set_remembered_kind(DOC, kind, cx));
+    assert_eq!(epoch(&d), e2);
+    let policy = hacivat_sql_editor::RunPolicy {
+        selection_as_one: true,
+        ..Default::default()
+    };
+    cx.update(|cx| d.svc.set_run_policy(DOC, policy, cx));
+    let e3 = epoch(&d);
+    assert_ne!(e3, e2, "a new run policy");
+    cx.update(|cx| d.svc.set_run_policy(DOC, policy, cx));
+    assert_eq!(epoch(&d), e3);
+}

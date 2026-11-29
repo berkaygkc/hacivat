@@ -35,6 +35,11 @@
 //!   Alt+↑ / Alt+↓ (keys of the focused inspector; no keymap row) move to the previous or next
 //!   row as shown. Above 200 columns the fields are virtualized (one line each). A one-row result
 //!   shows the toggle with its word.
+//! - **One row** (## m4b-demofix-3 (F15), PO demo). The table grid's focus is the row every view
+//!   opens on: leaving Transposed or Text moves the table's focus to that view's (its focused
+//!   cell, its selected line), and showing Transposed or Text moves that view's focus to the
+//!   table's (the text view selects that row's line, or none). So the last row selected, in
+//!   whichever view, is the one Table, Transposed, Text and the record inspector show.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -331,6 +336,12 @@ pub fn set_mode(console: ConsoleId, mode: ViewMode, cx: &mut App) -> bool {
     {
         grid.update(cx, |g, cx| g.focus_cell(cell, cx));
     }
+    // ## m4b-demofix-3 (F15): leaving the text view, the table's focus follows its selected
+    // line. The table's focus is the one row every view opens on (the row last selected,
+    // whichever view selected it).
+    if before == ViewMode::Text {
+        table_follows_text(&grid, cx);
+    }
     cx.default_global::<Views>()
         .tabs
         .entry(grid.entity_id())
@@ -346,6 +357,8 @@ pub fn set_mode(console: ConsoleId, mode: ViewMode, cx: &mut App) -> bool {
             super::find::close(console, cx);
             super::goto::close(console, cx);
             ensure_transposed(console, &grid, &adapter, true, cx);
+            // ## m4b-demofix-3 (F15): it opens on the table's focus, not where it was left.
+            transposed_follows_table(&grid, cx);
             if let Some(t) = transposed_grid_of(&grid, cx) {
                 focus_later(t.read(cx).focus_handle(cx), cx);
             }
@@ -354,11 +367,80 @@ pub fn set_mode(console: ConsoleId, mode: ViewMode, cx: &mut App) -> bool {
             super::find::close(console, cx);
             super::goto::close(console, cx);
             let text = ensure_text(console, &grid, &adapter, true, cx);
+            // ## m4b-demofix-3 (F15): it opens on the line of the table's focused row (none
+            // without a focus), not on the line it was left on.
+            let row = grid.read(cx).selection().focus().map(|f| f.row);
+            let built = {
+                let t = text.read(cx);
+                t.key.as_ref() == Some(&build_key(&grid, cx)) && matches!(t.state, TextState::Ready)
+            };
+            text.update(cx, |t, cx| t.follow(row, built, cx));
             focus_later(text.read(cx).focus.clone(), cx);
         }
     }
     notify_hosts(cx);
     true
+}
+
+// ## m4b-demofix-3 (F15)
+/// The table's focus moves to the text view's selected row (its last line's), in the focused
+/// column (else the first shown); nothing when no row is selected or the focus is on it.
+fn table_follows_text(grid: &Entity<GridView>, cx: &mut App) {
+    let Some(row) = tab_of(grid.entity_id(), cx)
+        .and_then(|t| t.text.as_ref())
+        .and_then(|t| t.read(cx).selected_row(cx))
+    else {
+        return;
+    };
+    let (focused, col) = {
+        let g = grid.read(cx);
+        let focus = g.selection().focus();
+        (
+            focus.map(|f| f.row),
+            focus
+                .map(|f| f.col)
+                .or_else(|| g.column_layout().visible().first().copied()),
+        )
+    };
+    if focused == Some(row) {
+        return;
+    }
+    if let Some(col) = col {
+        grid.update(cx, |g, cx| g.focus_cell(ModelCell { row, col }, cx));
+    }
+}
+
+// ## m4b-demofix-3 (F15)
+/// The Transposed view's focus moves to the table's focus (as the transposed grid shows it):
+/// its row in its column, or in the first column shown when that column is hidden.
+/// ## m4b-demofix-3 fix round 1 (I3): with no table focus, or a focus on a row the table does
+/// not show (a filter hides it), the Transposed view focuses nothing (as the text view selects
+/// no line), so it never opens on a record it was left on, and leaving it hands the table
+/// nothing.
+fn transposed_follows_table(table: &Entity<GridView>, cx: &mut App) {
+    let Some((grid, source)) = tab_of(table.entity_id(), cx)
+        .and_then(|t| t.transposed.as_ref())
+        .map(|t| (t.grid.clone(), t.source.clone()))
+    else {
+        return;
+    };
+    let cell = table.read(cx).selection().focus().and_then(|f| {
+        source.transposed_cell(f).or_else(|| {
+            let first = *source.table_cols().first()?;
+            source.transposed_cell(ModelCell {
+                row: f.row,
+                col: first,
+            })
+        })
+    });
+    match cell {
+        Some(cell) => {
+            if grid.read(cx).selection().focus() != Some(cell) {
+                grid.update(cx, |g, cx| g.focus_cell(cell, cx));
+            }
+        }
+        None => grid.update(cx, |g, cx| g.clear_selection(cx)),
+    }
 }
 
 /// Whether the shown console's active result shows its table (the find and go-to commands'
@@ -523,6 +605,8 @@ fn ensure_transposed(
         Some((false, _, false)) if !force && streaming(adapter) => return,
         _ => {}
     }
+    // ## m4b-demofix-3 (pre-merge m2): whether this is a re-run (a new adapter generation).
+    let rerun = current.as_ref().is_some_and(|(_, _, rerun)| *rerun);
     let current = current.map(|(same, grid, _)| (same, grid));
     let name_title = message(cx, "hv-transposed-col", vec![]);
     let inner: Rc<dyn hacivat_ui_grid::GridDataSource> = adapter.clone();
@@ -543,12 +627,19 @@ fn ensure_transposed(
     if let Some((_, grid)) = current {
         // ## m3c-t38 fix round 1 (m3): the record it was on (a table cell), wherever the new
         // order puts it.
-        let kept = transposed_focus(table, cx).and_then(|c| source.transposed_cell(c));
+        // ## m4b-demofix-3 fix round 1 (I3): a record the new rows do not show leaves no focus,
+        // never the old cell (another record under the new rows). A focus on no record (the
+        // name column) stays as it is. ## m4b-demofix-3 (pre-merge m2): only for the same
+        // result (a re-sort, a column shown or hidden); a re-run's rows may still be streaming
+        // in, and its focus is left to the grid's own pending-focus handling.
+        let kept = transposed_focus(table, cx).map(|c| source.transposed_cell(c));
         grid.update(cx, |g, cx| {
             g.set_source(dyn_source, false, cx);
             g.set_frozen(1, cx);
-            if let Some(cell) = kept {
-                g.focus_cell(cell, cx);
+            match kept {
+                Some(Some(cell)) => g.focus_cell(cell, cx),
+                Some(None) if !rerun => g.clear_selection(cx),
+                Some(None) | None => {}
             }
         });
         if let Some(t) = cx
@@ -942,6 +1033,10 @@ pub struct TextView {
     /// The list's width in the last frame.
     width: Rc<Cell<f32>>,
     advance: Cell<Option<f32>>,
+    // ## m4b-demofix-3 (F15)
+    /// The row to select once the build in progress finishes (`Some(None)`: no line): the
+    /// table's focus when the view was shown.
+    follow: Option<Option<ModelRow>>,
 }
 
 /// The table's rows as the text view reads them: model rows in view order and the shown
@@ -1167,6 +1262,36 @@ impl TextView {
             widest: 0,
             width: Rc::new(Cell::new(0.0)),
             advance: Cell::new(None),
+            follow: None,
+        }
+    }
+
+    // ## m4b-demofix-3 (F15)
+    /// Selects the line of `row` (none: no line), at once when the text is `built` for the
+    /// table as it stands, else when the build finishes. Until then no line of the old text
+    /// stays selected (leaving the view would hand its row to the table).
+    fn follow(&mut self, row: Option<ModelRow>, built: bool, cx: &mut Context<Self>) {
+        if built {
+            self.follow = None;
+            self.select_model_row(row, cx);
+        } else {
+            self.select_model_row(None, cx);
+            self.follow = Some(row);
+        }
+    }
+
+    // ## m4b-demofix-3 (F15)
+    /// Selects the line that shows `row` (scrolled into view), or no line.
+    fn select_model_row(&mut self, row: Option<ModelRow>, cx: &mut Context<Self>) {
+        let ix = row.and_then(|row| self.rows.iter().position(|r| *r == Some(row)));
+        match ix {
+            Some(ix) => self.select(ix, false, cx),
+            None => {
+                self.anchor = None;
+                self.list.update(cx, |l, cx| l.rows_mut(cx).selected = None);
+                cx.defer(notify_hosts);
+                cx.notify();
+            }
         }
     }
 
@@ -1182,6 +1307,13 @@ impl TextView {
         let input = text_input(grid, adapter, cx);
         let rows = input.rows.len() as u64;
         self.key = Some(key);
+        // ## m4b-demofix-3 fix round 1 (M4): a rebuild while the text is shown (a re-sort, a
+        // column shown or hidden) keeps the selected line's row selected.
+        if self.follow.is_none()
+            && let Some(row) = self.selected_row(cx)
+        {
+            self.follow = Some(Some(row));
+        }
         if rows > TEXT_ASK_ROWS && !asked {
             self.job = None;
             self.state = TextState::Asking {
@@ -1286,6 +1418,10 @@ impl TextView {
             rows.selected = None;
             rows.x = 0.0;
         });
+        // ## m4b-demofix-3 (F15): the row it was shown for (the table's focus).
+        if let Some(row) = self.follow.take() {
+            self.select_model_row(row, cx);
+        }
         cx.defer(notify_hosts);
         cx.notify();
     }

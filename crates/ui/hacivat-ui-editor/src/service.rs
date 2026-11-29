@@ -167,6 +167,14 @@ pub trait LanguageService: 'static {
     fn comment_tokens(&self, _doc: DocId) -> CommentTokens {
         CommentTokens::SQL
     }
+    // ## m4b-demofix-3 fix round 1 (I2, named exception)
+    /// A number that changes whenever what Run would execute in `doc` may change without a
+    /// text change (a new SQL context or dialect, the remembered chooser kind, the run policy).
+    /// The Run preview drops an answer asked under another epoch, so a band carried through
+    /// edits never stands for the old context (`preview::on_update`). Default: never changes.
+    fn preview_epoch(&self, _doc: DocId) -> u64 {
+        0
+    }
 }
 
 /// A token oracle that knows no words (the class fallback applies).

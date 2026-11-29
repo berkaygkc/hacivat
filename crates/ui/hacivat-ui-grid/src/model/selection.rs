@@ -627,6 +627,12 @@ impl Selection {
         self.refresh();
     }
 
+    // ## m4b-demofix-3 fix round 1 (I3, named exception)
+    /// Nothing selected and no focus (a view whose record is not shown).
+    pub fn clear(&mut self) {
+        *self = Selection::default();
+    }
+
     /// A click: only `cell` is selected, and it is the anchor and the focus.
     pub fn select_cell(&mut self, cell: ModelCell, map: &ViewMap) {
         self.parts.clear();

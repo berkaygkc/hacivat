@@ -385,6 +385,54 @@ fn transposed_view_rebuilds_at_a_rerun_while_it_streams(cx: &mut TestAppContext)
     assert_eq!(names, ["secret", "owner"]);
 }
 
+// ## m4b-demofix-3 (pre-merge m2)
+/// A re-run while the Transposed view is shown and still streaming fewer rows than the record
+/// it was on: its rebuild leaves the focus to the grid's own pending-focus handling, never
+/// clearing it (only a re-sort or a column change of the same result clears a focus the new
+/// rows do not show).
+#[gpui::test]
+fn a_streaming_rerun_keeps_the_transposed_focus(cx: &mut TestAppContext) {
+    let t = tile(cx);
+    let rows: Vec<Vec<Value>> = (0..10).map(|i| row(i, &format!("r{i}"))).collect();
+    let (source, _w, _) = live(rows, Completeness::Complete);
+    let grid = t.show(source);
+    in_window(t.vcx, |_, cx| {
+        grid.update(cx, |g, cx| g.focus_cell(cell(6, 1), cx))
+    });
+    t.redraw();
+    assert!(t.set_mode(ViewMode::Transposed));
+    let console = t.console;
+    let tgrid = t
+        .vcx
+        .cx
+        .read(|cx| views::transposed_grid(console, cx))
+        .expect("a transposed grid");
+    let focus = |t: &Tile| {
+        t.vcx.cx.read(|cx| {
+            let s = tgrid.read(cx).selection();
+            (s.focus(), s.pending_focus())
+        })
+    };
+    assert!(focus(&t).0.is_some(), "on record 7");
+    // The re-run streams in: three rows so far.
+    let (source2, _w2, _) = live(
+        vec![row(0, "s0"), row(1, "s1"), row(2, "s2")],
+        Completeness::Streaming,
+    );
+    let _ = t.show(source2);
+    t.redraw();
+    t.redraw();
+    assert_eq!(
+        t.vcx.cx.read(|cx| views::mode(console, cx)),
+        ViewMode::Transposed
+    );
+    let (f, pending) = focus(&t);
+    assert!(
+        f.is_some() || pending.is_some(),
+        "the re-run's rebuild cleared the Transposed focus"
+    );
+}
+
 // ---- I2 -------------------------------------------------------------------------------------
 
 /// I2: a go-to fetching toward a row of one result stops at a re-run and never asks the new
