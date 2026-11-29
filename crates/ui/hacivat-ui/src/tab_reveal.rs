@@ -66,6 +66,13 @@ pub struct RevealMachine {
     warm_seq: u64,
     /// How many reveals began (the layer's animation restarts with each).
     reveals: u64,
+    // ## m4b-demofix-5 (M-b): a reveal that a frame hid because its tab was drawn whole, while
+    // the pointer stayed on it and it stayed armed (a live window resize flips a tab between
+    // shortened and whole). Shown again, it is the same reveal: the count is kept and the
+    // layer does not grow again.
+    lapsed: Option<TabId>,
+    /// The reveal shown is a lapsed one shown again (drawn at its full width at once).
+    resumed: bool,
 }
 
 impl RevealMachine {
@@ -84,11 +91,20 @@ impl RevealMachine {
         self.armed
     }
 
+    // ## m4b-demofix-5 (M-b)
+    /// Whether the reveal shown came back after a frame drew its tab whole (the pointer never
+    /// left it): the layer is drawn at its full width, without growing again.
+    pub fn resumed(&self) -> bool {
+        self.shown.is_some() && self.resumed
+    }
+
     /// The frame's shortened tabs: an armed hovered tab among them is revealed; a revealed
     /// tab no longer among them hides (and comes back if it is shortened again while armed).
     pub fn set_eligible(&mut self, eligible: &HashSet<TabId>) {
-        if self.shown.is_some_and(|t| !eligible.contains(&t)) {
+        if let Some(tab) = self.shown.filter(|t| !eligible.contains(t)) {
             self.shown = None;
+            // ## m4b-demofix-5 (M-b): kept while the pointer stays on it, armed.
+            self.lapsed = (self.hovered == Some(tab) && self.armed).then_some(tab);
         }
         if self.shown.is_none()
             && self.armed
@@ -96,13 +112,20 @@ impl RevealMachine {
             && !self.suppressed
             && let Some(tab) = self.hovered.filter(|t| eligible.contains(t))
         {
-            self.reveals += 1;
+            // ## m4b-demofix-5 (M-b): the same tab shown again is the same reveal.
+            self.resumed = self.lapsed == Some(tab);
+            if !self.resumed {
+                self.reveals += 1;
+            }
+            self.lapsed = None;
             self.shown = Some(tab);
         }
     }
 
     /// Hides the reveal; a shown one leaves the strip warm for a moment.
     fn hide(&mut self, timers: &mut Vec<RevealTimer>) {
+        // ## m4b-demofix-5 (M-b): a hidden reveal is over; the next one is new.
+        self.lapsed = None;
         if self.shown.take().is_some() {
             self.warm = true;
             self.warm_seq += 1;
@@ -141,6 +164,8 @@ impl RevealMachine {
             self.over_close = false;
             self.armed = false;
             self.dwell += 1;
+            // ## m4b-demofix-5 (M-b)
+            self.lapsed = None;
         }
         if self.shown == Some(tab) {
             self.hide(&mut timers);
@@ -155,6 +180,8 @@ impl RevealMachine {
             self.over_close = true;
             self.armed = false;
             self.dwell += 1;
+            // ## m4b-demofix-5 (M-b)
+            self.lapsed = None;
             if self.shown == Some(tab) {
                 self.hide(&mut timers);
             }
@@ -172,6 +199,8 @@ impl RevealMachine {
     pub fn dismiss(&mut self) -> bool {
         let changed = self.shown.is_some() || self.warm || self.armed;
         self.shown = None;
+        // ## m4b-demofix-5 (M-b)
+        self.lapsed = None;
         self.warm = false;
         self.armed = false;
         self.suppressed = true;
@@ -209,9 +238,10 @@ impl RevealMachine {
 pub struct Reveal {
     #[doc(hidden)]
     pub machine: RevealMachine,
-    /// Each tab's border box and whether its close button was drawn in it.
+    /// Each tab's border box.
+    // ## m4b-demofix-5 (M-a): the bounds alone (a `closing` flag beside them was never read).
     #[doc(hidden)]
-    pub bounds: HashMap<TabId, (Bounds<Pixels>, bool)>,
+    pub bounds: HashMap<TabId, Bounds<Pixels>>,
     // ## m4b-demofix-2 fix round 1 (C1): eligibility from the labels' own truncation.
     /// Each title's label sets its cell to whether it drew ellipsized.
     #[doc(hidden)]
@@ -345,6 +375,37 @@ mod tests {
         assert_eq!(frame(&mut m, &[1]), Some(TabId(1)), "shortened now");
         assert_eq!(frame(&mut m, &[]), None, "whole again");
         assert_eq!(frame(&mut m, &[1]), Some(TabId(1)), "and back");
+    }
+
+    // ## m4b-demofix-5 (M-b)
+    /// A hovered tab that flips between shortened and whole (a live window resize) keeps its
+    /// reveal: shown again, the count is the same and the layer does not grow again. A reveal
+    /// after the pointer left and came back is a new one.
+    #[test]
+    fn a_tab_flipping_whole_and_back_under_the_pointer_keeps_its_reveal() {
+        let mut m = RevealMachine::default();
+        let seq = dwell(&m.enter(TabId(1)));
+        assert!(m.dwell_elapsed(seq));
+        assert_eq!(frame(&mut m, &[1]), Some(TabId(1)));
+        assert_eq!((m.reveals(), m.resumed()), (1, false));
+        for _ in 0..3 {
+            assert_eq!(frame(&mut m, &[]), None, "whole");
+            assert_eq!(frame(&mut m, &[1]), Some(TabId(1)), "shortened again");
+            assert_eq!((m.reveals(), m.resumed()), (1, true), "the same reveal");
+        }
+        // The pointer leaves and comes back (at once: the strip is warm): a new reveal, which
+        // grows.
+        m.leave(TabId(1));
+        m.enter(TabId(1));
+        assert_eq!(frame(&mut m, &[1]), Some(TabId(1)));
+        assert_eq!((m.reveals(), m.resumed()), (2, false));
+        // A press while it is whole ends it: shown again after a new hover, it is new.
+        assert_eq!(frame(&mut m, &[]), None);
+        m.dismiss();
+        let seq = dwell(&m.enter(TabId(1)));
+        m.dwell_elapsed(seq);
+        assert_eq!(frame(&mut m, &[1]), Some(TabId(1)));
+        assert_eq!((m.reveals(), m.resumed()), (3, false));
     }
 
     #[test]

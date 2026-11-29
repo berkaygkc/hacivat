@@ -405,17 +405,30 @@ pub fn seam_name(seam: Seam) -> &'static str {
 // ## demofix-1 (PO demo F7)
 /// `band` with `seam`'s grip and its hover / drag line.
 fn seam_marks(band: Div, seam: Seam, active: Option<Seam>, theme: &Theme) -> Div {
+    seam_band(
+        band,
+        seam_name(seam).into(),
+        seam == Seam::Explorer,
+        active == Some(seam),
+        theme,
+    )
+}
+
+// ## m4b-demofix-5 (F21): the tile seams' marks, shared with the pane splits' dividers.
+/// `band` (an [`SEAM_GRAB_PX`] band centred on a 1 px seam) with the grip on its middle and
+/// the [`SEAM_HOT_PX`] `blue` line shown while it is hovered or `hot` (dragged). `vertical`:
+/// the seam runs top to bottom. Its parts are `seam-grab-<name>`, `seam-grip-<name>` and
+/// `seam-line-<name>` in debug selectors.
+pub fn seam_band(band: Div, name: SharedString, vertical: bool, hot: bool, theme: &Theme) -> Div {
     let c = &theme.tokens.colors;
-    let name = seam_name(seam);
     let group: SharedString = format!("seam-{name}").into();
-    let hot = active == Some(seam);
     let (blue, grip_ink) = (c.blue.to_hsla(), c.text_3.to_hsla());
-    let vertical = seam == Seam::Explorer;
     let off = (SEAM_GRAB_PX - SEAM_HOT_PX) / 2.0;
     let grip_off = (SEAM_GRAB_PX - GRIP_SHORT_PX) / 2.0;
     // The line over the seam, shown while hovered or dragged.
+    let line_name = name.clone();
     let mut line = div()
-        .debug_selector(move || format!("seam-line-{name}"))
+        .debug_selector(move || format!("seam-line-{line_name}"))
         .absolute();
     line = if vertical {
         line.top_0().bottom_0().left(px(off)).w(px(SEAM_HOT_PX))
@@ -428,8 +441,9 @@ fn seam_marks(band: Div, seam: Seam, active: Option<Seam>, theme: &Theme) -> Div
         line.group_hover(group.clone(), move |s| s.bg(blue))
     };
     // The grip on the band's middle.
+    let grip_name = name.clone();
     let mut grip = div()
-        .debug_selector(move || format!("seam-grip-{name}"))
+        .debug_selector(move || format!("seam-grip-{grip_name}"))
         .flex_none();
     grip = if vertical {
         grip.w(px(GRIP_SHORT_PX)).h(px(GRIP_LONG_PX))

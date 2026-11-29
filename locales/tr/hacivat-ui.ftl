@@ -5292,6 +5292,22 @@ hv-cmd-input-redo = Alan: yinele
 hv-cmd-workspace-results-larger = Sonuçlar: büyüt
 # Review: PO
 hv-cmd-workspace-results-smaller = Sonuçlar: küçült
+
+## m4b-demofix-5
+# Review: PO
+hv-cmd-workspace-pane-wider = Bölme: genişlet
+# Review: PO
+hv-cmd-workspace-pane-narrower = Bölme: daralt
+# Review: PO
+hv-cmd-workspace-pane-taller = Bölme: uzat
+# Review: PO
+hv-cmd-workspace-pane-shorter = Bölme: kısalt
+# Review: PO
+hv-pane-split-no-room = Yeni bölme için yer yok: her bölme en az 120 px kalır.
+# Review: PO
+hv-pane-focus-moved = Odaktaki bölme artık pencereye sığmıyor: odak görünen bir bölmeye geçti.
+
+## demofix-1
 # Review: PO
 hv-status-version-copy-tip = Sürümün tamamını kopyalamak için tıklayın.
 # Review: PO

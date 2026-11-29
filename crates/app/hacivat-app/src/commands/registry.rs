@@ -115,6 +115,9 @@ const SETTINGS_TAB: &str = "settings";
 // ## demofix-1 fix round 1 (m5)
 /// How far "Results: larger" / "Results: smaller" move the editor / results seam.
 pub const RESULTS_STEP_PX: f32 = 40.0;
+// ## m4b-demofix-5 (F21)
+/// How far "Pane: wider / narrower / taller / shorter" move the focused pane's divider.
+pub const PANE_STEP_PX: f32 = 40.0;
 
 fn on_workspace(
     f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
@@ -128,6 +131,26 @@ fn on_workspace(
 
 fn always(_: &App) -> bool {
     true
+}
+
+// ## m4b-demofix-5 (F22, R-DF-4): "Split right" and "Split down" are refused (left out of
+// the palette, greyed in the menus) where a half of the focused pane would be under 120 px.
+fn can_split_right(cx: &App) -> bool {
+    crate::shell::workspace::split_allowed(Axis::Horizontal, cx)
+}
+
+fn can_split_down(cx: &App) -> bool {
+    crate::shell::workspace::split_allowed(Axis::Vertical, cx)
+}
+
+// ## m4b-demofix-5 (F21; fix round 1, I-5): "Pane: wider / narrower" exist while a split side
+// by side holds the focused pane, "Pane: taller / shorter" while a stacked one does.
+fn in_row(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).in_row
+}
+
+fn in_column(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).in_column
 }
 
 /// `app.show_menu` exists where the title bar draws the app-menu button (F14); macOS has the
@@ -188,13 +211,15 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
             "workspace.split_right",
             ids::hv::CMD_WORKSPACE_SPLIT_RIGHT.id,
             on_workspace(|ws, window, cx| ws.split_focused(Axis::Horizontal, window, cx)),
-            always,
+            // ## m4b-demofix-5 (F22, R-DF-4)
+            can_split_right,
         ),
         (
             "workspace.split_down",
             ids::hv::CMD_WORKSPACE_SPLIT_DOWN.id,
             on_workspace(|ws, window, cx| ws.split_focused(Axis::Vertical, window, cx)),
-            always,
+            // ## m4b-demofix-5 (F22, R-DF-4)
+            can_split_down,
         ),
         (
             "workspace.focus_next_pane",
@@ -220,6 +245,32 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
             ids::hv::CMD_WORKSPACE_RESULTS_SMALLER.id,
             on_workspace(|ws, window, cx| ws.move_results_seam(RESULTS_STEP_PX, window, cx)),
             always,
+        ),
+        // ## m4b-demofix-5 (F21; fix round 1, I-5): the focused pane's dividers from the
+        // keyboard, one command per direction.
+        (
+            "workspace.pane_wider",
+            ids::hv::CMD_WORKSPACE_PANE_WIDER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Horizontal, PANE_STEP_PX, cx)),
+            in_row,
+        ),
+        (
+            "workspace.pane_narrower",
+            ids::hv::CMD_WORKSPACE_PANE_NARROWER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Horizontal, -PANE_STEP_PX, cx)),
+            in_row,
+        ),
+        (
+            "workspace.pane_taller",
+            ids::hv::CMD_WORKSPACE_PANE_TALLER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Vertical, PANE_STEP_PX, cx)),
+            in_column,
+        ),
+        (
+            "workspace.pane_shorter",
+            ids::hv::CMD_WORKSPACE_PANE_SHORTER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Vertical, -PANE_STEP_PX, cx)),
+            in_column,
         ),
         // ## demofix-1
         (
