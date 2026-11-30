@@ -266,19 +266,19 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
         (
             "workspace.move_tab_to_next_pane",
             ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_NEXT_PANE.id,
-            on_workspace(|ws, _, cx| ws.move_tab_to_next_pane(cx)),
+            on_workspace(|ws, window, cx| ws.move_tab_to_next_pane(window, cx)),
             has_other_pane,
         ),
         (
             "workspace.move_tab_to_split_right",
             ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_SPLIT_RIGHT.id,
-            on_workspace(|ws, _, cx| ws.move_tab_to_split(Axis::Horizontal, cx)),
+            on_workspace(|ws, window, cx| ws.move_tab_to_split(Axis::Horizontal, window, cx)),
             can_move_tab_right_split,
         ),
         (
             "workspace.move_tab_to_split_down",
             ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_SPLIT_DOWN.id,
-            on_workspace(|ws, _, cx| ws.move_tab_to_split(Axis::Vertical, cx)),
+            on_workspace(|ws, window, cx| ws.move_tab_to_split(Axis::Vertical, window, cx)),
             can_move_tab_down_split,
         ),
         (
@@ -354,7 +354,7 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
         (
             "app.show_menu",
             ids::hv::CMD_APP_SHOW_MENU.id,
-            Rc::new(show_menu),
+            Rc::new(show_in_window_menu),
             has_in_window_menu,
         ),
         (
@@ -547,7 +547,11 @@ pub fn in_window_menu_items(
     Some(items)
 }
 
-fn show_menu(window: &mut Window, cx: &mut App) {
+// ## m4b-tabdrag-1 fix round 2 (m4): public, so the tests and shots open the menu exactly as
+// `app.show_menu` does (macOS registers no such command: it has the menu bar).
+/// `app.show_menu`: the in-window app menu, under the title bar at its right end, as wide as
+/// its widest row.
+pub fn show_in_window_menu(window: &mut Window, cx: &mut App) {
     let Some(ws) = window.root::<Workspace>().flatten() else {
         return;
     };

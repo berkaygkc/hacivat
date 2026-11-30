@@ -1265,6 +1265,74 @@ fn a_tab_dropped_in_the_focused_pane_takes_the_keyboard_focus(cx: &mut TestAppCo
     stop_core_runtime_test(cx);
 }
 
+// ## m4b-tabdrag-1 fix round 2 (I-B)
+/// The keyboard follows a moved tab only right after the move, and only while the focus is
+/// where it was: a modal prompt that opens at once keeps the focus, and the moved tab clicked
+/// later never pulls it to its editor.
+#[gpui::test]
+fn a_moved_tab_takes_no_focus_from_a_prompt_or_later(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
+    connect_and_wait(vcx, "orders-dev");
+    let first = wait_active_console(vcx);
+    activate(vcx);
+    assert!(run(vcx, "workspace.new_console_tab"));
+    wait_until(vcx, "the second console", |vcx| {
+        active_console(vcx).is_some_and(|c| c != first)
+    });
+    let second = active_console(vcx).expect("console");
+    let tab = tab_of_console(vcx, first);
+    let last = vcx
+        .debug_bounds(Box::leak(
+            format!("tab-{}", tab_of_console(vcx, second).0).into_boxed_str(),
+        ))
+        .expect("the second tab");
+    let to = point(last.right() + px(30.0), last.center().y);
+    let from = vcx
+        .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+        .expect("the tab")
+        .center();
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        point(from.x, from.y + px(8.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    // The drop, and a prompt opening in the same turn.
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    open_dialog_ids(
+        vcx,
+        hacivat_l10n::ids::hv::CAPSULE_NO_CONNECTION.id,
+        hacivat_l10n::ids::hv::EXPLORER_EMPTY.id,
+    );
+    for _ in 0..3 {
+        in_window(vcx, |window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+    assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    let first_editor = editor_of(vcx, first);
+    assert!(
+        !editor_focused(vcx, &first_editor),
+        "the prompt keeps the focus"
+    );
+    assert_eq!(layer_ids(vcx), ["dialog"]);
+    // The prompt goes; a click on the moved tab later pulls nothing to its editor.
+    press_key(vcx, "escape");
+    let moved = vcx
+        .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+        .expect("the moved tab")
+        .center();
+    vcx.simulate_click(moved, Modifiers::none());
+    for _ in 0..3 {
+        in_window(vcx, |window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+    assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    assert!(!editor_focused(vcx, &first_editor), "no late focus jump");
+    stop_core_runtime_test(cx);
+}
+
 /// I3: a console moved into another pane by the centre of its body, its own pane closing
 /// (its last tab), keeps its editor and session and takes the keyboard focus there.
 #[gpui::test]

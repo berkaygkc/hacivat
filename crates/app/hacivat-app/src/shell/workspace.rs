@@ -56,7 +56,8 @@ use crate::shell::layers::{DIALOG_CONTEXT, Layer, Layers, MENU_CONTEXT};
 use crate::shell::persist::LatestWriter;
 use crate::shell::tab_content::{DdlObjectId, TabContentRegistry, TabKind};
 // ## m4b-tabdrag-1
-use crate::shell::tab_drag::{self, DropTarget, PreviewGeometry, TabDrag};
+// ## m4b-tabdrag-1 fix round 2 (m3): one `within` helper (also demofix-5's N-1, N-3).
+use crate::shell::tab_drag::{self, DropTarget, PreviewGeometry, TabDrag, within};
 use crate::shell::tabs::{CONSOLE_CONTEXT, context_of, title_of};
 use crate::shell::tiles::TileBounds;
 use crate::shell::tiles::{self, Seam, TileLayout};
@@ -216,7 +217,10 @@ pub struct Workspace {
     drop_fade: Option<tab_drag::Preview>,
     // ## m4b-tabdrag-1 fix round 1 (I3): a tab just moved; the keyboard focus goes to its
     // content once a frame has drawn it (its pane's focus home).
-    focus_moved: Option<TabId>,
+    // ## m4b-tabdrag-1 fix round 2 (I-B): with the focus when it moved; taken by the next
+    // render (`focus_frame` for that frame), applied or not.
+    focus_moved: Option<(TabId, Option<FocusHandle>)>,
+    focus_frame: Option<(TabId, Option<FocusHandle>)>,
     state_path: Option<PathBuf>,
     /// Writes `workspace.json`; a pending state is flushed on quit and when the view goes.
     saver: LatestWriter<(PathBuf, serde_json::Value)>,
@@ -318,6 +322,7 @@ impl Workspace {
             strips: HashMap::new(),
             drop_fade: None,
             focus_moved: None,
+            focus_frame: None,
             state_path,
             saver: LatestWriter::new(write_state),
             save_task: None,
@@ -876,6 +881,9 @@ impl Workspace {
             return;
         };
         let keep = if drag.live {
+            // ## m4b-tabdrag-1 fix round 2 (I-A): the plan is laid out again once a frame
+            // measured the new layout (`drag_watch`).
+            drag.basis.clear();
             drag.sync(&self.panes)
         } else {
             match self.panes.find_tab(drag.tab) {
@@ -904,10 +912,29 @@ impl Workspace {
         });
     }
 
-    // ## m4b-tabdrag-1 fix round 1 (I1)
-    /// The editor tile (window coordinates) this window would draw for `panes`: the saved
-    /// tiles with the panes' room ([`keep_pane_room`]), as `effective_tiles` draws them.
+    // ## m4b-tabdrag-1 fix round 1 (I1); fix round 2 (m6)
+    /// The editor tile (window coordinates) this window would draw for `panes`: the tile the
+    /// last frame measured, moved and resized by what `panes` changes in the tiles (the
+    /// explorer giving way, the tile growing for stacked panes, [`keep_pane_room`]).
     fn editor_area(&self, panes: &PaneTree, window: &Window, cx: &App) -> Bounds<Pixels> {
+        let then = self.derived_editor_area(panes, window, cx);
+        let Some(tile) = self.tile_bounds.get() else {
+            return then;
+        };
+        let now = self.derived_editor_area(&self.panes, window, cx);
+        let dx = then.origin.x - now.origin.x;
+        Bounds {
+            origin: point(tile.origin.x + dx, tile.origin.y),
+            size: size(
+                tile.size.width - dx,
+                tile.size.height + (then.size.height - now.size.height),
+            ),
+        }
+    }
+
+    /// The editor tile for `panes` as the tiles derive it (the window's inset, the title bar,
+    /// the explorer's width), before a frame measured it.
+    fn derived_editor_area(&self, panes: &PaneTree, window: &Window, cx: &App) -> Bounds<Pixels> {
         let t = Theme::get(cx).tokens;
         let (inset, content) = content_size(window);
         let mut l = self.tiles;
@@ -944,7 +971,10 @@ impl Workspace {
         let mut tree = self.panes.clone();
         let new = match target {
             DropTarget::Center { pane } => {
-                if !tree.move_tab(tab, pane, usize::MAX) {
+                // ## m4b-tabdrag-1 fix round 2 (I-A): the tab's own pane is no centre target.
+                if tree.find_tab(tab).is_none_or(|(from, _)| from == pane)
+                    || !tree.move_tab(tab, pane, usize::MAX)
+                {
                     return None;
                 }
                 None
@@ -985,6 +1015,7 @@ impl Workspace {
                         allowed,
                     },
                     PreviewGeometry {
+                        area,
                         new,
                         kept: Some(kept),
                     },
@@ -993,6 +1024,7 @@ impl Workspace {
             _ => Some((
                 target,
                 PreviewGeometry {
+                    area,
                     new: rect(target.pane())?,
                     kept: None,
                 },
@@ -1004,13 +1036,22 @@ impl Workspace {
 
     /// The button was released: a tab drag drops its tab on its target (none, or a refused
     /// edge: it stays put); every drag ends.
-    fn release_drags(&mut self, cx: &mut Context<Self>) {
-        let drop = self.live_tab_drag().and_then(|drag| {
-            let at = drag.preview.map(|p| p.geometry.new);
-            Some((drag.tab, drag.target?, at))
-        });
-        if let Some((tab, target, at)) = drop {
-            self.drop_tab(tab, target, at, cx);
+    /// ## m4b-tabdrag-1 fix round 2 (I-A): a centre or an edge is planned again on the layout
+    /// as it is now (never a stale refusal).
+    fn release_drags(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let drop = self
+            .live_tab_drag()
+            .and_then(|drag| Some((drag.tab, drag.target?)));
+        if let Some((tab, target)) = drop {
+            let plan = match target {
+                DropTarget::Strip { .. } => Some((target, None)),
+                _ => self
+                    .drop_plan(tab, target, window, cx)
+                    .map(|(target, g)| (target, Some(g.new))),
+            };
+            if let Some((target, at)) = plan {
+                self.drop_tab(tab, target, at, window, cx);
+            }
         }
         self.end_drags(cx);
     }
@@ -1024,6 +1065,7 @@ impl Workspace {
         tab: TabId,
         target: DropTarget,
         at: Option<Bounds<Pixels>>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let moved = match target {
@@ -1040,7 +1082,7 @@ impl Workspace {
             return;
         }
         // ## m4b-tabdrag-1 fix round 1 (I3): the keyboard follows the moved tab.
-        self.focus_moved = Some(tab);
+        self.focus_moved = Some((tab, window.focused(cx)));
         // ## m4b-tabdrag-1 fix round 1 (M2): the split commands measure the focused pane as
         // the drop lays it out, until a frame does.
         if let Some(at) = at
@@ -1122,6 +1164,8 @@ impl Workspace {
         // applied (its preview, and an edge's 120 px refusal).
         let plan = target.and_then(|t| self.drop_plan(drag.tab, t, window, cx));
         let target = plan.map_or(target, |(t, _)| Some(t));
+        // ## m4b-tabdrag-1 fix round 2 (I-A): the layout this plan was made on.
+        drag.basis = layout_basis(&self.pane_bounds.borrow(), self.tile_bounds.get());
         if let Some(old) = drag.retarget(target, plan.map(|(_, g)| g), tabs) {
             self.drop_fade = Some(old);
             let seq = old.seq;
@@ -1247,6 +1291,7 @@ impl Workspace {
         drag.go_live();
         drag.pointer = at;
         drag.retarget(Some(target), plan.map(|(_, g)| g), tabs);
+        drag.basis = layout_basis(&self.pane_bounds.borrow(), self.tile_bounds.get());
         cx.notify();
         true
     }
@@ -1274,7 +1319,7 @@ impl Workspace {
     /// "Move tab to next pane": the focused pane's active tab joins the next pane in reading
     /// order (the panes in view, as "Focus next pane" goes), appended and active, with the
     /// focus. A pane it leaves empty closes.
-    pub fn move_tab_to_next_pane(&mut self, cx: &mut Context<Self>) {
+    pub fn move_tab_to_next_pane(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else {
             return;
         };
@@ -1292,14 +1337,14 @@ impl Workspace {
         };
         if self.panes.move_tab(tab, next, usize::MAX) {
             // ## m4b-tabdrag-1 fix round 1 (I3)
-            self.focus_moved = Some(tab);
+            self.focus_moved = Some((tab, window.focused(cx)));
             self.layout_changed(cx);
         }
     }
 
     /// "Move tab to new split right / down": the focused pane's active tab into a new split
     /// of that pane, refused at the 120 px floor (a toast says so) and for its only tab.
-    pub fn move_tab_to_split(&mut self, axis: Axis, cx: &mut Context<Self>) {
+    pub fn move_tab_to_split(&mut self, axis: Axis, window: &Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else {
             return;
         };
@@ -1335,7 +1380,7 @@ impl Workspace {
             self.predict(new, w, h, cx);
         }
         // ## m4b-tabdrag-1 fix round 1 (I3)
-        self.focus_moved = Some(tab);
+        self.focus_moved = Some((tab, window.focused(cx)));
         self.layout_changed(cx);
     }
 
@@ -1547,9 +1592,12 @@ impl Workspace {
             layer.restore_focus = window.focused(cx);
         }
         // ## m4b-tabdrag-1 fix round 1 (I2): nothing drops under a modal layer (P47): a drag in
-        // progress is cancelled.
-        if layer.modal && self.drag.is_some() {
-            self.end_drags(cx);
+        // progress is cancelled. Fix round 2 (m1): any layer ends a tab drag (a palette, a
+        // popup menu).
+        match &self.drag {
+            Some(Drag::Tab(_)) => self.end_drags(cx),
+            Some(_) if layer.modal => self.end_drags(cx),
+            _ => {}
         }
         let first_modal = layer.modal && !self.layers.has_modal();
         self.layers.push(layer, subscription);
@@ -1954,14 +2002,27 @@ fn set_seam_size(tiles: &mut TileLayout, seam: Seam, size: f32) {
     }
 }
 
-// ## m4b-demofix-5 fix round 2 (N-1, N-3)
-/// Whether `at` lies whole inside `tile` (half a pixel of rounding allowed).
-fn within(tile: Bounds<Pixels>, at: Bounds<Pixels>) -> bool {
-    let e = px(0.5);
-    at.left() >= tile.left() - e
-        && at.right() <= tile.right() + e
-        && at.top() >= tile.top() - e
-        && at.bottom() <= tile.bottom() + e
+// ## m4b-tabdrag-1 fix round 2 (I-A)
+/// The panes' and the editor tile's bounds as one value, to tell whether the layout moved.
+fn layout_basis(panes: &HashMap<PaneId, Bounds<Pixels>>, tile: Option<Bounds<Pixels>>) -> Vec<f32> {
+    let mut ids: Vec<&PaneId> = panes.keys().collect();
+    ids.sort();
+    let rect = |b: &Bounds<Pixels>| {
+        [
+            f32::from(b.origin.x),
+            f32::from(b.origin.y),
+            f32::from(b.size.width),
+            f32::from(b.size.height),
+        ]
+    };
+    let mut out: Vec<f32> = ids
+        .into_iter()
+        .flat_map(|id| std::iter::once(id.0 as f32).chain(rect(&panes[id])))
+        .collect();
+    if let Some(tile) = tile {
+        out.extend(rect(&tile));
+    }
+    out
 }
 
 // ## m4b-demofix-5 fix round 1 (I-1, I-3)
@@ -2494,7 +2555,7 @@ impl Workspace {
                     }
                 });
                 let on_up = weak.clone();
-                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                     if !phase.capture() || ev.button != MouseButton::Left {
                         return;
                     }
@@ -2503,7 +2564,7 @@ impl Workspace {
                     };
                     // ## m4b-tabdrag-1: a tab drag drops its tab.
                     if ws.read(cx).drag.is_some() {
-                        ws.update(cx, |ws, cx| ws.release_drags(cx));
+                        ws.update(cx, |ws, cx| ws.release_drags(window, cx));
                     }
                 });
             },
@@ -2557,6 +2618,46 @@ impl Workspace {
         self.layout_changed(cx);
     }
 
+    // ## m4b-tabdrag-1 fix round 2 (I-A)
+    /// While a tab is dragged: after the panes are laid out, a layout that moved since the
+    /// drag's plan (a window resize, the explorer toggled, a pane closed) has the drag hit
+    /// tested and planned again at the pointer, so its preview and its refusal are never stale.
+    fn drag_watch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let drag = self.live_tab_drag()?;
+        let basis = drag.basis.clone();
+        let (panes, tile) = (self.pane_bounds.clone(), self.tile_bounds.clone());
+        let weak = cx.entity().downgrade();
+        Some(
+            canvas(
+                move |_, window, cx| {
+                    if layout_basis(&panes.borrow(), tile.get()) == basis {
+                        return;
+                    }
+                    let handle = window.window_handle();
+                    let weak = weak.clone();
+                    cx.spawn(async move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ = weak.update(cx, |ws, cx| ws.replan_tab_drag(window, cx));
+                        });
+                    })
+                    .detach();
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+            .into_any_element(),
+        )
+    }
+
+    /// The drag's hit test and plan again, at the pointer where it is.
+    fn replan_tab_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(at) = self.live_tab_drag().map(|d| d.pointer) else {
+            return;
+        };
+        self.tab_drag_move(at, window, cx);
+    }
+
     // ## m4b-tabdrag-1 (R-TD-4; fix round 1, I1)
     /// The skeleton previews of a tab drag, at the panes the drop would lay out (relative to
     /// the root, which sits inside the Linux client inset): the current one fading in, the one
@@ -2579,6 +2680,7 @@ impl Workspace {
         .flatten()
         .map(|(p, fading)| {
             let geometry = PreviewGeometry {
+                area: root(p.geometry.area),
                 new: root(p.geometry.new),
                 kept: p.geometry.kept.map(root),
             };
@@ -3088,31 +3190,26 @@ impl Workspace {
         // ## m4b-tabdrag-1 fix round 1 (I3): a tab just moved here, active in the focused pane:
         // once this frame recorded its content's focus home, the keyboard goes there (a click on
         // a tab leaves it on the workspace).
-        let moved_here = focused
-            && self.focus_moved.is_some()
-            && self.focus_moved == pane.tabs.get(pane.active).copied();
-        let focus_moved = moved_here.then(|| {
+        // ## m4b-tabdrag-1 fix round 2 (I-B): only in the frame right after the move (the render
+        // took it), and only while the focus is still where it was at the move.
+        let moved = self
+            .focus_frame
+            .clone()
+            .filter(|(tab, _)| focused && pane.tabs.get(pane.active) == Some(tab));
+        let focus_moved = moved.map(|(_, before)| {
             let slot = self.pane_home.clone();
-            let weak = cx.entity().downgrade();
             canvas(
                 move |_, window, cx| {
                     let handle = window.window_handle();
-                    let (slot, weak) = (slot.clone(), weak.clone());
+                    let (slot, before) = (slot.clone(), before.clone());
                     cx.spawn(async move |cx| {
                         let _ = handle.update(cx, |_, window, cx| {
-                            let Some(ws) = weak.upgrade() else {
-                                return;
-                            };
-                            if ws.read(cx).focus_moved.is_none() {
+                            if window.focused(cx) != before {
                                 return;
                             }
                             if let Some(primary) = slot.primary() {
                                 window.focus(&primary, cx);
                             }
-                            ws.update(cx, |ws, cx| {
-                                ws.focus_moved = None;
-                                cx.notify();
-                            });
                         });
                     })
                     .detach();
@@ -3309,7 +3406,12 @@ impl Render for Workspace {
             }
         };
         let title_bar = self.title_bar(&theme, window, cx);
+        // ## m4b-tabdrag-1 fix round 2 (I-B): a moved tab's focus is this frame's to give (not
+        // under a layer), then gone.
+        let moved = self.focus_moved.take();
+        self.focus_frame = moved.filter(|_| self.layers.is_empty());
         let tiles = self.tiles_row(&theme, window, cx);
+        self.focus_frame = None;
         let status_bar = self.status_bar(&theme, cx);
         let root = div()
             .id("workspace")
@@ -3330,15 +3432,16 @@ impl Render for Workspace {
             .child(title_bar)
             .child(tiles)
             .child(status_bar)
-            .children(self.layers.elements(&theme))
-            // ## m4b-tabdrag-1 (R-TD-4; fix round 1, I1): what a drop would do, over the
-            // whole window (the drop may move every pane), then the chip at the pointer.
+            // ## m4b-tabdrag-1 (R-TD-4; fix round 1, I1; fix round 2, m1): what a drop would
+            // do, over the whole window (the drop may move every pane), below the layers; the
+            // chip at the pointer; and the watch that plans again when the layout moved.
             .children(self.drop_previews(window, &theme, cx))
-            // ## m4b-tabdrag-1: the dragged tab's chip follows the pointer.
             .children(self.live_tab_drag().map(|d| {
                 let (title, source) = self.tab_label(d.tab, cx);
                 tab_drag::chip(d.pointer, title, source, &theme)
             }))
+            .children(self.drag_watch(cx))
+            .children(self.layers.elements(&theme))
             .child(
                 ToastStack::new()
                     .above(t.spacing.statusbar_height)

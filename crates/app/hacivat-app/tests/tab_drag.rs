@@ -788,3 +788,255 @@ fn a_click_on_the_active_tab_saves_nothing(cx: &mut TestAppContext) {
         "a click that changed nothing wrote the layout"
     );
 }
+
+// ## m4b-tabdrag-1 fix round 2 -----------------------------------------------------------------
+
+/// A few frames, the clock moved past the preview's fade: a drag planned again after a layout
+/// change (`drag_watch` runs after a frame) is drawn.
+fn settle_frames(vcx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        vcx.executor().advance_clock(Duration::from_millis(200));
+        in_window(vcx, |window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+}
+
+/// I-A: the explorer toggled by key mid-drag moves the panes: the drag is hit tested and
+/// planned again at the pointer on the new layout (the preview follows), and a release without
+/// moving drops where the preview shows.
+#[gpui::test]
+fn the_explorer_toggled_mid_drag_replans_the_drop(cx: &mut TestAppContext) {
+    let vcx = two_panes(cx);
+    let from = tab_at(vcx, 2).center();
+    let centre = in_body(vcx, 0, 0.5, 0.5);
+    press_and_move(vcx, from, &[by(from, -8.0, 0.0), centre]);
+    assert_eq!(target(vcx), Some(DropTarget::Center { pane: PaneId(0) }));
+    assert!(run(vcx, "workspace.toggle_explorer"));
+    settle_frames(vcx);
+    assert!(dragging(vcx));
+    // The panes moved left under the pointer, now over pane 0's right edge: planned again
+    // there, the preview drawn for it.
+    assert_eq!(
+        target(vcx),
+        Some(DropTarget::Edge {
+            pane: PaneId(0),
+            edge: DropEdge::Right,
+            allowed: true
+        })
+    );
+    assert!(shown(vcx, "tab-drop-new"));
+    drop_matches_preview(vcx, 2, centre, "after the explorer toggled");
+}
+
+/// I-A, R-DF-4: a window resized mid-drag so that the held edge no longer has room refuses it:
+/// the preview turns refused, and a release without moving drops nothing.
+#[gpui::test]
+fn a_resize_mid_drag_refuses_an_edge_that_lost_its_room(cx: &mut TestAppContext) {
+    let vcx = two_panes(cx);
+    let from = tab_at(vcx, 2).center();
+    let left = in_body(vcx, 0, 0.05, 0.5);
+    press_and_move(vcx, from, &[by(from, -8.0, 0.0), left]);
+    assert_eq!(
+        target(vcx),
+        Some(DropTarget::Edge {
+            pane: PaneId(0),
+            edge: DropEdge::Left,
+            allowed: true
+        })
+    );
+    let before = layout(vcx).0;
+    vcx.simulate_resize(gpui::size(px(700.0), px(900.0)));
+    settle_frames(vcx);
+    assert!(
+        f32::from(pane_at(vcx, 0).size.width) < 242.0,
+        "{:?}",
+        pane_at(vcx, 0)
+    );
+    assert_eq!(
+        target(vcx),
+        Some(DropTarget::Edge {
+            pane: PaneId(0),
+            edge: DropEdge::Left,
+            allowed: false
+        }),
+        "planned again on the narrower pane"
+    );
+    assert!(shown(vcx, "tab-drop-refused"));
+    release(vcx, left);
+    let after = layout(vcx).0;
+    assert_eq!(
+        (after.root, after.panes),
+        (before.root, before.panes),
+        "a refused drop changes nothing"
+    );
+}
+
+/// m1: any layer opening ends a tab drag (the palette here, not only a modal prompt).
+#[gpui::test]
+fn the_palette_opening_ends_a_tab_drag(cx: &mut TestAppContext) {
+    let vcx = shell_with_tabs(cx, 3);
+    let from = tab_at(vcx, 0).center();
+    let past = by(tab_at(vcx, 2).center(), 10.0, 0.0);
+    press_and_move(vcx, from, &[by(from, 8.0, 0.0), past]);
+    assert!(dragging(vcx));
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    assert!(!dragging(vcx));
+    assert_no_drag_drawn(vcx, "under the palette");
+    release(vcx, past);
+    assert_eq!(tabs_in(vcx, 0), [0, 1, 2]);
+}
+
+/// m5: the preview is the drop's layout for a vertical drop whose source pane closes in a
+/// stacked layout (the target takes the whole tile's height before it splits).
+#[gpui::test]
+fn a_stacked_drop_closing_its_source_matches_its_preview(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    // pane 0 [Console 1] over pane 1 [Console 2].
+    assert!(run(vcx, "workspace.split_down"));
+    vcx.run_until_parked();
+    let tile = drawn(vcx, "editor-tile");
+    let from = tab_at(vcx, 1).center();
+    let bottom = in_body(vcx, 0, 0.5, 0.92);
+    press_and_move(vcx, from, &[by(from, 8.0, 0.0), bottom]);
+    assert_eq!(
+        target(vcx),
+        Some(DropTarget::Edge {
+            pane: PaneId(0),
+            edge: DropEdge::Bottom,
+            allowed: true
+        })
+    );
+    let kept = drawn(vcx, "tab-drop-kept");
+    assert!(
+        (f32::from(kept.top()) - f32::from(tile.top())).abs() <= 1.0,
+        "pane 0 keeps the tile's top half once pane 1 closes: {kept:?} {tile:?}"
+    );
+    drop_matches_preview(vcx, 1, bottom, "stacked, source closing");
+    assert_eq!(layout(vcx).0.panes.len(), 2);
+}
+
+/// m5: in a window too small for every pane at 120 px (the tile clips the panes past its
+/// edge) the preview is still the drop's layout, clipped to the tile as the panes are.
+#[gpui::test]
+fn a_drop_in_a_window_too_small_for_its_panes_matches_its_preview(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    for _ in 0..3 {
+        assert!(run(vcx, "workspace.split_right"));
+    }
+    vcx.simulate_resize(gpui::size(px(560.0), px(700.0)));
+    settle_frames(vcx);
+    let tile = drawn(vcx, "editor-tile");
+    assert!(
+        pane_at(vcx, 3).right() > tile.right(),
+        "the last pane is clipped: {:?} {tile:?}",
+        pane_at(vcx, 3)
+    );
+    // Pane 1's only tab into the centre of pane 0 (both in view): pane 1 closes.
+    let from = tab_at(vcx, 1).center();
+    let centre = in_body(vcx, 0, 0.5, 0.5);
+    press_and_move(vcx, from, &[by(from, 0.0, 8.0), centre]);
+    assert_eq!(target(vcx), Some(DropTarget::Center { pane: PaneId(0) }));
+    drop_matches_preview(vcx, 1, centre, "a tile too small for the panes");
+}
+
+/// The drift guard: the view lays every pane out exactly as `PaneTree::layout_rects` computes
+/// it in the measured editor tile (the drop preview depends on it), for nested splits both
+/// ways, ratios at both ends and the middle, the explorer shown and hidden, a roomy window and
+/// one too small for the panes.
+#[gpui::test]
+fn the_view_lays_panes_out_as_layout_rects(cx: &mut TestAppContext) {
+    use hacivat_ui::panes::PaneTree;
+    // 0 | 1; 0 over 1; 0 | (1 over 2); (0 | 1) over (2 | 3).
+    let trees: Vec<fn() -> PaneTree> = vec![
+        || {
+            let mut t = PaneTree::new(TabId(0));
+            t.split(PaneId(0), Axis::Horizontal, TabId(1));
+            t
+        },
+        || {
+            let mut t = PaneTree::new(TabId(0));
+            t.split(PaneId(0), Axis::Vertical, TabId(1));
+            t
+        },
+        || {
+            let mut t = PaneTree::new(TabId(0));
+            let r = t.split(PaneId(0), Axis::Horizontal, TabId(1));
+            t.split(r, Axis::Vertical, TabId(2));
+            t
+        },
+        || {
+            let mut t = PaneTree::new(TabId(0));
+            let b = t.split(PaneId(0), Axis::Vertical, TabId(2));
+            t.split(PaneId(0), Axis::Horizontal, TabId(1));
+            t.split(b, Axis::Horizontal, TabId(3));
+            t
+        },
+    ];
+    let mut checked = 0;
+    for (n, tree) in trees.iter().enumerate() {
+        for ratio in [0.1, 0.5, 0.9] {
+            for explorer in [true, false] {
+                for window in [(1440.0, 900.0), (520.0, 420.0)] {
+                    let mut panes = tree();
+                    let mut paths = vec![vec![]];
+                    while let Some(path) = paths.pop() {
+                        if let Some(hacivat_ui::panes::PaneNode::Split { .. }) =
+                            panes.node_at(&path)
+                        {
+                            panes.set_ratio(&path, ratio);
+                            paths.push([path.clone(), vec![false]].concat());
+                            paths.push([path, vec![true]].concat());
+                        }
+                    }
+                    let tabs: Vec<_> = panes
+                        .panes
+                        .values()
+                        .flat_map(|p| p.tabs.iter())
+                        .map(|t| serde_json::json!({"id": t.0, "kind": "console", "n": t.0 + 1}))
+                        .collect();
+                    let tiles = hacivat_app::shell::TileLayout {
+                        explorer_visible: explorer,
+                        ..Default::default()
+                    };
+                    let root = temp_root();
+                    let paths = hacivat_settings::LocalPaths::under(&root);
+                    paths.ensure_dirs().expect("test dirs");
+                    hacivat_settings::workspace_state::save(
+                        &paths.workspace_json(),
+                        hacivat_app::shell::workspace::WORKSPACE_STATE_VERSION,
+                        &serde_json::json!({
+                            "tiles": serde_json::to_value(tiles).unwrap(),
+                            "panes": serde_json::to_value(&panes).unwrap(),
+                            "tabs": tabs,
+                        }),
+                    )
+                    .expect("workspace.json");
+                    let vcx = shell_at(cx, &root, "en");
+                    vcx.simulate_resize(gpui::size(px(window.0), px(window.1)));
+                    settle_frames(vcx);
+                    let what = format!("tree {n}, ratio {ratio}, explorer {explorer}, {window:?}");
+                    let (tree_now, _) = layout(vcx);
+                    assert_eq!(tree_now.panes.len(), panes.panes.len(), "{what}: restored");
+                    let tile = drawn(vcx, "editor-tile");
+                    let rects = tree_now
+                        .layout_rects(f32::from(tile.size.width), f32::from(tile.size.height));
+                    for (pane, (x, y, w, h)) in rects {
+                        let want = Bounds {
+                            origin: point(tile.origin.x + px(x), tile.origin.y + px(y)),
+                            size: gpui::size(px(w), px(h)),
+                        };
+                        assert_same(
+                            want,
+                            pane_at(vcx, pane.0),
+                            &format!("{what}: pane {}", pane.0),
+                        );
+                        checked += 1;
+                    }
+                    close_all_windows(vcx);
+                }
+            }
+        }
+    }
+    assert!(checked >= 4 * 3 * 2 * 2 * 2, "{checked}");
+}

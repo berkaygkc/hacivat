@@ -77,6 +77,10 @@ pub(crate) struct TabDrag {
     pub seq: u64,
     /// The preview over a pane now (a centre or an edge).
     pub preview: Option<Preview>,
+    // ## m4b-tabdrag-1 fix round 2 (I-A)
+    /// The layout (panes and editor tile, as measured) the target and its plan were made on;
+    /// empty: to be made again.
+    pub basis: Vec<f32>,
 }
 
 // ## m4b-tabdrag-1 fix round 1 (I1)
@@ -84,6 +88,8 @@ pub(crate) struct TabDrag {
 /// pane tree with the drop applied, in the editor tile the window would draw for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreviewGeometry {
+    /// The editor tile after the drop (the preview is clipped to it, as the panes are).
+    pub area: Bounds<Pixels>,
     /// An edge's new pane, or the centre's target pane.
     pub new: Bounds<Pixels>,
     /// An edge's target pane, beside the new one.
@@ -119,6 +125,7 @@ impl TabDrag {
             closing: None,
             seq: 0,
             preview: None,
+            basis: Vec::new(),
         }
     }
 
@@ -221,9 +228,12 @@ impl TabDrag {
         };
         let moved = (from, at) != (self.from, self.from_index);
         (self.from, self.from_index) = (from, at);
-        let gone = self
-            .target
-            .is_some_and(|t| !panes.panes.contains_key(&t.pane()));
+        // ## m4b-tabdrag-1 fix round 2 (I-A): a centre target that became the tab's own pane is
+        // no target any more.
+        let gone = self.target.is_some_and(|t| {
+            !panes.panes.contains_key(&t.pane())
+                || matches!(t, DropTarget::Center { pane } if pane == from)
+        });
         if moved || gone {
             let target = if gone { None } else { self.target };
             let geometry = self.preview.map(|p| p.geometry);
@@ -365,19 +375,24 @@ pub(crate) fn preview(
     } else {
         PREVIEW_SELECTOR
     };
+    // ## m4b-tabdrag-1 fix round 2 (m2): clipped to the editor tile after the drop, as the
+    // panes are; the rectangles are placed inside it.
+    let area = geometry.area;
     let place = |d: Div, at: Bounds<Pixels>| {
         d.absolute()
-            .left(at.origin.x)
-            .top(at.origin.y)
+            .left(at.origin.x - area.origin.x)
+            .top(at.origin.y - area.origin.y)
             .w(at.size.width)
             .h(at.size.height)
     };
     let mut root = div()
         .debug_selector(move || selector.to_string())
         .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        .left(area.origin.x)
+        .top(area.origin.y)
+        .w(area.size.width)
+        .h(area.size.height)
+        .overflow_hidden();
     // ## m4b-tabdrag-1 fix round 1 (M4): an edge, else the centre (a strip has no preview).
     if let DropTarget::Edge { allowed, .. } = target {
         if let Some(kept) = geometry.kept {

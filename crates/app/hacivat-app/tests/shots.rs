@@ -122,9 +122,7 @@ use hacivat_app::connections::{
 use hacivat_app::l10n_global::text_fn_id;
 // ## m3b-t21-confirm, ## m3b-t24-exec-ui; ## m3b-t29-shots: their fixtures open from
 // `shots/m3b.rs`.
-use hacivat_app::menus;
 use hacivat_app::shell::DemoCapsule;
-use hacivat_app::shell::Workspace;
 use hacivat_app::{AppState, Startup, start};
 use hacivat_driver::DriverRegistry;
 use hacivat_driver::fake::FakeDriver;
@@ -1060,19 +1058,8 @@ fn open_app_menu(window: &mut Window, cx: &mut App) {
         assert!(ActionRegistry::run("app.show_menu", window, cx));
         return;
     }
-    let ws = window
-        .root::<Workspace>()
-        .flatten()
-        .expect("the root view is the workspace");
-    let items = menus::popup_items(&menus::menu_model(cx.global::<ActionRegistry>()), cx);
-    let anchor = menus::in_window_menu_anchor(&items, window, cx);
-    // ## m4b-tabdrag-1 fix round 1 (named exception): as `app.show_menu` opens it.
-    let width = menus::in_window_menu_width(&items, window, cx);
-    let menu = ws.update(cx, |ws, cx| ws.open_popup_menu(anchor, items, window, cx));
-    menu.update(cx, |m, _| {
-        m.label(text_fn_id("hui-menu-app"));
-        m.set_min_width(width);
-    });
+    // ## m4b-tabdrag-1 fix round 2 (named exception, m4): `app.show_menu`'s own body.
+    hacivat_app::commands::registry::show_in_window_menu(window, cx);
 }
 
 /// One frame to render.
