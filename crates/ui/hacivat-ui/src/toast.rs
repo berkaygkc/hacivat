@@ -16,10 +16,13 @@
 //! Tab order; once the focus is in a toast, its buttons are Tab stops (Tab moves from an action
 //! to the next and to the ✕, then on out of the toast). ## m4-t33d (R-T33-1)
 //!
-//! ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1): the stack grows upward from its bottom
-//! edge, so while a toast holds the focus nothing changes under it: a new toast (an urgent one
-//! too: it is never held) is drawn above the focused one, and one under it whose time ran out
-//! or that its host dismissed stays until the focus leaves the toasts.
+//! ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1; fix round 2, I-A, I-B, M1): the stack grows
+//! upward from its bottom edge and its toasts keep their right edges, so while a toast holds the
+//! focus nothing changes under it: a new toast (an urgent one too: it is never held) is drawn
+//! above the focused one, and one under it whose time ran out stays until the focus leaves the
+//! toasts. A toast its host dismisses goes at once, even from under the focused one (it is no
+//! longer true, and its buttons must not act). The stack is never taller than the window's room:
+//! it leaves out transient toasts first, then notices, never an urgent toast or the focused one.
 //!
 //! [`ToastQueue`] is the model (a `Global`); [`ToastStack`] draws it and is placed by the host
 //! (Task 13's `Layers`). Debug selectors: `toast-<id>`, `toast-bullet-<id>-<i>`, the action
@@ -55,6 +58,16 @@ const WIDTH_PX: f32 = 320.0;
 const WIDE_WIDTH_PX: f32 = 380.0;
 /// The square bullet of a list line (NOTES: 3 px, `text-2`).
 const BULLET_PX: f32 = 3.0;
+// ## m4b-demofix-7 fix round 2 (M1)
+/// A toast's height before it was first drawn (one line and its padding), for the room check.
+const UNDRAWN_TOAST_PX: f32 = 48.0;
+
+// ## m4b-demofix-7 fix round 2 (M1)
+/// The height each visible toast was last drawn at (the stack's room check reads it).
+#[derive(Default)]
+struct ToastHeights(std::collections::HashMap<u64, f32>);
+
+impl Global for ToastHeights {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -209,10 +222,10 @@ pub struct ToastQueue {
     // ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1)
     /// The visible toast that holds the focus, as the stack last drew it. While one does, the
     /// toasts under it stay put: a new toast is drawn above it (the stack grows upward, so
-    /// nothing under it moves), and one under it whose time ran out, or that its host dismissed,
-    /// stays until the focus leaves (its going would drop the focused toast down).
+    /// nothing under it moves), and one under it whose time ran out stays until the focus
+    /// leaves (its going would drop the focused toast down).
     focused: Option<u64>,
-    /// The toasts under the focused one that went (time, host) while it held the focus.
+    /// The toasts under the focused one whose time ran out while it held the focus.
     expired: Vec<u64>,
 }
 
@@ -311,10 +324,20 @@ impl ToastQueue {
             < max
     }
 
-    /// Removes a toast (its TTL ran out, its host replaced it, or one of its actions ran) and
-    /// promotes the waiting toasts that now have room. ## m4b-demofix-7 (R-DF-8; fix round 1,
-    /// M5): a toast drawn under the one that holds the focus stays until the focus leaves.
+    /// Removes a toast (its host replaced or withdrew it, or one of its actions ran) at once,
+    /// and promotes the waiting toasts that now have room. ## m4b-demofix-7 fix round 2 (I-A,
+    /// controller ruling): even from under the toast that holds the focus: a host's dismissal
+    /// says the toast is no longer true (an idle transaction that ended, an alert replaced),
+    /// and its buttons must not stay live; truth beats stillness (DESIGN.md, the Still Focus
+    /// Rule's exception). Only a toast whose time ran out is held ([`Self::expire`]).
     pub fn dismiss(cx: &mut App, id: u64) {
+        Self::remove(cx, id);
+    }
+
+    // ## m4b-demofix-7 (F23, R-DF-8; fix round 2, I-A)
+    /// `id`'s time ran out: it goes, unless it is drawn under the toast that holds the focus
+    /// (its going would drop the focused toast down); then it goes when the focus leaves.
+    fn expire(cx: &mut App, id: u64) {
         let hold = cx.try_global::<ToastQueue>().is_some_and(|q| {
             let at = q.visible.iter().position(|e| e.id == id);
             matches!((q.focused_at(), at), (Some(f), Some(i)) if i > f)
@@ -439,8 +462,8 @@ impl ToastQueue {
     fn start_timer(cx: &mut App, id: u64, ttl: Duration) {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(ttl).await;
-            // ## m4b-demofix-7 (F23, R-DF-8): never from under a focused toast (`dismiss`).
-            cx.update(|cx| Self::dismiss(cx, id));
+            // ## m4b-demofix-7 (F23, R-DF-8): never from under a focused toast (`expire`).
+            cx.update(|cx| Self::expire(cx, id));
         })
         .detach();
     }
@@ -498,6 +521,8 @@ struct Shown {
     id: u64,
     kind: ToastKind,
     sticky: bool,
+    // ## m4b-demofix-7 fix round 2 (M1)
+    urgent: bool,
     wide: bool,
     title: Option<SharedString>,
     data: Option<SharedString>,
@@ -529,6 +554,7 @@ impl IntoElement for ToastStack {
                             id: e.id,
                             kind: e.toast.kind,
                             sticky: e.toast.sticky,
+                            urgent: e.toast.sticky && e.toast.urgent,
                             wide: e.toast.wide,
                             title: e.toast.title.as_ref().map(|f| f(cx)),
                             data: e.toast.data.clone(),
@@ -560,6 +586,41 @@ impl IntoElement for ToastStack {
             {
                 cx.defer(move |cx| ToastQueue::note_focus(cx, focused));
             }
+            // ## m4b-demofix-7 fix round 2 (M1): never taller than the room between the title
+            // bar and the status bar. What does not fit is left out of this frame (it stays in
+            // the queue, its time running): transient toasts first, then notices, oldest
+            // first; never an urgent toast or the one that holds the focus.
+            let gap = t.spacing.md;
+            let room = f32::from(window.viewport_size().height)
+                - self.status_bar_px
+                - 2.0 * EDGE_PX
+                - t.spacing.titlebar_height;
+            let heights: std::collections::HashMap<u64, f32> = cx
+                .try_global::<ToastHeights>()
+                .map(|h| h.0.clone())
+                .unwrap_or_default();
+            let height_of = |id: u64| heights.get(&id).copied().unwrap_or(UNDRAWN_TOAST_PX);
+            let total = |shown: &[Shown]| {
+                shown.iter().map(|e| height_of(e.id)).sum::<f32>()
+                    + gap * shown.len().saturating_sub(1) as f32
+            };
+            let queued: Vec<u64> = entries.iter().map(|e| e.id).collect();
+            let mut entries = entries;
+            while total(&entries) > room {
+                let drop = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| !e.urgent && !e.inside)
+                    .min_by_key(|(_, e)| (e.sticky, e.id))
+                    .map(|(i, _)| i);
+                match drop {
+                    Some(i) => {
+                        entries.remove(i);
+                    }
+                    None => break,
+                }
+            }
+            let drawn: Vec<u64> = entries.iter().map(|e| e.id).collect();
             div()
                 .debug_selector(|| "toast-stack".to_string())
                 .absolute()
@@ -567,7 +628,18 @@ impl IntoElement for ToastStack {
                 .bottom(px(self.status_bar_px + EDGE_PX))
                 .flex()
                 .flex_col()
-                .gap(px(t.spacing.md))
+                // ## m4b-demofix-7 fix round 2 (I-B): right edges aligned, so a wide toast
+                // added above a narrow focused one never moves it sideways.
+                .items_end()
+                .gap(px(gap))
+                .on_children_prepainted(move |bounds, _, cx| {
+                    // A toast left out keeps the height it was last drawn at.
+                    let heights = &mut cx.default_global::<ToastHeights>().0;
+                    heights.retain(|id, _| queued.contains(id));
+                    for (id, b) in drawn.iter().zip(bounds) {
+                        heights.insert(*id, f32::from(b.size.height));
+                    }
+                })
                 .children(entries.into_iter().map(|shown| {
                     let id = shown.id;
                     let inside = shown.inside;

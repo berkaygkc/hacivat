@@ -1114,6 +1114,46 @@ fn the_idle_toast_goes_with_its_transaction(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## m4b-demofix-7 fix round 2 (I-A)
+/// A toast's Commit or Roll back acts only on the transaction it was raised for: one raised
+/// for a transaction that ended never rolls back (or commits) the one begun after it.
+#[gpui::test]
+fn an_old_idle_toast_never_answers_a_later_transaction(cx: &mut TestAppContext) {
+    let vcx = shell_staging(cx, "en");
+    let (console, h) = console_over(vcx, pg().tracks_transactions());
+    user_exec(&h, "BEGIN");
+    wait_until(vcx, "the user's transaction", |vcx| {
+        vcx.cx.read(|cx| tx_badge::user_tx(console, cx).is_some())
+    });
+    vcx.cx.update(|cx| idle_toast::show(h.id(), 10, cx));
+    vcx.run_until_parked();
+    let raised = vcx
+        .cx
+        .read(|cx| idle_toast::raised_for(h.id(), cx))
+        .expect("the toast's transaction");
+    user_exec(&h, "COMMIT");
+    user_exec(&h, "BEGIN");
+    wait_until(vcx, "the later transaction", |vcx| {
+        vcx.cx.read(|cx| tx_badge::user_tx(console, cx).is_some())
+            && snapshot(&h).tx.since != raised
+    });
+    // The old toast's Roll back: nothing is sent, the later transaction stays.
+    let sent = fake_sent(&h);
+    vcx.cx
+        .update(|cx| idle_toast::answer_as_raised_for(h.id(), raised, false, cx));
+    vcx.run_until_parked();
+    assert_eq!(fake_sent(&h), sent);
+    assert_eq!(snapshot(&h).tx.status, TxStatus::InTx);
+    // A toast raised for the later one rolls it back.
+    let now = snapshot(&h).tx.since;
+    vcx.cx
+        .update(|cx| idle_toast::answer_as_raised_for(h.id(), now, false, cx));
+    wait_until(vcx, "the rollback", |_| {
+        snapshot(&h).tx.status == TxStatus::Idle
+    });
+    stop_core_runtime_test(cx);
+}
+
 fn failing(prefix: &'static str) -> FakeExec {
     FakeExec {
         prefix,

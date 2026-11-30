@@ -199,28 +199,10 @@ pub fn show(session: SessionId, minutes: u32, cx: &mut App) {
     toast.wide = true;
     toast.title = Some(title);
     toast.icon = Some(IconName::Clock);
+    // ## m4b-demofix-7 fix round 2 (I-A): the transaction the toast is raised for.
+    let since = tx_since(console, cx);
     let answer = |commit: bool| -> hacivat_ui::actions::ActionFn {
-        Rc::new(move |_, cx| {
-            // The console that shows the session now (a console may have closed since).
-            let Some(console) = console_of(session, cx) else {
-                return;
-            };
-            // Fix round 1 (I3): as the badge's, never while the session runs the user's
-            // request or a question of its run is open; the reminder comes back and says so.
-            if tx_badge::answer_waits(console, cx) {
-                cx.defer(move |cx| {
-                    show(session, minutes, cx);
-                    ToastQueue::push(
-                        cx,
-                        Toast::new(ToastKind::Info, text_fn(ids::hv::TX_IDLE_WAITS)),
-                    );
-                });
-                return;
-            }
-            if tx_badge::user_tx(console, cx).is_some_and(|u| !(commit && u.failed)) {
-                crate::exec_ui::tx::end_tx(console, commit, cx).detach();
-            }
-        })
+        Rc::new(move |_, cx| answer(session, minutes, since, commit, cx))
     };
     let failed = tx_badge::user_tx(console, cx).is_some_and(|u| u.failed);
     let mut actions = Vec::new();
@@ -244,15 +226,73 @@ pub fn show(session: SessionId, minutes: u32, cx: &mut App) {
     if let Some(old) = old {
         ToastQueue::dismiss(cx, old);
     }
-    let since = Consoles::get(cx, console)
-        .and_then(|s| s.session.as_ref())
-        .and_then(|h| h.state().borrow().tx.since);
     let toast_id = ToastQueue::push_id(cx, toast);
     let toasts = cx.default_global::<IdleToasts>();
     toasts.shown.insert(session, toast_id);
     toasts.raised.insert(session, since);
     #[cfg(feature = "test-support")]
     toasts.record.push((toast_id, session, minutes));
+}
+
+/// When console `console`'s session's transaction began (`None`: none open).
+fn tx_since(console: ConsoleId, cx: &App) -> Option<std::time::Instant> {
+    Consoles::get(cx, console)
+        .and_then(|s| s.session.as_ref())
+        .and_then(|h| h.state().borrow().tx.since)
+}
+
+/// The toast's Commit (`commit`) or Roll back, for the transaction that began at `raised`.
+fn answer(
+    session: SessionId,
+    minutes: u32,
+    raised: Option<std::time::Instant>,
+    commit: bool,
+    cx: &mut App,
+) {
+    // The console that shows the session now (a console may have closed since).
+    let Some(console) = console_of(session, cx) else {
+        return;
+    };
+    // ## m4b-demofix-7 fix round 2 (I-A): never another transaction than the one the toast
+    // was raised for (a toast drawn late, or acted on as it went, never commits or rolls back
+    // a later transaction).
+    if tx_since(console, cx) != raised {
+        return;
+    }
+    // Fix round 1 (I3): as the badge's, never while the session runs the user's request or a
+    // question of its run is open; the reminder comes back and says so.
+    if tx_badge::answer_waits(console, cx) {
+        cx.defer(move |cx| {
+            show(session, minutes, cx);
+            ToastQueue::push(
+                cx,
+                Toast::new(ToastKind::Info, text_fn(ids::hv::TX_IDLE_WAITS)),
+            );
+        });
+        return;
+    }
+    if tx_badge::user_tx(console, cx).is_some_and(|u| !(commit && u.failed)) {
+        crate::exec_ui::tx::end_tx(console, commit, cx).detach();
+    }
+}
+
+// ## m4b-demofix-7 fix round 2 (I-A): test seams.
+/// When the transaction session `session`'s toast was raised for began.
+#[cfg(feature = "test-support")]
+pub fn raised_for(session: SessionId, cx: &App) -> Option<Option<std::time::Instant>> {
+    cx.try_global::<IdleToasts>()?.raised.get(&session).copied()
+}
+
+/// Runs the toast's Commit (`commit`) or Roll back as a toast raised for the transaction that
+/// began at `raised` would.
+#[cfg(feature = "test-support")]
+pub fn answer_as_raised_for(
+    session: SessionId,
+    raised: Option<std::time::Instant>,
+    commit: bool,
+    cx: &mut App,
+) {
+    answer(session, 10, raised, commit, cx);
 }
 
 /// The session's transaction ended (or the session went): its toast goes.
