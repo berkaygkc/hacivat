@@ -1934,7 +1934,7 @@ fn caret_statement_is_the_statement_resolve_means() {
         (after(s, "select 4; "), smart(s, "zz", "zz")),
     ] {
         let d = pg(s);
-        assert_eq!(caret_statement(&d, at(c)), want, "at {c}");
+        assert_eq!(caret_statement(&d, at(c)).map(|s| s.smart), want, "at {c}");
         // `resolve` agrees: a statement where it names one, nothing or a refusal elsewhere.
         let run = resolve(&d, &caret(c), &smallest, SplitMode::Editor, None, None);
         match (want, &run) {
@@ -1944,4 +1944,36 @@ fn caret_statement_is_the_statement_resolve_means() {
             (None, _) => {}
         }
     }
+}
+
+// ## m4b-demofix-6 fix round 1 (I1, I2)
+/// How the statement at a caret ends: its terminator or a block comment closes it, a line
+/// comment is followed, no terminator leaves it open (inside an unterminated plain quote, that
+/// quote); the delimiter in force at its end comes with it.
+#[test]
+fn caret_statement_says_how_the_statement_ends() {
+    use sql_split::exec_range::{StatementEnd, caret_statement};
+    let end_of = |d: &DocSnapshot, c: usize| caret_statement(d, at(c)).map(|s| s.end);
+    for (sql, c, want) in [
+        ("select 1;", 3, StatementEnd::Closed),
+        ("select 1; -- c", 3, StatementEnd::LineComment),
+        ("select 1 -- c", 3, StatementEnd::LineComment),
+        ("select 1 /* c */", 3, StatementEnd::Closed),
+        ("select 1", 3, StatementEnd::Open { quote: None }),
+        ("select ad, ", 3, StatementEnd::Open { quote: None }),
+        ("select 'a", 3, StatementEnd::Open { quote: Some('\'') }),
+        ("select \"a", 3, StatementEnd::Open { quote: Some('"') }),
+        ("select $$a", 3, StatementEnd::Closed),
+    ] {
+        assert_eq!(end_of(&pg(sql), c), Some(want), "{sql:?}");
+    }
+    let sql = "DELIMITER //\nSELECT 1//\nSELECT 2";
+    let d = mysql(sql);
+    let s = caret_statement(&d, at(after(sql, "SELECT 2"))).unwrap();
+    assert_eq!(s.delimiter.as_deref(), Some("//"));
+    assert_eq!(s.end, StatementEnd::Open { quote: None });
+    assert_eq!(
+        caret_statement(&pg("select 1"), at(3)).unwrap().delimiter,
+        None
+    );
 }

@@ -55,9 +55,9 @@ pub use preview::BandState;
 pub use probe::FrameProbe;
 pub use scrollbar::ScrollbarCtx;
 pub use service::{
-    CommentTokens, Confidence, DecorationSource, ExecAction, ExecAt, ExecPreview, ExecRequest,
-    FailClosedService, InvalidateFn, LanguageService, NoTokens, PreviewState, SourceId,
-    StatementSpan,
+    CaretReach, CommentTokens, Confidence, DecorationSource, ExecAction, ExecAt, ExecPreview,
+    ExecRequest, FailClosedService, InvalidateFn, LanguageService, NoTokens, PreviewState,
+    ReachEnd, SourceId, StatementSpan,
 };
 pub use view::{EditorEvent, EditorStatus, EditorView, FocusedEditor};
 // ## m4b-t21-shots fix round 1 (m6): a host names the banner hook's type.

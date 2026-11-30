@@ -29,11 +29,11 @@
 
 use std::ops::Range;
 
-use hacivat_ui_editor::{ExecAction, ExecAt, ExecPreview, PreviewState};
+use hacivat_ui_editor::{CaretReach, ExecAction, ExecAt, ExecPreview, PreviewState, ReachEnd};
 use smallvec::SmallVec;
 use sql_split::exec_range::{
-    CandidateKind, CaretOrSelection, ExecPolicy, RangeResolution, TextRange, TextSize, UnitKind,
-    UnitSpan, caret_statement, resolve,
+    CandidateKind, CaretOrSelection, ExecPolicy, RangeResolution, StatementEnd, TextRange,
+    TextSize, UnitKind, UnitSpan, caret_statement, resolve,
 };
 // ## m3b-t24-exec-ui (named exception)
 use sql_split::exec_range::{InsidePolicy, SelectionPolicy};
@@ -304,9 +304,21 @@ pub fn preview_with(
     };
     // ## m4b-demofix-6 (F13): the statement a lone caret means, by the rule `resolve` decides
     // by (`caret_statement`): the band carries this answer to every caret that means it too.
+    // That holds because the answer depends on the caret only through its statement: the
+    // preview resolves with no subquery oracle (fix round 1, M3), and a policy that would ask
+    // one for the caret's subquery names no reach.
+    let by_statement = policy.inside != InsidePolicy::SmallestSubqueryOrStatement;
     let reach = match at {
-        ExecAt::Carets(c) if state != PreviewState::Nothing => match c.as_slice() {
-            [one] => caret_statement(doc, size(*one)).map(to_range),
+        ExecAt::Carets(c) if state != PreviewState::Nothing && by_statement => match c.as_slice() {
+            [one] => caret_statement(doc, size(*one)).map(|s| CaretReach {
+                smart: to_range(s.smart),
+                end: match s.end {
+                    StatementEnd::Closed => ReachEnd::Closed,
+                    StatementEnd::Open { quote } => ReachEnd::Open { quote },
+                    StatementEnd::LineComment => ReachEnd::LineComment,
+                },
+                delimiter: s.delimiter,
+            }),
             _ => None,
         },
         _ => None,

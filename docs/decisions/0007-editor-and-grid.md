@@ -1668,40 +1668,66 @@ moved the caret to the line's end.
   (the 50 ms timer, then the analysis) the band drew nothing. The mouse path itself is clean:
   a click is one selection commit, with no transient selection, change or epoch bump.
 - **Rule.** A caret answer names the statement Run means at that caret
-  (`ExecPreview::reach`, its smart range; `sql_split::exec_range::caret_statement`, the
-  function `resolve` decides by, so the two cannot drift). The band holds the answer at every
-  caret that range holds, ends included, except its start right after other text (where two
-  statements touch, the earlier one is meant), and at every caret after its end with only
-  spaces or tabs between and only white space after the caret on its line. Same statement,
-  same answer: the preview asks with no subquery oracle, so the caret only picks the
-  statement. So a blank line between statements, the next statement, and a word typed after
-  the terminator draw nothing until their own answer (R-M3-8).
-- **Through edits.** The reach is carried with the answer: text typed at its start joins it
-  (blanks typed there do not: a smart range starts at a token), and its end does not grow. An
-  open statement (no terminator, no comment after its units) is the exception: the blanks
-  after it up to the line's end, and what is typed there,
-  continue it, and its unit grows to the last character typed, which is what the next answer
-  says (`select a`). A line break typed after it holds nothing, because Run on that empty line
-  runs nothing; the next character typed there continues the statement again. Text typed after
-  an open statement is taken to continue it until the next answer, as the container rule
-  already did at a unit's edge; a `;` and a new word typed after it in one burst show the old
-  extent until that answer.
+  (`ExecPreview::reach`, a `CaretReach`: its smart range, how it ends, the client delimiter;
+  `sql_split::exec_range::caret_statement`, the function `resolve` decides by, so the two
+  cannot drift). The band holds the answer at every caret that range holds, ends included,
+  except its start right after other text (where two statements touch, the earlier one is
+  meant), and at every caret after its end with only spaces or tabs between and only white
+  space after the caret on its line. Same statement, same answer: the preview asks with no
+  subquery oracle, and a policy that would ask one for the caret's subquery names no reach, so
+  the caret only picks the statement. So a blank line between statements, the next statement,
+  and a word typed after the terminator draw nothing until their own answer (R-M3-8).
+- **Through edits (fix round 1, I1–I3: the first cut grew an open statement over anything
+  typed after it, so `select 1` + `;select 2` drew one blue unit while Run sent `select 2`, a
+  word on the next line was taken in, and so was a typed `-- c`).** The carry reads the
+  characters typed, not keywords, and keeps the answer only through an edit that cannot move a
+  boundary; any other drops it until the next answer, a blink where truth wins.
+  - Dropped: more than 256 bytes inserted; typed before the statement's end (inside it or
+    before it) a terminator or the client delimiter, a quote, `$` or text next to one, `#`,
+    `\`, a bracket or parenthesis, `--`, `/*` or `*/` (also made with the character beside
+    it), a line break (the splitter guesses a missing `;` at a line that starts with a
+    statement keyword), blanks that split a word, or text in or before its first word (it
+    says what the statement is: `COPY`, `BEGIN`); for an uncertain answer, a line break
+    anywhere; without a reach, anything at or before its units' start.
+  - Kept: words and blanks typed inside the statement, as demofix-3 carried typing (a word
+    that changes what its keywords make it, `…STDIN` → `…xSTDIN`, is still carried until the
+    answer), and blanks typed at its start. After its end, by how it ends
+    (`StatementEnd`/`ReachEnd`): closed (its terminator, a block comment) never grows; a line
+    comment takes what is typed at its end up to a line break (I2: typing `x` at the end of
+    `select 1; -- c` no longer blinks); open (no terminator, nothing after its units, its
+    boundaries certain) takes the words typed after it, only at its line's end, and its unit
+    grows to the last character typed; its terminator closes it without entering the unit
+    (M5); a line break ends the growth, so a word on the next line waits for its answer; a
+    quote, a comment opener or a bracket closes it where it was. A statement ending inside an
+    unterminated plain quote that runs to the end of the text (uncertain) takes what is typed
+    in the quote while nothing follows; the closing quote, an escape or a line break drops it.
+  - Known blinks, kept: a quote typed after an open statement and its closing quote (the
+    statement turns uncertain, then certain), so the PO's `'İ%'` waits for the answer at its
+    two quotes; text typed into a statement's first word; every keystroke after the `;` is
+    deleted from a statement answered closed (M1: "open" is decided at answer time).
 - **A service that names no reach** keeps the units' span, now also without its start right
   after other text. For SQL this is a caret on an unsupported client command (`\set`), whose
   span is the command.
 - **Held by.** In `hacivat-ui-editor` (frame by frame, the analysis held back):
-  `a_space_then_the_next_word_never_takes_the_band_away`,
-  `repeated_spaces_at_a_line_end_never_take_the_band_away` (after `;`, with none, before a line
-  break), `a_click_within_the_statement_never_takes_the_band_away` (real mouse presses: the
+  `a_space_then_a_word_after_an_open_statement_keep_the_band`,
+  `spaces_after_a_statement_at_its_line_end_keep_the_band` (after `;`, with none, before a line
+  break), `clicks_keep_the_band_only_where_run_means_the_statement` (real mouse presses: the
   middle, right after `;`, the blanks before the line break, the line's end; withdrawn on the
-  blank line, in the next statement, at the start of a statement that touches the one before)
-  and `a_word_after_the_terminator_withdraws_the_carried_band`. In `hacivat-sql-editor`, over the
-  real splitter: `typing_the_demo_statement_keeps_the_band_in_every_frame` (the PO's line typed
-  key by key through the real service and view), the property
-  `the_band_holds_only_where_run_answers_the_same` (every caret the band holds an answer at is
-  one where Run answers exactly that) and
+  blank line, in the next statement, at the start of a statement that touches the one before),
+  `a_word_after_the_terminator_or_a_line_break_withdraws_the_band`,
+  `text_after_an_open_statement_grows_it_only_by_its_words` (I1, M5),
+  `typing_in_a_statement_s_trailing_line_comment_keeps_the_band` (I2) and
+  `typing_into_a_statement_s_first_word_withdraws_the_band`. In `hacivat-sql-editor`, over the
+  real splitter: `typing_the_demo_statement_keeps_the_band_but_at_its_quotes` (the PO's line
+  typed key by key through the real service and view), the properties
+  `an_answer_is_drawn_at_another_caret_only_where_run_answers_the_same` (with M6: the statement
+  named holds one of the units) and
+  `a_carried_answer_is_drawn_after_an_edit_only_where_run_answers_the_same` (I3: random text,
+  caret and insertion from the generator's pieces, tabs, CRLF and CR among them, through
+  `answered`, `carry_band` and `plan`; bare words are left out, as above), and
   `the_band_holds_after_the_terminator_and_before_the_line_break`. In `sql-split`:
-  `caret_statement_is_the_statement_resolve_means`.
+  `caret_statement_is_the_statement_resolve_means` and
+  `caret_statement_says_how_the_statement_ends`.
 
 **F15 (PO demo: the record row followed the user into later views).** The PO selected row 4,
 pressed Record, then switched to Transposed. Every later switch to Transposed or Text opened on

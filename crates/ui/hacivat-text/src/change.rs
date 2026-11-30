@@ -690,6 +690,19 @@ impl ChangeDesc {
         first.map(|f| f..last)
     }
 
+    // ## m4b-demofix-6 fix round 1 (I1): what each edit inserted (the Run preview's carry reads
+    // it; `changed_range` spans the untouched text between several carets' edits).
+    /// The bytes of the new text each edit inserted, in order (a pure deletion is an empty
+    /// range where it was).
+    pub fn inserted_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let mut new = 0;
+        self.parts.iter().filter_map(move |&(_, ins, replaced)| {
+            let r = new..new + ins;
+            new += ins;
+            replaced.then_some(r)
+        })
+    }
+
     /// The bytes of the new text the change touched: one range from its first edit to the end
     /// of its last (a pure deletion is an empty range where it was). `None` for the identity.
     pub fn changed_range(&self) -> Option<Range<usize>> {

@@ -86,14 +86,43 @@ pub struct ExecPreview {
     pub as_one: u32,
     // ## m4b-demofix-6 (F13): where an answer at a caret holds, by the language's own caret
     // rule, so the band never leaves a caret Run would send the same units from.
-    /// For an answer at one caret: the smart range of the statement Run means at that caret
-    /// (for SQL, `sql_split::exec_range::caret_statement`). Run means that same statement, so
-    /// answers the same, at every caret this range holds, ends included (a caret at its start
-    /// right after another statement's end means that one), and at every caret after its end
-    /// with only spaces or tabs between and only white space after the caret on its line.
-    /// `None` (a selection, nothing at the caret, a language that does not say): the answer
-    /// holds where it was asked and, carried, inside its units' span (`preview` module docs).
-    pub reach: Option<Range<usize>>,
+    /// For an answer at one caret, the statement Run means at that caret
+    /// ([`CaretReach`]); the band carries the answer to the other carets that mean it.
+    /// `None`: the service does not say (a selection, nothing at the caret, a caret whose answer
+    /// depends on more than its statement, such as a subquery oracle's; a language that does
+    /// not name statements). The answer then holds where it was asked and, carried, inside its
+    /// units' span (`preview` module docs).
+    pub reach: Option<CaretReach>,
+}
+
+// ## m4b-demofix-6 fix round 1 (I1, I2)
+/// The statement Run means at a caret (for SQL, `sql_split::exec_range::caret_statement`).
+/// Run means it, so answers the same, at every caret its smart range holds, ends included
+/// (but its start right after another statement's end: that one is meant), and at every
+/// caret after its end with only spaces or tabs between and only white space after the caret
+/// on its line.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CaretReach {
+    /// Its smart range: leading comments, terminator, a comment after it.
+    pub smart: Range<usize>,
+    /// What text typed right at its end is.
+    pub end: ReachEnd,
+    /// The client delimiter at its end (`None`: `;`).
+    pub delimiter: Option<Arc<str>>,
+}
+
+// ## m4b-demofix-6 fix round 1 (I1, I2)
+/// What text typed right at the end of a [`CaretReach`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReachEnd {
+    /// Not in the statement (its terminator ends it; anything the service is unsure of).
+    Closed,
+    /// It continues the statement (no terminator yet): words typed there, up to a terminator
+    /// or a line break. `quote`: the statement ends inside an unterminated quoted token
+    /// opened by this character, running to the end of the text.
+    Open { quote: Option<char> },
+    /// It is in the line comment the statement ends with, up to a line break.
+    LineComment,
 }
 
 /// Which Run (Run, Run 2, Run 3).
