@@ -551,6 +551,9 @@ impl Render for NameField {
         let width = (f32::from(b.size.width) - self.indent - t.spacing.md).max(120.0);
         let mut card = div()
             .id("scripts-name-field")
+            // ## m4b-demofix-9 fix round 2 (I-B): a non-modal layer's surface takes the pointer
+            // whole (a pane under it never sees a press there).
+            .occlude()
             .absolute()
             .left(px(left))
             .top(px(f32::from(b.top())))

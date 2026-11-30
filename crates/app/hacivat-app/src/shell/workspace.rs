@@ -35,8 +35,8 @@ use hacivat_ui_core::gpui_surface::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Decorations, Div, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, HitboxBehavior, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, ResizeEdge, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, WindowHandle, anchored, canvas, div, point, px, relative, size,
+    Point, Render, ResizeEdge, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, WindowHandle, anchored, canvas, div, point, px, relative, size,
 };
 use hacivat_ui_core::keymap::ContextStack;
 use hacivat_ui_core::theme::{Theme, ThemeMode, popover_surface};
@@ -211,6 +211,9 @@ pub struct Workspace {
     keyboard_to: Option<PaneId>,
     keyboard_frame: Option<(PaneId, Option<FocusHandle>)>,
     keyboard_wait: Rc<Cell<Option<PaneId>>>,
+    // ## m4b-demofix-9 fix round 2 (I-B): the open layers' focus scope (`layers_scope`): the
+    // keyboard is in a layer when it is inside it.
+    layers_scope: FocusHandle,
     // ## m4b-demofix-5 (F21; fix round 1, I-1, M-3, M-4): the tile seam or pane divider being
     // dragged, with the pointer's offset from it at the press.
     drag: Option<Drag>,
@@ -332,6 +335,7 @@ impl Workspace {
             keyboard_to: None,
             keyboard_frame: None,
             keyboard_wait: Rc::default(),
+            layers_scope: cx.focus_handle(),
             drag: None,
             // ## m4b-demofix-5 (F21)
             split_bounds: Rc::default(),
@@ -810,6 +814,9 @@ impl Workspace {
         if self.panes.focused != pane && self.panes.panes.contains_key(&pane) {
             self.panes.focused = pane;
             self.focus_by_user = true;
+            // Fix round 2 (I-A): the user's move wins over a keyboard move still on its way.
+            self.keyboard_to = None;
+            self.keyboard_wait.set(None);
             self.layout_changed(cx);
             return true;
         }
@@ -833,7 +840,7 @@ impl Workspace {
     /// keyboard focus outside the pane (a press on the tab strip, a scrollbar track, an empty body) and
     /// opened no layer, the keyboard goes to the pane's default.
     fn after_press(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.layers.is_empty() || self.panes.focused != pane {
+        if self.keyboard_in_layer(window, cx) || self.panes.focused != pane {
             return;
         }
         let Some((scope, _)) = self.pane_scopes.get(&pane) else {
@@ -844,6 +851,14 @@ impl Workspace {
         }
         self.keyboard_to = Some(pane);
         cx.notify();
+    }
+
+    // ## m4b-demofix-9 fix round 2 (I-B)
+    /// Whether the keyboard is in a layer: a modal one is open, or the focus is inside an open
+    /// layer (a palette, a popover, a name field that has it).
+    fn keyboard_in_layer(&self, window: &Window, cx: &App) -> bool {
+        self.layers.has_modal()
+            || (!self.layers.is_empty() && self.layers_scope.contains_focused(window, cx))
     }
 
     // ## m4b-demofix-9 (PO demo F28)
@@ -951,9 +966,12 @@ impl Workspace {
         // ## m4b-demofix-9 fix round 1 (M3): growing falls back to the next split out on the
         // axis when the nearest one's other side is at the floor; the splits inside it keep the
         // pane's neighbours as they are, so the pane takes the step. Shrinking moves the nearest
-        // divider only.
+        // divider only. Fix round 2 (M-3): what a split could not move (its other side reached
+        // the floor part way) is carried out to the next one, so a step is whole where the
+        // panes have the room.
         let chain = self.panes.splits_on(self.panes.focused, axis);
-        let drawn: Vec<Option<(f32, f32)>> = {
+        // Each split's length on the axis and its first side's, as drawn; updated as it moves.
+        let mut sizes: Vec<Option<(f32, f32)>> = {
             let bounds = self.split_bounds.borrow();
             chain
                 .iter()
@@ -964,39 +982,51 @@ impl Workspace {
                 })
                 .collect()
         };
-        let tries = if delta > 0.0 {
+        let levels = if delta > 0.0 {
             chain.len()
         } else {
             chain.len().min(1)
         };
-        for (i, (path, second)) in chain.iter().enumerate().take(tries) {
-            let Some((extent, first)) = drawn[i] else {
-                return;
+        let mut trial = self.panes.clone();
+        let mut left = delta.abs();
+        let mut changed = false;
+        for i in 0..levels {
+            if left < 0.5 {
+                break;
+            }
+            let (path, second) = &chain[i];
+            let Some((extent, first)) = sizes[i] else {
+                break;
             };
-            let mut trial = self.panes.clone();
+            let step = left.copysign(delta);
             // Fix round 1 (M-1): from the seam as it is drawn, so a step always moves it.
-            let at = if *second {
-                first - delta
-            } else {
-                first + delta
-            };
+            let at = if *second { first - step } else { first + step };
             if !trial.drag_split(path, extent, at) {
                 continue;
             }
-            let moved = match trial.node_at(path) {
-                Some(PaneNode::Split { ratio, .. }) => (ratio * extent - first).abs(),
-                _ => 0.0,
+            let now = match trial.node_at(path) {
+                Some(PaneNode::Split { ratio, .. }) => ratio * extent,
+                _ => first,
             };
-            for ((inner, inner_second), inner_drawn) in chain[..i].iter().zip(&drawn) {
-                let Some((e, f)) = *inner_drawn else {
+            let moved = (now - first).abs();
+            sizes[i] = Some((extent, now));
+            // The splits inside this one, between it and the pane, grow by what it moved and
+            // keep the pane's neighbours: the pane takes it all.
+            for k in 0..i {
+                let (inner, inner_second) = &chain[k];
+                let Some((e, f)) = sizes[k] else {
                     continue;
                 };
                 let at = if *inner_second { f } else { f + moved };
                 trial.drag_split(inner, e + moved, at);
+                sizes[k] = Some((e + moved, at));
             }
+            left -= moved;
+            changed = true;
+        }
+        if changed {
             self.panes = trial;
             self.layout_changed(cx);
-            return;
         }
     }
 
@@ -3404,12 +3434,14 @@ impl Workspace {
                     {
                         return;
                     }
-                    // Fix round 1 (C1, M1): not under a layer (a palette row, a popover, a
-                    // chooser over the pane: the press is theirs, whether or not their surface
-                    // occludes), and not while a seam, divider or tab is being dragged.
+                    // Fix round 1 (C1, M1): not under a modal layer, and not while a seam,
+                    // divider or tab is being dragged. Fix round 2 (I-B): a non-modal layer's
+                    // surface (the palette, a popover, a popup menu, the chooser, a name field)
+                    // occludes what is under it, so a press on it never gets here; a press
+                    // beside it (another pane's scrollbar track) still focuses that pane.
                     let idle = ws.upgrade().is_some_and(|ws| {
                         let ws = ws.read(cx);
-                        ws.layers.is_empty() && ws.drag.is_none()
+                        !ws.layers.has_modal() && ws.drag.is_none()
                     });
                     if !idle {
                         return;
@@ -3475,22 +3507,35 @@ impl Workspace {
                 let wait = self.keyboard_wait.clone();
                 let root = self.focus.clone();
                 let scope = self.pane_scope(id, window, cx);
+                let ws = cx.entity().downgrade();
+                // Fix round 2 (I-A): the wait is set only where its task is made, which always
+                // ends it.
+                wait.set(Some(id));
                 canvas(
                     move |_, window, cx| {
                         let handle = window.window_handle();
-                        let (slot, wait, root, scope, before) = (
+                        let (slot, wait, root, scope, before, ws) = (
                             slot.clone(),
                             wait.clone(),
                             root.clone(),
                             scope.clone(),
                             before.clone(),
+                            ws.clone(),
                         );
                         cx.spawn(async move |cx| {
                             let _ = handle.update(cx, |_, window, cx| {
-                                if wait.get() == Some(id) {
-                                    wait.set(None);
+                                // Fix round 2 (M-1): superseded (the user's move cleared the
+                                // wait, a newer move replaced it) or the pane is no longer the
+                                // focused one: nothing.
+                                if wait.get() != Some(id) {
+                                    return;
                                 }
-                                if window.focused(cx) != before
+                                wait.set(None);
+                                let focused = ws
+                                    .upgrade()
+                                    .is_some_and(|ws| ws.read(cx).panes.focused == id);
+                                if !focused
+                                    || window.focused(cx) != before
                                     || scope.contains_focused(window, cx)
                                 {
                                     return;
@@ -3693,12 +3738,24 @@ impl Render for Workspace {
         // under a layer), then gone.
         let moved = self.focus_moved.take();
         self.focus_frame = moved.filter(|_| self.layers.is_empty());
-        // ## m4b-demofix-9 fix round 1 (I2): the keyboard's way to the focused pane, likewise
-        // (under a layer it is dropped: the layer gives the focus back when it closes).
-        let to = self.keyboard_to.take().filter(|_| self.layers.is_empty());
+        // ## m4b-demofix-9 fix round 1 (I2): the keyboard's way to the focused pane, likewise.
+        // Fix round 2 (I-B): dropped only while the keyboard is in a layer (that layer gives
+        // the focus back when it closes); (I-A) and only for the pane still focused.
+        let to = self
+            .keyboard_to
+            .take()
+            .filter(|to| *to == self.panes.focused && self.panes.panes.contains_key(to))
+            .filter(|_| !self.keyboard_in_layer(window, cx));
         self.keyboard_frame = to.map(|pane| (pane, window.focused(cx)));
-        if let Some(pane) = to {
-            self.keyboard_wait.set(Some(pane));
+        // Fix round 2 (I-A, M-2): a wait no canvas can end any more (its pane closed or no
+        // longer focused) goes. Otherwise a wait lasts from the render that made its canvas
+        // until that canvas's task runs right after the frame: the focus events of that one
+        // frame (a palette handing the focus back) cannot take the pane focus back, and
+        // nothing else is held.
+        if let Some(waiting) = self.keyboard_wait.get()
+            && (waiting != self.panes.focused || !self.panes.panes.contains_key(&waiting))
+        {
+            self.keyboard_wait.set(None);
         }
         let tiles = self.tiles_row(&theme, window, cx);
         self.focus_frame = None;
@@ -3707,6 +3764,10 @@ impl Render for Workspace {
         let root = div()
             .id("workspace")
             .track_focus(&self.focus)
+            // ## m4b-demofix-9 fix round 2 (M-4): the keyboard lands here when a pane it follows
+            // has nothing to focus; named for assistive technology.
+            .role(Role::Group)
+            .aria_label(SharedString::from(WINDOW_TITLE))
             .relative()
             .flex()
             .flex_col()
@@ -3732,7 +3793,17 @@ impl Render for Workspace {
                 tab_drag::chip(d.pointer, title, source, &theme)
             }))
             .children(self.drag_watch(cx))
-            .children(self.layers.elements(&theme))
+            // ## m4b-demofix-9 fix round 2 (I-B): the layers in one focus scope (no layout box
+            // of its own: an absolute, full-size, non-interactive wrapper).
+            .child(focus_scope(
+                &self.layers_scope,
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .children(self.layers.elements(&theme)),
+            ))
             .child(
                 ToastStack::new()
                     .above(t.spacing.statusbar_height)
