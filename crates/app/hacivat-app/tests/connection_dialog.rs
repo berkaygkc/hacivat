@@ -254,11 +254,40 @@ fn tab_walk(vcx: &mut VisualTestContext, start: &str) -> Vec<String> {
 fn click_selector(vcx: &mut VisualTestContext, selector: &str) {
     vcx.run_until_parked();
     let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+    scroll_into_view(vcx, selector);
     let bounds = vcx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("no element `{selector}` drawn"));
     vcx.simulate_click(bounds.center(), Modifiers::none());
     vcx.run_until_parked();
+}
+
+// ## m4b-demofix-7 (F23, R-DF-8)
+/// Scrolls the form dialog's body with the wheel, as a user would, until `selector` lies inside
+/// it. A dialog the keyboard settled keeps its top, so a section opened under it (Advanced)
+/// ends at the window's bottom and its body scrolls, where a centred dialog had more room.
+fn scroll_into_view(vcx: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..20 {
+        let (Some(body), Some(target)) = (
+            vcx.debug_bounds("form-dialog-body"),
+            vcx.debug_bounds(selector),
+        ) else {
+            return;
+        };
+        let dy = if target.bottom() > body.bottom() {
+            body.bottom() - target.bottom() - gpui::px(8.0)
+        } else if target.top() < body.top() {
+            body.top() - target.top() + gpui::px(8.0)
+        } else {
+            return;
+        };
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: body.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), dy)),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+    }
 }
 
 /// Clicks the button with ID `id`.
