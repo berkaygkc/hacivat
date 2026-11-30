@@ -329,6 +329,8 @@ fn run_ended(console: ConsoleId, run: Option<RunId>, cancel_asked: bool, cx: &mu
     // leaves it (after a terminate still in flight, up to `CANCEL_WAIT`). So the transaction is
     // read once the session has left request `seq`; a session that goes away says nothing.
     let mut state = session.state();
+    // ## m4b-demofix-10 (PO demo F29): the toast's Roll back is this session's.
+    let session_id = session.id();
     cx.spawn(async move |cx| {
         let left = state
             .wait_for(|s| {
@@ -353,7 +355,17 @@ fn run_ended(console: ConsoleId, run: Option<RunId>, cancel_asked: bool, cx: &mu
                         vec![("name", ArgValue::Text(name.clone()))],
                     )
                 });
-                ToastQueue::push(cx, Toast::new(ToastKind::Error, text));
+                let mut toast = Toast::new(ToastKind::Error, text);
+                // ## m4b-demofix-10 (PO demo F29): "only a rollback can end it now", so the
+                // toast offers it, for this transaction only.
+                if let Some(since) = tx.since {
+                    let key = crate::exec_ui::tx::TxKey {
+                        session: session_id,
+                        since,
+                    };
+                    toast.actions = vec![crate::exec_ui::tx::roll_back_toast_action(console, key)];
+                }
+                ToastQueue::push(cx, toast);
             });
         }
     })

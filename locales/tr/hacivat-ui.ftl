@@ -5344,3 +5344,7 @@ hv-conn-issue-path-untrusted = Bu bağlantı yapıştırıldı ya da içe aktar�
 hv-conn-issue-path-untrusted-elsewhere = Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden { -brand-hacivat } dosyalarını yalnız ana klasörünüzden açar ve { $file } bunun dışında. SSH yapılandırmasını ana klasörünüzdeki bir dosyaya yönlendirin ve bağlantıyı yeniden içe aktarın.
 # Review: PO
 hv-conn-issue-path-untrusted-new = Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden { -brand-hacivat } veritabanını yalnız ana klasörünüzde oluşturur. Ana klasörünüzün içinde bir yol girin ya da Seç… ile var olan bir dosyayı seçin.
+
+## m4b-demofix-10
+# Review: PO
+hv-output-tx-rolled-back = Rollback edildi

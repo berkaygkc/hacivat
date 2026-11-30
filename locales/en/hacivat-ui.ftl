@@ -5433,3 +5433,7 @@ hv-conn-issue-path-untrusted = This connection was pasted or imported, so { -bra
 hv-conn-issue-path-untrusted-elsewhere = This connection was pasted or imported, so { -brand-hacivat } opens its files only from your home folder, and { $file } is outside it. Point the SSH config at a file in your home folder and import the connection again.
 # The same refusal for a new SQLite database (nothing is at the path yet): Choose… only opens existing files, so a new database goes in the home folder.
 hv-conn-issue-path-untrusted-new = This connection was pasted or imported, so { -brand-hacivat } creates its database only in your home folder. Enter a path in your home folder, or pick an existing file with Choose…
+
+## m4b-demofix-10
+# The spent state of the Roll back action beside an Output line that says a statement was not sent because the transaction failed and the server now accepts only a rollback (PO demo F29). Shown once that transaction has ended (rolled back), so the old line cannot end a later transaction. The live action is the badge's own label (hv-tx-badge-rollback).
+hv-output-tx-rolled-back = Rolled back

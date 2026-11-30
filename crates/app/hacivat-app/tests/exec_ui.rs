@@ -1029,8 +1029,23 @@ fn a_stop_that_fails_the_users_transaction_says_so(cx: &mut TestAppContext) {
     });
     // Commit is not offered on a failed transaction.
     assert!(!run(c.vcx, "tx.commit"));
-    assert!(run(c.vcx, "tx.rollback"));
+    // ## m4b-demofix-10 (PO demo F29): "only a rollback can end it now", so the toast offers
+    // the badge's Roll back, which ends it.
+    let action = c
+        .vcx
+        .cx
+        .read(hacivat_ui::toast::ToastQueue::visible_ids)
+        .into_iter()
+        .map(|id| &*Box::leak(format!("button-toast-action-{id}-0").into_boxed_str()))
+        .find(|sel| c.vcx.debug_bounds(sel).is_some())
+        .expect("the toast's Roll back");
+    let label = action.replacen("button-", "button-label-", 1);
+    assert_eq!(text_of(c.vcx, &label).as_deref(), Some("Roll back"));
+    click(c.vcx, action);
     wait_until(c.vcx, "the rollback", |_| c.tx().status == TxStatus::Idle);
+    wait_until(c.vcx, "the log line", |_| {
+        c.log_ids().contains(&"exec-tx-rolled-back")
+    });
     stop_core_runtime_test(cx);
 }
 

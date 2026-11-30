@@ -32,13 +32,23 @@
 //!   `1792 · 25006` (ledger 340), as the server's own client does.
 //! - **Line selection** (element-level keys while the log has the focus): ↑/↓ move the selected
 //!   line, Enter goes to its statement (`ResultsEvent::GoToSource`); a click selects a line.
+//!
+//! ## m4b-demofix-10 (PO demo F29)
+//! - **Roll back where the refusal is told.** A line that says only a rollback is accepted now
+//!   (Hacivat's `exec-error-tx-failed`, or the server's SQLSTATE 25P02) carries a compact Roll
+//!   back at the end of its detail row: the badge's command (`exec_ui::tx::roll_back_failed`,
+//!   the same guard and `end_tx`), a Tab stop named by its label. It is the transaction's the
+//!   line was written in (`tx_badge::line_rollback`): disabled while the badge's answer waits,
+//!   and once that transaction has ended a disabled "Rolled back" that no later transaction
+//!   brings back.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use hacivat_exec::{LogArg, LogLine, LogMsg, SessionLog, Severity, duration_message, span_message};
-use hacivat_l10n::ArgValue;
+use hacivat_l10n::{ArgValue, NoArgs, ids};
+use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::text::{Label, TextSource};
 // ## m3a-t30 fix round 1 (I3): controls in server text (a line break, a bidi override) are
@@ -52,7 +62,8 @@ use hacivat_ui_grid::VirtualList;
 use hacivat_ui_grid::element::truncate::display_text;
 
 use crate::console::ConsoleId;
-use crate::l10n_global::{L10nGlobal, tr_id};
+use crate::console::tx_badge::{LineRollback, line_rollback};
+use crate::l10n_global::{L10nGlobal, tr, tr_id};
 use crate::results::tabs::ConsoleResults;
 use crate::results::view::ResultsEvent;
 
@@ -184,6 +195,18 @@ pub fn code_chip(msg: &LogMsg) -> Option<String> {
         }
         LogMsg::Notice { code, .. } => code.as_deref().map(str::to_string),
         _ => None,
+    }
+}
+
+// ## m4b-demofix-10 (PO demo F29)
+/// Whether `msg` says the transaction failed and only a rollback is accepted now: Hacivat's
+/// refusal to send (`exec-error-tx-failed`), or the server's own (SQLSTATE 25P02).
+pub fn says_only_rollback(msg: &LogMsg) -> bool {
+    match msg {
+        LogMsg::Error { view, .. } | LogMsg::NotStarted(view) => {
+            view.title_id == "exec-error-tx-failed" || view.code.as_deref() == Some("25P02")
+        }
+        _ => false,
     }
 }
 
@@ -635,10 +658,20 @@ impl LogRows {
                 ink,
             ),
         };
+        let text = div().min_w(px(0.0)).child(label.truncate(true).id(id));
+        // ## m4b-demofix-10 (PO demo F29): the line's Roll back after its words.
+        if !says_only_rollback(&line.msg) {
+            return Some(text.into_any_element());
+        }
         Some(
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
                 .min_w(px(0.0))
-                .child(label.truncate(true).id(id))
+                .child(text.flex_shrink(1.0))
+                .child(rollback_button(self.console, line.seq, cx))
                 .into_any_element(),
         )
     }
@@ -661,6 +694,46 @@ impl LogRows {
             .id(ElementId::Name(format!("log-hint-{ix}").into()))
             .into_any_element(),
         )
+    }
+}
+
+// ## m4b-demofix-10 (PO demo F29)
+/// The Roll back of the line numbered `seq` on console `console`: the badge's label and
+/// command while the line's transaction is the console's failed one (disabled while the badge's
+/// answer waits), a disabled "Rolled back" once it has ended. Compact, so it fits the 21 px row.
+fn rollback_button(console: ConsoleId, seq: u64, cx: &App) -> AnyElement {
+    let state = line_rollback(console, seq, cx);
+    let (label, icon) = match state {
+        LineRollback::Ended => (
+            tr(cx, ids::hv::OUTPUT_TX_ROLLED_BACK, NoArgs),
+            IconName::Check,
+        ),
+        LineRollback::Live(_) | LineRollback::Waits => {
+            (tr(cx, ids::hv::TX_BADGE_ROLLBACK, NoArgs), IconName::Undo2)
+        }
+    };
+    let button = Button::new(ElementId::Name(format!("log-rollback-{seq}").into()), label)
+        .kind(ButtonKind::Default)
+        .icon(icon)
+        .compact(true)
+        .disabled(!matches!(state, LineRollback::Live(_)));
+    let button = match state {
+        LineRollback::Live(key) => button.on_click(move |_, _, cx| {
+            // The press is the button's, not the row's (no selection, no go to source).
+            cx.stop_propagation();
+            crate::exec_ui::tx::roll_back_failed(console, key, cx);
+        }),
+        _ => button,
+    };
+    div().flex_none().child(button).into_any_element()
+}
+
+/// Presses the Roll back of the line numbered `seq` on console `console`, as a click on it
+/// would (tests): answers whether a rollback was sent.
+pub fn press_rollback(console: ConsoleId, seq: u64, cx: &mut App) -> bool {
+    match line_rollback(console, seq, cx) {
+        LineRollback::Live(key) => crate::exec_ui::tx::roll_back_failed(console, key, cx),
+        LineRollback::Waits | LineRollback::Ended => false,
     }
 }
 
