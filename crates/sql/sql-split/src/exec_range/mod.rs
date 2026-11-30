@@ -28,6 +28,9 @@
 //! 4. otherwise the caret is outside every statement (a blank line, a comment set apart by a
 //!    blank line, an empty `;`, a `DELIMITER` line) and the outside policy decides.
 //!
+//! [`caret_statement`] names the statement of steps 1 and 3 by this same code; the Run preview
+//! carries a caret's answer to every other caret that means it (## m4b-demofix-6 (F13)).
+//!
 //! **Refusals** (fail closed; nothing is sent):
 //! - Execution mode answers `Ambiguous` when a unit it would return is not certain
 //!   ([`Split::is_certain`] in both splits). Under `Ask`, an uncertain statement at the
@@ -316,6 +319,24 @@ impl<'a> View<'a> {
         }
     }
 
+    // ## m4b-demofix-6 (F13): one function for Run and for the preview's carried band.
+    /// What a caret at `caret` means (module docs, "The statement at a caret", steps 1 to 4).
+    fn at_caret(&self, caret: TextSize) -> AtCaret<'a> {
+        if let Some(s) = self.holding(caret) {
+            return AtCaret::Statement(s);
+        }
+        let on_command = self
+            .split
+            .client
+            .iter()
+            .find(|c| !c.supported && c.range.contains_inclusive(caret));
+        if let Some(c) = on_command {
+            return AtCaret::Command(c.range);
+        }
+        self.trailed(caret)
+            .map_or(AtCaret::Outside, AtCaret::Statement)
+    }
+
     /// The statement whose smart range holds `caret` (the earlier one where two touch).
     fn holding(&self, caret: TextSize) -> Option<&'a Stmt> {
         let items = &self.split.items;
@@ -457,6 +478,33 @@ impl<'a> View<'a> {
     }
 }
 
+// ## m4b-demofix-6 (F13)
+/// What a caret means (`View::at_caret`).
+enum AtCaret<'a> {
+    /// The statement it is in, or that it trails on its line (steps 1 and 3).
+    Statement(&'a Stmt),
+    /// An unsupported client command (step 2).
+    Command(TextRange),
+    /// Outside every statement: the outside policy decides (step 4).
+    Outside,
+}
+
+// ## m4b-demofix-6 (F13)
+/// The smart range of the statement a caret at `caret` means (module docs, "The statement at
+/// a caret": the statement whose smart range holds it, ends included, or the one it trails on
+/// its line); `None` on an unsupported client command or outside every statement. [`resolve`]
+/// decides by this same rule, so every caret this range holds (but its start where another
+/// statement ends: the earlier one is meant), and every caret after its end with only spaces
+/// or tabs between and only white space after the caret on its line, is a caret where Run
+/// means this statement (the Run preview carries its band over them).
+pub fn caret_statement(doc: &DocSnapshot, caret: TextSize) -> Option<TextRange> {
+    let view = View::new(doc, SplitMode::Editor);
+    match view.at_caret(clamp(doc.text(), caret)) {
+        AtCaret::Statement(s) => Some(s.smart),
+        AtCaret::Command(_) | AtCaret::Outside => None,
+    }
+}
+
 fn caret(
     doc: &DocSnapshot,
     caret: TextSize,
@@ -470,18 +518,11 @@ fn caret(
     let caret = clamp(text, caret);
     let stmts = view.stmts();
 
-    let mut stmt = view.holding(caret);
-    if stmt.is_none() {
-        let on_command = view
-            .split
-            .client
-            .iter()
-            .find(|c| !c.supported && c.range.contains_inclusive(caret));
-        if let Some(c) = on_command {
-            return RangeResolution::UnsupportedClientCommand { at: c.range };
-        }
-        stmt = view.trailed(caret);
-    }
+    let stmt = match view.at_caret(caret) {
+        AtCaret::Statement(s) => Some(s),
+        AtCaret::Command(at) => return RangeResolution::UnsupportedClientCommand { at },
+        AtCaret::Outside => None,
+    };
 
     let Some(stmt) = stmt else {
         return match policy.outside {

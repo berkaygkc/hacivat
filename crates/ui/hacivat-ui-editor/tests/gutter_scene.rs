@@ -113,7 +113,8 @@ fn preview(
         ranges: ranges.iter().cloned().collect(),
         state,
         choices: 0,
-        as_one: 0, // ## m3c-t34-editor (named exception)
+        as_one: 0,   // ## m3c-t34-editor (named exception)
+        reach: None, // ## m4b-demofix-6 (F13)
     });
     e.update(vcx, |v, cx| v.select_range(caret..caret, cx));
     vcx.executor().advance_clock(PREVIEW_DELAY);

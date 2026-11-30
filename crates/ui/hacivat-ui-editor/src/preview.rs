@@ -12,14 +12,30 @@
 //! - **Carried** (## m4b-demofix-3 (F13): PO demo, the band blinked on every keystroke). Until
 //!   the next answer the last one is carried: mapped through every edit as a container range
 //!   ([`carry`]), and drawn (band, gutter bar, scrollbar marker, status sentence) only while the
-//!   main caret lies inside its units' span and it was asked at a caret ([`answer`]; fix round
-//!   1, I1: never across a caret and a selection); a frame whose caret left that span draws
+//!   main caret is where it holds (below) and it was asked at a caret ([`answer`]; fix round
+//!   1, I1: never across a caret and a selection); a frame whose caret left that place draws
 //!   nothing from it. A `None` from the service (no analysis of the new version yet) keeps the
 //!   carried answer; a `None` for the very version and place an answer was given at withdraws
 //!   it, and so does a new preview epoch of the service (a new SQL context, chooser kind or run
 //!   policy; fix round 1, I2). A mapping that fails (all of a unit deleted, a change log too
 //!   short, more than 64 units) drops it. The next answer replaces it in place, so typing inside
 //!   a statement never takes the band away for a frame.
+//! - **Where a carried answer holds** (## m4b-demofix-6 (F13): PO demo, the band still blinked
+//!   on a space then the next word, on spaces at a line's end, and on clicks to the line's
+//!   end). "Inside" is the language service's own caret rule, not the units' span: a caret
+//!   answer names the statement Run means there (`ExecPreview::reach`, its smart range; for SQL
+//!   `sql_split::exec_range::caret_statement`, the function `resolve` decides by). The answer
+//!   holds at every caret that range holds, ends included (right after the terminator, a
+//!   comment after it), except its start right after other text (where two touch the earlier
+//!   one is meant), and at every caret after its end with only spaces or tabs between and only
+//!   white space after the caret on its line; never on a blank line, in the next statement, or
+//!   after a word typed after the terminator. Carried through an edit ([`Reach`]): text typed at
+//!   its start joins it (blanks do not: a smart range starts at a token); its end does not
+//!   grow, except for an open statement (no terminator, no comment after its units), whose
+//!   blanks to the line's end and what is typed there continue it; its unit grows to the last
+//!   character typed, as the next answer will say (a line break typed after it holds nothing:
+//!   Run there runs nothing). A service that names no reach keeps the units' span (its start
+//!   not right after other text).
 //! - **States** (design/m3a-query/NOTES.md surface 3, binding): `Units` and `AskPreselected`
 //!   draw the `blue_tint` band (alpha × .55 dark, × .8 light) and a 1 px `blue` gutter bar;
 //!   `Uncertain` the neutral `hover` fill, a dashed 1 px `text_2` bar and "boundary uncertain"
@@ -39,7 +55,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use hacivat_text::{Bias, RangeKind, Rebased, Snapshot, TextBuffer};
+use hacivat_text::{Bias, ChangeLog, MapMode, RangeKind, Rebased, Snapshot, TextBuffer};
 use hacivat_ui_core::gpui_surface::{
     App, Bounds, Context, Hsla, Pixels, SharedString, Task, Window, fill, point, px, size,
 };
@@ -72,12 +88,16 @@ pub struct BandState {
     pub asked_at: Option<ExecAt>,
     // ## m4b-demofix-3 (F13)
     /// `last` was mapped through edits since it was asked (module docs, Carried): drawn only
-    /// while the main caret lies inside its units' span, until the next answer.
+    /// while the main caret is where it holds, until the next answer.
     pub carried: bool,
     // ## m4b-demofix-3 fix round 1 (I2)
     /// The service's `preview_epoch` when `last` was asked: a change (a new SQL context, the
     /// remembered chooser kind, the run policy) drops it.
     pub epoch: u64,
+    // ## m4b-demofix-6 (F13)
+    /// Where `last` holds (`ExecPreview::reach`, carried with it through edits): the carets
+    /// Run means its statement at. `None`: only inside its units' span.
+    reach: Option<Reach>,
     /// The 50 ms timer (dropping it cancels it).
     pending: Option<Task<()>>,
     /// This frame's band rectangles (built in prepaint from the frame's layout, painted by
@@ -94,6 +114,7 @@ impl std::fmt::Debug for BandState {
             .field("last_version", &self.last_version)
             .field("asked_at", &self.asked_at)
             .field("carried", &self.carried)
+            .field("reach", &self.reach)
             .field("override_ranges", &self.override_ranges)
             .field("frozen", &self.frozen)
             .field("pending", &self.pending.is_some())
@@ -212,6 +233,8 @@ fn ask(v: &mut EditorView) {
     let s = &mut v.band;
     match answer {
         Some(p) => {
+            // ## m4b-demofix-6 (F13)
+            s.reach = Reach::of(&p, &snap.buffer);
             s.last = Some(p);
             s.last_version = snap.version;
             s.asked_at = Some(at);
@@ -300,8 +323,169 @@ fn carry(v: &mut EditorView) {
             }
         }
     }
+    // ## m4b-demofix-6 (F13): where it holds follows it; a statement with no terminator
+    // grows by what was typed after it on its line, as Run will read it.
+    if let Some(reach) = v.band.reach.as_mut() {
+        let buf = v.model.buffer();
+        if !reach.carry(log, from, buf) {
+            v.band.last = None;
+            v.band.carried = false;
+            return;
+        }
+        if reach.open {
+            reach.grow(&mut mapped);
+        }
+    }
     p.ranges = mapped;
     v.band.carried = true;
+}
+
+// ## m4b-demofix-6 (F13)
+/// Where a caret answer holds (`ExecPreview::reach`), kept through edits: the carets at which
+/// Run means the same statement, by the rule the language service resolves by (for SQL,
+/// `sql_split::exec_range`'s "statement at a caret", D-011): its smart range, ends included,
+/// and after its end the carets with only spaces or tabs between and only white space after
+/// them on their line. A caret at its start right after other text (another statement's end:
+/// the earlier one is meant) is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reach {
+    /// The statement's first byte (its smart range's start).
+    start: usize,
+    /// The end of its text: its smart range's end (its terminator, a comment after it), or,
+    /// open, the end of what was typed after it on its line.
+    body: usize,
+    /// Open: where text typed after the statement on its line continues it (the blanks up to
+    /// the line's end when answered, grown by every insertion there); `body` otherwise.
+    tail: usize,
+    /// No terminator and no comment after its units (a unit ends at its end): the statement
+    /// goes on with the text typed after it.
+    open: bool,
+}
+
+impl Reach {
+    /// Where `p`, answered at a caret of `buf`, holds; `None` when the service does not say
+    /// (or names a range outside the text).
+    fn of(p: &ExecPreview, buf: &TextBuffer) -> Option<Reach> {
+        let r = p.reach.clone()?;
+        if !fits(buf, std::slice::from_ref(&r)) {
+            return None;
+        }
+        let open = p
+            .ranges
+            .iter()
+            .any(|u| u.start >= r.start && u.end == r.end);
+        let mut tail = r.end;
+        if open {
+            let eol = buf.line_range(buf.byte_to_line(r.end), false).end;
+            if spaces_or_tabs(buf, r.end..eol) {
+                tail = eol;
+            }
+        }
+        Some(Reach {
+            start: r.start,
+            body: r.end,
+            tail,
+            open,
+        })
+    }
+
+    /// Maps the reach from `from` to the text through every change since: its start before an
+    /// insertion there (`holds` skips blanks typed there), its body never grown by one at its end, an open tail grown by
+    /// insertions at its end; then an open body takes what was typed after it, up to the last
+    /// non-blank of its tail. `false` when the log no longer holds the changes.
+    fn carry(&mut self, log: &ChangeLog, from: u64, buf: &TextBuffer) -> bool {
+        let Some(descs) = log.descs_since(from) else {
+            return false;
+        };
+        let tail_bias = if self.open { Bias::After } else { Bias::Before };
+        for d in descs {
+            let (Some(start), Some(body), Some(tail)) = (
+                d.map_pos(self.start, Bias::Before, MapMode::Simple),
+                d.map_pos(self.body, Bias::Before, MapMode::Simple),
+                d.map_pos(self.tail, tail_bias, MapMode::Simple),
+            ) else {
+                return false;
+            };
+            self.start = start;
+            self.body = body.max(start);
+            self.tail = tail.max(self.body);
+        }
+        let len = buf.len_bytes();
+        self.tail = self.tail.min(len);
+        self.body = self.body.min(self.tail);
+        self.start = self.start.min(self.body);
+        if self.open {
+            self.body = last_non_blank_end(buf, self.body..self.tail).unwrap_or(self.body);
+        }
+        true
+    }
+
+    /// An open statement's unit (the last one starting inside it) reaches its body's end, so
+    /// the band shows the words typed after it (never into the next unit).
+    fn grow(&self, units: &mut [Range<usize>]) {
+        let Some(i) = units
+            .iter()
+            .rposition(|u| u.start >= self.start && u.start <= self.body)
+        else {
+            return;
+        };
+        let cap = units.get(i + 1).map_or(usize::MAX, |n| n.start);
+        let u = &mut units[i];
+        u.end = u.end.max(self.body.min(cap));
+    }
+
+    /// Whether Run at `caret` of `buf` means this statement (the type docs).
+    fn holds(&self, buf: &TextBuffer, caret: usize) -> bool {
+        // A smart range starts at its first token or comment: blanks typed at its start are
+        // not in it.
+        let start = first_non_blank(buf, self.start..self.body);
+        if caret < start || caret > buf.len_bytes() {
+            return false;
+        }
+        if after_text(buf, start, caret) {
+            return false;
+        }
+        if caret <= self.body {
+            return true;
+        }
+        let eol = buf.line_range(buf.byte_to_line(caret), false).end;
+        spaces_or_tabs(buf, self.body..caret) && blank(buf, caret..eol)
+    }
+}
+
+/// Whether `r` of `buf` holds only spaces and tabs (scanned in place, stopping at the first
+/// other character).
+fn spaces_or_tabs(buf: &TextBuffer, r: Range<usize>) -> bool {
+    buf.chunks_in(r)
+        .all(|c| c.chars().all(|c| c == ' ' || c == '\t'))
+}
+
+/// Whether `r` of `buf` holds only white space.
+fn blank(buf: &TextBuffer, r: Range<usize>) -> bool {
+    buf.chunks_in(r).all(|c| c.chars().all(char::is_whitespace))
+}
+
+/// The end of the last character of `r` that is not white space, looking at most
+/// [`TRIM_WINDOW`] bytes back from its end (a paste is never scanned whole); `None` when there
+/// is none there (the caller keeps the smaller end: fewer carets hold, never more).
+fn last_non_blank_end(buf: &TextBuffer, r: Range<usize>) -> Option<usize> {
+    let lo = buf
+        .snap(r.end.saturating_sub(TRIM_WINDOW).max(r.start), Bias::Before)
+        .max(r.start);
+    let t = buf.slice(lo..r.end);
+    let t = t.trim_end();
+    (!t.is_empty()).then(|| lo + t.len())
+}
+
+// ## m4b-demofix-6 (F13)
+/// Whether `p`, answered at a caret of `buf`, is the answer at `caret` of the same text too:
+/// where the band draws it (module docs, Carried). By `p.reach` when the service names it,
+/// else inside its units' span.
+pub fn holds_at(p: &ExecPreview, buf: &TextBuffer, caret: usize) -> bool {
+    match Reach::of(p, buf) {
+        Some(r) => r.holds(buf, caret),
+        None => inside(buf, &p.ranges, caret),
+    }
 }
 
 /// Called by the view when an IME composition opens or closes: while composing the band asks
@@ -335,8 +519,8 @@ fn fits(buf: &TextBuffer, units: &[Range<usize>]) -> bool {
 /// The service's last answer when it is about `snap`: asked at `snap`'s version and at its
 /// carets and selections (`exec_at`); or, until the next answer, an answer asked at a caret,
 /// carried to `snap`'s version (or asked at another caret), while `snap`'s main caret lies
-/// inside its units' span (## m4b-demofix-3 (F13)). Everything the band draws or says goes
-/// through here.
+/// where it holds (## m4b-demofix-3 (F13); ## m4b-demofix-6: by the service's caret rule,
+/// [`Reach`]). Everything the band draws or says goes through here.
 ///
 /// ## m4b-demofix-3 fix round 1 (I1): only caret to caret. A selection sends only itself (or
 /// the statements it covers, as one or separately), and an answer asked at a selection names
@@ -360,12 +544,19 @@ fn answer<'a>(s: &'a BandState, snap: &Snapshot) -> Option<&'a ExecPreview> {
     let [caret] = c.as_slice() else {
         return None;
     };
-    (p.state != PreviewState::Nothing && inside(&p.ranges, *caret)).then_some(p)
+    // ## m4b-demofix-6 (F13): where Run means the same statement, by the service's own rule.
+    let holds = match &s.reach {
+        Some(r) => r.holds(&snap.buffer, *caret),
+        None => inside(&snap.buffer, &p.ranges, *caret),
+    };
+    (p.state != PreviewState::Nothing && holds).then_some(p)
 }
 
 // ## m4b-demofix-3 (F13)
 /// Whether `caret` lies inside the span of `units`' non-empty ranges, its ends included.
-fn inside(units: &[Range<usize>], caret: usize) -> bool {
+/// ## m4b-demofix-6 (F13): not at its start right after other text (where two touch, the
+/// earlier one is meant).
+fn inside(buf: &TextBuffer, units: &[Range<usize>], caret: usize) -> bool {
     let mut span: Option<Range<usize>> = None;
     for u in units.iter().filter(|u| !u.is_empty()) {
         span = Some(match span {
@@ -373,7 +564,16 @@ fn inside(units: &[Range<usize>], caret: usize) -> bool {
             None => u.clone(),
         });
     }
-    span.is_some_and(|span| span.start <= caret && caret <= span.end)
+    span.is_some_and(|span| {
+        span.start <= caret && caret <= span.end && !after_text(buf, span.start, caret)
+    })
+}
+
+// ## m4b-demofix-6 (F13)
+/// `caret` is `start`, right after a character that is not white space: where two ranges
+/// touch, the caret between them means the earlier one.
+fn after_text(buf: &TextBuffer, start: usize, caret: usize) -> bool {
+    caret == start && caret > 0 && !blank(buf, buf.snap(caret - 1, Bias::Before)..caret)
 }
 
 /// What the band shows over `snap` (`None`: no band). The chooser's override wins; otherwise
@@ -755,6 +955,7 @@ mod tests {
                 state: PreviewState::Units,
                 choices: 0,
                 as_one: 0,
+                reach: None,
             })
         }
         fn token_oracle(&self, _: DocId) -> Rc<dyn TokenOracle> {
@@ -898,6 +1099,7 @@ mod tests {
                 state: PreviewState::Units,
                 choices: 0,
                 as_one: 0,
+                reach: None,
             }),
             last_version: 4,
             asked_at: Some(ExecAt::Carets(smallvec![1])),
@@ -1008,6 +1210,20 @@ mod tests {
                 state: PreviewState::Units,
                 choices: 0,
                 as_one: 0,
+                reach: None,
+            });
+        }
+
+        // ## m4b-demofix-6 (F13)
+        /// The analysis lands: Run at the caret sends `units`, of the statement whose smart
+        /// range is `reach` (what `sql_split::exec_range` answers for these texts).
+        fn land(&self, units: Range<usize>, reach: Range<usize>) {
+            *self.answer.borrow_mut() = Some(ExecPreview {
+                ranges: smallvec![units],
+                state: PreviewState::Units,
+                choices: 0,
+                as_one: 0,
+                reach: Some(reach),
             });
         }
     }
@@ -1108,5 +1324,243 @@ mod tests {
         e.update(vcx, |v, cx| on_update(v, Refresh::AnalysisLanded, cx));
         assert_eq!(band(&e, vcx), None);
         assert_eq!(painted(&e, vcx), 0);
+    }
+
+    // ## m4b-demofix-6 (F13): the PO demo's remaining blinks, frame by frame, with the
+    // analysis of every new text held back until the test lands it.
+
+    /// Types `s` at the caret and checks the band in the keystroke's frame, 25 ms on, and
+    /// after the 50 ms timer asked while the analysis has not landed (`None`).
+    fn type_and_hold(e: &Entity<EditorView>, vcx: &mut VisualTestContext, s: &str, what: &str) {
+        use gpui::EntityInputHandler as _;
+        e.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, s, window, cx);
+        });
+        assert_ne!(
+            painted(e, vcx),
+            0,
+            "{what}: the keystroke's frame paints the band"
+        );
+        vcx.executor().advance_clock(PREVIEW_DELAY / 2);
+        vcx.run_until_parked();
+        assert_ne!(painted(e, vcx), 0, "{what}: 25 ms on");
+        settle(vcx);
+        assert_ne!(
+            painted(e, vcx),
+            0,
+            "{what}: asked before the analysis landed"
+        );
+    }
+
+    /// The analysis of the text lands (`units` of the statement `reach`): the band is that
+    /// answer, painted.
+    fn land(
+        e: &Entity<EditorView>,
+        vcx: &mut VisualTestContext,
+        landing: &Landing,
+        units: Range<usize>,
+        reach: Range<usize>,
+    ) {
+        landing.land(units.clone(), reach);
+        e.update(vcx, |v, cx| on_update(v, Refresh::AnalysisLanded, cx));
+        assert_eq!(band(e, vcx).map(|p| p.units.to_vec()), Some(vec![units]));
+        assert!(!vcx.read(|cx| e.read(cx).band.carried), "the answer itself");
+        assert_eq!(painted(e, vcx), 1);
+        landing.set(None);
+    }
+
+    fn open_landing<'a>(
+        cx: &'a mut TestAppContext,
+        text: &str,
+        caret: usize,
+        units: Range<usize>,
+        reach: Range<usize>,
+    ) -> (Entity<EditorView>, &'a mut VisualTestContext, Rc<Landing>) {
+        let landing = Rc::new(Landing::default());
+        let (e, vcx) = open_with(cx, text, Rc::new(LandingService(landing.clone())));
+        landing.land(units.clone(), reach);
+        e.update(vcx, |v, cx| v.select_range(caret..caret, cx));
+        settle(vcx);
+        assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![units]));
+        assert_eq!(painted(&e, vcx), 1);
+        landing.set(None);
+        (e, vcx, landing)
+    }
+
+    /// PO demo F13, case 1: a space at the end of a statement with no terminator yet, then the
+    /// first letter of the next word. When the analysis of `select ` lands between the two, it
+    /// answers the statement without the space (`select`), the caret after the space trailing
+    /// it on its line; the letter typed there continues the statement, so the band carries it
+    /// and grows by the word, as the next answer will say.
+    #[gpui::test]
+    fn a_space_then_the_next_word_never_takes_the_band_away(cx: &mut TestAppContext) {
+        let (e, vcx, landing) = open_landing(cx, "select", 6, 0..6, 0..6);
+        type_and_hold(&e, vcx, " ", "the space");
+        land(&e, vcx, &landing, 0..6, 0..6);
+        type_and_hold(&e, vcx, "a", "the next word's first letter");
+        assert_eq!(
+            band(&e, vcx).map(|p| p.units.to_vec()),
+            Some(vec![0..8]),
+            "the statement grew by the letter"
+        );
+        type_and_hold(&e, vcx, "d", "the next word's second letter");
+        land(&e, vcx, &landing, 0..9, 0..9);
+        // Fast: the space and the letter before any answer.
+        type_and_hold(&e, vcx, " ", "a fast space");
+        type_and_hold(&e, vcx, "n", "a fast letter");
+        assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![0..11]));
+    }
+
+    /// PO demo F13, case 2: at the end of a line, every space typed after the statement (after
+    /// its terminator, or after a statement with none, or before a line break) keeps the band:
+    /// Run at a caret trailing a statement on its line, with only blanks after it, runs it.
+    #[gpui::test]
+    fn repeated_spaces_at_a_line_end_never_take_the_band_away(cx: &mut TestAppContext) {
+        for (text, caret, units, reach) in [
+            ("select 1;", 9, 0..8, 0..9),
+            ("select ad", 9, 0..9, 0..9),
+            ("select 1;\nselect 2;", 9, 0..8, 0..9),
+            ("select ad\nselect 2;", 9, 0..9, 0..9),
+        ] {
+            let (e, vcx, landing) = open_landing(cx, text, caret, units.clone(), reach.clone());
+            for i in 0..3 {
+                type_and_hold(&e, vcx, " ", &format!("{text:?}: space {i}"));
+                land(&e, vcx, &landing, units.clone(), reach.clone());
+            }
+        }
+    }
+
+    /// Moves the main caret to `at` with a mouse click, and checks the band in the press's
+    /// frame, the release's, and 25 ms on (before the timer asks).
+    fn click_at(e: &Entity<EditorView>, vcx: &mut VisualTestContext, at: usize) -> usize {
+        use gpui::{Modifiers, MouseButton};
+        let p = vcx.read(|cx| {
+            let l = e.read(cx).last_layout().unwrap().clone();
+            let b = l.bounds_for_range(at..at).unwrap();
+            point(
+                b.origin.x + px(0.5),
+                b.origin.y + l.rows().line_height / 2.0,
+            )
+        });
+        vcx.simulate_mouse_down(p, MouseButton::Left, Modifiers::none());
+        let mut frames = painted(e, vcx);
+        vcx.simulate_mouse_up(p, MouseButton::Left, Modifiers::none());
+        frames += painted(e, vcx);
+        vcx.executor().advance_clock(PREVIEW_DELAY / 2);
+        vcx.run_until_parked();
+        frames += painted(e, vcx);
+        let caret = vcx.read(|cx| e.read(cx).model.snapshot().selection.main().head);
+        assert_eq!(caret, at, "the click put the caret there");
+        frames
+    }
+
+    /// PO demo F13, case 3: clicks that move the caret within the statement Run means (its
+    /// text, right after its terminator, the blanks after it before a line break) keep the band
+    /// in every frame until the answer; a click where Run means something else (a blank line
+    /// between statements, the next statement, the start of a statement that touches the one
+    /// before) withdraws it until the answer there.
+    #[gpui::test]
+    fn a_click_within_the_statement_never_takes_the_band_away(cx: &mut TestAppContext) {
+        let line = "select ad, nufus from sehir where ad like 'İ%';";
+        let text = format!("{line}   \n\nselect 2;select 3;");
+        let end = line.len();
+        let units = 0..end - 1;
+        let reach = 0..end;
+        let (e, vcx, landing) = open_landing(cx, &text, 3, units.clone(), reach.clone());
+        // Each click inside: the analysis answers at once there (the same answer).
+        for (at, what) in [
+            (20, "the middle of the line"),
+            (end, "right after the terminator"),
+            (end + 2, "among the blanks before the line break"),
+            (end + 3, "the line's end"),
+            (5, "back in the middle"),
+            (end + 3, "the line's end again"),
+        ] {
+            assert_eq!(
+                click_at(&e, vcx, at),
+                3,
+                "{what}: every frame paints the band"
+            );
+            landing.land(units.clone(), reach.clone());
+            settle(vcx);
+            assert_eq!(painted(&e, vcx), 1, "{what}: the answer there");
+            landing.set(None);
+        }
+        // Clicks where Run means something else: no band until the answer there.
+        let second = end + 5;
+        let third = second + "select 2;".len();
+        for (at, what) in [
+            (end + 4, "the blank line"),
+            (second + 3, "the next statement"),
+        ] {
+            assert_eq!(click_at(&e, vcx, at), 0, "{what}");
+            landing.land(units.clone(), reach.clone());
+            e.update(vcx, |v, cx| v.select_range(3..3, cx));
+            settle(vcx);
+            landing.set(None);
+        }
+        // Where two statements touch, a caret between them means the earlier one: the earlier
+        // one's answer holds there, the later one's does not.
+        landing.land(second..third - 1, second..third);
+        e.update(vcx, |v, cx| v.select_range(second + 2..second + 2, cx));
+        settle(vcx);
+        landing.set(None);
+        assert_eq!(
+            click_at(&e, vcx, third),
+            3,
+            "right after the earlier one's terminator"
+        );
+        landing.land(third..third + 8, third..third + 9);
+        e.update(vcx, |v, cx| v.select_range(third + 2..third + 2, cx));
+        settle(vcx);
+        landing.set(None);
+        assert_eq!(
+            click_at(&e, vcx, third),
+            0,
+            "the start of a statement right after the one before"
+        );
+    }
+
+    /// Text typed at a statement's start joins it, so the band stays; blanks typed there do
+    /// not (a smart range starts at a token): the caret before them holds nothing.
+    #[gpui::test]
+    fn typing_at_a_statement_start_keeps_the_band(cx: &mut TestAppContext) {
+        let (e, vcx, _landing) = open_landing(cx, "select 1;\nselect 2;", 12, 10..18, 10..19);
+        e.update(vcx, |v, cx| v.select_range(10..10, cx));
+        assert_eq!(painted(&e, vcx), 1, "its first character");
+        type_and_hold(&e, vcx, "x", "a letter at its start");
+        assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![10..19]));
+        let (e, vcx, _landing) = open_landing(cx, "select 1;\nselect 2;", 12, 10..18, 10..19);
+        e.update(vcx, |v, cx| v.select_range(10..10, cx));
+        type_and_hold(&e, vcx, " ", "a space at its start");
+        e.update(vcx, |v, cx| v.select_range(10..10, cx));
+        assert_eq!(
+            band(&e, vcx),
+            None,
+            "before the space: Run there runs nothing"
+        );
+    }
+
+    /// A word typed after a terminated statement on its line starts another one: the carried
+    /// band of the first is withdrawn at once (Run at that caret no longer means it).
+    #[gpui::test]
+    fn a_word_after_the_terminator_withdraws_the_carried_band(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (e, vcx, _landing) = open_landing(cx, "select 1;", 9, 0..8, 0..9);
+        type_and_hold(&e, vcx, " ", "a space after the terminator");
+        e.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, "x", window, cx);
+        });
+        assert_eq!(band(&e, vcx), None, "Run there means the new statement");
+        assert_eq!(painted(&e, vcx), 0);
+        // A line break after a statement with no terminator: Run on the empty line runs
+        // nothing; the word typed there continues the statement.
+        let (e, vcx, _landing) = open_landing(cx, "select ad", 9, 0..9, 0..9);
+        e.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, "\n", window, cx);
+        });
+        assert_eq!(band(&e, vcx), None, "Run on the empty line runs nothing");
+        type_and_hold(&e, vcx, "f", "the next line's first letter");
+        assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![0..11]));
     }
 }

@@ -24,6 +24,8 @@ use sql_split::exec_range::{
 };
 use sql_split::{SplitMode, SqlDocument};
 use support::{DOC, Doc, caret, mysql, pg, selection};
+// ## m4b-demofix-6 (F13)
+use hacivat_ui_editor::preview::holds_at;
 
 #[gpui::test]
 fn stale_snapshot_never_yields_a_preview(cx: &mut TestAppContext) {
@@ -946,4 +948,180 @@ fn an_as_one_preview_counts_its_statements() {
     let caret = ExecAt::Carets(smallvec![3]);
     let at_caret = preview_with(&snap, &caret, ExecAction::Execute1, true, None, &as_one);
     assert_eq!(at_caret.as_one, 0);
+}
+
+// ## m4b-demofix-6 (F13): the band carries an answer from one caret to another only where Run
+// answers the same (R-M3-8), by the splitter's own caret rule (`caret_statement`).
+
+/// Every caret of the same text the band draws the answer of the caret at `f` at
+/// (`preview::holds_at`) is a caret where Run answers exactly that.
+fn carried_answer_is_the_answer(
+    text: &str,
+    id: DialectId,
+    flavor: ClientFlavor,
+    f: u16,
+) -> Result<(), TestCaseError> {
+    let doc = SqlDocument::new(text.to_string(), DialectCtx::new(id, None), flavor).snapshot();
+    let buf = hacivat_text::TextBuffer::from_str(text);
+    let c0 = offset(text, f);
+    let at = |c: usize| ExecAt::Carets(smallvec![c]);
+    for remembered in [
+        None,
+        Some(CandidateKind::FromCaret),
+        Some(CandidateKind::WholeScript),
+    ] {
+        let p0 = preview_of(&doc, &at(c0), ExecAction::Execute1, true, remembered);
+        if p0.state == PreviewState::Nothing {
+            continue;
+        }
+        for c in (0..=text.len()).filter(|&c| text.is_char_boundary(c)) {
+            if !holds_at(&p0, &buf, c) {
+                continue;
+            }
+            let p = preview_of(&doc, &at(c), ExecAction::Execute1, true, remembered);
+            prop_assert_eq!(
+                &p,
+                &p0,
+                "{:?}: the answer at {} is drawn at {}, where Run answers otherwise",
+                text,
+                c0,
+                c
+            );
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+    #[test]
+    fn the_band_holds_only_where_run_answers_the_same(
+        (id, flavor, text) in sql_docs(),
+        f in any::<u16>(),
+    ) {
+        carried_answer_is_the_answer(&text, id, flavor, f)?;
+    }
+}
+
+/// PO demo F13 through the real service and view: typing the demo's statement by hand (each
+/// space and the next word's first letter, the terminator, spaces after it), then moving the
+/// caret along the line, keeps the band in every frame once the first answer is in, whether a
+/// frame comes before the new text's analysis lands, after it, or after the 50 ms ask.
+#[gpui::test]
+#[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+fn typing_the_demo_statement_keeps_the_band_in_every_frame(cx: &mut TestAppContext) {
+    use gpui::{EntityInputHandler as _, VisualTestContext};
+    use hacivat_sql_editor::SqlLanguageService;
+    use hacivat_ui_editor::preview::{PREVIEW_DELAY, current};
+    use hacivat_ui_editor::{EditorConfig, EditorView};
+    let svc = SqlLanguageService::new();
+    let (ctx, flavor) = pg();
+    cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
+    let service: Rc<dyn LanguageService> = svc.clone();
+    let (editor, vcx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            DOC,
+            "",
+            EditorConfig::default(),
+            service,
+            Rc::new(|_: &gpui::App| "Console 1".into()),
+            window,
+            cx,
+        )
+    });
+    let vcx: &mut VisualTestContext = vcx;
+    editor.update(vcx, |v, cx| v.set_doc_context(support::connected(), cx));
+    vcx.run_until_parked();
+    let units = |vcx: &mut VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let line = "select ad, nufus from sehir where ad like 'İ%';";
+    let typed = format!("{line}   ");
+    let mut started = false;
+    for (i, ch) in typed.char_indices() {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, &ch.to_string(), window, cx);
+        });
+        let what = format!("{:?}", &typed[..i + ch.len_utf8()]);
+        for frame in ["the keystroke", "the analysis landed", "the 50 ms ask"] {
+            match frame {
+                "the analysis landed" => vcx.run_until_parked(),
+                "the 50 ms ask" => {
+                    vcx.executor().advance_clock(PREVIEW_DELAY);
+                    vcx.run_until_parked();
+                }
+                _ => {}
+            }
+            let band = units(vcx);
+            if started {
+                assert!(band.is_some(), "{what}: no band at {frame}");
+            }
+            started |= band.is_some();
+        }
+    }
+    assert!(started);
+    let end = line.len();
+    assert_eq!(
+        units(vcx),
+        Some(vec![0..end - 1]),
+        "the answer at the line's end"
+    );
+    // The caret moves along the line: the band holds at once, before any ask.
+    for at in [20, end, end + 2, 5, end + 3, end - 1] {
+        editor.update(vcx, |v, cx| v.select_range(at..at, cx));
+        assert_eq!(units(vcx), Some(vec![0..end - 1]), "moved to {at}");
+        vcx.executor().advance_clock(PREVIEW_DELAY);
+        vcx.run_until_parked();
+        assert_eq!(units(vcx), Some(vec![0..end - 1]), "asked at {at}");
+    }
+}
+
+/// The PO demo's line: the answer holds from its first character to the end of its line
+/// (after the terminator, among the blanks before the line break), never on the blank line
+/// after it, in the next statement, or where a statement starts right after another.
+#[test]
+fn the_band_holds_after_the_terminator_and_before_the_line_break() {
+    let line = "select ad, nufus from sehir where ad like 'İ%';";
+    let text = format!("{line}   \n\nselect 2;select 3;");
+    let doc = SqlDocument::new(
+        text.clone(),
+        DialectCtx::new(DialectId::Postgres, None),
+        ClientFlavor::Psql,
+    )
+    .snapshot();
+    let buf = hacivat_text::TextBuffer::from_str(&text);
+    let at = |c: usize| ExecAt::Carets(smallvec![c]);
+    let preview = |c: usize| preview_of(&doc, &at(c), ExecAction::Execute1, true, None);
+    let end = line.len();
+    let p = preview(3);
+    assert_eq!(p.ranges.to_vec(), vec![0..end - 1]);
+    assert_eq!(
+        p.reach,
+        Some(0..end),
+        "the smart range, its terminator in it"
+    );
+    for c in [0, 20, end - 1, end, end + 1, end + 3] {
+        assert!(holds_at(&p, &buf, c), "at {c}");
+        assert_eq!(preview(c), p, "Run at {c}");
+    }
+    let second = end + 5;
+    for c in [end + 4, second, second + 3, second + 9] {
+        assert!(!holds_at(&p, &buf, c), "at {c}");
+    }
+    // Where two touch, the caret between them means the earlier one.
+    let third = second + "select 2;".len();
+    let p3 = preview(third + 2);
+    assert_eq!(p3.reach, Some(third..third + 9));
+    assert!(!holds_at(&p3, &buf, third));
+    assert!(holds_at(&preview(second + 2), &buf, third));
+    // A selection's answer names no statement.
+    let s = preview_of(
+        &doc,
+        &ExecAt::Selections(smallvec![0..5]),
+        ExecAction::Execute1,
+        true,
+        None,
+    );
+    assert_eq!(s.reach, None);
 }

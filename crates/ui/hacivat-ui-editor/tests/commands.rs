@@ -1250,7 +1250,8 @@ fn describe_says_what_run_would_execute(cx: &mut TestAppContext) {
             ranges: ranges.iter().map(|&(a, b)| a..b).collect(),
             state,
             choices: 0,
-            as_one: 0, // ## m3c-t34-editor (named exception)
+            as_one: 0,   // ## m3c-t34-editor (named exception)
+            reach: None, // ## m4b-demofix-6 (F13)
         })
     };
     // One statement on one line, with its text.

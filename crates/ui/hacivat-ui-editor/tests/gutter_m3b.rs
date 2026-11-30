@@ -612,6 +612,7 @@ fn a_selection_run_as_one_says_so_on_its_first_line(cx: &mut TestAppContext) {
                 state: hacivat_ui_editor::PreviewState::Units,
                 choices: 0,
                 as_one: 2,
+                reach: None, // ## m4b-demofix-6 (F13)
             }),
             ..Svc::default()
         },

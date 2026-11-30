@@ -84,6 +84,16 @@ pub struct ExecPreview {
     // statements".
     /// Run sends the selection as one unit holding this many statements; 0 otherwise.
     pub as_one: u32,
+    // ## m4b-demofix-6 (F13): where an answer at a caret holds, by the language's own caret
+    // rule, so the band never leaves a caret Run would send the same units from.
+    /// For an answer at one caret: the smart range of the statement Run means at that caret
+    /// (for SQL, `sql_split::exec_range::caret_statement`). Run means that same statement, so
+    /// answers the same, at every caret this range holds, ends included (a caret at its start
+    /// right after another statement's end means that one), and at every caret after its end
+    /// with only spaces or tabs between and only white space after the caret on its line.
+    /// `None` (a selection, nothing at the caret, a language that does not say): the answer
+    /// holds where it was asked and, carried, inside its units' span (`preview` module docs).
+    pub reach: Option<Range<usize>>,
 }
 
 /// Which Run (Run, Run 2, Run 3).
@@ -232,6 +242,7 @@ impl LanguageService for FailClosedService {
             state: PreviewState::Uncertain,
             choices: 0,
             as_one: 0,
+            reach: None,
         })
     }
 

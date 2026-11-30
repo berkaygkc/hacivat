@@ -75,7 +75,8 @@ impl LanguageService for Svc {
             ranges,
             state,
             choices: 0,
-            as_one: 0, // ## m3c-t34-editor (named exception)
+            as_one: 0,   // ## m3c-t34-editor (named exception)
+            reach: None, // ## m4b-demofix-6 (F13)
         })
     }
     fn token_oracle(&self, _: DocId) -> Rc<dyn TokenOracle> {

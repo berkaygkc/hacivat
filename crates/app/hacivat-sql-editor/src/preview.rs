@@ -33,7 +33,7 @@ use hacivat_ui_editor::{ExecAction, ExecAt, ExecPreview, PreviewState};
 use smallvec::SmallVec;
 use sql_split::exec_range::{
     CandidateKind, CaretOrSelection, ExecPolicy, RangeResolution, TextRange, TextSize, UnitKind,
-    UnitSpan, resolve,
+    UnitSpan, caret_statement, resolve,
 };
 // ## m3b-t24-exec-ui (named exception)
 use sql_split::exec_range::{InsidePolicy, SelectionPolicy};
@@ -302,6 +302,15 @@ pub fn preview_with(
         }
         _ => 0,
     };
+    // ## m4b-demofix-6 (F13): the statement a lone caret means, by the rule `resolve` decides
+    // by (`caret_statement`): the band carries this answer to every caret that means it too.
+    let reach = match at {
+        ExecAt::Carets(c) if state != PreviewState::Nothing => match c.as_slice() {
+            [one] => caret_statement(doc, size(*one)).map(to_range),
+            _ => None,
+        },
+        _ => None,
+    };
     ExecPreview {
         ranges,
         state: if connected {
@@ -311,5 +320,6 @@ pub fn preview_with(
         },
         choices,
         as_one,
+        reach,
     }
 }
