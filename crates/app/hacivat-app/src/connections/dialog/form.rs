@@ -14,11 +14,11 @@ use std::rc::Rc;
 use hacivat_driver::EngineCatalog;
 use hacivat_driver::url::FieldId;
 use hacivat_l10n::{Count, MsgRef, NoArgs, Text, ids};
-use hacivat_net::ssh::SshAuth;
+use hacivat_net::ssh::{HopSpec, SshAuth};
 use hacivat_net::{ClientCertPaths, TlsMode};
 use hacivat_proto::{DbmsKind, EnvTag, Origin};
 use hacivat_secrets::{AuthProviderId, Retention};
-use hacivat_session::pipeline::{IssueCode, ValidationIssue};
+use hacivat_session::pipeline::{IssueCode, PathVerdict, ValidationIssue};
 use hacivat_session::profile::{Profile, ProfileEndpoint, TransportSpec, suggest_name};
 use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::capsule::{EnvKind, env_swatch_on_raised};
@@ -499,21 +499,67 @@ pub(crate) fn field_of_issue(issue: &ValidationIssue) -> Option<Field> {
     }
 }
 
-/// Whether Validate refuses `path` of `p` (DRV-05, B26): a share or a device for every origin,
-/// and, for a profile from an untrusted origin, a path outside every approved root. No file
-/// system call (the dialog draws with it); Validate itself compares canonical forms.
-fn path_refused(p: &Profile, path: &std::path::Path, roots: &[PathBuf]) -> bool {
-    if path.as_os_str().is_empty() {
+// ## m4b-demofix-8 (F25 fix round 1, m1, m2; fix round 2, m-1)
+/// Whether `path` of an untrusted profile `p` lies outside the approved roots: Validate's own
+/// canonical verdict when the dialog's last save checked this path (`v`, the dialog's own),
+/// else the path with `~` expanded (as Validate and the readers read it) compared with the
+/// roots. No file system call.
+fn outside_roots(p: &Profile, v: &[PathVerdict], path: &std::path::Path, cx: &App) -> bool {
+    if matches!(p.origin, Origin::UserTyped) {
         return false;
     }
-    let untrusted = !matches!(p.origin, Origin::UserTyped);
-    hacivat_net::paths::local_path(path).is_none()
-        || (untrusted && !roots.iter().any(|root| path.starts_with(root)))
+    if let Some(verdict) = v.iter().find(|x| x.path == path) {
+        return verdict.outside;
+    }
+    match hacivat_net::paths::local_path(path) {
+        Some(full) => !approved_roots(cx).iter().any(|root| full.starts_with(root)),
+        None => true,
+    }
+}
+
+/// Whether Validate refuses `path` of `p` (DRV-05, B26): a share or a device for every origin,
+/// and, for a profile from an untrusted origin, a path outside every approved root
+/// ([`outside_roots`]). No file system call (the dialog draws with it).
+fn path_refused(p: &Profile, v: &[PathVerdict], path: &std::path::Path, cx: &App) -> bool {
+    !path.as_os_str().is_empty()
+        && (hacivat_net::paths::local_path(path).is_none() || outside_roots(p, v, path, cx))
+}
+
+// ## m4b-demofix-8 (F25)
+/// Why the dialog's check refuses a path, as far as the sentence under its field can say
+/// (PO demo F25: "won't open this path" named neither the cause nor the way out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// A share or a device, for every origin: no approval opens it.
+    Share,
+    /// A file of a pasted or imported profile outside every approved root (B26): a file the
+    /// user picks with Choose… joins the roots and opens.
+    Untrusted,
+}
+
+// ## m4b-demofix-8 (F25)
+/// Why `path` of `p` is refused, when the sentence can say (no file system call): `None` for a
+/// path the dialog does not refuse, `~` without a home folder, or an untrusted origin that is
+/// no paste or import (a deep link, a managed profile), whose sentence stays the general one.
+pub(crate) fn refusal(
+    p: &Profile,
+    v: &[PathVerdict],
+    path: &std::path::Path,
+    cx: &App,
+) -> Option<Refusal> {
+    if !path_refused(p, v, path, cx) {
+        return None;
+    }
+    match hacivat_net::paths::local_path(path) {
+        None if path.starts_with("~") => None,
+        None => Some(Refusal::Share),
+        Some(_) => matches!(p.origin, Origin::Imported { .. }).then_some(Refusal::Untrusted),
+    }
 }
 
 /// The TLS file a path-refused issue is about: the first of the CA, the certificate and the
 /// key that Validate refuses, if any.
-fn refused_tls_field(p: &Profile, roots: &[PathBuf]) -> Option<Field> {
+fn refused_tls_field(p: &Profile, v: &[PathVerdict], cx: &App) -> Option<Field> {
     let cert = p.tls.client_cert.as_ref();
     [
         (Field::Ca, p.tls.ca_file.clone()),
@@ -521,26 +567,70 @@ fn refused_tls_field(p: &Profile, roots: &[PathBuf]) -> Option<Field> {
         (Field::Key, cert.map(|c| c.key.clone())),
     ]
     .into_iter()
-    .find_map(|(field, path)| path_refused(p, path.as_deref()?, roots).then_some(field))
+    .find_map(|(field, path)| path_refused(p, v, path.as_deref()?, cx).then_some(field))
 }
 
 // ## m2b-t19-tls (carry-in from Task 20)
 /// Whether a path-refused issue is (also) about an SSH key: a hop's key file or an imported
 /// `IdentityFile` that Validate refuses. The SSH section shows it, never a TLS field.
-pub(crate) fn ssh_path_refused(p: &Profile, cx: &App) -> bool {
+pub(crate) fn ssh_path_refused(p: &Profile, v: &[PathVerdict], cx: &App) -> bool {
     let TransportSpec::SshTunnel(spec) = &p.transport else {
         return false;
     };
-    let roots = approved_roots(cx);
-    spec.hops.iter().any(|hop| {
-        let key = match &hop.auth {
-            SshAuth::KeyFile { path } => Some(path),
-            _ => None,
-        };
-        key.into_iter()
-            .chain(hop.identity_files.iter())
-            .any(|path| path_refused(p, path, &roots))
-    })
+    spec.hops
+        .iter()
+        .any(|hop| hop_paths(hop).any(|path| path_refused(p, v, path, cx)))
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, I-A)
+/// The first refused path among `paths`, with why when the sentence can say (`None` reason:
+/// refused, but the general sentence).
+pub(crate) fn first_refused<'a>(
+    p: &Profile,
+    v: &[PathVerdict],
+    mut paths: impl Iterator<Item = &'a std::path::Path>,
+    cx: &App,
+) -> Option<(&'a std::path::Path, Option<Refusal>)> {
+    paths
+        .find(|path| path_refused(p, v, path, cx))
+        .map(|path| (path, refusal(p, v, path, cx)))
+}
+
+/// The key file and the imported `IdentityFile`s of `hop`.
+pub(crate) fn hop_paths(hop: &HopSpec) -> impl Iterator<Item = &std::path::Path> {
+    hop_key(hop)
+        .into_iter()
+        .chain(hop.identity_files.iter().map(PathBuf::as_path))
+}
+
+/// `hop`'s key file, when it signs in with one.
+pub(crate) fn hop_key(hop: &HopSpec) -> Option<&std::path::Path> {
+    match &hop.auth {
+        SshAuth::KeyFile { path } => Some(path.as_path()),
+        _ => None,
+    }
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, I-A)
+/// The sentence of a refused SSH path that has no Choose… beside it (a jump host's key, an
+/// imported `IdentityFile`): an untrusted one names the file and the way out that works (point
+/// the SSH config at a file in the home folder and import again: the file itself cannot be
+/// edited here); a share names the share; else the general sentence.
+pub(crate) fn elsewhere_text(
+    cx: &App,
+    refused: Option<(&std::path::Path, Option<Refusal>)>,
+) -> SharedString {
+    match refused {
+        Some((path, Some(Refusal::Untrusted))) => tr(
+            cx,
+            ids::hv::CONN_ISSUE_PATH_UNTRUSTED_ELSEWHERE,
+            ids::hv::HvConnIssuePathUntrustedElsewhere {
+                file: Text(path.to_string_lossy().into_owned()),
+            },
+        ),
+        Some((_, why)) => tr(cx, refused_msg(why), NoArgs),
+        None => tr(cx, ids::hv::CONN_ISSUE_PATH_REFUSED, NoArgs),
+    }
 }
 
 /// The approved roots the dialog's checks compare with (none without a `DialogEnv`).
@@ -606,9 +696,9 @@ impl ConnectionDialog {
             // ## m2b-t19-tls: a refused TLS file shows under its field; a refused SSH key in
             // the SSH section (Task 20 carry-in); neither told apart, under the CA.
             (None, IssueCode::PathRefused) if p.engine != DbmsKind::Sqlite => {
-                match refused_tls_field(p, &approved_roots(cx)) {
+                match refused_tls_field(p, &self.verdicts, cx) {
                     Some(field) => Some(field),
-                    None if ssh_path_refused(p, cx) => None,
+                    None if ssh_path_refused(p, &self.verdicts, cx) => None,
                     None => Some(Field::Ca),
                 }
             }
@@ -699,19 +789,79 @@ fn issue_text(cx: &App, issue: &ValidationIssue) -> SharedString {
 /// ## m4b-demofix-4 (F17 fix round 1, I1): render never touches the file system. Only
 /// Validate, off the UI thread, looks at the file; a stat here froze the UI on every frame on
 /// a hung share or automounter path.
-fn file_refused_text(cx: &App, p: &Profile) -> SharedString {
+///
+/// ## m4b-demofix-8 (F25): a pasted or imported profile's file outside the approved roots says
+/// so and names the way out (Choose…, which the form tints: [`ConnectionDialog::choose_hinted`]).
+fn file_refused_text(cx: &App, p: &Profile, v: &[PathVerdict]) -> SharedString {
     use hacivat_session::pipeline::SqlitePathRefusal as Why;
-    let ProfileEndpoint::File { path, .. } = &p.endpoint else {
+    let ProfileEndpoint::File {
+        path,
+        create_if_missing,
+    } = &p.endpoint
+    else {
         return tr(cx, ids::hv::CONN_ISSUE_PATH_REFUSED, NoArgs);
     };
+    // ## m4b-demofix-8 (F25 fix round 2, m-4): a new database is one Validate found missing;
+    // a path edited since the save falls back to the create option.
+    let new_file = v
+        .iter()
+        .find(|x| x.path == *path)
+        .map_or(*create_if_missing, |x| x.missing);
     let msg = match hacivat_session::pipeline::sqlite_path_refusal(path) {
         Some(Why::FileUri) => ids::hv::CONN_ISSUE_PATH_FILE_URI,
         Some(Why::Network) => ids::hv::CONN_ISSUE_PATH_NETWORK,
         Some(Why::OtherUsersHome) => ids::hv::CONN_ISSUE_PATH_OTHER_HOME,
         Some(Why::Relative) => ids::hv::CONN_ISSUE_PATH_RELATIVE,
-        Some(Why::NoHome) | None => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        Some(Why::NoHome) => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        None => match refusal(p, v, path, cx) {
+            // ## m4b-demofix-8 (F25 fix round 1, m4): Choose… opens a file, so a new database
+            // outside the roots is told to go in the home folder (or to pick one that exists).
+            Some(Refusal::Untrusted) if new_file => ids::hv::CONN_ISSUE_PATH_UNTRUSTED_NEW,
+            why => refused_msg(why),
+        },
     };
     tr(cx, msg, NoArgs)
+}
+
+// ## m4b-demofix-8 (F25)
+/// The sentence of a refused path beside a Choose… button for `why`: a share names the share;
+/// an untrusted path names its cause and the way out; else the general sentence. A path with
+/// no Choose… beside it takes [`elsewhere_text`].
+pub(crate) fn refused_msg(why: Option<Refusal>) -> MsgRef<NoArgs> {
+    match why {
+        Some(Refusal::Share) => ids::hv::CONN_ISSUE_PATH_NETWORK,
+        Some(Refusal::Untrusted) => ids::hv::CONN_ISSUE_PATH_UNTRUSTED,
+        None => ids::hv::CONN_ISSUE_PATH_REFUSED,
+    }
+}
+
+// ## m4b-demofix-8 (F25)
+/// The file of a field with a Choose… button (the SQLite file, the TLS CA, certificate and
+/// key), as the profile holds it.
+fn field_path(p: &Profile, field: Field) -> Option<&std::path::Path> {
+    let cert = p.tls.client_cert.as_ref();
+    match field {
+        Field::File => match &p.endpoint {
+            ProfileEndpoint::File { path, .. } => Some(path.as_path()),
+            _ => None,
+        },
+        Field::Ca => p.tls.ca_file.as_deref(),
+        Field::Cert => cert.map(|c| c.cert.as_path()),
+        Field::Key => cert.map(|c| c.key.as_path()),
+        _ => None,
+    }
+}
+
+// ## m4b-demofix-8 (F25)
+/// Why the file of `field` is refused, for its sentence and its Choose… tint. The SQLite file
+/// first takes the reasons its text tells (`sqlite_path_refusal`), whose own sentences say
+/// what to do.
+fn field_refusal(p: &Profile, v: &[PathVerdict], field: Field, cx: &App) -> Option<Refusal> {
+    let path = field_path(p, field)?;
+    if field == Field::File && hacivat_session::pipeline::sqlite_path_refusal(path).is_some() {
+        return None;
+    }
+    refusal(p, v, path, cx)
 }
 
 // ## m4-t20-scope (fix round 1, M-3; named lines): one place maps a save problem to its
@@ -1096,10 +1246,24 @@ impl ConnectionDialog {
                         .child(
                             Label::new(
                                 // ## m4b-demofix-4 (F17): a refused SQLite file says why.
-                                if field == Field::File && issue.code == IssueCode::PathRefused {
-                                    file_refused_text(cx, &self.draft.profile)
-                                } else {
-                                    issue_text(cx, issue)
+                                // ## m4b-demofix-8 (F25): and a refused TLS file.
+                                match (field, &issue.code) {
+                                    (Field::File, IssueCode::PathRefused) => {
+                                        file_refused_text(cx, &self.draft.profile, &self.verdicts)
+                                    }
+                                    (
+                                        Field::Ca | Field::Cert | Field::Key,
+                                        IssueCode::PathRefused,
+                                    ) => {
+                                        let why = field_refusal(
+                                            &self.draft.profile,
+                                            &self.verdicts,
+                                            field,
+                                            cx,
+                                        );
+                                        tr(cx, refused_msg(why), NoArgs)
+                                    }
+                                    _ => issue_text(cx, issue),
                                 },
                                 TextSource::Fluent,
                                 t.type_ramp.caption,
@@ -1159,7 +1323,43 @@ impl ConnectionDialog {
             .child(div().flex_1().h(px(1.0)).bg(c.seam.to_hsla()))
     }
 
+    // ## m4b-demofix-8 (F25)
+    /// Whether `field`'s Choose… button is the way out of the refusal under it: a pasted or
+    /// imported file outside the approved roots, its issue shown under the field.
+    pub(crate) fn choose_hinted(&self, field: Field, cx: &App) -> bool {
+        self.issues
+            .iter()
+            .any(|i| i.code == IssueCode::PathRefused && self.issue_field(i, cx) == Some(field))
+            && field_refusal(&self.draft.profile, &self.verdicts, field, cx)
+                == Some(Refusal::Untrusted)
+    }
+
+    /// A field's Choose… button. ## m4b-demofix-8 (F25): when it is the way out of the
+    /// refusal under the field ([`Self::choose_hinted`]) it sits on the `blue-tint` fill (the
+    /// paste tint's hue, held), so the sentence's "Choose…" is found at a glance.
     fn choose_button(
+        &self,
+        id: &'static str,
+        field: Field,
+        icon: Option<IconName>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button = self.choose_button_plain(id, field, icon, cx);
+        if !self.choose_hinted(field, cx) {
+            return button.into_any_element();
+        }
+        let name = field.name();
+        div()
+            .debug_selector(move || format!("conn-choose-hint-{name}"))
+            .flex_none()
+            .rounded(px(theme.tokens.radii.sm))
+            .bg(theme.tokens.colors.blue_tint.to_hsla())
+            .child(button)
+            .into_any_element()
+    }
+
+    fn choose_button_plain(
         &self,
         id: &'static str,
         field: Field,
@@ -1195,7 +1395,8 @@ impl ConnectionDialog {
         }
         // ## m2b-t01-interfaces: the SSH section draws its own issues (Task 20, Q9).
         for issue in self.issues.iter().filter(|i| {
-            self.issue_field(i, cx).is_none() && !super::ssh::owns_issue(&self.draft.profile, i, cx)
+            self.issue_field(i, cx).is_none()
+                && !super::ssh::owns_issue(&self.draft.profile, &self.verdicts, i, cx)
         }) {
             rows.push(
                 Kind::Row,
@@ -1444,6 +1645,7 @@ impl ConnectionDialog {
                 "conn-choose-file",
                 Field::File,
                 Some(IconName::FolderOpen),
+                theme,
                 cx,
             ));
         rows.push(
@@ -1796,7 +1998,7 @@ impl ConnectionDialog {
                                 .min_w_0()
                                 .child(self.field_box(field, theme, window, cx)),
                         )
-                        .child(self.choose_button(id, field, None, cx));
+                        .child(self.choose_button(id, field, None, theme, cx));
                     rows.push(Kind::Row, form_row(theme, tr(cx, label, NoArgs), row));
                     self.issue_rows(rows, field, theme, cx);
                 }
@@ -1883,7 +2085,7 @@ impl ConnectionDialog {
                     .min_w_0()
                     .child(self.field_box(Field::Ca, theme, window, cx)),
             )
-            .child(self.choose_button("conn-choose-ca", Field::Ca, None, cx));
+            .child(self.choose_button("conn-choose-ca", Field::Ca, None, theme, cx));
         content.push(
             Kind::Row,
             form_row(theme, tr(cx, ids::hv::CONN_TLS_CA, NoArgs), ca),

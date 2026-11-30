@@ -633,7 +633,7 @@ None of the Turkish below has been signed off yet; the Status column says so for
 **Anatomy.**
 - **Fold column:** the gutter's last 14 px, right of the line numbers (the gutter keeps M3a's 58 px + digits width). Chevron 12 px `text-2` (`text` on hover); chevron-down on an open range, chevron-right on a folded one. Open ranges show their chevrons only while the pointer is over the gutter or a gutter button has the keyboard focus; a folded header always shows its chevron.
 - **Folded range:** the header line stays; after its text an inlay "⋯ 5 lines" (Source Sans 3 500 11/14, `text-2`, `seam-soft` fill (light: `seam`), radius 3, 8 px before it; `text` on hover; clicking unfolds); a 1 px `seam-soft` line under the header row. Line numbers skip the hidden lines.
-- **Fold ranges:** statements, blocks, block comments and `-- region` markers, each at least three lines (a 2-line comment does not fold).
+- **Fold ranges:** statements, blocks, block comments and `-- region` markers, each at least two lines that hide one (PO ruling R-DF-9, 2026-11-30, overriding M3c-43: a 2-line statement or comment folds, as in VS Code).
 - **Marks:** a mark inside a fold paints on the header row; the one that most needs the user wins: awaiting an answer (the amber stamp) > cancel not answered (the amber hourglass) > failed > running > cancelling > queued > cancelled > rolled back / undone > skipped > done > stale. Its end-of-line status says what and where ("failed inside the fold · line 9" with the SQLSTATE chip; the line is the statement's first line; "cancel not answered · 14 s"). Range bars collapse to the header row.
 - **Run at a caret inside a folded statement** runs the whole statement; the preview band and the gutter bar cover the header row; Describe execution range names the real lines ("Run executes lines 9–14: …").
 - **Focus:** a focused chevron draws the 1 px blue focus ring.
@@ -847,7 +847,7 @@ Each answers an open layout question so the build is not blocked; the controller
 40. **M3c-40 · Long local operations show progress** in place with Stop / Cancel: the go-to fetch, the text-view build (the sort already did). Escape hides the go-to popover and the fetch goes on in the strip. *Cost:* two states.
 41. **M3c-41 · A narrow pane is a console tile** (editor over its own results, the strip at its foot); the status bar follows the focused pane. *Cost:* none (mock structure; Task 41's sweep).
 42. **M3c-42 · Footer order is M2a's** in every inline question: Default first, the Primary last (go-to fetch, text view). *Cost:* none.
-43. **M3c-43 · Every fold range is at least three lines,** block comments included. *Cost:* one constant.
+43. **M3c-43 · Every fold range is at least three lines,** block comments included. *Cost:* one constant. **Superseded by PO ruling R-DF-9 (2026-11-30, demo F26):** two lines, any range that hides a line folds.
 44. **M3c-44 · One chord, one name:** ⌃⌘G is "Select all occurrences" (the shipped `hv-cmd-editor-select-all-occurrences`) in the find bars and the editor menu. *Cost:* none.
 
 ## Plan notes (M3c)
@@ -863,7 +863,7 @@ Each ruling that changes plan text, as a note on the task that owns it (the T2a 
 - **Task 37 (M3c-39, M3c-26, M3c-40, M3c-44):** grid Select all occurrences as drawn; Task 37 owns its own grid command row, `grid.select_all_occurrences` with the title `hv-cmd-grid-select-all-occurrences` (EN "Grid: select all occurrences", TR "Tablo: tüm eşleşmeleri seç"; the button shows the words without the "Grid:" prefix, like the other grid commands' surface labels), bound to ⌃⌘G in the [Grid] context, and stops reusing the editor's `hv-cmd-editor-select-all-occurrences` (the mock still borrows the editor title until then; one chord, one name, two namespaced ids); Filter rows adds a note row and never replaces the cursor strip; the go-to fetch shows progress with Stop fetching.
 - **Task 36 (M3c-20):** a partial result with an unsorted tail shows both facts in one note row.
 - **Task 34 (M3c-15):** ▶ only while Run would be enabled, never over awaiting / escalated / running / cancelling / queued marks.
-- **Task 32 (M3c-7, M3c-43):** the fold-header severity order includes the M3b marks; every fold range is at least three lines.
+- **Task 32 (M3c-7, M3c-43):** the fold-header severity order includes the M3b marks; every fold range is at least three lines (since R-DF-9: two).
 - **Task 31 (controller ruling 8):** adds the four icons (`arrow-up`, `case-sensitive`, `whole-word`, `regex`) as a named exception like RC-4; Tasks 33 and 36 consume them. Also (controller ruling 2): Run with several carets runs only the main caret's statement.
 
 ### Open items for the PO (M3c)

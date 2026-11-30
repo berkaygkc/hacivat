@@ -46,7 +46,7 @@ use hacivat_net::ssh::{
 };
 use hacivat_proto::ProfileId;
 use hacivat_secrets::Retention;
-use hacivat_session::pipeline::{IssueCode, ValidationIssue};
+use hacivat_session::pipeline::{IssueCode, PathVerdict, ValidationIssue};
 use hacivat_session::profile::{Profile, ProfileDraft, ProfileEndpoint, TransportSpec};
 use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::checkbox::Checkbox;
@@ -313,6 +313,9 @@ pub struct SshSection {
     focus: SshFocus,
     /// The dialog's SSH issues, placed by the section.
     issues: Vec<ValidationIssue>,
+    // ## m4b-demofix-8 (F25 fix round 2, m-1)
+    /// The dialog's verdicts of its last save (`ConnectionDialog::verdicts`).
+    verdicts: Vec<PathVerdict>,
     read_only: bool,
     keyring_available: bool,
     import: Option<ImportMenu>,
@@ -387,12 +390,17 @@ pub(crate) fn contains_focus(window: &Window, cx: &App) -> bool {
 /// Whether `issue` belongs to the SSH section (it draws it; the form's top notice does not). A
 /// refused path is the section's when an SSH key path is one Validate refuses (it never shows
 /// under a TLS field).
-pub(crate) fn owns_issue(profile: &Profile, issue: &ValidationIssue, cx: &App) -> bool {
+pub(crate) fn owns_issue(
+    profile: &Profile,
+    verdicts: &[PathVerdict],
+    issue: &ValidationIssue,
+    cx: &App,
+) -> bool {
     matches!(profile.transport, TransportSpec::SshTunnel(_))
         && (is_ssh_issue(issue)
             || (issue.code == IssueCode::PathRefused
                 && issue.field.is_none()
-                && super::form::ssh_path_refused(profile, cx)))
+                && super::form::ssh_path_refused(profile, verdicts, cx)))
 }
 
 /// The typed SSH secrets of `draft` for a save or a test of `profile` (Q23): none unless it
@@ -594,6 +602,7 @@ impl SshSection {
             remember,
             focus,
             issues: Vec::new(),
+            verdicts: Vec::new(),
             read_only: false,
             keyring_available: true,
             import: None,
@@ -919,9 +928,10 @@ impl SshSection {
         let owned: Vec<ValidationIssue> = d
             .issues
             .iter()
-            .filter(|i| owns_issue(&d.draft.profile, i, cx))
+            .filter(|i| owns_issue(&d.draft.profile, &d.verdicts, i, cx))
             .cloned()
             .collect();
+        let verdicts = d.verdicts.clone();
         let retention = retention_index(d.draft.profile.ssh_retention);
         let read_only = d.read_only;
         let keyring = d.keyring_available;
@@ -941,6 +951,10 @@ impl SshSection {
                     changed = true;
                 }
             }
+        }
+        if verdicts != self.verdicts {
+            self.verdicts = verdicts;
+            changed = true;
         }
         if owned != self.issues {
             // New SSH issues (a save that failed) open the section that shows them.
@@ -1976,7 +1990,11 @@ pub fn issue_slug(code: &IssueCode) -> &'static str {
 impl SshSection {
     /// Each SSH issue with the places it shows at, each place and code once: beside every hop
     /// it concerns, else beside the SSH host's field for it.
-    fn placed_issues(&self) -> Vec<(Place, IssueCode)> {
+    ///
+    /// ## m4b-demofix-8 (F25 fix round 1, m3): a refused path shows beside the hop whose path
+    /// it is: a jump host's key or `IdentityFile` on its row, the SSH host's beside its key
+    /// file (or its host when it signs in otherwise).
+    fn placed_issues(&self, p: &Profile, cx: &App) -> Vec<(Place, IssueCode)> {
         let main = self.main_ref();
         let jumps: &[HopSpec] = self.spec.hops.split_last().map_or(&[], |(_, j)| j);
         let mut out: Vec<(Place, IssueCode)> = Vec::new();
@@ -2008,10 +2026,39 @@ impl SshSection {
                     hops_where(jumps, |h| h.user.trim().is_empty()),
                     Place::User,
                 ),
-                // ## m2b-t19-tls: a refused key path, beside the key file (else the jump list).
-                IssueCode::SshKeyFileMissing | IssueCode::PathRefused => {
+                // ## m2b-t19-tls: a missing key file, beside the key file (else the jump list).
+                IssueCode::SshKeyFileMissing => {
                     let key = self.main_auth() == AuthKind::Key;
                     (key, Vec::new(), if key { Place::Key } else { Place::Jumps })
+                }
+                // ## m4b-demofix-8 (F25 fix round 1, m3; fix round 2, I-A): beside the path it
+                // is about: the SSH host's key file (Key), its imported `IdentityFile`s (its
+                // host row, never under a key file that is fine), a jump's row.
+                IssueCode::PathRefused => {
+                    let v = &self.verdicts;
+                    let refused = |paths: &mut dyn Iterator<Item = &Path>| {
+                        super::form::first_refused(p, v, paths, cx).is_some()
+                    };
+                    let mut placed = false;
+                    if let Some(m) = main {
+                        if refused(&mut super::form::hop_key(m).into_iter()) {
+                            put(Place::Key, code);
+                            placed = true;
+                        }
+                        if refused(&mut m.identity_files.iter().map(PathBuf::as_path)) {
+                            put(Place::Host, code);
+                            placed = true;
+                        }
+                    }
+                    for i in hops_where(jumps, |h| refused(&mut super::form::hop_paths(h))) {
+                        put(Place::Jump(i), code);
+                        placed = true;
+                    }
+                    if !placed {
+                        let key = self.main_auth() == AuthKind::Key;
+                        put(if key { Place::Key } else { Place::Jumps }, code);
+                    }
+                    continue;
                 }
                 IssueCode::SshTooManyHops => (false, Vec::new(), Place::Jumps),
                 _ => continue,
@@ -2038,7 +2085,60 @@ fn hops_where(hops: &[HopSpec], f: impl Fn(&HopSpec) -> bool) -> Vec<usize> {
         .collect()
 }
 
-fn issue_text(cx: &App, place: Place, code: &IssueCode) -> SharedString {
+// ## m4b-demofix-8 (F25)
+impl SshSection {
+    /// Why the SSH host's key file is refused (`form::refusal`), if it is.
+    fn key_refusal(&self, p: &Profile, cx: &App) -> Option<super::form::Refusal> {
+        let key = super::form::hop_key(self.main_ref()?)?;
+        super::form::refusal(p, &self.verdicts, key, cx)
+    }
+
+    /// Whether the key file's Choose… is the way out of the refusal beside it (a pasted or
+    /// imported key outside the approved roots): its button takes the `blue-tint` fill.
+    fn choose_key_hinted(&self, p: &Profile, cx: &App) -> bool {
+        self.placed_issues(p, cx)
+            .iter()
+            .any(|(at, code)| *at == Place::Key && *code == IssueCode::PathRefused)
+            && self.key_refusal(p, cx) == Some(super::form::Refusal::Untrusted)
+    }
+}
+
+/// The sentence of an SSH issue at `place`. ## m4b-demofix-8 (F25): a refused path says why
+/// (`form::refused_msg`); beside the key file it names Choose…, elsewhere (a jump host's key,
+/// an imported `IdentityFile`) no button is there to name.
+fn issue_text(
+    cx: &App,
+    place: Place,
+    code: &IssueCode,
+    s: &SshSection,
+    p: &Profile,
+) -> SharedString {
+    if *code == IssueCode::PathRefused {
+        // ## m4b-demofix-8 (F25 fix round 1, m3; fix round 2, I-A): the sentence of the path
+        // the row is about; away from the key file's Choose… it names the file.
+        let v = &s.verdicts;
+        let jumps: &[HopSpec] = s.spec.hops.split_last().map_or(&[], |(_, j)| j);
+        use super::form::{elsewhere_text, first_refused, hop_paths, refused_msg};
+        return match place {
+            Place::Key => tr(cx, refused_msg(s.key_refusal(p, cx)), NoArgs),
+            Place::Host => elsewhere_text(
+                cx,
+                s.main_ref().and_then(|m| {
+                    first_refused(p, v, m.identity_files.iter().map(PathBuf::as_path), cx)
+                }),
+            ),
+            Place::Jump(i) => elsewhere_text(
+                cx,
+                jumps
+                    .get(i)
+                    .and_then(|h| first_refused(p, v, hop_paths(h), cx)),
+            ),
+            _ => elsewhere_text(
+                cx,
+                first_refused(p, v, s.spec.hops.iter().flat_map(hop_paths), cx),
+            ),
+        };
+    }
     let msg = match (place, code) {
         (Place::Jump(_), IssueCode::SshHostMissing) => ids::hv::CONN_SSH_JUMP_HOST_MISSING,
         // A jump row has no key field: say where its key comes from (review M5).
@@ -2319,11 +2419,11 @@ fn render_content(
     let t = theme.tokens;
     let c = &t.colors;
     let weak = state.downgrade();
-    let placed = s.placed_issues();
+    let placed = s.placed_issues(p, cx);
     let issues_at = |rows: &mut Rows, place: Place| {
         for (_, code) in placed.iter().filter(|(at, _)| *at == place) {
             let id = format!("ssh-issue-{}-{}", place.name(), issue_slug(code));
-            rows.hint(issue_row(theme, id, issue_text(cx, place, code)));
+            rows.hint(issue_row(theme, id, issue_text(cx, place, code, s, p)));
         }
     };
     let mut rows = Rows(Vec::new());
@@ -2548,15 +2648,29 @@ fn render_content(
                     window,
                     cx,
                 )))
-                .child(
-                    Button::new("ssh-choose-key", tr(cx, ids::hv::CONN_DLG_CHOOSE, NoArgs))
-                        .focus_handle(s.focus.choose_key.clone())
-                        .disabled(read_only)
-                        .on_raised(true)
-                        .on_click(move |_, window, cx| {
-                            let _ = choose.update(cx, |s, cx| s.choose_key(window, cx));
-                        }),
-                );
+                .child({
+                    let button =
+                        Button::new("ssh-choose-key", tr(cx, ids::hv::CONN_DLG_CHOOSE, NoArgs))
+                            .focus_handle(s.focus.choose_key.clone())
+                            .disabled(read_only)
+                            .on_raised(true)
+                            .on_click(move |_, window, cx| {
+                                let _ = choose.update(cx, |s, cx| s.choose_key(window, cx));
+                            });
+                    // ## m4b-demofix-8 (F25): the way out of a refused key, on the
+                    // `blue-tint` fill (the form's Choose… hint).
+                    if s.choose_key_hinted(p, cx) {
+                        div()
+                            .debug_selector(|| "ssh-choose-key-hint".to_string())
+                            .flex_none()
+                            .rounded(px(t.radii.sm))
+                            .bg(c.blue_tint.to_hsla())
+                            .child(button)
+                            .into_any_element()
+                    } else {
+                        button.into_any_element()
+                    }
+                });
             rows.row(form_row(theme, tr(cx, ids::hv::CONN_SSH_KEY, NoArgs), key));
             issues_at(&mut rows, Place::Key);
             let row = secret_row(

@@ -1,3 +1,7 @@
 # Layout overlay: Polish (Programmer, KBDPL1), a US-style base layer. The M1 defaults need no
 # alternative chord here.
 shift_level = "!\"#$%&()*+:<>?@^_{|}~"
+
+## m4b-demofix-8 (F27, R-DF-10)
+# Mac "Polish" (`PolishPro`) has a US base layer: `[` and `]` need no Option, so fold and unfold
+# keep `alt-cmd-[` / `alt-cmd-]`.

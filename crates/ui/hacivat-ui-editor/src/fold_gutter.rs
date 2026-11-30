@@ -265,7 +265,8 @@ fn after_change(v: &mut EditorView, cx: &mut Context<EditorView>) {
 }
 
 /// Folds `r` (a range of the current text); `true` when it folded. Refused: a range of fewer
-/// than three lines, one already folded, one crossing a folded one's edge (`FoldSet::fold`).
+/// than two lines or hiding none (R-DF-9), one already folded, one crossing a folded one's
+/// edge (`FoldSet::fold`).
 pub fn fold_range(v: &mut EditorView, r: Range<usize>, cx: &mut Context<EditorView>) -> bool {
     let buf = v.model.buffer().clone();
     if !v.fold.folds.fold(r.clone(), &buf) {
@@ -282,8 +283,8 @@ pub fn fold_range(v: &mut EditorView, r: Range<usize>, cx: &mut Context<EditorVi
 /// there; `true` when anything changed.
 pub(crate) fn toggle_fold_at(v: &mut EditorView, line: u32, cx: &mut Context<EditorView>) -> bool {
     let buf = v.model.buffer().clone();
-    if let Some(r) = v.fold.folds.fold_on_line(line, &buf) {
-        return unfold_announced(v, &r, cx);
+    if unfold_header(v, line, cx) {
+        return true;
     }
     let (cands, _) = candidates(v);
     let outer = cands
@@ -361,16 +362,37 @@ pub(crate) fn fold(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorVi
 /// Unfolds the fold whose header is the main caret's line, else the innermost one holding the
 /// caret.
 pub(crate) fn unfold(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
-    let buf = v.model.buffer().clone();
     let head = v.model.selection().main().head;
-    let r = v
-        .fold
-        .folds
-        .fold_on_line(caret_line(v), &buf)
-        .or_else(|| v.fold.folds.fold_at(head));
-    if let Some(r) = r {
+    if unfold_header(v, caret_line(v), cx) {
+        return;
+    }
+    if let Some(r) = v.fold.folds.fold_at(head) {
         unfold_announced(v, &r, cx);
     }
+}
+
+// ## m4b-demofix-8 (F26 fix round 1, m7)
+/// Unfolds every fold whose header is `line` (`FoldSet::unfold_line`: two-line folds share
+/// headers) and says the outermost one's lines; `true` when any was folded.
+fn unfold_header(v: &mut EditorView, line: u32, cx: &mut Context<EditorView>) -> bool {
+    let buf = v.model.buffer().clone();
+    let Some(last) = v
+        .fold
+        .folds
+        .lines()
+        .iter()
+        .filter(|(h, _)| *h == line)
+        .map(|(_, last)| *last)
+        .max()
+    else {
+        return false;
+    };
+    if !v.fold.folds.unfold_line(line, &buf) {
+        return false;
+    }
+    announce(v, false, (line, last), cx);
+    cx.notify();
+    true
 }
 
 /// Folds every foldable range.

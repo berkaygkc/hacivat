@@ -955,8 +955,9 @@ fn m3c_po_chords_collide_with_nothing_in_any_preset() {
             }
         }
     }
-    // fold + unfold ×6, ⌘E ×2 (macOS), grid Select all ×6.
-    assert_eq!(checked, 20);
+    // fold + unfold ×6, ⌘E ×2 (macOS), grid Select all ×6; and (## m4b-demofix-8, F27,
+    // R-DF-10) the macOS fold and unfold alternatives of TR-Q, TR-F, DE and FR ×2 presets.
+    assert_eq!(checked, 20 + 16);
 }
 
 /// PO M3c-10: under the datagrip preset the editor's and the grid's Select all occurrences

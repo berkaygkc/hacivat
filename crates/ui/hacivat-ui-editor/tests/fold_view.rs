@@ -645,3 +645,78 @@ fn the_first_failure_inside_a_fold_is_named(cx: &mut TestAppContext) {
     assert!(d.contains(&"42P01".to_string()), "{d:?}");
     assert!(!d.contains(&"22012".to_string()), "{d:?}");
 }
+
+// ## m4b-demofix-8 (F26, R-DF-9) ------------------------------------------------------------
+
+/// PO demo F26: two two-line statements. Each has a header that toggles (its chevron), and
+/// Fold all folds both (it folded only the first while ranges needed three lines).
+#[gpui::test]
+fn two_line_statements_fold_and_fold_all_folds_both(cx: &mut TestAppContext) {
+    let text = "select *\nfrom demo_sehir;\nselect count(*)\nfrom demo_sehir;\n";
+    let first = 0..at(text, ";\nselect count") + 1;
+    let second = at(text, "select count")..text.len() - 1;
+    let svc = Svc {
+        folds: vec![
+            FoldRange {
+                range: first.clone(),
+                kind: FoldKind::Statement,
+            },
+            FoldRange {
+                range: second.clone(),
+                kind: FoldKind::Statement,
+            },
+        ],
+        statements: vec![first.clone(), second.clone()],
+        ..Svc::default()
+    };
+    let (e, vcx) = open(cx, text, svc);
+    assert_eq!(painted(&e, vcx), vec![0, 1, 2, 3, 4]);
+    // The second statement's header (line 2) is a fold header.
+    assert!(e.update(vcx, |v, cx| v.toggle_fold_at(2, cx)));
+    draw(vcx);
+    assert_eq!(folded(&e, vcx), vec![second.clone()]);
+    assert_eq!(painted(&e, vcx), vec![0, 1, 2, 4]);
+    assert!(e.update(vcx, |v, cx| v.toggle_fold_at(2, cx)));
+    draw(vcx);
+    run(&e, vcx, "editor.fold_all");
+    assert_eq!(folded(&e, vcx), vec![first, second]);
+    assert_eq!(painted(&e, vcx), vec![0, 2, 4]);
+    // The inlay names the one hidden line.
+    assert!(
+        drawn(vcx).iter().any(|t| t == "hv-editor-fold-lines"),
+        "{:?}",
+        drawn(vcx)
+    );
+}
+
+// ## m4b-demofix-8 (F26 fix round 1, m7)
+/// Fold all folds a statement and the block on its header line; the header's chevron then
+/// opens both, so no line stays hidden under an open chevron.
+#[gpui::test]
+fn a_header_toggle_opens_every_fold_on_it(cx: &mut TestAppContext) {
+    let text = "select count(a,\n  b) from t\nwhere x;\nselect 1;\n";
+    let stmt = 0..at(text, "x;") + 2;
+    let paren = at(text, "(")..at(text, ") from");
+    let svc = Svc {
+        folds: vec![
+            FoldRange {
+                range: stmt.clone(),
+                kind: FoldKind::Statement,
+            },
+            FoldRange {
+                range: paren.clone(),
+                kind: FoldKind::Block,
+            },
+        ],
+        statements: vec![stmt.clone()],
+        ..Svc::default()
+    };
+    let (e, vcx) = open(cx, text, svc);
+    run(&e, vcx, "editor.fold_all");
+    assert_eq!(folded(&e, vcx), vec![stmt, paren]);
+    assert_eq!(painted(&e, vcx), vec![0, 3, 4]);
+    assert!(e.update(vcx, |v, cx| v.toggle_fold_at(0, cx)));
+    draw(vcx);
+    assert!(folded(&e, vcx).is_empty());
+    assert_eq!(painted(&e, vcx), vec![0, 1, 2, 3, 4]);
+}

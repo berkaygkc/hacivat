@@ -86,11 +86,45 @@ blocks before their commands exist (a binding to an unregistered command does no
 app's `keymap_commands_are_registered` test accepts exactly the ids in its `M3A_PENDING` list (68
 ids; `every_m3a_pending_id_is_bound` keeps it honest), and the M3a gate (Task 37) requires that
 list empty (controller ruling). Every keymap `grid.*` id must be in `hacivat_ui_grid::GRID_COMMANDS`
-and every `editor.*` id in `hacivat_ui_editor::commands()`, so a typo in a row fails a test. GPUI's key parser has no Break key, so `exec.cancel` is `cmd-.` on macOS (French
-layout `cmd-shift-.`) and `ctrl-f2` on Windows and Linux (and in the DataGrip preset); the
+and every `editor.*` id in `hacivat_ui_editor::commands()`, so a typo in a row fails a test. GPUI's key parser has no Break key, so `exec.cancel` is `cmd-.` on macOS (on French
+⇧⌘; arrives as `cmd-.`: m4b-demofix-8 fix round 1 dropped the dead `cmd-shift-.` row) and `ctrl-f2` on Windows and Linux (and in the DataGrip preset); the
 `ctrl-break` row of R-M3-38 is not bound. The Edit menu group shows only once `editor.*`
 commands are registered, and its clipboard items carry no key equivalent, so the menu never
 takes `cmd-c`/`cmd-v` from a focused text input.
+
+<!-- ## m4b-demofix-8 (F27, R-DF-10) -->**Chords behind Option on Mac layouts (PO ruling R-DF-10,
+2026-11-30, demo F27).** GPUI names a macOS key press by the character its key types under
+Command (`gpui_macos` `parse_keystroke`: the Command level of the layout; Option never changes
+the key; Shift gives the shifted character), not by key code, and the dispatcher matches chords on
+that character. So a default chord on a character a layout types only with Option can never be
+pressed there: on Turkish Q `[` is ⌥8, and `alt-cmd-[` (Fold) never arrives. VS Code dispatches by
+key code instead, so its ⌥⌘[ is the key right of P, which types `ğ` on Turkish Q. Hacivat cannot
+see key codes (GPUI's `Keystroke` has none) and gets the same result with data: each such default
+has a macOS alternative in the layout's overlay on the same physical key as on a US keyboard,
+named by what that key types under Command there (Fold/Unfold: `ğ`/`ü` on Turkish Q, `ü`/`+` on
+German, `^`/`$` on French; Polish, a US base layer, keeps `[`/`]`).
+**R-DF-10a (controller ruling, fix round 1):** the physical rule yields, when the physical key's
+plain ⌘ chord is destructive (⌘Q quit, ⌘W close tab, ⌘⌫ delete), to macOS's own key-equivalent
+localization of the layout (AppKit's, which GPUI's `gpui_macos/src/keyboard.rs` table mirrors).
+On Turkish F the keys right of P are Q and W, so ⌥⌘Q/⌥⌘W would sit one Option away from quit
+and close tab; AppKit localizes `[` to `ğ` and `]` to `ı`. `ğ` is taken; `ı` is not, because chord
+matching folds `ı` onto `i` and ⌥⌘ı would fire from the `i` key too, so Unfold takes `ü`, Turkish
+Q's key and a base-level letter on Turkish F: both Turkish layouts read ⌥⌘Ğ/⌥⌘Ü. The trade-off:
+on Turkish F the chords are mnemonic and safe rather than positional.
+A macOS overlay never adds Shift to a symbol (fix round 1): GPUI reports ⇧⌘7 on Turkish Q as
+`cmd-/`, so such a row never fired and its hint was untrue; the generic chord is shown.
+`bindings_for` lists the overlay first, so the palette, the menus (whose key equivalents GPUI does
+not localize) and every shortcut hint show ⌥⌘Ğ, with a layout letter shown upper case. The
+macOS IDs follow macOS's own names: `Turkish-QWERTY-PC` is Turkish Q, `Turkish-Standard` and the
+legacy `Turkish` are Turkish F, the legacy `Turkish-QWERTY` (US punctuation) is `us`. CI:
+`hacivat-ui` `tests/keymap_mac_layouts.rs` holds the five layouts' base, Shift, Command and
+Command+Shift levels and the two legacy Turkish ones (read with `UCKeyTranslate` from macOS
+26.6's layout data), simulates what GPUI reports, and fails when a macOS default chord cannot
+arrive on a layout, when the chord shown for a command needs Option or never arrives, when an
+overlay chord shares a key with a destructive default (⌘Q, ⌘W, ⌘⌫: a named key by identity,
+a character by the physical keys that type it) or with macOS's ⌘H, ⌘M, ⌥⌘H, or when it names
+a key the `ı`/`i` folding joins to another. There is no keymap viewer yet (the keymap is edited as files); when
+one comes it must list `bindings_for(command, layout)`.
 
 **App seams.** A console tab's view comes from the `console_view` hook (built once per tab, its
 root takes the content area as the M2 home does), its decoration (title, environment mark, the
@@ -543,8 +577,11 @@ block's closing `)` or `END` at the start of its line) that line stays visible. 
 header composes into one visual line (`compose_folded`: the header's text, then a placeholder
 the element draws as the "⋯ n lines" inlay). UI-EDIT-07 step 2's byte model (the last line's
 tail after the placeholder) is not needed by NOTES surface 15, which draws the header line and
-the inlay only. Every range spans at least three lines (NOTES M3c-43, `MIN_FOLD_LINES`), so the
-spec's two-line `--` comment folds no more.
+the inlay only. Every range spans at least two lines and hides one (`MIN_FOLD_LINES`):
+<!-- ## m4b-demofix-8 (F26, R-DF-9) -->PO ruling R-DF-9 (2026-11-30, demo F26) overrides NOTES
+M3c-43's three lines, as in VS Code, so a two-line statement and the spec's two-line `--`
+comment fold. At two lines a block whose closing `)` or `END` starts the second line hides
+nothing and is no range.
 
 **Through edits.** A folded range maps with its start biased after and its end before (text
 typed at the start goes above the fold, whose header stays its header; text typed at the end
@@ -552,7 +589,7 @@ stays outside it, so Enter or a key before a block's visible closing `)` or `END
 the fold: fix round 1); an edit inside it keeps it; one edit deleting all of it drops it. An edit that deletes the header drops it: the
 range's first character (a block's `(`, a statement's first token) or the header line's break
 (joining the first hidden line, deleting the header line). `prune` then drops a fold left on
-fewer than three lines. This replaces UI-EDIT-10 step 4's reconciliation after a reparse: the
+fewer than two lines (R-DF-9) or hiding none. This replaces UI-EDIT-10 step 4's reconciliation after a reparse: the
 fold goes at the edit, not at the next edit inside it, and needs no candidate list (the
 language service's answer may be mapped from an older analysis and could not tell a fresh
 "none" from a late one). **Undo does not restore a dropped fold:** the fold set is view state,

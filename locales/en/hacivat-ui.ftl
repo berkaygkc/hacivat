@@ -5423,3 +5423,13 @@ hv-conn-issue-path-other-home = { -brand-hacivat } only reads ~/ as your own hom
 hv-conn-issue-path-relative = Enter the full path to the file, or start it with ~/ for your home folder.
 # The path names a folder, not a file.
 hv-conn-issue-path-folder = This is a folder. Choose a database file.
+
+## m4b-demofix-8
+# Why a file is refused (PO demo F25): the connection was filled from a pasted URL or an import, so its files open only from the folders Hacivat trusts for it (the home folder, and files picked with Choose…). Shown under a field that has a Choose… button; "Choose…" is that button's label (hv-conn-dlg-choose).
+hv-conn-issue-path-untrusted = This connection was pasted or imported, so { -brand-hacivat } opens only files in your home folder or files you pick with Choose…
+# The same refusal for a path with no Choose… beside it and no field to edit (an SSH jump host's key file, or an IdentityFile imported from the SSH config): the way out is to point the SSH config at a file in the home folder and import the connection again.
+# Variables:
+#   $file (String) - the refused file as the connection names it, e.g. /opt/keys/id_ed25519.
+hv-conn-issue-path-untrusted-elsewhere = This connection was pasted or imported, so { -brand-hacivat } opens its files only from your home folder, and { $file } is outside it. Point the SSH config at a file in your home folder and import the connection again.
+# The same refusal for a new SQLite database (nothing is at the path yet): Choose… only opens existing files, so a new database goes in the home folder.
+hv-conn-issue-path-untrusted-new = This connection was pasted or imported, so { -brand-hacivat } creates its database only in your home folder. Enter a path in your home folder, or pick an existing file with Choose…

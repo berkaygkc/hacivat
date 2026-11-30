@@ -398,9 +398,51 @@ fn windows_turkish_klid_maps_to_tr_q() {
         layout_id_from_platform("0000041F"),
         KeyboardLayoutId("tr-q".into())
     );
+    // ## m4b-demofix-8 (F27, R-DF-10): macOS's own names (its input source list): "Turkish Q"
+    // is `Turkish-QWERTY-PC`; `Turkish` is "Turkish F – Legacy".
     assert_eq!(
-        layout_id_from_platform("com.apple.keylayout.Turkish"),
+        layout_id_from_platform("com.apple.keylayout.Turkish-QWERTY-PC"),
         KeyboardLayoutId("tr-q".into())
+    );
+}
+
+// ## m4b-demofix-8 (F27, R-DF-10)
+#[test]
+fn mac_turkish_layout_ids_map_as_macos_names_them() {
+    for (id, want) in [
+        ("com.apple.keylayout.Turkish-QWERTY-PC", "tr-q"),
+        ("com.apple.keylayout.Turkish-Standard", "tr-f"),
+        ("com.apple.keylayout.Turkish", "tr-f"),
+        ("com.apple.keylayout.Turkish-QWERTY", "us"),
+        ("com.apple.keylayout.PolishPro", "pl"),
+    ] {
+        assert_eq!(layout_id_from_platform(id), layout(want), "{id}");
+    }
+}
+
+// ## m4b-demofix-8 (F27, R-DF-10)
+#[test]
+fn a_layout_letter_is_shown_upper_case() {
+    assert_eq!(
+        display_chord(&parse_chord("alt-cmd-ğ").unwrap(), KeymapPlatform::MacOs),
+        "⌥⌘Ğ"
+    );
+    assert_eq!(
+        display_chord(&parse_chord("alt-cmd-ü").unwrap(), KeymapPlatform::MacOs),
+        "⌥⌘Ü"
+    );
+    assert_eq!(
+        display_chord(&parse_chord("alt-cmd-$").unwrap(), KeymapPlatform::MacOs),
+        "⌥⌘$"
+    );
+    assert_eq!(
+        display_chord(&parse_chord("ctrl-ß").unwrap(), KeymapPlatform::Windows),
+        "Ctrl+ß"
+    );
+    // `ı` folds onto `i` (matching), shown as I.
+    assert_eq!(
+        display_chord(&parse_chord("cmd-ı").unwrap(), KeymapPlatform::MacOs),
+        "⌘I"
     );
 }
 

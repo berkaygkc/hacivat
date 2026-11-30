@@ -1562,10 +1562,12 @@ fn a_pasted_url_is_an_import_and_a_picked_file_still_passes(cx: &mut TestAppCont
         keys(vcx, &primary("s"));
         wait(vcx);
         assert_eq!(layer_ids(vcx), ["connection-dialog"]);
+        // ## m4b-demofix-8 (F25): the refusal says why and names Choose…, which is tinted.
         assert_eq!(
-            issue_under(vcx, "ca"),
-            Some("Hacivat won't open this path. Choose a local file.".into())
+            issue_under(vcx, "ca").as_deref(),
+            Some(untrusted_with_choose("en"))
         );
+        assert!(choose_hint_shown(vcx, "ca"));
     }
     let d = dialog(vcx);
     in_window(vcx, |window, cx| {
@@ -2106,4 +2108,307 @@ fn the_menu_bar_greys_all_but_quit_while_the_dialog_is_open(cx: &mut TestAppCont
     keys(vcx, "escape");
     assert!(layer_ids(vcx).is_empty());
     assert_eq!(menu_bar(vcx), closed);
+}
+
+// ## m4b-demofix-8 (F25) ---------------------------------------------------------------------
+
+/// The F25 sentence under a field with a Choose… button, per language.
+fn untrusted_with_choose(lang: &str) -> &'static str {
+    match lang {
+        "tr" => {
+            "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat yalnız ana \
+             klasörünüzdeki dosyaları ya da Seç… ile seçtiğiniz dosyaları açar."
+        }
+        _ => {
+            "This connection was pasted or imported, so Hacivat opens only files in your home \
+             folder or files you pick with Choose…"
+        }
+    }
+}
+
+fn choose_hint_shown(vcx: &mut VisualTestContext, name: &str) -> bool {
+    vcx.run_until_parked();
+    let selector: &'static str = Box::leak(format!("conn-choose-hint-{name}").into_boxed_str());
+    vcx.debug_bounds(selector).is_some()
+}
+
+/// PO demo F25: a `file:` URL pasted into the File field fills the form as an import (B26), and
+/// its file outside the approved folders is refused. The sentence says why and names Choose…,
+/// whose button sits on the tint; a file picked with Choose… joins the roots and saves. EN and
+/// TR.
+#[cfg(unix)]
+#[gpui::test]
+fn a_pasted_file_outside_the_approved_folders_says_why_and_points_at_choose(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    if std::env::home_dir().is_some_and(|home| {
+        let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or(p.to_path_buf());
+        canon(dir.path()).starts_with(canon(&home))
+    }) {
+        // The temporary folder is an approved root here: nothing to refuse.
+        return;
+    }
+    for lang in ["en", "tr"] {
+        let file = dir.path().join(format!("hv-f25-{lang}.sqlite"));
+        std::fs::write(&file, b"").expect("the file");
+        let vcx = open_new(cx, lang);
+        choose_engine(vcx, DbmsKind::Sqlite);
+        type_into(vcx, "name", "demo");
+        paste_into(vcx, "file", &format!("file://{}", file.display()));
+        vcx.run_until_parked();
+        assert!(
+            matches!(
+                read(vcx, |d, _| d.profile().origin.clone()),
+                hacivat_proto::Origin::Imported { .. }
+            ),
+            "{lang}: a paste is an import"
+        );
+        assert!(
+            !choose_hint_shown(vcx, "file"),
+            "{lang}: no hint before Validate"
+        );
+        keys(vcx, &primary("s"));
+        wait(vcx);
+        assert_eq!(
+            issue_under(vcx, "file").as_deref(),
+            Some(untrusted_with_choose(lang)),
+            "{lang}"
+        );
+        assert!(choose_hint_shown(vcx, "file"), "{lang}: Choose… is tinted");
+        assert!(profile_names(vcx).is_empty(), "{lang}");
+        // Choose… picks the same file: approved, it saves.
+        let d = dialog(vcx);
+        in_window(vcx, |window, cx| {
+            d.update(cx, |d, cx| {
+                d.picked(
+                    hacivat_app::connections::dialog::form::Field::File,
+                    file.clone(),
+                    window,
+                    cx,
+                )
+            })
+        });
+        keys(vcx, &primary("s"));
+        wait(vcx);
+        assert_eq!(issue_under(vcx, "file"), None, "{lang}");
+        assert!(!choose_hint_shown(vcx, "file"), "{lang}");
+        assert_eq!(profile_names(vcx).len(), 1, "{lang}");
+    }
+}
+
+/// F25: the same cause under a TLS file names Choose… and tints its button; a share keeps
+/// its own sentence (no folder approval opens it) and no tint; a deep link's file keeps the
+/// general sentence (it was neither pasted nor imported). EN and TR.
+#[gpui::test]
+fn a_refused_tls_file_says_why(cx: &mut TestAppContext) {
+    use hacivat_proto::{ImportSource, Origin};
+    let share = if cfg!(windows) {
+        r"\\server\share\client.crt"
+    } else {
+        "//server/share/client.crt"
+    };
+    let cases = [
+        (
+            Origin::Imported {
+                source: ImportSource::Url,
+            },
+            "/hv-outside-roots/client.crt",
+            true,
+        ),
+        (
+            Origin::Imported {
+                source: ImportSource::Url,
+            },
+            share,
+            false,
+        ),
+        (Origin::DeepLink, "/hv-outside-roots/client.crt", false),
+    ];
+    for lang in ["en", "tr"] {
+        for (origin, cert, hinted) in &cases {
+            let vcx = shell_with_connections(cx, lang);
+            let mut draft = ProfileDraft::new();
+            draft.profile.name = "certs".to_string();
+            draft.profile.environment = Some(EnvTag::Dev);
+            draft.profile.endpoint = ProfileEndpoint::Server {
+                host: "db.acme.io".to_string(),
+                port: None,
+            };
+            draft.profile.auth = hacivat_secrets::AuthProviderId::ClientCert;
+            draft.profile.origin = origin.clone();
+            draft.profile.tls.client_cert = Some(hacivat_net::ClientCertPaths {
+                cert: (*cert).into(),
+                key: "/hv-outside-roots/client.key".into(),
+            });
+            let id = draft.profile.id;
+            let saved = vcx.cx.update(|cx| ConnectionsModel::save(cx, draft));
+            wait_task(vcx, saved).expect("the profile saves");
+            let vcx = open(vcx, DialogMode::Edit(id));
+            keys(vcx, &primary("s"));
+            wait(vcx);
+            let expected = match (lang, *hinted, origin) {
+                (_, true, _) => untrusted_with_choose(lang).to_string(),
+                ("tr", false, Origin::DeepLink) => {
+                    "Hacivat bu yolu açmaz. Yerel bir dosya seçin.".to_string()
+                }
+                ("tr", false, _) => "Hacivat ağ paylaşımındaki bir dosyayı açmaz. Bu \
+                                     bilgisayardaki bir dosyayı seçin."
+                    .to_string(),
+                (_, false, Origin::DeepLink) => {
+                    "Hacivat won't open this path. Choose a local file.".to_string()
+                }
+                (_, false, _) => {
+                    "Hacivat won't open a file on a network share. Choose a file on this \
+                     computer."
+                        .to_string()
+                }
+            };
+            assert!(
+                labels(vcx, "issue-cert").contains(&expected),
+                "{lang} {origin:?} {cert}: {:?}",
+                labels(vcx, "issue-cert")
+            );
+            assert_eq!(
+                choose_hint_shown(vcx, "cert"),
+                *hinted,
+                "{lang} {origin:?} {cert}"
+            );
+        }
+    }
+}
+
+// ## m4b-demofix-8 (F25 fix round 1, m4; fix round 2, m-4, m-5)
+/// A new SQLite database of a pasted connection outside the approved folders, through a real
+/// save: Validate finds nothing at the path, so the sentence says to put it in the home folder
+/// or pick an existing file (Choose… only opens files).
+#[cfg(unix)]
+#[gpui::test]
+fn a_new_pasted_database_outside_the_approved_folders_is_told_where_to_go(cx: &mut TestAppContext) {
+    for (lang, want) in [
+        (
+            "en",
+            "This connection was pasted or imported, so Hacivat creates its database only in \
+             your home folder. Enter a path in your home folder, or pick an existing file with \
+             Choose…",
+        ),
+        (
+            "tr",
+            "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat veritabanını yalnız \
+             ana klasörünüzde oluşturur. Ana klasörünüzün içinde bir yol girin ya da Seç… ile var \
+             olan bir dosyayı seçin.",
+        ),
+    ] {
+        let vcx = open_new(cx, lang);
+        choose_engine(vcx, DbmsKind::Sqlite);
+        type_into(vcx, "name", "demo");
+        paste_into(vcx, "file", "file:///hv-f25-never/new.sqlite");
+        vcx.run_until_parked();
+        let create = |vcx: &VisualTestContext| {
+            read(vcx, |d, _| {
+                matches!(
+                    d.profile().endpoint,
+                    ProfileEndpoint::File {
+                        create_if_missing: true,
+                        ..
+                    }
+                )
+            })
+        };
+        if !create(vcx) {
+            click_selector(vcx, "checkbox-conn-sqlite-create");
+        }
+        assert!(create(vcx), "{lang}");
+        keys(vcx, &primary("s"));
+        wait(vcx);
+        assert_eq!(issue_under(vcx, "file").as_deref(), Some(want), "{lang}");
+        assert!(choose_hint_shown(vcx, "file"), "{lang}");
+        let verdicts = read(vcx, |d, _| d.path_verdicts().to_vec());
+        assert!(
+            verdicts.iter().any(|v| v.outside && v.missing),
+            "{lang}: {verdicts:?}"
+        );
+    }
+}
+
+// ## m4b-demofix-8 (F25 fix round 1, m2)
+/// Validate's canonical verdict (the last save's) decides which TLS file the refusal is about,
+/// so the sentence and the tinted Choose… never point at a file Validate let through (a prefix
+/// compare would have named the certificate here).
+#[gpui::test]
+fn the_canonical_verdict_names_the_refused_tls_file(cx: &mut TestAppContext) {
+    use hacivat_session::pipeline::{IssueCode, ValidationIssue};
+    let cert = std::path::PathBuf::from("/hv-outside-a/client.crt");
+    let key = std::path::PathBuf::from("/hv-outside-b/client.key");
+    let (c, k) = (cert.clone(), key.clone());
+    let vcx = open_edit_with(cx, move |p| {
+        p.auth = hacivat_secrets::AuthProviderId::ClientCert;
+        p.origin = hacivat_proto::Origin::Imported {
+            source: hacivat_proto::ImportSource::Url,
+        };
+        p.tls.client_cert = Some(hacivat_net::ClientCertPaths { cert: c, key: k });
+    });
+    let verdict =
+        |path: std::path::PathBuf, outside: bool| hacivat_session::pipeline::PathVerdict {
+            path,
+            outside,
+            missing: false,
+        };
+    let d = dialog(vcx);
+    in_window(vcx, |_, cx| {
+        d.update(cx, |d, cx| {
+            d.set_verdicts_for_test(vec![verdict(cert, false), verdict(key, true)], cx);
+            d.show_issues_for_test(
+                vec![ValidationIssue {
+                    field: None,
+                    code: IssueCode::PathRefused,
+                }],
+                cx,
+            )
+        })
+    });
+    vcx.run_until_parked();
+    assert!(
+        labels(vcx, "issue-cert").is_empty(),
+        "{:?}",
+        labels(vcx, "issue-cert")
+    );
+    assert_eq!(labels(vcx, "issue-key"), [untrusted_with_choose("en")]);
+    assert!(choose_hint_shown(vcx, "key"));
+    assert!(!choose_hint_shown(vcx, "cert"));
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, m-1, m-5)
+/// The verdicts are each dialog's own: a dialog opened in another window starts with none and
+/// leaves the first one's alone, and a dialog opened again after closing starts with none.
+#[gpui::test]
+fn verdicts_belong_to_their_dialog(cx: &mut TestAppContext) {
+    let first = open_edit_with(cx, |p| {
+        p.auth = hacivat_secrets::AuthProviderId::ClientCert;
+        p.origin = hacivat_proto::Origin::Imported {
+            source: hacivat_proto::ImportSource::Url,
+        };
+        p.tls.client_cert = Some(hacivat_net::ClientCertPaths {
+            cert: "/hv-outside-a/client.crt".into(),
+            key: "/hv-outside-b/client.key".into(),
+        });
+    });
+    keys(first, &primary("s"));
+    wait(first);
+    let verdicts = |vcx: &VisualTestContext| read(vcx, |d, _| d.path_verdicts().len());
+    assert_eq!(verdicts(first), 2);
+    assert_eq!(labels(first, "issue-cert"), [untrusted_with_choose("en")]);
+    // Another window, another dialog: it starts with none, the first keeps its own.
+    let second = open_new(cx, "en");
+    assert_eq!(verdicts(second), 0);
+    in_window(first, |window, _| window.refresh());
+    first.run_until_parked();
+    assert_eq!(verdicts(first), 2);
+    assert_eq!(labels(first, "issue-cert"), [untrusted_with_choose("en")]);
+    // Closed and opened again: none.
+    keys(second, "escape");
+    second.run_until_parked();
+    let second = open(second, DialogMode::New);
+    assert_eq!(verdicts(second), 0);
+    assert_eq!(verdicts(first), 2);
 }

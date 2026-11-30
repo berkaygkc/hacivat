@@ -193,6 +193,32 @@ pub fn validate_with_passphrase(
     checked(p, catalog, &roots.list(), KeyCheck::Passphrase(passphrase)).0
 }
 
+// ## m4b-demofix-8 (F25 fix round 2, m-2, m-4)
+/// Validate's verdict on one file path of an untrusted profile, from its own approved-roots
+/// walk (B26): whether the path lies outside the roots on canonical forms, and whether nothing
+/// is there (a new SQLite database). The dialog's sentences read these, never a second walk.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PathVerdict {
+    /// The path as the profile holds it.
+    pub path: PathBuf,
+    pub outside: bool,
+    pub missing: bool,
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, m-2)
+/// [`validate_with_passphrase`], with the verdict of every path the roots check read (empty for
+/// a profile the user typed: no roots apply).
+pub fn validate_with_verdicts(
+    p: &Profile,
+    catalog: &EngineCatalog,
+    roots: &ApprovedRoots,
+    passphrase: Option<&secrecy::SecretString>,
+) -> (Vec<ValidationIssue>, Vec<PathVerdict>) {
+    let (issues, _, verdicts) =
+        checked_full(p, catalog, &roots.list(), KeyCheck::Passphrase(passphrase));
+    (issues, verdicts)
+}
+
 // ## m2b-t14-pipeline
 /// How Validate treats an encrypted TLS client key.
 #[derive(Clone, Copy)]
@@ -211,6 +237,21 @@ pub(crate) fn checked(
     roots: &[PathBuf],
     key: KeyCheck<'_>,
 ) -> (Vec<ValidationIssue>, Vec<(String, String)>) {
+    let (issues, options, _) = checked_full(p, catalog, roots, key);
+    (issues, options)
+}
+
+/// [`checked`], with the verdict of every path the roots check read (`PathVerdict`).
+fn checked_full(
+    p: &Profile,
+    catalog: &EngineCatalog,
+    roots: &[PathBuf],
+    key: KeyCheck<'_>,
+) -> (
+    Vec<ValidationIssue>,
+    Vec<(String, String)>,
+    Vec<PathVerdict>,
+) {
     let mut issues: Vec<ValidationIssue> = Vec::new();
     let mut push = |field: Option<FieldId>, code: IssueCode| {
         let issue = ValidationIssue { field, code };
@@ -228,7 +269,25 @@ pub(crate) fn checked(
     } else {
         Vec::new()
     };
-    let outside = |path: &Path| untrusted && !inside_roots(path, &canonical_roots);
+    // ## m4b-demofix-8 (F25 fix round 2, m-2): each path's verdict is recorded as it is read,
+    // so the dialog never walks the roots a second time.
+    let verdicts: std::cell::RefCell<Vec<PathVerdict>> = std::cell::RefCell::default();
+    let outside = |path: &Path| {
+        if !untrusted {
+            return false;
+        }
+        let (canon, missing) = canonical_probe(path);
+        let out = !canon.is_some_and(|c| canonical_roots.iter().any(|r| c.starts_with(r)));
+        let mut v = verdicts.borrow_mut();
+        if !v.iter().any(|x| x.path == path) {
+            v.push(PathVerdict {
+                path: path.to_path_buf(),
+                outside: out,
+                missing,
+            });
+        }
+        out
+    };
     let file_based = p.engine == DbmsKind::Sqlite;
     match &p.endpoint {
         ProfileEndpoint::Server { host, port } => {
@@ -294,7 +353,8 @@ pub(crate) fn checked(
         push(None, IssueCode::PathRefused);
     }
     // ## m2b-t12-profiles: a TLS file of an untrusted profile outside the roots is never read.
-    let tls_outside = !tls_refused && all_paths.iter().any(|path| outside(path));
+    // Every file is read (no short cut), so each has its verdict.
+    let tls_outside = !tls_refused && all_paths.iter().filter(|path| outside(path)).count() > 0;
     if tls_outside {
         push(None, IssueCode::PathRefused);
     }
@@ -371,7 +431,8 @@ pub(crate) fn checked(
             push(issue.field, issue.code);
         }
     }
-    (issues, options)
+    let verdicts = verdicts.into_inner();
+    (issues, options, verdicts)
 }
 
 // ## m2b-t18-guarded-exec
@@ -464,10 +525,13 @@ fn ssh_issues(
         }
         // An imported `IdentityFile` that does not exist is skipped, as OpenSSH does; one on a
         // share or a device, or outside the roots, is refused.
+        // ## m4b-demofix-8 (F25 fix round 2, m-2): every file is read, so each has its verdict.
         if hop
             .identity_files
             .iter()
-            .any(|file| local_path(file).is_none() || outside(file))
+            .filter(|file| local_path(file).is_none() || outside(file))
+            .count()
+            > 0
         {
             push(None, IssueCode::PathRefused);
         }
@@ -498,37 +562,47 @@ fn ssh_key_issue(path: &Path, outside: &dyn Fn(&Path) -> bool) -> Option<IssueCo
     }
 }
 
-/// Whether `path` lies under one of `roots` (canonical already), on canonical forms.
-fn inside_roots(path: &Path, roots: &[PathBuf]) -> bool {
-    canonical(path).is_some_and(|c| roots.iter().any(|r| c.starts_with(r)))
-}
-
 /// The canonical form of `path` (B26, Q22): `~` expanded, symlinks resolved, and a Windows
 /// verbatim disk (`\\?\C:\`) read as the plain disk (`C:\`). A missing file canonicalises its
 /// parent directory and appends its name. `None` (inside no root) for a share or a device,
 /// typed or canonical, a relative path, a dangling symlink (what it names may lie anywhere,
 /// and SQLite would create the file there), a missing folder, or an I/O error.
 fn canonical(path: &Path) -> Option<PathBuf> {
+    canonical_probe(path).0
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, m-2, m-4)
+/// [`canonical`], and whether nothing is at `path` (resolving it says so; a share, a device or
+/// a relative path is never touched and reads as not missing).
+fn canonical_probe(path: &Path) -> (Option<PathBuf>, bool) {
     // Before any file system call (N2), on the typed and the `~`-expanded path (M2): the same
     // expansion the readers use (M1).
-    let path = local_path(path)?;
+    let Some(path) = local_path(path) else {
+        return (None, false);
+    };
     if !path.is_absolute() {
-        return None;
+        return (None, false);
     }
     fs_probe::note(&path);
-    let resolved = match std::fs::canonicalize(&path) {
-        Ok(resolved) => resolved,
+    let (resolved, missing) = match std::fs::canonicalize(&path) {
+        Ok(resolved) => (resolved, false),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if path.symlink_metadata().is_ok() {
-                return None;
+                return (None, false);
             }
-            let name = path.file_name()?;
-            std::fs::canonicalize(path.parent()?).ok()?.join(name)
+            let parent = path
+                .file_name()
+                .zip(path.parent())
+                .and_then(|(name, parent)| Some(std::fs::canonicalize(parent).ok()?.join(name)));
+            match parent {
+                Some(resolved) => (resolved, true),
+                None => return (None, true),
+            }
         }
-        Err(_) => return None,
+        Err(_) => return (None, false),
     };
     let resolved = strip_verbatim_disk(resolved);
-    (!network_path(&resolved)).then_some(resolved)
+    ((!network_path(&resolved)).then_some(resolved), missing)
 }
 
 /// `\\?\C:\x` as `C:\x`; any other path as it is (a verbatim UNC or device path stays, and is
@@ -971,5 +1045,108 @@ mod tests {
             ApprovedRoots::for_user().list(),
             std::env::home_dir().into_iter().collect::<Vec<_>>()
         );
+    }
+
+    // ## m4b-demofix-8 (F25 fix round 2, m-2, m-5)
+    /// An imported SQLite profile on `path` (a new file may be created).
+    fn imported_sqlite(path: &Path) -> Profile {
+        Profile {
+            name: "demo".into(),
+            engine: DbmsKind::Sqlite,
+            origin: Origin::Imported {
+                source: ImportSource::Url,
+            },
+            endpoint: ProfileEndpoint::File {
+                path: path.to_path_buf(),
+                create_if_missing: true,
+            },
+            ..Profile::default()
+        }
+    }
+
+    /// Validate's verdict on `path` and whether it refused the file, in one walk.
+    fn verdict_and_refusal(path: &Path, roots: &ApprovedRoots) -> (Option<PathVerdict>, bool) {
+        let (issues, verdicts) = validate_with_verdicts(
+            &imported_sqlite(path),
+            EngineCatalog::embedded(),
+            roots,
+            None,
+        );
+        let refused = issues.iter().any(|i| i.code == IssueCode::PathRefused);
+        (verdicts.into_iter().find(|v| v.path == path), refused)
+    }
+
+    // ## m4b-demofix-8 (F25 fix round 2, m-2, m-5)
+    /// The verdicts come from Validate's own walk, so they agree with its issues: a symlink
+    /// out of the root and one into it, a missing file in the root, a `~` path.
+    #[cfg(unix)]
+    #[test]
+    fn verdicts_agree_with_the_roots_check() {
+        let root = tempfile::tempdir().expect("root");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let roots = ApprovedRoots::new(vec![root.path().to_path_buf()]);
+        let outside_file = elsewhere.path().join("out.sqlite");
+        std::fs::write(&outside_file, b"").expect("file");
+        let inside_file = root.path().join("in.sqlite");
+        std::fs::write(&inside_file, b"").expect("file");
+        // A link in the root to a file outside it: outside.
+        let out_link = root.path().join("out-link.sqlite");
+        std::os::unix::fs::symlink(&outside_file, &out_link).expect("link");
+        // A link outside the root to a file in it: inside.
+        let in_link = elsewhere.path().join("in-link.sqlite");
+        std::os::unix::fs::symlink(&inside_file, &in_link).expect("link");
+        // A file to create in the root: inside, and missing.
+        let new_file = root.path().join("new.sqlite");
+        for (path, outside, missing) in [
+            (&out_link, true, false),
+            (&in_link, false, false),
+            (&new_file, false, true),
+            (&outside_file, true, false),
+        ] {
+            let (v, refused) = verdict_and_refusal(path, &roots);
+            let v = v.unwrap_or_else(|| panic!("{path:?} has a verdict"));
+            assert_eq!((v.outside, v.missing), (outside, missing), "{path:?}");
+            assert_eq!(refused, outside, "{path:?}: the issue agrees");
+        }
+        // A missing file in a missing folder outside: outside, missing.
+        let (v, refused) = verdict_and_refusal(&elsewhere.path().join("no/new.sqlite"), &roots);
+        assert_eq!(v.map(|v| (v.outside, v.missing)), Some((true, true)));
+        assert!(refused);
+        // `~` is the home folder, as the readers expand it.
+        if let Some(home) = std::env::home_dir() {
+            let roots = ApprovedRoots::new(vec![home]);
+            let tilde = Path::new("~/hv-demofix8-never-created.sqlite");
+            let (v, refused) = verdict_and_refusal(tilde, &roots);
+            assert_eq!(v.map(|v| (v.outside, v.missing)), Some((false, true)));
+            assert!(!refused);
+        }
+        // A profile the user typed has no verdicts: no roots apply.
+        let mut typed = imported_sqlite(&outside_file);
+        typed.origin = Origin::UserTyped;
+        let (_, verdicts) = validate_with_verdicts(&typed, EngineCatalog::embedded(), &roots, None);
+        assert!(verdicts.is_empty());
+    }
+
+    // ## m4b-demofix-8 (F25 fix round 2, m-2)
+    /// Every TLS file gets its verdict, not only the first one outside.
+    #[test]
+    fn every_tls_file_gets_a_verdict() {
+        let mut p = pg(&[]);
+        p.origin = Origin::Imported {
+            source: ImportSource::Url,
+        };
+        p.tls.ca_file = Some("/hv-outside-a/ca.pem".into());
+        p.tls.client_cert = Some(ClientCertPaths {
+            cert: "/hv-outside-b/client.crt".into(),
+            key: "/hv-outside-c/client.key".into(),
+        });
+        let (_, verdicts) = validate_with_verdicts(
+            &p,
+            EngineCatalog::embedded(),
+            &ApprovedRoots::new(Vec::new()),
+            None,
+        );
+        assert_eq!(verdicts.len(), 3, "{verdicts:?}");
+        assert!(verdicts.iter().all(|v| v.outside));
     }
 }

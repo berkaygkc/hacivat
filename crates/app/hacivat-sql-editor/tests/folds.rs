@@ -1,6 +1,6 @@
 //! M3c Task 32: the foldable ranges of a script from its split (UI-EDIT-10 candidates; NOTES
 //! surface 15): statements, blocks, block comments and `-- region` markers, each spanning at
-//! least three lines (ruling M3c-43).
+//! least two lines and hiding one (PO ruling R-DF-9, which replaced M3c-43's three).
 
 mod support;
 
@@ -77,12 +77,16 @@ WHERE x
         )),
         "{got:#?}"
     );
-    // Statements of one and two lines do not fold.
+    // A statement of one line does not fold; one of two lines does (## m4b-demofix-8, F26,
+    // R-DF-9).
     assert!(!got.iter().any(|(_, t)| t.starts_with("SELECT 1;")));
-    assert!(!got.iter().any(|(_, t)| t.starts_with("SELECT a")));
-    // A block comment of three lines folds; one of two lines does not.
+    assert!(
+        got.contains(&(FoldKind::Statement, "SELECT a\nFROM b;".to_string())),
+        "{got:#?}"
+    );
+    // Block comments of three lines and of two lines fold.
     assert!(got.contains(&(FoldKind::Comment, "/* one\n   two\n   three */".to_string())));
-    assert!(!got.iter().any(|(_, t)| t.starts_with("/* a")));
+    assert!(got.contains(&(FoldKind::Comment, "/* a\n   b */".to_string())));
     // The subquery's block: from its `(` to before its `)` (the closing line stays visible).
     let open = at(text, "FROM (") + 5;
     let close = at(text, ") s");
@@ -98,10 +102,10 @@ WHERE x
         FoldKind::Statement,
         text[at(text, "SELECT *")..at(text, "AND y;") + 6].to_string()
     )));
-    // Every range spans at least three lines.
+    // Every range spans at least two lines.
     for f in &r {
         let lines = text[f.range.clone()].matches('\n').count() + 1;
-        assert!(lines >= 3, "{f:?}");
+        assert!(lines >= 2, "{f:?}");
     }
 }
 
@@ -192,9 +196,13 @@ fn a_blank_line_ends_a_run_of_comment_lines() {
             .filter(|(k, _)| *k == FoldKind::Comment)
             .map(|(_, t)| t)
             .collect();
+        // Two runs: the two-line one folds too (R-DF-9).
         assert_eq!(
             comments,
-            vec![&["-- c", "-- d", "-- e"].join(nl)],
+            vec![
+                &["-- a", "-- b"].join(nl),
+                &["-- c", "-- d", "-- e"].join(nl)
+            ],
             "{nl:?}: {got:#?}"
         );
     }
@@ -263,5 +271,51 @@ SELECT IF(a,
     for f in &all {
         assert!(f.range.end <= text.len());
         assert!(text.is_char_boundary(f.range.start) && text.is_char_boundary(f.range.end));
+    }
+}
+
+/// ## m4b-demofix-8 (F26, R-DF-9): PO demo F26. Two two-line statements both fold (Fold all
+/// folded only the first, and the second showed no chevron); a two-line `--` run folds; a
+/// block whose `)` starts its second line hides nothing and is no range; one line never folds.
+#[test]
+fn two_line_ranges_fold_one_line_ranges_do_not() {
+    let text = "\
+select *
+from demo_sehir;
+select count(*)
+from demo_sehir;
+-- one
+-- two
+select (
+) s;
+select 1;
+";
+    let got = texts(text, &ranges(text, pg()));
+    for stmt in [
+        "select *\nfrom demo_sehir;",
+        "select count(*)\nfrom demo_sehir;",
+    ] {
+        assert!(
+            got.contains(&(FoldKind::Statement, stmt.to_string())),
+            "{stmt:?}: {got:#?}"
+        );
+    }
+    assert!(
+        got.contains(&(FoldKind::Comment, "-- one\n-- two".to_string())),
+        "{got:#?}"
+    );
+    assert!(
+        !got.iter()
+            .any(|(k, t)| *k == FoldKind::Block && t.starts_with('(')),
+        "{got:#?}"
+    );
+    assert!(
+        !got.iter().any(|(_, t)| t.starts_with("select 1")),
+        "{got:#?}"
+    );
+    // Every range hides a line as the editor reads it.
+    let buf = hacivat_text::TextBuffer::from_str(text);
+    for f in ranges(text, pg()) {
+        assert!(hacivat_text::fold::can_fold(&buf, &f.range), "{f:?}");
     }
 }

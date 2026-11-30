@@ -930,47 +930,187 @@ fn a_refused_ssh_key_path_goes_to_the_ssh_section(cx: &mut TestAppContext) {
     use hacivat_net::ssh::{HopSpec, SshAuth, SshSpec};
     use hacivat_proto::{ImportSource, Origin};
     use hacivat_session::profile::TransportSpec;
+    // ## m4b-demofix-8 (F25): in English and Turkish.
+    for lang in ["en", "tr"] {
+        let vcx = shell_with_connections(cx, lang);
+        let mut p = test_profile("orders", Some(EnvTag::Dev), "127.0.0.1");
+        p.origin = Origin::Imported {
+            source: ImportSource::PgService,
+        };
+        p.transport = TransportSpec::SshTunnel(SshSpec {
+            hops: vec![HopSpec {
+                host: "bastion.acme.io".into(),
+                port: 22,
+                user: "deploy".into(),
+                auth: SshAuth::KeyFile {
+                    path: PathBuf::from("/opt/hv-not-approved/id_ed25519"),
+                },
+                identities_only: false,
+                identity_files: Vec::new(),
+            }],
+            ..SshSpec::default()
+        });
+        let id = add_profile(vcx, p);
+        open_edit(vcx, id);
+        let d = dialog(vcx);
+        assert!(run(vcx, "connection_dialog.save"));
+        settle_until(vcx, WAIT, || {
+            vcx.cx.read(|cx| {
+                d.read(cx)
+                    .issues()
+                    .iter()
+                    .any(|i| i.code == IssueCode::PathRefused)
+            })
+        });
+        vcx.run_until_parked();
+        // ## m4b-demofix-8 (F25): an imported key outside the approved roots says why and names
+        // Choose…, whose button sits on the tint.
+        let refused = t(vcx, "hv-conn-issue-path-untrusted");
+        assert_eq!(
+            text_of(vcx, "ssh-issue-ssh-key-file-path-refused").map(plain),
+            Some(refused.clone())
+        );
+        assert!(vcx.debug_bounds("ssh-choose-key-hint").is_some());
+        assert!(
+            text_of(vcx, "issue-ca").is_none(),
+            "never under the CA field"
+        );
+    }
+}
 
-    let vcx = shell_with_connections(cx, "en");
-    let mut p = test_profile("orders", Some(EnvTag::Dev), "127.0.0.1");
-    p.origin = Origin::Imported {
-        source: ImportSource::PgService,
-    };
-    p.transport = TransportSpec::SshTunnel(SshSpec {
-        hops: vec![HopSpec {
-            host: "bastion.acme.io".into(),
+// ## m4b-demofix-8 (F25 fix round 1, m3)
+/// A refused jump host's key shows on that jump's row, without naming Choose… (a jump row has
+/// none), never beside the SSH host's key field; the SSH host signs in with its agent.
+#[cfg(unix)]
+#[gpui::test]
+fn a_refused_jump_key_shows_on_its_jump_row(cx: &mut TestAppContext) {
+    use hacivat_net::ssh::{HopSpec, SshAuth, SshSpec};
+    use hacivat_proto::{ImportSource, Origin};
+    use hacivat_session::profile::TransportSpec;
+    for lang in ["en", "tr"] {
+        let vcx = shell_with_connections(cx, lang);
+        let mut p = test_profile("orders", Some(EnvTag::Dev), "127.0.0.1");
+        p.origin = Origin::Imported {
+            source: ImportSource::PgService,
+        };
+        let hop = |host: &str, auth: SshAuth| HopSpec {
+            host: host.into(),
             port: 22,
             user: "deploy".into(),
-            auth: SshAuth::KeyFile {
-                path: PathBuf::from("/opt/hv-not-approved/id_ed25519"),
-            },
+            auth,
             identities_only: false,
             identity_files: Vec::new(),
-        }],
-        ..SshSpec::default()
-    });
-    let id = add_profile(vcx, p);
-    open_edit(vcx, id);
-    let d = dialog(vcx);
-    assert!(run(vcx, "connection_dialog.save"));
-    settle_until(vcx, WAIT, || {
-        vcx.cx.read(|cx| {
-            d.read(cx)
-                .issues()
-                .iter()
-                .any(|i| i.code == IssueCode::PathRefused)
-        })
-    });
-    vcx.run_until_parked();
-    let refused = t(vcx, "hv-conn-issue-path-refused");
-    assert_eq!(
-        text_of(vcx, "ssh-issue-ssh-key-file-path-refused").map(plain),
-        Some(refused.clone())
-    );
-    assert!(
-        text_of(vcx, "issue-ca").is_none(),
-        "never under the CA field"
-    );
+        };
+        p.transport = TransportSpec::SshTunnel(SshSpec {
+            hops: vec![
+                hop(
+                    "jump.acme.io",
+                    SshAuth::KeyFile {
+                        path: PathBuf::from("/opt/hv-not-approved/jump_key"),
+                    },
+                ),
+                hop("bastion.acme.io", SshAuth::Agent),
+            ],
+            ..SshSpec::default()
+        });
+        let id = add_profile(vcx, p);
+        open_edit(vcx, id);
+        let d = dialog(vcx);
+        assert!(run(vcx, "connection_dialog.save"));
+        settle_until(vcx, WAIT, || {
+            vcx.cx.read(|cx| {
+                d.read(cx)
+                    .issues()
+                    .iter()
+                    .any(|i| i.code == IssueCode::PathRefused)
+            })
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            text_of(vcx, "ssh-issue-ssh-jump-0-path-refused").map(plain),
+            Some(elsewhere(lang, "/opt/hv-not-approved/jump_key")),
+            "{lang}"
+        );
+        assert!(text_of(vcx, "ssh-issue-ssh-key-file-path-refused").is_none());
+        assert!(text_of(vcx, "ssh-issue-ssh-jumps-path-refused").is_none());
+    }
+}
+
+/// The F25 sentence of a refused SSH path with no Choose… beside it, naming `file`.
+fn elsewhere(lang: &str, file: &str) -> String {
+    match lang {
+        "tr" => format!(
+            "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat dosyalarını yalnız \
+             ana klasörünüzden açar ve {file} bunun dışında. SSH yapılandırmasını ana \
+             klasörünüzdeki bir dosyaya yönlendirin ve bağlantıyı yeniden içe aktarın."
+        ),
+        _ => format!(
+            "This connection was pasted or imported, so Hacivat opens its files only from your \
+             home folder, and {file} is outside it. Point the SSH config at a file in your home \
+             folder and import the connection again."
+        ),
+    }
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, I-A)
+/// The SSH host's key file is fine (picked, so approved) and an imported `IdentityFile` is
+/// refused: the sentence names that file on the host's row, never under the key field, and the
+/// key's Choose… is not tinted.
+#[cfg(unix)]
+#[gpui::test]
+fn a_refused_identity_file_never_shows_under_a_fine_key(cx: &mut TestAppContext) {
+    use hacivat_net::ssh::{HopSpec, SshAuth, SshSpec};
+    use hacivat_proto::{ImportSource, Origin};
+    use hacivat_session::profile::TransportSpec;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let key = dir.path().join("id_ed25519");
+    std::fs::write(&key, b"not checked here").expect("key");
+    for lang in ["en", "tr"] {
+        let vcx = shell_with_connections(cx, lang);
+        vcx.cx.update(|cx| {
+            cx.global::<hacivat_app::connections::dialog::DialogEnv>()
+                .approved_roots
+                .add(key.clone())
+        });
+        let mut p = test_profile("orders", Some(EnvTag::Dev), "127.0.0.1");
+        p.origin = Origin::Imported {
+            source: ImportSource::PgService,
+        };
+        p.transport = TransportSpec::SshTunnel(SshSpec {
+            hops: vec![HopSpec {
+                host: "bastion.acme.io".into(),
+                port: 22,
+                user: "deploy".into(),
+                auth: SshAuth::KeyFile { path: key.clone() },
+                identities_only: false,
+                identity_files: vec![PathBuf::from("/opt/hv-not-approved/id_rsa")],
+            }],
+            ..SshSpec::default()
+        });
+        let id = add_profile(vcx, p);
+        open_edit(vcx, id);
+        let d = dialog(vcx);
+        assert!(run(vcx, "connection_dialog.save"));
+        settle_until(vcx, WAIT, || {
+            vcx.cx.read(|cx| {
+                d.read(cx)
+                    .issues()
+                    .iter()
+                    .any(|i| i.code == IssueCode::PathRefused)
+            })
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            text_of(vcx, "ssh-issue-ssh-host-path-refused").map(plain),
+            Some(elsewhere(lang, "/opt/hv-not-approved/id_rsa")),
+            "{lang}"
+        );
+        assert!(
+            text_of(vcx, "ssh-issue-ssh-key-file-path-refused").is_none(),
+            "{lang}: never under the key field"
+        );
+        assert!(vcx.debug_bounds("ssh-choose-key-hint").is_none(), "{lang}");
+    }
 }
 
 // ---- apply_changes and a Test's changes ---------------------------------------------------------

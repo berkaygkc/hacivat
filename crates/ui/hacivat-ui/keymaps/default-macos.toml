@@ -1,6 +1,22 @@
 # Default keymap, macOS (UI-EDIT-13). Chords are `mods-key`; mods are ctrl, alt (Option),
 # shift and cmd. No chord may use Option or Option+Shift alone on a printable key: Option types
 # characters and dead keys on every Mac layout (CI: `option_only_printables`).
+#
+# ## m4b-demofix-8 (F27): ruling R-DF-10 (PO demo 2026-11-30). GPUI names a key press on macOS
+# by the character its key types under Command (`gpui_macos` `parse_keystroke`: the Command
+# layer; Option never changes the key, Shift gives the shifted character), not by key code, and
+# Hacivat's dispatcher matches chords on that character. A chord on a character a layout types
+# only with Option (`[` `]` `{` `}` `\` `|` `@` `#` `~` `€` on Turkish Q/F, German, French) can
+# therefore never be pressed there. Every such default gets a macOS alternative in that layout's
+# overlay (`layouts/*.toml`) on the same physical key as on a US keyboard, which is what VS Code
+# does by dispatching on key codes, named by the character that key types under Command on the
+# layout (`alt-cmd-[` is `alt-cmd-ğ` on Turkish Q, ⌥⌘Ğ). R-DF-10a (fix round 1): where that
+# key's plain ⌘ chord is destructive (⌘Q, ⌘W, ⌘⌫), macOS's own localization of the layout decides
+# instead (Turkish F: ⌥⌘Ğ / ⌥⌘Ü, not ⌥⌘Q / ⌥⌘W). No macOS overlay adds Shift to a symbol: GPUI
+# reports ⇧⌘7 as `cmd-/` on Turkish Q. The overlay comes first in
+# `bindings_for`, so the palette and the menus show the chord the user presses; the generic chord
+# stays for every other layout. CI: `mac_default_chords_are_typable_on_every_mac_layout`
+# (`tests/keymap_mac_layouts.rs`, the Mac layouts' Command and Shift levels as tables).
 
 [[binding]]
 chord = "cmd-k"
@@ -671,6 +687,9 @@ context = "Grid"
 # `option_only_printables` check). Collision check: `tests/m3b_routing.rs`
 # (`m3c_po_chords_collide_with_nothing_in_any_preset`).
 
+# ## m4b-demofix-8 (F27, R-DF-10, R-DF-10a): `[` and `]` need Option on Turkish Q/F, German and
+# French; their overlays bind the keys right of P instead (`alt-cmd-ğ`/`-ü` on Turkish Q), or on
+# Turkish F macOS's localization (`ğ`, and `ü` for its `ı`).
 [[binding]]
 chord = "alt-cmd-["
 command = "editor.fold"
