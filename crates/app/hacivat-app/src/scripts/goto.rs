@@ -1125,6 +1125,8 @@ impl Render for GotoHost {
             .child(
                 div()
                     .id("scripts-goto-layer")
+                    // ## m4b-demofix-9 fix round 1 (C1): a row over a pane is the layer's.
+                    .occlude()
                     .w(px(width.max(0.0)))
                     .on_mouse_down_out(cx.listener(|_, _, window, cx| close(window, cx)))
                     .child(focus_home(&self.home, primary, surface)),

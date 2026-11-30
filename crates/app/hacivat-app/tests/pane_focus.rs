@@ -411,12 +411,353 @@ fn a_press_on_a_dividers_band_over_a_pane_moves_no_focus(cx: &mut TestAppContext
 /// text under it, and to the pane, except for the wheel; it takes no focus) focuses that pane.
 #[gpui::test]
 fn a_press_on_an_editors_scrollbar_track_focuses_its_pane(cx: &mut TestAppContext) {
-    let (vcx, _editors) = panes(cx, 2, Axis::Horizontal);
+    let (vcx, editors) = panes(cx, 2, Axis::Horizontal);
+    // Long lines under the track: a press on the text there would move the caret.
+    let text = "SELECT 1 AS a_rather_long_column_name_that_runs_under_the_track;\n".repeat(80);
+    let editor = editors[0].clone();
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |v, cx| {
+            v.set_text(&text, cx);
+            v.select_range(0..0, cx);
+        })
+    });
+    vcx.run_until_parked();
     let pane = drawn(vcx, "pane-0");
     // The 8 px track at the code area's right edge, clear of the divider's band.
     let at = gpui::point(pane.right() - px(6.0), pane.center().y);
     vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     vcx.run_until_parked();
+    assert_eq!(
+        caret(vcx, &editor),
+        0..0,
+        "the press hit the track, not the text"
+    );
     assert_eq!(layout(vcx).0.focused, PaneId(0));
+    // The track took no focus: the pane's default (its editor) has the keyboard.
+    assert!(editor_focused(vcx, &editor));
+}
+
+fn caret(vcx: &VisualTestContext, editor: &Entity<EditorView>) -> std::ops::Range<usize> {
+    vcx.cx
+        .read(|cx| editor.read(cx).snapshot().selection.main().range())
+}
+
+fn editor_focused(vcx: &VisualTestContext, editor: &Entity<EditorView>) -> bool {
+    in_window(vcx, |window, cx| {
+        editor.read(cx).focus_handle(cx).is_focused(window)
+    })
+}
+
+/// The console of the active tab of `pane`.
+fn console_in(vcx: &VisualTestContext, pane: u32) -> hacivat_app::console::ConsoleId {
+    let tab = *tabs_in(vcx, pane).last().expect("a tab");
+    vcx.cx
+        .read(|cx| Consoles::by_tab(cx, tab))
+        .expect("a console")
+}
+
+fn reactivate(vcx: &mut VisualTestContext) {
+    vcx.deactivate_window();
+    vcx.run_until_parked();
+    in_window(vcx, |window, _| window.activate_window());
+    vcx.run_until_parked();
+}
+
+// ---- fix round 1 -------------------------------------------------------------------------------
+
+/// C1: a click on a palette row lying over the other pane runs the command on the pane the
+/// palette was opened from.
+#[gpui::test]
+fn a_palette_row_over_another_pane_acts_on_the_focused_pane(cx: &mut TestAppContext) {
+    let (vcx, editors) = panes(cx, 2, Axis::Horizontal);
+    let (w0, w1) = (width(vcx, 0), width(vcx, 1));
+    click_editor(vcx, 0, &editors[0]);
+    vcx.simulate_keystrokes(&primary("k"));
+    vcx.simulate_input("pane: wider");
+    vcx.run_until_parked();
+    let palette = vcx.cx.read(open_palette_view).expect("the palette is open");
+    let first = vcx
+        .cx
+        .read(|cx| palette.read(cx).items().first().map(|i| i.id.to_string()));
+    assert_eq!(first.as_deref(), Some("workspace.pane_wider"));
+    let row = drawn(vcx, "palette-row-0");
+    let right = drawn(vcx, "pane-1");
+    let at = gpui::point(right.left() + px(40.0), row.center().y);
+    assert!(
+        row.contains(&at) && right.contains(&at),
+        "the row lies over the right pane: {row:?} {right:?}"
+    );
+    vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        layer_ids(vcx).is_empty(),
+        "the row ran and the palette closed"
+    );
+    assert_eq!(layout(vcx).0.focused, PaneId(0));
+    assert!(near(width(vcx, 0), w0 + PANE_STEP_PX), "the left pane grew");
+    assert!(near(width(vcx, 1), w1 - PANE_STEP_PX));
+}
+
+/// A popover's card (an anchored layer's view).
+struct Card;
+
+impl gpui::Render for Card {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, Styled as _};
+        gpui::div()
+            .debug_selector(|| "test-card".to_string())
+            .w(px(160.0))
+            .h(px(80.0))
+    }
+}
+
+/// C1: a press on a popover (an anchored layer) over another pane moves no pane focus.
+#[gpui::test]
+fn a_press_on_a_popover_over_another_pane_moves_no_focus(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    let (vcx, editors) = panes(cx, 2, Axis::Horizontal);
+    click_editor(vcx, 0, &editors[0]);
+    let over = drawn(vcx, "pane-1").center();
+    with_ws(vcx, |w, window, cx| {
+        let view = cx.new(|_| Card).into();
+        w.open_anchored("test-popover", over, view, window, cx);
+    });
+    vcx.run_until_parked();
+    let card = drawn(vcx, "test-card");
+    assert!(drawn(vcx, "pane-1").contains(&card.center()));
+    vcx.simulate_mouse_down(card.center(), MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(card.center(), MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(layout(vcx).0.focused, PaneId(0));
+}
+
+/// I1 (a): a right click into the other pane's editor focuses that pane and leaves the
+/// keyboard on the context menu it opened.
+#[gpui::test]
+fn a_right_click_in_another_panes_editor_keeps_its_menu_focused(cx: &mut TestAppContext) {
+    let (vcx, editors) = panes(cx, 2, Axis::Horizontal);
+    let at = drawn(vcx, "pane-0").center();
+    vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(layout(vcx).0.focused, PaneId(0));
+    let editor = editors[0].clone();
+    assert!(
+        in_window(vcx, |window, cx| editor
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)),
+        "the keyboard is in the left editor's menu"
+    );
+    assert!(
+        !editor_focused(vcx, &editor),
+        "the menu, not the text, has the keyboard"
+    );
+}
+
+/// I1 (b): a click into the other pane's find field focuses that pane and leaves the keyboard
+/// in the field.
+#[gpui::test]
+fn a_click_into_another_panes_find_field_keeps_the_field_focused(cx: &mut TestAppContext) {
+    use hacivat_app::console::find_bar;
+    let (vcx, editors) = panes(cx, 2, Axis::Horizontal);
+    let left = console_in(vcx, 0);
+    click_editor(vcx, 0, &editors[0]);
+    vcx.simulate_keystrokes(&primary("f"));
+    vcx.run_until_parked();
+    assert!(
+        vcx.cx.read(|cx| find_bar::is_open(left, cx)),
+        "the left bar is open"
+    );
+    let field = vcx
+        .cx
+        .read(|cx| find_bar::focus_order(left, cx))
+        .first()
+        .cloned()
+        .expect("the find field");
+    click_editor(vcx, 1, &editors[1]);
+    assert_eq!(layout(vcx).0.focused, PaneId(1));
+    let bar = drawn(vcx, "find-bar");
+    let at = gpui::point(bar.left() + px(40.0), bar.center().y);
+    vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(layout(vcx).0.focused, PaneId(0));
+    assert_eq!(focused(vcx), Some(field), "the field keeps the keyboard");
+}
+
+/// I1: a press on another pane's tab strip (it takes no focus) gives the keyboard to that
+/// pane's default.
+#[gpui::test]
+fn a_press_on_another_panes_strip_gives_it_the_keyboard(cx: &mut TestAppContext) {
+    let (vcx, editors) = panes(cx, 2, Axis::Horizontal);
+    let active = *tabs_in(vcx, 0).last().unwrap();
+    let at = drawn(vcx, &format!("tab-{}", active.0)).center();
+    vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(layout(vcx).0.focused, PaneId(0));
+    assert!(editor_focused(vcx, &editors[0]));
+}
+
+/// M4: a tab dragged from a pane that is not focused into the focused one moves there, and
+/// that pane has the focus and the keyboard.
+#[gpui::test]
+fn a_tab_dragged_from_another_pane_lands_with_the_focus(cx: &mut TestAppContext) {
+    let (vcx, editors) = panes(cx, 2, Axis::Horizontal);
+    let moved = *tabs_in(vcx, 0).last().unwrap();
+    let from = drawn(vcx, &format!("tab-{}", moved.0)).center();
+    let to = drawn(vcx, "pane-1").center();
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    for step in 1..=8 {
+        let f = step as f32 / 8.0;
+        let at = gpui::point(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f);
+        vcx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    }
+    vcx.run_until_parked();
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(tabs_in(vcx, 1).contains(&moved), "the tab moved");
+    assert_eq!(layout(vcx).0.focused, PaneId(1));
+    assert!(
+        editor_focused(vcx, &editors[0]),
+        "the moved console's editor has the keyboard"
+    );
+}
+
+/// I2: "Focus next pane" from the palette into a pane whose tab is no console sticks: the
+/// keyboard goes to that pane's default, so the palette handing the focus back to where it
+/// was opened does not take the pane focus back; nor does the window's re-activation.
+#[gpui::test]
+fn focus_next_pane_into_a_non_console_pane_sticks(cx: &mut TestAppContext) {
+    let vcx = shell_with_connections(cx, "en");
+    vcx.simulate_resize(size(px(1600.0), px(1100.0)));
+    in_window(vcx, |window, _| window.activate_window());
+    vcx.run_until_parked();
+    // Pane 0's active tab: a registered test tab, its default a text input.
+    let input = focus_test_input(vcx);
+    // A Tab stop, so it is its pane's default.
+    let field = test_input(vcx, &input);
+    vcx.cx
+        .update(|cx| field.update(cx, |f, _| f.set_tab_stop(true)));
+    let input = vcx.cx.read(|cx| field.focus_handle(cx));
+    vcx.run_until_parked();
+    let p = test_profile("orders-dev", None, "10.0.0.5");
+    let profile = add_profile(vcx, p.clone());
+    with_ws(vcx, |w, win, cx| w.split_focused(Axis::Horizontal, win, cx));
+    vcx.run_until_parked();
+    let (session, _fake) = test_session(vcx, p);
+    let id = register_test_console(vcx, profile, session);
+    let editor = vcx.cx.read(|cx| {
+        Consoles::get(cx, id)
+            .and_then(|s| s.editor.clone())
+            .expect("an editor")
+    });
+    click_editor(vcx, 1, &editor);
+    assert_eq!(layout(vcx).0.focused, PaneId(1));
+    from_palette(vcx, "focus next pane", "workspace.focus_next_pane");
+    assert_eq!(layout(vcx).0.focused, PaneId(0), "the test pane is focused");
+    assert!(
+        in_window(vcx, |window, _| input.is_focused(window)),
+        "the keyboard went to the test pane's default"
+    );
+    reactivate(vcx);
+    assert_eq!(layout(vcx).0.focused, PaneId(0), "re-activation keeps it");
+}
+
+/// I2: after the in-view check moved the focus off a clipped pane (whose editor had the
+/// keyboard) to a pane with no focusable content, re-activating the window neither moves the
+/// focus back nor toasts again.
+#[gpui::test]
+fn reactivation_after_a_clipped_pane_does_not_toast_again(cx: &mut TestAppContext) {
+    let vcx = shell_with_connections(cx, "en");
+    vcx.simulate_resize(size(px(1600.0), px(1100.0)));
+    in_window(vcx, |window, _| window.activate_window());
+    vcx.run_until_parked();
+    // Eight panes side by side, each split from the widest (a press focuses it).
+    for _ in 0..7 {
+        let ids = layout(vcx).0.leaves();
+        let widest = ids
+            .iter()
+            .copied()
+            .max_by(|a, b| width(vcx, a.0).total_cmp(&width(vcx, b.0)))
+            .unwrap();
+        let at = drawn(vcx, &format!("pane-{}", widest.0)).center();
+        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        with_ws(vcx, |w, win, cx| w.split_focused(Axis::Horizontal, win, cx));
+        vcx.run_until_parked();
+    }
+    assert_eq!(layout(vcx).0.panes.len(), 8);
+    // The rightmost pane gets a console with an editor.
+    let last = *layout(vcx).0.leaves().last().unwrap();
+    let at = drawn(vcx, &format!("pane-{}", last.0)).center();
+    vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    let p = test_profile("orders-dev", None, "10.0.0.5");
+    let profile = add_profile(vcx, p.clone());
+    let (session, _fake) = test_session(vcx, p);
+    let id = register_test_console(vcx, profile, session);
+    let editor = vcx.cx.read(|cx| {
+        Consoles::get(cx, id)
+            .and_then(|s| s.editor.clone())
+            .expect("an editor")
+    });
+    click_editor(vcx, last.0, &editor);
+    assert!(toast_texts(vcx).is_empty());
+    vcx.simulate_resize(size(px(960.0), px(600.0)));
+    vcx.run_until_parked();
+    let moved_to = layout(vcx).0.focused;
+    assert_ne!(moved_to, last, "the focus left the clipped pane");
+    assert_eq!(toast_texts(vcx).len(), 1, "{:?}", toast_texts(vcx));
+    assert!(!editor_focused(vcx, &editor), "the keyboard left it too");
+    reactivate(vcx);
+    assert_eq!(layout(vcx).0.focused, moved_to);
+    assert_eq!(
+        toast_texts(vcx).len(),
+        1,
+        "no second toast: {:?}",
+        toast_texts(vcx)
+    );
+}
+
+/// M3: "wider" from a pane whose nearest divider cannot move (the other side at 120 px) moves
+/// the next divider out, and the pane takes the whole step.
+#[gpui::test]
+fn wider_falls_back_to_the_next_divider_out(cx: &mut TestAppContext) {
+    use hacivat_ui::panes::MIN_PANE_PX;
+    let (vcx, editors) = panes(cx, 3, Axis::Horizontal);
+    // 0 | (1 | 2): the last pane widened until the middle one is at the floor.
+    click_editor(vcx, 2, &editors[2]);
+    for _ in 0..12 {
+        from_palette(vcx, "pane: wider", "workspace.pane_wider");
+    }
+    assert!(
+        near(width(vcx, 1), MIN_PANE_PX),
+        "the middle pane at the floor: {}",
+        width(vcx, 1)
+    );
+    let w: Vec<f32> = (0..3).map(|p| width(vcx, p)).collect();
+    from_palette(vcx, "pane: wider", "workspace.pane_wider");
+    let now: Vec<f32> = (0..3).map(|p| width(vcx, p)).collect();
+    assert!(
+        near(now[0], w[0] - PANE_STEP_PX),
+        "the first gives: {w:?} -> {now:?}"
+    );
+    assert!(
+        near(now[1], w[1]),
+        "the middle stays at the floor: {w:?} -> {now:?}"
+    );
+    assert!(
+        near(now[2], w[2] + PANE_STEP_PX),
+        "the last grows: {w:?} -> {now:?}"
+    );
 }
