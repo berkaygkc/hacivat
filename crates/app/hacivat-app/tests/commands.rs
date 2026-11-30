@@ -724,12 +724,16 @@ fn show_menu_opens_the_in_window_menu_inside_the_window(cx: &mut TestAppContext)
 /// than its 200 px minimum) inside the window, right-aligned under the title bar.
 #[gpui::test]
 fn the_in_window_menu_anchor_keeps_the_menu_inside_the_window(cx: &mut TestAppContext) {
-    use hacivat_app::menus::in_window_menu_anchor;
+    use hacivat_app::menus::{in_window_menu_anchor, in_window_menu_width};
     let vcx = shell(cx, "tr");
     with_ws(vcx, |w, window, cx| {
         let items = popup_items(&menu_model(cx.global::<ActionRegistry>()), cx);
         let anchor = in_window_menu_anchor(&items, window, cx);
-        w.open_popup_menu(anchor, items, window, cx);
+        // ## m4b-tabdrag-1 fix round 1 (named exception): as `app.show_menu` opens it, held as
+        // wide as its widest row (a Window menu row is out of sight in this long menu).
+        let width = in_window_menu_width(&items, window, cx);
+        let menu = w.open_popup_menu(anchor, items, window, cx);
+        menu.update(cx, |m, _| m.set_min_width(width));
     });
     assert_eq!(layer_ids(vcx), ["menu"]);
     let (bounds, viewport) = popup_bounds(vcx);

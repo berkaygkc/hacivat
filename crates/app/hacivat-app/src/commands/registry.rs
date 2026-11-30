@@ -555,8 +555,13 @@ fn show_menu(window: &mut Window, cx: &mut App) {
         return;
     };
     let anchor = menus::in_window_menu_anchor(&items, window, cx);
+    // ## m4b-tabdrag-1 fix round 1: as wide as its widest row, scrolled or not.
+    let width = menus::in_window_menu_width(&items, window, cx);
     let menu = ws.update(cx, |ws, cx| ws.open_popup_menu(anchor, items, window, cx));
-    menu.update(cx, |m, _| m.label(text_fn_id("hui-menu-app")));
+    menu.update(cx, |m, _| {
+        m.label(text_fn_id("hui-menu-app"));
+        m.set_min_width(width);
+    });
 }
 
 /// Shows the explorer when it is hidden, so its connection filter is on screen, and focuses

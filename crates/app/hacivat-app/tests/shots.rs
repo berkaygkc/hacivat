@@ -1066,8 +1066,13 @@ fn open_app_menu(window: &mut Window, cx: &mut App) {
         .expect("the root view is the workspace");
     let items = menus::popup_items(&menus::menu_model(cx.global::<ActionRegistry>()), cx);
     let anchor = menus::in_window_menu_anchor(&items, window, cx);
+    // ## m4b-tabdrag-1 fix round 1 (named exception): as `app.show_menu` opens it.
+    let width = menus::in_window_menu_width(&items, window, cx);
     let menu = ws.update(cx, |ws, cx| ws.open_popup_menu(anchor, items, window, cx));
-    menu.update(cx, |m, _| m.label(text_fn_id("hui-menu-app")));
+    menu.update(cx, |m, _| {
+        m.label(text_fn_id("hui-menu-app"));
+        m.set_min_width(width);
+    });
 }
 
 /// One frame to render.

@@ -359,6 +359,15 @@ pub fn in_window_menu_anchor(items: &[MenuItemSpec], window: &Window, cx: &App) 
     point(x, px(t.spacing.titlebar_height))
 }
 
+// ## m4b-tabdrag-1 fix round 1 (rerun finding): a long in-window menu shows a window of its
+// rows and was as wide as the rows it drew, so it changed width while scrolling and could end
+// short of the right edge its anchor was measured for (its widest row out of sight).
+/// The in-window menu's width for `items`: its widest row, drawn or not (the width its anchor
+/// is measured with); the menu is held at least that wide.
+pub fn in_window_menu_width(items: &[MenuItemSpec], window: &Window, cx: &App) -> Pixels {
+    px(popup_width(items, window, cx))
+}
+
 /// Interns chord texts: GPUI's `KeyBinding::new` takes `&'static str`, and the set of chords in
 /// the keymap data is small and fixed.
 fn intern(chord: String) -> &'static str {
