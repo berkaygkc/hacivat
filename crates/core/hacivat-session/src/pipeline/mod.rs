@@ -54,6 +54,8 @@ pub use validate::{
 };
 // ## m4b-demofix-4 (F17)
 pub use validate::{SqlitePathRefusal, sqlite_open_path, sqlite_path_refusal};
+// ## m4b-demofix-8 (F25 fix round 1, m2)
+pub use validate::paths_outside_roots;
 
 pub(crate) use steps::{CLOSE_BUDGET, error, short_version};
 use steps::{Deadline, MAX_REJECTIONS, StepState, builtin_steps, close_bounded};

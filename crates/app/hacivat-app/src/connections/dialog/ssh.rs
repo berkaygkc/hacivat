@@ -1976,7 +1976,11 @@ pub fn issue_slug(code: &IssueCode) -> &'static str {
 impl SshSection {
     /// Each SSH issue with the places it shows at, each place and code once: beside every hop
     /// it concerns, else beside the SSH host's field for it.
-    fn placed_issues(&self) -> Vec<(Place, IssueCode)> {
+    ///
+    /// ## m4b-demofix-8 (F25 fix round 1, m3): a refused path shows beside the hop whose path
+    /// it is: a jump host's key or `IdentityFile` on its row, the SSH host's beside its key
+    /// file (or its host when it signs in otherwise).
+    fn placed_issues(&self, p: &Profile, cx: &App) -> Vec<(Place, IssueCode)> {
         let main = self.main_ref();
         let jumps: &[HopSpec] = self.spec.hops.split_last().map_or(&[], |(_, j)| j);
         let mut out: Vec<(Place, IssueCode)> = Vec::new();
@@ -2008,10 +2012,25 @@ impl SshSection {
                     hops_where(jumps, |h| h.user.trim().is_empty()),
                     Place::User,
                 ),
-                // ## m2b-t19-tls: a refused key path, beside the key file (else the jump list).
-                IssueCode::SshKeyFileMissing | IssueCode::PathRefused => {
+                // ## m2b-t19-tls: a missing key file, beside the key file (else the jump list).
+                IssueCode::SshKeyFileMissing => {
                     let key = self.main_auth() == AuthKind::Key;
                     (key, Vec::new(), if key { Place::Key } else { Place::Jumps })
+                }
+                // ## m4b-demofix-8 (F25 fix round 1, m3)
+                IssueCode::PathRefused => {
+                    let key = self.main_auth() == AuthKind::Key;
+                    let main_has = main.is_some_and(|m| super::form::hop_refused(p, m, cx));
+                    let fallback = match (main_has, key) {
+                        (_, true) => Place::Key,
+                        (true, false) => Place::Host,
+                        (false, false) => Place::Jumps,
+                    };
+                    (
+                        main_has,
+                        hops_where(jumps, |h| super::form::hop_refused(p, h, cx)),
+                        fallback,
+                    )
                 }
                 IssueCode::SshTooManyHops => (false, Vec::new(), Place::Jumps),
                 _ => continue,
@@ -2043,7 +2062,7 @@ impl SshSection {
     /// Why the SSH host's key file is refused (`form::refusal`), if it is.
     fn key_refusal(&self, p: &Profile, cx: &App) -> Option<super::form::Refusal> {
         match &self.main_ref()?.auth {
-            SshAuth::KeyFile { path } => super::form::refusal_here(p, path, cx),
+            SshAuth::KeyFile { path } => super::form::refusal(p, path, cx),
             _ => None,
         }
     }
@@ -2052,22 +2071,17 @@ impl SshSection {
     /// key or imported `IdentityFile` the dialog refuses.
     fn path_refusal(&self, p: &Profile, cx: &App) -> Option<super::form::Refusal> {
         self.key_refusal(p, cx).or_else(|| {
-            self.spec.hops.iter().find_map(|hop| {
-                let key = match &hop.auth {
-                    SshAuth::KeyFile { path } => Some(path),
-                    _ => None,
-                };
-                key.into_iter()
-                    .chain(hop.identity_files.iter())
-                    .find_map(|path| super::form::refusal_here(p, path, cx))
-            })
+            self.spec
+                .hops
+                .iter()
+                .find_map(|hop| super::form::hop_refusal(p, hop, cx))
         })
     }
 
     /// Whether the key file's Choose… is the way out of the refusal beside it (a pasted or
     /// imported key outside the approved roots): its button takes the `blue-tint` fill.
     fn choose_key_hinted(&self, p: &Profile, cx: &App) -> bool {
-        self.placed_issues()
+        self.placed_issues(p, cx)
             .iter()
             .any(|(at, code)| *at == Place::Key && *code == IssueCode::PathRefused)
             && self.key_refusal(p, cx) == Some(super::form::Refusal::Untrusted)
@@ -2085,9 +2099,18 @@ fn issue_text(
     p: &Profile,
 ) -> SharedString {
     if *code == IssueCode::PathRefused {
-        let msg = match s.key_refusal(p, cx) {
-            Some(why) => super::form::refused_msg(Some(why), place == Place::Key),
-            None => super::form::refused_msg(s.path_refusal(p, cx), false),
+        // ## m4b-demofix-8 (F25 fix round 1, m3): the sentence of the hop the row is.
+        let jumps: &[HopSpec] = s.spec.hops.split_last().map_or(&[], |(_, j)| j);
+        let hop = match place {
+            Place::Jump(i) => jumps.get(i),
+            Place::Key | Place::Host => s.main_ref(),
+            _ => None,
+        };
+        let of_hop = || hop.and_then(|h| super::form::hop_refusal(p, h, cx));
+        let msg = match (place, s.key_refusal(p, cx)) {
+            (Place::Key, Some(why)) => super::form::refused_msg(Some(why), true),
+            (Place::Jumps, _) => super::form::refused_msg(s.path_refusal(p, cx), false),
+            _ => super::form::refused_msg(of_hop(), false),
         };
         return tr(cx, msg, NoArgs);
     }
@@ -2371,7 +2394,7 @@ fn render_content(
     let t = theme.tokens;
     let c = &t.colors;
     let weak = state.downgrade();
-    let placed = s.placed_issues();
+    let placed = s.placed_issues(p, cx);
     let issues_at = |rows: &mut Rows, place: Place| {
         for (_, code) in placed.iter().filter(|(at, _)| *at == place) {
             let id = format!("ssh-issue-{}-{}", place.name(), issue_slug(code));

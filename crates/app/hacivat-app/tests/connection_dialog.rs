@@ -2116,13 +2116,12 @@ fn the_menu_bar_greys_all_but_quit_while_the_dialog_is_open(cx: &mut TestAppCont
 fn untrusted_with_choose(lang: &str) -> &'static str {
     match lang {
         "tr" => {
-            "Bu yol yapıştırılan ya da içe aktarılan bir bağlantıdan geldi. Hacivat böyle \
-             yolları yalnızca ana klasörünüzde ya da kendi seçtiğiniz dosyalarda açar. Dosyayı \
-             Seç… düğmesiyle seçin."
+            "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat dosyalarını yalnız \
+             ana klasörünüzden ya da Seç… ile seçtiğiniz dosyalardan açar."
         }
         _ => {
-            "This path came from a pasted or imported connection. Hacivat opens such paths only \
-             in your home folder or in files you chose yourself. Choose the file with Choose…"
+            "This connection was pasted or imported, so Hacivat opens its files only from your \
+             home folder or from files you pick with Choose…"
         }
     }
 }
@@ -2277,4 +2276,108 @@ fn a_refused_tls_file_says_why(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+// ## m4b-demofix-8 (F25 fix round 1, m4)
+/// A new SQLite database of a pasted connection outside the approved folders: Choose… only
+/// opens files, so the sentence says to put it in the home folder or pick an existing one.
+#[cfg(unix)]
+#[gpui::test]
+fn a_new_pasted_database_outside_the_approved_folders_is_told_where_to_go(cx: &mut TestAppContext) {
+    use hacivat_session::pipeline::{IssueCode, ValidationIssue};
+    for (lang, want) in [
+        (
+            "en",
+            "This connection was pasted or imported, so Hacivat creates its database only in \
+             your home folder. Enter a path in your home folder, or pick an existing file with \
+             Choose…",
+        ),
+        (
+            "tr",
+            "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat veritabanını yalnız \
+             ana klasörünüzde oluşturur. Ana klasörünüzde bir yol yazın ya da Seç… ile var olan \
+             bir dosyayı seçin.",
+        ),
+    ] {
+        let vcx = open_new(cx, lang);
+        choose_engine(vcx, DbmsKind::Sqlite);
+        paste_into(vcx, "file", "file:///hv-f25-never/new.sqlite");
+        vcx.run_until_parked();
+        let create = |vcx: &VisualTestContext| {
+            read(vcx, |d, _| {
+                matches!(
+                    d.profile().endpoint,
+                    ProfileEndpoint::File {
+                        create_if_missing: true,
+                        ..
+                    }
+                )
+            })
+        };
+        if !create(vcx) {
+            click_selector(vcx, "checkbox-conn-sqlite-create");
+        }
+        assert!(create(vcx), "{lang}");
+        let d = dialog(vcx);
+        in_window(vcx, |_, cx| {
+            d.update(cx, |d, cx| {
+                d.show_issues_for_test(
+                    vec![ValidationIssue {
+                        field: Some(hacivat_driver::url::FieldId::File),
+                        code: IssueCode::PathRefused,
+                    }],
+                    cx,
+                )
+            })
+        });
+        vcx.run_until_parked();
+        assert_eq!(issue_under(vcx, "file").as_deref(), Some(want), "{lang}");
+        assert!(choose_hint_shown(vcx, "file"), "{lang}");
+    }
+}
+
+// ## m4b-demofix-8 (F25 fix round 1, m2)
+/// Validate's canonical verdict (the last save's) decides which TLS file the refusal is about,
+/// so the sentence and the tinted Choose… never point at a file Validate let through (a prefix
+/// compare would have named the certificate here).
+#[gpui::test]
+fn the_canonical_verdict_names_the_refused_tls_file(cx: &mut TestAppContext) {
+    use hacivat_session::pipeline::{IssueCode, ValidationIssue};
+    let cert = std::path::PathBuf::from("/hv-outside-a/client.crt");
+    let key = std::path::PathBuf::from("/hv-outside-b/client.key");
+    let (c, k) = (cert.clone(), key.clone());
+    let vcx = open_edit_with(cx, move |p| {
+        p.auth = hacivat_secrets::AuthProviderId::ClientCert;
+        p.origin = hacivat_proto::Origin::Imported {
+            source: hacivat_proto::ImportSource::Url,
+        };
+        p.tls.client_cert = Some(hacivat_net::ClientCertPaths { cert: c, key: k });
+    });
+    vcx.cx.update(|cx| {
+        cx.set_global(hacivat_app::connections::dialog::form::CheckedPaths(vec![
+            (cert, false),
+            (key, true),
+        ]))
+    });
+    let d = dialog(vcx);
+    in_window(vcx, |_, cx| {
+        d.update(cx, |d, cx| {
+            d.show_issues_for_test(
+                vec![ValidationIssue {
+                    field: None,
+                    code: IssueCode::PathRefused,
+                }],
+                cx,
+            )
+        })
+    });
+    vcx.run_until_parked();
+    assert!(
+        labels(vcx, "issue-cert").is_empty(),
+        "{:?}",
+        labels(vcx, "issue-cert")
+    );
+    assert_eq!(labels(vcx, "issue-key"), [untrusted_with_choose("en")]);
+    assert!(choose_hint_shown(vcx, "key"));
+    assert!(!choose_hint_shown(vcx, "cert"));
 }

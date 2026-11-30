@@ -497,3 +497,21 @@ fn line_at_y_on_50k_lines_with_1000_folds_under_5us() {
         "line_at_y + y_of took {each:?}"
     );
 }
+
+// ## m4b-demofix-8 (F26 fix round 1, m7)
+/// Two-line folds share headers: unfolding the header line opens every fold on it, not only
+/// the outermost (which would leave the inner one hiding lines).
+#[test]
+fn unfold_line_opens_every_fold_on_its_header() {
+    let text = "select count(a,\n  b) from t\nwhere x;\nselect 1;\n";
+    let buf = TextBuffer::from_str(text);
+    let stmt = 0..at(text, "x;") + 2;
+    let paren = at(text, "(")..at(text, ") from");
+    let mut f = FoldSet::default();
+    assert!(f.fold(paren.clone(), &buf));
+    assert!(f.fold(stmt.clone(), &buf));
+    assert_eq!(f.folded(), &[stmt, paren]);
+    assert!(f.unfold_line(0, &buf));
+    assert!(f.folded().is_empty(), "{:?}", f.folded());
+    assert!(!f.unfold_line(0, &buf));
+}

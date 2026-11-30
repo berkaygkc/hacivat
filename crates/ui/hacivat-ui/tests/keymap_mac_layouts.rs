@@ -1,7 +1,10 @@
 // ## m4b-demofix-8 (F27, R-DF-10)
 //! CI gate (PO demo F27, ruling R-DF-10): every macOS default chord can be pressed on the five
-//! Mac layouts Hacivat ships overlays for (Turkish Q, Turkish F, German, French, Polish), and the
-//! chord the palette and the menus show is one the user can press there.
+//! Mac layouts Hacivat ships overlays for (Turkish Q, Turkish F, German, French, Polish) and on
+//! the two legacy Turkish ones, and the chord the palette and the menus show is one the user can
+//! press there and that arrives. Fix round 1 (R-DF-10a): an overlay chord never shares a key
+//! with a destructive default (⌘Q, ⌘W, ⌘⌫) and never names a key that the `ı`/`i` folding
+//! confuses with another.
 //!
 //! GPUI names a macOS key press by what its key types under Command, with Option ignored and
 //! Shift folded into the shifted character (`gpui_macos::events::parse_keystroke`, simulated by
@@ -37,7 +40,7 @@ struct MacLayout {
     cmd_shift: &'static str,
 }
 
-const MAC_LAYOUTS: [MacLayout; 5] = [
+const MAC_LAYOUTS: [MacLayout; 7] = [
     MacLayout {
         layout: "tr-q",
         source: "com.apple.keylayout.Turkish-QWERTY-PC (\"Turkish Q\")",
@@ -78,6 +81,33 @@ const MAC_LAYOUTS: [MacLayout; 5] = [
         cmd: "`1234567890-=qwertyuiop[]\\asdfghjkl;'§zxcvbnm,./",
         cmd_shift: "`1234567890-=qwertyuiop[]\\asdfghjkl;'§zxcvbnm,./",
     },
+    // ## m4b-demofix-8 fix round 1 (m12): the legacy Turkish layouts, read the same way.
+    MacLayout {
+        layout: "tr-f",
+        source: "com.apple.keylayout.Turkish (\"Turkish F – Legacy\")",
+        base: "w1234567890xqfgğıodrnhp;>=uieaütkmlyş§jövcçzsb.,",
+        shift: "W!*\"'(/)_%:XQFGĞIODRNHP$<+UİEAÜTKMLYŞ±JÖVCÇZSB?-",
+        cmd: "w1234567890xqfgğıodrnhp;>=uieaütkmlyş§jövcçzsb.,",
+        cmd_shift: "w1234567890xqfgğıodrnhp;>=uieaütkmlyş§jövcçzsb.,",
+    },
+    MacLayout {
+        layout: "us",
+        source: "com.apple.keylayout.Turkish-QWERTY (\"Turkish Q – Legacy\")",
+        base: "`1234567890-=qwertyuiop[]\\asdfghjkl;'§zxcvbnm,./",
+        shift: "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"±ZXCVBNM<>?",
+        cmd: "`1234567890-=qwertyuiop[]\\asdfghjkl;'§zxcvbnm,./",
+        cmd_shift: "`1234567890-=qwertyuiop[]\\asdfghjkl;'§zxcvbnm,./",
+    },
+];
+
+/// Commands whose default chord loses work or the window (R-DF-10a): an overlay alternative
+/// never sits on the same key with only Option or Shift added.
+const DESTRUCTIVE: [&str; 5] = [
+    "app.quit",
+    "workspace.close_tab",
+    "editor.delete_line",
+    "editor.delete_to_line_start",
+    "input.delete_to_line_start",
 ];
 
 /// The column of US key `us`.
@@ -144,11 +174,63 @@ fn pressable(l: &MacLayout, p: &KeyPress) -> bool {
         .any(|ch| normalize_char(ch) == c)
 }
 
+/// The keys of `l` that arrive as character `c` under Command (more than one when the `ı`/`i`
+/// folding joins two keys).
+fn keys_of(l: &MacLayout, c: char) -> Vec<usize> {
+    (0..US_KEYS.chars().count())
+        .filter(|&key| normalize_char(at(l.cmd, key)) == c)
+        .collect()
+}
+
 /// The problems of `km` on `l`: each `(command, context)` of a default chord that no chord
-/// applying on `l` can reach, and each command whose shown chord cannot be pressed there.
+/// applying on `l` can reach; each command whose shown chord cannot be pressed there or never
+/// arrives (fix round 1, m11); and each overlay chord of `l` on a key `ı`/`i` folding joins
+/// to another, or on the key of a destructive default (R-DF-10a).
 fn problems(km: &Keymap, l: &MacLayout) -> Vec<String> {
     let id = KeyboardLayoutId(l.layout.into());
     let mut out = Vec::new();
+    for o in km
+        .bindings()
+        .iter()
+        .filter(|o| o.when_layout.as_ref() == Some(&id))
+    {
+        for p in &o.chord {
+            let NormKey::Char(c) = p.key else {
+                continue;
+            };
+            let keys = keys_of(l, c);
+            if keys.len() > 1 {
+                out.push(format!(
+                    "{}: overlay `{}` ({}) names {} keys",
+                    l.layout,
+                    chord_string(&o.chord),
+                    o.command,
+                    keys.len()
+                ));
+            }
+            for d in km.bindings().iter().filter(|d| {
+                DESTRUCTIVE.contains(&d.command.as_str())
+                    && d.when_layout.as_ref().is_none_or(|w| *w == id)
+                    && d.chord.len() == 1
+                    && d.chord[0].mods.cmd == p.mods.cmd
+                    && d.chord[0].mods.ctrl == p.mods.ctrl
+            }) {
+                let NormKey::Char(dc) = d.chord[0].key else {
+                    continue;
+                };
+                if keys_of(l, dc).iter().any(|k| keys.contains(k)) {
+                    out.push(format!(
+                        "{}: overlay `{}` ({}) shares a key with `{}` ({})",
+                        l.layout,
+                        chord_string(&o.chord),
+                        o.command,
+                        chord_string(&d.chord),
+                        d.command
+                    ));
+                }
+            }
+        }
+    }
     for b in km.bindings().iter().filter(|b| b.when_layout.is_none()) {
         let reached = km
             .bindings()
@@ -166,9 +248,13 @@ fn problems(km: &Keymap, l: &MacLayout) -> Vec<String> {
             ));
         }
         let shown = &km.bindings_for(&b.command, &id)[0];
-        if !shown.chord.iter().all(|p| pressable(l, p)) {
+        if !shown
+            .chord
+            .iter()
+            .all(|p| pressable(l, p) && dispatchable(l, p))
+        {
             let s = format!(
-                "{}: {} shows `{}`, which needs Option",
+                "{}: {} shows `{}`, which needs Option or never arrives",
                 l.layout,
                 b.command,
                 chord_string(&shown.chord)
@@ -227,7 +313,8 @@ fn a_chord_behind_option_fails_the_gate_on_those_layouts() {
         .filter(|l| !problems(&km, l).is_empty())
         .map(|l| l.layout)
         .collect();
-    assert_eq!(failing, ["tr-q", "tr-f", "de"]);
+    // The last `tr-f` is "Turkish F – Legacy" (`@` is ⌥G there).
+    assert_eq!(failing, ["tr-q", "tr-f", "de", "tr-f"]);
     // And the generic fold chord alone would fail on Turkish Q.
     let fold = parse_chord("alt-cmd-[").unwrap();
     assert!(!dispatchable(layout("tr-q"), &fold[0]));
@@ -235,31 +322,63 @@ fn a_chord_behind_option_fails_the_gate_on_those_layouts() {
 }
 
 /// R-DF-10's chords for fold and unfold: the keys right of P, as each layout names them, shown
-/// first (the palette, the menus); Polish (a US base layer) keeps `[` and `]`.
+/// first (the palette, the menus); Polish (a US base layer) keeps `[` and `]`. R-DF-10a: on
+/// Turkish F those keys are Q and W, beside ⌘Q (quit) and ⌘W (close tab), so it takes macOS's
+/// own localization of `[` (`ğ`) and, since its `]` (`ı`) folds onto `i`, Turkish Q's `ü`.
 #[test]
 fn fold_and_unfold_take_the_keys_right_of_p() {
     let km = load(KeymapPlatform::MacOs, "hacivat", None).0;
-    for (id, fold, unfold) in [
-        ("tr-q", "⌥⌘Ğ", "⌥⌘Ü"),
-        ("tr-f", "⌥⌘Q", "⌥⌘W"),
-        ("de", "⌥⌘Ü", "⌥⌘+"),
-        ("fr", "⌥⌘^", "⌥⌘$"),
-        ("pl", "⌥⌘[", "⌥⌘]"),
-        ("us", "⌥⌘[", "⌥⌘]"),
+    for (id, fold, unfold, physical) in [
+        ("tr-q", "⌥⌘Ğ", "⌥⌘Ü", true),
+        ("tr-f", "⌥⌘Ğ", "⌥⌘Ü", false),
+        ("de", "⌥⌘Ü", "⌥⌘+", true),
+        ("fr", "⌥⌘^", "⌥⌘$", true),
+        ("pl", "⌥⌘[", "⌥⌘]", true),
+        ("us", "⌥⌘[", "⌥⌘]", true),
     ] {
         let l = KeyboardLayoutId(id.into());
         let shown = |cmd: &str| display_chord(&km.bindings_for(cmd, &l)[0].chord, km.platform());
         assert_eq!(shown("editor.fold"), fold, "{id}");
         assert_eq!(shown("editor.unfold"), unfold, "{id}");
         // The physical key right of P (and the one after it) is what GPUI reports there.
-        if let Some(mac) = MAC_LAYOUTS.iter().find(|m| m.layout == id) {
-            let (_, ch) = reported(mac, column('['), true, false);
-            let bound = km
-                .bindings_for("editor.fold", &l)
-                .first()
-                .map(|b| b.chord[0].key);
-            assert_eq!(bound, Some(NormKey::Char(normalize_char(ch))), "{id}");
+        for mac in MAC_LAYOUTS.iter().filter(|m| m.layout == id && physical) {
+            for (us, command) in [('[', "editor.fold"), (']', "editor.unfold")] {
+                let (_, ch) = reported(mac, column(us), true, false);
+                let bound = km.bindings_for(command, &l).first().map(|b| b.chord[0].key);
+                assert_eq!(bound, Some(NormKey::Char(normalize_char(ch))), "{id} {us}");
+            }
         }
+    }
+    // The physical rule on Turkish F would sit beside ⌘Q and ⌘W: the gate refuses it.
+    let tr_f = layout("tr-f");
+    assert_eq!(at(tr_f.cmd, column('[')), 'q');
+    assert_eq!(at(tr_f.cmd, column(']')), 'w');
+}
+
+/// R-DF-10a's gate: an overlay chord on the key of ⌘Q, or on `ı` (which folds onto `i`, two
+/// keys on Turkish F), is reported.
+#[test]
+fn an_overlay_beside_a_destructive_chord_or_on_a_folded_key_fails_the_gate() {
+    let default =
+        "[[binding]]\nchord = \"cmd-q\"\ncommand = \"app.quit\"\ncontext = \"Workspace\"\n";
+    let tr_f = KeyboardLayoutId("tr-f".into());
+    for (chord, want) in [
+        ("alt-cmd-q", "shares a key with `cmd-q` (app.quit)"),
+        ("alt-cmd-ı", "names 2 keys"),
+    ] {
+        let overlay = format!(
+            "[[binding]]\nchord = \"{chord}\"\ncommand = \"editor.fold\"\ncontext = \"Editor\"\n"
+        );
+        let (km, diags) = Keymap::from_sources(
+            KeymapPlatform::MacOs,
+            default,
+            "",
+            &[(&tr_f, &overlay)],
+            None,
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let found = problems(&km, layout("tr-f"));
+        assert!(found.iter().any(|p| p.contains(want)), "{chord}: {found:?}");
     }
 }
 

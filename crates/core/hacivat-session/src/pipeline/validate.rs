@@ -193,6 +193,44 @@ pub fn validate_with_passphrase(
     checked(p, catalog, &roots.list(), KeyCheck::Passphrase(passphrase)).0
 }
 
+// ## m4b-demofix-8 (F25 fix round 1, m2)
+/// Each file path of `p` that the approved-roots check reads (B26: the SQLite file, the TLS
+/// files, every SSH key and imported `IdentityFile`), with whether it lies outside `roots` on
+/// canonical forms, as [`validate_with`] decides. Empty for a profile the user typed (no roots
+/// apply). Blocking (it resolves the paths): call it off the UI thread, beside Validate, so the
+/// dialog's sentence names the field Validate refused.
+pub fn paths_outside_roots(p: &Profile, roots: &ApprovedRoots) -> Vec<(PathBuf, bool)> {
+    if matches!(p.origin, Origin::UserTyped) {
+        return Vec::new();
+    }
+    let canonical_roots: Vec<PathBuf> = roots.list().iter().filter_map(|r| canonical(r)).collect();
+    let mut paths: Vec<&Path> = Vec::new();
+    if let ProfileEndpoint::File { path, .. } = &p.endpoint
+        && !path.as_os_str().is_empty()
+        && path.as_os_str() != SQLITE_MEMORY
+    {
+        paths.push(path);
+    }
+    paths.extend(tls_paths(p));
+    if let TransportSpec::SshTunnel(spec) = &p.transport {
+        for hop in &spec.hops {
+            if let SshAuth::KeyFile { path } = &hop.auth
+                && !path.as_os_str().is_empty()
+            {
+                paths.push(path);
+            }
+            paths.extend(hop.identity_files.iter().map(PathBuf::as_path));
+        }
+    }
+    let mut out: Vec<(PathBuf, bool)> = Vec::new();
+    for path in paths {
+        if !out.iter().any(|(q, _)| q == path) {
+            out.push((path.to_path_buf(), !inside_roots(path, &canonical_roots)));
+        }
+    }
+    out
+}
+
 // ## m2b-t14-pipeline
 /// How Validate treats an encrypted TLS client key.
 #[derive(Clone, Copy)]

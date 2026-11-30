@@ -210,7 +210,9 @@ mod tests {
         assert_eq!(lin("workspace.close_tab"), ["ctrl-w"]);
         assert_eq!(mac("workspace.next_tab"), ["ctrl-tab"]);
         assert_eq!(mac("workspace.prev_tab"), ["ctrl-shift-tab"]);
-        assert_eq!(mac("workspace.toggle_explorer"), ["cmd-1", "shift-cmd-1"]);
+        // ## m4b-demofix-8 fix round 1 (m11): no macOS French `cmd-shift-1` row (GPUI reports
+        // ⇧⌘& as `cmd-1`).
+        assert_eq!(mac("workspace.toggle_explorer"), ["cmd-1"]);
         assert_eq!(win("workspace.toggle_explorer"), ["alt-1", "alt-shift-1"]);
         assert_eq!(mac("app.quit"), ["cmd-q"]);
         assert!(win("app.quit").is_empty());

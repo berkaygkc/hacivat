@@ -13,6 +13,13 @@ pub fn unreachable_chords(
     layout: &KeyboardLayoutId,
     shift_level: &[char],
 ) -> Vec<String> {
+    // ## m4b-demofix-8 fix round 1 (m11): on macOS GPUI reports a Shift chord on a symbol as the
+    // symbol it types with the Shift taken off (⇧⌘7 on Turkish Q arrives as `cmd-/`), so the
+    // generic chord is reached; the Mac layouts' own gate is `hacivat-ui`
+    // `tests/keymap_mac_layouts.rs` (R-DF-10).
+    if km.platform() == super::KeymapPlatform::MacOs {
+        return Vec::new();
+    }
     let mut out: Vec<String> = Vec::new();
     for b in km.bindings().iter().filter(|b| b.when_layout.is_none()) {
         let needs_shift = b.chord.iter().any(|p| {

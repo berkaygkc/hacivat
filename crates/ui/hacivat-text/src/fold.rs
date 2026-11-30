@@ -289,16 +289,14 @@ impl FoldSet {
         }
     }
 
-    /// Unfolds the outermost fold whose header is `line`; `true` when the set changed.
+    /// Unfolds every fold whose header is `line`; `true` when the set changed.
+    ///
+    /// ## m4b-demofix-8 (F26 fix round 1, m7): with two-line folds (R-DF-9) a statement and a
+    /// block inside it often share their header (`select count(` / `  x) from t;`); opening
+    /// only the outer one would leave the inner one hiding lines under an open chevron.
     pub fn unfold_line(&mut self, line: u32, buf: &TextBuffer) -> bool {
         let _ = buf;
-        match self.lines.iter().position(|l| l.0 == line) {
-            Some(i) => {
-                self.remove(i);
-                true
-            }
-            None => false,
-        }
+        self.remove_where(|_, &(header, _)| header == line)
     }
 
     fn remove(&mut self, i: usize) {

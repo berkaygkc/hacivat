@@ -1,6 +1,11 @@
-# Layout overlay: French AZERTY (KBDFR). The digit row types symbols without Shift, so a digit
-# chord needs Shift: `alt-1` becomes `alt-shift-1`.
+# Layout overlay: French AZERTY (KBDFR). The digit row types symbols without Shift, so a digit chord
+# needs Shift: `alt-1` becomes `alt-shift-1`.
 shift_level = "%+./0123456789>?£§¨°"
+
+# ## m4b-demofix-8 fix round 1 (m11): no macOS row here. On a Mac GPUI reports the symbol a Shift
+# chord types with the Shift taken off (⇧⌘& arrives as `cmd-1`, ⇧⌘; as `cmd-.`, ⇧⌘: as `cmd-/`), so
+# a macOS `cmd-shift-…` symbol row never fired and its hint was untrue; the generic chord arrives
+# and is shown.
 
 [[binding]]
 chord = "alt-shift-1"
@@ -8,30 +13,9 @@ command = "workspace.toggle_explorer"
 context = "Workspace"
 platforms = ["windows", "linux"]
 
-[[binding]]
-chord = "cmd-shift-1"
-command = "workspace.toggle_explorer"
-context = "Workspace"
-platforms = ["macos"]
-
-## m3a-t01b-seams
-# Cancel a run (R-M3-38): `.` needs Shift on AZERTY, so `cmd-.` becomes `cmd-shift-.`.
-
-[[binding]]
-chord = "cmd-shift-."
-command = "exec.cancel"
-context = "Console"
-platforms = ["macos"]
-
 ## m3b-t01b-seams
-# Toggle comment (Task 34): `/` needs Shift on this layout, so `cmd-/` and `ctrl-/` become
-# `cmd-shift-/` and `ctrl-shift-/` (the M3a `cmd-shift-.` precedent).
-
-[[binding]]
-chord = "cmd-shift-/"
-command = "editor.toggle_comment"
-context = "Editor"
-platforms = ["macos"]
+# Toggle comment (Task 34): `/` needs Shift on this layout, so `ctrl-/` becomes `ctrl-shift-/` (the
+# M3a `cmd-shift-.` precedent; macOS needs no row, see above).
 
 [[binding]]
 chord = "ctrl-shift-/"
@@ -41,10 +25,10 @@ platforms = ["windows", "linux"]
 
 ## m4b-demofix-8 (F27, R-DF-10)
 # Fold and unfold (`alt-cmd-[` / `alt-cmd-]`): on this Mac layout `[` and `]` are typed with Option
-# (⌥⇧5 and ⌥⇧) on "French"), and GPUI names a Command chord by the character its key types under
-# Command, so `alt-cmd-[` can never be pressed. The alternative is the same physical key as on a US
-# keyboard (VS Code's dispatch by key code), named by what that key types here: `^` and `$`, the two
-# keys right of P (⌥⌘^, ⌥⌘$).
+# and Shift (⌥⇧ with the `(` and `)` keys on "French"), and GPUI names a Command chord by the
+# character its key types under Command, so `alt-cmd-[` can never be pressed. The alternative is the
+# same physical key as on a US keyboard (VS Code's dispatch by key code), named by what that key
+# types here: `^` and `$`, the two keys right of P (⌥⌘^, ⌥⌘$).
 
 [[binding]]
 chord = "alt-cmd-^"

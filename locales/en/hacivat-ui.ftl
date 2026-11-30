@@ -5416,7 +5416,9 @@ hv-conn-issue-path-relative = Enter the full path to the file, or start it with 
 hv-conn-issue-path-folder = This is a folder. Choose a database file.
 
 ## m4b-demofix-8
-# Why a path is refused (PO demo F25): it came from a pasted connection URL or an import, and lies outside the folders Hacivat trusts for such paths (the home folder, and files picked with Choose…). Shown under a field that has a Choose… button; "Choose…" is that button's label (hv-conn-dlg-choose).
-hv-conn-issue-path-untrusted = This path came from a pasted or imported connection. { -brand-hacivat } opens such paths only in your home folder or in files you chose yourself. Choose the file with Choose…
-# The same refusal where no Choose… button is beside it (an SSH jump host's key file, or an imported IdentityFile).
-hv-conn-issue-path-untrusted-elsewhere = This path came from a pasted or imported connection. { -brand-hacivat } opens such paths only in your home folder or in files you chose yourself.
+# Why a file is refused (PO demo F25): the connection was filled from a pasted URL or an import, so its files open only from the folders Hacivat trusts for it (the home folder, and files picked with Choose…). Shown under a field that has a Choose… button; "Choose…" is that button's label (hv-conn-dlg-choose).
+hv-conn-issue-path-untrusted = This connection was pasted or imported, so { -brand-hacivat } opens its files only from your home folder or from files you pick with Choose…
+# The same refusal where no Choose… button is beside the path (an SSH jump host's key file, or an IdentityFile imported from the SSH config): the file has to be moved into the home folder.
+hv-conn-issue-path-untrusted-elsewhere = This connection was pasted or imported, so { -brand-hacivat } opens its files only from your home folder. Move this file into your home folder.
+# The same refusal for a new SQLite database (Create the file if it's missing is on): Choose… only opens existing files, so a new database goes in the home folder.
+hv-conn-issue-path-untrusted-new = This connection was pasted or imported, so { -brand-hacivat } creates its database only in your home folder. Enter a path in your home folder, or pick an existing file with Choose…

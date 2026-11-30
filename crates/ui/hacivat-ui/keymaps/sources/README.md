@@ -24,7 +24,8 @@ These are the Windows layouts. The macOS Option-key layouts differ and are not c
 
 `../../tests/keymap_mac_layouts.rs` holds the base, Shift, Command and Command+Shift levels of
 the five Mac layouts (`com.apple.keylayout.Turkish-QWERTY-PC` "Turkish Q", `Turkish-Standard`
-"Turkish F", `German`, `French`, `PolishPro` "Polish"), read on 2026-11-30 from macOS 26.6 with
+"Turkish F", `German`, `French`, `PolishPro` "Polish", and the legacy `Turkish` "Turkish F –
+Legacy" and `Turkish-QWERTY` "Turkish Q – Legacy"), read on 2026-11-30 from macOS 26.6 with
 `UCKeyTranslate` over each input source's `kTISPropertyUnicodeKeyLayoutData` (key-down, one key
 code per US key). Only those facts are committed. To read them again, a short Swift script over
 `TISCreateInputSourceList` and `UCKeyTranslate` prints the same four levels per key code.

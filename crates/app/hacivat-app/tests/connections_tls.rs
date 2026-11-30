@@ -978,6 +978,64 @@ fn a_refused_ssh_key_path_goes_to_the_ssh_section(cx: &mut TestAppContext) {
     }
 }
 
+// ## m4b-demofix-8 (F25 fix round 1, m3)
+/// A refused jump host's key shows on that jump's row, without naming Choose… (a jump row has
+/// none), never beside the SSH host's key field; the SSH host signs in with its agent.
+#[cfg(unix)]
+#[gpui::test]
+fn a_refused_jump_key_shows_on_its_jump_row(cx: &mut TestAppContext) {
+    use hacivat_net::ssh::{HopSpec, SshAuth, SshSpec};
+    use hacivat_proto::{ImportSource, Origin};
+    use hacivat_session::profile::TransportSpec;
+    for lang in ["en", "tr"] {
+        let vcx = shell_with_connections(cx, lang);
+        let mut p = test_profile("orders", Some(EnvTag::Dev), "127.0.0.1");
+        p.origin = Origin::Imported {
+            source: ImportSource::PgService,
+        };
+        let hop = |host: &str, auth: SshAuth| HopSpec {
+            host: host.into(),
+            port: 22,
+            user: "deploy".into(),
+            auth,
+            identities_only: false,
+            identity_files: Vec::new(),
+        };
+        p.transport = TransportSpec::SshTunnel(SshSpec {
+            hops: vec![
+                hop(
+                    "jump.acme.io",
+                    SshAuth::KeyFile {
+                        path: PathBuf::from("/opt/hv-not-approved/jump_key"),
+                    },
+                ),
+                hop("bastion.acme.io", SshAuth::Agent),
+            ],
+            ..SshSpec::default()
+        });
+        let id = add_profile(vcx, p);
+        open_edit(vcx, id);
+        let d = dialog(vcx);
+        assert!(run(vcx, "connection_dialog.save"));
+        settle_until(vcx, WAIT, || {
+            vcx.cx.read(|cx| {
+                d.read(cx)
+                    .issues()
+                    .iter()
+                    .any(|i| i.code == IssueCode::PathRefused)
+            })
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            text_of(vcx, "ssh-issue-ssh-jump-0-path-refused").map(plain),
+            Some(t(vcx, "hv-conn-issue-path-untrusted-elsewhere")),
+            "{lang}"
+        );
+        assert!(text_of(vcx, "ssh-issue-ssh-key-file-path-refused").is_none());
+        assert!(text_of(vcx, "ssh-issue-ssh-jumps-path-refused").is_none());
+    }
+}
+
 // ---- apply_changes and a Test's changes ---------------------------------------------------------
 
 #[gpui::test]

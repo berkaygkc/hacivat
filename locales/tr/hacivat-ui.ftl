@@ -5329,6 +5329,8 @@ hv-conn-issue-path-folder = Bu bir klasör. Bir veritabanı dosyası seçin.
 
 ## m4b-demofix-8
 # Review: PO
-hv-conn-issue-path-untrusted = Bu yol yapıştırılan ya da içe aktarılan bir bağlantıdan geldi. { -brand-hacivat } böyle yolları yalnızca ana klasörünüzde ya da kendi seçtiğiniz dosyalarda açar. Dosyayı Seç… düğmesiyle seçin.
+hv-conn-issue-path-untrusted = Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden { -brand-hacivat } dosyalarını yalnız ana klasörünüzden ya da Seç… ile seçtiğiniz dosyalardan açar.
 # Review: PO
-hv-conn-issue-path-untrusted-elsewhere = Bu yol yapıştırılan ya da içe aktarılan bir bağlantıdan geldi. { -brand-hacivat } böyle yolları yalnızca ana klasörünüzde ya da kendi seçtiğiniz dosyalarda açar.
+hv-conn-issue-path-untrusted-elsewhere = Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden { -brand-hacivat } dosyalarını yalnız ana klasörünüzden açar. Bu dosyayı ana klasörünüze taşıyın.
+# Review: PO
+hv-conn-issue-path-untrusted-new = Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden { -brand-hacivat } veritabanını yalnız ana klasörünüzde oluşturur. Ana klasörünüzde bir yol yazın ya da Seç… ile var olan bir dosyayı seçin.

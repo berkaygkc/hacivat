@@ -406,6 +406,8 @@ pub fn open_connection_dialog(mode: DialogMode, window: &mut Window, cx: &mut Ap
         DialogMode::NewFromText(text) => Some(text.clone()),
         _ => None,
     };
+    // ## m4b-demofix-8 (F25 fix round 1, m2): no canonical verdicts from an earlier dialog.
+    cx.set_global(form::CheckedPaths::default());
     let dialog = cx.new(|cx| ConnectionDialog::new(&mode, window, cx));
     workspace.update(cx, |ws, cx| {
         // Subscribed before the push; the strong clone lives until the event was delivered.
@@ -1885,18 +1887,25 @@ impl ConnectionDialog {
         let (tx, rx) = oneshot::channel();
         // `validate` reads the TLS files and stats the SQLite path: never on the UI thread.
         runtime.spawn_blocking(move || {
-            let _ = tx.send(validate_with_passphrase(
+            let issues = validate_with_passphrase(
                 &checked,
                 EngineCatalog::embedded(),
                 &roots,
                 passphrase.as_ref(),
-            ));
+            );
+            // ## m4b-demofix-8 (F25 fix round 1, m2): Validate's canonical verdict per path,
+            // so the sentence and the Choose… tint name the field it refused.
+            let outside = hacivat_session::pipeline::paths_outside_roots(&checked, &roots);
+            let _ = tx.send((issues, outside));
         });
         self.saving = true;
         cx.spawn_in(window, async move |this, cx| {
             let checked = rx.await;
             let _ = this.update_in(cx, |d, window, cx| match checked {
-                Ok(issues) => d.validated(profile, issues, connect, window, cx),
+                Ok((issues, outside)) => {
+                    cx.set_global(form::CheckedPaths(outside));
+                    d.validated(profile, issues, connect, window, cx)
+                }
                 // Validation never answered (it panicked, or the runtime is gone): that is a
                 // failed save, never "no issues".
                 Err(_) => d.validation_lost(cx),

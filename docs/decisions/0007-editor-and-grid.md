@@ -86,8 +86,8 @@ blocks before their commands exist (a binding to an unregistered command does no
 app's `keymap_commands_are_registered` test accepts exactly the ids in its `M3A_PENDING` list (68
 ids; `every_m3a_pending_id_is_bound` keeps it honest), and the M3a gate (Task 37) requires that
 list empty (controller ruling). Every keymap `grid.*` id must be in `hacivat_ui_grid::GRID_COMMANDS`
-and every `editor.*` id in `hacivat_ui_editor::commands()`, so a typo in a row fails a test. GPUI's key parser has no Break key, so `exec.cancel` is `cmd-.` on macOS (French
-layout `cmd-shift-.`) and `ctrl-f2` on Windows and Linux (and in the DataGrip preset); the
+and every `editor.*` id in `hacivat_ui_editor::commands()`, so a typo in a row fails a test. GPUI's key parser has no Break key, so `exec.cancel` is `cmd-.` on macOS (on French
+⇧⌘; arrives as `cmd-.`: m4b-demofix-8 fix round 1 dropped the dead `cmd-shift-.` row) and `ctrl-f2` on Windows and Linux (and in the DataGrip preset); the
 `ctrl-break` row of R-M3-38 is not bound. The Edit menu group shows only once `editor.*`
 commands are registered, and its clipboard items carry no key equivalent, so the menu never
 takes `cmd-c`/`cmd-v` from a focused text input.
@@ -101,16 +101,28 @@ pressed there: on Turkish Q `[` is ⌥8, and `alt-cmd-[` (Fold) never arrives. V
 key code instead, so its ⌥⌘[ is the key right of P, which types `ğ` on Turkish Q. Hacivat cannot
 see key codes (GPUI's `Keystroke` has none) and gets the same result with data: each such default
 has a macOS alternative in the layout's overlay on the same physical key as on a US keyboard,
-named by what that key types under Command there (Fold/Unfold: `ğ`/`ü` on Turkish Q, `q`/`w` on
-Turkish F, `ü`/`+` on German, `^`/`$` on French; Polish, a US base layer, keeps `[`/`]`).
+named by what that key types under Command there (Fold/Unfold: `ğ`/`ü` on Turkish Q, `ü`/`+` on
+German, `^`/`$` on French; Polish, a US base layer, keeps `[`/`]`).
+**R-DF-10a (controller ruling, fix round 1):** the physical rule yields, when the physical key's
+plain ⌘ chord is destructive (⌘Q quit, ⌘W close tab, ⌘⌫ delete), to macOS's own key-equivalent
+localization of the layout (AppKit's, which GPUI's `gpui_macos/src/keyboard.rs` table mirrors).
+On Turkish F the keys right of P are Q and W, so ⌥⌘Q/⌥⌘W would sit one Option away from quit
+and close tab; AppKit localizes `[` to `ğ` and `]` to `ı`. `ğ` is taken; `ı` is not, because chord
+matching folds `ı` onto `i` and ⌥⌘ı would fire from the `i` key too, so Unfold takes `ü`, Turkish
+Q's key and a base-level letter on Turkish F: both Turkish layouts read ⌥⌘Ğ/⌥⌘Ü. The trade-off:
+on Turkish F the chords are mnemonic and safe rather than positional.
+A macOS overlay never adds Shift to a symbol (fix round 1): GPUI reports ⇧⌘7 on Turkish Q as
+`cmd-/`, so such a row never fired and its hint was untrue; the generic chord is shown.
 `bindings_for` lists the overlay first, so the palette, the menus (whose key equivalents GPUI does
 not localize) and every shortcut hint show ⌥⌘Ğ, with a layout letter shown upper case. The
 macOS IDs follow macOS's own names: `Turkish-QWERTY-PC` is Turkish Q, `Turkish-Standard` and the
 legacy `Turkish` are Turkish F, the legacy `Turkish-QWERTY` (US punctuation) is `us`. CI:
 `hacivat-ui` `tests/keymap_mac_layouts.rs` holds the five layouts' base, Shift, Command and
-Command+Shift levels (read with `UCKeyTranslate` from macOS 26.6's layout data), simulates what
-GPUI reports, and fails when a macOS default chord cannot arrive on a layout or the chord shown
-for a command needs Option. There is no keymap viewer yet (the keymap is edited as files); when
+Command+Shift levels and the two legacy Turkish ones (read with `UCKeyTranslate` from macOS
+26.6's layout data), simulates what GPUI reports, and fails when a macOS default chord cannot
+arrive on a layout, when the chord shown for a command needs Option or never arrives, when an
+overlay chord shares a key with a destructive default, or when it names a key the `ı`/`i`
+folding joins to another. There is no keymap viewer yet (the keymap is edited as files); when
 one comes it must list `bindings_for(command, layout)`.
 
 **App seams.** A console tab's view comes from the `console_view` hook (built once per tab, its
