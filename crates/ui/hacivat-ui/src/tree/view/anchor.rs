@@ -15,23 +15,33 @@ use super::TreeView;
 use crate::tree::{TreeKey, TreeModel};
 
 impl<M: TreeModel> TreeView<M> {
-    /// The row that keeps its screen position across a rebuild, and how far the viewport's
-    /// top is from its top: the cursor's row while it is wholly in view (## m4b-demofix-7,
-    /// F23, R-DF-8: rows loading between the top and the focused row never push it down),
-    /// else the first visible node row.
-    pub(super) fn anchor(&self) -> Option<(TreeKey, f64)> {
+    /// The rows that keep their screen position across a rebuild, first choice first, each
+    /// with how far the viewport's top is from its top: the cursor's node row while it is
+    /// wholly in view (## m4b-demofix-7, F23, R-DF-8: rows loading between the top and the
+    /// focused row never push it down), then the first visible node row, which `sync` uses
+    /// when the cursor's row is gone from the rebuilt rows (fix round 1, M1).
+    pub(super) fn anchors(&self) -> Vec<(TreeKey, f64)> {
         let h = f64::from(self.row_h);
         let view = self.viewport_h();
+        let mut out = Vec::with_capacity(2);
         if let Some(cix) = self.cursor_ix() {
             let top = cix as f64 * h;
             if view > 0.0
                 && top >= self.scroll_y
                 && top + h <= self.scroll_y + view
                 && let Some(row) = self.flat.rows().get(cix)
+                && row.is_node()
             {
-                return Some((row.key, self.scroll_y - top));
+                out.push((row.key, self.scroll_y - top));
             }
         }
+        out.extend(self.anchor());
+        out
+    }
+
+    /// The first visible node row and how far the viewport's top is into it.
+    pub(super) fn anchor(&self) -> Option<(TreeKey, f64)> {
+        let h = f64::from(self.row_h);
         let top = (self.scroll_y / h).floor().max(0.0) as usize;
         let (ix, row) = self
             .flat

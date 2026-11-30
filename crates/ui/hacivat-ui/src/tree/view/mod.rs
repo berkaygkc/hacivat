@@ -184,7 +184,7 @@ impl<M: TreeModel> TreeView<M> {
         if self.built_from == Some(generation) {
             return;
         }
-        let anchor = self.anchor();
+        let anchors = self.anchors();
         let fallbacks = self.cursor_fallbacks();
         let mut not_loaded = Vec::new();
         self.flat = Flat::build(&self.model, &self.expanded, &mut not_loaded);
@@ -199,8 +199,10 @@ impl<M: TreeModel> TreeView<M> {
             still.insert(key);
         }
         self.announced = still;
-        if let Some((key, offset)) = anchor
-            && let Some(ix) = self.flat.index_of(key)
+        // ## m4b-demofix-7 fix round 1 (M1): the first anchor still in the rebuilt rows.
+        if let Some((ix, offset)) = anchors
+            .iter()
+            .find_map(|(key, offset)| Some((self.flat.index_of(*key)?, *offset)))
         {
             self.scroll_y = ix as f64 * f64::from(self.row_h) + offset;
         }

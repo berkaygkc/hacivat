@@ -245,6 +245,35 @@ fn the_cursor_row_keeps_its_place_when_rows_load_above_it(cx: &mut TestAppContex
     );
 }
 
+// ## m4b-demofix-7 fix round 1 (M1)
+/// When the cursor's row is gone from the rebuilt rows, the first visible row keeps its screen
+/// position (rows inserted above the view in the same change do not move it).
+#[gpui::test]
+fn the_top_row_keeps_its_place_when_the_cursor_row_is_gone(cx: &mut TestAppContext) {
+    let (tree, vcx, _) = open(cx, Fixture::flat_roots(1_000), 460.0);
+    tree.update(vcx, |t, cx| t.scroll_by(23.0 * 500.0, cx));
+    draw(vcx);
+    let cursor = tree.read_with(vcx, |t, _| t.flat().rows()[510].key);
+    tree.update(vcx, |t, cx| t.select(cursor, cx));
+    draw(vcx);
+    let top_row = tree.read_with(vcx, |t, _| t.flat().rows()[500].key);
+    let before = tree.read_with(vcx, |t, _| t.row_bounds(top_row)).unwrap();
+    tree.update(vcx, |t, cx| {
+        t.update_model(
+            |m| {
+                m.roots.retain(|k| *k != cursor);
+                for i in 0..3 {
+                    m.insert(None, 0, &format!("early{i}"));
+                }
+            },
+            cx,
+        )
+    });
+    draw(vcx);
+    let after = tree.read_with(vcx, |t, _| t.row_bounds(top_row)).unwrap();
+    assert_eq!(before.origin, after.origin, "the top row stays");
+}
+
 #[gpui::test]
 fn right_expands_left_collapses_and_goes_to_parent(cx: &mut TestAppContext) {
     let (tree, vcx, events) = open(cx, Fixture::parse(OUTLINE), 600.0);
