@@ -984,7 +984,10 @@ impl Render for PopupMenu {
             .flex_col()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PopupMenuEvent::Dismissed)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // ## m4b-demofix-9 (PO demo F28): what is under the menu does not see the pointer
+            // either (a pane under an embedded menu focuses on a press in the capture phase).
+            .occlude();
         // ## m2b-t24-shots: the title row (the mock's `.menu .mh`: padding 4/10, 12 px text-2;
         // Raised Ink Rule).
         let title = self.title.as_ref().map(|title| {

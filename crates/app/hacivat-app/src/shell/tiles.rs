@@ -471,6 +471,9 @@ pub fn seam_band(band: Div, name: SharedString, vertical: bool, hot: bool, theme
             .h(px(GRIP_SHORT_PX))
     };
     band.group(group)
+        // ## m4b-demofix-9 (PO demo F28): the band alone takes the pointer, not the tile or pane
+        // under its edge (a pane focuses on any press in it, in the capture phase).
+        .occlude()
         .debug_selector(move || format!("seam-grab-{name}"))
         .child(line)
         .child(centre.child(grip))
