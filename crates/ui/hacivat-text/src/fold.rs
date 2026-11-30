@@ -7,7 +7,8 @@
 //! **Lines, not bytes.** A fold keeps its first line (the *header*) and hides the lines after
 //! it up to the line its range ends on; when only blanks stand before the range's end on that
 //! line (a block's closing `)` or `END` at the start of its line), that line stays visible too.
-//! A range must span at least [`MIN_FOLD_LINES`] lines (NOTES ruling M3c-43) and hide one.
+//! A range must span at least [`MIN_FOLD_LINES`] lines and hide one (PO ruling R-DF-9, which
+//! replaced NOTES ruling M3c-43's three: any range that hides a line folds, as in VS Code).
 //!
 //! **Through edits** ([`FoldSet::map`], then [`FoldSet::prune`] with the new text). Text typed
 //! at a fold's start goes above it (the header stays the header) and text typed at its end stays
@@ -15,7 +16,7 @@
 //! `)` keeps the fold as it is, fix round 1 I2); an edit inside it keeps it. An edit that deletes
 //! its header unfolds it: the range's first character (which one edit deleting all of it also
 //! does), or the header line's break (joining the next line, deleting the header line). A fold
-//! left on fewer than three lines, or hiding nothing, is dropped by `prune`. This replaces
+//! left on fewer than two lines, or hiding nothing, is dropped by `prune`. This replaces
 //! UI-EDIT-10 step 4's reconciliation after a reparse. A dropped fold does not come back on
 //! undo.
 //!
@@ -35,9 +36,12 @@ use crate::buffer::{Bias, TextBuffer};
 use crate::change::{ChangeDesc, MapMode};
 use crate::selection::SelectionSet;
 
-/// The fewest lines a foldable range spans (NOTES ruling M3c-43: a 2-line comment does not
-/// fold).
-pub const MIN_FOLD_LINES: u32 = 3;
+/// The fewest lines a foldable range spans: its header and one hidden line.
+///
+/// ## m4b-demofix-8 (F26, R-DF-9): two, not three. PO ruling R-DF-9 (2026-11-30, demo F26)
+/// overrides NOTES ruling M3c-43: like VS Code, a range that hides at least one line folds, so
+/// a two-line statement (`select count(*)` / `from t;`) or a two-line comment folds too.
+pub const MIN_FOLD_LINES: u32 = 2;
 
 /// What a foldable range is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -387,7 +391,7 @@ impl FoldSet {
         self.generation += 1;
     }
 
-    /// After a change: drops the folds that cannot fold any more (fewer than three lines,
+    /// After a change: drops the folds that cannot fold any more (fewer than two lines,
     /// nothing hidden, a range two folds now share, one crossing another) and records each
     /// fold's header line end and lines in `buf`. Only the folds the last `map`'s change reached
     /// are read from `buf`; the ones after it shift by its line delta.

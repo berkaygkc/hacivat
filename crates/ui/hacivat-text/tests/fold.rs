@@ -41,8 +41,9 @@ fn at(text: &str, needle: &str) -> usize {
 
 const THREE: &str = "SELECT a,\n  b\nFROM t;\nSELECT 2;\n";
 
-/// UI-EDIT-10 test cases 1–5 (case 5 at the M3c minimum of three lines, ruling M3c-43; case 3
-/// is the core primitive the editor calls when a caret lands inside a fold).
+/// UI-EDIT-10 test cases 1–5 (case 5 at the minimum of two lines, PO ruling R-DF-9, which
+/// replaced M3c-43's three; case 3 is the core primitive the editor calls when a caret lands
+/// inside a fold).
 #[test]
 fn ui_edit_10_cases_1_to_5() {
     // 1. A 3-line statement folds into one visual line: its header and the placeholder; the
@@ -115,16 +116,29 @@ fn ui_edit_10_cases_1_to_5() {
     folds.prune(&buf2);
     assert!(folds.folded().is_empty());
 
-    // 5. A range of two lines never folds; three lines do.
+    // 5. A range of one line never folds; two lines do (## m4b-demofix-8, F26, R-DF-9: the
+    //    spec's two-line `--` comment, and a two-line statement).
+    assert_eq!(MIN_FOLD_LINES, 2);
+    let one = "-- a -- b\nSELECT 1;\n";
+    let buf = TextBuffer::from_str(one);
+    let mut folds = FoldSet::default();
+    assert!(!folds.fold(0..at(one, "\nSELECT"), &buf));
     let two = "-- a\n-- b\nSELECT 1;\n";
     let buf = TextBuffer::from_str(two);
+    assert!(folds.fold(0..at(two, "\nSELECT"), &buf));
+    assert_eq!(folds.hidden_lines(&buf), vec![1..2]);
+    let stmts = "select count(*)\nfrom demo_sehir;\nselect 1;\n";
+    let buf = TextBuffer::from_str(stmts);
     let mut folds = FoldSet::default();
-    assert_eq!(MIN_FOLD_LINES, 3);
-    assert!(!folds.fold(0..at(two, "\nSELECT"), &buf));
-    let three = "-- a\n-- b\n-- c\nSELECT 1;\n";
-    let buf = TextBuffer::from_str(three);
-    assert!(folds.fold(0..at(three, "\nSELECT"), &buf));
-    assert_eq!(folds.hidden_lines(&buf), vec![1..3]);
+    assert!(folds.fold(0..at(stmts, "\nselect 1"), &buf));
+    assert_eq!(folds.hidden_lines(&buf), vec![1..2]);
+    // Two lines that hide nothing (a block whose `)` starts the second line) never fold.
+    let paren = "SELECT (\n) s;\n";
+    let buf = TextBuffer::from_str(paren);
+    assert!(!hacivat_text::fold::can_fold(
+        &buf,
+        &(at(paren, "(")..at(paren, ") s"))
+    ));
 }
 
 #[test]
@@ -296,9 +310,21 @@ fn edit_inside_a_fold_keeps_it_edit_on_header_unfolds() {
     f.map(&d);
     f.prune(&b2);
     assert!(f.folded().is_empty());
-    // A fold that an edit left on fewer than three lines is dropped.
+    // A fold that an edit left on two lines still folds (R-DF-9): it hides its last line.
     let mut f = fold(&buf);
     let (d, b2) = edit(&buf, at(text, "  b,")..at(text, "FROM"), "");
+    f.map(&d);
+    f.prune(&b2);
+    assert_eq!(f.folded().len(), 1, "{:?}", f.folded());
+    assert_eq!(f.hidden_lines(&b2), vec![1..2]);
+    // A block fold that an edit left hiding nothing (its `)` now on the line under its
+    // header) is dropped.
+    let block = "SELECT (\n  1,\n  2\n) s;\n";
+    let bb = TextBuffer::from_str(block);
+    let paren = at(block, "(")..at(block, ") s");
+    let mut f = FoldSet::default();
+    assert!(f.fold(paren, &bb));
+    let (d, b2) = edit(&bb, at(block, "  1,")..at(block, ") s"), "");
     f.map(&d);
     f.prune(&b2);
     assert!(f.folded().is_empty(), "{:?}", f.folded());

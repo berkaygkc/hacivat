@@ -265,7 +265,8 @@ fn after_change(v: &mut EditorView, cx: &mut Context<EditorView>) {
 }
 
 /// Folds `r` (a range of the current text); `true` when it folded. Refused: a range of fewer
-/// than three lines, one already folded, one crossing a folded one's edge (`FoldSet::fold`).
+/// than two lines or hiding none (R-DF-9), one already folded, one crossing a folded one's
+/// edge (`FoldSet::fold`).
 pub fn fold_range(v: &mut EditorView, r: Range<usize>, cx: &mut Context<EditorView>) -> bool {
     let buf = v.model.buffer().clone();
     if !v.fold.folds.fold(r.clone(), &buf) {

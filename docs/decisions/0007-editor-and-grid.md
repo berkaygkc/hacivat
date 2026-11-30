@@ -537,8 +537,11 @@ block's closing `)` or `END` at the start of its line) that line stays visible. 
 header composes into one visual line (`compose_folded`: the header's text, then a placeholder
 the element draws as the "⋯ n lines" inlay). UI-EDIT-07 step 2's byte model (the last line's
 tail after the placeholder) is not needed by NOTES surface 15, which draws the header line and
-the inlay only. Every range spans at least three lines (NOTES M3c-43, `MIN_FOLD_LINES`), so the
-spec's two-line `--` comment folds no more.
+the inlay only. Every range spans at least two lines and hides one (`MIN_FOLD_LINES`):
+<!-- ## m4b-demofix-8 (F26, R-DF-9) -->PO ruling R-DF-9 (2026-11-30, demo F26) overrides NOTES
+M3c-43's three lines, as in VS Code, so a two-line statement and the spec's two-line `--`
+comment fold. At two lines a block whose closing `)` or `END` starts the second line hides
+nothing and is no range.
 
 **Through edits.** A folded range maps with its start biased after and its end before (text
 typed at the start goes above the fold, whose header stays its header; text typed at the end
@@ -546,7 +549,7 @@ stays outside it, so Enter or a key before a block's visible closing `)` or `END
 the fold: fix round 1); an edit inside it keeps it; one edit deleting all of it drops it. An edit that deletes the header drops it: the
 range's first character (a block's `(`, a statement's first token) or the header line's break
 (joining the first hidden line, deleting the header line). `prune` then drops a fold left on
-fewer than three lines. This replaces UI-EDIT-10 step 4's reconciliation after a reparse: the
+fewer than two lines (R-DF-9) or hiding none. This replaces UI-EDIT-10 step 4's reconciliation after a reparse: the
 fold goes at the edit, not at the next edit inside it, and needs no candidate list (the
 language service's answer may be mapped from an older analysis and could not tell a fresh
 "none" from a late one). **Undo does not restore a dropped fold:** the fold set is view state,

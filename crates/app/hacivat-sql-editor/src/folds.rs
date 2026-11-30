@@ -20,8 +20,9 @@
 //! `BEGIN … END` under a client `DELIMITER` (the whole-text lexing reads `END$$` as a dollar
 //! string's start).
 //!
-//! Each spans at least [`MIN_FOLD_LINES`] lines (NOTES ruling M3c-43). Sorted by start, the
-//! outer one first on a shared start; a range found twice is kept once.
+//! Each spans at least [`MIN_FOLD_LINES`] lines and hides one (PO ruling R-DF-9: two lines, as
+//! in VS Code; it replaced NOTES ruling M3c-43's three). Sorted by start, the outer one first on
+//! a shared start; a range found twice is kept once.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -38,10 +39,18 @@ fn range(r: sql_text::TextRange) -> Range<usize> {
     usize::from(r.start())..usize::from(r.end())
 }
 
-/// `r` spans at least [`MIN_FOLD_LINES`] lines of `text`.
+/// `r` spans at least [`MIN_FOLD_LINES`] lines of `text` and hides one (as
+/// `hacivat_text::fold::can_fold` reads it: a last line holding only blanks before the range's
+/// end, a block's closing `)` or `END`, stays visible). ## m4b-demofix-8 (F26, R-DF-9): at two
+/// lines that last line can be all the range would hide, so a `(` … `)` on two lines is no range.
 fn tall(text: &str, r: &Range<usize>) -> bool {
-    text.get(r.clone())
-        .is_some_and(|s| s.bytes().filter(|&b| b == b'\n').count() + 1 >= MIN_FOLD_LINES as usize)
+    text.get(r.clone()).is_some_and(|s| {
+        let breaks = s.bytes().filter(|&b| b == b'\n').count();
+        let last_blank = s
+            .rfind('\n')
+            .is_some_and(|k| s[k + 1..].chars().all(char::is_whitespace));
+        breaks + 1 >= MIN_FOLD_LINES as usize && breaks - usize::from(last_blank) >= 1
+    })
 }
 
 /// The line breaks in `s` (CRLF counts once, a lone CR once).
