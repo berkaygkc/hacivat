@@ -383,6 +383,41 @@ impl PaneTree {
         best
     }
 
+    // ## m4b-demofix-9 fix round 1 (M3)
+    /// Every split on `axis` above `pane`, the nearest first: its path, and whether the pane is
+    /// on its second side. Empty when no split on that axis holds it.
+    pub fn splits_on(&self, pane: PaneId, axis: Axis) -> Vec<(Vec<bool>, bool)> {
+        fn walk(
+            node: &PaneNode,
+            pane: PaneId,
+            axis: Axis,
+            path: &mut Vec<bool>,
+            out: &mut Vec<(Vec<bool>, bool)>,
+        ) -> bool {
+            match node {
+                PaneNode::Leaf(id) => *id == pane,
+                PaneNode::Split { axis: on, a, b, .. } => {
+                    for (second, child) in [(false, a), (true, b)] {
+                        path.push(second);
+                        let found = walk(child, pane, axis, path, out);
+                        path.pop();
+                        if found {
+                            // On the way back up: the deepest split comes first.
+                            if *on == axis {
+                                out.push((path.clone(), second));
+                            }
+                            return true;
+                        }
+                    }
+                    false
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, pane, axis, &mut Vec::new(), &mut out);
+        out
+    }
+
     /// Moves the seam of the split at `path`, `extent` px long on its axis, to `at` px from
     /// its start: each side keeps its floor ([`PaneNode::min_extent`]); where the two floors do
     /// not fit, nothing moves (## m4b-demofix-5 fix round 1, I-2: the user's ratio is kept).

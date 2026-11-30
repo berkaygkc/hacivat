@@ -344,6 +344,8 @@ impl Render for PaletteHost {
             .child(
                 div()
                     .id("palette-layer")
+                    // ## m4b-demofix-9 fix round 1 (C1): a row over a pane is the palette's.
+                    .occlude()
                     .w(px(width.max(0.0)))
                     .on_mouse_down_out(cx.listener(|_, _, window, cx| close_palette(window, cx)))
                     .child(self.palette.clone()),

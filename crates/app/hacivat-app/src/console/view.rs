@@ -558,8 +558,6 @@ pub struct ConsoleHost {
     paint_errors: u64,
     /// The toolbar's state forced by a shots fixture (feature `shots`).
     fixture: Option<FixtureUx>,
-    /// The workspace's focused pane when the host last looked.
-    pane: Option<hacivat_ui::panes::PaneId>,
     // ## m4-t33d-fr1 (ruling R-T33d-5): the console is a focus home; its primary is the editor.
     home: HomeSlot,
     // ## m4b-t14-tabs (named exception): a script tab's file side, and the home of its
@@ -602,16 +600,13 @@ impl ConsoleHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions = vec![
+        let subscriptions = vec![
             cx.observe_global_in::<ConnectionsModel>(window, Self::on_connections),
             cx.on_release(Self::released),
         ];
-        // The workspace is the window's root; it is rendering this tab now, so only its handle
-        // is taken here.
-        let workspace = window.root::<Workspace>().flatten();
-        if let Some(ws) = &workspace {
-            subscriptions.push(cx.observe_in(ws, window, Self::on_workspace));
-        }
+        // ## m4b-demofix-9 fix round 1 (I1, I2): the keyboard following the pane focus (ledger
+        // N2) is the workspace's now, for every tab kind (`Workspace::layout_changed`); a pane
+        // focused by a press keeps the focus the press gave.
         let mut this = ConsoleHost {
             tab,
             n,
@@ -631,7 +626,6 @@ impl ConsoleHost {
             own_session: false,
             pending_ro: false,
             fixture: None,
-            pane: None,
             home: HomeSlot::new(),
             // ## m4b-t14-tabs
             script: None,
@@ -912,30 +906,6 @@ impl ConsoleHost {
             _ => {}
         }
         self.seen = now;
-    }
-
-    /// The workspace changed. When the focus moved to another pane (`workspace.focus_next_pane`,
-    /// a click in the pane) and this console is that pane's active tab, its editor takes the
-    /// keyboard focus, so moving between panes moves the typing too (ledger N2).
-    fn on_workspace(&mut self, ws: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
-        let (pane, active, layers) = {
-            let ws = ws.read(cx);
-            (
-                ws.layout().0.focused,
-                ws.active_tab() == Some(self.tab),
-                !ws.layer_ids().is_empty(),
-            )
-        };
-        let moved = self.pane.replace(pane).is_some_and(|before| before != pane);
-        if !(moved && active) || layers {
-            return;
-        }
-        if let Some(editor) = self.editor() {
-            let focus = editor.focus_handle(cx);
-            if !focus.contains_focused(window, cx) {
-                window.focus(&focus, cx);
-            }
-        }
     }
 
     /// This console is the focused pane's active tab.

@@ -16,6 +16,7 @@ use hacivat_ui::actions::ActionRegistry;
 use hacivat_ui::capsule::{Capsule, CapsuleModel, EnvKind};
 use hacivat_ui::dialog::{Dialog, DialogEvent, DialogSpec};
 use hacivat_ui::focus_home::{self, HomeSlot};
+use hacivat_ui::focus_scope::focus_scope;
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::menu::{MenuItemSpec, PopupMenu, PopupMenuEvent};
 use hacivat_ui::panes::{
@@ -32,10 +33,10 @@ use hacivat_ui::titlebar::TitleBar;
 use hacivat_ui::toast::{Toast, ToastKind, ToastQueue, ToastStack};
 use hacivat_ui_core::gpui_surface::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Decorations, Div, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ResizeEdge, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, WindowHandle, anchored, canvas, div, point, px, relative, size,
+    EventEmitter, FocusHandle, Focusable, HitboxBehavior, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, ResizeEdge, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, WindowHandle, anchored, canvas, div, point, px, relative, size,
 };
 use hacivat_ui_core::keymap::ContextStack;
 use hacivat_ui_core::theme::{Theme, ThemeMode, popover_surface};
@@ -193,6 +194,26 @@ pub struct Workspace {
     // home; its primary (the content's own home, else its first Tab stop) is the active pane's
     // default, where a control outside every home hands the focus when it stops being drawn.
     pane_home: HomeSlot,
+    // ## m4b-demofix-9 (PO demo F28): each pane's focus scope (`hacivat_ui::focus_scope`) and
+    // the subscription that makes the pane the focused one when the keyboard focus enters it.
+    pane_scopes: HashMap<PaneId, (FocusHandle, Subscription)>,
+    // ## m4b-demofix-9 fix round 1 (I1, I2): the keyboard follows the pane focus. `seen_focused`
+    // is the focused pane `layout_changed` last saw; `focus_by_user` says the change it is about
+    // to see came from a press in the pane or the keyboard focus entering it (which leave the
+    // focus where they put it); any other change (a command, the in-view check, a split, a
+    // closed pane) asks the keyboard to go to the newly focused pane's default
+    // (`keyboard_to`), which the next render takes (`keyboard_frame`, for that frame) and the
+    // focused pane applies once the frame recorded its home (`keyboard_wait` until then: the
+    // keyboard focus entering another pane meanwhile, as a closing palette hands it back, does
+    // not take the pane focus back).
+    seen_focused: PaneId,
+    focus_by_user: bool,
+    keyboard_to: Option<PaneId>,
+    keyboard_frame: Option<(PaneId, Option<FocusHandle>)>,
+    keyboard_wait: Rc<Cell<Option<PaneId>>>,
+    // ## m4b-demofix-9 fix round 2 (I-B): the open layers' focus scope (`layers_scope`): the
+    // keyboard is in a layer when it is inside it.
+    layers_scope: FocusHandle,
     // ## m4b-demofix-5 (F21; fix round 1, I-1, M-3, M-4): the tile seam or pane divider being
     // dragged, with the pointer's offset from it at the press.
     drag: Option<Drag>,
@@ -308,6 +329,13 @@ impl Workspace {
             layers: Layers::default(),
             focus: cx.focus_handle(),
             pane_home: HomeSlot::new(),
+            pane_scopes: HashMap::new(),
+            seen_focused: PaneId(0),
+            focus_by_user: false,
+            keyboard_to: None,
+            keyboard_frame: None,
+            keyboard_wait: Rc::default(),
+            layers_scope: cx.focus_handle(),
             drag: None,
             // ## m4b-demofix-5 (F21)
             split_bounds: Rc::default(),
@@ -340,6 +368,8 @@ impl Workspace {
             let map = crate::explorer::live::parse_saved(&explorer);
             crate::explorer::live::set_restored(map, cx);
         }
+        // ## m4b-demofix-9 fix round 1 (I2): the restored focus is no move.
+        ws.seen_focused = ws.panes.focused;
         // ## m4-t33d-fr1 (ruling R-T33d-5, named exception): a focused control that stops being
         // drawn hands the focus to its surface's primary, else to the active pane's default
         // (none while a layer is open: the layer's own home serves it).
@@ -501,6 +531,15 @@ impl Workspace {
 
     /// Repaints and saves the layout after `SAVE_DEBOUNCE`; a later change restarts the wait.
     fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        // ## m4b-demofix-9 fix round 1 (I2): one rule for every tab kind, in the workspace.
+        let focused = self.panes.focused;
+        if focused != self.seen_focused {
+            self.seen_focused = focused;
+            if !self.focus_by_user {
+                self.keyboard_to = Some(focused);
+            }
+        }
+        self.focus_by_user = false;
         // ## m4b-tabdrag-1 fix round 1 (M6): a tab drag follows the layout under it.
         self.sync_tab_drag();
         // ## m3a-t34-status-follows (fix round 1, C1)
@@ -765,6 +804,85 @@ impl Workspace {
         }
     }
 
+    // ## m4b-demofix-9 (PO demo F28)
+    /// Makes `pane` the focused pane (the pane-scoped commands and chords act on it), when it
+    /// is one and is not already.
+    /// The user's own move (a press in `pane`, the keyboard focus entering it): the keyboard
+    /// focus stays where it is.
+    /// Whether the focus moved.
+    fn focus_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) -> bool {
+        if self.panes.focused != pane && self.panes.panes.contains_key(&pane) {
+            self.panes.focused = pane;
+            self.focus_by_user = true;
+            // Fix round 2 (I-A): the user's move wins over a keyboard move still on its way.
+            self.keyboard_to = None;
+            self.keyboard_wait.set(None);
+            self.layout_changed(cx);
+            return true;
+        }
+        false
+    }
+
+    // ## m4b-demofix-9 fix round 1 (I2)
+    /// The keyboard focus entered `pane`: it becomes the focused pane, unless the keyboard is
+    /// on its way to another pane (a command just focused it; the palette closing hands the
+    /// focus back to where it was opened first).
+    fn focus_entered_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let going = self.keyboard_to.or(self.keyboard_wait.get());
+        if going.is_some_and(|to| to != pane) {
+            return;
+        }
+        self.focus_pane(pane, cx);
+    }
+
+    // ## m4b-demofix-9 fix round 1 (I1)
+    /// After a press that focused `pane` (the press's own listeners done): when it left the
+    /// keyboard focus outside the pane (a press on the tab strip, a scrollbar track, an empty body) and
+    /// opened no layer, the keyboard goes to the pane's default.
+    fn after_press(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard_in_layer(window, cx) || self.panes.focused != pane {
+            return;
+        }
+        let Some((scope, _)) = self.pane_scopes.get(&pane) else {
+            return;
+        };
+        if scope.contains_focused(window, cx) {
+            return;
+        }
+        self.keyboard_to = Some(pane);
+        cx.notify();
+    }
+
+    // ## m4b-demofix-9 fix round 2 (I-B)
+    /// Whether the keyboard is in a layer: a modal one is open, or the focus is inside an open
+    /// layer (a palette, a popover, a name field that has it).
+    fn keyboard_in_layer(&self, window: &Window, cx: &App) -> bool {
+        self.layers.has_modal()
+            || (!self.layers.is_empty() && self.layers_scope.contains_focused(window, cx))
+    }
+
+    // ## m4b-demofix-9 (PO demo F28)
+    /// `pane`'s focus scope, made on its first frame with the subscription that focuses the
+    /// pane when the keyboard focus enters it. Closed panes' scopes go.
+    fn pane_scope(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        let live = &self.panes.panes;
+        self.pane_scopes.retain(|id, _| live.contains_key(id));
+        if let Some((handle, _)) = self.pane_scopes.get(&pane) {
+            return handle.clone();
+        }
+        let handle = cx.focus_handle();
+        let entered = cx.on_focus_in(&handle, window, move |this, _, cx| {
+            this.focus_entered_pane(pane, cx)
+        });
+        self.pane_scopes.insert(pane, (handle.clone(), entered));
+        handle
+    }
+
     // ## m4b-demofix-5 fix round 2 (N-1, N-3)
     /// Whether the last frame drew `pane` whole inside the editor tile (`true` before a frame
     /// measured it).
@@ -842,18 +960,72 @@ impl Workspace {
     // narrower / taller / shorter"), each on the nearest split on its axis, so every divider
     // is reached (the column divider of `(A over B) | (C over D)` too).
     /// Grows the focused pane by `delta` px (negative: shrinks it) at the seam of its nearest
-    /// split on `axis`, each side keeping 120 px. Nothing without such a split.
+    /// split on `axis` (growing: else the next one out), each side keeping 120 px. Nothing
+    /// without such a split.
     pub fn resize_focused_pane(&mut self, axis: Axis, delta: f32, cx: &mut Context<Self>) {
-        let Some((path, second)) = self.panes.split_on(self.panes.focused, axis) else {
-            return;
+        // ## m4b-demofix-9 fix round 1 (M3): growing falls back to the next split out on the
+        // axis when the nearest one's other side is at the floor; the splits inside it keep the
+        // pane's neighbours as they are, so the pane takes the step. Shrinking moves the nearest
+        // divider only. Fix round 2 (M-3): what a split could not move (its other side reached
+        // the floor part way) is carried out to the next one, so a step is whole where the
+        // panes have the room.
+        let chain = self.panes.splits_on(self.panes.focused, axis);
+        // Each split's length on the axis and its first side's, as drawn; updated as it moves.
+        let mut sizes: Vec<Option<(f32, f32)>> = {
+            let bounds = self.split_bounds.borrow();
+            chain
+                .iter()
+                .map(|(path, _)| {
+                    bounds.get(path).map(|(b, first)| {
+                        (f32::from(along(axis, b.size.width, b.size.height)), *first)
+                    })
+                })
+                .collect()
         };
-        let Some((bounds, first)) = self.split_bounds.borrow().get(&path).copied() else {
-            return;
+        let levels = if delta > 0.0 {
+            chain.len()
+        } else {
+            chain.len().min(1)
         };
-        let extent = f32::from(along(axis, bounds.size.width, bounds.size.height));
-        // Fix round 1 (M-1): from the seam as it is drawn, so a step always moves it.
-        let at = if second { first - delta } else { first + delta };
-        if self.panes.drag_split(&path, extent, at) {
+        let mut trial = self.panes.clone();
+        let mut left = delta.abs();
+        let mut changed = false;
+        for i in 0..levels {
+            if left < 0.5 {
+                break;
+            }
+            let (path, second) = &chain[i];
+            let Some((extent, first)) = sizes[i] else {
+                break;
+            };
+            let step = left.copysign(delta);
+            // Fix round 1 (M-1): from the seam as it is drawn, so a step always moves it.
+            let at = if *second { first - step } else { first + step };
+            if !trial.drag_split(path, extent, at) {
+                continue;
+            }
+            let now = match trial.node_at(path) {
+                Some(PaneNode::Split { ratio, .. }) => ratio * extent,
+                _ => first,
+            };
+            let moved = (now - first).abs();
+            sizes[i] = Some((extent, now));
+            // The splits inside this one, between it and the pane, grow by what it moved and
+            // keep the pane's neighbours: the pane takes it all.
+            for k in 0..i {
+                let (inner, inner_second) = &chain[k];
+                let Some((e, f)) = sizes[k] else {
+                    continue;
+                };
+                let at = if *inner_second { f } else { f + moved };
+                trial.drag_split(inner, e + moved, at);
+                sizes[k] = Some((e + moved, at));
+            }
+            left -= moved;
+            changed = true;
+        }
+        if changed {
+            self.panes = trial;
             self.layout_changed(cx);
         }
     }
@@ -2174,6 +2346,9 @@ impl Render for AnchoredHost {
                 div()
                     .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AnchorDismissed)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // ## m4b-demofix-9 fix round 1 (C1): nothing under the popover sees the
+                    // pointer (a pane's press listener, the hover of what is under it).
+                    .occlude()
                     .child(self.view.clone()),
             ),
         )
@@ -3239,6 +3414,54 @@ impl Workspace {
         )
         .absolute()
         .size_full();
+        // ## m4b-demofix-9 (PO demo F28): a press anywhere in the pane focuses it (fix for the
+        // pane commands acting on the pane opened last after a click into another pane's
+        // editor). Also a press its content takes and stops (the editor's text, gutter and
+        // scrollbar thumb stop theirs), so in the capture phase, before the content's
+        // listeners; and one on an editor's scrollbar track, which blocks the pointer to what is
+        // under it except for the wheel, so the pane's own hitbox is tested as the wheel's
+        // would be. A layer over the pane, and a divider or tile seam band over its edge,
+        // occlude it: a press there moves no pane focus.
+        let ws = cx.entity().downgrade();
+        let press = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let ws = ws.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if !phase.capture()
+                        || !matches!(ev.button, MouseButton::Left | MouseButton::Right)
+                        || !hitbox.should_handle_scroll(window)
+                    {
+                        return;
+                    }
+                    // Fix round 1 (C1, M1): not under a modal layer, and not while a seam,
+                    // divider or tab is being dragged. Fix round 2 (I-B): a non-modal layer's
+                    // surface (the palette, a popover, a popup menu, the chooser, a name field)
+                    // occludes what is under it, so a press on it never gets here; a press
+                    // beside it (another pane's scrollbar track) still focuses that pane.
+                    let idle = ws.upgrade().is_some_and(|ws| {
+                        let ws = ws.read(cx);
+                        !ws.layers.has_modal() && ws.drag.is_none()
+                    });
+                    if !idle {
+                        return;
+                    }
+                    let moved = ws.update(cx, |ws, cx| ws.focus_pane(id, cx));
+                    // Fix round 1 (I1): only a press into another pane; one in the focused
+                    // pane leaves the keyboard where it is (a click on a tab leaves it on the
+                    // workspace, m4b-tabdrag-1 I3).
+                    if !matches!(moved, Ok(true)) {
+                        return;
+                    }
+                    let ws = ws.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = ws.update(cx, |ws, cx| ws.after_press(id, window, cx));
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         // ## m4b-tabdrag-1 fix round 1 (I3): a tab just moved here, active in the focused pane:
         // once this frame recorded its content's focus home, the keyboard goes there (a click on
         // a tab leaves it on the workspace).
@@ -3271,7 +3494,64 @@ impl Workspace {
             .absolute()
             .size_0()
         });
-        div()
+        // ## m4b-demofix-9 fix round 1 (I2): the pane just focused by a command, the in-view
+        // check or a press that left the keyboard elsewhere: once this frame recorded its
+        // content's focus home, the keyboard goes there (to the workspace when the pane has no
+        // focusable content, so no pane keeps it), unless it moved meanwhile or is in the pane.
+        let keyboard = self
+            .keyboard_frame
+            .clone()
+            .filter(|(to, _)| focused && *to == id)
+            .map(|(_, before)| {
+                let slot = self.pane_home.clone();
+                let wait = self.keyboard_wait.clone();
+                let root = self.focus.clone();
+                let scope = self.pane_scope(id, window, cx);
+                let ws = cx.entity().downgrade();
+                // Fix round 2 (I-A): the wait is set only where its task is made, which always
+                // ends it.
+                wait.set(Some(id));
+                canvas(
+                    move |_, window, cx| {
+                        let handle = window.window_handle();
+                        let (slot, wait, root, scope, before, ws) = (
+                            slot.clone(),
+                            wait.clone(),
+                            root.clone(),
+                            scope.clone(),
+                            before.clone(),
+                            ws.clone(),
+                        );
+                        cx.spawn(async move |cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                // Fix round 2 (M-1): superseded (the user's move cleared the
+                                // wait, a newer move replaced it) or the pane is no longer the
+                                // focused one: nothing.
+                                if wait.get() != Some(id) {
+                                    return;
+                                }
+                                wait.set(None);
+                                let focused = ws
+                                    .upgrade()
+                                    .is_some_and(|ws| ws.read(cx).panes.focused == id);
+                                if !focused
+                                    || window.focused(cx) != before
+                                    || scope.contains_focused(window, cx)
+                                {
+                                    return;
+                                }
+                                let target = slot.primary().unwrap_or(root);
+                                window.focus(&target, cx);
+                            });
+                        })
+                        .detach();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0()
+            });
+        let pane = div()
             // ## m4b-demofix-5 fix round 1 (I-3)
             .debug_selector(move || format!("pane-{}", id.0))
             .relative()
@@ -3280,15 +3560,7 @@ impl Workspace {
             .size_full()
             .bg(c.panel.to_hsla())
             .child(room)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if this.panes.focused != id {
-                        this.panes.focused = id;
-                        this.layout_changed(cx);
-                    }
-                }),
-            )
+            .child(press)
             .child(
                 div()
                     .flex()
@@ -3309,6 +3581,7 @@ impl Workspace {
             )
             // ## m4b-tabdrag-1 fix round 1 (I3): after the content, whose homes it reads.
             .children(focus_moved)
+            .children(keyboard)
             // ## m3a-t01b-seams: the 1 px production hairline over the pane's top edge.
             .when(hairline, |pane| {
                 pane.relative().child(
@@ -3320,8 +3593,11 @@ impl Workspace {
                         .h(px(1.0))
                         .bg(c.red.to_hsla()),
                 )
-            })
-            .into_any_element()
+            });
+        // ## m4b-demofix-9 (PO demo F28): the keyboard focus entering the pane (Tab, a layer
+        // handing the focus back, a command) focuses it too.
+        let scope = self.pane_scope(id, window, cx);
+        focus_scope(&scope, pane).into_any_element()
     }
 
     fn tab_content(
@@ -3462,12 +3738,36 @@ impl Render for Workspace {
         // under a layer), then gone.
         let moved = self.focus_moved.take();
         self.focus_frame = moved.filter(|_| self.layers.is_empty());
+        // ## m4b-demofix-9 fix round 1 (I2): the keyboard's way to the focused pane, likewise.
+        // Fix round 2 (I-B): dropped only while the keyboard is in a layer (that layer gives
+        // the focus back when it closes); (I-A) and only for the pane still focused.
+        let to = self
+            .keyboard_to
+            .take()
+            .filter(|to| *to == self.panes.focused && self.panes.panes.contains_key(to))
+            .filter(|_| !self.keyboard_in_layer(window, cx));
+        self.keyboard_frame = to.map(|pane| (pane, window.focused(cx)));
+        // Fix round 2 (I-A, M-2): a wait no canvas can end any more (its pane closed or no
+        // longer focused) goes. Otherwise a wait lasts from the render that made its canvas
+        // until that canvas's task runs right after the frame: the focus events of that one
+        // frame (a palette handing the focus back) cannot take the pane focus back, and
+        // nothing else is held.
+        if let Some(waiting) = self.keyboard_wait.get()
+            && (waiting != self.panes.focused || !self.panes.panes.contains_key(&waiting))
+        {
+            self.keyboard_wait.set(None);
+        }
         let tiles = self.tiles_row(&theme, window, cx);
         self.focus_frame = None;
+        self.keyboard_frame = None;
         let status_bar = self.status_bar(&theme, cx);
         let root = div()
             .id("workspace")
             .track_focus(&self.focus)
+            // ## m4b-demofix-9 fix round 2 (M-4): the keyboard lands here when a pane it follows
+            // has nothing to focus; named for assistive technology.
+            .role(Role::Group)
+            .aria_label(SharedString::from(WINDOW_TITLE))
             .relative()
             .flex()
             .flex_col()
@@ -3493,7 +3793,17 @@ impl Render for Workspace {
                 tab_drag::chip(d.pointer, title, source, &theme)
             }))
             .children(self.drag_watch(cx))
-            .children(self.layers.elements(&theme))
+            // ## m4b-demofix-9 fix round 2 (I-B): the layers in one focus scope (no layout box
+            // of its own: an absolute, full-size, non-interactive wrapper).
+            .child(focus_scope(
+                &self.layers_scope,
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .children(self.layers.elements(&theme)),
+            ))
             .child(
                 ToastStack::new()
                     .above(t.spacing.statusbar_height)

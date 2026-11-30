@@ -1754,6 +1754,9 @@ impl Render for ValueViewer {
         let panel = popover_surface(&theme)
             .id(("value-viewer", self.console.0))
             .debug_selector(|| "value-viewer".to_string())
+            // ## m4b-demofix-9 fix round 1 (C1): what is under the viewer does not see the
+            // pointer (a pane's press listener).
+            .occlude()
             .on_mouse_down_out(cx.listener(|v, _, _, cx| v.hide(cx)))
             .on_key_down(cx.listener(|v, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {

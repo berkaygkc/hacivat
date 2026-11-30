@@ -12,6 +12,8 @@ pub mod disclosure;
 pub mod explain;
 // ## m4-t33d-fr1 (ruling R-T33d-5): a focused control that stops being drawn hands the focus on.
 pub mod focus_home;
+// ## m4b-demofix-9 (F28): a region that sees the keyboard focus inside it (the shell's panes).
+pub mod focus_scope;
 // ## m2b-t24-shots (fix round 1, I2): scroll containers that follow the focus.
 pub mod follow;
 pub mod form;
