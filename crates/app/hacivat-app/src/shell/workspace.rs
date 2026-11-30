@@ -44,6 +44,8 @@ use hacivat_ui_core::window::{
     ChromeKind, WorkspaceWindowSpec, chrome_kind, open_workspace_window,
 };
 use serde::{Deserialize, Serialize};
+// ## m4b-demofix-11 (F30)
+use hacivat_ui_core::gpui_surface::{Keystroke, WeakFocusHandle};
 // ## m3a-t34-status-follows (fix round 1)
 use hacivat_ui_core::gpui_surface::Global;
 
@@ -242,6 +244,10 @@ pub struct Workspace {
     // render (`focus_frame` for that frame), applied or not.
     focus_moved: Option<(TabId, Option<FocusHandle>)>,
     focus_frame: Option<(TabId, Option<FocusHandle>)>,
+    // ## m4b-demofix-11 (F30): the focus rests on this handle, which the last frame did not
+    // draw; if the next frame does not draw it either, the keyboard goes home
+    // (`on_keyboard_lost`).
+    keyboard_lost: Option<WeakFocusHandle>,
     state_path: Option<PathBuf>,
     /// Writes `workspace.json`; a pending state is flushed on quit and when the view goes.
     saver: LatestWriter<(PathBuf, serde_json::Value)>,
@@ -351,6 +357,8 @@ impl Workspace {
             drop_fade: None,
             focus_moved: None,
             focus_frame: None,
+            // ## m4b-demofix-11 (F30)
+            keyboard_lost: None,
             state_path,
             saver: LatestWriter::new(write_state),
             save_task: None,
@@ -381,6 +389,25 @@ impl Workspace {
             }
         });
         ws._subscriptions.push(recovery);
+        // ## m4b-demofix-11 (PO demo F30): the keyboard never rests outside the workspace. A
+        // focus that no frame draws any more goes home once the focus-home recovery (above,
+        // registered first) left it lost; and a key that comes while it is lost still reaches
+        // the workspace's keymap, so Cmd+Q and every Workspace chord answer from anywhere.
+        ws._subscriptions
+            .push(cx.on_focus_lost(window, |ws, window, cx| {
+                ws.on_keyboard_lost(window, cx);
+            }));
+        let me = window.window_handle();
+        let weak = cx.weak_entity();
+        ws._subscriptions
+            .push(cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle() != me {
+                    return;
+                }
+                if let Some(ws) = weak.upgrade() {
+                    Self::route_lost_key(&ws, &event.keystroke, window, cx);
+                }
+            }));
         // The cached trees of app start, now that the expanded rows are known (R-M4-15).
         crate::explorer::live::start(cx);
         ws._subscriptions
@@ -2015,10 +2042,18 @@ impl Workspace {
     /// layer's context from the bottom up, then each registered focus context whose handle is
     /// focused (`register_focus_context`).
     pub fn context_stack(&self, window: &Window, cx: &App) -> ContextStack {
+        let mut stack = self.root_context_stack();
+        stack.0.extend(focused_contexts(window, cx));
+        stack
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// The context stack without the focused contexts: a key the focus cannot route (the
+    /// focused handle, if any, is drawn nowhere) resolves against it.
+    fn root_context_stack(&self) -> ContextStack {
         let mut stack = vec![WORKSPACE_CONTEXT];
         stack.extend(self.active_tab_kind().and_then(|k| self.tab_context(k)));
         stack.extend(self.layers.contexts());
-        stack.extend(focused_contexts(window, cx));
         ContextStack(stack)
     }
 
@@ -2556,6 +2591,136 @@ fn repair_ratios(node: &mut PaneNode) {
 impl Workspace {
     /// Escape pops the topmost layer; with no layer open it goes to the `escape` hook. Runs
     /// without borrowing the workspace, so the hook may update it.
+    // ## m4b-demofix-11 (F30)
+    /// The root's capture-phase key listener, also run for a key the focus cannot route
+    /// (`lost`, [`Self::route_lost_key`]): Esc ends a tab drag, a key settles the top modal
+    /// layer, then the keymap (the key-capture hook) may take the key. Whether it took it.
+    fn capture_key(
+        ws: &Entity<Workspace>,
+        event: &KeyDownEvent,
+        lost: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        // ## m4b-tabdrag-1 (R-TD-7): Esc cancels a tab drag before anything else sees it.
+        if event.keystroke.key == "escape" && ws.update(cx, |ws, cx| ws.cancel_tab_drag(cx)) {
+            return true;
+        }
+        // ## m4b-demofix-7 fix round 1 (I1, R-DF-8): a key settles the top modal layer before
+        // the keymap may take it (and stop it before the layer sees it).
+        ws.read(cx).layers.settle_top();
+        let Some(hook) = key_capture(cx) else {
+            return false;
+        };
+        let stack = if lost {
+            ws.read(cx).root_context_stack()
+        } else {
+            ws.read(cx).context_stack(window, cx)
+        };
+        hook(event, &stack, window, cx)
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// A key down in this window while the keyboard focus is on nothing the last frame drew
+    /// inside the workspace: no focus at all, or a handle no frame draws any more (a closed or
+    /// hidden tab's editor). GPUI then sends the key to the window's root node only, above the
+    /// workspace's own listeners, so every Workspace chord (Cmd+Q, Cmd+K, Cmd+W ...) and Tab
+    /// would be lost. The workspace runs its root listeners for it here instead, before GPUI
+    /// dispatches it (a keystroke interceptor): the capture (the keymap), then Esc and Tab.
+    fn route_lost_key(
+        ws: &Entity<Workspace>,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if keystroke.is_modifier_key() || ws.read(cx).focus.contains_focused(window, cx) {
+            return;
+        }
+        let event = KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        if Self::capture_key(ws, &event, true, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        Self::on_escape(ws, &event, window, cx);
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// GPUI's focus lost: the frame just drawn shows nothing focused (the focused element is no
+    /// longer drawn, or nothing has the focus). After the focus-home recovery had its turn,
+    /// while no layer is open and the keyboard is still outside the workspace, it goes to the
+    /// focused pane's default, else to the workspace root ([`Self::keyboard_home`]). A handle
+    /// still alive (a program may have focused it before drawing it) gets one more frame
+    /// (`keyboard_lost`, taken by the next render).
+    fn on_keyboard_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.layers.is_empty() || self.focus.contains_focused(window, cx) {
+            return;
+        }
+        match window.focused(cx) {
+            None => self.keyboard_home(window, cx),
+            Some(handle) => {
+                self.keyboard_lost = Some(handle.downgrade());
+                // A view notified while the frame is being drawn asks for no frame: the next
+                // one is asked for once this draw is over.
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+        }
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// The second look at a lost focus on a live handle (`keyboard_lost`, taken here): right
+    /// after this frame, if the focus is still on that handle, this frame did not draw it
+    /// inside the workspace either and no layer is open, the keyboard goes home.
+    fn keyboard_lost_check(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lost = self.keyboard_lost.take()?;
+        let ws = cx.entity().downgrade();
+        let check = canvas(
+            move |_, window, cx| {
+                let handle = window.window_handle();
+                let (ws, lost) = (ws.clone(), lost.clone());
+                cx.spawn(async move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let Some(ws) = ws.upgrade() else {
+                            return;
+                        };
+                        // Still there, or gone with its view (a closed tab's editor).
+                        let still = window
+                            .focused(cx)
+                            .is_none_or(|f| lost.upgrade().as_ref() == Some(&f));
+                        let home = ws.read(cx);
+                        if !still
+                            || !home.layers.is_empty()
+                            || home.focus.contains_focused(window, cx)
+                        {
+                            return;
+                        }
+                        ws.update(cx, |ws, cx| ws.keyboard_home(window, cx));
+                    });
+                })
+                .detach();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
+        Some(check.into_any_element())
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// Gives the keyboard to the focused pane's default when the last frame drew it, else to
+    /// the workspace root (Role::Group, in the Workspace context).
+    fn keyboard_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .pane_default()
+            .filter(|p| *p != self.focus && self.focus.contains(p, window))
+            .unwrap_or_else(|| self.focus.clone());
+        window.focus(&target, cx);
+        cx.notify();
+    }
+
     fn on_escape(ws: &Entity<Workspace>, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         if Self::on_tab(ws, event, window, cx) {
             return;
@@ -3726,29 +3891,9 @@ impl Render for Workspace {
         let weak = cx.entity().downgrade();
         let weak_escape = weak.clone();
         let capture = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-            // ## m4b-tabdrag-1 (R-TD-7): Esc cancels a tab drag before anything else sees it.
-            if event.keystroke.key == "escape"
-                && let Some(ws) = weak.upgrade()
-                && ws.update(cx, |ws, cx| ws.cancel_tab_drag(cx))
+            if let Some(ws) = weak.upgrade()
+                && Self::capture_key(&ws, event, false, window, cx)
             {
-                cx.stop_propagation();
-                return;
-            }
-            // ## m4b-demofix-7 fix round 1 (I1, R-DF-8): a key settles the top modal layer
-            // before the keymap may take it (and stop it before the layer sees it).
-            if let Some(ws) = weak.upgrade() {
-                ws.read(cx).layers.settle_top();
-            }
-            let Some(hook) = key_capture(cx) else {
-                return;
-            };
-            let Some(stack) = weak
-                .upgrade()
-                .map(|ws| ws.read(cx).context_stack(window, cx))
-            else {
-                return;
-            };
-            if hook(event, &stack, window, cx) {
                 cx.stop_propagation();
             }
         };
@@ -3803,6 +3948,8 @@ impl Render for Workspace {
             .on_key_down(escape)
             // ## m4b-demofix-5 fix round 1 (I-1): the drags' window-level listeners.
             .child(Self::drag_listeners(cx))
+            // ## m4b-demofix-11 (F30)
+            .children(self.keyboard_lost_check(cx))
             // ## m4-t33d-fr1 (ruling R-T33d-5, named exception)
             .child(focus_home::frame_start())
             .child(title_bar)

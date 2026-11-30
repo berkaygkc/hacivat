@@ -2791,3 +2791,218 @@ fn save_after_delete_with_nothing_there_recreates_the_file(cx: &mut TestAppConte
     });
 }
 // ## demofix-1
+
+// ## m4b-demofix-11 (F30) -----------------------------------------------------------------------
+
+/// Where the focus is now, for a failure message: the handle, whether it is focused in the
+/// last frame, and the context stack.
+fn focus_report(vcx: &VisualTestContext) -> String {
+    let stack = context_stack(vcx);
+    in_window(vcx, |window, cx| {
+        let f = window.focused(cx);
+        format!("focused {:?}, stack {:?}", f, stack.0)
+    })
+}
+
+/// The tabs of the focused pane, in order.
+fn strip(vcx: &VisualTestContext) -> Vec<TabId> {
+    let tree = layout(vcx).0;
+    tree.panes[&tree.focused].tabs.clone()
+}
+
+/// The Workspace chords answer from wherever the keyboard is after `step`: ⌘K opens the
+/// palette (Esc closes it) and ⌘Q asks about the dirty script `file` (Cancel keeps the app).
+fn workspace_chords_answer(vcx: &mut VisualTestContext, file: &str, step: &str) {
+    let before = focus_report(vcx);
+    assert!(
+        layer_ids(vcx).is_empty(),
+        "{step}: no layer open, {:?}",
+        layer_ids(vcx)
+    );
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    assert!(
+        layer_ids(vcx).contains(&"palette"),
+        "{step}: ⌘K opens the palette ({before})"
+    );
+    press_key(vcx, "escape");
+    assert!(layer_ids(vcx).is_empty(), "{step}: Esc closes the palette");
+    let quits = vcx.cx.read(hacivat_app::commands::quit_requests);
+    let before = focus_report(vcx);
+    vcx.simulate_keystrokes("cmd-q");
+    vcx.run_until_parked();
+    let title = format!("Save changes to {file}?");
+    assert!(
+        has_dialog(vcx, &title),
+        "{step}: ⌘Q asks about the unsaved script ({before}); layers {:?}",
+        layer_ids(vcx)
+    );
+    press_key(vcx, "escape");
+    assert!(
+        layer_ids(vcx).is_empty(),
+        "{step}: Cancel closes the prompt"
+    );
+    assert_eq!(
+        vcx.cx.read(hacivat_app::commands::quit_requests),
+        quits,
+        "{step}: Cancel keeps the app"
+    );
+}
+
+/// Presses on tab `from`, moves past the strip's last tab with the button held; `escape`
+/// cancels the drag before the release.
+fn drag_along_strip(vcx: &mut VisualTestContext, escape: bool) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let tabs = strip(vcx);
+    let first = vcx
+        .debug_bounds(selector(&format!("tab-{}", tabs[0].0)))
+        .unwrap()
+        .center();
+    let last = vcx
+        .debug_bounds(selector(&format!("tab-{}", tabs[tabs.len() - 1].0)))
+        .unwrap()
+        .center();
+    let past = point(last.x + px(10.0), last.y);
+    vcx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        point(first.x + px(8.0), first.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(past, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    if escape {
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+    }
+    vcx.simulate_mouse_up(past, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+}
+
+/// F30 (PO demo 2026-11-30): after a middle click on a dirty script tab answered Cancel, a tab
+/// dragged along the strip, a drag cancelled with Esc and the active tab moved with
+/// Ctrl+Shift+PageDown / PageUp, ⌘Q still quits (asking about the unsaved script first), and
+/// the other Workspace chords still answer. Each step is replayed with real pointer and key
+/// events, and the chords are checked after each.
+#[gpui::test]
+fn workspace_chords_survive_the_tab_gestures(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let (mut r, prod, _) = prod_staging(cx, &[("a.sql", "SELECT 1")]);
+    assert!(run(r.vcx, "workspace.new_console_tab"));
+    assert!(run(r.vcx, "workspace.new_console_tab"));
+    let tab = r.open("a.sql", Some(prod), Some("orders"));
+    r.type_text(tab, " -- mine");
+    workspace_chords_answer(r.vcx, "a.sql", "at the start");
+
+    // 1. A middle click on the dirty tab, answered Cancel with the mouse.
+    let at = r
+        .vcx
+        .debug_bounds(selector(&format!("tab-{}", tab.0)))
+        .unwrap()
+        .center();
+    r.vcx
+        .simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+    r.vcx
+        .simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+    r.vcx.run_until_parked();
+    wait_until(r.vcx, "the prompt", |vcx| {
+        has_dialog(vcx, "Save changes to a.sql?")
+    });
+    click(r.vcx, "button-dialog-button-2");
+    assert!(r.dirty(tab));
+    workspace_chords_answer(r.vcx, "a.sql", "after the middle click's Cancel");
+
+    // 2. A tab dragged along the strip.
+    drag_along_strip(r.vcx, false);
+    workspace_chords_answer(r.vcx, "a.sql", "after a drag along the strip");
+
+    // 3. A drag cancelled with Esc.
+    drag_along_strip(r.vcx, true);
+    workspace_chords_answer(r.vcx, "a.sql", "after Esc mid-drag");
+
+    // 4. The active tab moved with the keys.
+    r.vcx.simulate_keystrokes("ctrl-shift-pagedown");
+    r.vcx.run_until_parked();
+    workspace_chords_answer(r.vcx, "a.sql", "after Ctrl+Shift+PageDown");
+    r.vcx.simulate_keystrokes("ctrl-shift-pageup");
+    r.vcx.run_until_parked();
+    workspace_chords_answer(r.vcx, "a.sql", "after Ctrl+Shift+PageUp");
+}
+
+/// Whether the keyboard focus is on an element the last frame drew inside the workspace.
+fn keyboard_drawn(vcx: &VisualTestContext) -> bool {
+    let ws = workspace(vcx);
+    in_window(vcx, |window, cx| {
+        gpui::Focusable::focus_handle(ws.read(cx), cx).contains_focused(window, cx)
+    })
+}
+
+/// F30 root cause: Cmd+W on the focused (clean) script tab dropped its editor and left the
+/// window with no focus, so GPUI sent every later key to the window's root node, above the
+/// workspace's keymap: Cmd+Q, Cmd+K and Cmd+W did nothing. The keyboard now goes to the next
+/// tab's editor, and the chords answer.
+#[gpui::test]
+fn closing_the_focused_tab_keeps_the_keyboard_in_the_workspace(cx: &mut TestAppContext) {
+    let (mut r, prod, _) = prod_staging(cx, &[("a.sql", "SELECT 1"), ("b.sql", "SELECT 2")]);
+    let a = r.open("a.sql", Some(prod), Some("orders"));
+    r.type_text(a, " -- mine");
+    let b = r.open("b.sql", Some(prod), Some("orders"));
+    r.focus(b);
+    r.vcx.simulate_keystrokes("cmd-w");
+    r.vcx.run_until_parked();
+    assert!(!strip(r.vcx).contains(&b), "Cmd+W closed b.sql");
+    assert!(keyboard_drawn(r.vcx), "{}", focus_report(r.vcx));
+    let editor = r.editor(a);
+    let on_a = in_window(r.vcx, |window, cx| {
+        gpui::Focusable::focus_handle(editor.read(cx), cx).contains_focused(window, cx)
+    });
+    assert!(
+        on_a,
+        "the keyboard is in a.sql's editor: {}",
+        focus_report(r.vcx)
+    );
+    workspace_chords_answer(r.vcx, "a.sql", "after Cmd+W on the focused tab");
+}
+
+/// F30, the same hole: Cmd+T over a focused script editor hid that editor (its tab no longer
+/// active) with the focus still on it; the new console has nothing to focus here, so the
+/// keyboard goes to the workspace root, and the chords answer.
+#[gpui::test]
+fn a_new_tab_over_the_focused_editor_keeps_the_chords(cx: &mut TestAppContext) {
+    let (mut r, prod, _) = prod_staging(cx, &[("a.sql", "SELECT 1")]);
+    let a = r.open("a.sql", Some(prod), Some("orders"));
+    r.type_text(a, " -- mine");
+    r.vcx.simulate_keystrokes("cmd-t");
+    r.vcx.run_until_parked();
+    assert_ne!(r.active(), a, "a console opened");
+    assert!(keyboard_drawn(r.vcx), "{}", focus_report(r.vcx));
+    workspace_chords_answer(r.vcx, "a.sql", "after Cmd+T");
+}
+
+/// F30, the quit flow itself from a lost focus: Cmd+Q asks about each dirty script, Cancel
+/// keeps the app, and "Don't save" quits.
+#[gpui::test]
+fn cmd_q_from_a_lost_focus_asks_then_quits(cx: &mut TestAppContext) {
+    let (mut r, prod, _) = prod_staging(cx, &[("a.sql", "SELECT 1"), ("b.sql", "SELECT 2")]);
+    let a = r.open("a.sql", Some(prod), Some("orders"));
+    r.type_text(a, " -- mine");
+    let b = r.open("b.sql", Some(prod), Some("orders"));
+    r.focus(b);
+    r.vcx.simulate_keystrokes("cmd-w");
+    r.vcx.run_until_parked();
+    let quits = r.vcx.cx.read(hacivat_app::commands::quit_requests);
+    r.vcx.simulate_keystrokes("cmd-q");
+    r.vcx.run_until_parked();
+    assert!(has_dialog(r.vcx, "Save changes to a.sql?"));
+    press_key(r.vcx, "escape");
+    assert!(layer_ids(r.vcx).is_empty());
+    assert_eq!(r.vcx.cx.read(hacivat_app::commands::quit_requests), quits);
+    assert!(r.dirty(a), "Cancel keeps the edits");
+    r.vcx.simulate_keystrokes("cmd-q");
+    r.vcx.run_until_parked();
+    assert!(has_dialog(r.vcx, "Save changes to a.sql?"));
+    click(r.vcx, "button-dialog-button-0");
+    wait_until(r.vcx, "the quit", |vcx| {
+        vcx.cx.read(hacivat_app::commands::quit_requests) == quits + 1
+    });
+}

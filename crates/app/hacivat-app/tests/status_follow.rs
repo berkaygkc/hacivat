@@ -162,9 +162,13 @@ fn tab_of(vcx: &VisualTestContext, id: ConsoleId) -> TabId {
 const UNBOUND_TAB: TabId = TabId(0);
 
 /// Takes the focus away from every editor.
+/// ## m4b-demofix-11 (F30): to the workspace root, not to nothing: a window left with no focus
+/// gives the keyboard back to the focused pane's editor.
 fn blur(vcx: &VisualTestContext) {
+    let ws = workspace(vcx);
     in_window(vcx, |window, cx| {
-        window.blur(cx);
+        let root = ws.read(cx).focus_handle(cx);
+        window.focus(&root, cx);
         window.refresh();
     });
     vcx.run_until_parked();
