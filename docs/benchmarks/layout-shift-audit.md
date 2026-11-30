@@ -47,7 +47,7 @@ typing or a click, or the surface does not exist yet).
 | Query history | `history/dialog.rs` (`card`, `scroll_body`) | ↑/↓ swap the preview under the list. Typing changes the list (72–250 px) and the preview. | **fixed**: central top anchoring. The rows are fixed height, and the list scrolls only when the row leaves it. |
 | Parameters prompt | `exec_ui/params_prompt.rs` | The flag line and the "Use" button appear under the row being typed in. | OK: they appear below the focus. It has `scroll_body`. |
 | Confirm (typed name) | `exec_ui/confirm.rs` | The type-to-confirm hint appears under the field. | OK |
-| Escalation | `exec_ui/escalation.rs` | A refused Terminate (pressed with the pointer) added the refusal and the server's text above the buttons, moving the row under the pointer onto Disconnect (Danger). | **fixed**: the press settles the card, and the refusal is drawn under the buttons (`escalation-refused`, a `dialog_scroll`). Test: the buttons do not move. |
+| Escalation | `exec_ui/escalation.rs` | A refused Terminate (pressed with the pointer) added the refusal and the server's text above the buttons, moving the row under the pointer onto Disconnect (Danger). | **fixed**: the press settles the card, and the refusal is drawn under the buttons (`escalation-refused`, a `dialog_scroll` that gives way first at the window's bottom, so the body above the buttons keeps its height). Tests: the buttons do not move, also at 960×600. |
 | Commit prompt | `exec_ui/commit_prompt.rs` | It changes only on server replies. | n.a. |
 | Vault unlock, secret prompt, password prompt | `connections/vault_dialog.rs`, `secret_prompt.rs`, `password_prompt.rs` | An "attempt n" line appears under the field after a failed submit. | OK |
 | Vault create | `connections/vault_dialog.rs` | The rules rows are always present; only their marks change. | OK |
@@ -81,7 +81,7 @@ typing or a click, or the surface does not exist yet).
 | Command palette | `commands/palette.rs`, `hacivat-ui/src/palette.rs` | Its top is fixed. Typing changes the row count, so it grows downward. ↑/↓ move a 12-row window, which scrolls only when the active row leaves it. | OK (test added) |
 | Go to script and its chooser | `scripts/goto.rs` | Its top is fixed, with fixed rows. | OK |
 | Tooltips | `hacivat-ui/src/popover.rs` (`Tip`) | They follow the pointer only. | n.a. |
-| Toast stack | `hacivat-ui/src/toast.rs` (bottom-right, grows upward) | With the focus in a sticky toast, a new toast drawn under it pushed it up, and a toast under it that expired or that its host dismissed dropped it down. | **fixed**: while a toast holds the focus, a new toast (an urgent one too, never held: the read-only enforcement-gap alert is "seen now, never queued") shows at once, above it; an urgent toast takes the slot of a notice above the focused one, or shows past the slot count; a toast under it that expires or is dismissed by its host stays until the focus leaves. |
+| Toast stack | `hacivat-ui/src/toast.rs` (bottom-right, grows upward) | With the focus in a sticky toast, a new toast drawn under it pushed it up, a toast under it that expired dropped it down, and a wider toast above moved it sideways. | **fixed**: while a toast holds the focus, a new toast (an urgent one too, never held: the read-only enforcement-gap alert is "seen now, never queued") shows at once, above it; an urgent toast takes the slot of a notice above the focused one, or shows past the slot count; a toast under it whose time runs out stays until the focus leaves; the toasts keep their right edges; the stack leaves out transient toasts, then notices, when taller than the window's room (never an urgent or the focused toast). Exception (fix round 2, I-A): a toast its host dismisses goes at once, even from under the focused one (truth before stillness: its buttons must never act on a later state; the idle-transaction toast's answers also check the transaction they were raised for). |
 | Code completion / suggestion list | — | It does not exist yet. A future list chooses its side once at open (`AnchorHold`, or `attach` with content that keeps its height) and scrolls inside it. | n.a. |
 
 ### Inline panels, lists, trees, grids
@@ -129,8 +129,22 @@ typing or a click, or the surface does not exist yet).
   the window with a failed test and its technical details open; the save problem keeps its
   height when it turns stale. `escalation`: a refused Terminate pressed with the pointer moves
   no button.
+- Fix round 2: `status_primitives` (a host dismissal under the focused toast removes it and
+  its buttons at once; an expired one is held, then goes; a wide toast above a narrow focused
+  one keeps its bounds; at 960×600 the stack leaves out transient toasts and the urgent one
+  stays on screen); `tx_ui` (an old idle toast never answers a later transaction);
+  `escalation` (the buttons stay at 960×600); `connection_dialog` (the body keeps its least
+  height and the focused field shows with a failed test's details open).
 - Shots: `conn-test-failed-settled` (a settled connection dialog, a failed test, technical
   details open), at 1280×800 and 960×600.
+
+## Exceptions the rule allows
+
+- **Truth before stillness** (fix round 2, I-A): a toast its host dismisses goes at once, even
+  from under the focused toast; the focused one may move down.
+- **The reveal scroll** (fix round 2, M3): a section just opened, or a control the focus just
+  moved to, is scrolled into view by the least amount inside its scrolling part; the card, its
+  top and its footer never move for it.
 
 ## Residuals (not layout shifts)
 
