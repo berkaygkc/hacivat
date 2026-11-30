@@ -536,11 +536,13 @@ impl PaneTree {
         if !self.panes.contains_key(&target) || (from == target && alone) {
             return None;
         }
+        // ## m4b-tabdrag-1 fix round 1 (M2): the new pane's id is taken before the source pane
+        // may close, so no id is used twice in one move.
+        let new = PaneId(self.panes.keys().next_back().map_or(0, |id| id.0 + 1));
         self.take_tab(from, at);
         if alone {
             self.remove_pane(from);
         }
-        let new = PaneId(self.panes.keys().next_back().map_or(0, |id| id.0 + 1));
         self.panes.insert(
             new,
             Pane {
@@ -566,6 +568,54 @@ impl PaneTree {
         });
         self.focused = new;
         Some(new)
+    }
+
+    // ## m4b-tabdrag-1 fix round 1 (I1)
+    /// Each pane's rectangle `(x, y, w, h)` in an area `w` × `h` px, as the view lays the tree
+    /// out: a split's first side takes `ratio` of its extent and the second the rest less the
+    /// 1 px seam; a side under its floor ([`PaneNode::min_extent`]) is held there, the other
+    /// side giving way down to its own (where both floors do not fit, both stay at theirs and
+    /// the area clips them).
+    pub fn layout_rects(&self, w: f32, h: f32) -> BTreeMap<PaneId, (f32, f32, f32, f32)> {
+        fn walk(
+            node: &PaneNode,
+            r: (f32, f32, f32, f32),
+            out: &mut BTreeMap<PaneId, (f32, f32, f32, f32)>,
+        ) {
+            match node {
+                PaneNode::Leaf(id) => {
+                    out.insert(*id, r);
+                }
+                PaneNode::Split { axis, ratio, a, b } => {
+                    let (x, y, w, h) = r;
+                    let extent = match axis {
+                        Axis::Horizontal => w,
+                        Axis::Vertical => h,
+                    };
+                    let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
+                    let free = extent - PANE_SEAM_PX;
+                    let mut first = ratio * extent;
+                    if free - first < min_b {
+                        first = free - min_b;
+                    }
+                    first = first.max(min_a);
+                    let second = (free - first).max(min_b);
+                    let (ra, rb) = match axis {
+                        Axis::Horizontal => {
+                            ((x, y, first, h), (x + first + PANE_SEAM_PX, y, second, h))
+                        }
+                        Axis::Vertical => {
+                            ((x, y, w, first), (x, y + first + PANE_SEAM_PX, w, second))
+                        }
+                    };
+                    walk(a, ra, out);
+                    walk(b, rb, out);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(&self.root, (0.0, 0.0, w, h), &mut out);
+        out
     }
 
     /// Activates the focused pane's next tab, wrapping around.
@@ -1695,6 +1745,8 @@ impl TabStrip {
                     div()
                         .id(id)
                         .debug_selector(|| "tab-lifted".to_string())
+                        // ## m4b-tabdrag-1 fix round 1 (M4): still the strip's tab.
+                        .declare(Role::Tab, tab.title.clone(), Some(active))
                         .flex_none()
                         .w(px(0.0))
                         .h(height)
@@ -1945,7 +1997,9 @@ impl TabStrip {
                     }
                 })
                 .on_aux_click(move |ev, window, cx| {
-                    if !ev.is_middle_click() {
+                    // ## m4b-tabdrag-1 fix round 1 (I2): a middle click while a tab is dragged
+                    // closes nothing (no prompt opens under the drag).
+                    if !ev.is_middle_click() || dragging {
                         return;
                     }
                     cx.stop_propagation();

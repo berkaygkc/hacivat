@@ -30,9 +30,9 @@ chord = "ctrl-shift-tab"
 command = "workspace.prev_tab"
 context = "Workspace"
 
-# ## m4b-tabdrag-1: move the active tab along its strip (VS Code's and the browsers' Windows /
-# Linux chords; on macOS beside Ctrl+Tab, since VS Code's Cmd+K Cmd+Shift+Left starts with the
-# command palette's chord here).
+# ## m4b-tabdrag-1 (fix round 1, M3): move the focused pane's active tab along its strip:
+# VS Code's and the browsers' Linux chords. Like Ctrl+Tab it acts on the editor's tabs wherever
+# the focus is (in Results too, whose Ctrl+PageUp / PageDown switch the result tabs).
 [[binding]]
 chord = "ctrl-shift-pageup"
 command = "workspace.move_tab_left"

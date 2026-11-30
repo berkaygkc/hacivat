@@ -914,7 +914,7 @@ mod tabdrag {
                     },
                 };
                 if let Some(ws) = window.root::<Workspace>().flatten() {
-                    let shown = ws.update(cx, |ws, cx| ws.show_tab_drag(tab, target, cx));
+                    let shown = ws.update(cx, |ws, cx| ws.show_tab_drag(tab, target, window, cx));
                     assert!(shown, "{state:?}: the drag is held");
                 }
             },

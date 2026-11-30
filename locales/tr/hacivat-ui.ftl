@@ -55,6 +55,16 @@ hv-cmd-workspace-split-down = Aşağı böl
 # Review: PO
 hv-cmd-workspace-focus-next-pane = Sonraki bölmeye geç
 # Review: PO
+hv-cmd-workspace-move-tab-left = Sekmeyi sola taşı
+# Review: PO
+hv-cmd-workspace-move-tab-right = Sekmeyi sağa taşı
+# Review: PO
+hv-cmd-workspace-move-tab-to-next-pane = Sekmeyi sonraki bölmeye taşı
+# Review: PO
+hv-cmd-workspace-move-tab-to-split-right = Sekmeyi sağda yeni bir bölmeye taşı
+# Review: PO
+hv-cmd-workspace-move-tab-to-split-down = Sekmeyi aşağıda yeni bir bölmeye taşı
+# Review: PO
 hv-cmd-workspace-toggle-explorer = Gezgini göster veya gizle
 # Review: PO
 hv-cmd-workspace-toggle-theme = Koyu ve açık tema arasında geç
@@ -5306,18 +5316,6 @@ hv-cmd-workspace-pane-shorter = Bölme: kısalt
 hv-pane-split-no-room = Yeni bölme için yer yok: her bölme en az 120 px kalır.
 # Review: PO
 hv-pane-focus-moved = Odaktaki bölme artık pencereye sığmıyor: odak görünen bir bölmeye geçti.
-
-## m4b-tabdrag-1
-# Review: PO
-hv-cmd-workspace-move-tab-left = Sekmeyi sola taşı
-# Review: PO
-hv-cmd-workspace-move-tab-right = Sekmeyi sağa taşı
-# Review: PO
-hv-cmd-workspace-move-tab-to-next-pane = Sekmeyi sonraki bölmeye taşı
-# Review: PO
-hv-cmd-workspace-move-tab-to-split-right = Sekmeyi sağda yeni bölmeye taşı
-# Review: PO
-hv-cmd-workspace-move-tab-to-split-down = Sekmeyi aşağıda yeni bölmeye taşı
 
 ## demofix-1
 # Review: PO

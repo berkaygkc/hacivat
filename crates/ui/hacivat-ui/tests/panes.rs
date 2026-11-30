@@ -415,7 +415,7 @@ fn a_split_with_a_panes_only_tab_is_refused_on_itself_and_closes_its_pane_elsewh
     let new = t
         .split_with_tab(TabId(2), PaneId(0), DropEdge::Bottom)
         .expect("split");
-    // The right pane closed (its id is free again: the new pane may take it).
+    // The right pane closed.
     assert_eq!(t.panes.len(), 2);
     assert_eq!(t.leaves(), [PaneId(0), new]);
     assert_eq!(
@@ -477,4 +477,38 @@ fn a_rearranged_layout_round_trips_json() {
     assert_eq!(back, t);
     assert_eq!(tabs_of(&back, PaneId(0)), [2, 1]);
     assert_eq!(tabs_of(&back, new), [4, 3]);
+}
+
+// ## m4b-tabdrag-1 fix round 1 (I1, M2)
+
+/// The panes' rectangles as the view lays them out: a split's first side takes its ratio, the
+/// second the rest less the 1 px seam; a side under its floor is held at 120 px, the other
+/// giving way.
+#[test]
+fn layout_rects_follow_the_ratios_and_the_floors() {
+    // pane 0 | (pane 1 over pane 2), 1001 x 401.
+    let mut t = sample_tree();
+    let r = t.layout_rects(1001.0, 401.0);
+    assert_eq!(r[&PaneId(0)], (0.0, 0.0, 500.5, 401.0));
+    assert_eq!(r[&PaneId(1)], (501.5, 0.0, 499.5, 200.5));
+    assert_eq!(r[&PaneId(2)], (501.5, 201.5, 499.5, 199.5));
+    // A ratio that leaves the right column under its floor: it keeps 120 px.
+    t.set_ratio(&[], 0.9);
+    let r = t.layout_rects(600.0, 401.0);
+    assert_eq!(r[&PaneId(0)].2, 600.0 - 1.0 - 120.0);
+    assert_eq!(r[&PaneId(1)].2, 120.0);
+}
+
+/// A split with the last tab of another pane takes a fresh id: the closing pane's id is not
+/// given to the new pane.
+#[test]
+fn a_split_with_a_closing_panes_tab_takes_a_fresh_id() {
+    use hacivat_ui::panes::DropEdge;
+    let mut t = PaneTree::new(TabId(1));
+    let right = t.split(PaneId(0), Axis::Horizontal, TabId(2));
+    let new = t
+        .split_with_tab(TabId(2), PaneId(0), DropEdge::Bottom)
+        .unwrap();
+    assert_ne!(new, right);
+    assert_eq!(t.leaves(), [PaneId(0), new]);
 }

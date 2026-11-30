@@ -100,6 +100,53 @@ fn assert_no_drag_drawn(vcx: &mut VisualTestContext, when: &str) {
     }
 }
 
+// ## m4b-tabdrag-1 fix round 1 (I1)
+/// `a` and `b` are the same rectangle, to a pixel.
+fn assert_same(a: Bounds<Pixels>, b: Bounds<Pixels>, what: &str) {
+    let near = |x: Pixels, y: Pixels| (f32::from(x) - f32::from(y)).abs() <= 1.0;
+    assert!(
+        near(a.left(), b.left())
+            && near(a.top(), b.top())
+            && near(a.right(), b.right())
+            && near(a.bottom(), b.bottom()),
+        "{what}: the preview drew {a:?}, the drop laid out {b:?}"
+    );
+}
+
+/// The pane `tab` is in.
+fn pane_of(vcx: &VisualTestContext, tab: u32) -> u32 {
+    layout(vcx).0.find_tab(TabId(tab)).expect("an open tab").0.0
+}
+
+/// Releases a drag held over a centre or an edge at `at` and checks the preview drew the
+/// panes where the drop lays them out: the new pane (or the centre's target) and an edge's
+/// target pane.
+fn drop_matches_preview(vcx: &mut VisualTestContext, tab: u32, at: Point<Pixels>, what: &str) {
+    let target = target(vcx).expect("a target");
+    let new = if shown(vcx, "tab-drop-center") {
+        drawn(vcx, "tab-drop-center")
+    } else {
+        drawn(vcx, "tab-drop-new")
+    };
+    let kept = shown(vcx, "tab-drop-kept").then(|| drawn(vcx, "tab-drop-kept"));
+    release(vcx, at);
+    in_window(vcx, |window, _| window.refresh());
+    vcx.run_until_parked();
+    let landed = pane_of(vcx, tab);
+    assert_same(
+        new,
+        pane_at(vcx, landed),
+        &format!("{what}: the tab's pane"),
+    );
+    if let (Some(kept), DropTarget::Edge { pane, .. }) = (kept, target) {
+        assert_same(
+            kept,
+            pane_at(vcx, pane.0),
+            &format!("{what}: the target pane"),
+        );
+    }
+}
+
 /// A point `dx`, `dy` px from `p`.
 fn by(p: Point<Pixels>, dx: f32, dy: f32) -> Point<Pixels> {
     point(p.x + px(dx), p.y + px(dy))
@@ -312,12 +359,14 @@ fn the_centre_of_another_pane_moves_the_tab_there_and_an_emptied_pane_closes(
     assert_eq!(target(vcx), Some(DropTarget::Center { pane: PaneId(1) }));
     assert!(shown(vcx, "tab-drop-preview"));
     assert!(shown(vcx, "tab-drop-center"));
-    let preview = drawn(vcx, "tab-drop-preview");
-    assert_eq!(preview, pane_at(vcx, 1), "over the whole target pane");
+    // ## m4b-tabdrag-1 fix round 1 (I1): pane 0 closes with the drop, so the preview draws pane
+    // 1 over the whole editor tile, where the drop lays it out.
+    let tile = drawn(vcx, "editor-tile");
+    assert_same(drawn(vcx, "tab-drop-center"), tile, "the whole tile");
     // The ghost tab at the end of that pane's strip.
     let gap = drawn(vcx, "tab-gap");
     assert!(pane_at(vcx, 1).contains(&gap.center()), "{gap:?}");
-    release(vcx, centre);
+    drop_matches_preview(vcx, 0, centre, "centre, source closing");
     let tree = layout(vcx).0;
     assert_eq!(tree.panes.len(), 1, "pane 0 had no tab left: it closed");
     assert_eq!(tree.root, PaneNode::Leaf(PaneId(1)));
@@ -368,7 +417,7 @@ fn each_edge_of_a_pane_body_makes_a_split_on_that_side(cx: &mut TestAppContext) 
         };
         assert_eq!(first, new_first, "{edge:?}: the new half's side");
         assert!(!shown(vcx, "tab-gap"), "{edge:?}: the tab leaves its strip");
-        release(vcx, at);
+        drop_matches_preview(vcx, 1, at, &format!("{edge:?}"));
         let tree = layout(vcx).0;
         let PaneNode::Split {
             axis: got,
@@ -543,6 +592,199 @@ fn ctrl_shift_page_keys_move_the_active_tab(cx: &mut TestAppContext) {
     assert_eq!(tabs_in(vcx, 0), [0, 1, 2]);
 }
 
-// Silences an unused import when a test above is cfg'd out.
-#[allow(dead_code)]
-fn _unused(_: TabId) {}
+// ## m4b-tabdrag-1 fix round 1 ------------------------------------------------------------------
+
+/// I1: the preview is the layout after the drop, also where the drop closes the source pane.
+/// `[A (one tab) | B]`, A's tab onto B's right edge: B takes the tile's left half and the new
+/// pane its right half (not B's half split in two); and the centre of B with a pane that keeps
+/// its other tab.
+#[gpui::test]
+fn the_preview_is_the_layout_after_the_drop_when_the_source_pane_closes(cx: &mut TestAppContext) {
+    // pane 0 [Console 1] | pane 1 [Console 2, Console 3].
+    let vcx = two_panes(cx);
+    let tile = drawn(vcx, "editor-tile");
+    let from = tab_at(vcx, 0).center();
+    let right = in_body(vcx, 1, 0.95, 0.5);
+    press_and_move(vcx, from, &[by(from, 8.0, 0.0), right]);
+    assert!(matches!(
+        target(vcx),
+        Some(DropTarget::Edge {
+            pane: PaneId(1),
+            edge: DropEdge::Right,
+            allowed: true
+        })
+    ));
+    let new = drawn(vcx, "tab-drop-new");
+    let kept = drawn(vcx, "tab-drop-kept");
+    assert!(
+        (f32::from(kept.left()) - f32::from(tile.left())).abs() <= 1.0,
+        "B takes the tile's left half: {kept:?} in {tile:?}"
+    );
+    assert!(
+        (f32::from(new.right()) - f32::from(tile.right())).abs() <= 1.0,
+        "{new:?}"
+    );
+    drop_matches_preview(vcx, 0, right, "edge, source closing");
+    assert_eq!(
+        layout(vcx).0.panes.len(),
+        2,
+        "pane 0 closed, the new pane opened"
+    );
+    // The centre of a pane, the source keeping a tab: the target as it is.
+    let from = tab_at(vcx, 2).center();
+    let centre = in_body(vcx, pane_of(vcx, 0), 0.5, 0.5);
+    press_and_move(vcx, from, &[by(from, 8.0, 0.0), centre]);
+    assert!(matches!(target(vcx), Some(DropTarget::Center { .. })));
+    drop_matches_preview(vcx, 2, centre, "centre, source kept");
+}
+
+/// I1 and R-DF-4 on the drop's layout: an edge of a pane that only the closing source pane
+/// leaves room for is allowed (the pane grows first), and the preview shows that room.
+#[gpui::test]
+fn an_edge_is_judged_on_the_room_the_drop_leaves(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    // Three halvings: pane 3 (143 px) | pane 2 (143 px) at the right, each with one tab.
+    for _ in 0..3 {
+        assert!(run(vcx, "workspace.split_right"));
+    }
+    vcx.run_until_parked();
+    let narrow = f32::from(pane_at(vcx, 2).size.width);
+    assert!(narrow < 242.0, "{narrow}");
+    // Pane 3's only tab onto pane 2's left edge: pane 3 closes, pane 2 takes its room (287 px),
+    // whose halves keep 120 px.
+    let from = tab_at(vcx, 3).center();
+    let left = in_body(vcx, 2, 0.05, 0.5);
+    press_and_move(vcx, from, &[by(from, 0.0, 8.0), left]);
+    assert_eq!(
+        target(vcx),
+        Some(DropTarget::Edge {
+            pane: PaneId(2),
+            edge: DropEdge::Left,
+            allowed: true
+        })
+    );
+    drop_matches_preview(vcx, 3, left, "edge, the room the source leaves");
+}
+
+/// I2: a modal layer opening while a tab is dragged (an asynchronous prompt) cancels the drag:
+/// nothing drops under it (P47).
+#[gpui::test]
+fn a_modal_layer_cancels_a_tab_drag(cx: &mut TestAppContext) {
+    let vcx = shell_with_tabs(cx, 3);
+    let from = tab_at(vcx, 0).center();
+    let past = by(tab_at(vcx, 2).center(), 10.0, 0.0);
+    press_and_move(vcx, from, &[by(from, 8.0, 0.0), past]);
+    assert!(dragging(vcx));
+    open_dialog_ids(
+        vcx,
+        hacivat_l10n::ids::hv::CAPSULE_NO_CONNECTION.id,
+        hacivat_l10n::ids::hv::EXPLORER_EMPTY.id,
+    );
+    vcx.run_until_parked();
+    assert!(!dragging(vcx), "the prompt ended the drag");
+    assert_no_drag_drawn(vcx, "under the prompt");
+    release(vcx, past);
+    assert_eq!(tabs_in(vcx, 0), [0, 1, 2], "nothing dropped");
+    assert_eq!(layer_ids(vcx), ["dialog"]);
+}
+
+/// I2: a middle click while a tab is dragged closes nothing (no save prompt opens under it).
+#[gpui::test]
+fn a_middle_click_during_a_drag_closes_nothing(cx: &mut TestAppContext) {
+    let vcx = shell_with_tabs(cx, 3);
+    let from = tab_at(vcx, 0).center();
+    let other = tab_at(vcx, 2).center();
+    press_and_move(vcx, from, &[by(from, 0.0, 8.0)]);
+    assert!(dragging(vcx));
+    vcx.simulate_mouse_down(other, MouseButton::Middle, Modifiers::none());
+    vcx.simulate_mouse_up(other, MouseButton::Middle, Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(tab_count(vcx), 3, "nothing closed");
+    assert!(dragging(vcx), "the drag goes on");
+    vcx.simulate_keystrokes("escape");
+    release(vcx, other);
+    assert_eq!(tabs_in(vcx, 0), [0, 1, 2]);
+}
+
+/// I3: the window going inactive cancels a drag; a later move and release with the button
+/// still down drops nothing.
+#[gpui::test]
+fn a_tab_drag_ends_when_the_window_goes_inactive(cx: &mut TestAppContext) {
+    let vcx = shell_with_tabs(cx, 3);
+    in_window(vcx, |window, _| window.activate_window());
+    vcx.run_until_parked();
+    let from = tab_at(vcx, 0).center();
+    let past = by(tab_at(vcx, 2).center(), 10.0, 0.0);
+    press_and_move(vcx, from, &[by(from, 8.0, 0.0)]);
+    assert!(dragging(vcx));
+    vcx.deactivate_window();
+    vcx.run_until_parked();
+    assert!(!dragging(vcx));
+    assert_no_drag_drawn(vcx, "after the deactivation");
+    vcx.simulate_mouse_move(past, MouseButton::Left, Modifiers::none());
+    release(vcx, past);
+    assert_eq!(tabs_in(vcx, 0), [0, 1, 2]);
+}
+
+/// I3: the dragged tab closing mid-drag (a prompt's answer, a command) ends the drag: nothing
+/// of it is drawn and the release drops nothing.
+#[gpui::test]
+fn the_dragged_tab_closing_ends_the_drag(cx: &mut TestAppContext) {
+    let vcx = two_panes(cx);
+    let from = tab_at(vcx, 2).center();
+    let centre = in_body(vcx, 0, 0.5, 0.5);
+    press_and_move(vcx, from, &[by(from, -8.0, 0.0), centre]);
+    assert!(shown(vcx, "tab-drop-preview"));
+    with_ws(vcx, |ws, _, cx| ws.force_close_tab(TabId(2), cx));
+    vcx.run_until_parked();
+    assert!(!dragging(vcx));
+    assert_no_drag_drawn(vcx, "after the tab closed");
+    release(vcx, centre);
+    assert_eq!((tabs_in(vcx, 0), tabs_in(vcx, 1)), (vec![0], vec![1]));
+}
+
+/// M6: a chord that moves the dragged tab mid-drag moves its place too: the gap at its home
+/// follows it, and a release outside every target leaves it where the chord put it.
+#[gpui::test]
+fn a_chord_mid_drag_moves_the_dragged_tabs_place(cx: &mut TestAppContext) {
+    let vcx = shell_with_tabs(cx, 3);
+    let from = tab_at(vcx, 2).center();
+    let outside = by(drawn(vcx, "seam-grab-explorer").center(), -120.0, 0.0);
+    press_and_move(vcx, from, &[by(from, 0.0, 8.0), outside]);
+    assert_eq!(target(vcx), None);
+    vcx.simulate_keystrokes("ctrl-shift-pageup");
+    vcx.run_until_parked();
+    assert_eq!(tabs_in(vcx, 0), [0, 2, 1]);
+    assert!(dragging(vcx));
+    vcx.executor().advance_clock(Duration::from_millis(300));
+    vcx.run_until_parked();
+    in_window(vcx, |window, _| window.refresh());
+    vcx.run_until_parked();
+    let gap = drawn(vcx, "tab-gap");
+    let first = tab_at(vcx, 0);
+    assert!(
+        (f32::from(gap.left()) - f32::from(first.right())).abs() <= 1.0,
+        "the gap is the tab's new place, after tab 0: {gap:?} {first:?}"
+    );
+    release(vcx, outside);
+    assert_eq!(tabs_in(vcx, 0), [0, 2, 1]);
+}
+
+/// M7: a plain click on a tab saves nothing when nothing changed (the active tab clicked).
+#[gpui::test]
+fn a_click_on_the_active_tab_saves_nothing(cx: &mut TestAppContext) {
+    let root = temp_root();
+    let vcx = shell_at(cx, root.as_path(), "en");
+    vcx.executor().advance_clock(Duration::from_millis(600));
+    vcx.run_until_parked();
+    let file = paths(vcx).workspace_json();
+    let _ = std::fs::remove_file(&file);
+    let at = tab_at(vcx, 0).center();
+    vcx.simulate_click(at, Modifiers::none());
+    vcx.executor().advance_clock(Duration::from_millis(600));
+    vcx.run_until_parked();
+    assert!(
+        !file.exists(),
+        "a click that changed nothing wrote the layout"
+    );
+}

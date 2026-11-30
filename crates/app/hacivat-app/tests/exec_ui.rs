@@ -1916,3 +1916,138 @@ fn several_carets_run_only_the_main_carets_statement(cx: &mut TestAppContext) {
     );
     stop_core_runtime_test(cx);
 }
+
+// ## m4b-tabdrag-1 fix round 1 (I3, R-TD-8) -----------------------------------------------------
+
+impl Console {
+    /// Splits right (a new console in a new pane, focused) and drags this console's tab into
+    /// the centre of that pane's body.
+    fn drag_into_new_pane(&mut self) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        assert!(run(self.vcx, "workspace.split_right"));
+        self.vcx.run_until_parked();
+        let tab = self
+            .vcx
+            .cx
+            .read(|cx| Consoles::get(cx, self.id).map(|s| s.tab))
+            .expect("the console's tab");
+        let from = self
+            .vcx
+            .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+            .expect("the tab")
+            .center();
+        let to = self
+            .vcx
+            .debug_bounds("pane-1")
+            .expect("the new pane")
+            .center();
+        self.vcx
+            .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        self.vcx.simulate_mouse_move(
+            point(from.x, from.y + px(8.0)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        self.vcx
+            .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        self.vcx
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        self.vcx.run_until_parked();
+        let (tree, _) = layout(self.vcx);
+        assert_eq!(
+            tree.find_tab(tab).map(|(pane, _)| pane),
+            Some(hacivat_ui::panes::PaneId(1)),
+            "the tab moved"
+        );
+        assert_eq!(with_ws(self.vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    }
+}
+
+/// A console whose query is still streaming moves to another pane: the run goes on (no
+/// cancel), and its rows keep landing in the moved tab's result.
+#[gpui::test]
+fn a_running_query_keeps_running_when_its_tab_moves(cx: &mut TestAppContext) {
+    let slow = FakeQuery {
+        prefix: "SELECT n",
+        sets: vec![rows(1_000_000_000)],
+        chunk_delay: std::time::Duration::from_millis(200),
+        ..Default::default()
+    };
+    let (mut c, side) = console_with_side(
+        cx,
+        profile("orders-dev", DbmsKind::Postgres),
+        pg().tracks_transactions().queries(vec![slow]),
+        FakeDriver::new(DbmsKind::Postgres),
+    );
+    c.set_text("SELECT n FROM generate_series(1, 1000000000) n FOR UPDATE");
+    c.run_at(0);
+    c.wait_queries(1);
+    let results = |c: &Console| {
+        c.vcx.cx.read(|cx| {
+            Consoles::get(cx, c.id)
+                .and_then(|s| s.results.clone())
+                .map(|r| {
+                    let r = r.read(cx);
+                    let rows = r
+                        .tabs()
+                        .first()
+                        .map_or(0, |t| t.source().snapshot().row_count());
+                    (r.tabs().len(), rows)
+                })
+                .unwrap_or((0, 0))
+        })
+    };
+    wait_until(c.vcx, "rows to stream in", |_| results(&c).1 > 0);
+    c.drag_into_new_pane();
+    assert!(
+        matches!(c.mark_states().as_slice(), [ExecMarkState::Running { .. }]),
+        "{:?}",
+        c.mark_states()
+    );
+    let before = results(&c).1;
+    wait_until(c.vcx, "more rows in the moved tab", |_| {
+        results(&c).1 > before
+    });
+    assert_eq!(
+        c.fake.cancel_calls() + side.cancel_calls(),
+        0,
+        "nothing cancelled"
+    );
+    assert_eq!(results(&c).0, 1, "the same one result");
+    stop_core_runtime_test(cx);
+}
+
+/// A console with the user's open transaction moves to another pane: the transaction stays
+/// open, the status bar follows the moved tab (it is the focused pane's active tab), and
+/// closing it still asks.
+#[gpui::test]
+fn an_open_transaction_stays_open_when_its_tab_moves(cx: &mut TestAppContext) {
+    let mut c = console_in_transaction(cx, false);
+    enable_registry(c.vcx);
+    c.drag_into_new_pane();
+    let tx = c.tx();
+    assert_eq!((tx.status, tx.owner), (TxStatus::InTx, TxOwner::User));
+    let status = |vcx: &VisualTestContext| {
+        redraw_full(vcx);
+        registry_frame(vcx)
+            .into_iter()
+            .filter(|r| {
+                r.path.contains("hacivat-ui/src/statusbar.rs:")
+                    || r.path.contains("hacivat-app/src/connections/status.rs:")
+            })
+            .map(|r| r.text.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    wait_until(c.vcx, "the status bar to follow the moved tab", |vcx| {
+        status(vcx).contains("Transaction open · 1 statement")
+    });
+    let tabs = tab_count(c.vcx);
+    close_console_tab(&c);
+    assert!(
+        layer_ids(c.vcx).contains(&"dialog"),
+        "closing it still asks"
+    );
+    assert_eq!(tab_count(c.vcx), tabs);
+    stop_core_runtime_test(cx);
+}

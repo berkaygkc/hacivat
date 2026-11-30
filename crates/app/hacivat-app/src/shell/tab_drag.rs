@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::panes::{
-    BodyZone, DropEdge, PANE_SEAM_PX, PaneId, StripDrag, StripGap, StripGeometry, TabId, body_zone,
-    can_split, ghost_tab, strip_index,
+    BodyZone, DropEdge, PaneId, StripDrag, StripGap, StripGeometry, TabId, body_zone, ghost_tab,
+    strip_index,
 };
 use hacivat_ui::tab_reveal::cubic_bezier;
 use hacivat_ui::text::{Label, TextSource};
@@ -75,8 +75,27 @@ pub(crate) struct TabDrag {
     pub closing: Option<(PaneId, StripGap)>,
     /// Names the gaps' and the previews' animations.
     pub seq: u64,
-    /// The preview over a pane now (a centre or an edge) and its animation's number.
-    pub preview: Option<(DropTarget, u64)>,
+    /// The preview over a pane now (a centre or an edge).
+    pub preview: Option<Preview>,
+}
+
+// ## m4b-tabdrag-1 fix round 1 (I1)
+/// Where a drop on a centre or an edge puts the panes, in window coordinates: laid out from the
+/// pane tree with the drop applied, in the editor tile the window would draw for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreviewGeometry {
+    /// An edge's new pane, or the centre's target pane.
+    pub new: Bounds<Pixels>,
+    /// An edge's target pane, beside the new one.
+    pub kept: Option<Bounds<Pixels>>,
+}
+
+/// A preview drawn over the editor: its target, the number naming its animation, its geometry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Preview {
+    pub target: DropTarget,
+    pub seq: u64,
+    pub geometry: PreviewGeometry,
 }
 
 impl TabDrag {
@@ -135,14 +154,15 @@ impl TabDrag {
         }
     }
 
-    /// Points the drag at `target`: a gap that moves closes where it was and opens where it
-    /// goes; a new preview starts its animation. Returns the preview that was replaced (it
-    /// fades out), when one was.
+    /// Points the drag at `target`, whose preview is drawn at `geometry` (a centre or an edge):
+    /// a gap that moves closes where it was and opens where it goes; a new preview starts its
+    /// animation. Returns the preview that was replaced (it fades out), when one was.
     pub fn retarget(
         &mut self,
         target: Option<DropTarget>,
+        geometry: Option<PreviewGeometry>,
         tabs: impl Fn(PaneId) -> usize,
-    ) -> Option<(DropTarget, u64)> {
+    ) -> Option<Preview> {
         self.target = target;
         let want = self.wanted_gap(target, tabs);
         let now = self.gap.as_ref().map(|(p, g)| (*p, g.index));
@@ -170,14 +190,47 @@ impl TabDrag {
                 )
             });
         }
-        let preview = target.and_then(DropTarget::preview);
-        if preview == self.preview.map(|(p, _)| p) {
+        let preview = target.and_then(DropTarget::preview).zip(geometry);
+        if let (Some((target, geometry)), Some(now)) = (preview, self.preview.as_mut())
+            && now.target == target
+        {
+            // The same target: its geometry follows the layout, its animation goes on.
+            now.geometry = geometry;
+            return None;
+        }
+        if preview.is_none() && self.preview.is_none() {
             return None;
         }
         self.seq += 1;
         let old = self.preview.take();
-        self.preview = preview.map(|p| (p, self.seq));
+        self.preview = preview.map(|(target, geometry)| Preview {
+            target,
+            seq: self.seq,
+            geometry,
+        });
         old
+    }
+
+    // ## m4b-tabdrag-1 fix round 1 (M6)
+    /// The layout changed under the drag (a tab closed, a key moved one): the dragged tab's
+    /// place is read again, and a target in a pane that is gone is dropped. `false` when the
+    /// dragged tab itself is gone (the drag ends).
+    pub fn sync(&mut self, panes: &hacivat_ui::panes::PaneTree) -> bool {
+        let Some((from, at)) = panes.find_tab(self.tab) else {
+            return false;
+        };
+        let moved = (from, at) != (self.from, self.from_index);
+        (self.from, self.from_index) = (from, at);
+        let gone = self
+            .target
+            .is_some_and(|t| !panes.panes.contains_key(&t.pane()));
+        if moved || gone {
+            let target = if gone { None } else { self.target };
+            let geometry = self.preview.map(|p| p.geometry);
+            let tabs = |p: PaneId| panes.panes.get(&p).map_or(0, |p| p.tabs.len());
+            self.retarget(target, geometry, tabs);
+        }
+        true
     }
 
     /// What `pane`'s strip draws of this drag.
@@ -211,7 +264,9 @@ pub(crate) struct Layout<'a> {
 /// The drop target under `at` for `drag` (R-TD-2, R-TD-3): a strip, a body's edge or centre.
 /// The source pane's own centre is no target (the tab is there already), nor are its edges when
 /// the tab is its only one (a pane keeps a tab). `tabs` counts a pane's tabs; `None` outside
-/// every pane (a release there cancels, R-TD-7).
+/// every pane (a release there cancels, R-TD-7). ## m4b-tabdrag-1 fix round 1 (M1): a pane the
+/// editor tile clips is no target, as "Focus next pane" skips it; (I1) an edge comes back
+/// `allowed`, the caller deciding it on the layout after the drop.
 pub(crate) fn hit_test(
     drag: &TabDrag,
     at: Point<Pixels>,
@@ -225,6 +280,7 @@ pub(crate) fn hit_test(
         .panes
         .iter()
         .filter(|(p, _)| tabs(**p) > 0 || **p == drag.from)
+        .filter(|(_, b)| layout.tile.is_none_or(|tile| within(tile, **b)))
         .find(|(_, b)| b.contains(&at))?;
     let (x, y) = (f32::from(at.x), f32::from(at.y));
     let top = f32::from(bounds.top());
@@ -262,12 +318,18 @@ pub(crate) fn hit_test(
         BodyZone::Edge(edge) => Some(DropTarget::Edge {
             pane,
             edge,
-            allowed: can_split(match edge.axis() {
-                hacivat_ui::panes::Axis::Horizontal => w,
-                hacivat_ui::panes::Axis::Vertical => h,
-            }),
+            allowed: true,
         }),
     }
+}
+
+/// Whether `at` lies whole inside `tile` (half a pixel of rounding allowed).
+pub(crate) fn within(tile: Bounds<Pixels>, at: Bounds<Pixels>) -> bool {
+    let e = px(0.5);
+    at.left() >= tile.left() - e
+        && at.right() <= tile.right() + e
+        && at.top() >= tile.top() - e
+        && at.bottom() <= tile.bottom() + e
 }
 
 /// The preview's id (`#tab-drop-preview`), and the fading one's.
@@ -279,16 +341,17 @@ pub(crate) fn preview_duration(theme: &Theme) -> Duration {
     Duration::from_millis(u64::from(theme.tokens.motion.m_dur_1))
 }
 
-/// The skeleton of the screen after a drop on `target` (a centre or an edge), over the target
-/// pane drawn at `at` (relative to the editor tile) (R-TD-4): an edge splits the pane's area at
-/// the split's real ratio (even, as a split starts) with the 1 px seam; its new half is a
-/// placeholder pane (a strip holding the ghost tab, then body bars), outlined blue, and the half
-/// that stays is dimmed under the scrim. A refused edge draws its half dashed in text-3 with the
-/// ban glyph, no ghost. The centre outlines the whole pane (the ghost tab is in its strip's
-/// gap). Fades in over the commit duration (`fading`: out), on the ease-out curve; paint only.
+/// The skeleton of the screen after a drop on `target` (a centre or an edge), drawn at
+/// `geometry` (relative to the workspace's root) (R-TD-4; fix round 1, I1: the panes as the
+/// drop would lay them out, the source pane closing included): an edge's new pane is a
+/// placeholder pane (a strip holding the ghost tab, then body bars) outlined blue, and its
+/// target pane is dimmed under the scrim with a seam-strong outline; a refused edge draws the
+/// new pane dashed in text-3 with the ban glyph, no ghost. The centre outlines its target pane
+/// as the drop leaves it (the ghost tab is in its strip's gap). Fades in over the commit
+/// duration (`fading`: out), on the ease-out curve; paint only.
 pub(crate) fn preview(
     target: DropTarget,
-    at: Bounds<Pixels>,
+    geometry: PreviewGeometry,
     title: SharedString,
     source: TextSource,
     seq: u64,
@@ -302,82 +365,66 @@ pub(crate) fn preview(
     } else {
         PREVIEW_SELECTOR
     };
-    let root = div()
+    let place = |d: Div, at: Bounds<Pixels>| {
+        d.absolute()
+            .left(at.origin.x)
+            .top(at.origin.y)
+            .w(at.size.width)
+            .h(at.size.height)
+    };
+    let mut root = div()
         .debug_selector(move || selector.to_string())
         .absolute()
-        .left(at.origin.x)
-        .top(at.origin.y)
-        .w(at.size.width)
-        .h(at.size.height);
-    let body = match target {
-        DropTarget::Edge { edge, allowed, .. } => {
-            let (w, h) = (f32::from(at.size.width), f32::from(at.size.height));
-            let extent = match edge.axis() {
-                hacivat_ui::panes::Axis::Horizontal => w,
-                hacivat_ui::panes::Axis::Vertical => h,
-            };
-            let first = 0.5 * extent;
-            let second = (extent - PANE_SEAM_PX - first).max(0.0);
-            let (new_len, old_len) = if edge.second() {
-                (second, first)
-            } else {
-                (first, second)
-            };
-            let new_half = if allowed {
-                skeleton_pane(title, source, theme)
-            } else {
-                refused_half(theme)
-            };
-            let old_half = div()
-                .debug_selector(|| "tab-drop-kept".to_string())
-                .size_full()
-                .bg(c.ground.to_hsla().opacity(0.6))
-                .border_1()
-                .border_color(c.seam_strong.to_hsla());
-            let sized = |d: Div, len: f32| match edge.axis() {
-                hacivat_ui::panes::Axis::Horizontal => d.flex_none().h_full().w(px(len)),
-                hacivat_ui::panes::Axis::Vertical => d.flex_none().w_full().h(px(len)),
-            };
-            let new_half = sized(div().child(new_half), new_len);
-            let old_half = sized(div().child(old_half), old_len);
-            let row = match edge.axis() {
-                hacivat_ui::panes::Axis::Horizontal => div().flex().flex_row(),
-                hacivat_ui::panes::Axis::Vertical => div().flex().flex_col(),
-            }
-            .size_full()
-            .gap(px(PANE_SEAM_PX));
-            if edge.second() {
-                row.child(old_half).child(new_half)
-            } else {
-                row.child(new_half).child(old_half)
-            }
-        }
-        DropTarget::Center { .. } | DropTarget::Strip { .. } => div()
-            .debug_selector(|| "tab-drop-center".to_string())
-            .size_full()
-            .border_2()
-            .border_color(c.blue.to_hsla())
-            .child(
+        .top_0()
+        .left_0()
+        .size_full();
+    // ## m4b-tabdrag-1 fix round 1 (M4): an edge, else the centre (a strip has no preview).
+    if let DropTarget::Edge { allowed, .. } = target {
+        if let Some(kept) = geometry.kept {
+            root = root.child(place(
                 div()
-                    .mt(px(t.spacing.panel_header_height))
-                    .size_full()
-                    .bg(c.blue_tint.to_hsla()),
-            ),
-    };
+                    .debug_selector(|| "tab-drop-kept".to_string())
+                    .bg(c.ground.to_hsla().opacity(0.6))
+                    .border_1()
+                    .border_color(c.seam_strong.to_hsla()),
+                kept,
+            ));
+        }
+        let new = if allowed {
+            skeleton_pane(title, source, theme)
+        } else {
+            refused_half(theme)
+        };
+        root = root.child(place(new, geometry.new));
+    } else {
+        root = root.child(place(
+            div()
+                .debug_selector(|| "tab-drop-center".to_string())
+                .overflow_hidden()
+                .border_2()
+                .border_color(c.blue.to_hsla())
+                .child(
+                    div()
+                        .mt(px(t.spacing.panel_header_height))
+                        .size_full()
+                        .bg(c.blue_tint.to_hsla()),
+                ),
+            geometry.new,
+        ));
+    }
     let ease = t.motion.m_ease_out;
     let name = if fading {
         "tab-drop-preview-out"
     } else {
         "tab-drop-preview-in"
     };
-    root.child(body)
-        .with_animation(
-            ElementId::from((SharedString::from(name), seq as usize)),
-            hacivat_ui_core::gpui_surface::Animation::new(preview_duration(theme))
-                .with_easing(move |x| cubic_bezier(ease, x)),
-            move |el, d| el.opacity(if fading { 1.0 - d } else { d }),
-        )
-        .into_any_element()
+    root.with_animation(
+        ElementId::from((SharedString::from(name), seq as usize)),
+        hacivat_ui_core::gpui_surface::Animation::new(preview_duration(theme))
+            .with_easing(move |x| cubic_bezier(ease, x)),
+        move |el, d| el.opacity(if fading { 1.0 - d } else { d }),
+    )
+    .into_any_element()
 }
 
 /// The new half of an edge preview: a placeholder pane, a strip holding the ghost tab over a
