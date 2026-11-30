@@ -117,6 +117,12 @@ impl Palette {
         &self.input
     }
 
+    // ## m4b-demofix-7 (F23)
+    /// The index of the active row.
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
     fn set_active(&mut self, index: usize) {
         self.active = index.min(self.items.len().saturating_sub(1));
         if self.active < self.first {
@@ -196,6 +202,8 @@ impl Render for Palette {
                 let active = ix == self.active;
                 div()
                     .id(("palette-row", ix))
+                    // ## m4b-demofix-7 (F23): where the row draws, for the layout tests.
+                    .debug_selector(move || format!("palette-row-{ix}"))
                     .role(Role::ListBoxOption)
                     .aria_label(item.title.clone())
                     .aria_selected(active)
@@ -231,6 +239,8 @@ impl Render for Palette {
             .collect::<Vec<_>>();
 
         let list = div()
+            // ## m4b-demofix-7 (F23)
+            .debug_selector(|| "palette-list".to_string())
             .id("palette-list")
             .role(Role::ListBox)
             .flex()
@@ -285,6 +295,8 @@ impl Render for Palette {
             .child(hint("escape", "hui-palette-hint-close"));
 
         popover_surface(&theme)
+            // ## m4b-demofix-7 (F23)
+            .debug_selector(|| "palette-surface".to_string())
             .flex()
             .flex_col()
             .w_full()

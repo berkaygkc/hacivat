@@ -1194,7 +1194,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let restore = window.focused(cx);
-        let host = cx.new(|_| AnchoredHost { anchor, view });
+        let host = cx.new(|_| AnchoredHost {
+            anchor,
+            view,
+            // ## m4b-demofix-7 (F23, R-DF-8)
+            hold: hacivat_ui::settle::AnchorHold::new(),
+        });
         let host_id = host.entity_id();
         let subscription = cx.subscribe_in(
             &host,
@@ -1520,19 +1525,26 @@ pub fn split_seam_name(path: &[bool]) -> String {
 struct AnchoredHost {
     anchor: Point<Pixels>,
     view: AnyView,
+    // ## m4b-demofix-7 (F23, R-DF-8)
+    /// The place the window's snapping chose on the first frame, kept while it is open: content
+    /// that grows (a value viewer's next cell, a longer sentence) never moves the popover up;
+    /// it is cut at the window's bottom instead. A window resize places it again.
+    hold: hacivat_ui::settle::AnchorHold,
 }
 
 impl EventEmitter<AnchorDismissed> for AnchoredHost {}
 
 impl Render for AnchoredHost {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let surface = div()
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AnchorDismissed)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.view.clone());
         div().size_full().child(
-            anchored().position(self.anchor).snap_to_window().child(
-                div()
-                    .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AnchorDismissed)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.view.clone()),
-            ),
+            anchored()
+                .position(self.hold.position(self.anchor, window))
+                .snap_to_window()
+                .child(self.hold.place(surface, 0.0, window)),
         )
     }
 }
@@ -2676,7 +2688,7 @@ impl Render for Workspace {
             .child(title_bar)
             .child(tiles)
             .child(status_bar)
-            .children(self.layers.elements(&theme))
+            .children(self.layers.elements(&theme, window))
             .child(
                 ToastStack::new()
                     .above(t.spacing.statusbar_height)

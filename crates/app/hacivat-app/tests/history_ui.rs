@@ -1395,3 +1395,159 @@ fn a_question_with_no_window_to_open_in_leaves_no_guard(cx: &mut TestAppContext)
     assert_eq!(h.vcx.cx.read(hacivat_app::history::clear::question), None);
     stop_core_runtime_test(cx);
 }
+
+// ---- ## m4b-demofix-7 (F23, PO ruling R-DF-8): the list stays where the eye follows it -------
+
+type Px = gpui::Bounds<gpui::Pixels>;
+
+/// Five entries whose previews differ in length: a one-liner, an eight-line statement (the SQL
+/// inset grows to its six lines), a failure with a long server message (the server box), a
+/// masked one (its line above the inset) and another one-liner.
+fn uneven(cx: &mut TestAppContext) -> History {
+    let h = history(cx, &[]);
+    let long = (1..=8)
+        .map(|i| format!("SELECT {i} AS line_{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut failed = record(h.profile, "SELECT * FROM shipmnts;", Outcome::Failed, 2_000);
+    failed.error_code = Some("42P01".into());
+    failed.error_message = Some(
+        "relation \"shipmnts\" does not exist. Perhaps you meant to reference the table \
+         \"shipments\", which the search path holds in schema public; check the spelling \
+         and the search path, then run the statement again."
+            .into(),
+    );
+    for rec in [
+        record(h.profile, "SELECT 1;", Outcome::Ok, 0),
+        record(h.profile, &long, Outcome::Ok, 1_000),
+        failed,
+        record(
+            h.profile,
+            "UPDATE users SET token = '***';",
+            Outcome::Ok,
+            3_000,
+        ),
+        record(h.profile, "SELECT 5;", Outcome::Ok, 4_000),
+    ] {
+        h.put(rec);
+    }
+    wait_until(h.vcx, "the records in the store", |_| kept(&h).len() == 5);
+    h
+}
+
+/// The bounds of the dialog's card and its list, as drawn now.
+fn card_and_list(h: &mut History) -> (Px, Px) {
+    h.vcx.run_until_parked();
+    (
+        h.vcx.debug_bounds(HISTORY_LAYER_ID).expect("the card"),
+        h.vcx.debug_bounds("history-list").expect("the list"),
+    )
+}
+
+/// [`card_and_list`] and the top of each of the five rows.
+fn places(h: &mut History) -> (Px, Px, Vec<f32>) {
+    let (card, list) = card_and_list(h);
+    let rows = (0..5)
+        .map(|i| {
+            let id: &'static str = Box::leak(format!("history-row-{i}").into_boxed_str());
+            f32::from(h.vcx.debug_bounds(id).expect("a row").origin.y)
+        })
+        .collect();
+    (card, list, rows)
+}
+
+/// Moves through the list with ↓ and ↑, checking that the card's top, the list and every row
+/// stay where they were drawn while the preview under the list changes length, and that the
+/// card never runs past the window's bottom.
+fn walk_keeps_the_list_still(h: &mut History, window_bottom: f32) {
+    let (card0, list0, rows0) = places(h);
+    let mut heights = vec![f32::from(card0.size.height)];
+    for key in [
+        "down", "down", "down", "down", "up", "up", "down", "up", "up", "up",
+    ] {
+        h.keys(key);
+        let (card, list, rows) = places(h);
+        let at = h.shown().selected;
+        assert_eq!(
+            card.origin.y, card0.origin.y,
+            "{key} to {at:?}: the card's top"
+        );
+        assert_eq!(list, list0, "{key} to {at:?}: the list");
+        assert_eq!(
+            rows, rows0,
+            "{key} to {at:?}: the rows (the selected one too)"
+        );
+        assert!(
+            f32::from(card.bottom()) <= window_bottom,
+            "{key} to {at:?}: the card ends at {:?}, past the window's {window_bottom}",
+            card.bottom()
+        );
+        heights.push(f32::from(card.size.height));
+    }
+    heights.sort_by(f32::total_cmp);
+    heights.dedup();
+    assert!(
+        heights.len() > 1,
+        "the previews differ, so the card's height does: {heights:?}"
+    );
+}
+
+/// R-DF-8 (PO demo F23): ↑/↓ change the preview's length, so the dialog's height; the dialog
+/// keeps its top and grows and shrinks downward, so the list and the selected row never move.
+/// Typing a search that narrows the list moves neither.
+#[cfg(unix)]
+#[gpui::test]
+fn arrows_never_move_the_history_list(cx: &mut TestAppContext) {
+    let mut h = uneven(cx);
+    h.vcx
+        .simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    h.open();
+    walk_keeps_the_list_still(&mut h, 800.0);
+    let (card0, list0) = card_and_list(&mut h);
+    h.search("shipmnts");
+    assert_eq!(
+        h.shown().statements,
+        ["SELECT * FROM shipmnts;".to_string()]
+    );
+    let (card, list) = card_and_list(&mut h);
+    assert_eq!(
+        (card.origin.y, list.origin.y),
+        (card0.origin.y, list0.origin.y)
+    );
+    stop_core_runtime_test(cx);
+}
+
+/// R-DF-8 at the 960 x 600 minimum: a preview that would take the card past the window's
+/// bottom stops it there and the body scrolls; the list still never moves.
+#[cfg(unix)]
+#[gpui::test]
+fn a_long_history_preview_stops_at_the_bottom(cx: &mut TestAppContext) {
+    let mut h = uneven(cx);
+    h.vcx
+        .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    h.open();
+    walk_keeps_the_list_still(&mut h, 600.0);
+    stop_core_runtime_test(cx);
+}
+
+/// R-DF-8: a window resize places the settled dialog again (centred for the new size), and
+/// from there the arrows move nothing again.
+#[cfg(unix)]
+#[gpui::test]
+fn a_window_resize_places_the_history_dialog_again(cx: &mut TestAppContext) {
+    let mut h = uneven(cx);
+    h.vcx
+        .simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    h.open();
+    h.keys("down");
+    let (before, _) = card_and_list(&mut h);
+    h.vcx
+        .simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(1000.0)));
+    let (after, _) = card_and_list(&mut h);
+    // Centred again in the taller area under the 40 px title bar.
+    let area_mid = 40.0 + (1000.0 - 40.0) / 2.0;
+    let mid = f32::from(after.origin.y) + f32::from(after.size.height) / 2.0;
+    assert!((mid - area_mid).abs() <= 1.0, "{before:?} -> {after:?}");
+    walk_keeps_the_list_still(&mut h, 1000.0);
+    stop_core_runtime_test(cx);
+}
