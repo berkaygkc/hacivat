@@ -78,8 +78,9 @@ use hacivat_ui::popover::A11yNode;
 use hacivat_ui::text::{Label, TextSource, paragraph};
 use hacivat_ui_core::gpui_surface::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, FocusHandle, Focusable as _,
-    Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, div, px,
+    Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window,
+    div, px,
 };
 use hacivat_ui_core::theme::{Theme, ThemeMode};
 use tokio::sync::oneshot;
@@ -223,6 +224,11 @@ pub struct SchemasSection {
     list_generation: Option<u64>,
     expanded: HashSet<Name>,
     cursor: usize,
+    // ## m4b-demofix-7 (F23, R-DF-8)
+    /// The tree's scroll: ↑/↓ scroll it only when the cursor row leaves its 178 px view.
+    tree_scroll: ScrollHandle,
+    /// The cursor moved from the keyboard: the next frame keeps its row in view.
+    reveal: Cell<bool>,
     /// "Read all" was answered in this dialog.
     cost_confirmed: bool,
     cost: Option<CostAsk>,
@@ -974,6 +980,8 @@ impl SchemasSection {
             list_generation: None,
             expanded: HashSet::new(),
             cursor: 0,
+            tree_scroll: ScrollHandle::new(),
+            reveal: Cell::new(false),
             cost_confirmed: false,
             cost: None,
             confirmed_text: String::new(),
@@ -1554,8 +1562,14 @@ impl SchemasSection {
         let last = rows.len() - 1;
         let cur = self.cursor.min(last);
         match event.keystroke.key.as_str() {
-            "down" => self.cursor = (cur + 1).min(last),
-            "up" => self.cursor = cur.saturating_sub(1),
+            "down" => {
+                self.cursor = (cur + 1).min(last);
+                self.reveal.set(true);
+            }
+            "up" => {
+                self.cursor = cur.saturating_sub(1);
+                self.reveal.set(true);
+            }
             "space" => self.toggle_row(cur, window, cx),
             "right" | "left" => {
                 let i = match rows[cur] {
@@ -2163,6 +2177,9 @@ fn render_tree(
         .w_full()
         .max_h(px(TREE_MAX_PX))
         .overflow_y_scroll()
+        // ## m4b-demofix-7 (F23, R-DF-8): the cursor row is kept in view (child 0 is the
+        // scroll-viewport probe, so row `ix` is child `ix + 1`).
+        .track_scroll(&s.tree_scroll)
         .py(px(2.0))
         // The frame checks treat this clip as a scroll viewport (rows scroll under it).
         .child(hacivat_ui::text::scroll_viewport());
@@ -2295,6 +2312,9 @@ fn render_tree(
             node = node.description(t_dynamic(cx, "hv-scope-tree-mixed", Vec::new()));
         }
         body = body.child(node);
+    }
+    if s.reveal.take() {
+        s.tree_scroll.scroll_to_item(cursor + 1);
     }
     let key = state.downgrade();
     let tree = div()

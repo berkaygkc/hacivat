@@ -1618,12 +1618,14 @@ impl Render for ExplorerView {
             self.list(&theme)
         };
         let filter_row = self.filter_row(&theme, window, cx);
-        let mut hint = self.filter_hints(&theme, cx);
+        let hint = self.filter_hints(&theme, cx);
         // ## m4-t24-live (named exception): "Showing cached metadata from {date}" for the
         // selected profile while it is offline (mock 3).
-        if let Some(text) = crate::explorer::live::offline_note(cx) {
-            hint.push(self.offline_line(&theme, text));
-        }
+        // ## m4b-demofix-7 (F23, R-DF-8): under the tree, not above it: it follows the
+        // selected profile, so ↑/↓ across profiles added and removed it and the whole tree,
+        // the focused row with it, moved a line under the eye.
+        let offline =
+            crate::explorer::live::offline_note(cx).map(|text| self.offline_line(&theme, text));
         let root = div()
             .flex()
             .flex_col()
@@ -1636,7 +1638,8 @@ impl Render for ExplorerView {
             )))
             .child(filter_row)
             .children(hint)
-            .child(body);
+            .child(body)
+            .children(offline);
         // ## m4-t33d-fr1 (ruling R-T33d-5)
         focus_home(&self.home, self.list_focus(cx), root).into_any_element()
     }

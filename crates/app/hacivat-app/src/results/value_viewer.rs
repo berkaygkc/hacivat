@@ -1252,7 +1252,7 @@ impl Render for ValueViewer {
         let theme = *Theme::get(cx);
         let t = theme.tokens;
         let c = &t.colors;
-        let (_, _, _, well_h, room) = self.placement(cx);
+        let (_, above_cell, _, well_h, room) = self.placement(cx);
         let advance = self.advance(window, cx);
         let inner_w = VIEWER_WIDTH_PX - 2.0 * POPOVER_PAD_X - 2.0 * WELL_PAD_X - 6.0;
         let cols = ((inner_w / advance).floor() as usize).max(8);
@@ -1428,6 +1428,14 @@ impl Render for ValueViewer {
         // one-line minimum does (a box asked 2 px under its own minimum drew the minimum, and its
         // lines' viewport 2 px short of what was planned).
         let height = (lines * LINE_PX).clamp(LINE_PX, well_h) + 2.0 * WELL_PAD_Y + 2.0;
+        // ## m4b-demofix-7 (F23, R-DF-8): above its cell the popover hangs from its bottom
+        // edge, so a well that grows (Pretty / Raw, the value loading) would move its header
+        // and the toggle just pressed up: there the well keeps its full height.
+        let height = if above_cell.is_some() {
+            well_h + 2.0 * WELL_PAD_Y + 2.0
+        } else {
+            height
+        };
         let well_focused = self.focus.is_focused(window);
         let well = div()
             .id("value-viewer-well")

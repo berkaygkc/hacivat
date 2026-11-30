@@ -27,7 +27,8 @@ use hacivat_ui::step_trail::{StepTrail, TrailA11y, TrailItem, TrailState};
 use hacivat_ui::text::{TextFn, TextRegistry};
 use hacivat_ui::titlebar::{PALETTE_ICON_PX, TitleBar};
 use hacivat_ui::toast::{
-    Toast, ToastAction, ToastKind, ToastQueue, ToastStack, focus_newest_sticky, sticky_demo_fixture,
+    DEFAULT_TOAST_TTL, Toast, ToastAction, ToastKind, ToastQueue, ToastStack, focus_newest_sticky,
+    sticky_demo_fixture,
 };
 use hacivat_ui_core::fonts::font_for;
 use hacivat_ui_core::theme::{DARK, Theme, ThemeMode};
@@ -1320,6 +1321,47 @@ fn sticky_toasts_are_reachable_by_keyboard(cx: &mut TestAppContext) {
     // Nothing sticky: the route reports it and leaves the focus alone.
     assert!(!vcx.update(focus_newest_sticky));
     assert!(focused(vcx, &input));
+}
+
+// ## m4b-demofix-7 (F23, R-DF-8)
+/// While a toast holds the focus nothing changes under it, so it never moves (the stack grows
+/// upward from its bottom edge): a new toast waits, and one under it whose time ran out stays.
+/// Once the focus leaves the toasts, the expired one goes and the waiting one shows.
+#[gpui::test]
+fn a_focused_toast_never_moves_while_toasts_come_and_go(cx: &mut TestAppContext) {
+    let ran = Rc::new(Cell::new(0));
+    cx.update(|cx| ToastQueue::push(cx, sticky("Reconnected to orders-prod", ran)));
+    let (vcx, input) = mount_input_and_toasts(cx, ToastStack::new);
+    vcx.update(|_, cx| ToastQueue::push(cx, Toast::new(ToastKind::Info, text("Saved."))));
+    vcx.run_until_parked();
+    let [focused_id, under] = visible(vcx)[..] else {
+        panic!("two toasts: {:?}", visible(vcx));
+    };
+    assert!(vcx.update(focus_newest_sticky));
+    vcx.run_until_parked();
+    let at = bounds_of(vcx, format!("toast-{focused_id}"));
+    // A new toast waits: it would be drawn under the focused one and push it up.
+    vcx.update(|_, cx| ToastQueue::push(cx, Toast::new(ToastKind::Info, text("Copied."))));
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [focused_id, under]);
+    assert_eq!(vcx.read(ToastQueue::waiting), 1);
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // The one under it outlives its time while the focus is above it.
+    vcx.executor().advance_clock(DEFAULT_TOAST_TTL);
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [focused_id, under]);
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // The focus leaves the toasts: the expired toast goes, the waiting one shows.
+    let back = input.clone();
+    vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let now = visible(vcx);
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert_eq!(now[0], focused_id);
+    assert!(!now.contains(&under), "the expired toast went");
+    assert_eq!(vcx.read(ToastQueue::waiting), 0);
 }
 
 #[gpui::test]

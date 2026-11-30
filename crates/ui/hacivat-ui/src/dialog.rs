@@ -14,7 +14,7 @@
 use hacivat_ui_core::gpui_surface::{
     AnyElement, AnyView, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    Role, StatefulInteractiveElement, Styled, TextRun, Window, div, px,
+    Role, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div, px,
 };
 use hacivat_ui_core::theme::{Theme, popover_surface};
 
@@ -174,6 +174,27 @@ fn form_dialog_with(
         .child(scroll_body)
         .children(strip)
         .child(edge("form-dialog-footer").border_t_1().child(footer))
+}
+
+// ## m4b-demofix-7 (F23, R-DF-8)
+/// The part of a dialog card that changes length while the dialog is open (`content`): it
+/// scrolls when the card meets the bottom of its area (a modal's top stays where it settled,
+/// so the card stops growing there; `settle::modal_host`), and takes no room of its own
+/// otherwise. Its edges keep room for the focus rings inside it (`ring_room`); the frame checks
+/// treat it as a scroll viewport. Element ID and debug selector `id`.
+pub fn dialog_scroll(id: &'static str, content: impl IntoElement) -> Stateful<Div> {
+    hacivat_ui_core::theme::ring_room(
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .flex()
+            .flex_col()
+            .flex_shrink(1.0)
+            .min_h_0()
+            .overflow_y_scroll(),
+    )
+    .child(crate::text::scroll_viewport())
+    .child(content)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

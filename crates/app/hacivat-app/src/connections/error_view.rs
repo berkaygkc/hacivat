@@ -987,7 +987,9 @@ impl Render for ErrorView {
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.header(cx))
-            .child(block)
+            // ## m4b-demofix-7 (F23, R-DF-8): Technical details open (Space) and the password
+            // field grow the card downward; at the window's bottom the block scrolls.
+            .child(hacivat_ui::dialog::dialog_scroll("error-body", block))
             .child(
                 div()
                     .flex()

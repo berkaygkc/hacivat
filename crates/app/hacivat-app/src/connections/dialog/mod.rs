@@ -1037,9 +1037,9 @@ impl ConnectionDialog {
         self.sync_env_select(cx);
         self.sync_url(window, cx);
         self.refresh_pgpass(cx);
-        if !matches!(self.strip.read(cx).state(), TestStripState::Running(_)) {
-            self.problem = None;
-        }
+        // ## m4b-demofix-7 (F23, R-DF-8): the save problem at the top of the body stays while
+        // the fields are edited (it went on the first key, and every field under it moved up
+        // under the caret); the next Test or Save replaces it.
         cx.notify();
     }
 
@@ -1535,6 +1535,8 @@ impl ConnectionDialog {
         self.commit_extra_rows(window, cx);
         let draft = self.draft_of(self.profile_to_save());
         let prior = self.rejections();
+        // ## m4b-demofix-7 (F23): a Test replaces the last save problem (an edit keeps it).
+        self.problem = None;
         self.testing = Some(Destination::of(&draft.profile));
         self.strip
             .update(cx, |strip, cx| strip.run_continuing(draft, prior, cx));

@@ -1,7 +1,8 @@
 //! Scrolling: a pixel offset into the flat rows, the viewport, and scroll anchoring.
 //!
-//! - On a generation change the first visible node keeps its screen position: it is located
-//!   again by key after the rebuild ([`TreeView::anchor`], used by `sync`).
+//! - On a generation change the cursor's row while it is in view, else the first visible node,
+//!   keeps its screen position: it is located again by key after the rebuild
+//!   ([`TreeView::anchor`], used by `sync`; ## m4b-demofix-7, R-DF-8).
 //! - Expanding or collapsing above the viewport shifts the offset by the spliced rows, so the
 //!   rows on screen stay put; collapsing the subtree that holds the top row makes the collapsed
 //!   node the top row.
@@ -14,9 +15,23 @@ use super::TreeView;
 use crate::tree::{TreeKey, TreeModel};
 
 impl<M: TreeModel> TreeView<M> {
-    /// The first visible node row and how far the viewport's top is into it.
+    /// The row that keeps its screen position across a rebuild, and how far the viewport's
+    /// top is from its top: the cursor's row while it is wholly in view (## m4b-demofix-7,
+    /// F23, R-DF-8: rows loading between the top and the focused row never push it down),
+    /// else the first visible node row.
     pub(super) fn anchor(&self) -> Option<(TreeKey, f64)> {
         let h = f64::from(self.row_h);
+        let view = self.viewport_h();
+        if let Some(cix) = self.cursor_ix() {
+            let top = cix as f64 * h;
+            if view > 0.0
+                && top >= self.scroll_y
+                && top + h <= self.scroll_y + view
+                && let Some(row) = self.flat.rows().get(cix)
+            {
+                return Some((row.key, self.scroll_y - top));
+            }
+        }
         let top = (self.scroll_y / h).floor().max(0.0) as usize;
         let (ix, row) = self
             .flat

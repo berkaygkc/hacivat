@@ -16,6 +16,10 @@
 //! Tab order; once the focus is in a toast, its buttons are Tab stops (Tab moves from an action
 //! to the next and to the ✕, then on out of the toast). ## m4-t33d (R-T33-1)
 //!
+//! ## m4b-demofix-7 (F23, R-DF-8): the stack grows upward from its bottom edge, so while a
+//! toast holds the focus nothing changes under it: a new toast waits and one under it whose
+//! time ran out stays, both until the focus leaves the toasts.
+//!
 //! [`ToastQueue`] is the model (a `Global`); [`ToastStack`] draws it and is placed by the host
 //! (Task 13's `Layers`). Debug selectors: `toast-<id>`, `toast-bullet-<id>-<i>`, the action
 //! buttons `button-toast-action-<id>-<i>` and the ✕ `button-toast-dismiss-<id>`.
@@ -201,6 +205,14 @@ pub struct ToastQueue {
     next_id: u64,
     visible: Vec<Entry>,
     waiting: VecDeque<Entry>,
+    // ## m4b-demofix-7 (F23, R-DF-8)
+    /// The visible toast that holds the focus, as the stack last drew it. While one does, the
+    /// toasts under it stay put: a new toast waits (it would be drawn under the focused one and
+    /// push it up), and one under it whose time ran out stays until the focus leaves (its going
+    /// would drop the focused toast down).
+    focused: Option<u64>,
+    /// The toasts under the focused one whose time ran out while it held the focus.
+    expired: Vec<u64>,
 }
 
 impl Global for ToastQueue {}
@@ -245,7 +257,8 @@ impl ToastQueue {
                     q.waiting.push_front(demoted);
                 }
             }
-            if q.has_room(entry.toast.sticky) {
+            // ## m4b-demofix-7 (F23, R-DF-8): nothing is added under a focused toast.
+            if q.focused.is_none() && q.has_room(entry.toast.sticky) {
                 let started = (entry.id, entry.toast.lifetime());
                 q.visible.push(entry);
                 (id, Some(started))
@@ -278,28 +291,92 @@ impl ToastQueue {
     /// Removes a toast (its TTL ran out, the user dismissed it or one of its actions ran) and
     /// promotes the waiting toasts that now have room.
     pub fn dismiss(cx: &mut App, id: u64) {
-        let promoted = {
+        let (promoted, released) = {
             let q = cx.default_global::<ToastQueue>();
             let before = q.visible.len() + q.waiting.len();
             q.visible.retain(|e| e.id != id);
             q.waiting.retain(|e| e.id != id);
+            q.expired.retain(|e| *e != id);
+            // ## m4b-demofix-7: the focused toast going releases what it held.
+            let released = if q.focused == Some(id) {
+                q.focused = None;
+                std::mem::take(&mut q.expired)
+            } else {
+                Vec::new()
+            };
             if q.visible.len() + q.waiting.len() == before {
                 return;
             }
-            let mut promoted = Vec::new();
-            while let Some(at) = q.waiting.iter().position(|e| q.has_room(e.toast.sticky)) {
-                if let Some(entry) = q.waiting.remove(at) {
-                    promoted.push((entry.id, entry.toast.lifetime()));
-                    q.visible.push(entry);
-                }
-            }
-            promoted
+            (q.promote(), released)
         };
-        for (id, ttl) in promoted {
+        Self::start_timers(cx, promoted);
+        for id in released {
+            Self::dismiss(cx, id);
+        }
+        cx.refresh_windows();
+    }
+
+    // ## m4b-demofix-7 (F23, R-DF-8)
+    /// Moves the waiting toasts that have room onto the screen (none while a toast holds the
+    /// focus) and returns their lifetimes to start.
+    fn promote(&mut self) -> Vec<(u64, Option<Duration>)> {
+        let mut promoted = Vec::new();
+        if self.focused.is_some() {
+            return promoted;
+        }
+        while let Some(at) = self
+            .waiting
+            .iter()
+            .position(|e| self.has_room(e.toast.sticky))
+        {
+            if let Some(entry) = self.waiting.remove(at) {
+                promoted.push((entry.id, entry.toast.lifetime()));
+                self.visible.push(entry);
+            }
+        }
+        promoted
+    }
+
+    fn start_timers(cx: &mut App, started: Vec<(u64, Option<Duration>)>) {
+        for (id, ttl) in started {
             if let Some(ttl) = ttl {
                 Self::start_timer(cx, id, ttl);
             }
         }
+    }
+
+    // ## m4b-demofix-7 (F23, R-DF-8)
+    /// `id`'s time ran out: it goes, unless it is drawn under the toast that holds the focus
+    /// (its going would move that toast); then it goes once the focus leaves.
+    fn expire(cx: &mut App, id: u64) {
+        let hold = cx.try_global::<ToastQueue>().is_some_and(|q| {
+            let at = |id: u64| q.visible.iter().position(|e| e.id == id);
+            matches!((q.focused.and_then(at), at(id)), (Some(f), Some(i)) if i > f)
+        });
+        if hold {
+            cx.default_global::<ToastQueue>().expired.push(id);
+        } else {
+            Self::dismiss(cx, id);
+        }
+    }
+
+    /// The stack drew `focused` holding the focus (`None`: no toast does). When the focus
+    /// leaves the toasts, the ones that expired under it go and the waiting ones show.
+    fn note_focus(cx: &mut App, focused: Option<u64>) {
+        let q = cx.default_global::<ToastQueue>();
+        if q.focused == focused {
+            return;
+        }
+        q.focused = focused;
+        if focused.is_some() {
+            return;
+        }
+        let expired = std::mem::take(&mut q.expired);
+        for id in expired {
+            Self::dismiss(cx, id);
+        }
+        let promoted = cx.default_global::<ToastQueue>().promote();
+        Self::start_timers(cx, promoted);
         cx.refresh_windows();
     }
 
@@ -336,7 +413,8 @@ impl ToastQueue {
     fn start_timer(cx: &mut App, id: u64, ttl: Duration) {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(ttl).await;
-            cx.update(|cx| Self::dismiss(cx, id));
+            // ## m4b-demofix-7 (F23, R-DF-8): never from under a focused toast.
+            cx.update(|cx| Self::expire(cx, id));
         })
         .detach();
     }
@@ -445,6 +523,17 @@ impl IntoElement for ToastStack {
                         .collect()
                 })
                 .unwrap_or_default();
+            // ## m4b-demofix-7 (F23, R-DF-8): the queue holds the toasts under a focused one.
+            // The active window reports (every window draws the one queue; the focus is in
+            // one of them).
+            let focused = entries.iter().find(|e| e.inside).map(|e| e.id);
+            if window.is_window_active()
+                && cx
+                    .try_global::<ToastQueue>()
+                    .is_some_and(|q| q.focused != focused)
+            {
+                cx.defer(move |cx| ToastQueue::note_focus(cx, focused));
+            }
             div()
                 .debug_selector(|| "toast-stack".to_string())
                 .absolute()

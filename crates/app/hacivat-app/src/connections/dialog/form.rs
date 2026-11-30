@@ -1359,6 +1359,22 @@ impl ConnectionDialog {
                     ),
                 );
             }
+        } else if !self.env_touched && p.engine != DbmsKind::Sqlite {
+            // ## m4b-demofix-7 (F23, R-DF-8): the hint's line is kept while Host is empty, so
+            // the hint showing up as the first letter of a host is typed never pushes the Host
+            // field (under it) down under the caret.
+            let t = theme.tokens;
+            rows.push(
+                Kind::Hint,
+                hint_row(
+                    theme,
+                    div().debug_selector(|| "env-hint-room".to_string()).h(px(t
+                        .type_ramp
+                        .caption
+                        .line_height
+                        .max(IconSize::Chrome.px()))),
+                ),
+            );
         }
         let me = cx.weak_entity();
         rows.push(
