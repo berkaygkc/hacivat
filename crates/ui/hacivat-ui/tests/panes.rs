@@ -283,3 +283,198 @@ fn each_pane_finds_its_nearest_split_on_each_axis() {
     assert_eq!(t.root.first_leaf(), a);
     assert_eq!(t.node_at(&[true]).map(PaneNode::first_leaf), Some(c));
 }
+
+// ## m4b-tabdrag-1: moving a tab, by drag or from the keyboard (R-TD-1..R-TD-3).
+
+fn tabs_of(t: &PaneTree, pane: PaneId) -> Vec<u32> {
+    t.panes[&pane].tabs.iter().map(|t| t.0).collect()
+}
+
+fn active_of(t: &PaneTree, pane: PaneId) -> u32 {
+    let p = &t.panes[&pane];
+    p.tabs[p.active].0
+}
+
+/// A reorder in its own strip: the tab lands at the index among the other tabs, active.
+#[test]
+fn a_tab_reordered_in_its_strip_lands_active_where_it_was_dropped() {
+    let mut t = tree_with_tabs(&[1, 2, 3, 4], 0);
+    assert!(t.move_tab(TabId(1), PaneId(0), 2));
+    assert_eq!(tabs_of(&t, PaneId(0)), [2, 3, 1, 4]);
+    assert_eq!(active_of(&t, PaneId(0)), 1);
+    // Past the end appends; at its own place nothing moves.
+    assert!(t.move_tab(TabId(2), PaneId(0), 99));
+    assert_eq!(tabs_of(&t, PaneId(0)), [3, 1, 4, 2]);
+    assert!(t.move_tab(TabId(4), PaneId(0), 2));
+    assert_eq!(tabs_of(&t, PaneId(0)), [3, 1, 4, 2]);
+    assert_eq!(active_of(&t, PaneId(0)), 4);
+    // An unknown tab or pane changes nothing.
+    let before = t.clone();
+    assert!(!t.move_tab(TabId(9), PaneId(0), 0));
+    assert!(!t.move_tab(TabId(3), PaneId(7), 0));
+    assert_eq!(t, before);
+}
+
+/// "Move tab left / right": the active tab one place, still active; nothing at the ends.
+#[test]
+fn the_active_tab_shifts_one_place_and_stops_at_the_ends() {
+    let mut t = tree_with_tabs(&[1, 2, 3], 1);
+    assert!(t.shift_active_tab(false));
+    assert_eq!(
+        (tabs_of(&t, PaneId(0)), active_of(&t, PaneId(0))),
+        (vec![2, 1, 3], 2)
+    );
+    assert!(!t.shift_active_tab(false), "at the left end");
+    assert!(t.shift_active_tab(true));
+    assert!(t.shift_active_tab(true));
+    assert_eq!(tabs_of(&t, PaneId(0)), [1, 3, 2]);
+    assert!(!t.shift_active_tab(true), "at the right end");
+}
+
+/// Into another pane: inserted at the index, active, the pane focused; the source keeps its
+/// active tab (or its neighbour, when the active one left).
+#[test]
+fn a_tab_moved_into_another_pane_is_active_and_focused_there() {
+    let mut t = tree_with_tabs(&[1, 2, 3], 2);
+    let right = t.split(PaneId(0), Axis::Horizontal, TabId(9));
+    t.focused = PaneId(0);
+    assert!(t.move_tab(TabId(1), right, 0));
+    assert_eq!(tabs_of(&t, PaneId(0)), [2, 3]);
+    assert_eq!(active_of(&t, PaneId(0)), 3, "the active tab stays active");
+    assert_eq!(tabs_of(&t, right), [1, 9]);
+    assert_eq!((active_of(&t, right), t.focused), (1, right));
+    // The active one leaves: its left neighbour takes over.
+    assert!(t.move_tab(TabId(3), right, usize::MAX));
+    assert_eq!(active_of(&t, PaneId(0)), 2);
+    assert_eq!(tabs_of(&t, right), [1, 9, 3]);
+}
+
+/// A pane whose last tab leaves closes and the tree collapses (as closing its last tab does).
+#[test]
+fn a_pane_left_without_tabs_closes() {
+    let mut t = sample_tree();
+    // pane 0 | (pane 1 over pane 2): pane 2's only tab goes to pane 0.
+    assert!(t.move_tab(TabId(3), PaneId(0), usize::MAX));
+    assert!(!t.panes.contains_key(&PaneId(2)));
+    assert_eq!(t.leaves(), [PaneId(0), PaneId(1)]);
+    assert!(matches!(
+        &t.root,
+        PaneNode::Split { axis: Axis::Horizontal, a, b, .. }
+            if **a == PaneNode::Leaf(PaneId(0)) && **b == PaneNode::Leaf(PaneId(1))
+    ));
+    assert_eq!((t.focused, tabs_of(&t, PaneId(0))), (PaneId(0), vec![1, 3]));
+}
+
+/// Onto a body's edge: a new pane on that side of the target holds the tab, an even split, and
+/// gets the focus; the target keeps its tabs.
+#[test]
+fn a_tab_dropped_on_each_edge_splits_its_pane_on_that_side() {
+    use hacivat_ui::panes::DropEdge;
+    for (edge, axis, new_first) in [
+        (DropEdge::Left, Axis::Horizontal, true),
+        (DropEdge::Right, Axis::Horizontal, false),
+        (DropEdge::Top, Axis::Vertical, true),
+        (DropEdge::Bottom, Axis::Vertical, false),
+    ] {
+        let mut t = tree_with_tabs(&[1, 2], 0);
+        let new = t.split_with_tab(TabId(2), PaneId(0), edge).expect("split");
+        assert_eq!(
+            (tabs_of(&t, PaneId(0)), tabs_of(&t, new)),
+            (vec![1], vec![2])
+        );
+        assert_eq!(t.focused, new, "{edge:?}");
+        let (first, second) = if new_first {
+            (new, PaneId(0))
+        } else {
+            (PaneId(0), new)
+        };
+        assert_eq!(
+            t.root,
+            PaneNode::Split {
+                axis,
+                ratio: 0.5,
+                a: Box::new(PaneNode::Leaf(first)),
+                b: Box::new(PaneNode::Leaf(second)),
+            },
+            "{edge:?}"
+        );
+    }
+}
+
+/// A pane keeps a tab: its only tab cannot split it; from another pane whose last tab it is,
+/// that pane closes first and the split goes where the target now is.
+#[test]
+fn a_split_with_a_panes_only_tab_is_refused_on_itself_and_closes_its_pane_elsewhere() {
+    use hacivat_ui::panes::DropEdge;
+    let mut t = PaneTree::new(TabId(1));
+    let before = t.clone();
+    assert_eq!(t.split_with_tab(TabId(1), PaneId(0), DropEdge::Right), None);
+    assert_eq!(t, before);
+    // pane 0 | pane 1: pane 1's only tab goes below pane 0.
+    t.split(PaneId(0), Axis::Horizontal, TabId(2));
+    let new = t
+        .split_with_tab(TabId(2), PaneId(0), DropEdge::Bottom)
+        .expect("split");
+    // The right pane closed (its id is free again: the new pane may take it).
+    assert_eq!(t.panes.len(), 2);
+    assert_eq!(t.leaves(), [PaneId(0), new]);
+    assert_eq!(
+        (tabs_of(&t, PaneId(0)), tabs_of(&t, new)),
+        (vec![1], vec![2])
+    );
+    assert!(matches!(
+        t.root,
+        PaneNode::Split {
+            axis: Axis::Vertical,
+            ..
+        }
+    ));
+    assert_eq!(t.split_with_tab(TabId(7), PaneId(0), DropEdge::Left), None);
+}
+
+/// A body's zones (R-TD-2): the outer quarter on each side is that edge, a corner the nearer
+/// edge, the rest the centre; a strip's drop index by the tabs' middles.
+#[test]
+fn a_bodys_zones_and_a_strips_drop_index() {
+    use hacivat_ui::panes::{BodyZone, DropEdge, body_zone, strip_index};
+    let (w, h) = (400.0, 200.0);
+    assert_eq!(body_zone(10.0, 100.0, w, h), BodyZone::Edge(DropEdge::Left));
+    assert_eq!(
+        body_zone(390.0, 100.0, w, h),
+        BodyZone::Edge(DropEdge::Right)
+    );
+    assert_eq!(body_zone(200.0, 10.0, w, h), BodyZone::Edge(DropEdge::Top));
+    assert_eq!(
+        body_zone(200.0, 190.0, w, h),
+        BodyZone::Edge(DropEdge::Bottom)
+    );
+    assert_eq!(body_zone(200.0, 100.0, w, h), BodyZone::Center);
+    assert_eq!(body_zone(99.0, 100.0, w, h), BodyZone::Edge(DropEdge::Left));
+    assert_eq!(body_zone(101.0, 100.0, w, h), BodyZone::Center);
+    // A corner: 20 px from the left (5 %) and 20 px from the top (10 %): the left edge.
+    assert_eq!(body_zone(20.0, 20.0, w, h), BodyZone::Edge(DropEdge::Left));
+    let widths = [100.0, 60.0, 80.0];
+    assert_eq!(strip_index(10.0, &widths, 0.0), 0);
+    assert_eq!(strip_index(10.0, &widths, 59.0), 0);
+    assert_eq!(strip_index(10.0, &widths, 61.0), 1);
+    assert_eq!(strip_index(10.0, &widths, 141.0), 2);
+    assert_eq!(strip_index(10.0, &widths, 500.0), 3);
+    assert_eq!(strip_index(10.0, &[], 500.0), 0);
+}
+
+/// A moved, reordered and split layout survives the JSON round trip (what `workspace.json`
+/// saves).
+#[test]
+fn a_rearranged_layout_round_trips_json() {
+    use hacivat_ui::panes::DropEdge;
+    let mut t = tree_with_tabs(&[1, 2, 3, 4], 0);
+    t.move_tab(TabId(1), PaneId(0), 3);
+    let new = t
+        .split_with_tab(TabId(3), PaneId(0), DropEdge::Top)
+        .unwrap();
+    t.move_tab(TabId(4), new, 0);
+    let back: PaneTree = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+    assert_eq!(back, t);
+    assert_eq!(tabs_of(&back, PaneId(0)), [2, 1]);
+    assert_eq!(tabs_of(&back, new), [4, 3]);
+}
