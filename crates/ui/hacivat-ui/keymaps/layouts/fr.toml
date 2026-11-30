@@ -38,3 +38,22 @@ chord = "ctrl-shift-/"
 command = "editor.toggle_comment"
 context = "Editor"
 platforms = ["windows", "linux"]
+
+## m4b-demofix-8 (F27, R-DF-10)
+# Fold and unfold (`alt-cmd-[` / `alt-cmd-]`): on this Mac layout `[` and `]` are typed with Option
+# (⌥⇧5 and ⌥⇧) on "French"), and GPUI names a Command chord by the character its key types under
+# Command, so `alt-cmd-[` can never be pressed. The alternative is the same physical key as on a US
+# keyboard (VS Code's dispatch by key code), named by what that key types here: `^` and `$`, the two
+# keys right of P (⌥⌘^, ⌥⌘$).
+
+[[binding]]
+chord = "alt-cmd-^"
+command = "editor.fold"
+context = "Editor"
+platforms = ["macos"]
+
+[[binding]]
+chord = "alt-cmd-$"
+command = "editor.unfold"
+context = "Editor"
+platforms = ["macos"]

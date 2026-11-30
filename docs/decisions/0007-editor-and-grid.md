@@ -92,6 +92,27 @@ layout `cmd-shift-.`) and `ctrl-f2` on Windows and Linux (and in the DataGrip pr
 commands are registered, and its clipboard items carry no key equivalent, so the menu never
 takes `cmd-c`/`cmd-v` from a focused text input.
 
+<!-- ## m4b-demofix-8 (F27, R-DF-10) -->**Chords behind Option on Mac layouts (PO ruling R-DF-10,
+2026-11-30, demo F27).** GPUI names a macOS key press by the character its key types under
+Command (`gpui_macos` `parse_keystroke`: the Command level of the layout; Option never changes
+the key; Shift gives the shifted character), not by key code, and the dispatcher matches chords on
+that character. So a default chord on a character a layout types only with Option can never be
+pressed there: on Turkish Q `[` is ⌥8, and `alt-cmd-[` (Fold) never arrives. VS Code dispatches by
+key code instead, so its ⌥⌘[ is the key right of P, which types `ğ` on Turkish Q. Hacivat cannot
+see key codes (GPUI's `Keystroke` has none) and gets the same result with data: each such default
+has a macOS alternative in the layout's overlay on the same physical key as on a US keyboard,
+named by what that key types under Command there (Fold/Unfold: `ğ`/`ü` on Turkish Q, `q`/`w` on
+Turkish F, `ü`/`+` on German, `^`/`$` on French; Polish, a US base layer, keeps `[`/`]`).
+`bindings_for` lists the overlay first, so the palette, the menus (whose key equivalents GPUI does
+not localize) and every shortcut hint show ⌥⌘Ğ, with a layout letter shown upper case. The
+macOS IDs follow macOS's own names: `Turkish-QWERTY-PC` is Turkish Q, `Turkish-Standard` and the
+legacy `Turkish` are Turkish F, the legacy `Turkish-QWERTY` (US punctuation) is `us`. CI:
+`hacivat-ui` `tests/keymap_mac_layouts.rs` holds the five layouts' base, Shift, Command and
+Command+Shift levels (read with `UCKeyTranslate` from macOS 26.6's layout data), simulates what
+GPUI reports, and fails when a macOS default chord cannot arrive on a layout or the chord shown
+for a command needs Option. There is no keymap viewer yet (the keymap is edited as files); when
+one comes it must list `bindings_for(command, layout)`.
+
 **App seams.** A console tab's view comes from the `console_view` hook (built once per tab, its
 root takes the content area as the M2 home does), its decoration (title, environment mark, the
 1 px production hairline) from `tab_decor`, the results tile from `results_view`; closing a tab

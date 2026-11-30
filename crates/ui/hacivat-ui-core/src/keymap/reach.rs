@@ -37,7 +37,7 @@ pub fn unreachable_chords(
 /// Maps a platform keyboard layout ID to a keymap layout ID (`"us" | "tr-q" | "tr-f" | "de" |
 /// "fr" | "pl"`); anything unknown is `"us"`.
 ///
-/// Accepts macOS input source IDs (`com.apple.keylayout.Turkish`), Windows KLIDs
+/// Accepts macOS input source IDs (`com.apple.keylayout.Turkish-QWERTY-PC`), Windows KLIDs
 /// (`0000041F` is Turkish Q, `0001041F` Turkish F) and Linux XKB names (`tr`, `tr(f)`).
 pub fn layout_id_from_platform(id: &str) -> KeyboardLayoutId {
     let id = id.trim().to_ascii_lowercase();
@@ -52,13 +52,14 @@ pub fn layout_id_from_platform(id: &str) -> KeyboardLayoutId {
 }
 
 fn mac_layout(name: &str) -> Option<&'static str> {
-    if name.starts_with("turkish") {
-        // "Turkish" and "Turkish-QWERTY(-PC)" are Q; "Turkish-F" and "Turkish-Standard" are F.
-        return Some(if name.ends_with("-f") || name.ends_with("standard") {
-            "tr-f"
-        } else {
-            "tr-q"
-        });
+    // ## m4b-demofix-8 (F27, R-DF-10): the Turkish IDs as macOS names them (its input source
+    // list, macOS 26): `Turkish-QWERTY-PC` is "Turkish Q", `Turkish-Standard` "Turkish F",
+    // `Turkish` "Turkish F – Legacy" (it was read as Q), and `Turkish-QWERTY` "Turkish Q –
+    // Legacy", whose punctuation (`[ ] / ,`) is the US base layer: no overlay, so `us`.
+    match name {
+        "turkish-qwerty-pc" => return Some("tr-q"),
+        "turkish-standard" | "turkish" => return Some("tr-f"),
+        _ => {}
     }
     match name {
         "german" | "german-din-2137" => Some("de"),

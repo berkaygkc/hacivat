@@ -1,3 +1,22 @@
 # Layout overlay: Turkish F (KBDTUF). Base-layer characters that need Shift. The M1 defaults
 # need no alternative chord here.
 shift_level = "!\"$%&'()*:;=>?^_"
+
+## m4b-demofix-8 (F27, R-DF-10)
+# Fold and unfold (`alt-cmd-[` / `alt-cmd-]`): on this Mac layout `[` and `]` are typed with Option
+# (⌥8 and ⌥9 on "Turkish F"), and GPUI names a Command chord by the character its key types under
+# Command, so `alt-cmd-[` can never be pressed. The alternative is the same physical key as on a US
+# keyboard (VS Code's dispatch by key code), named by what that key types here: `q` and `w`, the two
+# keys right of P (⌥⌘Q, ⌥⌘W).
+
+[[binding]]
+chord = "alt-cmd-q"
+command = "editor.fold"
+context = "Editor"
+platforms = ["macos"]
+
+[[binding]]
+chord = "alt-cmd-w"
+command = "editor.unfold"
+context = "Editor"
+platforms = ["macos"]
