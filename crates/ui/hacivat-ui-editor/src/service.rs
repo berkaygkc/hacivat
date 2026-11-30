@@ -214,6 +214,14 @@ pub trait LanguageService: 'static {
     fn preview_epoch(&self, _doc: DocId) -> u64 {
         0
     }
+    // ## m4b-demofix-6 fix round 2 (R-DF-11, named exception)
+    /// The service answers `exec_preview` for the version `change` just committed at once,
+    /// on the UI thread, before the frame paints (for SQL: a document under its same-frame
+    /// cap). The band then asks in the commit itself instead of after its 50 ms timer, so its
+    /// answer is the truth in the keystroke's own frame (`preview::on_update`). Default: no.
+    fn preview_now(&self, _doc: DocId) -> bool {
+        false
+    }
 }
 
 /// A token oracle that knows no words (the class fallback applies).

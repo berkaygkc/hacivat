@@ -5,6 +5,12 @@
 //!   selection move; when it fires, the band asks `LanguageService::exec_preview` at the
 //!   editor's version (Run, `Execute1`, at the selections or else the carets, as Run asks). A
 //!   fresh analysis or a new document context asks at once (unless the timer is pending).
+//!   ## m4b-demofix-6 fix round 2 (R-DF-11): a service that answers the version just committed
+//!   at once (`LanguageService::preview_now`; the SQL service under its same-frame cap) is
+//!   asked in the commit itself, so every keystroke's and every caret move's frame paints the
+//!   answer for exactly that text and place: no gap, nothing carried. Without it (a longer
+//!   document, no analysis yet, an IME composition), the timer and the carried answer below
+//!   remain.
 //! - **Truth.** The answer is kept with the version and the place (`exec_at`: the carets and
 //!   selections) it was asked at. A range outside the text or off a character boundary draws no
 //!   band (fail closed). A new document context drops the answer; a text change clears the
@@ -31,6 +37,9 @@
 //!   spaces or tabs between and only white space after the caret on its line; never on a blank
 //!   line, in the next statement, or after a word typed after the terminator.
 //! - **What an edit keeps** ([`carry_band`], [`Reach`]; ## m4b-demofix-6 fix round 1, I1–I3).
+//!   ## m4b-demofix-6 fix round 2 (R-DF-11): only where the service does not answer at once
+//!   (a SQL document over its same-frame cap, before its first analysis, while composing); a
+//!   document under the cap never carries, so none of the blinks below happen there.
 //!   The carry reads the characters typed, not keywords, and keeps the answer only through an
 //!   edit that cannot move a boundary; any other drops it until the next answer (a blink:
 //!   truth wins). Dropped: more than 256 bytes inserted; typed before the statement's end
@@ -221,6 +230,14 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
     }
     match why {
         Refresh::Changed | Refresh::SelectionMoved => {
+            // ## m4b-demofix-6 fix round 2 (R-DF-11): a service that answers the version just
+            // committed at once is asked in the commit itself: the keystroke's frame paints
+            // the answer, never a carried band.
+            if v.service.preview_now(v.doc) && ask(v) {
+                v.band.pending = None;
+                cx.notify();
+                return;
+            }
             v.band.pending = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PREVIEW_DELAY).await;
                 let _ = this.update(cx, |v, cx| {
@@ -244,7 +261,8 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
 /// ## m4b-demofix-3 (F13): a `None` (no analysis of this version yet, a long selection still
 /// being split) keeps a carried answer, or one asked at another place, until the next answer;
 /// a `None` where the answer was given (same version, same place) withdraws it.
-fn ask(v: &mut EditorView) {
+/// ## m4b-demofix-6 fix round 2: `true` when the service answered.
+fn ask(v: &mut EditorView) -> bool {
     check_epoch(v);
     carry(v);
     let snap = v.model.snapshot();
@@ -254,7 +272,10 @@ fn ask(v: &mut EditorView) {
         .exec_preview(v.doc, snap.version, &at, ExecAction::Execute1);
     let s = &mut v.band;
     match answer {
-        Some(p) => take(s, p, &snap, at),
+        Some(p) => {
+            take(s, p, &snap, at);
+            true
+        }
         None => {
             let given_here = !s.carried && s.asked_at.as_ref() == Some(&at);
             if s.last.is_none() || given_here {
@@ -263,6 +284,7 @@ fn ask(v: &mut EditorView) {
                 s.last_version = snap.version;
                 s.asked_at = Some(at);
             }
+            false
         }
     }
 }
@@ -972,6 +994,13 @@ pub fn current(v: &EditorView) -> Option<BandPlan> {
     plan(&v.band, &v.model.snapshot())
 }
 
+// ## m4b-demofix-6 fix round 2 (R-DF-11)
+/// The band's state in `v` (the sql-editor tests read whether it is carried or waiting).
+#[doc(hidden)]
+pub fn state(v: &EditorView) -> &BandState {
+    &v.band
+}
+
 /// The status bar's sentence for the preview at `snap` (`Nothing`: "Nothing to run here";
 /// `Uncertain`: "Boundary uncertain: select the statement to run it"); `None` otherwise or
 /// when the answer is not of `snap`'s version. Task 34's editor segment reads it (on
@@ -1550,6 +1579,9 @@ mod tests {
     #[derive(Default)]
     struct Landing {
         answer: RefCell<Option<ExecPreview>>,
+        // ## m4b-demofix-6 fix round 2 (R-DF-11)
+        /// `preview_now`: the service answers the version just committed at once.
+        now: std::cell::Cell<bool>,
     }
 
     impl Landing {
@@ -1605,6 +1637,9 @@ mod tests {
         }
         fn exec_preview(&self, _: DocId, _: u64, _: &ExecAt, _: ExecAction) -> Option<ExecPreview> {
             self.0.answer.borrow().clone()
+        }
+        fn preview_now(&self, _: DocId) -> bool {
+            self.0.now.get()
         }
         fn token_oracle(&self, _: DocId) -> Rc<dyn TokenOracle> {
             Rc::new(NoTokens)
@@ -2029,5 +2064,37 @@ mod tests {
             assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![0..8]));
         }
         assert_eq!(type_text(&e, vcx, "\n"), None, "the next line");
+    }
+
+    // ## m4b-demofix-6 fix round 2 (R-DF-11)
+    /// A service that answers the version just committed at once is asked in the commit: the
+    /// keystroke's (and the caret move's) frame paints its answer, with no timer and nothing
+    /// carried. When it has no answer after all, the timer and the carried band take over.
+    #[gpui::test]
+    fn a_service_that_answers_at_once_is_asked_in_the_commit(cx: &mut TestAppContext) {
+        let (e, vcx, landing) = open_landing(cx, "select 1;\nselect 2;", 3, 0..8, 0..9);
+        landing.now.set(true);
+        landing.land(0..9, 0..10);
+        let units = type_text(&e, vcx, "x");
+        assert_eq!(
+            units,
+            Some(vec![0..9]),
+            "the service's answer, in the commit"
+        );
+        let (pending, carried) = vcx.read(|cx| {
+            let b = &e.read(cx).band;
+            (b.is_pending(), b.carried)
+        });
+        assert!(!pending && !carried);
+        assert_eq!(painted(&e, vcx), 1);
+        // A caret move is asked at once too (the second statement, `select 2` at 11..19).
+        landing.land(11..19, 11..20);
+        e.update(vcx, |v, cx| v.select_range(19..19, cx));
+        assert_eq!(band(&e, vcx).map(|p| p.units.to_vec()), Some(vec![11..19]));
+        // No answer after all: the carried band and the timer.
+        landing.set(None);
+        let units = type_text(&e, vcx, "y");
+        assert_eq!(units, Some(vec![11..20]), "carried");
+        assert!(vcx.read(|cx| e.read(cx).band.is_pending()));
     }
 }

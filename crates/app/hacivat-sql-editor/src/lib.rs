@@ -15,6 +15,8 @@
 #[cfg(feature = "bench")]
 pub mod bench;
 mod chunks;
+// ## m4b-demofix-6 fix round 2 (R-DF-11)
+mod fast;
 // ## m3c-t32-fold
 mod folds;
 mod highlight;
@@ -25,6 +27,8 @@ mod words;
 mod worker;
 
 pub use chunks::RopeChunks;
+// ## m4b-demofix-6 fix round 2 (R-DF-11)
+pub use fast::FAST_PREVIEW_CAP;
 // ## m3c-t32-fold
 pub use folds::folding_ranges;
 pub use preview::{SYNC_SELECTION_LIMIT, points as exec_points, preview_of};

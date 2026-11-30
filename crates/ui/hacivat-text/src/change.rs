@@ -695,9 +695,18 @@ impl ChangeDesc {
     /// The bytes of the new text each edit inserted, in order (a pure deletion is an empty
     /// range where it was).
     pub fn inserted_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        let mut new = 0;
-        self.parts.iter().filter_map(move |&(_, ins, replaced)| {
-            let r = new..new + ins;
+        self.replaced().map(|(_, new)| new)
+    }
+
+    // ## m4b-demofix-6 fix round 2 (R-DF-11): the SQL service applies each edit to its
+    // UI-thread document (the same-frame Run preview).
+    /// Each edit, in order: the bytes of the old text it replaced and the bytes of the new text
+    /// it inserted there.
+    pub fn replaced(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        let (mut old, mut new) = (0, 0);
+        self.parts.iter().filter_map(move |&(del, ins, replaced)| {
+            let r = (old..old + del, new..new + ins);
+            old += del;
             new += ins;
             replaced.then_some(r)
         })

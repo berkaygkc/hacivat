@@ -276,6 +276,11 @@ fn inserted_ranges_name_each_edit_in_the_new_text() {
         vec![1..4, 8..8, 9..10]
     );
     assert_eq!(ChangeSet::identity(10).desc().inserted_ranges().count(), 0);
+    // ## m4b-demofix-6 fix round 2: and what each replaced in the old text.
+    assert_eq!(
+        d.replaced().collect::<Vec<_>>(),
+        vec![(1..2, 1..4), (6..9, 8..8), (10..10, 9..10)]
+    );
 }
 
 #[test]

@@ -1729,6 +1729,42 @@ moved the caret to the line's end.
   `caret_statement_is_the_statement_resolve_means` and
   `caret_statement_says_how_the_statement_ends`.
 
+**F13, round 2: no gap to carry across (m4b-demofix-6 fix round 2, controller ruling
+R-DF-11).** Round 1 made the carried band truthful, but the truth meant blinks in the PO's own
+line: at both quotes, on Enter inside a statement, in a statement's first word, after a deleted
+`;`. The gap itself is removed instead.
+
+- **Measured** (`hacivat-sql-editor/tests/fast_preview_cost.rs`, ignored, by hand; sql-lexer
+  and sql-split build at -O2 in every profile): per keystroke of the PO's line, the document
+  brought up by `SqlDocument::apply` (the incremental relex and resplit), its snapshot, the
+  execution split and `preview_of` at the caret. At the end of the text: p99 38 µs (1 KB),
+  33 µs (10 KB), 49 µs (30 KB), 121 µs (100 KB). In the middle, a quote turns the rest into a
+  string and the whole text is relexed and resplit, as a fresh build: p99 91 µs (1 KB),
+  0.46 ms (10 KB), 0.74 ms (16 KiB; max 1.4 ms), 1.27 ms (30 KB), 4.0 ms (100 KB); a fresh
+  build costs 53 µs, 0.42 ms, 0.71 ms, 1.35 ms, 4.3 ms.
+- **Cap: 16 KiB** (`FAST_PREVIEW_CAP`): p99 under 1 ms for every keystroke measured;
+  typical consoles are under 10 KB.
+- **Same-frame answer.** Under the cap, `SqlLanguageService` keeps a UI-thread copy of the
+  document (`fast`) and brings it up to every committed version in `change`, in the commit
+  path, with the commit's own edits (`ChangeDesc::replaced`), or builds it fresh (open, a new
+  SQL context, a gap). `exec_preview` answers from the worker's analysis of that version when
+  it has landed, else from the copy: the same code (`SqlDocument::apply` answers exactly as a
+  fresh document; `preview_with`), so the same answer as Run. `LanguageService::preview_now`
+  tells the band, which then asks in the commit itself (`preview::on_update`): every
+  keystroke's and every caret move's frame paints the answer for that very text, never a
+  carried band; no timer runs. A contained panic drops the copy (the worker path remains).
+- **Fallback.** Over the cap, before the context is set while connected, or while an IME
+  composition is open, the 50 ms ask and round 1's carry rules remain, with their blinks.
+- **Held by.** `the_band_is_the_truth_in_every_keystroke_s_frame` (the PO's line key by key
+  with the worker held back, both quotes, Enter inside the statement, typing in and deleting
+  in its first word, deleting the `;` and typing after it; in each frame the band equals
+  `preview_of` on that text, nothing carried, no timer),
+  `typing_the_demo_statement_keeps_the_band_in_every_frame` (no gap at the quotes any more),
+  `over_the_cap_the_band_falls_back_to_the_timer`, the editor's
+  `a_service_that_answers_at_once_is_asked_in_the_commit`, and hacivat-text's
+  `inserted_ranges_name_each_edit_in_the_new_text`. The round 1 property keeps the fallback
+  honest.
+
 **F15 (PO demo: the record row followed the user into later views).** The PO selected row 4,
 pressed Record, then switched to Transposed. Every later switch to Transposed or Text opened on
 row 4, even after the user had selected another row in the table.

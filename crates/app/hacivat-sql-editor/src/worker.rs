@@ -230,7 +230,7 @@ pub(crate) struct Faults {
 /// Runs `f`, containing a panic (review M1): the GPUI background executor catches none, and an
 /// unwinding lexer or splitter bug would take the app, and the console's unsaved text, down
 /// with it. `None` after a panic, which is counted (never logged with text).
-fn contained<R>(faults: &Faults, f: impl FnOnce() -> R) -> Option<R> {
+pub(crate) fn contained<R>(faults: &Faults, f: impl FnOnce() -> R) -> Option<R> {
     let out = catch_unwind(AssertUnwindSafe(|| {
         if faults.inject.swap(false, Ordering::Relaxed) {
             panic!("injected worker panic (test hook)");

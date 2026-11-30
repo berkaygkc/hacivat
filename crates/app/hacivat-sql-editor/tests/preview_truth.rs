@@ -27,19 +27,25 @@ use support::{DOC, Doc, caret, mysql, pg, selection};
 // ## m4b-demofix-6 (F13)
 use hacivat_ui_editor::preview::holds_at;
 
+// ## m4b-demofix-6 fix round 2 (R-DF-11): a document under the same-frame cap answers its
+// current version before the worker's analysis lands (from the UI-thread copy), the same
+// answer; another version still never.
 #[gpui::test]
 fn stale_snapshot_never_yields_a_preview(cx: &mut TestAppContext) {
     let mut d = Doc::open(cx, "SELECT 1;\nSELECT 2;", Some(pg()));
-    assert!(
-        d.preview(&caret(3), ExecAction::Execute1).is_none(),
-        "no analysis yet"
-    );
+    let early = d.preview(&caret(3), ExecAction::Execute1);
+    assert!(early.is_some(), "the same-frame copy, before any analysis");
     cx.run_until_parked();
-    assert!(d.preview(&caret(3), ExecAction::Execute1).is_some());
+    assert_eq!(
+        d.preview(&caret(3), ExecAction::Execute1),
+        early,
+        "the worker's analysis answers the same"
+    );
     d.edit(cx, 0..0, "\n");
+    let early = d.preview(&caret(3), ExecAction::Execute1);
     assert!(
-        d.preview(&caret(3), ExecAction::Execute1).is_none(),
-        "the analysis is one version behind"
+        early.is_some(),
+        "the copy is at the new version, the analysis behind"
     );
     let v = d.version();
     for wrong in [v.wrapping_sub(1), v + 1, 7] {
@@ -51,6 +57,11 @@ fn stale_snapshot_never_yields_a_preview(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     let p = d.preview(&caret(3), ExecAction::Execute1).expect("current");
+    assert_eq!(
+        Some(&p),
+        early.as_ref(),
+        "the same answer once the analysis lands"
+    );
     assert_eq!(p.state, PreviewState::AskPreselected);
     assert_eq!(d.texts(&p), ["SELECT 1"]);
 }
@@ -92,7 +103,9 @@ fn counting(d: &Doc) -> Rc<Cell<u32>> {
 }
 
 /// A new SQL context tells the editor at once (deferred, never re-entrant), and the answer
-/// drawn under the old context is gone: no preview until the new analysis lands.
+/// drawn under the old context is gone: ## m4b-demofix-6 fix round 2 (R-DF-11) the preview is
+/// the new context's at once (the same-frame copy is rebuilt under it), the one its analysis
+/// gives when it lands.
 #[gpui::test]
 fn a_context_change_notifies_and_no_old_answer_survives(cx: &mut TestAppContext) {
     let d = Doc::analysed(cx, "SELECT 1;", pg());
@@ -107,13 +120,22 @@ fn a_context_change_notifies_and_no_old_answer_survives(cx: &mut TestAppContext)
         assert_eq!(calls.get(), 0, "never notified inside the call");
     });
     assert_eq!(calls.get(), 1, "notified once the update ends");
-    assert!(d.preview(&caret(2), ExecAction::Execute1).is_none());
+    let early = d.preview(&caret(2), ExecAction::Execute1);
+    let mysql_doc = SqlDocument::new("SELECT 1;".to_owned(), ctx, flavor).snapshot();
+    assert_eq!(
+        early,
+        Some(preview_of(
+            &mysql_doc,
+            &caret(2),
+            ExecAction::Execute1,
+            true,
+            None
+        )),
+        "the new context's answer"
+    );
     cx.run_until_parked();
     assert_eq!(calls.get(), 2, "and again when the new analysis lands");
-    assert_eq!(
-        d.preview(&caret(2), ExecAction::Execute1).unwrap().state,
-        PreviewState::Units
-    );
+    assert_eq!(d.preview(&caret(2), ExecAction::Execute1), early);
     // The same context again changes nothing and tells nobody.
     cx.update(|cx| d.svc.set_sql_context(DOC, ctx, flavor, cx));
     cx.run_until_parked();
@@ -1172,11 +1194,10 @@ fn carried_through_an_edit(
 /// PO demo F13 through the real service and view: typing the demo's statement by hand (each
 /// space and the next word's first letter, the terminator, spaces after it), then moving the
 /// caret along the line, keeps the band in every frame once the first answer is in, whether a
-/// frame comes before the new text's analysis lands, after it, or after the 50 ms ask; only a
-/// quote's keystroke (it opens or closes the string) waits for its answer.
+/// frame comes before the new text's analysis lands, after it, or after the 50 ms ask.
 #[gpui::test]
 #[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
-fn typing_the_demo_statement_keeps_the_band_but_at_its_quotes(cx: &mut TestAppContext) {
+fn typing_the_demo_statement_keeps_the_band_in_every_frame(cx: &mut TestAppContext) {
     use gpui::{EntityInputHandler as _, VisualTestContext};
     use hacivat_sql_editor::SqlLanguageService;
     use hacivat_ui_editor::preview::{PREVIEW_DELAY, current};
@@ -1220,11 +1241,9 @@ fn typing_the_demo_statement_keeps_the_band_but_at_its_quotes(cx: &mut TestAppCo
                 _ => {}
             }
             let band = units(vcx);
-            // ## m4b-demofix-6 fix round 1 (I1): a quote typed opens or closes a string, which
-            // makes the statement uncertain or certain: the carried band cannot vouch for it,
-            // so it goes until the answer (truth wins).
-            let quote_gap = ch == '\'' && frame != "the 50 ms ask";
-            if started && !quote_gap {
+            // ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame answer leaves no gap, the
+            // quotes included.
+            if started {
                 assert!(band.is_some(), "{what}: no band at {frame}");
             }
             started |= band.is_some();
@@ -1297,4 +1316,199 @@ fn the_band_holds_after_the_terminator_and_before_the_line_break() {
         None,
     );
     assert_eq!(s.reach, None);
+}
+
+// ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame Run preview.
+
+/// An editor over `text` with the real SQL service (PostgreSQL, connected), its first analysis
+/// landed.
+fn real_editor<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (
+    gpui::Entity<hacivat_ui_editor::EditorView>,
+    &'a mut gpui::VisualTestContext,
+    Rc<hacivat_sql_editor::SqlLanguageService>,
+) {
+    use hacivat_ui_editor::{EditorConfig, EditorView};
+    let svc = hacivat_sql_editor::SqlLanguageService::new();
+    let (ctx, flavor) = pg();
+    cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
+    let service: Rc<dyn LanguageService> = svc.clone();
+    let text = text.to_string();
+    let (editor, vcx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            DOC,
+            &text,
+            EditorConfig::default(),
+            service,
+            Rc::new(|_: &gpui::App| "Console 1".into()),
+            window,
+            cx,
+        )
+    });
+    editor.update(vcx, |v, cx| v.set_doc_context(support::connected(), cx));
+    vcx.run_until_parked();
+    (editor, vcx, svc)
+}
+
+/// The band at the editor's text and caret, against Run's answer there: equal (the same
+/// style over the same units, nothing when Run runs nothing), while the worker's analysis of
+/// that version has not landed (the executor never ran since the edit).
+fn band_is_the_truth(
+    editor: &gpui::Entity<hacivat_ui_editor::EditorView>,
+    vcx: &mut gpui::VisualTestContext,
+    svc: &hacivat_sql_editor::SqlLanguageService,
+    what: &str,
+) {
+    use hacivat_ui_editor::preview::{BandStyle, current};
+    let (band, snap) = editor.read_with(vcx, |v, _| (current(v), v.snapshot()));
+    assert!(
+        svc.doc_snapshot(DOC, snap.version).is_none(),
+        "{what}: the worker's analysis is held back"
+    );
+    let text = snap.buffer.to_string_with_bom();
+    let doc = SqlDocument::new(
+        text.clone(),
+        DialectCtx::new(DialectId::Postgres, None),
+        ClientFlavor::Psql,
+    )
+    .snapshot();
+    let caret = snap.selection.main().head;
+    let run = preview_of(
+        &doc,
+        &ExecAt::Carets(smallvec![caret]),
+        ExecAction::Execute1,
+        true,
+        None,
+    );
+    let style = match run.state {
+        PreviewState::Units | PreviewState::AskPreselected => Some(BandStyle::Run),
+        PreviewState::Uncertain => Some(BandStyle::Uncertain),
+        PreviewState::NoConnection => Some(BandStyle::Offline),
+        PreviewState::Nothing => None,
+    };
+    let units: Vec<_> = run
+        .ranges
+        .iter()
+        .filter(|r| !r.is_empty())
+        .cloned()
+        .collect();
+    let want = style.map(|s| (s, units));
+    assert_eq!(
+        band.map(|p| (p.style, p.units.to_vec())),
+        want,
+        "{what}: {text:?} at {caret}"
+    );
+}
+
+/// PO demo F13, round 2 (R-DF-11): the PO's line typed key by key with the analysis worker
+/// held back (the executor never runs) shows Run's answer in every keystroke's frame, both
+/// quotes included; so do Enter inside a statement, typing in its first word, deleting its
+/// `;`, and caret moves. Nothing is carried: the band is the answer for that very text.
+#[gpui::test]
+fn the_band_is_the_truth_in_every_keystroke_s_frame(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (editor, vcx, svc) = real_editor(cx, "select 0;\n\n");
+    assert!(svc.preview_now(DOC), "under the cap");
+    editor.update(vcx, |v, cx| v.select_range(11..11, cx));
+    let ty = |vcx: &mut gpui::VisualTestContext, s: &str| {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, s, window, cx);
+        });
+    };
+    let line = "select ad, nufus from sehir where ad like 'İ%';  ";
+    for (i, ch) in line.char_indices() {
+        ty(vcx, &ch.to_string());
+        band_is_the_truth(
+            &editor,
+            vcx,
+            &svc,
+            &format!("{:?}", &line[..i + ch.len_utf8()]),
+        );
+        assert!(
+            !editor.read_with(vcx, |v, _| {
+                let b = hacivat_ui_editor::preview::state(v);
+                b.is_pending() || b.carried
+            }),
+            "answered in the commit: no timer, nothing carried"
+        );
+    }
+    // Enter inside the statement, then the line goes on.
+    editor.update(vcx, |v, cx| v.select_range(27..27, cx));
+    band_is_the_truth(&editor, vcx, &svc, "a caret move");
+    for s in ["\n", " ", "x"] {
+        ty(vcx, s);
+        band_is_the_truth(&editor, vcx, &svc, &format!("{s:?} inside"));
+    }
+    // Typing in the first word, and before it.
+    editor.update(vcx, |v, cx| v.select_range(13..13, cx));
+    for s in ["x", "\u{8}"] {
+        if s == "\u{8}" {
+            editor.update(vcx, |v, cx| v.select_range(13..14, cx));
+            ty(vcx, "");
+        } else {
+            ty(vcx, s);
+        }
+        band_is_the_truth(&editor, vcx, &svc, &format!("{s:?} in the first word"));
+    }
+    // Deleting the `;`, typing after the statement, typing it again.
+    let semi = editor.read_with(vcx, |v, _| {
+        v.snapshot().buffer.to_string_with_bom().rfind(';').unwrap()
+    });
+    editor.update(vcx, |v, cx| v.select_range(semi..semi + 1, cx));
+    ty(vcx, "");
+    band_is_the_truth(&editor, vcx, &svc, "the `;` deleted");
+    for s in [" ", "or", " ", "x", ";", " ", "s"] {
+        ty(vcx, s);
+        band_is_the_truth(&editor, vcx, &svc, &format!("{s:?} after it"));
+    }
+    // The worker lands later with the same answer.
+    vcx.run_until_parked();
+    band_is_the_truth_after_landing(&editor, vcx);
+}
+
+/// Once the worker's analysis lands, the band is still the answer it was.
+fn band_is_the_truth_after_landing(
+    editor: &gpui::Entity<hacivat_ui_editor::EditorView>,
+    vcx: &mut gpui::VisualTestContext,
+) {
+    use hacivat_ui_editor::preview::current;
+    let before = editor.read_with(vcx, |v, _| current(v));
+    vcx.executor()
+        .advance_clock(hacivat_ui_editor::preview::PREVIEW_DELAY);
+    vcx.run_until_parked();
+    assert_eq!(editor.read_with(vcx, |v, _| current(v)), before);
+}
+
+/// Over the cap the service does not answer in the commit: the band asks after its timer, and
+/// the carried band (round 1's rules) bridges the gap.
+#[gpui::test]
+fn over_the_cap_the_band_falls_back_to_the_timer(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let big = "SELECT 1;\n".repeat(hacivat_sql_editor::FAST_PREVIEW_CAP / 10 + 1);
+    let (editor, vcx, svc) = real_editor(cx, &big);
+    assert!(!svc.preview_now(DOC), "over the cap");
+    let end = big.len();
+    editor.update(vcx, |v, cx| v.select_range(end - 2..end - 2, cx));
+    vcx.executor()
+        .advance_clock(hacivat_ui_editor::preview::PREVIEW_DELAY);
+    vcx.run_until_parked();
+    assert!(
+        editor
+            .read_with(vcx, |v, _| hacivat_ui_editor::preview::current(v))
+            .is_some()
+    );
+    editor.update_in(vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "0", window, cx);
+    });
+    assert!(editor.read_with(vcx, |v, _| {
+        let b = hacivat_ui_editor::preview::state(v);
+        b.is_pending() && b.carried
+    }));
+    assert!(
+        editor
+            .read_with(vcx, |v, _| hacivat_ui_editor::preview::current(v))
+            .is_some()
+    );
 }
