@@ -330,8 +330,41 @@ fn second_console_opens_its_own_session_and_waits_when_the_budget_is_full(cx: &m
 /// `\u{2068}pg17\u{2069} (\u{2068}2\u{2069})`.
 #[gpui::test]
 fn the_history_target_names_a_second_console_without_escaped_marks(cx: &mut TestAppContext) {
-    let vcx = shell_with_profile(cx, "pg17", Some(EnvTag::Dev), 2);
-    connect_and_wait(vcx, "pg17");
+    history_target_over_a_second_console(
+        cx,
+        "pg17",
+        [
+            ("en", "Goes into the console pg17 (2);"),
+            ("tr", "pg17 (2) konsoluna eklenir;"),
+        ],
+    );
+}
+
+// ## m4b-demofix-7 fix round 1 (M9)
+/// A connection name holding a bidi override is still shown escaped (`visible`, user data) in
+/// a second console's title, while the title's own isolation marks are not: the name is made
+/// visible before the title is localized (`Facts::visible_title`).
+#[gpui::test]
+fn the_history_target_escapes_a_bidi_name_but_not_the_titles_marks(cx: &mut TestAppContext) {
+    history_target_over_a_second_console(
+        cx,
+        "pg\u{202E}17",
+        [
+            ("en", "Goes into the console pg\\u{202E}17 (2);"),
+            ("tr", "pg\\u{202E}17 (2) konsoluna eklenir;"),
+        ],
+    );
+}
+
+/// Opens the history dialog over the second console of profile `name` and checks its
+/// destination line in each language: it holds `words` and no escaped isolation mark.
+fn history_target_over_a_second_console(
+    cx: &mut TestAppContext,
+    name: &str,
+    expected: [(&str, &str); 2],
+) {
+    let vcx = shell_with_profile(cx, name, Some(EnvTag::Dev), 2);
+    connect_and_wait(vcx, name);
     let first = wait_active_console(vcx);
     activate(vcx);
     vcx.simulate_keystrokes(&primary("t"));
@@ -345,7 +378,7 @@ fn the_history_target_names_a_second_console_without_escaped_marks(cx: &mut Test
         .cx
         .read(hacivat_app::history::store)
         .expect("the history store");
-    let profile = profile_id(vcx, "pg17");
+    let profile = profile_id(vcx, name);
     let record = hacivat_exec::HistoryRecord {
         ts_start_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -396,13 +429,11 @@ fn the_history_target_names_a_second_console_without_escaped_marks(cx: &mut Test
                 .is_some_and(|s| s.statements.iter().any(|q| q == "SELECT 1;"))
         })
     });
-    for (lang, words) in [
-        ("en", "Goes into the console pg17 (2);"),
-        ("tr", "pg17 (2) konsoluna eklenir;"),
-    ] {
+    for (lang, words) in expected {
         switch_to(vcx, lang);
         let line = text_of(vcx, "history-target").expect("the destination line");
-        assert!(!line.contains("\\u{"), "{lang}: {line:?}");
+        assert!(!line.contains("\\u{2068}"), "{lang}: {line:?}");
+        assert!(!line.contains("\\u{2069}"), "{lang}: {line:?}");
         assert!(line.contains(words), "{lang}: {line:?}");
         assert_no_escaped_isolates(vcx);
     }

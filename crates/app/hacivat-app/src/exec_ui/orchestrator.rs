@@ -2038,8 +2038,13 @@ fn pipeline(job: Job, cx: &mut App) -> hacivat_ui_core::gpui_surface::Task<()> {
     }
     // "Don't ask again" ran a unit that would have asked: the log says so (T15 carry).
     cx.update(|cx: &mut App| {
-        let title = crate::exec_ui::confirm::console_facts(cx, console)
-            .map_or_else(|| Arc::from(job.profile.name.as_str()), |f| f.title);
+        // ## m4b-demofix-7 fix round 1 (M11): the connection's name made visible before the
+        // title is localized (the log draws its arguments as they are).
+        let max = crate::exec_ui::confirm::NAME_MAX_CHARS;
+        let title: Arc<str> = crate::exec_ui::confirm::console_facts(cx, console).map_or_else(
+            || Arc::from(crate::connections::prompt_kit::visible(&job.profile.name, max)),
+            |f| Arc::from(f.visible_title(cx, max)),
+        );
         let prep = cx.default_global::<RunPrep>();
         let lines: Vec<std::ops::Range<usize>> = plan
             .items
