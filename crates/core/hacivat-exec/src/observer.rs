@@ -406,6 +406,7 @@ impl ExecObserver {
             started: None,
             units: entries,
             summary: None,
+            failed_tx: None,
         });
         let (results, results_rx) = watch::channel::<Arc<[ResultTab]>>(Arc::from(Vec::new()));
         let (done_tx, done) = oneshot::channel();
@@ -1163,6 +1164,8 @@ impl RunObserver for ExecObserver {
                     session: self.session.id(),
                     serial,
                 });
+                // m4b-demofix-10 fix round 2 (m5): the run's own record of it.
+                self.update(true, |s| s.failed_tx = failed_tx);
                 self.on_unit_ended(*unit, outcome, *exec_ms, *fetch_ms, failed_tx);
             }
             RunEvent::RunEnded(summary) => {

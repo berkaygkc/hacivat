@@ -102,6 +102,10 @@ pub struct RunStatus {
     pub units: Arc<[UnitStatusEntry]>,
     /// Set once the run ended (or never started); later changes are the cursor's.
     pub summary: Option<RunSummary>,
+    // ## m4b-demofix-10 fix round 2 (m5)
+    /// The user's failed transaction the run's last ended unit left (`RunEvent::UnitEnded`'s
+    /// own, never a later snapshot): what a toast about it binds its Roll back to.
+    pub failed_tx: Option<hacivat_session::session::TxKey>,
 }
 
 /// The title of an error of `kind` (an `exec-*` Fluent ID), for the gutter tooltip and the log

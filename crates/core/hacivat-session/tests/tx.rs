@@ -473,3 +473,121 @@ async fn a_units_end_names_the_failed_transaction_it_ended_in() {
     run_spec(&h, spec_of(&o, &["SELECT 3"])).await.unwrap();
     assert_eq!(failed_txs(&o), vec![None]);
 }
+
+// ---- m4b-demofix-10 fix round 2 (R1, R2): rolled back or not; comments around the keywords ---
+
+/// R1: only a transaction that ended while failed is known rolled back. Failed, recovered by
+/// `ROLLBACK TO SAVEPOINT`, then committed (or chained by `COMMIT AND CHAIN`) is not; failed
+/// then ended (`ROLLBACK`, `ROLLBACK AND CHAIN`) is.
+#[tokio::test]
+async fn only_a_transaction_that_ended_failed_is_known_rolled_back() {
+    let (h, _) = session(fake_pg().tracks_transactions().exec(vec![
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+    ]))
+    .await;
+    let rolled_back =
+        |h: &hacivat_session::session::SessionHandle, serial| snap(h).tx.ended_while_failed(serial);
+    // Failed, recovered, committed.
+    run(&h, "BEGIN").await.unwrap();
+    run(&h, "SAVEPOINT s").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let a = serial_of(&h);
+    run(&h, "ROLLBACK TO SAVEPOINT s").await.unwrap();
+    run(&h, "COMMIT").await.unwrap();
+    assert!(serial_of(&h) > a);
+    assert!(!rolled_back(&h, a), "committed after its recovery");
+    // Failed, recovered, chained by COMMIT AND CHAIN.
+    run(&h, "BEGIN").await.unwrap();
+    run(&h, "SAVEPOINT s").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let b = serial_of(&h);
+    run(&h, "ROLLBACK TO SAVEPOINT s").await.unwrap();
+    run(&h, "COMMIT AND CHAIN").await.unwrap();
+    assert!(serial_of(&h) > b);
+    assert!(!rolled_back(&h, b));
+    // Failed, then ROLLBACK AND CHAIN: rolled back.
+    let _ = run(&h, "SELECT 1/0").await;
+    let c = serial_of(&h);
+    run(&h, "ROLLBACK AND CHAIN").await.unwrap();
+    assert!(rolled_back(&h, c));
+    // Failed, then ROLLBACK: rolled back.
+    let _ = run(&h, "SELECT 1/0").await;
+    let d = serial_of(&h);
+    run(&h, "ROLLBACK").await.unwrap();
+    assert!(rolled_back(&h, d));
+    assert!(!rolled_back(&h, a) && !rolled_back(&h, b));
+}
+
+/// R2: comments before and between the keywords never change what a statement does to the
+/// transaction: a commented savepoint rollback keeps it, a commented chain ends it, in any
+/// case; the fake server reads them the same way.
+#[tokio::test]
+async fn comments_around_the_keywords_never_change_the_transaction() {
+    let (h, _) = session(fake_pg().tracks_transactions()).await;
+    run(&h, "BEGIN").await.unwrap();
+    run(&h, "SAVEPOINT s").await.unwrap();
+    let a = serial_of(&h);
+    for sql in [
+        "-- undo\nROLLBACK TO SAVEPOINT s",
+        "ROLLBACK/*x*/TO s",
+        "rollback /* a /* nested */ comment */ to savepoint s",
+        "  /* lead */ rollback work -- the rest\n to s",
+    ] {
+        run(&h, sql).await.unwrap();
+        assert_eq!(
+            (snap(&h).tx.status, serial_of(&h)),
+            (TxStatus::InTx, a),
+            "{sql:?} is a savepoint's"
+        );
+    }
+    for sql in [
+        "-- back to start\nROLLBACK AND CHAIN",
+        "ROLLBACK -- c\nAND CHAIN",
+        "commit /* to */ and chain",
+    ] {
+        let before = serial_of(&h);
+        run(&h, sql).await.unwrap();
+        assert_eq!(snap(&h).tx.status, TxStatus::InTx, "{sql:?} chains");
+        assert!(serial_of(&h) > before, "{sql:?} ends a transaction");
+    }
+    run(&h, "/* done */ COMMIT").await.unwrap();
+    assert_eq!(snap(&h).tx.status, TxStatus::Idle);
+}
+
+/// Fix round 2 (R3): the run path's hook. A `ROLLBACK AND CHAIN` unit in a failed transaction
+/// leaves a new, open transaction under a new serial, and the failed one is known rolled back.
+#[tokio::test]
+async fn a_run_units_rollback_and_chain_starts_a_new_transaction() {
+    use common::runs::{Recorder, run_spec, spec_of};
+    // The fake's typed path follows no statement: the server's answer is scripted (the chain
+    // leaves a transaction open).
+    let chain = hacivat_driver::fake::FakeQuery {
+        prefix: "ROLLBACK AND CHAIN",
+        tx_after: Some(TxStatus::InTx),
+        ..Default::default()
+    };
+    let (h, _) = session(
+        fake_pg()
+            .tracks_transactions()
+            .exec(vec![tx_err("SELECT 1/0", "22012", TxStatus::Failed)])
+            .queries(vec![chain]),
+    )
+    .await;
+    run(&h, "BEGIN").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let a = serial_of(&h);
+    let o = Recorder::new();
+    run_spec(&h, spec_of(&o, &["ROLLBACK AND CHAIN"]))
+        .await
+        .expect("the chain runs in a failed transaction");
+    assert_eq!(snap(&h).tx.status, TxStatus::InTx);
+    assert!(serial_of(&h) > a, "a new transaction");
+    assert!(
+        snap(&h).tx.ended_while_failed(a),
+        "the failed one was rolled back"
+    );
+    assert_eq!(failed_txs(&o), vec![None], "nothing is failed after it");
+}

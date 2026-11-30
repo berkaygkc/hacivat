@@ -349,59 +349,42 @@ fn default_typed_caps(kind: DbmsKind) -> TypedCaps {
 /// The transaction status `sql` leaves behind when connections track transactions: each
 /// `;`-separated statement's leading keywords, in order (Hacivat's control text has no quoted
 /// `;`).
-fn tracked_tx(mut tx: TxStatus, sql: &str) -> TxStatus {
+fn tracked_tx(mut tx: TxStatus, sql: &str, nested: bool) -> TxStatus {
+    use crate::keywords::{chains_words, ends_transaction_words, leading_words};
     for statement in sql.split(';') {
-        let mut words = statement
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .filter(|w| !w.is_empty());
-        let first = words.next().unwrap_or_default();
-        let is = |w: &str, k: &str| w.eq_ignore_ascii_case(k);
-        // ## m4b-demofix-10 fix round 1: `COMMIT AND CHAIN` / `ROLLBACK AND CHAIN` end the
-        // transaction and open the next one at once (never `AND NO CHAIN`).
-        let rest: Vec<&str> = statement
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .filter(|w| !w.is_empty())
-            .collect();
-        let chain = rest
-            .windows(2)
-            .any(|w| is(w[0], "AND") && is(w[1], "CHAIN"));
-        // `WORK` and `TRANSACTION` are noise words (`ROLLBACK WORK TO s` is a savepoint's).
-        let to = rest
-            .iter()
-            .skip(1)
-            .find(|w| !is(w, "WORK") && !is(w, "TRANSACTION"))
-            .is_some_and(|w| is(w, "TO"));
-        let ends = is(first, "COMMIT")
-            || is(first, "END")
-            || ((is(first, "ROLLBACK") || is(first, "ABORT")) && !to);
-        if chain && ends && tx != TxStatus::Idle {
-            tx = TxStatus::InTx;
-            continue;
-        }
-        tx = if is(first, "BEGIN") || is(first, "START") {
+        // ## m4b-demofix-10 fix round 2 (R2): the session's own reading of the keywords
+        // (comments skipped, `WORK`/`TRANSACTION` noise, `AND CHAIN`).
+        let words = leading_words(statement, 6, nested);
+        let first = words.first().map_or("", String::as_str);
+        let ends = ends_transaction_words(&words);
+        tx = if ends && chains_words(&words) && tx != TxStatus::Idle {
+            // `COMMIT AND CHAIN` / `ROLLBACK AND CHAIN` open the next one at once.
+            TxStatus::InTx
+        } else if ends {
+            TxStatus::Idle
+        } else if matches!(first, "BEGIN" | "START") {
             if tx == TxStatus::Idle {
                 TxStatus::InTx
             } else {
                 tx
             }
-        } else if is(first, "COMMIT") || is(first, "END") {
-            TxStatus::Idle
-        } else if is(first, "ROLLBACK") || is(first, "ABORT") {
-            if to {
-                // `ROLLBACK TO SAVEPOINT` keeps the transaction and recovers a failed one.
-                if tx == TxStatus::Idle {
-                    tx
-                } else {
-                    TxStatus::InTx
-                }
+        } else if matches!(first, "ROLLBACK" | "ABORT") {
+            // `ROLLBACK TO SAVEPOINT` keeps the transaction and recovers a failed one.
+            if tx == TxStatus::Idle {
+                tx
             } else {
-                TxStatus::Idle
+                TxStatus::InTx
             }
         } else {
             tx
         };
     }
     tx
+}
+
+/// Whether `kind`'s block comments nest (all but MySQL's family).
+fn nests_comments(kind: DbmsKind) -> bool {
+    !matches!(kind, DbmsKind::MySql | DbmsKind::MariaDb | DbmsKind::TiDb)
 }
 
 /// An open typed query of a [`FakeConn`].
@@ -1242,7 +1225,7 @@ impl FakeConn {
         let Some(entry) = entry else {
             // ## m3a-t01b-seams
             if self.tracks_tx {
-                self.tx = tracked_tx(self.tx, sql);
+                self.tx = tracked_tx(self.tx, sql, nests_comments(self.kind));
             }
             return Ok(ExecSummary {
                 tx: self.tx,
@@ -1255,7 +1238,7 @@ impl FakeConn {
             if entry.result.is_err() && pg_wire(self.kind) && self.tx == TxStatus::InTx {
                 TxStatus::Failed
             } else {
-                tracked_tx(self.tx, sql)
+                tracked_tx(self.tx, sql, nests_comments(self.kind))
             }
         });
         let entry = FakeExec {

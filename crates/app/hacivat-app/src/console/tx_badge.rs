@@ -27,7 +27,7 @@
 //!   not run (`exec-startup-script-skipped-read-only`); the session itself only logs it.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -35,7 +35,8 @@ use hacivat_driver::TxStatus;
 use hacivat_l10n::{ArgValue, Count, NoArgs, Text, ids};
 use hacivat_proto::DbmsKind;
 use hacivat_session::session::{
-    IsolationLevel, SessionHandle, SessionId, SessionSnapshot, SessionState, TxKey, TxMode, TxOwner,
+    IsolationLevel, SessionHandle, SessionId, SessionSnapshot, SessionState, TxKey, TxMode,
+    TxOwner, TxState,
 };
 use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
@@ -70,6 +71,10 @@ pub struct TxView {
     pub read_only: bool,
     /// The session runs a request of the user's (or cancels one).
     pub busy: bool,
+    // ## m4b-demofix-10 fix round 2 (m4)
+    /// The session runs any request, Hacivat's own included, or cancels one: a Roll back of a
+    /// failed transaction waits for it (`exec_ui::tx::rollback_waits`).
+    pub busy_any: bool,
     /// The session closed or broke: it shows no transaction.
     pub ended: bool,
     /// The user's open (or failed) transaction.
@@ -103,7 +108,12 @@ impl TxView {
                 }),
                 TxStatus::Idle => None,
             });
+        let busy_any = matches!(
+            snap.state,
+            SessionState::Busy { .. } | SessionState::Cancelling { .. }
+        );
         TxView {
+            busy_any,
             mode: snap.tx.mode,
             isolation: snap.tx.isolation,
             read_only: snap.read_only,
@@ -128,6 +138,10 @@ struct Watched {
     // ## m4b-demofix-10 fix round 1 (I1, I2)
     /// The session's transaction serial (`TxState::serial`), as last seen.
     serial: u64,
+    // ## m4b-demofix-10 fix round 2 (R1)
+    /// The serials the session reported ended while failed (rolled back), newest last; the
+    /// session keeps a few, the mirror gathers them (at most [`ENDED_KEPT`]).
+    ended_failed: VecDeque<u64>,
     _task: Task<()>,
 }
 
@@ -265,6 +279,7 @@ fn watch_sessions(cx: &mut App) {
                 since: snap.tx.since,
                 holds_default,
                 serial: snap.tx.serial,
+                ended_failed: gather_ended(VecDeque::new(), &snap.tx),
                 _task: task,
             },
         );
@@ -414,6 +429,7 @@ fn note(cx: &mut App, id: ConsoleId, snap: &SessionSnapshot) {
     // lines and toasts bound to the one before.
     let renumbered = snap.tx.serial != w.serial;
     w.serial = snap.tx.serial;
+    w.ended_failed = gather_ended(std::mem::take(&mut w.ended_failed), &snap.tx);
     w.since = snap.tx.since;
     if w.view == view && !swapped && !renumbered {
         return;
@@ -477,6 +493,22 @@ pub fn failed_key(console: ConsoleId, cx: &App) -> Option<TxKey> {
     })
 }
 
+/// How many ended-while-failed serials the mirror keeps per console.
+const ENDED_KEPT: usize = 64;
+
+/// `kept` with the ended-while-failed serials of `tx` it lacks added (oldest dropped first).
+fn gather_ended(mut kept: VecDeque<u64>, tx: &TxState) -> VecDeque<u64> {
+    for serial in tx.ended_failed.iter().rev().copied().filter(|s| *s != 0) {
+        if !kept.contains(&serial) {
+            kept.push_back(serial);
+        }
+    }
+    while kept.len() > ENDED_KEPT {
+        kept.pop_front();
+    }
+    kept
+}
+
 /// What the Roll back of a log line written in the user's failed transaction offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineRollback {
@@ -485,10 +517,12 @@ pub enum LineRollback {
     /// The line's transaction is the console's failed one, but Roll back waits (the session
     /// runs a request or cancels one, the console's run is in flight, or a question is open).
     Waits,
-    /// The line's transaction is known to have ended (a later serial on its session): spent.
+    /// The line's transaction is known to have been rolled back (it ended while failed):
+    /// spent, "Rolled back".
     Ended,
     /// Nothing to offer: the transaction is the console's but no longer failed (a `ROLLBACK
-    /// TO SAVEPOINT` recovered it), the mirror has not caught up with it yet, or the console
+    /// TO SAVEPOINT` recovered it), it ended without being known rolled back (recovered, then
+    /// committed: fix round 2, R1), the mirror has not caught up with it yet, or the console
     /// now shows another session.
     Hidden,
 }
@@ -507,13 +541,18 @@ pub fn line_rollback(console: ConsoleId, tx: TxKey, cx: &App) -> LineRollback {
         return LineRollback::Hidden;
     }
     if tx.serial < w.serial {
-        return LineRollback::Ended;
+        // ## m4b-demofix-10 fix round 2 (R1): "Rolled back" only when it ended while failed.
+        return if w.ended_failed.contains(&tx.serial) {
+            LineRollback::Ended
+        } else {
+            LineRollback::Hidden
+        };
     }
     match w.view.user {
         Some(u) if u.failed => {
             // The paint path reads the mirror, never the session: a press checks the
             // session's own state too (`exec_ui::tx::rollback_waits`).
-            if answer_waits(console, cx) || crate::exec_ui::run_in_flight(console, cx) {
+            if failed_rollback_waits(console, cx) {
                 LineRollback::Waits
             } else {
                 LineRollback::Live(tx)
@@ -523,18 +562,33 @@ pub fn line_rollback(console: ConsoleId, tx: TxKey, cx: &App) -> LineRollback {
     }
 }
 
+// ## m4b-demofix-10 fix round 2 (m4)
+/// Whether a Roll back of console `console`'s failed transaction waits, as the paint path
+/// sees it (the mirror): the badge's rule, and also any request or cancel on the session and
+/// the console's run in flight. The disabled look matches what a press would refuse.
+fn failed_rollback_waits(console: ConsoleId, cx: &App) -> bool {
+    answer_waits(console, cx)
+        || view(console, cx).is_some_and(|v| v.busy_any)
+        || crate::exec_ui::run_in_flight(console, cx)
+}
+
 /// Roll back (`commit` false) on the badge: a failed transaction is rolled back by its key
 /// (`exec_ui::tx::roll_back_failed`, fix round 1, I3), an open one as before.
-fn badge_end(console: ConsoleId, commit: bool, cx: &mut App) {
+/// Answers whether it was sent (fix round 2, m4: a refused keyed rollback was not).
+fn badge_end(console: ConsoleId, commit: bool, cx: &mut App) -> bool {
     if commit {
         crate::exec_ui::tx::end_tx(console, true, cx).detach();
-        return;
+        return true;
     }
     match failed_key(console, cx) {
         Some(key) => {
-            crate::exec_ui::tx::roll_back_failed(console, key, cx);
+            crate::exec_ui::tx::roll_back_failed(console, key, cx)
+                == crate::exec_ui::tx::RollbackPress::Sent
         }
-        None => crate::exec_ui::tx::end_tx(console, false, cx).detach(),
+        None => {
+            crate::exec_ui::tx::end_tx(console, false, cx).detach();
+            true
+        }
     }
 }
 
@@ -676,7 +730,9 @@ pub fn render_narrow(console: ConsoleId, cx: &App) -> Option<AnyElement> {
     if !user.failed {
         buttons = buttons.child(end_button_narrow(console, true, waits, cx));
     }
-    buttons = buttons.child(end_button_narrow(console, false, waits, cx));
+    // m4b-demofix-10 fix round 2 (m4): a failed transaction's Roll back waits as a press would.
+    let rollback_waits = waits || (user.failed && failed_rollback_waits(console, cx));
+    buttons = buttons.child(end_button_narrow(console, false, rollback_waits, cx));
     Some(
         div()
             .id("tx-badge")
@@ -793,7 +849,9 @@ fn badge(console: ConsoleId, compact: bool, cx: &App) -> Option<AnyElement> {
     if !user.failed {
         row = row.child(end_button(console, true, compact, waits, cx));
     }
-    row = row.child(end_button(console, false, compact, waits, cx));
+    // m4b-demofix-10 fix round 2 (m4): a failed transaction's Roll back waits as a press would.
+    let rollback_waits = waits || (user.failed && failed_rollback_waits(console, cx));
+    row = row.child(end_button(console, false, compact, rollback_waits, cx));
     Some(row.into_any_element())
 }
 
@@ -857,8 +915,7 @@ pub fn press(console: ConsoleId, commit: bool, cx: &mut App) -> bool {
     if answer_waits(console, cx) || (commit && user.failed) {
         return false;
     }
-    badge_end(console, commit, cx);
-    true
+    badge_end(console, commit, cx)
 }
 
 /// The text's id the badge shows (`tx-badge-text` or `tx-badge-failed`), for the shots' trust

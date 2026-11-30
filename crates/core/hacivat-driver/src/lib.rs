@@ -15,6 +15,8 @@ pub mod driver;
 pub mod errors;
 #[cfg(feature = "fake")]
 pub mod fake;
+// ## m4b-demofix-10 fix round 2 (R2)
+pub mod keywords;
 pub mod registry;
 pub mod sanitize;
 pub mod server;

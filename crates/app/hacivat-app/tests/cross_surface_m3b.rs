@@ -1784,6 +1784,21 @@ fn a_recovered_transaction_leaves_its_lines_plain(cx: &mut TestAppContext) {
     assert_eq!(c.line_rollback(tx), LineRollback::Hidden);
     assert_eq!(c.rollback_label(seq), None);
     assert_eq!(c.press_line(tx), None);
+    // Fix round 2 (R1): it then commits. It ended, but it was not rolled back: the line never
+    // says "Rolled back".
+    assert!(c.exec("COMMIT"), "the commit");
+    wait_until(c.vcx, "the badge to go", |vcx| {
+        vcx.cx.read(|cx| tx_badge::user_tx(c.id, cx)).is_none()
+    });
+    assert!(c.serial() > tx.serial);
+    assert_eq!(c.line_rollback(tx), LineRollback::Hidden);
+    assert_eq!(c.rollback_label(seq), None);
+    let buttons = declared_buttons(c.vcx);
+    assert!(
+        !buttons.iter().any(|(name, _)| name.contains("rolled back")),
+        "{buttons:?}"
+    );
+    assert_eq!(c.rollbacks_sent(), 1, "only the savepoint's");
     c.end(cx);
 }
 

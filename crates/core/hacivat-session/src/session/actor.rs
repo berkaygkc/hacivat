@@ -658,22 +658,33 @@ impl Core {
 
     /// Runs one trusted control statement.
     pub(crate) async fn control(&mut self, sql: &str) -> Result<(), ExecError> {
+        let failed_before = self.tx.status == TxStatus::Failed;
         let ran = self.conn()?.batch(sql).await;
         // The error first: a lost connection's status is never read (C2).
         let ran = ran.map_err(|e| self.raw_error(&e, true));
         self.observe(false);
         // ## m4b-demofix-10 fix round 1 (I1)
-        self.note_end_statement(sql, ran.is_ok());
+        self.note_end_statement(sql, ran.is_ok(), failed_before);
         ran
     }
 
     // ## m4b-demofix-10 fix round 1 (I1)
     /// After `sql` ran (`ok`) and its status was observed: an end of transaction completed, so
-    /// whatever it left open (`AND CHAIN`) is a new transaction.
-    pub(crate) fn note_end_statement(&mut self, sql: &str, ok: bool) {
-        if ok && self.broken.is_none() && ends_transaction(sql) {
-            self.tx.ended_by_statement();
+    /// whatever it left open (`AND CHAIN`) is a new transaction. `failed_before`: the
+    /// transaction was failed before `sql` (its end rolled it back, fix round 2, R1).
+    pub(crate) fn note_end_statement(&mut self, sql: &str, ok: bool, failed_before: bool) {
+        if ok && self.broken.is_none() && ends_transaction(sql, self.kind) {
+            self.tx.ended_by_statement(failed_before);
         }
+    }
+
+    // ## m4b-demofix-10 fix round 1 (I3)
+    /// Whether `TxCommand::RollbackFailed { serial }` names the session's transaction now: the
+    /// user's, failed, under that serial.
+    pub(crate) fn failed_rollback_applies(&self, serial: u64) -> bool {
+        self.tx.serial == serial
+            && self.tx.status == TxStatus::Failed
+            && self.tx.owner == TxOwner::User
     }
 
     // ## m3b-t24-exec-ui (named exception: the T24 I1 ruling)
@@ -727,6 +738,13 @@ impl Core {
         let mut watch = self.watch(Some(self.stop.clone()));
         let w = &mut watch;
         let mut released = Ok(());
+        // ## m4b-demofix-10 fix round 2 (m2): a keyed rollback of a transaction that is no
+        // longer the failed one is refused before it releases the cursor.
+        if let Request::Tx(TxCommand::RollbackFailed { serial }) = &request
+            && !self.failed_rollback_applies(*serial)
+        {
+            return Err(tx_error(TxError::AlreadyEnded));
+        }
         if self.cursor.is_some() && !is_cursor_request(&request) {
             released = self.release_cursor(self.release_reason(&request), w).await;
             if released.is_ok() && self.stop.is_requested() {
@@ -793,10 +811,15 @@ impl Core {
     fn release_reason(&self, request: &Request) -> CloseReason {
         let ends_tx = match request {
             Request::Tx(TxCommand::Commit | TxCommand::Rollback) => true,
-            Request::Exec { sql, .. } => ends_transaction(sql),
-            Request::Run(RunSpec { units, .. }) => {
-                units.first().is_some_and(|u| ends_transaction(&u.sql))
+            // ## m4b-demofix-10 fix round 2 (m2): only when it will run (it is refused, and
+            // releases nothing, otherwise: `handle_request`).
+            Request::Tx(TxCommand::RollbackFailed { serial }) => {
+                self.failed_rollback_applies(*serial)
             }
+            Request::Exec { sql, .. } => ends_transaction(sql, self.kind),
+            Request::Run(RunSpec { units, .. }) => units
+                .first()
+                .is_some_and(|u| ends_transaction(&u.sql, self.kind)),
             _ => false,
         };
         let in_user_tx = self
@@ -818,6 +841,8 @@ impl Core {
             return Err(tx_error(TxError::FailedNeedsRollback));
         }
         let control = TX_CONTROL.contains(&keyword.as_str());
+        // ## m4b-demofix-10 fix round 2 (R1)
+        let failed_before = self.tx.status == TxStatus::Failed;
         // ## m3a-f1-followups (named exception, follow-up F1-c; ADR 0004 `m3a-f1`): Hacivat's
         // own SQL-context probe, by its exact constant text and internal origin, runs outside
         // the guard like the schema probe. A guard that cannot verify a server (an unanswered
@@ -844,7 +869,7 @@ impl Core {
             }
             self.observe(false);
             // ## m4b-demofix-10 fix round 1 (I1)
-            self.note_end_statement(sql, ran.reply.is_ok());
+            self.note_end_statement(sql, ran.reply.is_ok(), failed_before);
             ran.reply?
         } else {
             // Hacivat's own statements never open the user's transaction (review M9).
@@ -886,7 +911,7 @@ impl Core {
             let ran = ran.map_err(|e| self.raw_error(&e, true));
             self.observe(!control);
             // ## m4b-demofix-10 fix round 1 (I1)
-            self.note_end_statement(sql, ran.is_ok());
+            self.note_end_statement(sql, ran.is_ok(), failed_before);
             ran?
         };
         // ## m2b-t17-liveness: what a reconnect would lose (B19).
@@ -1004,7 +1029,11 @@ impl Core {
                 }
             }
             // Q14: no manual transaction control on a read-only session (review M8).
-            TxCommand::Commit | TxCommand::Rollback if self.read_only => {
+            // ## m4b-demofix-10 fix round 2 (m3): the keyed rollback is guarded alike (a
+            // read-only session holds no transaction of the user's anyway).
+            TxCommand::Commit | TxCommand::Rollback | TxCommand::RollbackFailed { .. }
+                if self.read_only =>
+            {
                 return Err(tx_error(TxError::Unsupported));
             }
             // ## m3a-t18-session-run (P16): a failed transaction takes only a rollback.
@@ -1024,10 +1053,7 @@ impl Core {
             // ## m4b-demofix-10 fix round 1 (I3): only the failed transaction it was raised
             // for, checked now that the request is taken.
             TxCommand::RollbackFailed { serial } => {
-                let ours = self.tx.serial == serial
-                    && self.tx.status == TxStatus::Failed
-                    && self.tx.owner == TxOwner::User;
-                if !ours {
+                if !self.failed_rollback_applies(serial) {
                     return Err(tx_error(TxError::AlreadyEnded));
                 }
                 self.control("ROLLBACK").await?;
@@ -1080,11 +1106,10 @@ impl Core {
         };
         self.lost = Some(lost_state(&tracked));
         self.tracked = Tracked::default();
-        self.tx = TxState {
-            mode: self.tx.mode,
-            isolation: self.tx.isolation,
-            ..TxState::default()
-        };
+        // ## m4b-demofix-10 fix round 2 (R1)
+        self.tx = self
+            .tx
+            .successor(self.tx.mode, self.tx.isolation, before == TxStatus::Failed);
     }
 
     /// Puts a reconnect's connection in place of the lost one; its access label.
@@ -1279,11 +1304,12 @@ impl Core {
     /// The final transaction state of a session that closed or broke: nothing open, nobody's,
     /// its mode and isolation kept.
     fn end_tx(&mut self) -> TxState {
-        self.tx = TxState {
-            mode: self.tx.mode,
-            isolation: self.tx.isolation,
-            ..TxState::default()
-        };
+        // ## m4b-demofix-10 fix round 2 (R1)
+        self.tx = self.tx.successor(
+            self.tx.mode,
+            self.tx.isolation,
+            self.tx.status == TxStatus::Failed,
+        );
         self.tx.clone()
     }
 }
@@ -1412,24 +1438,15 @@ fn is_typed(request: &Request) -> bool {
     matches!(request, Request::Run(_)) || is_cursor_request(request)
 }
 
-/// Whether `sql`'s first keyword ends a transaction (not a `ROLLBACK [WORK | TRANSACTION] TO
+/// Whether `sql` ends a transaction on `kind` (not a `ROLLBACK [WORK | TRANSACTION] TO
 /// [SAVEPOINT]`).
-pub(crate) fn ends_transaction(sql: &str) -> bool {
-    match first_keyword(sql).as_str() {
-        "COMMIT" | "END" => true,
-        "ROLLBACK" | "ABORT" => {
-            // ## m4b-demofix-10 fix round 1 (I1): `WORK` and `TRANSACTION` are noise words.
-            let next = sql
-                .split(|c: char| !c.is_ascii_alphabetic())
-                .filter(|w| !w.is_empty())
-                .skip(1)
-                .find(|w| {
-                    !w.eq_ignore_ascii_case("WORK") && !w.eq_ignore_ascii_case("TRANSACTION")
-                });
-            !next.is_some_and(|w| w.eq_ignore_ascii_case("TO"))
-        }
-        _ => false,
-    }
+// ## m4b-demofix-10 fix rounds 1 (I1) and 2 (R2): read from the leading keywords with every
+// comment before and between them skipped (the fake driver reads them the same way).
+pub(crate) fn ends_transaction(sql: &str, kind: DbmsKind) -> bool {
+    let nested = family(kind) != Family::MySql;
+    hacivat_driver::keywords::ends_transaction_words(&hacivat_driver::keywords::leading_words(
+        sql, 4, nested,
+    ))
 }
 
 /// The result a fetch request names.

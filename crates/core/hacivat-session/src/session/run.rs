@@ -474,6 +474,8 @@ impl Core {
         // ## m3b-t19-confirm-tx: whether a transaction was open before the unit (the implicit
         // commit's log line), and the wrap the unit runs in, if any.
         let open_before = self.tx_open_now();
+        // ## m4b-demofix-10 fix round 2 (R1)
+        let failed_before = self.tx.status == TxStatus::Failed;
         let mut wrap = None;
         let mut ended = self
             .unit_body(spec, unit, last, &keyword, control, &mut wrap, w)
@@ -483,10 +485,18 @@ impl Core {
             ended.outcome = self.finish_wrap(spec, unit, wrap, ended.outcome, w).await;
         }
         let succeeded = matches!(ended.outcome, UnitEnd::Succeeded { .. });
-        // ## m4b-demofix-10 fix round 1 (I1): an end of transaction completed (whatever it
-        // left open is a new transaction).
-        if succeeded && self.broken.is_none() && parts.iter().any(|p| ends_transaction(p)) {
-            self.tx.ended_by_statement();
+        // Fix round 1 (review m2): a batch that failed or was stopped partway may have run
+        // (and on MySQL committed) its first statements: its bookkeeping errs toward "seen".
+        let batch = unit.protocol == Protocol::Simple
+            && matches!(ended.outcome, UnitEnd::Failed(_) | UnitEnd::Cancelled);
+        // ## m4b-demofix-10 fix rounds 1 (I1) and 2 (m1): an end of transaction completed (a
+        // batch that stopped partway may have run one): whatever it left open is a new
+        // transaction.
+        if (succeeded || batch)
+            && self.broken.is_none()
+            && parts.iter().any(|p| ends_transaction(p, self.kind))
+        {
+            self.tx.ended_by_statement(failed_before);
         }
         if succeeded
             && unit.verdict == UnitVerdict::ImplicitCommit
@@ -500,10 +510,6 @@ impl Core {
                 "the confirmed statement committed the open transaction first (implicit commit)"
             );
         }
-        // Fix round 1 (review m2): a batch that failed or was stopped partway may have run
-        // (and on MySQL committed) its first statements: its bookkeeping errs toward "seen".
-        let batch = unit.protocol == Protocol::Simple
-            && matches!(ended.outcome, UnitEnd::Failed(_) | UnitEnd::Cancelled);
         // Review m3: a batch's statements count in the user's open transaction (one is
         // counted by `observe`).
         if (succeeded || batch)

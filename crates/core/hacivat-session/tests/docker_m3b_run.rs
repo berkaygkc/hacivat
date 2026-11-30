@@ -145,7 +145,8 @@ fn snap_cursor(on: &OnManager) -> Option<hacivat_session::session::CursorBadge> 
 /// under a new serial, and a keyed rollback (`TxCommand::RollbackFailed`) ends only the failed
 /// transaction it names: a recovered or an earlier one is refused (`AlreadyEnded`) and the
 /// server's transaction is left as it was.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "docker"]
 async fn pg_transaction_serials_on_the_server() {
     use hacivat_driver::TxStatus;
     use hacivat_session::session::{ExecErrorKind, Request, TxCommand, TxError};

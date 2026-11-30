@@ -17,7 +17,7 @@ use hacivat_proto::{DbmsKind, ErrClass};
 
 use crate::session::actor::Core;
 use crate::session::schema::{Family, family};
-use crate::session::{ExecError, ExecErrorKind, Reply, TxMode, TxState};
+use crate::session::{ExecError, ExecErrorKind, Reply, TxMode};
 
 /// The verify probe of `kind`, if it has one.
 pub(crate) fn verify_sql(kind: DbmsKind) -> Option<&'static str> {
@@ -39,11 +39,12 @@ impl Core {
         self.last_class = None;
         match self.reset_steps().await {
             Ok(()) => {
-                self.tx = TxState {
-                    mode: self.initial_mode,
-                    isolation: self.initial_isolation,
-                    ..TxState::default()
-                };
+                // ## m4b-demofix-10 fix round 2 (R1)
+                self.tx = self.tx.successor(
+                    self.initial_mode,
+                    self.initial_isolation,
+                    self.tx.status == TxStatus::Failed,
+                );
                 self.observe(false);
                 Ok(self.summary())
             }

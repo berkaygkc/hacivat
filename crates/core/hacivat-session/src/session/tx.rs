@@ -85,7 +85,16 @@ pub struct TxState {
     /// forgets its transaction (a reset, a reconnect). Serials come from one process-wide
     /// counter, so they only grow and no two transactions share one, on any session.
     pub serial: u64,
+    // ## m4b-demofix-10 fix round 2 (R1)
+    /// The serials of the last transactions that ended while failed, newest first (0: none):
+    /// a failed transaction's end discards its work (`ROLLBACK`, or the `COMMIT` PostgreSQL
+    /// answers with a rollback), so these are known rolled back. A transaction that recovered
+    /// (`ROLLBACK TO SAVEPOINT`) and then committed is not among them.
+    pub ended_failed: [u64; ENDED_FAILED_KEPT],
 }
+
+/// How many [`TxState::ended_failed`] serials a session keeps.
+pub const ENDED_FAILED_KEPT: usize = 8;
 
 // ## m4b-demofix-10 fix round 1 (I1)
 /// The next transaction serial (process-wide, never 0).
@@ -105,6 +114,7 @@ impl Default for TxState {
             statements: 0,
             owner: TxOwner::default(),
             serial: next_tx_serial(),
+            ended_failed: [0; ENDED_FAILED_KEPT],
         }
     }
 }
@@ -161,8 +171,12 @@ impl TxState {
     /// that ran in the open transaction.
     pub(crate) fn observe(&mut self, status: TxStatus, statement: bool) {
         if status == TxStatus::Idle {
-            // ## m4b-demofix-10 fix round 1 (I1): the transaction ended.
+            // ## m4b-demofix-10 fix round 1 (I1): the transaction ended; fix round 2 (R1): a
+            // failed one was rolled back.
             if self.status != TxStatus::Idle || self.since.is_some() {
+                if self.status == TxStatus::Failed {
+                    self.note_ended_failed();
+                }
                 self.serial = next_tx_serial();
             }
             self.since = None;
@@ -185,12 +199,54 @@ impl TxState {
     /// A `COMMIT`, `END`, `ROLLBACK` or `ABORT` (not `ROLLBACK TO`) completed, and its status
     /// was observed: the transaction ended. When it left one open (`AND CHAIN`), that is a new
     /// transaction, with a new serial and a new age; an idle end has its serial already.
-    pub(crate) fn ended_by_statement(&mut self) {
+    /// `failed_before`: the transaction was failed before the statement, so its end rolled it
+    /// back (fix round 2, R1).
+    pub(crate) fn ended_by_statement(&mut self, failed_before: bool) {
         if self.status != TxStatus::Idle {
+            if failed_before {
+                self.note_ended_failed();
+            }
             self.serial = next_tx_serial();
             self.since = Some(Instant::now());
             self.statements = 0;
         }
+    }
+
+    // ## m4b-demofix-10 fix round 2 (R1)
+    /// The current transaction ended while failed (rolled back).
+    fn note_ended_failed(&mut self) {
+        if self.ended_failed[0] == self.serial {
+            return;
+        }
+        self.ended_failed.rotate_right(1);
+        self.ended_failed[0] = self.serial;
+    }
+
+    /// A fresh state in `mode` and `isolation` for a session whose transaction is gone (a
+    /// reset, a loss, an end): the ended-while-failed serials are kept, and the current one is
+    /// added when it was failed (`failed`): a failed transaction the server dropped is rolled
+    /// back too.
+    pub(crate) fn successor(
+        &self,
+        mode: TxMode,
+        isolation: IsolationLevel,
+        failed: bool,
+    ) -> TxState {
+        let mut kept = self.clone();
+        if failed {
+            kept.note_ended_failed();
+        }
+        TxState {
+            mode,
+            isolation,
+            ended_failed: kept.ended_failed,
+            ..TxState::default()
+        }
+    }
+
+    /// Whether transaction `serial` is known to have ended while failed (rolled back).
+    pub fn ended_while_failed(&self, serial: u64) -> bool {
+        serial != 0 && self.ended_failed.contains(&serial)
     }
 
     /// The session forgets its transaction (Hacivat's own, on a lost connection): idle, under a
@@ -368,15 +424,34 @@ mod tests {
         // `ROLLBACK AND CHAIN`: the status stays open, a new transaction.
         t.observe(TxStatus::Failed, true);
         t.observe(TxStatus::InTx, false);
-        t.ended_by_statement();
+        t.ended_by_statement(true);
         let chained = t.serial;
         assert!(chained > first);
-        // A plain end.
+        assert!(
+            t.ended_while_failed(first),
+            "a failed one's chain rolled it back"
+        );
+        // A plain end (of a transaction that was not failed: committed, perhaps).
         t.observe(TxStatus::Idle, false);
         let ended = t.serial;
         assert!(ended > chained);
-        t.ended_by_statement();
+        assert!(!t.ended_while_failed(chained));
+        t.ended_by_statement(false);
         assert_eq!(t.serial, ended, "an idle end has its serial already");
+        // Failed, recovered, then committed: not rolled back.
+        t.observe(TxStatus::InTx, true);
+        let recovered = t.serial;
+        t.observe(TxStatus::Failed, true);
+        t.observe(TxStatus::InTx, false);
+        t.observe(TxStatus::Idle, false);
+        assert!(!t.ended_while_failed(recovered));
+        // Failed, then ended: rolled back.
+        t.observe(TxStatus::InTx, true);
+        let failed = t.serial;
+        t.observe(TxStatus::Failed, true);
+        t.observe(TxStatus::Idle, false);
+        assert!(t.ended_while_failed(failed));
+        assert!(!t.ended_while_failed(0));
         // Forgetting is an end; a fresh state is a new serial.
         t.observe(TxStatus::InTx, false);
         let open = t.serial;
