@@ -27,14 +27,23 @@ pub(crate) fn profile_of(cx: &App, id: ProfileId) -> Option<Arc<Profile>> {
 /// The title of a console bound to `profile` that is its `slot`-th console (from 1): the
 /// connection's name, with ` (n)` from the second on. Data: never pseudo-localised.
 pub fn console_title(cx: &App, profile: &Profile, slot: u32) -> SharedString {
+    console_title_of(cx, &profile.name, slot)
+}
+
+// ## m4b-demofix-7 (F24)
+/// [`console_title`] of a console whose connection is called `name`: give it the name already
+/// made visible (`prompt_kit::visible`) for a sentence that shows user data escaped. The
+/// rendered title carries Fluent's isolation marks around its arguments, so it is never escaped
+/// itself.
+pub(crate) fn console_title_of(cx: &App, name: &str, slot: u32) -> SharedString {
     if slot <= 1 {
-        return SharedString::from(profile.name.clone());
+        return SharedString::from(name.to_string());
     }
     tr(
         cx,
         ids::hv::CONSOLE_TAB_TITLE,
         ids::hv::HvConsoleTabTitle {
-            name: Text(profile.name.clone()),
+            name: Text(name.to_string()),
             n: Count(u64::from(slot)),
         },
     )

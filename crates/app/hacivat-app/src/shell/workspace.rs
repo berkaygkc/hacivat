@@ -1971,7 +1971,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let restore = window.focused(cx);
-        let host = cx.new(|_| AnchoredHost { anchor, view });
+        let host = cx.new(|_| AnchoredHost {
+            anchor,
+            view,
+            // ## m4b-demofix-7 (F23, R-DF-8)
+            hold: hacivat_ui::settle::AnchorHold::new(),
+        });
         let host_id = host.entity_id();
         let subscription = cx.subscribe_in(
             &host,
@@ -1991,6 +1996,13 @@ impl Workspace {
             modal: false,
         };
         self.push_layer_with(layer, Some(subscription), window, cx);
+    }
+
+    // ## m4b-demofix-7 fix round 1 (I1, R-DF-8)
+    /// Settles the top modal layer, as its first key does (the shots harness reaches a settled
+    /// dialog this way).
+    pub fn settle_top_layer(&self) {
+        self.layers.settle_top();
     }
 
     /// The top layer's context while a modal layer is open: the only context whose bindings
@@ -2335,22 +2347,29 @@ pub fn split_seam_name(path: &[bool]) -> String {
 struct AnchoredHost {
     anchor: Point<Pixels>,
     view: AnyView,
+    // ## m4b-demofix-7 (F23, R-DF-8)
+    /// The place the window's snapping chose on the first frame, kept while it is open: content
+    /// that grows (a value viewer's next cell, a longer sentence) never moves the popover up;
+    /// it is cut at the window's bottom instead. A window resize places it again.
+    hold: hacivat_ui::settle::AnchorHold,
 }
 
 impl EventEmitter<AnchorDismissed> for AnchoredHost {}
 
 impl Render for AnchoredHost {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let surface = div()
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AnchorDismissed)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // ## m4b-demofix-9 fix round 1 (C1): nothing under the popover sees the pointer
+            // (a pane's press listener, the hover of what is under it).
+            .occlude()
+            .child(self.view.clone());
         div().size_full().child(
-            anchored().position(self.anchor).snap_to_window().child(
-                div()
-                    .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AnchorDismissed)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    // ## m4b-demofix-9 fix round 1 (C1): nothing under the popover sees the
-                    // pointer (a pane's press listener, the hover of what is under it).
-                    .occlude()
-                    .child(self.view.clone()),
-            ),
+            anchored()
+                .position(self.hold.position(self.anchor, window))
+                .snap_to_window()
+                .child(self.hold.place(surface, window)),
         )
     }
 }
@@ -3715,6 +3734,11 @@ impl Render for Workspace {
                 cx.stop_propagation();
                 return;
             }
+            // ## m4b-demofix-7 fix round 1 (I1, R-DF-8): a key settles the top modal layer
+            // before the keymap may take it (and stop it before the layer sees it).
+            if let Some(ws) = weak.upgrade() {
+                ws.read(cx).layers.settle_top();
+            }
             let Some(hook) = key_capture(cx) else {
                 return;
             };
@@ -3802,7 +3826,7 @@ impl Render for Workspace {
                     .top_0()
                     .left_0()
                     .size_full()
-                    .children(self.layers.elements(&theme)),
+                    .children(self.layers.elements(&theme, window)),
             ))
             .child(
                 ToastStack::new()

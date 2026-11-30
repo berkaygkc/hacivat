@@ -39,6 +39,8 @@
 //! - (d) the One Filled Badge rule holds inside the title-bar capsule, expecting production
 //!   only where the capsule shows it, and no badge-sized `cp_fill` quad sits anywhere else (the
 //!   7 px production marks of dialogs and the explorer are not badges; T21 ruling);
+//! - (h) (## m4b-demofix-7, F24) no label shows an isolation mark escaped (`\u{2068}` written
+//!   out: rendered text, whose arguments Fluent isolates, passed through the user-data escaper);
 //! - (f) (Task 24 fix round 1) no label runs past a side of the dialog card it is drawn in
 //!   (`RenderedText::outside_card`): a card's own clip is the window, so (b) cannot see it;
 //! - (e) (Task 22 fix round 2) the title bar's layout, read from `TitleBarProbe`: the trailing
@@ -232,6 +234,9 @@ enum Surface {
     ConnTestOkPinned,
     ErrTlsNotOffered,
     LiveVaultSecret,
+    // ## m4b-demofix-7 fix round 1 (I2, R-DF-8): a settled connection dialog, a failed test,
+    // its technical details open.
+    ConnTestFailedSettled,
     // ## m3a-t35-shots: every M3a state (`m3a::M3A`), at 1280x800 and 960x600.
     M3a(m3a::M3a),
     // ## m3b-t21-confirm, ## m3b-t24-exec-ui; ## m3b-t29-shots: every M3b state (`m3b::all`:
@@ -418,6 +423,7 @@ impl Surface {
             Surface::ConnTestOkPinned => "conn-test-ok-pinned",
             Surface::ErrTlsNotOffered => "conn-error-tls-not-offered",
             Surface::LiveVaultSecret => "live-vault-secret",
+            Surface::ConnTestFailedSettled => "conn-test-failed-settled",
             // ## m3a-t35-shots
             Surface::M3a(s) => s.name(),
             // ## m3b-t29-shots
@@ -469,6 +475,8 @@ impl Surface {
             return &[(1280.0, 800.0), (960.0, 600.0)];
         }
         match self {
+            // ## m4b-demofix-7 fix round 1 (I2): the minimum window is the point.
+            Surface::ConnTestFailedSettled => &[(1280.0, 800.0), (960.0, 600.0)],
             Surface::ShellNarrow => &[(1024.0, 700.0)],
             Surface::ShellMinimum => &[(960.0, 600.0)],
             // ## m3a-f5-demo (review m-5): the in-window app menu is taller than the minimum
@@ -668,6 +676,7 @@ impl Surface {
             Surface::ConnTestOkPinned => ("#diag-tls-value", None),
             Surface::ErrTlsNotOffered => ("#button-label-fix-ssh", None),
             Surface::LiveVaultSecret => ("#sheet-secret-vault", None),
+            Surface::ConnTestFailedSettled => ("#tech-code-value", Some("28P01")),
             // ## m3a-t35-shots
             Surface::M3a(s) => s.marker(),
             // ## m3b-t29-shots: each M3b state's own label.
@@ -964,6 +973,8 @@ fn open_m2a(surface: Surface, window: &mut Window, cx: &mut App) {
         Surface::ConnTestOkPinned => test_strip::ok_pinned_fixture(window, cx),
         Surface::ErrTlsNotOffered => error_view::tls_not_offered_fixture(window, cx),
         Surface::LiveVaultSecret => capsule::vault_secret_fixture(window, cx),
+        // ## m4b-demofix-7 fix round 1 (I2)
+        Surface::ConnTestFailedSettled => dialog::failed_test_settled_fixture(window, cx),
         // The widget owns no copy: the app's strings (the Copy as URL toast, the keyring
         // fallback as a long bullet that wraps, the toast's own Dismiss).
         Surface::ToastStickyDemo => hacivat_ui::toast::sticky_demo_fixture(
@@ -1141,6 +1152,8 @@ fn shots() -> Vec<Shot> {
     for state in m4b::M4B_STATES {
         push_matrix(&mut out, Surface::M4b(state));
     }
+    // ## m4b-demofix-7 fix round 1 (I2): last, so every earlier shot keeps its place.
+    push_matrix(&mut out, Surface::ConnTestFailedSettled);
     out
 }
 
@@ -1227,6 +1240,14 @@ fn check_labels(name: &str, locale: &str, frame: &[RenderedText]) -> Vec<String>
         if r.outside_card {
             out.push(format!(
                 "{name}: (f) runs past its dialog card: {:?} at {}",
+                text, r.path
+            ));
+        }
+        // ## m4b-demofix-7 (F24): (h) no isolation mark shown escaped (`\u{2068}` written
+        // out): rendered text passed through the user-data escaper.
+        if (0x2066..=0x2069).any(|c: u32| text.contains(&format!("\\u{{{c:04X}}}"))) {
+            out.push(format!(
+                "{name}: (h) an isolation mark shown escaped: {:?} at {}",
                 text, r.path
             ));
         }
@@ -2484,6 +2505,8 @@ fn the_matrix_covers_every_surface_locale_and_theme() {
             + m4::M4_STATES.len() * 8 * 2
             // ## m4b-t11-editor: every M4b state.
             + m4b::M4B_STATES.len() * 8 * 2
+            // ## m4b-demofix-7 fix round 1 (I2): the settled connection dialog.
+            + 8 * 2
     );
     // ## m3a-t35-shots: the 1,012 M1/M2 shots first, unchanged; then 68 M3a states x 16.
     // ## demofix-1 fix round 1 (named exception, review m8): 70, with the two Output states
@@ -2513,6 +2536,8 @@ fn the_matrix_covers_every_surface_locale_and_theme() {
             + m4::M4_STATES.len() * 16
             // ## m4b-t11-editor
             + m4b::M4B_STATES.len() * 16
+            // ## m4b-demofix-7 fix round 1 (I2)
+            + 16
     );
     let m3b_from = 1020 + 70 * 16;
     let order = [
@@ -2567,6 +2592,13 @@ fn the_matrix_covers_every_surface_locale_and_theme() {
         );
         at += 16;
     }
+    // ## m4b-demofix-7 fix round 1 (I2): the settled connection dialog last.
+    assert!(
+        all[at..at + 16]
+            .iter()
+            .all(|s| s.surface == Surface::ConnTestFailedSettled)
+    );
+    at += 16;
     assert_eq!(at, all.len());
     assert!(
         all[..1020]
@@ -2639,6 +2671,15 @@ fn pseudo_labels_must_be_bracketed_and_unclipped_and_at_least_11_px() {
     assert!(found[2].contains("(c) 10.5 px"));
     // Outside the pseudo locales an unbracketed Fluent label is fine.
     assert!(check_labels("s", "tr", &frame[3..4]).is_empty());
+    // ## m4b-demofix-7 (F24): (h) an isolation mark shown escaped is a violation.
+    let escaped = [label(
+        "\\u{2068}pg17\\u{2069} (\\u{2068}2\\u{2069})",
+        TextSource::Fluent,
+        13.0,
+        false,
+    )];
+    let found = check_labels("s", "en", &escaped);
+    assert!(found.len() == 1 && found[0].contains("(h)"), "{found:#?}");
     // ## m2b-t24-shots (fix round 1, M2): an empty Fluent label is a violation again (a field
     // with no placeholder draws none). A message split around a literal passes as a whole only
     // when its pieces are adjacent, a data piece between each pair, and close the bracket.

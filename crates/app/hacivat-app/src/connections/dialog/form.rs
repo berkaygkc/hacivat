@@ -1388,10 +1388,14 @@ impl ConnectionDialog {
         let mut rows = Rows { items: Vec::new() };
 
         if let Some(problem) = self.problem {
-            rows.push(
-                Kind::Row,
-                InlineNotice::new(NoticeIcon::Info).line(problem_text(problem, cx)),
-            );
+            // ## m4b-demofix-7 fix round 1 (M4): after an edit, the same words dimmed (a past
+            // result; the same lines, so nothing under it moves).
+            let notice = if self.problem_stale {
+                InlineNotice::new(NoticeIcon::Info).secondary(problem_text(problem, cx))
+            } else {
+                InlineNotice::new(NoticeIcon::Info).line(problem_text(problem, cx))
+            };
+            rows.push(Kind::Row, notice);
         }
         // ## m2b-t01-interfaces: the SSH section draws its own issues (Task 20, Q9).
         for issue in self.issues.iter().filter(|i| {
@@ -1538,28 +1542,34 @@ impl ConnectionDialog {
         );
         let has_host = !host_text(&p).trim().is_empty();
         let local = hacivat_session::profile::is_local_endpoint(&p.endpoint);
-        if !self.env_touched && p.engine != DbmsKind::Sqlite && has_host {
-            if local {
-                rows.push(
-                    Kind::Hint,
-                    Self::hint(
-                        theme,
-                        None,
-                        tr(cx, ids::hv::CONN_DLG_ENV_LOCAL, NoArgs),
-                        "env-hint",
-                    ),
-                );
-            } else {
-                rows.push(
-                    Kind::Hint,
-                    Self::hint(
-                        theme,
-                        Some(IconName::Info),
-                        tr(cx, ids::hv::CONN_DLG_ENV_ASK, NoArgs),
-                        "env-hint",
-                    ),
-                );
-            }
+        // ## m4b-demofix-7 (F23, R-DF-8; fix round 1, M3): the hint's line keeps one height
+        // whatever it says: while Host is empty (the hint shows up with the first letter of a
+        // host, above the Host field the caret is in), and as a host typed turns from local to
+        // remote and back (the two hints, one with an icon, one without). A hint is one line
+        // (`Label`), so the line is the taller of the label's line and the icon.
+        let env_room = px(theme
+            .tokens
+            .type_ramp
+            .caption
+            .line_height
+            .max(IconSize::Chrome.px()));
+        if !self.env_touched && p.engine != DbmsKind::Sqlite {
+            let hint = match (has_host, local) {
+                (true, true) => Self::hint(
+                    theme,
+                    None,
+                    tr(cx, ids::hv::CONN_DLG_ENV_LOCAL, NoArgs),
+                    "env-hint",
+                ),
+                (true, false) => Self::hint(
+                    theme,
+                    Some(IconName::Info),
+                    tr(cx, ids::hv::CONN_DLG_ENV_ASK, NoArgs),
+                    "env-hint",
+                ),
+                (false, _) => hint_row(theme, div().debug_selector(|| "env-hint-room".to_string())),
+            };
+            rows.push(Kind::Hint, hint.h(env_room));
         }
         let me = cx.weak_entity();
         rows.push(

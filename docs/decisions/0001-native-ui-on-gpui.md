@@ -40,3 +40,14 @@ License facts (verified in `docs/research/verification/02-external-fact-check.md
 | PKG | Signed builds + update flow on macOS/Windows/Linux | works with chosen tooling |
 
 Failing B1/B3/IME on any OS triggers re-evaluation with the fallback engine.
+
+## m4b-demofix-7 — Layering: focus-anchored resizing (PO ruling R-DF-8)
+
+PO demo finding F23 (2026-11-30): the history dialog is centred, so a preview that changes length under ↑/↓ moved the whole list the eye was following. Ruling R-DF-8 applies to every floating surface, and it is implemented in the shared layer hosts so a new surface follows it without code of its own:
+
+- `hacivat_ui::settle` holds the mechanism. `modal_host` places a modal layer's card: centred (GPUI flex) and measured each frame until it settles; then the card is laid out from its measured top (`pt(top)`, so the card's `max_h_full` stops it at the bottom of its area and its scroll body takes the rest). It settles on the first key inside the layer (a key-down capture listener on the layer; the workspace root also calls `Layers::settle_top` before its keymap hook, which stops a chord before the layer sees it) and, by the controller's ruling R-DF-8a (fix round 1), on the first press inside the card (its last drawn bounds; a press on the scrim does not settle). The window size is recorded with the measurement, and a frame in another size centres and measures again. `AnchorHold` does the same for a popover at a point: the first frame's place after GPUI's `snap_to_window` is kept and fed back as the position, the surface measures no taller than the room below it (so the snapping never lifts it again), and content taller than that room scrolls inside it (only then: the scroll clips the popover's shadow).
+- Scrolling parts of a settled card follow the focus and reveal what was just disclosed: `hacivat_ui::follow` gained `reveal_probe`, which a `Disclosure` (on opening) and the connection error's technical details place in what they show; the innermost following scroll container scrolls by the least amount that shows it. `dialog::dialog_scroll` (and through it `scroll_body`) keeps a `FollowFocus` with the element (`Window::use_keyed_state`); the form dialog's test strip is one, shrinking with the body, which keeps at least 120 px (fix round 2).
+- `shell::layers::Layers::elements` uses `modal_host` for every modal layer; `Workspace::open_anchored` (`AnchoredHost`) uses `AnchorHold`. Popup menus already decide their side from their fixed item list at open, and the palette and Go to script are top-fixed.
+- The first frame is placed exactly as before, so a dialog shot taken before any input does not move. The measurement reads the last frame (prepaint), so a window resize is a frame late only in the sense that the resize frame itself centres; nothing is drawn in a stale place.
+- Rule text: DESIGN.md "The Still Focus Rule"; audit: `docs/benchmarks/layout-shift-audit.md`.
+

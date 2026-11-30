@@ -32,6 +32,8 @@ pub mod panes;
 pub mod popover;
 pub mod segmented;
 pub mod select;
+// ## m4b-demofix-7 (F23, R-DF-8): surfaces that settle where they were drawn.
+pub mod settle;
 pub mod statusbar;
 pub mod step_trail;
 // ## m4b-demofix-2 (F12, R-DF-2): the hover reveal of a shortened tab's title.

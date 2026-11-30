@@ -103,7 +103,6 @@ use crate::exec_ui::commit_prompt;
 use crate::exec_ui::marks::message;
 use crate::exec_ui::orchestrator::profile_of;
 // ## m3b-t21-confirm (fix round 1)
-use crate::console::decor::console_title;
 use crate::console::view::host_binding;
 use hacivat_exec::RunStatus;
 use std::collections::HashMap;
@@ -118,7 +117,7 @@ const SQL_LINES: f32 = 6.0;
 const SQL_MAX_CHARS: usize = 20_000;
 const SQL_MAX_LINES: usize = 400;
 /// At most this many characters of an identifier are drawn (made visible).
-const NAME_MAX_CHARS: usize = 200;
+pub(crate) const NAME_MAX_CHARS: usize = 200;
 /// The stop group's Cancel is at least this wide (NOTES surface 1).
 const CANCEL_MIN_PX: f32 = 72.0;
 // ## m3b-t21-confirm (fix round 1, I1)
@@ -145,6 +144,7 @@ pub struct ConfirmContext {
     /// The engine and its major version (`PostgreSQL 16`): connection data.
     pub engine: Option<SharedString>,
     /// The console's title for the "don't ask again" scope; the connection's name when `None`.
+    /// ## m4b-demofix-7 (F24): already made visible (`Facts::visible_title`): drawn as it is.
     pub console: Option<Arc<str>>,
     /// The later units Execute all answers (they would ask without a typed name, RC-1).
     pub covered: u32,
@@ -1051,7 +1051,7 @@ impl Render for ConfirmDialog {
             .ctx
             .console
             .as_deref()
-            .map_or_else(|| name.to_string(), |c| visible(c, NAME_MAX_CHARS));
+            .map_or_else(|| name.to_string(), |c| c.to_string());
         let sub = subtitle(
             &theme,
             self.ctx.env_of(q.production),
@@ -1177,7 +1177,7 @@ impl Render for ConfirmDialog {
                 .ctx
                 .console
                 .as_deref()
-                .map_or_else(|| name.to_string(), |c| visible(c, NAME_MAX_CHARS));
+                .map_or_else(|| name.to_string(), |c| c.to_string());
             body = body.child(note(
                 &theme,
                 message(
@@ -1576,18 +1576,17 @@ fn split_isolated(s: &str) -> Option<(String, String, String)> {
 pub(crate) fn scroll_body(body: Div) -> impl IntoElement {
     // ## inputnav-1 (named exception, F2): room for the focus rings of the fields along its
     // edges (the history dialog's search field at its top), which its clip cut.
-    hacivat_ui_core::theme::ring_room(
-        div()
-            .id("confirm-body")
-            .debug_selector(|| "confirm-body".to_string())
-            .flex()
-            .flex_col()
-            .flex_shrink(1.0)
-            .min_h_0()
-            .overflow_y_scroll(),
-    )
-    .child(scroll_viewport())
-    .child(body)
+    // ## m4b-demofix-7 fix round 1 (I2): `dialog_scroll` (that room, the scroll viewport
+    // marker) also follows the focus and shows a section disclosed inside it: a settled card
+    // meets the window's bottom more often, and Tab must still reach what is below the fold.
+    hacivat_ui::dialog::dialog_scroll("confirm-body", body)
+}
+
+// ## m4b-demofix-7 fix round 2 (I-C)
+/// [`scroll_body`] that gives way at `shrink` relative to the card's other scrolling parts (the
+/// escalation dialog's body gives way after the refusal under its buttons).
+pub(crate) fn scroll_body_with(body: Div, shrink: f32) -> impl IntoElement {
+    hacivat_ui::dialog::dialog_scroll_with("confirm-body", shrink, body)
 }
 
 /// The grouped footer (NOTES "New primitives"): the run group on the left, the stop group on
@@ -1954,12 +1953,28 @@ fn install(cx: &mut App) -> mpsc::UnboundedSender<PortRequest> {
 }
 
 /// What a console's profile says when the port asks: its name, environment and engine, and the
-/// console's own title (`orders-prod (2)` for its second console).
+/// console's place among its profile's consoles (its title, `orders-prod (2)` for its second
+/// console, is [`Facts::visible_title`]).
 pub(crate) struct Facts {
     pub(crate) name: Arc<str>,
-    pub(crate) title: Arc<str>,
     pub(crate) env: Option<EnvTag>,
     pub(crate) engine: Option<SharedString>,
+    // ## m4b-demofix-7 (F24; fix round 1: the rendered `title` field went, so no caller can
+    // escape it again)
+    /// The console's place among its profile's consoles (from 1): the title's ` (n)`.
+    pub(crate) slot: u32,
+}
+
+impl Facts {
+    // ## m4b-demofix-7 (F24)
+    /// The console's title for a sentence that shows user data escaped: the connection's name
+    /// made visible (at most `max_chars` characters), then localized with its slot. A rendered
+    /// title (Fluent isolates its arguments with U+2068 and U+2069) is never passed to
+    /// `visible`, which would show those marks as `\u{2068}`.
+    pub(crate) fn visible_title(&self, cx: &App, max_chars: usize) -> String {
+        crate::console::decor::console_title_of(cx, &visible(&self.name, max_chars), self.slot)
+            .to_string()
+    }
 }
 
 /// Console `console`'s facts now; `None` when the console (or its profile) is gone.
@@ -1975,12 +1990,11 @@ pub(crate) fn console_facts(cx: &App, console: ConsoleId) -> Option<Facts> {
         _ => engine_label(&profile, None),
     };
     let slot = host_binding(cx, tab).map_or(1, |(_, slot)| slot);
-    let title = console_title(cx, &profile, slot);
     Some(Facts {
         name: Arc::from(profile.name.as_str()),
-        title: Arc::from(title.as_ref()),
         env: profile.environment,
         engine: Some(engine),
+        slot,
     })
 }
 
@@ -2003,6 +2017,9 @@ fn route(request: PortRequest, cx: &mut App) {
                     let _ = reply.send(ConfirmAnswer::Cancel);
                     return;
                 };
+                // ## m4b-demofix-7 (F24): the title with its name made visible, never the
+                // rendered title escaped.
+                ctx.console = Some(Arc::from(facts.visible_title(cx, NAME_MAX_CHARS)));
                 question.connection = facts.name;
                 question.production |= facts.env == Some(EnvTag::Production);
                 ctx.env = if question.production {
@@ -2011,7 +2028,6 @@ fn route(request: PortRequest, cx: &mut App) {
                     facts.env
                 };
                 ctx.engine = facts.engine;
-                ctx.console = Some(facts.title);
             }
             let (rx, shown) = open_tracked(question, ctx, cx);
             forward(reply, rx, shown, ConfirmAnswer::Cancel, cx);

@@ -64,7 +64,7 @@ use hacivat_ui_core::theme::Theme;
 use hacivat_ui_editor::{ExecMarkState, MarkKey};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::confirm::{closes_dialog, console_facts, grouped_footer, scroll_body, subtitle};
+use super::confirm::{closes_dialog, console_facts, grouped_footer, subtitle};
 use super::marks::{clock_text, message};
 use super::{console_exec, in_workspace_window};
 use crate::connections::ConnectionsModel;
@@ -428,7 +428,8 @@ pub enum Reach {
 pub struct Facts {
     /// The connection's name (data).
     pub name: String,
-    /// The console's title (data), e.g. "orders-dev (2)".
+    /// The console's title, e.g. "orders-dev (2)": its name already made visible
+    /// (## m4b-demofix-7, F24: `Facts::visible_title`; drawn as it is, never escaped again).
     pub console: String,
     // ## m3b-t23-escalation (fix round 1, I2): the subtitle's environment mark and engine.
     pub env: Option<EnvTag>,
@@ -438,7 +439,7 @@ pub struct Facts {
     pub own: OwnTx,
     pub reach: Reach,
     /// The other consoles whose transaction a profile-wide Disconnect rolls back: their titles
-    /// and transactions.
+    /// (made visible, as `console`) and transactions.
     pub others: Vec<(String, OtherTx)>,
 }
 
@@ -508,7 +509,11 @@ fn facts_of(console: ConsoleId, session: &SessionHandle, cx: &App) -> Option<Fac
                             .is_some_and(|h| h.id() == o.session)
                     })
                     .and_then(|c| console_facts(cx, c))
-                    .map_or_else(|| profile.name.clone(), |f| f.title.to_string());
+                    // ## m4b-demofix-7 (F24)
+                    .map_or_else(
+                        || visible(&profile.name, NAME_MAX_CHARS),
+                        |f| f.visible_title(cx, NAME_MAX_CHARS),
+                    );
                 let tx = match o.tx.owner {
                     TxOwner::User if tx_open(o.tx.status) => OtherTx::Open(o.tx.statements),
                     TxOwner::None | TxOwner::User => OtherTx::Maybe,
@@ -522,7 +527,7 @@ fn facts_of(console: ConsoleId, session: &SessionHandle, cx: &App) -> Option<Fac
     };
     Some(Facts {
         name: profile.name.clone(),
-        console: base.title.to_string(),
+        console: base.visible_title(cx, NAME_MAX_CHARS),
         env: base.env,
         engine: base.engine.clone(),
         terminate: terminate_with(profile.engine),
@@ -899,7 +904,8 @@ impl Render for EscalationDialog {
             Reach::Console => message(
                 cx,
                 "hv-cancel-disconnect-line-one",
-                vec![("console", text(&f.console))],
+                // ## m4b-demofix-7 (F24): a title, made visible before it was localized.
+                vec![("console", ArgValue::Text(f.console.clone()))],
             ),
             Reach::File(file) => message(
                 cx,
@@ -915,19 +921,19 @@ impl Render for EscalationDialog {
                     cx,
                     "hv-cancel-other-tx",
                     vec![
-                        ("console", text(console)),
+                        ("console", ArgValue::Text(console.clone())),
                         ("n", ArgValue::Count(u64::from(*n))),
                     ],
                 ),
                 OtherTx::Hacivat => message(
                     cx,
                     "hv-cancel-other-tx-hacivat",
-                    vec![("console", text(console))],
+                    vec![("console", ArgValue::Text(console.clone()))],
                 ),
                 OtherTx::Maybe => message(
                     cx,
                     "hv-cancel-other-tx-maybe",
-                    vec![("console", text(console))],
+                    vec![("console", ArgValue::Text(console.clone()))],
                 ),
             })
             .collect();
@@ -944,18 +950,33 @@ impl Render for EscalationDialog {
                         .map(|o| line(o, "escalation-other-tx").into_any_element()),
                 ),
         );
-        if let Some(refused) = &self.refused {
+        // ## m4b-demofix-7 fix round 1 (I3, R-DF-8): a refused Terminate says so under the
+        // buttons, not above them: lines added above would push the row down under the pointer
+        // that just pressed Terminate, onto Disconnect (Danger) or Keep waiting. The card keeps
+        // its top (the press settled it) and grows downward from the buttons.
+        let refused_block = self.refused.as_ref().map(|refused| {
             let failed = message(cx, "hv-cancel-terminate-failed", vec![]);
             description.push(failed.clone());
-            body = body.child(wrapping_alert(
-                &theme,
-                failed,
-                "escalation-terminate-failed",
-            ));
-            if let Some(server) = &refused.server {
-                body = body.child(server_box(&theme, server, cx));
-            }
-        }
+            let block = div()
+                .debug_selector(|| "escalation-refused".to_string())
+                .flex()
+                .flex_col()
+                .gap(px(t.spacing.md))
+                .child(wrapping_alert(
+                    &theme,
+                    failed,
+                    "escalation-terminate-failed",
+                ))
+                .children(
+                    refused
+                        .server
+                        .as_ref()
+                        .map(|server| server_box(&theme, server, cx)),
+                );
+            // Fix round 2 (I-C): at the window's bottom it gives way (scrolls) first, so the
+            // body above the buttons keeps its height and the row stays put.
+            hacivat_ui::dialog::dialog_scroll_with("escalation-refused-scroll", 1.0, block)
+        });
 
         let button = |id: &'static str,
                       label_id: &'static str,
@@ -1028,8 +1049,13 @@ impl Render for EscalationDialog {
                 cx.listener(|this, _, window, cx| this.keep_waiting(window, cx)),
                 cx,
             ))
-            .child(scroll_body(body))
-            .child(grouped_footer(&theme, left, right));
+            // ## m4b-demofix-7 fix round 2 (I-C): gives way after the refusal under the buttons.
+            .child(crate::exec_ui::confirm::scroll_body_with(
+                body,
+                if self.refused.is_some() { 0.01 } else { 1.0 },
+            ))
+            .child(grouped_footer(&theme, left, right))
+            .children(refused_block);
         let description: SharedString = description
             .iter()
             .map(SharedString::as_ref)
@@ -1248,7 +1274,7 @@ pub mod fixtures {
         let base = console_facts(cx, console)?;
         Some(Facts {
             name: profile.name.clone(),
-            console: base.title.to_string(),
+            console: base.visible_title(cx, NAME_MAX_CHARS),
             env: base.env,
             engine: base.engine.clone(),
             terminate: terminate_with(profile.engine),

@@ -211,6 +211,69 @@ fn anchor_row_kept_when_rows_inserted_above(cx: &mut TestAppContext) {
     assert_eq!(before.origin, after.origin);
 }
 
+// ## m4b-demofix-7 (F23, R-DF-8)
+/// Rows that load between the top of the view and the focused (cursor) row never push that row
+/// down: the cursor's row, while it is in view, is the one that keeps its screen position.
+#[gpui::test]
+fn the_cursor_row_keeps_its_place_when_rows_load_above_it(cx: &mut TestAppContext) {
+    let (tree, vcx, _) = open(cx, Fixture::flat_roots(1_000), 460.0);
+    tree.update(vcx, |t, cx| t.scroll_by(23.0 * 500.0, cx));
+    draw(vcx);
+    let cursor = tree.read_with(vcx, |t, _| t.flat().rows()[510].key);
+    tree.update(vcx, |t, cx| t.select(cursor, cx));
+    draw(vcx);
+    let before = tree.read_with(vcx, |t, _| t.row_bounds(cursor)).unwrap();
+    let top_row = tree.read_with(vcx, |t, _| t.flat().rows()[500].key);
+    tree.update(vcx, |t, cx| {
+        t.update_model(
+            |m| {
+                for i in 0..4 {
+                    m.insert(None, 505, &format!("late{i}"));
+                }
+            },
+            cx,
+        )
+    });
+    draw(vcx);
+    let after = tree.read_with(vcx, |t, _| t.row_bounds(cursor)).unwrap();
+    assert_eq!(before.origin, after.origin, "the focused row stays");
+    let top_after = tree.read_with(vcx, |t, _| t.row_bounds(top_row)).unwrap();
+    let top_before_y = before.origin.y - gpui::px(23.0 * 10.0);
+    assert!(
+        top_after.origin.y < top_before_y,
+        "the rows above it moved up instead"
+    );
+}
+
+// ## m4b-demofix-7 fix round 1 (M1)
+/// When the cursor's row is gone from the rebuilt rows, the first visible row keeps its screen
+/// position (rows inserted above the view in the same change do not move it).
+#[gpui::test]
+fn the_top_row_keeps_its_place_when_the_cursor_row_is_gone(cx: &mut TestAppContext) {
+    let (tree, vcx, _) = open(cx, Fixture::flat_roots(1_000), 460.0);
+    tree.update(vcx, |t, cx| t.scroll_by(23.0 * 500.0, cx));
+    draw(vcx);
+    let cursor = tree.read_with(vcx, |t, _| t.flat().rows()[510].key);
+    tree.update(vcx, |t, cx| t.select(cursor, cx));
+    draw(vcx);
+    let top_row = tree.read_with(vcx, |t, _| t.flat().rows()[500].key);
+    let before = tree.read_with(vcx, |t, _| t.row_bounds(top_row)).unwrap();
+    tree.update(vcx, |t, cx| {
+        t.update_model(
+            |m| {
+                m.roots.retain(|k| *k != cursor);
+                for i in 0..3 {
+                    m.insert(None, 0, &format!("early{i}"));
+                }
+            },
+            cx,
+        )
+    });
+    draw(vcx);
+    let after = tree.read_with(vcx, |t, _| t.row_bounds(top_row)).unwrap();
+    assert_eq!(before.origin, after.origin, "the top row stays");
+}
+
 #[gpui::test]
 fn right_expands_left_collapses_and_goes_to_parent(cx: &mut TestAppContext) {
     let (tree, vcx, events) = open(cx, Fixture::parse(OUTLINE), 600.0);

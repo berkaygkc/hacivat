@@ -1264,6 +1264,56 @@ pub fn text_of(vcx: &VisualTestContext, id: &str) -> Option<String> {
         .map(|r| r.text.to_string())
 }
 
+// ## m4b-demofix-7 fix round 1 (I2)
+/// Scrolls the form dialog's body with the wheel, as a user does, until `selector` lies inside
+/// it. A settled dialog keeps its top (R-DF-8), so a long form (Advanced, SSH open) ends at the
+/// window's bottom and its body scrolls; the dialog itself brings a section just opened and a
+/// control the focus moves to into view, and a user scrolls to the rest.
+pub fn scroll_form_body_to(vcx: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..30 {
+        let (Some(body), Some(target)) = (
+            vcx.debug_bounds("form-dialog-body"),
+            vcx.debug_bounds(selector),
+        ) else {
+            return;
+        };
+        let dy = if target.bottom() > body.bottom() {
+            body.bottom() - target.bottom() - gpui::px(8.0)
+        } else if target.top() < body.top() {
+            body.top() - target.top() + gpui::px(8.0)
+        } else {
+            return;
+        };
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: body.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), dy)),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+    }
+}
+
+// ## m4b-demofix-7 (F24)
+/// The texts of `frame` that show an isolation mark escaped (`\u{2066}` to `\u{2069}` written
+/// out): a sentence that passed rendered text (Fluent isolates its arguments with U+2068 and
+/// U+2069) through the user-data escaper (`prompt_kit::visible`). Test data never holds a raw
+/// isolation mark, so any hit is that mistake.
+pub fn escaped_isolates(frame: &[RenderedText]) -> Vec<String> {
+    frame
+        .iter()
+        .map(|r| r.text.to_string())
+        .filter(|t| (0x2066..=0x2069).any(|c| t.contains(&format!("\\u{{{c:04X}}}"))))
+        .collect()
+}
+
+/// Fails when the window, every view drawn again ([`full_frame`]), shows an isolation mark
+/// escaped ([`escaped_isolates`]).
+#[track_caller]
+pub fn assert_no_escaped_isolates(vcx: &VisualTestContext) {
+    let hits = escaped_isolates(&full_frame(vcx));
+    assert!(hits.is_empty(), "escaped isolation marks drawn: {hits:?}");
+}
+
 // ## m2b-t01-interfaces
 
 /// Waits until `pred` holds (Q4 ruling): each round lets core threads run (`allow_parking` and

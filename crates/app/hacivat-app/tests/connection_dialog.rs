@@ -261,6 +261,11 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &str) {
     vcx.run_until_parked();
 }
 
+// ## m4b-demofix-7 fix round 1 (I2): `support::scroll_form_body_to`, where a user scrolls.
+fn scroll_into_view(vcx: &mut VisualTestContext, selector: &'static str) {
+    scroll_form_body_to(vcx, selector);
+}
+
 /// Clicks the button with ID `id`.
 fn click(vcx: &mut VisualTestContext, id: &str) {
     click_selector(vcx, &format!("button-{id}"));
@@ -932,6 +937,9 @@ fn machine_text_is_mono_and_secrets_and_placeholders_are_not(cx: &mut TestAppCon
 fn a_url_pasted_into_an_extra_property_fills_the_form(cx: &mut TestAppContext) {
     let vcx = open_new(cx, "en");
     click_selector(vcx, "disclosure-conn-advanced");
+    // ## m4b-demofix-7 fix round 1 (I2): Advanced shows from its top; a user scrolls down to
+    // its Add row.
+    scroll_into_view(vcx, "button-conn-extra-add");
     click(vcx, "conn-extra-add");
     let key = read(vcx, |d, _| d.extra_keys())
         .pop()
@@ -1404,6 +1412,8 @@ fn type_into_input(
 fn add_extra(vcx: &mut VisualTestContext, key: &str, value: &str) {
     in_window(vcx, |window, _| window.activate_window());
     vcx.run_until_parked();
+    // ## m4b-demofix-7 fix round 1 (I2): a user scrolls down to the Add row.
+    scroll_into_view(vcx, "button-conn-extra-add");
     click(vcx, "conn-extra-add");
     let k = read(vcx, |d, _| d.extra_keys())
         .pop()
@@ -2411,4 +2421,155 @@ fn verdicts_belong_to_their_dialog(cx: &mut TestAppContext) {
     let second = open(second, DialogMode::New);
     assert_eq!(verdicts(second), 0);
     assert_eq!(verdicts(first), 2);
+}
+
+// ---- ## m4b-demofix-7 fix round 1 (I1, I2, M4): a settled connection dialog ---------------
+
+/// A shell whose PostgreSQL server is `server`, a saved profile on a loopback destination with
+/// a password, and its Edit dialog open: nothing typed yet, so the dialog has not settled.
+fn open_edit_against(
+    cx: &mut TestAppContext,
+    server: FakeDriver,
+) -> &'static mut VisualTestContext {
+    let vcx = shell_with_fake(cx, "en", server);
+    let mut draft = ProfileDraft::new();
+    draft.profile.name = "loopback".to_string();
+    draft.profile.environment = Some(EnvTag::Dev);
+    draft.profile.endpoint = ProfileEndpoint::Server {
+        host: "127.0.0.1".to_string(),
+        port: None,
+    };
+    draft.profile.user = Some("deploy".to_string());
+    draft.password = Some(SecretString::from("hv_test_pw".to_string()));
+    let id = draft.profile.id;
+    let saved = vcx.cx.update(|cx| ConnectionsModel::save(cx, draft));
+    wait_task(vcx, saved).expect("the profile saves");
+    open(vcx, DialogMode::Edit(id))
+}
+
+fn bounds_of(vcx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+    vcx.run_until_parked();
+    vcx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no element `{selector}` drawn"))
+}
+
+/// Runs the test from its chord (the first key in the dialog) and waits for its answer.
+fn test_by_chord(vcx: &mut VisualTestContext) {
+    let before = fake(vcx).connect_calls();
+    keys(vcx, &primary("t"));
+    wait_until(vcx, "the test to finish", |vcx| {
+        fake(vcx).connect_calls() > before
+            && read(vcx, |d, cx| {
+                matches!(d.strip().read(cx).state(), TestStripState::Done(_))
+            })
+    });
+    vcx.run_until_parked();
+}
+
+/// I1: a chord the keymap takes (Test) as the first key settles the dialog: the failed test
+/// that grows the card under it leaves its top where it was.
+#[gpui::test]
+fn a_chord_as_the_first_key_settles_the_dialog(cx: &mut TestAppContext) {
+    let vcx = open_edit_against(
+        cx,
+        FakeDriver::new(DbmsKind::Postgres).connect_result(Err(rejected())),
+    );
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    let before = bounds_of(vcx, "form-dialog");
+    test_by_chord(vcx);
+    let after = bounds_of(vcx, "form-dialog");
+    assert!(
+        after.size.height > before.size.height,
+        "the strip grew the card"
+    );
+    assert_eq!(after.origin.y, before.origin.y, "the top stays");
+}
+
+/// I2: at the 960 x 600 minimum, a failed test with its technical details open never pushes
+/// the footer (Test, Cancel, Save) out of the window: the strip scrolls, and the details just
+/// opened are brought into view in it.
+#[gpui::test]
+fn a_failed_test_with_its_details_open_keeps_the_footer_in_the_window(cx: &mut TestAppContext) {
+    let vcx = open_edit_against(
+        cx,
+        FakeDriver::new(DbmsKind::Postgres).connect_result(Err(rejected())),
+    );
+    vcx.simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    // Fix round 2: the focus is in a field low in the form while the strip grows.
+    focus_field(vcx, "password");
+    test_by_chord(vcx);
+    let view =
+        read(vcx, |d, cx| d.strip().read(cx).error_view().cloned()).expect("the failure's view");
+    vcx.cx
+        .update(|cx| view.update(cx, |v, cx| v.set_tech_open(true, cx)));
+    vcx.run_until_parked();
+    in_window(vcx, |window, _| window.refresh());
+    vcx.run_until_parked();
+    let card = bounds_of(vcx, "form-dialog");
+    let footer = bounds_of(vcx, "form-dialog-footer");
+    assert!(card.bottom() <= gpui::px(600.0), "{card:?}");
+    assert!(footer.bottom() <= card.bottom(), "{footer:?} in {card:?}");
+    let strip = bounds_of(vcx, "form-dialog-strip");
+    let tech = bounds_of(vcx, "tech-box");
+    assert!(
+        tech.top() >= strip.top() && tech.top() < strip.bottom(),
+        "the details show in the strip: {tech:?} in {strip:?}"
+    );
+    // ## m4b-demofix-7 fix round 2 (M2): the body keeps its least height, and the field that
+    // holds the focus is followed into view as the body shrank.
+    assert_eq!(focused_field(vcx), "password");
+    let body = bounds_of(vcx, "form-dialog-body");
+    assert!(
+        body.size.height >= gpui::px(hacivat_ui::dialog::FORM_BODY_MIN_PX),
+        "{body:?}"
+    );
+    let field = bounds_of(vcx, "conn-field-password");
+    assert!(
+        field.top() >= body.top() && field.bottom() <= body.bottom(),
+        "the focused field shows: {field:?} in {body:?}"
+    );
+}
+
+/// I2: a section opened with the pointer (the press settles the dialog, R-DF-8a) is brought
+/// into view by the least scroll of the body.
+#[gpui::test]
+fn an_opened_section_is_brought_into_view(cx: &mut TestAppContext) {
+    let vcx = open_edit_against(cx, FakeDriver::new(DbmsKind::Postgres));
+    vcx.simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    vcx.run_until_parked();
+    // The row itself: a user scrolls to it.
+    scroll_into_view(vcx, "disclosure-conn-advanced");
+    click_selector(vcx, "disclosure-conn-advanced");
+    in_window(vcx, |window, _| window.refresh());
+    vcx.run_until_parked();
+    let body = bounds_of(vcx, "form-dialog-body");
+    let row = bounds_of(vcx, "disclosure-conn-advanced");
+    let content = bounds_of(vcx, "disclosure-content");
+    assert!(
+        row.top() >= body.top(),
+        "the section's row shows: {row:?} in {body:?}"
+    );
+    assert!(
+        content.bottom() <= body.bottom() || row.top() <= body.top() + gpui::px(9.0),
+        "the section shows whole, or from its top: {content:?} in {body:?}"
+    );
+}
+
+/// M4: an edit turns the save problem into a past result (dimmed, the same words): the notice
+/// keeps its height, so the fields under it do not move.
+#[gpui::test]
+fn a_stale_save_problem_keeps_its_height(cx: &mut TestAppContext) {
+    let vcx = open_new(cx, "en");
+    let d = dialog(vcx);
+    in_window(vcx, |_, cx| d.update(cx, |d, cx| d.validation_lost(cx)));
+    vcx.run_until_parked();
+    let before = bounds_of(vcx, "inline-notice");
+    type_into(vcx, "name", "x");
+    let after = bounds_of(vcx, "inline-notice");
+    assert_eq!(after, before);
+    assert!(
+        texts_drawn_by(vcx, "hacivat-ui/src/notice.rs")
+            .contains(&"The connection couldn't be saved. Try again.".to_string()),
+        "the same words, dimmed"
+    );
 }

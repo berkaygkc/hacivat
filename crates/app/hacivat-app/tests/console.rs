@@ -323,6 +323,123 @@ fn second_console_opens_its_own_session_and_waits_when_the_budget_is_full(cx: &m
     stop_core_runtime_test(cx);
 }
 
+// ## m4b-demofix-7 (F24, PO demo 2026-11-30)
+/// The history dialog's destination line over a profile's second console names it as its tab
+/// does ("pg17 (2)"), in English and Turkish: the console's title is rendered text (Fluent
+/// isolates its name and number), so it is never escaped as user data; before the fix it read
+/// `\u{2068}pg17\u{2069} (\u{2068}2\u{2069})`.
+#[gpui::test]
+fn the_history_target_names_a_second_console_without_escaped_marks(cx: &mut TestAppContext) {
+    history_target_over_a_second_console(
+        cx,
+        "pg17",
+        [
+            ("en", "Goes into the console pg17 (2);"),
+            ("tr", "pg17 (2) konsoluna eklenir;"),
+        ],
+    );
+}
+
+// ## m4b-demofix-7 fix round 1 (M9)
+/// A connection name holding a bidi override is still shown escaped (`visible`, user data) in
+/// a second console's title, while the title's own isolation marks are not: the name is made
+/// visible before the title is localized (`Facts::visible_title`).
+#[gpui::test]
+fn the_history_target_escapes_a_bidi_name_but_not_the_titles_marks(cx: &mut TestAppContext) {
+    history_target_over_a_second_console(
+        cx,
+        "pg\u{202E}17",
+        [
+            ("en", "Goes into the console pg\\u{202E}17 (2);"),
+            ("tr", "pg\\u{202E}17 (2) konsoluna eklenir;"),
+        ],
+    );
+}
+
+/// Opens the history dialog over the second console of profile `name` and checks its
+/// destination line in each language: it holds `words` and no escaped isolation mark.
+fn history_target_over_a_second_console(
+    cx: &mut TestAppContext,
+    name: &str,
+    expected: [(&str, &str); 2],
+) {
+    let vcx = shell_with_profile(cx, name, Some(EnvTag::Dev), 2);
+    connect_and_wait(vcx, name);
+    let first = wait_active_console(vcx);
+    activate(vcx);
+    vcx.simulate_keystrokes(&primary("t"));
+    let second = wait_active_console(vcx);
+    assert_ne!(second, first);
+    wait_session(vcx, second);
+    wait_until(vcx, "the history store", |vcx| {
+        vcx.cx.read(|cx| hacivat_app::history::store(cx).is_some())
+    });
+    let store = vcx
+        .cx
+        .read(hacivat_app::history::store)
+        .expect("the history store");
+    let profile = profile_id(vcx, name);
+    let record = hacivat_exec::HistoryRecord {
+        ts_start_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+        duration_ms: 12,
+        profile,
+        database: None,
+        schema: None,
+        console: 2,
+        origin: hacivat_exec::HistoryOrigin::Console,
+        statement_masked: std::sync::Arc::from("SELECT 1;"),
+        text_hash: [0; 32],
+        fingerprint: 0,
+        params_masked: None,
+        outcome: hacivat_exec::Outcome::Ok,
+        rows_affected: None,
+        rows_fetched: Some(1),
+        error_code: None,
+        error_message: None,
+        tx_mode: hacivat_session::session::TxMode::Auto,
+        run: None,
+        redacted: false,
+    };
+    store
+        .sink()
+        .try_send(std::sync::Arc::new(record))
+        .expect("room in the sink");
+    let rt = vcx
+        .cx
+        .read(|cx| cx.global::<ConnectionsModel>().core_runtime().handle());
+    wait_until(vcx, "the entry stored", |_| {
+        let search = store.search(hacivat_exec::HistoryQuery {
+            limit: 10,
+            ..hacivat_exec::HistoryQuery::default()
+        });
+        futures::executor::block_on(rt.spawn(search))
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|hits| {
+                hits.iter()
+                    .any(|h| h.record.statement_masked.as_ref() == "SELECT 1;")
+            })
+    });
+    assert!(run(vcx, "history.open"), "history.open runs");
+    wait_until(vcx, "the entry listed", |vcx| {
+        vcx.cx.read(|cx| {
+            hacivat_app::history::dialog::shown(cx)
+                .is_some_and(|s| s.statements.iter().any(|q| q == "SELECT 1;"))
+        })
+    });
+    for (lang, words) in expected {
+        switch_to(vcx, lang);
+        let line = text_of(vcx, "history-target").expect("the destination line");
+        assert!(!line.contains("\\u{2068}"), "{lang}: {line:?}");
+        assert!(!line.contains("\\u{2069}"), "{lang}: {line:?}");
+        assert!(line.contains(words), "{lang}: {line:?}");
+        assert_no_escaped_isolates(vcx);
+    }
+    stop_core_runtime_test(cx);
+}
+
 // ---- production ------------------------------------------------------------------------------
 
 // ## m3b-t26-prod-unlock: was `production_console_shows_the_notice_and_the_hairline`. The

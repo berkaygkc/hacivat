@@ -27,7 +27,8 @@ use hacivat_ui::step_trail::{StepTrail, TrailA11y, TrailItem, TrailState};
 use hacivat_ui::text::{TextFn, TextRegistry};
 use hacivat_ui::titlebar::{PALETTE_ICON_PX, TitleBar};
 use hacivat_ui::toast::{
-    Toast, ToastAction, ToastKind, ToastQueue, ToastStack, focus_newest_sticky, sticky_demo_fixture,
+    DEFAULT_TOAST_TTL, Toast, ToastAction, ToastKind, ToastQueue, ToastStack, focus_newest_sticky,
+    sticky_demo_fixture,
 };
 use hacivat_ui_core::fonts::font_for;
 use hacivat_ui_core::theme::{DARK, Theme, ThemeMode};
@@ -1320,6 +1321,228 @@ fn sticky_toasts_are_reachable_by_keyboard(cx: &mut TestAppContext) {
     // Nothing sticky: the route reports it and leaves the focus alone.
     assert!(!vcx.update(focus_newest_sticky));
     assert!(focused(vcx, &input));
+}
+
+// ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1, M5)
+/// While a toast holds the focus nothing changes under it, so it never moves (the stack grows
+/// upward from its bottom edge): a new toast shows at once, above it; one under it whose time
+/// ran out stays until the focus leaves. Fix round 2 (I-A): one its host dismisses goes at
+/// once, with its buttons (it is no longer true), even from under the focused one.
+#[gpui::test]
+fn a_focused_toast_never_moves_while_toasts_come_and_go(cx: &mut TestAppContext) {
+    let ran = Rc::new(Cell::new(0));
+    cx.update(|cx| ToastQueue::push(cx, sticky("Reconnected to orders-prod", ran)));
+    let (vcx, input) = mount_input_and_toasts(cx, ToastStack::new);
+    let under =
+        vcx.update(|_, cx| ToastQueue::push_id(cx, Toast::new(ToastKind::Info, text("Saved."))));
+    let host_owned = vcx.update(|_, cx| {
+        let mut toast = Toast::new(ToastKind::Info, text("Exported."));
+        toast.actions = vec![ToastAction {
+            label: text("Open"),
+            run: Rc::new(|_, _| {}),
+        }];
+        ToastQueue::push_id(cx, toast)
+    });
+    vcx.run_until_parked();
+    let focused_id = visible(vcx)[0];
+    assert_eq!(visible(vcx), [focused_id, under, host_owned]);
+    assert!(vcx.update(focus_newest_sticky));
+    vcx.run_until_parked();
+    let at = bounds_of(vcx, format!("toast-{focused_id}"));
+    // A new toast shows at once, above the focused one.
+    let copied =
+        vcx.update(|_, cx| ToastQueue::push_id(cx, Toast::new(ToastKind::Info, text("Copied."))));
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [copied, focused_id, under, host_owned]);
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // Its host dismisses a toast under the focused one: it goes at once, its button with it
+    // (the focused toast moves down: truth before stillness).
+    assert!(has(vcx, format!("button-toast-action-{host_owned}-0")));
+    vcx.update(|_, cx| ToastQueue::dismiss(cx, host_owned));
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [copied, focused_id, under]);
+    assert!(!has(vcx, format!("button-toast-action-{host_owned}-0")));
+    let at = bounds_of(vcx, format!("toast-{focused_id}"));
+    // Time runs out: the one above goes, the one under it stays.
+    vcx.executor().advance_clock(DEFAULT_TOAST_TTL);
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [focused_id, under]);
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // Its host dismisses the held one too: it goes at once.
+    vcx.update(|_, cx| ToastQueue::dismiss(cx, under));
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [focused_id]);
+    // The focus leaves the toasts: what went under the focused toast goes now.
+    let back = input.clone();
+    vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [focused_id]);
+    assert_eq!(vcx.read(ToastQueue::waiting), 0);
+}
+
+// ## m4b-demofix-7 fix round 2 (I-A)
+/// A toast whose time ran out under the focused one is held until the focus leaves, then
+/// goes: nothing held is left behind.
+#[gpui::test]
+fn an_expired_toast_under_the_focused_one_goes_when_the_focus_leaves(cx: &mut TestAppContext) {
+    let ran = Rc::new(Cell::new(0));
+    cx.update(|cx| ToastQueue::push(cx, sticky("Reconnected to orders-prod", ran)));
+    let (vcx, input) = mount_input_and_toasts(cx, ToastStack::new);
+    let under =
+        vcx.update(|_, cx| ToastQueue::push_id(cx, Toast::new(ToastKind::Info, text("Saved."))));
+    vcx.run_until_parked();
+    let focused_id = visible(vcx)[0];
+    assert!(vcx.update(focus_newest_sticky));
+    vcx.run_until_parked();
+    vcx.executor().advance_clock(DEFAULT_TOAST_TTL);
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [focused_id, under], "held");
+    let back = input.clone();
+    vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [focused_id]);
+}
+
+// ## m4b-demofix-7 fix round 2 (I-B)
+/// A wide toast shown above a narrow focused one never moves it sideways: the stack keeps its
+/// toasts' right edges (the whole bounds, x included, stay).
+#[gpui::test]
+fn a_wide_toast_above_a_narrow_focused_one_never_moves_it_sideways(cx: &mut TestAppContext) {
+    let ran = Rc::new(Cell::new(0));
+    cx.update(|cx| ToastQueue::push(cx, sticky("Reconnected to orders-prod", ran)));
+    let (vcx, _) = mount_input_and_toasts(cx, ToastStack::new);
+    let focused_id = visible(vcx)[0];
+    assert!(vcx.update(focus_newest_sticky));
+    vcx.run_until_parked();
+    let at = bounds_of(vcx, format!("toast-{focused_id}"));
+    let wide = vcx.update(|_, cx| {
+        let mut toast = Toast::new(ToastKind::Info, text("A wide notice"));
+        toast.wide = true;
+        ToastQueue::push_id(cx, toast)
+    });
+    vcx.run_until_parked();
+    let wide_at = bounds_of(vcx, format!("toast-{wide}"));
+    assert!(wide_at.size.width > at.size.width, "{wide_at:?} vs {at:?}");
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    assert_eq!(wide_at.right(), at.right(), "right edges aligned");
+}
+
+// ## m4b-demofix-7 fix round 2 (M1)
+/// At the 960 x 600 minimum, a stack taller than the room leaves out transient toasts first,
+/// so an urgent toast is never pushed off the top of the window.
+#[gpui::test]
+fn the_stack_never_pushes_an_urgent_toast_off_screen(cx: &mut TestAppContext) {
+    let ran = Rc::new(Cell::new(0));
+    let (vcx, _) = mount_input_and_toasts(cx, ToastStack::new);
+    vcx.simulate_resize(gpui::size(px(960.0), px(600.0)));
+    let urgent = vcx.update(|_, cx| {
+        let mut toast = sticky("Read-only is not enforced", ran.clone());
+        toast.urgent = true;
+        toast.wide = true;
+        toast.bullets = (0..6).map(|_| text("A statement that may write")).collect();
+        ToastQueue::push_id(cx, toast)
+    });
+    let notice = vcx.update(|_, cx| {
+        let mut toast = sticky("Reconnected to orders-prod", ran.clone());
+        toast.bullets = (0..6).map(|_| text("Temporary tables")).collect();
+        ToastQueue::push_id(cx, toast)
+    });
+    let transients: Vec<u64> = (0..3)
+        .map(|i| {
+            vcx.update(|_, cx| {
+                ToastQueue::push_id(
+                    cx,
+                    Toast::new(ToastKind::Info, text(["Saved.", "Copied.", "Exported."][i])),
+                )
+            })
+        })
+        .collect();
+    for _ in 0..3 {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+    let alert = bounds_of(vcx, format!("toast-{urgent}"));
+    assert!(
+        alert.top() >= px(0.0),
+        "the urgent toast is on screen: {alert:?}"
+    );
+    assert!(alert.bottom() <= px(600.0));
+    let stack = bounds_of(vcx, "toast-stack");
+    assert!(stack.top() >= px(0.0), "{stack:?}");
+    let left_out: Vec<u64> = transients
+        .iter()
+        .copied()
+        .filter(|id| vcx.debug_bounds(selector(format!("toast-{id}"))).is_none())
+        .collect();
+    assert!(!left_out.is_empty(), "a transient toast gave way");
+    // Left out, never dropped from the queue.
+    for id in left_out {
+        assert!(visible(vcx).contains(&id));
+    }
+    let _ = notice;
+}
+
+// ## m4b-demofix-7 fix round 1 (C1)
+/// An urgent toast (the read-only enforcement gap: "seen now, never queued") arriving while a
+/// toast holds the focus shows at once, above it, taking the slot of a notice that is above
+/// the focused one (never the focused one's, nor one under it); after the focus leaves nothing
+/// is left behind, and the notice it displaced comes back when a slot frees.
+#[gpui::test]
+fn an_urgent_toast_shows_at_once_while_a_toast_holds_the_focus(cx: &mut TestAppContext) {
+    let notice = |title: &'static str| {
+        let mut toast = Toast::new(ToastKind::Info, text(title));
+        toast.sticky = true;
+        toast
+    };
+    let ran = Rc::new(Cell::new(0));
+    cx.update(|cx| ToastQueue::push(cx, sticky("Reconnected to orders-prod", ran)));
+    let (vcx, input) = mount_input_and_toasts(cx, ToastStack::new);
+    let focused_id = visible(vcx)[0];
+    assert!(vcx.update(focus_newest_sticky));
+    vcx.run_until_parked();
+    // A second notice fills the sticky slots, drawn above the focused one.
+    let other = vcx.update(|_, cx| ToastQueue::push_id(cx, notice("Session idle")));
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [other, focused_id]);
+    let at = bounds_of(vcx, format!("toast-{focused_id}"));
+    let alert = vcx.update(|_, cx| {
+        let mut toast = Toast::new(ToastKind::Error, text("Read-only is not enforced"));
+        toast.sticky = true;
+        toast.urgent = true;
+        ToastQueue::push_id(cx, toast)
+    });
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [alert, focused_id], "shown at once");
+    assert_eq!(vcx.read(ToastQueue::waiting), 1, "the notice above waits");
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // A second alert with only the focused notice left to take: it shows anyway, past the
+    // slot count, and the focused one stays.
+    let again = vcx.update(|_, cx| {
+        let mut toast = Toast::new(ToastKind::Error, text("Read-only is not enforced (2)"));
+        toast.sticky = true;
+        toast.urgent = true;
+        ToastQueue::push_id(cx, toast)
+    });
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [alert, again, focused_id]);
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // The focus leaves: nothing is held back.
+    let back = input.clone();
+    vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [alert, again, focused_id]);
+    // Slots free: the displaced notice comes back.
+    vcx.update(|_, cx| ToastQueue::dismiss(cx, alert));
+    vcx.update(|_, cx| ToastQueue::dismiss(cx, again));
+    vcx.run_until_parked();
+    assert!(visible(vcx).contains(&other), "{:?}", visible(vcx));
+    assert_eq!(vcx.read(ToastQueue::waiting), 0);
 }
 
 #[gpui::test]
