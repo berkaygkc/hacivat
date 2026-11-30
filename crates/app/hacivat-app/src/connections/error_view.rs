@@ -872,15 +872,26 @@ impl ErrorView {
                     .items_start()
                     .gap(px(t.spacing.lg))
                     .child(
-                        div().w(px(TECH_LABEL_PX)).flex_none().child(
-                            Label::new(
-                                label,
-                                TextSource::Fluent,
-                                t.type_ramp.body_sm,
-                                c.text_2.to_hsla(),
-                            )
-                            .id(SharedString::from(format!("tech-{key}-label"))),
-                        ),
+                        // ## m4b-demofix-7 fix round 1 (the I2 shot): the label wraps in its
+                        // column (a long locale's "Server message" ran past it).
+                        div().w(px(TECH_LABEL_PX)).flex_none().child(paragraph(
+                            label.into(),
+                            TextSource::Fluent,
+                            t.type_ramp.body_sm,
+                            c.text_2.to_hsla(),
+                            Some(match key {
+                                "code" => "tech-code-label",
+                                "server" => "tech-server-label",
+                                "class" => "tech-class-label",
+                                "elapsed" => "tech-elapsed-label",
+                                "stage" => "tech-stage-label",
+                                "property" => "tech-property-label",
+                                "path" => "tech-path-label",
+                                "problem" => "tech-problem-label",
+                                _ => "tech-row-label",
+                            }),
+                            cx,
+                        )),
                     )
                     .child(div().flex_1().min_w_0().child(value_el)),
             );

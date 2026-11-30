@@ -2185,9 +2185,10 @@ pub fn pasted_fixture(window: &mut Window, cx: &mut App) {
 }
 
 // ## m4b-demofix-7 fix round 1 (I2)
-/// Shots fixture: a settled new-connection dialog (as after its first key) whose test then
-/// failed, with the failure's technical details open: the card keeps its top, the strip
-/// scrolls, and the footer stays in the window (960 x 600).
+/// Shots fixture: a settled new-connection dialog (as after its first key) with a failed test
+/// and the failure's technical details open: the strip scrolls and the footer stays in the
+/// window (960 x 600). Everything is set before the first frame (the harness draws the state
+/// it is given), so the card is measured with the strip in it, then held.
 #[cfg(feature = "shots")]
 pub fn failed_test_settled_fixture(window: &mut Window, cx: &mut App) {
     ensure_connections(cx);
@@ -2195,23 +2196,19 @@ pub fn failed_test_settled_fixture(window: &mut Window, cx: &mut App) {
     if let Some(ws) = window.root::<Workspace>().flatten() {
         ws.read(cx).settle_top_layer();
     }
-    // After the first frame placed (and so settled) the card, the test's answer.
-    window.on_next_frame(|window, cx| {
-        let Some(dialog) = open_dialog(window, cx) else {
-            return;
-        };
-        let strip = dialog.read(cx).strip();
-        strip.update(cx, |s, cx| {
-            s.show(
-                TestStripState::Done(crate::connections::test_strip::failed_report().into()),
-                cx,
-            );
-        });
-        if let Some(view) = strip.read(cx).error_view().cloned() {
-            view.update(cx, |v, cx| v.set_tech_open(true, cx));
-        }
-        dialog.update(cx, |_, cx| cx.notify());
+    let Some(dialog) = open_dialog(window, cx) else {
+        return;
+    };
+    let strip = dialog.read(cx).strip();
+    strip.update(cx, |s, cx| {
+        s.show(
+            TestStripState::Done(crate::connections::test_strip::failed_report().into()),
+            cx,
+        );
     });
+    if let Some(view) = strip.read(cx).error_view().cloned() {
+        view.update(cx, |v, cx| v.set_tech_open(true, cx));
+    }
 }
 
 /// Shots fixture: a MySQL URL pasted into a PostgreSQL form that already has a host.
