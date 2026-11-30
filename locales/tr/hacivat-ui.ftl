@@ -5348,3 +5348,11 @@ hv-conn-issue-path-untrusted-new = Bu bağlantı yapıştırıldı ya da içe ak
 ## m4b-demofix-10
 # Review: PO
 hv-output-tx-rolled-back = Rollback edildi
+# Review: PO
+hv-output-tx-rollback-name = Başarısız transaction'ı rollback et
+# Review: PO
+hv-output-tx-rolled-back-name = Başarısız transaction rollback edildi
+# Review: PO
+hv-tx-rollback-already-ended = O transaction zaten sona ermiş; hiçbir şey rollback edilmedi.
+# Review: PO
+hv-tx-rollback-waits = Rollback, oturum çalıştırdığı işi bitirene kadar bekler. Sonra yeniden deneyin.

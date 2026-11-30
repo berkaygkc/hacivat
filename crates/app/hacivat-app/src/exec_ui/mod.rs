@@ -237,6 +237,14 @@ pub fn last_run_ended(console: ConsoleId, cx: &App) -> bool {
         .is_some_and(|r| r.ended)
 }
 
+// ## m4b-demofix-10 fix round 1 (I3)
+/// Whether console `console` has a run that has not ended (a Roll back waits for it).
+pub fn run_in_flight(console: ConsoleId, cx: &App) -> bool {
+    console_exec(cx, console)
+        .and_then(|e| e.run.as_ref())
+        .is_some_and(|r| !r.ended)
+}
+
 // ## m3b-t24-exec-ui (fix round 2)
 /// The error policy console `console`'s last run was sent with: `Ask` offers the error bar
 /// after a failure (Ignore, Skip, Retry), `StopOnError` never does.

@@ -18,19 +18,23 @@
 //!   answer while the session runs the user's request or a question of its run is open), the
 //!   same command ([`end_tx`], which logs `exec-tx-rolled-back`); the badge asks for no
 //!   confirmation, so neither does it.
-//! - **One transaction's action.** Each is bound to the failed transaction it was raised for
-//!   ([`TxKey`]: the session, and when the transaction began on the session's clock), and rolls
-//!   back only while that transaction is still the console's ([`roll_back_failed`]): an old
-//!   line's or toast's action never ends a later transaction.
+//! - **One transaction's action** (fix round 1, I1-I3). Each is bound to the failed
+//!   transaction it was raised for (`TxKey`: the session and the transaction's serial, a new
+//!   one at every open and every end, `AND CHAIN` included). [`roll_back_failed`] sends
+//!   nothing unless that transaction is still the console's failed one and nothing waits (the
+//!   badge's rule, and also any request or cancel on the session and the console's run in
+//!   flight), and sends `TxCommand::RollbackFailed`, which the session checks again when it
+//!   takes it (`TxError::AlreadyEnded`, a refusal): an old line's or toast's action never ends
+//!   a later transaction. The badge's and the palette's Roll back of a failed transaction go
+//!   the same way. A refused press says why (M1).
 
 use std::rc::Rc;
-use std::time::Instant;
 
 use hacivat_driver::TxStatus;
 use hacivat_exec::{LogMsg, error_title_id, session_live};
 use hacivat_l10n::ids;
 use hacivat_session::session::{
-    ExecError, Request, SessionHandle, SessionId, TxCommand, TxError, TxOwner,
+    ExecError, Request, SessionHandle, SessionState, TxCommand, TxError, TxKey, TxOwner,
 };
 use hacivat_ui::actions::{ActionDef, ActionRegistry};
 use hacivat_ui::text::TextFn;
@@ -74,27 +78,16 @@ pub fn user_tx(console: ConsoleId, cx: &App) -> Option<UserTx> {
     user_tx_of(Consoles::get(cx, console)?.session.as_ref()?)
 }
 
-// ## m4b-demofix-10 (PO demo F29)
+// ## m4b-demofix-10 (PO demo F29; fix round 1, I1-I3, M1)
 
-/// One user transaction: the session that holds it, and when it began on the session's clock
-/// (`TxState::since`, set when the transaction opens and cleared when it ends), so a later
-/// transaction on the same session is another key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TxKey {
-    pub session: SessionId,
-    pub since: Instant,
-}
-
-/// The user's failed transaction on `session`, if it holds one.
+/// The user's failed transaction on `session` (its key: the session and the transaction's
+/// serial), if it holds one.
 pub fn failed_tx_key_of(session: &SessionHandle) -> Option<TxKey> {
     let snap = session.state().borrow().clone();
-    let failed = session_live(&snap.state)
-        && snap.tx.owner == TxOwner::User
-        && snap.tx.status == TxStatus::Failed;
-    Some(TxKey {
-        session: session.id(),
-        since: snap.tx.since.filter(|_| failed)?,
-    })
+    if !session_live(&snap.state) {
+        return None;
+    }
+    snap.tx.failed_user_tx(session.id())
 }
 
 /// The user's failed transaction on console `console`, read from its session.
@@ -102,19 +95,69 @@ pub fn failed_tx_key(console: ConsoleId, cx: &App) -> Option<TxKey> {
     failed_tx_key_of(Consoles::get(cx, console)?.session.as_ref()?)
 }
 
-/// Rolls back transaction `key` on console `console` as the badge's Roll back does (the same
-/// guard, the same [`end_tx`]), only while `key` is still the console's failed transaction.
-/// Answers whether the rollback was sent.
-pub fn roll_back_failed(console: ConsoleId, key: TxKey, cx: &mut App) -> bool {
-    if answer_waits(console, cx) || failed_tx_key(console, cx) != Some(key) {
-        return false;
+/// What a Roll back raised for a failed transaction did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackPress {
+    /// The rollback of that transaction was sent (the session checks it again when it takes
+    /// the request, `TxCommand::RollbackFailed`).
+    Sent,
+    /// Nothing was sent: the session is busy (a request of any kind, a cancel), the console's
+    /// run is in flight, or a question of the run is open.
+    Waits,
+    /// Nothing was sent: that transaction is no longer the console's failed one.
+    Ended,
+}
+
+/// Whether a Roll back on console `console` must wait: the badge's rule (a question is open,
+/// the session runs a request of the user's), and also while the session runs any request,
+/// Hacivat's own included, or cancels one, and while the console's run is in flight.
+pub fn rollback_waits(console: ConsoleId, cx: &App) -> bool {
+    if answer_waits(console, cx) || crate::exec_ui::run_in_flight(console, cx) {
+        return true;
     }
-    end_tx(console, false, cx).detach();
-    true
+    Consoles::get(cx, console)
+        .and_then(|s| s.session.as_ref())
+        .is_some_and(|s| {
+            matches!(
+                s.state().borrow().state,
+                SessionState::Busy { .. } | SessionState::Cancelling { .. }
+            )
+        })
+}
+
+/// Rolls back transaction `key` on console `console`, the badge's command for a failed
+/// transaction: only while `key` is still the console's failed transaction and nothing waits,
+/// and the session checks `key` again when it takes the request. A refusal says why in a
+/// short toast (M1).
+pub fn roll_back_failed(console: ConsoleId, key: TxKey, cx: &mut App) -> RollbackPress {
+    let press = if failed_tx_key(console, cx) != Some(key) {
+        RollbackPress::Ended
+    } else if rollback_waits(console, cx) {
+        RollbackPress::Waits
+    } else {
+        end_tx_with(
+            console,
+            TxCommand::RollbackFailed { serial: key.serial },
+            cx,
+        )
+        .detach();
+        RollbackPress::Sent
+    };
+    match press {
+        RollbackPress::Sent => {}
+        RollbackPress::Waits => say(cx, ToastKind::Info, ids::hv::TX_ROLLBACK_WAITS.id),
+        RollbackPress::Ended => say(cx, ToastKind::Info, ids::hv::TX_ROLLBACK_ALREADY_ENDED.id),
+    }
+    press
+}
+
+/// A short toast with the message `id`.
+fn say(cx: &mut App, kind: ToastKind, id: &'static str) {
+    ToastQueue::push(cx, Toast::new(kind, crate::l10n_global::text_fn_id(id)));
 }
 
 /// The Roll back of a toast that says only a rollback ends transaction `key` (the badge's
-/// words, `hv-tx-badge-rollback`); it does nothing once `key` has ended.
+/// words, `hv-tx-badge-rollback`); once `key` has ended it sends nothing and says so.
 pub fn roll_back_toast_action(console: ConsoleId, key: TxKey) -> ToastAction {
     ToastAction {
         label: crate::l10n_global::text_fn_id(ids::hv::TX_BADGE_ROLLBACK.id),
@@ -162,17 +205,26 @@ fn can_roll_back(cx: &App) -> bool {
 /// whether the transaction ended: the session answered without an error and holds no user
 /// transaction any more. The console's output says so; a failure is a toast.
 pub fn end_tx(console: ConsoleId, commit: bool, cx: &mut App) -> Task<bool> {
+    let command = if commit {
+        TxCommand::Commit
+    } else {
+        TxCommand::Rollback
+    };
+    end_tx_with(console, command, cx)
+}
+
+// ## m4b-demofix-10 fix round 1 (I3)
+/// [`end_tx`] with `command` (`Commit`, `Rollback` or `RollbackFailed`). A `RollbackFailed`
+/// the session refused because its transaction had ended (`TxError::AlreadyEnded`) says so in
+/// a short note: nothing failed and nothing was sent.
+fn end_tx_with(console: ConsoleId, command: TxCommand, cx: &mut App) -> Task<bool> {
     let Some(state) = Consoles::get(cx, console).cloned() else {
         return Task::ready(false);
     };
     let Some(session) = state.session.clone() else {
         return Task::ready(false);
     };
-    let command = if commit {
-        TxCommand::Commit
-    } else {
-        TxCommand::Rollback
-    };
+    let commit = command == TxCommand::Commit;
     let ticket = session.submit(Request::Tx(command));
     let log = state.log.clone();
     let results = state.results.clone();
@@ -195,6 +247,15 @@ pub fn end_tx(console: ConsoleId, commit: bool, cx: &mut App) -> Task<bool> {
         let idle_after = session.state().borrow().tx.status == TxStatus::Idle;
         drop(session);
         cx.update(|cx| {
+            // ## m4b-demofix-10 fix round 1 (I3): a refusal, not a failure.
+            if matches!(
+                &error,
+                Some(e) if e.kind
+                    == hacivat_session::session::ExecErrorKind::Tx(TxError::AlreadyEnded)
+            ) {
+                say(cx, ToastKind::Info, ids::hv::TX_ROLLBACK_ALREADY_ENDED.id);
+                return;
+            }
             // ## m4-t27-refresh-ui (named exception, T21 carry): the refresh coordinator learns
             // the transaction ended (a commit whose answer was lost may have committed).
             let lost = matches!(
@@ -278,7 +339,13 @@ fn run_roll_back(_window: &mut Window, cx: &mut App) {
     if let Some(console) =
         focused_console(cx).filter(|c| !answer_waits(*c, cx) && user_tx(*c, cx).is_some())
     {
-        end_tx(console, false, cx).detach();
+        // ## m4b-demofix-10 fix round 1 (I3): a failed transaction is rolled back by its key.
+        match failed_tx_key(console, cx) {
+            Some(key) => {
+                roll_back_failed(console, key, cx);
+            }
+            None => end_tx(console, false, cx).detach(),
+        }
     }
 }
 

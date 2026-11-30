@@ -24,6 +24,8 @@ fn line(seq: u64, msg: LogMsg) -> LogLine {
         unit: None,
         // ## m3b-t16-run-service (named exception)
         tag: None,
+        // ## m4b-demofix-10 fix round 1 (named exception)
+        tx: None,
     }
 }
 
@@ -113,6 +115,8 @@ fn copy_invariant_is_iso_and_ascii_under_turkish() {
             unit: None,
             // ## m3b-t16-run-service (named exception)
             tag: None,
+            // ## m4b-demofix-10 fix round 1 (named exception)
+            tx: None,
         },
         LogLine {
             seq: 1,
@@ -123,6 +127,8 @@ fn copy_invariant_is_iso_and_ascii_under_turkish() {
             unit: None,
             // ## m3b-t16-run-service (named exception)
             tag: None,
+            // ## m4b-demofix-10 fix round 1 (named exception)
+            tx: None,
         },
     ];
     let text = copy_invariant(&lines);

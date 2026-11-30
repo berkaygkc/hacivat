@@ -57,7 +57,7 @@ use hacivat_results::{
 };
 use hacivat_session::session::{
     ExecError, ExecErrorKind, Request, RequestTicket, RowsOutcome, RunEvent, RunId, RunObserver,
-    RunSummary, SessionHandle, UnitEnd, UnitId,
+    RunSummary, SessionHandle, TxKey, UnitEnd, UnitId,
 };
 use hacivat_values::ResultSchema;
 use tokio::runtime::Handle;
@@ -666,7 +666,14 @@ impl ExecObserver {
             .any(|r| r.ordinal == ordinal && !r.ended)
     }
 
-    fn on_unit_ended(&self, unit: UnitId, outcome: &UnitEnd, exec_ms: u64, fetch_ms: u64) {
+    fn on_unit_ended(
+        &self,
+        unit: UnitId,
+        outcome: &UnitEnd,
+        exec_ms: u64,
+        fetch_ms: u64,
+        failed_tx: Option<TxKey>,
+    ) {
         let Some(u) = self.unit(unit.ordinal).cloned() else {
             return;
         };
@@ -713,7 +720,13 @@ impl ExecObserver {
             UnitEnd::Failed(e) => {
                 let view = u.error_view(self.engine, e);
                 self.set_unit(unit.ordinal, true, UnitStatus::Failed(view));
-                self.line(self.failure(e, &u), Some(&u));
+                // ## m4b-demofix-10 fix round 1 (I2): stamped with the failed transaction.
+                self.log.append_in_tx(
+                    self.failure(e, &u),
+                    Some(u.range.clone()),
+                    Some(u.id),
+                    failed_tx,
+                );
                 if matches!(e.kind, ExecErrorKind::Db | ExecErrorKind::Cancelled) {
                     self.run_as_one_aborted(unit, &u);
                 }
@@ -1142,9 +1155,15 @@ impl RunObserver for ExecObserver {
                 outcome,
                 exec_ms,
                 fetch_ms,
+                failed_tx,
             } => {
                 self.clear_choice();
-                self.on_unit_ended(*unit, outcome, *exec_ms, *fetch_ms);
+                // ## m4b-demofix-10 fix round 1 (I2): the failed transaction, with its session.
+                let failed_tx = failed_tx.map(|serial| TxKey {
+                    session: self.session.id(),
+                    serial,
+                });
+                self.on_unit_ended(*unit, outcome, *exec_ms, *fetch_ms, failed_tx);
             }
             RunEvent::RunEnded(summary) => {
                 self.clear_choice();
@@ -1476,6 +1495,7 @@ mod tests {
             outcome: end,
             exec_ms: 3,
             fetch_ms: 0,
+            failed_tx: None,
         });
     }
 
@@ -1533,6 +1553,55 @@ mod tests {
         assert_eq!(ids(&log), ["exec-error"]);
     }
 
+    // ## m4b-demofix-10 fix round 1 (I2)
+    /// A unit that failed in the user's failed transaction (the server's 25P02 here) is logged
+    /// with that transaction (its session and serial); a failure outside one, with none.
+    #[tokio::test]
+    async fn a_failure_in_a_failed_transaction_is_stamped_with_it() {
+        use hacivat_session::session::TxKey;
+        let (o, log) = observer_of(&["SELECT 2"]).await;
+        let failed = |failed_tx| {
+            o.event(&RunEvent::UnitStarted {
+                unit: unit(0),
+                at: Instant::now(),
+            });
+            o.event(&RunEvent::UnitEnded {
+                unit: unit(0),
+                outcome: UnitEnd::Failed(db_error(
+                    "25P02",
+                    "current transaction is aborted, commands ignored until end of transaction block",
+                )),
+                exec_ms: 1,
+                fetch_ms: 0,
+                failed_tx,
+            });
+        };
+        failed(Some(9));
+        let lines = log.lines();
+        let line = lines.last().expect("the error line");
+        assert_eq!(line.msg.fluent_id(), "exec-error");
+        assert_eq!(
+            line.tx,
+            Some(TxKey {
+                session: o.session.id(),
+                serial: 9
+            })
+        );
+        let (o, log) = observer_of(&["SELECT 2"]).await;
+        o.event(&RunEvent::UnitStarted {
+            unit: unit(0),
+            at: Instant::now(),
+        });
+        o.event(&RunEvent::UnitEnded {
+            unit: unit(0),
+            outcome: UnitEnd::Failed(db_error("42P01", "relation \"t\" does not exist")),
+            exec_ms: 1,
+            fetch_ms: 0,
+            failed_tx: None,
+        });
+        assert_eq!(log.lines().last().and_then(|l| l.tx), None);
+    }
+
     fn schema() -> Arc<ResultSchema> {
         Arc::new(ResultSchema {
             columns: Arc::from(vec![ColumnMeta {
@@ -1571,6 +1640,7 @@ mod tests {
             },
             exec_ms: 1,
             fetch_ms: 1,
+            failed_tx: None,
         });
         o.event(&RunEvent::RunEnded(RunSummary {
             executed: 1,

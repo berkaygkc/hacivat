@@ -1261,3 +1261,7 @@ exec-script-quiet = { $n ->
         [one] { NUMBER($first, useGrouping: "false") }. ifade çalıştı: { $rows } satır etkilendi, listelenmedi.
        *[other] { NUMBER($first, useGrouping: "false") }–{ NUMBER($last, useGrouping: "false") }. ifadeler çalıştı: { $n } ifade, { $rows } satır etkilendi; tek tek listelenmedi.
     }
+
+## m4b-demofix-10
+# Review: PO
+exec-error-tx-already-ended = Rollback edilmedi: o transaction zaten sona ermiş.

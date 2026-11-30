@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hacivat_results::CloseReason;
-use hacivat_session::session::{DenyLayer, RunSummary, UnitId};
+use hacivat_session::session::{DenyLayer, RunSummary, TxKey, UnitId};
 // ## m3b-t01c-core-seams
 use hacivat_driver::NoticeSeverity;
 use tokio::sync::watch;
@@ -612,6 +612,11 @@ pub struct LogLine {
     /// The server's command tag of the statement the line reports (PostgreSQL's
     /// `INSERT 0 3`), verbatim, when it sent one.
     pub tag: Option<Arc<str>>,
+    // ## m4b-demofix-10 fix round 1 (I2)
+    /// The user's failed transaction the line was written in (a unit that failed, or was not
+    /// sent, while it takes only a rollback): the Roll back a line offers is that
+    /// transaction's alone.
+    pub tx: Option<TxKey>,
 }
 
 #[derive(Debug, Default)]
@@ -679,6 +684,28 @@ impl SessionLog {
             source,
             unit,
             tag,
+            tx: None,
+        });
+    }
+
+    // ## m4b-demofix-10 fix round 1 (I2)
+    /// [`append`](Self::append) of a line written in the user's failed transaction `tx`.
+    pub fn append_in_tx(
+        &self,
+        msg: LogMsg,
+        source: Option<Range<usize>>,
+        unit: Option<UnitId>,
+        tx: Option<TxKey>,
+    ) {
+        self.push_with(|seq| LogLine {
+            seq,
+            at: SystemTime::now(),
+            severity: msg.severity(),
+            msg,
+            source,
+            unit,
+            tag: None,
+            tx,
         });
     }
 
@@ -721,6 +748,7 @@ impl SessionLog {
                 source: None,
                 unit: None,
                 tag: None,
+                tx: None,
             });
         }
         out.extend(ring.lines.iter().cloned());

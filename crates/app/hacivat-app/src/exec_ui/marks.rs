@@ -358,11 +358,7 @@ fn run_ended(console: ConsoleId, run: Option<RunId>, cancel_asked: bool, cx: &mu
                 let mut toast = Toast::new(ToastKind::Error, text);
                 // ## m4b-demofix-10 (PO demo F29): "only a rollback can end it now", so the
                 // toast offers it, for this transaction only.
-                if let Some(since) = tx.since {
-                    let key = crate::exec_ui::tx::TxKey {
-                        session: session_id,
-                        since,
-                    };
+                if let Some(key) = tx.failed_user_tx(session_id) {
                     toast.actions = vec![crate::exec_ui::tx::roll_back_toast_action(console, key)];
                 }
                 ToastQueue::push(cx, toast);

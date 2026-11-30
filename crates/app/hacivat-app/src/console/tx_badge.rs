@@ -35,7 +35,7 @@ use hacivat_driver::TxStatus;
 use hacivat_l10n::{ArgValue, Count, NoArgs, Text, ids};
 use hacivat_proto::DbmsKind;
 use hacivat_session::session::{
-    IsolationLevel, SessionHandle, SessionId, SessionSnapshot, SessionState, TxMode, TxOwner,
+    IsolationLevel, SessionHandle, SessionId, SessionSnapshot, SessionState, TxKey, TxMode, TxOwner,
 };
 use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
@@ -125,11 +125,9 @@ struct Watched {
     since: Option<Instant>,
     /// The console holds its profile's default session (fix round 1, I1).
     holds_default: bool,
-    // ## m4b-demofix-10 (PO demo F29)
-    /// The console log's next `seq` when the mirror last saw a user transaction end (or began
-    /// watching this session): a line numbered below it was written in a transaction that has
-    /// ended, so its Roll back is spent.
-    ended_before: u64,
+    // ## m4b-demofix-10 fix round 1 (I1, I2)
+    /// The session's transaction serial (`TxState::serial`), as last seen.
+    serial: u64,
     _task: Task<()>,
 }
 
@@ -251,8 +249,6 @@ fn watch_sessions(cx: &mut App) {
         let now = cx.background_executor().now();
         let opened = view.user.map(|_| opened_at(now, &snap));
         let holds_default = holds_default_session(id, &session, cx);
-        // m4b-demofix-10: no line written before this session was watched is its transaction's.
-        let ended_before = log_next_seq(id, cx);
         // The foreground task awaits a `tokio::sync::watch` receiver only (Q4 ruling).
         let task = cx.spawn(async move |cx| {
             while rx.changed().await.is_ok() {
@@ -268,7 +264,7 @@ fn watch_sessions(cx: &mut App) {
                 opened,
                 since: snap.tx.since,
                 holds_default,
-                ended_before,
+                serial: snap.tx.serial,
                 _task: task,
             },
         );
@@ -410,18 +406,16 @@ fn opened_at(now: Instant, snap: &SessionSnapshot) -> Instant {
 fn note(cx: &mut App, id: ConsoleId, snap: &SessionSnapshot) {
     let view = TxView::of(snap);
     let now = cx.background_executor().now();
-    let next_seq = log_next_seq(id, cx);
     let Some(w) = cx.default_global::<TxMirror>().watched.get_mut(&id) else {
         return;
     };
     let swapped = view.user.is_some() && snap.tx.since != w.since;
-    // ## m4b-demofix-10 (PO demo F29): the user's transaction ended (it went, or another began
-    // in its place): the lines written so far belong to an ended transaction.
-    if w.view.user.is_some() && (view.user.is_none() || swapped) {
-        w.ended_before = w.ended_before.max(next_seq);
-    }
+    // ## m4b-demofix-10 fix round 1 (I2): another transaction (an open or an end) repaints the
+    // lines and toasts bound to the one before.
+    let renumbered = snap.tx.serial != w.serial;
+    w.serial = snap.tx.serial;
     w.since = snap.tx.since;
-    if w.view == view && !swapped {
+    if w.view == view && !swapped && !renumbered {
         return;
     }
     match (w.view.user, view.user) {
@@ -470,58 +464,77 @@ pub fn user_tx(console: ConsoleId, cx: &App) -> Option<UserTxView> {
     view(console, cx)?.user
 }
 
-// ## m4b-demofix-10 (PO demo F29)
-
-/// The next `seq` of console `console`'s log (0 without a console).
-fn log_next_seq(console: ConsoleId, cx: &App) -> u64 {
-    Consoles::get(cx, console).map_or(0, |s| s.log.next_seq())
-}
+// ## m4b-demofix-10 (PO demo F29; fix round 1, I2, I4)
 
 /// The user's failed transaction on `console`, as the mirror shows it (the paint path's read;
 /// a press checks the session itself, `exec_ui::tx::roll_back_failed`).
-pub fn failed_key(console: ConsoleId, cx: &App) -> Option<crate::exec_ui::tx::TxKey> {
+pub fn failed_key(console: ConsoleId, cx: &App) -> Option<TxKey> {
     let w = cx.try_global::<TxMirror>()?.watched.get(&console)?;
     w.view.user.filter(|u| u.failed)?;
-    Some(crate::exec_ui::tx::TxKey {
+    Some(TxKey {
         session: w.session,
-        since: w.since?,
+        serial: w.serial,
     })
 }
 
-/// What the Roll back beside a log line that says only a rollback is accepted offers.
+/// What the Roll back of a log line written in the user's failed transaction offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineRollback {
-    /// The line's transaction is the console's failed one: Roll back ends it.
-    Live(crate::exec_ui::tx::TxKey),
-    /// The line's transaction is still open, but Roll back waits: the session runs the user's
-    /// request, or a question of its run is open (the badge's rule).
+    /// The line's transaction is the console's, and failed: Roll back ends it.
+    Live(TxKey),
+    /// The line's transaction is the console's failed one, but Roll back waits (the session
+    /// runs a request or cancels one, the console's run is in flight, or a question is open).
     Waits,
-    /// The line's transaction has ended: the action is spent.
+    /// The line's transaction is known to have ended (a later serial on its session): spent.
     Ended,
+    /// Nothing to offer: the transaction is the console's but no longer failed (a `ROLLBACK
+    /// TO SAVEPOINT` recovered it), the mirror has not caught up with it yet, or the console
+    /// now shows another session.
+    Hidden,
 }
 
-/// The Roll back of the line numbered `seq` in console `console`'s log, a line written while
-/// the console's user transaction had failed. It is that transaction's only: once the mirror
-/// has seen it end, the line's action is [`LineRollback::Ended`] whatever transaction comes
-/// next. (The mark errs only toward spent: a line written in a transaction that began after
-/// an end the mirror had not seen yet is taken as ended, never as the later one's.)
-pub fn line_rollback(console: ConsoleId, seq: u64, cx: &App) -> LineRollback {
+/// The Roll back of a line written in the user's failed transaction `tx` on console
+/// `console`. Serials only grow (one per open and per end), so a later serial on the same
+/// session means the line's transaction ended; the same serial is the line's own transaction.
+pub fn line_rollback(console: ConsoleId, tx: TxKey, cx: &App) -> LineRollback {
     let Some(w) = cx
         .try_global::<TxMirror>()
         .and_then(|m| m.watched.get(&console))
     else {
-        return LineRollback::Ended;
+        return LineRollback::Hidden;
     };
-    if seq < w.ended_before {
+    if w.session != tx.session || tx.serial > w.serial {
+        return LineRollback::Hidden;
+    }
+    if tx.serial < w.serial {
         return LineRollback::Ended;
     }
-    match (failed_key(console, cx), answer_waits(console, cx)) {
-        (Some(key), false) => LineRollback::Live(key),
-        (Some(_), true) => LineRollback::Waits,
-        // Not failed (yet) as the mirror shows it while the session still runs the request
-        // that failed it.
-        (None, _) if w.view.busy && w.view.user.is_some() => LineRollback::Waits,
-        (None, _) => LineRollback::Ended,
+    match w.view.user {
+        Some(u) if u.failed => {
+            // The paint path reads the mirror, never the session: a press checks the
+            // session's own state too (`exec_ui::tx::rollback_waits`).
+            if answer_waits(console, cx) || crate::exec_ui::run_in_flight(console, cx) {
+                LineRollback::Waits
+            } else {
+                LineRollback::Live(tx)
+            }
+        }
+        _ => LineRollback::Hidden,
+    }
+}
+
+/// Roll back (`commit` false) on the badge: a failed transaction is rolled back by its key
+/// (`exec_ui::tx::roll_back_failed`, fix round 1, I3), an open one as before.
+fn badge_end(console: ConsoleId, commit: bool, cx: &mut App) {
+    if commit {
+        crate::exec_ui::tx::end_tx(console, true, cx).detach();
+        return;
+    }
+    match failed_key(console, cx) {
+        Some(key) => {
+            crate::exec_ui::tx::roll_back_failed(console, key, cx);
+        }
+        None => crate::exec_ui::tx::end_tx(console, false, cx).detach(),
     }
 }
 
@@ -718,7 +731,7 @@ fn end_button_narrow(console: ConsoleId, commit: bool, waits: bool, cx: &App) ->
         .disabled(waits)
         .on_click(move |_, _, cx| {
             if !answer_waits(console, cx) && user_tx(console, cx).is_some() {
-                crate::exec_ui::tx::end_tx(console, commit, cx).detach();
+                badge_end(console, commit, cx);
             }
         })
         .into_any_element()
@@ -819,7 +832,7 @@ fn end_button(
         .disabled(waits)
         .on_click(move |_, _, cx| {
             if !answer_waits(console, cx) && user_tx(console, cx).is_some() {
-                crate::exec_ui::tx::end_tx(console, commit, cx).detach();
+                badge_end(console, commit, cx);
             }
         });
     if compact {
@@ -844,7 +857,7 @@ pub fn press(console: ConsoleId, commit: bool, cx: &mut App) -> bool {
     if answer_waits(console, cx) || (commit && user.failed) {
         return false;
     }
-    crate::exec_ui::tx::end_tx(console, commit, cx).detach();
+    badge_end(console, commit, cx);
     true
 }
 

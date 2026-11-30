@@ -68,7 +68,7 @@ pub use router::{RouteRequest, RouteTarget, RoutingMode, route};
 pub use schema::{
     SchemaCtx, needs_schema_reprobe, parse_schema_probe, schema_probe_sql, switch_schema_sql,
 };
-pub use tx::{IsolationLevel, TxCommand, TxError, TxMode, TxState, begin_sql, default_mode};
+pub use tx::{IsolationLevel, TxCommand, TxError, TxKey, TxMode, TxState, begin_sql, default_mode};
 // ## m3a-t01b-seams
 pub use tx::TxOwner;
 // ## m3a-f1-followups
@@ -834,6 +834,11 @@ pub enum RunEvent {
         outcome: UnitEnd,
         exec_ms: u64,
         fetch_ms: u64,
+        // ## m4b-demofix-10 fix round 1 (I2)
+        /// The serial of the user's transaction (`TxState::serial`) when it is failed after the
+        /// unit: a failure there (or a statement not sent) is told in that transaction, which
+        /// now takes only a rollback. `None` otherwise, and for Hacivat's own transactions.
+        failed_tx: Option<u64>,
     },
     RunEnded(RunSummary),
     // ## m3b-t01c-core-seams

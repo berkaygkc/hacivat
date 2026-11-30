@@ -75,7 +75,7 @@ use crate::session::verdict::UnitVerdict;
 // ## m3b-t19-confirm-tx
 use crate::session::confirm::{Wrap, WrapKind};
 // ## m3b-t11-session-runs
-use crate::session::actor::ends_failed_tx;
+use crate::session::actor::{ends_failed_tx, ends_transaction};
 use crate::session::cursor::MAX_RESULT_SETS;
 use crate::session::run_gate::Answer;
 use crate::session::{ErrorPolicy, RunChoice};
@@ -151,7 +151,9 @@ impl Tally {
         self.emit(&RunEvent::UnitStarted { unit, at });
     }
 
-    fn end(&mut self, ended: Ended) {
+    /// Ends the unit in flight; `failed_tx`: the serial of the user's transaction when it is
+    /// failed after the unit (m4b-demofix-10 fix round 1, I2).
+    fn end(&mut self, ended: Ended, failed_tx: Option<u64>) {
         let Some(unit) = self.units.get(self.next).copied() else {
             return;
         };
@@ -168,6 +170,7 @@ impl Tally {
             outcome: ended.outcome,
             exec_ms: ended.exec_ms,
             fetch_ms: ended.fetch_ms,
+            failed_tx,
         });
     }
 
@@ -191,6 +194,7 @@ impl Tally {
                 outcome: rest.clone(),
                 exec_ms: 0,
                 fetch_ms: 0,
+                failed_tx: None,
             });
         }
         self.summary.aborted = aborted;
@@ -211,11 +215,14 @@ impl Drop for Tally {
             } else {
                 UnitEnd::Cancelled
             };
-            self.end(Ended {
-                outcome,
-                exec_ms: 0,
-                fetch_ms: 0,
-            });
+            self.end(
+                Ended {
+                    outcome,
+                    exec_ms: 0,
+                    fetch_ms: 0,
+                },
+                None,
+            );
         }
         self.finish(&UnitEnd::Skipped, true);
     }
@@ -266,7 +273,10 @@ impl Core {
                 }
                 UnitEnd::Succeeded { .. } | UnitEnd::Skipped => None,
             };
-            tally.end(ended);
+            // ## m4b-demofix-10 fix round 1 (I2): the line of a unit that failed (or was not
+            // sent) in the user's failed transaction names that transaction.
+            let failed_tx = self.tx.failed_user_serial();
+            tally.end(ended, failed_tx);
             if failure.is_some() {
                 break;
             }
@@ -473,6 +483,11 @@ impl Core {
             ended.outcome = self.finish_wrap(spec, unit, wrap, ended.outcome, w).await;
         }
         let succeeded = matches!(ended.outcome, UnitEnd::Succeeded { .. });
+        // ## m4b-demofix-10 fix round 1 (I1): an end of transaction completed (whatever it
+        // left open is a new transaction).
+        if succeeded && self.broken.is_none() && parts.iter().any(|p| ends_transaction(p)) {
+            self.tx.ended_by_statement();
+        }
         if succeeded
             && unit.verdict == UnitVerdict::ImplicitCommit
             && open_before
@@ -969,7 +984,7 @@ pub(crate) fn report_cancelled_queued(spec: &RunSpec) {
 pub(crate) fn report_refused(spec: &RunSpec, error: &ExecError) {
     let mut tally = Tally::new(spec);
     if !spec.units.is_empty() {
-        tally.end(Ended::refused(error.clone()));
+        tally.end(Ended::refused(error.clone()), None);
     }
     tally.finish(&UnitEnd::Skipped, true);
 }

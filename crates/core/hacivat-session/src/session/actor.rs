@@ -662,7 +662,18 @@ impl Core {
         // The error first: a lost connection's status is never read (C2).
         let ran = ran.map_err(|e| self.raw_error(&e, true));
         self.observe(false);
+        // ## m4b-demofix-10 fix round 1 (I1)
+        self.note_end_statement(sql, ran.is_ok());
         ran
+    }
+
+    // ## m4b-demofix-10 fix round 1 (I1)
+    /// After `sql` ran (`ok`) and its status was observed: an end of transaction completed, so
+    /// whatever it left open (`AND CHAIN`) is a new transaction.
+    pub(crate) fn note_end_statement(&mut self, sql: &str, ok: bool) {
+        if ok && self.broken.is_none() && ends_transaction(sql) {
+            self.tx.ended_by_statement();
+        }
     }
 
     // ## m3b-t24-exec-ui (named exception: the T24 I1 ruling)
@@ -832,6 +843,8 @@ impl Core {
                 self.broken.get_or_insert(class);
             }
             self.observe(false);
+            // ## m4b-demofix-10 fix round 1 (I1)
+            self.note_end_statement(sql, ran.reply.is_ok());
             ran.reply?
         } else {
             // Hacivat's own statements never open the user's transaction (review M9).
@@ -872,6 +885,8 @@ impl Core {
             let ran = self.conn()?.execute(sql, opts).await;
             let ran = ran.map_err(|e| self.raw_error(&e, true));
             self.observe(!control);
+            // ## m4b-demofix-10 fix round 1 (I1)
+            self.note_end_statement(sql, ran.is_ok());
             ran?
         };
         // ## m2b-t17-liveness: what a reconnect would lose (B19).
@@ -1003,6 +1018,18 @@ impl Core {
                 self.reprobe().await;
             }
             TxCommand::Rollback => {
+                self.control("ROLLBACK").await?;
+                self.reprobe().await;
+            }
+            // ## m4b-demofix-10 fix round 1 (I3): only the failed transaction it was raised
+            // for, checked now that the request is taken.
+            TxCommand::RollbackFailed { serial } => {
+                let ours = self.tx.serial == serial
+                    && self.tx.status == TxStatus::Failed
+                    && self.tx.owner == TxOwner::User;
+                if !ours {
+                    return Err(tx_error(TxError::AlreadyEnded));
+                }
                 self.control("ROLLBACK").await?;
                 self.reprobe().await;
             }
@@ -1385,15 +1412,22 @@ fn is_typed(request: &Request) -> bool {
     matches!(request, Request::Run(_)) || is_cursor_request(request)
 }
 
-/// Whether `sql`'s first keyword ends a transaction (not a `ROLLBACK TO SAVEPOINT`).
-fn ends_transaction(sql: &str) -> bool {
+/// Whether `sql`'s first keyword ends a transaction (not a `ROLLBACK [WORK | TRANSACTION] TO
+/// [SAVEPOINT]`).
+pub(crate) fn ends_transaction(sql: &str) -> bool {
     match first_keyword(sql).as_str() {
         "COMMIT" | "END" => true,
-        "ROLLBACK" | "ABORT" => !sql
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .filter(|w| !w.is_empty())
-            .nth(1)
-            .is_some_and(|w| w.eq_ignore_ascii_case("TO")),
+        "ROLLBACK" | "ABORT" => {
+            // ## m4b-demofix-10 fix round 1 (I1): `WORK` and `TRANSACTION` are noise words.
+            let next = sql
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .filter(|w| !w.is_empty())
+                .skip(1)
+                .find(|w| {
+                    !w.eq_ignore_ascii_case("WORK") && !w.eq_ignore_ascii_case("TRANSACTION")
+                });
+            !next.is_some_and(|w| w.eq_ignore_ascii_case("TO"))
+        }
         _ => false,
     }
 }

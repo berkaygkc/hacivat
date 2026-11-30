@@ -3,11 +3,13 @@
 //! The status always comes from the protocol (`RawConn::tx_status()` after every round trip);
 //! the mode is the session's. A read-only session is always Auto (Q14).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use hacivat_driver::TxStatus;
 use hacivat_proto::{DbmsKind, EnvTag};
 
+use crate::session::SessionId;
 use crate::session::schema::{Family, family};
 
 /// How a session handles transactions.
@@ -64,7 +66,7 @@ impl IsolationLevel {
 }
 
 /// A session's transaction (its snapshot part).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TxState {
     pub mode: TxMode,
     pub isolation: IsolationLevel,
@@ -76,6 +78,44 @@ pub struct TxState {
     // ## m3a-t01b-seams
     /// Whose transaction is open (Task 18 keeps it; the console UX shows only the user's).
     pub owner: TxOwner,
+    // ## m4b-demofix-10 fix round 1 (I1)
+    /// Which transaction this is: a new serial whenever a transaction opens, whenever a
+    /// `COMMIT`/`END`/`ROLLBACK`/`ABORT` (never a `ROLLBACK TO SAVEPOINT`) completes whatever
+    /// the status after it (`AND CHAIN` opens the next one at once), and whenever the session
+    /// forgets its transaction (a reset, a reconnect). Serials come from one process-wide
+    /// counter, so they only grow and no two transactions share one, on any session.
+    pub serial: u64,
+}
+
+// ## m4b-demofix-10 fix round 1 (I1)
+/// The next transaction serial (process-wide, never 0).
+fn next_tx_serial() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Default for TxState {
+    /// No transaction, under a fresh serial (whatever was before it has ended).
+    fn default() -> Self {
+        TxState {
+            mode: TxMode::default(),
+            isolation: IsolationLevel::default(),
+            status: TxStatus::default(),
+            since: None,
+            statements: 0,
+            owner: TxOwner::default(),
+            serial: next_tx_serial(),
+        }
+    }
+}
+
+// ## m4b-demofix-10 fix round 1 (I1)
+/// One transaction of one session: what an action raised for a failed transaction (a log
+/// line's or a toast's Roll back) is bound to, so it never reaches a later one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TxKey {
+    pub session: SessionId,
+    pub serial: u64,
 }
 
 // ## m3a-t01b-seams
@@ -121,18 +161,60 @@ impl TxState {
     /// that ran in the open transaction.
     pub(crate) fn observe(&mut self, status: TxStatus, statement: bool) {
         if status == TxStatus::Idle {
+            // ## m4b-demofix-10 fix round 1 (I1): the transaction ended.
+            if self.status != TxStatus::Idle || self.since.is_some() {
+                self.serial = next_tx_serial();
+            }
             self.since = None;
             self.statements = 0;
         } else {
             if self.since.is_none() {
                 self.since = Some(Instant::now());
                 self.statements = 0;
+                // ## m4b-demofix-10 fix round 1 (I1): a transaction opened.
+                self.serial = next_tx_serial();
             }
             if statement {
                 self.statements = self.statements.saturating_add(1);
             }
         }
         self.status = status;
+    }
+
+    // ## m4b-demofix-10 fix round 1 (I1)
+    /// A `COMMIT`, `END`, `ROLLBACK` or `ABORT` (not `ROLLBACK TO`) completed, and its status
+    /// was observed: the transaction ended. When it left one open (`AND CHAIN`), that is a new
+    /// transaction, with a new serial and a new age; an idle end has its serial already.
+    pub(crate) fn ended_by_statement(&mut self) {
+        if self.status != TxStatus::Idle {
+            self.serial = next_tx_serial();
+            self.since = Some(Instant::now());
+            self.statements = 0;
+        }
+    }
+
+    /// The session forgets its transaction (Hacivat's own, on a lost connection): idle, under a
+    /// new serial.
+    pub(crate) fn forget(&mut self) {
+        self.status = TxStatus::Idle;
+        self.since = None;
+        self.statements = 0;
+        self.owner = TxOwner::None;
+        self.serial = next_tx_serial();
+    }
+
+    /// The user's failed transaction, as the key an action for it carries (`None` unless the
+    /// user's transaction is open and failed).
+    pub fn failed_user_tx(&self, session: SessionId) -> Option<TxKey> {
+        Some(TxKey {
+            session,
+            serial: self.failed_user_serial()?,
+        })
+    }
+
+    /// The serial of the user's transaction while it is failed.
+    pub fn failed_user_serial(&self) -> Option<u64> {
+        (self.owner == TxOwner::User && self.status == TxStatus::Failed).then_some(self.serial)
     }
 }
 
@@ -142,6 +224,13 @@ pub enum TxCommand {
     Begin,
     Commit,
     Rollback,
+    // ## m4b-demofix-10 fix round 1 (I3)
+    /// Rolls back the user's failed transaction `serial` only: checked when the request is
+    /// taken, so a rollback that waited in the queue never ends a later transaction
+    /// (`TxError::AlreadyEnded` otherwise; nothing is sent).
+    RollbackFailed {
+        serial: u64,
+    },
     SetMode(TxMode),
     SetIsolation(IsolationLevel),
 }
@@ -183,6 +272,10 @@ pub enum TxError {
     /// MySQL/MariaDB: the rollback of the confirmed (or wrapped) statement ran, but the server
     /// warned that a table does not support transactions (1196 and kin): its changes stay.
     ConfirmNotUndone,
+    // ## m4b-demofix-10 fix round 1 (I3)
+    /// `RollbackFailed` named a transaction that is no longer the session's failed one (it
+    /// ended, or it recovered): nothing was sent. A refusal, not a failure.
+    AlreadyEnded,
 }
 
 /// The transaction mode a profile starts with: Manual on production, else Auto.
@@ -253,5 +346,56 @@ mod tests {
         assert_eq!((t.status, t.statements), (TxStatus::Failed, 2));
         t.observe(TxStatus::Idle, false);
         assert_eq!((t.since, t.statements), (None, 0));
+    }
+
+    // ## m4b-demofix-10 fix round 1 (I1)
+    /// A serial per transaction: a new one when a transaction opens and when it ends (idle, or
+    /// chained into the next), the same one while it runs, fails and recovers.
+    #[test]
+    fn each_transaction_has_its_own_serial() {
+        let mut t = TxState::default();
+        let idle = t.serial;
+        t.observe(TxStatus::Idle, false);
+        assert_eq!(t.serial, idle, "idle stays idle");
+        t.observe(TxStatus::InTx, true);
+        let first = t.serial;
+        assert!(first > idle);
+        t.observe(TxStatus::Failed, true);
+        assert_eq!(t.serial, first, "failing keeps the transaction");
+        // `ROLLBACK TO SAVEPOINT` recovers it: the same transaction.
+        t.observe(TxStatus::InTx, false);
+        assert_eq!(t.serial, first);
+        // `ROLLBACK AND CHAIN`: the status stays open, a new transaction.
+        t.observe(TxStatus::Failed, true);
+        t.observe(TxStatus::InTx, false);
+        t.ended_by_statement();
+        let chained = t.serial;
+        assert!(chained > first);
+        // A plain end.
+        t.observe(TxStatus::Idle, false);
+        let ended = t.serial;
+        assert!(ended > chained);
+        t.ended_by_statement();
+        assert_eq!(t.serial, ended, "an idle end has its serial already");
+        // Forgetting is an end; a fresh state is a new serial.
+        t.observe(TxStatus::InTx, false);
+        let open = t.serial;
+        t.forget();
+        assert!(t.serial > open && t.status == TxStatus::Idle);
+        assert!(TxState::default().serial > t.serial);
+        // Only the user's failed transaction has a key.
+        let s = SessionId(7);
+        t.observe(TxStatus::Failed, false);
+        assert_eq!(t.failed_user_tx(s), None, "nobody's");
+        t.owner = TxOwner::Confirm;
+        assert_eq!(t.failed_user_tx(s), None, "Hacivat's own");
+        t.owner = TxOwner::User;
+        assert_eq!(
+            t.failed_user_tx(s),
+            Some(TxKey {
+                session: s,
+                serial: t.serial
+            })
+        );
     }
 }

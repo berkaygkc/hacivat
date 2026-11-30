@@ -355,8 +355,29 @@ fn tracked_tx(mut tx: TxStatus, sql: &str) -> TxStatus {
             .split(|c: char| !c.is_ascii_alphabetic())
             .filter(|w| !w.is_empty());
         let first = words.next().unwrap_or_default();
-        let second = words.next().unwrap_or_default();
         let is = |w: &str, k: &str| w.eq_ignore_ascii_case(k);
+        // ## m4b-demofix-10 fix round 1: `COMMIT AND CHAIN` / `ROLLBACK AND CHAIN` end the
+        // transaction and open the next one at once (never `AND NO CHAIN`).
+        let rest: Vec<&str> = statement
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let chain = rest
+            .windows(2)
+            .any(|w| is(w[0], "AND") && is(w[1], "CHAIN"));
+        // `WORK` and `TRANSACTION` are noise words (`ROLLBACK WORK TO s` is a savepoint's).
+        let to = rest
+            .iter()
+            .skip(1)
+            .find(|w| !is(w, "WORK") && !is(w, "TRANSACTION"))
+            .is_some_and(|w| is(w, "TO"));
+        let ends = is(first, "COMMIT")
+            || is(first, "END")
+            || ((is(first, "ROLLBACK") || is(first, "ABORT")) && !to);
+        if chain && ends && tx != TxStatus::Idle {
+            tx = TxStatus::InTx;
+            continue;
+        }
         tx = if is(first, "BEGIN") || is(first, "START") {
             if tx == TxStatus::Idle {
                 TxStatus::InTx
@@ -366,7 +387,7 @@ fn tracked_tx(mut tx: TxStatus, sql: &str) -> TxStatus {
         } else if is(first, "COMMIT") || is(first, "END") {
             TxStatus::Idle
         } else if is(first, "ROLLBACK") || is(first, "ABORT") {
-            if is(second, "TO") {
+            if to {
                 // `ROLLBACK TO SAVEPOINT` keeps the transaction and recovers a failed one.
                 if tx == TxStatus::Idle {
                     tx
