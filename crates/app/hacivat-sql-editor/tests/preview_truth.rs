@@ -24,20 +24,28 @@ use sql_split::exec_range::{
 };
 use sql_split::{SplitMode, SqlDocument};
 use support::{DOC, Doc, caret, mysql, pg, selection};
+// ## m4b-demofix-6 (F13)
+use hacivat_ui_editor::preview::holds_at;
 
+// ## m4b-demofix-6 fix round 2 (R-DF-11): a document under the same-frame cap answers its
+// current version before the worker's analysis lands (from the UI-thread copy), the same
+// answer; another version still never.
 #[gpui::test]
 fn stale_snapshot_never_yields_a_preview(cx: &mut TestAppContext) {
     let mut d = Doc::open(cx, "SELECT 1;\nSELECT 2;", Some(pg()));
-    assert!(
-        d.preview(&caret(3), ExecAction::Execute1).is_none(),
-        "no analysis yet"
-    );
+    let early = d.preview(&caret(3), ExecAction::Execute1);
+    assert!(early.is_some(), "the same-frame copy, before any analysis");
     cx.run_until_parked();
-    assert!(d.preview(&caret(3), ExecAction::Execute1).is_some());
+    assert_eq!(
+        d.preview(&caret(3), ExecAction::Execute1),
+        early,
+        "the worker's analysis answers the same"
+    );
     d.edit(cx, 0..0, "\n");
+    let early = d.preview(&caret(3), ExecAction::Execute1);
     assert!(
-        d.preview(&caret(3), ExecAction::Execute1).is_none(),
-        "the analysis is one version behind"
+        early.is_some(),
+        "the copy is at the new version, the analysis behind"
     );
     let v = d.version();
     for wrong in [v.wrapping_sub(1), v + 1, 7] {
@@ -49,6 +57,11 @@ fn stale_snapshot_never_yields_a_preview(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     let p = d.preview(&caret(3), ExecAction::Execute1).expect("current");
+    assert_eq!(
+        Some(&p),
+        early.as_ref(),
+        "the same answer once the analysis lands"
+    );
     assert_eq!(p.state, PreviewState::AskPreselected);
     assert_eq!(d.texts(&p), ["SELECT 1"]);
 }
@@ -90,7 +103,9 @@ fn counting(d: &Doc) -> Rc<Cell<u32>> {
 }
 
 /// A new SQL context tells the editor at once (deferred, never re-entrant), and the answer
-/// drawn under the old context is gone: no preview until the new analysis lands.
+/// drawn under the old context is gone: ## m4b-demofix-6 fix round 2 (R-DF-11) the preview is
+/// the new context's at once (the same-frame copy is rebuilt under it), the one its analysis
+/// gives when it lands.
 #[gpui::test]
 fn a_context_change_notifies_and_no_old_answer_survives(cx: &mut TestAppContext) {
     let d = Doc::analysed(cx, "SELECT 1;", pg());
@@ -105,13 +120,22 @@ fn a_context_change_notifies_and_no_old_answer_survives(cx: &mut TestAppContext)
         assert_eq!(calls.get(), 0, "never notified inside the call");
     });
     assert_eq!(calls.get(), 1, "notified once the update ends");
-    assert!(d.preview(&caret(2), ExecAction::Execute1).is_none());
+    let early = d.preview(&caret(2), ExecAction::Execute1);
+    let mysql_doc = SqlDocument::new("SELECT 1;".to_owned(), ctx, flavor).snapshot();
+    assert_eq!(
+        early,
+        Some(preview_of(
+            &mysql_doc,
+            &caret(2),
+            ExecAction::Execute1,
+            true,
+            None
+        )),
+        "the new context's answer"
+    );
     cx.run_until_parked();
     assert_eq!(calls.get(), 2, "and again when the new analysis lands");
-    assert_eq!(
-        d.preview(&caret(2), ExecAction::Execute1).unwrap().state,
-        PreviewState::Units
-    );
+    assert_eq!(d.preview(&caret(2), ExecAction::Execute1), early);
     // The same context again changes nothing and tells nobody.
     cx.update(|cx| d.svc.set_sql_context(DOC, ctx, flavor, cx));
     cx.run_until_parked();
@@ -457,6 +481,10 @@ fn pieces(id: DialectId) -> &'static [&'static str] {
             "BEGIN ",
             "CASE WHEN x THEN 1 END",
             "END ",
+            // ## m4b-demofix-6 fix round 1 (M7)
+            "\t",
+            "\r\n",
+            "\r",
         ],
         DialectId::MySql => &[
             "SELECT 1;",
@@ -476,6 +504,10 @@ fn pieces(id: DialectId) -> &'static [&'static str] {
             ";",
             " ",
             "\n",
+            // ## m4b-demofix-6 fix round 1 (M7)
+            "\t",
+            "\r\n",
+            "\r",
         ],
         _ => &[
             "SELECT 1;",
@@ -487,6 +519,10 @@ fn pieces(id: DialectId) -> &'static [&'static str] {
             "'",
             ";",
             " ",
+            // ## m4b-demofix-6 fix round 1 (M7)
+            "\t",
+            "\r\n",
+            "\r",
         ],
     }
 }
@@ -946,4 +982,778 @@ fn an_as_one_preview_counts_its_statements() {
     let caret = ExecAt::Carets(smallvec![3]);
     let at_caret = preview_with(&snap, &caret, ExecAction::Execute1, true, None, &as_one);
     assert_eq!(at_caret.as_one, 0);
+}
+
+// ## m4b-demofix-6 (F13): the band carries an answer from one caret to another only where Run
+// answers the same (R-M3-8), by the splitter's own caret rule (`caret_statement`).
+
+/// Every caret of the same text the band draws the answer of the caret at `f` at
+/// (`preview::holds_at`) is a caret where Run answers exactly that.
+fn carried_answer_is_the_answer(
+    text: &str,
+    id: DialectId,
+    flavor: ClientFlavor,
+    f: u16,
+) -> Result<(), TestCaseError> {
+    let doc = SqlDocument::new(text.to_string(), DialectCtx::new(id, None), flavor).snapshot();
+    let buf = hacivat_text::TextBuffer::from_str(text);
+    let c0 = offset(text, f);
+    let at = |c: usize| ExecAt::Carets(smallvec![c]);
+    for remembered in [
+        None,
+        Some(CandidateKind::FromCaret),
+        Some(CandidateKind::WholeScript),
+    ] {
+        let p0 = preview_of(&doc, &at(c0), ExecAction::Execute1, true, remembered);
+        if p0.state == PreviewState::Nothing {
+            continue;
+        }
+        // ## m4b-demofix-6 fix round 1 (M6): the statement it names is the one Run sends at
+        // the caret (one of the units lies in it).
+        if let (Some(r), PreviewState::Units | PreviewState::AskPreselected) = (&p0.reach, p0.state)
+        {
+            prop_assert!(
+                p0.ranges
+                    .iter()
+                    .any(|u| r.smart.start <= u.start && u.end <= r.smart.end),
+                "{:?} at {}: {:?} names a statement none of its units is in",
+                text,
+                c0,
+                p0
+            );
+        }
+        for c in (0..=text.len()).filter(|&c| text.is_char_boundary(c)) {
+            if !holds_at(&p0, &buf, c) {
+                continue;
+            }
+            let p = preview_of(&doc, &at(c), ExecAction::Execute1, true, remembered);
+            prop_assert_eq!(
+                &p,
+                &p0,
+                "{:?}: the answer at {} is drawn at {}, where Run answers otherwise",
+                text,
+                c0,
+                c
+            );
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+    #[test]
+    fn an_answer_is_drawn_at_another_caret_only_where_run_answers_the_same(
+        (id, flavor, text) in sql_docs(),
+        f in any::<u16>(),
+    ) {
+        carried_answer_is_the_answer(&text, id, flavor, f)?;
+    }
+
+    // ## m4b-demofix-6 fix round 3 (I1): sequences of up to three edits, every caret after.
+    #[test]
+    fn a_carried_answer_is_drawn_after_edits_only_where_run_answers_the_same(
+        (id, flavor, text) in sql_docs(),
+        f in any::<u16>(),
+        edits in proptest::collection::vec(
+            (any::<bool>(), any::<u16>(), any::<prop::sample::Index>()),
+            1..4,
+        ),
+    ) {
+        let c0 = offset(&text, f);
+        let edits: Vec<(bool, u16, &str)> = edits
+            .iter()
+            .map(|&(at_caret, g, k)| (at_caret, g, pieces(id)[k.index(pieces(id).len())]))
+            .collect();
+        // Bare words are left out (the function's docs).
+        let bare_word = |piece: &str| {
+            !piece.trim().is_empty()
+                && piece
+                    .trim()
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == ' ')
+        };
+        if !edits.iter().any(|(_, _, p)| bare_word(p)) {
+            carried_through_edits(&text, id, flavor, c0, &edits)?;
+        }
+    }
+}
+
+// ## m4b-demofix-6 fix round 1 (I3)
+/// A unit as Run reads it: without the blanks and one `;` at its end.
+fn trimmed(text: &str, r: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let t = text[r.clone()].trim_end();
+    let t = t.strip_suffix(';').unwrap_or(t).trim_end();
+    r.start..r.start + t.len()
+}
+
+/// The answer at the caret at `c0` of `text`, carried through the real band (`answered`,
+/// `carry_band`, `plan`) over a sequence of edits typed or pasted (each a piece inserted at the
+/// caret, or elsewhere, the caret after it; carried after each, as the editor does per
+/// commit): then, at every caret of the new text where the band draws, Run answers the same
+/// state over the same units (modulo a trailing `;`).
+///
+/// The pieces are every one of the generator's (terminators, quotes, dollar quotes, comments,
+/// brackets, client commands, line breaks, tabs, CR) but the bare words: the carry reads
+/// characters, not keywords, so a word typed or pasted inside a statement is carried as
+/// demofix-3 carried typing (until the next answer), even where it changes what the
+/// statement's keywords make it (`BEGIN`/`END` blocks, `COPY … STDIN` made `…müşteriSTDIN`).
+/// Its first word is the exception the carry does see (text typed into it or before it
+/// withdraws the band). Under the same-frame cap the band does not carry at all (round 2);
+/// this is its fallback.
+fn carried_through_edits(
+    text: &str,
+    id: DialectId,
+    flavor: ClientFlavor,
+    c0: usize,
+    edits: &[(bool, u16, &str)],
+) -> Result<(), TestCaseError> {
+    use hacivat_text::{
+        Annotations, Bias, ChangeSet, EditorModel, ModelConfig, Origin, SelectionRange,
+        SelectionSet, Snapshot, Transaction, UserEvent,
+    };
+    use hacivat_ui_editor::preview::{BandStyle, answered, carry_band, plan};
+    let ctx = DialectCtx::new(id, None);
+    let doc0 = SqlDocument::new(text.to_string(), ctx, flavor).snapshot();
+    let p0 = preview_of(
+        &doc0,
+        &ExecAt::Carets(smallvec![c0]),
+        ExecAction::Execute1,
+        true,
+        None,
+    );
+    if p0.state == PreviewState::Nothing {
+        return Ok(());
+    }
+    let single = |c: usize| {
+        SelectionSet::single(SelectionRange {
+            anchor: c,
+            head: c,
+            goal_x: None,
+            assoc: Bias::After,
+        })
+    };
+    let tr = |len: usize, edits: Vec<(std::ops::Range<usize>, std::sync::Arc<str>)>, c: usize| {
+        Transaction {
+            changes: ChangeSet::from_edits(len, edits).expect("the edit fits the text"),
+            selection: Some(single(c)),
+            ann: Annotations {
+                user_event: UserEvent::InputType,
+                add_to_history: false,
+                time: std::time::Instant::now(),
+                origin: Origin::User,
+            },
+        }
+    };
+    let mut model = EditorModel::new(text, ModelConfig::default());
+    model
+        .dispatch(tr(text.len(), Vec::new(), c0))
+        .expect("the caret moves");
+    let snap0 = model.snapshot();
+    let mut band = answered(p0.clone(), &snap0);
+    let mut caret = c0;
+    let mut done = Vec::new();
+    for &(at_caret, g, piece) in edits {
+        let current = model.buffer().to_string_with_bom();
+        let i = if at_caret { caret } else { offset(&current, g) };
+        caret = i + piece.len();
+        model
+            .dispatch(tr(
+                current.len(),
+                vec![(i..i, std::sync::Arc::from(piece))],
+                caret,
+            ))
+            .expect("the edit applies");
+        let snap = model.snapshot();
+        carry_band(&mut band, model.changelog(), &snap.buffer, snap.version);
+        done.push((piece, i));
+    }
+    let snap1 = model.snapshot();
+    let new = snap1.buffer.to_string_with_bom();
+    let doc1 = SqlDocument::new(new.clone(), ctx, flavor).snapshot();
+    let units = |r: &[std::ops::Range<usize>]| -> Vec<std::ops::Range<usize>> {
+        r.iter()
+            .filter(|r| !r.is_empty())
+            .map(|r| trimmed(&new, r))
+            .collect()
+    };
+    for c in (0..=new.len()).filter(|&c| new.is_char_boundary(c)) {
+        let at = Snapshot {
+            buffer: snap1.buffer.clone(),
+            selection: single(c),
+            version: snap1.version,
+        };
+        let Some(drawn) = plan(&band, &at) else {
+            continue;
+        };
+        let p1 = preview_of(
+            &doc1,
+            &ExecAt::Carets(smallvec![c]),
+            ExecAction::Execute1,
+            true,
+            None,
+        );
+        let style = match p1.state {
+            PreviewState::Units | PreviewState::AskPreselected => Some(BandStyle::Run),
+            PreviewState::Uncertain => Some(BandStyle::Uncertain),
+            PreviewState::NoConnection => Some(BandStyle::Offline),
+            PreviewState::Nothing => None,
+        };
+        prop_assert_eq!(
+            (Some(drawn.style), units(&drawn.units)),
+            (style, units(&p1.ranges)),
+            "{:?} at {}: {:?} (piece, at) give {:?}: at caret {} the band draws {:?}, Run \
+             answers {:?}",
+            text,
+            c0,
+            done,
+            new,
+            c,
+            drawn,
+            p1
+        );
+    }
+    Ok(())
+}
+
+/// PO demo F13 through the real service and view: typing the demo's statement by hand (each
+/// space and the next word's first letter, the terminator, spaces after it), then moving the
+/// caret along the line, keeps the band in every frame once the first answer is in, whether a
+/// frame comes before the new text's analysis lands, after it, or after the 50 ms ask.
+#[gpui::test]
+#[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+fn typing_the_demo_statement_keeps_the_band_in_every_frame(cx: &mut TestAppContext) {
+    use gpui::{EntityInputHandler as _, VisualTestContext};
+    use hacivat_sql_editor::SqlLanguageService;
+    use hacivat_ui_editor::preview::{PREVIEW_DELAY, current};
+    use hacivat_ui_editor::{EditorConfig, EditorView};
+    let svc = SqlLanguageService::new();
+    // ## m4b-demofix-6 fix round 4 (m3)
+    svc.set_fast_budget(std::time::Duration::MAX);
+    let (ctx, flavor) = pg();
+    cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
+    let service: Rc<dyn LanguageService> = svc.clone();
+    let (editor, vcx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            DOC,
+            "",
+            EditorConfig::default(),
+            service,
+            Rc::new(|_: &gpui::App| "Console 1".into()),
+            window,
+            cx,
+        )
+    });
+    let vcx: &mut VisualTestContext = vcx;
+    editor.update(vcx, |v, cx| v.set_doc_context(support::connected(), cx));
+    vcx.run_until_parked();
+    let units = |vcx: &mut VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let line = "select ad, nufus from sehir where ad like 'İ%';";
+    let typed = format!("{line}   ");
+    let mut started = false;
+    for (i, ch) in typed.char_indices() {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, &ch.to_string(), window, cx);
+        });
+        let what = format!("{:?}", &typed[..i + ch.len_utf8()]);
+        for frame in ["the keystroke", "the analysis landed", "the 50 ms ask"] {
+            match frame {
+                "the analysis landed" => vcx.run_until_parked(),
+                "the 50 ms ask" => {
+                    vcx.executor().advance_clock(PREVIEW_DELAY);
+                    vcx.run_until_parked();
+                }
+                _ => {}
+            }
+            let band = units(vcx);
+            // ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame answer leaves no gap, the
+            // quotes included.
+            if started {
+                assert!(band.is_some(), "{what}: no band at {frame}");
+            }
+            started |= band.is_some();
+        }
+    }
+    assert!(started);
+    let end = line.len();
+    assert_eq!(
+        units(vcx),
+        Some(vec![0..end - 1]),
+        "the answer at the line's end"
+    );
+    // The caret moves along the line: the band holds at once, before any ask.
+    for at in [20, end, end + 2, 5, end + 3, end - 1] {
+        editor.update(vcx, |v, cx| v.select_range(at..at, cx));
+        assert_eq!(units(vcx), Some(vec![0..end - 1]), "moved to {at}");
+        vcx.executor().advance_clock(PREVIEW_DELAY);
+        vcx.run_until_parked();
+        assert_eq!(units(vcx), Some(vec![0..end - 1]), "asked at {at}");
+    }
+}
+
+/// The PO demo's line: the answer holds from its first character to the end of its line
+/// (after the terminator, among the blanks before the line break), never on the blank line
+/// after it, in the next statement, or where a statement starts right after another.
+#[test]
+fn the_band_holds_after_the_terminator_and_before_the_line_break() {
+    let line = "select ad, nufus from sehir where ad like 'İ%';";
+    let text = format!("{line}   \n\nselect 2;select 3;");
+    let doc = SqlDocument::new(
+        text.clone(),
+        DialectCtx::new(DialectId::Postgres, None),
+        ClientFlavor::Psql,
+    )
+    .snapshot();
+    let buf = hacivat_text::TextBuffer::from_str(&text);
+    let at = |c: usize| ExecAt::Carets(smallvec![c]);
+    let preview = |c: usize| preview_of(&doc, &at(c), ExecAction::Execute1, true, None);
+    let end = line.len();
+    let p = preview(3);
+    assert_eq!(p.ranges.to_vec(), vec![0..end - 1]);
+    assert_eq!(
+        p.reach.as_ref().map(|r| r.smart.clone()),
+        Some(0..end),
+        "the smart range, its terminator in it"
+    );
+    for c in [0, 20, end - 1, end, end + 1, end + 3] {
+        assert!(holds_at(&p, &buf, c), "at {c}");
+        assert_eq!(preview(c), p, "Run at {c}");
+    }
+    let second = end + 5;
+    for c in [end + 4, second, second + 3, second + 9] {
+        assert!(!holds_at(&p, &buf, c), "at {c}");
+    }
+    // Where two touch, the caret between them means the earlier one.
+    let third = second + "select 2;".len();
+    let p3 = preview(third + 2);
+    assert_eq!(
+        p3.reach.as_ref().map(|r| r.smart.clone()),
+        Some(third..third + 9)
+    );
+    assert!(!holds_at(&p3, &buf, third));
+    assert!(holds_at(&preview(second + 2), &buf, third));
+    // A selection's answer names no statement.
+    let s = preview_of(
+        &doc,
+        &ExecAt::Selections(smallvec![0..5]),
+        ExecAction::Execute1,
+        true,
+        None,
+    );
+    assert_eq!(s.reach, None);
+}
+
+// ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame Run preview.
+
+/// An editor over `text` with the real SQL service (PostgreSQL, connected), its first analysis
+/// landed.
+fn real_editor<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (
+    gpui::Entity<hacivat_ui_editor::EditorView>,
+    &'a mut gpui::VisualTestContext,
+    Rc<hacivat_sql_editor::SqlLanguageService>,
+) {
+    real_editor_in(cx, text, pg())
+}
+
+// ## m4b-demofix-6 fix round 3 (M6)
+fn real_editor_in<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+    (ctx, flavor): (DialectCtx, ClientFlavor),
+) -> (
+    gpui::Entity<hacivat_ui_editor::EditorView>,
+    &'a mut gpui::VisualTestContext,
+    Rc<hacivat_sql_editor::SqlLanguageService>,
+) {
+    use hacivat_ui_editor::{EditorConfig, EditorView};
+    let svc = hacivat_sql_editor::SqlLanguageService::new();
+    // ## m4b-demofix-6 fix round 4 (m3): a slow test machine never demotes the copy here.
+    svc.set_fast_budget(std::time::Duration::MAX);
+    cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
+    let service: Rc<dyn LanguageService> = svc.clone();
+    let text = text.to_string();
+    let (editor, vcx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            DOC,
+            &text,
+            EditorConfig::default(),
+            service,
+            Rc::new(|_: &gpui::App| "Console 1".into()),
+            window,
+            cx,
+        )
+    });
+    editor.update(vcx, |v, cx| v.set_doc_context(support::connected(), cx));
+    vcx.run_until_parked();
+    (editor, vcx, svc)
+}
+
+/// The band at the editor's text and caret, against Run's answer there: equal (the same
+/// style over the same units, nothing when Run runs nothing), while the worker's analysis of
+/// that version has not landed (the executor never ran since the edit).
+fn band_is_the_truth(
+    editor: &gpui::Entity<hacivat_ui_editor::EditorView>,
+    vcx: &mut gpui::VisualTestContext,
+    svc: &hacivat_sql_editor::SqlLanguageService,
+    what: &str,
+) {
+    band_is_the_truth_in(editor, vcx, svc, what, pg());
+}
+
+// ## m4b-demofix-6 fix round 3 (M6)
+fn band_is_the_truth_in(
+    editor: &gpui::Entity<hacivat_ui_editor::EditorView>,
+    vcx: &mut gpui::VisualTestContext,
+    svc: &hacivat_sql_editor::SqlLanguageService,
+    what: &str,
+    (ctx, flavor): (DialectCtx, ClientFlavor),
+) {
+    use hacivat_ui_editor::preview::{BandStyle, current};
+    let (band, snap) = editor.read_with(vcx, |v, _| (current(v), v.snapshot()));
+    assert!(
+        svc.doc_snapshot(DOC, snap.version).is_none(),
+        "{what}: the worker's analysis is held back"
+    );
+    let text = snap.buffer.to_string_with_bom();
+    let doc = SqlDocument::new(text.clone(), ctx, flavor).snapshot();
+    let caret = snap.selection.main().head;
+    // ## m4b-demofix-6 fix round 4: at a selection, its preview.
+    let main = snap.selection.main();
+    let at = if main.is_empty() {
+        ExecAt::Carets(smallvec![caret])
+    } else {
+        ExecAt::Selections(smallvec![main.range()])
+    };
+    let run = preview_of(&doc, &at, ExecAction::Execute1, true, None);
+    let style = match run.state {
+        PreviewState::Units | PreviewState::AskPreselected => Some(BandStyle::Run),
+        PreviewState::Uncertain => Some(BandStyle::Uncertain),
+        PreviewState::NoConnection => Some(BandStyle::Offline),
+        PreviewState::Nothing => None,
+    };
+    let units: Vec<_> = run
+        .ranges
+        .iter()
+        .filter(|r| !r.is_empty())
+        .cloned()
+        .collect();
+    let want = style.map(|s| (s, units));
+    assert_eq!(
+        band.map(|p| (p.style, p.units.to_vec())),
+        want,
+        "{what}: {text:?} at {caret}"
+    );
+}
+
+/// PO demo F13, round 2 (R-DF-11): the PO's line typed key by key with the analysis worker
+/// held back (the executor never runs) shows Run's answer in every keystroke's frame, both
+/// quotes included; so do Enter inside a statement, typing in its first word, deleting its
+/// `;`, and caret moves. Nothing is carried: the band is the answer for that very text.
+#[gpui::test]
+fn the_band_is_the_truth_in_every_keystroke_s_frame(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (editor, vcx, svc) = real_editor(cx, "select 0;\n\n");
+    assert!(svc.preview_now(DOC), "under the cap");
+    editor.update(vcx, |v, cx| v.select_range(11..11, cx));
+    let ty = |vcx: &mut gpui::VisualTestContext, s: &str| {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, s, window, cx);
+        });
+    };
+    let line = "select ad, nufus from sehir where ad like 'İ%';  ";
+    for (i, ch) in line.char_indices() {
+        ty(vcx, &ch.to_string());
+        band_is_the_truth(
+            &editor,
+            vcx,
+            &svc,
+            &format!("{:?}", &line[..i + ch.len_utf8()]),
+        );
+        assert!(
+            !editor.read_with(vcx, |v, _| {
+                let b = hacivat_ui_editor::preview::state(v);
+                b.is_pending() || b.carried
+            }),
+            "answered in the commit: no timer, nothing carried"
+        );
+    }
+    // Enter inside the statement, then the line goes on.
+    editor.update(vcx, |v, cx| v.select_range(27..27, cx));
+    band_is_the_truth(&editor, vcx, &svc, "a caret move");
+    for s in ["\n", " ", "x"] {
+        ty(vcx, s);
+        band_is_the_truth(&editor, vcx, &svc, &format!("{s:?} inside"));
+    }
+    // Typing in the first word, and before it.
+    editor.update(vcx, |v, cx| v.select_range(13..13, cx));
+    for s in ["x", "\u{8}"] {
+        if s == "\u{8}" {
+            editor.update(vcx, |v, cx| v.select_range(13..14, cx));
+            ty(vcx, "");
+        } else {
+            ty(vcx, s);
+        }
+        band_is_the_truth(&editor, vcx, &svc, &format!("{s:?} in the first word"));
+    }
+    // Deleting the `;`, typing after the statement, typing it again.
+    let semi = editor.read_with(vcx, |v, _| {
+        v.snapshot().buffer.to_string_with_bom().rfind(';').unwrap()
+    });
+    editor.update(vcx, |v, cx| v.select_range(semi..semi + 1, cx));
+    ty(vcx, "");
+    band_is_the_truth(&editor, vcx, &svc, "the `;` deleted");
+    for s in [" ", "or", " ", "x", ";", " ", "s"] {
+        ty(vcx, s);
+        band_is_the_truth(&editor, vcx, &svc, &format!("{s:?} after it"));
+    }
+    // The worker lands later with the same answer.
+    vcx.run_until_parked();
+    band_is_the_truth_after_landing(&editor, vcx);
+}
+
+/// Once the worker's analysis lands, the band is still the answer it was.
+fn band_is_the_truth_after_landing(
+    editor: &gpui::Entity<hacivat_ui_editor::EditorView>,
+    vcx: &mut gpui::VisualTestContext,
+) {
+    use hacivat_ui_editor::preview::current;
+    let before = editor.read_with(vcx, |v, _| current(v));
+    vcx.executor()
+        .advance_clock(hacivat_ui_editor::preview::PREVIEW_DELAY);
+    vcx.run_until_parked();
+    assert_eq!(editor.read_with(vcx, |v, _| current(v)), before);
+}
+
+/// Over the cap the service does not answer in the commit: the band asks after its timer, and
+/// the carried band (round 1's rules) bridges the gap.
+#[gpui::test]
+fn over_the_cap_the_band_falls_back_to_the_timer(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let big = "SELECT 1;\n".repeat(hacivat_sql_editor::FAST_PREVIEW_CAP / 10 + 1);
+    let (editor, vcx, svc) = real_editor(cx, &big);
+    assert!(!svc.preview_now(DOC), "over the cap");
+    let end = big.len();
+    editor.update(vcx, |v, cx| v.select_range(end - 2..end - 2, cx));
+    vcx.executor()
+        .advance_clock(hacivat_ui_editor::preview::PREVIEW_DELAY);
+    vcx.run_until_parked();
+    assert!(
+        editor
+            .read_with(vcx, |v, _| hacivat_ui_editor::preview::current(v))
+            .is_some()
+    );
+    editor.update_in(vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "0", window, cx);
+    });
+    assert!(editor.read_with(vcx, |v, _| {
+        let b = hacivat_ui_editor::preview::state(v);
+        b.is_pending() && b.carried
+    }));
+    assert!(
+        editor
+            .read_with(vcx, |v, _| hacivat_ui_editor::preview::current(v))
+            .is_some()
+    );
+}
+
+// ## m4b-demofix-6 fix round 3 (M6): the same-frame answer through several carets, undo and
+// redo, the cap crossed both ways, a new context mid-typing, and MySQL's `DELIMITER`.
+#[gpui::test]
+fn the_band_is_the_truth_through_carets_undo_the_cap_and_a_new_context(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_text::{SelectionRange, SelectionSet};
+    let (editor, vcx, svc) = real_editor(cx, "select 1;\nselect 2;\n");
+    let ty = |vcx: &mut gpui::VisualTestContext, s: &str| {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, s, window, cx);
+        });
+    };
+    // Two carets, the main one (the last) in the second statement.
+    editor.update(vcx, |v, cx| {
+        let set =
+            SelectionSet::normalized([SelectionRange::new(8, 8), SelectionRange::new(18, 18)], 1);
+        v.select_ranges(set, cx)
+    });
+    for s in ["0", " ", "'", "x", "'", ";"] {
+        ty(vcx, s);
+        band_is_the_truth(&editor, vcx, &svc, &format!("{s:?} at two carets"));
+    }
+    // Undo and redo.
+    for id in ["editor.undo", "editor.undo", "editor.redo"] {
+        editor.update_in(vcx, |v, window, cx| v.run_command(id, window, cx));
+        band_is_the_truth(&editor, vcx, &svc, id);
+    }
+    // Over the cap and back: the timer path, then the same-frame answer again.
+    let end = editor.read_with(vcx, |v, _| v.snapshot().buffer.len_bytes());
+    editor.update(vcx, |v, cx| v.select_range(end..end, cx));
+    ty(
+        vcx,
+        &"SELECT 9;\n".repeat(hacivat_sql_editor::FAST_PREVIEW_CAP / 10 + 1),
+    );
+    assert!(!svc.preview_now(DOC), "over the cap");
+    editor.update_in(vcx, |v, window, cx| {
+        v.run_command("editor.undo", window, cx)
+    });
+    assert!(svc.preview_now(DOC), "back under it");
+    band_is_the_truth(&editor, vcx, &svc, "back under the cap");
+    ty(vcx, "select 3");
+    band_is_the_truth(&editor, vcx, &svc, "typing under the cap again");
+    // A new SQL context mid-typing: the next keystrokes answer under it at once.
+    let (ctx, flavor) = mysql();
+    vcx.update(|_, cx| svc.set_sql_context(DOC, ctx, flavor, cx));
+    band_is_the_truth_in(&editor, vcx, &svc, "the new context", (ctx, flavor));
+    for s in [" from `a;b`", " #c", "\n", ";"] {
+        ty(vcx, s);
+        band_is_the_truth_in(
+            &editor,
+            vcx,
+            &svc,
+            &format!("{s:?} under MySQL"),
+            (ctx, flavor),
+        );
+    }
+}
+
+/// MySQL's `DELIMITER` and a compound body typed key by key: in every keystroke's frame the
+/// band is Run's answer under the delimiter in force.
+#[gpui::test]
+fn the_band_is_the_truth_under_mysql_delimiter(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (editor, vcx, svc) = real_editor_in(cx, "", mysql());
+    let body = "DELIMITER //\nCREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END//\nDELIMITER ;\nSELECT 3;";
+    for (i, ch) in body.char_indices() {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, &ch.to_string(), window, cx);
+        });
+        band_is_the_truth_in(
+            &editor,
+            vcx,
+            &svc,
+            &format!("{:?}", &body[..i + ch.len_utf8()]),
+            mysql(),
+        );
+    }
+}
+
+/// A version gap (the service hears a version that does not follow the last): the copy is
+/// built afresh for it, and answers as Run does.
+#[gpui::test]
+fn a_version_gap_builds_the_copy_afresh(cx: &mut TestAppContext) {
+    let d = Doc::analysed(cx, "SELECT 1;", pg());
+    let snap = d.snap();
+    let gap = hacivat_text::Snapshot {
+        buffer: hacivat_text::TextBuffer::from_str("SELECT 2; SELECT 3;"),
+        selection: snap.selection.clone(),
+        version: snap.version + 3,
+    };
+    let desc = hacivat_text::ChangeSet::from_edits(9, [(9..9, std::sync::Arc::from(" x"))])
+        .unwrap()
+        .desc();
+    cx.update(|cx| d.svc.change(DOC, &gap, &desc, cx));
+    assert!(d.svc.preview_now(DOC));
+    let got = d
+        .svc
+        .exec_preview(DOC, gap.version, &caret(13), ExecAction::Execute1);
+    let fresh = SqlDocument::new(
+        "SELECT 2; SELECT 3;".to_owned(),
+        DialectCtx::new(DialectId::Postgres, None),
+        ClientFlavor::Psql,
+    )
+    .snapshot();
+    assert_eq!(
+        got,
+        Some(preview_of(
+            &fresh,
+            &caret(13),
+            ExecAction::Execute1,
+            true,
+            None
+        ))
+    );
+}
+
+/// Two updates over the time budget in a row demote the document to the timer path (I2):
+/// no same-frame answer, the band asks after its timer.
+#[gpui::test]
+fn a_slow_copy_demotes_the_document_to_the_timer(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (editor, vcx, svc) = real_editor(cx, "select 1");
+    svc.set_fast_budget(std::time::Duration::ZERO);
+    let end = 8;
+    editor.update(vcx, |v, cx| v.select_range(end..end, cx));
+    for s in ["0", "0"] {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, s, window, cx);
+        });
+    }
+    assert!(!svc.preview_now(DOC), "demoted");
+    editor.update_in(vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "0", window, cx);
+    });
+    assert!(
+        editor.read_with(vcx, |v, _| hacivat_ui_editor::preview::state(v)
+            .is_pending()),
+        "the timer path"
+    );
+}
+
+// ## m4b-demofix-6 fix round 4 (I): a keyboard selection is asked in the same frame too.
+/// Shift+Down step by step with the worker held back: every step's frame shows the band of
+/// the selection (Run's preview of that selection), never a gap; Shift+Up back to a caret too.
+#[gpui::test]
+fn shift_arrows_show_the_band_in_every_frame(cx: &mut TestAppContext) {
+    let (editor, vcx, svc) = real_editor(cx, "select 1;\nselect 2;\nselect 3;\nselect 4;\n");
+    // A new version the worker has not analysed (the executor never runs from here on).
+    let end = editor.read_with(vcx, |v, _| v.snapshot().buffer.len_bytes());
+    editor.update(vcx, |v, cx| v.select_range(end..end, cx));
+    editor.update_in(vcx, |v, window, cx| {
+        gpui::EntityInputHandler::replace_text_in_range(v, None, "\n", window, cx);
+    });
+    editor.update(vcx, |v, cx| v.select_range(3..3, cx));
+    band_is_the_truth(&editor, vcx, &svc, "the caret");
+    for (i, id) in [
+        "editor.select_down",
+        "editor.select_down",
+        "editor.select_down",
+    ]
+    .into_iter()
+    .chain(["editor.select_up"; 3])
+    .enumerate()
+    {
+        editor.update_in(vcx, |v, window, cx| v.run_command(id, window, cx));
+        band_is_the_truth(&editor, vcx, &svc, &format!("step {i}: {id}"));
+        assert!(
+            editor
+                .read_with(vcx, |v, _| hacivat_ui_editor::preview::current(v))
+                .is_some(),
+            "step {i}: a band"
+        );
+        assert!(
+            !editor.read_with(vcx, |v, _| hacivat_ui_editor::preview::state(v)
+                .is_pending()),
+            "step {i}: answered in the step's own frame"
+        );
+    }
+}
+
+// ## m4b-demofix-6 fix round 4 (m4): the fallback carry's own regression, word for word.
+/// `select 1`, Enter, `from t` (and with a trailing comment): carried through those edits, the
+/// band draws nothing at any caret where Run answers otherwise (the next line makes one
+/// statement of both).
+#[test]
+fn a_statement_continued_on_the_next_line_is_never_drawn_short() {
+    for text in ["select 1", "select 1 -- c"] {
+        let end = text.len();
+        let edits: [(bool, u16, &str); 2] = [(true, 0, "\n"), (true, 0, "from t")];
+        carried_through_edits(text, DialectId::Postgres, ClientFlavor::Psql, end, &edits)
+            .unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        carried_through_edits(text, DialectId::Postgres, ClientFlavor::Psql, 3, &edits)
+            .unwrap_or_else(|e| panic!("{text:?} asked inside: {e}"));
+    }
 }

@@ -28,6 +28,9 @@
 //! 4. otherwise the caret is outside every statement (a blank line, a comment set apart by a
 //!    blank line, an empty `;`, a `DELIMITER` line) and the outside policy decides.
 //!
+//! [`caret_statement`] names the statement of steps 1 and 3 by this same code; the Run preview
+//! carries a caret's answer to every other caret that means it (## m4b-demofix-6 (F13)).
+//!
 //! **Refusals** (fail closed; nothing is sent):
 //! - Execution mode answers `Ambiguous` when a unit it would return is not certain
 //!   ([`Split::is_certain`] in both splits). Under `Ask`, an uncertain statement at the
@@ -316,6 +319,24 @@ impl<'a> View<'a> {
         }
     }
 
+    // ## m4b-demofix-6 (F13): one function for Run and for the preview's carried band.
+    /// What a caret at `caret` means (module docs, "The statement at a caret", steps 1 to 4).
+    fn at_caret(&self, caret: TextSize) -> AtCaret<'a> {
+        if let Some(s) = self.holding(caret) {
+            return AtCaret::Statement(s);
+        }
+        let on_command = self
+            .split
+            .client
+            .iter()
+            .find(|c| !c.supported && c.range.contains_inclusive(caret));
+        if let Some(c) = on_command {
+            return AtCaret::Command(c.range);
+        }
+        self.trailed(caret)
+            .map_or(AtCaret::Outside, AtCaret::Statement)
+    }
+
     /// The statement whose smart range holds `caret` (the earlier one where two touch).
     fn holding(&self, caret: TextSize) -> Option<&'a Stmt> {
         let items = &self.split.items;
@@ -457,6 +478,115 @@ impl<'a> View<'a> {
     }
 }
 
+// ## m4b-demofix-6 (F13)
+/// What a caret means (`View::at_caret`).
+enum AtCaret<'a> {
+    /// The statement it is in, or that it trails on its line (steps 1 and 3).
+    Statement(&'a Stmt),
+    /// An unsupported client command (step 2).
+    Command(TextRange),
+    /// Outside every statement: the outside policy decides (step 4).
+    Outside,
+}
+
+// ## m4b-demofix-6 (F13)
+/// The statement a caret at `caret` means (module docs, "The statement at a caret": the
+/// statement whose smart range holds it, ends included, or the one it trails on its line), as
+/// its smart range, how it ends and the delimiter at its end; `None` on an unsupported client
+/// command or outside every statement. [`resolve`]
+/// decides by this same rule, so every caret this range holds (but its start where another
+/// statement ends: the earlier one is meant), and every caret after its end with only spaces
+/// or tabs between and only white space after the caret on its line, is a caret where Run
+/// means this statement (the Run preview carries its band over them).
+pub fn caret_statement(doc: &DocSnapshot, caret: TextSize) -> Option<CaretStatement> {
+    let view = View::new(doc, SplitMode::Editor);
+    let s = match view.at_caret(clamp(doc.text(), caret)) {
+        AtCaret::Statement(s) => s,
+        AtCaret::Command(_) | AtCaret::Outside => return None,
+    };
+    Some(CaretStatement {
+        smart: s.smart,
+        end: statement_end(doc, s, view.certain(s)),
+        delimiter: doc.split_start_at(s.smart.end()).delimiter,
+    })
+}
+
+// ## m4b-demofix-6 fix round 1 (I1, I2)
+/// The statement a caret means ([`caret_statement`]): its smart range, how it ends, and the
+/// client delimiter in force at its end.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CaretStatement {
+    pub smart: TextRange,
+    pub end: StatementEnd,
+    /// The client delimiter at its end (`None`: `;`).
+    pub delimiter: Option<std::sync::Arc<str>>,
+}
+
+// ## m4b-demofix-6 fix round 1 (I1, I2)
+/// What text typed right at the end of a statement's smart range is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatementEnd {
+    /// It ends with its terminator, a block comment or anything else: text typed there is not
+    /// in it.
+    Closed,
+    /// No terminator and nothing after its strict range. `quote: None`: its boundaries are
+    /// certain, and words typed there continue it. `quote`: whatever its certainty, it ends
+    /// inside an unterminated `'`, `"` or `` ` `` quoted token on the text's last line,
+    /// running to the end of the text, so what is typed there is inside that quote.
+    Open { quote: Option<char> },
+    /// It ends with a line comment (after its terminator, or with none): anything typed there
+    /// up to a line break is in the comment.
+    LineComment,
+}
+
+/// How `s` ends (`StatementEnd`), from the document's tokens. Only a `certain` statement is
+/// open to words: where a boundary is a guess (a block, a missing `;`), what typed text does to
+/// it is not known, so it is closed. One that ends inside an unterminated plain quote runs to
+/// the end of the text whatever its certainty: what is typed there is in the quote.
+fn statement_end(doc: &DocSnapshot, s: &Stmt, certain: bool) -> StatementEnd {
+    let lexed = doc.lexed();
+    let end = s.smart.end();
+    let last = (end > TextSize::from(0))
+        .then(|| lexed.token_at(end - TextSize::from(1)))
+        .flatten()
+        .filter(|&i| lexed.range(i).end() == end);
+    let Some(last) = last else {
+        return StatementEnd::Closed;
+    };
+    let kind = lexed.kind(last);
+    if kind == sql_lexer::TokenKind::LineComment {
+        return StatementEnd::LineComment;
+    }
+    if s.terminator.is_some() || s.smart.end() != s.strict.end() {
+        return StatementEnd::Closed;
+    }
+    if !lexed
+        .flags(last)
+        .contains(sql_lexer::TokenFlags::UNTERMINATED)
+    {
+        return if certain {
+            StatementEnd::Open { quote: None }
+        } else {
+            StatementEnd::Closed
+        };
+    }
+    // Only a plain quote on the text's last line, running to its end (one with a line break
+    // in it is recovered at a line's end); an escape string, a dollar quote or a comment is
+    // not followed.
+    let token = &doc.text()[usize::from(lexed.range(last).start())..];
+    if usize::from(end) != doc.text().len() || token.contains(['\n', '\r']) {
+        return StatementEnd::Closed;
+    }
+    let first = token.chars().next();
+    match (kind, first) {
+        (
+            sql_lexer::TokenKind::String | sql_lexer::TokenKind::QuotedIdent,
+            Some(q @ ('\'' | '"' | '`')),
+        ) => StatementEnd::Open { quote: Some(q) },
+        _ => StatementEnd::Closed,
+    }
+}
+
 fn caret(
     doc: &DocSnapshot,
     caret: TextSize,
@@ -470,18 +600,11 @@ fn caret(
     let caret = clamp(text, caret);
     let stmts = view.stmts();
 
-    let mut stmt = view.holding(caret);
-    if stmt.is_none() {
-        let on_command = view
-            .split
-            .client
-            .iter()
-            .find(|c| !c.supported && c.range.contains_inclusive(caret));
-        if let Some(c) = on_command {
-            return RangeResolution::UnsupportedClientCommand { at: c.range };
-        }
-        stmt = view.trailed(caret);
-    }
+    let stmt = match view.at_caret(caret) {
+        AtCaret::Statement(s) => Some(s),
+        AtCaret::Command(at) => return RangeResolution::UnsupportedClientCommand { at },
+        AtCaret::Outside => None,
+    };
 
     let Some(stmt) = stmt else {
         return match policy.outside {

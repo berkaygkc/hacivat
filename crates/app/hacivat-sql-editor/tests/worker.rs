@@ -294,7 +294,8 @@ fn closed_documents_leave_no_entry(cx: &mut TestAppContext) {
 }
 
 /// A panic inside an analysis is contained (review M1): nothing is published for that
-/// version (no preview, no `doc_snapshot`), the worker lives on, and the next edit is analysed.
+/// version (no `doc_snapshot`; no preview but the same-frame copy's), the worker lives on,
+/// and the next edit is analysed.
 #[gpui::test]
 fn a_worker_panic_publishes_nothing_and_the_worker_lives_on(cx: &mut TestAppContext) {
     let mut d = Doc::analysed(cx, "SELECT 1;", pg());
@@ -303,7 +304,9 @@ fn a_worker_panic_publishes_nothing_and_the_worker_lives_on(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(d.svc.worker_panics(), 1);
     assert!(d.svc.doc_snapshot(DOC, d.version()).is_none());
-    assert!(d.preview(&caret(3), ExecAction::Execute1).is_none());
+    // ## m4b-demofix-6 fix round 2 (R-DF-11): the preview of that version comes from the
+    // same-frame copy (under its cap), which the worker's panic does not touch.
+    assert!(d.preview(&caret(3), ExecAction::Execute1).is_some());
     // Highlighting keeps the previous analysis, rebased.
     assert!(!d.all_marks().is_empty());
     d.edit(cx, 0..0, " ");
@@ -312,6 +315,36 @@ fn a_worker_panic_publishes_nothing_and_the_worker_lives_on(cx: &mut TestAppCont
         d.svc.doc_snapshot(DOC, d.version()).unwrap().text(),
         "  SELECT 1;"
     );
+}
+
+// ## m4b-demofix-6 fix round 2 (R-DF-11); fix round 3 (M5)
+/// A panic in the same-frame copy is contained too: no same-frame answer for that version,
+/// the worker's analysis answers when it lands, and the copy stays off (no rebuild, no panic
+/// per keystroke) until the document's SQL context changes or it is opened again.
+#[gpui::test]
+fn a_same_frame_panic_disables_the_copy_and_the_worker_answers(cx: &mut TestAppContext) {
+    let mut d = Doc::analysed(cx, "SELECT 1;", pg());
+    assert!(d.svc.preview_now(DOC));
+    d.svc.inject_fast_panic();
+    d.edit(cx, 0..0, " ");
+    // Built on the first ask (lazily), which panics.
+    assert!(d.preview(&caret(3), ExecAction::Execute1).is_none());
+    assert_eq!(d.svc.fast_panics(), 1);
+    assert!(!d.svc.preview_now(DOC), "no copy");
+    cx.run_until_parked();
+    assert_eq!(d.svc.worker_panics(), 0);
+    assert!(
+        d.preview(&caret(3), ExecAction::Execute1).is_some(),
+        "the worker's answer"
+    );
+    d.edit(cx, 0..0, " ");
+    assert!(!d.svc.preview_now(DOC), "still off");
+    assert!(d.preview(&caret(4), ExecAction::Execute1).is_none());
+    assert_eq!(d.svc.fast_panics(), 1, "no panic per keystroke");
+    let (ctx, flavor) = mysql();
+    cx.update(|cx| d.svc.set_sql_context(DOC, ctx, flavor, cx));
+    assert!(d.svc.preview_now(DOC), "tried again under the new context");
+    assert!(d.preview(&caret(4), ExecAction::Execute1).is_some());
 }
 
 /// Two documents have their own workers and answers.

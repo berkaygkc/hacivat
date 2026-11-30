@@ -15,6 +15,8 @@
 #[cfg(feature = "bench")]
 pub mod bench;
 mod chunks;
+// ## m4b-demofix-6 fix round 2 (R-DF-11)
+mod fast;
 // ## m3c-t32-fold
 mod folds;
 mod highlight;
@@ -25,12 +27,16 @@ mod words;
 mod worker;
 
 pub use chunks::RopeChunks;
+// ## m4b-demofix-6 fix round 2 (R-DF-11)
+pub use fast::FAST_PREVIEW_CAP;
 // ## m3c-t32-fold
 pub use folds::folding_ranges;
 pub use preview::{SYNC_SELECTION_LIMIT, points as exec_points, preview_of};
 // ## m3b-t24-exec-ui (named exception: re-exports only)
 pub use preview::{InsideChoice, RunPolicy, preview_with, run_policy};
 pub use service::{SqlLanguageService, effective_flavor};
+// ## m4b-demofix-6 fix round 4 (m6): `main` installs it after every other panic hook.
 /// The statement spans of an analysis (the property tests read them without the executor).
 #[doc(hidden)]
 pub use statements::spans as statement_spans;
+pub use worker::install_quiet_panic_hook;

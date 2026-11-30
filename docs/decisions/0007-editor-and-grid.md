@@ -307,8 +307,12 @@ track's hit target, the 50 ms grace) each fail their test.
 
 ## m3a-t24 — off-thread analysis and the preview rule
 
-**Choice (R-M3-22).** `hacivat-sql-editor`'s `SqlLanguageService` never lexes on the UI thread.
-For each open document, `open` starts two tasks:
+**Choice (R-M3-22).** `hacivat-sql-editor`'s `SqlLanguageService` never lexes on the UI thread,
+with one named exception (m4b-demofix-6, R-DF-11; "F13, round 2" below): for the Run preview
+only, a document of at most 6 KiB keeps a second copy on the UI thread, relexed
+incrementally in the commit and built on the first ask, never on `open`. It is bounded by the
+cap and by a 2 ms budget (two commits over it demote the document for a while), and it falls
+back to the worker path below. For each open document, `open` starts two tasks:
 
 - **The worker** runs on the GPUI background executor. It is fed by a `tokio::sync::watch` that
   holds only the latest job: the version, an O(1) clone of the snapshot's rope, and the console's
@@ -367,7 +371,9 @@ holds the same certain statement.
   correct only through Task 13's agreement of the two modes, and it costs a lookup per unit of a
   whole-script candidate. The rule above is true without that agreement. The tests still check
   the agreement for every runnable preview.
-- **Lexing on the keystroke frame.** It breaks B3 at 2 MB (R-M3-22).
+- **Lexing on the keystroke frame.** It breaks B3 at 2 MB (R-M3-22). Rejected for every
+  reader but one: the Run preview of a document of at most 6 KiB, which fits the keystroke
+  budget there (m4b-demofix-6, "F13, round 2").
 - **Highlight spans precomputed for the whole document.** That is O(document) memory per
   analysis; marks are built per visible range from `Lexed::tokens_in`.
 
@@ -1612,7 +1618,8 @@ typist saw it flash off and on.
   share grows the earlier one only. An answer of more than 64 units is dropped instead of
   carried, so an edit never costs more than 64 rebases (fix round 1, M1 and M2).
 - **When a carried answer draws.** It is drawn (band, gutter bar, scrollbar marker, status
-  sentence) only while the main caret lies inside its units' span, ends included, and only
+  sentence) only while the main caret lies inside its units' span, ends included (amended
+  below, m4b-demofix-6: where Run means the same statement), and only
   when it was asked at a caret. The same rule covers an answer asked at another caret of the
   same text, such as an arrow key inside the statement. A caret outside the span draws nothing
   until the new answer, as the review round's Critical 1 asked.
@@ -1650,6 +1657,161 @@ typist saw it flash off and on.
   `undo_redo_and_several_carets_carry_the_band` and (sql-editor)
   `the_preview_epoch_follows_the_context_the_kind_and_the_policy`.
   `a_caret_move_hides_the_old_band_until_the_new_answer` still holds.
+
+**F13, the remaining blinks (m4b-demofix-6).** The PO still saw the band go and come back on a
+release build, typing `select ad, nufus from sehir where ad like 'İ%';` by hand: on a space
+then the next word's first letter, on every space typed at a line's end, and on a click that
+moved the caret to the line's end.
+
+- **Cause.** "Inside" was the units' span, and a unit is the strict range: no terminator, no
+  trailing blanks. The splitter attaches more carets than that to a statement
+  (`sql_split::exec_range` module docs, "The statement at a caret", steps 1 and 3; D-011,
+  `alg/10` SQL-SPLIT-04): its smart range, ends included (right after the `;`, a comment after
+  it), and a caret trailing it on its line with only blanks after. So once the answer for
+  `select ` landed (unit `select`, the caret after the space), the letter typed after the
+  space fell outside the span (a container range grows only at its edge), and so did every
+  space after `;`, and a click right after `;` or at the line's end. Until the next answer
+  (the 50 ms timer, then the analysis) the band drew nothing. The mouse path itself is clean:
+  a click is one selection commit, with no transient selection, change or epoch bump.
+- **Rule.** A caret answer names the statement Run means at that caret
+  (`ExecPreview::reach`, a `CaretReach`: its smart range, how it ends, the client delimiter;
+  `sql_split::exec_range::caret_statement`, the function `resolve` decides by, so the two
+  cannot drift). The band holds the answer at every caret that range holds, ends included,
+  except its start right after other text (where two statements touch, the earlier one is
+  meant), and at every caret after its end with only spaces or tabs between and only white
+  space after the caret on its line. Same statement, same answer: the preview asks with no
+  subquery oracle, and a policy that would ask one for the caret's subquery names no reach, so
+  the caret only picks the statement. So a blank line between statements, the next statement,
+  and a word typed after the terminator draw nothing until their own answer (R-M3-8).
+- **Through edits (fix round 1, I1–I3: the first cut grew an open statement over anything
+  typed after it, so `select 1` + `;select 2` drew one blue unit while Run sent `select 2`, a
+  word on the next line was taken in, and so was a typed `-- c`).** The carry reads the
+  characters typed, not keywords, and keeps the answer only through an edit that cannot move a
+  boundary; any other drops it until the next answer, a blink where truth wins.
+  - Dropped: more than 256 bytes inserted; typed before the statement's end (inside it or
+    before it) a terminator or the client delimiter, a quote, `$` or text next to one, `#`,
+    `\`, a bracket or parenthesis, `--`, `/*` or `*/` (also made with the character beside
+    it), a line break (the splitter guesses a missing `;` at a line that starts with a
+    statement keyword), blanks that split a word, or text in or before its first word (it
+    says what the statement is: `COPY`, `BEGIN`); for an uncertain answer, a line break
+    anywhere; without a reach, anything at or before its units' start.
+  - Kept: words and blanks typed inside the statement, as demofix-3 carried typing (a word
+    that changes what its keywords make it, `…STDIN` → `…xSTDIN`, is still carried until the
+    answer), and blanks typed at its start. After its end, by how it ends
+    (`StatementEnd`/`ReachEnd`): closed (its terminator, a block comment) never grows; a line
+    comment takes what is typed at its end up to a line break (I2: typing `x` at the end of
+    `select 1; -- c` no longer blinks); open (no terminator, nothing after its units, its
+    boundaries certain) takes the words typed after it, only at its line's end, and its unit
+    grows to the last character typed; its terminator closes it without entering the unit
+    (M5); a line break ends the growth, so a word on the next line waits for its answer; a
+    quote, a comment opener or a bracket closes it where it was. A statement ending inside an
+    unterminated plain quote that runs to the end of the text (uncertain) takes what is typed
+    in the quote while nothing follows; the closing quote, an escape or a line break drops it.
+  - Known blinks, kept: a quote typed after an open statement and its closing quote (the
+    statement turns uncertain, then certain), so the PO's `'İ%'` waits for the answer at its
+    two quotes; text typed into a statement's first word; every keystroke after the `;` is
+    deleted from a statement answered closed (M1: "open" is decided at answer time).
+- **A service that names no reach** keeps the units' span, now also without its start right
+  after other text. For SQL this is a caret on an unsupported client command (`\set`), whose
+  span is the command.
+- **Held by.** In `hacivat-ui-editor` (frame by frame, the analysis held back):
+  `a_space_then_a_word_after_an_open_statement_keep_the_band`,
+  `spaces_after_a_statement_at_its_line_end_keep_the_band` (after `;`, with none, before a line
+  break), `clicks_keep_the_band_only_where_run_means_the_statement` (real mouse presses: the
+  middle, right after `;`, the blanks before the line break, the line's end; withdrawn on the
+  blank line, in the next statement, at the start of a statement that touches the one before),
+  `a_word_after_the_terminator_or_a_line_break_withdraws_the_band`,
+  `text_after_an_open_statement_grows_it_only_by_its_words` (I1, M5),
+  `typing_in_a_statement_s_trailing_line_comment_keeps_the_band` (I2) and
+  `typing_into_a_statement_s_first_word_withdraws_the_band`. In `hacivat-sql-editor`, over the
+  real splitter: `typing_the_demo_statement_keeps_the_band_but_at_its_quotes` (the PO's line
+  typed key by key through the real service and view), the properties
+  `an_answer_is_drawn_at_another_caret_only_where_run_answers_the_same` (with M6: the statement
+  named holds one of the units) and
+  `a_carried_answer_is_drawn_after_an_edit_only_where_run_answers_the_same` (I3: random text,
+  caret and insertion from the generator's pieces, tabs, CRLF and CR among them, through
+  `answered`, `carry_band` and `plan`; bare words are left out, as above), and
+  `the_band_holds_after_the_terminator_and_before_the_line_break`. In `sql-split`:
+  `caret_statement_is_the_statement_resolve_means` and
+  `caret_statement_says_how_the_statement_ends`.
+
+**F13, round 2: no gap to carry across (m4b-demofix-6 fix round 2, controller ruling
+R-DF-11).** Round 1 made the carried band truthful, but the truth meant blinks in the PO's own
+line: at both quotes, on Enter inside a statement, in a statement's first word, after a deleted
+`;`. The gap itself is removed instead.
+
+- **Measured** (`hacivat-sql-editor/src/fast.rs`, `same_frame_cost`, ignored, run by hand;
+  sql-lexer and sql-split build at -O2 in every profile). Each figure is one keystroke's
+  whole same-frame path: `FastState::change` and `ensure` (the commit) and `preview_with` at
+  the caret (the band's ask; fix round 4, m8). p99 / max per keystroke at 6 KiB (the cap) and
+  4 KiB:
+  - a console typed at its end: 36 / 51 µs; 38 / 158 µs;
+  - a console typed in its middle: 0.29 / 0.29 ms; 0.22 / 0.23 ms;
+  - a quote typed at a console's start (the rest becomes a string): 0.50 / 0.50 ms;
+    0.35 / 0.35 ms; `/*` there: 0.28 / 0.28 ms; 0.21 / 0.21 ms;
+  - MySQL `DELIMITER` with compound bodies: under 50 µs at either end, either size;
+  - psql `\if` branches: 0.14 / 0.14 ms at the start, 0.11 / 0.11 ms at the end;
+    0.12 / 0.12 ms, 0.08 / 0.09 ms;
+  - a single line typed at its end: 0.81 / 0.85 ms; 0.50 / 0.50 ms;
+  - many empty statements (`;`) typed at the start: 0.57 / 0.57 ms; 0.34 / 0.34 ms;
+  - many tiny statements (`x;`) with a quote typed in the middle: 1.05 / 1.05 ms;
+    0.70 / 0.70 ms;
+  - a fresh build (the first ask after `open`, a new context): at most 0.36 ms; 0.24 ms.
+
+  Fix round 3 sized the cap on the copy's update alone, p99 at 16 / 12 / 8 / 6 KiB: a quote at
+  a console's start 1.29 / 0.98 / 0.63 / 0.48 ms; a single line typed at its end 2.0 / 2.4 /
+  1.0 / 0.69 ms; empty statements 2.3 / 1.2 / 0.58 / 0.39 ms; tiny statements with a quote
+  2.6 / 2.6 / 1.3 / 0.88 ms; the rest under 0.6 ms.
+- **Cap: ≤ 6 KiB** (`FAST_PREVIEW_CAP`, a text of at most 6 KiB; 16 KiB in round 2, lowered
+  in fix round 3): the largest size measured at which every shape keeps its worst keystroke,
+  `preview_with` included, under the 2 ms budget (1.05 ms worst) and p99 about 1 ms. Consoles
+  typed by hand are mostly far below it; a longer one keeps the timer path.
+- **Same-frame answer.** Under the cap, `SqlLanguageService` keeps a UI-thread copy of the
+  document (`fast`) and brings it up to every committed version in `change`, in the commit
+  path, with the commit's own edits (`ChangeDesc::replaced`; the text is compared with the
+  editor's after each apply), or builds it on the next ask (never on `open`; after a new SQL
+  context or a gap). `exec_preview` answers from the worker's analysis of that version when
+  it has landed, else from the copy: the same code (`SqlDocument::apply` answers exactly as a
+  fresh document; `preview_with`), so the same answer as Run. `LanguageService::preview_now`
+  tells the band, which then asks in the commit itself (`preview::on_update`): every
+  keystroke's, caret move's and keyboard selection's frame paints the answer for that very
+  text and place, never a carried band; no timer runs. Only a pointer drag's selection steps
+  keep the 50 ms debounce (fix round 4: round 3 debounced every selection, and Shift+arrows
+  blinked). Guards: a commit whose update and rebuild together take over 2 ms (one strike per
+  commit), or a keyboard selection's preview over 2 ms, twice in a row, demotes the document to
+  the timer path; it tries again after 50 commits or 10 s, when its text has been over the
+  cap, or when it is opened again (fix round 4). A contained panic turns the copy off until
+  the SQL context changes or the document is opened again; its report names the panic's place
+  only, never its message, from a hook the app's `main` installs after every other one.
+- **Fallback.** Over the cap, when demoted, before the context is set while connected, or
+  while an IME composition is open, the 50 ms ask and round 1's carry rules remain, with their
+  blinks. Fix round 3 (I1): a statement that was not terminated (open, or ending in a line
+  comment) drops its carried answer as soon as any non-blank text is typed past its end, on
+  its line or a later one (`select 1`, Enter, `from t`): Run may read it as part of the
+  statement. The multi-edit property found more and the carry drops for them too: anything
+  typed before the statement, a boundary-moving character or a line break typed after a
+  terminated one (an unterminated `/*` later, a `DELIMITER` brought to a line's start), blanks
+  splitting doubled quotes, and every edit of an uncertain answer without a reach (a client
+  command).
+- **Held by.** Fix round 4: `shift_arrows_show_the_band_in_every_frame` (Shift+Down and
+  Shift+Up step by step with the worker held back) and
+  `a_statement_continued_on_the_next_line_is_never_drawn_short` (`select 1`, Enter, `from t`,
+  every caret). `the_band_is_the_truth_in_every_keystroke_s_frame` (the PO's line key by key
+  with the worker held back, both quotes, Enter inside the statement, typing in and deleting
+  in its first word, deleting the `;` and typing after it; in each frame the band equals
+  `preview_of` on that text, nothing carried, no timer),
+  `typing_the_demo_statement_keeps_the_band_in_every_frame` (no gap at the quotes any more),
+  `over_the_cap_the_band_falls_back_to_the_timer`, the editor's
+  `a_service_that_answers_at_once_is_asked_in_the_commit`, and hacivat-text's
+  `inserted_ranges_name_each_edit_in_the_new_text`. Fix round 3:
+  `the_band_is_the_truth_through_carets_undo_the_cap_and_a_new_context`,
+  `the_band_is_the_truth_under_mysql_delimiter`, `a_version_gap_builds_the_copy_afresh`,
+  `a_slow_copy_demotes_the_document_to_the_timer`,
+  `a_same_frame_panic_disables_the_copy_and_the_worker_answers`, and in `fast.rs`
+  `the_copy_equals_a_fresh_build` (random commits of several edits against a fresh build) and
+  `the_copy_goes_and_comes_back_when_it_must`. The fallback is held by the property
+  `a_carried_answer_is_drawn_after_edits_only_where_run_answers_the_same` (up to three edits,
+  the band checked at every caret after them).
 
 **F15 (PO demo: the record row followed the user into later views).** The PO selected row 4,
 pressed Record, then switched to Transposed. Every later switch to Transposed or Text opened on
