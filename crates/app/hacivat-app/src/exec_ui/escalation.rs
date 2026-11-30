@@ -64,7 +64,7 @@ use hacivat_ui_core::theme::Theme;
 use hacivat_ui_editor::{ExecMarkState, MarkKey};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::confirm::{closes_dialog, console_facts, grouped_footer, scroll_body, subtitle};
+use super::confirm::{closes_dialog, console_facts, grouped_footer, subtitle};
 use super::marks::{clock_text, message};
 use super::{console_exec, in_workspace_window};
 use crate::connections::ConnectionsModel;
@@ -973,7 +973,9 @@ impl Render for EscalationDialog {
                         .as_ref()
                         .map(|server| server_box(&theme, server, cx)),
                 );
-            hacivat_ui::dialog::dialog_scroll_with("escalation-refused-scroll", 0.01, block)
+            // Fix round 2 (I-C): at the window's bottom it gives way (scrolls) first, so the
+            // body above the buttons keeps its height and the row stays put.
+            hacivat_ui::dialog::dialog_scroll_with("escalation-refused-scroll", 1.0, block)
         });
 
         let button = |id: &'static str,
@@ -1047,7 +1049,11 @@ impl Render for EscalationDialog {
                 cx.listener(|this, _, window, cx| this.keep_waiting(window, cx)),
                 cx,
             ))
-            .child(scroll_body(body))
+            // ## m4b-demofix-7 fix round 2 (I-C): gives way after the refusal under the buttons.
+            .child(crate::exec_ui::confirm::scroll_body_with(
+                body,
+                if self.refused.is_some() { 0.01 } else { 1.0 },
+            ))
             .child(grouped_footer(&theme, left, right))
             .children(refused_block);
         let description: SharedString = description

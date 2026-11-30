@@ -2190,6 +2190,8 @@ fn a_failed_test_with_its_details_open_keeps_the_footer_in_the_window(cx: &mut T
         FakeDriver::new(DbmsKind::Postgres).connect_result(Err(rejected())),
     );
     vcx.simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    // Fix round 2: the focus is in a field low in the form while the strip grows.
+    focus_field(vcx, "password");
     test_by_chord(vcx);
     let view =
         read(vcx, |d, cx| d.strip().read(cx).error_view().cloned()).expect("the failure's view");
@@ -2207,6 +2209,19 @@ fn a_failed_test_with_its_details_open_keeps_the_footer_in_the_window(cx: &mut T
     assert!(
         tech.top() >= strip.top() && tech.top() < strip.bottom(),
         "the details show in the strip: {tech:?} in {strip:?}"
+    );
+    // ## m4b-demofix-7 fix round 2 (M2): the body keeps its least height, and the field that
+    // holds the focus is followed into view as the body shrank.
+    assert_eq!(focused_field(vcx), "password");
+    let body = bounds_of(vcx, "form-dialog-body");
+    assert!(
+        body.size.height >= gpui::px(hacivat_ui::dialog::FORM_BODY_MIN_PX),
+        "{body:?}"
+    );
+    let field = bounds_of(vcx, "conn-field-password");
+    assert!(
+        field.top() >= body.top() && field.bottom() <= body.bottom(),
+        "the focused field shows: {field:?} in {body:?}"
     );
 }
 

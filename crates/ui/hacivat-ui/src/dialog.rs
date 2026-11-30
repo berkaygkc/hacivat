@@ -154,7 +154,14 @@ fn form_dialog_with(
         .flex()
         .flex_col()
         .flex_shrink(1.0)
-        .min_h_0()
+        // ## m4b-demofix-7 fix round 2 (M2): a following body never gives way below a few rows
+        // (or its whole content, when that is less: its height as last laid out), so the strip
+        // (which scrolls too) takes its share when the card meets the window's bottom.
+        .min_h(px(follow.map_or(0.0, |f| {
+            let handle = f.scroll_handle();
+            let content = f32::from(handle.bounds().size.height + handle.max_offset().y);
+            content.min(FORM_BODY_MIN_PX)
+        })))
         .overflow_y_scroll();
     if let Some(follow) = follow {
         scroll_body = scroll_body.track_scroll(follow.scroll_handle());
@@ -226,6 +233,11 @@ pub fn dialog_scroll_with(id: &'static str, shrink: f32, content: impl IntoEleme
     })
     .into_any_element()
 }
+
+// ## m4b-demofix-7 fix round 2 (M2)
+/// The least a following form dialog's body is drawn at (a few form rows, or its whole content
+/// when that is less), however tall its strip.
+pub const FORM_BODY_MIN_PX: f32 = 120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogEvent {

@@ -152,18 +152,25 @@ impl AnchorHold {
         let held = self.0.held_at(window);
         let note = self.0.clone();
         let measure = self.0.clone();
-        // The surface at its own height, measured every frame.
+        let room = held.map(|at| (window.viewport_size().height - at.y).max(px(0.0)));
+        let overflows = room.is_some_and(|room| self.0.0.get().natural_h.is_some_and(|h| h > room));
+        // The surface at its own height, measured every frame. ## m4b-demofix-7 fix round 2
+        // (M5): when that flips whether it overflows the room, the next frame is drawn at once
+        // (the scroll comes or goes without waiting for another change).
         let inner = div()
-            .on_children_prepainted(move |bounds, _, _| {
+            .on_children_prepainted(move |bounds, window, _| {
                 if let Some(b) = bounds.first() {
                     measure.update(|s| s.natural_h = Some(b.size.height));
+                    if let Some(room) = room
+                        && (b.size.height > room) != overflows
+                    {
+                        window.refresh();
+                    }
                 }
             })
             .child(surface);
-        let content = match held {
-            Some(at) => {
-                let room = (window.viewport_size().height - at.y).max(px(0.0));
-                let overflows = self.0.0.get().natural_h.is_some_and(|h| h > room);
+        let content = match (held, room) {
+            (Some(_), Some(room)) => {
                 if overflows {
                     div()
                         .id("anchor-hold-scroll")
@@ -181,7 +188,7 @@ impl AnchorHold {
                         .into_any_element()
                 }
             }
-            None => inner.into_any_element(),
+            _ => inner.into_any_element(),
         };
         div()
             .on_children_prepainted(move |bounds, window, _| {

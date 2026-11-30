@@ -605,11 +605,27 @@ fn failed_terminate_shows_the_server_text_verbatim(cx: &mut TestAppContext) {
 /// the server's text are drawn under the buttons.
 #[gpui::test]
 fn a_refused_terminate_never_moves_the_buttons_under_the_pointer(cx: &mut TestAppContext) {
+    refused_terminate_keeps_the_buttons(cx, None);
+}
+
+// ## m4b-demofix-7 fix round 2 (I-C)
+/// At the 960 x 600 minimum, where the grown card meets the window's bottom, the refusal gives
+/// way (scrolls) first: the body above the buttons keeps its height and the row stays put.
+#[gpui::test]
+fn a_refused_terminate_at_the_minimum_window_keeps_the_buttons(cx: &mut TestAppContext) {
+    refused_terminate_keeps_the_buttons(cx, Some((960.0, 600.0)));
+}
+
+fn refused_terminate_keeps_the_buttons(cx: &mut TestAppContext, window: Option<(f32, f32)>) {
     let mut c = console(
         cx,
         pg().queries(vec![deaf("SELECT pg_sleep(600)")]),
         side_terminate(Err(refusal()), Duration::ZERO),
     );
+    if let Some((w, h)) = window {
+        c.vcx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+        c.vcx.run_until_parked();
+    }
     c.cancelling();
     c.open_dialog();
     c.vcx.run_until_parked();
@@ -619,6 +635,7 @@ fn a_refused_terminate_never_moves_the_buttons_under_the_pointer(cx: &mut TestAp
             .unwrap_or_else(|| panic!("`{id}` is drawn"))
     }
     let card = bounds(&mut c, escalation::ESCALATION_LAYER_ID);
+    let body = bounds(&mut c, "confirm-body");
     let before = [
         bounds(&mut c, "button-escalation-disconnect"),
         bounds(&mut c, "button-escalation-terminate"),
@@ -639,11 +656,16 @@ fn a_refused_terminate_never_moves_the_buttons_under_the_pointer(cx: &mut TestAp
     let now = bounds(&mut c, escalation::ESCALATION_LAYER_ID);
     assert_eq!(now.origin.y, card.origin.y, "the card keeps its top");
     assert!(now.size.height > card.size.height, "it grew downward");
+    // The body above the buttons kept its height (the refusal gave way first).
+    assert_eq!(bounds(&mut c, "confirm-body"), body);
     let refused = bounds(&mut c, "escalation-refused");
     assert!(
         refused.top() >= after[0].bottom(),
         "the refusal is under the buttons"
     );
+    if let Some((_, h)) = window {
+        assert!(now.bottom() <= gpui::px(h), "inside the window: {now:?}");
+    }
     c.end(cx);
 }
 

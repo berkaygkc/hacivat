@@ -26,8 +26,9 @@ use hacivat_ui_core::gpui_surface::{
 /// Where the focused control was laid out inside a following container, with its focus.
 type Found = Rc<RefCell<Option<(FocusHandle, Bounds<Pixels>)>>>;
 
-/// A section asking to be shown, as laid out inside a following container.
-type Section = Rc<RefCell<Option<Bounds<Pixels>>>>;
+/// A section asking to be shown, as laid out inside a following container, with its request
+/// (cleared once the container has applied it: fix round 2, M4).
+type Section = Rc<RefCell<Option<(Bounds<Pixels>, Rc<Cell<bool>>)>>>;
 
 /// The following containers being prepainted, innermost last: where the focused control and a
 /// section asking to be shown were laid out.
@@ -58,17 +59,17 @@ pub fn note_focus_bounds(
 
 // ## m4b-demofix-7 fix round 1 (I2)
 /// An absolute probe, drawing nothing, that asks the following container around it to show its
-/// parent (positioned, `relative`) while `pending` is set, then clears it: the container
-/// scrolls by the least amount that shows the parent, its top when it is taller.
+/// parent (positioned, `relative`) while `pending` is set: the container scrolls by the least
+/// amount that shows the parent, its top when it is taller, then clears `pending` (fix round 2,
+/// M4: only once the scroll is applied; a container not laid out yet asks again next frame).
 pub fn reveal_probe(pending: Rc<Cell<bool>>) -> impl IntoElement {
     canvas(
         move |bounds, _, cx| {
             if !pending.get() {
                 return;
             }
-            pending.set(false);
             if let Some((_, section)) = cx.try_global::<FollowScopes>().and_then(|s| s.0.last()) {
-                *section.borrow_mut() = Some(bounds);
+                *section.borrow_mut() = Some((bounds, pending.clone()));
             }
         },
         |_, (), _, _| {},
@@ -110,6 +111,10 @@ pub struct FollowFocus {
     // ## m4b-t22-pre fix round 1 (T22-pre review I2)
     home_on_leave: bool,
     holds: Rc<std::cell::Cell<bool>>,
+    // ## m4b-demofix-7 fix round 2 (M2)
+    /// The viewport's height in the last frame: when it shrinks (a settled card meeting the
+    /// window's bottom, the strip growing under the body), the focused control is followed again.
+    last_view_h: Rc<Cell<Option<Pixels>>>,
 }
 
 impl FollowFocus {
@@ -164,9 +169,11 @@ impl FollowFocus {
         self.holds.set(found.is_some());
         // ## m4b-demofix-7 fix round 1 (I2): a section just disclosed is shown first; the
         // control holding the focus (its toggle, at its top) counts as followed.
-        if let Some(bounds) = self.section.borrow_mut().take() {
+        let section = self.section.borrow_mut().take();
+        if let Some((bounds, pending)) = section {
             let view = self.scroll.bounds();
             if view.size.height > px(0.0) {
+                pending.set(false);
                 *self.followed.borrow_mut() = found.as_ref().map(|(focus, _)| focus.clone());
                 let y = reveal_offset(
                     f32::from(self.scroll.offset().y),
@@ -193,6 +200,16 @@ impl FollowFocus {
             offset.y = px(0.0);
             self.scroll.set_offset(offset);
             window.refresh();
+        }
+        // ## m4b-demofix-7 fix round 2 (M2): the viewport shrank: the control holding the focus
+        // is followed again (shown by the least scroll if it is now under the fold).
+        let view_h = self.scroll.bounds().size.height;
+        let shrank = self.last_view_h.get().is_some_and(|h| view_h < h);
+        if view_h > px(0.0) {
+            self.last_view_h.set(Some(view_h));
+        }
+        if shrank {
+            *self.followed.borrow_mut() = None;
         }
         // ## m2b-t24-shots (follow-up, R3)
         if !is_new_focus(

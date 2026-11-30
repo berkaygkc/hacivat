@@ -1582,6 +1582,13 @@ pub(crate) fn scroll_body(body: Div) -> impl IntoElement {
     hacivat_ui::dialog::dialog_scroll("confirm-body", body)
 }
 
+// ## m4b-demofix-7 fix round 2 (I-C)
+/// [`scroll_body`] that gives way at `shrink` relative to the card's other scrolling parts (the
+/// escalation dialog's body gives way after the refusal under its buttons).
+pub(crate) fn scroll_body_with(body: Div, shrink: f32) -> impl IntoElement {
+    hacivat_ui::dialog::dialog_scroll_with("confirm-body", shrink, body)
+}
+
 /// The grouped footer (NOTES "New primitives"): the run group on the left, the stop group on
 /// the right, 8 px inside a group and 28 px between them (`danger_isolation`, RC-3); when they
 /// do not fit one line the stop group wraps under the run group, still right-aligned. Buttons
