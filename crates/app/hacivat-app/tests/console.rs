@@ -1129,6 +1129,71 @@ fn focus_next_pane_focuses_that_panes_editor(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## m4b-tabdrag-1 (R-TD-8)
+/// A console tab dragged into a new split takes its whole console with it: the same editor
+/// with its text and undo history, the same session (no reconnect), and the keyboard focus in
+/// its new pane.
+#[gpui::test]
+fn a_dragged_console_tab_keeps_its_editor_and_session(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
+    connect_and_wait(vcx, "orders-dev");
+    let moved = wait_active_console(vcx);
+    activate(vcx);
+    let editor = editor_of(vcx, moved);
+    focus_editor(vcx, &editor);
+    vcx.simulate_input("SELECT 7");
+    let session = wait_session(vcx, moved).id();
+    // A second console in the same pane takes the focus.
+    assert!(run(vcx, "workspace.new_console_tab"));
+    wait_until(vcx, "the second console", |vcx| {
+        active_console(vcx).is_some_and(|c| c != moved)
+    });
+    let connects = fake(vcx).connect_calls();
+    let tab = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, moved).map(|s| s.tab))
+        .expect("the console's tab");
+    // Drag Console 1's tab onto the right edge of its pane's body.
+    let from = vcx
+        .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+        .expect("the tab")
+        .center();
+    let pane = vcx.debug_bounds("pane-0").expect("the pane");
+    let to = point(pane.right() - px(20.0), pane.center().y);
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        point(from.x, from.y + px(8.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    let (tree, _) = layout(vcx);
+    assert_eq!(tree.panes.len(), 2, "a new split holds the tab");
+    assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    assert_eq!(active_console(vcx), Some(moved), "the same console");
+    assert_eq!(editor_of(vcx, moved).entity_id(), editor.entity_id());
+    assert_eq!(text(vcx, &editor), "SELECT 7");
+    assert_eq!(wait_session(vcx, moved).id(), session, "the same session");
+    assert_eq!(fake(vcx).connect_calls(), connects, "no reconnect");
+    wait_until(vcx, "the moved editor to take the focus", |vcx| {
+        editor_focused(vcx, &editor)
+    });
+    vcx.simulate_input(";");
+    assert_eq!(text(vcx, &editor), "SELECT 7;");
+    // Its undo history came along: the typing from before the move undoes too.
+    for _ in 0..4 {
+        in_window(vcx, |window, cx| {
+            ActionRegistry::run("editor.undo", window, cx)
+        });
+        vcx.run_until_parked();
+    }
+    assert_eq!(text(vcx, &editor), "");
+    stop_core_runtime_test(cx);
+}
+
 /// The menu bar never acts inside a composition (F15): its Edit items wait until the IME has
 /// committed (macOS commits on the mouse-down that opens the menu).
 #[gpui::test]

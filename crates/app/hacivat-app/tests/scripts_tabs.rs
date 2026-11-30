@@ -1527,6 +1527,47 @@ fn close_with_unsaved_edits_asks_and_cancel_is_focused(cx: &mut TestAppContext) 
     );
 }
 
+// ## m4b-tabdrag-1 (R-TD-6)
+/// A middle click on a dirty script tab asks as Cmd+W and its close button do: the same
+/// "Save changes to …?" prompt; Cancel keeps the tab, Don't save closes it.
+#[gpui::test]
+fn a_middle_click_on_a_dirty_tab_asks_first(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let (mut r, prod, _) = prod_staging(cx, &[("a.sql", "SELECT 1")]);
+    let tab = r.open("a.sql", Some(prod), Some("orders"));
+    r.type_text(tab, " -- mine");
+    let tabs_before = tab_count(r.vcx);
+    let middle = |vcx: &mut VisualTestContext| {
+        let at = vcx
+            .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+            .expect("the script tab")
+            .center();
+        vcx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+        vcx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+        vcx.run_until_parked();
+    };
+    middle(r.vcx);
+    wait_until(r.vcx, "the prompt", |vcx| {
+        has_dialog(vcx, "Save changes to a.sql?")
+    });
+    press_key(r.vcx, "escape");
+    assert_eq!(tab_count(r.vcx), tabs_before, "Cancel keeps the tab");
+    assert!(r.dirty(tab));
+    middle(r.vcx);
+    wait_until(r.vcx, "asks again", |vcx| {
+        has_dialog(vcx, "Save changes to a.sql?")
+    });
+    press_key(r.vcx, "shift-tab");
+    press_key(r.vcx, "shift-tab");
+    press_key(r.vcx, "enter");
+    wait_until(r.vcx, "closed", |vcx| tab_count(vcx) == tabs_before - 1);
+    assert_eq!(
+        std::fs::read_to_string(r.root.join("a.sql")).unwrap(),
+        "SELECT 1",
+        "Don't save leaves the file"
+    );
+}
+
 #[gpui::test]
 fn the_prompt_opens_on_cancel(cx: &mut TestAppContext) {
     let (mut r, prod, _) = prod_staging(cx, &[("a.sql", "SELECT 1")]);

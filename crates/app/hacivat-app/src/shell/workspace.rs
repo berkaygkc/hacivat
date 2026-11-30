@@ -1000,6 +1000,87 @@ impl Workspace {
         self.live_tab_drag().and_then(|d| d.target)
     }
 
+    /// Shots fixture: `tab` dragged and held over `target` (an edge's `allowed` as the last
+    /// frame's layout decides it), the pointer where that target is drawn. Whether `tab` is
+    /// open (it must be drawn once already).
+    #[cfg(any(feature = "shots", feature = "test-support"))]
+    pub fn show_tab_drag(
+        &mut self,
+        tab: TabId,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((from, _)) = self.panes.find_tab(tab) else {
+            return false;
+        };
+        let bounds = self.pane_bounds.borrow().get(&target.pane()).copied();
+        let Some(bounds) = bounds else {
+            return false;
+        };
+        let header = Theme::get(cx).tokens.spacing.panel_header_height;
+        let (left, top) = (bounds.left(), bounds.top());
+        let (w, h) = (bounds.size.width, bounds.size.height);
+        let (target, at) = match target {
+            DropTarget::Strip { pane, index } => {
+                let x = self.strips.get(&pane).and_then(|g| {
+                    let g = g.borrow();
+                    let tabs: Vec<_> = g.tabs.iter().filter(|(t, _)| *t != tab).collect();
+                    tabs.get(index)
+                        .map(|(_, b)| b.left())
+                        .or_else(|| tabs.last().map(|(_, b)| b.right()))
+                });
+                (
+                    target,
+                    point(x.unwrap_or(left) + px(24.0), top + px(header / 2.0)),
+                )
+            }
+            DropTarget::Center { .. } => (target, bounds.center()),
+            DropTarget::Edge { pane, edge, .. } => {
+                let share = |f: f32, e: Pixels| e * f;
+                let body = h - px(header);
+                let mid = point(left + share(0.5, w), top + px(header) + share(0.5, body));
+                let at = match edge {
+                    DropEdge::Left => point(left + share(0.08, w), mid.y),
+                    DropEdge::Right => point(left + share(0.92, w), mid.y),
+                    DropEdge::Top => point(mid.x, top + px(header) + share(0.08, body)),
+                    DropEdge::Bottom => point(mid.x, top + px(header) + share(0.92, body)),
+                };
+                let extent = f32::from(along(edge.axis(), w, h));
+                let allowed = can_split(extent);
+                (
+                    DropTarget::Edge {
+                        pane,
+                        edge,
+                        allowed,
+                    },
+                    at,
+                )
+            }
+        };
+        let start = self
+            .strips
+            .get(&from)
+            .and_then(|g| {
+                g.borrow()
+                    .tabs
+                    .iter()
+                    .find(|(t, _)| *t == tab)
+                    .map(|(_, b)| b.center())
+            })
+            .unwrap_or(at);
+        self.press_tab(from, tab, start);
+        self.drag_press = None;
+        let tabs = |p: PaneId| self.panes.panes.get(&p).map_or(0, |p| p.tabs.len());
+        let Some(Drag::Tab(drag)) = self.drag.as_mut() else {
+            return false;
+        };
+        drag.go_live();
+        drag.pointer = at;
+        drag.retarget(Some(target), tabs);
+        cx.notify();
+        true
+    }
+
     /// The title `tab` shows, and its source (the `tab_decor` hook's, else the kind's).
     fn tab_label(&self, tab: TabId, cx: &App) -> (SharedString, TextSource) {
         let decor = hooks(cx)
