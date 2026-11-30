@@ -1221,6 +1221,13 @@ impl Workspace {
         self.push_layer_with(layer, Some(subscription), window, cx);
     }
 
+    // ## m4b-demofix-7 fix round 1 (I1, R-DF-8)
+    /// Settles the top modal layer, as its first key does (the shots harness reaches a settled
+    /// dialog this way).
+    pub fn settle_top_layer(&self) {
+        self.layers.settle_top();
+    }
+
     /// The top layer's context while a modal layer is open: the only context whose bindings
     /// resolve then, besides `app.quit` (P47).
     pub fn modal_context(&self) -> Option<&'static str> {
@@ -1544,7 +1551,7 @@ impl Render for AnchoredHost {
             anchored()
                 .position(self.hold.position(self.anchor, window))
                 .snap_to_window()
-                .child(self.hold.place(surface, 0.0, window)),
+                .child(self.hold.place(surface, window)),
         )
     }
 }
@@ -2648,6 +2655,11 @@ impl Render for Workspace {
         let weak = cx.entity().downgrade();
         let weak_escape = weak.clone();
         let capture = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            // ## m4b-demofix-7 fix round 1 (I1, R-DF-8): a key settles the top modal layer
+            // before the keymap may take it (and stop it before the layer sees it).
+            if let Some(ws) = weak.upgrade() {
+                ws.read(cx).layers.settle_top();
+            }
             let Some(hook) = key_capture(cx) else {
                 return;
             };

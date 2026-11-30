@@ -1,42 +1,46 @@
-//! ## m4b-demofix-7 (F23, PO ruling R-DF-8: focus-anchored resizing)
+//! ## m4b-demofix-7 (F23, PO ruling R-DF-8: focus-anchored resizing; R-DF-8a)
 //!
 //! A floating surface that changes size while the user works in it grows and shrinks away from
 //! the place the eye follows; the change never moves it.
 //!
 //! - A **modal dialog** ([`modal_host`]) is placed as it always was (centred in its host area)
-//!   until the user first works in it from the keyboard: the first key inside the layer
-//!   *settles* it (a pointer press does not: a dialog only clicked in keeps the centring it
-//!   always had).
-//!   From then on its top edge stays where it was drawn; content changes grow or shrink it
-//!   downward only, and once it reaches the bottom of its area it stops growing (the card is no
-//!   taller than its area: its scrolling body takes the rest). A window resize re-places it
-//!   (centred again for the new size, then held there); keyboard navigation and typing never
-//!   do. Content that lands before the first input (a first search answering) still centres:
-//!   the user is not following anything yet.
+//!   until the user first works in it: the first key inside the layer (the shell also settles
+//!   the top modal layer before its keymap runs a chord, [`Settle::hold`]) or the first press
+//!   inside the card (R-DF-8a; a press on the scrim does not) *settles* it. From then on its
+//!   top edge stays where it was drawn; content changes grow or shrink it downward only, and
+//!   once it reaches the bottom of its area it stops growing (the card is no taller than its
+//!   area: its scrolling body takes the rest). A window resize re-places it (centred again for
+//!   the new size, then held there); keyboard navigation, typing and clicks never do. Content
+//!   that lands before the first input (a first search answering) still centres: the user is
+//!   not following anything yet.
 //! - A **popover** at an anchor ([`AnchorHold`]) keeps the edge attached to its anchor: the
 //!   place GPUI's window snapping chose on its first frame is kept while it is open (it never
-//!   moves up because its content grew), it measures no taller than the room under that place
-//!   (what grows past it is cut by the window's edge), and only a window resize places it
-//!   again.
+//!   moves up because its content grew, and its side is the one chosen then), it measures no
+//!   taller than the room under that place, and content that grows past that room scrolls
+//!   inside it. Only a window resize places it again.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use hacivat_ui_core::gpui_surface::{
-    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Size, Styled,
-    Window, div, px,
+    AnyElement, Bounds, Div, InteractiveElement, IntoElement, MouseDownEvent, ParentElement,
+    Pixels, Point, Size, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
 struct State {
-    /// The surface's edge as last placed freely: a dialog's top in its host area, a popover's
-    /// top-left corner in the window.
+    /// The surface's edge as last placed freely: a dialog's top-left in its host area, a
+    /// popover's top-left corner in the window.
     at: Option<Point<Pixels>>,
     /// The window's size when `at` was measured.
     viewport: Option<Size<Pixels>>,
     /// The user has worked in the surface: `at` is kept (a dialog). A popover holds from its
     /// first frame.
     held: bool,
+    /// Where the dialog's card was last drawn (window coordinates): a press inside it settles.
+    card: Option<Bounds<Pixels>>,
+    /// The popover's content height as last laid out, unclamped.
+    natural_h: Option<Pixels>,
 }
 
 /// Where a floating surface settled (R-DF-8). Cheap to clone: the clones share the state, so
@@ -51,14 +55,7 @@ impl Settle {
 
     /// Settles the surface: from now on its measured place is kept (until a window resize).
     pub fn hold(&self) {
-        let mut s = self.0.get();
-        s.held = true;
-        self.0.set(s);
-    }
-
-    /// Whether the surface has settled.
-    pub fn is_held(&self) -> bool {
-        self.0.get().held
+        self.update(|s| s.held = true);
     }
 
     /// The place the surface keeps this frame: it has settled, was measured, and the window has
@@ -70,44 +67,56 @@ impl Settle {
             .flatten()
     }
 
-    fn note(&self, at: Point<Pixels>, viewport: Size<Pixels>) {
+    fn update(&self, f: impl FnOnce(&mut State)) {
         let mut s = self.0.get();
-        s.at = Some(at);
-        s.viewport = Some(viewport);
+        f(&mut s);
         self.0.set(s);
     }
 }
 
 /// The host area `area` of a modal layer (an absolutely placed box: the space under the title
 /// bar) with the dialog `child` in it, placed by R-DF-8: centred until it settles (the first key
-/// inside the area), then with its top edge held. The card's own `max_h_full` keeps it
-/// inside the area either way.
+/// inside the area, or the first press inside the card), then with its top edge held. The
+/// card's own `max_h_full` keeps it inside the area either way.
 pub fn modal_host(area: Div, child: impl IntoElement, settle: &Settle, window: &Window) -> Div {
     let on_key = settle.clone();
-    let area = area.capture_key_down(move |_, _, _| on_key.hold());
-    match settle.held_at(window) {
-        Some(at) => area.flex().flex_col().items_center().pt(at.y).child(child),
-        None => {
-            let note = settle.clone();
-            area.flex()
-                .items_center()
-                .justify_center()
-                .on_children_prepainted(move |bounds, window, _| {
-                    // The child, then the probe that spans the area.
-                    if let [card, probe] = bounds.as_slice() {
-                        note.note(
-                            Point {
-                                x: card.origin.x - probe.origin.x,
-                                y: card.origin.y - probe.origin.y,
-                            },
-                            window.viewport_size(),
-                        );
+    let on_press = settle.clone();
+    let note = settle.clone();
+    let held = settle.held_at(window);
+    let area = area
+        .capture_key_down(move |_, _, _| on_key.hold())
+        // R-DF-8a: a press inside the card settles it; a press on the scrim does not.
+        .capture_any_mouse_down(move |e: &MouseDownEvent, _, _| {
+            if on_press
+                .0
+                .get()
+                .card
+                .is_some_and(|c| c.contains(&e.position))
+            {
+                on_press.hold();
+            }
+        })
+        .on_children_prepainted(move |bounds, window, _| {
+            // The child, then the probe that spans the area.
+            if let [card, probe] = bounds.as_slice() {
+                let viewport = window.viewport_size();
+                note.update(|s| {
+                    s.card = Some(*card);
+                    if held.is_none() {
+                        s.at = Some(Point {
+                            x: card.origin.x - probe.origin.x,
+                            y: card.origin.y - probe.origin.y,
+                        });
+                        s.viewport = Some(viewport);
                     }
-                })
-                .child(child)
-                .child(area_probe())
-        }
-    }
+                });
+            }
+        });
+    let area = match held {
+        Some(at) => area.flex().flex_col().items_center().pt(at.y),
+        None => area.flex().items_center().justify_center(),
+    };
+    area.child(child).child(area_probe())
 }
 
 /// An empty box over the whole area: its bounds are the area's.
@@ -116,7 +125,8 @@ fn area_probe() -> Div {
 }
 
 /// A popover's hold on its first place (R-DF-8): [`AnchorHold::place`] wraps the surface so the
-/// place its first frame was drawn at is kept while it is open.
+/// place its first frame was drawn at, and with it the side of its anchor, is kept while it is
+/// open.
 #[derive(Debug, Clone, Default)]
 pub struct AnchorHold(Settle);
 
@@ -135,25 +145,57 @@ impl AnchorHold {
     }
 
     /// Wraps the popover `surface`: it records where it was drawn, and once held it measures
-    /// no taller than the room from its top to the window's bottom less `margin` (content past
-    /// it is cut by the window's edge), so the window's snapping never has to move it up.
-    pub fn place(&self, surface: impl IntoElement, margin: f32, window: &Window) -> AnyElement {
-        let mut wrap = div().flex().flex_col();
-        if let Some(at) = self.0.held_at(window) {
-            let room = (window.viewport_size().height - at.y - px(margin)).max(px(0.0));
-            // No clip: a clip would cut the popover's shadow. What runs past the room is cut by
-            // the window's edge, and the window's snapping measures the room, never the overflow.
-            wrap = wrap.max_h(room);
-        }
+    /// no taller than the room from its top to the window's bottom, so the window's snapping
+    /// never has to move it up. Content taller than that room scrolls inside it (a scroll clips
+    /// the surface's shadow, so only a surface that does not fit scrolls).
+    pub fn place(&self, surface: impl IntoElement, window: &Window) -> AnyElement {
+        let held = self.0.held_at(window);
         let note = self.0.clone();
-        let held = self.0.held_at(window).is_some();
-        div()
-            .on_children_prepainted(move |bounds, window, _| {
-                if !held && let Some(b) = bounds.first() {
-                    note.note(b.origin, window.viewport_size());
+        let measure = self.0.clone();
+        // The surface at its own height, measured every frame.
+        let inner = div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(b) = bounds.first() {
+                    measure.update(|s| s.natural_h = Some(b.size.height));
                 }
             })
-            .child(wrap.child(surface))
+            .child(surface);
+        let content = match held {
+            Some(at) => {
+                let room = (window.viewport_size().height - at.y).max(px(0.0));
+                let overflows = self.0.0.get().natural_h.is_some_and(|h| h > room);
+                if overflows {
+                    div()
+                        .id("anchor-hold-scroll")
+                        .max_h(room)
+                        .overflow_y_scroll()
+                        .child(inner)
+                        .into_any_element()
+                } else {
+                    // No clip while it fits: a clip would cut the popover's shadow.
+                    div()
+                        .flex()
+                        .flex_col()
+                        .max_h(room)
+                        .child(inner)
+                        .into_any_element()
+                }
+            }
+            None => inner.into_any_element(),
+        };
+        div()
+            .on_children_prepainted(move |bounds, window, _| {
+                if held.is_none()
+                    && let Some(b) = bounds.first()
+                {
+                    let viewport = window.viewport_size();
+                    note.update(|s| {
+                        s.at = Some(b.origin);
+                        s.viewport = Some(viewport);
+                    });
+                }
+            })
+            .child(content)
             .into_any_element()
     }
 }

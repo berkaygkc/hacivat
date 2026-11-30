@@ -117,11 +117,22 @@ impl Layers {
         self.stack.last().map(|e| e.layer.context)
     }
 
+    // ## m4b-demofix-7 fix round 1 (I1)
+    /// Settles the top layer when it is modal (R-DF-8): the shell calls it for every key before
+    /// its keymap runs, because a chord the keymap takes (Test, Save in the connection dialog)
+    /// stops the key before it reaches the layer's own listener.
+    pub fn settle_top(&self) {
+        if let Some(top) = self.stack.last().filter(|e| e.layer.modal) {
+            top.settle.hold();
+        }
+    }
+
     /// The layers as elements, bottom first. A modal layer sits over a dimmed ground that takes
     /// every click; the scrim starts below the title bar, so the capsule (the environment and
     /// the connection state) is never dimmed (NOTES cross-cutting #1, PO Q1), while the title
     /// bar turns inert (`TitleBar::inert`). Its card is centred in that area until the user
-    /// first works in it from the keyboard (a key), then keeps its top edge (R-DF-8, [`modal_host`]):
+    /// first works in it (a key, or a press inside the card), then keeps its top edge (R-DF-8,
+    /// R-DF-8a, [`modal_host`]):
     /// it grows and shrinks downward only, and only a window resize places it again. Other
     /// layers cover the window and place themselves (a popup menu at its anchor, dismissing
     /// itself on a press outside). Debug selectors: `layer-<id>`.
@@ -249,12 +260,15 @@ mod tests {
     struct Growing {
         height: Rc<Cell<f32>>,
         focus: FocusHandle,
+        // ## m4b-demofix-7 fix round 1 (M9): two cards in one window.
+        selector: &'static str,
     }
 
     impl Render for Growing {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selector = self.selector;
             div()
-                .debug_selector(|| "growing-card".to_string())
+                .debug_selector(move || selector.to_string())
                 .track_focus(&self.focus)
                 .w(px(200.0))
                 .max_h_full()
@@ -265,32 +279,53 @@ mod tests {
     /// A modal layer with an `h` px card in an 800 × 600 window (the area under the 40 px
     /// title bar is 560 px tall), the card focused; returns the height cell.
     fn open_growing(cx: &mut TestAppContext, h: f32) -> (&mut VisualTestContext, Rc<Cell<f32>>) {
+        let (_, vcx, height) = open_host(cx, h);
+        (vcx, height)
+    }
+
+    /// [`open_growing`], with the host (its layers can be pushed and popped).
+    fn open_host(
+        cx: &mut TestAppContext,
+        h: f32,
+    ) -> (gpui::Entity<Host>, &mut VisualTestContext, Rc<Cell<f32>>) {
         cx.update(|cx| Theme::install(cx, ThemeMode::Dark));
         let height = Rc::new(Cell::new(h));
         let shared = height.clone();
-        let (_, vcx) = cx.add_window_view(move |window, cx| {
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            let card = cx.new(|_| Growing {
-                height: shared,
-                focus,
-            });
+        let (host, vcx) = cx.add_window_view(move |window, cx| {
             let mut layers = Layers::default();
             layers.push(
-                Layer {
-                    id: "grow",
-                    context: DIALOG_CONTEXT,
-                    view: card.into(),
-                    restore_focus: None,
-                    modal: true,
-                },
+                growing_layer("grow", "growing-card", shared, window, cx),
                 None,
             );
             Host { layers }
         });
         vcx.simulate_resize(size(px(800.0), px(600.0)));
         vcx.run_until_parked();
-        (vcx, height)
+        (host, vcx, height)
+    }
+
+    /// A modal layer `id` with a focused card (`selector`) as tall as `height`.
+    fn growing_layer<T>(
+        id: &'static str,
+        selector: &'static str,
+        height: Rc<Cell<f32>>,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Layer {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let card = cx.new(|_| Growing {
+            height,
+            focus,
+            selector,
+        });
+        Layer {
+            id,
+            context: DIALOG_CONTEXT,
+            view: card.into(),
+            restore_focus: None,
+            modal: true,
+        }
     }
 
     /// Sets the card's height, draws a frame and returns the card's bounds.
@@ -368,5 +403,74 @@ mod tests {
         vcx.run_until_parked();
         let b = card(vcx);
         assert_eq!((b.origin.y, b.bottom()), (px(40.0), px(300.0)));
+    }
+
+    // ## m4b-demofix-7 fix round 1 (R-DF-8a, M9)
+    /// A press inside the card settles the dialog; a press on the scrim around it does not.
+    #[gpui::test]
+    fn a_press_inside_the_card_settles_it_and_one_on_the_scrim_does_not(cx: &mut TestAppContext) {
+        let (vcx, height) = open_growing(cx, 100.0);
+        assert_eq!(card(vcx).origin.y, px(270.0));
+        vcx.simulate_click(gpui::point(px(20.0), px(100.0)), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(
+            grow(vcx, &height, 300.0).origin.y,
+            px(170.0),
+            "the scrim: centred"
+        );
+        let inside = card(vcx).center();
+        vcx.simulate_click(inside, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(
+            grow(vcx, &height, 100.0).origin.y,
+            px(170.0),
+            "the card: settled"
+        );
+    }
+
+    /// A dialog stacked over a settled one is placed (and settles) on its own; the one under
+    /// it keeps its top while the other is open and after it closes.
+    #[gpui::test]
+    fn a_dialog_over_a_settled_one_leaves_it_where_it_was(cx: &mut TestAppContext) {
+        let (host, vcx, height) = open_host(cx, 100.0);
+        key(vcx);
+        assert_eq!(grow(vcx, &height, 300.0).origin.y, px(270.0));
+        let nested = Rc::new(Cell::new(100.0));
+        let shared = nested.clone();
+        host.update_in(vcx, |h, window, cx| {
+            let layer = growing_layer("nested", "nested-card", shared, window, cx);
+            h.layers.push(layer, None);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let over = vcx.debug_bounds("nested-card").expect("the nested card");
+        assert_eq!(over.origin.y, px(270.0), "centred on its own");
+        assert_eq!(card(vcx).origin.y, px(270.0), "the one under it stays");
+        assert_eq!(grow(vcx, &height, 100.0).origin.y, px(270.0));
+        host.update(vcx, |h, cx| {
+            h.layers.pop();
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert_eq!(grow(vcx, &height, 400.0).origin.y, px(270.0), "still held");
+    }
+
+    /// A dialog closed and opened again is placed afresh: centred until it settles again.
+    #[gpui::test]
+    fn a_dialog_opened_again_is_placed_afresh(cx: &mut TestAppContext) {
+        let (host, vcx, height) = open_host(cx, 100.0);
+        key(vcx);
+        assert_eq!(grow(vcx, &height, 300.0).origin.y, px(270.0), "held");
+        let again = Rc::new(Cell::new(300.0));
+        let shared = again.clone();
+        host.update_in(vcx, |h, window, cx| {
+            h.layers.pop();
+            let layer = growing_layer("grow", "growing-card", shared, window, cx);
+            h.layers.push(layer, None);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        // 40 + (560 - 300) / 2: centred again.
+        assert_eq!(card(vcx).origin.y, px(170.0));
     }
 }
