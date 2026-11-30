@@ -1583,6 +1583,8 @@ impl SchemasSection {
                 self.set_expanded(&name, open, cx);
                 if !open && let Some(at) = rows.iter().position(|r| *r == Row::Db(i)) {
                     self.cursor = at;
+                    // ## m4b-demofix-7 fix round 1 (M2): the database row may be above the view.
+                    self.reveal.set(true);
                 }
             }
             _ => return,

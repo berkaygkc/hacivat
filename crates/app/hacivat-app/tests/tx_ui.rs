@@ -716,6 +716,8 @@ fn single_session_checkbox_writes_through_the_model(cx: &mut TestAppContext) {
         text_of(vcx, "conn-adv-budget").as_deref(),
         Some("Up to 4 open at once; more consoles wait their turn")
     );
+    // ## m4b-demofix-7 fix round 1 (I2): Advanced shows from its top; a user scrolls to it.
+    scroll_form_body_to(vcx, "checkbox-conn-single-session");
     click(vcx, "checkbox-conn-single-session");
     assert_eq!(
         text_of(vcx, "conn-adv-budget").as_deref(),

@@ -950,18 +950,31 @@ impl Render for EscalationDialog {
                         .map(|o| line(o, "escalation-other-tx").into_any_element()),
                 ),
         );
-        if let Some(refused) = &self.refused {
+        // ## m4b-demofix-7 fix round 1 (I3, R-DF-8): a refused Terminate says so under the
+        // buttons, not above them: lines added above would push the row down under the pointer
+        // that just pressed Terminate, onto Disconnect (Danger) or Keep waiting. The card keeps
+        // its top (the press settled it) and grows downward from the buttons.
+        let refused_block = self.refused.as_ref().map(|refused| {
             let failed = message(cx, "hv-cancel-terminate-failed", vec![]);
             description.push(failed.clone());
-            body = body.child(wrapping_alert(
-                &theme,
-                failed,
-                "escalation-terminate-failed",
-            ));
-            if let Some(server) = &refused.server {
-                body = body.child(server_box(&theme, server, cx));
-            }
-        }
+            let block = div()
+                .debug_selector(|| "escalation-refused".to_string())
+                .flex()
+                .flex_col()
+                .gap(px(t.spacing.md))
+                .child(wrapping_alert(
+                    &theme,
+                    failed,
+                    "escalation-terminate-failed",
+                ))
+                .children(
+                    refused
+                        .server
+                        .as_ref()
+                        .map(|server| server_box(&theme, server, cx)),
+                );
+            hacivat_ui::dialog::dialog_scroll_with("escalation-refused-scroll", 0.01, block)
+        });
 
         let button = |id: &'static str,
                       label_id: &'static str,
@@ -1035,7 +1048,8 @@ impl Render for EscalationDialog {
                 cx,
             ))
             .child(scroll_body(body))
-            .child(grouped_footer(&theme, left, right));
+            .child(grouped_footer(&theme, left, right))
+            .children(refused_block);
         let description: SharedString = description
             .iter()
             .map(SharedString::as_ref)

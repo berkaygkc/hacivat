@@ -262,6 +262,10 @@ pub struct ConnectionDialog {
     pub(crate) tint: Option<Tint>,
     pub(crate) issues: Vec<ValidationIssue>,
     pub(crate) problem: Option<SaveProblem>,
+    // ## m4b-demofix-7 fix round 1 (M4)
+    /// The fields were edited since `problem` was set: it is drawn dimmed, as a past result
+    /// (the next Test or Save replaces it).
+    pub(crate) problem_stale: bool,
     pub(crate) keyring_available: bool,
     pub(crate) pgpass: Option<PgPassState>,
     pub(crate) saving: bool,
@@ -692,6 +696,7 @@ impl ConnectionDialog {
             tint: None,
             issues: Vec::new(),
             problem: read_only.then_some(SaveProblem::StoreReadOnly),
+            problem_stale: false,
             keyring_available: true,
             pgpass: None,
             read_only,
@@ -1039,7 +1044,15 @@ impl ConnectionDialog {
         self.refresh_pgpass(cx);
         // ## m4b-demofix-7 (F23, R-DF-8): the save problem at the top of the body stays while
         // the fields are edited (it went on the first key, and every field under it moved up
-        // under the caret); the next Test or Save replaces it.
+        // under the caret); the next Test or Save replaces it. Fix round 1 (M4): it is drawn
+        // dimmed from now on, a past result rather than a live error. A store that cannot be
+        // written stays a live error: no edit fixes it.
+        if self
+            .problem
+            .is_some_and(|p| p != SaveProblem::StoreReadOnly)
+        {
+            self.problem_stale = true;
+        }
         cx.notify();
     }
 
@@ -1537,6 +1550,7 @@ impl ConnectionDialog {
         let prior = self.rejections();
         // ## m4b-demofix-7 (F23): a Test replaces the last save problem (an edit keeps it).
         self.problem = None;
+        self.problem_stale = false;
         self.testing = Some(Destination::of(&draft.profile));
         self.strip
             .update(cx, |strip, cx| strip.run_continuing(draft, prior, cx));
@@ -1834,6 +1848,8 @@ impl ConnectionDialog {
         if self.saving {
             return;
         }
+        // ## m4b-demofix-7 fix round 1 (M4): what this save finds replaces a stale problem.
+        self.problem_stale = false;
         // ## m2a-dialog-retries: Save and connect sends no password once the destination's
         // attempts are used up; Save alone still saves.
         if connect && self.attempts_used_up() {
@@ -2166,6 +2182,36 @@ pub fn pasted_fixture(window: &mut Window, cx: &mut App) {
         window,
         cx,
     );
+}
+
+// ## m4b-demofix-7 fix round 1 (I2)
+/// Shots fixture: a settled new-connection dialog (as after its first key) whose test then
+/// failed, with the failure's technical details open: the card keeps its top, the strip
+/// scrolls, and the footer stays in the window (960 x 600).
+#[cfg(feature = "shots")]
+pub fn failed_test_settled_fixture(window: &mut Window, cx: &mut App) {
+    ensure_connections(cx);
+    open_connection_dialog(DialogMode::New, window, cx);
+    if let Some(ws) = window.root::<Workspace>().flatten() {
+        ws.read(cx).settle_top_layer();
+    }
+    // After the first frame placed (and so settled) the card, the test's answer.
+    window.on_next_frame(|window, cx| {
+        let Some(dialog) = open_dialog(window, cx) else {
+            return;
+        };
+        let strip = dialog.read(cx).strip();
+        strip.update(cx, |s, cx| {
+            s.show(
+                TestStripState::Done(crate::connections::test_strip::failed_report().into()),
+                cx,
+            );
+        });
+        if let Some(view) = strip.read(cx).error_view().cloned() {
+            view.update(cx, |v, cx| v.set_tech_open(true, cx));
+        }
+        dialog.update(cx, |_, cx| cx.notify());
+    });
 }
 
 /// Shots fixture: a MySQL URL pasted into a PostgreSQL form that already has a host.

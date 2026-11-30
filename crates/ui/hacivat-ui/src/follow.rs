@@ -6,10 +6,17 @@
 //! by the least amount that shows it, 8 px clear of the edge. A control the user scrolled away
 //! from stays where it is until the focus moves again; leaving the container (a footer button)
 //! and coming back to the same control is such a move. Nothing is drawn.
+//!
+//! ## m4b-demofix-7 fix round 1 (I2, R-DF-8): a section that was just disclosed (a
+//! [`crate::disclosure::Disclosure`] opened, the connection error's technical details) asks
+//! for itself to be shown with a [`reveal_probe`]: the container around it scrolls by the least
+//! amount that shows it (its top when it is taller than the container), once. A dialog that
+//! keeps its top grows under the window's bottom more often, so what the user just opened is
+//! brought into view rather than left under the fold.
 
 // ## m2b-t24-shots
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use hacivat_ui_core::gpui_surface::{
@@ -19,9 +26,13 @@ use hacivat_ui_core::gpui_surface::{
 /// Where the focused control was laid out inside a following container, with its focus.
 type Found = Rc<RefCell<Option<(FocusHandle, Bounds<Pixels>)>>>;
 
-/// The following containers being prepainted, innermost last.
+/// A section asking to be shown, as laid out inside a following container.
+type Section = Rc<RefCell<Option<Bounds<Pixels>>>>;
+
+/// The following containers being prepainted, innermost last: where the focused control and a
+/// section asking to be shown were laid out.
 #[derive(Default)]
-struct FollowScopes(Vec<Found>);
+struct FollowScopes(Vec<(Found, Section)>);
 
 impl Global for FollowScopes {}
 
@@ -40,9 +51,32 @@ pub fn note_focus_bounds(
     if !handle.is_focused(window) {
         return;
     }
-    if let Some(found) = cx.try_global::<FollowScopes>().and_then(|s| s.0.last()) {
+    if let Some((found, _)) = cx.try_global::<FollowScopes>().and_then(|s| s.0.last()) {
         *found.borrow_mut() = Some((handle.clone(), bounds));
     }
+}
+
+// ## m4b-demofix-7 fix round 1 (I2)
+/// An absolute probe, drawing nothing, that asks the following container around it to show its
+/// parent (positioned, `relative`) while `pending` is set, then clears it: the container
+/// scrolls by the least amount that shows the parent, its top when it is taller.
+pub fn reveal_probe(pending: Rc<Cell<bool>>) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| {
+            if !pending.get() {
+                return;
+            }
+            pending.set(false);
+            if let Some((_, section)) = cx.try_global::<FollowScopes>().and_then(|s| s.0.last()) {
+                *section.borrow_mut() = Some(bounds);
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// An absolute probe, drawing nothing, that records its parent's bounds while `handle` holds
@@ -70,6 +104,8 @@ pub fn focus_probe(handle: FocusHandle) -> impl IntoElement {
 pub struct FollowFocus {
     scroll: ScrollHandle,
     found: Found,
+    // ## m4b-demofix-7 fix round 1 (I2)
+    section: Section,
     followed: Rc<RefCell<Option<FocusHandle>>>,
     // ## m4b-t22-pre fix round 1 (T22-pre review I2)
     home_on_leave: bool,
@@ -103,10 +139,14 @@ impl FollowFocus {
     /// The container's first child: opens the scope its children report into.
     pub fn scope_start(&self) -> impl IntoElement {
         let found = self.found.clone();
+        let section = self.section.clone();
         canvas(
             move |_, _, cx| {
                 *found.borrow_mut() = None;
-                cx.default_global::<FollowScopes>().0.push(found.clone());
+                *section.borrow_mut() = None;
+                cx.default_global::<FollowScopes>()
+                    .0
+                    .push((found.clone(), section.clone()));
             },
             |_, (), _, _| {},
         )
@@ -122,6 +162,27 @@ impl FollowFocus {
         cx.default_global::<FollowScopes>().0.pop();
         let found = self.found.borrow_mut().take();
         self.holds.set(found.is_some());
+        // ## m4b-demofix-7 fix round 1 (I2): a section just disclosed is shown first; the
+        // control holding the focus (its toggle, at its top) counts as followed.
+        if let Some(bounds) = self.section.borrow_mut().take() {
+            let view = self.scroll.bounds();
+            if view.size.height > px(0.0) {
+                *self.followed.borrow_mut() = found.as_ref().map(|(focus, _)| focus.clone());
+                let y = reveal_offset(
+                    f32::from(self.scroll.offset().y),
+                    f32::from(self.scroll.max_offset().y),
+                    (f32::from(view.top()), f32::from(view.bottom())),
+                    (f32::from(bounds.top()), f32::from(bounds.bottom())),
+                );
+                let mut offset = self.scroll.offset();
+                if (f32::from(offset.y) - y).abs() > 0.5 {
+                    offset.y = px(y);
+                    self.scroll.set_offset(offset);
+                    window.refresh();
+                }
+                return;
+            }
+        }
         // ## m4b-t22-pre fix round 1 (T22-pre review I2): the focus left: back to the top.
         if self.home_on_leave
             && found.is_none()

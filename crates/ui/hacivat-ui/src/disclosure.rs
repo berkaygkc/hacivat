@@ -8,6 +8,7 @@
 //! SSH section's `route` glyph while its tunnel is on); the row declares its expanded state to
 //! assistive technology (`aria-expanded`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use hacivat_ui_core::gpui_surface::{
@@ -99,6 +100,27 @@ impl Disclosure {
             content,
         } = self;
 
+        // ## m4b-demofix-7 fix round 1 (I2, R-DF-8): opened, it asks the following scroll
+        // container around it to show it (`follow::reveal_probe`), once.
+        let reveal = window
+            .use_keyed_state(
+                ElementId::from(SharedString::from(format!("disclosure-reveal-{id}"))),
+                cx,
+                |_, _| Rc::new(Cell::new(false)),
+            )
+            .read(cx)
+            .clone();
+        let on_toggle: Option<ToggleHandler> = on_toggle.map(|handler| {
+            let reveal = reveal.clone();
+            let wrapped: ToggleHandler =
+                Rc::new(move |open: bool, window: &mut Window, cx: &mut App| {
+                    if open {
+                        reveal.set(true);
+                    }
+                    handler(open, window, cx);
+                });
+            wrapped
+        });
         let (_, handle) = interaction_state(&id, window, cx);
         let handle = handle.tab_stop(true);
         let focused = focus_visible(&handle, window);
@@ -195,6 +217,9 @@ impl Disclosure {
             });
 
         let mut root = div().flex().flex_col().w_full().child(row);
+        if open && reveal.get() {
+            root = root.relative().child(crate::follow::reveal_probe(reveal));
+        }
         if let Some(content) = content.filter(|_| open) {
             root = root.child(
                 div()

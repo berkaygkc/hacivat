@@ -230,6 +230,9 @@ fn issue_visible(vcx: &VisualTestContext, place: &str, code: IssueCode, msg: &st
 fn click_selector(vcx: &mut VisualTestContext, selector: &str) {
     vcx.run_until_parked();
     let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+    // ## m4b-demofix-7 fix round 1 (I2): the SSH section's controls sit low in a long form;
+    // a user scrolls the settled dialog's body to them.
+    scroll_form_body_to(vcx, selector);
     let bounds = vcx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("no element `{selector}` drawn"));

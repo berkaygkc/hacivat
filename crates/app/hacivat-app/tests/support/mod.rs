@@ -1264,6 +1264,35 @@ pub fn text_of(vcx: &VisualTestContext, id: &str) -> Option<String> {
         .map(|r| r.text.to_string())
 }
 
+// ## m4b-demofix-7 fix round 1 (I2)
+/// Scrolls the form dialog's body with the wheel, as a user does, until `selector` lies inside
+/// it. A settled dialog keeps its top (R-DF-8), so a long form (Advanced, SSH open) ends at the
+/// window's bottom and its body scrolls; the dialog itself brings a section just opened and a
+/// control the focus moves to into view, and a user scrolls to the rest.
+pub fn scroll_form_body_to(vcx: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..30 {
+        let (Some(body), Some(target)) = (
+            vcx.debug_bounds("form-dialog-body"),
+            vcx.debug_bounds(selector),
+        ) else {
+            return;
+        };
+        let dy = if target.bottom() > body.bottom() {
+            body.bottom() - target.bottom() - gpui::px(8.0)
+        } else if target.top() < body.top() {
+            body.top() - target.top() + gpui::px(8.0)
+        } else {
+            return;
+        };
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: body.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), dy)),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+    }
+}
+
 // ## m4b-demofix-7 (F24)
 /// The texts of `frame` that show an isolation mark escaped (`\u{2066}` to `\u{2069}` written
 /// out): a sentence that passed rendered text (Fluent isolates its arguments with U+2068 and

@@ -14,7 +14,7 @@
 use hacivat_ui_core::gpui_surface::{
     AnyElement, AnyView, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    Role, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div, px,
+    Role, StatefulInteractiveElement, Styled, TextRun, Window, div, px,
 };
 use hacivat_ui_core::theme::{Theme, popover_surface};
 
@@ -172,7 +172,10 @@ fn form_dialog_with(
         .gap(px(0.0))
         .child(edge("form-dialog-header").border_b_1().child(header))
         .child(scroll_body)
-        .children(strip)
+        // ## m4b-demofix-7 fix round 1 (I2): the strip (a test's steps, a failure and its
+        // technical details) scrolls too, after the body gives way, so it never pushes the
+        // footer (Save, Cancel, Test) past the window's bottom.
+        .children(strip.map(|s| dialog_scroll_with("form-dialog-strip", 0.01, s)))
         .child(edge("form-dialog-footer").border_t_1().child(footer))
 }
 
@@ -182,19 +185,46 @@ fn form_dialog_with(
 /// so the card stops growing there; `settle::modal_host`), and takes no room of its own
 /// otherwise. Its edges keep room for the focus rings inside it (`ring_room`); the frame checks
 /// treat it as a scroll viewport. Element ID and debug selector `id`.
-pub fn dialog_scroll(id: &'static str, content: impl IntoElement) -> Stateful<Div> {
-    hacivat_ui_core::theme::ring_room(
-        div()
-            .id(id)
-            .debug_selector(move || id.to_string())
-            .flex()
-            .flex_col()
-            .flex_shrink(1.0)
-            .min_h_0()
-            .overflow_y_scroll(),
-    )
-    .child(crate::text::scroll_viewport())
-    .child(content)
+///
+/// Fix round 1 (I2): it follows the focus (a control Tab reaches below its fold scrolls into
+/// view) and shows a section disclosed inside it (`follow::reveal_probe`), by the least
+/// scroll. Its [`crate::follow::FollowFocus`] lives with the element (keyed by `id`).
+pub fn dialog_scroll(id: &'static str, content: impl IntoElement) -> AnyElement {
+    dialog_scroll_with(id, 1.0, content)
+}
+
+/// [`dialog_scroll`] that gives way at `shrink` relative to the card's other scrolling parts
+/// (the form dialog's strip gives way after its body).
+pub fn dialog_scroll_with(id: &'static str, shrink: f32, content: impl IntoElement) -> AnyElement {
+    let content = content.into_any_element();
+    crate::popover::lazy(move |window, cx| {
+        let follow = window
+            .use_keyed_state(
+                hacivat_ui_core::gpui_surface::ElementId::from(id),
+                cx,
+                |_, _| crate::follow::FollowFocus::new(),
+            )
+            .read(cx)
+            .clone();
+        let end = follow.clone();
+        hacivat_ui_core::theme::ring_room(
+            div()
+                .child(follow.scope_start())
+                .on_children_prepainted(move |_, window, cx| end.scope_end(window, cx))
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex()
+                .flex_col()
+                .flex_shrink(shrink)
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(follow.scroll_handle()),
+        )
+        .child(crate::text::scroll_viewport())
+        .child(content)
+        .into_any_element()
+    })
+    .into_any_element()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

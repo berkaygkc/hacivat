@@ -599,6 +599,54 @@ fn failed_terminate_shows_the_server_text_verbatim(cx: &mut TestAppContext) {
     c.end(cx);
 }
 
+// ## m4b-demofix-7 fix round 1 (I3, R-DF-8, R-DF-8a)
+/// A Terminate pressed with the pointer that the server refuses never moves the button row
+/// under the pointer (Disconnect is Danger): the press settles the dialog, and the refusal and
+/// the server's text are drawn under the buttons.
+#[gpui::test]
+fn a_refused_terminate_never_moves_the_buttons_under_the_pointer(cx: &mut TestAppContext) {
+    let mut c = console(
+        cx,
+        pg().queries(vec![deaf("SELECT pg_sleep(600)")]),
+        side_terminate(Err(refusal()), Duration::ZERO),
+    );
+    c.cancelling();
+    c.open_dialog();
+    c.vcx.run_until_parked();
+    fn bounds(c: &mut Console, id: &'static str) -> gpui::Bounds<gpui::Pixels> {
+        c.vcx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("`{id}` is drawn"))
+    }
+    let card = bounds(&mut c, escalation::ESCALATION_LAYER_ID);
+    let before = [
+        bounds(&mut c, "button-escalation-disconnect"),
+        bounds(&mut c, "button-escalation-terminate"),
+        bounds(&mut c, "button-escalation-keep"),
+    ];
+    c.vcx
+        .simulate_click(before[1].center(), gpui::Modifiers::none());
+    c.vcx.run_until_parked();
+    wait_until(c.vcx, "the refusal", |_| c.refused().is_some());
+    in_window(c.vcx, |window, _| window.refresh());
+    c.vcx.run_until_parked();
+    let after = [
+        bounds(&mut c, "button-escalation-disconnect"),
+        bounds(&mut c, "button-escalation-terminate"),
+        bounds(&mut c, "button-escalation-keep"),
+    ];
+    assert_eq!(after, before, "the buttons stay under the pointer");
+    let now = bounds(&mut c, escalation::ESCALATION_LAYER_ID);
+    assert_eq!(now.origin.y, card.origin.y, "the card keeps its top");
+    assert!(now.size.height > card.size.height, "it grew downward");
+    let refused = bounds(&mut c, "escalation-refused");
+    assert!(
+        refused.top() >= after[0].bottom(),
+        "the refusal is under the buttons"
+    );
+    c.end(cx);
+}
+
 // ## m3b-t23-escalation (fix round 1, I1): a side connection slower than the session's 2 s
 // answer. The outcome still reaches the dialog and Output.
 
