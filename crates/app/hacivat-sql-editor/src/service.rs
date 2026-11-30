@@ -425,20 +425,21 @@ impl SqlLanguageService {
     }
 
     // ## m4b-demofix-6 fix round 2 (R-DF-11)
-    /// Test hook: the next update of a same-frame copy panics.
-    #[doc(hidden)]
+    /// Test hook: the next update of a same-frame copy panics (feature `test-support`).
+    #[cfg(feature = "test-support")]
     pub fn inject_fast_panic(&self) {
         self.fast_faults.inject.store(true, Ordering::Relaxed);
     }
 
-    /// How many panics of the same-frame copy were contained.
-    #[doc(hidden)]
+    /// How many panics of the same-frame copy were contained (feature `test-support`).
+    #[cfg(feature = "test-support")]
     pub fn fast_panics(&self) -> usize {
         self.fast_faults.panics.load(Ordering::Relaxed)
     }
 
-    /// Test hook: the same-frame copy's time budget (default `FAST_BUDGET`).
-    #[doc(hidden)]
+    /// Test hook: the same-frame copy's time budget (default `FAST_BUDGET`; feature
+    /// `test-support`).
+    #[cfg(feature = "test-support")]
     pub fn set_fast_budget(&self, budget: std::time::Duration) {
         self.fast_budget.set(Some(budget));
     }
@@ -645,15 +646,26 @@ impl LanguageService for SqlLanguageService {
             return None;
         }
         if !off_thread(at) {
+            let started = std::time::Instant::now();
             // ## m3b-t24-exec-ui (named exception): under the console's run policy.
-            return Some(preview_with(
+            let p = preview_with(
                 &doc,
                 at,
                 action,
                 connected,
                 sh.remembered.get(),
                 &sh.policy.get(),
-            ));
+            );
+            // ## m4b-demofix-6 fix round 4: a selection the band asks for in the same frame
+            // (a keyboard selection under the cap) lexes and splits its text: it counts
+            // against the same budget as the copy.
+            if matches!(at, ExecAt::Selections(_)) {
+                let mut f = sh.fast.borrow_mut();
+                if f.ready(version) {
+                    f.note_selection(started.elapsed(), self.budget());
+                }
+            }
+            return Some(p);
         }
         // A long selection is lexed and split by the preview worker, never here (review I1):
         // `None` (no band) until its answer for exactly this question lands.

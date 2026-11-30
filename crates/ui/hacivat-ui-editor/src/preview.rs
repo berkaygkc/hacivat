@@ -7,11 +7,12 @@
 //!   fresh analysis or a new document context asks at once (unless the timer is pending).
 //!   ## m4b-demofix-6 fix round 2 (R-DF-11): a service that answers the version just committed
 //!   at once (`LanguageService::preview_now`; the SQL service under its same-frame cap and
-//!   time budget) is asked in the commit itself after a text change or a caret move, so that
-//!   frame paints the answer for exactly that text and place: no gap, nothing carried. A
-//!   selection (a drag step, Shift+arrows) keeps the 50 ms debounce (fix round 3). Without an
-//!   answer at once (a longer or demoted document, a connected console before its SQL context,
-//!   an IME composition), the timer and the carried answer below remain.
+//!   time budget) is asked in the commit itself after a text change, a caret move or a
+//!   keyboard selection, so that frame paints the answer for exactly that text and place: no
+//!   gap, nothing carried. A pointer drag's selection steps keep the 50 ms debounce (fix rounds
+//!   3 and 4). Without an answer at once the timer and the carried answer below remain: a
+//!   document over the cap or demoted by its budget, a disabled copy, a connected console
+//!   before its SQL context, an IME composition, a drag step.
 //! - **Truth.** The answer is kept with the version and the place (`exec_at`: the carets and
 //!   selections) it was asked at. A range outside the text or off a character boundary draws no
 //!   band (fail closed). A new document context drops the answer; a text change clears the
@@ -39,8 +40,10 @@
 //!   line, in the next statement, or after a word typed after the terminator.
 //! - **What an edit keeps** ([`carry_to`], [`Reach`]; ## m4b-demofix-6 fix round 1, I1–I3).
 //!   ## m4b-demofix-6 fix round 2 (R-DF-11): only where the service does not answer at once
-//!   (a SQL document over its same-frame cap, before its first analysis, while composing); a
-//!   document under the cap never carries, so none of the blinks below happen there.
+//!   (fix round 4, m5: over the SQL same-frame cap, demoted by its budget, a copy disabled by a
+//!   panic, a connected console before its SQL context, while composing, between a pointer
+//!   drag's steps); everywhere else the answer is the truth in the frame and nothing is
+//!   carried, so none of the blinks below happen there.
 //!   The carry reads the characters typed, not keywords, and keeps the answer only through an
 //!   edit that cannot move a boundary; any other drops it until the next answer (a blink:
 //!   truth wins). Dropped: more than 256 bytes inserted; anything typed before the statement
@@ -242,10 +245,11 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
             // ## m4b-demofix-6 fix round 2 (R-DF-11): a service that answers the version just
             // committed at once is asked in the commit itself: the keystroke's frame paints
             // the answer, never a carried band.
-            // ## m4b-demofix-6 fix round 3 (I2): only keystrokes and caret moves; a selection
-            // (a drag step, Shift+arrows) keeps the 50 ms debounce.
-            let caret = v.model.selection().main().is_empty();
-            if (why == Refresh::Changed || caret) && v.service.preview_now(v.doc) && ask(v) {
+            // ## m4b-demofix-6 fix round 3 (I2); fix round 4: keystrokes, caret moves and
+            // keyboard selections (Shift+arrows) are asked at once; only a pointer drag's
+            // selection steps keep the 50 ms debounce.
+            let dragging = v.drag.is_some() && !v.model.selection().main().is_empty();
+            if (why == Refresh::Changed || !dragging) && v.service.preview_now(v.doc) && ask(v) {
                 v.band.pending = None;
                 cx.notify();
                 return;

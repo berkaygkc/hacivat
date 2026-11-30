@@ -24,6 +24,14 @@ pub mod theme_pref;
 
 pub use shell::{AppState, SessionOverrides, Startup, start};
 
+// ## m4b-demofix-6 fix round 4 (m6)
+/// Installs the app's panic hooks; `main` calls it after every other hook is set (a later
+/// hook would replace them): a panic the SQL analysis contains is reported by its place only,
+/// never with the user's SQL (`hacivat_sql_editor::install_quiet_panic_hook`).
+pub fn install_panic_hooks() {
+    hacivat_sql_editor::install_quiet_panic_hook();
+}
+
 use hacivat_ui_core::gpui_surface::{App, Global, SharedString};
 
 /// The pending first chord of a multi-key binding, shown in the status bar (`None` when idle).

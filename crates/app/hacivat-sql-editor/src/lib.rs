@@ -35,6 +35,8 @@ pub use preview::{SYNC_SELECTION_LIMIT, points as exec_points, preview_of};
 // ## m3b-t24-exec-ui (named exception: re-exports only)
 pub use preview::{InsideChoice, RunPolicy, preview_with, run_policy};
 pub use service::{SqlLanguageService, effective_flavor};
+// ## m4b-demofix-6 fix round 4 (m6): `main` installs it after every other panic hook.
 /// The statement spans of an analysis (the property tests read them without the executor).
 #[doc(hidden)]
 pub use statements::spans as statement_spans;
+pub use worker::install_quiet_panic_hook;

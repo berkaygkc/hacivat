@@ -85,6 +85,8 @@ impl Doc {
         sql: Option<(DialectCtx, ClientFlavor)>,
     ) -> Doc {
         let svc = SqlLanguageService::new();
+        // ## m4b-demofix-6 fix round 4 (m3): a slow test machine never demotes the copy.
+        svc.set_fast_budget(std::time::Duration::MAX);
         if let Some((ctx, flavor)) = sql {
             cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
         }

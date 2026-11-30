@@ -17,9 +17,12 @@
 //!
 //! **Bounds** (measured by `same_frame_cost` below; ADR 0007 F13 round 2 holds the figures):
 //! - [`FAST_PREVIEW_CAP`]: a longer text keeps the 50 ms ask and the carried band.
-//! - [`FAST_BUDGET`]: an update or build over it on two commits in a row demotes the document
-//!   to the timer path (a slow machine, a shape the measurements missed) until its text has
-//!   been over the cap, or it is opened again.
+//! - [`FAST_BUDGET`]: a commit whose update and build (together: a slow failed update and its
+//!   rebuild are one strike) take longer, twice in a row, or two keyboard selection previews
+//!   in a row over it, demote the document to the timer path (a slow machine, a shape the
+//!   measurements missed). A demoted document tries again after [`RETRY_COMMITS`] commits or
+//!   [`RETRY_AFTER`], when its text has been over the cap, or when it is opened again
+//!   (fix round 4).
 //! - A contained panic (as on the worker) disables the copy until the document is opened
 //!   again or its SQL context changes: no rebuild and no panic per keystroke.
 
@@ -39,6 +42,12 @@ pub const FAST_PREVIEW_CAP: usize = 6 * 1024;
 /// The longest an update or a build of the copy may take (R-M3-9's keystroke budget) before
 /// the document is demoted on the second time in a row.
 pub const FAST_BUDGET: Duration = Duration::from_millis(2);
+
+// ## m4b-demofix-6 fix round 4 (m2)
+/// A demoted document tries the copy again after this many commits...
+pub const RETRY_COMMITS: u32 = 50;
+/// ...or this long after it was demoted, whichever comes first.
+pub const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 /// What the copy is analysed under: the service's context generation, dialect and flavor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,10 +71,13 @@ pub(crate) struct FastState {
     copy: Option<Fast>,
     /// The editor's text at its version: the lazy build reads it.
     text: Option<(u64, TextBuffer)>,
-    /// Updates over the budget in a row.
+    /// Strikes in a row: commits (or keyboard selection previews) over the budget.
     slow: u8,
-    /// Demoted to the timer path (fix round 3, I2).
-    demoted: bool,
+    /// The commit whose work is being timed: its version, the time spent on it so far, and
+    /// whether it has struck already (fix round 4, m2: one strike per commit).
+    spent: Option<(u64, Duration, bool)>,
+    /// Demoted to the timer path (fix round 3, I2): since when, and commits since.
+    demoted: Option<(Instant, u32)>,
     /// Disabled after a contained panic (fix round 3, M5).
     disabled: bool,
 }
@@ -85,6 +97,7 @@ impl FastState {
         self.copy = None;
         self.disabled = false;
         self.slow = 0;
+        self.spent = None;
     }
 
     /// The document is closed.
@@ -100,7 +113,7 @@ impl FastState {
 
     fn allowed(&self) -> bool {
         !self.disabled
-            && !self.demoted
+            && self.demoted.is_none()
             && self
                 .text
                 .as_ref()
@@ -122,9 +135,19 @@ impl FastState {
         if buffer.len_bytes() > FAST_PREVIEW_CAP {
             // Over the cap: the timer path; a demotion ends here.
             self.copy = None;
-            self.demoted = false;
+            self.demoted = None;
             self.slow = 0;
+            self.spent = None;
             return;
+        }
+        // ## m4b-demofix-6 fix round 4 (m2): a demotion is tried again after a while.
+        if let Some((since, commits)) = self.demoted.as_mut() {
+            *commits += 1;
+            if *commits >= RETRY_COMMITS || since.elapsed() >= RETRY_AFTER {
+                self.demoted = None;
+                self.slow = 0;
+                self.spent = None;
+            }
         }
         let Some(f) = self.copy.take() else {
             return;
@@ -134,7 +157,7 @@ impl FastState {
         }
         let started = Instant::now();
         let out = contained(faults, move || applied(f, version, buffer, desc));
-        self.settle(out, started, budget);
+        self.settle(out, Some(version), started, budget);
     }
 
     /// The copy at `version` under `under`, built now when it is not there (lazily).
@@ -156,13 +179,21 @@ impl FastState {
             let buffer = self.text.as_ref()?.1.clone();
             let started = Instant::now();
             let out = contained(faults, || Some(built(version, &buffer, under)));
-            self.settle(out, started, budget);
+            self.settle(out, Some(version), started, budget);
         }
         self.copy.as_ref().map(|f| &f.snap)
     }
 
-    /// Keeps what an update or a build gave, and counts it against the budget.
-    fn settle(&mut self, out: Option<Option<Fast>>, started: Instant, budget: Duration) {
+    /// Keeps what an update or a build of commit `version` gave, and counts it against the
+    /// budget.
+    fn settle(
+        &mut self,
+        out: Option<Option<Fast>>,
+        version: Option<u64>,
+        started: Instant,
+        budget: Duration,
+    ) {
+        let elapsed = started.elapsed();
         match out {
             None => {
                 // A contained panic: no copy until the document is opened again or its
@@ -172,15 +203,52 @@ impl FastState {
             }
             Some(copy) => {
                 self.copy = copy;
-                if started.elapsed() > budget {
-                    self.slow = self.slow.saturating_add(1);
-                    if self.slow >= 2 {
-                        self.demoted = true;
-                        self.copy = None;
+                self.note(version, elapsed, budget);
+            }
+        }
+    }
+
+    // ## m4b-demofix-6 fix round 4 (I, m2)
+    /// A keyboard selection's preview answered from the copy took `elapsed`: it counts against
+    /// the budget like a commit.
+    pub fn note_selection(&mut self, elapsed: Duration, budget: Duration) {
+        self.note(None, elapsed, budget);
+    }
+
+    /// Counts `elapsed` of commit `version` (`None`: a selection preview, on its own): a
+    /// commit strikes once, when its work so far first goes over `budget`; a commit or a
+    /// preview under it ends the run of strikes. Two strikes in a row demote the document.
+    fn note(&mut self, version: Option<u64>, elapsed: Duration, budget: Duration) {
+        let strike = match version {
+            None => elapsed > budget,
+            Some(v) => {
+                if self.spent.is_none_or(|(at, _, _)| at != v) {
+                    // A new commit: the one before, under the budget, ends the run.
+                    if self.spent.is_some_and(|(_, _, struck)| !struck) {
+                        self.slow = 0;
                     }
-                } else {
+                    self.spent = Some((v, Duration::ZERO, false));
+                }
+                let Some((_, spent, struck)) = self.spent.as_mut() else {
+                    return;
+                };
+                *spent += elapsed;
+                let first = *spent > budget && !*struck;
+                *struck |= first;
+                if !first && !*struck {
                     self.slow = 0;
                 }
+                first
+            }
+        };
+        if version.is_none() && !strike {
+            self.slow = 0;
+        }
+        if strike {
+            self.slow = self.slow.saturating_add(1);
+            if self.slow >= 2 {
+                self.demoted = Some((Instant::now(), 0));
+                self.copy = None;
             }
         }
     }
@@ -259,6 +327,10 @@ mod tests {
 
     use super::*;
 
+    /// No budget: a test that asserts the copy is there never sees it demoted by a slow
+    /// machine (fix round 4, m3); only the demotion tests set one.
+    const NO_BUDGET: Duration = Duration::MAX;
+
     fn pg() -> Under {
         Under {
             generation: 1,
@@ -279,10 +351,7 @@ mod tests {
     fn state(text: &str, under: Under) -> FastState {
         let mut s = FastState::default();
         s.open(1, &TextBuffer::from_str(text));
-        assert!(
-            s.ensure(1, under, &Faults::default(), FAST_BUDGET)
-                .is_some()
-        );
+        assert!(s.ensure(1, under, &Faults::default(), NO_BUDGET).is_some());
         s
     }
 
@@ -304,7 +373,7 @@ mod tests {
     fn assert_fresh(s: &mut FastState, version: u64, under: Under, what: &str) {
         let text = s.text.as_ref().unwrap().1.to_string_with_bom();
         let snap = s
-            .ensure(version, under, &Faults::default(), FAST_BUDGET)
+            .ensure(version, under, &Faults::default(), NO_BUDGET)
             .expect("a copy")
             .clone();
         let fresh = SqlDocument::new(text.clone(), under.ctx, under.flavor).snapshot();
@@ -403,7 +472,7 @@ mod tests {
                 let edits = place(&current, raw);
                 let (next, desc) = commit(&buffer, &edits);
                 let version = 2 + i as u64;
-                s.change(version, &next, &desc, under, &Faults::default(), FAST_BUDGET);
+                s.change(version, &next, &desc, under, &Faults::default(), NO_BUDGET);
                 prop_assert!(s.copy.as_ref().is_some_and(|f| f.version == version), "applied");
                 buffer = next;
                 assert_fresh(&mut s, version, under, &format!("{current:?} {edits:?}"));
@@ -413,7 +482,9 @@ mod tests {
 
     /// A gap, a new context, a text that does not match: the copy goes and the next ask
     /// builds it afresh. Over the cap nothing is built; a panic disables it until `recontext`;
-    /// two slow updates in a row demote the document until its text has been over the cap.
+    /// two slow commits in a row demote the document until its text has been over the cap,
+    /// or it tries again after `RETRY_COMMITS` commits (fix round 4, m2); a slow failed update
+    /// and its rebuild are one strike; slow keyboard selection previews strike too.
     #[test]
     fn the_copy_goes_and_comes_back_when_it_must() {
         let faults = Faults::default();
@@ -421,7 +492,7 @@ mod tests {
         let b1 = TextBuffer::from_str("SELECT 1;");
         let (b2, d2) = commit(&b1, &[(9..9, " SELECT 2;")]);
         // A gap: version 3 after 1.
-        s.change(3, &b2, &d2, pg(), &faults, FAST_BUDGET);
+        s.change(3, &b2, &d2, pg(), &faults, NO_BUDGET);
         assert!(s.copy.is_none());
         assert_fresh(&mut s, 3, pg(), "after a gap");
         // Another context.
@@ -431,16 +502,16 @@ mod tests {
             &ChangeSet::identity(b2.len_bytes()).desc(),
             mysql(),
             &faults,
-            FAST_BUDGET,
+            NO_BUDGET,
         );
         assert!(s.copy.is_none());
         assert_fresh(&mut s, 4, mysql(), "another context");
         // Over the cap, then back under it.
         let big = TextBuffer::from_str(&"SELECT 1;\n".repeat(FAST_PREVIEW_CAP / 10 + 1));
         let (_, d) = commit(&b2, &[(0..b2.len_bytes(), "")]);
-        s.change(5, &big, &d, pg(), &faults, FAST_BUDGET);
-        assert!(!s.ready(5) && s.ensure(5, pg(), &faults, FAST_BUDGET).is_none());
-        s.change(6, &b1, &d, pg(), &faults, FAST_BUDGET);
+        s.change(5, &big, &d, pg(), &faults, NO_BUDGET);
+        assert!(!s.ready(5) && s.ensure(5, pg(), &faults, NO_BUDGET).is_none());
+        s.change(6, &b1, &d, pg(), &faults, NO_BUDGET);
         assert!(s.ready(6));
         assert_fresh(&mut s, 6, pg(), "back under the cap");
         // A panic: disabled until the context changes.
@@ -448,10 +519,10 @@ mod tests {
             .inject
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let (b7, d7) = commit(&b1, &[(9..9, " ")]);
-        s.change(7, &b7, &d7, pg(), &faults, FAST_BUDGET);
+        s.change(7, &b7, &d7, pg(), &faults, NO_BUDGET);
         assert!(s.disabled && !s.ready(7));
         let (b8, d8) = commit(&b7, &[(10..10, "x")]);
-        s.change(8, &b8, &d8, pg(), &faults, FAST_BUDGET);
+        s.change(8, &b8, &d8, pg(), &faults, NO_BUDGET);
         assert!(s.copy.is_none() && !s.ready(8), "no rebuild per keystroke");
         s.recontext();
         assert_fresh(&mut s, 8, pg(), "tried again under a new context");
@@ -463,11 +534,47 @@ mod tests {
         s.change(10, &b10, &d10, pg(), &faults, Duration::ZERO);
         assert!(!s.ready(10), "twice in a row is");
         let (b11, d11) = commit(&b10, &[(13..13, "w")]);
-        s.change(11, &b11, &d11, pg(), &faults, FAST_BUDGET);
+        s.change(11, &b11, &d11, pg(), &faults, NO_BUDGET);
         assert!(!s.ready(11), "still, under the cap");
-        s.change(12, &big, &d, pg(), &faults, FAST_BUDGET);
-        s.change(13, &b1, &d, pg(), &faults, FAST_BUDGET);
+        s.change(12, &big, &d, pg(), &faults, NO_BUDGET);
+        s.change(13, &b1, &d, pg(), &faults, NO_BUDGET);
         assert!(s.ready(13), "after the text has been over the cap");
+        // Demoted again, then tried again after enough commits.
+        assert_fresh(&mut s, 13, pg(), "built");
+        let mut buffer = b1.clone();
+        let mut version = 13;
+        let mut type_x = |s: &mut FastState, budget: Duration| {
+            let at = buffer.len_bytes();
+            let (next, desc) = commit(&buffer, &[(at..at, "x")]);
+            version += 1;
+            s.change(version, &next, &desc, pg(), &faults, budget);
+            buffer = next;
+            version
+        };
+        type_x(&mut s, Duration::ZERO);
+        let v = type_x(&mut s, Duration::ZERO);
+        assert!(!s.ready(v), "demoted");
+        for _ in 1..RETRY_COMMITS {
+            let v = type_x(&mut s, NO_BUDGET);
+            assert!(!s.ready(v), "not yet");
+        }
+        let v = type_x(&mut s, NO_BUDGET);
+        assert!(s.ready(v), "tried again");
+        assert!(s.ensure(v, pg(), &faults, NO_BUDGET).is_some());
+        // One commit, one strike: a slow update and a slow rebuild of the same version.
+        s.slow = 0;
+        s.note(Some(v + 1), Duration::from_millis(5), FAST_BUDGET);
+        s.note(Some(v + 1), Duration::from_millis(5), FAST_BUDGET);
+        assert_eq!((s.slow, s.demoted.is_some()), (1, false));
+        // Keyboard selection previews: two slow in a row demote; a quick one in between does
+        // not.
+        s.slow = 0;
+        s.note_selection(Duration::from_millis(5), FAST_BUDGET);
+        s.note_selection(Duration::from_micros(5), FAST_BUDGET);
+        s.note_selection(Duration::from_millis(5), FAST_BUDGET);
+        assert!(s.demoted.is_none());
+        s.note_selection(Duration::from_millis(5), FAST_BUDGET);
+        assert!(s.demoted.is_some());
     }
 
     fn percentile(v: &mut [Duration], p: f64) -> Duration {
@@ -475,8 +582,9 @@ mod tests {
         v[((v.len() as f64 - 1.0) * p).round() as usize]
     }
 
-    /// Times `FastState::change` (the copy's update, as the commit runs it) for `keys` typed
-    /// at `at` (`None`: the end) of `text`, and prints p50, p99 and the max.
+    /// Times `FastState::change` and `ensure` (the copy's update, as the commit runs it) and
+    /// `preview_with` at the caret (the band's ask) for `keys` typed at `at` (`None`: the end)
+    /// of `text`, and prints p50, p99 and the max.
     fn time_typing(label: &str, text: &str, at: Option<usize>, keys: &str, under: Under) {
         let faults = Faults::default();
         let mut s = state(text, under);
@@ -492,7 +600,19 @@ mod tests {
                 let started = Instant::now();
                 s.change(version, &next, &desc, under, &faults, Duration::MAX);
                 let snap = s.ensure(version, under, &faults, Duration::MAX).cloned();
+                // ## m4b-demofix-6 fix round 4 (m8): and the preview itself, as the band asks.
+                let p = snap.as_ref().map(|snap| {
+                    crate::preview::preview_with(
+                        snap,
+                        &hacivat_ui_editor::ExecAt::Carets(smallvec::smallvec![at + t.len()]),
+                        hacivat_ui_editor::ExecAction::Execute1,
+                        true,
+                        None,
+                        &crate::preview::RunPolicy::default(),
+                    )
+                });
                 out.push(started.elapsed());
+                std::hint::black_box(p);
                 assert!(snap.is_some(), "{label}: applied");
                 buffer = next;
                 at += t.len();

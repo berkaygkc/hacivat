@@ -252,21 +252,35 @@ thread_local! {
     static CONTAINED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Installs, once, a panic hook that reports a panic inside `contained` without its message
-/// or place (a lexer's message may quote the user's SQL); every other panic goes to the hook
-/// that was there before.
-fn quiet_hook() {
+/// Installs, once, a panic hook that reports a panic inside `contained` by its place only,
+/// never its message (a lexer's message may quote the user's SQL); every other panic goes to
+/// the hook that was there before. The app's `main` installs it (fix round 4, m6) after every
+/// other hook: a hook set later replaces it, and would print a contained panic's message.
+/// `contained` installs it too, for tests and tools that never ran `main`.
+pub fn install_quiet_panic_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if CONTAINED.with(std::cell::Cell::get) > 0 {
-                eprintln!("hacivat-sql-editor: an analysis panicked and was contained");
+                use std::io::Write as _;
+                let place = info
+                    .location()
+                    .map(|l| format!(" at {}:{}", l.file(), l.line()))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "hacivat-sql-editor: an analysis panicked{place} and was contained"
+                );
             } else {
                 previous(info);
             }
         }));
     });
+}
+
+fn quiet_hook() {
+    install_quiet_panic_hook();
 }
 
 /// The worker loop: analyses the newest job whenever one arrives, until either channel closes

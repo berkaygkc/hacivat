@@ -45,6 +45,8 @@ fn main() {
     };
     let outcome = hacivat_settings::load(&paths.settings_toml());
     let log_guard = logging::init(&paths.logs_dir());
+    // ## m4b-demofix-6 fix round 4 (m6): last of the panic hooks (none is set after this).
+    hacivat_app::install_panic_hooks();
     tracing::info!(
         diags = outcome.diags.len(),
         quarantined = outcome.quarantined.is_some(),

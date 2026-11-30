@@ -1066,7 +1066,17 @@ proptest! {
             .iter()
             .map(|&(at_caret, g, k)| (at_caret, g, pieces(id)[k.index(pieces(id).len())]))
             .collect();
-        carried_through_edits(&text, id, flavor, c0, &edits)?;
+        // Bare words are left out (the function's docs).
+        let bare_word = |piece: &str| {
+            !piece.trim().is_empty()
+                && piece
+                    .trim()
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == ' ')
+        };
+        if !edits.iter().any(|(_, _, p)| bare_word(p)) {
+            carried_through_edits(&text, id, flavor, c0, &edits)?;
+        }
     }
 }
 
@@ -1104,16 +1114,6 @@ fn carried_through_edits(
         SelectionSet, Snapshot, Transaction, UserEvent,
     };
     use hacivat_ui_editor::preview::{BandStyle, answered, carry_band, plan};
-    let bare_word = |piece: &str| {
-        !piece.trim().is_empty()
-            && piece
-                .trim()
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == ' ')
-    };
-    if edits.iter().any(|(_, _, p)| bare_word(p)) {
-        return Ok(());
-    }
     let ctx = DialectCtx::new(id, None);
     let doc0 = SqlDocument::new(text.to_string(), ctx, flavor).snapshot();
     let p0 = preview_of(
@@ -1229,6 +1229,8 @@ fn typing_the_demo_statement_keeps_the_band_in_every_frame(cx: &mut TestAppConte
     use hacivat_ui_editor::preview::{PREVIEW_DELAY, current};
     use hacivat_ui_editor::{EditorConfig, EditorView};
     let svc = SqlLanguageService::new();
+    // ## m4b-demofix-6 fix round 4 (m3)
+    svc.set_fast_budget(std::time::Duration::MAX);
     let (ctx, flavor) = pg();
     cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
     let service: Rc<dyn LanguageService> = svc.clone();
@@ -1371,6 +1373,8 @@ fn real_editor_in<'a>(
 ) {
     use hacivat_ui_editor::{EditorConfig, EditorView};
     let svc = hacivat_sql_editor::SqlLanguageService::new();
+    // ## m4b-demofix-6 fix round 4 (m3): a slow test machine never demotes the copy here.
+    svc.set_fast_budget(std::time::Duration::MAX);
     cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
     let service: Rc<dyn LanguageService> = svc.clone();
     let text = text.to_string();
@@ -1419,13 +1423,14 @@ fn band_is_the_truth_in(
     let text = snap.buffer.to_string_with_bom();
     let doc = SqlDocument::new(text.clone(), ctx, flavor).snapshot();
     let caret = snap.selection.main().head;
-    let run = preview_of(
-        &doc,
-        &ExecAt::Carets(smallvec![caret]),
-        ExecAction::Execute1,
-        true,
-        None,
-    );
+    // ## m4b-demofix-6 fix round 4: at a selection, its preview.
+    let main = snap.selection.main();
+    let at = if main.is_empty() {
+        ExecAt::Carets(smallvec![caret])
+    } else {
+        ExecAt::Selections(smallvec![main.range()])
+    };
+    let run = preview_of(&doc, &at, ExecAction::Execute1, true, None);
     let style = match run.state {
         PreviewState::Units | PreviewState::AskPreselected => Some(BandStyle::Run),
         PreviewState::Uncertain => Some(BandStyle::Uncertain),
@@ -1696,4 +1701,59 @@ fn a_slow_copy_demotes_the_document_to_the_timer(cx: &mut TestAppContext) {
             .is_pending()),
         "the timer path"
     );
+}
+
+// ## m4b-demofix-6 fix round 4 (I): a keyboard selection is asked in the same frame too.
+/// Shift+Down step by step with the worker held back: every step's frame shows the band of
+/// the selection (Run's preview of that selection), never a gap; Shift+Up back to a caret too.
+#[gpui::test]
+fn shift_arrows_show_the_band_in_every_frame(cx: &mut TestAppContext) {
+    let (editor, vcx, svc) = real_editor(cx, "select 1;\nselect 2;\nselect 3;\nselect 4;\n");
+    // A new version the worker has not analysed (the executor never runs from here on).
+    let end = editor.read_with(vcx, |v, _| v.snapshot().buffer.len_bytes());
+    editor.update(vcx, |v, cx| v.select_range(end..end, cx));
+    editor.update_in(vcx, |v, window, cx| {
+        gpui::EntityInputHandler::replace_text_in_range(v, None, "\n", window, cx);
+    });
+    editor.update(vcx, |v, cx| v.select_range(3..3, cx));
+    band_is_the_truth(&editor, vcx, &svc, "the caret");
+    for (i, id) in [
+        "editor.select_down",
+        "editor.select_down",
+        "editor.select_down",
+    ]
+    .into_iter()
+    .chain(["editor.select_up"; 3])
+    .enumerate()
+    {
+        editor.update_in(vcx, |v, window, cx| v.run_command(id, window, cx));
+        band_is_the_truth(&editor, vcx, &svc, &format!("step {i}: {id}"));
+        assert!(
+            editor
+                .read_with(vcx, |v, _| hacivat_ui_editor::preview::current(v))
+                .is_some(),
+            "step {i}: a band"
+        );
+        assert!(
+            !editor.read_with(vcx, |v, _| hacivat_ui_editor::preview::state(v)
+                .is_pending()),
+            "step {i}: answered in the step's own frame"
+        );
+    }
+}
+
+// ## m4b-demofix-6 fix round 4 (m4): the fallback carry's own regression, word for word.
+/// `select 1`, Enter, `from t` (and with a trailing comment): carried through those edits, the
+/// band draws nothing at any caret where Run answers otherwise (the next line makes one
+/// statement of both).
+#[test]
+fn a_statement_continued_on_the_next_line_is_never_drawn_short() {
+    for text in ["select 1", "select 1 -- c"] {
+        let end = text.len();
+        let edits: [(bool, u16, &str); 2] = [(true, 0, "\n"), (true, 0, "from t")];
+        carried_through_edits(text, DialectId::Postgres, ClientFlavor::Psql, end, &edits)
+            .unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        carried_through_edits(text, DialectId::Postgres, ClientFlavor::Psql, 3, &edits)
+            .unwrap_or_else(|e| panic!("{text:?} asked inside: {e}"));
+    }
 }
