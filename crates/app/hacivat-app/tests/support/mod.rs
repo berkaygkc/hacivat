@@ -1264,6 +1264,27 @@ pub fn text_of(vcx: &VisualTestContext, id: &str) -> Option<String> {
         .map(|r| r.text.to_string())
 }
 
+// ## m4b-demofix-7 (F24)
+/// The texts of `frame` that show an isolation mark escaped (`\u{2066}` to `\u{2069}` written
+/// out): a sentence that passed rendered text (Fluent isolates its arguments with U+2068 and
+/// U+2069) through the user-data escaper (`prompt_kit::visible`). Test data never holds a raw
+/// isolation mark, so any hit is that mistake.
+pub fn escaped_isolates(frame: &[RenderedText]) -> Vec<String> {
+    frame
+        .iter()
+        .map(|r| r.text.to_string())
+        .filter(|t| (0x2066..=0x2069).any(|c| t.contains(&format!("\\u{{{c:04X}}}"))))
+        .collect()
+}
+
+/// Fails when the window, every view drawn again ([`full_frame`]), shows an isolation mark
+/// escaped ([`escaped_isolates`]).
+#[track_caller]
+pub fn assert_no_escaped_isolates(vcx: &VisualTestContext) {
+    let hits = escaped_isolates(&full_frame(vcx));
+    assert!(hits.is_empty(), "escaped isolation marks drawn: {hits:?}");
+}
+
 // ## m2b-t01-interfaces
 
 /// Waits until `pred` holds (Q4 ruling): each round lets core threads run (`allow_parking` and

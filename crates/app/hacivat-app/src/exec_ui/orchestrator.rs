@@ -2072,7 +2072,10 @@ fn pipeline(job: Job, cx: &mut App) -> hacivat_ui_core::gpui_surface::Task<()> {
             let base = crate::exec_ui::confirm::ConfirmContext {
                 env: facts.as_ref().and_then(|f| f.env),
                 engine: facts.as_ref().and_then(|f| f.engine.clone()),
-                console: facts.as_ref().map(|f| f.title.clone()),
+                // ## m4b-demofix-7 (F24): made visible before it is localized.
+                console: facts.as_ref().map(|f| {
+                    Arc::from(f.visible_title(cx, crate::exec_ui::confirm::NAME_MAX_CHARS))
+                }),
                 ..Default::default()
             };
             let name = facts

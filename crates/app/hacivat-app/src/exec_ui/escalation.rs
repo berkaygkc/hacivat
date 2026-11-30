@@ -428,7 +428,8 @@ pub enum Reach {
 pub struct Facts {
     /// The connection's name (data).
     pub name: String,
-    /// The console's title (data), e.g. "orders-dev (2)".
+    /// The console's title, e.g. "orders-dev (2)": its name already made visible
+    /// (## m4b-demofix-7, F24: `Facts::visible_title`; drawn as it is, never escaped again).
     pub console: String,
     // ## m3b-t23-escalation (fix round 1, I2): the subtitle's environment mark and engine.
     pub env: Option<EnvTag>,
@@ -438,7 +439,7 @@ pub struct Facts {
     pub own: OwnTx,
     pub reach: Reach,
     /// The other consoles whose transaction a profile-wide Disconnect rolls back: their titles
-    /// and transactions.
+    /// (made visible, as `console`) and transactions.
     pub others: Vec<(String, OtherTx)>,
 }
 
@@ -508,7 +509,11 @@ fn facts_of(console: ConsoleId, session: &SessionHandle, cx: &App) -> Option<Fac
                             .is_some_and(|h| h.id() == o.session)
                     })
                     .and_then(|c| console_facts(cx, c))
-                    .map_or_else(|| profile.name.clone(), |f| f.title.to_string());
+                    // ## m4b-demofix-7 (F24)
+                    .map_or_else(
+                        || visible(&profile.name, NAME_MAX_CHARS),
+                        |f| f.visible_title(cx, NAME_MAX_CHARS),
+                    );
                 let tx = match o.tx.owner {
                     TxOwner::User if tx_open(o.tx.status) => OtherTx::Open(o.tx.statements),
                     TxOwner::None | TxOwner::User => OtherTx::Maybe,
@@ -522,7 +527,7 @@ fn facts_of(console: ConsoleId, session: &SessionHandle, cx: &App) -> Option<Fac
     };
     Some(Facts {
         name: profile.name.clone(),
-        console: base.title.to_string(),
+        console: base.visible_title(cx, NAME_MAX_CHARS),
         env: base.env,
         engine: base.engine.clone(),
         terminate: terminate_with(profile.engine),
@@ -899,7 +904,8 @@ impl Render for EscalationDialog {
             Reach::Console => message(
                 cx,
                 "hv-cancel-disconnect-line-one",
-                vec![("console", text(&f.console))],
+                // ## m4b-demofix-7 (F24): a title, made visible before it was localized.
+                vec![("console", ArgValue::Text(f.console.clone()))],
             ),
             Reach::File(file) => message(
                 cx,
@@ -915,19 +921,19 @@ impl Render for EscalationDialog {
                     cx,
                     "hv-cancel-other-tx",
                     vec![
-                        ("console", text(console)),
+                        ("console", ArgValue::Text(console.clone())),
                         ("n", ArgValue::Count(u64::from(*n))),
                     ],
                 ),
                 OtherTx::Hacivat => message(
                     cx,
                     "hv-cancel-other-tx-hacivat",
-                    vec![("console", text(console))],
+                    vec![("console", ArgValue::Text(console.clone()))],
                 ),
                 OtherTx::Maybe => message(
                     cx,
                     "hv-cancel-other-tx-maybe",
-                    vec![("console", text(console))],
+                    vec![("console", ArgValue::Text(console.clone()))],
                 ),
             })
             .collect();
@@ -1248,7 +1254,7 @@ pub mod fixtures {
         let base = console_facts(cx, console)?;
         Some(Facts {
             name: profile.name.clone(),
-            console: base.title.to_string(),
+            console: base.visible_title(cx, NAME_MAX_CHARS),
             env: base.env,
             engine: base.engine.clone(),
             terminate: terminate_with(profile.engine),

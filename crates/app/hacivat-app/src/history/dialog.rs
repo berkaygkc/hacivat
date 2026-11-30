@@ -1190,9 +1190,11 @@ impl HistoryDialog {
             let text = message(
                 cx,
                 "hv-history-target",
+                // ## m4b-demofix-7 (F24): the title with its name made visible, never the
+                // rendered title (Fluent's isolation marks) escaped.
                 vec![(
                     "name",
-                    ArgValue::Text(visible(&target.title, NAME_MAX_CHARS)),
+                    ArgValue::Text(target.visible_title(cx, NAME_MAX_CHARS)),
                 )],
             );
             pane = pane.child(

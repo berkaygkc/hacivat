@@ -39,6 +39,8 @@
 //! - (d) the One Filled Badge rule holds inside the title-bar capsule, expecting production
 //!   only where the capsule shows it, and no badge-sized `cp_fill` quad sits anywhere else (the
 //!   7 px production marks of dialogs and the explorer are not badges; T21 ruling);
+//! - (h) (## m4b-demofix-7, F24) no label shows an isolation mark escaped (`\u{2068}` written
+//!   out: rendered text, whose arguments Fluent isolates, passed through the user-data escaper);
 //! - (f) (Task 24 fix round 1) no label runs past a side of the dialog card it is drawn in
 //!   (`RenderedText::outside_card`): a card's own clip is the window, so (b) cannot see it;
 //! - (e) (Task 22 fix round 2) the title bar's layout, read from `TitleBarProbe`: the trailing
@@ -1235,6 +1237,14 @@ fn check_labels(name: &str, locale: &str, frame: &[RenderedText]) -> Vec<String>
         if r.outside_card {
             out.push(format!(
                 "{name}: (f) runs past its dialog card: {:?} at {}",
+                text, r.path
+            ));
+        }
+        // ## m4b-demofix-7 (F24): (h) no isolation mark shown escaped (`\u{2068}` written
+        // out): rendered text passed through the user-data escaper.
+        if (0x2066..=0x2069).any(|c: u32| text.contains(&format!("\\u{{{c:04X}}}"))) {
+            out.push(format!(
+                "{name}: (h) an isolation mark shown escaped: {:?} at {}",
                 text, r.path
             ));
         }
@@ -2647,6 +2657,15 @@ fn pseudo_labels_must_be_bracketed_and_unclipped_and_at_least_11_px() {
     assert!(found[2].contains("(c) 10.5 px"));
     // Outside the pseudo locales an unbracketed Fluent label is fine.
     assert!(check_labels("s", "tr", &frame[3..4]).is_empty());
+    // ## m4b-demofix-7 (F24): (h) an isolation mark shown escaped is a violation.
+    let escaped = [label(
+        "\\u{2068}pg17\\u{2069} (\\u{2068}2\\u{2069})",
+        TextSource::Fluent,
+        13.0,
+        false,
+    )];
+    let found = check_labels("s", "en", &escaped);
+    assert!(found.len() == 1 && found[0].contains("(h)"), "{found:#?}");
     // ## m2b-t24-shots (fix round 1, M2): an empty Fluent label is a violation again (a field
     // with no placeholder draws none). A message split around a literal passes as a whole only
     // when its pieces are adjacent, a data piece between each pair, and close the bracket.
