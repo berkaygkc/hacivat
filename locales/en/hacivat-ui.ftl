@@ -5414,3 +5414,9 @@ hv-conn-issue-path-other-home = { -brand-hacivat } only reads ~/ as your own hom
 hv-conn-issue-path-relative = Enter the full path to the file, or start it with ~/ for your home folder.
 # The path names a folder, not a file.
 hv-conn-issue-path-folder = This is a folder. Choose a database file.
+
+## m4b-demofix-8
+# Why a path is refused (PO demo F25): it came from a pasted connection URL or an import, and lies outside the folders Hacivat trusts for such paths (the home folder, and files picked with Choose…). Shown under a field that has a Choose… button; "Choose…" is that button's label (hv-conn-dlg-choose).
+hv-conn-issue-path-untrusted = This path came from a pasted or imported connection. { -brand-hacivat } opens such paths only in your home folder or in files you chose yourself. Choose the file with Choose…
+# The same refusal where no Choose… button is beside it (an SSH jump host's key file, or an imported IdentityFile).
+hv-conn-issue-path-untrusted-elsewhere = This path came from a pasted or imported connection. { -brand-hacivat } opens such paths only in your home folder or in files you chose yourself.

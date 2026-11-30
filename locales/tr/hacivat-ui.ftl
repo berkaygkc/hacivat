@@ -5326,3 +5326,9 @@ hv-conn-issue-path-other-home = { -brand-hacivat } ~/ yolunu yalnızca sizin ana
 hv-conn-issue-path-relative = Dosyanın tam yolunu yazın ya da ana klasörünüz için ~/ ile başlayın.
 # Review: PO
 hv-conn-issue-path-folder = Bu bir klasör. Bir veritabanı dosyası seçin.
+
+## m4b-demofix-8
+# Review: PO
+hv-conn-issue-path-untrusted = Bu yol yapıştırılan ya da içe aktarılan bir bağlantıdan geldi. { -brand-hacivat } böyle yolları yalnızca ana klasörünüzde ya da kendi seçtiğiniz dosyalarda açar. Dosyayı Seç… düğmesiyle seçin.
+# Review: PO
+hv-conn-issue-path-untrusted-elsewhere = Bu yol yapıştırılan ya da içe aktarılan bir bağlantıdan geldi. { -brand-hacivat } böyle yolları yalnızca ana klasörünüzde ya da kendi seçtiğiniz dosyalarda açar.

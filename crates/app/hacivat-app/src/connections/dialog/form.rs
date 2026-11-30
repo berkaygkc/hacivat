@@ -511,6 +511,42 @@ fn path_refused(p: &Profile, path: &std::path::Path, roots: &[PathBuf]) -> bool 
         || (untrusted && !roots.iter().any(|root| path.starts_with(root)))
 }
 
+// ## m4b-demofix-8 (F25)
+/// Why the dialog's check refuses a path, as far as the sentence under its field can say
+/// (PO demo F25: "won't open this path" named neither the cause nor the way out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// A share or a device, for every origin: no approval opens it.
+    Share,
+    /// A path of a pasted or imported profile outside every approved root (B26): a file the
+    /// user picks with Choose… joins the roots and opens.
+    Untrusted,
+}
+
+// ## m4b-demofix-8 (F25)
+/// Why `path` of `p` is refused, when the sentence can say (no file system call): `None` for a
+/// path the dialog does not refuse, `~` without a home folder, or an untrusted origin that is
+/// no paste or import (a deep link, a managed profile), whose sentence stays the general one.
+/// The roots are compared with `~` expanded, as Validate reads the path.
+pub(crate) fn refusal(p: &Profile, path: &std::path::Path, roots: &[PathBuf]) -> Option<Refusal> {
+    if !path_refused(p, path, roots) {
+        return None;
+    }
+    match hacivat_net::paths::local_path(path) {
+        None if path.starts_with("~") => None,
+        None => Some(Refusal::Share),
+        Some(full) => (matches!(p.origin, Origin::Imported { .. })
+            && !roots.iter().any(|root| full.starts_with(root)))
+        .then_some(Refusal::Untrusted),
+    }
+}
+
+// ## m4b-demofix-8 (F25)
+/// [`refusal`] with the dialog's approved roots.
+pub(crate) fn refusal_here(p: &Profile, path: &std::path::Path, cx: &App) -> Option<Refusal> {
+    refusal(p, path, &approved_roots(cx))
+}
+
 /// The TLS file a path-refused issue is about: the first of the CA, the certificate and the
 /// key that Validate refuses, if any.
 fn refused_tls_field(p: &Profile, roots: &[PathBuf]) -> Option<Field> {
@@ -699,6 +735,9 @@ fn issue_text(cx: &App, issue: &ValidationIssue) -> SharedString {
 /// ## m4b-demofix-4 (F17 fix round 1, I1): render never touches the file system. Only
 /// Validate, off the UI thread, looks at the file; a stat here froze the UI on every frame on
 /// a hung share or automounter path.
+///
+/// ## m4b-demofix-8 (F25): a pasted or imported profile's file outside the approved roots says
+/// so and names the way out (Choose…, which the form tints: [`ConnectionDialog::choose_hinted`]).
 fn file_refused_text(cx: &App, p: &Profile) -> SharedString {
     use hacivat_session::pipeline::SqlitePathRefusal as Why;
     let ProfileEndpoint::File { path, .. } = &p.endpoint else {
@@ -709,9 +748,51 @@ fn file_refused_text(cx: &App, p: &Profile) -> SharedString {
         Some(Why::Network) => ids::hv::CONN_ISSUE_PATH_NETWORK,
         Some(Why::OtherUsersHome) => ids::hv::CONN_ISSUE_PATH_OTHER_HOME,
         Some(Why::Relative) => ids::hv::CONN_ISSUE_PATH_RELATIVE,
-        Some(Why::NoHome) | None => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        Some(Why::NoHome) => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        None => refused_msg(refusal_here(p, path, cx), true),
     };
     tr(cx, msg, NoArgs)
+}
+
+// ## m4b-demofix-8 (F25)
+/// The sentence of a refused path for `why`: a share names the share; an untrusted path names
+/// its cause and, beside a Choose… button (`choose`), the way out; else the general sentence.
+pub(crate) fn refused_msg(why: Option<Refusal>, choose: bool) -> MsgRef<NoArgs> {
+    match why {
+        Some(Refusal::Share) => ids::hv::CONN_ISSUE_PATH_NETWORK,
+        Some(Refusal::Untrusted) if choose => ids::hv::CONN_ISSUE_PATH_UNTRUSTED,
+        Some(Refusal::Untrusted) => ids::hv::CONN_ISSUE_PATH_UNTRUSTED_ELSEWHERE,
+        None => ids::hv::CONN_ISSUE_PATH_REFUSED,
+    }
+}
+
+// ## m4b-demofix-8 (F25)
+/// The file of a field with a Choose… button (the SQLite file, the TLS CA, certificate and
+/// key), as the profile holds it.
+fn field_path(p: &Profile, field: Field) -> Option<&std::path::Path> {
+    let cert = p.tls.client_cert.as_ref();
+    match field {
+        Field::File => match &p.endpoint {
+            ProfileEndpoint::File { path, .. } => Some(path.as_path()),
+            _ => None,
+        },
+        Field::Ca => p.tls.ca_file.as_deref(),
+        Field::Cert => cert.map(|c| c.cert.as_path()),
+        Field::Key => cert.map(|c| c.key.as_path()),
+        _ => None,
+    }
+}
+
+// ## m4b-demofix-8 (F25)
+/// Why the file of `field` is refused, for its sentence and its Choose… tint. The SQLite file
+/// first takes the reasons its text tells (`sqlite_path_refusal`), whose own sentences say
+/// what to do.
+fn field_refusal(p: &Profile, field: Field, cx: &App) -> Option<Refusal> {
+    let path = field_path(p, field)?;
+    if field == Field::File && hacivat_session::pipeline::sqlite_path_refusal(path).is_some() {
+        return None;
+    }
+    refusal_here(p, path, cx)
 }
 
 // ## m4-t20-scope (fix round 1, M-3; named lines): one place maps a save problem to its
@@ -1096,10 +1177,19 @@ impl ConnectionDialog {
                         .child(
                             Label::new(
                                 // ## m4b-demofix-4 (F17): a refused SQLite file says why.
-                                if field == Field::File && issue.code == IssueCode::PathRefused {
-                                    file_refused_text(cx, &self.draft.profile)
-                                } else {
-                                    issue_text(cx, issue)
+                                // ## m4b-demofix-8 (F25): and a refused TLS file.
+                                match (field, &issue.code) {
+                                    (Field::File, IssueCode::PathRefused) => {
+                                        file_refused_text(cx, &self.draft.profile)
+                                    }
+                                    (
+                                        Field::Ca | Field::Cert | Field::Key,
+                                        IssueCode::PathRefused,
+                                    ) => {
+                                        let why = field_refusal(&self.draft.profile, field, cx);
+                                        tr(cx, refused_msg(why, true), NoArgs)
+                                    }
+                                    _ => issue_text(cx, issue),
                                 },
                                 TextSource::Fluent,
                                 t.type_ramp.caption,
@@ -1159,7 +1249,42 @@ impl ConnectionDialog {
             .child(div().flex_1().h(px(1.0)).bg(c.seam.to_hsla()))
     }
 
+    // ## m4b-demofix-8 (F25)
+    /// Whether `field`'s Choose… button is the way out of the refusal under it: a pasted or
+    /// imported file outside the approved roots, its issue shown under the field.
+    pub(crate) fn choose_hinted(&self, field: Field, cx: &App) -> bool {
+        self.issues
+            .iter()
+            .any(|i| i.code == IssueCode::PathRefused && self.issue_field(i, cx) == Some(field))
+            && field_refusal(&self.draft.profile, field, cx) == Some(Refusal::Untrusted)
+    }
+
+    /// A field's Choose… button. ## m4b-demofix-8 (F25): when it is the way out of the
+    /// refusal under the field ([`Self::choose_hinted`]) it sits on the `blue-tint` fill (the
+    /// paste tint's hue, held), so the sentence's "Choose…" is found at a glance.
     fn choose_button(
+        &self,
+        id: &'static str,
+        field: Field,
+        icon: Option<IconName>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button = self.choose_button_plain(id, field, icon, cx);
+        if !self.choose_hinted(field, cx) {
+            return button.into_any_element();
+        }
+        let name = field.name();
+        div()
+            .debug_selector(move || format!("conn-choose-hint-{name}"))
+            .flex_none()
+            .rounded(px(theme.tokens.radii.sm))
+            .bg(theme.tokens.colors.blue_tint.to_hsla())
+            .child(button)
+            .into_any_element()
+    }
+
+    fn choose_button_plain(
         &self,
         id: &'static str,
         field: Field,
@@ -1444,6 +1569,7 @@ impl ConnectionDialog {
                 "conn-choose-file",
                 Field::File,
                 Some(IconName::FolderOpen),
+                theme,
                 cx,
             ));
         rows.push(
@@ -1796,7 +1922,7 @@ impl ConnectionDialog {
                                 .min_w_0()
                                 .child(self.field_box(field, theme, window, cx)),
                         )
-                        .child(self.choose_button(id, field, None, cx));
+                        .child(self.choose_button(id, field, None, theme, cx));
                     rows.push(Kind::Row, form_row(theme, tr(cx, label, NoArgs), row));
                     self.issue_rows(rows, field, theme, cx);
                 }
@@ -1883,7 +2009,7 @@ impl ConnectionDialog {
                     .min_w_0()
                     .child(self.field_box(Field::Ca, theme, window, cx)),
             )
-            .child(self.choose_button("conn-choose-ca", Field::Ca, None, cx));
+            .child(self.choose_button("conn-choose-ca", Field::Ca, None, theme, cx));
         content.push(
             Kind::Row,
             form_row(theme, tr(cx, ids::hv::CONN_TLS_CA, NoArgs), ca),

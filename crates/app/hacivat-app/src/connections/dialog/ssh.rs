@@ -2038,7 +2038,59 @@ fn hops_where(hops: &[HopSpec], f: impl Fn(&HopSpec) -> bool) -> Vec<usize> {
         .collect()
 }
 
-fn issue_text(cx: &App, place: Place, code: &IssueCode) -> SharedString {
+// ## m4b-demofix-8 (F25)
+impl SshSection {
+    /// Why the SSH host's key file is refused (`form::refusal`), if it is.
+    fn key_refusal(&self, p: &Profile, cx: &App) -> Option<super::form::Refusal> {
+        match &self.main_ref()?.auth {
+            SshAuth::KeyFile { path } => super::form::refusal_here(p, path, cx),
+            _ => None,
+        }
+    }
+
+    /// Why a refused SSH path is refused: the SSH host's key file first, else the first hop
+    /// key or imported `IdentityFile` the dialog refuses.
+    fn path_refusal(&self, p: &Profile, cx: &App) -> Option<super::form::Refusal> {
+        self.key_refusal(p, cx).or_else(|| {
+            self.spec.hops.iter().find_map(|hop| {
+                let key = match &hop.auth {
+                    SshAuth::KeyFile { path } => Some(path),
+                    _ => None,
+                };
+                key.into_iter()
+                    .chain(hop.identity_files.iter())
+                    .find_map(|path| super::form::refusal_here(p, path, cx))
+            })
+        })
+    }
+
+    /// Whether the key file's Choose… is the way out of the refusal beside it (a pasted or
+    /// imported key outside the approved roots): its button takes the `blue-tint` fill.
+    fn choose_key_hinted(&self, p: &Profile, cx: &App) -> bool {
+        self.placed_issues()
+            .iter()
+            .any(|(at, code)| *at == Place::Key && *code == IssueCode::PathRefused)
+            && self.key_refusal(p, cx) == Some(super::form::Refusal::Untrusted)
+    }
+}
+
+/// The sentence of an SSH issue at `place`. ## m4b-demofix-8 (F25): a refused path says why
+/// (`form::refused_msg`); beside the key file it names Choose…, elsewhere (a jump host's key,
+/// an imported `IdentityFile`) no button is there to name.
+fn issue_text(
+    cx: &App,
+    place: Place,
+    code: &IssueCode,
+    s: &SshSection,
+    p: &Profile,
+) -> SharedString {
+    if *code == IssueCode::PathRefused {
+        let msg = match s.key_refusal(p, cx) {
+            Some(why) => super::form::refused_msg(Some(why), place == Place::Key),
+            None => super::form::refused_msg(s.path_refusal(p, cx), false),
+        };
+        return tr(cx, msg, NoArgs);
+    }
     let msg = match (place, code) {
         (Place::Jump(_), IssueCode::SshHostMissing) => ids::hv::CONN_SSH_JUMP_HOST_MISSING,
         // A jump row has no key field: say where its key comes from (review M5).
@@ -2323,7 +2375,7 @@ fn render_content(
     let issues_at = |rows: &mut Rows, place: Place| {
         for (_, code) in placed.iter().filter(|(at, _)| *at == place) {
             let id = format!("ssh-issue-{}-{}", place.name(), issue_slug(code));
-            rows.hint(issue_row(theme, id, issue_text(cx, place, code)));
+            rows.hint(issue_row(theme, id, issue_text(cx, place, code, s, p)));
         }
     };
     let mut rows = Rows(Vec::new());
@@ -2548,15 +2600,29 @@ fn render_content(
                     window,
                     cx,
                 )))
-                .child(
-                    Button::new("ssh-choose-key", tr(cx, ids::hv::CONN_DLG_CHOOSE, NoArgs))
-                        .focus_handle(s.focus.choose_key.clone())
-                        .disabled(read_only)
-                        .on_raised(true)
-                        .on_click(move |_, window, cx| {
-                            let _ = choose.update(cx, |s, cx| s.choose_key(window, cx));
-                        }),
-                );
+                .child({
+                    let button =
+                        Button::new("ssh-choose-key", tr(cx, ids::hv::CONN_DLG_CHOOSE, NoArgs))
+                            .focus_handle(s.focus.choose_key.clone())
+                            .disabled(read_only)
+                            .on_raised(true)
+                            .on_click(move |_, window, cx| {
+                                let _ = choose.update(cx, |s, cx| s.choose_key(window, cx));
+                            });
+                    // ## m4b-demofix-8 (F25): the way out of a refused key, on the
+                    // `blue-tint` fill (the form's Choose… hint).
+                    if s.choose_key_hinted(p, cx) {
+                        div()
+                            .debug_selector(|| "ssh-choose-key-hint".to_string())
+                            .flex_none()
+                            .rounded(px(t.radii.sm))
+                            .bg(c.blue_tint.to_hsla())
+                            .child(button)
+                            .into_any_element()
+                    } else {
+                        button.into_any_element()
+                    }
+                });
             rows.row(form_row(theme, tr(cx, ids::hv::CONN_SSH_KEY, NoArgs), key));
             issues_at(&mut rows, Place::Key);
             let row = secret_row(
