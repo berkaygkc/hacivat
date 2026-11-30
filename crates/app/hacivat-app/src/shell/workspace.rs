@@ -1008,6 +1008,44 @@ impl Workspace {
                     .map(|&(_, _, w, h)| along(edge.axis(), w, h));
                 let allowed = room.is_some_and(can_split)
                     && [new, kept].into_iter().all(|b| tab_drag::within(area, b));
+                // ## m4b-tabdrag-1 fix round 3: a refused edge changes no layout, so it is drawn
+                // on the hovered half of the target pane as it is drawn now (a refused split's
+                // halves lie partly outside the tile, which clips the preview).
+                if !allowed {
+                    let drawn = self.pane_bounds.borrow().get(&pane).copied();
+                    if let (Some(b), Some(tile)) = (drawn, self.tile_bounds.get()) {
+                        let half = match edge {
+                            DropEdge::Left => Bounds {
+                                origin: b.origin,
+                                size: size(b.size.width / 2.0, b.size.height),
+                            },
+                            DropEdge::Right => Bounds {
+                                origin: point(b.origin.x + b.size.width / 2.0, b.origin.y),
+                                size: size(b.size.width / 2.0, b.size.height),
+                            },
+                            DropEdge::Top => Bounds {
+                                origin: b.origin,
+                                size: size(b.size.width, b.size.height / 2.0),
+                            },
+                            DropEdge::Bottom => Bounds {
+                                origin: point(b.origin.x, b.origin.y + b.size.height / 2.0),
+                                size: size(b.size.width, b.size.height / 2.0),
+                            },
+                        };
+                        return Some((
+                            DropTarget::Edge {
+                                pane,
+                                edge,
+                                allowed: false,
+                            },
+                            PreviewGeometry {
+                                area: tile,
+                                new: half,
+                                kept: None,
+                            },
+                        ));
+                    }
+                }
                 Some((
                     DropTarget::Edge {
                         pane,
@@ -1038,7 +1076,17 @@ impl Workspace {
     /// edge: it stays put); every drag ends.
     /// ## m4b-tabdrag-1 fix round 2 (I-A): a centre or an edge is planned again on the layout
     /// as it is now (never a stale refusal).
-    fn release_drags(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// ## m4b-tabdrag-1 fix round 3: released while the plan is older than the layout drawn
+    /// (the replan after a layout change has not run yet), the drag is hit tested again at the
+    /// release, so it drops on what is under the pointer now.
+    fn release_drags(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let stale = self.live_tab_drag().is_some_and(|d| {
+            d.basis.is_empty()
+                || d.basis != layout_basis(&self.pane_bounds.borrow(), self.tile_bounds.get())
+        });
+        if stale {
+            self.tab_drag_move(at, window, cx);
+        }
         let drop = self
             .live_tab_drag()
             .and_then(|drag| Some((drag.tab, drag.target?)));
@@ -2564,7 +2612,7 @@ impl Workspace {
                     };
                     // ## m4b-tabdrag-1: a tab drag drops its tab.
                     if ws.read(cx).drag.is_some() {
-                        ws.update(cx, |ws, cx| ws.release_drags(window, cx));
+                        ws.update(cx, |ws, cx| ws.release_drags(ev.position, window, cx));
                     }
                 });
             },
@@ -2674,7 +2722,11 @@ impl Workspace {
         };
         [
             self.drop_fade.map(|p| (p, true)),
-            drag.preview.map(|p| (p, false)),
+            // ## m4b-tabdrag-1 fix round 3: none while the plan waits for a frame of the new
+            // layout (it would be drawn at the old one).
+            drag.preview
+                .filter(|_| !drag.basis.is_empty())
+                .map(|p| (p, false)),
         ]
         .into_iter()
         .flatten()

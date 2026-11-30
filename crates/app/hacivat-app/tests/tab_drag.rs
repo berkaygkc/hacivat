@@ -937,7 +937,16 @@ fn a_drop_in_a_window_too_small_for_its_panes_matches_its_preview(cx: &mut TestA
     let centre = in_body(vcx, 0, 0.5, 0.5);
     press_and_move(vcx, from, &[by(from, 0.0, 8.0), centre]);
     assert_eq!(target(vcx), Some(DropTarget::Center { pane: PaneId(0) }));
+    // ## m4b-tabdrag-1 fix round 3 (minor 5): the preview is clipped to the editor tile as the
+    // drop leaves it (three panes need less room: the explorer gives way and the tile widens),
+    // as the panes are clipped to it.
+    let clip = drawn(vcx, "tab-drop-preview");
     drop_matches_preview(vcx, 1, centre, "a tile too small for the panes");
+    assert_same(clip, drawn(vcx, "editor-tile"), "the preview's clip");
+    assert!(
+        clip.size.width > tile.size.width,
+        "the tile widened: {clip:?} {tile:?}"
+    );
 }
 
 /// The drift guard: the view lays every pane out exactly as `PaneTree::layout_rects` computes
@@ -974,6 +983,9 @@ fn the_view_lays_panes_out_as_layout_rects(cx: &mut TestAppContext) {
         },
     ];
     let mut checked = 0;
+    // ## m4b-tabdrag-1 fix round 3 (minor 5): one temp root, its `workspace.json` rewritten
+    // for each case (each shell is closed, its last save done, before the next).
+    let root = temp_root();
     for (n, tree) in trees.iter().enumerate() {
         for ratio in [0.1, 0.5, 0.9] {
             for explorer in [true, false] {
@@ -999,7 +1011,6 @@ fn the_view_lays_panes_out_as_layout_rects(cx: &mut TestAppContext) {
                         explorer_visible: explorer,
                         ..Default::default()
                     };
-                    let root = temp_root();
                     let paths = hacivat_settings::LocalPaths::under(&root);
                     paths.ensure_dirs().expect("test dirs");
                     hacivat_settings::workspace_state::save(
@@ -1039,4 +1050,91 @@ fn the_view_lays_panes_out_as_layout_rects(cx: &mut TestAppContext) {
         }
     }
     assert!(checked >= 4 * 3 * 2 * 2 * 2, "{checked}");
+}
+
+// ## m4b-tabdrag-1 fix round 3 ------------------------------------------------------------------
+
+/// The part of `a` inside `b` (empty: zero size).
+fn intersection(a: Bounds<Pixels>, b: Bounds<Pixels>) -> (f32, f32) {
+    let w = f32::from(a.right().min(b.right())) - f32::from(a.left().max(b.left()));
+    let h = f32::from(a.bottom().min(b.bottom())) - f32::from(a.top().max(b.top()));
+    (w.max(0.0), h.max(0.0))
+}
+
+/// A refused edge is drawn where it can be seen: on the hovered half of the target pane as it
+/// is drawn now (a refused edge changes no layout), inside the tile. In a window too small for
+/// its four panes, pane 0's only tab onto the right edge of pane 1 (the last pane wholly in
+/// view) is refused, and its dashed half shows whole.
+#[gpui::test]
+fn a_refused_edge_shows_on_the_hovered_half_of_the_pane(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    for _ in 0..3 {
+        assert!(run(vcx, "workspace.split_right"));
+    }
+    vcx.simulate_resize(gpui::size(px(560.0), px(700.0)));
+    settle_frames(vcx);
+    let tile = drawn(vcx, "editor-tile");
+    let pane = pane_at(vcx, 1);
+    assert!(
+        pane.right() <= tile.right() && pane_at(vcx, 2).right() > tile.right(),
+        "pane 1 is the last one wholly in view: {pane:?} {tile:?}"
+    );
+    let from = tab_at(vcx, 0).center();
+    let right = in_body(vcx, 1, 0.92, 0.5);
+    press_and_move(vcx, from, &[by(from, 0.0, 8.0), right]);
+    assert_eq!(
+        target(vcx),
+        Some(DropTarget::Edge {
+            pane: PaneId(1),
+            edge: DropEdge::Right,
+            allowed: false
+        })
+    );
+    let refused = drawn(vcx, "tab-drop-refused");
+    let half = Bounds {
+        origin: point(pane.origin.x + pane.size.width / 2.0, pane.origin.y),
+        size: gpui::size(pane.size.width / 2.0, pane.size.height),
+    };
+    assert_same(refused, half, "the hovered half of pane 1");
+    // Whole inside the preview's clip (the tile): its visible area is all of it.
+    let clip = drawn(vcx, "tab-drop-preview");
+    assert_same(clip, tile, "the clip");
+    let (w, h) = intersection(refused, clip);
+    assert!(
+        (w - f32::from(refused.size.width)).abs() <= 1.0
+            && (h - f32::from(refused.size.height)).abs() <= 1.0
+            && w > 0.0
+            && h > 0.0,
+        "visible {w} x {h} of {refused:?}"
+    );
+    let before = layout(vcx).0;
+    release(vcx, right);
+    let after = layout(vcx).0;
+    assert_eq!((after.root, after.panes), (before.root, before.panes));
+}
+
+/// A release that comes before the drag was planned again on a changed layout (the explorer
+/// toggled by key, no pointer move since) is hit tested at the release itself: the tab lands
+/// on what is under the pointer there, not on the target of the last move.
+#[gpui::test]
+fn a_release_before_the_replan_drops_where_the_pointer_is(cx: &mut TestAppContext) {
+    let vcx = two_panes(cx);
+    let from = tab_at(vcx, 2).center();
+    let centre = in_body(vcx, 0, 0.5, 0.5);
+    press_and_move(vcx, from, &[by(from, -8.0, 0.0), centre]);
+    assert_eq!(target(vcx), Some(DropTarget::Center { pane: PaneId(0) }));
+    // The end of pane 1's strip, where the pointer is let go (no move event before it).
+    let strip_end = point(
+        pane_at(vcx, 1).right() - px(20.0),
+        tab_at(vcx, 1).center().y,
+    );
+    // The layout changes, and the release comes in the same turn.
+    in_window(vcx, |window, cx| {
+        hacivat_ui::actions::ActionRegistry::run("workspace.toggle_explorer", window, cx)
+    });
+    vcx.simulate_mouse_up(strip_end, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(!dragging(vcx));
+    assert_eq!(pane_of(vcx, 2), 1, "it stays in pane 1's strip");
+    assert_eq!((tabs_in(vcx, 0), tabs_in(vcx, 1)), (vec![0], vec![1, 2]));
 }
