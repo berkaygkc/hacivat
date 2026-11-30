@@ -1323,44 +1323,107 @@ fn sticky_toasts_are_reachable_by_keyboard(cx: &mut TestAppContext) {
     assert!(focused(vcx, &input));
 }
 
-// ## m4b-demofix-7 (F23, R-DF-8)
+// ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1, M5)
 /// While a toast holds the focus nothing changes under it, so it never moves (the stack grows
-/// upward from its bottom edge): a new toast waits, and one under it whose time ran out stays.
-/// Once the focus leaves the toasts, the expired one goes and the waiting one shows.
+/// upward from its bottom edge): a new toast shows at once, above it; one under it whose time
+/// ran out, or that its host dismissed, stays. Once the focus leaves the toasts, those go.
 #[gpui::test]
 fn a_focused_toast_never_moves_while_toasts_come_and_go(cx: &mut TestAppContext) {
     let ran = Rc::new(Cell::new(0));
     cx.update(|cx| ToastQueue::push(cx, sticky("Reconnected to orders-prod", ran)));
     let (vcx, input) = mount_input_and_toasts(cx, ToastStack::new);
-    vcx.update(|_, cx| ToastQueue::push(cx, Toast::new(ToastKind::Info, text("Saved."))));
+    let under =
+        vcx.update(|_, cx| ToastQueue::push_id(cx, Toast::new(ToastKind::Info, text("Saved."))));
+    let host_owned =
+        vcx.update(|_, cx| ToastQueue::push_id(cx, Toast::new(ToastKind::Info, text("Exported."))));
     vcx.run_until_parked();
-    let [focused_id, under] = visible(vcx)[..] else {
-        panic!("two toasts: {:?}", visible(vcx));
-    };
+    let focused_id = visible(vcx)[0];
+    assert_eq!(visible(vcx), [focused_id, under, host_owned]);
     assert!(vcx.update(focus_newest_sticky));
     vcx.run_until_parked();
     let at = bounds_of(vcx, format!("toast-{focused_id}"));
-    // A new toast waits: it would be drawn under the focused one and push it up.
-    vcx.update(|_, cx| ToastQueue::push(cx, Toast::new(ToastKind::Info, text("Copied."))));
+    // A new toast shows at once, above the focused one.
+    let copied =
+        vcx.update(|_, cx| ToastQueue::push_id(cx, Toast::new(ToastKind::Info, text("Copied."))));
     vcx.run_until_parked();
-    assert_eq!(visible(vcx), [focused_id, under]);
-    assert_eq!(vcx.read(ToastQueue::waiting), 1);
+    assert_eq!(visible(vcx), [copied, focused_id, under, host_owned]);
     assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
-    // The one under it outlives its time while the focus is above it.
+    // Its host dismisses a toast under the focused one: it stays for now.
+    vcx.update(|_, cx| ToastQueue::dismiss(cx, host_owned));
+    vcx.run_until_parked();
+    assert!(visible(vcx).contains(&host_owned));
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // Time runs out: the one above goes, the ones under it stay.
     vcx.executor().advance_clock(DEFAULT_TOAST_TTL);
     vcx.run_until_parked();
-    assert_eq!(visible(vcx), [focused_id, under]);
+    assert_eq!(visible(vcx), [focused_id, under, host_owned]);
     assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
-    // The focus leaves the toasts: the expired toast goes, the waiting one shows.
+    // The focus leaves the toasts: what went under the focused toast goes now.
     let back = input.clone();
     vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
     vcx.run_until_parked();
     vcx.update(|window, _| window.refresh());
     vcx.run_until_parked();
-    let now = visible(vcx);
-    assert_eq!(now.len(), 2, "{now:?}");
-    assert_eq!(now[0], focused_id);
-    assert!(!now.contains(&under), "the expired toast went");
+    assert_eq!(visible(vcx), [focused_id]);
+    assert_eq!(vcx.read(ToastQueue::waiting), 0);
+}
+
+// ## m4b-demofix-7 fix round 1 (C1)
+/// An urgent toast (the read-only enforcement gap: "seen now, never queued") arriving while a
+/// toast holds the focus shows at once, above it, taking the slot of a notice that is above
+/// the focused one (never the focused one's, nor one under it); after the focus leaves nothing
+/// is left behind, and the notice it displaced comes back when a slot frees.
+#[gpui::test]
+fn an_urgent_toast_shows_at_once_while_a_toast_holds_the_focus(cx: &mut TestAppContext) {
+    let notice = |title: &'static str| {
+        let mut toast = Toast::new(ToastKind::Info, text(title));
+        toast.sticky = true;
+        toast
+    };
+    let ran = Rc::new(Cell::new(0));
+    cx.update(|cx| ToastQueue::push(cx, sticky("Reconnected to orders-prod", ran)));
+    let (vcx, input) = mount_input_and_toasts(cx, ToastStack::new);
+    let focused_id = visible(vcx)[0];
+    assert!(vcx.update(focus_newest_sticky));
+    vcx.run_until_parked();
+    // A second notice fills the sticky slots, drawn above the focused one.
+    let other = vcx.update(|_, cx| ToastQueue::push_id(cx, notice("Session idle")));
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [other, focused_id]);
+    let at = bounds_of(vcx, format!("toast-{focused_id}"));
+    let alert = vcx.update(|_, cx| {
+        let mut toast = Toast::new(ToastKind::Error, text("Read-only is not enforced"));
+        toast.sticky = true;
+        toast.urgent = true;
+        ToastQueue::push_id(cx, toast)
+    });
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [alert, focused_id], "shown at once");
+    assert_eq!(vcx.read(ToastQueue::waiting), 1, "the notice above waits");
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // A second alert with only the focused notice left to take: it shows anyway, past the
+    // slot count, and the focused one stays.
+    let again = vcx.update(|_, cx| {
+        let mut toast = Toast::new(ToastKind::Error, text("Read-only is not enforced (2)"));
+        toast.sticky = true;
+        toast.urgent = true;
+        ToastQueue::push_id(cx, toast)
+    });
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [alert, again, focused_id]);
+    assert_eq!(bounds_of(vcx, format!("toast-{focused_id}")), at);
+    // The focus leaves: nothing is held back.
+    let back = input.clone();
+    vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert_eq!(visible(vcx), [alert, again, focused_id]);
+    // Slots free: the displaced notice comes back.
+    vcx.update(|_, cx| ToastQueue::dismiss(cx, alert));
+    vcx.update(|_, cx| ToastQueue::dismiss(cx, again));
+    vcx.run_until_parked();
+    assert!(visible(vcx).contains(&other), "{:?}", visible(vcx));
     assert_eq!(vcx.read(ToastQueue::waiting), 0);
 }
 

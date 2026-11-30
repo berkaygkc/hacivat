@@ -16,9 +16,10 @@
 //! Tab order; once the focus is in a toast, its buttons are Tab stops (Tab moves from an action
 //! to the next and to the ✕, then on out of the toast). ## m4-t33d (R-T33-1)
 //!
-//! ## m4b-demofix-7 (F23, R-DF-8): the stack grows upward from its bottom edge, so while a
-//! toast holds the focus nothing changes under it: a new toast waits and one under it whose
-//! time ran out stays, both until the focus leaves the toasts.
+//! ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1): the stack grows upward from its bottom
+//! edge, so while a toast holds the focus nothing changes under it: a new toast (an urgent one
+//! too: it is never held) is drawn above the focused one, and one under it whose time ran out
+//! or that its host dismissed stays until the focus leaves the toasts.
 //!
 //! [`ToastQueue`] is the model (a `Global`); [`ToastStack`] draws it and is placed by the host
 //! (Task 13's `Layers`). Debug selectors: `toast-<id>`, `toast-bullet-<id>-<i>`, the action
@@ -205,13 +206,13 @@ pub struct ToastQueue {
     next_id: u64,
     visible: Vec<Entry>,
     waiting: VecDeque<Entry>,
-    // ## m4b-demofix-7 (F23, R-DF-8)
+    // ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1)
     /// The visible toast that holds the focus, as the stack last drew it. While one does, the
-    /// toasts under it stay put: a new toast waits (it would be drawn under the focused one and
-    /// push it up), and one under it whose time ran out stays until the focus leaves (its going
-    /// would drop the focused toast down).
+    /// toasts under it stay put: a new toast is drawn above it (the stack grows upward, so
+    /// nothing under it moves), and one under it whose time ran out, or that its host dismissed,
+    /// stays until the focus leaves (its going would drop the focused toast down).
     focused: Option<u64>,
-    /// The toasts under the focused one whose time ran out while it held the focus.
+    /// The toasts under the focused one that went (time, host) while it held the focus.
     expired: Vec<u64>,
 }
 
@@ -242,14 +243,21 @@ impl ToastQueue {
                 ..entry
             };
             let id = entry.id;
+            let urgent = entry.toast.sticky && entry.toast.urgent;
             // ## m2b-t22-live: an urgent sticky toast takes the slot of the oldest one that is
-            // not urgent, which waits first in line.
-            if entry.toast.sticky && entry.toast.urgent && !q.has_room(true) {
+            // not urgent, which waits first in line. ## m4b-demofix-7 fix round 1 (C1): never
+            // the focused toast nor one under it (its going would move the focused one); with
+            // no such toast to take, the urgent one shows anyway, past the slot count: it is
+            // never held.
+            if urgent && !q.has_room(true) {
+                let focused_at = q.focused_at();
                 let oldest = q
                     .visible
                     .iter()
                     .enumerate()
-                    .filter(|(_, e)| e.toast.sticky && !e.toast.urgent)
+                    .filter(|(i, e)| {
+                        e.toast.sticky && !e.toast.urgent && focused_at.is_none_or(|f| *i < f)
+                    })
                     .min_by_key(|(_, e)| e.id)
                     .map(|(i, _)| i);
                 if let Some(i) = oldest {
@@ -257,10 +265,9 @@ impl ToastQueue {
                     q.waiting.push_front(demoted);
                 }
             }
-            // ## m4b-demofix-7 (F23, R-DF-8): nothing is added under a focused toast.
-            if q.focused.is_none() && q.has_room(entry.toast.sticky) {
+            if urgent || q.has_room(entry.toast.sticky) {
                 let started = (entry.id, entry.toast.lifetime());
-                q.visible.push(entry);
+                q.show(entry);
                 (id, Some(started))
             } else {
                 q.waiting.push_back(entry);
@@ -272,6 +279,22 @@ impl ToastQueue {
         }
         cx.refresh_windows();
         id
+    }
+
+    // ## m4b-demofix-7 fix round 1 (C1)
+    /// Where the toast that holds the focus is in the visible list.
+    fn focused_at(&self) -> Option<usize> {
+        let f = self.focused?;
+        self.visible.iter().position(|e| e.id == f)
+    }
+
+    /// Puts `entry` on screen: at the bottom of the stack, or just above the toast that holds
+    /// the focus (the stack grows upward, so nothing under it moves).
+    fn show(&mut self, entry: Entry) {
+        match self.focused_at() {
+            Some(at) => self.visible.insert(at, entry),
+            None => self.visible.push(entry),
+        }
     }
 
     /// Whether a toast of this kind can show now.
@@ -288,16 +311,33 @@ impl ToastQueue {
             < max
     }
 
-    /// Removes a toast (its TTL ran out, the user dismissed it or one of its actions ran) and
-    /// promotes the waiting toasts that now have room.
+    /// Removes a toast (its TTL ran out, its host replaced it, or one of its actions ran) and
+    /// promotes the waiting toasts that now have room. ## m4b-demofix-7 (R-DF-8; fix round 1,
+    /// M5): a toast drawn under the one that holds the focus stays until the focus leaves.
     pub fn dismiss(cx: &mut App, id: u64) {
+        let hold = cx.try_global::<ToastQueue>().is_some_and(|q| {
+            let at = q.visible.iter().position(|e| e.id == id);
+            matches!((q.focused_at(), at), (Some(f), Some(i)) if i > f)
+        });
+        if hold {
+            let q = cx.default_global::<ToastQueue>();
+            if !q.expired.contains(&id) {
+                q.expired.push(id);
+            }
+            return;
+        }
+        Self::remove(cx, id);
+    }
+
+    /// Takes `id` off the screen (or out of the line) now.
+    fn remove(cx: &mut App, id: u64) {
         let (promoted, released) = {
             let q = cx.default_global::<ToastQueue>();
             let before = q.visible.len() + q.waiting.len();
             q.visible.retain(|e| e.id != id);
             q.waiting.retain(|e| e.id != id);
             q.expired.retain(|e| *e != id);
-            // ## m4b-demofix-7: the focused toast going releases what it held.
+            // The focused toast going releases what it held.
             let released = if q.focused == Some(id) {
                 q.focused = None;
                 std::mem::take(&mut q.expired)
@@ -311,28 +351,31 @@ impl ToastQueue {
         };
         Self::start_timers(cx, promoted);
         for id in released {
-            Self::dismiss(cx, id);
+            Self::remove(cx, id);
         }
         cx.refresh_windows();
     }
 
-    // ## m4b-demofix-7 (F23, R-DF-8)
-    /// Moves the waiting toasts that have room onto the screen (none while a toast holds the
-    /// focus) and returns their lifetimes to start.
+    // ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1)
+    /// Moves the waiting toasts that have room onto the screen, urgent ones first, and returns
+    /// their lifetimes to start. While a toast holds the focus they are drawn above it.
     fn promote(&mut self) -> Vec<(u64, Option<Duration>)> {
         let mut promoted = Vec::new();
-        if self.focused.is_some() {
-            return promoted;
-        }
-        while let Some(at) = self
-            .waiting
-            .iter()
-            .position(|e| self.has_room(e.toast.sticky))
-        {
-            if let Some(entry) = self.waiting.remove(at) {
-                promoted.push((entry.id, entry.toast.lifetime()));
-                self.visible.push(entry);
-            }
+        loop {
+            let next = self
+                .waiting
+                .iter()
+                .position(|e| e.toast.sticky && e.toast.urgent && self.has_room(true))
+                .or_else(|| {
+                    self.waiting
+                        .iter()
+                        .position(|e| self.has_room(e.toast.sticky))
+                });
+            let Some(entry) = next.and_then(|at| self.waiting.remove(at)) else {
+                break;
+            };
+            promoted.push((entry.id, entry.toast.lifetime()));
+            self.show(entry);
         }
         promoted
     }
@@ -345,23 +388,8 @@ impl ToastQueue {
         }
     }
 
-    // ## m4b-demofix-7 (F23, R-DF-8)
-    /// `id`'s time ran out: it goes, unless it is drawn under the toast that holds the focus
-    /// (its going would move that toast); then it goes once the focus leaves.
-    fn expire(cx: &mut App, id: u64) {
-        let hold = cx.try_global::<ToastQueue>().is_some_and(|q| {
-            let at = |id: u64| q.visible.iter().position(|e| e.id == id);
-            matches!((q.focused.and_then(at), at(id)), (Some(f), Some(i)) if i > f)
-        });
-        if hold {
-            cx.default_global::<ToastQueue>().expired.push(id);
-        } else {
-            Self::dismiss(cx, id);
-        }
-    }
-
     /// The stack drew `focused` holding the focus (`None`: no toast does). When the focus
-    /// leaves the toasts, the ones that expired under it go and the waiting ones show.
+    /// leaves the toasts, the ones that went under it while it was there go now.
     fn note_focus(cx: &mut App, focused: Option<u64>) {
         let q = cx.default_global::<ToastQueue>();
         if q.focused == focused {
@@ -373,10 +401,8 @@ impl ToastQueue {
         }
         let expired = std::mem::take(&mut q.expired);
         for id in expired {
-            Self::dismiss(cx, id);
+            Self::remove(cx, id);
         }
-        let promoted = cx.default_global::<ToastQueue>().promote();
-        Self::start_timers(cx, promoted);
         cx.refresh_windows();
     }
 
@@ -389,7 +415,7 @@ impl ToastQueue {
                 .find(|e| e.id == id)
                 .and_then(|e| e.restore.clone())
         });
-        Self::dismiss(cx, id);
+        Self::remove(cx, id);
         if let Some(handle) = restore {
             window.focus(&handle, cx);
         }
@@ -413,8 +439,8 @@ impl ToastQueue {
     fn start_timer(cx: &mut App, id: u64, ttl: Duration) {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(ttl).await;
-            // ## m4b-demofix-7 (F23, R-DF-8): never from under a focused toast.
-            cx.update(|cx| Self::expire(cx, id));
+            // ## m4b-demofix-7 (F23, R-DF-8): never from under a focused toast (`dismiss`).
+            cx.update(|cx| Self::dismiss(cx, id));
         })
         .detach();
     }
