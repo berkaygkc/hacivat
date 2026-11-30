@@ -153,6 +153,29 @@ fn in_column(cx: &App) -> bool {
     crate::shell::workspace::SplitRoom::get(cx).in_column
 }
 
+// ## m4b-tabdrag-1: the tab moves from the keyboard exist where they can move the tab.
+fn tab_has_left(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).tab_left
+}
+
+fn tab_has_right(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).tab_right
+}
+
+fn has_other_pane(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).other_pane
+}
+
+fn can_move_tab_right_split(cx: &App) -> bool {
+    let room = crate::shell::workspace::SplitRoom::get(cx);
+    room.spare_tab && room.right
+}
+
+fn can_move_tab_down_split(cx: &App) -> bool {
+    let room = crate::shell::workspace::SplitRoom::get(cx);
+    room.spare_tab && room.down
+}
+
 /// `app.show_menu` exists where the title bar draws the app-menu button (F14); macOS has the
 /// menu bar.
 fn has_in_window_menu(_: &App) -> bool {
@@ -227,6 +250,37 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
             on_workspace(Workspace::focus_next_pane),
             always,
         ),
+        // ## m4b-tabdrag-1: a tab's drag, from the keyboard.
+        (
+            "workspace.move_tab_left",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_LEFT.id,
+            on_workspace(|ws, _, cx| ws.move_active_tab(false, cx)),
+            tab_has_left,
+        ),
+        (
+            "workspace.move_tab_right",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_RIGHT.id,
+            on_workspace(|ws, _, cx| ws.move_active_tab(true, cx)),
+            tab_has_right,
+        ),
+        (
+            "workspace.move_tab_to_next_pane",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_NEXT_PANE.id,
+            on_workspace(|ws, window, cx| ws.move_tab_to_next_pane(window, cx)),
+            has_other_pane,
+        ),
+        (
+            "workspace.move_tab_to_split_right",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_SPLIT_RIGHT.id,
+            on_workspace(|ws, window, cx| ws.move_tab_to_split(Axis::Horizontal, window, cx)),
+            can_move_tab_right_split,
+        ),
+        (
+            "workspace.move_tab_to_split_down",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_SPLIT_DOWN.id,
+            on_workspace(|ws, window, cx| ws.move_tab_to_split(Axis::Vertical, window, cx)),
+            can_move_tab_down_split,
+        ),
         (
             "workspace.toggle_explorer",
             ids::hv::CMD_WORKSPACE_TOGGLE_EXPLORER.id,
@@ -300,7 +354,7 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
         (
             "app.show_menu",
             ids::hv::CMD_APP_SHOW_MENU.id,
-            Rc::new(show_menu),
+            Rc::new(show_in_window_menu),
             has_in_window_menu,
         ),
         (
@@ -493,7 +547,11 @@ pub fn in_window_menu_items(
     Some(items)
 }
 
-fn show_menu(window: &mut Window, cx: &mut App) {
+// ## m4b-tabdrag-1 fix round 2 (m4): public, so the tests and shots open the menu exactly as
+// `app.show_menu` does (macOS registers no such command: it has the menu bar).
+/// `app.show_menu`: the in-window app menu, under the title bar at its right end, as wide as
+/// its widest row.
+pub fn show_in_window_menu(window: &mut Window, cx: &mut App) {
     let Some(ws) = window.root::<Workspace>().flatten() else {
         return;
     };
@@ -501,8 +559,13 @@ fn show_menu(window: &mut Window, cx: &mut App) {
         return;
     };
     let anchor = menus::in_window_menu_anchor(&items, window, cx);
+    // ## m4b-tabdrag-1 fix round 1: as wide as its widest row, scrolled or not.
+    let width = menus::in_window_menu_width(&items, window, cx);
     let menu = ws.update(cx, |ws, cx| ws.open_popup_menu(anchor, items, window, cx));
-    menu.update(cx, |m, _| m.label(text_fn_id("hui-menu-app")));
+    menu.update(cx, |m, _| {
+        m.label(text_fn_id("hui-menu-app"));
+        m.set_min_width(width);
+    });
 }
 
 /// Shows the explorer when it is hidden, so its connection filter is on screen, and focuses

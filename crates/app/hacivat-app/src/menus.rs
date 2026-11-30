@@ -130,6 +130,13 @@ fn layout() -> [(&'static str, Vec<MenuEntry>); 6] {
                 A("workspace.split_right"),
                 A("workspace.split_down"),
                 A("workspace.focus_next_pane"),
+                // ## m4b-tabdrag-1: a tab's drag, from the menu.
+                S,
+                A("workspace.move_tab_left"),
+                A("workspace.move_tab_right"),
+                A("workspace.move_tab_to_next_pane"),
+                A("workspace.move_tab_to_split_right"),
+                A("workspace.move_tab_to_split_down"),
             ],
         ),
         (ids::hv::MENU_HELP.id, vec![A("workspace.command_palette")]),
@@ -350,6 +357,15 @@ pub fn in_window_menu_anchor(items: &[MenuItemSpec], window: &Window, cx: &App) 
     let width = popup_width(items, window, cx);
     let x = (window.viewport_size().width - px(width + t.spacing.sm)).max(px(0.0));
     point(x, px(t.spacing.titlebar_height))
+}
+
+// ## m4b-tabdrag-1 fix round 1 (rerun finding): a long in-window menu shows a window of its
+// rows and was as wide as the rows it drew, so it changed width while scrolling and could end
+// short of the right edge its anchor was measured for (its widest row out of sight).
+/// The in-window menu's width for `items`: its widest row, drawn or not (the width its anchor
+/// is measured with); the menu is held at least that wide.
+pub fn in_window_menu_width(items: &[MenuItemSpec], window: &Window, cx: &App) -> Pixels {
+    px(popup_width(items, window, cx))
 }
 
 /// Interns chord texts: GPUI's `KeyBinding::new` takes `&'static str`, and the set of chords in

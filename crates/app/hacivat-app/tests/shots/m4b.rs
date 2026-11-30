@@ -154,6 +154,19 @@ pub(super) enum M4b {
     /// then "Deleted on disk". The most severe notice comes first under a strip and keeps its
     /// title and buttons (check (s)); in arrival order its title was hidden at 960.
     RunNoticesSevere,
+    // ## m4b-tabdrag-1 (R-TD-4): a tab held in a drag over each kind of target, the skeleton
+    // preview settled.
+    /// Along its own strip, to the front: the gap there holds the ghost tab, the others slid
+    /// aside.
+    TabDragStrip,
+    /// Over the right edge of the other pane: that pane drawn split evenly, the new half the
+    /// skeleton pane (a strip with the ghost tab, body bars), the kept half dimmed.
+    TabDragEdge,
+    /// Over the centre of the other pane: that pane outlined, the ghost tab at the end of its
+    /// strip.
+    TabDragCenter,
+    /// Over the left edge of a pane too narrow to split (R-DF-4): the zone drawn refused.
+    TabDragRefused,
 }
 
 /// Every M4b state, in shot order.
@@ -166,7 +179,8 @@ pub(super) enum M4b {
 // ## m4b-t17-secrets-ui (named exception): Task 17's two after Task 16's.
 // ## m4b-t18-run-as-script (named exception): Task 18's five after Task 17's.
 // ## m4b-t21-shots (named exception): Task 21's five after Task 18's.
-pub(super) const M4B_STATES: [M4b; 41] = [
+// ## m4b-tabdrag-1 (named exception): its four after the T22-pre one.
+pub(super) const M4B_STATES: [M4b; 45] = [
     M4b::T2Preview,
     M4b::PasteConfirm,
     M4b::ScriptsProd,
@@ -214,6 +228,11 @@ pub(super) const M4B_STATES: [M4b; 41] = [
     M4b::CrossNarrowProd,
     // ## m4b-t22-pre fix round 1
     M4b::RunNoticesSevere,
+    // ## m4b-tabdrag-1
+    M4b::TabDragStrip,
+    M4b::TabDragEdge,
+    M4b::TabDragCenter,
+    M4b::TabDragRefused,
 ];
 
 /// The preview's file: 148 MB (the mock's).
@@ -278,6 +297,11 @@ impl M4b {
             M4b::CrossNarrowProd => "m4b-script-cross-prod",
             // ## m4b-t22-pre fix round 1
             M4b::RunNoticesSevere => "m4b-script-run-notices",
+            // ## m4b-tabdrag-1
+            M4b::TabDragStrip => "m4b-tabdrag-strip",
+            M4b::TabDragEdge => "m4b-tabdrag-edge",
+            M4b::TabDragCenter => "m4b-tabdrag-center",
+            M4b::TabDragRefused => "m4b-tabdrag-refused",
         }
     }
 
@@ -330,6 +354,10 @@ impl M4b {
             M4b::CrossNarrowProd => ("#script-run-state", None),
             // ## m4b-t22-pre fix round 1
             M4b::RunNoticesSevere => ("#script-run-state", None),
+            // ## m4b-tabdrag-1: the chip that follows the pointer.
+            M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => {
+                ("#tab-drag-chip-title", None)
+            }
         }
     }
 
@@ -380,6 +408,9 @@ impl M4b {
             M4b::CrossNarrowProd => &["#editor-t2-title", "#script-run-sent"],
             // ## m4b-t22-pre fix round 1
             M4b::RunNoticesSevere => &["#editor-t2-title", "#script-run-sent"],
+            // ## m4b-tabdrag-1: the ghost tab, in a strip's gap or the skeleton's strip.
+            M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter => &["#tab-ghost-title"],
+            M4b::TabDragRefused => &[],
         }
     }
 
@@ -427,6 +458,15 @@ impl M4b {
             api.database = Some("api".into());
             save(cx, api);
         }
+    }
+
+    // ## m4b-tabdrag-1
+    /// A tab drag state.
+    fn is_tabdrag(self) -> bool {
+        matches!(
+            self,
+            M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused
+        )
     }
 
     // ## m4b-t16-attach
@@ -563,6 +603,8 @@ impl M4b {
             | M4b::ScriptLongConnection
             | M4b::CrossNarrowProd
             | M4b::RunNoticesSevere => None,
+            // ## m4b-tabdrag-1
+            M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => None,
             // ## m4b-t14-tabs
             M4b::ScriptTabs
             | M4b::ScriptChanged
@@ -591,6 +633,10 @@ impl M4b {
 
     /// The steps after [`M4b::open`].
     pub(super) fn steps(self) -> Vec<Step> {
+        // ## m4b-tabdrag-1
+        if self.is_tabdrag() {
+            return tabdrag::steps(self);
+        }
         // ## m4b-t21-shots
         if self.is_t21() {
             return t21::steps(self);
@@ -744,7 +790,137 @@ impl M4b {
             | M4b::ScriptLongConnection
             | M4b::CrossNarrowProd
             | M4b::RunNoticesSevere => Vec::new(),
+            // ## m4b-tabdrag-1: reached through `tabdrag::steps` above.
+            M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => {
+                Vec::new()
+            }
         }
+    }
+}
+
+// ## m4b-tabdrag-1 ---------------------------------------------------------------------------------
+
+/// The tab drag states (R-TD-4): two panes of consoles bound to the development profile (not
+/// connected; pane 0 holds one, the focused pane 1 three), or for the refused edge as many
+/// panes side by side as the window splits into (the last one, focused, too narrow to split
+/// again, with a second console); then the focused pane's last tab held over the state's target
+/// until the preview settled. Each pane's console is bound (a fixture console), as a split pane
+/// at the 120 px floor draws it whole (M3c narrow panes); the unbound console's M2 home is not
+/// made for a split pane.
+mod tabdrag {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use hacivat_app::shell::Workspace;
+    use hacivat_app::shell::tab_drag::DropTarget;
+    use hacivat_ui::actions::ActionRegistry;
+    use hacivat_ui::panes::{DropEdge, PaneId, TabId};
+    use hacivat_ui_core::gpui_surface::{App, Window};
+
+    use super::super::m3a::{Step, step};
+    use super::{DEV, M4b, console_fixtures, profile_named};
+
+    /// The text of every console of the states.
+    const TEXT: &str = "SELECT city, sum(total)\nFROM orders\nGROUP BY city;\n";
+
+    /// Replaces the focused pane's only tab (an unbound console) with a bound fixture console,
+    /// and adds `more` more.
+    fn bind_focused(more: usize, window: &mut Window, cx: &mut App) {
+        let Some(dev) = profile_named(cx, DEV) else {
+            return;
+        };
+        let Some((_, tabs)) = focused(window, cx) else {
+            return;
+        };
+        for _ in 0..=more {
+            console_fixtures::open(dev, TEXT, window, cx);
+        }
+        if let Some(ws) = window.root::<Workspace>().flatten() {
+            for tab in tabs {
+                ws.update(cx, |ws, cx| ws.force_close_tab(tab, cx));
+            }
+        }
+    }
+
+    /// The focused pane and its tabs.
+    fn focused(window: &Window, cx: &App) -> Option<(PaneId, Vec<TabId>)> {
+        let ws = window.root::<Workspace>().flatten()?;
+        let (tree, _) = ws.read(cx).layout();
+        let tabs = tree.panes.get(&tree.focused)?.tabs.clone();
+        Some((tree.focused, tabs))
+    }
+
+    /// Ready after `n` polls (each moves the simulated clock 25 ms): the frames drawn by then
+    /// measured the panes, and the gaps' and the preview's animations have landed.
+    fn after_polls(n: u32) -> impl Fn(&mut Window, &mut App) -> bool + 'static {
+        let polls = Rc::new(Cell::new(0u32));
+        move |_, _| {
+            polls.set(polls.get() + 1);
+            polls.get() > n
+        }
+    }
+
+    pub(super) fn steps(state: M4b) -> Vec<Step> {
+        let refused = state == M4b::TabDragRefused;
+        let want = if refused { 2 } else { 3 };
+        let layout = step(
+            move |window, cx| {
+                bind_focused(0, window, cx);
+                if refused {
+                    // Split right while the focused pane has room for two 120 px halves.
+                    for _ in 0..6 {
+                        if !ActionRegistry::run("workspace.split_right", window, cx) {
+                            break;
+                        }
+                        let last = focused(window, cx).is_some_and(|(pane, _)| {
+                            !hacivat_app::shell::workspace::split_allowed(
+                                hacivat_ui::panes::Axis::Horizontal,
+                                cx,
+                            ) || pane.0 >= 6
+                        });
+                        bind_focused(usize::from(last), window, cx);
+                        if last {
+                            break;
+                        }
+                    }
+                } else {
+                    ActionRegistry::run("workspace.split_right", window, cx);
+                    bind_focused(2, window, cx);
+                }
+            },
+            move |window, cx| focused(window, cx).is_some_and(|(_, tabs)| tabs.len() == want),
+        );
+        let measured = step(|_, _| {}, after_polls(2));
+        let drag = step(
+            move |window, cx| {
+                let Some((pane, tabs)) = focused(window, cx) else {
+                    return;
+                };
+                let Some(&tab) = tabs.last() else {
+                    return;
+                };
+                let target = match state {
+                    M4b::TabDragStrip => DropTarget::Strip { pane, index: 0 },
+                    M4b::TabDragEdge => DropTarget::Edge {
+                        pane: PaneId(0),
+                        edge: DropEdge::Right,
+                        allowed: true,
+                    },
+                    M4b::TabDragCenter => DropTarget::Center { pane: PaneId(0) },
+                    _ => DropTarget::Edge {
+                        pane,
+                        edge: DropEdge::Left,
+                        allowed: false,
+                    },
+                };
+                if let Some(ws) = window.root::<Workspace>().flatten() {
+                    let shown = ws.update(cx, |ws, cx| ws.show_tab_drag(tab, target, window, cx));
+                    assert!(shown, "{state:?}: the drag is held");
+                }
+            },
+            after_polls(12),
+        );
+        vec![layout, measured, drag]
     }
 }
 
@@ -951,6 +1127,8 @@ fn script_steps(state: M4b) -> Vec<Step> {
         | M4b::ScriptLongConnection
         | M4b::CrossNarrowProd
         | M4b::RunNoticesSevere => {}
+        // ## m4b-tabdrag-1: `tabdrag::steps`.
+        M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => {}
         // Task 13's states: `scripts::steps`.
         M4b::ScriptsProd
         | M4b::ScriptsStaging
@@ -1698,6 +1876,8 @@ mod scripts {
             | M4b::ScriptLongConnection
             | M4b::CrossNarrowProd
             | M4b::RunNoticesSevere => {}
+            // ## m4b-tabdrag-1: `tabdrag::steps`.
+            M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => {}
         }
         out
     }

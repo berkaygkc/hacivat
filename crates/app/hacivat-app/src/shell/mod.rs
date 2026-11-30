@@ -7,6 +7,8 @@ pub mod keymap_state;
 pub mod layers;
 pub mod persist;
 pub mod tab_content;
+// ## m4b-tabdrag-1
+pub mod tab_drag;
 pub mod tabs;
 pub mod tiles;
 pub mod workspace;

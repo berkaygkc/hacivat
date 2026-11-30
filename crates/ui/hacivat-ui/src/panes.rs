@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use hacivat_ui_core::gpui_surface::{
     Animation, AnimationExt, AnyElement, App, Bounds, ElementId, Entity, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Role, SharedString,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, Role, SharedString,
     StatefulInteractiveElement, Styled, TextRun, Window, canvas, deferred, div, px,
 };
 use hacivat_ui_core::theme::{Theme, TypeStyle, popover_surface};
@@ -454,6 +454,170 @@ impl PaneTree {
         }
     }
 
+    // ## m4b-tabdrag-1 (R-TD-1..R-TD-4): moving a tab, by drag or from the keyboard.
+
+    /// The pane holding `tab`, and its index there.
+    pub fn find_tab(&self, tab: TabId) -> Option<(PaneId, usize)> {
+        self.panes
+            .iter()
+            .find_map(|(id, p)| Some((*id, p.tabs.iter().position(|t| *t == tab)?)))
+    }
+
+    /// Takes the tab at `at` out of `pane`, its active index kept on the same tab, or moved as
+    /// [`PaneTree::close_tab`] moves it when the active tab is the one taken.
+    fn take_tab(&mut self, pane: PaneId, at: usize) -> Option<TabId> {
+        let p = self.panes.get_mut(&pane)?;
+        if at >= p.tabs.len() {
+            return None;
+        }
+        let tab = p.tabs.remove(at);
+        if at < p.active || (at == p.active && at > 0) {
+            p.active -= 1;
+        }
+        p.active = p.active.min(p.tabs.len().saturating_sub(1));
+        Some(tab)
+    }
+
+    /// Moves `tab` into pane `to` at `index` (among `to`'s tabs once `tab` left them; past the
+    /// end appends): it becomes the active tab there and `to` gets the focus. A pane it leaves
+    /// empty closes and its sibling takes the room, as closing its last tab does. Whether
+    /// `tab` and `to` exist (nothing changes otherwise).
+    pub fn move_tab(&mut self, tab: TabId, to: PaneId, index: usize) -> bool {
+        let Some((from, at)) = self.find_tab(tab) else {
+            return false;
+        };
+        if !self.panes.contains_key(&to) {
+            return false;
+        }
+        self.take_tab(from, at);
+        if from != to && self.panes.get(&from).is_some_and(|p| p.tabs.is_empty()) {
+            self.remove_pane(from);
+        }
+        let Some(p) = self.panes.get_mut(&to) else {
+            return false;
+        };
+        let index = index.min(p.tabs.len());
+        p.tabs.insert(index, tab);
+        p.active = index;
+        self.focused = to;
+        true
+    }
+
+    /// Moves the focused pane's active tab one place left (or right, `forward`); it stays
+    /// active. Whether it moved (nothing at either end).
+    pub fn shift_active_tab(&mut self, forward: bool) -> bool {
+        let Some(p) = self.panes.get_mut(&self.focused) else {
+            return false;
+        };
+        let at = p.active;
+        let to = if forward {
+            at + 1
+        } else {
+            match at.checked_sub(1) {
+                Some(to) => to,
+                None => return false,
+            }
+        };
+        if to >= p.tabs.len() {
+            return false;
+        }
+        p.tabs.swap(at, to);
+        p.active = to;
+        true
+    }
+
+    /// Moves `tab` into a new pane split off `target` on `edge` (an even split, as
+    /// [`PaneTree::split`] makes): the new pane gets the focus. A pane `tab` leaves empty closes
+    /// first. `None`, and nothing changes, for an unknown tab or pane, or when `tab` is the only
+    /// tab of `target` itself (a pane keeps at least one tab).
+    pub fn split_with_tab(&mut self, tab: TabId, target: PaneId, edge: DropEdge) -> Option<PaneId> {
+        let (from, at) = self.find_tab(tab)?;
+        let alone = self.panes.get(&from).is_some_and(|p| p.tabs.len() == 1);
+        if !self.panes.contains_key(&target) || (from == target && alone) {
+            return None;
+        }
+        // ## m4b-tabdrag-1 fix round 1 (M2): the new pane's id is taken before the source pane
+        // may close, so no id is used twice in one move.
+        let new = PaneId(self.panes.keys().next_back().map_or(0, |id| id.0 + 1));
+        self.take_tab(from, at);
+        if alone {
+            self.remove_pane(from);
+        }
+        self.panes.insert(
+            new,
+            Pane {
+                tabs: vec![tab],
+                active: 0,
+            },
+        );
+        let axis = edge.axis();
+        let second = edge.second();
+        replace_leaf(&mut self.root, target, &mut |leaf| {
+            let fresh = Box::new(PaneNode::Leaf(new));
+            let (a, b) = if second {
+                (Box::new(leaf), fresh)
+            } else {
+                (fresh, Box::new(leaf))
+            };
+            PaneNode::Split {
+                axis,
+                ratio: 0.5,
+                a,
+                b,
+            }
+        });
+        self.focused = new;
+        Some(new)
+    }
+
+    // ## m4b-tabdrag-1 fix round 1 (I1)
+    /// Each pane's rectangle `(x, y, w, h)` in an area `w` × `h` px, as the view lays the tree
+    /// out: a split's first side takes `ratio` of its extent and the second the rest less the
+    /// 1 px seam; a side under its floor ([`PaneNode::min_extent`]) is held there, the other
+    /// side giving way down to its own (where both floors do not fit, both stay at theirs and
+    /// the area clips them).
+    pub fn layout_rects(&self, w: f32, h: f32) -> BTreeMap<PaneId, (f32, f32, f32, f32)> {
+        fn walk(
+            node: &PaneNode,
+            r: (f32, f32, f32, f32),
+            out: &mut BTreeMap<PaneId, (f32, f32, f32, f32)>,
+        ) {
+            match node {
+                PaneNode::Leaf(id) => {
+                    out.insert(*id, r);
+                }
+                PaneNode::Split { axis, ratio, a, b } => {
+                    let (x, y, w, h) = r;
+                    let extent = match axis {
+                        Axis::Horizontal => w,
+                        Axis::Vertical => h,
+                    };
+                    let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
+                    let free = extent - PANE_SEAM_PX;
+                    let mut first = ratio * extent;
+                    if free - first < min_b {
+                        first = free - min_b;
+                    }
+                    first = first.max(min_a);
+                    let second = (free - first).max(min_b);
+                    let (ra, rb) = match axis {
+                        Axis::Horizontal => {
+                            ((x, y, first, h), (x + first + PANE_SEAM_PX, y, second, h))
+                        }
+                        Axis::Vertical => {
+                            ((x, y, w, first), (x, y + first + PANE_SEAM_PX, w, second))
+                        }
+                    };
+                    walk(a, ra, out);
+                    walk(b, rb, out);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(&self.root, (0.0, 0.0, w, h), &mut out);
+        out
+    }
+
     /// Activates the focused pane's next tab, wrapping around.
     pub fn next_tab(&mut self) {
         self.step_tab(true);
@@ -476,6 +640,79 @@ impl PaneTree {
             }
         }
     }
+}
+
+// ## m4b-tabdrag-1 (R-TD-2, R-TD-3)
+/// A side of a pane where a dragged tab can land: a new split on that side holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DropEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl DropEdge {
+    /// The axis of the split a drop on this side makes.
+    pub fn axis(self) -> Axis {
+        match self {
+            DropEdge::Left | DropEdge::Right => Axis::Horizontal,
+            DropEdge::Top | DropEdge::Bottom => Axis::Vertical,
+        }
+    }
+
+    /// Whether the new pane is the split's second side (right or below).
+    pub fn second(self) -> bool {
+        matches!(self, DropEdge::Right | DropEdge::Bottom)
+    }
+}
+
+/// Where in a pane's body a dragged tab is: on one of its four edges, or in its centre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BodyZone {
+    Edge(DropEdge),
+    Center,
+}
+
+/// How deep an edge zone reaches into a pane's body, as a share of the body's width (left,
+/// right) or height (top, bottom).
+pub const EDGE_ZONE_SHARE: f32 = 0.25;
+
+/// The zone of a body `w` × `h` px at `(x, y)` px from its top-left corner (R-TD-2): the edge
+/// the point is relatively nearest when it is within [`EDGE_ZONE_SHARE`] of it (a corner goes
+/// to the nearer edge; a tie to left, right, top, bottom in that order), else the centre.
+pub fn body_zone(x: f32, y: f32, w: f32, h: f32) -> BodyZone {
+    if !(w > 0.0 && h > 0.0) {
+        return BodyZone::Center;
+    }
+    let (fx, fy) = ((x / w).clamp(0.0, 1.0), (y / h).clamp(0.0, 1.0));
+    let mut best = (EDGE_ZONE_SHARE, None);
+    for (d, edge) in [
+        (fx, DropEdge::Left),
+        (1.0 - fx, DropEdge::Right),
+        (fy, DropEdge::Top),
+        (1.0 - fy, DropEdge::Bottom),
+    ] {
+        if d < best.0 {
+            best = (d, Some(edge));
+        }
+    }
+    best.1.map_or(BodyZone::Center, BodyZone::Edge)
+}
+
+/// Where a dragged tab whose left edge is at `x` lands in a strip whose first tab starts at
+/// `left` and whose tabs are `widths` wide in order (the dragged tab left out): before the first
+/// tab whose middle is right of `x`, else at the end. So a tab dragged from its place lands
+/// there again until its edge passes a neighbour's middle (R-TD-1).
+pub fn strip_index(left: f32, widths: &[f32], x: f32) -> usize {
+    let mut at = left;
+    for (i, w) in widths.iter().enumerate() {
+        if x < at + w / 2.0 {
+            return i;
+        }
+        at += w;
+    }
+    widths.len()
 }
 
 /// Replaces the leaf `id` with `f(leaf)`.
@@ -576,6 +813,97 @@ pub fn strip_widths_held(cx: &App) -> usize {
 }
 
 type TabHandler = Rc<dyn Fn(PaneId, TabId, &mut Window, &mut App)>;
+// ## m4b-tabdrag-1
+type PressHandler = Rc<dyn Fn(PaneId, TabId, Point<Pixels>, &mut Window, &mut App)>;
+
+// ## m4b-tabdrag-1 (R-TD-1, R-TD-5): a tab being dragged, as one strip draws it.
+/// A gap the strip opens (or closes) before one of its tabs, where a dragged tab would land.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripGap {
+    /// Before the `index`-th of the tabs drawn (the lifted tab left out); at the end past them.
+    pub index: usize,
+    /// The gap's full width (the dragged tab's).
+    pub width: f32,
+    /// Names the gap's animation: a new number opens (or closes) it again.
+    pub seq: u64,
+    /// Whether it opens (or closes) over the motion tokens' commit duration; else at once (the
+    /// gap the dragged tab leaves at the drag's start, so nothing moves then).
+    pub animate: bool,
+}
+
+/// A tab drag in progress, as one strip draws it. Every strip gets one while a tab is
+/// dragged: the hover reveal and the hover fills rest then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripDrag {
+    /// The dragged tab, when it is one of this strip's: laid out empty (the gap takes its
+    /// place while the pointer is on its strip).
+    pub lifted: Option<TabId>,
+    /// Where the dragged tab would land in this strip: the gap, holding its ghost.
+    pub gap: Option<StripGap>,
+    /// The gap this strip had a moment ago, closing.
+    pub closing: Option<StripGap>,
+    /// The dragged tab's title (its ghost in the gap).
+    pub title: SharedString,
+    pub title_source: TextSource,
+}
+
+/// One strip's geometry as the last frame laid it out: the strip's bounds and each tab's, in
+/// order (window coordinates; a lifted tab is not recorded).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StripGeometry {
+    pub strip: Option<Bounds<Pixels>>,
+    pub tabs: Vec<(TabId, Bounds<Pixels>)>,
+}
+
+/// Where a strip records its [`StripGeometry`].
+pub type StripProbe = Rc<std::cell::RefCell<StripGeometry>>;
+
+/// The ghost tab's title (`#tab-ghost-title`): in a strip's gap and on the chip that follows
+/// the pointer.
+pub const TAB_GHOST_TITLE_ID: &str = "tab-ghost-title";
+
+/// The ghost of a dragged tab: the tab's icon and title on the blue tint, outlined blue, `w` px
+/// wide and a strip tall.
+pub fn ghost_tab(
+    title: SharedString,
+    source: TextSource,
+    w: f32,
+    theme: &Theme,
+) -> hacivat_ui_core::gpui_surface::Div {
+    let t = theme.tokens;
+    let c = &t.colors;
+    let style = tab_style(source, t);
+    div()
+        .debug_selector(|| "tab-ghost".to_string())
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .w(px(w))
+        .h(px(t.spacing.panel_header_height))
+        .px(px(TAB_PAD_X))
+        .gap(px(TAB_GAP))
+        .overflow_hidden()
+        .bg(c.blue_tint.to_hsla())
+        .border_1()
+        .border_color(c.blue.to_hsla())
+        .child(
+            Icon::new(IconName::FileCode)
+                .size(TAB_ICON)
+                .color(c.text_2.to_hsla()),
+        )
+        .child(
+            div()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(
+                    Label::new(title, source, style, c.text_2.to_hsla())
+                        .truncate(true)
+                        .id(TAB_GHOST_TITLE_ID),
+                ),
+        )
+}
 
 /// One pane's tab strip.
 pub struct TabStrip {
@@ -584,6 +912,10 @@ pub struct TabStrip {
     active: usize,
     on_activate: Option<TabHandler>,
     on_close: Option<TabHandler>,
+    // ## m4b-tabdrag-1
+    on_press: Option<PressHandler>,
+    drag: Option<StripDrag>,
+    probe: Option<StripProbe>,
 }
 
 impl TabStrip {
@@ -594,7 +926,33 @@ impl TabStrip {
             active: 0,
             on_activate: None,
             on_close: None,
+            on_press: None,
+            drag: None,
+            probe: None,
         }
+    }
+
+    // ## m4b-tabdrag-1
+    /// A left press on a tab (not on its close button), at the pointer's position: where a
+    /// drag may start.
+    pub fn on_press(
+        mut self,
+        handler: impl Fn(PaneId, TabId, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_press = Some(Rc::new(handler));
+        self
+    }
+
+    /// A tab drag in progress (`None`: none).
+    pub fn drag(mut self, drag: Option<StripDrag>) -> Self {
+        self.drag = drag;
+        self
+    }
+
+    /// Records the strip's geometry in `probe` as it lays out.
+    pub fn probe(mut self, probe: StripProbe) -> Self {
+        self.probe = Some(probe);
+        self
     }
 
     /// The index of the active tab (the pane's `active`).
@@ -611,6 +969,7 @@ impl TabStrip {
         self
     }
 
+    /// A click on a tab's close button, or a middle click on the tab (## m4b-tabdrag-1).
     pub fn on_close(
         mut self,
         handler: impl Fn(PaneId, TabId, &mut Window, &mut App) + 'static,
@@ -1138,14 +1497,63 @@ fn reveal_layer(
     .into_any_element()
 }
 
+// ## m4b-tabdrag-1 (R-TD-1)
+/// A strip's gap for a dragged tab: opening (it grows to its width, holding the ghost tab) or
+/// closing (it shrinks to nothing, empty), over the commit duration on the ease-out curve (at
+/// once under reduced motion, or when it does not animate).
+fn strip_gap(
+    gap: &StripGap,
+    opening: bool,
+    pane: PaneId,
+    drag: &StripDrag,
+    theme: &Theme,
+) -> AnyElement {
+    let t = theme.tokens;
+    let w = gap.width;
+    let selector = if opening {
+        "tab-gap"
+    } else {
+        "tab-gap-closing"
+    };
+    let mut holder = div()
+        .debug_selector(move || selector.to_string())
+        .flex_none()
+        .h(px(t.spacing.panel_header_height))
+        .overflow_hidden();
+    if opening {
+        holder = holder.child(ghost_tab(drag.title.clone(), drag.title_source, w, theme));
+    }
+    if !gap.animate {
+        return holder
+            .w(px(if opening { w } else { 0.0 }))
+            .into_any_element();
+    }
+    let ease = t.motion.m_ease_out;
+    let name = format!("{selector}-{}", pane.0);
+    holder
+        .with_animation(
+            ElementId::from((SharedString::from(name), gap.seq as usize)),
+            Animation::new(std::time::Duration::from_millis(u64::from(
+                t.motion.m_dur_1,
+            )))
+            .with_easing(move |x| cubic_bezier(ease, x)),
+            move |el, d| el.w(px(if opening { w * d } else { w * (1.0 - d) })),
+        )
+        .into_any_element()
+}
+
 impl TabStrip {
-    fn build(self, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn build(mut self, window: &mut Window, cx: &mut App) -> AnyElement {
         let theme = *Theme::get(cx);
         let t = theme.tokens;
         let c = &t.colors;
         let close_name = ui_text(cx, "hui-tab-close");
         let height = px(t.spacing.panel_header_height);
         let pane = self.pane;
+        // ## m4b-tabdrag-1 (R-TD-5): a tab drag in progress; the reveal and the hover fills
+        // rest meanwhile.
+        let drag = self.drag.take();
+        let dragging = drag.is_some();
         // ## m4b-demofix-2 (F12, R-DF-2): the strip's hover reveal, kept while it is drawn.
         let reveal = window.use_keyed_state(
             ElementId::from((SharedString::from("tab-reveal"), pane.0 as usize)),
@@ -1171,6 +1579,22 @@ impl TabStrip {
             // ## m4b-demofix-2 (F12): a scroll ends the reveal.
             .on_scroll(move |_, _, cx| dismiss(&on_scroll, cx))
             .bg(c.head.to_hsla());
+        // ## m4b-tabdrag-1: the strip's geometry, recorded afresh as it lays out (this canvas
+        // comes before the tabs' own).
+        if let Some(probe) = self.probe.clone() {
+            strip = strip.relative().child(
+                canvas(
+                    move |bounds, _, _| {
+                        let mut g = probe.borrow_mut();
+                        g.strip = Some(bounds);
+                        g.tabs.clear();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
         // ## m4b-t21-shots fix round 2 (N-I2, m-d): the plan, from the last frame's width.
         let style_of = |source: TextSource| tab_style(source, t);
         let has_parts = self.tabs.iter().any(|t| t.parts.is_some());
@@ -1212,7 +1636,8 @@ impl TabStrip {
             .iter()
             .map(|id| {
                 let (hover, _) = interaction_state(id, window, cx);
-                let hovered = *hover.read(cx);
+                // ## m4b-tabdrag-1: no hover fill or close button under a dragged tab.
+                let hovered = *hover.read(cx) && !dragging;
                 (hover, hovered)
             })
             .collect();
@@ -1227,6 +1652,11 @@ impl TabStrip {
         let focused = window.focused(cx);
         let (shown, reveals, resumed, shown_at, truncation) = reveal.update(cx, |r, _| {
             let live: HashSet<TabId> = self.tabs.iter().map(|t| t.id).collect();
+            // ## m4b-tabdrag-1 (R-TD-5): no reveal while a tab is dragged; after the drag it
+            // waits for the pointer to enter a tab again.
+            if dragging {
+                r.machine.dismiss();
+            }
             r.bounds.retain(|id, _| live.contains(id));
             r.rows.retain(|id, _| live.contains(id));
             r.truncated.retain(|id, _| live.contains(id));
@@ -1276,6 +1706,30 @@ impl TabStrip {
             )
         });
         let viewport = f32::from(window.viewport_size().width);
+        // ## m4b-tabdrag-1 (R-TD-1): the gaps of a tab drag before the `want`-th tab drawn
+        // (the lifted tab not counted); `past`: at or past it (the end of the strip).
+        let gaps = |want: usize, past: bool, drag: &Option<StripDrag>| -> Vec<AnyElement> {
+            let Some(d) = drag else {
+                return Vec::new();
+            };
+            let at = |g: &&StripGap| {
+                if past {
+                    g.index >= want
+                } else {
+                    g.index == want
+                }
+            };
+            let mut out = Vec::new();
+            if let Some(g) = d.closing.as_ref().filter(at) {
+                out.push(strip_gap(g, false, pane, d, &theme));
+            }
+            if let Some(g) = d.gap.as_ref().filter(at) {
+                out.push(strip_gap(g, true, pane, d, &theme));
+            }
+            out
+        };
+        let lifted = drag.as_ref().and_then(|d| d.lifted);
+        let mut drawn = 0usize;
         for ((index, tab), (fit, measured)) in self
             .tabs
             .into_iter()
@@ -1284,6 +1738,24 @@ impl TabStrip {
         {
             let active = index == self.active;
             let id = ids[index].clone();
+            // ## m4b-tabdrag-1 (R-TD-1): the lifted tab is laid out empty, its place the gap's;
+            // its click state is kept (a release over its empty box is no click).
+            if lifted == Some(tab.id) {
+                strip = strip.child(
+                    div()
+                        .id(id)
+                        .debug_selector(|| "tab-lifted".to_string())
+                        // ## m4b-tabdrag-1 fix round 1 (M4): still the strip's tab.
+                        .declare(Role::Tab, tab.title.clone(), Some(active))
+                        .flex_none()
+                        .w(px(0.0))
+                        .h(height)
+                        .on_click(|_, _, _| {}),
+                );
+                continue;
+            }
+            strip = strip.children(gaps(drawn, false, &drag));
+            drawn += 1;
             let (hover, hovered) = hovers[index].clone();
             let ink = if active { c.text } else { c.text_2 }.to_hsla();
             let style = tab_style(tab.title_source, t);
@@ -1467,6 +1939,7 @@ impl TabStrip {
             // ## m4b-demofix-5 (M-a): only the bounds are kept (whether the close button was
             // drawn in them was recorded but never read).
             let record = reveal.clone();
+            let probe = self.probe.clone();
             el = el.child(
                 // Fix round 1 (C1): an absolute child's insets are from inside the tab's right
                 // seam; this one spans the whole border box (where the layer is anchored).
@@ -1482,6 +1955,10 @@ impl TabStrip {
                                 record.update(cx, |r, _| {
                                     r.bounds.insert(tab_id, bounds);
                                 });
+                                // ## m4b-tabdrag-1: the tab's place for a drop's hit test.
+                                if let Some(probe) = &probe {
+                                    probe.borrow_mut().tabs.push((tab_id, bounds));
+                                }
                             },
                             |_, _, _, _| {},
                         )
@@ -1495,9 +1972,17 @@ impl TabStrip {
             let hover_reveal = reveal.clone();
             let press_reveal = reveal.clone();
             let on_hover = hover_listener(hover);
+            // ## m4b-tabdrag-1: a left press may start a drag; a middle click closes the tab
+            // as its close button does (R-TD-6).
+            let on_press = self.on_press.clone();
+            let on_middle = self.on_close.clone();
             el = el
                 .on_hover(move |hovered, window, cx| {
                     on_hover(hovered, window, cx);
+                    // ## m4b-tabdrag-1 (R-TD-5): the reveal rests while a tab is dragged.
+                    if dragging {
+                        return;
+                    }
                     feed(&hover_reveal, cx, |m| {
                         if *hovered {
                             m.enter(tab_id)
@@ -1505,6 +1990,22 @@ impl TabStrip {
                             m.leave(tab_id)
                         }
                     });
+                })
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    if let Some(handler) = &on_press {
+                        handler(pane, tab_id, ev.position, window, cx);
+                    }
+                })
+                .on_aux_click(move |ev, window, cx| {
+                    // ## m4b-tabdrag-1 fix round 1 (I2): a middle click while a tab is dragged
+                    // closes nothing (no prompt opens under the drag).
+                    if !ev.is_middle_click() || dragging {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if let Some(handler) = &on_middle {
+                        handler(pane, tab_id, window, cx);
+                    }
                 })
                 // ## m4b-demofix-2 (F12): a press (a click or the start of a drag) ends it.
                 // ## m4b-demofix-5 fix round 1 (M-2): in the capture phase, so a press that an
@@ -1517,6 +2018,8 @@ impl TabStrip {
                 });
             strip = strip.child(el);
         }
+        // ## m4b-tabdrag-1: a gap past the last tab (a drop at the end of the strip).
+        strip = strip.children(gaps(drawn, true, &drag));
         // ## m4b-t21-shots fix round 2 (N-I2): the strip in a row as wide as the header, which
         // records its width (only where a two-part title plans with it).
         div()

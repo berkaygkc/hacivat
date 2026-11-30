@@ -2072,3 +2072,138 @@ fn the_reveal_clicks_through_to_its_tab_and_keys_end_it(cx: &mut TestAppContext)
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("tab-reveal").is_none(), "a key ends it");
 }
+
+// ## m4b-tabdrag-1 (R-TD-1, R-TD-5, R-TD-6)
+
+/// A middle click on a tab reports its close, as its close button does; a left press reports
+/// where a drag may start (the activation still follows on the click). A middle click off the
+/// tabs reports nothing.
+#[gpui::test]
+fn a_middle_click_closes_and_a_press_is_reported(cx: &mut TestAppContext) {
+    let log = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let sink = log.clone();
+    let vcx = host(cx, move |_, _| {
+        let (a, c, p) = (sink.clone(), sink.clone(), sink.clone());
+        div()
+            .w(px(600.0))
+            .flex()
+            .child(
+                TabStrip::new(PaneId(3), vec![tab(1, "one.sql"), tab(2, "two.sql")])
+                    .active(1)
+                    .on_activate(move |_, tab, _, _| {
+                        a.borrow_mut().push(format!("activate {}", tab.0))
+                    })
+                    .on_close(move |_, tab, _, _| c.borrow_mut().push(format!("close {}", tab.0)))
+                    .on_press(move |_, tab, _, _, _| {
+                        p.borrow_mut().push(format!("press {}", tab.0))
+                    }),
+            )
+            .into_any_element()
+    });
+    let one = vcx.debug_bounds("tab-1").unwrap().center();
+    vcx.simulate_mouse_down(one, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(one, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(*log.borrow(), ["close 1"]);
+    let past = point(px(590.0), one.y);
+    vcx.simulate_mouse_down(past, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(past, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(log.borrow().len(), 1, "off the tabs: nothing");
+    vcx.simulate_click(one, gpui::Modifiers::none());
+    assert_eq!(*log.borrow(), ["close 1", "press 1", "activate 1"]);
+}
+
+/// While a tab is dragged the strip lays the lifted tab out empty and opens its gap (the ghost
+/// tab, growing over the commit duration); the hover reveal and the hovered tab's close button
+/// rest. After the drag the reveal works again once the pointer enters a tab.
+#[gpui::test]
+fn a_tab_drag_opens_its_gap_and_rests_the_reveal(cx: &mut TestAppContext) {
+    use hacivat_ui::panes::{StripDrag, StripGap};
+    let drag: Rc<std::cell::RefCell<Option<StripDrag>>> = Rc::default();
+    let tabs = demo_tabs();
+    let specs = tabs.clone();
+    let state = drag.clone();
+    let vcx = host(cx, move |_, _| {
+        div()
+            .w(px(1800.0))
+            .flex()
+            .flex_row()
+            .child(
+                TabStrip::new(PaneId(0), specs.clone())
+                    .active(0)
+                    .drag(state.borrow().clone()),
+            )
+            .into_any_element()
+    });
+    vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let laid = tab_bounds(vcx, &tabs);
+    let width = f32::from(laid[2].size.width);
+    // Tab 3 lifted; the gap opens before the second tab drawn (tab 2), animated.
+    *drag.borrow_mut() = Some(StripDrag {
+        lifted: Some(tabs[2].id),
+        gap: Some(StripGap {
+            index: 1,
+            width,
+            seq: 1,
+            animate: true,
+        }),
+        closing: None,
+        title: tabs[2].title.clone(),
+        title_source: tabs[2].title_source,
+    });
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("tab-lifted").is_some());
+    let opening = vcx.debug_bounds("tab-gap").expect("the gap");
+    assert!(
+        f32::from(opening.size.width) < width,
+        "it opens: {opening:?}"
+    );
+    advance(vcx, std::time::Duration::from_millis(200));
+    let gap = vcx.debug_bounds("tab-gap").expect("the gap");
+    assert!(
+        (f32::from(gap.size.width) - width).abs() < 0.5,
+        "open: {gap:?}"
+    );
+    assert!(
+        (gap.left() - laid[1].left()).abs() < px(0.5),
+        "before tab 2: {gap:?}"
+    );
+    let two = vcx.debug_bounds("tab-2").unwrap();
+    assert!(
+        (two.left() - gap.right()).abs() < px(0.5),
+        "tab 2 made way: {two:?}"
+    );
+    assert!(
+        vcx.debug_bounds("tab-ghost").is_some(),
+        "the ghost in the gap"
+    );
+    // The pointer rests on a shortened tab: no reveal, no close button.
+    hover(vcx, "tab-5");
+    advance(vcx, DWELL + GROW);
+    assert!(
+        vcx.debug_bounds("tab-reveal").is_none(),
+        "no reveal during a drag"
+    );
+    assert!(
+        vcx.debug_bounds("tab-close-5").is_none(),
+        "no hover close button"
+    );
+    // The drag ends: the strip is whole again, and a new hover reveals.
+    *drag.borrow_mut() = None;
+    vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("tab-gap").is_none());
+    assert_eq!(tab_bounds(vcx, &tabs), laid, "every tab back in place");
+    hover(vcx, "tab-2");
+    hover(vcx, "tab-5");
+    advance(vcx, DWELL + GROW);
+    assert!(
+        vcx.debug_bounds("tab-reveal").is_some(),
+        "the reveal is back"
+    );
+}

@@ -37,6 +37,19 @@ chord = "ctrl-shift-tab"
 command = "workspace.prev_tab"
 context = "Workspace"
 
+# ## m4b-tabdrag-1 (fix round 1, M3): move the focused pane's active tab along its strip:
+# VS Code's and the browsers' Windows chords. Like Ctrl+Tab it acts on the editor's tabs
+# wherever the focus is (in Results too, whose Ctrl+PageUp / PageDown switch the result tabs).
+[[binding]]
+chord = "ctrl-shift-pageup"
+command = "workspace.move_tab_left"
+context = "Workspace"
+
+[[binding]]
+chord = "ctrl-shift-pagedown"
+command = "workspace.move_tab_right"
+context = "Workspace"
+
 [[binding]]
 chord = "alt-1"
 command = "workspace.toggle_explorer"

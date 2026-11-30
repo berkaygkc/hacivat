@@ -724,13 +724,11 @@ fn show_menu_opens_the_in_window_menu_inside_the_window(cx: &mut TestAppContext)
 /// than its 200 px minimum) inside the window, right-aligned under the title bar.
 #[gpui::test]
 fn the_in_window_menu_anchor_keeps_the_menu_inside_the_window(cx: &mut TestAppContext) {
-    use hacivat_app::menus::in_window_menu_anchor;
     let vcx = shell(cx, "tr");
-    with_ws(vcx, |w, window, cx| {
-        let items = popup_items(&menu_model(cx.global::<ActionRegistry>()), cx);
-        let anchor = in_window_menu_anchor(&items, window, cx);
-        w.open_popup_menu(anchor, items, window, cx);
-    });
+    // ## m4b-tabdrag-1 fix round 2 (named exception, m4): `app.show_menu`'s own body (macOS
+    // registers no such command), so the menu is held as wide as its widest row as it is.
+    in_window(vcx, hacivat_app::commands::registry::show_in_window_menu);
+    vcx.run_until_parked();
     assert_eq!(layer_ids(vcx), ["menu"]);
     let (bounds, viewport) = popup_bounds(vcx);
     assert_inside(bounds, viewport);
@@ -938,6 +936,12 @@ fn show_menu_is_the_only_platform_gated_action() {
             "workspace.split_right",
             "workspace.split_down",
             "workspace.focus_next_pane",
+            // ## m4b-tabdrag-1 (named exception): a tab's drag from the keyboard.
+            "workspace.move_tab_left",
+            "workspace.move_tab_right",
+            "workspace.move_tab_to_next_pane",
+            "workspace.move_tab_to_split_right",
+            "workspace.move_tab_to_split_down",
             "workspace.toggle_explorer",
             // ## demofix-1 fix round 1 (named exception, review m5): the editor / results seam.
             "workspace.results_larger",
