@@ -68,6 +68,8 @@ pub struct Button {
     // ## m4-t33d (R-T33-1): `None` = the default (its own handle is a stop; a passed handle
     // keeps its flag).
     tab_stop: Option<bool>,
+    // ## m4b-demofix-10 fix round 1 (M3): an accessible name with more context than the label.
+    a11y_name: Option<SharedString>,
 }
 
 impl Button {
@@ -90,6 +92,7 @@ impl Button {
             min_width: None,
             glyph_only: false,
             tab_stop: None,
+            a11y_name: None,
         }
     }
 
@@ -210,6 +213,15 @@ impl Button {
     /// 6 px padding; its label is the tooltip and the accessible name (design/m3b-safe N1).
     pub fn icon_only(mut self, on: bool) -> Self {
         self.glyph_only = on;
+        self
+    }
+
+    // ## m4b-demofix-10 fix round 1 (M3)
+    /// Announces `name` in place of the visible label: a short label whose context the screen
+    /// shows around it ("Roll back" beside a line that says the transaction failed) is named in
+    /// full ("Roll back the failed transaction").
+    pub fn a11y_name(mut self, name: SharedString) -> Self {
+        self.a11y_name = Some(name);
         self
     }
 }
@@ -413,7 +425,10 @@ impl Button {
             min_width,
             glyph_only,
             tab_stop,
+            a11y_name,
         } = self;
+        // m4b-demofix-10 fix round 1 (M3)
+        let name = a11y_name.unwrap_or_else(|| label.clone());
 
         // Hover and focus state live with the element across frames.
         let (hover, keyed_focus) = interaction_state(&id, window, cx);
@@ -511,12 +526,12 @@ impl Button {
         }
 
         if disabled || inert {
-            return A11yNode::new(node_id, Role::Button, label, false, body)
+            return A11yNode::new(node_id, Role::Button, name, false, body)
                 .disabled(true)
                 .into_any_element();
         }
         // ## m2b-t24-shots: a popup trigger says whether its popup is open.
-        let mut decl = A11yDecl::new(Role::Button, label.clone());
+        let mut decl = A11yDecl::new(Role::Button, name);
         decl.expanded = expanded;
         // ## m2b-t24-shots (fix round 1, I2): a following scroll container keeps it in view.
         let body = body

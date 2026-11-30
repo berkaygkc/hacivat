@@ -359,13 +359,9 @@ fn answered(console: ConsoleId, closing: Closing, answer: Answer, cx: &mut App) 
     };
     // A failed transaction is never committed (P16), whatever asked: say why nothing closed.
     if commit && user_tx(console, cx).is_some_and(|t| t.failed) {
-        ToastQueue::push(
-            cx,
-            Toast::new(
-                ToastKind::Error,
-                crate::l10n_global::text_fn_id("exec-error-tx-failed"),
-            ),
-        );
+        // ## m4b-demofix-10 (PO demo F29): with the failed transaction's Roll back.
+        let toast = crate::exec_ui::tx::tx_failed_toast(console, cx);
+        ToastQueue::push(cx, toast);
         let name = console_name(cx, console);
         let text: TextFn = Rc::new(move |cx: &App| {
             message(

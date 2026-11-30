@@ -5433,3 +5433,15 @@ hv-conn-issue-path-untrusted = This connection was pasted or imported, so { -bra
 hv-conn-issue-path-untrusted-elsewhere = This connection was pasted or imported, so { -brand-hacivat } opens its files only from your home folder, and { $file } is outside it. Point the SSH config at a file in your home folder and import the connection again.
 # The same refusal for a new SQLite database (nothing is at the path yet): Choose… only opens existing files, so a new database goes in the home folder.
 hv-conn-issue-path-untrusted-new = This connection was pasted or imported, so { -brand-hacivat } creates its database only in your home folder. Enter a path in your home folder, or pick an existing file with Choose…
+
+## m4b-demofix-10
+# The spent state of the Roll back action beside an Output line that says a statement was not sent because the transaction failed and the server now accepts only a rollback (PO demo F29). Shown once that transaction has ended (rolled back), so the old line cannot end a later transaction. The live action is the badge's own label (hv-tx-badge-rollback).
+hv-output-tx-rolled-back = Rolled back
+# The accessible name of that Roll back action while it can roll back (its visible label is hv-tx-badge-rollback): what it rolls back, out of the line's context.
+hv-output-tx-rollback-name = Roll back the failed transaction
+# The accessible name of the spent action (its visible label is hv-output-tx-rolled-back).
+hv-output-tx-rolled-back-name = The failed transaction was rolled back
+# A short note after a Roll back raised for a failed transaction (an Output line's, a toast's, the badge's) was pressed after that transaction had already ended or recovered: nothing was sent, and a later transaction was left alone.
+hv-tx-rollback-already-ended = That transaction has already ended; nothing was rolled back.
+# A short note after a Roll back was pressed while the session was still running a request or cancelling one: nothing was sent.
+hv-tx-rollback-waits = Roll back waits until the session finishes what it is running. Try again then.

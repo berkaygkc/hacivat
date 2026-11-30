@@ -115,7 +115,19 @@ fn console_with(
     fake: FakeDriver,
     side: Option<FakeDriver>,
 ) -> Console {
-    let vcx = shell_with_connections(cx, "en");
+    console_in(cx, "en", p, fake, side)
+}
+
+// ## m4b-demofix-10 (PO demo F29)
+/// [`console_with`] in the UI language `lang`.
+fn console_in(
+    cx: &mut TestAppContext,
+    lang: &str,
+    p: hacivat_session::profile::Profile,
+    fake: FakeDriver,
+    side: Option<FakeDriver>,
+) -> Console {
+    let vcx = shell_with_connections(cx, lang);
     in_window(vcx, |window, _| window.activate_window());
     let profile = add_profile(vcx, p.clone());
     let rt = vcx.cx.read(|cx| {
@@ -1197,4 +1209,651 @@ fn history_record(profile: ProfileId, sql: &str, at_ms: i64) -> hacivat_exec::Hi
         run: None,
         redacted: false,
     }
+}
+
+// ---- m4b-demofix-10 (PO demo F29): Roll back where the refusal is told ------------------------
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use hacivat_app::console::tx_badge::LineRollback;
+use hacivat_app::exec_ui::tx::RollbackPress;
+use hacivat_app::results::output_view::{press_rollback, says_only_rollback};
+use hacivat_session::session::TxKey;
+
+/// [`pg`] whose session also answers `extra` on its plain path.
+fn pg_plus(extra: Vec<FakeExec>) -> FakeDriver {
+    FakeDriver::new(DbmsKind::Postgres)
+        .backend(7)
+        .tracks_transactions()
+        .exec(
+            reads("SHOW standard_conforming_strings", vec!["on"])
+                .into_iter()
+                .chain(reads(
+                    "SELECT pg_catalog.current_setting('standard_conforming_strings')",
+                    vec!["on", "\"$user\", public"],
+                ))
+                .chain(extra)
+                .collect(),
+        )
+}
+
+/// A server error that fails the user's PostgreSQL transaction.
+fn relation_missing() -> RawError {
+    RawError {
+        kind: RawErrorKind::Db,
+        server: Some(ServerMessage {
+            sqlstate: Some("42P01".into()),
+            vendor_code: None,
+            severity: Some("ERROR".into()),
+            text: "relation \"missing\" does not exist".into(),
+            detail: None,
+            hint: None,
+            lang_hint: None,
+            position: None,
+        }),
+    }
+}
+
+/// A write that fails inside the user's PostgreSQL transaction and fails it (a run's unit).
+fn failing_write() -> FakeQuery {
+    FakeQuery {
+        prefix: "UPDATE missing",
+        // The fake fails a statement once it has a result to fail in.
+        sets: vec![one_text_row()],
+        fail_after: Some((0, relation_missing())),
+        tx_after: Some(TxStatus::Failed),
+        ..Default::default()
+    }
+}
+
+/// The same failing write on the session's plain path (`Request::Exec`).
+fn failing_exec() -> FakeExec {
+    FakeExec {
+        prefix: "UPDATE missing",
+        result: Err(relation_missing()),
+        delay: Duration::ZERO,
+        tx_after: Some(TxStatus::Failed),
+        panics: false,
+    }
+}
+
+const FAILING_WRITE: &str = "UPDATE missing SET a = 1 WHERE id = 1";
+
+/// A PostgreSQL console in Manual mode whose session fails `UPDATE missing` (as many times as
+/// asked) and answers `SELECT 2`.
+fn f29_console(cx: &mut TestAppContext, lang: &str, failures: usize) -> Console {
+    let mut queries: Vec<FakeQuery> = (0..failures).map(|_| failing_write()).collect();
+    queries.extend((0..4).map(|_| answering("SELECT 2")));
+    let fake = pg_plus((0..failures).map(|_| failing_exec()).collect()).queries(queries);
+    let c = console_in(
+        cx,
+        lang,
+        profile("orders-dev", DbmsKind::Postgres, EnvTag::Dev),
+        fake,
+        None,
+    );
+    enable_registry(c.vcx);
+    c.set_mode(TxMode::Manual);
+    c
+}
+
+impl Console {
+    /// Each Output line that says only a rollback is accepted, oldest first: its `seq` and
+    /// the failed transaction it was written in.
+    fn refusals(&self) -> Vec<(u64, Option<TxKey>)> {
+        self.vcx.cx.read(|cx| {
+            Consoles::get(cx, self.id)
+                .map(|s| {
+                    s.log
+                        .lines()
+                        .iter()
+                        .filter(|l| says_only_rollback(&l.msg))
+                        .map(|l| (l.seq, l.tx))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    fn serial(&self) -> u64 {
+        self.session.state().borrow().tx.serial
+    }
+
+    fn status(&self) -> TxStatus {
+        self.session.state().borrow().tx.status
+    }
+
+    /// Runs the failing write and waits for the user's transaction to fail (the badge too).
+    fn fail_the_transaction(&self) {
+        self.set_text(FAILING_WRITE);
+        self.run_at(0);
+        self.wait_failed();
+        self.wait_run_end();
+    }
+
+    fn wait_failed(&self) {
+        wait_until(self.vcx, "the user's transaction to fail", |vcx| {
+            let tx = self.session.state().borrow().tx.clone();
+            tx.owner == TxOwner::User
+                && tx.status == TxStatus::Failed
+                && vcx
+                    .cx
+                    .read(|cx| tx_badge::failed_key(self.id, cx))
+                    .is_some_and(|k| k.serial == tx.serial)
+        });
+    }
+
+    /// Runs `SELECT 2` in the failed transaction: it is not sent, and Output says only a
+    /// rollback is accepted now. Answers that line's `seq` and transaction.
+    fn refused_line(&self) -> (u64, TxKey) {
+        let before = self.refusals().len();
+        self.set_text("SELECT 2");
+        self.run_at(0);
+        wait_until(self.vcx, "the refusal in Output", |_| {
+            self.refusals().len() > before
+        });
+        self.wait_run_end();
+        assert!(!self.queries().iter().any(|q| q == "SELECT 2"), "not sent");
+        let (seq, tx) = *self.refusals().last().expect("the refusal");
+        (seq, tx.expect("the refusal names its failed transaction"))
+    }
+
+    fn rollbacks_sent(&self) -> usize {
+        self.statements()
+            .iter()
+            .filter(|s| s.starts_with("ROLLBACK"))
+            .count()
+    }
+
+    fn line_rollback(&self, tx: TxKey) -> LineRollback {
+        self.vcx
+            .cx
+            .read(|cx| tx_badge::line_rollback(self.id, tx, cx))
+    }
+
+    fn press_line(&self, tx: TxKey) -> Option<RollbackPress> {
+        self.vcx.cx.update(|cx| press_rollback(self.id, tx, cx))
+    }
+
+    fn show_output(&self) {
+        self.vcx.cx.update(|cx| {
+            let results = Consoles::get(cx, self.id)
+                .and_then(|s| s.results.clone())
+                .expect("the console's results");
+            results.update(cx, |r, cx| {
+                r.set_active(hacivat_app::results::ActiveResult::Output, cx)
+            });
+        });
+        redraw_full(self.vcx);
+    }
+
+    /// The text of the Roll back of line `seq`, as drawn (with the Output tab shown: the
+    /// fake's failing write leaves a result tab in front).
+    fn rollback_label(&self, seq: u64) -> Option<String> {
+        self.show_output();
+        text_of(self.vcx, &format!("button-label-log-rollback-{seq}"))
+    }
+
+    /// Runs `sql` on the session's plain path, as the user, and waits for its answer: whether
+    /// it succeeded.
+    fn exec(&self, sql: &str) -> bool {
+        let ticket = self.session.submit(Request::Exec {
+            sql: sql.to_string(),
+            opts: hacivat_driver::ExecOpts::default(),
+            origin: ExecOrigin::User,
+        });
+        futures::executor::block_on(ticket.reply)
+            .expect("the actor replies")
+            .is_ok()
+    }
+
+    /// Everything sent so far has reached the session (a sentinel internal read is answered
+    /// only after every request queued before it).
+    fn barrier(&self) {
+        self.vcx.run_until_parked();
+        let ticket = self.session.submit(Request::Exec {
+            sql: "SELECT 'barrier'".to_string(),
+            opts: hacivat_driver::ExecOpts::default(),
+            origin: ExecOrigin::Internal { idempotent: true },
+        });
+        let _ = futures::executor::block_on(ticket.reply);
+        self.vcx.run_until_parked();
+    }
+
+    fn toasts(&self) -> Vec<String> {
+        in_window(self.vcx, |window, _| window.refresh());
+        toast_texts(self.vcx)
+    }
+}
+
+fn rollback_selector(seq: u64) -> &'static str {
+    Box::leak(format!("button-log-rollback-{seq}").into_boxed_str())
+}
+
+/// The buttons declared in one fresh frame, as (name, disabled).
+fn declared_buttons(vcx: &VisualTestContext) -> Vec<(String, bool)> {
+    use hacivat_ui::popover::{a11y_record, a11y_take};
+    a11y_record();
+    vcx.cx.update(|cx| cx.refresh_windows());
+    vcx.run_until_parked();
+    a11y_take()
+        .into_iter()
+        .filter(|d| d.role == Some(gpui::Role::Button))
+        .map(|d| (d.name.to_string(), d.disabled))
+        .collect()
+}
+
+/// The strings of one language the F29 tests read.
+struct F29Words {
+    lang: &'static str,
+    roll_back: &'static str,
+    rolled_back: &'static str,
+    roll_back_name: &'static str,
+    rolled_back_name: &'static str,
+    already_ended: &'static str,
+}
+
+const EN: F29Words = F29Words {
+    lang: "en",
+    roll_back: "Roll back",
+    rolled_back: "Rolled back",
+    roll_back_name: "Roll back the failed transaction",
+    rolled_back_name: "The failed transaction was rolled back",
+    already_ended: "That transaction has already ended; nothing was rolled back.",
+};
+
+const TR: F29Words = F29Words {
+    lang: "tr",
+    roll_back: "Rollback et",
+    rolled_back: "Rollback edildi",
+    roll_back_name: "Başarısız transaction'ı rollback et",
+    rolled_back_name: "Başarısız transaction rollback edildi",
+    already_ended: "O transaction zaten sona ermiş; hiçbir şey rollback edilmedi.",
+};
+
+/// PO demo F29: in Manual mode a statement that fails inside the transaction fails it, and the
+/// next statements are not sent; the newest of their Output lines carries the badge's Roll back
+/// (the older one stays plain), named for what it rolls back. From the keyboard (a Tab stop,
+/// Enter, with an older line selected) it rolls the transaction back as the badge does (one
+/// `ROLLBACK`, Output says so, the badge goes, no go to source, the focus back on the log);
+/// the line's action is then a disabled "Rolled back". When a later transaction fails, the old
+/// line's action stays spent; the new refusal's own Roll back, clicked, ends the new one.
+fn rollback_from_output(cx: &mut TestAppContext, w: F29Words) {
+    let mut c = f29_console(cx, w.lang, 2);
+    c.fail_the_transaction();
+    let (older, tx) = c.refused_line();
+    let (first, same) = c.refused_line();
+    assert_eq!(tx, same, "one transaction");
+    // The log's own focus (a press on a line without a button).
+    c.show_output();
+    let log_focus = handle_of(c.vcx, "log-row-0");
+    assert_eq!(tx.serial, c.serial());
+    assert!(matches!(c.line_rollback(tx), LineRollback::Live(_)));
+    // Only the newest refusal of the transaction carries the action (M3).
+    assert_eq!(c.rollback_label(first).as_deref(), Some(w.roll_back));
+    assert_eq!(c.rollback_label(older), None, "the older line stays plain");
+    let buttons = declared_buttons(c.vcx);
+    assert!(
+        buttons.contains(&(w.roll_back_name.to_string(), false)),
+        "named for what it rolls back: {buttons:?}"
+    );
+    // M4: an older line is selected; Enter on the button presses it, never go to source.
+    let host = c
+        .vcx
+        .cx
+        .read(|cx| hacivat_app::results::view::hosts(cx).into_iter().next())
+        .expect("the results tile");
+    let list = c
+        .vcx
+        .cx
+        .read(|cx| host.read(cx).log_list(c.id))
+        .expect("the log list");
+    let older_ix = c.vcx.cx.read(|cx| {
+        list.read(cx)
+            .rows()
+            .lines()
+            .iter()
+            .position(|l| l.seq == older)
+            .expect("the older line is shown")
+    });
+    c.vcx
+        .cx
+        .update(|cx| list.update(cx, |l, cx| l.rows_mut(cx).select(older_ix)));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let results = c.vcx.cx.read(|cx| {
+        Consoles::get(cx, c.id)
+            .and_then(|s| s.results.clone())
+            .expect("the console's results")
+    });
+    c.vcx.cx.update(|cx| {
+        cx.subscribe(
+            &results,
+            move |_, e: &hacivat_app::results::ResultsEvent, _| sink.borrow_mut().push(e.clone()),
+        )
+        .detach();
+    });
+    // From the keyboard: a Tab stop; Enter presses it.
+    let sel = rollback_selector(first);
+    c.show_output();
+    let handle = handle_of(c.vcx, sel);
+    assert!(tab_order(c.vcx).contains(&handle), "a Tab stop");
+    in_window(c.vcx, |window, cx| window.focus(&handle, cx));
+    c.vcx.run_until_parked();
+    assert_eq!(c.rollbacks_sent(), 0);
+    c.press("enter");
+    wait_until(c.vcx, "the rollback", |_| c.status() == TxStatus::Idle);
+    c.wait_log("exec-tx-rolled-back");
+    assert_eq!(c.rollbacks_sent(), 1);
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, hacivat_app::results::ResultsEvent::GoToSource { .. })),
+        "{:?}",
+        events.borrow()
+    );
+    // M2: the focus is back on the log.
+    assert_focus_on(c.vcx, "the log", &log_focus);
+    wait_until(c.vcx, "the badge to go", |vcx| {
+        vcx.cx.read(|cx| tx_badge::user_tx(c.id, cx)).is_none()
+    });
+    // Spent: a disabled "Rolled back".
+    assert_eq!(c.line_rollback(tx), LineRollback::Ended);
+    assert_eq!(c.rollback_label(first).as_deref(), Some(w.rolled_back));
+    let buttons = declared_buttons(c.vcx);
+    assert!(
+        buttons.contains(&(w.rolled_back_name.to_string(), true)),
+        "{buttons:?}"
+    );
+    assert!(
+        !buttons.iter().any(|(name, _)| name == w.roll_back_name),
+        "no Roll back is left: {buttons:?}"
+    );
+
+    // A later transaction fails: the old line's action never ends it.
+    c.fail_the_transaction();
+    assert_eq!(c.line_rollback(tx), LineRollback::Ended);
+    assert_eq!(c.rollback_label(first).as_deref(), Some(w.rolled_back));
+    assert_eq!(c.press_line(tx), None, "a spent action takes no press");
+    click(c.vcx, sel);
+    c.barrier();
+    assert_eq!(c.rollbacks_sent(), 1, "the old line sent nothing");
+    assert_eq!(c.status(), TxStatus::Failed);
+    // The new refusal's own Roll back ends the new transaction.
+    let (second, tx2) = c.refused_line();
+    assert!(second > first && tx2.serial > tx.serial);
+    assert!(matches!(c.line_rollback(tx2), LineRollback::Live(_)));
+    assert_eq!(c.rollback_label(second).as_deref(), Some(w.roll_back));
+    click(c.vcx, rollback_selector(second));
+    wait_until(c.vcx, "the second rollback", |_| {
+        c.status() == TxStatus::Idle
+    });
+    assert_eq!(c.rollbacks_sent(), 2);
+    wait_until(c.vcx, "the badge to go again", |vcx| {
+        vcx.cx.read(|cx| tx_badge::user_tx(c.id, cx)).is_none()
+    });
+    assert_eq!(c.rollback_label(second).as_deref(), Some(w.rolled_back));
+    assert_eq!(c.rollback_label(first).as_deref(), Some(w.rolled_back));
+    c.end(cx);
+}
+
+#[gpui::test]
+fn the_refusal_in_output_rolls_back_its_own_transaction_only(cx: &mut TestAppContext) {
+    rollback_from_output(cx, EN);
+}
+
+#[gpui::test]
+fn the_refusal_in_output_rolls_back_its_own_transaction_only_tr(cx: &mut TestAppContext) {
+    rollback_from_output(cx, TR);
+}
+
+/// Fix round 1 (M1, I3): a toast's Roll back is its transaction's. The refused Commit's toast
+/// offers it; pressed after that transaction ended and another failed, it sends nothing and
+/// says that transaction has already ended; a fresh one ends the new transaction.
+/// The newest drawn toast action button (`button-toast-action-<id>-0`), if any.
+fn toast_action(vcx: &mut VisualTestContext) -> Option<&'static str> {
+    vcx.cx
+        .read(hacivat_ui::toast::ToastQueue::visible_ids)
+        .into_iter()
+        .rev()
+        .map(|id| &*Box::leak(format!("button-toast-action-{id}-0").into_boxed_str()))
+        .find(|sel| vcx.debug_bounds(sel).is_some())
+}
+
+fn stale_toast(cx: &mut TestAppContext, w: F29Words) {
+    let c = f29_console(cx, w.lang, 2);
+    c.fail_the_transaction();
+    // A Commit the failed transaction refuses: its toast offers Roll back.
+    c.vcx
+        .cx
+        .update(|cx| hacivat_app::exec_ui::tx::end_tx(c.id, true, cx).detach());
+    wait_until_mut(c.vcx, "the refused Commit's toast", |vcx| {
+        redraw_full(vcx);
+        toast_action(vcx).is_some()
+    });
+    let old = toast_action(c.vcx).expect("the toast's Roll back");
+    let label = old.replacen("button-", "button-label-", 1);
+    assert_eq!(text_of(c.vcx, &label).as_deref(), Some(w.roll_back));
+    // The transaction ends elsewhere (the badge), and another one fails.
+    assert!(c.vcx.cx.update(|cx| tx_badge::press(c.id, false, cx)));
+    wait_until(c.vcx, "the rollback", |_| c.status() == TxStatus::Idle);
+    assert_eq!(c.rollbacks_sent(), 1);
+    c.fail_the_transaction();
+    redraw_full(c.vcx);
+    click(c.vcx, old);
+    c.barrier();
+    assert_eq!(c.rollbacks_sent(), 1, "the stale toast sent nothing");
+    assert_eq!(c.status(), TxStatus::Failed);
+    wait_until(c.vcx, "the note", |_| {
+        c.toasts().iter().any(|t| t == w.already_ended)
+    });
+    // A fresh refused Commit: its toast ends the new transaction.
+    c.vcx
+        .cx
+        .update(|cx| hacivat_app::exec_ui::tx::end_tx(c.id, true, cx).detach());
+    wait_until_mut(c.vcx, "the fresh toast", |vcx| {
+        redraw_full(vcx);
+        toast_action(vcx).is_some_and(|sel| sel != old)
+    });
+    let fresh = toast_action(c.vcx).expect("the fresh toast's Roll back");
+    click(c.vcx, fresh);
+    wait_until(c.vcx, "the rollback", |_| c.status() == TxStatus::Idle);
+    assert_eq!(c.rollbacks_sent(), 2);
+    c.end(cx);
+}
+
+#[gpui::test]
+fn a_stale_toast_never_rolls_back_a_later_transaction(cx: &mut TestAppContext) {
+    stale_toast(cx, EN);
+}
+
+#[gpui::test]
+fn a_stale_toast_never_rolls_back_a_later_transaction_tr(cx: &mut TestAppContext) {
+    stale_toast(cx, TR);
+}
+
+/// Fix round 1 (I3): the session checks the transaction when it takes the rollback. A
+/// `RollbackFailed` that waited behind a plain `ROLLBACK` (which ended its transaction) is
+/// refused: one `ROLLBACK` is sent, and the UI says the transaction had already ended.
+#[gpui::test]
+fn a_queued_rollback_of_an_ended_transaction_is_refused_when_taken(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 1);
+    c.fail_the_transaction();
+    let key = c
+        .vcx
+        .cx
+        .read(|cx| hacivat_app::exec_ui::tx::failed_tx_key(c.id, cx))
+        .expect("the failed transaction");
+    // The plain ROLLBACK is queued first; the keyed one is taken after it ended the
+    // transaction.
+    let plain = c.session.submit(Request::Exec {
+        sql: "ROLLBACK".into(),
+        opts: hacivat_driver::ExecOpts::default(),
+        origin: ExecOrigin::User,
+    });
+    let keyed = c.session.submit(Request::Tx(TxCommand::RollbackFailed {
+        serial: key.serial,
+    }));
+    futures::executor::block_on(plain.reply)
+        .expect("the actor replies")
+        .expect("the ROLLBACK");
+    let refused = futures::executor::block_on(keyed.reply).expect("the actor replies");
+    assert_eq!(
+        refused.map(|_| ()).map_err(|e| e.kind),
+        Err(hacivat_session::session::ExecErrorKind::Tx(
+            hacivat_session::session::TxError::AlreadyEnded
+        ))
+    );
+    assert_eq!(c.rollbacks_sent(), 1);
+    c.end(cx);
+}
+
+/// Fix round 1 (I3): a Roll back waits while the session runs a request (here the user's own
+/// slow `ROLLBACK`): the line's action is disabled, and a press sends nothing and says so.
+#[gpui::test]
+fn the_refusals_roll_back_waits_while_the_session_is_busy(cx: &mut TestAppContext) {
+    let slow = FakeExec {
+        prefix: "ROLLBACK",
+        result: Ok(ExecSummary::default()),
+        delay: Duration::from_secs(600),
+        tx_after: Some(TxStatus::Idle),
+        panics: false,
+    };
+    let mut queries: Vec<FakeQuery> = vec![failing_write()];
+    queries.extend((0..2).map(|_| answering("SELECT 2")));
+    let c = console(
+        cx,
+        profile("orders-dev", DbmsKind::Postgres, EnvTag::Dev),
+        pg_plus(vec![slow]).queries(queries),
+    );
+    enable_registry(c.vcx);
+    c.set_mode(TxMode::Manual);
+    c.fail_the_transaction();
+    let (seq, tx) = c.refused_line();
+    let _running = c.session.submit(Request::Exec {
+        sql: "ROLLBACK".into(),
+        opts: hacivat_driver::ExecOpts::default(),
+        origin: ExecOrigin::User,
+    });
+    wait_until(c.vcx, "the session busy", |_| {
+        matches!(c.session.state().borrow().state, SessionState::Busy { .. })
+    });
+    wait_until(c.vcx, "the line to wait", |_| {
+        c.line_rollback(tx) == LineRollback::Waits
+    });
+    assert_eq!(c.press_line(tx), None, "a disabled action takes no press");
+    assert_eq!(
+        c.vcx
+            .cx
+            .update(|cx| hacivat_app::exec_ui::tx::roll_back_failed(c.id, tx, cx)),
+        RollbackPress::Waits
+    );
+    wait_until(c.vcx, "the note", |_| {
+        c.toasts().iter().any(|t| {
+            t == "Roll back waits until the session finishes what it is running. Try again then."
+        })
+    });
+    let buttons = declared_buttons(c.vcx);
+    c.show_output();
+    assert_eq!(c.rollback_label(seq).as_deref(), Some("Roll back"));
+    assert!(
+        buttons.contains(&("Roll back the failed transaction".to_string(), true)),
+        "{buttons:?}"
+    );
+    assert_eq!(c.rollbacks_sent(), 1, "only the user's own, still running");
+    c.end(cx);
+}
+
+/// Fix round 1 (I4): a `ROLLBACK TO SAVEPOINT` recovers the failed transaction: the same
+/// transaction is open, not failed, and its lines offer nothing (no button, no "Rolled back").
+#[gpui::test]
+fn a_recovered_transaction_leaves_its_lines_plain(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 1);
+    c.fail_the_transaction();
+    let (seq, tx) = c.refused_line();
+    assert_eq!(c.rollback_label(seq).as_deref(), Some("Roll back"));
+    assert!(c.exec("ROLLBACK TO SAVEPOINT s"), "the recovery");
+    wait_until(c.vcx, "the recovered transaction", |vcx| {
+        vcx.cx
+            .read(|cx| tx_badge::user_tx(c.id, cx))
+            .is_some_and(|u| !u.failed)
+    });
+    assert_eq!(c.serial(), tx.serial, "the same transaction");
+    assert_eq!(c.line_rollback(tx), LineRollback::Hidden);
+    assert_eq!(c.rollback_label(seq), None);
+    assert_eq!(c.press_line(tx), None);
+    // Fix round 2 (R1): it then commits. It ended, but it was not rolled back: the line never
+    // says "Rolled back".
+    assert!(c.exec("COMMIT"), "the commit");
+    wait_until(c.vcx, "the badge to go", |vcx| {
+        vcx.cx.read(|cx| tx_badge::user_tx(c.id, cx)).is_none()
+    });
+    assert!(c.serial() > tx.serial);
+    assert_eq!(c.line_rollback(tx), LineRollback::Hidden);
+    assert_eq!(c.rollback_label(seq), None);
+    let buttons = declared_buttons(c.vcx);
+    assert!(
+        !buttons.iter().any(|(name, _)| name.contains("rolled back")),
+        "{buttons:?}"
+    );
+    assert_eq!(c.rollbacks_sent(), 1, "only the savepoint's");
+    c.end(cx);
+}
+
+/// Fix round 1 (I2): the mirror may see the user's failed transaction A replaced by a failed
+/// transaction B at once (the end and the new failure coalesced): A's line is spent, B is live.
+#[gpui::test]
+fn a_failed_transaction_replaced_unseen_by_another_spends_the_old_line(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 2);
+    c.fail_the_transaction();
+    let (seq, tx) = c.refused_line();
+    // ROLLBACK, BEGIN and the failure, without the UI running in between.
+    assert!(c.exec("ROLLBACK"), "the ROLLBACK");
+    assert!(c.exec("BEGIN"), "the BEGIN");
+    let _ = c.exec(FAILING_WRITE);
+    c.wait_failed();
+    assert!(c.serial() > tx.serial);
+    assert_eq!(c.line_rollback(tx), LineRollback::Ended);
+    assert_eq!(c.rollback_label(seq).as_deref(), Some("Rolled back"));
+    assert_eq!(c.press_line(tx), None);
+    c.barrier();
+    assert_eq!(c.rollbacks_sent(), 1);
+    assert_eq!(c.status(), TxStatus::Failed);
+    c.end(cx);
+}
+
+/// Fix round 1: two consoles share one session. A refusal in the first console's Output is
+/// the shared transaction's: the second console's badge rolls it back, and the first's line is
+/// spent; when the shared session's next transaction fails, the old line stays spent.
+#[gpui::test]
+fn a_shared_sessions_line_follows_the_shared_transaction(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 2);
+    let other = register_test_console(c.vcx, c.profile, c.session.clone());
+    wait_until(c.vcx, "the other console's mirror", |vcx| {
+        vcx.cx.read(|cx| tx_badge::view(other, cx).is_some())
+    });
+    c.fail_the_transaction();
+    let (_, tx) = c.refused_line();
+    assert!(matches!(c.line_rollback(tx), LineRollback::Live(_)));
+    assert_eq!(
+        c.vcx.cx.read(|cx| tx_badge::failed_key(other, cx)),
+        Some(tx),
+        "the same transaction in both"
+    );
+    assert!(c.vcx.cx.update(|cx| tx_badge::press(other, false, cx)));
+    wait_until(c.vcx, "the rollback", |_| c.status() == TxStatus::Idle);
+    wait_until(c.vcx, "the first console's line to be spent", |_| {
+        c.line_rollback(tx) == LineRollback::Ended
+    });
+    assert!(c.exec("BEGIN"));
+    let _ = c.exec(FAILING_WRITE);
+    c.wait_failed();
+    assert_eq!(c.line_rollback(tx), LineRollback::Ended);
+    // (The second console is in front: the first one's Output is not drawn.)
+    assert_eq!(c.press_line(tx), None);
+    c.barrier();
+    assert_eq!(c.rollbacks_sent(), 1);
+    c.end(cx);
 }

@@ -32,13 +32,29 @@
 //!   `1792 · 25006` (ledger 340), as the server's own client does.
 //! - **Line selection** (element-level keys while the log has the focus): ↑/↓ move the selected
 //!   line, Enter goes to its statement (`ResultsEvent::GoToSource`); a click selects a line.
+//!
+//! ## m4b-demofix-10 (PO demo F29; fix round 1)
+//! - **Roll back where the refusal is told.** A line that says only a rollback is accepted now
+//!   (Hacivat's `exec-error-tx-failed`, or the server's SQLSTATE 25P02), written in the user's
+//!   failed transaction (`LogLine::tx`, stamped by the session with that transaction's
+//!   serial), carries a compact Roll back at the end of its detail row: the badge's command
+//!   for a failed transaction (`exec_ui::tx::roll_back_failed`), a Tab stop whose accessible
+//!   name says what it rolls back. Only the newest such line of a transaction carries it (M3);
+//!   the older ones stay plain. A press hands the focus back to the log (M2).
+//! - **Its state** (`tx_badge::line_rollback`): live while its transaction is the console's
+//!   failed one; disabled while a Roll back waits; a disabled "Rolled back" once that
+//!   transaction is known to have ended (a later serial); nothing while the same transaction
+//!   is open but no longer failed (a `ROLLBACK TO SAVEPOINT` recovered it). A line of
+//!   Hacivat's own transaction is never stamped, so it carries none.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use hacivat_exec::{LogArg, LogLine, LogMsg, SessionLog, Severity, duration_message, span_message};
-use hacivat_l10n::ArgValue;
+use hacivat_l10n::{ArgValue, NoArgs, ids};
+use hacivat_session::session::TxKey;
+use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::text::{Label, TextSource};
 // ## m3a-t30 fix round 1 (I3): controls in server text (a line break, a bidi override) are
@@ -52,7 +68,8 @@ use hacivat_ui_grid::VirtualList;
 use hacivat_ui_grid::element::truncate::display_text;
 
 use crate::console::ConsoleId;
-use crate::l10n_global::{L10nGlobal, tr_id};
+use crate::console::tx_badge::{LineRollback, line_rollback};
+use crate::l10n_global::{L10nGlobal, tr, tr_id};
 use crate::results::tabs::ConsoleResults;
 use crate::results::view::ResultsEvent;
 
@@ -187,6 +204,18 @@ pub fn code_chip(msg: &LogMsg) -> Option<String> {
     }
 }
 
+// ## m4b-demofix-10 (PO demo F29)
+/// Whether `msg` says the transaction failed and only a rollback is accepted now: Hacivat's
+/// refusal to send (`exec-error-tx-failed`), or the server's own (SQLSTATE 25P02).
+pub fn says_only_rollback(msg: &LogMsg) -> bool {
+    match msg {
+        LogMsg::Error { view, .. } | LogMsg::NotStarted(view) => {
+            view.title_id == "exec-error-tx-failed" || view.code.as_deref() == Some("25P02")
+        }
+        _ => false,
+    }
+}
+
 /// One row of the list: a line, its server text (or failure kind), its hint. Lines are
 /// numbered from the first the rows ever took, so dropping old ones moves no index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +260,10 @@ pub struct LogRows {
     /// took them ([`take_shift`](Self::take_shift)): a full ring drops its oldest rows, so a
     /// view the user scrolled up keeps its rows instead of drifting.
     shift: i64,
+    // ## m4b-demofix-10 fix round 1 (M3)
+    /// The newest line (its number) that says only a rollback is accepted, per transaction:
+    /// the one line of each that carries the Roll back.
+    newest_refusal: HashMap<TxKey, u64>,
 }
 
 impl std::fmt::Debug for LogRows {
@@ -260,6 +293,7 @@ impl LogRows {
             focus: None,
             missed: None,
             shift: 0,
+            newest_refusal: HashMap::new(),
         }
     }
 
@@ -308,6 +342,7 @@ impl LogRows {
         self.missed = None;
         // demofix-1 (F8): nothing is left to keep in view.
         self.shift = 0;
+        self.newest_refusal.clear();
     }
 
     /// Takes the log's new lines (`SessionLog::lines_since(next_seq)`): `gap` when the ring
@@ -338,6 +373,7 @@ impl LogRows {
                     source: None,
                     unit: None,
                     tag: None,
+                    tx: None,
                 });
             }
         }
@@ -387,6 +423,10 @@ impl LogRows {
                 }
                 _ => {}
             }
+            // m4b-demofix-10 fix round 1 (M3)
+            if let Some(tx) = line.tx.filter(|_| says_only_rollback(&line.msg)) {
+                self.newest_refusal.insert(tx, n);
+            }
             self.lines.push_back(line);
             // As many as the ring keeps.
             if self.lines.len() > SessionLog::CAPACITY {
@@ -400,6 +440,8 @@ impl LogRows {
                 if self.selected.is_some_and(|s| s < self.first) {
                     self.selected = None;
                 }
+                let first = self.first;
+                self.newest_refusal.retain(|_, n| *n >= first);
             }
         }
     }
@@ -635,10 +677,25 @@ impl LogRows {
                 ink,
             ),
         };
+        let text = div().min_w(px(0.0)).child(label.truncate(true).id(id));
+        // ## m4b-demofix-10 (PO demo F29; fix round 1, M3): the Roll back after the words of
+        // the newest line of its transaction that says only a rollback is accepted.
+        let button = line
+            .tx
+            .filter(|tx| says_only_rollback(&line.msg) && self.newest_refusal.get(tx) == Some(&n))
+            .and_then(|tx| rollback_button(self.console, tx, line.seq, self.focus.clone(), cx));
+        let Some(button) = button else {
+            return Some(text.into_any_element());
+        };
         Some(
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
                 .min_w(px(0.0))
-                .child(label.truncate(true).id(id))
+                .child(text.flex_shrink(1.0))
+                .child(button)
                 .into_any_element(),
         )
     }
@@ -661,6 +718,68 @@ impl LogRows {
             .id(ElementId::Name(format!("log-hint-{ix}").into()))
             .into_any_element(),
         )
+    }
+}
+
+// ## m4b-demofix-10 (PO demo F29; fix round 1, I4, M2, M3)
+/// The Roll back of the line numbered `seq` on console `console`, written in the user's failed
+/// transaction `tx`: the badge's label while that transaction is the console's failed one
+/// (disabled while a Roll back waits), a disabled "Rolled back" once it is known to have ended,
+/// none otherwise. Its accessible name says what it rolls back. A press rolls back `tx` only
+/// and hands the focus back to the log (`focus`). Compact, so it fits the 21 px row.
+fn rollback_button(
+    console: ConsoleId,
+    tx: TxKey,
+    seq: u64,
+    focus: Option<FocusHandle>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let state = line_rollback(console, tx, cx);
+    let (label, name, icon) = match state {
+        LineRollback::Hidden => return None,
+        LineRollback::Ended => (
+            tr(cx, ids::hv::OUTPUT_TX_ROLLED_BACK, NoArgs),
+            tr(cx, ids::hv::OUTPUT_TX_ROLLED_BACK_NAME, NoArgs),
+            IconName::Check,
+        ),
+        LineRollback::Live(_) | LineRollback::Waits => (
+            tr(cx, ids::hv::TX_BADGE_ROLLBACK, NoArgs),
+            tr(cx, ids::hv::OUTPUT_TX_ROLLBACK_NAME, NoArgs),
+            IconName::Undo2,
+        ),
+    };
+    let button = Button::new(ElementId::Name(format!("log-rollback-{seq}").into()), label)
+        .kind(ButtonKind::Default)
+        .icon(icon)
+        .compact(true)
+        .a11y_name(name)
+        .disabled(!matches!(state, LineRollback::Live(_)));
+    let button = match state {
+        LineRollback::Live(key) => button.on_click(move |_, window, cx| {
+            // The press is the button's, not the row's (no selection, no go to source).
+            cx.stop_propagation();
+            crate::exec_ui::tx::roll_back_failed(console, key, cx);
+            // M2: the button goes with the transaction; the focus stays in the log.
+            if let Some(focus) = &focus {
+                window.focus(focus, cx);
+            }
+        }),
+        _ => button,
+    };
+    Some(div().flex_none().child(button).into_any_element())
+}
+
+/// Presses the Roll back of a line written in transaction `tx` on console `console`, as a
+/// click on it would (tests): `None` when the line offers no live Roll back (a disabled or
+/// absent button takes no press).
+pub fn press_rollback(
+    console: ConsoleId,
+    tx: TxKey,
+    cx: &mut App,
+) -> Option<crate::exec_ui::tx::RollbackPress> {
+    match line_rollback(console, tx, cx) {
+        LineRollback::Live(key) => Some(crate::exec_ui::tx::roll_back_failed(console, key, cx)),
+        LineRollback::Waits | LineRollback::Ended | LineRollback::Hidden => None,
     }
 }
 

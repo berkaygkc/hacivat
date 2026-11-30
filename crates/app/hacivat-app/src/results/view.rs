@@ -883,6 +883,9 @@ impl ResultsHost {
                 primary = log_focus.clone();
                 let keys = list.downgrade();
                 let emit = results.downgrade();
+                // ## m4b-demofix-10 (PO demo F29): the log's keys are its own, never those of a
+                // control in a row (Enter on a line's Roll back presses it, not go to source).
+                let keys_focus = log_focus.clone();
                 let shown = list.clone();
                 let cleared = list.clone();
                 let ends = list.clone();
@@ -910,7 +913,9 @@ impl ResultsHost {
                             // ## m3b-t25-results: element-level keys (no keymap rows).
                             .track_focus(&log_focus)
                             .on_key_down(move |event, window, cx| {
-                                on_log_key(&keys, &emit, event, window, cx);
+                                if keys_focus.is_focused(window) {
+                                    on_log_key(&keys, &emit, event, window, cx);
+                                }
                             })
                             .declare(
                                 Role::List,

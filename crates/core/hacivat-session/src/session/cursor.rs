@@ -1191,10 +1191,8 @@ impl Core {
     fn forget_own_tx(&mut self, own: bool) {
         if own {
             self.holder = TxOwner::User;
-            self.tx.status = TxStatus::Idle;
-            self.tx.since = None;
-            self.tx.statements = 0;
-            self.tx.owner = TxOwner::None;
+            // ## m4b-demofix-10 fix round 1 (I1): a forgotten transaction is an ended one.
+            self.tx.forget();
         }
     }
 

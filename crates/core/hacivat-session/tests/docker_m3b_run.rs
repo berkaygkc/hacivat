@@ -138,3 +138,70 @@ async fn pg_mysql_sqlite_binds_and_multi_results_on_the_matrix() {
 fn snap_cursor(on: &OnManager) -> Option<hacivat_session::session::CursorBadge> {
     on.s.state().borrow().cursor
 }
+
+// ## m4b-demofix-10 fix round 1 (M5)
+/// PostgreSQL: a transaction's serial on a real server. `ROLLBACK TO SAVEPOINT` recovers the
+/// failed transaction (the same serial, open again), `ROLLBACK AND CHAIN` leaves one open
+/// under a new serial, and a keyed rollback (`TxCommand::RollbackFailed`) ends only the failed
+/// transaction it names: a recovered or an earlier one is refused (`AlreadyEnded`) and the
+/// server's transaction is left as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "docker"]
+async fn pg_transaction_serials_on_the_server() {
+    use hacivat_driver::TxStatus;
+    use hacivat_session::session::{ExecErrorKind, Request, TxCommand, TxError};
+
+    if !docker_enabled() {
+        return;
+    }
+    let Some(t) = require_target("pg17") else {
+        return;
+    };
+    let on = session_on(&t, Path::Direct).await;
+    let s = &on.s;
+    let tx = || s.state().borrow().tx.clone();
+    let exec = |sql: &'static str| common::conformance::run(s, sql);
+    let keyed = |serial| ask(s, Request::Tx(TxCommand::RollbackFailed { serial }));
+    let already = Err(ExecErrorKind::Tx(TxError::AlreadyEnded));
+
+    exec("BEGIN").await.expect("BEGIN");
+    exec("SAVEPOINT hv_f29").await.expect("SAVEPOINT");
+    let a = tx().serial;
+    let _ = exec("SELECT 1/0").await;
+    assert_eq!((tx().status, tx().serial), (TxStatus::Failed, a));
+    exec("ROLLBACK TO SAVEPOINT hv_f29")
+        .await
+        .expect("ROLLBACK TO");
+    assert_eq!((tx().status, tx().serial), (TxStatus::InTx, a), "recovered");
+    assert_eq!(keyed(a).await.map(|_| ()).map_err(|e| e.kind), already);
+    assert_eq!(
+        tx().status,
+        TxStatus::InTx,
+        "the server's transaction is kept"
+    );
+
+    let _ = exec("SELECT 1/0").await;
+    assert_eq!(tx().status, TxStatus::Failed);
+    exec("ROLLBACK AND CHAIN")
+        .await
+        .expect("ROLLBACK AND CHAIN");
+    let b = tx().serial;
+    assert_eq!(
+        tx().status,
+        TxStatus::InTx,
+        "the server opened the next one"
+    );
+    assert!(b > a, "a chain is a new transaction");
+    let _ = exec("SELECT 1/0").await;
+    assert_eq!((tx().status, tx().serial), (TxStatus::Failed, b));
+    assert_eq!(keyed(a).await.map(|_| ()).map_err(|e| e.kind), already);
+    assert_eq!(
+        tx().status,
+        TxStatus::Failed,
+        "a later transaction is left alone"
+    );
+    keyed(b).await.expect("its own transaction");
+    assert_eq!(tx().status, TxStatus::Idle);
+    assert!(tx().serial > b);
+    on.shutdown().await;
+}

@@ -102,6 +102,7 @@ fn run_status(started: Option<Instant>, ended: bool) -> RunStatus {
         ordinal: 0,
     };
     RunStatus {
+        failed_tx: None,
         run: Some(RunId(9)),
         started,
         units: Arc::from(vec![UnitStatusEntry {

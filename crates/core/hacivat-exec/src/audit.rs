@@ -212,6 +212,7 @@ impl HistorySink {
                 outcome,
                 exec_ms,
                 fetch_ms,
+                ..
             } => self.record(*unit, outcome, exec_ms.saturating_add(*fetch_ms)),
             _ => None,
         }
@@ -448,6 +449,7 @@ mod tests {
                 outcome: UnitEnd::Cancelled,
                 exec_ms: 0,
                 fetch_ms: 0,
+                failed_tx: None,
             })
             .expect("a record");
         assert_eq!(record.ts_start_ms, 1_000_000);
@@ -470,6 +472,7 @@ mod tests {
                 outcome: UnitEnd::Cancelled,
                 exec_ms: 0,
                 fetch_ms: 0,
+                failed_tx: None,
             })
             .expect("a record");
         assert!(masked.redacted);
@@ -480,6 +483,7 @@ mod tests {
                 outcome: UnitEnd::Skipped,
                 exec_ms: 0,
                 fetch_ms: 0,
+                failed_tx: None,
             })
             .is_none()
         );
@@ -625,6 +629,7 @@ mod refresh_sink_tests {
             outcome,
             exec_ms: 0,
             fetch_ms: 0,
+            failed_tx: None,
         }
     }
 

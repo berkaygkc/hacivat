@@ -1170,6 +1170,7 @@ fn waiting(q: &CommitQuestion) -> RunEvent {
 /// Run `run`'s status with its unit 0 at `status`.
 fn status_of(run: u64, status: UnitStatus) -> RunStatus {
     RunStatus {
+        failed_tx: None,
         run: Some(RunId(run)),
         started: None,
         units: Arc::from(vec![UnitStatusEntry {

@@ -1857,3 +1857,7 @@ exec-script-quiet = { $n ->
            *[other] { $rows } rows
         } affected, not listed one by one.
     }
+
+## m4b-demofix-10
+# A Roll back raised for a failed transaction (an Output line's, a toast's, the badge's) reached the session after that transaction had already ended or recovered (PO demo F29): nothing was sent, and a later transaction was left alone.
+exec-error-tx-already-ended = Not rolled back: that transaction has already ended.

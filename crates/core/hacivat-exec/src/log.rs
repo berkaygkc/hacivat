@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hacivat_results::CloseReason;
-use hacivat_session::session::{DenyLayer, RunSummary, UnitId};
+use hacivat_session::session::{DenyLayer, RunSummary, TxKey, UnitId};
 // ## m3b-t01c-core-seams
 use hacivat_driver::NoticeSeverity;
 use tokio::sync::watch;
@@ -612,6 +612,11 @@ pub struct LogLine {
     /// The server's command tag of the statement the line reports (PostgreSQL's
     /// `INSERT 0 3`), verbatim, when it sent one.
     pub tag: Option<Arc<str>>,
+    // ## m4b-demofix-10 fix round 1 (I2)
+    /// The user's failed transaction the line was written in (a unit that failed, or was not
+    /// sent, while it takes only a rollback): the Roll back a line offers is that
+    /// transaction's alone.
+    pub tx: Option<TxKey>,
 }
 
 #[derive(Debug, Default)]
@@ -679,6 +684,28 @@ impl SessionLog {
             source,
             unit,
             tag,
+            tx: None,
+        });
+    }
+
+    // ## m4b-demofix-10 fix round 1 (I2)
+    /// [`append`](Self::append) of a line written in the user's failed transaction `tx`.
+    pub fn append_in_tx(
+        &self,
+        msg: LogMsg,
+        source: Option<Range<usize>>,
+        unit: Option<UnitId>,
+        tx: Option<TxKey>,
+    ) {
+        self.push_with(|seq| LogLine {
+            seq,
+            at: SystemTime::now(),
+            severity: msg.severity(),
+            msg,
+            source,
+            unit,
+            tag: None,
+            tx,
         });
     }
 
@@ -721,6 +748,7 @@ impl SessionLog {
                 source: None,
                 unit: None,
                 tag: None,
+                tx: None,
             });
         }
         out.extend(ring.lines.iter().cloned());
@@ -753,6 +781,13 @@ impl SessionLog {
     /// Bumped on every push and clear.
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    // ## m4b-demofix-10 (PO demo F29)
+    /// The `seq` the next line will take: every line appended from now on is numbered at least
+    /// this (a clear never lowers it). Reads no line and marks none read.
+    pub fn next_seq(&self) -> u64 {
+        self.lock().next_seq
     }
 
     /// Empties the log (the toolbar's Clear) and bumps `changes`.
@@ -880,5 +915,22 @@ mod tests {
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
         assert_eq!(civil_from_days(11_017), (2000, 3, 1));
         assert_eq!(civil_from_days(20_772), (2026, 11, 15));
+    }
+
+    // ## m4b-demofix-10 (PO demo F29)
+    /// `next_seq` is the next line's number, a clear never lowers it, and it marks nothing read.
+    #[test]
+    fn next_seq_is_the_next_lines_number_and_reads_nothing() {
+        let log = SessionLog::new();
+        assert_eq!(log.next_seq(), 0);
+        log.append(LogMsg::TxRolledBack, None, None);
+        log.append(LogMsg::TxCommitted, None, None);
+        assert_eq!(log.next_seq(), 2);
+        assert_eq!(log.lock().read_upto, None, "nothing was read");
+        log.clear();
+        assert_eq!(log.next_seq(), 2);
+        log.append(LogMsg::TxRolledBack, None, None);
+        assert_eq!(log.lines().first().map(|l| l.seq), Some(2));
+        assert_eq!(log.next_seq(), 3);
     }
 }

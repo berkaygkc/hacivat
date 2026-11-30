@@ -138,7 +138,7 @@ pub(crate) fn follow_status(
         // Fix round 1 (Minor 11): the status went away without a summary (the service dropped
         // the run): the run is over all the same, so Run is free again.
         if !t.ended {
-            cx.update(|cx| run_ended(t.console, run, false, cx));
+            cx.update(|cx| run_ended(t.console, run, false, None, cx));
         }
     })
 }
@@ -306,13 +306,21 @@ fn apply(t: &mut Tracker, st: &RunStatus, cx: &mut App) {
     }
     if st.summary.is_some() && !t.ended {
         t.ended = true;
-        run_ended(t.console, st.run, cancel_asked, cx);
+        run_ended(t.console, st.run, cancel_asked, st.failed_tx, cx);
     }
 }
 
 /// The run's summary arrived: Run is free again; the SQL context is probed when the run may
 /// have changed it; a cancel that failed the user's transaction says so (R-M3-16 amended).
-fn run_ended(console: ConsoleId, run: Option<RunId>, cancel_asked: bool, cx: &mut App) {
+/// `failed_tx`: the user's failed transaction the run's last unit left, by the run's own
+/// account (m4b-demofix-10 fix round 2, m5).
+fn run_ended(
+    console: ConsoleId,
+    run: Option<RunId>,
+    cancel_asked: bool,
+    failed_tx: Option<hacivat_session::session::TxKey>,
+    cx: &mut App,
+) {
     let active = update_console_exec(cx, console, |e| {
         e.run.as_mut().filter(|r| Some(r.run) == run).map(|r| {
             r.ended = true;
@@ -329,6 +337,8 @@ fn run_ended(console: ConsoleId, run: Option<RunId>, cancel_asked: bool, cx: &mu
     // leaves it (after a terminate still in flight, up to `CANCEL_WAIT`). So the transaction is
     // read once the session has left request `seq`; a session that goes away says nothing.
     let mut state = session.state();
+    // ## m4b-demofix-10 (PO demo F29): the toast's Roll back is this session's.
+    let session_id = session.id();
     cx.spawn(async move |cx| {
         let left = state
             .wait_for(|s| {
@@ -353,7 +363,15 @@ fn run_ended(console: ConsoleId, run: Option<RunId>, cancel_asked: bool, cx: &mu
                         vec![("name", ArgValue::Text(name.clone()))],
                     )
                 });
-                ToastQueue::push(cx, Toast::new(ToastKind::Error, text));
+                let mut toast = Toast::new(ToastKind::Error, text);
+                // ## m4b-demofix-10 (PO demo F29): "only a rollback can end it now", so the
+                // toast offers it, for this transaction only.
+                // Fix round 2 (m5): bound to the run's own failed transaction, offered only
+                // while the session still holds that one.
+                if let Some(key) = failed_tx.filter(|k| tx.failed_user_tx(session_id) == Some(*k)) {
+                    toast.actions = vec![crate::exec_ui::tx::roll_back_toast_action(console, key)];
+                }
+                ToastQueue::push(cx, toast);
             });
         }
     })

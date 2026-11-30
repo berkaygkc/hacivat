@@ -102,6 +102,10 @@ pub struct RunStatus {
     pub units: Arc<[UnitStatusEntry]>,
     /// Set once the run ended (or never started); later changes are the cursor's.
     pub summary: Option<RunSummary>,
+    // ## m4b-demofix-10 fix round 2 (m5)
+    /// The user's failed transaction the run's last ended unit left (`RunEvent::UnitEnded`'s
+    /// own, never a later snapshot): what a toast about it binds its Roll back to.
+    pub failed_tx: Option<hacivat_session::session::TxKey>,
 }
 
 /// The title of an error of `kind` (an `exec-*` Fluent ID), for the gutter tooltip and the log
@@ -138,6 +142,8 @@ pub fn error_title_id(kind: &ExecErrorKind) -> &'static str {
         ExecErrorKind::Tx(TxError::TableLocksHeld) => "exec-error-tx-table-locks",
         // ## m3b-t19-confirm-tx (named exception, fix round 2, R1-m3)
         ExecErrorKind::Tx(TxError::ExplainNotRolledBack) => "exec-explain-not-rolled-back",
+        // ## m4b-demofix-10 fix round 1 (I3)
+        ExecErrorKind::Tx(TxError::AlreadyEnded) => "exec-error-tx-already-ended",
         ExecErrorKind::SafetyDenied(_) => "exec-deny-classifier",
         ExecErrorKind::QueueFull => "exec-error-queue-full",
         // ## m3b-t24-exec-ui (fix round 2)
