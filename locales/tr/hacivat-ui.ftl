@@ -5307,6 +5307,18 @@ hv-pane-split-no-room = Yeni bölme için yer yok: her bölme en az 120 px kalı
 # Review: PO
 hv-pane-focus-moved = Odaktaki bölme artık pencereye sığmıyor: odak görünen bir bölmeye geçti.
 
+## m4b-tabdrag-1
+# Review: PO
+hv-cmd-workspace-move-tab-left = Sekmeyi sola taşı
+# Review: PO
+hv-cmd-workspace-move-tab-right = Sekmeyi sağa taşı
+# Review: PO
+hv-cmd-workspace-move-tab-to-next-pane = Sekmeyi sonraki bölmeye taşı
+# Review: PO
+hv-cmd-workspace-move-tab-to-split-right = Sekmeyi sağda yeni bölmeye taşı
+# Review: PO
+hv-cmd-workspace-move-tab-to-split-down = Sekmeyi aşağıda yeni bölmeye taşı
+
 ## demofix-1
 # Review: PO
 hv-status-version-copy-tip = Sürümün tamamını kopyalamak için tıklayın.

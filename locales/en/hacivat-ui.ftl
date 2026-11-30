@@ -5395,6 +5395,16 @@ hv-pane-split-no-room = No room for another pane: each keeps 120 px.
 # and the focus moved to the nearest pane in view.
 hv-pane-focus-moved = The focused pane no longer fits the window: the focus moved to a pane in view.
 
+## m4b-tabdrag-1
+# The palette's and the Window menu's ways to do what dragging a tab does: move the focused
+# pane's active tab one place left or right in its strip; into the next pane (appended); or into
+# a new split right of or below the focused pane (only while that pane has another tab).
+hv-cmd-workspace-move-tab-left = Move tab left
+hv-cmd-workspace-move-tab-right = Move tab right
+hv-cmd-workspace-move-tab-to-next-pane = Move tab to next pane
+hv-cmd-workspace-move-tab-to-split-right = Move tab to new split right
+hv-cmd-workspace-move-tab-to-split-down = Move tab to new split down
+
 ## demofix-1
 # The status bar's server version segment: its tooltip's second line (PO demo F9, review m7).
 hv-status-version-copy-tip = Click to copy the whole version.

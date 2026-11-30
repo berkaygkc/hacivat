@@ -23,6 +23,8 @@ use hacivat_ui::panes::{
 };
 // ## m4b-demofix-5 (F21, F22, R-DF-4)
 use hacivat_ui::panes::{PANE_SEAM_PX, can_split};
+// ## m4b-tabdrag-1
+use hacivat_ui::panes::{DropEdge, StripGeometry, StripProbe};
 use hacivat_ui::segmented::{SegmentContent, SegmentItem, Segmented};
 use hacivat_ui::statusbar::{StatusBar, status_label};
 use hacivat_ui::text::{Label, TextSource};
@@ -53,6 +55,8 @@ use crate::shell::keymap_state::shortcut_label;
 use crate::shell::layers::{DIALOG_CONTEXT, Layer, Layers, MENU_CONTEXT};
 use crate::shell::persist::LatestWriter;
 use crate::shell::tab_content::{DdlObjectId, TabContentRegistry, TabKind};
+// ## m4b-tabdrag-1
+use crate::shell::tab_drag::{self, DropTarget, TabDrag};
 use crate::shell::tabs::{CONSOLE_CONTEXT, context_of, title_of};
 use crate::shell::tiles::TileBounds;
 use crate::shell::tiles::{self, Seam, TileLayout};
@@ -206,6 +210,10 @@ pub struct Workspace {
     // ## m4b-demofix-5 pre-merge (M-1): where the drag's press was, until the pointer moves
     // [`DRAG_DEAD_ZONE_PX`] from it (a shaky click moves nothing).
     drag_press: Option<Point<Pixels>>,
+    // ## m4b-tabdrag-1: each pane's strip geometry as the last frame laid it out (a tab drag's
+    // hit test), and the preview a tab drag just left, fading out.
+    strips: HashMap<PaneId, StripProbe>,
+    drop_fade: Option<(DropTarget, u64)>,
     state_path: Option<PathBuf>,
     /// Writes `workspace.json`; a pending state is flushed on quit and when the view goes.
     saver: LatestWriter<(PathBuf, serde_json::Value)>,
@@ -303,6 +311,9 @@ impl Workspace {
             predicted: None,
             // ## m4b-demofix-5 pre-merge (M-1)
             drag_press: None,
+            // ## m4b-tabdrag-1
+            strips: HashMap::new(),
+            drop_fade: None,
             state_path,
             saver: LatestWriter::new(write_state),
             save_task: None,
@@ -840,7 +851,224 @@ impl Workspace {
     fn end_drags(&mut self, cx: &mut Context<Self>) {
         // ## m4b-demofix-5 pre-merge (M-1)
         self.drag_press = None;
+        // ## m4b-tabdrag-1: a tab drag ended this way is cancelled (its tab stays put); its
+        // preview goes at once.
+        self.drop_fade = None;
         if self.drag.take().is_some() {
+            self.layout_changed(cx);
+        }
+    }
+
+    // ## m4b-tabdrag-1 (R-TD-1..R-TD-7)
+
+    /// The button was released: a tab drag drops its tab on its target (none, or a refused
+    /// edge: it stays put); every drag ends.
+    fn release_drags(&mut self, cx: &mut Context<Self>) {
+        let drop = self
+            .live_tab_drag()
+            .and_then(|drag| Some((drag.tab, drag.target?)));
+        if let Some((tab, target)) = drop {
+            self.drop_tab(tab, target, cx);
+        }
+        self.end_drags(cx);
+    }
+
+    /// Drops `tab` on `target`: it lands there active and its pane gets the focus; a pane it
+    /// leaves empty closes. The tab keeps its view, so its editor, history, session,
+    /// transaction and results move with it (R-TD-8).
+    fn drop_tab(&mut self, tab: TabId, target: DropTarget, cx: &mut Context<Self>) {
+        let moved = match target {
+            DropTarget::Strip { pane, index } => self.panes.move_tab(tab, pane, index),
+            DropTarget::Center { pane } => self.panes.move_tab(tab, pane, usize::MAX),
+            DropTarget::Edge {
+                pane,
+                edge,
+                allowed: true,
+            } => self.panes.split_with_tab(tab, pane, edge).is_some(),
+            DropTarget::Edge { allowed: false, .. } => false,
+        };
+        if moved {
+            self.layout_changed(cx);
+        }
+    }
+
+    /// A left press on `tab` in `pane`'s strip at `at`: a drag starts once the pointer leaves
+    /// the dead zone (a click without moving still just activates the tab).
+    fn press_tab(&mut self, pane: PaneId, tab: TabId, at: Point<Pixels>) {
+        let Some(index) = self
+            .panes
+            .panes
+            .get(&pane)
+            .and_then(|p| p.tabs.iter().position(|t| *t == tab))
+        else {
+            return;
+        };
+        // Its width (the gaps') and the pointer's offset from its left edge, as last drawn.
+        let size = self
+            .strips
+            .get(&pane)
+            .and_then(|g| {
+                g.borrow()
+                    .tabs
+                    .iter()
+                    .find(|(t, _)| *t == tab)
+                    .map(|(_, b)| (f32::from(b.size.width), f32::from(at.x - b.left())))
+            })
+            .unwrap_or((120.0, 60.0));
+        self.drag_press = Some(at);
+        self.drag = Some(Drag::Tab(Box::new(TabDrag::new(
+            tab, pane, index, size, at,
+        ))));
+    }
+
+    /// The pointer moved while a tab is dragged: the drag follows it to its target.
+    fn tab_drag_move(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(Drag::Tab(mut drag)) = self.drag.take() else {
+            return;
+        };
+        if self.panes.find_tab(drag.tab).is_none() {
+            // The tab closed under the drag.
+            self.drop_fade = None;
+            cx.notify();
+            return;
+        }
+        if !drag.live {
+            drag.go_live();
+        }
+        drag.pointer = at;
+        let header = Theme::get(cx).tokens.spacing.panel_header_height;
+        let strips: HashMap<PaneId, StripGeometry> = self
+            .strips
+            .iter()
+            .map(|(p, g)| (*p, g.borrow().clone()))
+            .collect();
+        let tabs = |p: PaneId| self.panes.panes.get(&p).map_or(0, |p| p.tabs.len());
+        let target = {
+            let panes = self.pane_bounds.borrow();
+            let layout = tab_drag::Layout {
+                panes: &panes,
+                tile: self.tile_bounds.get(),
+                strips: &strips,
+                header,
+            };
+            tab_drag::hit_test(&drag, at, &layout, tabs)
+        };
+        if let Some(old) = drag.retarget(target, tabs) {
+            self.drop_fade = Some(old);
+            let seq = old.1;
+            let wait = tab_drag::preview_duration(Theme::get(cx));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |ws, cx| {
+                    if ws.drop_fade.is_some_and(|(_, s)| s == seq) {
+                        ws.drop_fade = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.drag = Some(Drag::Tab(drag));
+        cx.notify();
+    }
+
+    /// Esc while a tab is dragged: the drag ends and the tab stays where it was (R-TD-7).
+    /// Whether a drag was cancelled.
+    fn cancel_tab_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.tab_drag_live() {
+            return false;
+        }
+        self.end_drags(cx);
+        true
+    }
+
+    /// The tab drag in progress (past its dead zone).
+    fn live_tab_drag(&self) -> Option<&TabDrag> {
+        match &self.drag {
+            Some(Drag::Tab(drag)) if drag.live => Some(drag),
+            _ => None,
+        }
+    }
+
+    /// Whether a tab is being dragged (test seam too).
+    pub fn tab_drag_live(&self) -> bool {
+        self.live_tab_drag().is_some()
+    }
+
+    /// Where the dragged tab would land if released now (test seam).
+    pub fn tab_drop_target(&self) -> Option<DropTarget> {
+        self.live_tab_drag().and_then(|d| d.target)
+    }
+
+    /// The title `tab` shows, and its source (the `tab_decor` hook's, else the kind's).
+    fn tab_label(&self, tab: TabId, cx: &App) -> (SharedString, TextSource) {
+        let decor = hooks(cx)
+            .tab_decor
+            .as_ref()
+            .map(|decor| decor(tab, cx))
+            .unwrap_or_default();
+        match decor.title {
+            Some(title) => (title, decor.title_source),
+            None => (self.tab_title(tab, cx), TextSource::Fluent),
+        }
+    }
+
+    /// "Move tab left / right": the focused pane's active tab one place along its strip.
+    pub fn move_active_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.panes.shift_active_tab(forward) {
+            self.layout_changed(cx);
+        }
+    }
+
+    /// "Move tab to next pane": the focused pane's active tab joins the next pane in reading
+    /// order (the panes in view, as "Focus next pane" goes), appended and active, with the
+    /// focus. A pane it leaves empty closes.
+    pub fn move_tab_to_next_pane(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let leaves = self.panes.leaves();
+        let Some(at) = leaves.iter().position(|p| *p == self.panes.focused) else {
+            return;
+        };
+        let n = leaves.len();
+        let Some(next) = (1..n)
+            .map(|step| leaves[(at + step) % n])
+            .find(|pane| self.pane_in_view(*pane))
+            .or_else(|| (n > 1).then(|| leaves[(at + 1) % n]))
+        else {
+            return;
+        };
+        if self.panes.move_tab(tab, next, usize::MAX) {
+            self.layout_changed(cx);
+        }
+    }
+
+    /// "Move tab to new split right / down": the focused pane's active tab into a new split
+    /// of that pane, refused at the 120 px floor (a toast says so) and for its only tab.
+    pub fn move_tab_to_split(&mut self, axis: Axis, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let focused = self.panes.focused;
+        if self
+            .panes
+            .panes
+            .get(&focused)
+            .is_none_or(|p| p.tabs.len() < 2)
+        {
+            return;
+        }
+        let allowed = match self.focused_size() {
+            Some((w, h)) => can_split(along(axis, w, h)),
+            None => split_allowed(axis, cx),
+        };
+        if !allowed {
+            split_refused_notice(cx);
+            return;
+        }
+        let edge = along(axis, DropEdge::Right, DropEdge::Bottom);
+        if self.panes.split_with_tab(tab, focused, edge).is_some() {
             self.layout_changed(cx);
         }
     }
@@ -1298,12 +1526,20 @@ impl Global for ActiveTab {}
 /// last frame laid the pane out, or as a split just made it), `in_row` / `in_column` whether a
 /// split side by side / stacked holds it ("Pane: wider / narrower", "Pane: taller / shorter";
 /// fix round 1, I-5). Without a frame yet, the splits are allowed.
+// ## m4b-tabdrag-1: `tab_left` / `tab_right` whether the focused pane's active tab has a tab
+// on that side ("Move tab left / right"), `other_pane` whether another pane is there ("Move tab
+// to next pane"), `spare_tab` whether the focused pane has a tab besides its active one ("Move
+// tab to new split right / down", with `right` / `down`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SplitRoom {
     pub right: bool,
     pub down: bool,
     pub in_row: bool,
     pub in_column: bool,
+    pub tab_left: bool,
+    pub tab_right: bool,
+    pub other_pane: bool,
+    pub spare_tab: bool,
 }
 
 impl Default for SplitRoom {
@@ -1313,6 +1549,10 @@ impl Default for SplitRoom {
             down: true,
             in_row: false,
             in_column: false,
+            tab_left: false,
+            tab_right: false,
+            other_pane: false,
+            spare_tab: false,
         }
     }
 }
@@ -1335,7 +1575,18 @@ impl SplitRoom {
             return;
         }
         cx.set_global(now);
-        if (now.right, now.down) != (before.right, before.down) {
+        // ## m4b-tabdrag-1: the Window menu's tab moves follow too.
+        let menu = |r: &SplitRoom| {
+            (
+                r.right,
+                r.down,
+                r.tab_left,
+                r.tab_right,
+                r.other_pane,
+                r.spare_tab,
+            )
+        };
+        if menu(&now) != menu(&before) {
             rebuild_menus_later(cx);
         }
     }
@@ -1482,6 +1733,8 @@ enum Drag {
         axis: Axis,
         grab: f32,
     },
+    // ## m4b-tabdrag-1: a tab pressed, and dragged once the pointer leaves the dead zone.
+    Tab(Box<TabDrag>),
 }
 
 // ## m4b-demofix-5 pre-merge (M-1)
@@ -1790,6 +2043,8 @@ impl Workspace {
             self.drag_press = None;
         }
         match drag {
+            // ## m4b-tabdrag-1: a tab.
+            Drag::Tab(_) => self.tab_drag_move(event.position, cx),
             // ## m4b-demofix-5 (F21): a pane split's divider.
             Drag::Pane {
                 path,
@@ -1965,8 +2220,9 @@ impl Workspace {
                     let Some(ws) = on_up.upgrade() else {
                         return;
                     };
+                    // ## m4b-tabdrag-1: a tab drag drops its tab.
                     if ws.read(cx).drag.is_some() {
-                        ws.update(cx, |ws, cx| ws.end_drags(cx));
+                        ws.update(cx, |ws, cx| ws.release_drags(cx));
                     }
                 });
             },
@@ -2018,6 +2274,45 @@ impl Workspace {
             ),
         );
         self.layout_changed(cx);
+    }
+
+    // ## m4b-tabdrag-1 (R-TD-4)
+    /// The skeleton previews of a tab drag over the pane its drop goes to (relative to the
+    /// editor tile, as the last frame laid the panes out): the current one fading in, the one
+    /// it replaced fading out.
+    fn drop_previews(&self, theme: &Theme, cx: &App) -> Vec<AnyElement> {
+        let Some(drag) = self.live_tab_drag() else {
+            return Vec::new();
+        };
+        let Some(tile) = self.tile_bounds.get() else {
+            return Vec::new();
+        };
+        let (title, source) = self.tab_label(drag.tab, cx);
+        let panes = self.pane_bounds.borrow();
+        let mut out = Vec::new();
+        let shown = [
+            self.drop_fade.map(|(p, seq)| (p, seq, true)),
+            drag.preview.map(|(p, seq)| (p, seq, false)),
+        ];
+        for (target, seq, fading) in shown.into_iter().flatten() {
+            let Some(at) = panes.get(&target.pane()) else {
+                continue;
+            };
+            let at = Bounds {
+                origin: at.origin - tile.origin,
+                size: at.size,
+            };
+            out.push(tab_drag::preview(
+                target,
+                at,
+                title.clone(),
+                source,
+                seq,
+                fading,
+                theme,
+            ));
+        }
+        out
     }
 
     fn title_bar(&self, theme: &Theme, window: &Window, cx: &App) -> TitleBar {
@@ -2147,11 +2442,17 @@ impl Workspace {
                 )
         });
         let root = self.panes.root.clone();
+        // ## m4b-tabdrag-1 (R-TD-4): what a drop would do, over the pane it goes to, drawn
+        // with the last frame's bounds (taken before this frame records them anew).
+        let previews = self.drop_previews(theme, cx);
         // ## m4b-demofix-5 (F21): each split's and pane's bounds are recorded anew as this frame
         // lays out.
         self.split_bounds.borrow_mut().clear();
         self.pane_bounds.borrow_mut().clear();
         self.predicted = None;
+        // ## m4b-tabdrag-1: a closed pane's strip geometry goes.
+        let live = &self.panes.panes;
+        self.strips.retain(|p, _| live.contains_key(p));
         let editor = self.pane_node(&root, &mut Vec::new(), theme, window, cx);
         // ## m4b-demofix-5 fix round 1 (I-3): after the panes are laid out, a focused pane the
         // editor tile clips hands the focus to the nearest pane in view (R-T22-2: the focus is
@@ -2204,6 +2505,7 @@ impl Workspace {
                     .flex_none()
                     .overflow_hidden()
                     .child(editor)
+                    .children(previews)
                     .child(in_view),
             )
             .child(
@@ -2453,8 +2755,21 @@ impl Workspace {
             .is_some_and(|tab| decor(*tab, cx).hairline);
         let weak = cx.entity().downgrade();
         let on_close = weak.clone();
+        // ## m4b-tabdrag-1: a press may start a tab drag; the drag in progress, as this strip
+        // draws it; the strip's geometry for the drag's hit test.
+        let on_press = weak.clone();
+        let strip_drag = self.live_tab_drag().map(|d| {
+            let (title, source) = self.tab_label(d.tab, cx);
+            d.strip_drag(id, title, source)
+        });
+        let probe = self.strips.entry(id).or_default().clone();
         let strip = TabStrip::new(id, specs)
             .active(pane.active)
+            .drag(strip_drag)
+            .probe(probe)
+            .on_press(move |pane, tab, at, _, cx| {
+                let _ = on_press.update(cx, |w, _| w.press_tab(pane, tab, at));
+            })
             .on_activate(move |pane, tab, _, cx| {
                 let _ = weak.update(cx, |w, cx| w.activate_tab(pane, tab, cx));
             })
@@ -2620,9 +2935,20 @@ impl Render for Workspace {
         let in_row = self.panes.split_on(focused, Axis::Horizontal).is_some();
         let in_column = self.panes.split_on(focused, Axis::Vertical).is_some();
         let alone = !self.panes.panes.contains_key(&focused);
+        // ## m4b-tabdrag-1: what the tab moves may do.
+        let (tabs, active) = self
+            .panes
+            .panes
+            .get(&focused)
+            .map_or((0, 0), |p| (p.tabs.len(), p.active));
+        let other_pane = self.panes.panes.len() > 1;
         SplitRoom::update(cx, |room| {
             room.in_row = in_row;
             room.in_column = in_column;
+            room.tab_left = active > 0 && tabs > 1;
+            room.tab_right = active + 1 < tabs;
+            room.other_pane = other_pane;
+            room.spare_tab = tabs > 1;
             if alone {
                 (room.right, room.down) = (true, true);
             }
@@ -2636,6 +2962,14 @@ impl Render for Workspace {
         let weak = cx.entity().downgrade();
         let weak_escape = weak.clone();
         let capture = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            // ## m4b-tabdrag-1 (R-TD-7): Esc cancels a tab drag before anything else sees it.
+            if event.keystroke.key == "escape"
+                && let Some(ws) = weak.upgrade()
+                && ws.update(cx, |ws, cx| ws.cancel_tab_drag(cx))
+            {
+                cx.stop_propagation();
+                return;
+            }
             let Some(hook) = key_capture(cx) else {
                 return;
             };
@@ -2677,6 +3011,11 @@ impl Render for Workspace {
             .child(tiles)
             .child(status_bar)
             .children(self.layers.elements(&theme))
+            // ## m4b-tabdrag-1: the dragged tab's chip follows the pointer.
+            .children(self.live_tab_drag().map(|d| {
+                let (title, source) = self.tab_label(d.tab, cx);
+                tab_drag::chip(d.pointer, title, source, &theme)
+            }))
             .child(
                 ToastStack::new()
                     .above(t.spacing.statusbar_height)

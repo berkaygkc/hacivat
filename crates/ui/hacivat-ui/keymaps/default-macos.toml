@@ -32,6 +32,19 @@ chord = "ctrl-shift-tab"
 command = "workspace.prev_tab"
 context = "Workspace"
 
+# ## m4b-tabdrag-1: move the active tab along its strip (VS Code's and the browsers' Windows /
+# Linux chords; on macOS beside Ctrl+Tab, since VS Code's Cmd+K Cmd+Shift+Left starts with the
+# command palette's chord here).
+[[binding]]
+chord = "ctrl-shift-pageup"
+command = "workspace.move_tab_left"
+context = "Workspace"
+
+[[binding]]
+chord = "ctrl-shift-pagedown"
+command = "workspace.move_tab_right"
+context = "Workspace"
+
 [[binding]]
 chord = "cmd-1"
 command = "workspace.toggle_explorer"

@@ -153,6 +153,29 @@ fn in_column(cx: &App) -> bool {
     crate::shell::workspace::SplitRoom::get(cx).in_column
 }
 
+// ## m4b-tabdrag-1: the tab moves from the keyboard exist where they can move the tab.
+fn tab_has_left(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).tab_left
+}
+
+fn tab_has_right(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).tab_right
+}
+
+fn has_other_pane(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).other_pane
+}
+
+fn can_move_tab_right_split(cx: &App) -> bool {
+    let room = crate::shell::workspace::SplitRoom::get(cx);
+    room.spare_tab && room.right
+}
+
+fn can_move_tab_down_split(cx: &App) -> bool {
+    let room = crate::shell::workspace::SplitRoom::get(cx);
+    room.spare_tab && room.down
+}
+
 /// `app.show_menu` exists where the title bar draws the app-menu button (F14); macOS has the
 /// menu bar.
 fn has_in_window_menu(_: &App) -> bool {
@@ -226,6 +249,37 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
             ids::hv::CMD_WORKSPACE_FOCUS_NEXT_PANE.id,
             on_workspace(Workspace::focus_next_pane),
             always,
+        ),
+        // ## m4b-tabdrag-1: a tab's drag, from the keyboard.
+        (
+            "workspace.move_tab_left",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_LEFT.id,
+            on_workspace(|ws, _, cx| ws.move_active_tab(false, cx)),
+            tab_has_left,
+        ),
+        (
+            "workspace.move_tab_right",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_RIGHT.id,
+            on_workspace(|ws, _, cx| ws.move_active_tab(true, cx)),
+            tab_has_right,
+        ),
+        (
+            "workspace.move_tab_to_next_pane",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_NEXT_PANE.id,
+            on_workspace(|ws, _, cx| ws.move_tab_to_next_pane(cx)),
+            has_other_pane,
+        ),
+        (
+            "workspace.move_tab_to_split_right",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_SPLIT_RIGHT.id,
+            on_workspace(|ws, _, cx| ws.move_tab_to_split(Axis::Horizontal, cx)),
+            can_move_tab_right_split,
+        ),
+        (
+            "workspace.move_tab_to_split_down",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_SPLIT_DOWN.id,
+            on_workspace(|ws, _, cx| ws.move_tab_to_split(Axis::Vertical, cx)),
+            can_move_tab_down_split,
         ),
         (
             "workspace.toggle_explorer",

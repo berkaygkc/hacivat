@@ -938,6 +938,12 @@ fn show_menu_is_the_only_platform_gated_action() {
             "workspace.split_right",
             "workspace.split_down",
             "workspace.focus_next_pane",
+            // ## m4b-tabdrag-1 (named exception): a tab's drag from the keyboard.
+            "workspace.move_tab_left",
+            "workspace.move_tab_right",
+            "workspace.move_tab_to_next_pane",
+            "workspace.move_tab_to_split_right",
+            "workspace.move_tab_to_split_down",
             "workspace.toggle_explorer",
             // ## demofix-1 fix round 1 (named exception, review m5): the editor / results seam.
             "workspace.results_larger",
