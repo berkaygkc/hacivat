@@ -180,9 +180,11 @@ fn form_dialog_with(
         .child(edge("form-dialog-header").border_b_1().child(header))
         .child(scroll_body)
         // ## m4b-demofix-7 fix round 1 (I2): the strip (a test's steps, a failure and its
-        // technical details) scrolls too, after the body gives way, so it never pushes the
-        // footer (Save, Cancel, Test) past the window's bottom.
-        .children(strip.map(|s| dialog_scroll_with("form-dialog-strip", 0.01, s)))
+        // technical details) scrolls too, so it never pushes the footer (Save, Cancel, Test)
+        // past the window's bottom. Fix round 2 (M2): it gives way with the body, which keeps
+        // its floor (`FORM_BODY_MIN_PX`); a near-zero weight here left the strip unshrunk once
+        // the body reached that floor (the layout does not hand the rest to a tiny weight).
+        .children(strip.map(|s| dialog_scroll_with("form-dialog-strip", 1.0, s)))
         .child(edge("form-dialog-footer").border_t_1().child(footer))
 }
 
