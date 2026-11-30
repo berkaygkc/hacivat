@@ -40,3 +40,13 @@ License facts (verified in `docs/research/verification/02-external-fact-check.md
 | PKG | Signed builds + update flow on macOS/Windows/Linux | works with chosen tooling |
 
 Failing B1/B3/IME on any OS triggers re-evaluation with the fallback engine.
+
+## m4b-demofix-7 — Layering: focus-anchored resizing (PO ruling R-DF-8)
+
+PO demo finding F23 (2026-11-30): the history dialog is centred, so a preview that changes length under ↑/↓ moved the whole list the eye was following. Ruling R-DF-8 applies to every floating surface, and it is implemented in the shared layer hosts so a new surface follows it without code of its own:
+
+- `hacivat_ui::settle` holds the mechanism. `modal_host` places a modal layer's card: centred (GPUI flex) and measured each frame until the first key inside the layer (a key-down capture listener on the layer) settles it (a pointer press does not; see the audit's residuals); then the card is laid out from its measured top (`pt(top)`, so the card's `max_h_full` stops it at the bottom of its area and its scroll body takes the rest). The window size is recorded with the measurement, and a frame in another size centres and measures again. `AnchorHold` does the same for a popover at a point: the first frame's place after GPUI's `snap_to_window` is kept and fed back as the position, and the surface measures no taller than the room below it, so the snapping never lifts it again.
+- `shell::layers::Layers::elements` uses `modal_host` for every modal layer; `Workspace::open_anchored` (`AnchoredHost`) uses `AnchorHold`. Popup menus already decide their side from their fixed item list at open, and the palette and Go to script are top-fixed.
+- The first frame is placed exactly as before, so a dialog shot taken before any input does not move. The measurement reads the last frame (prepaint), so a window resize is a frame late only in the sense that the resize frame itself centres; nothing is drawn in a stale place.
+- Rule text: DESIGN.md "The Still Focus Rule"; audit: `docs/benchmarks/layout-shift-audit.md`.
+
