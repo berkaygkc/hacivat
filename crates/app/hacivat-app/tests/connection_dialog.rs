@@ -2116,12 +2116,12 @@ fn the_menu_bar_greys_all_but_quit_while_the_dialog_is_open(cx: &mut TestAppCont
 fn untrusted_with_choose(lang: &str) -> &'static str {
     match lang {
         "tr" => {
-            "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat dosyalarını yalnız \
-             ana klasörünüzden ya da Seç… ile seçtiğiniz dosyalardan açar."
+            "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat yalnız ana \
+             klasörünüzdeki dosyaları ya da Seç… ile seçtiğiniz dosyaları açar."
         }
         _ => {
-            "This connection was pasted or imported, so Hacivat opens its files only from your \
-             home folder or from files you pick with Choose…"
+            "This connection was pasted or imported, so Hacivat opens only files in your home \
+             folder or files you pick with Choose…"
         }
     }
 }
@@ -2278,13 +2278,13 @@ fn a_refused_tls_file_says_why(cx: &mut TestAppContext) {
     }
 }
 
-// ## m4b-demofix-8 (F25 fix round 1, m4)
-/// A new SQLite database of a pasted connection outside the approved folders: Choose… only
-/// opens files, so the sentence says to put it in the home folder or pick an existing one.
+// ## m4b-demofix-8 (F25 fix round 1, m4; fix round 2, m-4, m-5)
+/// A new SQLite database of a pasted connection outside the approved folders, through a real
+/// save: Validate finds nothing at the path, so the sentence says to put it in the home folder
+/// or pick an existing file (Choose… only opens files).
 #[cfg(unix)]
 #[gpui::test]
 fn a_new_pasted_database_outside_the_approved_folders_is_told_where_to_go(cx: &mut TestAppContext) {
-    use hacivat_session::pipeline::{IssueCode, ValidationIssue};
     for (lang, want) in [
         (
             "en",
@@ -2295,12 +2295,13 @@ fn a_new_pasted_database_outside_the_approved_folders_is_told_where_to_go(cx: &m
         (
             "tr",
             "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat veritabanını yalnız \
-             ana klasörünüzde oluşturur. Ana klasörünüzde bir yol yazın ya da Seç… ile var olan \
-             bir dosyayı seçin.",
+             ana klasörünüzde oluşturur. Ana klasörünüzün içinde bir yol girin ya da Seç… ile var \
+             olan bir dosyayı seçin.",
         ),
     ] {
         let vcx = open_new(cx, lang);
         choose_engine(vcx, DbmsKind::Sqlite);
+        type_into(vcx, "name", "demo");
         paste_into(vcx, "file", "file:///hv-f25-never/new.sqlite");
         vcx.run_until_parked();
         let create = |vcx: &VisualTestContext| {
@@ -2318,21 +2319,15 @@ fn a_new_pasted_database_outside_the_approved_folders_is_told_where_to_go(cx: &m
             click_selector(vcx, "checkbox-conn-sqlite-create");
         }
         assert!(create(vcx), "{lang}");
-        let d = dialog(vcx);
-        in_window(vcx, |_, cx| {
-            d.update(cx, |d, cx| {
-                d.show_issues_for_test(
-                    vec![ValidationIssue {
-                        field: Some(hacivat_driver::url::FieldId::File),
-                        code: IssueCode::PathRefused,
-                    }],
-                    cx,
-                )
-            })
-        });
-        vcx.run_until_parked();
+        keys(vcx, &primary("s"));
+        wait(vcx);
         assert_eq!(issue_under(vcx, "file").as_deref(), Some(want), "{lang}");
         assert!(choose_hint_shown(vcx, "file"), "{lang}");
+        let verdicts = read(vcx, |d, _| d.path_verdicts().to_vec());
+        assert!(
+            verdicts.iter().any(|v| v.outside && v.missing),
+            "{lang}: {verdicts:?}"
+        );
     }
 }
 
@@ -2353,15 +2348,16 @@ fn the_canonical_verdict_names_the_refused_tls_file(cx: &mut TestAppContext) {
         };
         p.tls.client_cert = Some(hacivat_net::ClientCertPaths { cert: c, key: k });
     });
-    vcx.cx.update(|cx| {
-        cx.set_global(hacivat_app::connections::dialog::form::CheckedPaths(vec![
-            (cert, false),
-            (key, true),
-        ]))
-    });
+    let verdict =
+        |path: std::path::PathBuf, outside: bool| hacivat_session::pipeline::PathVerdict {
+            path,
+            outside,
+            missing: false,
+        };
     let d = dialog(vcx);
     in_window(vcx, |_, cx| {
         d.update(cx, |d, cx| {
+            d.set_verdicts_for_test(vec![verdict(cert, false), verdict(key, true)], cx);
             d.show_issues_for_test(
                 vec![ValidationIssue {
                     field: None,
@@ -2380,4 +2376,39 @@ fn the_canonical_verdict_names_the_refused_tls_file(cx: &mut TestAppContext) {
     assert_eq!(labels(vcx, "issue-key"), [untrusted_with_choose("en")]);
     assert!(choose_hint_shown(vcx, "key"));
     assert!(!choose_hint_shown(vcx, "cert"));
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, m-1, m-5)
+/// The verdicts are each dialog's own: a dialog opened in another window starts with none and
+/// leaves the first one's alone, and a dialog opened again after closing starts with none.
+#[gpui::test]
+fn verdicts_belong_to_their_dialog(cx: &mut TestAppContext) {
+    let first = open_edit_with(cx, |p| {
+        p.auth = hacivat_secrets::AuthProviderId::ClientCert;
+        p.origin = hacivat_proto::Origin::Imported {
+            source: hacivat_proto::ImportSource::Url,
+        };
+        p.tls.client_cert = Some(hacivat_net::ClientCertPaths {
+            cert: "/hv-outside-a/client.crt".into(),
+            key: "/hv-outside-b/client.key".into(),
+        });
+    });
+    keys(first, &primary("s"));
+    wait(first);
+    let verdicts = |vcx: &VisualTestContext| read(vcx, |d, _| d.path_verdicts().len());
+    assert_eq!(verdicts(first), 2);
+    assert_eq!(labels(first, "issue-cert"), [untrusted_with_choose("en")]);
+    // Another window, another dialog: it starts with none, the first keeps its own.
+    let second = open_new(cx, "en");
+    assert_eq!(verdicts(second), 0);
+    in_window(first, |window, _| window.refresh());
+    first.run_until_parked();
+    assert_eq!(verdicts(first), 2);
+    assert_eq!(labels(first, "issue-cert"), [untrusted_with_choose("en")]);
+    // Closed and opened again: none.
+    keys(second, "escape");
+    second.run_until_parked();
+    let second = open(second, DialogMode::New);
+    assert_eq!(verdicts(second), 0);
+    assert_eq!(verdicts(first), 2);
 }

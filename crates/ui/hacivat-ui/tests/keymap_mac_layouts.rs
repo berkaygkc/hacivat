@@ -100,6 +100,14 @@ const MAC_LAYOUTS: [MacLayout; 7] = [
     },
 ];
 
+/// macOS's own window chords (fix round 2, m-3): Hide, Minimize, Hide Others. An overlay never
+/// sits beside them either.
+const SYSTEM: [(&str, &str); 3] = [
+    ("cmd-h", "macOS Hide"),
+    ("cmd-m", "macOS Minimize"),
+    ("alt-cmd-h", "macOS Hide Others"),
+];
+
 /// Commands whose default chord loses work or the window (R-DF-10a): an overlay alternative
 /// never sits on the same key with only Option or Shift added.
 const DESTRUCTIVE: [&str; 5] = [
@@ -195,37 +203,57 @@ fn problems(km: &Keymap, l: &MacLayout) -> Vec<String> {
         .filter(|o| o.when_layout.as_ref() == Some(&id))
     {
         for p in &o.chord {
-            let NormKey::Char(c) = p.key else {
-                continue;
+            // The physical keys of the press: a named key is itself (fix round 2, m-3), a
+            // character the keys that type it under Command.
+            let keys: Vec<NormKey> = match p.key {
+                NormKey::Named(_) => vec![p.key],
+                NormKey::Char(c) => {
+                    let keys = keys_of(l, c);
+                    if keys.len() > 1 {
+                        out.push(format!(
+                            "{}: overlay `{}` ({}) names {} keys",
+                            l.layout,
+                            chord_string(&o.chord),
+                            o.command,
+                            keys.len()
+                        ));
+                    }
+                    keys.into_iter()
+                        .map(|k| NormKey::Char(at(l.cmd, k)))
+                        .collect()
+                }
             };
-            let keys = keys_of(l, c);
-            if keys.len() > 1 {
-                out.push(format!(
-                    "{}: overlay `{}` ({}) names {} keys",
-                    l.layout,
-                    chord_string(&o.chord),
-                    o.command,
-                    keys.len()
-                ));
-            }
-            for d in km.bindings().iter().filter(|d| {
-                DESTRUCTIVE.contains(&d.command.as_str())
-                    && d.when_layout.as_ref().is_none_or(|w| *w == id)
-                    && d.chord.len() == 1
-                    && d.chord[0].mods.cmd == p.mods.cmd
-                    && d.chord[0].mods.ctrl == p.mods.ctrl
-            }) {
-                let NormKey::Char(dc) = d.chord[0].key else {
+            let same_key = |q: &KeyPress| match q.key {
+                NormKey::Named(_) => keys.contains(&q.key),
+                NormKey::Char(qc) => keys_of(l, qc)
+                    .into_iter()
+                    .any(|k| keys.contains(&NormKey::Char(at(l.cmd, k)))),
+            };
+            let neighbours = km
+                .bindings()
+                .iter()
+                .filter(|d| {
+                    DESTRUCTIVE.contains(&d.command.as_str())
+                        && d.when_layout.as_ref().is_none_or(|w| *w == id)
+                })
+                .map(|d| (d.chord.clone(), d.command.clone()))
+                .chain(
+                    SYSTEM
+                        .iter()
+                        .map(|(c, name)| (parse_chord(c).expect("a chord"), (*name).to_string())),
+                );
+            for (chord, what) in neighbours {
+                let [q] = chord.as_slice() else {
                     continue;
                 };
-                if keys_of(l, dc).iter().any(|k| keys.contains(k)) {
+                if q.mods.cmd == p.mods.cmd && q.mods.ctrl == p.mods.ctrl && same_key(q) {
                     out.push(format!(
                         "{}: overlay `{}` ({}) shares a key with `{}` ({})",
                         l.layout,
                         chord_string(&o.chord),
                         o.command,
-                        chord_string(&d.chord),
-                        d.command
+                        chord_string(&chord),
+                        what
                     ));
                 }
             }
@@ -359,12 +387,20 @@ fn fold_and_unfold_take_the_keys_right_of_p() {
 /// keys on Turkish F), is reported.
 #[test]
 fn an_overlay_beside_a_destructive_chord_or_on_a_folded_key_fails_the_gate() {
-    let default =
-        "[[binding]]\nchord = \"cmd-q\"\ncommand = \"app.quit\"\ncontext = \"Workspace\"\n";
+    let default = "[[binding]]\nchord = \"cmd-q\"\ncommand = \"app.quit\"\ncontext = \"Workspace\"\n\
+                   [[binding]]\nchord = \"cmd-backspace\"\n\
+                   command = \"editor.delete_to_line_start\"\ncontext = \"Editor\"\n";
     let tr_f = KeyboardLayoutId("tr-f".into());
     for (chord, want) in [
         ("alt-cmd-q", "shares a key with `cmd-q` (app.quit)"),
         ("alt-cmd-ı", "names 2 keys"),
+        // A named key is compared by identity (fix round 2, m-3).
+        (
+            "alt-cmd-backspace",
+            "shares a key with `cmd-backspace` (editor.delete_to_line_start)",
+        ),
+        // macOS's own Minimize.
+        ("alt-cmd-m", "shares a key with `cmd-m` (macOS Minimize)"),
     ] {
         let overlay = format!(
             "[[binding]]\nchord = \"{chord}\"\ncommand = \"editor.fold\"\ncontext = \"Editor\"\n"

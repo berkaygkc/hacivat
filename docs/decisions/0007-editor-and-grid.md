@@ -121,8 +121,9 @@ legacy `Turkish` are Turkish F, the legacy `Turkish-QWERTY` (US punctuation) is 
 Command+Shift levels and the two legacy Turkish ones (read with `UCKeyTranslate` from macOS
 26.6's layout data), simulates what GPUI reports, and fails when a macOS default chord cannot
 arrive on a layout, when the chord shown for a command needs Option or never arrives, when an
-overlay chord shares a key with a destructive default, or when it names a key the `ı`/`i`
-folding joins to another. There is no keymap viewer yet (the keymap is edited as files); when
+overlay chord shares a key with a destructive default (⌘Q, ⌘W, ⌘⌫: a named key by identity,
+a character by the physical keys that type it) or with macOS's ⌘H, ⌘M, ⌥⌘H, or when it names
+a key the `ı`/`i` folding joins to another. There is no keymap viewer yet (the keymap is edited as files); when
 one comes it must list `bindings_for(command, layout)`.
 
 **App seams.** A console tab's view comes from the `console_view` hook (built once per tab, its

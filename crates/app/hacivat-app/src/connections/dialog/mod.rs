@@ -52,7 +52,7 @@ use hacivat_net::TlsMode;
 use hacivat_proto::{DbmsKind, EnvTag, ProfileId};
 use hacivat_secrets::{AuthProviderId, Retention};
 use hacivat_session::pipeline::{
-    ApprovedRoots, IssueCode, ProfileChange, ValidationIssue, validate_with_passphrase,
+    ApprovedRoots, IssueCode, PathVerdict, ProfileChange, ValidationIssue, validate_with_verdicts,
 };
 use hacivat_session::profile::{
     Profile, ProfileDraft, ProfileEndpoint, fold_typed_options, is_local_endpoint,
@@ -261,6 +261,11 @@ pub struct ConnectionDialog {
     pub(crate) undo: Option<paste::Snapshot>,
     pub(crate) tint: Option<Tint>,
     pub(crate) issues: Vec<ValidationIssue>,
+    // ## m4b-demofix-8 (F25 fix round 2, m-1, m-2)
+    /// Validate's verdict per path at this dialog's last save (its own approved-roots walk):
+    /// which file a refusal is about, and whether a database is new. This dialog's only: a new
+    /// dialog starts with none.
+    pub(crate) verdicts: Vec<PathVerdict>,
     pub(crate) problem: Option<SaveProblem>,
     pub(crate) keyring_available: bool,
     pub(crate) pgpass: Option<PgPassState>,
@@ -406,8 +411,6 @@ pub fn open_connection_dialog(mode: DialogMode, window: &mut Window, cx: &mut Ap
         DialogMode::NewFromText(text) => Some(text.clone()),
         _ => None,
     };
-    // ## m4b-demofix-8 (F25 fix round 1, m2): no canonical verdicts from an earlier dialog.
-    cx.set_global(form::CheckedPaths::default());
     let dialog = cx.new(|cx| ConnectionDialog::new(&mode, window, cx));
     workspace.update(cx, |ws, cx| {
         // Subscribed before the push; the strong clone lives until the event was delivered.
@@ -693,6 +696,7 @@ impl ConnectionDialog {
             undo: None,
             tint: None,
             issues: Vec::new(),
+            verdicts: Vec::new(),
             problem: read_only.then_some(SaveProblem::StoreReadOnly),
             keyring_available: true,
             pgpass: None,
@@ -797,6 +801,18 @@ impl ConnectionDialog {
     #[cfg(feature = "test-support")]
     pub fn show_issues_for_test(&mut self, issues: Vec<ValidationIssue>, cx: &mut Context<Self>) {
         self.issues = issues;
+        cx.notify();
+    }
+
+    // ## m4b-demofix-8 (F25 fix round 2, m-1, m-5)
+    /// Validate's verdicts of this dialog's last save (tests).
+    pub fn path_verdicts(&self) -> &[PathVerdict] {
+        &self.verdicts
+    }
+
+    /// Sets the verdicts as a save would (tests).
+    pub fn set_verdicts_for_test(&mut self, verdicts: Vec<PathVerdict>, cx: &mut Context<Self>) {
+        self.verdicts = verdicts;
         cx.notify();
     }
 
@@ -1887,23 +1903,21 @@ impl ConnectionDialog {
         let (tx, rx) = oneshot::channel();
         // `validate` reads the TLS files and stats the SQLite path: never on the UI thread.
         runtime.spawn_blocking(move || {
-            let issues = validate_with_passphrase(
+            // ## m4b-demofix-8 (F25 fix round 2, m-2): with Validate's verdict per path, from
+            // its own walk, so the sentence and the Choose… tint name the field it refused.
+            let _ = tx.send(validate_with_verdicts(
                 &checked,
                 EngineCatalog::embedded(),
                 &roots,
                 passphrase.as_ref(),
-            );
-            // ## m4b-demofix-8 (F25 fix round 1, m2): Validate's canonical verdict per path,
-            // so the sentence and the Choose… tint name the field it refused.
-            let outside = hacivat_session::pipeline::paths_outside_roots(&checked, &roots);
-            let _ = tx.send((issues, outside));
+            ));
         });
         self.saving = true;
         cx.spawn_in(window, async move |this, cx| {
             let checked = rx.await;
             let _ = this.update_in(cx, |d, window, cx| match checked {
-                Ok((issues, outside)) => {
-                    cx.set_global(form::CheckedPaths(outside));
+                Ok((issues, verdicts)) => {
+                    d.verdicts = verdicts;
                     d.validated(profile, issues, connect, window, cx)
                 }
                 // Validation never answered (it panicked, or the runtime is gone): that is a
