@@ -307,8 +307,12 @@ track's hit target, the 50 ms grace) each fail their test.
 
 ## m3a-t24 — off-thread analysis and the preview rule
 
-**Choice (R-M3-22).** `hacivat-sql-editor`'s `SqlLanguageService` never lexes on the UI thread.
-For each open document, `open` starts two tasks:
+**Choice (R-M3-22).** `hacivat-sql-editor`'s `SqlLanguageService` never lexes on the UI thread,
+with one named exception (m4b-demofix-6, R-DF-11; "F13, round 2" below): for the Run preview
+only, a document no longer than 6 KiB keeps a second copy on the UI thread, relexed
+incrementally in the commit and built on the first ask, never on `open`. It is bounded by the
+cap and by a 2 ms budget (two commits over it demote the document), and it falls back to the
+worker path below. For each open document, `open` starts two tasks:
 
 - **The worker** runs on the GPUI background executor. It is fed by a `tokio::sync::watch` that
   holds only the latest job: the version, an O(1) clone of the snapshot's rope, and the console's
@@ -367,7 +371,9 @@ holds the same certain statement.
   correct only through Task 13's agreement of the two modes, and it costs a lookup per unit of a
   whole-script candidate. The rule above is true without that agreement. The tests still check
   the agreement for every runnable preview.
-- **Lexing on the keystroke frame.** It breaks B3 at 2 MB (R-M3-22).
+- **Lexing on the keystroke frame.** It breaks B3 at 2 MB (R-M3-22). Rejected for every
+  reader but one: the Run preview of a document under 6 KiB, which fits the keystroke budget
+  there (m4b-demofix-6, "F13, round 2").
 - **Highlight spans precomputed for the whole document.** That is O(document) memory per
   analysis; marks are built per visible range from `Lexed::tokens_in`.
 
@@ -1734,27 +1740,48 @@ R-DF-11).** Round 1 made the carried band truthful, but the truth meant blinks i
 line: at both quotes, on Enter inside a statement, in a statement's first word, after a deleted
 `;`. The gap itself is removed instead.
 
-- **Measured** (`hacivat-sql-editor/tests/fast_preview_cost.rs`, ignored, by hand; sql-lexer
-  and sql-split build at -O2 in every profile): per keystroke of the PO's line, the document
-  brought up by `SqlDocument::apply` (the incremental relex and resplit), its snapshot, the
-  execution split and `preview_of` at the caret. At the end of the text: p99 38 µs (1 KB),
-  33 µs (10 KB), 49 µs (30 KB), 121 µs (100 KB). In the middle, a quote turns the rest into a
-  string and the whole text is relexed and resplit, as a fresh build: p99 91 µs (1 KB),
-  0.46 ms (10 KB), 0.74 ms (16 KiB; max 1.4 ms), 1.27 ms (30 KB), 4.0 ms (100 KB); a fresh
-  build costs 53 µs, 0.42 ms, 0.71 ms, 1.35 ms, 4.3 ms.
-- **Cap: 16 KiB** (`FAST_PREVIEW_CAP`): p99 under 1 ms for every keystroke measured;
-  typical consoles are under 10 KB.
+- **Measured** (`hacivat-sql-editor/src/fast.rs`, `same_frame_cost`, ignored, run by hand;
+  sql-lexer and sql-split build at -O2 in every profile). Each figure is `FastState::change`
+  plus `ensure`, as the commit and the ask run them; p99 per keystroke at 16 KiB, 12 KiB,
+  8 KiB, 6 KiB:
+  - a console typed at its end: 25 µs, 17 µs, 13 µs, 13 µs;
+  - a quote typed at a console's start (the rest becomes a string): 1.29 ms, 0.98 ms,
+    0.63 ms, 0.48 ms; `/*` there: 0.74, 0.60, 0.42, 0.28 ms;
+  - MySQL `DELIMITER` with compound bodies: under 60 µs everywhere; psql `\if` branches:
+    0.34, 0.54, 0.24, 0.13 ms;
+  - a single line typed at its end: 2.0 ms, 2.4 ms, 1.0 ms, 0.69 ms;
+  - many empty statements (`;`) typed at the start: 2.3 ms, 1.2 ms, 0.58 ms, 0.39 ms;
+  - many tiny statements (`x;`) with a quote typed in the middle: 2.6 ms, 2.6 ms, 1.3 ms,
+    0.88 ms;
+  - a fresh build (the first ask after `open`, a new context): 0.71–0.97 ms at 16 KiB,
+    0.20–0.34 ms at 6 KiB.
+- **Cap: 6 KiB** (`FAST_PREVIEW_CAP`; 16 KiB in round 2, lowered in fix round 3): the
+  largest size at which every shape above keeps p99 under 1 ms (0.88 ms worst). Consoles
+  typed by hand are mostly far below it; a longer one keeps the timer path.
 - **Same-frame answer.** Under the cap, `SqlLanguageService` keeps a UI-thread copy of the
   document (`fast`) and brings it up to every committed version in `change`, in the commit
-  path, with the commit's own edits (`ChangeDesc::replaced`), or builds it fresh (open, a new
-  SQL context, a gap). `exec_preview` answers from the worker's analysis of that version when
+  path, with the commit's own edits (`ChangeDesc::replaced`; the text is compared with the
+  editor's after each apply), or builds it on the next ask (never on `open`; after a new SQL
+  context or a gap). `exec_preview` answers from the worker's analysis of that version when
   it has landed, else from the copy: the same code (`SqlDocument::apply` answers exactly as a
   fresh document; `preview_with`), so the same answer as Run. `LanguageService::preview_now`
   tells the band, which then asks in the commit itself (`preview::on_update`): every
   keystroke's and every caret move's frame paints the answer for that very text, never a
-  carried band; no timer runs. A contained panic drops the copy (the worker path remains).
-- **Fallback.** Over the cap, before the context is set while connected, or while an IME
-  composition is open, the 50 ms ask and round 1's carry rules remain, with their blinks.
+  carried band; no timer runs. A selection (a drag step, Shift+arrows) keeps the 50 ms
+  debounce. Guards (fix round 3): an update or build over 2 ms on two commits in a row demotes
+  the document to the timer path until its text has been over the cap or it is opened again;
+  a contained panic turns the copy off until the SQL context changes or the document is
+  opened again, and writes no text to stderr.
+- **Fallback.** Over the cap, when demoted, before the context is set while connected, or
+  while an IME composition is open, the 50 ms ask and round 1's carry rules remain, with their
+  blinks. Fix round 3 (I1): a statement that was not terminated (open, or ending in a line
+  comment) drops its carried answer as soon as any non-blank text is typed past its end, on
+  its line or a later one (`select 1`, Enter, `from t`): Run may read it as part of the
+  statement. The multi-edit property found more and the carry drops for them too: anything
+  typed before the statement, a boundary-moving character or a line break typed after a
+  terminated one (an unterminated `/*` later, a `DELIMITER` brought to a line's start), blanks
+  splitting doubled quotes, and every edit of an uncertain answer without a reach (a client
+  command).
 - **Held by.** `the_band_is_the_truth_in_every_keystroke_s_frame` (the PO's line key by key
   with the worker held back, both quotes, Enter inside the statement, typing in and deleting
   in its first word, deleting the `;` and typing after it; in each frame the band equals
@@ -1762,8 +1789,15 @@ line: at both quotes, on Enter inside a statement, in a statement's first word, 
   `typing_the_demo_statement_keeps_the_band_in_every_frame` (no gap at the quotes any more),
   `over_the_cap_the_band_falls_back_to_the_timer`, the editor's
   `a_service_that_answers_at_once_is_asked_in_the_commit`, and hacivat-text's
-  `inserted_ranges_name_each_edit_in_the_new_text`. The round 1 property keeps the fallback
-  honest.
+  `inserted_ranges_name_each_edit_in_the_new_text`. Fix round 3:
+  `the_band_is_the_truth_through_carets_undo_the_cap_and_a_new_context`,
+  `the_band_is_the_truth_under_mysql_delimiter`, `a_version_gap_builds_the_copy_afresh`,
+  `a_slow_copy_demotes_the_document_to_the_timer`,
+  `a_same_frame_panic_disables_the_copy_and_the_worker_answers`, and in `fast.rs`
+  `the_copy_equals_a_fresh_build` (random commits of several edits against a fresh build) and
+  `the_copy_goes_and_comes_back_when_it_must`. The fallback is held by the property
+  `a_carried_answer_is_drawn_after_edits_only_where_run_answers_the_same` (up to three edits,
+  the band checked at every caret after them).
 
 **F15 (PO demo: the record row followed the user into later views).** The PO selected row 4,
 pressed Record, then switched to Transposed. Every later switch to Transposed or Text opened on

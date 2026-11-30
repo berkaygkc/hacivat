@@ -6,11 +6,12 @@
 //!   editor's version (Run, `Execute1`, at the selections or else the carets, as Run asks). A
 //!   fresh analysis or a new document context asks at once (unless the timer is pending).
 //!   ## m4b-demofix-6 fix round 2 (R-DF-11): a service that answers the version just committed
-//!   at once (`LanguageService::preview_now`; the SQL service under its same-frame cap) is
-//!   asked in the commit itself, so every keystroke's and every caret move's frame paints the
-//!   answer for exactly that text and place: no gap, nothing carried. Without it (a longer
-//!   document, no analysis yet, an IME composition), the timer and the carried answer below
-//!   remain.
+//!   at once (`LanguageService::preview_now`; the SQL service under its same-frame cap and
+//!   time budget) is asked in the commit itself after a text change or a caret move, so that
+//!   frame paints the answer for exactly that text and place: no gap, nothing carried. A
+//!   selection (a drag step, Shift+arrows) keeps the 50 ms debounce (fix round 3). Without an
+//!   answer at once (a longer or demoted document, a connected console before its SQL context,
+//!   an IME composition), the timer and the carried answer below remain.
 //! - **Truth.** The answer is kept with the version and the place (`exec_at`: the carets and
 //!   selections) it was asked at. A range outside the text or off a character boundary draws no
 //!   band (fail closed). A new document context drops the answer; a text change clears the
@@ -36,18 +37,24 @@
 //!   (where two touch the earlier one is meant), and at every caret after its end with only
 //!   spaces or tabs between and only white space after the caret on its line; never on a blank
 //!   line, in the next statement, or after a word typed after the terminator.
-//! - **What an edit keeps** ([`carry_band`], [`Reach`]; ## m4b-demofix-6 fix round 1, I1–I3).
+//! - **What an edit keeps** ([`carry_to`], [`Reach`]; ## m4b-demofix-6 fix round 1, I1–I3).
 //!   ## m4b-demofix-6 fix round 2 (R-DF-11): only where the service does not answer at once
 //!   (a SQL document over its same-frame cap, before its first analysis, while composing); a
 //!   document under the cap never carries, so none of the blinks below happen there.
 //!   The carry reads the characters typed, not keywords, and keeps the answer only through an
 //!   edit that cannot move a boundary; any other drops it until the next answer (a blink:
-//!   truth wins). Dropped: more than 256 bytes inserted; typed before the statement's end
-//!   (inside it or before it) a terminator, the client delimiter, a quote, `$` (or text next
-//!   to one), `#`, `\`, a bracket or parenthesis, `--`, `/*`, `*/` (also made with the
-//!   character beside it), a line break, blanks that split a word, or text in or before its
-//!   first word (it says what the statement is: `COPY`, `BEGIN`); a line break anywhere for an
-//!   uncertain answer. Kept: words and blanks typed inside the statement (as demofix-3; a word
+//!   truth wins). Dropped: more than 256 bytes inserted; anything typed before the statement
+//!   (fix round 3: what comes before decides what the splitter is sure of); typed inside it
+//!   ([`moves_boundary`]) a terminator, the client delimiter, a quote, `$` (or text next to
+//!   one), `#`, `\`, a bracket or parenthesis, `--`, `/*`, `*/` (also made with the character
+//!   beside it), a line break, blanks that split a word, a string's prefix, doubled quotes or
+//!   a comment marker, or text in its first word (it says what the statement is: `COPY`,
+//!   `BEGIN`); the same typed after a terminated statement (fix round 3: an unterminated `/*`
+//!   later, a `DELIMITER` brought to a line's start, change what is sure before it); anything
+//!   but blanks on its line typed after a statement that was not terminated (fix round 3,
+//!   I1: `select 1`, Enter, `from t` makes one statement of both lines); for an uncertain
+//!   answer, any edit in the statement or a line break anywhere. Kept: words and blanks typed
+//!   inside the statement (as demofix-3; a word
 //!   that changes what its keywords make it, `…STDIN` → `…xSTDIN`, is carried until the
 //!   answer), blanks typed at its start (skipped), and after its end:
 //!   - closed (its terminator, a block comment): nothing grows it; blanks after it hold by the
@@ -64,7 +71,9 @@
 //!
 //!   A service that names no reach keeps the units' span (not its start right after other
 //!   text), and only text typed inside it after its first character that cannot move a
-//!   boundary. Known blinks: a quote typed after an open statement and its closing quote wait
+//!   boundary; an uncertain answer without a reach (a client command) is not carried. The
+//!   property `a_carried_answer_is_drawn_after_edits_only_where_run_answers_the_same`
+//!   (hacivat-sql-editor) checks every caret after up to three edits. Known blinks: a quote typed after an open statement and its closing quote wait
 //!   for the answer; so does every keystroke after the `;` is deleted from a statement answered
 //!   closed (M1), and text typed into a statement's first word.
 //! - **States** (design/m3a-query/NOTES.md surface 3, binding): `Units` and `AskPreselected`
@@ -233,7 +242,10 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
             // ## m4b-demofix-6 fix round 2 (R-DF-11): a service that answers the version just
             // committed at once is asked in the commit itself: the keystroke's frame paints
             // the answer, never a carried band.
-            if v.service.preview_now(v.doc) && ask(v) {
+            // ## m4b-demofix-6 fix round 3 (I2): only keystrokes and caret moves; a selection
+            // (a drag step, Shift+arrows) keeps the 50 ms debounce.
+            let caret = v.model.selection().main().is_empty();
+            if (why == Refresh::Changed || caret) && v.service.preview_now(v.doc) && ask(v) {
                 v.band.pending = None;
                 cx.notify();
                 return;
@@ -323,10 +335,17 @@ fn check_epoch(v: &mut EditorView) {
 pub const CARRY_MAX_UNITS: usize = 64;
 
 // ## m4b-demofix-3 (F13)
-/// Carries the last answer to the editor's version ([`carry_band`]).
+/// Carries the last answer to the editor's version ([`carry_to`]).
 fn carry(v: &mut EditorView) {
     let snap = v.model.snapshot();
-    carry_band(&mut v.band, v.model.changelog(), &snap.buffer, snap.version);
+    carry_to(&mut v.band, v.model.changelog(), &snap.buffer, snap.version);
+}
+
+// ## m4b-demofix-6 fix round 3 (M9): the sql-editor truth properties drive the real band.
+/// [`carry_to`], for the sql-editor truth properties (feature `test-support`).
+#[cfg(feature = "test-support")]
+pub fn carry_band(s: &mut BandState, log: &ChangeLog, buf: &TextBuffer, version: u64) {
+    carry_to(s, log, buf, version);
 }
 
 /// Carries the last answer of `s` to `version` of `buf`: its ranges mapped through the edits
@@ -335,9 +354,7 @@ fn carry(v: &mut EditorView) {
 /// more than [`CARRY_MAX_UNITS`] units, or an edit [`Reach::carry`] cannot vouch for drop the
 /// answer (no band until the next one). Mapped units never overlap: an insertion at a boundary
 /// two units share grows the earlier one only (fix round 1, M1).
-/// ## m4b-demofix-6 fix round 1 (I3): public for the sql-editor truth property only.
-#[doc(hidden)]
-pub fn carry_band(s: &mut BandState, log: &ChangeLog, buf: &TextBuffer, version: u64) {
+fn carry_to(s: &mut BandState, log: &ChangeLog, buf: &TextBuffer, version: u64) {
     let from = s.last_version;
     if from == version {
         return;
@@ -398,15 +415,16 @@ pub fn carry_band(s: &mut BandState, log: &ChangeLog, buf: &TextBuffer, version:
             ),
             // Without a reach (a client command, a language that names no statement): nothing
             // typed at its units' start (what a line starts with may make it a command), and
-            // nothing that may move a boundary up to their end; for an uncertain answer (a
-            // client command, a guessed boundary), nothing typed in or at them at all.
+            // nothing that may move a boundary up to their end. An uncertain answer (a client
+            // command, a guessed boundary) is a guess any edit may change (fix round 3, I1):
+            // it is not carried.
+            None if p.state == PreviewState::Uncertain => inserted.is_empty(),
             None => {
                 let start = mapped.iter().map(|r| r.start).min().unwrap_or(0);
                 let end = mapped.iter().map(|r| r.end).max().unwrap_or(0);
-                let uncertain = p.state == PreviewState::Uncertain;
                 !inserted.iter().any(|r| {
                     r.start <= end
-                        && ((r.end >= start && (uncertain || r.start <= start))
+                        && ((r.end >= start && r.start <= start)
                             || moves_boundary(buf, r.clone(), None))
                 })
             }
@@ -442,8 +460,8 @@ fn inserted_since(log: &ChangeLog, from: u64) -> Option<SmallVec<[Range<usize>; 
 
 // ## m4b-demofix-6 fix round 1 (I3)
 /// The band's state right after the service answered `p` at `snap`'s carets (what [`ask`]
-/// keeps). Public for the sql-editor truth property only.
-#[doc(hidden)]
+/// keeps), for the sql-editor truth properties (feature `test-support`).
+#[cfg(feature = "test-support")]
 pub fn answered(p: ExecPreview, snap: &Snapshot) -> BandState {
     let mut s = BandState::default();
     take(&mut s, p, snap, exec_at(snap));
@@ -542,6 +560,8 @@ impl Reach {
             d.map_pos(pos, bias, MapMode::Simple).unwrap_or(pos)
         };
         let open = matches!(self.end, ReachEnd::Open { .. });
+        // ## m4b-demofix-6 fix round 3 (I1): what follows decides where it ends.
+        let mut unterminated = !matches!(self.end, ReachEnd::Closed);
         let (mut body0, mut body1) = (self.body, self.body);
         for d in descs {
             self.start = at(d, self.start, Bias::Before);
@@ -583,6 +603,11 @@ impl Reach {
             if r.start >= r.end {
                 continue;
             }
+            // Anything typed before the statement (fix round 3, I1): what comes before decides
+            // what the splitter is sure of here (a client command made text by a blank).
+            if r.start < self.start {
+                return false;
+            }
             // Text in its first word, or before it in the statement (its leading comments).
             let in_head = r.start <= head.end
                 && r.end >= self.start
@@ -604,9 +629,10 @@ impl Reach {
             ReachEnd::Open { quote } => {
                 self.body = body0;
                 self.tail = self.tail.clamp(body0, len);
-                let Some(unit_end) = self.grow(buf, quote) else {
+                let Some((unit_end, still)) = self.grow(buf, quote) else {
                     return false;
                 };
+                unterminated = still;
                 // The statement's unit (the last one starting in it) ends at its last
                 // character, so the band shows the words typed after it and never a typed
                 // terminator (never into the next unit).
@@ -620,6 +646,37 @@ impl Reach {
                 }
             }
         }
+        // ## m4b-demofix-6 fix round 3 (I1): a statement that was not terminated (open, or
+        // ending in a line comment) may go on with any text after it, on the next line too
+        // (`select 1`, Enter, `from t`): anything typed past where it now ends but blanks on
+        // its line (a line break may end a comment there and make code of the rest) drops
+        // the answer, wherever the caret goes next.
+        if unterminated {
+            let after = self.tail.max(self.body);
+            let past = |r: &Range<usize>| {
+                let from = r.start.max(after).min(len);
+                let to = r.end.min(len);
+                to > from
+                    && (!blank(buf, from..to)
+                        || moves_boundary(buf, from..to, self.delimiter.as_deref()))
+            };
+            if inserted.iter().any(past) {
+                return false;
+            }
+        } else {
+            // Terminated: what is typed after it cannot extend it, but a terminator, a quote,
+            // a comment opener or a line break there can move what the splitter is sure of
+            // before it (an unterminated `/*` later, a `DELIMITER` brought to a line's start).
+            let after = self.body.min(len);
+            let moves = |r: &Range<usize>| {
+                let from = r.start.max(after).min(len);
+                r.end.min(len) > from
+                    && moves_boundary(buf, from..r.end.min(len), self.delimiter.as_deref())
+            };
+            if inserted.iter().any(moves) {
+                return false;
+            }
+        }
         true
     }
 
@@ -629,8 +686,9 @@ impl Reach {
     /// break ends the growth there; anything else that may move a boundary (a quote, a comment
     /// opener, a bracket) closes it before what was typed. Inside a quote running to the end of
     /// the text, what is typed is in the quote. `None` (drop the answer): what was typed makes
-    /// a comment opener with the character before it (`-` after `-`), or ends the quote.
-    fn grow(&mut self, buf: &TextBuffer, quote: Option<char>) -> Option<usize> {
+    /// a comment opener with the character before it (`-` after `-`), or ends the quote. With
+    /// the unit's end, whether the statement is still not terminated (fix round 3, I1).
+    fn grow(&mut self, buf: &TextBuffer, quote: Option<char>) -> Option<(usize, bool)> {
         let from = self.body;
         let len = buf.len_bytes();
         let close = |s: &mut Reach, at: usize| {
@@ -642,7 +700,7 @@ impl Reach {
         // Only at the end of its line: text after it there decides where it ends.
         let eol = buf.line_range(buf.byte_to_line(self.tail), false).end;
         if self.tail - from > CARRY_SCAN || !blank(buf, self.tail..eol.max(self.tail)) {
-            return Some(close(self, from));
+            return Some((close(self, from), true));
         }
         let before = (from > 0).then(|| {
             let at = buf.snap(from - 1, Bias::Before);
@@ -659,7 +717,7 @@ impl Reach {
                 return None;
             }
             self.body = self.tail;
-            return Some(self.tail);
+            return Some((self.tail, true));
         }
         // Where the statement's text ends so far.
         let mut last = from;
@@ -682,16 +740,16 @@ impl Reach {
             if text[i..].starts_with(term) {
                 // Its terminator: the statement ends after it, its unit before it.
                 close(self, pos + term.len());
-                return Some(last);
+                return Some((last, false));
             }
             if opens_special(c, next, term) {
-                return Some(close(self, last));
+                return Some((close(self, last), true));
             }
             last = pos + c.len_utf8();
         }
         self.body = last;
         self.end = ReachEnd::Open { quote: None };
-        Some(last)
+        Some((last, true))
     }
 
     /// Whether Run at `caret` of `buf` means this statement (the type docs).
@@ -770,10 +828,17 @@ fn special(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bool {
 /// Whether text inserted at `r` of `buf` inside a statement may move a boundary: a
 /// [`special`] character; a line break (the splitter guesses a missing `;` where a line
 /// starts with a statement's keyword, and attaches a comment after a terminator only on its
-/// line); blanks that split a word (a keyword, a string's prefix: `E'…'`) or a comment's `--`,
-/// `/*`, `*/`; anything typed next to a `$` (a dollar-quote tag), a backslash (a client
+/// line); blanks that split a word (a keyword, a string's prefix: `E'…'`), doubled quotes or
+/// a comment's `--`, `/*`, `*/`; anything typed next to a `$` (a dollar-quote tag), a backslash (a client
 /// command), or right after `/*` (an executable comment, a hint).
 fn moves_boundary(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bool {
+    line_break(buf, r.clone()).is_some() || moves_token(buf, r, delimiter)
+}
+
+// ## m4b-demofix-6 fix round 3 (I1)
+/// [`moves_boundary`] but for line breaks: what typed after a terminated statement can still
+/// change what the splitter is sure of before it.
+fn moves_token(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bool {
     let len = buf.len_bytes();
     let before = (r.start > 0).then(|| {
         let at = buf.snap(r.start - 1, Bias::Before);
@@ -787,12 +852,15 @@ fn moves_boundary(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) ->
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let only_blanks = blank(buf, r.clone());
     special(buf, r.clone(), delimiter)
-        || line_break(buf, r.clone()).is_some()
         || (only_blanks && word(before) && (word(after) || matches!(after, Some('\'' | '"'))))
         || (only_blanks
             && matches!(
                 (before, after),
-                (Some('-'), Some('-')) | (Some('/' | '*'), Some('*' | '/'))
+                (Some('-'), Some('-'))
+                    | (Some('/' | '*'), Some('*' | '/'))
+                    | (Some('\''), Some('\''))
+                    | (Some('"'), Some('"'))
+                    | (Some('`'), Some('`'))
             ))
         || matches!(before, Some('$' | '\\'))
         || matches!(after, Some('$' | '\\'))
@@ -849,9 +917,9 @@ fn blank(buf: &TextBuffer, r: Range<usize>) -> bool {
 // ## m4b-demofix-6 (F13)
 /// Whether `p`, answered at a caret of `buf`, is the answer at `caret` of the same text too:
 /// where the band draws it (module docs, Carried). By `p.reach` when the service names it,
-/// else inside its units' span. Public for the sql-editor truth property only (fix round 1,
-/// M2); the band reads it through [`plan`].
-#[doc(hidden)]
+/// else inside its units' span. For the sql-editor truth properties only (fix round 1, M2;
+/// feature `test-support`); the band reads it through [`plan`].
+#[cfg(feature = "test-support")]
 pub fn holds_at(p: &ExecPreview, buf: &TextBuffer, caret: usize) -> bool {
     match Reach::of(p, buf) {
         Some(r) => r.holds(buf, caret),
@@ -995,8 +1063,9 @@ pub fn current(v: &EditorView) -> Option<BandPlan> {
 }
 
 // ## m4b-demofix-6 fix round 2 (R-DF-11)
-/// The band's state in `v` (the sql-editor tests read whether it is carried or waiting).
-#[doc(hidden)]
+/// The band's state in `v` (the sql-editor tests read whether it is carried or waiting;
+/// feature `test-support`).
+#[cfg(feature = "test-support")]
 pub fn state(v: &EditorView) -> &BandState {
     &v.band
 }

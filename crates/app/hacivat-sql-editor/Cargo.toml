@@ -30,6 +30,8 @@ futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 ropey.workspace = true
+# ## m4b-demofix-6 fix round 3 (M9): the band's test-only entry points.
+hacivat-ui-editor = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

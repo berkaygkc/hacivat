@@ -8,7 +8,7 @@
 //! write. Closing a document drops both tasks. ## m4b-demofix-6 fix round 2 (R-DF-11, named
 //! exception to "nothing lexed on the UI thread"): a document under [`crate::FAST_PREVIEW_CAP`]
 //! also brings its same-frame copy up to the new version in `change` (`fast`: the incremental
-//! relex of the edit; at most about 0.5 ms, measured), for the Run preview only.
+//! relex of the edit; p99 under 1 ms at the cap, measured), for the Run preview only.
 //!
 //! **Which analysis answers what.**
 //! - Highlighting and statements use the latest analysis, rebased to the editor's version.
@@ -50,7 +50,7 @@ use crate::statements;
 use crate::words::TokenWords;
 use crate::worker::{self, Analysis, Faults, Job, PreviewJob};
 // ## m4b-demofix-6 fix round 2 (R-DF-11)
-use crate::fast::{self, Fast, Update};
+use crate::fast::{FAST_BUDGET, FastState, Under};
 
 /// The client flavor a document is analysed with: the dialect's own client whenever it has one
 /// (`alg/10` SPLIT-01: PostgreSQL and its wire-compatible servers → psql, MySQL/MariaDB →
@@ -97,7 +97,7 @@ pub(crate) struct DocShared {
     epoch: Cell<u64>,
     // ## m4b-demofix-6 fix round 2 (R-DF-11)
     /// The same-frame preview's UI-thread copy (`fast`), under the cap.
-    fast: RefCell<Option<Fast>>,
+    fast: RefCell<FastState>,
 }
 
 struct StatementsCache {
@@ -123,7 +123,7 @@ impl DocShared {
             asked: RefCell::new(None),
             policy: Cell::new(RunPolicy::default()),
             epoch: Cell::new(0),
-            fast: RefCell::new(None),
+            fast: RefCell::new(FastState::default()),
         }
     }
 
@@ -275,21 +275,13 @@ impl DocEntry {
     }
 
     // ## m4b-demofix-6 fix round 2 (R-DF-11)
-    /// Brings the same-frame copy up to `snap` (`desc`: the change that made it).
-    fn update_fast(&self, snap: &Snapshot, desc: Option<&ChangeDesc>, faults: &Faults) {
-        let kept = self.shared.fast.borrow_mut().take();
-        let next = fast::update(
-            kept,
-            &Update {
-                snap,
-                desc,
-                generation: self.shared.generation.get(),
-                ctx: self.ctx,
-                flavor: self.flavor,
-            },
-            faults,
-        );
-        *self.shared.fast.borrow_mut() = next;
+    /// What the same-frame copy is analysed under: the worker's context.
+    fn under(&self) -> Under {
+        Under {
+            generation: self.shared.generation.get(),
+            ctx: self.ctx,
+            flavor: self.flavor,
+        }
     }
 
     fn job(&self, snap: &Snapshot) -> Job {
@@ -314,6 +306,8 @@ pub struct SqlLanguageService {
     // ## m4b-demofix-6 fix round 2 (R-DF-11)
     /// Panics contained in the same-frame copy (`fast`), apart from the workers'.
     fast_faults: Faults,
+    /// The same-frame copy's time budget (`fast::FAST_BUDGET`; tests lower it).
+    fast_budget: Cell<Option<std::time::Duration>>,
 }
 
 impl fmt::Debug for SqlLanguageService {
@@ -360,10 +354,9 @@ impl SqlLanguageService {
         let generation = e.shared.generation.get() + 1;
         e.shared.generation.set(generation);
         *e.shared.statements.borrow_mut() = None;
-        // ## m4b-demofix-6 fix round 2 (R-DF-11): the copy splits under the new context too.
-        let kept = e.shared.fast.borrow_mut().take();
-        *e.shared.fast.borrow_mut() =
-            fast::recontext(kept, generation, ctx, flavor, &self.fast_faults);
+        // ## m4b-demofix-6 fix round 2 (R-DF-11): the copy is built again, under the new
+        // context, on the next ask.
+        e.shared.fast.borrow_mut().recontext();
         if let Some(w) = &e.worker {
             w.jobs.send_modify(|job| {
                 if let Some(job) = job {
@@ -444,6 +437,16 @@ impl SqlLanguageService {
         self.fast_faults.panics.load(Ordering::Relaxed)
     }
 
+    /// Test hook: the same-frame copy's time budget (default `FAST_BUDGET`).
+    #[doc(hidden)]
+    pub fn set_fast_budget(&self, budget: std::time::Duration) {
+        self.fast_budget.set(Some(budget));
+    }
+
+    fn budget(&self) -> std::time::Duration {
+        self.fast_budget.get().unwrap_or(FAST_BUDGET)
+    }
+
     /// How many documents the service holds state for (tests: none after `close`).
     #[doc(hidden)]
     pub fn open_documents(&self) -> usize {
@@ -498,10 +501,9 @@ impl LanguageService for SqlLanguageService {
         *sh.statements.borrow_mut() = None;
         *sh.selection.borrow_mut() = None;
         *sh.asked.borrow_mut() = None;
-        // ## m4b-demofix-6 fix round 2 (R-DF-11)
-        *sh.fast.borrow_mut() = None;
-        e.update_fast(snap, None, &self.fast_faults);
-        let sh = &e.shared;
+        // ## m4b-demofix-6 fix round 2 (R-DF-11): built on the first ask, not here (fix round
+        // 3, M8: restoring tabs lexes nothing on the UI thread).
+        sh.fast.borrow_mut().open(snap.version, &snap.buffer);
         let (jobs, job_rx) = watch::channel(Some(e.job(snap)));
         let (out, results) = watch::channel(None);
         let analysis = cx.background_executor().spawn(worker::run(
@@ -562,7 +564,14 @@ impl LanguageService for SqlLanguageService {
         };
         e.shared.record(snap.version, changes);
         // ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame copy, in the commit path.
-        e.update_fast(snap, Some(changes), &self.fast_faults);
+        e.shared.fast.borrow_mut().change(
+            snap.version,
+            &snap.buffer,
+            changes,
+            e.under(),
+            &self.fast_faults,
+            self.budget(),
+        );
         // The worker takes the newest job when it is free (latest wins).
         w.jobs.send_replace(Some(e.job(snap)));
     }
@@ -575,7 +584,7 @@ impl LanguageService for SqlLanguageService {
             *e.shared.latest.borrow_mut() = None;
             e.shared.pending.borrow_mut().clear();
             *e.shared.selection.borrow_mut() = None;
-            *e.shared.fast.borrow_mut() = None;
+            e.shared.fast.borrow_mut().close();
             drop(e);
         }
     }
@@ -613,19 +622,22 @@ impl LanguageService for SqlLanguageService {
         // ## m4b-demofix-6 fix round 2 (R-DF-11): the worker's analysis of this version under
         // the current context, else the same-frame copy (the same split, the same answer),
         // else the worker's under another context (read only when disconnected, below).
+        // Built here on the first ask (fix round 3, M8).
         let current = sh.generation.get();
         let worker = sh.latest().filter(|a| a.version == version);
-        let fast = sh
-            .fast
-            .borrow()
-            .as_ref()
-            .filter(|f| f.version == version && f.generation == current)
-            .map(|f| (f.snap.clone(), f.generation));
-        let (doc, generation) = match (worker, fast) {
-            (Some(a), _) if a.generation == current => (a.doc.clone(), a.generation),
-            (_, Some(f)) => f,
-            (Some(a), None) => (a.doc.clone(), a.generation),
-            (None, None) => return None,
+        let fast = || {
+            sh.fast
+                .borrow_mut()
+                .ensure(version, e.under(), &self.fast_faults, self.budget())
+                .cloned()
+        };
+        let (doc, generation) = match worker {
+            Some(a) if a.generation == current => (a.doc.clone(), a.generation),
+            other => match (fast(), other) {
+                (Some(f), _) => (f, current),
+                (None, Some(a)) => (a.doc.clone(), a.generation),
+                (None, None) => return None,
+            },
         };
         let connected = sh.doc_ctx.get().connected;
         // Connected, the split must be the console's dialect's: no preview until it is.
@@ -706,9 +718,7 @@ impl LanguageService for SqlLanguageService {
     fn preview_now(&self, doc: DocId) -> bool {
         self.docs.borrow().get(&doc).is_some_and(|e| {
             let sh = &e.shared;
-            sh.fast.borrow().as_ref().is_some_and(|f| {
-                f.version == sh.editor_version.get() && f.generation == sh.generation.get()
-            })
+            sh.fast.borrow().ready(sh.editor_version.get())
         })
     }
 

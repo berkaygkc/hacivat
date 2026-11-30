@@ -1,28 +1,31 @@
-// ## m4b-demofix-6 fix round 2 (controller ruling R-DF-11)
+// ## m4b-demofix-6 fix round 2 (controller ruling R-DF-11); fix round 3
 //! The same-frame Run preview (PO demo F13): a document no longer than [`FAST_PREVIEW_CAP`]
-//! keeps a second `SqlDocument` on the UI thread, brought up to every committed version in the
-//! commit path (`LanguageService::change`, before the editor asks), so the Run preview of the
-//! version just typed is ready before its frame paints: no gap for the band to carry across.
+//! keeps a second `SqlDocument` on the UI thread, so the Run preview of the version just typed
+//! is ready before its frame paints: no gap for the band to carry across. A named exception to
+//! R-M3-22 ("nothing lexed on the UI thread"), for the preview only, bounded by the cap and by
+//! a time budget, with the worker path as its fallback (ADR 0007, R-M3-22 and F13 round 2).
 //!
 //! **The same answer as Run.** It is the worker's own code: `SqlDocument::apply` with the
 //! commit's edits (the incremental relex and resplit, which answers exactly as a document built
-//! from the new text; `worker::tests::the_kept_document_is_brought_up_to_each_job`), or a fresh
-//! document, then `preview_with`, the function the worker's analysis is asked through. So the
-//! band reads the rules Run uses whichever answers first; the worker's analysis still lands
-//! for highlighting, statements, folds and the token oracle.
+//! from the new text; `the_copy_equals_a_fresh_build` below), or a fresh document, then
+//! `preview_with`, the function the worker's analysis is asked through.
 //!
-//! **The cap** (measured, `tests/fast_preview_cost.rs`, sql-lexer and sql-split at -O2 as in
-//! every build): typing the PO's line key by key costs p99 33 µs at the end of a 10 KB console
-//! and 49 µs of a 30 KB one; in the middle of the text a quote (the rest of the text becomes a
-//! string) relexes and resplits it whole, as a fresh document does: p99 0.46 ms at 10 KB,
-//! 0.74 ms at 16 KiB (one sample of 188 at 1.4 ms), 1.3 ms at 30 KB, 4.0 ms at 100 KB. So the
-//! cap is 16 KiB: p99 under 1 ms; typical consoles are under 10 KB. A longer document keeps the 50 ms ask and the carried
-//! band (`hacivat_ui_editor::preview`).
+//! **When it is built.** Lazily ([`FastState::ensure`]): when the editor asks for the version
+//! it has, never on `open` (restoring tabs lexes nothing). Each later commit applies its edits
+//! to the copy ([`FastState::change`]); a version gap, a new SQL context, or a text that no
+//! longer matches the editor's drops it, and the next ask builds it afresh.
 //!
-//! A panic in the lexer or splitter is contained (as on the worker): the document drops its
-//! fast copy, and the band falls back to the worker's analysis.
+//! **Bounds** (measured by `same_frame_cost` below; ADR 0007 F13 round 2 holds the figures):
+//! - [`FAST_PREVIEW_CAP`]: a longer text keeps the 50 ms ask and the carried band.
+//! - [`FAST_BUDGET`]: an update or build over it on two commits in a row demotes the document
+//!   to the timer path (a slow machine, a shape the measurements missed) until its text has
+//!   been over the cap, or it is opened again.
+//! - A contained panic (as on the worker) disables the copy until the document is opened
+//!   again or its SQL context changes: no rebuild and no panic per keystroke.
 
-use hacivat_text::{ChangeDesc, Snapshot, TextBuffer};
+use std::time::{Duration, Instant};
+
+use hacivat_text::{ChangeDesc, TextBuffer};
 use sql_dialect::{ClientFlavor, DialectCtx};
 use sql_split::{DocSnapshot, SqlDocument};
 use sql_text::{TextEdit, TextRange, TextSize};
@@ -30,92 +33,205 @@ use sql_text::{TextEdit, TextRange, TextSize};
 use crate::chunks::RopeChunks;
 use crate::worker::{Faults, contained};
 
-/// The longest document (bytes) whose Run preview is computed in the commit path.
-pub const FAST_PREVIEW_CAP: usize = 16 * 1024;
+/// The longest document (bytes) whose Run preview is computed on the UI thread.
+pub const FAST_PREVIEW_CAP: usize = 6 * 1024;
 
-/// A document's UI-thread copy for the same-frame preview: at `version`, under the SQL context
-/// of `generation`.
-pub(crate) struct Fast {
-    pub version: u64,
-    pub generation: u64,
-    pub snap: DocSnapshot,
-    doc: SqlDocument,
-    buffer: TextBuffer,
-    ctx: DialectCtx,
-    flavor: ClientFlavor,
-}
+/// The longest an update or a build of the copy may take (R-M3-9's keystroke budget) before
+/// the document is demoted on the second time in a row.
+pub const FAST_BUDGET: Duration = Duration::from_millis(2);
 
-/// Where the copy is brought from: the change that made `snap` from the copy's version, or
-/// nothing (a fresh document).
-pub(crate) struct Update<'a> {
-    pub snap: &'a Snapshot,
-    pub desc: Option<&'a ChangeDesc>,
+/// What the copy is analysed under: the service's context generation, dialect and flavor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Under {
     pub generation: u64,
     pub ctx: DialectCtx,
     pub flavor: ClientFlavor,
 }
 
-/// `fast` brought up to `u.snap`: the change applied when `fast` is the version before under
-/// the same context, else a fresh document; `None` over the cap or after a contained panic.
-pub(crate) fn update(fast: Option<Fast>, u: &Update<'_>, faults: &Faults) -> Option<Fast> {
-    let buffer = &u.snap.buffer;
-    if buffer.len_bytes() > FAST_PREVIEW_CAP {
-        return None;
-    }
-    contained(faults, move || {
-        let applied = fast.and_then(|f| {
-            let follows = f.generation == u.generation
-                && f.ctx == u.ctx
-                && f.flavor == u.flavor
-                && f.version + 1 == u.snap.version;
-            let desc = u.desc.filter(|_| follows)?;
-            let mut doc = f.doc;
-            doc.apply(&edits(desc, buffer)).ok()?;
-            Some(doc)
-        });
-        let doc = applied.unwrap_or_else(|| {
-            SqlDocument::from_chunks(&RopeChunks(buffer.clone()), u.ctx, u.flavor)
-        });
-        let snap = doc.snapshot();
-        // Computed here, once, as on the worker: the preview resolves in execution mode.
-        let _ = snap.execution_split();
-        Fast {
-            version: u.snap.version,
-            generation: u.generation,
-            snap,
-            doc,
-            buffer: buffer.clone(),
-            ctx: u.ctx,
-            flavor: u.flavor,
-        }
-    })
+/// The UI-thread copy at `version`, under `under`.
+pub(crate) struct Fast {
+    version: u64,
+    under: Under,
+    snap: DocSnapshot,
+    doc: SqlDocument,
 }
 
-/// The copy rebuilt under a new SQL context (its text unchanged).
-pub(crate) fn recontext(
-    fast: Option<Fast>,
-    generation: u64,
-    ctx: DialectCtx,
-    flavor: ClientFlavor,
-    faults: &Faults,
-) -> Option<Fast> {
-    let f = fast?;
-    let snap = Snapshot {
-        buffer: f.buffer,
-        selection: hacivat_text::SelectionSet::single(hacivat_text::SelectionRange::new(0, 0)),
-        version: f.version,
-    };
-    update(
-        None,
-        &Update {
-            snap: &snap,
-            desc: None,
-            generation,
-            ctx,
-            flavor,
-        },
-        faults,
-    )
+/// One document's same-frame state.
+#[derive(Default)]
+pub(crate) struct FastState {
+    copy: Option<Fast>,
+    /// The editor's text at its version: the lazy build reads it.
+    text: Option<(u64, TextBuffer)>,
+    /// Updates over the budget in a row.
+    slow: u8,
+    /// Demoted to the timer path (fix round 3, I2).
+    demoted: bool,
+    /// Disabled after a contained panic (fix round 3, M5).
+    disabled: bool,
+}
+
+impl FastState {
+    /// A document opened (or opened again): nothing built, nothing demoted.
+    pub fn open(&mut self, version: u64, buffer: &TextBuffer) {
+        *self = FastState {
+            text: Some((version, buffer.clone())),
+            ..FastState::default()
+        };
+    }
+
+    /// A new SQL context: the copy goes (the next ask builds it under the new one), and a
+    /// copy disabled by a panic is tried again.
+    pub fn recontext(&mut self) {
+        self.copy = None;
+        self.disabled = false;
+        self.slow = 0;
+    }
+
+    /// The document is closed.
+    pub fn close(&mut self) {
+        *self = FastState::default();
+    }
+
+    /// Whether the editor's version may be answered at once (the copy is there or can be
+    /// built now).
+    pub fn ready(&self, version: u64) -> bool {
+        self.allowed() && self.text.as_ref().is_some_and(|(v, _)| *v == version)
+    }
+
+    fn allowed(&self) -> bool {
+        !self.disabled
+            && !self.demoted
+            && self
+                .text
+                .as_ref()
+                .is_some_and(|(_, b)| b.len_bytes() <= FAST_PREVIEW_CAP)
+    }
+
+    /// A commit made `version` (`buffer`) with `desc`: the copy, when it is at the version
+    /// before under `under`, takes the edits; otherwise it goes (built again on the next ask).
+    pub fn change(
+        &mut self,
+        version: u64,
+        buffer: &TextBuffer,
+        desc: &ChangeDesc,
+        under: Under,
+        faults: &Faults,
+        budget: Duration,
+    ) {
+        self.text = Some((version, buffer.clone()));
+        if buffer.len_bytes() > FAST_PREVIEW_CAP {
+            // Over the cap: the timer path; a demotion ends here.
+            self.copy = None;
+            self.demoted = false;
+            self.slow = 0;
+            return;
+        }
+        let Some(f) = self.copy.take() else {
+            return;
+        };
+        if !self.allowed() || f.version + 1 != version || f.under != under {
+            return;
+        }
+        let started = Instant::now();
+        let out = contained(faults, move || applied(f, version, buffer, desc));
+        self.settle(out, started, budget);
+    }
+
+    /// The copy at `version` under `under`, built now when it is not there (lazily).
+    pub fn ensure(
+        &mut self,
+        version: u64,
+        under: Under,
+        faults: &Faults,
+        budget: Duration,
+    ) -> Option<&DocSnapshot> {
+        if !self.ready(version) {
+            return None;
+        }
+        let current = self
+            .copy
+            .as_ref()
+            .is_some_and(|f| f.version == version && f.under == under);
+        if !current {
+            let buffer = self.text.as_ref()?.1.clone();
+            let started = Instant::now();
+            let out = contained(faults, || Some(built(version, &buffer, under)));
+            self.settle(out, started, budget);
+        }
+        self.copy.as_ref().map(|f| &f.snap)
+    }
+
+    /// Keeps what an update or a build gave, and counts it against the budget.
+    fn settle(&mut self, out: Option<Option<Fast>>, started: Instant, budget: Duration) {
+        match out {
+            None => {
+                // A contained panic: no copy until the document is opened again or its
+                // context changes.
+                self.disabled = true;
+                self.copy = None;
+            }
+            Some(copy) => {
+                self.copy = copy;
+                if started.elapsed() > budget {
+                    self.slow = self.slow.saturating_add(1);
+                    if self.slow >= 2 {
+                        self.demoted = true;
+                        self.copy = None;
+                    }
+                } else {
+                    self.slow = 0;
+                }
+            }
+        }
+    }
+}
+
+/// `f` with the commit's edits applied, at `version`: `None` (built again on the next ask)
+/// when they do not apply, or its text then differs from the editor's (fix round 3, M4).
+fn applied(f: Fast, version: u64, buffer: &TextBuffer, desc: &ChangeDesc) -> Option<Fast> {
+    let Fast {
+        under, snap, doc, ..
+    } = f;
+    // The old snapshot shares the lexing: dropped first, so the relex does not copy it
+    // (fix round 3, M3).
+    drop(snap);
+    let mut doc = doc;
+    doc.apply(&edits(desc, buffer)).ok()?;
+    if !same_text(doc.text(), buffer) {
+        return None;
+    }
+    Some(finish(doc, version, under))
+}
+
+/// A fresh copy of `buffer`.
+fn built(version: u64, buffer: &TextBuffer, under: Under) -> Fast {
+    let doc = SqlDocument::from_chunks(&RopeChunks(buffer.clone()), under.ctx, under.flavor);
+    finish(doc, version, under)
+}
+
+fn finish(doc: SqlDocument, version: u64, under: Under) -> Fast {
+    let snap = doc.snapshot();
+    // Computed here, once, as on the worker: the preview resolves in execution mode.
+    let _ = snap.execution_split();
+    Fast {
+        version,
+        under,
+        snap,
+        doc,
+    }
+}
+
+/// Whether `text` is `buffer`'s text, read chunk by chunk.
+fn same_text(text: &str, buffer: &TextBuffer) -> bool {
+    if text.len() != buffer.len_bytes() {
+        return false;
+    }
+    let mut at = 0;
+    buffer.chunks_in(0..buffer.len_bytes()).all(|c| {
+        let ok = text.as_bytes().get(at..at + c.len()) == Some(c.as_bytes());
+        at += c.len();
+        ok
+    })
 }
 
 /// The commit's edits as `SqlDocument::apply` takes them, each against the text the ones
@@ -131,4 +247,380 @@ fn edits(desc: &ChangeDesc, buffer: &TextBuffer) -> Vec<TextEdit> {
 
 fn size(n: usize) -> TextSize {
     TextSize::from(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hacivat_text::ChangeSet;
+    use proptest::prelude::*;
+    use sql_dialect::DialectId;
+
+    use super::*;
+
+    fn pg() -> Under {
+        Under {
+            generation: 1,
+            ctx: DialectCtx::new(DialectId::Postgres, None),
+            flavor: ClientFlavor::Psql,
+        }
+    }
+
+    fn mysql() -> Under {
+        Under {
+            generation: 1,
+            ctx: DialectCtx::new(DialectId::MySql, None),
+            flavor: ClientFlavor::MySqlCli,
+        }
+    }
+
+    /// `state` at version 1 over `text`, built.
+    fn state(text: &str, under: Under) -> FastState {
+        let mut s = FastState::default();
+        s.open(1, &TextBuffer::from_str(text));
+        assert!(
+            s.ensure(1, under, &Faults::default(), FAST_BUDGET)
+                .is_some()
+        );
+        s
+    }
+
+    /// Applies `edits` (old-text ranges, ascending) to `buffer` as one commit.
+    fn commit(
+        buffer: &TextBuffer,
+        edits: &[(std::ops::Range<usize>, &str)],
+    ) -> (TextBuffer, ChangeDesc) {
+        let cs = ChangeSet::from_edits(
+            buffer.len_bytes(),
+            edits.iter().map(|(r, t)| (r.clone(), Arc::<str>::from(*t))),
+        )
+        .expect("the edits fit");
+        let mut b = buffer.clone();
+        cs.apply(&mut b);
+        (b, cs.desc())
+    }
+
+    fn assert_fresh(s: &mut FastState, version: u64, under: Under, what: &str) {
+        let text = s.text.as_ref().unwrap().1.to_string_with_bom();
+        let snap = s
+            .ensure(version, under, &Faults::default(), FAST_BUDGET)
+            .expect("a copy")
+            .clone();
+        let fresh = SqlDocument::new(text.clone(), under.ctx, under.flavor).snapshot();
+        assert_eq!(snap.text(), text.as_str(), "{what}");
+        assert_eq!(snap.lexed(), fresh.lexed(), "{what}");
+        assert_eq!(snap.editor_split(), fresh.editor_split(), "{what}");
+        assert_eq!(snap.execution_split(), fresh.execution_split(), "{what}");
+    }
+
+    const PIECES: &[&str] = &[
+        "SELECT 1;",
+        "'",
+        "\"",
+        ";",
+        " ",
+        "\n",
+        "\t",
+        "\r\n",
+        "--",
+        "/*",
+        "*/",
+        "$$",
+        "$f$",
+        "BEGIN ",
+        "END ",
+        "(",
+        ")",
+        "x",
+        "\\set y 2\n",
+        "COPY t FROM STDIN;\n",
+        "\\.\n",
+        "DELIMITER //\n",
+        "//",
+        "DELIMITER ;\n",
+        "İ",
+        "#",
+    ];
+
+    fn texts() -> impl Strategy<Value = String> {
+        proptest::collection::vec(0..PIECES.len(), 0..14)
+            .prop_map(|ix| ix.iter().map(|&i| PIECES[i]).collect())
+    }
+
+    /// Up to three edits of one commit: (where, how many bytes deleted, what is inserted).
+    fn changes() -> impl Strategy<Value = Vec<(u16, u8, usize)>> {
+        proptest::collection::vec((any::<u16>(), 0u8..6, 0..PIECES.len()), 1..4)
+    }
+
+    /// Non-overlapping, ascending edits on character boundaries of `text`.
+    fn place(text: &str, raw: &[(u16, u8, usize)]) -> Vec<(std::ops::Range<usize>, &'static str)> {
+        let mut at: Vec<(usize, usize, &str)> = raw
+            .iter()
+            .map(|&(f, del, i)| {
+                let mut a = text.len() * usize::from(f) / usize::from(u16::MAX);
+                while !text.is_char_boundary(a) {
+                    a -= 1;
+                }
+                let mut b = (a + usize::from(del)).min(text.len());
+                while !text.is_char_boundary(b) {
+                    b -= 1;
+                }
+                (a, b, PIECES[i])
+            })
+            .collect();
+        at.sort_by_key(|&(a, b, _)| (a, b));
+        let mut out: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+        for (a, b, t) in at {
+            let floor = out.last().map_or(0, |(r, _)| r.end);
+            if a < floor || (a == floor && !out.is_empty()) {
+                continue;
+            }
+            out.push((a..b, t));
+        }
+        out
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(
+            std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256)
+        ))]
+
+        /// ## m4b-demofix-6 fix round 3 (M6): the copy brought through random commits of
+        /// several edits (terminators, quotes, comments, dollar quotes, client commands,
+        /// `COPY` data, `DELIMITER`) answers exactly as a document built from the new text.
+        #[test]
+        fn the_copy_equals_a_fresh_build(
+            text in texts(),
+            commits in proptest::collection::vec(changes(), 1..4),
+            mysql_rules in any::<bool>(),
+        ) {
+            let under = if mysql_rules { mysql() } else { pg() };
+            let mut s = state(&text, under);
+            let mut buffer = TextBuffer::from_str(&text);
+            for (i, raw) in commits.iter().enumerate() {
+                let current = buffer.to_string_with_bom();
+                let edits = place(&current, raw);
+                let (next, desc) = commit(&buffer, &edits);
+                let version = 2 + i as u64;
+                s.change(version, &next, &desc, under, &Faults::default(), FAST_BUDGET);
+                prop_assert!(s.copy.as_ref().is_some_and(|f| f.version == version), "applied");
+                buffer = next;
+                assert_fresh(&mut s, version, under, &format!("{current:?} {edits:?}"));
+            }
+        }
+    }
+
+    /// A gap, a new context, a text that does not match: the copy goes and the next ask
+    /// builds it afresh. Over the cap nothing is built; a panic disables it until `recontext`;
+    /// two slow updates in a row demote the document until its text has been over the cap.
+    #[test]
+    fn the_copy_goes_and_comes_back_when_it_must() {
+        let faults = Faults::default();
+        let mut s = state("SELECT 1;", pg());
+        let b1 = TextBuffer::from_str("SELECT 1;");
+        let (b2, d2) = commit(&b1, &[(9..9, " SELECT 2;")]);
+        // A gap: version 3 after 1.
+        s.change(3, &b2, &d2, pg(), &faults, FAST_BUDGET);
+        assert!(s.copy.is_none());
+        assert_fresh(&mut s, 3, pg(), "after a gap");
+        // Another context.
+        s.change(
+            4,
+            &b2,
+            &ChangeSet::identity(b2.len_bytes()).desc(),
+            mysql(),
+            &faults,
+            FAST_BUDGET,
+        );
+        assert!(s.copy.is_none());
+        assert_fresh(&mut s, 4, mysql(), "another context");
+        // Over the cap, then back under it.
+        let big = TextBuffer::from_str(&"SELECT 1;\n".repeat(FAST_PREVIEW_CAP / 10 + 1));
+        let (_, d) = commit(&b2, &[(0..b2.len_bytes(), "")]);
+        s.change(5, &big, &d, pg(), &faults, FAST_BUDGET);
+        assert!(!s.ready(5) && s.ensure(5, pg(), &faults, FAST_BUDGET).is_none());
+        s.change(6, &b1, &d, pg(), &faults, FAST_BUDGET);
+        assert!(s.ready(6));
+        assert_fresh(&mut s, 6, pg(), "back under the cap");
+        // A panic: disabled until the context changes.
+        faults
+            .inject
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (b7, d7) = commit(&b1, &[(9..9, " ")]);
+        s.change(7, &b7, &d7, pg(), &faults, FAST_BUDGET);
+        assert!(s.disabled && !s.ready(7));
+        let (b8, d8) = commit(&b7, &[(10..10, "x")]);
+        s.change(8, &b8, &d8, pg(), &faults, FAST_BUDGET);
+        assert!(s.copy.is_none() && !s.ready(8), "no rebuild per keystroke");
+        s.recontext();
+        assert_fresh(&mut s, 8, pg(), "tried again under a new context");
+        // Slow twice in a row: demoted until the text has been over the cap.
+        let (b9, d9) = commit(&b8, &[(11..11, "y")]);
+        s.change(9, &b9, &d9, pg(), &faults, Duration::ZERO);
+        assert!(s.ready(9), "once is not demoted");
+        let (b10, d10) = commit(&b9, &[(12..12, "z")]);
+        s.change(10, &b10, &d10, pg(), &faults, Duration::ZERO);
+        assert!(!s.ready(10), "twice in a row is");
+        let (b11, d11) = commit(&b10, &[(13..13, "w")]);
+        s.change(11, &b11, &d11, pg(), &faults, FAST_BUDGET);
+        assert!(!s.ready(11), "still, under the cap");
+        s.change(12, &big, &d, pg(), &faults, FAST_BUDGET);
+        s.change(13, &b1, &d, pg(), &faults, FAST_BUDGET);
+        assert!(s.ready(13), "after the text has been over the cap");
+    }
+
+    fn percentile(v: &mut [Duration], p: f64) -> Duration {
+        v.sort();
+        v[((v.len() as f64 - 1.0) * p).round() as usize]
+    }
+
+    /// Times `FastState::change` (the copy's update, as the commit runs it) for `keys` typed
+    /// at `at` (`None`: the end) of `text`, and prints p50, p99 and the max.
+    fn time_typing(label: &str, text: &str, at: Option<usize>, keys: &str, under: Under) {
+        let faults = Faults::default();
+        let mut s = state(text, under);
+        let mut buffer = TextBuffer::from_str(text);
+        let mut at = at.unwrap_or(text.len());
+        let mut out = Vec::new();
+        let mut version = 1;
+        for _ in 0..4 {
+            for ch in keys.chars() {
+                let t = ch.to_string();
+                let (next, desc) = commit(&buffer, &[(at..at, t.as_str())]);
+                version += 1;
+                let started = Instant::now();
+                s.change(version, &next, &desc, under, &faults, Duration::MAX);
+                let snap = s.ensure(version, under, &faults, Duration::MAX).cloned();
+                out.push(started.elapsed());
+                assert!(snap.is_some(), "{label}: applied");
+                buffer = next;
+                at += t.len();
+            }
+            let n = keys.len();
+            let (next, desc) = commit(&buffer, &[(at - n..at, "")]);
+            version += 1;
+            s.change(version, &next, &desc, under, &faults, Duration::MAX);
+            buffer = next;
+            at -= n;
+        }
+        let n = out.len();
+        println!(
+            "{label:<44} {:>6} B  n={n}  p50={:?}  p99={:?}  max={:?}",
+            text.len(),
+            percentile(&mut out, 0.5),
+            percentile(&mut out, 0.99),
+            percentile(&mut out, 1.0)
+        );
+    }
+
+    /// Times a fresh build (on the first ask after `open`, or after a new context).
+    fn time_build(label: &str, text: &str, under: Under) {
+        let mut v = Vec::new();
+        for i in 0..20 {
+            let mut s = FastState::default();
+            s.open(i, &TextBuffer::from_str(text));
+            let started = Instant::now();
+            assert!(
+                s.ensure(i, under, &Faults::default(), Duration::MAX)
+                    .is_some()
+            );
+            v.push(started.elapsed());
+        }
+        println!(
+            "{label:<44} {:>6} B  p50={:?}  max={:?}",
+            text.len(),
+            percentile(&mut v, 0.5),
+            percentile(&mut v, 1.0)
+        );
+    }
+
+    fn fill(block: &str, bytes: usize) -> String {
+        block
+            .repeat(bytes / block.len().max(1))
+            .chars()
+            .take(bytes)
+            .collect()
+    }
+
+    /// ## m4b-demofix-6 fix round 3 (I2, M3): what the copy costs on the UI thread, measured
+    /// on `FastState::change` + `ensure` themselves, over the shapes that make the splitter
+    /// read the whole text again. Run by hand (sql-lexer and sql-split build at -O2 in every
+    /// profile): `cargo test -p hacivat-sql-editor --lib same_frame_cost -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "a measurement: run by hand"]
+    fn same_frame_cost() {
+        const BLOCK: &str = "SELECT ad, nufus\n  FROM sehir\n WHERE ad LIKE 'İ%'\n ORDER BY nufus DESC;\n\n-- the big ones\nUPDATE sehir SET nufus = nufus + 1 WHERE id = 42;\n\n";
+        let line = "select ad, nufus from sehir where ad like 'İ%';";
+        let proc = "CREATE PROCEDURE p() BEGIN\n  DECLARE x INT;\n  IF x > 1 THEN SELECT 1; ELSE SELECT 2; END IF;\n  WHILE x < 9 DO SET x = x + 1; END WHILE;\nEND//\n";
+        // Up to the cap (a text over it is not the copy's); typing adds the line.
+        for cap in [4 * 1024, FAST_PREVIEW_CAP - 128] {
+            println!("-- at {cap} B");
+            let text = fill(BLOCK, cap);
+            let mid = text[..text.len() / 2].rfind('\n').map_or(0, |i| i + 1);
+            time_typing("console, the PO's line at the end", &text, None, line, pg());
+            time_typing(
+                "console, the PO's line in the middle",
+                &text,
+                Some(mid),
+                line,
+                pg(),
+            );
+            time_typing("console, a quote at the start", &text, Some(0), "'x'", pg());
+            time_typing("console, `/*` at the start", &text, Some(0), "/*", pg());
+            let my = format!("DELIMITER //\n{}DELIMITER ;\n", fill(proc, cap - 40));
+            time_typing(
+                "MySQL DELIMITER + compound bodies, end",
+                &my,
+                None,
+                line,
+                mysql(),
+            );
+            time_typing(
+                "MySQL DELIMITER + compound, start",
+                &my,
+                Some(13),
+                "BEGIN ",
+                mysql(),
+            );
+            let psql_if = fill(
+                "\\if :x\nSELECT 1;\n\\elif :y\nSELECT 2;\n\\else\nSELECT 3;\n\\endif\n",
+                cap,
+            );
+            time_typing(
+                "psql \\if branches, start",
+                &psql_if,
+                Some(0),
+                "SELECT 0;\n",
+                pg(),
+            );
+            time_typing("psql \\if branches, end", &psql_if, None, line, pg());
+            let one_line = fill("SELECT a, b, c FROM t WHERE a = 'x' AND b = 2 ", cap);
+            time_typing("a single line, start", &one_line, Some(0), "'", pg());
+            time_typing("a single line, end", &one_line, None, line, pg());
+            let tiny = ";".repeat(cap);
+            time_typing("empty statements (`;`), start", &tiny, Some(0), "x;", pg());
+            let small = fill("x;", cap);
+            time_typing(
+                "tiny statements (`x;`), middle",
+                &small,
+                Some(cap / 2),
+                "'",
+                pg(),
+            );
+            for (label, text, under) in [
+                ("build on the first ask: console", fill(BLOCK, cap), pg()),
+                (
+                    "build on a new context: MySQL compound",
+                    my.clone(),
+                    mysql(),
+                ),
+                ("build: empty statements", tiny.clone(), pg()),
+                ("build: psql \\if branches", psql_if.clone(), pg()),
+            ] {
+                time_build(label, &text, under);
+            }
+        }
+    }
 }

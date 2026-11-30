@@ -231,16 +231,42 @@ pub(crate) struct Faults {
 /// unwinding lexer or splitter bug would take the app, and the console's unsaved text, down
 /// with it. `None` after a panic, which is counted (never logged with text).
 pub(crate) fn contained<R>(faults: &Faults, f: impl FnOnce() -> R) -> Option<R> {
+    quiet_hook();
+    CONTAINED.with(|c| c.set(c.get() + 1));
     let out = catch_unwind(AssertUnwindSafe(|| {
         if faults.inject.swap(false, Ordering::Relaxed) {
             panic!("injected worker panic (test hook)");
         }
         f()
     }));
+    CONTAINED.with(|c| c.set(c.get() - 1));
     if out.is_err() {
         faults.panics.fetch_add(1, Ordering::Relaxed);
     }
     out.ok()
+}
+
+// ## m4b-demofix-6 fix round 3 (M5): a contained panic writes no text to stderr.
+thread_local! {
+    /// How many `contained` calls this thread is inside.
+    static CONTAINED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Installs, once, a panic hook that reports a panic inside `contained` without its message
+/// or place (a lexer's message may quote the user's SQL); every other panic goes to the hook
+/// that was there before.
+fn quiet_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if CONTAINED.with(std::cell::Cell::get) > 0 {
+                eprintln!("hacivat-sql-editor: an analysis panicked and was contained");
+            } else {
+                previous(info);
+            }
+        }));
+    });
 }
 
 /// The worker loop: analyses the newest job whenever one arrives, until either channel closes

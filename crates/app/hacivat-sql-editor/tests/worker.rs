@@ -317,19 +317,20 @@ fn a_worker_panic_publishes_nothing_and_the_worker_lives_on(cx: &mut TestAppCont
     );
 }
 
-// ## m4b-demofix-6 fix round 2 (R-DF-11)
-/// A panic in the same-frame copy is contained too: the copy goes (no same-frame answer for
-/// that version), the worker's analysis answers when it lands, and the next edit builds the
-/// copy afresh.
+// ## m4b-demofix-6 fix round 2 (R-DF-11); fix round 3 (M5)
+/// A panic in the same-frame copy is contained too: no same-frame answer for that version,
+/// the worker's analysis answers when it lands, and the copy stays off (no rebuild, no panic
+/// per keystroke) until the document's SQL context changes or it is opened again.
 #[gpui::test]
-fn a_same_frame_panic_drops_the_copy_and_the_worker_answers(cx: &mut TestAppContext) {
+fn a_same_frame_panic_disables_the_copy_and_the_worker_answers(cx: &mut TestAppContext) {
     let mut d = Doc::analysed(cx, "SELECT 1;", pg());
     assert!(d.svc.preview_now(DOC));
     d.svc.inject_fast_panic();
     d.edit(cx, 0..0, " ");
+    // Built on the first ask (lazily), which panics.
+    assert!(d.preview(&caret(3), ExecAction::Execute1).is_none());
     assert_eq!(d.svc.fast_panics(), 1);
     assert!(!d.svc.preview_now(DOC), "no copy");
-    assert!(d.preview(&caret(3), ExecAction::Execute1).is_none());
     cx.run_until_parked();
     assert_eq!(d.svc.worker_panics(), 0);
     assert!(
@@ -337,7 +338,12 @@ fn a_same_frame_panic_drops_the_copy_and_the_worker_answers(cx: &mut TestAppCont
         "the worker's answer"
     );
     d.edit(cx, 0..0, " ");
-    assert!(d.svc.preview_now(DOC), "built afresh");
+    assert!(!d.svc.preview_now(DOC), "still off");
+    assert!(d.preview(&caret(4), ExecAction::Execute1).is_none());
+    assert_eq!(d.svc.fast_panics(), 1, "no panic per keystroke");
+    let (ctx, flavor) = mysql();
+    cx.update(|cx| d.svc.set_sql_context(DOC, ctx, flavor, cx));
+    assert!(d.svc.preview_now(DOC), "tried again under the new context");
     assert!(d.preview(&caret(4), ExecAction::Execute1).is_some());
 }
 
