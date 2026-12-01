@@ -584,6 +584,33 @@ pub fn active_keymap(vcx: &VisualTestContext) -> ActiveKeymap {
     vcx.cx.read(|cx| cx.global::<ActiveKeymap>().clone())
 }
 
+// ## m4b-ci-fix-2
+/// The first chord the active keymap binds `command` to in the Workspace context, as
+/// `simulate_keystrokes` takes it (`cmd-k` on macOS, `ctrl-k` on Linux and Windows), or `None`
+/// where this platform binds none (Windows has no quit chord).
+pub fn chord_of(vcx: &VisualTestContext, command: &str) -> Option<String> {
+    let km = active_keymap(vcx);
+    km.keymap
+        .bindings_for(command, &km.layout)
+        .into_iter()
+        .find(|b| b.context == "Workspace")
+        .map(|b| hacivat_ui_core::keymap::chord_string(&b.chord))
+}
+
+/// The label of the first Workspace chord of `command` as the active platform writes it
+/// (`⌘K` on macOS, `Ctrl+K` elsewhere), for failure messages.
+pub fn chord_label(vcx: &VisualTestContext, command: &str) -> String {
+    let km = active_keymap(vcx);
+    km.keymap
+        .bindings_for(command, &km.layout)
+        .into_iter()
+        .find(|b| b.context == "Workspace")
+        .map_or_else(
+            || format!("({command}: no chord)"),
+            |b| hacivat_ui_core::keymap::display_chord(&b.chord, km.platform),
+        )
+}
+
 /// Pushes a toast whose text is message `id`.
 pub fn push_toast(vcx: &VisualTestContext, id: &'static str, kind: ToastKind) {
     vcx.cx

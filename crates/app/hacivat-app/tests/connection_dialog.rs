@@ -2446,6 +2446,23 @@ fn verdicts_belong_to_their_dialog(cx: &mut TestAppContext) {
 
 // ---- ## m4b-demofix-13 (PO demo F32, R-DF-13): the refusal from the paste on -------------
 
+// ## m4b-ci-fix-2
+/// `rest` under the root of the file system, as a full path on this OS and outside the home
+/// folder and every approved root: `/rest` on Unix, `C:/rest` on Windows (where `/rest` names
+/// no drive, so it is a relative path, and the relative-path sentence answers it instead).
+fn outside(rest: &str) -> String {
+    if cfg!(windows) {
+        format!("C:/{rest}")
+    } else {
+        format!("/{rest}")
+    }
+}
+
+/// The `file:` URL of [`outside`]`(rest)` (`file:///C:/rest` on Windows).
+fn outside_url(rest: &str) -> String {
+    format!("file:///{}", outside(rest).trim_start_matches('/'))
+}
+
 /// The F25 sentence for a new database outside the approved folders, per language.
 fn untrusted_new(lang: &str) -> &'static str {
     match lang {
@@ -2514,9 +2531,9 @@ fn a_pasted_file_outside_the_roots_is_refused_from_the_paste_on(cx: &mut TestApp
             choose_engine(vcx, DbmsKind::Sqlite);
             type_into(vcx, "name", "demo");
             assert_eq!(issue_under(vcx, "file"), None, "{what}: an empty field");
-            paste_into(vcx, "file", "file:///hv-f32-outside/x.sqlite");
+            paste_into(vcx, "file", &outside_url("hv-f32-outside/x.sqlite"));
             vcx.run_until_parked();
-            assert_eq!(field(vcx, "file"), "/hv-f32-outside/x.sqlite", "{what}");
+            assert_eq!(field(vcx, "file"), outside("hv-f32-outside/x.sqlite"), "{what}");
             assert_eq!(
                 issue_under(vcx, "file").as_deref(),
                 Some(untrusted_with_choose(lang)),
@@ -2525,14 +2542,14 @@ fn a_pasted_file_outside_the_roots_is_refused_from_the_paste_on(cx: &mut TestApp
             assert!(choose_hint_shown(vcx, "file"), "{what}: Choose… is marked");
             issue_wraps_inside(vcx, "file", &what);
             // The Still Focus Rule: emptied, the field holds no path and no sentence; the
-            // sentence that comes back with the first typed character shows under the field,
-            // so the field, the dialog's top and the footer stay put.
+            // sentence that comes back with the first typed root (`/`; `C:/` on Windows) shows
+            // under the field, so the field, the dialog's top and the footer stay put.
             keys(vcx, &primary("a"));
             keys(vcx, "backspace");
             assert_eq!(issue_under(vcx, "file"), None, "{what}: an emptied field");
             let field_before = bounds_of(vcx, "conn-field-file");
             let card_before = bounds_of(vcx, "form-dialog");
-            vcx.simulate_input("/");
+            vcx.simulate_input(&outside(""));
             vcx.run_until_parked();
             assert_eq!(
                 issue_under(vcx, "file").as_deref(),
@@ -2552,7 +2569,7 @@ fn a_pasted_file_outside_the_roots_is_refused_from_the_paste_on(cx: &mut TestApp
                 footer.bottom() <= card.bottom() && card.bottom() <= gpui::px(h),
                 "{what}: the footer shows: {footer:?} in {card:?}"
             );
-            set_field(vcx, "file", "/hv-f32-outside/x.sqlite");
+            set_field(vcx, "file", &outside("hv-f32-outside/x.sqlite"));
             // Create the file if missing: the "-new" sentence, wrapped.
             click_selector(vcx, "checkbox-conn-sqlite-create");
             assert_eq!(
@@ -2571,7 +2588,7 @@ fn a_pasted_file_outside_the_roots_is_refused_from_the_paste_on(cx: &mut TestApp
             let field_at = bounds_of(vcx, "conn-field-file");
             vcx.simulate_input("x");
             vcx.run_until_parked();
-            assert_eq!(field(vcx, "file"), "/hv-f32-outside/x.sqlitex", "{what}");
+            assert_eq!(field(vcx, "file"), outside("hv-f32-outside/x.sqlitex"), "{what}");
             assert_eq!(
                 issue_under(vcx, "file").as_deref(),
                 Some(untrusted_new(lang)),
@@ -2611,9 +2628,10 @@ fn within(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) 
 /// stays put too. At 1280 x 800 and the 960 x 600 minimum.
 #[gpui::test]
 fn the_paste_notice_shows_under_the_pasted_field(cx: &mut TestAppContext) {
+    let file_url = outside_url("hv-f32-outside/x.sqlite");
     for (w, h) in [(1280.0, 800.0), (960.0, 600.0)] {
         for (name, text) in [
-            ("file", "file:///hv-f32-outside/x.sqlite"),
+            ("file", file_url.as_str()),
             ("host", "postgres://deploy@db.acme.io:5432/orders"),
             ("url", "postgres://deploy@db.acme.io:5432/orders"),
         ] {
@@ -2915,7 +2933,7 @@ fn the_canonical_verdict_wins_over_the_live_check(cx: &mut TestAppContext) {
     let vcx = open_new(cx, "en");
     choose_engine(vcx, DbmsKind::Sqlite);
     type_into(vcx, "name", "demo");
-    paste_into(vcx, "file", "file:///hv-f32-link/x.sqlite");
+    paste_into(vcx, "file", &outside_url("hv-f32-link/x.sqlite"));
     vcx.run_until_parked();
     assert_eq!(
         issue_under(vcx, "file").as_deref(),
@@ -2926,7 +2944,7 @@ fn the_canonical_verdict_wins_over_the_live_check(cx: &mut TestAppContext) {
         d.update(cx, |d, cx| {
             d.set_verdicts_for_test(
                 vec![hacivat_session::pipeline::PathVerdict {
-                    path: "/hv-f32-link/x.sqlite".into(),
+                    path: outside("hv-f32-link/x.sqlite").into(),
                     outside: false,
                     missing: false,
                 }],
@@ -2937,7 +2955,7 @@ fn the_canonical_verdict_wins_over_the_live_check(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert_eq!(issue_under(vcx, "file"), None);
     assert!(!choose_hint_shown(vcx, "file"));
-    set_field(vcx, "file", "/hv-f32-other/x.sqlite");
+    set_field(vcx, "file", &outside("hv-f32-other/x.sqlite"));
     assert_eq!(
         issue_under(vcx, "file").as_deref(),
         Some(untrusted_with_choose("en"))
@@ -2951,7 +2969,7 @@ fn a_typed_file_outside_the_roots_shows_no_sentence(cx: &mut TestAppContext) {
     for lang in ["en", "tr"] {
         let vcx = open_new(cx, lang);
         choose_engine(vcx, DbmsKind::Sqlite);
-        type_into(vcx, "file", "/hv-f32-outside/x.sqlite");
+        type_into(vcx, "file", &outside("hv-f32-outside/x.sqlite"));
         assert!(matches!(
             read(vcx, |d, _| d.profile().origin.clone()),
             hacivat_proto::Origin::UserTyped
@@ -3003,7 +3021,7 @@ fn the_marked_choose_button_paints_its_accent(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(accent(vcx), (false, false), "no mark before a refusal");
-    paste_into(vcx, "file", "file:///hv-f32-outside/x.sqlite");
+    paste_into(vcx, "file", &outside_url("hv-f32-outside/x.sqlite"));
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         vcx.cx.update(|cx| cx.set_global(Theme::new(mode)));
         assert_eq!(
