@@ -10,6 +10,10 @@ description = "SQL dialects: ids, server versions, lexing modes, keyword tables,
 sql-text.workspace = true
 phf.workspace = true
 bitflags.workspace = true
+# ## m5-t01a-manifests: the precedence tables `prec` reads from `data/prec/*.toml` with
+# `include_str!` (Task 4b), as `sql-safety` reads its data.
+toml.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

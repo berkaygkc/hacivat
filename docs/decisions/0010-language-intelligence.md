@@ -1,0 +1,181 @@
+# ADR 0010 — Language intelligence
+
+- Status: Accepted (skeleton; later M5 tasks append `## m5-tNN — <topic>` sections)
+- Date: 2026-12-01
+- Scope: M5 (SQL-PARSE-02..04, SQL-SEM-01/02, SQL-RES-01..05, SQL-COMPL-01..05, SQL-LINT-01/02,
+  SQL-FMT-01..03 in `docs/research/algorithms/10-…` to `13-…`; plan
+  `docs/superpowers/plans/2026-12-01-m5-language-intelligence.md`, rulings R-M5-1 onwards)
+- Number: M4 is 0008, M4b 0009, M5 0010 (cross-plan X-1, R-M4b-33).
+
+## Context
+
+M5 adds Hacivat's own lossless SQL parser, salsa-based semantics, completion, hover,
+diagnostics, lint and the formatter. The classifier keeps libpg_query for PostgreSQL and moves the
+other dialects from the interim `sqlparser` path to the own Strict parser with sqlparser as a
+second opinion (Task 26, ADR 0005). Two constraints shape the crates: Karagöz must link the
+parser, resolver and classifier without salsa (D-10, §5.1 rule 3), and no parse may run on a
+thread whose stack Hacivat does not control (a stack overflow aborts the process).
+
+## m5-t01a — crates, pins and the parse pool
+
+(Written by Task 1a; corrected in its fix round 1 with rulings R-M5-43, -44 and -45 and Task 1d's
+spike report, `spike-m5-report.md`.)
+
+### Crates (all `crates/sql`, Core layer)
+
+| Crate | Holds | May depend on |
+|---|---|---|
+| `sql-syntax` | `SyntaxKind`, the rowan language and aliases, the typed AST, `StmtKind`, the own-tree visitors (R-M5-32), the machine `Diag` | `rowan`, `sql-lexer`, `sql-dialect`, `sql-text` |
+| `sql-parser` | the event parser, limits, modes, grammars, `statement_head`, `parse_fragment`, the green cache, the parse pool, the own refinement oracle | `sql-syntax`, `sql-split` (oracle), `lru`, `twox-hash` |
+| `sql-resolve` | scopes, resolution, `QueryShape`, effects, resolve modes, touched objects, the M8 facade, and the subquery oracle `subquery::TreeSubqueryOracle` (R-M5-43) | `sql-parser`, `sql-catalog`, `sql-split` (the oracle trait), `rpds`; never `sql-safety` |
+| `sql-sema` | the salsa query graph, `Analysis` snapshots | `salsa` (exempt by name), `sql-resolve`, `sql-lint`, `sql-safety` |
+| `sql-ide` | completion, hover, diagnostics aggregation, syntax roles, folds | `salsa` and `sql-sema` (exempt by name) |
+| `sql-lint` | the lint engine and rules, salsa-free (R-M5-3) | `sql-resolve`; `sql-sema` in tests only |
+| `sql-fmt` | the formatter and its verification, salsa-free | `sql-parser`, `sql-oracle-pg` (PG fingerprint); `sql-sema` in tests only |
+
+`check-deps` enforces it:
+- `SqlNotRuntimeFree` keeps `salsa`, `salsa-macros`, `salsa-macro-rules` and `sql-sema` out of every
+  `crates/sql` crate's normal closure but `sql-sema`'s and `sql-ide`'s (by name, ADR 0005
+  `m5-t01a`).
+- `SemaOutsideApp`: only `sql-ide`, `hacivat-sql-editor` and the tests of `sql-lint`/`sql-fmt`
+  depend on `sql-sema`; no `crates/core` crate reaches it; only `sql-sema` and `sql-ide` name a
+  salsa crate, by any edge kind; no Core-layer crate names `sql-ide`, by any edge kind.
+- `ResolveBelowSafety` keeps `sql-resolve` (dev edges included) off `sql-safety`.
+- `RowanOutsideSql` keeps `rowan` inside `crates/sql`, by any edge kind.
+
+`sql-split` cannot depend on `sql-parser` or `sql-resolve` (`sql-parser -> sql-split` for the
+refinement oracle would make a cycle), so the subquery oracle lives in `sql-resolve`, which reaches
+both the parser and `is_self_contained` (R-M5-43); `sql-split` keeps only the `SubqueryOracle`
+trait and has no M5 edge.
+
+**What Karagöz links.** `sql-safety -> sql-parser -> sql-syntax -> rowan` and
+`sql-safety -> sql-resolve -> rpds`: from Task 1a on, `rowan` (and its `countme`, `hashbrown`,
+`rustc-hash`, `text-size`) and `rpds` (and `archery`, `triomphe`) are in the classifier's graph,
+so they reach Karagöz with it. `salsa` does not (`SemaOutsideApp`, `SqlNotRuntimeFree`).
+
+**The app crates.** `hacivat-sql-editor` depends on every M5 SQL crate, `hacivat-meta` (`catalog`
+feature only), `hacivat-scripts` (`DocOrigin`'s ids), `hacivat-settings` and `sql-oracle-pg`, but
+**not on `hacivat-exec`** (fix round 1). Usage recording (R-M5-15) goes through a `UsageSink`
+trait that `hacivat-sql-editor` declares and `hacivat-app` implements over the history store;
+execution errors reach `exec_diagnostics` as data from the app. `hacivat-app` depends on
+`sql-ide`, `sql-lint`, `sql-fmt`, `sql-resolve` and `sql-syntax` to render their results.
+
+### Pins (`Cargo.lock` is the record)
+
+- `rowan =0.17.0`: the newest crates.io release (not the `0.18.0-alpha` git line; alg/10 §0.4
+  "pin one"). MIT OR Apache-2.0.
+- `salsa =0.28.7`, `default-features = false, features = ["macros", "inventory"]`, with
+  `salsa-macros =0.28.7` and `salsa-macro-rules =0.28.7` pinned as workspace dependencies and held
+  by direct edges from `sql-sema`. Task 1d (i) found that `salsa =0.28.5` (the research-time
+  release) resolves `salsa-macros 0.28.5` with `salsa-macro-rules 0.28.7` (salsa asks for both
+  with a caret) and fails on `lru` tracked functions (`no rules expected 'lru'`). MSRV 1.95 fits
+  the 1.98.1 toolchain. 0.28.7 was three days old at pinning; the controller accepted that over
+  the skew. Without the default features there is no `rayon` (its threads have default stacks,
+  R-M5-25), so `salsa::par_map` does not exist; `accumulator` and `salsa_unstable` are off too.
+  `macros` and `inventory` drive the jar registration. Tests: `sql-sema/tests/salsa_pin.rs`
+  compiles an input and an `lru` tracked function; check-deps `salsa_resolves_without_rayon`.
+- `rpds 1.2.1` (MIT; 1.1.1 and earlier were MPL-2.0, also allowed). `ungrammar =1.16.1`, xtask only.
+- New transitive packages: `archery`, `boxcar`, `countme`, `intrusive-collections`, `thin-vec`,
+  `triomphe`, `parking_lot 0.13`, `parking_lot_core 0.10`, `lock_api 0.5`, `redox_syscall 0.9`.
+  Every licence passes `deny.toml` unchanged (`cargo deny check licenses bans sources`; the xtask
+  test `new_licences_pass_deny` pins the same fact offline).
+- **Lockfile bases.** Task 1a's manifest commits are `ce6165a4`, `4f5782f4` and `9736f45e`. The
+  root `Cargo.lock` of `4f5782f4` already records `sql-catalog`'s `serde`/`serde_json`/`toml`
+  edges that its manifest gains only in `9736f45e`, so `--locked` refuses `4f5782f4`. Every later
+  base is `9736f45e` or newer.
+
+### salsa snapshots (R-M5-5 clarification, Task 1d (i))
+
+The snapshot is a moved clone of the database: `SqlDb` is `Send` and not `Sync`, and
+`sql_sema::Analysis` has the same shape (it is not `Clone` either). A HIGH-durability write sets
+the cancellation flag and **blocks until every clone is dropped**; readers see
+`Cancelled::{PendingWrite, Local, PropagatedPanic}`, which `sql_sema::Cancelled` names. A panic in
+a query does not poison the database. Rules Tasks 25 and 36 follow:
+1. A reader job owns its clone and drops it as soon as the job ends or is cancelled. No clone is
+   cached in the pool.
+2. The host thread never holds a clone while it writes (a clone on the writing thread deadlocks).
+3. A long step inside a query (a 2 MB statement's parse, lint over many nodes) calls
+   `db.unwind_if_revision_cancelled()` periodically; otherwise the host's write waits for it.
+4. Every scalar query uses `returns(copy)` or `returns(clone)`; in 0.28 a getter otherwise
+   returns a reference.
+
+### Big stacks and the parse pool (R-M5-25, controller ruling C1)
+
+- `sql_text::stack` (the lowest crate every user reaches: `sql-parser`, `sql-safety`,
+  `sql-oracle-pg`, `hacivat-sql-editor`) is the only way to start a big-stack thread:
+  `spawn_big_stack(name, f)` and `scoped_big_stack(scope, name, f)` start a thread with
+  `BIG_STACK_BYTES = 16 MiB` and mark it **inside** the thread; the mark is private, so
+  `on_big_stack()` never answers true on a small stack. Users: the parse pool's threads and its
+  `run_blocking` threads, the analysis host (Task 36), `sql-safety`'s classifier threads
+  (`spawn_classifier_thread` and the scoped classifier thread) and `sql-oracle-pg`'s libpg_query
+  thread (fix round 1 moved both onto it; their own thread-locals stay).
+- `sql_parser::pool::PARSER_STACK_BYTES` is `BIG_STACK_BYTES`; `pool::on_big_stack` is
+  `sql_text::stack::on_big_stack`.
+- `ParsePool::new(n)` starts `n` big-stack threads (`min(4, cores / 2)` in the app, Task 36).
+  `spawn` queues a `'static` job (a panic in it is caught; the thread survives) and returns
+  `Err(PoolError::SpawnFailed)` only if no thread can run it. `run` queues an owned job on the
+  pool's threads and waits; `run_blocking` runs a job that borrows from its caller on a scoped
+  big-stack thread (a borrowed job cannot be sent to a pool thread without `unsafe`). Both return
+  `Result<R, PoolError>`: `SpawnFailed` when no thread starts, `JobPanicked` when the job panics;
+  neither panics itself.
+- **Inline nesting headroom.** A caller already on a big stack (a pool job, the host) that calls
+  `run` or `run_blocking` runs the nested job inline, on its own 16 MiB stack, so no pool thread
+  waits on another. The nested parse gets what the caller left. `Limits::EDITOR.max_depth = 1000`
+  is accepted only if `max_depth_fits_half_the_parser_stack` passes (Tasks 4a/4b), so a caller
+  may use up to half the stack (8 MiB) before it nests a parse; deeper callers (a parse that
+  parses again from deep inside its own recursion) are not allowed.
+- **Why not the GPUI background executor** (Task 1d (iv); GPUI fork `e9dd32a`):
+
+| Thread | macOS arm64 (measured) | Linux (from code; CI probe pending) | Windows (from code; CI probe pending) |
+|---|---|---|---|
+| GPUI background executor | **524 KiB** (GCD worker; 522 KiB free at task entry) | 2 MiB (std default; `RUST_MIN_STACK` overrides) | 1 MiB (PE default reserve; no `/STACK`) |
+| `std::thread::spawn` default | 2 MiB | 2 MiB | 2 MiB |
+| main / UI thread | 8 MiB (ulimit) | ulimit, usually 8 MiB | 1 MiB (PE default) |
+| big-stack threads (parse pool, `run_blocking`, analysis host, classifier, libpg_query) | 16 MiB | 16 MiB | 16 MiB |
+
+  The executor's stack is set by the OS (macOS, Windows) or an environment variable (Linux),
+  never by Hacivat, and is smallest on macOS; a stack overflow aborts the process and
+  `catch_unwind` cannot catch it. So nothing parses on it (R-M5-25 unchanged).
+
+### The green cache key (R-M5-44)
+
+`GreenKey` holds everything a parse's result depends on: dialect, server version (grammar gates
+reach the patch level, e.g. MySQL 8.0.19 row aliases), lex modes, parse mode (a Probe marker
+included), limits profile, and the XXH3-128 of the text. A cached entry is the whole `Parse`
+(`CachedParse = Parse`): `limits_hit` and `expected_at_marker` included, so a hit never answers
+less than a parse would.
+
+### The search order (R-M5-33, R-M5-45)
+
+`CatalogView::search_path()` answers `Lookup<Arc<[SearchPathEntry]>>`: each entry is the schema's
+`IdentKey` with `relations_only` (PostgreSQL's temporary schema: relations and types only) and
+`must_exist` (`pg_catalog`, a reported temporary schema: never skipped as absent). The default is
+`Unknown(NotLoaded)`; `SnapshotView` answers from the path it already holds, and any unknown entry
+makes the whole order unknown.
+
+### Fail-closed seams until their tasks
+
+`parse_statement` returns one `UNKNOWN_STMT` over every token with `NotImplemented`;
+`validate_strict` is `Err(NotImplemented)`; `parse_fragment` is one `ERROR` node;
+`statement_head` is `None`; every catalog stub and `CatalogView::search_path`'s default answer
+`Unknown(NotLoaded)`; resolution is `Unknown`, `QueryShape::Unknown`, effects unknown (no
+`Default` claims a known, empty effect set), `touched_objects_for_text` `Err(NotImplemented)`;
+completion is an empty complete list, hover `None`, lint nothing, `apply_fixes`
+`Err(NotImplemented)`, `format_range` skips every statement (no `Default` claims a formatted
+result), `verify::check` refuses; the own classifier backend is `Unknown` + `NotImplemented`
+(reached only through the hidden test hook `own_backend_classify`) and the second opinion
+`parsed = false`, `kind = None`, every effect and flag, `token_agreement = Err`;
+`sql_split::refine::refine` returns the items unchanged and both refinement oracles answer
+`Unavailable`; `sql_resolve::subquery::TreeSubqueryOracle` names no subquery. Nothing new is
+wired into the classifier's `plan_for` or into Run. (`sql_dialect::purpose::parse_plan` is the
+SQL-PARSE-01 data table, named apart from that `plan_for`.)
+
+### The grammar
+
+`crates/sql/sql-parser/grammar/core.ungram` is complete: every shared rule with every v1
+dialect's optional children. Keywords are not token kinds (PG alone has ~500; token kinds must
+fit a 256-wide `TokenSet`): an upper-case quoted word is a `WORD` token checked by keyword id. A
+rule that is only an alternation of other rules is a typed enum without a kind. `SyntaxKind` is
+hand-written from the rule names, plus the dialect statement nodes declared ahead for Tasks 13-17
+(`SyntaxKind::DECLARED_AHEAD`); Task 3's generator must produce the same names. ungrammar has no
+`+`; the file uses `X X*`.

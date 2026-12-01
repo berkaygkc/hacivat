@@ -19,11 +19,15 @@ toml.workspace = true
 # libpg_query through this crate. No `sql-safety` edge: Task 18's bypass corpus is data
 # (`bypass/*.toml`) read by path.
 sql-oracle-pg = { workspace = true, optional = true }
+# ## m5-t01a-manifests: the accept/reject and kind differential (Task 19) runs our Strict parser;
+# behind `differential` too, so the plain test loops do not build the parser through this crate.
+sql-parser = { workspace = true, optional = true }
+sql-syntax = { workspace = true, optional = true }
 
 [features]
 # ## m3b-t01a-seams: `src/differential/**` (Task 20); the nightly `sql-differential` job turns
 # it on.
-differential = ["dep:sql-oracle-pg"]
+differential = ["dep:sql-oracle-pg", "dep:sql-parser", "dep:sql-syntax"]
 
 [lints]
 workspace = true

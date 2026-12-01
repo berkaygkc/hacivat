@@ -33,6 +33,10 @@ sql-safety = { path = "../crates/sql/sql-safety" }
 # needs `TextSize`/`TextRange`.
 sql-dialect = { path = "../crates/sql/sql-dialect" }
 sql-text = { path = "../crates/sql/sql-text" }
+# ## m5-t01a-seams: the parser and formatter targets (Tasks 4a, 19, 30).
+sql-syntax = { path = "../crates/sql/sql-syntax" }
+sql-parser = { path = "../crates/sql/sql-parser" }
+sql-fmt = { path = "../crates/sql/sql-fmt" }
 
 # ## m3b-t01a-seams (fix round 1, I4): the five targets of Task 20, declared here so Task 20
 # fills only their bodies (cargo-fuzz targets are not auto-discovered).
@@ -67,6 +71,37 @@ bench = false
 [[bin]]
 name = "classify_no_panic"
 path = "fuzz_targets/classify_no_panic.rs"
+test = false
+doc = false
+bench = false
+
+# ## m5-t01a-seams: the four M5 targets, declared here so their tasks fill only the bodies
+# (Task 4a the parser skeletons, Task 19 the nightly run, Task 30 `format_roundtrip`). Task 26
+# adds `classify_switch_monotone` (named exception).
+[[bin]]
+name = "parse_pg"
+path = "fuzz_targets/parse_pg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_mysql"
+path = "fuzz_targets/parse_mysql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_sqlite"
+path = "fuzz_targets/parse_sqlite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format_roundtrip"
+path = "fuzz_targets/format_roundtrip.rs"
 test = false
 doc = false
 bench = false

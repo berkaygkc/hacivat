@@ -37,6 +37,8 @@ pub use classify::{
     carried_switches, changes_context, classify, classify_units, spawn_classifier_thread,
     unknown_report,
 };
+// ## m5-t00b-pass-one-context (named exception: M3's crate, the T12 re-review's n2)
+pub use classify::{UnitsCarry, classify_units_carried};
 pub use destructive::{DestructiveKind, DestructiveReason};
 pub use effects::{CoarseClass, EffectSet, RiskFlags};
 pub use fingerprint::classified_hash;
@@ -57,6 +59,16 @@ pub use report::{DdlAction, DdlEffect, DdlKind};
 pub mod pragmas;
 
 pub use pragmas::sqlite_read_pragmas;
+
+// ## m5-t01a-seams: the second opinion (the only way other crates reach `sqlparser`) and the
+// statement views (Task 23 moves them out of `interim.rs`); both fail closed until Task 23.
+pub mod second_opinion;
+pub mod views;
+
+// The own strict backend's harness entry (Task 23; not in `plan_for` before Task 26). Hidden: a
+// test hook, not an API; it takes and gives this crate's types only.
+#[doc(hidden)]
+pub use backend::own::classify_own as own_backend_classify;
 
 // ## m3b-t10-interim (named exception in T1a's file): the interim backend's harness entry, for
 // Task 10's tests and read corpus until Task 14's `classify` runs the backend. It takes and

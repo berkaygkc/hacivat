@@ -20,17 +20,30 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, PoisonError};
-use std::thread;
 
 /// The deepest bracket nesting (`(` and `[` together, as PostgreSQL's scanner reads them) a
 /// text may have to be sent to the parser; deeper texts get an error without a parse
 /// (R-M3-35). Callers holding a `sql_lexer::Lexed` check `max_paren_depth` against it first.
 pub const MAX_ORACLE_NESTING: u16 = 256;
 
-/// The parser thread's stack (R-M3-3).
-pub(crate) const PARSER_STACK_BYTES: usize = 16 << 20;
+// The parser thread's stack (R-M3-3) is `sql_text::stack::BIG_STACK_BYTES`, 16 MiB
+// (## m5-t01a fix round 1: the thread is started through `sql_text::stack`).
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
+
+// ## m5-t01a-seams (R-M5-28, named item; Task 29 turns the FIFO below into a priority queue)
+/// What a libpg_query job is for, highest priority first: a classification a Run waits for
+/// overtakes a queued fix verification, which overtakes formatting, which overtakes
+/// diagnostics. Every existing call is a classification. Until Task 29 nothing takes or reads
+/// this type: the queue is one FIFO, and `on_parser_stack` has no priority argument (Task 29
+/// adds it, existing callers passing `Classify`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OraclePriority {
+    Classify,
+    FixVerify,
+    Format,
+    Diagnostics,
+}
 
 /// The parser thread's queue; started on first use, and again if the thread is gone.
 static QUEUE: Mutex<Option<Sender<Job>>> = Mutex::new(None);
@@ -79,16 +92,14 @@ fn submit(job: Job) -> bool {
         None => job,
     };
     let (tx, rx) = mpsc::channel::<Job>();
-    let spawned = thread::Builder::new()
-        .name("hacivat-pg-parser".to_string())
-        .stack_size(PARSER_STACK_BYTES)
-        .spawn(move || {
-            ON_PARSER_THREAD.with(|on| on.set(true));
-            for job in rx {
-                // Each job catches its own panic; this keeps the thread even if one escapes.
-                let _ = catch_unwind(AssertUnwindSafe(job));
-            }
-        });
+    // ## m5-t01a fix round 1: started (and marked big) through `sql_text::stack` (R-M5-25).
+    let spawned = sql_text::stack::spawn_big_stack("hacivat-pg-parser".to_string(), move || {
+        ON_PARSER_THREAD.with(|on| on.set(true));
+        for job in rx {
+            // Each job catches its own panic; this keeps the thread even if one escapes.
+            let _ = catch_unwind(AssertUnwindSafe(job));
+        }
+    });
     if spawned.is_err() || tx.send(job).is_err() {
         return false;
     }

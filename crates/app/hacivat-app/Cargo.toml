@@ -79,6 +79,13 @@ twox-hash.workspace = true
 # `hacivat_scripts::SpanKind` (R-M4b-28).
 hacivat-scripts.workspace = true
 hacivat-git.workspace = true
+# ## m5-t01a-manifests: the Problems tab and execution-error anchors (Task 39), the format toast
+# and lint commands (Task 40), the status-bar resolve mode (Task 41) render M5's machine codes.
+sql-ide.workspace = true
+sql-lint.workspace = true
+sql-fmt.workspace = true
+sql-resolve.workspace = true
+sql-syntax.workspace = true
 
 [dev-dependencies]
 hacivat-driver = { workspace = true, features = ["fake"] }

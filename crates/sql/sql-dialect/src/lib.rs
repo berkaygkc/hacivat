@@ -12,6 +12,10 @@ pub mod lex_profiles;
 pub mod modes;
 pub mod split_profile;
 pub mod version;
+// ## m5-t01a-seams: the Pratt precedence tables (SQL-PARSE-03; Task 4b, stub until then) and
+// the parser backend table per (dialect, purpose) (SQL-PARSE-01).
+pub mod prec;
+pub mod purpose;
 
 /// The keyword tables `xtask gen-sql-tables` writes from `data/keywords/*.toml` (Task 3).
 mod generated {

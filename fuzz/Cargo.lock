@@ -33,6 +33,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
+name = "archery"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33ca55ee147b1926dbea904f50fe4902494e97bc742205abbbf10c709e43815f"
+dependencies = [
+ "triomphe",
+]
+
+[[package]]
+name = "autocfg"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
 name = "bindgen"
 version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -106,6 +121,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "countme"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -132,6 +153,12 @@ name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+
+[[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "fs_extra"
@@ -162,17 +189,29 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "sql-dialect",
+ "sql-fmt",
  "sql-lexer",
+ "sql-parser",
  "sql-safety",
  "sql-split",
+ "sql-syntax",
  "sql-text",
 ]
+
+[[package]]
+name = "hashbrown"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
 
 [[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "foldhash",
+]
 
 [[package]]
 name = "home"
@@ -190,7 +229,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
- "hashbrown",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -278,10 +317,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lru"
+version = "0.18.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
+dependencies = [
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
 
 [[package]]
 name = "minimal-lexical"
@@ -471,6 +528,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "rowan"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14b574c58582fa59fa43a2feb6608b8744184659f08a2e0117e4b8224d95ed61"
+dependencies = [
+ "countme",
+ "hashbrown 0.14.5",
+ "memoffset",
+ "rustc-hash",
+ "text-size",
+]
+
+[[package]]
+name = "rpds"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e025feb26210bc196b908e72deb063b1b4000754304341cbc168a1e72c857ebc"
+dependencies = [
+ "archery",
+ "smallvec",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -566,12 +646,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
+name = "sql-catalog"
+version = "0.0.0"
+dependencies = [
+ "rpds",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "sql-dialect",
+ "sql-ident",
+ "toml",
+]
+
+[[package]]
 name = "sql-dialect"
 version = "0.0.0"
 dependencies = [
  "bitflags",
  "phf",
+ "serde",
  "sql-text",
+ "toml",
+]
+
+[[package]]
+name = "sql-fmt"
+version = "0.0.0"
+dependencies = [
+ "rowan",
+ "smallvec",
+ "sql-dialect",
+ "sql-ident",
+ "sql-lexer",
+ "sql-oracle-pg",
+ "sql-parser",
+ "sql-split",
+ "sql-syntax",
+ "sql-text",
+ "unicode-width",
 ]
 
 [[package]]
@@ -599,8 +711,42 @@ name = "sql-oracle-pg"
 version = "0.0.0"
 dependencies = [
  "pg_query",
+ "sql-split",
  "sql-text",
  "text-size",
+]
+
+[[package]]
+name = "sql-parser"
+version = "0.0.0"
+dependencies = [
+ "lru",
+ "rowan",
+ "smallvec",
+ "sql-dialect",
+ "sql-ident",
+ "sql-lexer",
+ "sql-split",
+ "sql-syntax",
+ "sql-text",
+ "twox-hash",
+]
+
+[[package]]
+name = "sql-resolve"
+version = "0.0.0"
+dependencies = [
+ "rowan",
+ "rpds",
+ "smallvec",
+ "sql-catalog",
+ "sql-dialect",
+ "sql-ident",
+ "sql-lexer",
+ "sql-parser",
+ "sql-split",
+ "sql-syntax",
+ "sql-text",
 ]
 
 [[package]]
@@ -610,11 +756,15 @@ dependencies = [
  "bitflags",
  "serde",
  "smallvec",
+ "sql-catalog",
  "sql-dialect",
  "sql-ident",
  "sql-lexer",
  "sql-oracle-pg",
+ "sql-parser",
+ "sql-resolve",
  "sql-split",
+ "sql-syntax",
  "sql-text",
  "sqlparser",
  "toml",
@@ -630,6 +780,17 @@ dependencies = [
  "sql-lexer",
  "sql-text",
  "twox-hash",
+]
+
+[[package]]
+name = "sql-syntax"
+version = "0.0.0"
+dependencies = [
+ "rowan",
+ "smallvec",
+ "sql-dialect",
+ "sql-lexer",
+ "sql-text",
 ]
 
 [[package]]
@@ -762,6 +923,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
+name = "triomphe"
+version = "0.1.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
+
+[[package]]
 name = "twox-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -772,6 +939,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "which"

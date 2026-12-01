@@ -267,6 +267,57 @@ impl ClassifyPool {
         async move { Ok(rx.await.unwrap_or_else(|_| all_failed(&units, &ctx))) }
     }
 
+    // ## m5-t00b-pass-one-context (plan PF-10, the M4b T12 re-review's n2)
+    /// [`classify_units`](Self::classify_units) for the next batch of a run, after the units
+    /// `carry` has seen (`sql_safety::classify_units_carried`): a literal switch before the
+    /// batch sets its search path, any other change marks it `Unknown`; the answer holds the
+    /// carry the batch after it starts from. A panic, a full or shut-down pool, or a lost job
+    /// answers `Unknown` for every unit and a stale carry.
+    pub fn classify_units_carried(
+        &self,
+        units: Vec<Arc<str>>,
+        ctx: ClassifyCtx,
+        carry: sql_safety::UnitsCarry,
+    ) -> impl Future<Output = Result<(Vec<SafetyReport>, sql_safety::UnitsCarry), Infallible>>
+    + Send
+    + 'static {
+        // A stale carry: what comes after a batch nothing was proved of is `Unknown` too.
+        let all_failed = |units: &[Arc<str>], ctx: &ClassifyCtx| {
+            let reports: Vec<SafetyReport> = units.iter().map(|u| failed(u, ctx)).collect();
+            (reports, sql_safety::UnitsCarry::stale())
+        };
+        let (tx, rx) = oneshot::channel();
+        let job_units = units.clone();
+        let job_ctx = ctx.clone();
+        let hook = self.hook.clone();
+        let job: Job = Box::new(move || {
+            if tx.is_closed() {
+                return;
+            }
+            if let Some(hook) = &hook {
+                // The context the batch starts in (what the units before it carried).
+                let start = carry.ctx_for(&job_ctx);
+                for u in &job_units {
+                    hook(u, &start);
+                }
+            }
+            let out = catch_unwind(AssertUnwindSafe(|| {
+                let mut carry = carry;
+                let reports = sql_safety::classify_units_carried(&job_units, &job_ctx, &mut carry);
+                (reports, carry)
+            }))
+            .unwrap_or_else(|_| all_failed(&job_units, &job_ctx));
+            let _ = tx.send(out);
+        });
+        let rx = if self.submit(job) {
+            rx
+        } else {
+            answered(all_failed(&units, &ctx))
+        };
+        async move { Ok(rx.await.unwrap_or_else(|_| all_failed(&units, &ctx))) }
+    }
+    // ## end m5-t00b-pass-one-context
+
     /// Queues `job`; false when the pool takes no more jobs (shut down, no thread started,
     /// every thread gone, or [`QUEUE_CAPACITY`] jobs already waiting).
     fn submit(&self, job: Job) -> bool {

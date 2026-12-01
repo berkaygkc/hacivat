@@ -12,6 +12,15 @@ description = "The SQL-facing catalog view: CatalogView, Lookup and the payload 
 [dependencies]
 sql-ident.workspace = true
 smallvec.workspace = true
+# ## m5-t01a-manifests: persistent maps for the overlays (`overlay`, `delta`; Task 5, alg/12
+# RES-03) and the dialect of a `DdlDelta`.
+rpds.workspace = true
+sql-dialect.workspace = true
+# The seed fixture `MemCatalog::from_json` (Task 5, `corpus/catalog/seed.json`) and the curated
+# function rows `builtin` reads from `data/functions/*.toml` (Task 34).
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

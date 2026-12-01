@@ -12,6 +12,8 @@ use crate::report::StmtReport;
 // ## m4-t06-ddl-effects: each backend's reading of a statement's catalog effects.
 pub(crate) mod ddl_effects;
 pub(crate) mod interim;
+// ## m5-t01a-seams: the own strict backend (Task 23; fail-closed stub, not in `plan_for`).
+pub(crate) mod own;
 pub(crate) mod pg;
 pub(crate) mod plan;
 pub(crate) mod prescan;

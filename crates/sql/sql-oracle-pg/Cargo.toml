@@ -13,6 +13,9 @@ pg_query.workspace = true
 text-size.workspace = true
 # ## m3a-t01b-seams: `LineIndex` for the byte error cursors (Task 9).
 sql-text.workspace = true
+# ## m5-t01a-manifests: `split_check::PgSplitOracle` implements `sql_split::refine::FragmentOracle`
+# (Task 46). `sql-split`'s own dev edge back to this crate is a dev-only cycle cargo allows.
+sql-split.workspace = true
 
 [lints]
 workspace = true

@@ -191,8 +191,8 @@ pub fn classify(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
     )
 }
 
-/// A classifier thread's stack: 16 MiB (R-M3-3).
-pub const CLASSIFIER_STACK_BYTES: usize = 16 << 20;
+/// A classifier thread's stack: 16 MiB (R-M3-3). ## m5-t01a fix round 1: the shared big stack.
+pub const CLASSIFIER_STACK_BYTES: usize = sql_text::stack::BIG_STACK_BYTES;
 
 std::thread_local! {
     static ON_CLASSIFIER_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -207,13 +207,11 @@ pub fn spawn_classifier_thread<T: Send + 'static>(
     name: String,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<T>> {
-    std::thread::Builder::new()
-        .name(name)
-        .stack_size(CLASSIFIER_STACK_BYTES)
-        .spawn(move || {
-            ON_CLASSIFIER_STACK.with(|c| c.set(true));
-            f()
-        })
+    // ## m5-t01a fix round 1: started (and marked big) through `sql_text::stack` (R-M5-25).
+    sql_text::stack::spawn_big_stack(name, move || {
+        ON_CLASSIFIER_STACK.with(|c| c.set(true));
+        f()
+    })
 }
 
 /// Runs `f` on a classifier stack: here when the thread is marked, else on a scoped thread of
@@ -225,16 +223,14 @@ pub(crate) fn on_classifier_stack<R: Send>(
     if ON_CLASSIFIER_STACK.with(std::cell::Cell::get) {
         return f();
     }
+    // ## m5-t01a fix round 1: started (and marked big) through `sql_text::stack` (R-M5-25).
     let out = std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .name("hacivat-classify-scoped".to_string())
-            .stack_size(CLASSIFIER_STACK_BYTES)
-            .spawn_scoped(s, || {
-                ON_CLASSIFIER_STACK.with(|c| c.set(true));
-                f()
-            })
-            .ok()
-            .and_then(|h| h.join().ok())
+        sql_text::stack::scoped_big_stack(s, "hacivat-classify-scoped".to_string(), || {
+            ON_CLASSIFIER_STACK.with(|c| c.set(true));
+            f()
+        })
+        .ok()
+        .and_then(|h| h.join().ok())
     });
     out.unwrap_or_else(failed)
 }
@@ -684,14 +680,78 @@ pub fn carried_switches<S: AsRef<str>>(units: &[S], reports: &[SafetyReport]) ->
 /// the context ([`changes_context`]), every later unit is `Unknown` (`EffectsUnknown` on every
 /// item; a pre-decided report stays as it is). One report per unit, in order.
 pub fn classify_units<S: AsRef<str> + Sync>(units: &[S], ctx: &ClassifyCtx) -> Vec<SafetyReport> {
-    on_classifier_stack(
+    // ## m5-t00b-pass-one-context: one call is one batch from the run's start.
+    classify_units_carried(units, ctx, &mut UnitsCarry::default())
+}
+
+// ## m5-t00b-pass-one-context (named exception: M3's crate; plan PF-10, the M4b T12 re-review's
+// n2; ADR 0009 `m5-t00b`)
+/// What [`classify_units`] carries from one unit to the next: the search path a literal switch
+/// set (`USE`, `SET search_path`), and whether a change it could not read made every later
+/// unit `Unknown`. A caller that classifies a run's units in batches ("Run as script" pass 1,
+/// one batch per chunk) keeps one carry for the run and hands it to
+/// [`classify_units_carried`] with each batch, so every unit gets the report one
+/// [`classify_units`] call over the whole run would give, wherever the batches are cut. The
+/// default is the run's start: nothing carried.
+///
+/// Like one [`classify_units`] call, the carry assumes every earlier unit took effect as
+/// written: a literal switch the user then skips at its confirmation, or one a later
+/// `ROLLBACK` undoes, still sets the path the later units are read in. A caller may rely on
+/// these reports only for a decision it makes again before each send in the live context
+/// ("Run as script" pass 2 classifies and gates every unit in the session's context as it is
+/// then).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitsCarry {
+    search_path: Option<Arc<[Arc<str>]>>,
+    stale: bool,
+}
+
+impl UnitsCarry {
+    /// The carry after units nothing was proved of (a classification that did not happen):
+    /// every later unit is `Unknown`.
+    pub fn stale() -> Self {
+        UnitsCarry {
+            search_path: None,
+            stale: true,
+        }
+    }
+
+    /// A context change the classifier could not read was met: every later unit is `Unknown`.
+    pub fn is_stale(&self) -> bool {
+        self.stale
+    }
+
+    /// The context the next batch's first unit is classified in: `ctx` with the search path
+    /// a literal switch set.
+    pub fn ctx_for(&self, ctx: &ClassifyCtx) -> ClassifyCtx {
+        let mut cur = ctx.clone();
+        if let Some(path) = &self.search_path {
+            cur.search_path = path.clone();
+        }
+        cur
+    }
+}
+
+/// [`classify_units`] for the next batch of a run, after the units `carry` has seen: each unit
+/// is classified in `ctx` with the search path a literal switch before it set, and marked
+/// `Unknown` after a change that is not literal (the module docs); `carry` then holds what the
+/// next batch starts from. One report per unit, in order. A classification that fails (a
+/// panic, no thread) answers `Unknown` for every unit and leaves the carry stale.
+pub fn classify_units_carried<S: AsRef<str> + Sync>(
+    units: &[S],
+    ctx: &ClassifyCtx,
+    carry: &mut UnitsCarry,
+) -> Vec<SafetyReport> {
+    let start = carry.clone();
+    let (reports, after) = on_classifier_stack(
         || {
-            let mut stale = false;
+            let mut stale = start.stale;
             // ## m3b-t24-exec-ui (named exception: the T24 I5 ruling): a change whose new value
             // is read exactly from the text (`literal_switch`) sets the context of the later
             // units instead of making them `Unknown`.
-            let mut cur = ctx.clone();
-            units
+            let mut cur = start.ctx_for(ctx);
+            let mut switched = start.search_path.clone();
+            let reports = units
                 .iter()
                 .map(|u| {
                     let mut r = classify(u.as_ref(), &cur);
@@ -699,22 +759,36 @@ pub fn classify_units<S: AsRef<str> + Sync>(units: &[S], ctx: &ClassifyCtx) -> V
                         mark_stale(&mut r);
                     } else if changes_context(u.as_ref(), &r) {
                         match literal_switch(u.as_ref(), &r) {
-                            Some(path) => cur.search_path = Arc::from(path),
+                            Some(path) => {
+                                cur.search_path = Arc::from(path);
+                                switched = Some(cur.search_path.clone());
+                            }
                             None => stale = true,
                         }
                     }
                     r
                 })
-                .collect()
+                .collect();
+            (
+                reports,
+                UnitsCarry {
+                    search_path: switched,
+                    stale,
+                },
+            )
         },
         || {
-            units
+            let reports = units
                 .iter()
                 .map(|u| unknown_report(u.as_ref(), ctx, ReasonCode::EffectsUnknown))
-                .collect()
+                .collect();
+            (reports, UnitsCarry::stale())
         },
-    )
+    );
+    *carry = after;
+    reports
 }
+// ## end m5-t00b-pass-one-context
 
 /// Whether running the request `r`, the report of `sql`, may change how a later request must
 /// be classified: its search path, its lexing modes, its role, or anything the classifier

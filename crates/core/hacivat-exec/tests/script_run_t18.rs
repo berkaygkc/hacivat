@@ -200,7 +200,10 @@ async fn stop_while_the_check_waits_sends_nothing() {
 #[tokio::test]
 async fn the_item_cap_has_its_own_reason() {
     // n1: a line of tiny statements is refused by the item cap, long before 64 MiB of text.
-    let r = rig(fake_pg(), false).await;
+    // ## m5-t00b-stream-bounds (named lines): with the session's modes known (one reading);
+    // unknown, the readings share the cap and say so (`script_run.rs`
+    // `unknown_modes_on_pg_share_the_item_cap`).
+    let r = rig(common::t12::pg_context(&["on"]), false).await;
     let line = Box::new(Repeat {
         unit: "SELECT 1;",
         left: 4 << 20,

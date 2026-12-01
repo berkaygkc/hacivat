@@ -1,0 +1,1310 @@
+// The shared SQL grammar (M5 Task 1a; SQL-PARSE-02, alg/11 §PARSE-02).
+//
+// Written complete by Task 1a (GC "Grammar sources"): every shared node rule, with every v1
+// dialect's optional children declared up front (alg/11 :136-142: PG `DISTINCT ON`, `LATERAL`,
+// `TABLESAMPLE`, `ONLY`; MySQL `STRAIGHT_JOIN`, `INTO OUTFILE`/`DUMPFILE`/`@v`, index hints,
+// `LOCK IN SHARE MODE`, `WITH ROLLUP`; SQLite `INDEXED BY`/`NOT INDEXED`, `OR <conflict>`;
+// PG/MariaDB/SQLite `RETURNING`, …). A grammar task (13-17) adds only new, dialect-specific
+// nodes in its own `<dialect>_<part>.ungram`; a change here is a named exception the controller
+// serialises. `xtask gen-syntax` (Task 3) reads this file and the fragments.
+//
+// Conventions (for Task 3's generator):
+// - A rule name `FooBar` is the node kind `FOO_BAR`.
+// - An upper-case quoted word (`'SELECT'`) is a keyword: a `WORD` token whose keyword id is that
+//   word (keywords are not token kinds: PG alone has ~500, and token kinds must fit the 256-wide
+//   `TokenSet`, alg/11 :116). The typed accessor is `select_kw()`.
+// - Punctuation and generic tokens are the lexer's kinds: `'('` L_PAREN, `')'` R_PAREN, `'['`
+//   L_BRACK, `']'` R_BRACK, `','` COMMA, `';'` SEMICOLON, `'.'` DOT; `'op'` OP (any operator
+//   token, `*` and `=` included; accessors check the text); `'ident'` IDENT (a word in an
+//   identifier position, remapped) or QUOTED_IDENT / UNICODE_QUOTED_IDENT; `'string'` STRING,
+//   DOLLAR_STRING, BIT_STRING, HEX_STRING; `'number'` NUMBER; `'param'` POSITIONAL_PARAM,
+//   QUESTION_PARAM, NAMED_PARAM; `'var'` USER_VAR, SYSTEM_VAR.
+// - A rule whose body is only an alternation of other rules (`Stmt`, `Expr`, `FromItem`, …) is
+//   a typed enum with no node kind of its own (rust-analyzer's convention); every other rule is
+//   a node kind. `sql_syntax::SyntaxKind` (Task 1a, hand-written) lists exactly those kinds;
+//   Task 3's generator must produce the same names.
+// - Optional children (`?`) are what `validate_strict` does not require; the generator emits
+//   the required-child metadata from the rest.
+
+// ---------------------------------------------------------------- file and statements
+
+SourceFile =
+  Stmt*
+
+Stmt =
+  SelectStmt
+| ValuesStmt
+| TableStmt
+| InsertStmt
+| UpdateStmt
+| DeleteStmt
+| MergeStmt
+| CreateTableStmt
+| CreateViewStmt
+| CreateIndexStmt
+| CreateSchemaStmt
+| CreateFunctionStmt
+| CreateProcedureStmt
+| CreateTriggerStmt
+| AlterTableStmt
+| DropStmt
+| TruncateStmt
+| BeginStmt
+| CommitStmt
+| RollbackStmt
+| SavepointStmt
+| ReleaseStmt
+| SetStmt
+| ShowStmt
+| ExplainStmt
+| GrantStmt
+| RevokeStmt
+| UnknownStmt
+
+// Tolerant mode's statement for an unknown or not-yet-supported head: every token up to `;` or
+// a statement-start keyword at line start at paren depth 0 (lossless; never swallows the next
+// statement). Strict rejects it.
+UnknownStmt =
+  'op'*
+
+// ---------------------------------------------------------------- names
+
+Name =
+  'ident'
+
+NameRef =
+  'ident'
+
+// `a`, `s.t`, `db.s.t` (PG database prefix; MySQL `db.t`).
+QualifiedName =
+  (QualifiedName '.')? NameRef
+
+Alias =
+  'AS'? Name ColumnAliasList?
+
+ColumnAliasList =
+  '(' (Name (',' Name)*)? ')'
+
+ColumnList =
+  '(' (NameRef (',' NameRef)*)? ')'
+
+// ---------------------------------------------------------------- queries
+
+// A query: the WITH clause, a set-operation tree of cores, then the ordering, limit and locking
+// that apply to the whole.
+SelectStmt =
+  WithClause?
+  body:QueryBody
+  OrderByClause?
+  LimitClause?
+  OffsetClause?
+  FetchClause?
+  LockingClause*
+  IntoClause?
+
+QueryBody =
+  SelectCore
+| SetOperation
+| ParenQuery
+| ValuesStmt
+| TableStmt
+
+ParenQuery =
+  '(' SelectStmt ')'
+
+SetOperation =
+  lhs:QueryBody
+  op:('UNION' | 'INTERSECT' | 'EXCEPT' | 'MINUS')
+  quantifier:('ALL' | 'DISTINCT')?
+  rhs:QueryBody
+
+SelectCore =
+  'SELECT'
+  SelectModifiers?
+  DistinctClause?
+  TargetList?
+  IntoClause?
+  FromClause?
+  WhereClause?
+  GroupByClause?
+  HavingClause?
+  WindowClause?
+
+// MySQL select modifiers: `STRAIGHT_JOIN`, `SQL_CALC_FOUND_ROWS`, `HIGH_PRIORITY`,
+// `SQL_SMALL_RESULT`, `SQL_BIG_RESULT`, `SQL_BUFFER_RESULT`, `SQL_NO_CACHE`, `SQL_CACHE`.
+SelectModifiers =
+  ('STRAIGHT_JOIN' | 'SQL_CALC_FOUND_ROWS' | 'HIGH_PRIORITY' | 'SQL_SMALL_RESULT'
+   | 'SQL_BIG_RESULT' | 'SQL_BUFFER_RESULT' | 'SQL_NO_CACHE' | 'SQL_CACHE')*
+
+// `ALL`, `DISTINCT`, MySQL `DISTINCTROW`, PG `DISTINCT ON (…)`.
+DistinctClause =
+  'ALL'
+| 'DISTINCT' DistinctOn?
+| 'DISTINCTROW'
+
+DistinctOn =
+  'ON' '(' Expr (',' Expr)* ')'
+
+// PG allows an empty target list (`SELECT FROM t`).
+TargetList =
+  Target (',' Target)*
+
+Target =
+  Star
+| Expr Alias?
+
+// `*` or `t.*`.
+Star =
+  (QualifiedName '.')? 'op'
+
+// PG `INTO [TEMP|UNLOGGED] [TABLE] t`; MySQL `INTO OUTFILE 'f' …`, `INTO DUMPFILE 'f'`,
+// `INTO @a, @b`.
+IntoClause =
+  'INTO' IntoTarget
+
+IntoTarget =
+  IntoTable
+| IntoOutfile
+| IntoDumpfile
+| IntoVars
+
+IntoTable =
+  ('TEMPORARY' | 'TEMP' | 'UNLOGGED')? 'TABLE'? QualifiedName
+
+IntoOutfile =
+  'OUTFILE' 'string' CharacterSetClause? ExportOptions?
+
+IntoDumpfile =
+  'DUMPFILE' 'string'
+
+IntoVars =
+  'var' (',' 'var')*
+
+CharacterSetClause =
+  ('CHARACTER' 'SET' | 'CHARSET') Name
+
+// MySQL `FIELDS|COLUMNS TERMINATED BY …`, `LINES STARTING BY … TERMINATED BY …`.
+ExportOptions =
+  ExportOption*
+
+ExportOption =
+  ('FIELDS' | 'COLUMNS' | 'LINES') ('TERMINATED' | 'ENCLOSED' | 'ESCAPED' | 'STARTING'
+   | 'OPTIONALLY') 'BY'? 'string'?
+
+FromClause =
+  'FROM' FromItem (',' FromItem)*
+
+FromItem =
+  TableRef
+| SubqueryRef
+| FunctionRef
+| JoinExpr
+| ParenFromItem
+
+ParenFromItem =
+  '(' FromItem ')'
+
+// PG `ONLY t *`, `TABLESAMPLE`; MySQL `PARTITION (p)`, index hints; SQLite `INDEXED BY` /
+// `NOT INDEXED`; MariaDB `FOR SYSTEM_TIME`.
+TableRef =
+  'ONLY'?
+  QualifiedName
+  'op'?
+  PartitionList?
+  SystemTimeClause?
+  Alias?
+  IndexHint*
+  IndexedBy?
+  TableSample?
+
+PartitionList =
+  'PARTITION' '(' Name (',' Name)* ')'
+
+// MariaDB system-versioned tables (parsed; Strict marks it `classifier_unsupported`, P-M3b-8).
+SystemTimeClause =
+  'FOR' 'SYSTEM_TIME' ('ALL' | 'AS' 'OF' Expr | 'BETWEEN' Expr 'AND' Expr
+   | 'FROM' Expr 'TO' Expr)
+
+// MySQL `USE|FORCE|IGNORE INDEX|KEY [FOR JOIN|ORDER BY|GROUP BY] (i, …)`.
+IndexHint =
+  ('USE' | 'FORCE' | 'IGNORE') ('INDEX' | 'KEY')
+  ('FOR' ('JOIN' | 'ORDER' 'BY' | 'GROUP' 'BY'))?
+  '(' (Name (',' Name)*)? ')'
+
+// SQLite.
+IndexedBy =
+  'INDEXED' 'BY' Name
+| 'NOT' 'INDEXED'
+
+// PG `TABLESAMPLE method (args) [REPEATABLE (seed)]`.
+TableSample =
+  'TABLESAMPLE' NameRef '(' (Expr (',' Expr)*)? ')' ('REPEATABLE' '(' Expr ')')?
+
+// PG `LATERAL (…)`; MySQL 8 `LATERAL`.
+SubqueryRef =
+  'LATERAL'? '(' SelectStmt ')' Alias?
+
+// PG `[LATERAL] f(…) [WITH ORDINALITY] [AS] a(…)`, `ROWS FROM (…)`.
+FunctionRef =
+  'LATERAL'? CallExpr ('WITH' 'ORDINALITY')? Alias?
+
+// MySQL `STRAIGHT_JOIN` as a join operator; `NATURAL`; `USING (…)` with PG's join alias.
+JoinExpr =
+  lhs:FromItem
+  JoinType
+  rhs:FromItem
+  JoinConstraint?
+
+JoinType =
+  'NATURAL'?
+  ('INNER' | 'CROSS' | ('LEFT' | 'RIGHT' | 'FULL') 'OUTER'?)?
+  ('JOIN' | 'STRAIGHT_JOIN')
+
+JoinConstraint =
+  OnConstraint
+| UsingConstraint
+
+OnConstraint =
+  'ON' Expr
+
+UsingConstraint =
+  'USING' ColumnList ('AS' Name)?
+
+WhereClause =
+  'WHERE' Expr
+
+// PG `CURRENT OF cursor` in UPDATE/DELETE.
+WhereCurrentOf =
+  'WHERE' 'CURRENT' 'OF' NameRef
+
+// PG `GROUPING SETS`/`ROLLUP`/`CUBE`/`()`; MySQL `WITH ROLLUP`.
+GroupByClause =
+  'GROUP' 'BY' ('ALL' | 'DISTINCT')? GroupingElement (',' GroupingElement)* ('WITH' 'ROLLUP')?
+
+GroupingElement =
+  Expr
+| GroupingSets
+| EmptyGroupingSet
+
+GroupingSets =
+  ('ROLLUP' | 'CUBE' | 'GROUPING' 'SETS') '(' (GroupingElement (',' GroupingElement)*)? ')'
+
+EmptyGroupingSet =
+  '(' ')'
+
+HavingClause =
+  'HAVING' Expr
+
+WindowClause =
+  'WINDOW' NamedWindow (',' NamedWindow)*
+
+NamedWindow =
+  Name 'AS' WindowSpec
+
+WindowSpec =
+  '(' NameRef? PartitionByClause? OrderByClause? FrameClause? ')'
+
+PartitionByClause =
+  'PARTITION' 'BY' Expr (',' Expr)*
+
+FrameClause =
+  ('RANGE' | 'ROWS' | 'GROUPS') (FrameBound | 'BETWEEN' FrameBound 'AND' FrameBound)
+  FrameExclusion?
+
+FrameBound =
+  'UNBOUNDED' ('PRECEDING' | 'FOLLOWING')
+| 'CURRENT' 'ROW'
+| Expr ('PRECEDING' | 'FOLLOWING')
+
+FrameExclusion =
+  'EXCLUDE' ('CURRENT' 'ROW' | 'GROUP' | 'TIES' | 'NO' 'OTHERS')
+
+// PG `USING op`, `NULLS FIRST|LAST`; MySQL `WITH ROLLUP` after ORDER BY in 8.0.12+.
+OrderByClause =
+  'ORDER' 'BY' SortItem (',' SortItem)* ('WITH' 'ROLLUP')?
+
+SortItem =
+  Expr ('ASC' | 'DESC' | 'USING' 'op')? ('NULLS' ('FIRST' | 'LAST'))?
+
+// `LIMIT n [OFFSET m]`, MySQL/SQLite `LIMIT m, n`, PG `LIMIT ALL`.
+LimitClause =
+  'LIMIT' (Expr | 'ALL') ((',' | 'OFFSET') Expr)?
+
+OffsetClause =
+  'OFFSET' Expr ('ROW' | 'ROWS')?
+
+// PG/SQL `FETCH FIRST|NEXT n ROWS ONLY|WITH TIES`.
+FetchClause =
+  'FETCH' ('FIRST' | 'NEXT') Expr? ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES')
+
+// PG `FOR UPDATE|NO KEY UPDATE|SHARE|KEY SHARE [OF t, …] [NOWAIT|SKIP LOCKED]`; MySQL
+// `FOR UPDATE|SHARE [OF t] [NOWAIT|SKIP LOCKED]`, `LOCK IN SHARE MODE`.
+LockingClause =
+  'FOR' LockStrength ('OF' QualifiedName (',' QualifiedName)*)? ('NOWAIT' | 'SKIP' 'LOCKED')?
+| 'LOCK' 'IN' 'SHARE' 'MODE'
+
+LockStrength =
+  'UPDATE'
+| 'NO' 'KEY' 'UPDATE'
+| 'SHARE'
+| 'KEY' 'SHARE'
+
+// `WITH [RECURSIVE] cte, …`; PG `[NOT] MATERIALIZED`, `SEARCH`/`CYCLE`.
+WithClause =
+  'WITH' 'RECURSIVE'? CommonTableExpr (',' CommonTableExpr)*
+
+CommonTableExpr =
+  Name ColumnAliasList? 'AS' Materialized? '(' body:Stmt ')' SearchClause? CycleClause?
+
+Materialized =
+  'NOT'? 'MATERIALIZED'
+
+SearchClause =
+  'SEARCH' ('DEPTH' | 'BREADTH') 'FIRST' 'BY' NameRef (',' NameRef)* 'SET' Name
+
+CycleClause =
+  'CYCLE' NameRef (',' NameRef)* 'SET' Name ('TO' Expr 'DEFAULT' Expr)? 'USING' Name
+
+// `VALUES (…), (…)`; MySQL 8 `VALUES ROW(…), ROW(…)`.
+ValuesStmt =
+  'VALUES' ValuesRow (',' ValuesRow)*
+
+ValuesRow =
+  'ROW'? '(' (Expr (',' Expr)*)? ')'
+
+// PG/MySQL 8 `TABLE t`.
+TableStmt =
+  'TABLE' 'ONLY'? QualifiedName 'op'?
+
+// ---------------------------------------------------------------- DML
+
+// PG `OVERRIDING`, `ON CONFLICT`; MySQL `LOW_PRIORITY|DELAYED|HIGH_PRIORITY`, `IGNORE`,
+// `PARTITION`, `SET a = …`, `AS new` row alias, `ON DUPLICATE KEY UPDATE`; SQLite
+// `OR REPLACE|IGNORE|ABORT|FAIL|ROLLBACK`, upsert; `REPLACE INTO` (MySQL, SQLite) is an
+// `InsertStmt` with the `REPLACE` keyword; RETURNING on PG, MariaDB, SQLite.
+InsertStmt =
+  WithClause?
+  ('INSERT' | 'REPLACE')
+  InsertPriority?
+  'IGNORE'?
+  ConflictResolution?
+  'INTO'?
+  QualifiedName
+  PartitionList?
+  Alias?
+  ColumnList?
+  OverridingClause?
+  InsertSource
+  RowAlias?
+  OnConflictClause*
+  OnDuplicateKeyClause?
+  ReturningClause?
+
+InsertPriority =
+  'LOW_PRIORITY'
+| 'DELAYED'
+| 'HIGH_PRIORITY'
+
+// SQLite `OR <action>` after INSERT/UPDATE.
+ConflictResolution =
+  'OR' ('ROLLBACK' | 'ABORT' | 'REPLACE' | 'FAIL' | 'IGNORE')
+
+OverridingClause =
+  'OVERRIDING' ('SYSTEM' | 'USER') 'VALUE'
+
+InsertSource =
+  SelectStmt
+| ValuesStmt
+| DefaultValues
+| InsertSetList
+
+DefaultValues =
+  'DEFAULT' 'VALUES'
+
+// MySQL `INSERT … SET a = 1, b = 2`.
+InsertSetList =
+  'SET' SetItem (',' SetItem)*
+
+// MySQL 8.0.19 `AS new [(a, b)]`.
+RowAlias =
+  'AS' Name ColumnAliasList?
+
+// PG and SQLite upsert.
+OnConflictClause =
+  'ON' 'CONFLICT' ConflictTarget? 'DO' ConflictAction
+
+ConflictTarget =
+  '(' (Expr (',' Expr)*)? ')' WhereClause?
+| 'ON' 'CONSTRAINT' NameRef
+
+ConflictAction =
+  'NOTHING'
+| 'UPDATE' 'SET' SetItem (',' SetItem)* WhereClause?
+
+OnDuplicateKeyClause =
+  'ON' 'DUPLICATE' 'KEY' 'UPDATE' SetItem (',' SetItem)*
+
+SetItem =
+  target:SetTarget 'op' value:Expr
+
+SetTarget =
+  QualifiedName
+| ColumnList
+
+// PG 18 `RETURNING WITH (OLD AS o, NEW AS n)` (version-gated, Task 14a).
+ReturningClause =
+  'RETURNING' ReturningWith? TargetList
+
+ReturningWith =
+  'WITH' '(' ('OLD' | 'NEW') 'AS' Name (',' ('OLD' | 'NEW') 'AS' Name)* ')'
+
+// PG `UPDATE ONLY t … FROM … WHERE CURRENT OF`; MySQL multi-table, `LOW_PRIORITY`, `IGNORE`,
+// `ORDER BY … LIMIT`; SQLite `OR <action>`, `FROM` (3.33), `ORDER BY … LIMIT`.
+UpdateStmt =
+  WithClause?
+  'UPDATE'
+  'LOW_PRIORITY'?
+  'IGNORE'?
+  ConflictResolution?
+  'ONLY'?
+  targets:FromItem
+  'SET' SetItem (',' SetItem)*
+  FromClause?
+  (WhereClause | WhereCurrentOf)?
+  OrderByClause?
+  LimitClause?
+  ReturningClause?
+
+// PG `DELETE FROM ONLY t USING …`; MySQL multi-table (`DELETE a FROM a JOIN b`,
+// `DELETE FROM a USING a JOIN b`), `LOW_PRIORITY`, `QUICK`, `IGNORE`, `ORDER BY … LIMIT`;
+// RETURNING on PG, MariaDB, SQLite.
+DeleteStmt =
+  WithClause?
+  'DELETE'
+  'LOW_PRIORITY'?
+  'QUICK'?
+  'IGNORE'?
+  DeleteTargets?
+  'FROM'
+  'ONLY'?
+  FromItem (',' FromItem)*
+  PartitionList?
+  DeleteUsing?
+  (WhereClause | WhereCurrentOf)?
+  OrderByClause?
+  LimitClause?
+  ReturningClause?
+
+DeleteTargets =
+  QualifiedName (',' QualifiedName)*
+
+DeleteUsing =
+  'USING' FromItem (',' FromItem)*
+
+// PG 15+ `MERGE INTO t USING s ON … WHEN [NOT] MATCHED [BY SOURCE|TARGET] [AND …] THEN …`.
+MergeStmt =
+  WithClause?
+  'MERGE' 'INTO' 'ONLY'? QualifiedName Alias?
+  'USING' FromItem 'ON' Expr
+  MergeWhen*
+  ReturningClause?
+
+MergeWhen =
+  'WHEN' 'NOT'? 'MATCHED' ('BY' ('SOURCE' | 'TARGET'))? ('AND' Expr)? 'THEN' MergeAction
+
+MergeAction =
+  'DELETE'
+| 'DO' 'NOTHING'
+| 'UPDATE' 'SET' SetItem (',' SetItem)*
+| 'INSERT' ColumnList? OverridingClause? (ValuesRow | 'VALUES' ValuesRow | DefaultValues)
+
+// ---------------------------------------------------------------- expressions (SQL-PARSE-03)
+
+Expr =
+  Literal
+| ColumnRef
+| ParamExpr
+| VarExpr
+| BinExpr
+| PrefixExpr
+| PostfixExpr
+| ParenExpr
+| RowExpr
+| CallExpr
+| SpecialFormCall
+| CastExpr
+| CaseExpr
+| ExistsExpr
+| SubqueryExpr
+| InExpr
+| BetweenExpr
+| LikeExpr
+| IsExpr
+| QuantifiedExpr
+| ArrayExpr
+| IndexExpr
+| FieldExpr
+| CollateExpr
+| AtTimeZoneExpr
+| IntervalExpr
+| TypedLiteral
+| DefaultExpr
+| NextValueExpr
+| MissingExpr
+
+// The empty slot recovery leaves where an expression was expected (`SELECT a, FROM t`).
+MissingExpr =
+  'op'?
+
+// Adjacent PG strings `'a'\n'b'` are one literal of two tokens (Task 13).
+Literal =
+  'string'*
+| 'number'
+| 'NULL'
+| 'TRUE'
+| 'FALSE'
+| 'CURRENT_DATE'
+| 'CURRENT_TIME'
+| 'CURRENT_TIMESTAMP'
+| 'LOCALTIME'
+| 'LOCALTIMESTAMP'
+| Introducer
+
+// MySQL `_utf8mb4'…'`, `N'…'`.
+Introducer =
+  'ident' 'string'
+
+ColumnRef =
+  QualifiedName
+
+ParamExpr =
+  'param'
+
+// MySQL `@v`, `@@session.v`; MySQL `@v := expr` is a BinExpr.
+VarExpr =
+  'var'
+
+BinExpr =
+  lhs:Expr op:BinOp rhs:Expr
+
+// Every binary operator spelling: `+ - * / % ^ || = <> != < <= > >= <=> :=`, PG custom and
+// JSON operators, `OPERATOR(schema.op)`, `AND OR XOR DIV MOD`, MySQL `SOUNDS LIKE`, `MEMBER OF`,
+// SQLite `->`, `->>`, `==`.
+BinOp =
+  'op'
+| OperatorName
+| 'AND'
+| 'OR'
+| 'XOR'
+| 'DIV'
+| 'MOD'
+| 'SOUNDS' 'LIKE'
+| 'MEMBER' 'OF'
+
+// PG `OPERATOR(pg_catalog.+)`.
+OperatorName =
+  'OPERATOR' '(' (QualifiedName '.')? 'op' ')'
+
+// `- a`, `+ a`, `~ a`, `NOT a`, `!a`, MySQL `BINARY a`, PG prefix operators.
+PrefixExpr =
+  op:('op' | 'NOT' | 'BINARY' | OperatorName) Expr
+
+// PG postfix factorial was removed in 14; kept for `IS`-less forms like `a ISNULL`, `a NOTNULL`.
+PostfixExpr =
+  Expr ('ISNULL' | 'NOTNULL')
+
+ParenExpr =
+  '(' Expr ')'
+
+// `(a, b)`, `ROW(a, b)`.
+RowExpr =
+  'ROW'? '(' (Expr (',' Expr)*)? ')'
+
+// `f(…)`, `s.f(…)`; aggregates with `DISTINCT`/`ALL`, `ORDER BY` inside, `SEPARATOR` (MySQL
+// GROUP_CONCAT), `WITHIN GROUP`, `FILTER`, `OVER`, PG `VARIADIC` and named arguments.
+CallExpr =
+  QualifiedName ArgList WithinGroupClause? FilterClause? OverClause?
+
+ArgList =
+  '(' ('DISTINCT' | 'ALL')? (Arg (',' Arg)*)? OrderByClause? SeparatorClause? ')'
+
+Arg =
+  'VARIADIC'? (Name ('op'))? Expr
+| Star
+
+SeparatorClause =
+  'SEPARATOR' 'string'
+
+WithinGroupClause =
+  'WITHIN' 'GROUP' '(' OrderByClause ')'
+
+FilterClause =
+  'FILTER' '(' WhereClause ')'
+
+OverClause =
+  'OVER' (WindowSpec | NameRef)
+
+// The special forms of alg/11: `EXTRACT(f FROM x)`, `SUBSTRING(a FROM b FOR c)`,
+// `TRIM([BOTH|LEADING|TRAILING] x FROM y)`, `POSITION(a IN b)`, `OVERLAY(a PLACING b FROM c
+// FOR d)`, MySQL `CONVERT(x USING cs)`, `CHAR(… USING cs)`.
+SpecialFormCall =
+  name:('EXTRACT' | 'SUBSTRING' | 'TRIM' | 'POSITION' | 'OVERLAY' | 'CONVERT' | 'CHAR')
+  '(' SpecialFormArg* ')'
+
+SpecialFormArg =
+  ('FROM' | 'FOR' | 'IN' | 'PLACING' | 'USING' | 'BOTH' | 'LEADING' | 'TRAILING' | ',')? Expr
+
+// `CAST(x AS t)`, PG `x::t`, MySQL `CAST(x AS CHAR CHARACTER SET cs)`.
+CastExpr =
+  ('CAST' | 'TRY_CAST') '(' Expr 'AS' TypeRef ')'
+| Expr '::' TypeRef
+
+CaseExpr =
+  'CASE' operand:Expr? CaseWhen* CaseElse? 'END'
+
+CaseWhen =
+  'WHEN' Expr 'THEN' Expr
+
+CaseElse =
+  'ELSE' Expr
+
+ExistsExpr =
+  'NOT'? 'EXISTS' '(' SelectStmt ')'
+
+SubqueryExpr =
+  '(' SelectStmt ')'
+
+InExpr =
+  Expr 'NOT'? 'IN' ('(' (Expr (',' Expr)*)? ')' | SubqueryExpr)
+
+BetweenExpr =
+  Expr 'NOT'? 'BETWEEN' 'SYMMETRIC'? Expr 'AND' Expr
+
+// `LIKE`, PG `ILIKE`, `SIMILAR TO`, `~~`; MySQL `REGEXP`/`RLIKE`; SQLite `GLOB`, `MATCH`,
+// `REGEXP`; `ESCAPE`.
+LikeExpr =
+  Expr 'NOT'? ('LIKE' | 'ILIKE' | 'SIMILAR' 'TO' | 'REGEXP' | 'RLIKE' | 'GLOB' | 'MATCH')
+  ('ANY' | 'ALL')? Expr ('ESCAPE' Expr)?
+
+// `IS [NOT] NULL|TRUE|FALSE|UNKNOWN|DISTINCT FROM x|JSON|NORMALIZED`; SQLite `IS [NOT] x`.
+IsExpr =
+  Expr 'IS' 'NOT'? ('NULL' | 'TRUE' | 'FALSE' | 'UNKNOWN' | 'DISTINCT' 'FROM' Expr
+   | 'NORMALIZED' | 'JSON' | Expr)
+
+// `x = ANY (…)`, `x > ALL (…)`, `SOME`.
+QuantifiedExpr =
+  Expr BinOp ('ANY' | 'ALL' | 'SOME') '(' (SelectStmt | Expr) ')'
+
+// PG `ARRAY[…]`, `ARRAY(…)`, `[…]` nested.
+ArrayExpr =
+  'ARRAY'? '[' (Expr (',' Expr)*)? ']'
+| 'ARRAY' '(' SelectStmt ')'
+
+// PG `a[1]`, `a[1:2]`, `a[:2]`.
+IndexExpr =
+  base:Expr '[' Expr? ('op' Expr?)? ']'
+
+// PG `(x).field`, `(x).*`.
+FieldExpr =
+  ParenExpr '.' (NameRef | Star)
+
+CollateExpr =
+  Expr 'COLLATE' QualifiedName
+
+AtTimeZoneExpr =
+  Expr 'AT' ('TIME' 'ZONE' Expr | 'LOCAL')
+
+// `INTERVAL '1 day'`, MySQL `INTERVAL 1 DAY`, PG `INTERVAL '1' HOUR TO MINUTE`.
+IntervalExpr =
+  'INTERVAL' Expr IntervalUnit?
+
+IntervalUnit =
+  'ident' ('TO' 'ident')?
+
+// `DATE '…'`, `TIMESTAMP '…'`, PG `int4 '1'`.
+TypedLiteral =
+  TypeRef 'string'
+
+DefaultExpr =
+  'DEFAULT'
+
+// MariaDB `NEXT VALUE FOR s`, `PREVIOUS VALUE FOR s`; PG uses `nextval()`.
+NextValueExpr =
+  ('NEXT' | 'PREVIOUS') 'VALUE' 'FOR' QualifiedName
+
+// ---------------------------------------------------------------- types
+
+// `int`, `numeric(10, 2)`, `double precision`, `timestamp(3) with time zone`, `varchar(20)
+// CHARACTER SET x COLLATE y`, `int UNSIGNED ZEROFILL`, `text[]`, `int ARRAY[3]`, PG `s.t`,
+// `%TYPE` (UNKNOWN in M5).
+TypeRef =
+  QualifiedName
+  TypeModifiers?
+  ('WITH' | 'WITHOUT')? ('TIME' 'ZONE')?
+  ('UNSIGNED' | 'SIGNED')?
+  'ZEROFILL'?
+  CharacterSetClause?
+  ArrayBounds*
+
+TypeModifiers =
+  '(' (Expr (',' Expr)*)? ')'
+
+ArrayBounds =
+  'ARRAY'? '[' 'number'? ']'
+
+// ---------------------------------------------------------------- DDL
+
+// PG `TEMP|UNLOGGED`, `IF NOT EXISTS`, `PARTITION OF`, `LIKE`, `INHERITS`, `PARTITION BY`,
+// `WITH (…)`, `ON COMMIT`, `TABLESPACE`, `AS query [WITH [NO] DATA]`; MySQL table options
+// (`ENGINE=`, `AUTO_INCREMENT=`, `DEFAULT CHARSET=`, `COMMENT=`), partitions as one opaque
+// clause, `LIKE t`, `IGNORE|REPLACE AS SELECT`; SQLite `WITHOUT ROWID`, `STRICT`.
+CreateTableStmt =
+  'CREATE'
+  OrReplace?
+  ('GLOBAL' | 'LOCAL')?
+  ('TEMPORARY' | 'TEMP' | 'UNLOGGED')?
+  'TABLE'
+  IfNotExists?
+  QualifiedName
+  PartitionOf?
+  TableElementList?
+  LikeTable?
+  InheritsClause?
+  PartitionByClause?
+  TableOptions?
+  OnCommitClause?
+  TablespaceClause?
+  CreateTableAs?
+
+OrReplace =
+  'OR' 'REPLACE'
+
+IfNotExists =
+  'IF' 'NOT' 'EXISTS'
+
+IfExists =
+  'IF' 'EXISTS'
+
+PartitionOf =
+  'PARTITION' 'OF' QualifiedName PartitionBound?
+
+// PG `FOR VALUES …` / `DEFAULT`, kept as one opaque clause.
+PartitionBound =
+  ('FOR' 'VALUES' | 'DEFAULT') 'op'*
+
+TableElementList =
+  '(' (TableElement (',' TableElement)*)? ')'
+
+TableElement =
+  ColumnDef
+| TableConstraint
+| LikeTable
+
+LikeTable =
+  'LIKE' QualifiedName LikeOption*
+
+LikeOption =
+  ('INCLUDING' | 'EXCLUDING') 'ident'
+
+InheritsClause =
+  'INHERITS' '(' QualifiedName (',' QualifiedName)* ')'
+
+// MySQL/MariaDB table options and PG `WITH (storage params)` / SQLite `WITHOUT ROWID`,
+// `STRICT`; MySQL `PARTITION BY …` is one opaque option.
+TableOptions =
+  TableOption (','? TableOption)*
+
+TableOption =
+  'WITH' '(' (Name 'op'? Expr? (',' Name 'op'? Expr?)*)? ')'
+| 'WITHOUT' 'ROWID'
+| 'STRICT'
+| Name 'op'? Expr
+
+OnCommitClause =
+  'ON' 'COMMIT' ('PRESERVE' 'ROWS' | 'DELETE' 'ROWS' | 'DROP')
+
+TablespaceClause =
+  'TABLESPACE' Name
+
+CreateTableAs =
+  ('IGNORE' | 'REPLACE')? 'AS'? SelectStmt ('WITH' 'NO'? 'DATA')?
+
+// Column constraints and options of every dialect: PG `GENERATED ALWAYS|BY DEFAULT AS
+// IDENTITY`, `GENERATED ALWAYS AS (e) STORED`; MySQL `AUTO_INCREMENT`, `ON UPDATE`,
+// `COMMENT`, `VIRTUAL|STORED`, `INVISIBLE`; SQLite `AUTOINCREMENT`, `ON CONFLICT`.
+ColumnDef =
+  Name TypeRef? ColumnConstraint*
+
+ColumnConstraint =
+  ('CONSTRAINT' Name)? ColumnConstraintKind
+
+ColumnConstraintKind =
+  NotNullConstraint
+| NullConstraint
+| DefaultConstraint
+| PrimaryKeyConstraint
+| UniqueConstraint
+| CheckConstraint
+| ReferencesConstraint
+| GeneratedConstraint
+| AutoIncrement
+| OnUpdateConstraint
+| CollateConstraint
+| CommentConstraint
+| VisibilityConstraint
+
+NotNullConstraint =
+  'NOT' 'NULL' SqliteConflictClause?
+
+NullConstraint =
+  'NULL'
+
+DefaultConstraint =
+  'DEFAULT' Expr
+
+PrimaryKeyConstraint =
+  'PRIMARY' 'KEY' ('ASC' | 'DESC')? SqliteConflictClause? 'AUTOINCREMENT'?
+
+UniqueConstraint =
+  'UNIQUE' 'KEY'? ('NULLS' 'NOT'? 'DISTINCT')? SqliteConflictClause?
+
+CheckConstraint =
+  'CHECK' '(' Expr ')' ('NO' 'INHERIT')? ('NOT'? 'ENFORCED')?
+
+ReferencesConstraint =
+  ForeignKeyClause
+
+GeneratedConstraint =
+  'GENERATED' ('ALWAYS' | 'BY' 'DEFAULT') 'AS' ('IDENTITY' IdentityOptions? | '(' Expr ')'
+   ('STORED' | 'VIRTUAL')?)
+| 'AS' '(' Expr ')' ('STORED' | 'VIRTUAL' | 'PERSISTENT')?
+
+IdentityOptions =
+  '(' 'op'* ')'
+
+AutoIncrement =
+  'AUTO_INCREMENT'
+
+OnUpdateConstraint =
+  'ON' 'UPDATE' Expr
+
+CollateConstraint =
+  'COLLATE' QualifiedName
+
+CommentConstraint =
+  'COMMENT' 'string'
+
+VisibilityConstraint =
+  'VISIBLE'
+| 'INVISIBLE'
+
+// SQLite `ON CONFLICT ROLLBACK|ABORT|FAIL|IGNORE|REPLACE` on a constraint.
+SqliteConflictClause =
+  'ON' 'CONFLICT' ('ROLLBACK' | 'ABORT' | 'FAIL' | 'IGNORE' | 'REPLACE')
+
+TableConstraint =
+  ('CONSTRAINT' Name)? TableConstraintKind
+
+TableConstraintKind =
+  TablePrimaryKey
+| TableUnique
+| TableCheck
+| TableForeignKey
+| TableIndex
+| TableExclude
+
+TablePrimaryKey =
+  'PRIMARY' 'KEY' IndexColumnList IndexParameters? SqliteConflictClause?
+
+TableUnique =
+  'UNIQUE' ('KEY' | 'INDEX')? Name? ('NULLS' 'NOT'? 'DISTINCT')? IndexColumnList
+  IndexParameters? SqliteConflictClause?
+
+TableCheck =
+  CheckConstraint
+
+TableForeignKey =
+  'FOREIGN' 'KEY' Name? ColumnList ForeignKeyClause
+
+// MySQL inline `INDEX|KEY|FULLTEXT|SPATIAL name (cols)`.
+TableIndex =
+  ('FULLTEXT' | 'SPATIAL')? ('INDEX' | 'KEY') Name? IndexColumnList
+
+// PG `EXCLUDE USING gist (c WITH &&)`.
+TableExclude =
+  'EXCLUDE' ('USING' Name)? '(' 'op'* ')' WhereClause?
+
+// `REFERENCES t (c) [MATCH FULL|PARTIAL|SIMPLE] [ON DELETE a] [ON UPDATE a]
+// [[NOT] DEFERRABLE [INITIALLY DEFERRED|IMMEDIATE]]`.
+ForeignKeyClause =
+  'REFERENCES' QualifiedName ColumnList? ('MATCH' ('FULL' | 'PARTIAL' | 'SIMPLE'))?
+  ReferentialAction* Deferrable?
+
+ReferentialAction =
+  'ON' ('DELETE' | 'UPDATE')
+  ('CASCADE' | 'RESTRICT' | 'NO' 'ACTION' | 'SET' ('NULL' | 'DEFAULT') ColumnList?)
+
+Deferrable =
+  'NOT'? 'DEFERRABLE' ('INITIALLY' ('DEFERRED' | 'IMMEDIATE'))?
+
+IndexColumnList =
+  '(' (IndexColumn (',' IndexColumn)*)? ')'
+
+// A column or expression, with prefix length (MySQL `c(10)`), collation, opclass (PG),
+// order and nulls order.
+IndexColumn =
+  Expr TypeModifiers? CollateConstraint? NameRef? ('ASC' | 'DESC')? ('NULLS' ('FIRST' | 'LAST'))?
+
+// PG `INCLUDE (…) WITH (…) USING INDEX TABLESPACE t`.
+IndexParameters =
+  IncludeClause? TableOption? ('USING' 'INDEX' TablespaceClause)?
+
+IncludeClause =
+  'INCLUDE' ColumnList
+
+// `CREATE [OR REPLACE] [TEMP] [RECURSIVE] [MATERIALIZED] VIEW`; MySQL `ALGORITHM=`,
+// `DEFINER=`, `SQL SECURITY`; SQLite `IF NOT EXISTS`; `WITH [CASCADED|LOCAL] CHECK OPTION`;
+// PG matview `WITH [NO] DATA`.
+CreateViewStmt =
+  'CREATE'
+  OrReplace?
+  ViewAlgorithm?
+  DefinerClause?
+  SqlSecurity?
+  ('TEMPORARY' | 'TEMP')?
+  'RECURSIVE'?
+  'MATERIALIZED'?
+  'VIEW'
+  IfNotExists?
+  QualifiedName
+  ColumnAliasList?
+  TableOption?
+  'AS'
+  SelectStmt
+  CheckOption?
+  ('WITH' 'NO'? 'DATA')?
+
+ViewAlgorithm =
+  'ALGORITHM' 'op' ('UNDEFINED' | 'MERGE' | 'TEMPTABLE')
+
+// MySQL `DEFINER = user@host | CURRENT_USER`.
+DefinerClause =
+  'DEFINER' 'op' 'op'*
+
+SqlSecurity =
+  'SQL' 'SECURITY' ('DEFINER' | 'INVOKER')
+
+CheckOption =
+  'WITH' ('CASCADED' | 'LOCAL')? 'CHECK' 'OPTION'
+
+// `CREATE [UNIQUE|FULLTEXT|SPATIAL] INDEX [CONCURRENTLY] [IF NOT EXISTS] [name] ON [ONLY] t
+// [USING method] (cols) [INCLUDE …] [WITH …] [WHERE …]`; MySQL `USING BTREE|HASH`, algorithm and
+// lock options.
+CreateIndexStmt =
+  'CREATE'
+  OrReplace?
+  ('UNIQUE' | 'FULLTEXT' | 'SPATIAL')?
+  'INDEX'
+  'CONCURRENTLY'?
+  IfNotExists?
+  Name?
+  ('USING' Name)?
+  'ON'
+  'ONLY'?
+  QualifiedName
+  ('USING' Name)?
+  IndexColumnList
+  IndexParameters?
+  WhereClause?
+  IndexOption*
+
+IndexOption =
+  ('ALGORITHM' | 'LOCK') 'op'? Name
+| 'COMMENT' 'string'
+| 'VISIBLE'
+| 'INVISIBLE'
+
+// `CREATE SCHEMA [IF NOT EXISTS] name [AUTHORIZATION role] [elements]`; MySQL `CREATE
+// DATABASE|SCHEMA … [CHARACTER SET …]`.
+CreateSchemaStmt =
+  'CREATE' ('SCHEMA' | 'DATABASE') IfNotExists? Name? ('AUTHORIZATION' Name)?
+  CharacterSetClause? CollateConstraint? Stmt*
+
+// The heads M7 reads (`statement_head`, P-3), with every dialect's parts: PG `CREATE [OR
+// REPLACE] FUNCTION f(args) RETURNS t LANGUAGE l AS $$…$$` (the body is one string token,
+// D-04); MySQL `CREATE [DEFINER=…] FUNCTION f(args) RETURNS t characteristics body` (body
+// inline, Task 16).
+CreateFunctionStmt =
+  'CREATE' OrReplace? DefinerClause? 'AGGREGATE'? 'FUNCTION' IfNotExists? QualifiedName
+  ParamList ReturnsClause? RoutineOption* RoutineBody?
+
+CreateProcedureStmt =
+  'CREATE' OrReplace? DefinerClause? 'PROCEDURE' IfNotExists? QualifiedName
+  ParamList RoutineOption* RoutineBody?
+
+ParamList =
+  '(' (Param (',' Param)*)? ')'
+
+// PG `[IN|OUT|INOUT|VARIADIC] [name] type [DEFAULT e | = e]`; MySQL `[IN|OUT|INOUT] name type`.
+Param =
+  ('IN' | 'OUT' | 'INOUT' | 'VARIADIC')? Name? TypeRef ParamDefault?
+
+ParamDefault =
+  ('DEFAULT' | 'op') Expr
+
+ReturnsClause =
+  'RETURNS' ('SETOF'? TypeRef | 'TABLE' TableElementList | 'TRIGGER')
+
+// PG `LANGUAGE`, volatility, `SECURITY DEFINER`, `SET`, `COST`, `ROWS`, `STRICT`, `PARALLEL`;
+// MySQL `DETERMINISTIC`, `CONTAINS SQL`, `READS SQL DATA`, `MODIFIES SQL DATA`, `SQL SECURITY`,
+// `COMMENT`. Opaque: a keyword run with its arguments.
+RoutineOption =
+  'LANGUAGE' Name
+| SqlSecurity
+| 'COMMENT' 'string'
+| 'ident' 'op'*
+
+// PG `AS 'body'` / `AS $$…$$` / `BEGIN ATOMIC … END`, `RETURN e`; MySQL a statement or a
+// compound `BEGIN … END` (Task 16's `CompoundStmt` in its fragment).
+RoutineBody =
+  'AS' 'string' (',' 'string')?
+| 'RETURN' Expr
+| Stmt
+
+// `CREATE [OR REPLACE] [TEMP] [CONSTRAINT] TRIGGER [IF NOT EXISTS] name BEFORE|AFTER|INSTEAD OF
+// events ON table [FROM …] [deferrable] [REFERENCING …] [FOR [EACH] ROW|STATEMENT] [WHEN (…)]
+// EXECUTE FUNCTION f(…)`; MySQL `[DEFINER=…] … FOR EACH ROW [FOLLOWS|PRECEDES t] body`;
+// SQLite `… BEGIN stmts; END`.
+CreateTriggerStmt =
+  'CREATE'
+  OrReplace?
+  DefinerClause?
+  ('TEMPORARY' | 'TEMP')?
+  'CONSTRAINT'?
+  'TRIGGER'
+  IfNotExists?
+  QualifiedName
+  TriggerTiming
+  TriggerEvent ('OR' TriggerEvent)*
+  'ON'
+  table:QualifiedName
+  ('FROM' QualifiedName)?
+  Deferrable?
+  ReferencingClause?
+  ('FOR' 'EACH'? ('ROW' | 'STATEMENT'))?
+  TriggerOrder?
+  ('WHEN' '(' Expr ')')?
+  TriggerAction
+
+TriggerTiming =
+  'BEFORE'
+| 'AFTER'
+| 'INSTEAD' 'OF'
+
+TriggerEvent =
+  'INSERT'
+| 'DELETE'
+| 'TRUNCATE'
+| 'UPDATE' ('OF' NameRef (',' NameRef)*)?
+
+ReferencingClause =
+  'REFERENCING' (('OLD' | 'NEW') 'TABLE' 'AS'? Name)*
+
+// MySQL `FOLLOWS|PRECEDES other`.
+TriggerOrder =
+  ('FOLLOWS' | 'PRECEDES') NameRef
+
+TriggerAction =
+  'EXECUTE' ('FUNCTION' | 'PROCEDURE') CallExpr
+| TriggerBody
+| Stmt
+
+// SQLite `BEGIN stmt; … END`.
+TriggerBody =
+  'BEGIN' (Stmt ';')* 'END'
+
+// `ALTER TABLE [IF EXISTS] [ONLY] t action, …`; MySQL `MODIFY`, `CHANGE`, `FIRST`/`AFTER`;
+// SQLite `RENAME TO`, `RENAME COLUMN`, `ADD COLUMN`, `DROP COLUMN`.
+AlterTableStmt =
+  'ALTER' 'TABLE' IfExists? 'ONLY'? QualifiedName 'op'? AlterAction (',' AlterAction)*
+
+AlterAction =
+  AddColumn
+| DropColumn
+| AlterColumn
+| ModifyColumn
+| ChangeColumn
+| AddConstraint
+| DropConstraint
+| RenameTable
+| RenameColumn
+| SetSchema
+| OwnerTo
+| TableOption
+| UnknownAlterAction
+
+AddColumn =
+  'ADD' 'COLUMN'? IfNotExists? ColumnDef ColumnPosition?
+
+DropColumn =
+  'DROP' 'COLUMN'? IfExists? NameRef ('CASCADE' | 'RESTRICT')?
+
+// PG `ALTER [COLUMN] c TYPE t [USING e] | SET DEFAULT e | DROP DEFAULT | SET|DROP NOT NULL`.
+AlterColumn =
+  'ALTER' 'COLUMN'? NameRef AlterColumnAction
+
+AlterColumnAction =
+  ('SET' 'DATA')? 'TYPE' TypeRef CollateConstraint? ('USING' Expr)?
+| 'SET' 'DEFAULT' Expr
+| 'DROP' 'DEFAULT'
+| ('SET' | 'DROP') 'NOT' 'NULL'
+| 'ident' 'op'*
+
+// MySQL `MODIFY [COLUMN] c def [FIRST|AFTER x]`.
+ModifyColumn =
+  'MODIFY' 'COLUMN'? ColumnDef ColumnPosition?
+
+// MySQL `CHANGE [COLUMN] old new def [FIRST|AFTER x]`.
+ChangeColumn =
+  'CHANGE' 'COLUMN'? NameRef ColumnDef ColumnPosition?
+
+ColumnPosition =
+  'FIRST'
+| 'AFTER' NameRef
+
+AddConstraint =
+  'ADD' TableConstraint ('NOT' 'VALID')?
+
+DropConstraint =
+  'DROP' ('CONSTRAINT' | 'PRIMARY' 'KEY' | 'FOREIGN' 'KEY' | 'INDEX' | 'KEY' | 'CHECK')
+  IfExists? NameRef? ('CASCADE' | 'RESTRICT')?
+
+RenameTable =
+  'RENAME' ('TO' | 'AS')? QualifiedName
+
+RenameColumn =
+  'RENAME' 'COLUMN'? NameRef 'TO' Name
+
+SetSchema =
+  'SET' 'SCHEMA' Name
+
+OwnerTo =
+  'OWNER' 'TO' Name
+
+// A subcommand no grammar task covers yet: one opaque node to the next `,` or the end
+// (Tolerant); Strict rejects it.
+UnknownAlterAction =
+  'op'*
+
+// `DROP kind [IF EXISTS] names [CASCADE|RESTRICT]`; MySQL `DROP [TEMPORARY] TABLE`,
+// `DROP INDEX i ON t`; PG `DROP INDEX CONCURRENTLY`, function signatures.
+DropStmt =
+  'DROP'
+  'TEMPORARY'?
+  ObjectKind
+  'CONCURRENTLY'?
+  IfExists?
+  DropTarget (',' DropTarget)*
+  ('ON' QualifiedName)?
+  ('CASCADE' | 'RESTRICT')?
+
+// The object keyword(s): `TABLE`, `VIEW`, `MATERIALIZED VIEW`, `INDEX`, `SCHEMA`, `DATABASE`,
+// `SEQUENCE`, `TYPE`, `DOMAIN`, `FUNCTION`, `PROCEDURE`, `TRIGGER`, `EXTENSION`, `POLICY`,
+// `EVENT`, `USER`, `ROLE`, … as a keyword run.
+ObjectKind =
+  'ident' 'ident'*
+
+DropTarget =
+  QualifiedName ParamList?
+
+// PG `TRUNCATE [TABLE] [ONLY] t [*], … [RESTART|CONTINUE IDENTITY] [CASCADE|RESTRICT]`;
+// MySQL `TRUNCATE [TABLE] t`.
+TruncateStmt =
+  'TRUNCATE' 'TABLE'? 'ONLY'? QualifiedName 'op'? (',' QualifiedName 'op'?)*
+  (('RESTART' | 'CONTINUE') 'IDENTITY')? ('CASCADE' | 'RESTRICT')?
+
+// ---------------------------------------------------------------- transactions and session
+
+// `BEGIN [WORK|TRANSACTION] [modes]`, `START TRANSACTION [READ ONLY|READ WRITE|WITH CONSISTENT
+// SNAPSHOT]`, SQLite `BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE]`.
+BeginStmt =
+  ('BEGIN' | 'START') ('WORK' | 'TRANSACTION')? ('DEFERRED' | 'IMMEDIATE' | 'EXCLUSIVE')?
+  TransactionMode (','? TransactionMode)*
+
+TransactionMode =
+  'ISOLATION' 'LEVEL' 'ident' 'ident'*
+| 'READ' ('ONLY' | 'WRITE')
+| 'NOT'? 'DEFERRABLE'
+| 'WITH' 'CONSISTENT' 'SNAPSHOT'
+
+// `COMMIT|END [WORK|TRANSACTION] [AND [NO] CHAIN] [[NO] RELEASE]`.
+CommitStmt =
+  ('COMMIT' | 'END') ('WORK' | 'TRANSACTION')? ('AND' 'NO'? 'CHAIN')? ('NO'? 'RELEASE')?
+
+// `ROLLBACK [WORK|TRANSACTION] [TO [SAVEPOINT] s] [AND [NO] CHAIN]`.
+RollbackStmt =
+  'ROLLBACK' ('WORK' | 'TRANSACTION')? ('TO' 'SAVEPOINT'? Name)? ('AND' 'NO'? 'CHAIN')?
+
+SavepointStmt =
+  'SAVEPOINT' Name
+
+ReleaseStmt =
+  'RELEASE' 'SAVEPOINT'? Name
+
+// `SET [SESSION|LOCAL|GLOBAL|PERSIST|PERSIST_ONLY] x = v|TO v`, `SET @v = e`, MySQL
+// `SET NAMES`, `SET CHARACTER SET`, `SET TRANSACTION …`, PG `SET ROLE`, `SET TIME ZONE`.
+SetStmt =
+  'SET' SetAssignment (',' SetAssignment)*
+
+SetAssignment =
+  ('SESSION' | 'LOCAL' | 'GLOBAL' | 'PERSIST' | 'PERSIST_ONLY')? SetTarget ('op' | 'TO') SetValue
+| 'NAMES' Expr CollateConstraint?
+| CharacterSetClause
+| 'TIME' 'ZONE' SetValue
+| 'TRANSACTION' TransactionMode (',' TransactionMode)*
+| VarExpr 'op' Expr
+
+SetValue =
+  'DEFAULT'
+| Expr (',' Expr)*
+
+// `SHOW x`, PG `SHOW ALL`; MySQL's many forms are one node with a kind (Task 16).
+ShowStmt =
+  'SHOW' 'ident'* ('FROM' QualifiedName)? ('LIKE' Expr | WhereClause)?
+
+// PG `EXPLAIN [(options)] stmt`, `EXPLAIN ANALYZE VERBOSE stmt`; MySQL `EXPLAIN|DESCRIBE|DESC
+// [FORMAT=…] [ANALYZE] stmt` and `DESCRIBE t`; SQLite `EXPLAIN [QUERY PLAN] stmt`.
+ExplainStmt =
+  ('EXPLAIN' | 'DESCRIBE' | 'DESC') ExplainOptions? ('QUERY' 'PLAN')? (Stmt | QualifiedName)
+
+ExplainOptions =
+  '(' (ExplainOption (',' ExplainOption)*)? ')'
+| ExplainFlag ExplainFlag*
+
+ExplainFlag =
+  'ANALYZE'
+| 'VERBOSE'
+| 'FORMAT' 'op'? Name
+
+ExplainOption =
+  Name Expr?
+
+// `GRANT privs ON [kind] objects TO grantees [WITH GRANT OPTION]`, role grants (`GRANT r TO
+// u`).
+GrantStmt =
+  'GRANT' PrivilegeList ('ON' 'ident'* QualifiedName (',' QualifiedName)*)? 'TO' Grantee
+  (',' Grantee)* ('WITH' ('GRANT' | 'ADMIN') 'OPTION')?
+
+RevokeStmt =
+  'REVOKE' (('GRANT' | 'ADMIN') 'OPTION' 'FOR')? PrivilegeList
+  ('ON' 'ident'* QualifiedName (',' QualifiedName)*)? 'FROM' Grantee (',' Grantee)*
+  ('CASCADE' | 'RESTRICT')?
+
+PrivilegeList =
+  Privilege (',' Privilege)*
+
+Privilege =
+  'ident' 'ident'* ColumnList?
+
+Grantee =
+  'GROUP'? Name ('op' Name)?
