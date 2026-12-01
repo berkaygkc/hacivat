@@ -4601,7 +4601,6 @@ version = "0.0.0"
 dependencies = [
  "futures",
  "gpui",
- "hacivat-exec",
  "hacivat-meta",
  "hacivat-scripts",
  "hacivat-settings",
@@ -8978,7 +8977,6 @@ dependencies = [
  "inventory",
  "parking_lot 0.13.0",
  "portable-atomic",
- "rayon",
  "rustc-hash 2.1.3",
  "salsa-macro-rules",
  "salsa-macros",
@@ -9890,7 +9888,6 @@ dependencies = [
  "sql-lexer",
  "sql-oracle-pg",
  "sql-split",
- "sql-syntax",
  "sql-testkit",
  "sql-text",
  "twox-hash",

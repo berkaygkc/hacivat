@@ -1,6 +1,7 @@
 //! Parser backend selection per (dialect, purpose) (SQL-PARSE-01): the shared table that
-//! `sql-safety` and `sql-ide` read. Data only; the classifier's own `plan_for` stays the one
-//! switch of what classifies (nothing new is wired into it before Task 26).
+//! `sql-safety` and `sql-ide` read, through [`parse_plan`] (named apart from the classifier's
+//! crate-private `sql_safety::backend::plan::plan_for`, which stays the one switch of what
+//! classifies; nothing new is wired into it before Task 26). Data only.
 //!
 //! Task 1a records the **current phase**: the editor reads the lexer and splitter; the
 //! classifier runs libpg_query for PG and the interim `sqlparser` path with the lexer pre-scan
@@ -93,7 +94,7 @@ const NONE: ParsePlan = ParsePlan {
 };
 
 /// The plan for `purpose` on `d`, as of the current phase.
-pub fn plan_for(d: DialectId, purpose: Purpose) -> ParsePlan {
+pub fn parse_plan(d: DialectId, purpose: Purpose) -> ParsePlan {
     let pg = matches!(d, DialectId::Postgres | DialectId::PgWire(_));
     let interim = matches!(d, DialectId::MySql | DialectId::MariaDb | DialectId::Sqlite);
     match purpose {
@@ -119,11 +120,11 @@ mod tests {
     #[test]
     fn classify_rows_are_the_current_phase_and_unknown_dialects_deny() {
         assert_eq!(
-            plan_for(DialectId::Postgres, Purpose::SafetyClassify).backends,
+            parse_plan(DialectId::Postgres, Purpose::SafetyClassify).backends,
             [Backend::LibPgQuery]
         );
         for d in [DialectId::MySql, DialectId::MariaDb, DialectId::Sqlite] {
-            let p = plan_for(d, Purpose::SafetyClassify);
+            let p = parse_plan(d, Purpose::SafetyClassify);
             assert_eq!(p.backends, [Backend::OwnLexerPreScan, Backend::SqlparserRs]);
             assert_eq!(
                 p.combine,
@@ -139,7 +140,7 @@ mod tests {
             DialectId::Oracle,
         ] {
             assert!(
-                plan_for(d, Purpose::SafetyClassify).backends.is_empty(),
+                parse_plan(d, Purpose::SafetyClassify).backends.is_empty(),
                 "{d:?}"
             );
         }
@@ -155,7 +156,7 @@ mod tests {
                 Purpose::Diagnostics,
                 Purpose::SafetyClassify,
             ] {
-                let b = plan_for(d, p).backends;
+                let b = parse_plan(d, p).backends;
                 assert!(
                     !b.contains(&Backend::OwnStrict) && !b.contains(&Backend::OwnTolerant),
                     "{d:?} {p:?}"

@@ -7,6 +7,9 @@
 pub mod chunks;
 pub mod edit;
 pub mod line_index;
+// ## m5-t01a fix round 1: big-stack threads (R-M5-25), shared by the parser, classifier and
+// libpg_query threads.
+pub mod stack;
 
 pub use chunks::TextChunks;
 pub use edit::TextEdit;

@@ -7,18 +7,30 @@
 //! parse pool over [`Analysis`] snapshots; an input write cancels them, and a cancelled read is
 //! `Err(Cancelled)`. **No `salsa` type crosses this crate's public API** (0.x, wrapped).
 //!
-//! **Seam (Task 1a):** the types only. The handle and cancellation shape follow Task 1d (i)'s
-//! verdict (`spike-m5-report.md`); until Task 25 an [`Analysis`] answers nothing.
+//! **Seam (Task 1a):** the types only, shaped by Task 1d (i)'s verdict: an [`Analysis`] is a
+//! moved database clone (`Send`, not `Sync`), and [`Cancelled`] names salsa's three reasons.
+//! Until Task 25 an [`Analysis`] answers nothing.
 
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 /// A document known to the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(pub u32);
 
-/// A read was cancelled by a newer input write (or the host shutting down).
+/// Why a read stopped (salsa's `Cancelled::{PendingWrite, Local, PropagatedPanic}`, Task 1d (i)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Cancelled;
+#[non_exhaustive]
+pub enum Cancelled {
+    /// The host is writing an input (a newer edit, a catalog refresh): the result is stale.
+    PendingWrite,
+    /// The reader's own job was cancelled (a newer request of the same kind).
+    Local,
+    /// Another reader panicked inside a query this one waited on. The database is not poisoned
+    /// (Task 1d (i)); the request yields an empty result, logged once (Task 36).
+    PropagatedPanic,
+}
 
 /// The database: the single writer, owned by the analysis host thread.
 #[derive(Debug, Default)]
@@ -32,20 +44,25 @@ impl SqlDb {
         SqlDb::default()
     }
 
-    /// A snapshot for readers on other threads.
+    /// A snapshot for one reader job (R-M5-5 rules 1-4, ADR 0010): moved into the job on the
+    /// parse pool and dropped when the job ends; the host never writes while it holds one.
     pub fn analysis(&self) -> Analysis {
         Analysis {
             revision: self.revision,
             _snapshot: Arc::new(()),
+            _not_sync: PhantomData,
         }
     }
 }
 
-/// A cancellable read snapshot of [`SqlDb`] (shape per Task 1d (i)).
-#[derive(Debug, Clone)]
+/// A cancellable read snapshot of [`SqlDb`]: a moved clone of the database (Task 1d (i)).
+/// `Send` (it moves into a pool job) and **not `Sync`** (salsa's clone is not: never share a
+/// `&Analysis` between threads), and not `Clone` (one snapshot per job, rule 1).
+#[derive(Debug)]
 pub struct Analysis {
     revision: u64,
     _snapshot: Arc<()>,
+    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl Analysis {

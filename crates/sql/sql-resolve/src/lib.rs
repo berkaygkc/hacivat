@@ -1,7 +1,8 @@
 //! SQL name resolution as pure functions (SQL-RES-01..05, SEM-02; M5 Task 1a seams).
 //!
 //! - Scopes and lookup (Task 21: `scope`, `resolve`, `lookup`, `shape`): [`build_scopes`],
-//!   [`resolve_name`], [`query_shape`] (M6, P-1), [`is_self_contained`] (Task 28).
+//!   [`resolve_name`], [`query_shape`] (M6, P-1), [`is_self_contained`] and the
+//!   [`subquery::TreeSubqueryOracle`] (Task 28, R-M5-43).
 //! - Effects and modes (Task 22: `effects`, `context`, `touched`, `facade`): [`stmt_effects`],
 //!   [`fold_effects`] under a [`ResolveMode`], [`touched_objects`] and the salsa-free facade
 //!   [`touched_objects_for_text`] (M8, P-4).
@@ -21,6 +22,8 @@ mod lookup;
 mod resolve;
 mod scope;
 mod shape;
+// ## m5-t01a fix round 1 (R-M5-43): the subquery oracle (Task 28; fail-closed stub).
+pub mod subquery;
 mod touched;
 
 pub use context::{PinnedSession, ResolveMode, StmtContext};

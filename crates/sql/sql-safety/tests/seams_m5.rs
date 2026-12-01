@@ -106,6 +106,31 @@ fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Public items and their full headers (a signature over several lines included): the text from
+/// a line starting `pub ` up to its `{`, `;` or `=`; a one-line `pub field: Type,` ends at its
+/// comma.
+fn public_headers(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur: Option<String> = None;
+    for line in src.lines() {
+        let l = line.trim();
+        let starts = cur.is_none() && l.starts_with("pub ");
+        if starts {
+            cur = Some(String::new());
+        }
+        if let Some(h) = cur.as_mut() {
+            h.push_str(l);
+            h.push(' ');
+            let field = starts && l.ends_with(',') && !l.contains("fn ");
+            if field || l.contains('{') || l.ends_with(';') || l.contains(" = ") {
+                out.push(cur.take().unwrap());
+            }
+        }
+    }
+    out.extend(cur);
+    out
+}
+
 #[test]
 fn no_sqlparser_or_salsa_type_in_sql_safety_public_api() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -115,10 +140,9 @@ fn no_sqlparser_or_salsa_type_in_sql_safety_public_api() {
     let mut leaks = Vec::new();
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap();
-        for (n, line) in text.lines().enumerate() {
-            let l = line.trim_start();
-            if l.starts_with("pub ") && (l.contains("sqlparser") || l.contains("salsa")) {
-                leaks.push(format!("{}:{}: {l}", f.display(), n + 1));
+        for h in public_headers(&text) {
+            if h.contains("sqlparser") || h.contains("salsa") {
+                leaks.push(format!("{}: {h}", f.display()));
             }
         }
     }
@@ -129,4 +153,53 @@ fn no_sqlparser_or_salsa_type_in_sql_safety_public_api() {
     // The second opinion's fields are this crate's own types.
     let so = std::fs::read_to_string(src.join("second_opinion.rs")).unwrap();
     assert!(!so.contains("use sqlparser"));
+    // The scan is multi-line aware: a backend type on a continuation line is seen.
+    let hostile = "pub fn f(\n    sql: &str,\n) -> sqlparser::ast::Statement {\n";
+    assert!(
+        public_headers(hostile)
+            .iter()
+            .any(|h| h.contains("sqlparser"))
+    );
+    let field = "pub struct S {\n    pub inner: sqlparser::ast::Expr,\n}\n";
+    assert!(
+        public_headers(field)
+            .iter()
+            .any(|h| h.contains("sqlparser"))
+    );
+}
+
+/// `own_backend_classify` is a test hook: no production source in the workspace calls it (the
+/// re-export line in `sql-safety/src/lib.rs` is the only mention outside tests).
+#[test]
+fn own_backend_hook_is_test_only() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut files = Vec::new();
+    for layer in [
+        "crates/core",
+        "crates/sql",
+        "crates/app",
+        "crates/ui",
+        "crates/bin",
+    ] {
+        let Ok(crates) = std::fs::read_dir(root.join(layer)) else {
+            continue;
+        };
+        for c in crates.flatten() {
+            let src = c.path().join("src");
+            if src.is_dir() {
+                rs_files(&src, &mut files);
+            }
+        }
+    }
+    assert!(files.len() > 100);
+    let mentions: Vec<String> = files
+        .iter()
+        .filter(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("own_backend_classify")))
+        .map(|f| f.display().to_string())
+        .collect();
+    assert_eq!(mentions.len(), 1, "{mentions:?}");
+    assert!(
+        mentions[0].ends_with("sql-safety/src/lib.rs"),
+        "{mentions:?}"
+    );
 }
