@@ -24,6 +24,8 @@ fn known(nbe: bool, scs: bool) -> QuoteCtx {
         ansi_quotes: Some(false),
         no_backslash_escapes: Some(nbe),
         standard_conforming_strings: Some(scs),
+        // ## m5-t06 (named exception): unknown, as before.
+        pg_server_encoding: None,
     }
 }
 

@@ -28,6 +28,8 @@ pub mod value_viewer;
 pub mod views;
 // ## m4b-demofix-14 (F33, R-DF-14): the keyboard's way between the editor and the results.
 pub mod focus;
+// ## m5-t01b-seams (R-M5-38): the Problems tab (Task 39; a stub that is never shown).
+pub mod problems;
 
 use std::rc::Rc;
 
@@ -53,6 +55,8 @@ pub fn install(cx: &mut App) {
     views::register(cx);
     // ## m4b-demofix-14 (F33, R-DF-14)
     focus::register(cx);
+    // ## m5-t01b-seams
+    problems::register(cx);
 }
 
 // ## m3b-t01b-seams

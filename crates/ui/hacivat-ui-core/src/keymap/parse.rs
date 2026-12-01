@@ -308,14 +308,44 @@ impl Keymap {
         for (i, b) in bindings.iter().enumerate() {
             index.entry(b.chord[0]).or_default().push(i);
         }
+        // ## m5-t01b (PF-21)
+        diags.extend(shadowed_chords(&bindings));
         (
             Keymap {
                 platform,
                 bindings,
                 index,
                 shift_levels,
+                yielded: Vec::new(),
             },
             diags,
         )
     }
+}
+
+// ## m5-t01b (PF-21)
+/// Every binding of several presses whose first press is a one-press binding of the same
+/// context on a layout where both apply: `Keymap::resolve` returns the exact match first, so
+/// the longer chord never fires (one diagnostic per pair, in binding order).
+fn shadowed_chords(bindings: &[Binding]) -> Vec<KeymapDiag> {
+    let mut out: Vec<KeymapDiag> = Vec::new();
+    for long in bindings.iter().filter(|b| b.chord.len() > 1) {
+        for short in bindings.iter().filter(|b| b.chord.len() == 1) {
+            let same_layout = match (&long.when_layout, &short.when_layout) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            };
+            if short.context == long.context && short.chord[0] == long.chord[0] && same_layout {
+                let diag = KeymapDiag::ShadowedChord {
+                    chord: chord_string(&long.chord),
+                    by: chord_string(&short.chord),
+                    context: long.context.clone(),
+                };
+                if !out.contains(&diag) {
+                    out.push(diag);
+                }
+            }
+        }
+    }
+    out
 }

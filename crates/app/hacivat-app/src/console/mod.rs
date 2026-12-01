@@ -13,6 +13,8 @@ pub mod context;
 pub mod decor;
 // ## m3b-t01b-seams: the editor's find bar (Task 33).
 pub mod find_bar;
+// ## m5-t01b-seams: the format toast (Task 40; a stub that renders nothing).
+pub mod format_toast;
 // ## m3b-t01b-seams: the idle-transaction toast (Task 22).
 pub mod idle_toast;
 pub mod registry;

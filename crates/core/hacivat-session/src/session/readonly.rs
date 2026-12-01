@@ -1162,8 +1162,31 @@ pub(crate) async fn guarded_query(
     spec: QuerySpec<'_>,
     replay: &[String],
 ) -> Result<GuardedCursor, GuardFailure> {
+    open_guarded(conn, kind, spec.sql)
+        .await?
+        .query(conn, spec, replay)
+        .await
+}
+
+// ## m5-t47a-explain-envelope (named exception, fix round 4, I-A): `guarded_query` in two
+// halves, so the explain envelope can lower its limits inside the guard's transaction (trusted
+// statements of the session's own, never caller text) between them.
+/// The guard opened for a statement (steps 1–2): its read-only transaction is open and nothing
+/// of the statement was sent.
+pub(crate) struct OpenGuard {
+    kind: DbmsKind,
+    plan: GuardPlan,
+    keywords: Keywords,
+}
+
+/// Steps 1, 1a, 1b (nothing is sent) and 2 for `sql`.
+pub(crate) async fn open_guarded(
+    conn: &mut dyn RawConn,
+    kind: DbmsKind,
+    sql: &str,
+) -> Result<OpenGuard, GuardFailure> {
     // 1, 1a, 1b: nothing is sent.
-    let keywords = precheck(kind, spec.sql).map_err(|error| GuardFailure {
+    let keywords = precheck(kind, sql).map_err(|error| GuardFailure {
         error,
         discard: None,
     })?;
@@ -1173,6 +1196,56 @@ pub(crate) async fn guarded_query(
     };
     // 2.
     open_guard(conn, kind, &plan).await?;
+    Ok(OpenGuard {
+        kind,
+        plan,
+        keywords,
+    })
+}
+
+impl OpenGuard {
+    /// Ends the guard without its statement (steps 4–8, as after a statement that failed).
+    pub(crate) async fn abandon(
+        self,
+        conn: &mut dyn RawConn,
+        replay: &[String],
+    ) -> Result<(), GuardFailure> {
+        post_steps(
+            conn,
+            self.kind,
+            &self.plan,
+            &self.keywords,
+            Ran::default(),
+            replay,
+        )
+        .await
+    }
+
+    /// Step 3: `spec` inside the guard's transaction.
+    pub(crate) async fn query(
+        self,
+        conn: &mut dyn RawConn,
+        spec: QuerySpec<'_>,
+        replay: &[String],
+    ) -> Result<GuardedCursor, GuardFailure> {
+        let OpenGuard {
+            kind,
+            plan,
+            keywords,
+        } = self;
+        guarded_step3(conn, kind, plan, keywords, spec, replay).await
+    }
+}
+
+/// Step 3 of [`guarded_query`].
+async fn guarded_step3(
+    conn: &mut dyn RawConn,
+    kind: DbmsKind,
+    plan: GuardPlan,
+    keywords: Keywords,
+    spec: QuerySpec<'_>,
+    replay: &[String],
+) -> Result<GuardedCursor, GuardFailure> {
     // 3. The extended (prepared) protocol only, inside the guard's transaction.
     let queried = conn
         .query(QuerySpec {

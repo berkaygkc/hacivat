@@ -1885,3 +1885,78 @@ row 4, even after the user had selected another row in the table.
     `transposed_follows_a_hidden_column_and_no_focus`,
     `a_rebuild_while_the_text_is_shown_keeps_the_selected_row` (`results_views.rs`) and
     `a_streaming_rerun_keeps_the_transposed_focus` (`results_m3c_int.rs`).
+
+## m5-t01b — M5's keymap rows, the one accepted Option chord, and the AltGr/Option levels
+
+Ruling R-M5-18 (PO M3c-09, controller ruling C4): VS Code habits in the default keymap, JetBrains chords in the `datagrip` preset, every chord remappable. Plan v3, Task 1b.
+
+- **The rows.** One `## m5-t01b` block in each default keymap and in `presets/datagrip.toml`. Each chord was checked unbound in its context in all three defaults, both presets and the layout overlays. The rows are held by `seams_m5.rs` (`hacivat-app`, the full table per platform and preset), the AltGr CI, `keymap_collisions.rs` and `keymap_mac_layouts.rs`.
+
+  | Command | macOS | Windows | Linux | datagrip |
+  |---|---|---|---|---|
+  | `editor.complete` | ⌘I, ⌃Space | Ctrl+Space, Ctrl+I | Ctrl+Space, Ctrl+I | same |
+  | `editor.reformat` | ⇧⌥F | Shift+Alt+F | Shift+Alt+F, Ctrl+Shift+I | ⌥⌘L / Ctrl+Alt+L |
+  | `editor.next_problem` / `prev_problem` | F8 / ⇧F8, ⌃⌥⌘↓ / ⌃⌥⌘↑ | F8 / Shift+F8 | F8 / Shift+F8 | F2 / Shift+F2 (macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑) |
+  | `editor.show_info` | ⌃J | Shift+F1 | Shift+F1 | macOS ⌃J, Windows Ctrl+Q, Linux Shift+F1 |
+  | `editor.replace` | ⌥⌘F | Ctrl+H | Ctrl+H | same |
+  | `editor.replace_all` (`FindBar`) | ⌥⌘↵ | Ctrl+Alt+Enter | Ctrl+Alt+Enter | same |
+  | `editor.toggle_soft_wrap` | ⌥⌘Z | Alt+Z | Alt+Z | same |
+  | `console.show_problems` | ⇧⌘M | Ctrl+Shift+M | Ctrl+Shift+M | same |
+  | `editor.complete_accept` / `_accept_replace` (`CompletionSelected`) | ↵ / ⇥ | Enter / Tab | Enter / Tab | same |
+  | `editor.complete_dismiss`, `_select_next` / `_prev` (`CompletionOpen`) | ⎋, ↓ / ↑ | same | same | same |
+  | `editor.keyword_case`, `editor.show_problem`, `editor.reformat_file`, `console.toggle_resolve_mode` | palette only | | | |
+
+  - Windows and Linux show info is Shift+F1 because Ctrl+J is the results toggle (R-DF-14). ⌘J / Ctrl+J are unchanged (`cmd_j_and_ctrl_j_stay_results_focus`).
+  - **Fix round 1 (I1).** On macOS ⌘I is completion's first chord, the one the palette and the menus show, in both presets. ⌃Space comes second: it works when only one input source is on, but macOS takes it to switch input sources when there are two (`completion_shows_cmd_i_first_on_macos`).
+  - **Fix round 1 (I2, ruling R-M5-49): a second macOS pair for problems.** F8 / ⇧F8 stay, for VS Code parity (F2 / ⇧F2 in DataGrip). But a Mac keyboard sends F8 to the app only with fn under the default "use F1, F2, etc. keys as standard function keys" setting (off). So both presets add ⌃⌥⌘↓ / ⌃⌥⌘↑ (next / previous problem, `Editor`), which need no fn.
+    - The preferred ⌃⌥↓ / ⌃⌥↑ is not a macOS default and is free in our keymaps. But R-DF-6 moved history recall off exactly those keys because Magnet and Rectangle take them as window chords. ⌃↑ / ⌃↓ are macOS's Mission Control and App Exposé. ⌃⌘↑ / ⌃⌘↓ are history recall, ⌥⌘↑ / ⌥⌘↓ add a caret, ⌥⇧↑ / ⌥⇧↓ move a line. ⌃⇧↑ / ⌃⇧↓ were left out: older macOS gave Shift with the Mission Control keys a slow-motion meaning.
+    - ⌃⌥⌘↑ / ⌃⌥⌘↓ are no macOS default. As far as we know they are not among Rectangle's or Magnet's default chords either (those use ⌃⌥⌘← / → for the next and previous display); this was not checked against the tools themselves, so the PO's demo confirms it. No other row on any platform, preset or context takes them (`problems_have_a_second_mac_pair_that_needs_no_fn`). With VoiceOver on, ⌃⌥ is its modifier, so a VoiceOver user may need F8.
+    - The chord shown stays F8 (F2). **Demo steps say "fn + F8" or "Control-Option-Command-Down Arrow"**, with the modifier keys written in words.
+  - **Fix round 1 (M8).**
+    - ⌃J (Control+J, Show info) and ⌘J (Command+J, the results toggle) are different keys on a Mac. PO steps name the modifier in words.
+    - ⌥⌘F means Replace in the editor (`Editor`) and Filter in the explorer tree (`ExplorerTree`). Only the focused view's context resolves, so the chord is one per context.
+    - On Linux, an XKB layout switch on Alt+Shift (`grp:alt_shift_toggle`) can take Shift+Alt+F and switch the layout instead. That is why Linux keeps VS Code's Ctrl+Shift+I as the second Reformat chord.
+  - DataGrip's Ctrl+Alt+L types `ł` on Polish (Programmer) through AltGr. It is accepted in the preset (`[[accepted_altgr_shadowing]]`): there the letter types, and Reformat stays in the palette.
+  - All M5 commands are stub rows (`EditorCommand::stub`, `results::problems::STUB_COMMANDS`) until their tasks fill them. They are registered disabled, so they are out of the palette and their keys pass through.
+- **New key contexts.**
+  - `CompletionOpen` and `CompletionSelected` (`hacivat_ui_editor::COMPLETION_*_CONTEXT`): Task 7's popup pushes them on the editor's focus. Enter and Tab accept only in `CompletionSelected`. With nothing selected they resolve to `editor.newline` / `editor.tab` (UI-EDIT-16 step 4), because `Keymap::resolve` walks the innermost context first. Held by `completion_keys_act_only_in_their_contexts` (editor) and `enter_without_selection_is_a_newline_through_the_real_keymap` (app).
+  - The two completion contexts join `Editor`, `Grid`, `Explorer` and `ExplorerTree` as the contexts that may share `TextInput` chords (`keymap_collisions.rs`). They are live only while the editor has the focus.
+  - `FindBar` (`console::find_bar::FIND_BAR_CONTEXT`): the find field adds it innermost, over the `Editor` context it already carries.
+  - `Problems` (`results::problems::PROBLEMS_CONTEXT`, Task 39) has no rows yet.
+- **The accepted Option chord (C4).** On a Mac, Option with a printable key types a character, so `option_only_printables` forbids such a chord. ⇧⌥F is now allowed only as the one `[[accepted_option_chord]]` row of `presets/hacivat.toml`, loaded by `hacivat_ui::keymaps::accepted_option_chords`.
+  - CI compares the computed Option chords per preset with the rows (`option_only_printables_equal_the_accepted_option_chords`, which replaces `mac_defaults_never_use_bare_option_on_printable`). DataGrip binds Reformat to ⌥⌘L, so it accepts none.
+  - **What ⇧⌥F types**, read off macOS, never typed by hand. CI compares `produces` with the tables (`accepted_option_rows_match_the_probed_layers`):
+
+    | Layout ID | Input source | ⇧⌥F types | Needed there? |
+    |---|---|---|---|
+    | `us` | U.S.; Turkish Q – Legacy | `Ï` | no |
+    | `tr-q` | Turkish Q | `Ï` | no |
+    | `tr-f` | Turkish F | nothing | — |
+    | `tr-f` | Turkish F – Legacy | `Ï` | no |
+    | `de` | German | `Ï` | no |
+    | `fr` | French | `·` | no (French's `ï`/`Ï` are on other keys) |
+    | `pl` | Polish Pro | `ž` | no (not a Polish letter) |
+
+    A character is "needed" on a layout when it is ASCII or a letter of that layout's language: TR `ç ğ ı İ ö ş ü`, DE `ä ö ü ß`, FR's accented letters and `œ æ`, PL `ą ć ę ł ń ó ś ź ż`, each in both cases. No layout needs what it types, so `yield_on` is empty and no overlay is added. ⌥Z types `ż` on Polish Pro (the plan's Inferred fact, now read), which is why soft wrap is ⌥⌘Z.
+  - **The fallback, and a correction to the plan.** The v3 note said a `yield_on` overlay needs no loader change, because an overlay replaces lower bindings of the same command. That is not what `keymap/parse.rs` does: only preset and user sources replace by command, and an overlay only adds a layout-limited binding beside the generic one. So a generic ⇧⌥F would still fire on a yielding layout.
+    - Task 1b adds `Keymap::yield_on(chord, context, command, layout)`. A default or preset binding stands down on that layout: `resolve` passes the press through, so the character types, and `bindings_for` no longer shows it there. A user binding never yields.
+    - `hacivat_ui::keymaps::load` applies each accepted row's `yield_on` on macOS.
+    - A yielding layout's overlay binds `alt-cmd-l` to the command. Held by `yielding_layout_falls_back_to_cmd_alt_l`, with a synthetic `yield_on = ["pl"]`. ⌥⌘L passes the destructive-neighbour gate on every Mac table (`yield_overlay_passes_the_destructive_neighbour_gate`).
+  - The chord never fires during an IME composition: the row has no `during_composition`, and the dispatcher passes a composing key to the input method (`option_chord_never_fires_during_ime_composition`). A user row that rebinds `editor.reformat` replaces ⇧⌥F (`user_override_replaces_editor_reformat`).
+- **The Option levels (method).**
+  - `option` and `shift_option` were added to every `MAC_LAYOUTS` table (`hacivat-ui/tests/keymap_mac_layouts.rs`), and the US layout (`com.apple.keylayout.US`) became an eighth table.
+  - They were read on 2026-12-01 from macOS 26.6.2 by a throwaway Swift reader, the same way R-DF-10 read the other levels; nothing of the reader is committed. It used `TISCreateInputSourceList` with all installed sources, then `kTISPropertyUnicodeKeyLayoutData` and `UCKeyTranslate` (`kUCKeyActionDown`, modifier states `optionKey >> 8` and `(optionKey | shiftKey) >> 8`, `LMGetKbdType()`), one key code per US key.
+  - A dead key counts as its accent. A key that types nothing is a space in the table. As a check, the reader reproduced the base, Shift, Command and Command+Shift levels of all seven earlier tables exactly.
+- **Reachability at the AltGr and Option levels (carry T5-m).**
+  - `LayerTable` holds the characters a layout types only at one modifier level. On Windows and Linux that is AltGr or Shift+AltGr, built from the KLC tables by `LayerTable::altgr`: what AltGr types, minus the table's key caps, the layout's `shift_level` and ASCII letters and digits. On macOS it is Option or Shift+Option, built from the Mac tables.
+  - `unreachable_chords_at_level` lists the default chords on such a character that have no overlay for the same command and context.
+  - On macOS every default chord is reachable on every table (R-DF-10's overlays already cover `[` and `]`).
+  - On Windows and Linux the check finds one gap from M3c: `ctrl-shift-[` / `ctrl-shift-]` (fold and unfold) on Turkish Q, Turkish F, German and French, where `[` and `]` are AltGr characters. Choosing their overlays needs what GPUI reports for Ctrl+Shift with the key right of P on those systems. Nothing in the repository records that, and the clean-room rule keeps the GPUI platform crates for Windows and Linux unread. The French key right of P is a dead key, too.
+  - So no overlay is guessed. `default_chords_are_reachable_at_the_altgr_and_option_level` pins exactly those two chords on exactly those four layouts (`ALTGR_UNREACHABLE_KNOWN`), and any new unreachable chord fails. The overlays are routed to the controller, for a Windows/Linux probe as R-DF-10 did on macOS. Until then fold and unfold stay in the palette and the menus there.
+- **Fix round 1 (M1): a popup context never swallows a key.** The popup's contexts are focus registrations (Task 7 pushes them on the editor's focus). A registration left behind after a blur, a close or a document switch would keep Enter, Tab, Escape, ↑ and ↓ on popup commands.
+  - The dispatcher therefore guards it (`commands::on_key_down`). When the resolved command does not run (unregistered or off), and the stack holds `CompletionOpen` or `CompletionSelected`, the key resolves again without them and runs the editor's command. Enter is a newline, Tab indents, Escape, ↑ and ↓ act on the editor.
+  - Task 7 makes `editor.complete_*` enabled only while its popup is open (`complete_accept` and `complete_accept_replace` only with a selection), so the popup's state decides and a stale registration is harmless.
+  - Held by `a_stale_popup_context_never_swallows_editor_keys` (close, document switch, back) and `enter_under_a_selection_passes_through_while_composing`: while an IME composes, every one of these keys goes to the input method.
+- **Fix round 1 (M4): carry for Task 36, the document origin.** `SqlLanguageService::set_origin` is called after `open`. A call for a `DocId` that was closed and not reopened is dropped, so a call made before reopening is lost. Task 36 tells the origin again whenever it changes: a renamed or moved file, a library re-rooted.
+- **Fix round 1 (M6).** `hacivat_ui::keymaps::load` reports a `Parse` diagnostic for an accepted Option chord row that names a layout outside `MAC_LAYOUT_IDS`, in `yield_on` or `produces`. `Keymap::bindings` lists yielding bindings too, for the CI checks. Everything user-facing (menus, hints, the palette, `support::chord_of`) reads `bindings_for`, which leaves them out.
+- **PF-21: shadowed chords.** `Keymap::from_sources` reports `KeymapDiag::ShadowedChord` for a chord of several presses whose first press is a one-press binding of the same context, on a layout where both apply. `resolve` returns the exact match first, so such a chord never fires. The diagnostic is logged with the others (`keymap_state::load`). No shipped chord is shadowed (`shipped_data_loads_without_diagnostics`); held by `shadowed_chord_is_diagnosed`.

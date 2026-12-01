@@ -1684,7 +1684,9 @@ const DENY_CALL_PREFIXES: [&str; 15] = [
 /// The lexer contexts `kind`'s text is checked in. Every one must accept it: a text two
 /// readings of the same engine (a version's numbers, a session's quoting modes) could read
 /// differently is refused. `Unknown` (a joined read the caller cannot place) takes them all.
-fn guard_contexts(kind: DbmsKind) -> Vec<DialectCtx> {
+// ## m5-t47a-explain-envelope (named exception: `pub(crate)`, the envelope lexes its EXPLAIN
+// with the same readings)
+pub(crate) fn guard_contexts(kind: DbmsKind) -> Vec<DialectCtx> {
     let pg = || {
         let mut out = Vec::new();
         for major in [14, 15, 16] {

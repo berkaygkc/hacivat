@@ -2,9 +2,9 @@
 
 use super::normalize::normalize_char;
 use super::parse::chord_string;
-use super::{Keymap, KeymapPlatform, NormKey};
+use super::{KeyboardLayoutId, Keymap, KeymapPlatform, NormKey};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// A default chord that produces a character with AltGr on some layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +29,28 @@ struct TableFile {
     shift_keys: HashMap<String, String>,
     #[serde(default)]
     shift_dead: HashMap<String, String>,
+}
+
+// ## m5-t01b (R-M5-18, controller ruling C4)
+/// A macOS chord with bare Option on a printable key that a preset knowingly accepts
+/// (`[[accepted_option_chord]]` in its file): the one VS Code habit the PO asked for, ⇧⌥F.
+/// On a Mac such a chord types a character; `produces` records which one on each supported
+/// layout, from the Option levels read off macOS (never typed by hand), and `yield_on` lists the
+/// layouts that need that character, where the chord types it and the layout's overlay carries
+/// the command instead (`Keymap::yield_on`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedOptionChord {
+    /// Canonical chord text (`"alt-shift-f"`).
+    pub chord: String,
+    pub context: String,
+    pub command: String,
+    /// The ruling that accepts it.
+    pub ruling: String,
+    /// Layout ID → the character the chord types there. A layout whose input sources all type
+    /// nothing with it is absent.
+    pub produces: BTreeMap<String, char>,
+    /// The layouts where the chord types instead of running `command`.
+    pub yield_on: Vec<KeyboardLayoutId>,
 }
 
 /// The AltGr layers of one layout: the characters each key types with AltGr held, and with
@@ -88,6 +110,23 @@ impl AltGrTable {
     /// The layout id this table describes.
     pub fn layout(&self) -> &str {
         &self.layout
+    }
+
+    // ## m5-t01b (carry T5-m)
+    /// Every key name of the table (the unshifted key caps, normalized): characters the layout
+    /// types without AltGr.
+    pub fn key_names(&self) -> impl Iterator<Item = char> + '_ {
+        self.altgr.keys().chain(self.shift_altgr.keys()).copied()
+    }
+
+    // ## m5-t01b (carry T5-m)
+    /// Every character the AltGr and Shift+AltGr layers type.
+    pub fn typed(&self) -> impl Iterator<Item = char> + '_ {
+        self.altgr
+            .values()
+            .chain(self.shift_altgr.values())
+            .flatten()
+            .copied()
     }
 }
 

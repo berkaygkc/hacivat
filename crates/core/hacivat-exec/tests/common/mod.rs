@@ -1465,6 +1465,29 @@ pub mod matrix {
             None => major == v.major.to_string(),
         }
     }
+
+    // ## m5-t47a-explain (named exception: an append-only helper for `docker_explain`)
+    impl Side {
+        /// Every cell of the first row of `sql` (simple protocol; NULL as `None`), or the
+        /// server's error code (or kind) when it fails; an empty row when there is none.
+        pub async fn first_row(&mut self, sql: &str) -> Result<Vec<Option<String>>, String> {
+            let answer = self
+                .live()
+                .raw()
+                .execute(
+                    sql,
+                    ExecOpts {
+                        max_rows: 1,
+                        protocol: Protocol::Simple,
+                    },
+                )
+                .await
+                .map_err(|e| {
+                    code_of(e.server.as_ref()).unwrap_or_else(|| format!("{:?}", e.kind))
+                })?;
+            Ok(answer.rows.into_iter().next().unwrap_or_default())
+        }
+    }
 }
 
 // ## m3b-t16-run-service
