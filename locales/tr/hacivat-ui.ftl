@@ -5368,3 +5368,90 @@ hv-cmd-console-toggle-results-focus = Editör ile sonuçlar arasında odak deği
 ## m4b-demofix-13
 # Review: PO
 hv-conn-tls-sum-refused = { $mode } · CA dosyası açılmıyor
+
+## xtb-t1-commands
+# Review: PO
+hv-cmd-connection-connect = Bağlan
+# Review: PO
+hv-cmd-connection-disconnect = Bağlantıyı kes
+# Review: PO
+hv-cmd-connection-open = Bağlan ve genişlet
+# Review: PO
+hv-cmd-connection-new-menu = Yeni bağlantı menüsü
+# Review: PO
+hv-cmd-console-new-for-selection = Yeni sorgu konsolu
+# Review: PO
+hv-cmd-explorer-locate-active = Etkin sekmeyi gezginde bul
+# Review: PO
+hv-cmd-explorer-expand-all = Yüklenenlerin tümünü genişlet
+# Review: PO
+hv-reason-select-connection = Bir bağlantı seçin
+# Review: PO
+hv-reason-already-connected = Zaten bağlı
+# Review: PO
+hv-reason-connecting = Bağlanıyor…
+# Review: PO
+hv-reason-not-connected = Bağlı değil
+# Review: PO
+hv-reason-store-read-only = Bağlantılar dosyası salt okunur
+# Review: PO
+hv-reason-connect-to-refresh = Yenilemek için bağlanın
+# Review: PO
+hv-reason-no-locatable-tab = Bulmak için bir konsol ya da betik açın
+# Review: PO
+hv-reason-tab-unbound = Bu sekmenin bağlantısı yok
+# Review: PO
+hv-reason-nothing-loaded = Genişletilecek yüklü bir şey yok
+# Review: PO
+hv-reason-nothing-expanded = Açık satır yok
+# Review: PO
+hv-reason-console-other-db = Bu bağlantının konsolları { $database } değil, { $current } üzerinde çalışır
+# Review: PO
+hv-reason-console-db-unknown = { $database } için konsol açmak üzere önce bağlanın
+# Review: PO
+hv-tool-tip-keys = { $name } ({ $keys })
+# Review: PO
+hv-tool-tip-disabled = { $name }: { $reason }
+# Review: PO
+hv-explorer-new-connection = Bağlantı…
+# Review: PO
+hv-explorer-new-from-url = URL'den bağlantı…
+# Review: PO
+hv-explorer-new-import = pg_service.conf içe aktar…
+
+## xtb-t2-toolbar
+# Review: PO
+hv-explorer-toolbar-label = Gezgin eylemleri
+
+## xtb-t3-submenu
+# Review: PO
+hv-menu-new = Yeni
+# Review: PO
+hv-menu-query-console = Sorgu konsolu
+# Review: PO
+hv-conn-menu-new-connection = Bağlantı…
+# Review: PO
+hv-conn-menu-new-from-url = URL'den bağlantı…
+# Review: PO
+hv-conn-menu-refresh = Yenile
+
+## xtb-t4-marks
+# Review: PO
+hv-explorer-engine-tip = { $engine }
+# Review: PO
+hv-explorer-engine-tip-version = { $engine } { $version }
+
+## xtb-fr1
+# Review: PO
+hv-reason-all-loaded-open = Yüklenenlerin tümü açık
+
+## xtb-logos
+# Review: PO
+hv-about-trademarks-title = Ticari markalar
+# Review: PO
+hv-about-trademarks =
+    Bu logolar sahiplerinin ticari markalarıdır ve yalnızca her bağlantının işaret ettiği veritabanını belirtmek için kullanılır.
+    Postgres, PostgreSQL ve Slonik logosu, PostgreSQL Community Association of Canada'nın ticari markaları veya tescilli ticari markalarıdır ve onların izniyle kullanılmaktadır.
+    SQLite, Hipp, Wyrick & Company, Inc.'in tescilli ticari markasıdır.
+    MySQL, Oracle ve/veya iştiraklerinin tescilli ticari markasıdır.
+    MariaDB, MariaDB plc'nin ticari markasıdır.

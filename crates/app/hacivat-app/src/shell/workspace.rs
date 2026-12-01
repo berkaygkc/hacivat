@@ -938,6 +938,19 @@ impl Workspace {
         l
     }
 
+    // ## xtb-t2-toolbar
+    /// Sets the explorer's width (tests and shots: a narrow explorer), never under the 120 px
+    /// tile floor.
+    #[cfg(any(feature = "test-support", feature = "shots"))]
+    pub fn set_explorer_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        set_seam_size(
+            &mut self.tiles,
+            Seam::Explorer,
+            width.max(crate::shell::tiles::MIN_TILE_PX),
+        );
+        self.layout_changed(cx);
+    }
+
     // ## demofix-1 fix round 1 (m5): the editor / results seam from the keyboard (palette
     // commands "Results: larger" and "Results: smaller"), as a drag of the seam would move it.
     /// Moves the editor / results seam by `delta` px (positive: the results get smaller).

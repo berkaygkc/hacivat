@@ -29,9 +29,9 @@
 
 use hacivat_ui_core::fonts::font_for;
 use hacivat_ui_core::gpui_surface::{
-    AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled, TextRun,
-    Window, div, px,
+    AnyElement, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
+    TextRun, Window, div, px,
 };
 use hacivat_ui_core::theme::{Theme, TypeStyle};
 
@@ -409,18 +409,24 @@ impl<M: TreeModel> TreeView<M> {
 
         let mut el = base.child(chevron);
         if let Some(icon) = data.icon {
-            el = el.child(
-                div()
-                    .debug_selector(move || format!("hv-tree-icon-{}", key.0))
-                    .flex_none()
-                    .ml(px(gap))
-                    .pr(px(t.spacing.s_2xs))
-                    .child(
-                        Icon::new(icon)
-                            .size(IconSize::Chrome)
-                            .color(icon_ink.to_hsla()),
-                    ),
-            );
+            let cell = div()
+                .debug_selector(move || format!("hv-tree-icon-{}", key.0))
+                .flex_none()
+                .ml(px(gap))
+                .pr(px(t.spacing.s_2xs))
+                .child(
+                    Icon::new(icon)
+                        .size(IconSize::Chrome)
+                        .color(icon_ink.to_hsla()),
+                );
+            // ## xtb-t4-marks: a tooltip on the icon alone (the engine mark's).
+            el = match data.icon_tip.clone() {
+                Some(tip) => el.child(
+                    cell.id(ElementId::Name(format!("hv-tree-icon-{}", key.0).into()))
+                        .tooltip(move |_, cx| Tip::view(tip.clone(), cx)),
+                ),
+                None => el.child(cell),
+            };
         }
         // A text cell: natural, or cut to the width it was given (its text then ellipsizes).
         let text_cell = |w: (f32, bool), sel: &'static str| {

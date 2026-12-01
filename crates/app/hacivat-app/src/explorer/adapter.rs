@@ -345,6 +345,9 @@ pub struct ProfileInput {
     // ## m4-t24-live (named exception): the live host's parts of the rows (progress, held
     // deletions, the database rows' automatic levels); `None` while the host knows nothing.
     pub live: Option<Arc<super::live::LiveRow>>,
+    // ## xtb-t4-marks (named exception): the engine mark's tooltip (the engine, and its
+    // server version while connected).
+    pub icon_tip: Option<SharedString>,
 }
 
 impl fmt::Debug for ProfileInput {
@@ -373,6 +376,8 @@ impl ProfileInput {
             userdata: None,
             // ## m4-t24-live (named exception)
             live: None,
+            // ## xtb-t4-marks
+            icon_tip: None,
         }
     }
 }
@@ -909,6 +914,20 @@ impl ExplorerModel {
             | Node::Contributed { p, .. } => *p,
         };
         Some(self.inner.inputs.profiles[p].profile.id)
+    }
+
+    // ## xtb-fr1 (I2)
+    /// `key`'s children when this generation already worked them out (nothing is computed).
+    pub fn children_cached(&self, key: TreeKey) -> Option<ChildState> {
+        self.inner.kids.borrow().get(&key).cloned()
+    }
+
+    /// Whether `key` is a catalog object's row (its children are the costly ones to list).
+    pub fn is_object_row(&self, key: TreeKey) -> bool {
+        matches!(
+            self.inner.nodes.borrow().get(&key),
+            Some(Node::Object { .. })
+        )
     }
 
     /// The profile whose root row `key` is.
@@ -1459,11 +1478,12 @@ impl ExplorerModel {
     fn profile_row(&self, p: usize) -> TreeRowData {
         let input = &self.inner.inputs.profiles[p];
         let mut row = TreeRowData::new(input.profile.name.clone(), TextSource::Data);
-        row.icon = Some(if input.profile.engine == DbmsKind::Sqlite {
-            IconName::FileCode
-        } else {
-            IconName::Database
-        });
+        // ## xtb-t4-marks (named exception): the engine's own mark in place of the kind icon,
+        // with its tooltip.
+        row.icon = Some(crate::connections::capsule::engine_icon(
+            input.profile.engine,
+        ));
+        row.icon_tip = input.icon_tip.clone();
         row.strong = input.connected;
         row.flags = input.flags.clone();
         row.meta_mark = input.mark;

@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use hacivat_ui_core::gpui_surface::{
     AnyElement, Div, Hsla, IntoElement, ParentElement, Styled, div, px, svg,
 };
+// ## xtb-logos (R-EX-10)
+use hacivat_ui_core::gpui_surface::{ImageSource, ObjectFit, Resource, StyledImage as _, img};
 use hacivat_ui_core::theme::Theme;
 
 use crate::popover::lazy;
@@ -148,8 +150,59 @@ icon_names! {
     FileText => "icons/lucide/file-text.svg",
     Download => "icons/lucide/download.svg",
     FileDiff => "icons/lucide/file-diff.svg",
+    // ## xtb-t2-toolbar: the explorer toolbar's Locate and Collapse all (new SVGs).
+    LocateFixed => "icons/lucide/locate-fixed.svg",
+    ChevronsDownUp => "icons/lucide/chevrons-down-up.svg",
+    // ## xtb-t4-marks; ## xtb-logos (PO ruling R-EX-10): the engines' official logos
+    // (`icons/engines/NOTICE.md`), full colour: a connection row's kind icon and the connection
+    // dialog's engine selector. Drawn by [`Icon`] as images, never tinted ([`IconName::logo`]).
+    EnginePostgres => "icons/engines/postgresql.svg",
+    EngineMySql => "icons/engines/mysql.svg",
+    EngineMariaDb => "icons/engines/mariadb.svg",
+    EngineSqlite => "icons/engines/sqlite.svg",
     /// The Hacivat mark (`icons/hacivat/hv-mark.svg`).
     HvMark => "icons/hacivat/hv-mark.svg",
+}
+
+// ## xtb-logos (R-EX-10)
+/// How a full-colour logo draws: its file in the light themes, the vendor's own reversed file
+/// in the dark ones when there is one, else the same file on a small neutral tile of ours
+/// when its colours are too dark for the dark `side` (the logo itself untouched).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Logo {
+    pub light: &'static str,
+    pub dark: &'static str,
+    /// In the dark themes, drawn on a light neutral tile.
+    pub dark_tile: bool,
+}
+
+impl IconName {
+    /// The logo this icon is (`None` for a glyph, tinted as text).
+    pub fn logo(self) -> Option<Logo> {
+        Some(match self {
+            IconName::EnginePostgres => Logo {
+                light: "icons/engines/postgresql.svg",
+                dark: "icons/engines/postgresql-dark.svg",
+                dark_tile: false,
+            },
+            IconName::EngineMySql => Logo {
+                light: "icons/engines/mysql.svg",
+                dark: "icons/engines/mysql.svg",
+                dark_tile: true,
+            },
+            IconName::EngineMariaDb => Logo {
+                light: "icons/engines/mariadb.svg",
+                dark: "icons/engines/mariadb.svg",
+                dark_tile: true,
+            },
+            IconName::EngineSqlite => Logo {
+                light: "icons/engines/sqlite.svg",
+                dark: "icons/engines/sqlite.svg",
+                dark_tile: true,
+            },
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -264,6 +317,32 @@ impl IntoElement for Icon {
                 color,
                 size_px: self.size.px(),
             });
+            // ## xtb-logos (R-EX-10): a logo draws in its own colours, never tinted.
+            if let Some(logo) = self.name.logo() {
+                let theme = *Theme::get(cx);
+                let dark = theme.mode == hacivat_ui_core::theme::ThemeMode::Dark;
+                let size = self.size.px();
+                let image = img(ImageSource::Resource(Resource::Embedded(
+                    (if dark { logo.dark } else { logo.light }).into(),
+                )))
+                .object_fit(ObjectFit::Contain)
+                .flex_none();
+                if dark && logo.dark_tile {
+                    // The tile is ours: a 1 px light frame around the unmodified logo.
+                    let inner = size - 2.0;
+                    return div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_none()
+                        .size(px(size))
+                        .rounded(px(3.0))
+                        .bg(hacivat_ui_core::theme::LIGHT.colors.panel.to_hsla())
+                        .child(image.size(px(inner)))
+                        .into_any_element();
+                }
+                return image.size(px(size)).into_any_element();
+            }
             svg()
                 .path(self.name.path())
                 .size(px(self.size.px()))
@@ -384,6 +463,43 @@ mod tests {
         // ## m3c-t38 (named exception): the view switch's two and the record toggle's.
         // ## m4-t01b-seams (named exception): the fifteen M4 icons.
         // ## m4b-t01b-seams (named exception): the four M4b icons.
-        assert_eq!(IconName::ALL.len(), 92);
+        // ## xtb-t2-toolbar (named exception): the explorer toolbar's two.
+        // ## xtb-t4-marks (named exception): the four engine marks.
+        assert_eq!(IconName::ALL.len(), 98);
+    }
+
+    // ## xtb-logos (R-EX-10)
+    /// The four engine icons are logos (drawn full colour, never tinted), every file each one
+    /// draws is bundled, PostgreSQL's dark themes use the vendor's white Slonik, and the logos
+    /// too dark for the dark `side` sit on a tile there; no other icon is a logo.
+    #[test]
+    fn the_engine_icons_are_bundled_full_colour_logos() {
+        for n in IconName::ALL {
+            let Some(logo) = n.logo() else { continue };
+            for path in [logo.light, logo.dark] {
+                assert!(BundledAssets.load(path).unwrap().is_some(), "{n:?} {path}");
+            }
+            assert_eq!(n.path(), logo.light, "{n:?}");
+        }
+        let logos: Vec<IconName> = IconName::ALL
+            .iter()
+            .copied()
+            .filter(|n| n.logo().is_some())
+            .collect();
+        assert_eq!(
+            logos,
+            [
+                IconName::EnginePostgres,
+                IconName::EngineMySql,
+                IconName::EngineMariaDb,
+                IconName::EngineSqlite
+            ]
+        );
+        let pg = IconName::EnginePostgres.logo().unwrap();
+        assert_eq!(pg.dark, "icons/engines/postgresql-dark.svg");
+        assert!(!pg.dark_tile);
+        assert!(IconName::EngineMariaDb.logo().unwrap().dark_tile);
+        assert!(IconName::EngineSqlite.logo().unwrap().dark_tile);
+        assert!(IconName::EngineMySql.logo().unwrap().dark_tile);
     }
 }

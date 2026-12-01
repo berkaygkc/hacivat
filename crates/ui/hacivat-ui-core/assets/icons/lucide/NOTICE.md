@@ -29,3 +29,7 @@ The M4 icons (`design/m4-explorer/NOTES.md`, "New primitives" and "For the contr
 ## m4b-t01b-seams
 
 The M4b script-workspace icons (`design/m4b-scripts/NOTES.md`, "New primitives" and "For the controller"), from the same package with the same modifications: `folder` (a library or folder row) and `file-text` (a Markdown note). M4b also draws the already bundled `scroll-text`, `link`, `download`, `file-diff`, `key-round`, `timer`, `eye`, `unplug`, `history`, `languages` and `trash-2`.
+
+## xtb-t2-toolbar
+
+The explorer toolbar's icons, Lucide v0.460.0 (ISC, see LICENSE): `locate-fixed` (Locate) and `chevrons-down-up` (Collapse all). Their path data is Lucide's own, with the modifications above (no licence comment or class, `stroke-width="2"` rewritten to `1.6`); nothing else is changed. The toolbar also draws the already bundled `plus`, `chevron-down`, `plug`, `unplug`, `terminal`, `refresh-cw`, `chevrons-up-down` and `ellipsis`.

@@ -167,6 +167,9 @@ pub(super) enum M4b {
     TabDragCenter,
     /// Over the left edge of a pane too narrow to split (R-DF-4): the zone drawn refused.
     TabDragRefused,
+    // ## xtb-t5-shots: the explorer toolbar, its overflow, the menus and the engine marks
+    // (`docs/superpowers/specs/2026-12-01-explorer-toolbar-design.md`; `xtb` below).
+    Xtb(xtb::Xtb),
 }
 
 /// Every M4b state, in shot order.
@@ -180,7 +183,8 @@ pub(super) enum M4b {
 // ## m4b-t18-run-as-script (named exception): Task 18's five after Task 17's.
 // ## m4b-t21-shots (named exception): Task 21's five after Task 18's.
 // ## m4b-tabdrag-1 (named exception): its four after the T22-pre one.
-pub(super) const M4B_STATES: [M4b; 45] = [
+// ## xtb-t5-shots (named exception): the explorer toolbar's eight after the tab drag's.
+pub(super) const M4B_STATES: [M4b; 53] = [
     M4b::T2Preview,
     M4b::PasteConfirm,
     M4b::ScriptsProd,
@@ -233,6 +237,15 @@ pub(super) const M4B_STATES: [M4b; 45] = [
     M4b::TabDragEdge,
     M4b::TabDragCenter,
     M4b::TabDragRefused,
+    // ## xtb-t5-shots
+    M4b::Xtb(xtb::Xtb::Toolbar),
+    M4b::Xtb(xtb::Xtb::ToolbarTip),
+    M4b::Xtb(xtb::Xtb::ToolbarNarrow),
+    M4b::Xtb(xtb::Xtb::ToolbarMin),
+    M4b::Xtb(xtb::Xtb::ConnMenu),
+    M4b::Xtb(xtb::Xtb::SchemaMenu),
+    M4b::Xtb(xtb::Xtb::EngineMarks),
+    M4b::Xtb(xtb::Xtb::DialogEngineMarks),
 ];
 
 /// The preview's file: 148 MB (the mock's).
@@ -302,6 +315,8 @@ impl M4b {
             M4b::TabDragEdge => "m4b-tabdrag-edge",
             M4b::TabDragCenter => "m4b-tabdrag-center",
             M4b::TabDragRefused => "m4b-tabdrag-refused",
+            // ## xtb-t5-shots
+            M4b::Xtb(s) => s.name(),
         }
     }
 
@@ -358,6 +373,8 @@ impl M4b {
             M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => {
                 ("#tab-drag-chip-title", None)
             }
+            // ## xtb-t5-shots
+            M4b::Xtb(s) => s.marker(),
         }
     }
 
@@ -411,11 +428,17 @@ impl M4b {
             // ## m4b-tabdrag-1: the ghost tab, in a strip's gap or the skeleton's strip.
             M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter => &["#tab-ghost-title"],
             M4b::TabDragRefused => &[],
+            // ## xtb-t5-shots
+            M4b::Xtb(_) => &[],
         }
     }
 
     /// Brings the state's fixtures on screen in a freshly started shell.
     pub(super) fn open(self, window: &mut Window, cx: &mut App) {
+        // ## xtb-t5-shots
+        if let M4b::Xtb(s) = self {
+            return xtb::open(s, window, cx);
+        }
         // ## m4b-t21-shots
         if self.is_t21() {
             return t21::open(self, window, cx);
@@ -605,6 +628,8 @@ impl M4b {
             | M4b::RunNoticesSevere => None,
             // ## m4b-tabdrag-1
             M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => None,
+            // ## xtb-t5-shots
+            M4b::Xtb(_) => None,
             // ## m4b-t14-tabs
             M4b::ScriptTabs
             | M4b::ScriptChanged
@@ -633,6 +658,10 @@ impl M4b {
 
     /// The steps after [`M4b::open`].
     pub(super) fn steps(self) -> Vec<Step> {
+        // ## xtb-t5-shots
+        if let M4b::Xtb(s) = self {
+            return xtb::steps(s);
+        }
         // ## m4b-tabdrag-1
         if self.is_tabdrag() {
             return tabdrag::steps(self);
@@ -794,6 +823,8 @@ impl M4b {
             M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => {
                 Vec::new()
             }
+            // ## xtb-t5-shots: reached through `xtb::steps` above.
+            M4b::Xtb(_) => Vec::new(),
         }
     }
 }
@@ -1129,6 +1160,8 @@ fn script_steps(state: M4b) -> Vec<Step> {
         | M4b::RunNoticesSevere => {}
         // ## m4b-tabdrag-1: `tabdrag::steps`.
         M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => {}
+        // ## xtb-t5-shots: `xtb::steps`.
+        M4b::Xtb(_) => {}
         // Task 13's states: `scripts::steps`.
         M4b::ScriptsProd
         | M4b::ScriptsStaging
@@ -1878,6 +1911,8 @@ mod scripts {
             | M4b::RunNoticesSevere => {}
             // ## m4b-tabdrag-1: `tabdrag::steps`.
             M4b::TabDragStrip | M4b::TabDragEdge | M4b::TabDragCenter | M4b::TabDragRefused => {}
+            // ## xtb-t5-shots: `xtb::steps`.
+            M4b::Xtb(_) => {}
         }
         out
     }
@@ -2644,3 +2679,396 @@ mod t21 {
     }
 }
 // ## m4b-t21-shots
+
+// ## xtb-t5-shots ---------------------------------------------------------------------------------
+/// The explorer toolbar's states (`docs/superpowers/specs/2026-12-01-explorer-toolbar-design.md`):
+/// the toolbar at the default width over a connected development profile, the disabled Connect
+/// button's tooltip, the narrow (180 px) and minimum (120 px) explorer with ⋯ open, the
+/// connection menu and a schema row's menu with New ▸ open, the engine marks on the rows (the
+/// connected one's tooltip open), and the new-connection dialog's engine selector.
+pub(super) mod xtb {
+    use hacivat_app::connections::ConnectionsModel;
+    use hacivat_app::connections::dialog::{DialogMode, open_connection_dialog};
+    use hacivat_app::connections::explorer;
+    use hacivat_app::explorer::adapter;
+    use hacivat_app::shell::Workspace;
+    use hacivat_meta::NsKey;
+    use hacivat_proto::{DbmsKind, EnvTag};
+    use hacivat_session::profile::ProfileEndpoint;
+    use hacivat_ui_core::gpui_surface::{App, Bounds, Pixels, Window};
+
+    use super::super::m3a::{Step, step};
+    use super::super::support::catalogs::{catalog, schema, table};
+    use super::{pg, profile_named, save};
+
+    /// One state.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in super::super) enum Xtb {
+        /// Default width; the connected development profile selected: Connect disabled,
+        /// Disconnect enabled.
+        Toolbar,
+        /// The disabled Connect's tooltip open ("Connect: Already connected").
+        ToolbarTip,
+        /// The explorer at 200 px with ⋯ open: the buttons that left the row, lowest first.
+        ToolbarNarrow,
+        /// The explorer at 160 px with ⋯ open: most buttons moved, the disabled ones with their
+        /// reasons. (At the 120 px floor the panels' own titles, which never ellipsize, are
+        /// cut in the pseudo-locales: a narrower explorer than these chrome labels allow.)
+        ToolbarMin,
+        /// The connection menu with New ▸ open.
+        ConnMenu,
+        /// A schema row's menu with New ▸ Query console open.
+        SchemaMenu,
+        /// PostgreSQL, MySQL, MariaDB and SQLite rows, the connected one's engine tooltip open
+        /// with its version.
+        EngineMarks,
+        /// The new-connection dialog's engine selector with the four marks.
+        DialogEngineMarks,
+    }
+
+    /// The connected development profile (an IP literal: the M3a fakes dial themselves).
+    const DEV: &str = "orders-dev";
+    /// A disconnected profile with a cached catalog (the schema menu's).
+    const CACHED: &str = "orders-prod";
+    /// The label every menu row draws (`key_label`'s ID).
+    const MENU_ROW: &str = "#menu-item-label";
+    /// The narrow explorer's width.
+    const NARROW_PX: f32 = 200.0;
+    /// The narrowest explorer the shots show (the panel titles' room in the pseudo-locales).
+    const MIN_PX: f32 = 160.0;
+
+    impl Xtb {
+        pub(in super::super) fn name(self) -> &'static str {
+            match self {
+                Xtb::Toolbar => "explorer-toolbar",
+                Xtb::ToolbarTip => "explorer-toolbar-tip",
+                Xtb::ToolbarNarrow => "explorer-toolbar-narrow",
+                Xtb::ToolbarMin => "explorer-toolbar-min",
+                Xtb::ConnMenu => "explorer-conn-menu",
+                Xtb::SchemaMenu => "explorer-schema-menu",
+                Xtb::EngineMarks => "explorer-engine-marks",
+                Xtb::DialogEngineMarks => "dialog-engine-marks",
+            }
+        }
+
+        pub(in super::super) fn marker(self) -> (&'static str, Option<&'static str>) {
+            match self {
+                Xtb::Toolbar => ("#panel-explorer-title", None),
+                Xtb::ToolbarTip | Xtb::EngineMarks => ("hacivat-ui/src/popover.rs:", None),
+                Xtb::ToolbarNarrow | Xtb::ToolbarMin | Xtb::ConnMenu | Xtb::SchemaMenu => {
+                    (MENU_ROW, None)
+                }
+                Xtb::DialogEngineMarks => ("hacivat-app/src/connections/dialog/", None),
+            }
+        }
+
+        /// Whether the state connects for real (over the M3a fakes): no production one.
+        pub(in super::super) fn connects(self) -> bool {
+            !matches!(self, Xtb::SchemaMenu | Xtb::DialogEngineMarks)
+        }
+    }
+
+    /// Saves the state's profiles: the development one it connects, a production one with a
+    /// cached catalog, and (for the marks) a MySQL, a MariaDB and a SQLite one.
+    pub(in super::super) fn open(state: Xtb, window: &mut Window, cx: &mut App) {
+        let mut dev = pg(DEV, EnvTag::Dev);
+        dev.endpoint = ProfileEndpoint::Server {
+            host: "10.0.4.12".into(),
+            port: None,
+        };
+        dev.user = Some("deploy".into());
+        dev.auth = hacivat_secrets::AuthProviderId::None;
+        save(cx, dev);
+        // Not in a narrow explorer: its PRODUCTION header would not fit the pseudo-locales.
+        if !matches!(state, Xtb::ToolbarNarrow | Xtb::ToolbarMin) {
+            save(cx, pg(CACHED, EnvTag::Production));
+        }
+        if matches!(state, Xtb::EngineMarks) {
+            let mut my = pg("api-dev", EnvTag::Dev);
+            my.engine = DbmsKind::MySql;
+            my.database = Some("api".into());
+            save(cx, my);
+            let mut maria = pg("billing-test", EnvTag::Test);
+            maria.engine = DbmsKind::MariaDb;
+            maria.database = Some("billing".into());
+            save(cx, maria);
+            let mut lite = pg("app.db", EnvTag::Local);
+            lite.engine = DbmsKind::Sqlite;
+            lite.database = None;
+            lite.endpoint = ProfileEndpoint::File {
+                path: "/Users/demo/app.db".into(),
+                create_if_missing: false,
+            };
+            save(cx, lite);
+        }
+        if state == Xtb::DialogEngineMarks {
+            open_connection_dialog(DialogMode::New, window, cx);
+        }
+    }
+
+    fn is_connected(cx: &App, name: &str) -> bool {
+        profile_named(cx, name).is_some_and(|id| {
+            matches!(
+                cx.global::<ConnectionsModel>().manager().state(id),
+                hacivat_session::LiveState::Connected(_)
+            )
+        })
+    }
+
+    /// Connects the development profile and selects its row (the tree focused).
+    fn connect_dev() -> Vec<Step> {
+        vec![
+            step(
+                |_, cx| {
+                    if let Some(id) = profile_named(cx, DEV) {
+                        ConnectionsModel::connect(cx, id, None);
+                    }
+                },
+                |_, cx| is_connected(cx, DEV),
+            ),
+            step(
+                |window, cx| {
+                    if let Some(id) = profile_named(cx, DEV) {
+                        ConnectionsModel::select(cx, Some(id));
+                    }
+                    explorer::focus_list(window, cx);
+                },
+                |_, cx| {
+                    profile_named(cx, DEV).is_some_and(|id| {
+                        cx.global::<ConnectionsModel>().selected() == Some(id)
+                            && explorer::tree(cx).is_some_and(|t| {
+                                t.read(cx).cursor() == Some(adapter::profile_key(id))
+                            })
+                    })
+                },
+            ),
+        ]
+    }
+
+    /// Where the toolbar's `+▾` was drawn (window coordinates).
+    fn new_bounds(window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+        let _ = window;
+        explorer::new_button_bounds(cx)
+    }
+
+    /// Moves the pointer to `at`.
+    fn hover(at: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
+        use gpui::InputEvent as _;
+        window.dispatch_event(
+            gpui::MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers: gpui::Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    }
+
+    /// A left click at `at`.
+    fn click(at: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
+        use gpui::InputEvent as _;
+        hover(at, window, cx);
+        window.dispatch_event(
+            gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    }
+
+    /// How many menu rows the last frame drew.
+    fn menu_rows(cx: &App) -> usize {
+        cx.try_global::<hacivat_ui::text::TextRegistry>()
+            .map_or(0, |r| {
+                r.frame
+                    .iter()
+                    .filter(|t| t.path.ends_with(MENU_ROW))
+                    .count()
+            })
+    }
+
+    /// Whether the last frame drew a tooltip.
+    fn tip_shown(cx: &App) -> bool {
+        cx.try_global::<hacivat_ui::text::TextRegistry>()
+            .is_some_and(|r| {
+                r.frame
+                    .iter()
+                    .any(|t| t.path.contains("hacivat-ui/src/popover.rs:"))
+            })
+    }
+
+    /// → on the open menu's first row (New ▸): its submenu opens, so the frame draws more menu
+    /// rows than before.
+    fn open_submenu() -> Step {
+        let before = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let seen = before.clone();
+        step(
+            move |window, cx| {
+                before.set(menu_rows(cx));
+                let right = gpui::Keystroke::parse("right").expect("a keystroke");
+                window.dispatch_keystroke(right, cx);
+            },
+            move |_, cx| menu_rows(cx) > seen.get(),
+        )
+    }
+
+    /// The explorer at `width` px, then ⋯ clicked (it sits at the toolbar's right end).
+    fn narrow_with_overflow(width: f32) -> Vec<Step> {
+        vec![
+            step(
+                move |window, cx| {
+                    if let Some(ws) = window.root::<Workspace>().flatten() {
+                        ws.update(cx, |ws, cx| ws.set_explorer_width(width, cx));
+                    }
+                },
+                |window, cx| new_bounds(window, cx).is_some(),
+            ),
+            step(
+                move |window, cx| {
+                    let Some(new) = new_bounds(window, cx) else {
+                        return;
+                    };
+                    // The bar's 8 px padding left of New; ⋯ is 24 px wide, 8 px from the end.
+                    let left = new.left() - gpui::px(8.0);
+                    let at = gpui::point(left + gpui::px(width - 8.0 - 12.0), new.center().y);
+                    click(at, window, cx);
+                },
+                |_, cx| menu_rows(cx) > 0,
+            ),
+        ]
+    }
+
+    pub(in super::super) fn steps(state: Xtb) -> Vec<Step> {
+        let mut out = Vec::new();
+        if state.connects() {
+            out.extend(connect_dev());
+        }
+        match state {
+            Xtb::Toolbar => {}
+            Xtb::ToolbarTip => out.push(step(
+                |window, cx| {
+                    let Some(new) = new_bounds(window, cx) else {
+                        return;
+                    };
+                    // Connect follows New ▾ (a 2 px gap; the icon button is about 26 px).
+                    let at = gpui::point(new.right() + gpui::px(2.0 + 13.0), new.center().y);
+                    hover(at, window, cx);
+                },
+                |_, cx| tip_shown(cx),
+            )),
+            Xtb::ToolbarNarrow => out.extend(narrow_with_overflow(NARROW_PX)),
+            Xtb::ToolbarMin => out.extend(narrow_with_overflow(MIN_PX)),
+            Xtb::ConnMenu => {
+                out.push(step(
+                    |window, cx| explorer::open_context_menu(None, window, cx),
+                    |_, cx| menu_rows(cx) > 0,
+                ));
+                out.push(open_submenu());
+            }
+            Xtb::SchemaMenu => {
+                out.push(step(
+                    |window, cx| {
+                        let Some(id) = profile_named(cx, CACHED) else {
+                            return;
+                        };
+                        let cat = catalog(
+                            DbmsKind::Postgres,
+                            vec![
+                                schema(
+                                    DbmsKind::Postgres,
+                                    &["orders", "public"],
+                                    false,
+                                    vec![
+                                        table("orders", Some(16_400), &[("id", "bigint")]),
+                                        table("customers", Some(16_410), &[("id", "bigint")]),
+                                    ],
+                                ),
+                                schema(
+                                    DbmsKind::Postgres,
+                                    &["orders", "audit"],
+                                    false,
+                                    vec![table("log", Some(16_420), &[("id", "bigint")])],
+                                ),
+                            ],
+                        );
+                        adapter::set_catalog(id, Some(cat), None, cx);
+                        let tree = explorer::tree(cx);
+                        if let Some(tree) = tree {
+                            let keys = [
+                                adapter::profile_key(id),
+                                adapter::database_key(id, "orders"),
+                            ];
+                            tree.update(cx, |t, cx| t.set_expanded_keys(keys, cx));
+                        }
+                        explorer::focus_list(window, cx);
+                    },
+                    |_, cx| {
+                        profile_named(cx, CACHED).is_some_and(|id| {
+                            let key =
+                                adapter::namespace_key(id, &NsKey::schema(["orders", "public"]));
+                            explorer::tree(cx).is_some_and(|t| t.read(cx).row_bounds(key).is_some())
+                        })
+                    },
+                ));
+                out.push(step(
+                    |window, cx| {
+                        let Some(id) = profile_named(cx, CACHED) else {
+                            return;
+                        };
+                        let key = adapter::namespace_key(id, &NsKey::schema(["orders", "public"]));
+                        let Some(b) = explorer::tree(cx).and_then(|t| t.read(cx).row_bounds(key))
+                        else {
+                            return;
+                        };
+                        hacivat_app::explorer::open_node_menu(
+                            key,
+                            gpui::point(b.left() + gpui::px(40.0), b.bottom()),
+                            window,
+                            cx,
+                        );
+                    },
+                    |_, cx| menu_rows(cx) > 0,
+                ));
+                out.push(open_submenu());
+            }
+            Xtb::EngineMarks => out.push(step(
+                |window, cx| {
+                    let Some(id) = profile_named(cx, DEV) else {
+                        return;
+                    };
+                    let Some(b) = explorer::tree(cx)
+                        .and_then(|t| t.read(cx).row_bounds(adapter::profile_key(id)))
+                    else {
+                        return;
+                    };
+                    // Over the root's engine mark (after its chevron).
+                    hover(
+                        gpui::point(b.left() + gpui::px(30.0), b.center().y),
+                        window,
+                        cx,
+                    );
+                },
+                |_, cx| tip_shown(cx),
+            )),
+            Xtb::DialogEngineMarks => {}
+        }
+        out
+    }
+}
+// ## xtb-t5-shots

@@ -74,7 +74,7 @@ context = "Workspace"
 
 [[binding]]
 chord = "enter"
-command = "connection.toggle_connect"
+command = "connection.open"
 context = "Explorer"
 
 [[binding]]
@@ -673,7 +673,7 @@ context = "Editor"
 #   the list and every text field. Inside the DDL text the read-only editor's `editor.copy` is
 #   the copy; the command is the toolbar's Copy button and a palette entry.
 # - Palette only: `explorer.open_data` (Enter on a table or view row is the tree's own activate;
-#   on a profile row Enter stays `connection.toggle_connect`), `explorer.expand_all_children`,
+#   on a profile row Enter is `connection.open`, xtb-t1-commands), `explorer.expand_all_children`,
 #   `explorer.edit_scope`, `explorer.set_level.*`, `metadata.clear_cache`, `ddl_view.copy`.
 # - No `explorer.focus_filter` row: VS Code's `ctrl-alt-f` is AltGr+F, which types `@` on
 #   Turkish-F (`altgr/tr-f.toml`); the Workspace `ctrl-f` row stays (P-M4-9).

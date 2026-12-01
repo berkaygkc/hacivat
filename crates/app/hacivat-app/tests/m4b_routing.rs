@@ -1281,7 +1281,9 @@ fn database_and_schema_menus_end_with_the_scripts_items(cx: &mut TestAppContext)
         ],
         "{lite_filled:?}"
     );
-    let mut m2a_lite = lite_filled[..n - 5].to_vec();
+    // ## xtb-t3-submenu (named exception): Delete… is in its own group on every profile root
+    // now (a separator before it), so the SQLite root's Scripts group sits between two.
+    let mut m2a_lite = lite_filled[..n - 4].to_vec();
     m2a_lite.push("connection.delete".into());
     let m2a_pg_root = actions(&root_menu(vcx, pg_id));
     // ## m4b-t16-attach
@@ -1323,12 +1325,8 @@ fn database_and_schema_menus_end_with_the_scripts_items(cx: &mut TestAppContext)
     // The SQLite root: after the other items and a separator, before the last Delete….
     let mut lite_want = m2a_lite.clone();
     let delete = lite_want.pop().unwrap();
-    lite_want.extend([
-        "—".to_string(),
-        "scripts.attach".to_string(),
-        "—".to_string(),
-        delete,
-    ]);
+    // ## xtb-t3-submenu (named exception): the separator before Delete… is already there.
+    lite_want.extend(["scripts.attach".to_string(), "—".to_string(), delete]);
     let lite_menu = root_menu(vcx, lite_id);
     assert_eq!(actions(&lite_menu), lite_want);
     assert!(

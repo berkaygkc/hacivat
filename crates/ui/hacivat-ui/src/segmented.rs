@@ -39,6 +39,10 @@ pub enum SegmentContent {
     // ## m2a-t17-dialog
     /// A rendered Fluent message after the environment's 7 px mark (NOTES cross-cutting #2).
     Marked(EnvKind, SharedString),
+    // ## xtb-t4-marks
+    /// A 12 px icon (an engine mark), then a name shown as is ([`TextSource::Data`]: a product
+    /// name, never translated).
+    Mark(IconName, SharedString),
 }
 
 pub struct SegmentItem {
@@ -195,11 +199,12 @@ impl IntoElement for Segmented {
                     .unwrap_or_else(|| match &item.content {
                         SegmentContent::Label(label)
                         | SegmentContent::Verbatim(label)
-                        | SegmentContent::Marked(_, label) => label.clone(),
+                        | SegmentContent::Marked(_, label)
+                        | SegmentContent::Mark(_, label) => label.clone(),
                         SegmentContent::Icon(_) => item.tooltip.clone(),
                     });
                 let source = match item.content {
-                    SegmentContent::Verbatim(_) => TextSource::Data,
+                    SegmentContent::Verbatim(_) | SegmentContent::Mark(..) => TextSource::Data,
                     _ => TextSource::Fluent,
                 };
                 let content: AnyElement = match item.content {
@@ -228,6 +233,26 @@ impl IntoElement for Segmented {
                             .min_w(px(0.0))
                             .gap(px(t.spacing.sm))
                             .child(env_swatch(kind, &theme).flex_none())
+                            .child(Label::new(text, source, style, ink).truncate(shrink))
+                            .into_any_element()
+                    }
+                    // ## xtb-t4-marks: the engine mark, then its name.
+                    SegmentContent::Mark(icon, text) => {
+                        let mut style = t.type_ramp.body;
+                        if item.pressed && self.in_well {
+                            style.weight = 600;
+                        }
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .min_w(px(0.0))
+                            .gap(px(t.spacing.sm))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(Icon::new(icon).size(IconSize::Chrome).color(ink)),
+                            )
                             .child(Label::new(text, source, style, ink).truncate(shrink))
                             .into_any_element()
                     }

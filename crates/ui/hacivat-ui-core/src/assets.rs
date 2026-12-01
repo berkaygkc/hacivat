@@ -135,26 +135,55 @@ const ICONS: &[(&str, &[u8])] = lucide![
     // folder and Markdown note rows (`design/m4b-scripts/NOTES.md`, "New primitives").
     "folder",
     "file-text",
+    // ## xtb-t2-toolbar: the explorer toolbar's Locate and Collapse all.
+    "locate-fixed",
+    "chevrons-down-up",
 ];
-const HV_MARK: &[u8] = include_bytes!("../assets/icons/hacivat/hv-mark.svg");
+// ## xtb-t4-marks: Hacivat's own icons (`assets/icons/hacivat/NOTICE.md`).
+macro_rules! bundled {
+    ($dir:literal: $($n:literal),* $(,)?) => {
+        &[$((
+            concat!("icons/", $dir, "/", $n, ".svg"),
+            include_bytes!(concat!("../assets/icons/", $dir, "/", $n, ".svg")) as &[u8],
+        )),*]
+    };
+}
 
-/// Serves the bundled icons under `icons/lucide/<name>.svg` and `icons/hacivat/hv-mark.svg`.
+/// Hacivat's own icons.
+const HACIVAT_ICONS: &[(&str, &[u8])] = bundled!["hacivat": "hv-mark"];
+
+// ## xtb-logos (PO ruling R-EX-10): the database engines' official logos, full colour, as
+// fetched (`assets/icons/engines/NOTICE.md`: provenance, edits, trademark notices).
+const ENGINE_LOGOS: &[(&str, &[u8])] = bundled![
+    "engines": "postgresql",
+    "postgresql-dark",
+    "mysql",
+    "mariadb",
+    "sqlite",
+];
+
+/// Serves the bundled icons under `icons/lucide/<name>.svg`, `icons/hacivat/<name>.svg` and
+/// `icons/engines/<name>.svg`.
 pub struct BundledAssets;
+
+impl BundledAssets {
+    fn all() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+        ICONS
+            .iter()
+            .chain(HACIVAT_ICONS.iter())
+            .chain(ENGINE_LOGOS.iter())
+    }
+}
 
 impl AssetSource for BundledAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "icons/hacivat/hv-mark.svg" {
-            return Ok(Some(Cow::Borrowed(HV_MARK)));
-        }
-        Ok(ICONS
-            .iter()
+        Ok(Self::all()
             .find(|(p, _)| *p == path)
             .map(|(_, b)| Cow::Borrowed(*b)))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(ICONS
-            .iter()
+        Ok(Self::all()
             .filter(|(p, _)| p.starts_with(path))
             .map(|(p, _)| SharedString::from(*p))
             .collect())
@@ -202,5 +231,38 @@ mod tests {
             assert!(text.contains("stroke-width=\"1.6\""), "{n}");
             assert!(!text.contains("class="), "{n}");
         }
+    }
+
+    // ## xtb-logos (R-EX-10)
+    /// The engines' official logos are bundled and listed, full colour (never `currentColor`),
+    /// and no embedded raster image or script rides along.
+    #[test]
+    fn bundled_icons_include_the_engine_logos() {
+        let listed = BundledAssets.list("icons/engines/").unwrap();
+        for (n, colour) in [
+            ("postgresql", "#336791"),
+            ("postgresql-dark", "#ffffff"),
+            ("mysql", "#4479A1"),
+            ("mariadb", "#003545"),
+            ("sqlite", "#0f80cc"),
+        ] {
+            let path = format!("icons/engines/{n}.svg");
+            assert!(listed.iter().any(|p| p.as_ref() == path), "{n} listed");
+            let svg = BundledAssets
+                .load(&path)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{n} is bundled"));
+            let text = std::str::from_utf8(&svg).unwrap();
+            assert!(text.contains("<svg"), "{n}");
+            assert!(text.contains(colour), "{n}: its own colour {colour}");
+            assert!(!text.contains("currentColor"), "{n}: never tinted");
+            assert!(!text.contains("<image") && !text.contains("<script"), "{n}");
+        }
+        assert!(
+            BundledAssets
+                .load("icons/hacivat/hv-mark.svg")
+                .unwrap()
+                .is_some()
+        );
     }
 }

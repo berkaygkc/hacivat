@@ -493,9 +493,23 @@ fn about_dialog_is_localized(cx: &mut TestAppContext) {
     let vcx = shell(cx, "en");
     run(vcx, "app.about");
     assert_eq!(dialog_title(vcx), "About Hacivat");
+    // ## xtb-logos (R-EX-10): the database logos' trademark notices.
+    let body = dialog_body(vcx);
+    for line in [
+        "Trademarks",
+        "These logos are trademarks of their respective owners and are used only to identify \
+         the database each connection points to.",
+        "PostgreSQL Community Association of Canada",
+        "Hipp, Wyrick & Company, Inc.",
+        "Oracle and/or its affiliates",
+        "MariaDB plc",
+    ] {
+        assert!(body.contains(line), "{line}: {body}");
+    }
     switch_to(vcx, "tr");
     vcx.run_until_parked();
     assert_eq!(dialog_title(vcx), "Hacivat Hakkında");
+    assert!(dialog_body(vcx).contains("Ticari markalar"));
 }
 
 #[gpui::test]

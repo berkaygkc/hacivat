@@ -651,6 +651,43 @@ fn encrypted_profile_not_expanded_makes_no_keyring_call_at_start(cx: &mut TestAp
     assert!(backend.calls.load(Ordering::SeqCst) > 0);
 }
 
+// ## xtb-fr1 (m8, ruling R-EX-9): Locate never opens a disconnected profile's encrypted cache
+// (that would ask the keyring): it selects the root and stops.
+#[gpui::test]
+fn locate_never_opens_an_encrypted_disconnected_root(cx: &mut TestAppContext) {
+    use hacivat_app::console::context::ConsoleContext;
+    let backend = Arc::new(Counting::new(false, false));
+    let (vcx, id) = prod_with_encrypted_cache(cx, backend.clone(), false);
+    wait_until(vcx, "the start scan", |vcx| {
+        vcx.cx
+            .read(|cx| hlive::row(id, cx))
+            .is_some_and(|r| r.locked)
+    });
+    let outcome = vcx.cx.update(|cx| {
+        hlive::reveal_context(
+            &ConsoleContext {
+                profile: id,
+                database: Some("app".into()),
+                schema: Some("public".into()),
+            },
+            cx,
+        )
+    });
+    vcx.run_until_parked();
+    assert_eq!(outcome, RevealOutcome::Missing);
+    let root = adapter::profile_key(id);
+    assert!(
+        !vcx.cx
+            .read(|cx| explorer::tree(cx).is_some_and(|t| t.read(cx).is_expanded(root)))
+    );
+    assert_eq!(
+        vcx.cx
+            .read(|cx| explorer::tree(cx).and_then(|t| t.read(cx).cursor())),
+        Some(root)
+    );
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 0, "no keyring call");
+}
+
 #[gpui::test]
 fn encrypted_expanded_profile_paints_after_key_without_blocking_ui(cx: &mut TestAppContext) {
     let backend = Arc::new(Counting::new(true, false));

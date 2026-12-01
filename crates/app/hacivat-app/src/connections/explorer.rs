@@ -45,6 +45,9 @@ use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::input::{InputEvent, TextInput};
 use hacivat_ui::menu::MenuItemSpec;
 use hacivat_ui::text::{Label, RenderedText, TextFn, TextRegistry, TextSource};
+// ## xtb-t2-toolbar
+use hacivat_ui::popover::Declare as _;
+use hacivat_ui::toolbar::{ItemFn, Toolbar, ToolbarItem};
 use hacivat_ui::tree::{
     ChildState, KeySet, MetaMark, RowFlag, TreeEvent, TreeKey, TreeModel, TreeRowData, TreeView,
 };
@@ -52,11 +55,13 @@ use hacivat_ui_core::fonts::font_for;
 use hacivat_ui_core::gpui_surface::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable,
     Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point,
-    Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div, px,
+    Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div, point, px,
 };
-use hacivat_ui_core::theme::{Theme, ThemeMode, TypeStyle};
+use hacivat_ui_core::gpui_surface::{Role, RunCommand};
+use hacivat_ui_core::theme::{Theme, TypeStyle};
 
 use crate::commands::palette::search_opts;
+use crate::commands::reasons;
 use crate::connections::capsule::{engine_label, env_kind, is_unencrypted, latency_label};
 use crate::connections::model::ConnectionsModel;
 use crate::connections::session_toasts;
@@ -138,6 +143,10 @@ pub struct ExplorerView {
     // the node a loaded child was listed under (kept with `loads`).
     owners: HashMap<TreeKey, Rc<dyn ExplorerContributor>>,
     load_owners: HashMap<TreeKey, Rc<dyn ExplorerContributor>>,
+    // ## xtb-t1-commands: where the toolbar's `+▾` was drawn (the New menu opens under it).
+    new_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    // ## xtb-fr1 (m13): where the explorer's header was drawn (the New menu's fallback anchor).
+    header_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,6 +177,44 @@ pub fn focus_filter(window: &mut Window, cx: &mut App) {
         let handle = view.read(cx).filter_focus(cx);
         window.focus(&handle, cx);
     }
+}
+
+// ## xtb-t1-commands
+/// Clears the filter (Locate, ruling R-EX-3): the field empties and the tree shows every row
+/// again; the focus stays where it is.
+pub fn clear_filter_for(_window: &mut Window, cx: &mut App) {
+    if let Some(view) = explorer(cx) {
+        view.update(cx, |v, cx| {
+            if v.query(cx).is_empty() && v.result.is_none() {
+                return;
+            }
+            v.filter.update(cx, |f, cx| {
+                f.set_value("");
+                cx.notify();
+            });
+            v.query_changed(cx);
+        });
+    }
+}
+
+// ## xtb-fr1 (m9)
+/// Whether a filter job runs off the UI thread now (its result is not applied yet).
+pub fn filter_pending(cx: &App) -> bool {
+    explorer(cx).is_some_and(|v| v.read(cx).filter_task.is_some())
+}
+
+// ## xtb-fr1 (m7)
+/// The profile that owns the tree's cursor row (`Some(None)`: the cursor is on a header or on
+/// no row); `None` without an explorer view. The explorer's commands act on it only.
+pub fn cursor_profile(cx: &App) -> Option<Option<ProfileId>> {
+    Some(explorer(cx)?.read(cx).cursor_owner(cx).0)
+}
+
+/// The filter field's text (tests).
+pub fn filter_text(cx: &App) -> String {
+    explorer(cx).map_or_else(String::new, |v| {
+        v.read(cx).filter.read(cx).value().to_string()
+    })
 }
 
 /// Whether `id`'s root row is shown under the current filter (true without an explorer view).
@@ -320,45 +367,50 @@ pub(crate) fn paragraph(
         .into_any_element()
 }
 
-/// The connection menu's items for `id` (NOTES §8): Connect or Disconnect, Edit…,
-/// Duplicate, Copy as URL, a separator, Delete…. They run on the selection.
+/// The connection menu's items for `id` (spec "Connection row menu", modelled on DataGrip):
+/// New ▸ (Query console, Connection…, Connection from URL…); Connect, Disconnect, Query
+/// console, Refresh; Edit…, Duplicate, Copy as URL; Clear query history… (and a SQLite root's
+/// Scripts items); Delete… (red, last). Every row is its command's (`reasons::command_item`):
+/// disabled with its reason while it cannot run. They run on the selection.
+// ## xtb-t3-submenu (named exception: the M2a menu's rows and order)
 pub fn menu_items(cx: &App, id: ProfileId) -> Vec<MenuItemSpec> {
-    let live = cx
-        .try_global::<ConnectionsModel>()
-        .map(|m| m.live(id))
-        .unwrap_or_default();
-    let connected = matches!(live, LiveState::Connected(_) | LiveState::Connecting(_));
-    let enabled = |action: &str| {
-        cx.try_global::<ActionRegistry>()
-            .and_then(|r| r.get(action))
-            .is_some_and(|d| (d.enabled)(cx))
-    };
-    let item = |label: TextFn, action: &'static str| {
-        // A command that cannot run now (a read-only store) shows disabled.
-        let mut item = MenuItemSpec::new(label, action).disabled(!enabled(action));
-        if shortcut_label(cx, action).is_some() {
-            let keys: TextFn =
-                Rc::new(move |cx: &App| shortcut_label(cx, action).unwrap_or_default().into());
-            item = item.keys(keys);
-        }
-        item
-    };
+    use crate::commands::reasons::command_item;
+    use crate::l10n_global::text_fn_id;
+    let item = |label: TextFn, action: &'static str| command_item(label, action, cx);
     let mut items = vec![
-        item(
-            text_fn(if connected {
-                ids::hv::CONN_MENU_DISCONNECT
-            } else {
-                ids::hv::CONN_MENU_CONNECT
-            }),
-            "connection.toggle_connect",
+        MenuItemSpec::submenu(
+            text_fn_id("hv-menu-new"),
+            vec![
+                item(
+                    text_fn_id("hv-menu-query-console"),
+                    "console.new_for_selection",
+                ),
+                item(text_fn_id("hv-conn-menu-new-connection"), "connection.new"),
+                item(
+                    text_fn_id("hv-conn-menu-new-from-url"),
+                    "connection.paste_url",
+                ),
+            ],
         ),
+        MenuItemSpec::separator(),
+        item(text_fn(ids::hv::CONN_MENU_CONNECT), "connection.connect"),
+        item(
+            text_fn(ids::hv::CONN_MENU_DISCONNECT),
+            "connection.disconnect",
+        ),
+        item(
+            text_fn_id("hv-menu-query-console"),
+            "console.new_for_selection",
+        ),
+        item(text_fn_id("hv-conn-menu-refresh"), "explorer.refresh"),
+        MenuItemSpec::separator(),
         item(text_fn(ids::hv::CONN_MENU_EDIT), "connection.edit"),
         item(text_fn(ids::hv::CONN_MENU_DUP), "connection.duplicate"),
         item(text_fn(ids::hv::CONN_MENU_COPY_URL), "connection.copy_url"),
         MenuItemSpec::separator(),
         // ## m4-t32-shots (named exception; PO R-W5-14 b)
         item(
-            crate::l10n_global::text_fn_id("hv-conn-menu-clear-history"),
+            text_fn_id("hv-conn-menu-clear-history"),
             "connection.clear_history",
         ),
     ];
@@ -376,12 +428,235 @@ pub fn menu_items(cx: &App, id: ProfileId) -> Vec<MenuItemSpec> {
         if !scripts.is_empty() {
             items.push(MenuItemSpec::separator());
             items.extend(scripts);
-            items.push(MenuItemSpec::separator());
         }
     }
     // ## m2a-t21-shots: "Delete… in red" (NOTES §8).
+    // ## xtb-t3-submenu: in its own group, last, on every root.
+    items.push(MenuItemSpec::separator());
     items.push(item(text_fn(ids::hv::CONN_MENU_DELETE), "connection.delete").danger(true));
     items
+}
+
+// ## xtb-t1-commands
+/// The New menu's rows (the toolbar's `+▾`): Connection…, Connection from URL…, Import
+/// pg_service.conf…, each its command's row (disabled with the read-only store's reason).
+pub fn new_menu_items(cx: &App) -> Vec<MenuItemSpec> {
+    use crate::commands::reasons::command_item;
+    vec![
+        command_item(
+            crate::l10n_global::text_fn_id("hv-explorer-new-connection"),
+            "connection.new",
+            cx,
+        ),
+        command_item(
+            crate::l10n_global::text_fn_id("hv-explorer-new-from-url"),
+            "connection.paste_url",
+            cx,
+        ),
+        command_item(
+            crate::l10n_global::text_fn_id("hv-explorer-new-import"),
+            "connection.import_pg_service",
+            cx,
+        ),
+    ]
+}
+
+/// Opens the New menu at `anchor`, or under the toolbar's `+▾` button (`connection.new_menu`).
+// ## xtb-fr1 (m13): from the palette too: under this window's `+▾` when its explorer shows,
+// else under the explorer's title, else below the title bar; never at the window's corner.
+pub fn open_new_menu(anchor: Option<Point<Pixels>>, window: &mut Window, cx: &mut App) {
+    let Some(ws) = window.root::<Workspace>().flatten() else {
+        return;
+    };
+    let shown = ws.read(cx).layout().1.explorer_visible;
+    let t = Theme::get(cx).tokens;
+    let anchor = anchor
+        .or_else(|| {
+            shown
+                .then(|| new_button_bounds(cx).map(|b| b.bottom_left()))
+                .flatten()
+        })
+        .or_else(|| {
+            shown
+                .then(|| {
+                    explorer(cx)?.read(cx).header_bounds.get().map(|b| {
+                        point(
+                            b.left() + px(t.spacing.md),
+                            b.top() + px(t.spacing.panel_header_height),
+                        )
+                    })
+                })
+                .flatten()
+        })
+        .unwrap_or_else(|| {
+            point(
+                px(t.spacing.md),
+                px(t.spacing.titlebar_height + t.spacing.xs),
+            )
+        });
+    let items = new_menu_items(cx);
+    ws.update(cx, |ws, cx| {
+        ws.open_popup_menu(anchor, items, window, cx);
+    });
+}
+
+/// Where the toolbar's `+▾` button was last drawn.
+pub fn new_button_bounds(cx: &App) -> Option<Bounds<Pixels>> {
+    explorer(cx)?.read(cx).new_bounds.get()
+}
+
+// ## xtb-t2-toolbar ------------------------------------------------------------------------------
+
+/// One toolbar button: its element ID (and debug selector), the command it runs, its icon and
+/// its Overflow Rule priority (the lowest leaves the row first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolButton {
+    pub id: &'static str,
+    pub command: &'static str,
+    pub icon: IconName,
+    pub priority: u8,
+}
+
+/// The toolbar's ID (its `ToolbarProbe::by_bar` key).
+pub const TOOLBAR_ID: &str = "explorer-toolbar";
+/// The space between the buttons.
+const TOOLBAR_GAP_PX: f32 = 2.0;
+/// The separator follows this button (Refresh) and leaves the row after Locate.
+const SEPARATOR_AFTER: usize = 4;
+/// The separator's priority: never a menu row (it has no command).
+const SEPARATOR_PRIORITY: u8 = 45;
+
+/// The buttons, left to right (spec: "Order"); a separator sits after Refresh.
+pub const TOOL_BUTTONS: [ToolButton; 8] = [
+    ToolButton {
+        id: "explorer-tb-new",
+        command: "connection.new_menu",
+        icon: IconName::Plus,
+        priority: 90,
+    },
+    ToolButton {
+        id: "explorer-tb-connect",
+        command: "connection.connect",
+        icon: IconName::Plug,
+        priority: 80,
+    },
+    ToolButton {
+        id: "explorer-tb-disconnect",
+        command: "connection.disconnect",
+        icon: IconName::Unplug,
+        priority: 70,
+    },
+    ToolButton {
+        id: "explorer-tb-console",
+        command: "console.new_for_selection",
+        icon: IconName::Terminal,
+        priority: 60,
+    },
+    ToolButton {
+        id: "explorer-tb-refresh",
+        command: "explorer.refresh",
+        icon: IconName::RefreshCw,
+        priority: 50,
+    },
+    ToolButton {
+        id: "explorer-tb-locate",
+        command: "explorer.locate_active",
+        icon: IconName::LocateFixed,
+        priority: 40,
+    },
+    ToolButton {
+        id: "explorer-tb-expand",
+        command: "explorer.expand_all",
+        icon: IconName::ChevronsUpDown,
+        priority: 30,
+    },
+    ToolButton {
+        id: "explorer-tb-collapse",
+        command: "explorer.collapse_all",
+        icon: IconName::ChevronsDownUp,
+        priority: 20,
+    },
+];
+
+/// One icon button: its command's tooltip, disabled (still with its tooltip, which then says
+/// why) while the command is; never a Tab stop (ruling R-EX-6: the keyboard path is the
+/// command), and named by the command's title.
+fn tool_button(b: ToolButton, cx: &mut App) -> AnyElement {
+    let enabled = reasons::is_enabled(b.command, cx);
+    let tip = reasons::command_tip(b.command, cx);
+    let command = b.command;
+    let mut button = Button::new(b.id, tip.clone())
+        .kind(ButtonKind::Icon)
+        .icon(b.icon)
+        .icon_only(true)
+        .tab_stop(false)
+        .a11y_name(reasons::command_title(b.command, cx))
+        .disabled(!enabled)
+        .on_click(move |_, window, cx| {
+            ActionRegistry::run(command, window, cx);
+        });
+    if !enabled {
+        button = button.disabled_tip(tip);
+    }
+    button.into_any_element()
+}
+
+/// The `+▾` button: a plus and a small chevron (it opens the New menu under itself), drawn as
+/// one control of the icon buttons' size; it records where it was drawn.
+fn new_button(
+    b: ToolButton,
+    bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    cx: &mut App,
+) -> AnyElement {
+    use hacivat_ui::popover::{A11yNode, Declare as _, Tip};
+    use hacivat_ui_core::gpui_surface::{Role, StatefulInteractiveElement as _};
+    let theme = *Theme::get(cx);
+    let t = theme.tokens;
+    let c = &t.colors;
+    let enabled = reasons::is_enabled(b.command, cx);
+    let tip = reasons::command_tip(b.command, cx);
+    let name = reasons::command_title(b.command, cx);
+    let ink = if enabled { c.text_2 } else { c.text_disabled }.to_hsla();
+    let record = canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+    let shown = tip.clone();
+    let body = div()
+        .id(b.id)
+        .debug_selector(move || format!("button-{}", b.id))
+        .relative()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .gap(px(1.0))
+        .h(px(t.spacing.control_height))
+        .px(px(4.0))
+        .rounded(px(t.radii.sm))
+        .child(record)
+        .child(Icon::new(b.icon).size(IconSize::Chrome).color(ink))
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(IconSize::Chrome)
+                .color(ink),
+        )
+        .tooltip(move |_, cx| Tip::view(shown.clone(), cx));
+    if !enabled {
+        return A11yNode::new("explorer-tb-new-node", Role::Button, name, false, body)
+            .disabled(true)
+            .description(tip)
+            .into_any_element();
+    }
+    let command = b.command;
+    body.cursor_pointer()
+        .hover(move |s| s.bg(theme.tokens.colors.hover.to_hsla()))
+        .on_click(move |_, window, cx| {
+            ActionRegistry::run(command, window, cx);
+        })
+        .declare(Role::Button, name, None)
+        .into_any_element()
 }
 
 /// Opens the connection menu of the selection at `anchor` (or under the selected row).
@@ -458,23 +733,26 @@ fn profile_input(p: &Arc<Profile>, cx: &App) -> ProfileInput {
             text,
         });
     }
-    let engine = || Some(engine_label(p, None));
+    // ## xtb-t4-marks (named exception): the engine word on the right is gone (the row's
+    // engine mark says it; its tooltip names the engine and, connected, its version); the
+    // engine joins the accessible description instead.
+    words.insert(0, engine_label(p, None));
     let mut tooltip = None;
     let (mark, meta) = match &live {
         LiveState::Connected(info) => (Some(MetaMark::Ok), Some(latency_label(cx, info))),
         // ## m2b-t01-interfaces: a reconnect runs like a connect.
         LiveState::Connecting(_) | LiveState::Reconnecting { .. } => {
-            (Some(MetaMark::Running), engine())
+            (Some(MetaMark::Running), None)
         }
         LiveState::Failed(_) | LiveState::Lost { .. } => {
-            (Some(MetaMark::Glyph(IconName::TriangleAlert)), engine())
+            (Some(MetaMark::Glyph(IconName::TriangleAlert)), None)
         }
         // ## m2b-t22-live: disconnected while idle (B18).
         LiveState::Disconnected if session_toasts::is_idle(cx, p.id) => {
             tooltip = Some(tr_id(cx, "hv-conn-idle-cap"));
-            (Some(MetaMark::Glyph(IconName::Unplug)), engine())
+            (Some(MetaMark::Glyph(IconName::Unplug)), None)
         }
-        LiveState::Disconnected => (None, engine()),
+        LiveState::Disconnected => (None, None),
     };
     // ## m4-t24-live (named exception): offline with a cached tree, "cached" (history glyph,
     // the date in the tooltip); an encrypted cache not opened yet, the key glyph (mock 3).
@@ -508,6 +786,12 @@ fn profile_input(p: &Arc<Profile>, cx: &App) -> ProfileInput {
         userdata: crate::explorer::userdata::get(p.id, cx),
         // ## m4-t24-live (named exception)
         live: live_row,
+        // ## xtb-t4-marks
+        icon_tip: Some(crate::connections::capsule::engine_tip(
+            cx,
+            p,
+            info.as_deref(),
+        )),
     }
 }
 
@@ -612,7 +896,11 @@ impl ExplorerView {
                 &filter,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Changed => this.query_changed(cx),
+                    // ## xtb-fr1 (I1): a filter edit ends a waiting Locate.
+                    InputEvent::Changed => {
+                        this.query_changed(cx);
+                        crate::explorer::actions::cancel_locate(cx);
+                    }
                     // ## fix round 1 (m8, mock surface 4): Escape clears the field; on an empty
                     // field it is the shell's Escape (P16: cancel a connect) and the focus
                     // returns to the tree.
@@ -708,6 +996,9 @@ impl ExplorerView {
             // ## m4b-t01b-seams
             owners: HashMap::new(),
             load_owners: HashMap::new(),
+            // ## xtb-t1-commands
+            new_bounds: Rc::default(),
+            header_bounds: Rc::default(),
             _subscriptions: subscriptions,
         };
         view.refresh(cx);
@@ -989,8 +1280,10 @@ impl ExplorerView {
         }
     }
 
-    /// Enter or a double click: a profile connects or disconnects (M2a), a table or view
-    /// opens its data (R-M4-13, the handler Task 24 installs), a container toggles.
+    /// Enter or a double click: a profile connects and expands, or only toggles once it is
+    /// connected or connecting (## xtb-t1-commands, `connection.open`: never a disconnect,
+    /// never a console), a table or view opens its data (R-M4-13, the handler Task 24
+    /// installs), a container toggles.
     fn activate(&mut self, key: TreeKey, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.tree.read(cx).model().clone();
         match model.info(key) {
@@ -999,7 +1292,7 @@ impl ExplorerView {
                 // Deferred: the action reads this view (the visible-row check), which is
                 // leased to this listener until it returns.
                 window.defer(cx, |window, cx| {
-                    ActionRegistry::run("connection.toggle_connect", window, cx);
+                    ActionRegistry::run("connection.open", window, cx);
                 });
             }
             Some(NodeInfo::Object {
@@ -1214,6 +1507,8 @@ impl ExplorerView {
             };
             let _ = this.update(cx, |this, cx| {
                 if this.filter_seq == seq {
+                    // ## xtb-fr1 (m9): no job is pending any more.
+                    this.filter_task = None;
                     this.apply_filter(result, cx);
                 }
             });
@@ -1330,10 +1625,68 @@ impl ExplorerView {
             move |_, cx| entity.update(cx, |v, cx| v.flip_tolerant(cx)),
             cx,
         ));
-        if theme.mode == ThemeMode::Light {
-            row = row.bg(c.panel.to_hsla());
-        }
+        // ## xtb-t2-toolbar: no `panel` slab of its own in the light theme (the row sits on
+        // the explorer's `side`, as in dark; the field keeps its outline).
         row.into_any_element()
+    }
+
+    // ## xtb-t2-toolbar
+    /// The toolbar row (spec): icon buttons that run their commands, each with the command's
+    /// tooltip (its name and chord, or its name and why it is disabled); the rightmost move
+    /// into ⋯ when the explorer is narrow.
+    fn toolbar(&self, theme: &Theme, cx: &App) -> AnyElement {
+        let t = theme.tokens;
+        let mut bar = Toolbar::new(TOOLBAR_ID)
+            .bare()
+            .gap(TOOLBAR_GAP_PX)
+            .height(t.spacing.panel_header_height);
+        for (i, b) in TOOL_BUTTONS.iter().copied().enumerate() {
+            if i == SEPARATOR_AFTER + 1 {
+                let sep: ItemFn = Rc::new(|_, cx| {
+                    let t = Theme::get(cx).tokens;
+                    div()
+                        .debug_selector(|| "explorer-tb-separator".to_string())
+                        .w(px(1.0))
+                        .h(px(14.0))
+                        .mx(px(t.spacing.xs))
+                        .bg(t.colors.seam.to_hsla())
+                        .into_any_element()
+                });
+                // ## xtb-t5-shots: never a ⋯ row (an empty row there, before).
+                bar = bar.item(
+                    ToolbarItem::new(
+                        SEPARATOR_PRIORITY,
+                        sep,
+                        Rc::new(|_: &App| SharedString::default()),
+                    )
+                    .decor(),
+                );
+            }
+            let element: ItemFn = if b.command == "connection.new_menu" {
+                let bounds = self.new_bounds.clone();
+                Rc::new(move |_, cx| new_button(b, bounds.clone(), cx))
+            } else {
+                Rc::new(move |_, cx| tool_button(b, cx))
+            };
+            let label: TextFn = Rc::new(move |cx: &App| reasons::command_title(b.command, cx));
+            let reason: TextFn = Rc::new(move |cx: &App| {
+                reasons::disabled_reason(b.command, cx).unwrap_or_default()
+            });
+            bar = bar.item(
+                ToolbarItem::new(b.priority, element, label)
+                    .action(RunCommand {
+                        id: b.command.into(),
+                    })
+                    .reason(Some(reason)),
+            );
+        }
+        div()
+            .id(TOOLBAR_ID)
+            .flex_none()
+            .w_full()
+            .declare(Role::Toolbar, tr_id(cx, "hv-explorer-toolbar-label"), None)
+            .child(bar)
+            .into_any_element()
     }
 
     /// "Searches loaded names only…" under the field: when connections, databases or schemas
@@ -1626,17 +1979,36 @@ impl Render for ExplorerView {
         // the focused row with it, moved a line under the eye.
         let offline =
             crate::explorer::live::offline_note(cx).map(|text| self.offline_line(&theme, text));
-        let root = div()
+        // ## xtb-t2-toolbar: the toolbar row between the title and the filter; the header
+        // (the three together) sits on `side`, light theme included.
+        let header_bounds = self.header_bounds.clone();
+        let header = div()
+            .debug_selector(|| "explorer-header".to_string())
+            .relative()
             .flex()
             .flex_col()
-            .size_full()
-            .bg(c.side.to_hsla())
+            .flex_none()
+            // ## xtb-fr1 (m13): where the header is (the New menu's fallback anchor).
+            .child(
+                canvas(move |b, _, _| header_bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .child(panel_header(&theme).child(panel_title(
                 &theme,
                 tr(cx, ids::hv::PANEL_EXPLORER, NoArgs),
                 "panel-explorer-title",
             )))
-            .child(filter_row)
+            .child(self.toolbar(&theme, cx))
+            .child(filter_row);
+        let root = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(c.side.to_hsla())
+            .child(header)
             .children(hint)
             .child(body)
             .children(offline);

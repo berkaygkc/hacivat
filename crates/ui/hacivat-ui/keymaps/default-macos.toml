@@ -91,9 +91,20 @@ chord = "cmd-shift-v"
 command = "connection.paste_url"
 context = "Workspace"
 
+## xtb-t1-commands
+# The explorer's Query console (`console.new_for_selection`) takes DataGrip's `cmd-shift-l` on
+# macOS: free in every context of both presets, and typable on every Mac layout. Windows and
+# Linux have no row (ruling R-EX-8; palette, toolbar and menu only): `ctrl-shift-l` is taken by
+# `editor.select_all_occurrences` (Editor) and `grid.select_all_occurrences` (Grid), and
+# `ctrl-alt-l` is refused by the AltGr gate (Polish AltGr+L types ł).
+[[binding]]
+chord = "cmd-shift-l"
+command = "console.new_for_selection"
+context = "Workspace"
+
 [[binding]]
 chord = "enter"
-command = "connection.toggle_connect"
+command = "connection.open"
 context = "Explorer"
 
 [[binding]]
@@ -720,7 +731,7 @@ context = "Editor"
 #   the list and every text field. Inside the DDL text the read-only editor's `editor.copy` is
 #   the copy; the command is the toolbar's Copy button and a palette entry.
 # - Palette only: `explorer.open_data` (Enter on a table or view row is the tree's own activate;
-#   on a profile row Enter stays `connection.toggle_connect`), `explorer.expand_all_children`,
+#   on a profile row Enter is `connection.open`, xtb-t1-commands), `explorer.expand_all_children`,
 #   `explorer.edit_scope`, `explorer.set_level.*`, `metadata.clear_cache`, `ddl_view.copy`.
 # - `explorer.focus_filter` also takes VS Code's `list.find` chord here, in the `Explorer`
 #   context; the Workspace `cmd-f` row stays.

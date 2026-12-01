@@ -5460,3 +5460,106 @@ hv-cmd-console-toggle-results-focus = Toggle focus between editor and results
 # Variables:
 #   $mode (String) - the section's usual summary, e.g. "Auto: verify when the server offers TLS".
 hv-conn-tls-sum-refused = { $mode } · its CA file won't open
+
+## xtb-t1-commands
+# Command palette title: connects the connection selected in the explorer (the explorer toolbar's Connect button).
+hv-cmd-connection-connect = Connect
+# Command palette title: disconnects the connection selected in the explorer, or stops its connect.
+hv-cmd-connection-disconnect = Disconnect
+# Command palette title: what Enter or a double-click does on a connection row: connects a disconnected connection and opens its row; on a connected one it only opens or closes the row.
+hv-cmd-connection-open = Connect and expand
+# Command palette title: opens the explorer toolbar's New menu (Connection…, Connection from URL…, Import pg_service.conf…).
+hv-cmd-connection-new-menu = New connection menu
+# Command palette title: opens a new query console on the connection selected in the explorer, in the database and schema of the selected row.
+hv-cmd-console-new-for-selection = New query console
+# Command palette title: selects the explorer row of the active tab (a script's file, or a console's connection, database and schema).
+hv-cmd-explorer-locate-active = Locate the active tab in the explorer
+# Command palette title: opens every explorer row whose contents are already loaded; nothing new is read from the server.
+hv-cmd-explorer-expand-all = Expand all loaded
+# Why a command is unavailable (a disabled toolbar button's tooltip, a greyed menu row's hint): no connection is selected in the explorer.
+hv-reason-select-connection = Select a connection
+# Why Connect is unavailable: the selected connection is already connected.
+hv-reason-already-connected = Already connected
+# Why Connect is unavailable: the selected connection is connecting now.
+hv-reason-connecting = Connecting…
+# Why Disconnect is unavailable: the selected connection is not connected.
+hv-reason-not-connected = Not connected
+# Why the commands that add, change or delete connections are unavailable: the connections file was written by a newer version and is opened read-only.
+hv-reason-store-read-only = The connections file is read-only
+# Why Refresh is unavailable: no connected connection has a catalog to read again.
+hv-reason-connect-to-refresh = Connect to refresh
+# Why Locate is unavailable: the active tab is not a query console or a script.
+hv-reason-no-locatable-tab = Open a console or a script to locate it
+# Why Locate is unavailable: the active console or script has no connection.
+hv-reason-tab-unbound = This tab has no connection
+# Why Expand all is unavailable: no row has loaded contents that are not shown already.
+hv-reason-nothing-loaded = Nothing loaded to expand
+# Why Collapse all is unavailable: no row is open.
+hv-reason-nothing-expanded = Nothing is expanded
+# Why New query console is unavailable on a PostgreSQL database row: a console's session is on the connection's own database, so another database cannot get a console.
+# Variables:
+#   $current (String) - the database the connection's sessions are on, e.g. app.
+#   $database (String) - the database of the selected row, e.g. reports.
+hv-reason-console-other-db = Consoles of this connection work in { $current }, not { $database }
+# Why New query console is unavailable on a PostgreSQL database row while it is not known which database the connection's sessions are on.
+# Variables:
+#   $database (String) - the database of the selected row, e.g. reports.
+hv-reason-console-db-unknown = Connect first to open a console in { $database }
+# A toolbar button's tooltip: the command's name and its keyboard shortcut.
+# Variables:
+#   $name (String) - the command's name, e.g. New query console.
+#   $keys (String) - the shortcut as the platform shows it, e.g. ⇧⌘L.
+hv-tool-tip-keys = { $name } ({ $keys })
+# A disabled toolbar button's tooltip: the command's name and why it is unavailable.
+# Variables:
+#   $name (String) - the command's name, e.g. Disconnect.
+#   $reason (String) - why it is unavailable, e.g. Not connected.
+hv-tool-tip-disabled = { $name }: { $reason }
+# The explorer toolbar's New menu (the +▾ button): a new connection, filled in by hand.
+hv-explorer-new-connection = Connection…
+# The explorer toolbar's New menu: a new connection filled in from a URL copied to the clipboard.
+hv-explorer-new-from-url = Connection from URL…
+# The explorer toolbar's New menu: imports connections from a pg_service.conf file. "pg_service.conf" is a file name and stays as is.
+hv-explorer-new-import = Import pg_service.conf…
+
+## xtb-t2-toolbar
+# The accessible name of the explorer's toolbar row (New, Connect, Disconnect, Query console, Refresh, Locate, Expand all, Collapse all).
+hv-explorer-toolbar-label = Explorer actions
+
+## xtb-t3-submenu
+# A menu row that opens a submenu of things to create (a connection row's and a database, schema, table or view row's menu): Query console, Connection…, Connection from URL….
+hv-menu-new = New
+# A menu row (in the New submenu, and in the connection menu itself): opens a new query console in the row's connection, database and schema.
+hv-menu-query-console = Query console
+# The connection menu's New submenu: a new connection, filled in by hand.
+hv-conn-menu-new-connection = Connection…
+# The connection menu's New submenu: a new connection filled in from a URL copied to the clipboard.
+hv-conn-menu-new-from-url = Connection from URL…
+# The connection menu: reads the connection's catalog again.
+hv-conn-menu-refresh = Refresh
+
+## xtb-t4-marks
+# The tooltip of a connection row's engine mark while the connection is not connected: the engine's name.
+# Variables:
+#   $engine (String) - the engine's product name, e.g. PostgreSQL.
+hv-explorer-engine-tip = { $engine }
+# The tooltip of a connected connection row's engine mark: the engine's name and the server's version.
+# Variables:
+#   $engine (String) - the engine's product name, e.g. PostgreSQL.
+#   $version (String) - the server's version, e.g. 16.4.
+hv-explorer-engine-tip-version = { $engine } { $version }
+
+## xtb-fr1
+# Why Expand all is unavailable: every row whose contents are loaded is open already (nothing new is read).
+hv-reason-all-loaded-open = Everything loaded is open
+
+## xtb-logos
+# The About dialog's heading over the database engines' trademark notices.
+hv-about-trademarks-title = Trademarks
+# The About dialog's trademark notices for the database logos shown in the explorer and the connection dialog. The owners' notices are legal text: keep their names and wording.
+hv-about-trademarks =
+    These logos are trademarks of their respective owners and are used only to identify the database each connection points to.
+    Postgres, PostgreSQL and the Slonik Logo are trademarks or registered trademarks of the PostgreSQL Community Association of Canada, and used with their permission.
+    SQLite is a registered trademark of Hipp, Wyrick & Company, Inc.
+    MySQL is a registered trademark of Oracle and/or its affiliates.
+    MariaDB is a trademark of MariaDB plc.

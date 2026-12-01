@@ -148,6 +148,580 @@ pub fn open_data(profile: ProfileId, key: ObjectKey, window: &mut Window, cx: &m
 //   (PO-Q16). View DDL and Copy DDL appear once Task 25 enables their commands.
 
 pub use t24::*;
+// ## xtb-t1-commands
+pub use xtb::*;
+
+// ## xtb-t1-commands -------------------------------------------------------------------------------
+//
+// The explorer toolbar's commands that are not the connection's (spec):
+// - **Refresh**: the cursor row's subtree while its profile's catalog is open, else every
+//   connected profile whose catalog is open.
+// - **Expand all** (`explorer.expand_all`): opens only rows whose children are loaded and not
+//   empty, and never a profile root whose opening would read anything (a keyring call or a
+//   first catalog read, `live::opens_without_reading`): nothing is read (anti-goal).
+// - **Locate** (`explorer.locate_active`): the active tab's counterpart in the tree. A script
+//   tab is its file row; a console is its connection's database and schema (SQLite: `main`).
+//   The way down opens (a collapsed connected root may run its normal first catalog read,
+//   ruling R-EX-9), a filter that hides the target is cleared (R-EX-3), and the deepest row
+//   reached is selected; the target is selected once it loads, unless the user moved the
+//   cursor first. M6 adds the table data tab's table (`LocateTarget`); DDL tabs are out of
+//   scope (R-EX-4).
+mod xtb {
+    use hacivat_proto::ProfileId;
+    use hacivat_ui::tree::{ChildState, KeySet, TreeKey, TreeModel as _};
+    use hacivat_ui_core::gpui_surface::{App, Global, SharedString, Subscription, Window};
+
+    use crate::commands::reasons;
+    use crate::console::context::{ConsoleContext, context_of_tab};
+    use crate::console::registry::Consoles;
+    use crate::explorer::ExplorerModel;
+    use crate::explorer::adapter;
+    use crate::explorer::live;
+    use crate::shell::TabKind;
+    use crate::shell::workspace::ActiveTab;
+
+    /// How many rows Expand all opens at most.
+    pub const EXPAND_ALL_CAP: usize = 10_000;
+
+    fn tree(
+        cx: &App,
+    ) -> Option<hacivat_ui_core::gpui_surface::Entity<hacivat_ui::tree::TreeView<ExplorerModel>>>
+    {
+        crate::connections::explorer::tree(cx)
+    }
+
+    /// Whether `key`'s children are loaded and not empty.
+    fn loaded(model: &ExplorerModel, key: TreeKey) -> bool {
+        matches!(model.children(key), ChildState::Loaded(ref kids) if !kids.is_empty())
+    }
+
+    /// The rows Expand all opens (the open ones kept): every row reachable through open-able
+    /// rows from the roots whose children are loaded and not empty; a profile root only when
+    /// opening it reads nothing.
+    pub fn expand_all_keys(model: &ExplorerModel, expanded: &KeySet, cx: &App) -> Vec<TreeKey> {
+        let mut out: Vec<TreeKey> = expanded.iter().copied().collect();
+        let mut queue: Vec<TreeKey> = Vec::new();
+        for root in model.roots().iter().copied() {
+            let ok = match model.profile_root(root) {
+                Some(id) => live::opens_without_reading(id, cx),
+                None => true,
+            };
+            if ok && loaded(model, root) {
+                queue.push(root);
+            }
+        }
+        let mut i = 0;
+        while i < queue.len() && queue.len() < EXPAND_ALL_CAP {
+            let key = queue[i];
+            if let ChildState::Loaded(kids) = model.children(key) {
+                for k in kids.iter().copied() {
+                    if loaded(model, k) {
+                        queue.push(k);
+                    }
+                }
+            }
+            i += 1;
+        }
+        for k in queue {
+            if !expanded.contains(&k) {
+                out.push(k);
+            }
+        }
+        out
+    }
+
+    /// `explorer.expand_all`: every loaded row opens; nothing is read.
+    pub fn expand_all(_: &mut Window, cx: &mut App) {
+        let Some(tree) = tree(cx) else {
+            return;
+        };
+        let (model, expanded) = {
+            let t = tree.read(cx);
+            (t.model().clone(), t.expanded().clone())
+        };
+        let keys = expand_all_keys(&model, &expanded, cx);
+        tree.update(cx, |t, cx| t.set_expanded_keys(keys, cx));
+    }
+
+    // ## xtb-fr1 (I2): the enabled check stops at the first row Expand all would open, reads
+    // an object's children only when they were already worked out (it never lists a table's
+    // columns to answer it), walks at most `EXPAND_ALL_CAP` rows, and is remembered per model
+    // generation and expansion, so the button, its tooltip and the ⋯ row share one walk.
+
+    thread_local! {
+        /// The last answer: `(model generation, expansion fingerprint, can expand)`.
+        static EXPAND_MEMO: std::cell::Cell<Option<(u64, u64, bool)>> =
+            const { std::cell::Cell::new(None) };
+        /// Rows the enabled check looked at (tests).
+        static EXPAND_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// How many rows the Expand all checks looked at so far (tests).
+    pub fn expand_check_visits() -> usize {
+        EXPAND_VISITS.with(std::cell::Cell::get)
+    }
+
+    /// A fingerprint of the expanded rows (order-free).
+    fn fingerprint(expanded: &KeySet) -> u64 {
+        expanded.iter().fold(expanded.len() as u64, |acc, k| {
+            acc ^ (k.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((k.0 >> 64) as u64)
+        })
+    }
+
+    /// Whether Expand all would open a row: a shown row that is not open, whose children are
+    /// loaded and not empty (a profile root only when opening it reads nothing). Every row
+    /// Expand all opens is under such a row, or is one.
+    pub fn can_expand_all(cx: &App) -> bool {
+        let Some(tree) = tree(cx) else {
+            return false;
+        };
+        let t = tree.read(cx);
+        let model = t.model();
+        let key = (
+            model.generation(),
+            fingerprint(t.expanded()) ^ tree.entity_id().as_u64().rotate_left(17),
+        );
+        if let Some((g, f, answer)) = EXPAND_MEMO.with(std::cell::Cell::get)
+            && (g, f) == key
+        {
+            return answer;
+        }
+        let mut answer = false;
+        for row in t.flat().rows().iter().take(EXPAND_ALL_CAP) {
+            if row.kind != hacivat_ui::tree::flat::RowKind::Node || t.is_expanded(row.key) {
+                continue;
+            }
+            EXPAND_VISITS.with(|v| v.set(v.get() + 1));
+            let kids = if model.is_object_row(row.key) {
+                model.children_cached(row.key)
+            } else {
+                Some(model.children(row.key))
+            };
+            let openable = matches!(kids, Some(ChildState::Loaded(ref k)) if !k.is_empty())
+                && model
+                    .profile_root(row.key)
+                    .is_none_or(|id| live::opens_without_reading(id, cx));
+            if openable {
+                answer = true;
+                break;
+            }
+        }
+        EXPAND_MEMO.with(|m| m.set(Some((key.0, key.1, answer))));
+        answer
+    }
+
+    /// Why Expand all cannot run (m12): everything loaded is open already, or nothing is
+    /// loaded.
+    pub fn expand_all_reason(cx: &App) -> Option<SharedString> {
+        let open = tree(cx).is_some_and(|t| !t.read(cx).expanded().is_empty());
+        Some(reasons::fixed(
+            if open {
+                "hv-reason-all-loaded-open"
+            } else {
+                "hv-reason-nothing-loaded"
+            },
+            cx,
+        ))
+    }
+
+    /// What Refresh refreshes: the cursor row while its profile's catalog is open (nothing
+    /// while it is closed: "Connect to refresh"); only when the cursor is on no profile's row
+    /// (a header, or no row), the root of every connected profile whose catalog is open
+    /// (## xtb-fr1, I3).
+    pub fn refresh_targets(cx: &App) -> Vec<TreeKey> {
+        let Some(tree) = tree(cx) else {
+            return Vec::new();
+        };
+        let t = tree.read(cx);
+        if let Some(key) = t.cursor().filter(|k| t.flat().index_of(*k).is_some())
+            && let Some(p) = t.model().profile_of(key)
+        {
+            return if live::is_open(p, cx) {
+                vec![key]
+            } else {
+                Vec::new()
+            };
+        }
+        let connected = |id: ProfileId| {
+            cx.try_global::<crate::connections::ConnectionsModel>()
+                .is_some_and(|m| matches!(m.live(id), hacivat_session::LiveState::Connected(_)))
+        };
+        t.model()
+            .roots()
+            .iter()
+            .filter_map(|k| t.model().profile_root(*k))
+            .filter(|id| connected(*id) && live::is_open(*id, cx))
+            .map(adapter::profile_key)
+            .collect()
+    }
+
+    // ---- Locate ---------------------------------------------------------------------------
+
+    /// What Locate looks for (M6 adds the table data tab's table).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum LocateTarget {
+        /// A script tab's file row, and the rows above it (outermost first, the file last).
+        Script {
+            profile: ProfileId,
+            chain: Vec<TreeKey>,
+        },
+        /// A console's connection, database and schema.
+        Context(ConsoleContext),
+    }
+
+    /// The active tab, when it is a bound console or a script tab.
+    enum ActiveKind {
+        None,
+        Unbound,
+        Target(LocateTarget),
+    }
+
+    fn active_kind(cx: &App) -> ActiveKind {
+        let Some(tab) = cx.try_global::<ActiveTab>().and_then(|a| a.0) else {
+            return ActiveKind::None;
+        };
+        if let Some(doc) = crate::scripts::tabs::doc_of_tab(tab, cx) {
+            let Some(spec) = doc.read(cx).spec(cx) else {
+                return ActiveKind::None;
+            };
+            let (Some(profile), Some(database)) = (spec.profile, spec.database) else {
+                return ActiveKind::Unbound;
+            };
+            let Some(engine) = cx
+                .try_global::<crate::connections::ConnectionsModel>()
+                .and_then(|m| m.get(profile))
+                .map(|p| p.engine)
+            else {
+                return ActiveKind::Unbound;
+            };
+            let db = database.as_str();
+            let mut chain = vec![adapter::profile_key(profile)];
+            match hacivat_meta::kind::database_level(engine) {
+                hacivat_meta::kind::DbLevel::Database => {
+                    chain.push(adapter::database_key(profile, db));
+                }
+                hacivat_meta::kind::DbLevel::SchemaIsDatabase => {
+                    chain.push(adapter::namespace_key(
+                        profile,
+                        &hacivat_meta::NsKey::schema([db]),
+                    ));
+                }
+                hacivat_meta::kind::DbLevel::File => {}
+            }
+            chain.extend(crate::scripts::projection::script_chain(
+                profile,
+                db,
+                spec.library,
+                spec.rel.as_str(),
+            ));
+            return ActiveKind::Target(LocateTarget::Script { profile, chain });
+        }
+        let Some(state) = Consoles::by_tab(cx, tab).and_then(|id| Consoles::get(cx, id)) else {
+            return ActiveKind::None;
+        };
+        let kind = TabKind::Console {
+            n: state.n,
+            profile: state.profile,
+        };
+        match context_of_tab(kind, tab, cx) {
+            Some(ctx) => ActiveKind::Target(LocateTarget::Context(ctx)),
+            None => ActiveKind::Unbound,
+        }
+    }
+
+    /// The active tab's counterpart in the explorer (`None`: nothing to locate).
+    pub fn locate_target(cx: &App) -> Option<LocateTarget> {
+        match active_kind(cx) {
+            ActiveKind::Target(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Whether Locate can run: the active tab has a counterpart and the explorer is built.
+    pub fn can_locate_active(cx: &App) -> bool {
+        tree(cx).is_some() && locate_target(cx).is_some()
+    }
+
+    /// Why Locate cannot run.
+    pub fn locate_reason(cx: &App) -> Option<SharedString> {
+        Some(reasons::fixed(
+            match active_kind(cx) {
+                ActiveKind::Unbound => "hv-reason-tab-unbound",
+                _ => "hv-reason-no-locatable-tab",
+            },
+            cx,
+        ))
+    }
+
+    // ## xtb-fr1 (I1, m8, m9): a waiting Locate, and what ends it.
+    //
+    // A Locate that has not reached its target waits for the rows on the way to load and
+    // tries again on each new tree model. It ends (nothing more is opened, selected or
+    // scrolled) when:
+    // - the target is reached, or will not come (its parent is loaded without it and the
+    //   profile's catalog is idle: `WalkState::Never`);
+    // - the user moves the cursor, collapses a row Locate opened (← or a chevron, Collapse
+    //   all), or edits the filter;
+    // - the active tab changes;
+    // - the profile leaves Connected or Connecting (a disconnect, a failed connect);
+    // - it has tried `MAX_TRIES` times.
+    // A retry opens only rows it has not opened before (a collapsed one ended the Locate) and
+    // selects and scrolls only when it reached a deeper row.
+
+    /// How many retries a Locate makes at most.
+    const MAX_TRIES: u32 = 64;
+
+    /// A Locate waiting for its target to load.
+    struct Pending {
+        target: LocateTarget,
+        profile: ProfileId,
+        /// The row Locate selected last: a cursor elsewhere means the user moved it.
+        selected: Option<TreeKey>,
+        /// How deep the selected row is in the walk (a retry scrolls only deeper).
+        depth: usize,
+        /// The rows Locate opened: one collapsed means the user closed the way.
+        opened: Vec<TreeKey>,
+        /// The model generation of the last attempt (a retry waits for a newer one).
+        generation: u64,
+        tab: Option<hacivat_ui::panes::TabId>,
+        /// The profile was connected or connecting when the Locate started.
+        live: bool,
+        tries: u32,
+        _watch: Vec<Subscription>,
+    }
+
+    #[derive(Default)]
+    struct Locating(Option<Pending>);
+
+    impl Global for Locating {}
+
+    /// Whether a Locate waits for its target (tests).
+    pub fn locate_pending(cx: &App) -> bool {
+        cx.try_global::<Locating>().is_some_and(|l| l.0.is_some())
+    }
+
+    /// Ends a waiting Locate (a filter edit, and the cases below).
+    pub fn cancel_locate(cx: &mut App) {
+        if locate_pending(cx) {
+            let pending = cx.default_global::<Locating>().0.take();
+            // Dropped once this update is done: an observer may be running.
+            cx.defer(move |_| drop(pending));
+        }
+    }
+
+    /// Whether the target is hidden by the filter, or a filter job may still hide it (m9).
+    fn hidden_by_filter(target: &LocateTarget, cx: &App) -> bool {
+        if crate::connections::explorer::filter_pending(cx) {
+            return true;
+        }
+        let Some(tree) = tree(cx) else {
+            return false;
+        };
+        let t = tree.read(cx);
+        let Some(filter) = t.model().filter() else {
+            return false;
+        };
+        let (profile, last) = match target {
+            LocateTarget::Script { profile, chain } => (*profile, chain.last().copied()),
+            LocateTarget::Context(ctx) => (ctx.profile, live::context_target_key(ctx, cx)),
+        };
+        !filter.keep.contains(&adapter::profile_key(profile))
+            || last.is_some_and(|k| !filter.keep.contains(&k))
+    }
+
+    fn target_profile(target: &LocateTarget) -> ProfileId {
+        match target {
+            LocateTarget::Script { profile, .. } => *profile,
+            LocateTarget::Context(ctx) => ctx.profile,
+        }
+    }
+
+    /// The walk toward `target` over the tree as it is now.
+    fn walk(target: &LocateTarget, cx: &App) -> Option<live::Walk> {
+        match target {
+            LocateTarget::Context(ctx) => live::context_walk(ctx, cx),
+            LocateTarget::Script { profile, chain } => {
+                let tree = tree(cx)?;
+                let t = tree.read(cx);
+                let model = t.model();
+                let root = *chain.first()?;
+                model.info(root)?;
+                let blocked =
+                    !live::is_live(*profile, cx) && !live::opens_without_reading(*profile, cx);
+                // The chain's rows that are shown, down from the root, as far as they go.
+                let mut reached: Vec<TreeKey> = vec![root];
+                if !blocked {
+                    for k in &chain[1..] {
+                        let parent = *reached.last().expect("the root");
+                        // A key not under the deepest row reached is skipped: the library's
+                        // own node (a Scripts node with one library shows none), or a row not
+                        // loaded yet (the next ones are not under it either).
+                        if matches!(model.children(parent), ChildState::Loaded(ref kids) if kids.contains(k))
+                        {
+                            reached.push(*k);
+                        }
+                    }
+                }
+                let at = *reached.last().expect("the root");
+                let contributed_unloaded =
+                    matches!(model.info(at), Some(adapter::NodeInfo::Contributed { .. }))
+                        && matches!(
+                            model.children(at),
+                            ChildState::NotLoaded | ChildState::Loading { .. }
+                        );
+                let state = if !blocked && at == *chain.last().expect("a file") {
+                    live::WalkState::Done
+                } else if !blocked && contributed_unloaded {
+                    // A Scripts node or folder lists its children when opened (no server).
+                    live::WalkState::Waiting
+                } else {
+                    live::walk_state_at(model, *profile, at, cx)
+                };
+                Some(live::Walk {
+                    chain: reached,
+                    state,
+                })
+            }
+        }
+    }
+
+    /// One step of a Locate: opens the rows of the walk it has not opened before, and selects
+    /// (and scrolls to) the deepest row when it is deeper than `depth`. Answers the walk, the
+    /// rows it opened and the row selected.
+    fn attempt(
+        target: &LocateTarget,
+        depth: usize,
+        opened_before: &[TreeKey],
+        cx: &mut App,
+    ) -> Option<(live::Walk, Vec<TreeKey>, Option<TreeKey>)> {
+        let tree = tree(cx)?;
+        let walk = walk(target, cx)?;
+        let open: Vec<TreeKey> = walk
+            .to_open()
+            .iter()
+            .copied()
+            .filter(|k| !opened_before.contains(k))
+            .collect();
+        let deepest = *walk.chain.last()?;
+        let deeper = walk.chain.len() > depth;
+        let mut opened: Vec<TreeKey> = opened_before.to_vec();
+        tree.update(cx, |t, cx| {
+            let fresh: Vec<TreeKey> = open
+                .iter()
+                .copied()
+                .filter(|k| !t.is_expanded(*k))
+                .collect();
+            if !fresh.is_empty() {
+                let mut all: Vec<TreeKey> = t.expanded().iter().copied().collect();
+                all.extend(fresh.iter().copied());
+                t.set_expanded_keys(all, cx);
+            }
+            if deeper {
+                t.select(deepest, cx);
+                t.scroll_to(deepest, cx);
+            }
+        });
+        for k in walk.to_open() {
+            if !opened.contains(k) {
+                opened.push(*k);
+            }
+        }
+        let selected = tree.read(cx).cursor();
+        Some((walk, opened, selected))
+    }
+
+    /// Whether the waiting Locate must end now (the causes above).
+    fn must_end(p: &Pending, cx: &App) -> bool {
+        let Some(tree) = tree(cx) else {
+            return true;
+        };
+        let t = tree.read(cx);
+        t.cursor() != p.selected
+            || p.opened.iter().any(|k| !t.is_expanded(*k))
+            || cx.try_global::<ActiveTab>().and_then(|a| a.0) != p.tab
+            || (p.live && !live::is_live(p.profile, cx))
+            || p.tries >= MAX_TRIES
+    }
+
+    /// Checks the waiting Locate after a change: ends it, or tries again on a new model.
+    fn on_change(cx: &mut App) {
+        let Some(p) = cx.try_global::<Locating>().and_then(|l| l.0.as_ref()) else {
+            return;
+        };
+        if must_end(p, cx) {
+            cancel_locate(cx);
+            return;
+        }
+        let Some(generation) = tree(cx).map(|t| t.read(cx).model().generation()) else {
+            return;
+        };
+        if generation == p.generation {
+            return;
+        }
+        cx.defer(|cx| {
+            let Some(p) = cx.try_global::<Locating>().and_then(|l| l.0.as_ref()) else {
+                return;
+            };
+            let (target, depth, opened) = (p.target.clone(), p.depth, p.opened.clone());
+            let Some((walk, opened, selected)) = attempt(&target, depth, &opened, cx) else {
+                cancel_locate(cx);
+                return;
+            };
+            let generation = tree(cx).map_or(0, |t| t.read(cx).model().generation());
+            if walk.state != live::WalkState::Waiting {
+                cancel_locate(cx);
+                return;
+            }
+            if let Some(p) = cx.default_global::<Locating>().0.as_mut() {
+                p.depth = p.depth.max(walk.chain.len());
+                p.selected = selected;
+                p.opened = opened;
+                p.generation = generation;
+                p.tries += 1;
+            }
+        });
+    }
+
+    /// `explorer.locate_active`: selects the active tab's counterpart in the explorer.
+    pub fn locate_active(window: &mut Window, cx: &mut App) {
+        let Some(target) = locate_target(cx) else {
+            return;
+        };
+        cancel_locate(cx);
+        if hidden_by_filter(&target, cx) {
+            crate::connections::explorer::clear_filter_for(window, cx);
+        }
+        let Some((walk, opened, selected)) = attempt(&target, 0, &[], cx) else {
+            return;
+        };
+        if walk.state != live::WalkState::Waiting {
+            return;
+        }
+        let Some(tree) = tree(cx) else {
+            return;
+        };
+        let profile = target_profile(&target);
+        let generation = tree.read(cx).model().generation();
+        let watch = vec![
+            cx.observe(&tree, |_, cx| on_change(cx)),
+            cx.observe_global::<ActiveTab>(on_change),
+            cx.observe_global::<crate::connections::ConnectionsModel>(on_change),
+        ];
+        cx.default_global::<Locating>().0 = Some(Pending {
+            target,
+            profile,
+            selected,
+            depth: walk.chain.len(),
+            opened,
+            generation,
+            tab: cx.try_global::<ActiveTab>().and_then(|a| a.0),
+            live: live::is_live(profile, cx),
+            tries: 0,
+            _watch: watch,
+        });
+    }
+}
+// ## xtb-t1-commands
 
 mod t24 {
     use std::collections::HashSet;
@@ -158,7 +732,6 @@ mod t24 {
     use hacivat_meta::name::quote::{QuoteCtx, quote_qualified};
     use hacivat_meta::{NsKey, ObjectKey, ObjectKind};
     use hacivat_proto::{DbmsKind, ProfileId};
-    use hacivat_ui::actions::ActionRegistry;
     use hacivat_ui::menu::MenuItemSpec;
     use hacivat_ui::text::TextFn;
     use hacivat_ui::toast::{Toast, ToastKind, ToastQueue};
@@ -174,7 +747,6 @@ mod t24 {
     use crate::explorer::level_pill::{self, namespace_object_key};
     use crate::explorer::{live, userdata};
     use crate::l10n_global::{L10nGlobal, text_fn_id};
-    use crate::shell::keymap_state::shortcut_label;
 
     /// The kinds Open data (and a double click) opens.
     pub fn opens_data(kind: ObjectKind) -> bool {
@@ -340,21 +912,18 @@ mod t24 {
     }
 
     /// `explorer.refresh` (F5): the cursor row's refresh (`Trigger::User`).
+    // ## xtb-t1-commands (named exception): else every connected profile's (the toolbar's
+    // Refresh, spec).
     pub fn refresh_command(_: &mut Window, cx: &mut App) {
-        if let Some((key, _)) = cursor(cx) {
+        for key in super::xtb::refresh_targets(cx) {
             live::refresh_key(key, cx);
         }
     }
 
-    /// Whether Refresh can run: the cursor row's profile has an open catalog.
+    /// Whether Refresh can run: the cursor row's profile has an open catalog, or a connected
+    /// profile has one.
     pub fn can_refresh(cx: &App) -> bool {
-        let Some(tree) = crate::connections::explorer::tree(cx) else {
-            return false;
-        };
-        let t = tree.read(cx);
-        t.cursor()
-            .and_then(|k| t.model().profile_of(k))
-            .is_some_and(|p| live::is_open(p, cx))
+        !super::xtb::refresh_targets(cx).is_empty()
     }
 
     /// `explorer.collapse_all` (⌘←): every row collapses.
@@ -597,18 +1166,10 @@ mod t24 {
 
     // ---- the menus ----------------------------------------------------------------------------
 
+    // ## xtb-t3-submenu: every row is its command's (`reasons::command_item`: disabled with
+    // its reason as the hint, its shortcut in the keys column).
     fn item(label: &'static str, action: &'static str, cx: &App) -> MenuItemSpec {
-        let enabled = cx
-            .try_global::<ActionRegistry>()
-            .and_then(|r| r.get(action))
-            .is_some_and(|d| (d.enabled)(cx));
-        let mut spec = MenuItemSpec::new(text_fn_id(label), action).disabled(!enabled);
-        if shortcut_label(cx, action).is_some() {
-            let keys: TextFn =
-                Rc::new(move |cx: &App| shortcut_label(cx, action).unwrap_or_default().into());
-            spec = spec.keys(keys);
-        }
-        spec
+        crate::commands::reasons::command_item(text_fn_id(label), action, cx)
     }
 
     /// An item only while its command can run (later-task items stay hidden, PO-Q16).
@@ -639,6 +1200,25 @@ mod t24 {
         let info = tree.read(cx).model().info(key)?;
         let sep = MenuItemSpec::separator;
         let mut out: Vec<MenuItemSpec> = Vec::new();
+        // ## xtb-t3-submenu: a database, schema, table or view row leads with New ▸ Query
+        // console (in that row's database and schema), then the menu it had.
+        let leads_new = match &info {
+            NodeInfo::Database { .. } | NodeInfo::Schema { .. } => true,
+            NodeInfo::Object { key: object, .. } => opens_data(object.kind),
+            _ => false,
+        };
+        if leads_new {
+            out.push(MenuItemSpec::submenu(
+                text_fn_id("hv-menu-new"),
+                vec![item(
+                    "hv-menu-query-console",
+                    "console.new_for_selection",
+                    cx,
+                )],
+            ));
+            out.push(sep());
+        }
+        let base = out.len();
         match &info {
             NodeInfo::Database { .. } | NodeInfo::Schema { .. } => {
                 out.push(item("hv-explorer-menu-refresh", "explorer.refresh", cx));
@@ -718,7 +1298,7 @@ mod t24 {
                     "explorer.view_ddl",
                     cx,
                 ));
-                if !out.is_empty() {
+                if out.len() > base {
                     out.push(sep());
                 }
                 out.push(item(

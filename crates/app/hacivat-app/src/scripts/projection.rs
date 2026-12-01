@@ -354,6 +354,35 @@ const K_FOLDER: u8 = b'D';
 const K_FILE: u8 = b'F';
 const K_PROBLEMS: u8 = b'P';
 
+// ## xtb-t1-commands
+/// The keys from the Scripts node under `database` of `profile` down to file `rel` of
+/// `library`, outermost first (Locate): the Scripts node, the library's node (shown only when
+/// the Scripts node holds more than one library), each folder, then the file.
+pub(crate) fn script_chain(
+    profile: ProfileId,
+    database: &str,
+    library: LibraryId,
+    rel: &str,
+) -> Vec<TreeKey> {
+    let mut out = vec![
+        scripts_key(profile, database, None, K_SCRIPTS, ""),
+        scripts_key(profile, database, Some(library), K_LIBRARY, ""),
+    ];
+    let parts: Vec<&str> = rel.split('/').collect();
+    for i in 1..parts.len() {
+        let folder = parts[..i].join("/");
+        out.push(scripts_key(
+            profile,
+            database,
+            Some(library),
+            K_FOLDER,
+            &folder,
+        ));
+    }
+    out.push(scripts_key(profile, database, Some(library), K_FILE, rel));
+    out
+}
+
 fn entry_key(profile: ProfileId, database: &str, library: LibraryId, e: &ScriptEntry) -> TreeKey {
     let kind = if e.kind == EntryKind::Folder {
         K_FOLDER

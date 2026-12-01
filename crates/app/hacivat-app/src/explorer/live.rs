@@ -1793,7 +1793,7 @@ pub fn on_expand(key: TreeKey, cx: &mut App) {
 // ---- refresh ------------------------------------------------------------------------------
 
 /// The namespace `key` of `profile` lives in.
-fn ns_of_object(profile: ProfileId, key: &ObjectKey, cx: &App) -> Option<NsKey> {
+pub(crate) fn ns_of_object(profile: ProfileId, key: &ObjectKey, cx: &App) -> Option<NsKey> {
     let snap = adapter::catalog_of(profile, cx)?;
     snap.find(key).map(|h| h.ns.key().clone())
 }
@@ -2140,6 +2140,250 @@ pub fn reveal(
         RevealOutcome::Pending
     }
 }
+
+// ## xtb-t1-commands
+
+/// Whether opening `id`'s root row reads nothing: no keyring call (an encrypted cache not
+/// opened yet, PO-Q19) and no first catalog read (a connected profile whose engine was not
+/// told yet, D-1). Expand all opens only such roots.
+pub fn opens_without_reading(id: ProfileId, cx: &App) -> bool {
+    let locked = cx
+        .try_global::<CatalogHost>()
+        .is_some_and(|h| h.locked.contains(&id));
+    !locked && (!is_connected(id, cx) || engine_connected(id, cx))
+}
+
+/// The tree keys from `ctx`'s profile root down to the row of its context, outermost first:
+/// the database row (PostgreSQL), then the schema row (PostgreSQL's schema, MySQL's and
+/// MariaDB's database, SQLite's `main`). The last key is the target.
+fn context_steps(ctx: &crate::console::context::ConsoleContext, cx: &App) -> Vec<NodeStep> {
+    let Some(p) = profile(ctx.profile, cx) else {
+        return Vec::new();
+    };
+    match hacivat_meta::kind::database_level(p.engine) {
+        hacivat_meta::kind::DbLevel::Database => {
+            let Some(db) = ctx.database.clone() else {
+                return Vec::new();
+            };
+            let mut steps = vec![NodeStep::Database(Name::from(db.as_str()))];
+            if let Some(schema) = &ctx.schema {
+                steps.push(NodeStep::Schema(NsKey::schema([
+                    db.as_str(),
+                    schema.as_str(),
+                ])));
+            }
+            steps
+        }
+        hacivat_meta::kind::DbLevel::SchemaIsDatabase => match &ctx.database {
+            Some(db) => vec![NodeStep::Schema(NsKey::schema([db.as_str()]))],
+            None => Vec::new(),
+        },
+        hacivat_meta::kind::DbLevel::File => vec![NodeStep::Schema(NsKey::schema(["main"]))],
+    }
+}
+
+/// The tree key of `ctx`'s row (its last step; the profile's root when it has none).
+pub fn context_target_key(
+    ctx: &crate::console::context::ConsoleContext,
+    cx: &App,
+) -> Option<TreeKey> {
+    Some(match context_steps(ctx, cx).last() {
+        Some(NodeStep::Database(n)) => adapter::database_key(ctx.profile, n),
+        Some(NodeStep::Schema(ns)) => adapter::namespace_key(ctx.profile, ns),
+        None => adapter::profile_key(ctx.profile),
+    })
+}
+
+/// One row on the way down to a console's context.
+enum NodeStep {
+    Database(Name),
+    Schema(NsKey),
+}
+
+impl NodeStep {
+    /// Whether row `k` is this step.
+    fn is(&self, model: &super::ExplorerModel, k: TreeKey) -> bool {
+        match (self, model.info(k)) {
+            (NodeStep::Database(n), Some(NodeInfo::Database { name, .. })) => &name == n,
+            (NodeStep::Schema(ns), Some(NodeInfo::Schema { ns: s, .. })) => &s == ns,
+            _ => false,
+        }
+    }
+
+    /// Whether row `k` holds this step below it (a system schema under Built-in).
+    fn under(&self, model: &super::ExplorerModel, k: TreeKey) -> bool {
+        match (self, model.info(k)) {
+            (NodeStep::Schema(ns), Some(NodeInfo::BuiltIn { .. })) => match model.children(k) {
+                ChildState::Loaded(kids) => kids.iter().any(
+                    |c| matches!(model.info(*c), Some(NodeInfo::Schema { ns: s, .. }) if &s == ns),
+                ),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Reveals the row of console context `ctx` (Locate, ruling R-EX-9): walks down from the
+/// profile's root through the rows that lead there, expanding each (a collapsed connected root
+/// may then run its normal first catalog read), and selects the deepest row it reached. The
+/// target selected answers [`RevealOutcome::Revealed`]; a row on the way still loading answers
+/// [`RevealOutcome::Pending`] (the caller tries again when the tree changes).
+pub fn reveal_context(
+    ctx: &crate::console::context::ConsoleContext,
+    cx: &mut App,
+) -> RevealOutcome {
+    let Some(tree) = tree_of(cx) else {
+        return RevealOutcome::Unavailable;
+    };
+    let Some(walk) = context_walk(ctx, cx) else {
+        return RevealOutcome::Unavailable;
+    };
+    let deepest = *walk.chain.last().expect("the walk starts at the root");
+    let open = walk.to_open().to_vec();
+    tree.update(cx, |t, cx| {
+        let mut all: Vec<TreeKey> = t.expanded().iter().copied().collect();
+        for k in open {
+            if !all.contains(&k) {
+                all.push(k);
+            }
+        }
+        t.set_expanded_keys(all, cx);
+        t.select(deepest, cx);
+        t.scroll_to(deepest, cx);
+    });
+    match walk.state {
+        WalkState::Done => RevealOutcome::Revealed,
+        WalkState::Waiting => RevealOutcome::Pending,
+        WalkState::Never => RevealOutcome::Missing,
+    }
+}
+
+// ## xtb-fr1 (I1, m8)
+
+/// Where a walk down to a Locate target stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkState {
+    /// The target's row is reached.
+    Done,
+    /// A row on the way is loading (or will load once opened): try again when it does.
+    Waiting,
+    /// The target will not come: its parent is loaded without it and the profile's catalog
+    /// is idle, or the profile cannot be opened without a read (an encrypted cache of a
+    /// disconnected profile: no keyring prompt, ruling R-EX-9).
+    Never,
+}
+
+/// A walk from a profile's root toward a Locate target: the rows reached (the root first,
+/// the deepest last) and what the walk is waiting for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walk {
+    pub chain: Vec<TreeKey>,
+    pub state: WalkState,
+}
+
+impl Walk {
+    /// The rows to open: the way down, without the target, and without the deepest row when
+    /// nothing will load below it (or the root of a profile that must not be opened).
+    pub fn to_open(&self) -> &[TreeKey] {
+        match self.state {
+            WalkState::Waiting => &self.chain,
+            WalkState::Done | WalkState::Never => &self.chain[..self.chain.len() - 1],
+        }
+    }
+}
+
+/// Whether `id`'s catalog is still at work (a connect, the first read, a pass in progress).
+pub fn catalog_busy(id: ProfileId, cx: &App) -> bool {
+    let connecting = cx.try_global::<ConnectionsModel>().is_some_and(|m| {
+        matches!(
+            m.manager().state(id),
+            LiveState::Connecting(_) | LiveState::Reconnecting { .. }
+        )
+    });
+    connecting
+        || !settled(id, cx)
+        || (is_connected(id, cx) && !engine_connected(id, cx))
+        || row(id, cx).is_some_and(|r| !r.progress.tasks.is_empty())
+}
+
+/// Whether `id` is connected or on its way there.
+pub fn is_live(id: ProfileId, cx: &App) -> bool {
+    cx.try_global::<ConnectionsModel>().is_some_and(|m| {
+        matches!(
+            m.manager().state(id),
+            LiveState::Connected(_) | LiveState::Connecting(_) | LiveState::Reconnecting { .. }
+        )
+    })
+}
+
+/// What the walk is waiting for at `at` (the deepest row reached, the target not under it).
+pub fn walk_state_at(
+    model: &super::ExplorerModel,
+    profile: ProfileId,
+    at: TreeKey,
+    cx: &App,
+) -> WalkState {
+    let root = adapter::profile_key(profile);
+    // A disconnected profile whose root would ask the keyring (or read) stops at its root.
+    if at == root && !is_live(profile, cx) && !opens_without_reading(profile, cx) {
+        return WalkState::Never;
+    }
+    match model.children(at) {
+        ChildState::NotLoaded | ChildState::Loading { .. } if is_live(profile, cx) => {
+            WalkState::Waiting
+        }
+        _ if catalog_busy(profile, cx) && is_live(profile, cx) => WalkState::Waiting,
+        _ => WalkState::Never,
+    }
+}
+
+/// The walk toward console context `ctx` over the tree as it is now (`None` without a tree or
+/// the profile's root).
+pub fn context_walk(ctx: &crate::console::context::ConsoleContext, cx: &App) -> Option<Walk> {
+    let tree = tree_of(cx)?;
+    let root = adapter::profile_key(ctx.profile);
+    let model = tree.read(cx).model().clone();
+    model.info(root)?;
+    let steps = context_steps(ctx, cx);
+    let mut chain: Vec<TreeKey> = vec![root];
+    let mut at = root;
+    let mut reached = 0usize;
+    // m8: a profile that must not be opened is never walked into.
+    let blocked = !is_live(ctx.profile, cx) && !opens_without_reading(ctx.profile, cx);
+    'walk: while reached < steps.len() && !blocked {
+        let step = &steps[reached];
+        let ChildState::Loaded(kids) = model.children(at) else {
+            break;
+        };
+        if let Some(k) = kids.iter().copied().find(|k| step.is(&model, *k)) {
+            chain.push(k);
+            at = k;
+            reached += 1;
+            continue;
+        }
+        for k in kids.iter().copied() {
+            if step.under(&model, k)
+                && let ChildState::Loaded(inner) = model.children(k)
+                && let Some(t) = inner.iter().copied().find(|t| step.is(&model, *t))
+            {
+                chain.push(k);
+                chain.push(t);
+                at = t;
+                reached += 1;
+                continue 'walk;
+            }
+        }
+        break;
+    }
+    let state = if reached == steps.len() && !blocked {
+        WalkState::Done
+    } else {
+        walk_state_at(&model, ctx.profile, at, cx)
+    };
+    Some(Walk { chain, state })
+}
+// ## xtb-t1-commands
 
 /// Whether row `k` is on the way down to `key` (in namespace `ns`).
 fn leads_to(model: &super::ExplorerModel, k: TreeKey, ns: &NsKey, key: &ObjectKey) -> bool {

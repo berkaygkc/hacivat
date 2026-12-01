@@ -108,6 +108,13 @@ pub struct ToolbarItem {
     // ## m4-t33b-carries (named exception; T25 carry: the overflow's check marks)
     /// An on/off item (a checkbox): its ⋯ menu row shows the check when it is on.
     pub checked: Option<bool>,
+    // ## xtb-t2-toolbar
+    /// Why the item's command cannot run: its ⋯ row is greyed while the command is disabled
+    /// and shows this as its hint (ruling R-EX-5).
+    pub reason: Option<TextFn>,
+    // ## xtb-t5-shots
+    /// A decoration (a separator): it leaves the row like any item, but is never a ⋯ row.
+    pub decor: bool,
 }
 
 // ## m3a-f2-visual (named exception): the toolbar's wrapping stage.
@@ -143,7 +150,23 @@ impl ToolbarItem {
             narrow_text: None,
             narrow_sized: None,
             checked: None,
+            reason: None,
+            decor: false,
         }
+    }
+
+    // ## xtb-t2-toolbar
+    /// The hint of the item's ⋯ row while its command is disabled.
+    pub fn reason(mut self, reason: Option<TextFn>) -> Self {
+        self.reason = reason;
+        self
+    }
+
+    // ## xtb-t5-shots
+    /// A decoration (a separator): never a ⋯ row.
+    pub fn decor(mut self) -> Self {
+        self.decor = true;
+        self
     }
 
     /// An item that never collapses.
@@ -371,6 +394,9 @@ pub struct ToolbarProbe {
     // ## m3c-t41-chrome
     /// The bar took the narrow stage (R-M3-75).
     pub narrow: bool,
+    // ## xtb-t2-toolbar
+    /// What each bar decided last, by the bar's ID (a window draws several bars).
+    pub by_bar: std::collections::BTreeMap<String, Staged>,
 }
 
 impl Global for ToolbarProbe {}
@@ -383,6 +409,9 @@ struct MenuEntry {
     on_choose: Option<ChooseFn>,
     // ## m4-t33b-carries
     checked: Option<bool>,
+    // ## xtb-t2-toolbar: the row's command is disabled now; its reason is the row's hint.
+    disabled: bool,
+    reason: Option<TextFn>,
 }
 
 /// The overflow button's state, kept with the toolbar across frames.
@@ -406,8 +435,14 @@ impl ToolbarState {
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                let row = MenuItemSpec::new(e.label.clone(), i.to_string())
-                    .disabled(e.action.is_none() && e.on_choose.is_none());
+                let mut row = MenuItemSpec::new(e.label.clone(), i.to_string())
+                    .disabled(e.disabled || (e.action.is_none() && e.on_choose.is_none()));
+                // ## xtb-t2-toolbar: a disabled command's row says why (R-EX-5).
+                if e.disabled
+                    && let Some(reason) = &e.reason
+                {
+                    row = row.hint(reason.clone());
+                }
                 // ## m4-t33b-carries: an on/off item keeps its check in the menu.
                 match e.checked {
                     Some(on) => row.toggle(on),
@@ -489,6 +524,9 @@ pub struct Toolbar {
     height: Option<f32>,
     // ## m3a-f2-visual (named exception)
     wrap_row: bool,
+    // ## xtb-t2-toolbar
+    gap: Option<f32>,
+    bare: bool,
 }
 
 impl Toolbar {
@@ -499,7 +537,23 @@ impl Toolbar {
             trailing: Vec::new(),
             height: None,
             wrap_row: false,
+            gap: None,
+            bare: false,
         }
+    }
+
+    // ## xtb-t2-toolbar
+    /// The space between items in px (the default is `spacing.md`).
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
+    /// No fill of its own and `spacing.md` on both sides: the bar sits on the surface under
+    /// it (the explorer's toolbar on `side`).
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     // ## m3a-f2-visual (named exception)
@@ -578,10 +632,15 @@ impl Toolbar {
         };
         let inner = div().flex_1().min_w(px(0.0));
         let inner = if wraps { inner } else { inner.h_full() };
+        // ## xtb-t2-toolbar: a bare bar has no fill and the same padding on both sides.
+        let bar = if self.bare {
+            bar.px(px(t.spacing.md))
+        } else {
+            bar.pl(px(t.spacing.xl))
+                .pr(px(t.spacing.lg))
+                .bg(c.raised.to_hsla())
+        };
         bar.flex_none()
-            .pl(px(t.spacing.xl))
-            .pr(px(t.spacing.lg))
-            .bg(c.raised.to_hsla())
             .text_color(ink)
             .child(inner.child(Row {
                 toolbar: Some(self),
@@ -917,13 +976,21 @@ impl Measure {
             items,
             wrap,
             wrap_row: toolbar.wrap_row,
-            gap: sp.md,
+            gap: toolbar.gap.unwrap_or(sp.md),
             bar: toolbar.height.unwrap_or(sp.result_toolbar_height),
             heights,
             narrow,
             choosable: all.iter().map(|i| i.choosable()).collect(),
-            narrow_left: (sp.xl - sp.md).max(0.0),
-            narrow_right: (sp.lg - sp.md).max(0.0),
+            narrow_left: if toolbar.bare {
+                0.0
+            } else {
+                (sp.xl - sp.md).max(0.0)
+            },
+            narrow_right: if toolbar.bare {
+                0.0
+            } else {
+                (sp.lg - sp.md).max(0.0)
+            },
             narrow_gap: sp.sm,
             narrow_line_gap: sp.xs,
             narrow_pad: sp.xs,
@@ -1241,7 +1308,7 @@ impl Element for Row {
     ) -> Option<RowPrepaint> {
         let toolbar = self.toolbar.take()?;
         let theme = *Theme::get(cx);
-        let gap = theme.tokens.spacing.md;
+        let gap = toolbar.gap.unwrap_or(theme.tokens.spacing.md);
         let id = toolbar.id.clone();
         let lead = toolbar.items.len();
         let all: Vec<&ToolbarItem> = toolbar
@@ -1270,11 +1337,20 @@ impl Element for Row {
         let entries: Vec<MenuEntry> = staged
             .menu
             .iter()
+            // ## xtb-t5-shots: a decoration (a separator) is never a row.
+            .filter(|&&i| !all[i].decor)
             .map(|&i| MenuEntry {
                 label: all[i].overflow_label.clone(),
                 action: all[i].action.clone(),
                 on_choose: all[i].on_choose.clone(),
                 checked: all[i].checked,
+                // ## xtb-t2-toolbar: the same enabled state as the button and the palette.
+                disabled: all[i].action.as_ref().is_some_and(|a| {
+                    cx.try_global::<ActionRegistry>()
+                        .and_then(|r| r.get(&a.id))
+                        .is_some_and(|d| !(d.enabled)(cx))
+                }),
+                reason: all[i].reason.clone(),
             })
             .collect();
         // ## m3a-f2-visual (named exception, review M7): no ⋯ menu without a row that can be
@@ -1299,6 +1375,8 @@ impl Element for Row {
             probe.available = width;
             // ## m3c-t41-chrome
             probe.narrow = matches!(plan, Plan::Narrow(_));
+            // ## xtb-t2-toolbar
+            probe.by_bar.insert(id.to_string(), staged.clone());
         }
         // ## m3c-t41-chrome (R-M3-75): the narrow stage. The lines sit on the narrow anatomy:
         // the row reaches into the bar's own padding so 8 px (`spacing.md`) are left on each

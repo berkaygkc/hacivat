@@ -3154,3 +3154,29 @@ fn a_stale_save_problem_keeps_its_height(cx: &mut TestAppContext) {
         "the same words, dimmed"
     );
 }
+
+// ## xtb-t4-marks: the engine selector draws each engine's own mark before its name (data).
+#[gpui::test]
+fn engine_selector_draws_each_engine_mark_with_its_name(cx: &mut TestAppContext) {
+    use hacivat_ui::icon::{IconName, icon_record, icon_take};
+    let vcx = open_new(cx, "en");
+    enable_registry(vcx);
+    icon_record();
+    redraw_full(vcx);
+    let drawn: Vec<IconName> = icon_take().into_iter().map(|d| d.name).collect();
+    for m in [
+        IconName::EnginePostgres,
+        IconName::EngineMySql,
+        IconName::EngineMariaDb,
+        IconName::EngineSqlite,
+    ] {
+        assert!(drawn.contains(&m), "{m:?} in {drawn:?}");
+    }
+    let frame = registry_frame(vcx);
+    assert!(
+        frame
+            .iter()
+            .any(|r| &*r.text == "PostgreSQL" && r.source == TextSource::Data),
+        "the engine's name is data"
+    );
+}
