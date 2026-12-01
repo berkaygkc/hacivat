@@ -1965,7 +1965,7 @@ PO queue item 20, approved 2026-12-01. The M4b T6 review (n5) found three M3 gap
   - A function that runs SQL without one of the words above: `query_to_xml('…')`, `dblink_exec('…')`. These are caught only if the conninfo rules catch them.
   - Inside a connection string, `password=\u{a0}x`: masked, and the M5 readings of the string's code record `x`, but the save warning stays quiet (the value is read as prose).
   - Glued token and key names (`apikey`, `authtoken`) stay m3's residual.
-  - The depth stays 3: a `DO` body is one level. Since fix round 1 a body past it fails closed (masked whole), but no value in it is read, so a server echo of it stays in the error text.
+  - The depth stays 3: a `DO` body is one level. Since fix round 1 a string body that would be read past it fails closed (masked whole), and since fix round 2 so does a comment body at the limit, in the M5 readings; no value in either is read, so a server echo of it stays in the error text.
   - M3's other limits are unchanged.
 - **Named exceptions.**
   - `redact/m3_base.rs` is untouched.
@@ -2004,3 +2004,40 @@ The review found no Critical and no M3 regression, and its 60,000-case fuzz uphe
   - Hidden but echoed: the bare secret stays in an error message when the recorded value is longer than the echo (`E'…\'x'`, a URI user part with `:` or `%`), or when the body was masked whole at the depth limit.
   - The reviewer's parser-only gaps stay listed. `PRAGMA "key"` and `` SET @`pw` `` were trivial and are fixed.
 - **Slot.** All `ext-*` slots were taken, so the core work built in the internal fallback `slot-core-1` (a core task; 14–16 GiB free). The gpui builds (workspace clippy, the app tests) waited for `ext-1`, because the internal disk was below the 25 GiB gpui floor.
+
+
+### Fix round 2 (re-review: I-A, I-B and the minors)
+
+Rulings: the `named_pairs`/`key_values` skip from fix round 1 is signed off. The re-review ran 700,000 fuzz cases, and the redacted text was identical to M3 on every one.
+
+- **I-A, wide column lists.** The `INSERT` column bitset now grows with the list. It used to be capped at 64 columns, and a secret column past the cap failed open. Tested with 70 and 200 columns, secret positions 0, 64, 69, 130 and 199, and the `SELECT` form.
+- **I-B, the URI user back-scan.** In `pair_names_a_value` the user part is read back no further than `URI_USER_CAP` (256) bytes. It also stops at `/`, `@`, `"`, `,`, `{`, `=`, `;`, `'` and white space. Minified JSON (`"api_token":"x","api_token":…`) had made it quadratic.
+  - `tick` now also counts that back-scan, the name read before it, `json_pairs` and `uri_password`.
+  - The linearity test has 7 more shapes: minified JSON with and without commas, a header chain, an `Authorization` chain, a run of `a:` after `password`, words split by a zero-width joiner, and a wide `INSERT`.
+  - Release timings at 1 MiB (`redact` / `secret_spans`):
+
+    | Shape | `redact` | `secret_spans` |
+    |---|---|---|
+    | Minified JSON chain | 185 ms | 263 ms |
+    | Minified JSON, no comma | 275 ms | 334 ms |
+    | Header chain | 112 ms | 143 ms |
+    | Zero-width-joiner words | 99 ms | 100 ms |
+    | Wide `INSERT` | 112 ms | 106 ms |
+    | `bearer\u{1}` chain | 94 ms | 108 ms |
+    | `a_password=` chain | 101 ms | 131 ms |
+    | NBSP words | 54 ms | 54 ms |
+- **M1, comments at the depth limit.** In the M5 readings, a comment body at `MAX_DEPTH` is not read and is masked whole. That is a comment inside code or comments three levels deep, such as the fourth `--` in `-- a -- b -- c -- d …`. M3's readings still leave such a body unread and unmasked.
+- **M2, invisible characters.** In the M5 readings every default-ignorable character separates words, as a Unicode space does. A run of them joins the halves around it only when the joined word is a secret word, a glued secret name, or one of `IDENTIFIED`, `EXECUTE`, `EXEC`, `IMMEDIATE`, `PREPARE`, `INSERT`, `REPLACE`, `VALUES`, `PRAGMA`, `ATTACH`.
+- **M3, folded string readers.** When a string has non-ASCII bytes, the pair, JSON, header and `Bearer` readers also run on its folded copy: default-ignorables dropped, fullwidth ASCII read as ASCII. Values found there are masked (the whole string) and recorded as read. Residual: the save warning does not see them, because the folded copy has no offsets in the text.
+- **M4, `Authorization` and secret headers.**
+  - Any `Authorization:` or `Proxy-Authorization:` header with a scheme and a credential is read: `Basic`, `Digest`, `Token`, `Negotiate`, `Bearer`.
+  - So is a `Name: value` header whose name names a secret's value (`X-Api-Key`, `X-Auth-Token`, `x-amz-security-token`).
+  - Kept: a scheme alone (`Authorization: required`), `::` casts, URIs, ordinary headers (`Content-Type:`) and prose ("the basic plan").
+- **M5, the inner-value echo loss (signed off).** `password=password=x` records `password=x` but not `x` alone. An echo of the whole value is removed; an echo of `x` alone is not. The test `an_inner_value_is_no_secret_of_its_own` pins this.
+  - When the secret lists differ, `same_as_m3` now compares the scrubs by what they hide. Every secret of 4 bytes or more that M3's scrub removed stays removed, except such an inner value.
+- **M6, secret order and the scrub window.**
+  - With the M5 readings, secrets are sorted by `(Reverse(len), text)` before `dedup`, so each is listed once. M3's readings keep M3's order.
+  - The writer's error and parameter scrub (`writer.rs`, `SCRUB_WINDOW` = 4) reads at most 4 times the field's cap plus the longest secret. A secret that crosses the cap is still whole in that window. Tested with an 8 MiB message and the secret at 4,090, 4,094, 4,096 and 20,000 bytes.
+  - Residual: a rule that looks back from past the window (`… INTO @pw` more than 16 KiB later) does not apply to the part kept.
+- **M7, the nested-body cost.** Measured, not changed: release `secret_spans` on the 2 MiB `scan_of_2mb_under_20ms` text takes 138 ms (69 ms at the M5 base, 8,963 findings unchanged). The two extra readings are the cost; shared nested reads are already read once per range.
+- **M8, bare words in a secret column's place.** A bare word there (`VALUES ('u', tiger)`) is a value. `NULL`, `DEFAULT`, `TRUE`, `FALSE`, keywords and function names are not.

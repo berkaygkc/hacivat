@@ -234,4 +234,42 @@ fn m5_spans_cover_what_the_history_masks_and_warn_on_values() {
         assert_eq!(warned, warns, "{sql:?}: {spans:?}");
     }
 }
+
+// ## m5-t48-redact (fix round 2, M6)
+/// The error scrub reads a bounded window of a huge server message (4 times the 4 KiB cap plus
+/// the longest secret), and a secret that crosses the cap is still removed whole.
+#[tokio::test]
+async fn a_huge_error_is_scrubbed_in_a_bounded_window() {
+    let s = fx("48z");
+    let sql = format!("ALTER ROLE r PASSWORD '{s}'");
+    for at in [4_090usize, 4_094, 4_096, 20_000] {
+        let mut error = "x".repeat(at);
+        error.push(' ');
+        error.push_str(&s);
+        error.push(' ');
+        error.push_str(&"y".repeat(8 << 20));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        let store = HistoryStore::open(path.clone(), HistoryConfig::default())
+            .await
+            .expect("history opens");
+        store
+            .sink()
+            .send(Arc::new(rec(&sql, Some(error), None)))
+            .await
+            .unwrap();
+        let hits = store
+            .search(HistoryQuery {
+                limit: 10,
+                ..HistoryQuery::default()
+            })
+            .await
+            .expect("search answers");
+        let kept = hits[0].record.error_message.clone().unwrap_or_default();
+        assert!(kept.len() <= 4 << 10, "{at}: {}", kept.len());
+        assert!(!kept.contains("Hv"), "{at}: a part of the secret is kept");
+        store.shutdown(Duration::from_secs(2)).await;
+        assert!(!contains(&db_bytes(&path), &s), "{at}");
+    }
+}
 // ## m5-t48-redact

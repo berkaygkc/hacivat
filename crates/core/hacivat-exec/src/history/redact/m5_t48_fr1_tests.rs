@@ -74,6 +74,31 @@ fn hostile_shapes_scan_in_linear_time() {
             "('u', 'v'), ",
             ("INSERT INTO t (name, dbpassword) VALUES ", "('u', 'v')"),
         ),
+        // ## m5-t48-redact (fix round 2, I-B): minified JSON; the URI user back-scan was
+        // unbounded. And the header and `Authorization` readers (M4).
+        (
+            "minified JSON chain",
+            "\"api_token\":\"x\",",
+            ("SELECT '{", "\"a\":1}'"),
+        ),
+        (
+            "minified JSON, no comma",
+            "\"api_token\":\"x\"",
+            ("SELECT '{", "}'"),
+        ),
+        ("header chain", "X-Api-Key:", ("SELECT '", "'")),
+        (
+            "authorization chain",
+            "Authorization: Basic",
+            ("SELECT '", "'"),
+        ),
+        ("colon run", "a:", ("SELECT 'password ", "'")),
+        ("ignorable words", "a\u{200d}", ("", "")),
+        (
+            "wide insert",
+            "c, ",
+            ("INSERT INTO t (", "dbpassword) VALUES ('x')"),
+        ),
     ];
     for &(name, unit, wrap) in shapes {
         let small = steps(&repeated(unit, wrap, 16 * 1024));
