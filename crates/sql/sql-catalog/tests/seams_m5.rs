@@ -1,5 +1,7 @@
 //! M5 Task 1a: the overlays, built-ins and fixture fail closed (F31) until Tasks 5 and 34, and
-//! `CatalogView::search_path` defaults to `Unknown(NotLoaded)` (R-M5-33).
+//! `CatalogView::search_path` defaults to `Unknown(NotLoaded)` (R-M5-33). Since Task 5: an
+//! overlay over a catalog that knows nothing still knows nothing, the built-ins stay unloaded
+//! until Task 34, and a fixture that is not one is refused.
 
 use std::sync::Arc;
 
@@ -72,8 +74,8 @@ fn stub_builtins_and_fixture_refuse() {
         Lookup::Unknown(UnknownReason::NotLoaded)
     );
     assert_eq!(b.all_functions(), Lookup::Unknown(UnknownReason::NotLoaded));
-    assert_eq!(
-        MemCatalog::from_json("{}").err(),
-        Some(FixtureError::NotImplemented)
-    );
+    assert!(matches!(
+        MemCatalog::from_json("{}"),
+        Err(FixtureError::Invalid(_))
+    ));
 }
