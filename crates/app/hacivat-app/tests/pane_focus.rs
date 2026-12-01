@@ -866,3 +866,137 @@ fn a_track_press_beside_an_open_layer_focuses_the_pane(cx: &mut TestAppContext) 
     vcx.run_until_parked();
     assert_eq!(layout(vcx).0.focused, PaneId(0));
 }
+
+// ## m4b-demofix-11 (PO demo F30) ----------------------------------------------------------------
+
+/// Whether the keyboard focus is on an element the last frame drew inside the workspace.
+fn keyboard_in_workspace(vcx: &VisualTestContext) -> bool {
+    let ws = workspace(vcx);
+    in_window(vcx, |window, cx| {
+        ws.read(cx).focus_handle(cx).contains_focused(window, cx)
+    })
+}
+
+/// F30: a key that comes while the focus rests on a handle no frame draws (GPUI sends it to
+/// the window's root node only, above the workspace's listeners) still reaches the keymap:
+/// the quit chord quits, the palette chord opens the palette and Esc closes it. The keyboard
+/// goes home on the frame after the one that lost it, also when the palette hands the focus
+/// back to the handle it was opened from, which no frame draws.
+#[gpui::test]
+fn a_key_while_the_focus_is_lost_still_reaches_the_keymap(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    let lose = |vcx: &mut VisualTestContext| {
+        assert!(keyboard_in_workspace(vcx), "from a drawn focus");
+        let nowhere = vcx.cx.update(|cx| cx.focus_handle());
+        in_window(vcx, |window, cx| window.focus(&nowhere, cx));
+        nowhere
+    };
+    let _nowhere = lose(vcx);
+    let quits = vcx.cx.read(hacivat_app::commands::quit_requests);
+    vcx.simulate_keystrokes(&primary("q"));
+    if !cfg!(target_os = "windows") {
+        assert_eq!(
+            vcx.cx.read(hacivat_app::commands::quit_requests),
+            quits + 1,
+            "the quit chord quits"
+        );
+    }
+    vcx.run_until_parked();
+    assert!(keyboard_in_workspace(vcx), "the keyboard went home");
+    let _nowhere = lose(vcx);
+    vcx.simulate_keystrokes(&primary("k"));
+    assert_eq!(layer_ids(vcx), ["palette"], "the palette chord answers");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(layer_ids(vcx).is_empty(), "Esc closes the palette");
+    assert!(keyboard_in_workspace(vcx), "the keyboard went home again");
+}
+
+/// F30: with no focus at all (a blur), the keyboard goes home after the next frame, and the
+/// Workspace chords answer.
+#[gpui::test]
+fn a_blur_sends_the_keyboard_home(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    in_window(vcx, |window, cx| window.blur(cx));
+    vcx.run_until_parked();
+    assert!(keyboard_in_workspace(vcx));
+    vcx.simulate_keystrokes(&primary("k"));
+    assert_eq!(layer_ids(vcx), ["palette"]);
+}
+
+/// F30: while a layer is open, a lost focus is the layer's to recover: nothing moves the
+/// keyboard under it.
+#[gpui::test]
+fn a_lost_focus_under_a_layer_stays_with_the_layer(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    vcx.simulate_keystrokes(&primary("k"));
+    assert_eq!(layer_ids(vcx), ["palette"]);
+    in_window(vcx, |window, cx| window.blur(cx));
+    vcx.run_until_parked();
+    assert_eq!(focused(vcx), None, "nothing moved under the palette");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(layer_ids(vcx).is_empty(), "Esc still closes the palette");
+}
+
+/// Whether the app thinks an IME composition is open in the focused input.
+fn composing(vcx: &VisualTestContext) -> bool {
+    vcx.cx.read(|cx| {
+        cx.try_global::<hacivat_ui::input::FocusedInput>()
+            .is_some_and(|f| f.composing)
+    })
+}
+
+/// F30 review I2 (hypothesis): an editor whose tab closes while it composes (a middle click on
+/// the tab, which needs no key) must not leave `FocusedInput.composing` set, or every chord
+/// and every menu command is refused as if typed into an IME. Checked: the composition ends
+/// with its editor and the chords answer.
+#[gpui::test]
+fn a_tab_closed_while_its_editor_composes_leaves_no_composition(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (vcx, editors) = panes(cx, 1, Axis::Horizontal);
+    let editor = editors[0].clone();
+    click_editor(vcx, 0, &editor);
+    in_window(vcx, |window, cx| {
+        editor.update(cx, |e, cx| {
+            e.replace_and_mark_text_in_range(None, "\u{b4}", None, window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    assert!(composing(vcx), "a composition is open");
+    let tab = with_ws(vcx, |w, _, _| w.active_tab()).expect("the console's tab");
+    let at = drawn(vcx, &format!("tab-{}", tab.0)).center();
+    vcx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+    vcx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+    vcx.run_until_parked();
+    assert_ne!(
+        with_ws(vcx, |w, _, _| w.active_tab()),
+        Some(tab),
+        "the middle click closed the tab"
+    );
+    drop(editor);
+    drop(editors);
+    vcx.run_until_parked();
+    assert!(!composing(vcx), "no composition is left open");
+    assert!(keyboard_in_workspace(vcx));
+    vcx.simulate_keystrokes(&primary("k"));
+    assert_eq!(layer_ids(vcx), ["palette"], "the palette chord answers");
+}
+
+/// Review M2: the focus moved from one handle no frame draws to another (GPUI reports no
+/// focus lost for that) still goes home after the next frame.
+#[gpui::test]
+fn a_focus_moved_between_undrawn_handles_goes_home(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    let first = vcx.cx.update(|cx| cx.focus_handle());
+    in_window(vcx, |window, cx| window.focus(&first, cx));
+    vcx.run_until_parked();
+    assert!(keyboard_in_workspace(vcx), "the first went home");
+    // Lost (the update draws a frame, which arms the second look), then moved to a second
+    // undrawn handle before that look runs.
+    let second = vcx.cx.update(|cx| cx.focus_handle());
+    in_window(vcx, |window, cx| window.focus(&first, cx));
+    in_window(vcx, |window, cx| window.focus(&second, cx));
+    vcx.run_until_parked();
+    assert!(keyboard_in_workspace(vcx), "the second went home too");
+}
