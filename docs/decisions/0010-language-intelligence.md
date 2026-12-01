@@ -517,3 +517,202 @@ it as a named test-only exception, precedent R-M5-40.)*
   `UnknownReason::NotLoaded` (no dedicated reason yet). A consumer that starts a background load
   on `NotLoaded` (HV-MODEL-02 step 5) would gain nothing from one the overlay answered; Task 36's
   catalog bridge should enqueue loads from the base view's answers, not the overlay's.
+
+## m5-t03 — the grammar codegen, the typed AST and the own-tree visitors
+
+(Written by Task 3; SQL-PARSE-02 data, P-01, R-M5-32.)
+
+### `cargo xtask gen-syntax [--check] [--grammar <dir>] [--out <dir>]`
+
+`xtask/src/gen_syntax.rs` reads `crates/sql/sql-parser/grammar/*.ungram` as **one** grammar
+(`core.ungram` first, then the fragments by file name; `ungrammar` refuses an undefined name, so a
+fragment that names core rules only parses together with them, and a rule defined twice, in any
+file, is an error) and writes `crates/sql/sql-syntax/src/generated/{kinds,nodes,visit}.rs`, piped
+through `rustfmt`. It follows `gen-pg-visitor`: `--check` regenerates in memory and exits 1 when a
+checked-in file differs (CI block `# ## m5-t03-gen-syntax` in the `check-deps` job), and anything
+the reader does not understand is an error: an unknown token literal, a label over a list or a
+sequence, a label whose position is not fixed (below), a label that is a Rust keyword, a typed
+enum whose members overlap, two accessors with one name, `core.ungram` defining a statement
+declared ahead. Every generated file starts with `// grammar-digest: fnv1a-64:<hex>` of the
+grammar files. `sql-syntax`'s `generated_code_is_fresh` compares that line, then runs the real
+generator (`cargo run --locked --offline -p xtask -- gen-syntax --grammar … --out <tmp>`, a
+nested cargo after the outer build released its lock) into `CARGO_TARGET_TMPDIR` and diffs, and
+proves that a fragment node added without regenerating makes the files stale (the review probe).
+
+### Kinds (335 today)
+
+Order (`repr`): the 36 token kinds (Task 1a's; `TokenSet` bits unchanged), `ERROR`,
+`core.ungram`'s node rules in definition order, the 43 statements declared ahead (Task 1a's
+order, whether or not a fragment defines them yet; a fragment that defines one keeps its slot),
+other fragment nodes in file then definition order, then the **categories**. The names equal
+Task 1a's (`generated_kinds_equal_the_t1a_names` holds Task 1a's list frozen; Tasks 4a/4b name
+the same kinds).
+
+**Deviation: category kinds.** The plan's test
+`required_children(SyntaxKind::WHERE_CLAUSE).contains(&SyntaxKind::EXPR)` needs a `SyntaxKind`
+for the typed enum `Expr`, which Task 1a gave no kind (an alternation-only rule is a typed enum).
+Each of the 13 typed enums (`Stmt`, `QueryBody`, `IntoTarget`, `FromItem`, `JoinConstraint`,
+`GroupingElement`, `InsertSource`, `SetTarget`, `Expr`, `TableElement`, `ColumnConstraintKind`,
+`TableConstraintKind`, `AlterAction`) gets a category kind (`STMT`, `EXPR`, …) **after** every
+node kind. A category is never a tree kind: `SqlLanguage::kind_from_raw` reads one as `ERROR`
+(fail closed, like an unknown raw kind), `is_category()` is true only for them, `is_node()` is
+neither token nor category, and `covers(kind)` answers "this child satisfies the requirement"
+(a category: its members, nested enums flattened; any other kind: itself). Task 1a's seam test
+`node_kinds_equal_the_core_ungram_rules_plus_the_declared_ahead_statements` now filters with
+`is_node()` (still an exact set equality).
+
+### The typed AST (P-01, rust-analyzer `ungrammar` style)
+
+One struct per node kind (285, declared-ahead statements included, with no accessors until a
+fragment defines them), one enum per typed-enum rule; `AstNode` gains `can_cast`. Every accessor
+answers `Option` or an iterator: an unlabelled child type that occurs once is `foo()` (first
+direct child castable to it), one that may repeat is `foos()` (plural: `s`, `ies`; a name already
+ending in `s` stays, `array_bounds`); keywords are `select_kw()` (a `WORD` token, ASCII
+case-insensitive: never re-cased with locale rules), punctuation and generic tokens
+`l_paren_token()`, `ident_token()` (`IDENT`, `QUOTED_IDENT`, `UNICODE_QUOTED_IDENT`),
+`string_token()` (`STRING`, `DOLLAR_STRING`, `BIT_STRING`, `HEX_STRING`), …, `'::'` is
+`colon_colon_token()` (an `OP` with that text). Enum variants drop the enum's name as a suffix
+(`Stmt::Select(SelectStmt)`, `Expr::Bin(BinExpr)`, `FromItem::TableRef(TableRef)`); the generated
+enums are **not** `#[non_exhaustive]` (Task 1a's hand-written `Stmt` was), so a statement added
+to `Stmt` breaks every exhaustive `match` downstream (the CVE lesson again). Tables
+`ast::NODES`/`ast::ENUMS` list every typed node and enum with its kind and cast check.
+
+- **Labels are positional.** `lhs:Expr … rhs:Expr` reads the n-th direct child castable to the
+  label's type, n = the same-typed children before it. The generator refuses a label whose
+  position the tree cannot fix: an earlier child of an overlapping type that is optional,
+  repeated, inside an alternative or only partly of the label's type, or an optional label
+  followed by a child of its type. Positions assume the parser keeps a placeholder for a missing
+  required operand (`MISSING_EXPR`; Task 4b): a `BinExpr` with no left operand would otherwise
+  read its right operand as `lhs`.
+- **Ambiguous single accessors are not generated** (named in the struct's doc): `InExpr`'s
+  `subquery_expr` (a `SubqueryExpr` is also an `Expr`, and the left operand can be one) and
+  `SetAssignment`'s `expr` and `var_expr` (its `VarExpr 'op' Expr` arm). A wrapper node in the
+  grammar fixes either (a shared-rule change: a named exception the controller serialises).
+  Plural accessors return every child castable to the type, labelled ones included
+  (`IndexExpr::exprs()` includes `base`).
+- Hand-written: `SourceFile::statements()` (Task 1a's name for the generated `stmts()`) and
+  `SelectStmt::{core, from_clause, where_clause}` (the plain `SELECT` core's clauses; `None` for a
+  set operation or other body), which the plan's `select_accessors_tolerate_missing_clauses`
+  names.
+
+### Required children (`validate_strict`, alg/11 :108)
+
+`sql_syntax::required_children(kind)` (and `SyntaxKind::required_children`): every direct child
+that **every** reading of the rule requires, in order, repeated as often as required: a `Seq`
+concatenates, an alternation keeps the multiset common to all its branches (`CastExpr`: both
+forms need `[EXPR, TYPE_REF]`), anything under `?` or `*` is not required (`X (',' X)*` requires
+one `X`), tokens are not listed (a node starts at its keyword), a typed-enum child is its
+category. Tokens, `ERROR`, categories and declared-ahead statements without a rule require
+nothing. Task 4a's `validate_strict` matches each entry against the direct child nodes with
+`covers`.
+
+### Visitors (R-M5-32)
+
+`sql_syntax::visit` replaces Task 1a's one-method seam (`visit_node`/`visit_kind`):
+- `Visit`: `visit_node` (default: `dispatch` to the kind's method), `leave` (default: nothing),
+  `visit_error` and one `visit_<kind>(&ast::<Node>) -> Walk` per node kind, each defaulting to
+  `Walk::Children`. Run with `visit::walk(&mut v, &root)`.
+- `VisitExhaustive`: `leave`, `visit_error` and one `visit_<kind>` per node kind, **all
+  required** (`exhaustive_visitor_has_one_required_method_per_node_kind` checks the generated
+  source: no `{` in the trait). `dispatch_exhaustive` sends a node whose kind is not a node kind
+  (a token or category kind in a foreign tree) to `visit_error`. Run with `walk_exhaustive`.
+- Both walks are **iterative** (`rowan`'s preorder with `skip_subtree` for `Walk::Skip`; `leave`
+  runs after a skip too): `walk_is_iterative_on_a_deep_tree` walks 100,000 nested nodes on a
+  1 MiB thread.
+
+### Finding for Tasks 4a, 4b, 18 (rowan 0.17.0 and deep trees)
+
+Two recursions in `rowan` itself, found while writing the deep-tree test (not in the walk):
+- `GreenNodeBuilder`'s node cache dedups nodes with **three children or fewer**, and on a table
+  resize it rehashes every cached node with the recursive `node_hash` (`green/node_cache.rs`). In
+  a debug build, building a 200,000-deep chain of one-child nodes overflowed a 2 MiB test
+  thread, and a 100,000-deep one on a 1 GiB thread took over 60 s (each rehash is O(depth)). A left-associative `a+a+a…` without spaces is
+  exactly such a chain (`BIN_EXPR` with three children). The parser's builder needs a way around
+  it for deep trees (for instance `GreenNode::new` from its own event stack without the cache, or
+  a bounded tree depth) and `long_chain_is_iterative` should use the no-space form.
+- Dropping a green tree is recursive (`Arc` children), so the last reference to a very deep tree
+  must drop on a big stack; the green cache (Task 18) and any reader that keeps the last
+  reference inherit that.
+
+### Named exception: `sql_lexer::TokenKind::all()`
+
+The plan's `token_kinds_mirror_the_lexer` iterates `sql_lexer::TokenKind::all()`, which did not
+exist (`TokenKind` is `#[non_exhaustive]`, so other crates cannot list it). Task 3 adds
+`TokenKind::ALL` and `all()` to `crates/sql/sql-lexer/src/token.rs` (block `// ## m5-t03-token-kinds`),
+with a compile-time check against a private exhaustive `position` match, so a new lexer kind
+fails to build there until it is placed. No other lexer code changes.
+
+## m5-t03-fr1 — review fix round 1 (supersedes the m5-t03 points named below)
+
+**I1, I2: Strict reads per-reading metadata (R-M5-26).** The multiset intersection of
+`required_children` lost order, keywords and alternatives: `EXPLAIN ANALYZE` with no statement,
+`FOR` with no lock strength, `UPDATE SET` with no item in a `MergeAction`, `IS DISTINCT FROM`
+with no right operand and `CREATE TRIGGER … ON t FROM u` with no name all passed it. Now:
+- `gen-syntax` expands every node rule into its **readings**:
+  `SyntaxKind::required_alternatives(self) -> &'static [&'static [Req]]` (also
+  `sql_syntax::required_alternatives`), `Req = Node(kind or category) | Token(TokenReq)`,
+  `TokenReq { kinds, keywords, ops }`. A sequence concatenates, `?` and `*` require nothing, an
+  alternation's single-token branches merge into **one** token-set element (`IS [NOT] NULL |
+  TRUE | … | JSON` is one element, not six readings) and each other branch becomes readings of
+  its own; keywords are required elements. A rule past `MAX_ALTERNATIVES` (64) readings is
+  refused (factor it into nodes); every core rule fits.
+- `sql_syntax::meets_requirements(node)` accepts a node when **one** reading is an ordered
+  subsequence of its non-trivia direct children, matched greedily leftmost (exact for an
+  ordered subsequence of predicates). A node child satisfies `Req::Node(k)` when `k.covers` its
+  kind and it is **not a placeholder**: generated `SyntaxKind::is_placeholder()` is
+  `MISSING_EXPR | UNKNOWN_STMT | UNKNOWN_ALTER_ACTION` (the reviewer named the first two; the
+  third is the same kind of tolerant stand-in for an unrecognised `ALTER TABLE` action). A kind
+  with no rule (`ERROR`, a statement declared ahead without a fragment rule) has no reading and
+  **never** meets requirements.
+- `required_children` stays, as the node-only summary for display and diagnostics ("a WHERE
+  needs an expression") and for the plan's `required_children_are_listed_for_strict`; Strict
+  (Task 4a's `validate_strict`) uses `meets_requirements`.
+- Carry for Tasks 4a/4b: keywords stay `WORD` tokens in the tree (a keyword remapped to `IDENT`
+  no longer satisfies its reading), and a missing required child is either absent or a
+  placeholder, never an unrelated node in its place.
+
+**M1.** `sql_lexer::TokenKind` and `TokenKind::ALL` (now `&'static [TokenKind]`) are declared by
+one `macro_rules!` list (`token_kinds!`, block `m5-t03-token-kinds`), so a new kind cannot miss
+`ALL`; the `position` match and its const check are gone.
+
+**M2.** The generator also refuses a label under `*`, a label used twice in one rule (in any
+branch), and a rule or a label whose accessor would be a Rust keyword or shadow an `AstNode` or
+derived method (`syntax`, `cast`, `can_cast`, `clone`, `eq`, `ne`, `hash`, `fmt`).
+
+**M3 (carry for Task 4b; no grammar change).** `CreateTriggerStmt::table()` is
+`nth_child::<QualifiedName>(1)`: it is right only while the trigger's name, a certain child
+before it, is present. A tolerant tree that drops the name would read the `FROM` table (or
+nothing) as `table`. Task 4b's recovery must keep a placeholder (an `ERROR` node, or a
+`QUALIFIED_NAME` over a `MISSING` token) where a certain child before a label is missing;
+`meets_requirements` rejects such a tree in Strict either way (test
+`create_trigger_without_its_name_fails_by_order`). The same holds for every positional label
+(`BinExpr`'s `rhs`, `JoinExpr`'s `rhs`, `SetOperation`'s `rhs`). A wrapper node in `core.ungram`
+would remove the risk for triggers; it is a shared-rule change, so it is left to the controller.
+
+**M4.** `generated_code_is_fresh` compares the digest lines only (and that a new fragment changes
+the digest); it no longer runs a nested `cargo`. The full regeneration diff is xtask's
+`the_checked_in_files_are_fresh`, CI's `gen-syntax --check`, and the new
+`run_in_check_reports_a_stale_file` (a default body slipped into `VisitExhaustive`, a missing
+file).
+
+**M5.** `gen-syntax` writes a fourth file, `generated/visit_list.rs`: one
+`for_each_node_kind!` macro listing `(method, type, kind)` per node kind. **Only tests
+`include!` it** (the library never does; a uniform impl through it would give an exhaustive
+visitor default bodies by the back door, so a production `include!` of it is a review
+finding). `visit.rs`'s `exhaustive_walk_reaches_every_kind_through_its_own_method` implements
+`VisitExhaustive` through it and drives `walk_exhaustive` and `dispatch_exhaustive` over every
+kind, a skip and a token kind used as a node.
+
+**M6.** `SqlLanguage::kind_to_raw` has `debug_assert!(!kind.is_category())`.
+
+**rowan 0.17.0 and deep trees (the reviewer's confirmed analysis; carries for Tasks 4a, 4b, 18).**
+Recursive in `rowan`: the builder's `NodeCache` rehash (`node_hash`, for cached nodes with three
+children or fewer, on every table resize), and the green tree's `Drop`, derived `Hash` and
+`PartialEq`, and `Display`/`to_string`. So a deep tree overflows (or turns quadratic) wherever
+one of those runs on it, not only in the builder. Deep shapes need no spaces to reach three
+children or fewer per level: `a.a.a.…` (field access), `x::t::t…` (casts), `a COLLATE c COLLATE
+c…`, `a ISNULL ISNULL…`, and `a+a+a…`. Task 4a bounds or avoids them (its own green building
+without the cache, or a depth limit that covers these postfix and left-associative chains),
+Task 4b's `long_chain_is_iterative` uses the space-free forms, and Task 18's green cache never
+hashes, compares or drops a deep tree on a small stack (its key is the text's XXH3, not the
+tree).
