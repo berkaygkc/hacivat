@@ -6,7 +6,10 @@
 //! (Task 1c, P-M3b-9) `exec.confirm_unsafe_where`, `exec.error_policy_ask`,
 //! `results.max_value_bytes`, `history.enabled`, `grid.raw_display`; since M4 (Task 1c)
 //! `metadata.refresh_after_ddl`, `metadata.validate_interval_min`,
-//! `metadata.cache_mb_per_profile`, `metadata.cache_mb_total`. Values: `"system"`,
+//! `metadata.cache_mb_per_profile`, `metadata.cache_mb_total`; since M5 (Task 1c)
+//! `editor.soft_wrap`, `editor.resolve_mode.{console,file}`, the `[completion]` keys (with
+//! `completion.qualify.{database,schema,table}`), the `[format]` keys and `lint.rules.<rule id>`.
+//! Values: `"system"`,
 //! `"dark"`, `"light"`, `"crisp"`, `"standard"`, `"hacivat"`, `"datagrip"`, or a BCP-47 tag or IANA zone. Reading and writing
 //! (with per-key validation) land in Task 7.
 
@@ -34,6 +37,13 @@ pub struct Settings {
     // ## m4-t01c-core: hand-loaded like `[exec]`; Settings-UI rows in Task 27.
     /// `[metadata]`.
     pub metadata: MetadataSettings,
+    // ## m5-t01c-core: hand-loaded like `[metadata]`; Settings-UI rows in Task 42.
+    /// `[completion]`.
+    pub completion: CompletionSettings,
+    /// `[format]`.
+    pub format: FormatSettings,
+    /// `[lint]`.
+    pub lint: LintSettings,
 }
 
 impl Default for Settings {
@@ -50,6 +60,10 @@ impl Default for Settings {
             grid: GridSettings::default(),
             // ## m4-t01c-core
             metadata: MetadataSettings::default(),
+            // ## m5-t01c-core
+            completion: CompletionSettings::default(),
+            format: FormatSettings::default(),
+            lint: LintSettings::default(),
         }
     }
 }
@@ -141,6 +155,12 @@ pub struct EditorSettings {
     /// `editor.find_turkish_tolerant`: `"auto"` (on when the UI language or the regional
     /// format is Turkish, D-074), or the user's last choice in the find bar.
     pub find_turkish_tolerant: FindTolerancePref,
+    // ## m5-t01c-core
+    /// `editor.soft_wrap`: long lines wrap at the window edge (D-071; default `false`; off in
+    /// large-file tier 1 and above whatever this says, R-M5-16).
+    pub soft_wrap: bool,
+    /// `editor.resolve_mode.{console,file}`: how a new document resolves names (D-055).
+    pub resolve_mode: ResolveModeSettings,
 }
 
 impl Default for EditorSettings {
@@ -152,6 +172,9 @@ impl Default for EditorSettings {
             caret_blink: CaretBlinkPref::default(),
             // ## m3c-t33-find
             find_turkish_tolerant: FindTolerancePref::default(),
+            // ## m5-t01c-core
+            soft_wrap: false,
+            resolve_mode: ResolveModeSettings::default(),
         }
     }
 }
@@ -387,6 +410,340 @@ impl Default for MetadataSettings {
             cache_mb_per_profile: CacheMb(Self::DEFAULT_CACHE_MB_PER_PROFILE),
             cache_mb_total: CacheMb(Self::DEFAULT_CACHE_MB_TOTAL),
         }
+    }
+}
+
+// ## m5-t01c-core
+
+/// `editor.resolve_mode.*` (D-055): `"playground"` resolves every statement against the
+/// session alone; `"script"` also folds the effects of the statements above it in the file
+/// (`sql_resolve::ResolveMode`; the status-bar button toggles it per document, Task 41).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResolveModeSetting {
+    Playground,
+    Script,
+}
+
+/// The `[editor.resolve_mode]` table: the mode a new document starts in, by its origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResolveModeSettings {
+    /// `editor.resolve_mode.console` (default `"playground"`).
+    pub console: ResolveModeSetting,
+    /// `editor.resolve_mode.file` (default `"script"`).
+    pub file: ResolveModeSetting,
+}
+
+impl Default for ResolveModeSettings {
+    fn default() -> Self {
+        Self {
+            console: ResolveModeSetting::Playground,
+            file: ResolveModeSetting::Script,
+        }
+    }
+}
+
+/// `completion.aliases` (R-M5-24; `alg/12` SQL-COMPL-03 modes): a relation completed in
+/// `FROM`/`JOIN` gets no alias (`"off"`), a plain one (`"plain"`, default: `customers c`) or one
+/// with `AS` (`"with_as"`). A JOIN item for a relation already in scope always carries one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AliasMode {
+    Off,
+    #[default]
+    Plain,
+    WithAs,
+}
+
+/// `completion.qualify.*` (SQL-COMPL-04): when an inserted name carries its qualifier:
+/// `"always"`, `"on_collisions"` (default: only when the bare name would resolve to another
+/// object) or `"never"` (a name that would resolve elsewhere bare is still qualified: an
+/// insertion never runs differently from what was picked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum QualifyPolicy {
+    Always,
+    #[default]
+    OnCollisions,
+    Never,
+}
+
+/// The `[completion.qualify]` table: one policy per level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct QualifySettings {
+    /// `completion.qualify.database`.
+    pub database: QualifyPolicy,
+    /// `completion.qualify.schema`.
+    pub schema: QualifyPolicy,
+    /// `completion.qualify.table` (a column qualified by its table or alias).
+    pub table: QualifyPolicy,
+}
+
+/// `completion.keyword_case`: keywords inserted as the user typed the prefix (`"as_typed"`,
+/// default), `"upper"` or `"lower"` (ASCII only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CompletionKeywordCase {
+    #[default]
+    AsTyped,
+    Upper,
+    Lower,
+}
+
+/// `completion.join_operand_order` (D-056): `ON existing.col = new.col` (`"existing_first"`,
+/// default) or `ON new.col = existing.col` (`"new_first"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum JoinOperandOrder {
+    #[default]
+    ExistingFirst,
+    NewFirst,
+}
+
+/// The `[completion]` table (SQL-COMPL-01..05; Settings-UI rows in Task 42). The virtual-FK
+/// rules are per profile, in `profiles/<uuid>.toml` (`crate::completion_data`, R-M5-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CompletionSettings {
+    /// `completion.auto_popup`: the list opens while typing (default `true`).
+    pub auto_popup: bool,
+    /// `completion.after_relation_keyword`: the list opens after `FROM`/`JOIN` + space (D-071;
+    /// default `true`).
+    pub after_relation_keyword: bool,
+    /// `completion.aliases`.
+    pub aliases: AliasMode,
+    /// `completion.qualify.*`.
+    pub qualify: QualifySettings,
+    /// `completion.keyword_case`.
+    pub keyword_case: CompletionKeywordCase,
+    /// `completion.join_operand_order`.
+    pub join_operand_order: JoinOperandOrder,
+    /// `completion.name_heuristics`: JOIN tier 4, `<x>_id` ↔ `x`/`xs` (default `true`).
+    pub name_heuristics: bool,
+    /// `completion.usage_ranking`: accepted items rank higher, counted locally per connection
+    /// (R-M5-15; default `true`; nothing is counted while history is off or the console is
+    /// private).
+    pub usage_ranking: bool,
+}
+
+impl Default for CompletionSettings {
+    fn default() -> Self {
+        Self {
+            auto_popup: true,
+            after_relation_keyword: true,
+            aliases: AliasMode::default(),
+            qualify: QualifySettings::default(),
+            keyword_case: CompletionKeywordCase::default(),
+            join_operand_order: JoinOperandOrder::default(),
+            name_heuristics: true,
+            usage_ranking: true,
+        }
+    }
+}
+
+/// `format.preset` (R-M5-19): `"default"`, `"compact"` or `"aligned"`. Every `[format]` option
+/// the user did not set comes from the preset (Task 30 owns the presets' values).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FormatPreset {
+    #[default]
+    Default,
+    Compact,
+    Aligned,
+}
+
+/// `format.indent`: a TOML integer `2` or `4` (spaces), or the string `"tab"`. A width outside
+/// those cannot be built ([`FormatIndent::spaces`]; m5-t01c fix round 1, M4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FormatIndent {
+    Spaces(IndentSpaces),
+    Tab,
+}
+
+impl FormatIndent {
+    /// `n` spaces, when `n` is one of [`IndentSpaces::ALLOWED`].
+    pub fn spaces(n: u8) -> Option<Self> {
+        IndentSpaces::new(n).map(Self::Spaces)
+    }
+}
+
+/// A space indent of an allowed width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IndentSpaces(u8);
+
+impl IndentSpaces {
+    pub const ALLOWED: [u8; 2] = [2, 4];
+
+    /// `n` when it is one of [`IndentSpaces::ALLOWED`].
+    pub fn new(n: u8) -> Option<Self> {
+        Self::ALLOWED.contains(&n).then_some(Self(n))
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// `format.line_width`: [`LineWidth::MIN`] to [`LineWidth::MAX`] columns (m5-t01c fix round 1,
+/// M4: a width outside cannot be built).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LineWidth(u16);
+
+impl LineWidth {
+    pub const MIN: u16 = 20;
+    pub const MAX: u16 = 1000;
+
+    /// `w` when it is in range.
+    pub fn new(w: u16) -> Option<Self> {
+        (Self::MIN..=Self::MAX).contains(&w).then_some(Self(w))
+    }
+
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// `format.blank_lines_between_statements`: 1 or 2 (m5-t01c fix round 1, M4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BlankLines(u8);
+
+impl BlankLines {
+    pub const MIN: u8 = 1;
+    pub const MAX: u8 = 2;
+
+    /// `n` when it is in range.
+    pub fn new(n: u8) -> Option<Self> {
+        (Self::MIN..=Self::MAX).contains(&n).then_some(Self(n))
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// A letter-case option of the formatter: `"upper"`, `"lower"` or `"preserve"` (ASCII only,
+/// SQL-LEX-04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CaseStyle {
+    Upper,
+    Lower,
+    Preserve,
+}
+
+/// `format.identifier_case`: identifiers are never re-cased in v1, so `"preserve"` is the only
+/// value (a later build that re-cases adds variants).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdentifierCase {
+    Preserve,
+}
+
+/// `format.comma`: `"trailing"` (`a,`) or `"leading"` (`, a`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CommaStyle {
+    Trailing,
+    Leading,
+}
+
+/// `format.logical_operator`: a broken `AND`/`OR` chain puts the operator at the start of the
+/// line (`"before"`) or at the end (`"after"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LogicalOperatorStyle {
+    Before,
+    After,
+}
+
+/// The `[format]` table (SQL-FMT-01's `FormatOptions`, `alg/13` :617). `None` is "the preset's
+/// value": an option is in the file only when the user chose it.
+///
+/// The options are append-only (ADR 0010 `## m5-t01c`): Task 30 adds the ones its builders need
+/// as new `Option` fields with their `read_format`/`write_m5_keys` lines, without a named
+/// exception; an option is never renamed or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FormatSettings {
+    /// `format.preset`.
+    pub preset: FormatPreset,
+    /// `format.on_save`: a file document is formatted when it is saved (D-060; default
+    /// `false`).
+    pub on_save: bool,
+    /// `format.line_width`: a TOML integer, [`LineWidth::MIN`] to [`LineWidth::MAX`].
+    pub line_width: Option<LineWidth>,
+    /// `format.indent`.
+    pub indent: Option<FormatIndent>,
+    /// `format.keyword_case`.
+    pub keyword_case: Option<CaseStyle>,
+    /// `format.type_case`: built-in type names.
+    pub type_case: Option<CaseStyle>,
+    /// `format.function_case`: built-in function names.
+    pub function_case: Option<CaseStyle>,
+    /// `format.literal_case`: `NULL`, `TRUE`, `FALSE`.
+    pub literal_case: Option<CaseStyle>,
+    /// `format.identifier_case`: `"preserve"` only (v1).
+    pub identifier_case: Option<IdentifierCase>,
+    /// `format.comma`.
+    pub comma: Option<CommaStyle>,
+    /// `format.logical_operator`.
+    pub logical_operator: Option<LogicalOperatorStyle>,
+    /// `format.align_aliases`.
+    pub align_aliases: Option<bool>,
+    /// `format.align_column_defs`.
+    pub align_column_defs: Option<bool>,
+    /// `format.align_assignments`.
+    pub align_assignments: Option<bool>,
+    /// `format.values_matrix`: `INSERT … VALUES` rows aligned as a matrix (never above 1,000
+    /// rows).
+    pub values_matrix: Option<bool>,
+    /// `format.blank_lines_between_statements`: a TOML integer, 1 or 2.
+    pub blank_lines_between_statements: Option<BlankLines>,
+    /// `format.semicolon_newline`: the `;` on a line of its own.
+    pub semicolon_newline: Option<bool>,
+    /// `format.final_newline`: a formatted file ends with a newline.
+    pub final_newline: Option<bool>,
+}
+
+/// `lint.rules.<rule id>`: `"default"` (the rule's own severity), `"off"`, `"error"`,
+/// `"warning"`, `"weak_warning"` or `"info"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LintLevel {
+    #[default]
+    Default,
+    Off,
+    Error,
+    Warning,
+    WeakWarning,
+    Info,
+}
+
+/// The rule ids `lint.rules` accepts: SQL-LINT-02's v1 rules (`alg/13`, rows 1–20), which
+/// Tasks 31 and 32 implement under these ids. A row for any other id is ignored with a
+/// `settings-invalid-value` diagnostic and stays in the file.
+pub const LINT_RULE_IDS: &[&str] = &[
+    "correctness.unknown-relation",
+    "correctness.unknown-column",
+    "correctness.ambiguous-column",
+    "correctness.null-comparison",
+    "correctness.insert-values-count",
+    "correctness.null-into-not-null",
+    "correctness.insert-into-generated",
+    "correctness.missing-group-by",
+    "correctness.derived-table-alias",
+    "correctness.set-op-column-count",
+    "correctness.alias-in-where",
+    "correctness.identifier-too-long",
+    "destructive.delete-without-where",
+    "destructive.update-without-where",
+    "destructive.always-true-where",
+    "destructive.join-without-on",
+    "suspicious.read-only-side-effect",
+    "suspicious.unused-cte",
+    "suspicious.implicit-cross-join",
+    "style.identifier-needs-quoting",
+];
+
+/// The `[lint]` table. `rules` holds the rows the user set; a rule that is absent is
+/// [`LintLevel::Default`]. In the file a row is `lint.rules.<rule id>`: a dotted key under
+/// `[lint.rules]` (`correctness.null-comparison = "off"`) or one quoted key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct LintSettings {
+    pub rules: std::collections::BTreeMap<String, LintLevel>,
+}
+
+impl LintSettings {
+    /// The level the user set for `rule`, or [`LintLevel::Default`].
+    pub fn level(&self, rule: &str) -> LintLevel {
+        self.rules.get(rule).copied().unwrap_or_default()
     }
 }
 

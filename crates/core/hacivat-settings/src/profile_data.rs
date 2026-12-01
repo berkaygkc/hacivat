@@ -11,6 +11,12 @@
 //!   atomically with mode `0600` (`fsio::atomic_write`; parents `0700`). Every other byte, the
 //!   formatting and comments of unknown sections included, stays as it was. Two owners that
 //!   loaded the file before either saved therefore never lose each other's section.
+//! - ## m5-t01c fix rounds 1–2: [`ProfileDataDoc::update_section`] is the read-modify-write
+//!   form (the section is read under the same lock, an unreadable one is refused, and a change
+//!   that leaves the data as it was writes nothing); it and
+//!   [`ProfileDataDoc::save_section_keeping_layout`] keep the bytes of every key inside the
+//!   section whose data did not change. [`ProfileDataDoc::save_section`] (M4's `[metadata]`)
+//!   still replaces the table whole.
 //! - A file that is not TOML is never overwritten ([`ProfileDataError::Corrupt`]): other
 //!   owners' data may be in it.
 //! - The profile id must be a canonical UUID (`8-4-4-4-12` ASCII hex digits), so no id can
@@ -90,18 +96,7 @@ impl ProfileDataDoc {
 
     /// The section `name` as the owner's type; `None` when the file has none.
     pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, ProfileDataError> {
-        let Some(item) = self.doc.get(name) else {
-            return Ok(None);
-        };
-        let invalid = || ProfileDataError::InvalidSection(name.to_owned());
-        let table = item.clone().into_table().map_err(|_| invalid())?;
-        let mut alone = DocumentMut::new();
-        for (k, v) in table.iter() {
-            alone.insert(k, v.clone());
-        }
-        toml::from_str(&alone.to_string())
-            .map(Some)
-            .map_err(|_| invalid())
+        section_of(&self.doc, name)
     }
 
     /// Replaces the section `name` with `value` in the file on disk (see the module docs).
@@ -110,14 +105,65 @@ impl ProfileDataDoc {
         name: &str,
         value: &T,
     ) -> Result<(), ProfileDataError> {
-        let text = toml::to_string(value).map_err(|e| ProfileDataError::Encode(e.to_string()))?;
-        let fresh = text
-            .parse::<DocumentMut>()
-            .map_err(|e| ProfileDataError::Encode(e.to_string()))?;
-        let mut section = fresh.as_table().clone();
-        section.set_implicit(false);
-        clear_positions(&mut section);
+        let section = table_of(value)?;
+        self.write_section(name, Keep::Nothing, |_| Ok((Some(section), ())))
+    }
 
+    // ## m5-t01c fix round 1 (M5; named item)
+    /// Like [`ProfileDataDoc::save_section`], but inside the section a key whose value did not
+    /// change keeps its formatting and the comments around it (a changed value keeps its
+    /// comments; a nested table or array of tables is rewritten whole when it changed).
+    ///
+    /// ## m5-t01c fix round 2 (M-e): a key the new value lacks is dropped from the section, so
+    /// `T` must carry the keys it does not know (a `#[serde(flatten)] extra` map, as
+    /// `completion_data::CompletionData` does) or a newer build's keys are lost.
+    pub fn save_section_keeping_layout<T: Serialize>(
+        &mut self,
+        name: &str,
+        value: &T,
+    ) -> Result<(), ProfileDataError> {
+        let section = table_of(value)?;
+        self.write_section(name, Keep::UnchangedKeys, |_| Ok((Some(section), ())))
+    }
+
+    // ## m5-t01c fix round 1 (M5; named item)
+    /// Read-modify-write of the section `name` under the writer's lock: the section is read from
+    /// the file as it is now (the default when missing), `change` edits it, and it is written back
+    /// as [`ProfileDataDoc::save_section_keeping_layout`] does. Another save in this process
+    /// cannot slip in between the read and the write. A section of the wrong shape is
+    /// [`ProfileDataError::InvalidSection`] and nothing is written (the bytes may be a newer
+    /// build's data).
+    ///
+    /// ## m5-t01c fix round 2 (M-d): `change` runs while this process's writer lock (a
+    /// non-reentrant mutex) is held. It must not save this or any other profile data file
+    /// (`save_section`, `save_section_keeping_layout`, `update_section`,
+    /// `completion_data::{save, update}`): that call would wait for the lock forever.
+    pub fn update_section<T, R>(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, ProfileDataError>
+    where
+        T: Serialize + DeserializeOwned + Default,
+    {
+        self.write_section(name, Keep::UnchangedKeys, |doc| {
+            let mut value: T = section_of(doc, name)?.unwrap_or_default();
+            let before = table_of(&value)?;
+            let out = change(&mut value);
+            let after = table_of(&value)?;
+            // ## m5-t01c fix round 2 (M-c): nothing changed, nothing is written.
+            let same = same_data(&Item::Table(before), &Item::Table(after.clone()));
+            Ok(((!same).then_some(after), out))
+        })
+    }
+
+    /// Writes the section `make` builds from the file as it is under the lock.
+    fn write_section<R>(
+        &mut self,
+        name: &str,
+        keep: Keep,
+        make: impl FnOnce(&DocumentMut) -> Result<(Option<Table>, R), ProfileDataError>,
+    ) -> Result<R, ProfileDataError> {
         // ## m4b-t22-pre (T21 m12): how long the save waited for the lock, and wrote (debug
         // builds only, fix round 1 m5).
         #[cfg(debug_assertions)]
@@ -129,10 +175,19 @@ impl ProfileDataDoc {
         if layout.mixed {
             return Err(ProfileDataError::MixedLineEndings);
         }
+        let (section, result) = make(&doc)?;
+        let Some(mut section) = section else {
+            self.doc = doc;
+            return Ok(result);
+        };
         if let Some(Item::Table(old)) = doc.get_mut(name) {
-            section.set_position(old.position());
-            *section.decor_mut() = old.decor().clone();
-            *old = section;
+            if keep == Keep::UnchangedKeys {
+                merge_into(old, section);
+            } else {
+                section.set_position(old.position());
+                *section.decor_mut() = old.decor().clone();
+                *old = section;
+            }
         } else {
             // New, or written some other way (inline): after everything the file holds, one
             // blank line below it.
@@ -155,8 +210,91 @@ impl ProfileDataDoc {
         timings::note(locked - asked, locked.elapsed());
         written?;
         self.doc = doc;
-        Ok(())
+        Ok(result)
     }
+}
+
+// ## m5-t01c fix round 1 (M5)
+
+/// How a save treats the section already in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// The new section replaces the old table (keeping its place and the comment above it).
+    Nothing,
+    /// Keys whose value is unchanged keep their bytes ([`merge_into`]).
+    UnchangedKeys,
+}
+
+/// `name`'s section of `doc` as `T`; `None` when there is none.
+fn section_of<T: DeserializeOwned>(
+    doc: &DocumentMut,
+    name: &str,
+) -> Result<Option<T>, ProfileDataError> {
+    let Some(item) = doc.get(name) else {
+        return Ok(None);
+    };
+    let invalid = || ProfileDataError::InvalidSection(name.to_owned());
+    let table = item.clone().into_table().map_err(|_| invalid())?;
+    let mut alone = DocumentMut::new();
+    for (k, v) in table.iter() {
+        alone.insert(k, v.clone());
+    }
+    toml::from_str(&alone.to_string())
+        .map(Some)
+        .map_err(|_| invalid())
+}
+
+/// `value` as a section table (standard, its nested tables without positions).
+fn table_of<T: Serialize>(value: &T) -> Result<Table, ProfileDataError> {
+    let text = toml::to_string(value).map_err(|e| ProfileDataError::Encode(e.to_string()))?;
+    let fresh = text
+        .parse::<DocumentMut>()
+        .map_err(|e| ProfileDataError::Encode(e.to_string()))?;
+    let mut section = fresh.as_table().clone();
+    section.set_implicit(false);
+    clear_positions(&mut section);
+    Ok(section)
+}
+
+/// Makes `old` hold `new`'s keys and values: a key whose value is the same (as TOML data) keeps
+/// its item untouched; a changed plain value keeps the decor around it; a changed nested table
+/// or array of tables is replaced whole; keys `new` lacks go, keys only `new` has are added at
+/// the end.
+fn merge_into(old: &mut Table, new: Table) {
+    let gone: Vec<String> = old
+        .iter()
+        .filter(|(k, _)| !new.contains_key(k))
+        .map(|(k, _)| k.to_owned())
+        .collect();
+    for k in gone {
+        old.remove(&k);
+    }
+    for (k, item) in new {
+        let k = k.as_str();
+        match old.get_mut(k) {
+            Some(current) if same_data(current, &item) => {}
+            Some(current) => match (current.as_value(), item) {
+                (Some(was), Item::Value(mut v)) => {
+                    *v.decor_mut() = was.decor().clone();
+                    *current = Item::Value(v);
+                }
+                (_, item) => *current = item,
+            },
+            None => {
+                old.insert(k, item);
+            }
+        }
+    }
+}
+
+/// `a` and `b` hold the same TOML data, whatever their layout.
+fn same_data(a: &Item, b: &Item) -> bool {
+    fn data(item: &Item) -> Option<toml::Table> {
+        let mut alone = DocumentMut::new();
+        alone.insert("v", item.clone());
+        toml::from_str(&alone.to_string()).ok()
+    }
+    matches!((data(a), data(b)), (Some(x), Some(y)) if x == y)
 }
 
 // ## m4b-t22-pre (named item, T21 m12)

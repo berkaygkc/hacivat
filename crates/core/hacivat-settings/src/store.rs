@@ -16,6 +16,14 @@ use crate::schema::{
 use crate::schema::{ExecSettings, HistorySettings, ValueLimit};
 // ## m4-t01c-core
 use crate::schema::{CacheMb, MetadataSettings, RefreshAfterDdl, ValidateInterval};
+// ## m5-t01c-core
+use crate::schema::{
+    AliasMode, CaseStyle, CommaStyle, CompletionKeywordCase, CompletionSettings, FormatIndent,
+    FormatPreset, FormatSettings, JoinOperandOrder, LINT_RULE_IDS, LintLevel, LintSettings,
+    LogicalOperatorStyle, QualifyPolicy, ResolveModeSetting,
+};
+// ## m5-t01c fix round 1 (M4)
+use crate::schema::{BlankLines, IdentifierCase, LineWidth};
 
 /// A problem found while loading; Task 13 shows each code as a toast.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +105,13 @@ pub fn load(path: &Path) -> LoadOutcome {
             def.find_turkish_tolerant,
             d,
         );
+        // ## m5-t01c-core
+        s.editor.soft_wrap = read_key_or(ed, "editor", "soft_wrap", def.soft_wrap, d);
+        if let Some(rm) = subsection(ed, "editor.resolve_mode", "resolve_mode", d) {
+            let (sec, def) = ("editor.resolve_mode", def.resolve_mode);
+            s.editor.resolve_mode.console = read_key_or(rm, sec, "console", def.console, d);
+            s.editor.resolve_mode.file = read_key_or(rm, sec, "file", def.file, d);
+        }
     }
     // ## m3b-t01c-core-seams (P-M3b-9): a missing table means its defaults.
     if let Some(ex) = section(root, "exec", d) {
@@ -137,7 +152,135 @@ pub fn load(path: &Path) -> LoadOutcome {
         s.metadata.cache_mb_total =
             read_key_or(md, "metadata", "cache_mb_total", def.cache_mb_total, d);
     }
+    // ## m5-t01c-core: a missing table means its defaults; a bad value is its default (a
+    // `[format]` option: the preset's), with a diagnostic.
+    if let Some(co) = section(root, "completion", d) {
+        read_completion(co, &mut s.completion, d);
+    }
+    if let Some(fm) = section(root, "format", d) {
+        read_format(fm, &mut s.format, d);
+    }
+    if let Some(rules) =
+        section(root, "lint", d).and_then(|li| subsection(li, "lint.rules", "rules", d))
+    {
+        read_lint_rules(rules, "", &mut s.lint, d);
+    }
     out
+}
+
+// ## m5-t01c-core
+
+/// The table `name` inside `table` (its full key is `key`), or `None` (with a diagnostic when it
+/// exists but is not a table).
+fn subsection<'a>(
+    table: &'a dyn TableLike,
+    key: &str,
+    name: &str,
+    diags: &mut Vec<SettingsDiag>,
+) -> Option<&'a dyn TableLike> {
+    let item = table.get(name)?;
+    let sub = item.as_table_like();
+    if sub.is_none() {
+        diags.push(diag("settings-invalid-value", key));
+    }
+    sub
+}
+
+fn read_completion(co: &dyn TableLike, c: &mut CompletionSettings, d: &mut Vec<SettingsDiag>) {
+    const SEC: &str = "completion";
+    let def = CompletionSettings::default();
+    c.auto_popup = read_key_or(co, SEC, "auto_popup", def.auto_popup, d);
+    c.after_relation_keyword = read_key_or(
+        co,
+        SEC,
+        "after_relation_keyword",
+        def.after_relation_keyword,
+        d,
+    );
+    c.aliases = read_key(co, SEC, "aliases", d);
+    if let Some(q) = subsection(co, "completion.qualify", "qualify", d) {
+        let sec = "completion.qualify";
+        c.qualify.database = read_key(q, sec, "database", d);
+        c.qualify.schema = read_key(q, sec, "schema", d);
+        c.qualify.table = read_key(q, sec, "table", d);
+    }
+    c.keyword_case = read_key(co, SEC, "keyword_case", d);
+    c.join_operand_order = read_key(co, SEC, "join_operand_order", d);
+    c.name_heuristics = read_key_or(co, SEC, "name_heuristics", def.name_heuristics, d);
+    c.usage_ranking = read_key_or(co, SEC, "usage_ranking", def.usage_ranking, d);
+}
+
+fn read_format(fm: &dyn TableLike, f: &mut FormatSettings, d: &mut Vec<SettingsDiag>) {
+    const SEC: &str = "format";
+    f.preset = read_key(fm, SEC, "preset", d);
+    f.on_save = read_key(fm, SEC, "on_save", d);
+    f.line_width = read_opt(fm, SEC, "line_width", d);
+    f.indent = read_opt(fm, SEC, "indent", d);
+    f.keyword_case = read_opt(fm, SEC, "keyword_case", d);
+    f.type_case = read_opt(fm, SEC, "type_case", d);
+    f.function_case = read_opt(fm, SEC, "function_case", d);
+    f.literal_case = read_opt(fm, SEC, "literal_case", d);
+    f.identifier_case = read_opt(fm, SEC, "identifier_case", d);
+    f.comma = read_opt(fm, SEC, "comma", d);
+    f.logical_operator = read_opt(fm, SEC, "logical_operator", d);
+    f.align_aliases = read_opt(fm, SEC, "align_aliases", d);
+    f.align_column_defs = read_opt(fm, SEC, "align_column_defs", d);
+    f.align_assignments = read_opt(fm, SEC, "align_assignments", d);
+    f.values_matrix = read_opt(fm, SEC, "values_matrix", d);
+    f.blank_lines_between_statements = read_opt(fm, SEC, "blank_lines_between_statements", d);
+    f.semicolon_newline = read_opt(fm, SEC, "semicolon_newline", d);
+    f.final_newline = read_opt(fm, SEC, "final_newline", d);
+}
+
+/// The rows of `[lint.rules]`, in either spelling (`group.name = …` nests a table, `"group.name"
+/// = …` does not): a row for a rule this build does not know, or with a value it cannot read, is
+/// left out with a diagnostic. A `"default"` row is the same as no row.
+fn read_lint_rules(
+    table: &dyn TableLike,
+    prefix: &str,
+    lint: &mut LintSettings,
+    diags: &mut Vec<SettingsDiag>,
+) {
+    for (key, item) in table.iter() {
+        let id = if prefix.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        if let Some(nested) = item.as_table_like() {
+            read_lint_rules(nested, &id, lint, diags);
+            continue;
+        }
+        let level = LINT_RULE_IDS
+            .contains(&id.as_str())
+            .then(|| LintLevel::from_item(item))
+            .flatten();
+        match level {
+            Some(LintLevel::Default) => {
+                lint.rules.remove(&id);
+            }
+            Some(level) => {
+                lint.rules.insert(id, level);
+            }
+            None => diags.push(diag("settings-invalid-value", &format!("lint.rules.{id}"))),
+        }
+    }
+}
+
+/// An option that is absent unless the user set it (a `[format]` key): a bad value is absent,
+/// with a diagnostic.
+fn read_opt<T: Pref>(
+    table: &dyn TableLike,
+    section: &str,
+    key: &str,
+    diags: &mut Vec<SettingsDiag>,
+) -> Option<T> {
+    let item = table.get(key)?;
+    let value = T::from_item(item);
+    if value.is_none() {
+        diags.push(diag("settings-invalid-value", &format!("{section}.{key}")));
+    }
+    value
 }
 
 // ## m3b-t01c-core-seams (P-M3b-9)
@@ -164,121 +307,418 @@ fn read_value_limit(table: &dyn TableLike, diags: &mut Vec<SettingsDiag>) -> Val
     }
 }
 
-/// Merges `new` into the file at `path` with `toml_edit`: only keys whose value changed are
-/// written, comments, unknown keys and a newer `version` stay, then the file is replaced
-/// atomically.
-pub fn save_changes(path: &Path, new: &Settings) -> io::Result<()> {
-    let mut doc = match std::fs::read_to_string(path) {
+// ## m5-t01c fix round 2 (R-M5-46 revised)
+/// Writes the setting at `$($field).+` under `$path`/`$key` when it changed (`$default`: what
+/// the key loads as when missing).
+macro_rules! changed {
+    ($w:expr, $path:expr, $key:expr, $($field:ident).+ ; $default:expr) => {{
+        let (base, new) = ($w.base, $w.new);
+        $w.key($path, $key, &base.$($field).+, &new.$($field).+, $default)
+    }};
+}
+
+/// Writes the `Option` setting at `$($field).+` when it changed (`None`: removed).
+macro_rules! changed_opt {
+    ($w:expr, $path:expr, $key:expr, $($field:ident).+) => {{
+        let (base, new) = ($w.base, $w.new);
+        $w.opt($path, $key, base.$($field).+, new.$($field).+)
+    }};
+}
+
+/// Saves the settings the user changed: `base` is what the file held when it was loaded (or last
+/// saved through this function), `new` the settings now. Merged into the file with `toml_edit`,
+/// then the file is replaced atomically. Comments, unknown keys and a newer `version` stay.
+///
+/// ## m5-t01c fix round 2 (R-M5-46 revised, controller): a three-way compare. A key is written
+/// only when `new` differs from `base` for it (an option set back to the preset's is removed
+/// likewise); a key the user did not change is never written, whatever the file holds now. A
+/// value this build cannot read (a newer build's, or a typo: it loaded as the default, with a
+/// `settings-invalid-value` diagnostic) and a hand edit made while the app runs both survive
+/// every save that does not change that setting. A changed key that the file already means is
+/// left as it is.
+///
+/// A table on a key's path that the file holds as a value (`completion.qualify = 3`) is never
+/// replaced: that key is not written and comes back as a `settings-not-saved` diagnostic (the
+/// file still loads with `settings-invalid-value` for it). The caller makes `new` its next `base`
+/// only after this returns `Ok`.
+pub fn save_changes(path: &Path, base: &Settings, new: &Settings) -> io::Result<Vec<SettingsDiag>> {
+    let doc = match std::fs::read_to_string(path) {
         Ok(t) => t
             .parse::<DocumentMut>()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
         Err(e) => return Err(e),
     };
-    if !doc.contains_key("version") {
-        doc["version"] = value(i64::from(new.version));
+    let mut w = Writer {
+        doc,
+        base,
+        new,
+        skipped: Vec::new(),
+    };
+    if !w.doc.contains_key("version") {
+        w.doc["version"] = value(i64::from(new.version));
     }
-    write_key(&mut doc, "ui", "language", &new.ui.language);
-    write_key(&mut doc, "ui", "regional_format", &new.ui.regional_format);
-    write_key(&mut doc, "ui", "time_zone", &new.ui.time_zone);
-    write_key(&mut doc, "ui", "theme", &new.ui.theme);
-    write_key(&mut doc, "ui", "text_rendering", &new.ui.text_rendering);
-    write_key(&mut doc, "keymap", "preset", &new.keymap.preset);
+    let ui = ["ui"];
+    changed!(w, &ui, "language", ui.language; &LanguagePref::default());
+    changed!(w, &ui, "regional_format", ui.regional_format; &LanguagePref::default());
+    changed!(w, &ui, "time_zone", ui.time_zone; &TimeZonePref::default());
+    changed!(w, &ui, "theme", ui.theme; &ThemePref::default());
+    changed!(w, &ui, "text_rendering", ui.text_rendering; &TextRenderingPref::default());
+    changed!(w, &["keymap"], "preset", keymap.preset; &KeymapPreset::default());
     // ## m3a-t01b-seams
     let def = EditorSettings::default();
-    let ed = &new.editor;
-    write_key_or(&mut doc, "editor", "tab_size", &ed.tab_size, &def.tab_size);
-    write_key_or(
-        &mut doc,
-        "editor",
-        "insert_spaces",
-        &ed.insert_spaces,
-        &def.insert_spaces,
+    let ed = ["editor"];
+    changed!(w, &ed, "tab_size", editor.tab_size; &def.tab_size);
+    changed!(w, &ed, "insert_spaces", editor.insert_spaces; &def.insert_spaces);
+    changed!(
+        w, &ed, "copy_line_without_selection", editor.copy_line_without_selection;
+        &def.copy_line_without_selection
     );
-    write_key_or(
-        &mut doc,
-        "editor",
-        "copy_line_without_selection",
-        &ed.copy_line_without_selection,
-        &def.copy_line_without_selection,
-    );
-    write_key_or(
-        &mut doc,
-        "editor",
-        "caret_blink",
-        &ed.caret_blink,
-        &def.caret_blink,
-    );
+    changed!(w, &ed, "caret_blink", editor.caret_blink; &def.caret_blink);
     // ## m3c-t33-find
-    write_key_or(
-        &mut doc,
-        "editor",
-        "find_turkish_tolerant",
-        &ed.find_turkish_tolerant,
-        &def.find_turkish_tolerant,
-    );
-    // ## m3b-t01c-core-seams (P-M3b-9): each key written only when it changed; a key at its
-    // default is never added.
+    changed!(w, &ed, "find_turkish_tolerant", editor.find_turkish_tolerant; &def.find_turkish_tolerant);
+    // ## m3b-t01c-core-seams (P-M3b-9)
     let def = ExecSettings::default();
-    write_key_or(
-        &mut doc,
-        "exec",
-        "confirm_unsafe_where",
-        &new.exec.confirm_unsafe_where,
-        &def.confirm_unsafe_where,
-    );
-    write_key_or(
-        &mut doc,
-        "exec",
-        "error_policy_ask",
-        &new.exec.error_policy_ask,
-        &def.error_policy_ask,
-    );
-    write_key(
-        &mut doc,
-        "results",
-        "max_value_bytes",
-        &new.results.max_value_bytes,
-    );
-    write_key_or(
-        &mut doc,
-        "history",
-        "enabled",
-        &new.history.enabled,
-        &HistorySettings::default().enabled,
-    );
-    write_key(&mut doc, "grid", "raw_display", &new.grid.raw_display);
-    // ## m4-t01c-core: each key written only when it changed; a key at its default is never
-    // added.
+    let ex = ["exec"];
+    changed!(w, &ex, "confirm_unsafe_where", exec.confirm_unsafe_where; &def.confirm_unsafe_where);
+    changed!(w, &ex, "error_policy_ask", exec.error_policy_ask; &def.error_policy_ask);
+    changed!(w, &["results"], "max_value_bytes", results.max_value_bytes; &ValueLimit::default());
+    changed!(w, &["history"], "enabled", history.enabled; &HistorySettings::default().enabled);
+    changed!(w, &["grid"], "raw_display", grid.raw_display; &false);
+    // ## m4-t01c-core
     let def = MetadataSettings::default();
-    let md = &new.metadata;
-    write_key(
-        &mut doc,
-        "metadata",
-        "refresh_after_ddl",
-        &md.refresh_after_ddl,
+    let md = ["metadata"];
+    changed!(w, &md, "refresh_after_ddl", metadata.refresh_after_ddl; &RefreshAfterDdl::default());
+    changed!(
+        w, &md, "validate_interval_min", metadata.validate_interval_min;
+        &ValidateInterval::default()
     );
-    write_key(
-        &mut doc,
-        "metadata",
-        "validate_interval_min",
-        &md.validate_interval_min,
+    changed!(w, &md, "cache_mb_per_profile", metadata.cache_mb_per_profile; &def.cache_mb_per_profile);
+    changed!(w, &md, "cache_mb_total", metadata.cache_mb_total; &def.cache_mb_total);
+    // ## m5-t01c-core
+    write_m5_keys(&mut w);
+    fsio::atomic_write(path, w.doc.to_string().as_bytes())?;
+    Ok(w.skipped)
+}
+
+// ## m5-t01c fix round 2 (R-M5-46 revised)
+
+/// One save: the file being edited, the settings as last saved and as now, and the keys a value
+/// in the way kept from being written.
+struct Writer<'a> {
+    doc: DocumentMut,
+    base: &'a Settings,
+    new: &'a Settings,
+    skipped: Vec<SettingsDiag>,
+}
+
+impl Writer<'_> {
+    /// `new` at `path`.`key` when it differs from `base` and the file does not already mean it.
+    fn key<T: Pref>(&mut self, path: &[&str], key: &str, base: &T, new: &T, default: &T) {
+        if base != new {
+            self.put(path, key, new, Some(default));
+        }
+    }
+
+    /// An option that is in the file only when set: written when it changed, removed when it
+    /// changed to `None` (a value this build cannot read stays: it is not the user's `Some`).
+    fn opt<T: Pref>(&mut self, path: &[&str], key: &str, base: Option<T>, new: Option<T>) {
+        if base == new {
+            return;
+        }
+        match new {
+            Some(v) => self.put(path, key, &v, None),
+            None => {
+                if item_at(&self.doc, path, key)
+                    .and_then(T::from_item)
+                    .is_some()
+                {
+                    remove_key(&mut self.doc, path, key);
+                }
+            }
+        }
+    }
+
+    /// Writes `new` unless the file already means it (`default`: what a missing key means),
+    /// keeping the decor of the value it replaces.
+    fn put<T: Pref>(&mut self, path: &[&str], key: &str, new: &T, default: Option<&T>) {
+        let existing = item_at(&self.doc, path, key);
+        let already = match existing.map(T::from_item) {
+            Some(Some(there)) => there == *new,
+            Some(None) => false,
+            None => default == Some(new),
+        };
+        if already {
+            return;
+        }
+        let mut v = new.to_value();
+        if let Some(old) = existing.and_then(Item::as_value) {
+            *v.decor_mut() = old.decor().clone();
+        }
+        match table_mut(&mut self.doc, path) {
+            Some(table) => {
+                table.insert(key, Item::Value(v));
+            }
+            None => self.not_saved(path, key),
+        }
+    }
+
+    fn not_saved(&mut self, path: &[&str], key: &str) {
+        let mut full = path.join(".");
+        full.push('.');
+        full.push_str(key);
+        self.skipped.push(diag("settings-not-saved", &full));
+    }
+}
+
+// ## m5-t01c-core
+fn write_m5_keys(w: &mut Writer<'_>) {
+    let def = EditorSettings::default();
+    changed!(w, &["editor"], "soft_wrap", editor.soft_wrap; &def.soft_wrap);
+    let rm = ["editor", "resolve_mode"];
+    changed!(w, &rm, "console", editor.resolve_mode.console; &def.resolve_mode.console);
+    changed!(w, &rm, "file", editor.resolve_mode.file; &def.resolve_mode.file);
+
+    let def = CompletionSettings::default();
+    let co = ["completion"];
+    changed!(w, &co, "auto_popup", completion.auto_popup; &def.auto_popup);
+    changed!(
+        w, &co, "after_relation_keyword", completion.after_relation_keyword;
+        &def.after_relation_keyword
     );
-    write_key_or(
-        &mut doc,
-        "metadata",
-        "cache_mb_per_profile",
-        &md.cache_mb_per_profile,
-        &def.cache_mb_per_profile,
+    changed!(w, &co, "aliases", completion.aliases; &def.aliases);
+    let q = ["completion", "qualify"];
+    changed!(w, &q, "database", completion.qualify.database; &def.qualify.database);
+    changed!(w, &q, "schema", completion.qualify.schema; &def.qualify.schema);
+    changed!(w, &q, "table", completion.qualify.table; &def.qualify.table);
+    changed!(w, &co, "keyword_case", completion.keyword_case; &def.keyword_case);
+    changed!(w, &co, "join_operand_order", completion.join_operand_order; &def.join_operand_order);
+    changed!(w, &co, "name_heuristics", completion.name_heuristics; &def.name_heuristics);
+    changed!(w, &co, "usage_ranking", completion.usage_ranking; &def.usage_ranking);
+
+    let fm = ["format"];
+    changed!(w, &fm, "preset", format.preset; &FormatPreset::default());
+    changed!(w, &fm, "on_save", format.on_save; &false);
+    changed_opt!(w, &fm, "line_width", format.line_width);
+    changed_opt!(w, &fm, "indent", format.indent);
+    changed_opt!(w, &fm, "keyword_case", format.keyword_case);
+    changed_opt!(w, &fm, "type_case", format.type_case);
+    changed_opt!(w, &fm, "function_case", format.function_case);
+    changed_opt!(w, &fm, "literal_case", format.literal_case);
+    changed_opt!(w, &fm, "identifier_case", format.identifier_case);
+    changed_opt!(w, &fm, "comma", format.comma);
+    changed_opt!(w, &fm, "logical_operator", format.logical_operator);
+    changed_opt!(w, &fm, "align_aliases", format.align_aliases);
+    changed_opt!(w, &fm, "align_column_defs", format.align_column_defs);
+    changed_opt!(w, &fm, "align_assignments", format.align_assignments);
+    changed_opt!(w, &fm, "values_matrix", format.values_matrix);
+    changed_opt!(
+        w,
+        &fm,
+        "blank_lines_between_statements",
+        format.blank_lines_between_statements
     );
-    write_key_or(
-        &mut doc,
-        "metadata",
-        "cache_mb_total",
-        &md.cache_mb_total,
-        &def.cache_mb_total,
-    );
-    fsio::atomic_write(path, doc.to_string().as_bytes())
+    changed_opt!(w, &fm, "semicolon_newline", format.semicolon_newline);
+    changed_opt!(w, &fm, "final_newline", format.final_newline);
+
+    write_lint_rules(w);
+}
+
+/// The item at `path` + `key`, when every table on the way exists.
+fn item_at<'a>(doc: &'a DocumentMut, path: &[&str], key: &str) -> Option<&'a Item> {
+    let mut table: &dyn TableLike = doc.as_table();
+    for name in path {
+        table = table.get(name)?.as_table_like()?;
+    }
+    table.get(key)
+}
+
+/// The table at `path`, made when missing: the last one as a standard table, the ones above it
+/// implicit (no header of their own).
+///
+/// ## m5-t01c fix round 2 (M-a): `None` when a value that is not a table is in the way; it is
+/// never replaced.
+fn table_mut<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Option<&'a mut dyn TableLike> {
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
+    for (i, name) in path.iter().enumerate() {
+        match table.get(name) {
+            Some(item) if !item.is_table_like() => return None,
+            Some(_) => {}
+            None => {
+                let mut fresh = Table::new();
+                fresh.set_implicit(i + 1 < path.len());
+                table.insert(name, Item::Table(fresh));
+            }
+        }
+        table = table.get_mut(name)?.as_table_like_mut()?;
+    }
+    Some(table)
+}
+
+// ## m5-t01c fix round 1 (M2); fix round 2 (M-b)
+/// Removes `key` from the table at `path`. The comment lines above it move to the item after it
+/// (a key, or a sub-table's header). A table left empty goes too (no empty header is left),
+/// unless a comment sits above its header: then the header stays with its comment. A comment
+/// above the removed key with no item after it to carry it is dropped (toml_edit has no place
+/// for it).
+fn remove_key(doc: &mut DocumentMut, path: &[&str], key: &str) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let Some(table) = existing_table_mut(doc, path) else {
+        return;
+    };
+    let comment = table
+        .key(key)
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .filter(|p| p.contains('#'))
+        .map(str::to_owned);
+    let names: Vec<String> = table.iter().map(|(k, _)| k.to_owned()).collect();
+    let next = names
+        .iter()
+        .position(|k| k == key)
+        .and_then(|i| names.get(i + 1))
+        .cloned();
+    table.remove(key);
+    if let (Some(comment), Some(next)) = (comment, next) {
+        hand_on(table, &next, &comment);
+    }
+    if table.is_empty()
+        && let Some(parent) = existing_table_mut(doc, parents)
+        && let Some(Item::Table(t)) = parent.get(last)
+        && !has_comment(t.decor().prefix())
+    {
+        parent.remove(last);
+    }
+}
+
+/// Puts `comment` above the item `next` of `table`: a standard sub-table's header, or the key.
+fn hand_on(table: &mut dyn TableLike, next: &str, comment: &str) {
+    let join = |own: Option<&toml_edit::RawString>| {
+        let own = own.and_then(|p| p.as_str()).unwrap_or("");
+        format!("{comment}{}", own.trim_start_matches([' ', '\t']))
+    };
+    if let Some(Item::Table(sub)) = table.get_mut(next)
+        && !sub.is_dotted()
+    {
+        let prefix = join(sub.decor().prefix());
+        sub.decor_mut().set_prefix(prefix);
+        return;
+    }
+    if let Some(mut k) = table.key_mut(next) {
+        let prefix = join(k.leaf_decor().prefix());
+        k.leaf_decor_mut().set_prefix(prefix);
+    }
+}
+
+fn has_comment(prefix: Option<&toml_edit::RawString>) -> bool {
+    prefix
+        .and_then(|p| p.as_str())
+        .is_some_and(|p| p.contains('#'))
+}
+
+/// The table at `path`, when every table on the way exists (nothing is made).
+fn existing_table_mut<'a>(
+    doc: &'a mut DocumentMut,
+    path: &[&str],
+) -> Option<&'a mut dyn TableLike> {
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
+    for name in path {
+        table = table.get_mut(name)?.as_table_like_mut()?;
+    }
+    Some(table)
+}
+
+/// Every place `[lint.rules]` spells rule `id`, in the order [`read_lint_rules`] reads them (the
+/// last one read wins): each a path of keys under `rules`.
+fn lint_spellings(doc: &DocumentMut, id: &str) -> Vec<Vec<String>> {
+    fn walk(table: &dyn TableLike, prefix: &mut Vec<String>, id: &str, out: &mut Vec<Vec<String>>) {
+        for (key, item) in table.iter() {
+            prefix.push(key.to_owned());
+            match item.as_table_like() {
+                Some(nested) => walk(nested, prefix, id, out),
+                None if prefix.join(".") == id => out.push(prefix.clone()),
+                None => {}
+            }
+            prefix.pop();
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(rules) = doc
+        .get("lint")
+        .and_then(Item::as_table_like)
+        .and_then(|l| l.get("rules"))
+        .and_then(Item::as_table_like)
+    {
+        walk(rules, &mut Vec::new(), id, &mut out);
+    }
+    out
+}
+
+/// The full path of a spelling under `[lint.rules]` and its last key.
+fn rule_path(keys: &[String]) -> (Vec<&str>, &str) {
+    let mut path = vec!["lint", "rules"];
+    let (last, above) = keys
+        .split_last()
+        .map_or(("", &[][..]), |(l, a)| (l.as_str(), a));
+    path.extend(above.iter().map(String::as_str));
+    (path, last)
+}
+
+/// Each known rule whose level the user changed (against `base`; R-M5-46 revised): rows of
+/// unchanged rules, rows this build cannot read and rows for rules it does not know stay as
+/// written.
+///
+/// ## m5-t01c fix round 1 (I1, M3): a changed rule is written where the file already spells it;
+/// with two spellings (`"group.name"` and `group.name`), at the one read last (the one that
+/// decides what loads), and the other stays. A new row is a dotted key under `[lint.rules]`,
+/// unless `group` there already holds a value that is not a table: that value is never replaced,
+/// and the row is the quoted key. When `lint` or `lint.rules` itself is a value (fix round 2,
+/// M-a), nothing is written and the rule comes back as `settings-not-saved`.
+fn write_lint_rules(w: &mut Writer<'_>) {
+    for id in LINT_RULE_IDS {
+        let Some((group, name)) = id.split_once('.') else {
+            continue;
+        };
+        let new = w.new.lint.level(id);
+        if w.base.lint.level(id) == new {
+            continue;
+        }
+        let spellings = lint_spellings(&w.doc, id);
+        let in_file = spellings.iter().fold(LintLevel::Default, |acc, keys| {
+            let (path, key) = rule_path(keys);
+            item_at(&w.doc, &path, key)
+                .and_then(LintLevel::from_item)
+                .unwrap_or(acc)
+        });
+        if new == in_file {
+            continue;
+        }
+        if let Some(keys) = spellings.last() {
+            let (path, key) = rule_path(keys);
+            w.put(&path, key, &new, None);
+            continue;
+        }
+        let Some(rules) = table_mut(&mut w.doc, &["lint", "rules"]) else {
+            w.not_saved(&["lint", "rules"], id);
+            continue;
+        };
+        let group_is_a_value = match rules.get(group) {
+            Some(item) => !item.is_table_like(),
+            None => {
+                let mut t = Table::new();
+                t.set_dotted(true);
+                rules.insert(group, Item::Table(t));
+                false
+            }
+        };
+        if group_is_a_value {
+            w.put(&["lint", "rules"], id, &new, None);
+        } else {
+            w.put(&["lint", "rules", group], name, &new, None);
+        }
+    }
 }
 
 fn diag(code: &'static str, key: &str) -> SettingsDiag {
@@ -302,7 +742,7 @@ fn section<'a>(
     table
 }
 
-fn read_key<T: Pref>(
+fn read_key<T: Pref + Default>(
     table: &dyn TableLike,
     section: &str,
     key: &str,
@@ -329,37 +769,10 @@ fn read_key_or<T: Pref>(
     }
 }
 
-fn write_key<T: Pref>(doc: &mut DocumentMut, section: &str, key: &str, new: &T) {
-    write_key_or(doc, section, key, new, &T::default());
-}
-
-/// [`write_key`] with the key's own default (## m3a-t01b-seams).
-fn write_key_or<T: Pref>(doc: &mut DocumentMut, section: &str, key: &str, new: &T, default: &T) {
-    let existing = doc
-        .get(section)
-        .and_then(Item::as_table_like)
-        .and_then(|t| t.get(key));
-    match existing {
-        // Unchanged: the file already means this value (even if spelled differently).
-        Some(item) if T::from_item(item).as_ref() == Some(new) => return,
-        None if new == default => return,
-        _ => {}
-    }
-    let mut v = new.to_value();
-    if let Some(old) = existing.and_then(Item::as_value) {
-        *v.decor_mut() = old.decor().clone();
-    }
-    if !doc.get(section).is_some_and(Item::is_table_like) {
-        doc[section] = Item::Table(Table::new());
-    }
-    if let Some(t) = doc[section].as_table_like_mut() {
-        t.insert(key, Item::Value(v));
-    }
-}
-
 /// A setting that is stored as a TOML string (an integer or a boolean overrides `from_item` and
-/// `to_value`, ## m3a-t01b-seams).
-trait Pref: Sized + PartialEq + Default {
+/// `to_value`, ## m3a-t01b-seams). ## m5-t01c-core: `Default` is asked only where a key's
+/// default is its type's ([`read_key`]).
+trait Pref: Sized + PartialEq {
     fn parse(text: &str) -> Option<Self>;
     fn as_text(&self) -> String;
     fn from_item(item: &Item) -> Option<Self> {
@@ -506,19 +919,18 @@ impl Pref for bool {
 }
 
 // ## m3b-t01c-core-seams
-/// `results.max_value_bytes`: a TOML integer in `ValueLimit`'s range (loading clamps one out
-/// of it, `read_value_limit`).
+/// `results.max_value_bytes`: a TOML integer, clamped to `ValueLimit`'s range (loading also
+/// reports one out of it, `read_value_limit`). ## m5-t01c fix round 2: `from_item` clamps too,
+/// so a save sees the file's `1` as the 64 KiB it loaded as.
 impl Pref for ValueLimit {
     fn parse(text: &str) -> Option<Self> {
-        text.parse::<u32>().ok().and_then(ValueLimit::new)
+        text.parse::<i64>().ok().map(ValueLimit::clamped)
     }
     fn as_text(&self) -> String {
         self.get().to_string()
     }
     fn from_item(item: &Item) -> Option<Self> {
-        item.as_integer()
-            .and_then(|v| u32::try_from(v).ok())
-            .and_then(ValueLimit::new)
+        item.as_integer().map(ValueLimit::clamped)
     }
     fn to_value(&self) -> Value {
         Value::from(i64::from(self.get()))
@@ -633,6 +1045,112 @@ impl Pref for CacheMb {
     }
 }
 
+// ## m5-t01c-core
+
+/// A setting stored as one of a fixed set of TOML strings.
+macro_rules! text_pref {
+    ($ty:ty { $($variant:ident => $text:literal),+ $(,)? }) => {
+        impl Pref for $ty {
+            fn parse(text: &str) -> Option<Self> {
+                match text {
+                    $($text => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+            fn as_text(&self) -> String {
+                match self {
+                    $(Self::$variant => $text,)+
+                }
+                .to_owned()
+            }
+        }
+    };
+}
+
+text_pref!(ResolveModeSetting { Playground => "playground", Script => "script" });
+text_pref!(AliasMode { Off => "off", Plain => "plain", WithAs => "with_as" });
+text_pref!(QualifyPolicy { Always => "always", OnCollisions => "on_collisions", Never => "never" });
+text_pref!(CompletionKeywordCase { AsTyped => "as_typed", Upper => "upper", Lower => "lower" });
+text_pref!(JoinOperandOrder { ExistingFirst => "existing_first", NewFirst => "new_first" });
+text_pref!(FormatPreset { Default => "default", Compact => "compact", Aligned => "aligned" });
+text_pref!(CaseStyle { Upper => "upper", Lower => "lower", Preserve => "preserve" });
+text_pref!(CommaStyle { Trailing => "trailing", Leading => "leading" });
+text_pref!(LogicalOperatorStyle { Before => "before", After => "after" });
+text_pref!(LintLevel {
+    Default => "default",
+    Off => "off",
+    Error => "error",
+    Warning => "warning",
+    WeakWarning => "weak_warning",
+    Info => "info",
+});
+
+/// `format.indent`: a TOML integer `2` or `4`, or the string `"tab"`.
+impl Pref for FormatIndent {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "tab" => Some(Self::Tab),
+            _ => None,
+        }
+    }
+    fn as_text(&self) -> String {
+        match self {
+            Self::Spaces(n) => n.get().to_string(),
+            Self::Tab => "tab".to_owned(),
+        }
+    }
+    fn from_item(item: &Item) -> Option<Self> {
+        match item.as_integer() {
+            Some(n) => u8::try_from(n).ok().and_then(FormatIndent::spaces),
+            None => item.as_str().and_then(Self::parse),
+        }
+    }
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Spaces(n) => Value::from(i64::from(n.get())),
+            Self::Tab => Value::from("tab"),
+        }
+    }
+}
+
+/// `format.line_width`: a TOML integer in [`LineWidth`]'s range.
+impl Pref for LineWidth {
+    fn parse(text: &str) -> Option<Self> {
+        text.parse::<u16>().ok().and_then(LineWidth::new)
+    }
+    fn as_text(&self) -> String {
+        self.get().to_string()
+    }
+    fn from_item(item: &Item) -> Option<Self> {
+        item.as_integer()
+            .and_then(|v| u16::try_from(v).ok())
+            .and_then(LineWidth::new)
+    }
+    fn to_value(&self) -> Value {
+        Value::from(i64::from(self.get()))
+    }
+}
+
+/// `format.blank_lines_between_statements`: a TOML integer, 1 or 2.
+impl Pref for BlankLines {
+    fn parse(text: &str) -> Option<Self> {
+        text.parse::<u8>().ok().and_then(BlankLines::new)
+    }
+    fn as_text(&self) -> String {
+        self.get().to_string()
+    }
+    fn from_item(item: &Item) -> Option<Self> {
+        item.as_integer()
+            .and_then(|v| u8::try_from(v).ok())
+            .and_then(BlankLines::new)
+    }
+    fn to_value(&self) -> Value {
+        Value::from(i64::from(self.get()))
+    }
+}
+
+text_pref!(IdentifierCase { Preserve => "preserve" });
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +1178,12 @@ mod tests {
     fn write_tmp(content: &str) -> PathBuf {
         write_tmp_named("settings.toml", content)
     }
+    /// ## m5-t01c fix round 2: saves `s` against the settings `p` holds now (the app's writer
+    /// with a base loaded from this file).
+    fn save(p: &Path, s: &Settings) {
+        let base = load(p).settings;
+        assert_eq!(save_changes(p, &base, s).unwrap(), vec![]);
+    }
     fn sibling_with_prefix(p: &Path, prefix: &str) -> bool {
         std::fs::read_dir(p.parent().unwrap())
             .unwrap()
@@ -683,7 +1207,7 @@ mod tests {
         let p = write_tmp("# mine\nversion = 1\n[ui]\ntheme = \"light\"\nfuture_key = 3\n");
         let mut s = load(&p).settings;
         s.ui.theme = ThemePref::Dark;
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(
             t.contains("# mine") && t.contains("future_key = 3") && t.contains("theme = \"dark\"")
@@ -699,7 +1223,7 @@ mod tests {
         let unset = write_tmp("version = 1\n[ui]\ntheme = \"light\"\n");
         let s = load(&unset).settings;
         assert_eq!(s.ui.text_rendering, TextRenderingPref::Standard);
-        save_changes(&unset, &s).unwrap();
+        save(&unset, &s);
         assert!(
             !std::fs::read_to_string(&unset)
                 .unwrap()
@@ -712,7 +1236,7 @@ mod tests {
         );
         let mut s = load(&unset).settings;
         s.ui.text_rendering = TextRenderingPref::Crisp;
-        save_changes(&unset, &s).unwrap();
+        save(&unset, &s);
         assert!(
             std::fs::read_to_string(&unset)
                 .unwrap()
@@ -774,7 +1298,7 @@ mod tests {
         assert_eq!(mode(&p.config), 0o700);
         assert_eq!(mode(&p.data), 0o700);
         assert_eq!(mode(&p.cache), 0o700);
-        save_changes(&p.settings_toml(), &Settings::default()).unwrap();
+        save(&p.settings_toml(), &Settings::default());
         assert_eq!(mode(&p.settings_toml()), 0o600);
     }
 
@@ -824,7 +1348,7 @@ mod tests {
         assert!(o.quarantined.is_none());
         let mut s = o.settings;
         s.ui.theme = ThemePref::Dark;
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(
             t.contains("version = 2")
@@ -865,7 +1389,7 @@ mod tests {
         assert!(o.diags.is_empty());
         let mut s = o.settings;
         s.ui.theme = ThemePref::Light;
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(t.contains("them = \"light\"") && t.contains("theme = \"light\""));
     }
@@ -901,12 +1425,12 @@ mod tests {
     fn editor_keys_round_trip_and_defaults_write_nothing() {
         let p = write_tmp("[ui]\ntheme = \"light\"\n");
         let mut s = load(&p).settings;
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         assert!(!std::fs::read_to_string(&p).unwrap().contains("[editor]"));
         s.editor.tab_size = TabSize::new(8).unwrap();
         s.editor.insert_spaces = false;
         s.editor.caret_blink = CaretBlinkPref::Off;
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(
             t.contains("tab_size = 8") && t.contains("insert_spaces = false"),
@@ -928,10 +1452,10 @@ mod tests {
         assert_eq!(o.diags.len(), 1, "{:?}", o.diags);
         let p = write_tmp("[ui]\ntheme = \"light\"\n");
         let mut s = load(&p).settings;
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         assert!(!std::fs::read_to_string(&p).unwrap().contains("find_"));
         s.editor.find_turkish_tolerant = FindTolerancePref::Off;
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(t.contains("find_turkish_tolerant = \"off\""), "{t}");
         assert_eq!(
@@ -979,14 +1503,14 @@ mod tests {
         let p = write_tmp(M3A_SETTINGS_TEXT);
         let mut s = load(&p).settings;
         // Defaults write nothing: an M3a file stays as it was.
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), M3A_SETTINGS_TEXT);
         s.exec.confirm_unsafe_where = false;
         s.exec.error_policy_ask = false;
         s.results.max_value_bytes = ValueLimit::new(8 << 20).unwrap();
         s.history.enabled = false;
         s.grid.raw_display = true;
-        save_changes(&p, &s).unwrap();
+        save(&p, &s);
         let t = std::fs::read_to_string(&p).unwrap();
         for line in [
             "confirm_unsafe_where = false",
@@ -1016,14 +1540,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         // Missing table: the defaults; saving the defaults adds no table.
-        save_changes(&path, &Settings::default()).unwrap();
+        save(&path, &Settings::default());
         assert!(!std::fs::read_to_string(&path).unwrap().contains("metadata"));
         let mut s = Settings::default();
         s.metadata.refresh_after_ddl = RefreshAfterDdl::Ask;
         s.metadata.validate_interval_min = ValidateInterval::Minutes(ValidateMinutes::Thirty);
         s.metadata.cache_mb_per_profile = CacheMb::new(256).unwrap();
         s.metadata.cache_mb_total = CacheMb::new(1024).unwrap();
-        save_changes(&path, &s).unwrap();
+        save(&path, &s);
         let text = std::fs::read_to_string(&path).unwrap();
         for line in [
             "refresh_after_ddl = \"ask\"",
