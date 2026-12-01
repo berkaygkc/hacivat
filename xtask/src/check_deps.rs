@@ -191,6 +191,12 @@ pub enum Rule {
     /// rest of the workspace only through `sql-syntax`'s aliases.
     RowanOutsideSql,
     // ## m5-t01a-seams
+    // ## m5-t01a-fu (N6)
+    /// `hacivat-sql-editor` reaches `hacivat-exec`: directly through any edge kind (declared or
+    /// resolved), or transitively through normal edges. Usage recording goes through the
+    /// `UsageSink` trait the editor crate declares and `hacivat-app` implements (R-M5-15), and
+    /// execution errors arrive as data (ADR 0010 `m5-t01a`).
+    SqlEditorReachesExec,
 }
 
 // ## m2b-t01-interfaces
@@ -308,6 +314,8 @@ const RESOLVE: &str = "sql-resolve";
 const SAFETY: &str = "sql-safety";
 /// The tree crate only `crates/sql` may name (`RowanOutsideSql`).
 const ROWAN: &str = "rowan";
+/// The SQL language service, which never reaches the run service (`SqlEditorReachesExec`).
+const SQL_EDITOR: &str = "hacivat-sql-editor";
 
 /// Whether `dep` is forbidden in the normal closure of the `crates/sql` crate `root`
 /// (`SqlNotRuntimeFree`), after the by-name exemptions of [`SALSA_EXEMPT`].
@@ -949,6 +957,17 @@ pub fn violations(md: &Metadata, manifest: &dyn Fn(&Path) -> String) -> Vec<Viol
                 any_then_normal_path_to(&root.id, &edges, &pkgs, |p| p.name.as_str() == SAFETY)
             {
                 add(name, Rule::ResolveBelowSafety, via);
+            }
+        }
+        // ## m5-t01a-fu (N6)
+        if name == SQL_EDITOR {
+            for d in root.dependencies.iter().filter(|d| d.name == EXEC) {
+                add(name, Rule::SqlEditorReachesExec, vec![d.name.clone()]);
+            }
+            if let Some(via) =
+                any_then_normal_path_to(&root.id, &edges, &pkgs, |p| p.name.as_str() == EXEC)
+            {
+                add(name, Rule::SqlEditorReachesExec, via);
             }
         }
         if !in_sql {
@@ -7007,4 +7026,53 @@ mod tests {
         assert!(!deps.contains(&"rayon"), "{deps:?}");
     }
     // ## m5-t01a fix round 1
+
+    // ## m5-t01a-fu (N6)
+    #[test]
+    fn sql_editor_reaching_exec_is_flagged() {
+        for kind in [DepKind::Normal, DepKind::Development, DepKind::Build] {
+            let md = metadata(vec![
+                member(
+                    "hacivat-sql-editor",
+                    "crates/app",
+                    vec![dep("hacivat-exec", kind, &[], None)],
+                ),
+                member("hacivat-exec", "crates/core", vec![]),
+            ]);
+            assert_eq!(
+                rule_of(&md, "hacivat-sql-editor"),
+                Rule::SqlEditorReachesExec,
+                "{kind:?}"
+            );
+        }
+        // Through a helper's normal edge.
+        let md = metadata(vec![
+            member("hacivat-sql-editor", "crates/app", normal(&["helper"])),
+            member("helper", "crates/app", normal(&["hacivat-exec"])),
+            member("hacivat-exec", "crates/core", vec![]),
+        ]);
+        let v: Vec<_> = violations(&md, &lints_ok)
+            .into_iter()
+            .filter(|v| v.krate == "hacivat-sql-editor")
+            .collect();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].rule, Rule::SqlEditorReachesExec);
+        assert_eq!(v[0].via, ["helper", "hacivat-exec"]);
+        // The app shell may.
+        let md = metadata(vec![
+            member("hacivat-app", "crates/app", normal(&["hacivat-exec"])),
+            member("hacivat-exec", "crates/core", vec![]),
+        ]);
+        assert!(violations(&md, &lints_ok).is_empty());
+        // And the real workspace holds the rule.
+        let md = cargo_metadata::MetadataCommand::new()
+            .current_dir(workspace_root())
+            .exec()
+            .unwrap();
+        let real = violations(&md, &|p| std::fs::read_to_string(p).unwrap_or_default());
+        assert!(
+            real.iter().all(|v| v.rule != Rule::SqlEditorReachesExec),
+            "{real:?}"
+        );
+    }
 }
