@@ -68,7 +68,21 @@ pub const GRAMMAR_DIR: &str = "crates/sql/sql-parser/grammar";
 /// The generated files' directory, relative to the workspace root.
 pub const OUT_DIR: &str = "crates/sql/sql-syntax/src/generated";
 /// The generated files, in `OUT_DIR`.
-pub const OUT_FILES: [&str; 3] = ["kinds.rs", "nodes.rs", "visit.rs"];
+pub const OUT_FILES: [&str; 4] = ["kinds.rs", "nodes.rs", "visit.rs", "visit_list.rs"];
+
+/// The most alternatives one rule may expand into for `required_alternatives`; a rule past it
+/// is refused (factor it into nodes) rather than generating a huge table.
+pub const MAX_ALTERNATIVES: usize = 64;
+
+/// The tolerant parser's placeholder nodes: they keep a tree lossless where something was
+/// missing or unknown, and never satisfy a requirement (`SyntaxKind::is_placeholder`).
+const PLACEHOLDERS: [&str; 3] = ["MISSING_EXPR", "UNKNOWN_STMT", "UNKNOWN_ALTER_ACTION"];
+
+/// Accessor names a rule or a label may not take: `AstNode`'s methods and the derived traits'
+/// (a generated `syntax()` would shadow the trait's).
+const RESERVED_METHODS: [&str; 8] = [
+    "syntax", "cast", "can_cast", "clone", "eq", "ne", "hash", "fmt",
+];
 
 /// A token kind: its name, the `sql_lexer::TokenKind` it mirrors, and its doc line.
 struct TokenRow {
@@ -402,6 +416,20 @@ impl Matcher {
         }
     }
 
+    /// A `TokenReq` struct literal (promotable to a `'static` table, unlike a `const fn`
+    /// call).
+    fn literal(&self) -> String {
+        let kinds: Vec<String> = self.kinds.iter().map(|k| k.to_string()).collect();
+        let kws: Vec<String> = self.keywords.iter().map(|k| format!("{k:?}")).collect();
+        let ops: Vec<String> = self.ops.iter().map(|k| format!("{k:?}")).collect();
+        format!(
+            "TokenReq {{ kinds: &[{}], keywords: &[{}], ops: &[{}] }}",
+            kinds.join(", "),
+            kws.join(", "),
+            ops.join(", ")
+        )
+    }
+
     /// The arguments of `support::token` / `support::element`.
     fn args(&self) -> String {
         let kinds: Vec<String> = self
@@ -521,8 +549,18 @@ struct NodeModel {
     fields: Vec<Field>,
     /// Accessors not generated because another child could answer them (see the module doc).
     ambiguous: Vec<String>,
-    /// Required direct children: node kinds and categories.
+    /// Required direct children: node kinds and categories (the part common to every
+    /// alternative).
     required: Vec<String>,
+    /// Every reading of the rule as an ordered list of required elements (`None`: no rule).
+    alternatives: Option<Vec<Vec<ReqG>>>,
+}
+
+/// One required element of an alternative: a node kind or category, or a token set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReqG {
+    Node(String),
+    Token(Matcher),
 }
 
 #[derive(Debug, Clone)]
@@ -738,6 +776,108 @@ impl Lowering<'_> {
         }
     }
 
+    /// Every reading of `r` as an ordered list of required elements: a sequence concatenates,
+    /// `?` and `*` require nothing, an alternation's single-token branches merge into one token
+    /// set and its other branches each become alternatives; past `MAX_ALTERNATIVES` the rule is
+    /// refused.
+    fn alternatives(&self, node: &str, r: &Rule) -> Result<Vec<Vec<ReqG>>> {
+        let out = match r {
+            Rule::Labeled { rule, .. } => self.alternatives(node, rule)?,
+            Rule::Node(n) => vec![vec![ReqG::Node(self.kind_name[&self.g[*n].name].clone())]],
+            Rule::Token(t) => vec![vec![ReqG::Token(token_literal(&self.g[*t].name)?.0)]],
+            Rule::Opt(_) | Rule::Rep(_) => vec![Vec::new()],
+            Rule::Seq(rs) => {
+                let mut acc: Vec<Vec<ReqG>> = vec![Vec::new()];
+                for r in rs {
+                    let next = self.alternatives(node, r)?;
+                    let mut prod = Vec::new();
+                    for a in &acc {
+                        for b in &next {
+                            let mut v = a.clone();
+                            v.extend(b.iter().cloned());
+                            prod.push(v);
+                        }
+                    }
+                    ensure!(
+                        prod.len() <= MAX_ALTERNATIVES,
+                        "{node}: more than {MAX_ALTERNATIVES} required-child alternatives"
+                    );
+                    acc = prod;
+                }
+                acc
+            }
+            Rule::Alt(rs) => {
+                let mut tokens = Matcher::default();
+                let mut any_token = false;
+                let mut rest = Vec::new();
+                for b in rs {
+                    if !matches!(b, Rule::Opt(_))
+                        && let Some(ts) = token_alternatives(self.g, b)
+                    {
+                        for t in ts {
+                            tokens.add(token_literal(&t)?.0);
+                        }
+                        any_token = true;
+                    } else {
+                        rest.extend(self.alternatives(node, b)?);
+                    }
+                }
+                let mut out = Vec::new();
+                if any_token {
+                    out.push(vec![ReqG::Token(tokens)]);
+                }
+                out.extend(rest);
+                out
+            }
+        };
+        let mut dedup: Vec<Vec<ReqG>> = Vec::new();
+        for a in out {
+            if !dedup.contains(&a) {
+                dedup.push(a);
+            }
+        }
+        ensure!(
+            dedup.len() <= MAX_ALTERNATIVES,
+            "{node}: more than {MAX_ALTERNATIVES} required-child alternatives"
+        );
+        Ok(dedup)
+    }
+
+    /// Refuses a label under `*`, a label used twice in one rule, and a label that is not a
+    /// plain accessor name (a Rust keyword, or an `AstNode`/derived method).
+    fn check_labels(&self, node: &str, r: &Rule) -> Result<()> {
+        fn walk(r: &Rule, in_rep: bool, node: &str, seen: &mut BTreeSet<String>) -> Result<()> {
+            match r {
+                Rule::Labeled { label, rule } => {
+                    ensure!(!in_rep, "{node}: label `{label}:` under a repetition");
+                    ensure!(
+                        seen.insert(label.clone()),
+                        "{node}: label `{label}:` used twice"
+                    );
+                    ensure!(
+                        label
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                            && !RUST_KEYWORDS.contains(&label.as_str())
+                            && !RESERVED_METHODS.contains(&label.as_str()),
+                        "{node}: label `{label}` is not a plain snake_case accessor name"
+                    );
+                    walk(rule, in_rep, node, seen)
+                }
+                Rule::Node(_) | Rule::Token(_) => Ok(()),
+                Rule::Seq(rs) | Rule::Alt(rs) => {
+                    for r in rs {
+                        walk(r, in_rep, node, seen)?;
+                    }
+                    Ok(())
+                }
+                Rule::Opt(r) => walk(r, in_rep, node, seen),
+                Rule::Rep(r) => walk(r, true, node, seen),
+            }
+        }
+        walk(r, false, node, &mut BTreeSet::new())
+    }
+
     /// The fields of a node rule, in document order.
     fn fields(&self, node: &str, r: &Rule) -> Result<(Vec<Field>, Vec<String>)> {
         let mut occs = Vec::new();
@@ -777,59 +917,50 @@ impl Lowering<'_> {
         ambiguous: &mut Vec<String>,
     ) -> Result<()> {
         match r {
-            Rule::Labeled { label, rule } => {
-                ensure!(
-                    label
-                        .chars()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-                        && !RUST_KEYWORDS.contains(&label.as_str()),
-                    "{node}: label `{label}` is not a plain snake_case accessor name"
-                );
-                match label_shape(self.g, label, rule)? {
-                    LabelShape::Node { ty, .. } => {
-                        let index = self.label_index(node, label, &ty, occs)?;
-                        self.push_field(
-                            node,
-                            fields,
-                            Field::Nth {
-                                method: label.clone(),
-                                ty,
-                                index,
-                            },
-                        )?;
-                    }
-                    LabelShape::Tokens(tokens) => {
-                        let mut m = Matcher::default();
-                        for t in &tokens {
-                            m.add(token_literal(t)?.0);
-                        }
-                        self.push_field(
-                            node,
-                            fields,
-                            Field::Token {
-                                method: label.clone(),
-                                m,
-                            },
-                        )?;
-                    }
-                    LabelShape::Mixed { tokens, tys, inner } => {
-                        let mut m = Matcher::default();
-                        for t in &tokens {
-                            m.add(token_literal(t)?.0);
-                        }
-                        self.push_field(
-                            node,
-                            fields,
-                            Field::Element {
-                                method: label.clone(),
-                                m,
-                                tys,
-                            },
-                        )?;
-                        self.walk_fields(node, inner, occs, counts, fields, ambiguous)?;
-                    }
+            Rule::Labeled { label, rule } => match label_shape(self.g, label, rule)? {
+                LabelShape::Node { ty, .. } => {
+                    let index = self.label_index(node, label, &ty, occs)?;
+                    self.push_field(
+                        node,
+                        fields,
+                        Field::Nth {
+                            method: label.clone(),
+                            ty,
+                            index,
+                        },
+                    )?;
                 }
-            }
+                LabelShape::Tokens(tokens) => {
+                    let mut m = Matcher::default();
+                    for t in &tokens {
+                        m.add(token_literal(t)?.0);
+                    }
+                    self.push_field(
+                        node,
+                        fields,
+                        Field::Token {
+                            method: label.clone(),
+                            m,
+                        },
+                    )?;
+                }
+                LabelShape::Mixed { tokens, tys, inner } => {
+                    let mut m = Matcher::default();
+                    for t in &tokens {
+                        m.add(token_literal(t)?.0);
+                    }
+                    self.push_field(
+                        node,
+                        fields,
+                        Field::Element {
+                            method: label.clone(),
+                            m,
+                            tys,
+                        },
+                    )?;
+                    self.walk_fields(node, inner, occs, counts, fields, ambiguous)?;
+                }
+            },
             Rule::Node(n) => {
                 let ty = self.g[*n].name.clone();
                 let (count, many) = counts[&ty];
@@ -946,6 +1077,13 @@ fn model(files: &[GrammarFile]) -> Result<Model> {
             "rule `{}` does not round-trip through its kind name `{k}`",
             d.name
         );
+        for m in [snake(&d.name), plural(&snake(&d.name))] {
+            ensure!(
+                !RUST_KEYWORDS.contains(&m.as_str()) && !RESERVED_METHODS.contains(&m.as_str()),
+                "rule `{}` would make the accessor `{m}` (a Rust keyword or an `AstNode` method)",
+                d.name
+            );
+        }
         ensure!(
             !token_kinds.contains(k.as_str()) && k != "ERROR",
             "rule `{}` takes the token or error kind `{k}`",
@@ -1065,6 +1203,7 @@ fn model(files: &[GrammarFile]) -> Result<Model> {
             });
             continue;
         }
+        lw.check_labels(&d.name, &g[n].rule)?;
         let (fields, ambiguous) = lw.fields(&d.name, &g[n].rule)?;
         let m = NodeModel {
             name: d.name.clone(),
@@ -1074,6 +1213,7 @@ fn model(files: &[GrammarFile]) -> Result<Model> {
             fields,
             ambiguous,
             required: lw.required(&g[n].rule),
+            alternatives: Some(lw.alternatives(&d.name, &g[n].rule)?),
         };
         if d.file == 0 {
             core_nodes.push(m);
@@ -1094,6 +1234,7 @@ fn model(files: &[GrammarFile]) -> Result<Model> {
             fields: Vec::new(),
             ambiguous: Vec::new(),
             required: Vec::new(),
+            alternatives: None,
         }));
     }
     nodes.extend(fragment_nodes);
@@ -1213,7 +1354,9 @@ fn gen_kinds(m: &Model, digest: &str) -> String {
         );
         let _ = writeln!(o, "    {},", e.category);
     }
-    o.push_str("}\n\nuse SyntaxKind::*;\n\nimpl SyntaxKind {\n");
+    o.push_str(
+        "}\n\nuse crate::required::{Req, TokenReq};\nuse SyntaxKind::*;\n\nimpl SyntaxKind {\n",
+    );
     o.push_str(
         "    /// The last token kind; every kind after it is a node kind or a category.\n    \
          pub const LAST_TOKEN: SyntaxKind = IDENT;\n\n",
@@ -1286,6 +1429,51 @@ fn gen_kinds(m: &Model, digest: &str) -> String {
     for n in &m.nodes {
         if !n.required.is_empty() {
             let _ = writeln!(o, "            {} => &[{}],", n.kind, n.required.join(", "));
+        }
+    }
+    o.push_str("            _ => &[],\n        }\n    }\n\n");
+    // The placeholders this grammar has (a test grammar may lack some).
+    let placeholders: Vec<&str> = PLACEHOLDERS
+        .iter()
+        .copied()
+        .filter(|p| m.nodes.iter().any(|n| n.kind == *p))
+        .collect();
+    let body = if placeholders.is_empty() {
+        "false".to_string()
+    } else {
+        format!("matches!(self, {})", placeholders.join(" | "))
+    };
+    let _ = writeln!(
+        o,
+        "    /// Whether this is a placeholder node kind: the tolerant parser keeps one where \
+         something\n    /// was missing or unknown, and it never satisfies a requirement.\n    \
+         pub fn is_placeholder(self) -> bool {{\n        {body}\n    }}\n"
+    );
+    o.push_str(
+        "    /// Every reading of this node kind's rule as an ordered list of required elements \
+         (node\n    /// kinds, categories and token sets, keywords included). A node meets its \
+         rule when one\n    /// alternative is an ordered subsequence of its direct children \
+         (`crate::meets_requirements`).\n    /// Empty for tokens, `ERROR`, the categories and \
+         the statements declared ahead without a\n    /// rule.\n    \
+         pub fn required_alternatives(self) -> &'static [&'static [Req]] {\n        \
+         match self {\n",
+    );
+    for n in &m.nodes {
+        if let Some(alts) = &n.alternatives {
+            let alts: Vec<String> = alts
+                .iter()
+                .map(|a| {
+                    let reqs: Vec<String> = a
+                        .iter()
+                        .map(|r| match r {
+                            ReqG::Node(k) => format!("Req::Node({k})"),
+                            ReqG::Token(m) => format!("Req::Token({})", m.literal()),
+                        })
+                        .collect();
+                    format!("&[{}]", reqs.join(", "))
+                })
+                .collect();
+            let _ = writeln!(o, "            {} => &[{}],", n.kind, alts.join(", "));
         }
     }
     o.push_str("            _ => &[],\n        }\n    }\n\n");
@@ -1669,6 +1857,34 @@ fn gen_visit(m: &Model, digest: &str) -> String {
     o
 }
 
+fn gen_visit_list(m: &Model, digest: &str) -> String {
+    let mut o = header(
+        digest,
+        "Every node kind's visitor method, as one macro: **for tests only**.",
+    );
+    o.push_str(
+        "//!\n\
+         //! `sql-syntax`'s `visit.rs` test `include!`s this file to implement `VisitExhaustive` \
+         with one\n\
+         //! uniform body and drive `walk_exhaustive`. The library never includes it: a uniform \
+         impl would\n\
+         //! give an exhaustive visitor default bodies through the back door (R-M5-32).\n\n\
+         macro_rules! for_each_node_kind {\n    ($m:ident) => {\n        $m! {\n",
+    );
+    for n in &m.nodes {
+        let _ = writeln!(
+            o,
+            "            ({}, {}, {}),",
+            format_args!("visit_{}", n.kind.to_ascii_lowercase()),
+            n.name,
+            n.kind
+        );
+    }
+    o.push_str("        }\n    };\n}\n");
+    // `include!`d inside a module: plain comments, no inner doc comments.
+    o.replace("//!", "//")
+}
+
 fn rustfmt(src: &str) -> Result<String> {
     let mut child = Command::new("rustfmt")
         .args(["--edition", "2024"])
@@ -1695,11 +1911,12 @@ fn rustfmt(src: &str) -> Result<String> {
 fn generate_raw(files: &[GrammarFile]) -> Result<Vec<(&'static str, String)>> {
     let m = model(files)?;
     let digest = digest_line(files);
-    let [kinds, nodes, visit] = OUT_FILES;
+    let [kinds, nodes, visit, visit_list] = OUT_FILES;
     Ok(vec![
         (kinds, gen_kinds(&m, &digest)),
         (nodes, gen_nodes(&m, &digest)),
         (visit, gen_visit(&m, &digest)),
+        (visit_list, gen_visit_list(&m, &digest)),
     ])
 }
 
@@ -1963,6 +2180,20 @@ mod tests {
             (format!("{MINI}X = first:Expr? Expr\n"), ""),
             (format!("{MINI}X = type:Expr\n"), ""),
             (format!("{MINI}X = Literal | Expr\n"), ""),
+            // Fix round 1 M2: a label under a repetition, a label twice in one rule, a rule or
+            // a label that would shadow an `AstNode` method or be a Rust keyword.
+            (format!("{MINI}X = (one:Expr ',')*\n"), ""),
+            (format!("{MINI}X = a:Expr 'AND' a:Expr\n"), ""),
+            (format!("{MINI}X = a:Literal | a:ParenExpr\n"), ""),
+            (format!("{MINI}X = syntax:Expr\n"), ""),
+            (format!("{MINI}X = can_cast:Expr\n"), ""),
+            (format!("{MINI}Type = 'T'\nX = Type\n"), ""),
+            (format!("{MINI}Syntax = 'S'\nX = Syntax\n"), ""),
+            // More readings than `MAX_ALTERNATIVES` (2^7 = 128).
+            (
+                format!("{MINI}X = {}\n", ["(Literal | ParenExpr)"; 7].join(" ")),
+                "",
+            ),
         ] {
             let frags: Vec<(&str, &str)> = if frag.is_empty() {
                 vec![]
@@ -2000,6 +2231,72 @@ mod tests {
         }));
         let blurred = format!("{MINI}Z = lhs:Expr 'IN' rhs:ParenExpr\n");
         assert!(model(&grammar(&blurred, &[])).is_err());
+    }
+
+    #[test]
+    fn readings_expand_alternations_and_keep_keywords() {
+        let core = format!(
+            "{MINI}X = ('A' | 'B') Expr | 'C' 'D'? | Literal (',' Literal)*\n\
+             Y = 'FOR' ('NO' 'KEY' | 'UPDATE' | 'SHARE')\n"
+        );
+        let m = model(&grammar(&core, &[])).unwrap();
+        let node = |k: &str| m.nodes.iter().find(|n| n.kind == k).unwrap();
+        let kw = |ws: &[&str]| {
+            ReqG::Token(Matcher {
+                keywords: ws.iter().map(|w| w.to_string()).collect(),
+                ..Matcher::default()
+            })
+        };
+        assert_eq!(
+            node("X").alternatives,
+            Some(vec![
+                vec![kw(&["A", "B"]), ReqG::Node("EXPR".into())],
+                vec![kw(&["C"])],
+                vec![ReqG::Node("LITERAL".into())],
+            ])
+        );
+        // Single-token branches merge into one set; the others stay readings of their own.
+        assert_eq!(
+            node("Y").alternatives,
+            Some(vec![
+                vec![kw(&["FOR"]), kw(&["UPDATE", "SHARE"])],
+                vec![kw(&["FOR"]), kw(&["NO"]), kw(&["KEY"])],
+            ])
+        );
+        assert_eq!(node("COPY_STMT").alternatives, None);
+        // `'number' | 'NULL'`: one token set over a kind and a keyword.
+        assert_eq!(
+            node("LITERAL").alternatives,
+            Some(vec![vec![ReqG::Token(Matcher {
+                kinds: vec!["NUMBER"],
+                keywords: vec!["NULL".to_string()],
+                ops: vec![],
+            })]])
+        );
+    }
+
+    #[test]
+    fn run_in_check_reports_a_stale_file() {
+        let root = workspace_root();
+        let dir = tempfile::tempdir().unwrap();
+        let grammar = root.join(GRAMMAR_DIR);
+        assert!(run_in(&grammar, dir.path(), false).unwrap());
+        assert!(run_in(&grammar, dir.path(), true).unwrap());
+        // A default body slipped into `VisitExhaustive` by hand: stale.
+        let visit = dir.path().join("visit.rs");
+        let text = std::fs::read_to_string(&visit).unwrap();
+        let sig = "fn visit_select_stmt(&mut self, node: &ast::SelectStmt) -> Walk;";
+        assert!(text.contains(sig));
+        std::fs::write(
+            &visit,
+            text.replace(sig, &sig.replace(';', " { Walk::Children }")),
+        )
+        .unwrap();
+        assert!(!run_in(&grammar, dir.path(), true).unwrap());
+        // A missing file is stale too.
+        assert!(run_in(&grammar, dir.path(), false).unwrap());
+        std::fs::remove_file(dir.path().join("visit_list.rs")).unwrap();
+        assert!(!run_in(&grammar, dir.path(), true).unwrap());
     }
 
     #[test]

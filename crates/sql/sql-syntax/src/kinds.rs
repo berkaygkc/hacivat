@@ -46,9 +46,10 @@ impl SyntaxKind {
     }
 }
 
-/// The direct children every reading of `kind`'s rule requires (node kinds and categories), in
-/// order, a kind repeated as often as it is required; `validate_strict` reports a node that
-/// lacks one (alg/11 :108). See [`SyntaxKind::required_children`].
+/// The node children every reading of `kind`'s rule requires (node kinds and categories), in
+/// order, a kind repeated as often as it is required: a summary for display and diagnostics
+/// ("a WHERE needs an expression"). Strict checks the full per-reading metadata, keywords and
+/// order included, with [`crate::meets_requirements`]. See [`SyntaxKind::required_children`].
 pub fn required_children(kind: SyntaxKind) -> &'static [SyntaxKind] {
     kind.required_children()
 }

@@ -310,3 +310,90 @@ fn walk_is_iterative_on_a_deep_tree() {
         .join()
         .unwrap();
 }
+
+/// A `VisitExhaustive` with one uniform body per kind, from the generated test-only list
+/// (fix round 1 M5): it drives `walk_exhaustive` and `dispatch_exhaustive` over every kind.
+mod exhaustive {
+    use super::*;
+    use sql_syntax::visit::{VisitExhaustive, dispatch_exhaustive, walk_exhaustive};
+
+    include!("../src/generated/visit_list.rs");
+
+    #[derive(Default)]
+    struct Recorder {
+        seen: Vec<(&'static str, SyntaxKind)>,
+        errors: Vec<SyntaxKind>,
+        left: usize,
+        skip: Option<SyntaxKind>,
+    }
+
+    macro_rules! impl_recorder {
+        ($(($method:ident, $ty:ident, $kind:ident),)*) => {
+            impl VisitExhaustive for Recorder {
+                fn leave(&mut self, _node: &SyntaxNode) {
+                    self.left += 1;
+                }
+
+                fn visit_error(&mut self, node: &SyntaxNode) -> Walk {
+                    self.errors.push(node.kind());
+                    Walk::Children
+                }
+
+                $(
+                    fn $method(&mut self, node: &ast::$ty) -> Walk {
+                        let kind = node.syntax().kind();
+                        assert_eq!(kind, SyntaxKind::$kind, stringify!($method));
+                        self.seen.push((stringify!($method), kind));
+                        if self.skip == Some(kind) { Walk::Skip } else { Walk::Children }
+                    }
+                )*
+            }
+        };
+    }
+
+    for_each_node_kind!(impl_recorder);
+
+    #[test]
+    fn exhaustive_walk_reaches_every_kind_through_its_own_method() {
+        let kinds = node_kinds();
+        let root = build(&chain(&kinds));
+        let mut r = Recorder::default();
+        walk_exhaustive(&mut r, &root);
+        assert_eq!(r.errors, [K::ERROR]);
+        let want: Vec<(String, SyntaxKind)> = kinds
+            .iter()
+            .filter(|k| **k != K::ERROR)
+            .map(|k| (method_of(*k), *k))
+            .collect();
+        let got: Vec<(String, SyntaxKind)> =
+            r.seen.iter().map(|(m, k)| (m.to_string(), *k)).collect();
+        assert_eq!(got, want);
+        assert_eq!(r.left, kinds.len());
+
+        // Skip, and a node whose kind is a token kind (a foreign tree): `visit_error`.
+        let tree = n(
+            K::SELECT_CORE,
+            vec![
+                n(K::WHERE_CLAUSE, vec![kw("WHERE"), n(K::LITERAL, vec![])]),
+                n(K::WORD, vec![n(K::LITERAL, vec![])]),
+            ],
+        );
+        let mut r = Recorder {
+            skip: Some(K::WHERE_CLAUSE),
+            ..Recorder::default()
+        };
+        walk_exhaustive(&mut r, &build(&tree));
+        let seen: Vec<SyntaxKind> = r.seen.iter().map(|(_, k)| *k).collect();
+        assert_eq!(seen, [K::SELECT_CORE, K::WHERE_CLAUSE, K::LITERAL]);
+        assert_eq!(r.errors, [K::WORD]);
+        assert_eq!(r.left, 4);
+        // `dispatch_exhaustive` on its own answers the method's `Walk`.
+        let mut r = Recorder {
+            skip: Some(K::HAVING_CLAUSE),
+            ..Recorder::default()
+        };
+        let having = build(&n(K::HAVING_CLAUSE, vec![]));
+        assert_eq!(dispatch_exhaustive(&mut r, &having), Walk::Skip);
+        assert_eq!(r.seen, [("visit_having_clause", K::HAVING_CLAUSE)]);
+    }
+}

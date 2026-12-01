@@ -19,6 +19,10 @@ impl rowan::Language for SqlLanguage {
     }
 
     fn kind_to_raw(kind: SyntaxKind) -> rowan::SyntaxKind {
+        debug_assert!(
+            !kind.is_category(),
+            "{kind:?} is a category, never a tree kind"
+        );
         rowan::SyntaxKind(kind as u16)
     }
 }
@@ -44,16 +48,24 @@ mod tests {
     #[test]
     fn every_kind_round_trips_through_its_raw_value() {
         for k in SyntaxKind::ALL {
-            let back = SqlLanguage::kind_from_raw(SqlLanguage::kind_to_raw(k));
             if k.is_category() {
+                // A raw category value (a foreign tree) reads as ERROR.
+                let back = SqlLanguage::kind_from_raw(rowan::SyntaxKind(k as u16));
                 assert_eq!(back, SyntaxKind::ERROR, "{k:?}");
             } else {
-                assert_eq!(back, k);
+                assert_eq!(SqlLanguage::kind_from_raw(SqlLanguage::kind_to_raw(k)), k);
             }
         }
         assert_eq!(
             SqlLanguage::kind_from_raw(rowan::SyntaxKind(u16::MAX)),
             SyntaxKind::ERROR
         );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "never a tree kind")]
+    fn a_category_is_never_written_into_a_tree() {
+        let _ = SqlLanguage::kind_to_raw(SyntaxKind::EXPR);
     }
 }

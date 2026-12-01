@@ -689,6 +689,7 @@ pub enum SyntaxKind {
     ALTER_ACTION,
 }
 
+use crate::required::{Req, TokenReq};
 use SyntaxKind::*;
 
 impl SyntaxKind {
@@ -1291,6 +1292,3535 @@ impl SyntaxKind {
             REVOKE_STMT => &[PRIVILEGE_LIST, GRANTEE],
             PRIVILEGE_LIST => &[PRIVILEGE],
             GRANTEE => &[NAME],
+            _ => &[],
+        }
+    }
+
+    /// Whether this is a placeholder node kind: the tolerant parser keeps one where something
+    /// was missing or unknown, and it never satisfies a requirement.
+    pub fn is_placeholder(self) -> bool {
+        matches!(self, MISSING_EXPR | UNKNOWN_STMT | UNKNOWN_ALTER_ACTION)
+    }
+
+    /// Every reading of this node kind's rule as an ordered list of required elements (node
+    /// kinds, categories and token sets, keywords included). A node meets its rule when one
+    /// alternative is an ordered subsequence of its direct children (`crate::meets_requirements`).
+    /// Empty for tokens, `ERROR`, the categories and the statements declared ahead without a
+    /// rule.
+    pub fn required_alternatives(self) -> &'static [&'static [Req]] {
+        match self {
+            SOURCE_FILE => &[&[]],
+            UNKNOWN_STMT => &[&[]],
+            NAME => &[&[Req::Token(TokenReq {
+                kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                keywords: &[],
+                ops: &[],
+            })]],
+            NAME_REF => &[&[Req::Token(TokenReq {
+                kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                keywords: &[],
+                ops: &[],
+            })]],
+            QUALIFIED_NAME => &[&[Req::Node(NAME_REF)]],
+            ALIAS => &[&[Req::Node(NAME)]],
+            COLUMN_ALIAS_LIST => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            COLUMN_LIST => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            SELECT_STMT => &[&[Req::Node(QUERY_BODY)]],
+            PAREN_QUERY => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(SELECT_STMT),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            SET_OPERATION => &[&[
+                Req::Node(QUERY_BODY),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["UNION", "INTERSECT", "EXCEPT", "MINUS"],
+                    ops: &[],
+                }),
+                Req::Node(QUERY_BODY),
+            ]],
+            SELECT_CORE => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["SELECT"],
+                ops: &[],
+            })]],
+            SELECT_MODIFIERS => &[&[]],
+            DISTINCT_CLAUSE => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ALL", "DISTINCTROW"],
+                    ops: &[],
+                })],
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DISTINCT"],
+                    ops: &[],
+                })],
+            ],
+            DISTINCT_ON => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            TARGET_LIST => &[&[Req::Node(TARGET)]],
+            TARGET => &[&[Req::Node(STAR)], &[Req::Node(EXPR)]],
+            STAR => &[&[Req::Token(TokenReq {
+                kinds: &[OP],
+                keywords: &[],
+                ops: &[],
+            })]],
+            INTO_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INTO"],
+                    ops: &[],
+                }),
+                Req::Node(INTO_TARGET),
+            ]],
+            INTO_TABLE => &[&[Req::Node(QUALIFIED_NAME)]],
+            INTO_OUTFILE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OUTFILE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            INTO_DUMPFILE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DUMPFILE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            INTO_VARS => &[&[Req::Token(TokenReq {
+                kinds: &[USER_VAR, SYSTEM_VAR],
+                keywords: &[],
+                ops: &[],
+            })]],
+            CHARACTER_SET_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CHARSET"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CHARACTER"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SET"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME),
+                ],
+            ],
+            EXPORT_OPTIONS => &[&[]],
+            EXPORT_OPTION => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FIELDS", "COLUMNS", "LINES"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &[
+                        "TERMINATED",
+                        "ENCLOSED",
+                        "ESCAPED",
+                        "STARTING",
+                        "OPTIONALLY",
+                    ],
+                    ops: &[],
+                }),
+            ]],
+            FROM_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FROM"],
+                    ops: &[],
+                }),
+                Req::Node(FROM_ITEM),
+            ]],
+            PAREN_FROM_ITEM => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(FROM_ITEM),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            TABLE_REF => &[&[Req::Node(QUALIFIED_NAME)]],
+            PARTITION_LIST => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["PARTITION"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            SYSTEM_TIME_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FOR"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SYSTEM_TIME"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ALL"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FOR"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SYSTEM_TIME"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["OF"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FOR"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SYSTEM_TIME"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["BETWEEN"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AND"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FOR"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SYSTEM_TIME"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FROM"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TO"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+            ],
+            INDEX_HINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["USE", "FORCE", "IGNORE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INDEX", "KEY"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            INDEXED_BY => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["INDEXED"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["BY"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NOT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["INDEXED"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            TABLE_SAMPLE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TABLESAMPLE"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            SUBQUERY_REF => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(SELECT_STMT),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            FUNCTION_REF => &[&[Req::Node(CALL_EXPR)]],
+            JOIN_EXPR => &[&[
+                Req::Node(FROM_ITEM),
+                Req::Node(JOIN_TYPE),
+                Req::Node(FROM_ITEM),
+            ]],
+            JOIN_TYPE => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["JOIN", "STRAIGHT_JOIN"],
+                ops: &[],
+            })]],
+            ON_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            USING_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["USING"],
+                    ops: &[],
+                }),
+                Req::Node(COLUMN_LIST),
+            ]],
+            WHERE_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WHERE"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            WHERE_CURRENT_OF => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WHERE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CURRENT"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OF"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+            ]],
+            GROUP_BY_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["GROUP"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["BY"],
+                    ops: &[],
+                }),
+                Req::Node(GROUPING_ELEMENT),
+            ]],
+            GROUPING_SETS => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ROLLUP", "CUBE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["GROUPING"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SETS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            EMPTY_GROUPING_SET => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            HAVING_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["HAVING"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            WINDOW_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WINDOW"],
+                    ops: &[],
+                }),
+                Req::Node(NAMED_WINDOW),
+            ]],
+            NAMED_WINDOW => &[&[
+                Req::Node(NAME),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["AS"],
+                    ops: &[],
+                }),
+                Req::Node(WINDOW_SPEC),
+            ]],
+            WINDOW_SPEC => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            PARTITION_BY_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["PARTITION"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["BY"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            FRAME_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["RANGE", "ROWS", "GROUPS"],
+                        ops: &[],
+                    }),
+                    Req::Node(FRAME_BOUND),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["RANGE", "ROWS", "GROUPS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["BETWEEN"],
+                        ops: &[],
+                    }),
+                    Req::Node(FRAME_BOUND),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AND"],
+                        ops: &[],
+                    }),
+                    Req::Node(FRAME_BOUND),
+                ],
+            ],
+            FRAME_BOUND => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["UNBOUNDED"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["PRECEDING", "FOLLOWING"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CURRENT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ROW"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["PRECEDING", "FOLLOWING"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            FRAME_EXCLUSION => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["EXCLUDE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["GROUP", "TIES"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["EXCLUDE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CURRENT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ROW"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["EXCLUDE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NO"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["OTHERS"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            ORDER_BY_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ORDER"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["BY"],
+                    ops: &[],
+                }),
+                Req::Node(SORT_ITEM),
+            ]],
+            SORT_ITEM => &[&[Req::Node(EXPR)]],
+            LIMIT_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["LIMIT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ALL"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["LIMIT"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+            ],
+            OFFSET_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OFFSET"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            FETCH_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FETCH"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FIRST", "NEXT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ROW", "ROWS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ONLY"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FETCH"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FIRST", "NEXT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ROW", "ROWS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["WITH"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TIES"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            LOCKING_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FOR"],
+                        ops: &[],
+                    }),
+                    Req::Node(LOCK_STRENGTH),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["LOCK"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["IN"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SHARE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["MODE"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            LOCK_STRENGTH => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["UPDATE", "SHARE"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NO"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["KEY"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["UPDATE"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["KEY"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SHARE"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            WITH_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WITH"],
+                    ops: &[],
+                }),
+                Req::Node(COMMON_TABLE_EXPR),
+            ]],
+            COMMON_TABLE_EXPR => &[&[
+                Req::Node(NAME),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["AS"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(STMT),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            MATERIALIZED => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["MATERIALIZED"],
+                ops: &[],
+            })]],
+            SEARCH_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SEARCH"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DEPTH", "BREADTH"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FIRST"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["BY"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SET"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            CYCLE_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CYCLE"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SET"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["USING"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            VALUES_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["VALUES"],
+                    ops: &[],
+                }),
+                Req::Node(VALUES_ROW),
+            ]],
+            VALUES_ROW => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            TABLE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TABLE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            INSERT_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INSERT", "REPLACE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Node(INSERT_SOURCE),
+            ]],
+            INSERT_PRIORITY => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY"],
+                ops: &[],
+            })]],
+            CONFLICT_RESOLUTION => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OR"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ROLLBACK", "ABORT", "REPLACE", "FAIL", "IGNORE"],
+                    ops: &[],
+                }),
+            ]],
+            OVERRIDING_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OVERRIDING"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SYSTEM", "USER"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["VALUE"],
+                    ops: &[],
+                }),
+            ]],
+            DEFAULT_VALUES => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DEFAULT"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["VALUES"],
+                    ops: &[],
+                }),
+            ]],
+            INSERT_SET_LIST => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SET"],
+                    ops: &[],
+                }),
+                Req::Node(SET_ITEM),
+            ]],
+            ROW_ALIAS => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["AS"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            ON_CONFLICT_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CONFLICT"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DO"],
+                    ops: &[],
+                }),
+                Req::Node(CONFLICT_ACTION),
+            ]],
+            CONFLICT_TARGET => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ON"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CONSTRAINT"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME_REF),
+                ],
+            ],
+            CONFLICT_ACTION => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["NOTHING"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["UPDATE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SET"],
+                        ops: &[],
+                    }),
+                    Req::Node(SET_ITEM),
+                ],
+            ],
+            ON_DUPLICATE_KEY_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DUPLICATE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["KEY"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["UPDATE"],
+                    ops: &[],
+                }),
+                Req::Node(SET_ITEM),
+            ]],
+            SET_ITEM => &[&[
+                Req::Node(SET_TARGET),
+                Req::Token(TokenReq {
+                    kinds: &[OP],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            RETURNING_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["RETURNING"],
+                    ops: &[],
+                }),
+                Req::Node(TARGET_LIST),
+            ]],
+            RETURNING_WITH => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WITH"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OLD", "NEW"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["AS"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            UPDATE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["UPDATE"],
+                    ops: &[],
+                }),
+                Req::Node(FROM_ITEM),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SET"],
+                    ops: &[],
+                }),
+                Req::Node(SET_ITEM),
+            ]],
+            DELETE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DELETE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FROM"],
+                    ops: &[],
+                }),
+                Req::Node(FROM_ITEM),
+            ]],
+            DELETE_TARGETS => &[&[Req::Node(QUALIFIED_NAME)]],
+            DELETE_USING => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["USING"],
+                    ops: &[],
+                }),
+                Req::Node(FROM_ITEM),
+            ]],
+            MERGE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["MERGE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INTO"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["USING"],
+                    ops: &[],
+                }),
+                Req::Node(FROM_ITEM),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            MERGE_WHEN => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WHEN"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["MATCHED"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["THEN"],
+                    ops: &[],
+                }),
+                Req::Node(MERGE_ACTION),
+            ]],
+            MERGE_ACTION => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DELETE"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DO"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NOTHING"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["UPDATE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SET"],
+                        ops: &[],
+                    }),
+                    Req::Node(SET_ITEM),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["INSERT"],
+                        ops: &[],
+                    }),
+                    Req::Node(VALUES_ROW),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["INSERT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["VALUES"],
+                        ops: &[],
+                    }),
+                    Req::Node(VALUES_ROW),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["INSERT"],
+                        ops: &[],
+                    }),
+                    Req::Node(DEFAULT_VALUES),
+                ],
+            ],
+            MISSING_EXPR => &[&[]],
+            LITERAL => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[NUMBER],
+                    keywords: &[
+                        "NULL",
+                        "TRUE",
+                        "FALSE",
+                        "CURRENT_DATE",
+                        "CURRENT_TIME",
+                        "CURRENT_TIMESTAMP",
+                        "LOCALTIME",
+                        "LOCALTIMESTAMP",
+                    ],
+                    ops: &[],
+                })],
+                &[],
+                &[Req::Node(INTRODUCER)],
+            ],
+            INTRODUCER => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            COLUMN_REF => &[&[Req::Node(QUALIFIED_NAME)]],
+            PARAM_EXPR => &[&[Req::Token(TokenReq {
+                kinds: &[POSITIONAL_PARAM, QUESTION_PARAM, NAMED_PARAM],
+                keywords: &[],
+                ops: &[],
+            })]],
+            VAR_EXPR => &[&[Req::Token(TokenReq {
+                kinds: &[USER_VAR, SYSTEM_VAR],
+                keywords: &[],
+                ops: &[],
+            })]],
+            BIN_EXPR => &[&[Req::Node(EXPR), Req::Node(BIN_OP), Req::Node(EXPR)]],
+            BIN_OP => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[OP],
+                    keywords: &["AND", "OR", "XOR", "DIV", "MOD"],
+                    ops: &[],
+                })],
+                &[Req::Node(OPERATOR_NAME)],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SOUNDS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["LIKE"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["MEMBER"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["OF"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            OPERATOR_NAME => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OPERATOR"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[OP],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            PREFIX_EXPR => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[OP],
+                        keywords: &["NOT", "BINARY"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+                &[Req::Node(OPERATOR_NAME), Req::Node(EXPR)],
+            ],
+            POSTFIX_EXPR => &[&[
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ISNULL", "NOTNULL"],
+                    ops: &[],
+                }),
+            ]],
+            PAREN_EXPR => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            ROW_EXPR => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            CALL_EXPR => &[&[Req::Node(QUALIFIED_NAME), Req::Node(ARG_LIST)]],
+            ARG_LIST => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            ARG => &[&[Req::Node(EXPR)], &[Req::Node(STAR)]],
+            SEPARATOR_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SEPARATOR"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            WITHIN_GROUP_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WITHIN"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["GROUP"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(ORDER_BY_CLAUSE),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            FILTER_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FILTER"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(WHERE_CLAUSE),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            OVER_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["OVER"],
+                        ops: &[],
+                    }),
+                    Req::Node(WINDOW_SPEC),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["OVER"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME_REF),
+                ],
+            ],
+            SPECIAL_FORM_CALL => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &[
+                        "EXTRACT",
+                        "SUBSTRING",
+                        "TRIM",
+                        "POSITION",
+                        "OVERLAY",
+                        "CONVERT",
+                        "CHAR",
+                    ],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            SPECIAL_FORM_ARG => &[&[Req::Node(EXPR)]],
+            CAST_EXPR => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CAST", "TRY_CAST"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AS"],
+                        ops: &[],
+                    }),
+                    Req::Node(TYPE_REF),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &[],
+                        ops: &["::"],
+                    }),
+                    Req::Node(TYPE_REF),
+                ],
+            ],
+            CASE_EXPR => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CASE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["END"],
+                    ops: &[],
+                }),
+            ]],
+            CASE_WHEN => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WHEN"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["THEN"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            CASE_ELSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ELSE"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            EXISTS_EXPR => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["EXISTS"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(SELECT_STMT),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            SUBQUERY_EXPR => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(SELECT_STMT),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            IN_EXPR => &[
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["IN"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["IN"],
+                        ops: &[],
+                    }),
+                    Req::Node(SUBQUERY_EXPR),
+                ],
+            ],
+            BETWEEN_EXPR => &[&[
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["BETWEEN"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["AND"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            LIKE_EXPR => &[
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["LIKE", "ILIKE", "REGEXP", "RLIKE", "GLOB", "MATCH"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SIMILAR"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TO"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+            ],
+            IS_EXPR => &[
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["IS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NULL", "TRUE", "FALSE", "UNKNOWN", "NORMALIZED", "JSON"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["IS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DISTINCT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FROM"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["IS"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+            ],
+            QUANTIFIED_EXPR => &[
+                &[
+                    Req::Node(EXPR),
+                    Req::Node(BIN_OP),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ANY", "ALL", "SOME"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(SELECT_STMT),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Node(EXPR),
+                    Req::Node(BIN_OP),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ANY", "ALL", "SOME"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            ARRAY_EXPR => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[L_BRACK],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[R_BRACK],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ARRAY"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(SELECT_STMT),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            INDEX_EXPR => &[&[
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[L_BRACK],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_BRACK],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            FIELD_EXPR => &[
+                &[
+                    Req::Node(PAREN_EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[DOT],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME_REF),
+                ],
+                &[
+                    Req::Node(PAREN_EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[DOT],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(STAR),
+                ],
+            ],
+            COLLATE_EXPR => &[&[
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["COLLATE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            AT_TIME_ZONE_EXPR => &[
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["LOCAL"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TIME"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ZONE"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+            ],
+            INTERVAL_EXPR => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INTERVAL"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            INTERVAL_UNIT => &[&[Req::Token(TokenReq {
+                kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                keywords: &[],
+                ops: &[],
+            })]],
+            TYPED_LITERAL => &[&[
+                Req::Node(TYPE_REF),
+                Req::Token(TokenReq {
+                    kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            DEFAULT_EXPR => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["DEFAULT"],
+                ops: &[],
+            })]],
+            NEXT_VALUE_EXPR => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["NEXT", "PREVIOUS"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["VALUE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FOR"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            TYPE_REF => &[&[Req::Node(QUALIFIED_NAME)]],
+            TYPE_MODIFIERS => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            ARRAY_BOUNDS => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_BRACK],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_BRACK],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            CREATE_TABLE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CREATE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TABLE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            OR_REPLACE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OR"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["REPLACE"],
+                    ops: &[],
+                }),
+            ]],
+            IF_NOT_EXISTS => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["IF"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["NOT"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["EXISTS"],
+                    ops: &[],
+                }),
+            ]],
+            IF_EXISTS => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["IF"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["EXISTS"],
+                    ops: &[],
+                }),
+            ]],
+            PARTITION_OF => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["PARTITION"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OF"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            PARTITION_BOUND => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DEFAULT"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FOR"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["VALUES"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            TABLE_ELEMENT_LIST => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            LIKE_TABLE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["LIKE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            LIKE_OPTION => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INCLUDING", "EXCLUDING"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            INHERITS_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INHERITS"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            TABLE_OPTIONS => &[&[Req::Node(TABLE_OPTION)]],
+            TABLE_OPTION => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["STRICT"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["WITH"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["WITHOUT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ROWID"],
+                        ops: &[],
+                    }),
+                ],
+                &[Req::Node(NAME), Req::Node(EXPR)],
+            ],
+            ON_COMMIT_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ON"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["COMMIT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DROP"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ON"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["COMMIT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["PRESERVE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ROWS"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ON"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["COMMIT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DELETE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ROWS"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            TABLESPACE_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TABLESPACE"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            CREATE_TABLE_AS => &[&[Req::Node(SELECT_STMT)]],
+            COLUMN_DEF => &[&[Req::Node(NAME)]],
+            COLUMN_CONSTRAINT => &[&[Req::Node(COLUMN_CONSTRAINT_KIND)]],
+            NOT_NULL_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["NOT"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["NULL"],
+                    ops: &[],
+                }),
+            ]],
+            NULL_CONSTRAINT => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["NULL"],
+                ops: &[],
+            })]],
+            DEFAULT_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DEFAULT"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            PRIMARY_KEY_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["PRIMARY"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["KEY"],
+                    ops: &[],
+                }),
+            ]],
+            UNIQUE_CONSTRAINT => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["UNIQUE"],
+                ops: &[],
+            })]],
+            CHECK_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CHECK"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            REFERENCES_CONSTRAINT => &[&[Req::Node(FOREIGN_KEY_CLAUSE)]],
+            GENERATED_CONSTRAINT => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["GENERATED"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ALWAYS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["IDENTITY"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["GENERATED"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ALWAYS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["GENERATED"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["BY"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DEFAULT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["IDENTITY"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["GENERATED"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["BY"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DEFAULT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            IDENTITY_OPTIONS => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            AUTO_INCREMENT => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["AUTO_INCREMENT"],
+                ops: &[],
+            })]],
+            ON_UPDATE_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["UPDATE"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            COLLATE_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["COLLATE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            COMMENT_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["COMMENT"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            VISIBILITY_CONSTRAINT => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["VISIBLE", "INVISIBLE"],
+                ops: &[],
+            })]],
+            SQLITE_CONFLICT_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CONFLICT"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"],
+                    ops: &[],
+                }),
+            ]],
+            TABLE_CONSTRAINT => &[&[Req::Node(TABLE_CONSTRAINT_KIND)]],
+            TABLE_PRIMARY_KEY => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["PRIMARY"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["KEY"],
+                    ops: &[],
+                }),
+                Req::Node(INDEX_COLUMN_LIST),
+            ]],
+            TABLE_UNIQUE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["UNIQUE"],
+                    ops: &[],
+                }),
+                Req::Node(INDEX_COLUMN_LIST),
+            ]],
+            TABLE_CHECK => &[&[Req::Node(CHECK_CONSTRAINT)]],
+            TABLE_FOREIGN_KEY => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FOREIGN"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["KEY"],
+                    ops: &[],
+                }),
+                Req::Node(COLUMN_LIST),
+                Req::Node(FOREIGN_KEY_CLAUSE),
+            ]],
+            TABLE_INDEX => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INDEX", "KEY"],
+                    ops: &[],
+                }),
+                Req::Node(INDEX_COLUMN_LIST),
+            ]],
+            TABLE_EXCLUDE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["EXCLUDE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            FOREIGN_KEY_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["REFERENCES"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            REFERENTIAL_ACTION => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ON"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DELETE", "UPDATE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CASCADE", "RESTRICT"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ON"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DELETE", "UPDATE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NO"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ACTION"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ON"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DELETE", "UPDATE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SET"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NULL", "DEFAULT"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            DEFERRABLE => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["DEFERRABLE"],
+                ops: &[],
+            })]],
+            INDEX_COLUMN_LIST => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            INDEX_COLUMN => &[&[Req::Node(EXPR)]],
+            INDEX_PARAMETERS => &[&[]],
+            INCLUDE_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INCLUDE"],
+                    ops: &[],
+                }),
+                Req::Node(COLUMN_LIST),
+            ]],
+            CREATE_VIEW_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CREATE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["VIEW"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["AS"],
+                    ops: &[],
+                }),
+                Req::Node(SELECT_STMT),
+            ]],
+            VIEW_ALGORITHM => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ALGORITHM"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[OP],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["UNDEFINED", "MERGE", "TEMPTABLE"],
+                    ops: &[],
+                }),
+            ]],
+            DEFINER_CLAUSE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DEFINER"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[OP],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            SQL_SECURITY => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SQL"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SECURITY"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DEFINER", "INVOKER"],
+                    ops: &[],
+                }),
+            ]],
+            CHECK_OPTION => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["WITH"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CHECK"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OPTION"],
+                    ops: &[],
+                }),
+            ]],
+            CREATE_INDEX_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CREATE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INDEX"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Node(INDEX_COLUMN_LIST),
+            ]],
+            INDEX_OPTION => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["VISIBLE", "INVISIBLE"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ALGORITHM", "LOCK"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["COMMENT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            CREATE_SCHEMA_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CREATE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SCHEMA", "DATABASE"],
+                    ops: &[],
+                }),
+            ]],
+            CREATE_FUNCTION_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CREATE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FUNCTION"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Node(PARAM_LIST),
+            ]],
+            CREATE_PROCEDURE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CREATE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["PROCEDURE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Node(PARAM_LIST),
+            ]],
+            PARAM_LIST => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[L_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[R_PAREN],
+                    keywords: &[],
+                    ops: &[],
+                }),
+            ]],
+            PARAM => &[&[Req::Node(TYPE_REF)]],
+            PARAM_DEFAULT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[OP],
+                    keywords: &["DEFAULT"],
+                    ops: &[],
+                }),
+                Req::Node(EXPR),
+            ]],
+            RETURNS_CLAUSE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["RETURNS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TRIGGER"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["RETURNS"],
+                        ops: &[],
+                    }),
+                    Req::Node(TYPE_REF),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["RETURNS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TABLE"],
+                        ops: &[],
+                    }),
+                    Req::Node(TABLE_ELEMENT_LIST),
+                ],
+            ],
+            ROUTINE_OPTION => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["LANGUAGE"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME),
+                ],
+                &[Req::Node(SQL_SECURITY)],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["COMMENT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[Req::Token(TokenReq {
+                    kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                    keywords: &[],
+                    ops: &[],
+                })],
+            ],
+            ROUTINE_BODY => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AS"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[STRING, DOLLAR_STRING, BIT_STRING, HEX_STRING],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["RETURN"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+                &[Req::Node(STMT)],
+            ],
+            CREATE_TRIGGER_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CREATE"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TRIGGER"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Node(TRIGGER_TIMING),
+                Req::Node(TRIGGER_EVENT),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ON"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Node(TRIGGER_ACTION),
+            ]],
+            TRIGGER_TIMING => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["BEFORE", "AFTER"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["INSTEAD"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["OF"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            TRIGGER_EVENT => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["INSERT", "DELETE", "TRUNCATE"],
+                    ops: &[],
+                })],
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["UPDATE"],
+                    ops: &[],
+                })],
+            ],
+            REFERENCING_CLAUSE => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["REFERENCING"],
+                ops: &[],
+            })]],
+            TRIGGER_ORDER => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FOLLOWS", "PRECEDES"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+            ]],
+            TRIGGER_ACTION => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["EXECUTE"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FUNCTION", "PROCEDURE"],
+                        ops: &[],
+                    }),
+                    Req::Node(CALL_EXPR),
+                ],
+                &[Req::Node(TRIGGER_BODY)],
+                &[Req::Node(STMT)],
+            ],
+            TRIGGER_BODY => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["BEGIN"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["END"],
+                    ops: &[],
+                }),
+            ]],
+            ALTER_TABLE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ALTER"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TABLE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+                Req::Node(ALTER_ACTION),
+            ]],
+            ADD_COLUMN => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ADD"],
+                    ops: &[],
+                }),
+                Req::Node(COLUMN_DEF),
+            ]],
+            DROP_COLUMN => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DROP"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+            ]],
+            ALTER_COLUMN => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ALTER"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+                Req::Node(ALTER_COLUMN_ACTION),
+            ]],
+            ALTER_COLUMN_ACTION => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TYPE"],
+                        ops: &[],
+                    }),
+                    Req::Node(TYPE_REF),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SET"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DEFAULT"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DROP"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DEFAULT"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SET", "DROP"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NOT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NULL"],
+                        ops: &[],
+                    }),
+                ],
+                &[Req::Token(TokenReq {
+                    kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                    keywords: &[],
+                    ops: &[],
+                })],
+            ],
+            MODIFY_COLUMN => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["MODIFY"],
+                    ops: &[],
+                }),
+                Req::Node(COLUMN_DEF),
+            ]],
+            CHANGE_COLUMN => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["CHANGE"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+                Req::Node(COLUMN_DEF),
+            ]],
+            COLUMN_POSITION => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FIRST"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["AFTER"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME_REF),
+                ],
+            ],
+            ADD_CONSTRAINT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ADD"],
+                    ops: &[],
+                }),
+                Req::Node(TABLE_CONSTRAINT),
+            ]],
+            DROP_CONSTRAINT => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DROP"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CONSTRAINT", "INDEX", "KEY", "CHECK"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DROP"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["PRIMARY"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["KEY"],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["DROP"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FOREIGN"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["KEY"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            RENAME_TABLE => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["RENAME"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            RENAME_COLUMN => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["RENAME"],
+                    ops: &[],
+                }),
+                Req::Node(NAME_REF),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TO"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            SET_SCHEMA => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SET"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SCHEMA"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            OWNER_TO => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["OWNER"],
+                    ops: &[],
+                }),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TO"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            UNKNOWN_ALTER_ACTION => &[&[]],
+            DROP_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DROP"],
+                    ops: &[],
+                }),
+                Req::Node(OBJECT_KIND),
+                Req::Node(DROP_TARGET),
+            ]],
+            OBJECT_KIND => &[&[Req::Token(TokenReq {
+                kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                keywords: &[],
+                ops: &[],
+            })]],
+            DROP_TARGET => &[&[Req::Node(QUALIFIED_NAME)]],
+            TRUNCATE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TRUNCATE"],
+                    ops: &[],
+                }),
+                Req::Node(QUALIFIED_NAME),
+            ]],
+            BEGIN_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["BEGIN", "START"],
+                    ops: &[],
+                }),
+                Req::Node(TRANSACTION_MODE),
+            ]],
+            TRANSACTION_MODE => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ISOLATION"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["LEVEL"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["READ"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ONLY", "WRITE"],
+                        ops: &[],
+                    }),
+                ],
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DEFERRABLE"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["WITH"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["CONSISTENT"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["SNAPSHOT"],
+                        ops: &[],
+                    }),
+                ],
+            ],
+            COMMIT_STMT => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["COMMIT", "END"],
+                ops: &[],
+            })]],
+            ROLLBACK_STMT => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["ROLLBACK"],
+                ops: &[],
+            })]],
+            SAVEPOINT_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SAVEPOINT"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            RELEASE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["RELEASE"],
+                    ops: &[],
+                }),
+                Req::Node(NAME),
+            ]],
+            SET_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["SET"],
+                    ops: &[],
+                }),
+                Req::Node(SET_ASSIGNMENT),
+            ]],
+            SET_ASSIGNMENT => &[
+                &[
+                    Req::Node(SET_TARGET),
+                    Req::Token(TokenReq {
+                        kinds: &[OP],
+                        keywords: &["TO"],
+                        ops: &[],
+                    }),
+                    Req::Node(SET_VALUE),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["NAMES"],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+                &[Req::Node(CHARACTER_SET_CLAUSE)],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TIME"],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["ZONE"],
+                        ops: &[],
+                    }),
+                    Req::Node(SET_VALUE),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["TRANSACTION"],
+                        ops: &[],
+                    }),
+                    Req::Node(TRANSACTION_MODE),
+                ],
+                &[
+                    Req::Node(VAR_EXPR),
+                    Req::Token(TokenReq {
+                        kinds: &[OP],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Node(EXPR),
+                ],
+            ],
+            SET_VALUE => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["DEFAULT"],
+                    ops: &[],
+                })],
+                &[Req::Node(EXPR)],
+            ],
+            SHOW_STMT => &[&[Req::Token(TokenReq {
+                kinds: &[],
+                keywords: &["SHOW"],
+                ops: &[],
+            })]],
+            EXPLAIN_STMT => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["EXPLAIN", "DESCRIBE", "DESC"],
+                        ops: &[],
+                    }),
+                    Req::Node(STMT),
+                ],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["EXPLAIN", "DESCRIBE", "DESC"],
+                        ops: &[],
+                    }),
+                    Req::Node(QUALIFIED_NAME),
+                ],
+            ],
+            EXPLAIN_OPTIONS => &[
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[L_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                    Req::Token(TokenReq {
+                        kinds: &[R_PAREN],
+                        keywords: &[],
+                        ops: &[],
+                    }),
+                ],
+                &[Req::Node(EXPLAIN_FLAG)],
+            ],
+            EXPLAIN_FLAG => &[
+                &[Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["ANALYZE", "VERBOSE"],
+                    ops: &[],
+                })],
+                &[
+                    Req::Token(TokenReq {
+                        kinds: &[],
+                        keywords: &["FORMAT"],
+                        ops: &[],
+                    }),
+                    Req::Node(NAME),
+                ],
+            ],
+            EXPLAIN_OPTION => &[&[Req::Node(NAME)]],
+            GRANT_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["GRANT"],
+                    ops: &[],
+                }),
+                Req::Node(PRIVILEGE_LIST),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["TO"],
+                    ops: &[],
+                }),
+                Req::Node(GRANTEE),
+            ]],
+            REVOKE_STMT => &[&[
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["REVOKE"],
+                    ops: &[],
+                }),
+                Req::Node(PRIVILEGE_LIST),
+                Req::Token(TokenReq {
+                    kinds: &[],
+                    keywords: &["FROM"],
+                    ops: &[],
+                }),
+                Req::Node(GRANTEE),
+            ]],
+            PRIVILEGE_LIST => &[&[Req::Node(PRIVILEGE)]],
+            PRIVILEGE => &[&[Req::Token(TokenReq {
+                kinds: &[IDENT, QUOTED_IDENT, UNICODE_QUOTED_IDENT],
+                keywords: &[],
+                ops: &[],
+            })]],
+            GRANTEE => &[&[Req::Node(NAME)]],
             _ => &[],
         }
     }

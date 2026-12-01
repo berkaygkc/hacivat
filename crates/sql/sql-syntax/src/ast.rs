@@ -88,17 +88,12 @@ pub(crate) mod support {
         parent.children().filter_map(N::cast).nth(n)
     }
 
-    /// Whether `t` is one of `kinds`, a `WORD` spelling one of `keywords` (ASCII
-    /// case-insensitively; keywords are never re-cased with locale rules) or an `OP` spelling
-    /// one of `ops`.
     fn matches(t: &SyntaxToken, kinds: &[SyntaxKind], keywords: &[&str], ops: &[&str]) -> bool {
-        let k = t.kind();
-        kinds.contains(&k)
-            || (k == SyntaxKind::WORD && keywords.iter().any(|w| t.text().eq_ignore_ascii_case(w)))
-            || (k == SyntaxKind::OP && ops.contains(&t.text()))
+        crate::required::token_matches(t, kinds, keywords, ops)
     }
 
-    /// The first direct child token that [`matches`].
+    /// The first direct child token that is one of `kinds`, a `WORD` spelling one of
+    /// `keywords` (ASCII case-insensitively) or an `OP` spelling one of `ops`.
     pub(crate) fn token(
         parent: &SyntaxNode,
         kinds: &[SyntaxKind],
