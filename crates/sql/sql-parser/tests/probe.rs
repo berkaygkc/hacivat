@@ -134,7 +134,8 @@ fn a_marker_the_parser_never_tested_is_none() {
     // token, or past the end, is no token's start.
     let cases: [(&str, u32); 4] = [
         ("FOO hacivat_c0mpl3t10n_mark", 4),
-        ("SELECT", 3),
+        // ## m5-t04b: a head still on the stub (the core grammar now tests at `SELECT`'s end).
+        ("VALUES", 3),
         ("SELECT 1", 30),
         ("", 3),
     ];

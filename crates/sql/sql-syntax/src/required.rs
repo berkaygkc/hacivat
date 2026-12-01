@@ -95,6 +95,39 @@ pub fn meets_requirements(node: &SyntaxNode) -> bool {
         .any(|reading| is_subsequence(reading, &children))
 }
 
+// ## m5-t04b (named exception, carry M-c from Task 4a's fix round 2): the closed set of
+// children. `meets_requirements` checks that a rule's required children are there; this checks
+// that nothing else is: a node holding a child its rule never mentions (a `WORD` `DROP` in a
+// `SELECT_CORE`, a `DELETE_STMT` under a `WHERE_CLAUSE`) is not its rule's, so Strict rejects
+// it.
+
+/// Every direct child a node kind's rule allows: node kinds (typed enums flattened) and one
+/// token set over the rule's token literals (`SyntaxKind::allowed_children`, generated).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllowedChildren {
+    pub nodes: &'static [SyntaxKind],
+    pub tokens: TokenReq,
+}
+
+/// Whether every non-trivia direct child of `node` is one its rule allows. A kind without a
+/// rule allows nothing (it never passes).
+pub fn children_allowed(node: &SyntaxNode) -> bool {
+    children_allowed_with(node, &[])
+}
+
+/// [`children_allowed`], also allowing the tokens of `extra` (a statement's own `;`).
+pub fn children_allowed_with(node: &SyntaxNode, extra: &[SyntaxKind]) -> bool {
+    let Some(allowed) = node.kind().allowed_children() else {
+        return false;
+    };
+    node.children_with_tokens()
+        .filter(|e| !e.kind().is_trivia())
+        .all(|e| match e {
+            NodeOrToken::Node(n) => allowed.nodes.contains(&n.kind()),
+            NodeOrToken::Token(t) => allowed.tokens.matches(&t) || extra.contains(&t.kind()),
+        })
+}
+
 /// Greedy leftmost: each element takes the first child after the previous match it accepts.
 fn is_subsequence(reading: &[Req], children: &[SyntaxElement]) -> bool {
     let mut rest = children.iter();

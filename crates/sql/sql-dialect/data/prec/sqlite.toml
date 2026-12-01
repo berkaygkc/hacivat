@@ -1,0 +1,138 @@
+# SQLite operator precedence for the Pratt expression parser (SQL-PARSE-03, M5 Task 4b). Read by
+# `sql_dialect::prec` with `include_str!`. The row format is `pg.toml`'s.
+#
+# Source: alg/11 PARSE-03 "Precedence tables", column SQLite (Inferred from the SQLite
+# documentation "SQL Language Expressions", section 2 "Operators, and Parse-Affecting
+# Attributes", and parse.y's %left/%right lines); `||` binds tighter than `*`. Row sq-09n
+# (ISNULL, NOTNULL) is not in alg/11's table; the same page lists them at the level of IS.
+
+dialect = "sqlite"
+
+[[row]]
+id = "sq-01"
+level = 1
+ops = ["~", "+", "-"]
+form = "prefix"
+assoc = "right"
+
+[[row]]
+id = "sq-02"
+level = 2
+ops = ["COLLATE"]
+form = "collate"
+assoc = "left"
+
+[[row]]
+id = "sq-03"
+level = 3
+ops = ["||", "->", "->>"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "sq-04"
+level = 4
+ops = ["*", "/", "%"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "sq-05"
+level = 5
+ops = ["+", "-"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "sq-06"
+level = 6
+ops = ["&", "|", "<<", ">>"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "sq-07"
+level = 7
+ops = ["ESCAPE"]
+form = "escape"
+assoc = "right"
+note = "the ESCAPE of a LIKE, GLOB, MATCH or REGEXP"
+
+[[row]]
+id = "sq-08"
+level = 8
+ops = ["<", "<=", ">", ">="]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "sq-09"
+level = 9
+ops = ["=", "==", "!=", "<>"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "sq-09s"
+level = 9
+ops = ["IS"]
+form = "is"
+assoc = "left"
+note = "IS, IS NOT, IS [NOT] DISTINCT FROM, IS expr"
+
+[[row]]
+id = "sq-09i"
+level = 9
+ops = ["IN"]
+form = "in"
+assoc = "left"
+
+[[row]]
+id = "sq-09l"
+level = 9
+ops = ["LIKE", "GLOB", "MATCH", "REGEXP"]
+form = "like"
+assoc = "left"
+
+[[row]]
+id = "sq-09b"
+level = 9
+ops = ["BETWEEN"]
+form = "between"
+assoc = "left"
+
+[[row]]
+id = "sq-09n"
+level = 9
+ops = ["ISNULL", "NOTNULL"]
+form = "postfix_null"
+assoc = "left"
+
+[[row]]
+id = "sq-10"
+level = 10
+ops = ["NOT"]
+form = "prefix"
+assoc = "right"
+
+[[row]]
+id = "sq-11"
+level = 11
+ops = ["AND"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "sq-12"
+level = 12
+ops = ["OR"]
+form = "binary"
+assoc = "left"
+
+# Set operations (SQLite "SELECT", compound-operator): every compound operator has the same
+# precedence and they group left to right.
+
+[[set_op]]
+id = "sq-set-1"
+level = 1
+ops = ["UNION", "INTERSECT", "EXCEPT"]

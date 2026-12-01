@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:5c1c16f89ae71d71
+// grammar-digest: fnv1a-64:77ec600e357b315e
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1471,6 +1471,16 @@ pub trait Visit {
         let _ = node;
         Walk::Children
     }
+
+    fn visit_expr_fragment(&mut self, node: &ast::ExprFragment) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_sort_list_fragment(&mut self, node: &ast::SortListFragment) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
 }
 
 /// Calls `node`'s kind's method of `v` (the default [`Visit::visit_node`]).
@@ -2334,6 +2344,12 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::CHECKPOINT_STMT => v.visit_checkpoint_stmt(&ast::CheckpointStmt {
             syntax: node.clone(),
         }),
+        K::EXPR_FRAGMENT => v.visit_expr_fragment(&ast::ExprFragment {
+            syntax: node.clone(),
+        }),
+        K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
+            syntax: node.clone(),
+        }),
         _ => v.visit_error(node),
     }
 }
@@ -2932,6 +2948,10 @@ pub trait VisitExhaustive {
     fn visit_compound_stmt(&mut self, node: &ast::CompoundStmt) -> Walk;
 
     fn visit_checkpoint_stmt(&mut self, node: &ast::CheckpointStmt) -> Walk;
+
+    fn visit_expr_fragment(&mut self, node: &ast::ExprFragment) -> Walk;
+
+    fn visit_sort_list_fragment(&mut self, node: &ast::SortListFragment) -> Walk;
 }
 
 /// Calls `node`'s kind's method of `v`.
@@ -3793,6 +3813,12 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::CHECKPOINT_STMT => v.visit_checkpoint_stmt(&ast::CheckpointStmt {
+            syntax: node.clone(),
+        }),
+        K::EXPR_FRAGMENT => v.visit_expr_fragment(&ast::ExprFragment {
+            syntax: node.clone(),
+        }),
+        K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
             syntax: node.clone(),
         }),
         _ => v.visit_error(node),

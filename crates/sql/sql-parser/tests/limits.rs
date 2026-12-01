@@ -81,7 +81,8 @@ fn too_deep_wraps_the_group_up_to_its_closer_and_parsing_goes_on() {
 
 #[test]
 fn nesting_at_exactly_max_depth_is_not_a_limit() {
-    for (limits, depth) in [(Limits::EDITOR, 1000), (Limits::STRICT, 256)] {
+    // ## m5-t04b-fr1 (named exception): the editor's depth is R-M5-64's 768.
+    for (limits, depth) in [(Limits::EDITOR, 768), (Limits::STRICT, 256)] {
         let ok = format!("SELECT {}1{}", "(".repeat(depth), ")".repeat(depth));
         let p = toy_on_big_stack(ok.clone(), limits);
         assert_eq!(p.limits_hit, None, "depth {depth}");

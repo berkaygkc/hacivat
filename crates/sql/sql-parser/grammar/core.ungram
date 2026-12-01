@@ -75,9 +75,10 @@ Name =
 NameRef =
   'ident'
 
-// `a`, `s.t`, `db.s.t` (PG database prefix; MySQL `db.t`).
+// `a`, `s.t`, `db.s.t` (PG database prefix; MySQL `db.t`). Flat (R-M5-53, ## m5-t04b): one
+// node holds every part and dot in source order, so `a.a.a…` is one level of the tree.
 QualifiedName =
-  (QualifiedName '.')? NameRef
+  NameRef ('.' NameRef)*
 
 Alias =
   'AS'? Name ColumnAliasList?
@@ -112,11 +113,15 @@ QueryBody =
 ParenQuery =
   '(' SelectStmt ')'
 
+// A run of set operations of one precedence level, flat (R-M5-53, ## m5-t04b): every operand
+// and operator in source order, left-associative (`a UNION b EXCEPT c` is `(a UNION b) EXCEPT
+// c`); a tighter level (`INTERSECT` where the dialect ranks it higher) is a nested
+// `SetOperation` operand.
 SetOperation =
-  lhs:QueryBody
-  op:('UNION' | 'INTERSECT' | 'EXCEPT' | 'MINUS')
-  quantifier:('ALL' | 'DISTINCT')?
-  rhs:QueryBody
+  QueryBody
+  ('UNION' | 'INTERSECT' | 'EXCEPT' | 'MINUS') ('ALL' | 'DISTINCT')?
+  QueryBody
+  (('UNION' | 'INTERSECT' | 'EXCEPT' | 'MINUS') ('ALL' | 'DISTINCT')? QueryBody)*
 
 SelectCore =
   'SELECT'
@@ -584,8 +589,13 @@ ParamExpr =
 VarExpr =
   'var'
 
+// A run of one precedence level's operators, flat (R-M5-53, ## m5-t04b): `a + b - c` is one
+// node with three operands and two operators in source order (left-associative: `(a + b) - c`);
+// a tighter operator is a nested operand (`a + b * c`), a looser one a parent. A
+// right-associative operator (MySQL `:=`) nests, two operands a level. Read with `exprs()` and
+// `bin_ops()` (`sql_syntax::ast::BinExpr::{operands, operators}`).
 BinExpr =
-  lhs:Expr op:BinOp rhs:Expr
+  Expr BinOp Expr (BinOp Expr)*
 
 // Every binary operator spelling: `+ - * / % ^ || = <> != < <= > >= <=> :=`, PG custom and
 // JSON operators, `OPERATOR(schema.op)`, `AND OR XOR DIV MOD`, MySQL `SOUNDS LIKE`, `MEMBER OF`,
@@ -610,8 +620,9 @@ PrefixExpr =
   op:('op' | 'NOT' | 'BINARY' | OperatorName) Expr
 
 // PG postfix factorial was removed in 14; kept for `IS`-less forms like `a ISNULL`, `a NOTNULL`.
+// Flat (## m5-t04b): `x ISNULL ISNULL` is one node.
 PostfixExpr =
-  Expr ('ISNULL' | 'NOTNULL')
+  Expr ('ISNULL' | 'NOTNULL') ('ISNULL' | 'NOTNULL')*
 
 ParenExpr =
   '(' Expr ')'
@@ -657,7 +668,7 @@ SpecialFormArg =
 // `CAST(x AS t)`, PG `x::t`, MySQL `CAST(x AS CHAR CHARACTER SET cs)`.
 CastExpr =
   ('CAST' | 'TRY_CAST') '(' Expr 'AS' TypeRef ')'
-| Expr '::' TypeRef
+| Expr '::' TypeRef ('::' TypeRef)*
 
 CaseExpr =
   'CASE' operand:Expr? CaseWhen* CaseElse? 'END'
@@ -701,15 +712,17 @@ ArrayExpr =
 | 'ARRAY' '(' SelectStmt ')'
 
 // PG `a[1]`, `a[1:2]`, `a[:2]`.
+// Flat (## m5-t04b): `a[1][2]` is one node with two subscripts.
 IndexExpr =
-  base:Expr '[' Expr? ('op' Expr?)? ']'
+  base:Expr '[' Expr? ('op' Expr?)? ']' ('[' Expr? ('op' Expr?)? ']')*
 
 // PG `(x).field`, `(x).*`.
 FieldExpr =
-  ParenExpr '.' (NameRef | Star)
+  ParenExpr '.' (NameRef | Star) ('.' (NameRef | Star))*
 
+// Flat (## m5-t04b): `x COLLATE c COLLATE d` is one node.
 CollateExpr =
-  Expr 'COLLATE' QualifiedName
+  Expr 'COLLATE' QualifiedName ('COLLATE' QualifiedName)*
 
 AtTimeZoneExpr =
   Expr 'AT' ('TIME' 'ZONE' Expr | 'LOCAL')

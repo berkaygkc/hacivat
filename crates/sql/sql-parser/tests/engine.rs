@@ -65,9 +65,9 @@ fn token_of(p: &Parse, kind: K) -> SyntaxToken {
 
 #[test]
 fn unknown_head_becomes_unknown_stmt() {
-    // alg/11 PARSE-02 test case 3: the unknown head never swallows the next statement. Until
-    // Task 13 the `SELECT` row is the fail-closed stub, which is an `UNKNOWN_STMT` too, with
-    // `NotImplemented` on its head.
+    // alg/11 PARSE-02 test case 3: the unknown head never swallows the next statement, which
+    // is a valid `SELECT_STMT` (## m5-t04b, named exception: the `SELECT` row runs Task 4b's
+    // core grammar; it was the fail-closed stub, an `UNKNOWN_STMT` with `NotImplemented`).
     let text = "SELEC a FROM t; SELECT 1;";
     let p = pg_parse(text);
     let root = root(&p);
@@ -75,12 +75,12 @@ fn unknown_head_becomes_unknown_stmt() {
     assert_eq!(root.text().to_string(), text);
     assert_eq!(
         statements(&p),
-        vec![(K::UNKNOWN_STMT, r(0, 15)), (K::UNKNOWN_STMT, r(16, 25))]
+        vec![(K::UNKNOWN_STMT, r(0, 15)), (K::SELECT_STMT, r(16, 25))]
     );
-    assert_eq!(p.stmt_kinds, vec![StmtKind::Unknown, StmtKind::Unknown]);
-    // An unknown head is not an error in Tolerant mode (Strict rejects it); the stub row is.
-    let codes: Vec<_> = p.errors.iter().map(|e| (e.code, e.range)).collect();
-    assert_eq!(codes, vec![(ParseErrorCode::NotImplemented, r(16, 22))]);
+    assert_eq!(p.stmt_kinds, vec![StmtKind::Unknown, StmtKind::Select]);
+    // An unknown head is not an error in Tolerant mode (Strict rejects it).
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let _ = ParseErrorCode::NotImplemented;
     assert!(p.limits_hit.is_none());
 }
 

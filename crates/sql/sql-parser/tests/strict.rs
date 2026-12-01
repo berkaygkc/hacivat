@@ -56,8 +56,10 @@ fn strict_rejects_error_and_unknown_nodes() {
         Err(StrictParseError::Unparsed { range: r(0, 7) })
     );
 
-    // A head whose grammar is not written yet stays fail-closed (F31).
-    let p = big(|| parse_statement("SELECT 1", &pg(), ParseMode::Strict, Limits::STRICT));
+    // A head whose grammar is not written yet stays fail-closed (F31). ## m5-t04b (named
+    // exception): `SELECT` runs the core grammar now; PostgreSQL's `VALUES` row is still the
+    // stub until Task 13.
+    let p = big(|| parse_statement("VALUES (1)", &pg(), ParseMode::Strict, Limits::STRICT));
     assert_eq!(
         validate_strict(&p, &pg()),
         Err(StrictParseError::NotImplemented)

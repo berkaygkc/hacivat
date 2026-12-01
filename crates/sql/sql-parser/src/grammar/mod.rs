@@ -100,9 +100,19 @@ mod tests {
     ];
 
     /// The seam fails closed: every row produces `UNKNOWN_STMT` with `NotImplemented` until
-    /// its grammar lands (each row's rule run through the engine on its own head).
+    /// its grammar lands (each row's rule run through the engine on its own head). ## m5-t04b
+    /// (named exception): the `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE` rows run the core
+    /// grammar (Task 4b) until their dialect task replaces them; they never answer
+    /// `NotImplemented` and build their own statement node.
     #[test]
     fn every_row_points_at_unknown_stmt_until_its_grammar_lands() {
+        let core: [(&str, StmtKind); 5] = [
+            ("SELECT", StmtKind::Select),
+            ("(", StmtKind::Select),
+            ("INSERT", StmtKind::Insert),
+            ("UPDATE", StmtKind::Update),
+            ("DELETE", StmtKind::Delete),
+        ];
         for d in DIALECTS {
             assert!(!stmt_table(d).is_empty(), "{d:?}");
             let ctx = DialectCtx::new(d, None);
@@ -115,6 +125,25 @@ mod tests {
                     Limits::EDITOR,
                     e.parse,
                 );
+                if let Some((_, kind)) = core
+                    .iter()
+                    .find(|(h, _)| e.second.is_none() && *h == e.first)
+                {
+                    assert_eq!(p.stmt_kinds, [*kind], "{d:?} {e:?}");
+                    let root = SyntaxNode::new_root(p.green);
+                    assert_eq!(
+                        root.first_child().map(|n| n.kind()),
+                        Some(kind.node_kind()),
+                        "{d:?} {e:?}"
+                    );
+                    assert!(
+                        !p.errors
+                            .iter()
+                            .any(|e| e.code == ParseErrorCode::NotImplemented),
+                        "{d:?} {e:?}"
+                    );
+                    continue;
+                }
                 assert_eq!(p.stmt_kinds, [StmtKind::Unknown], "{d:?} {e:?}");
                 let root = SyntaxNode::new_root(p.green);
                 assert_eq!(

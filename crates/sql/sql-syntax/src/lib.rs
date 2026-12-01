@@ -37,6 +37,9 @@ pub use kinds_generated::SyntaxKind;
 pub use language::{
     GreenNode, NodeOrToken, SqlLanguage, SyntaxElement, SyntaxNode, SyntaxNodePtr, SyntaxToken,
 };
-pub use required::{Req, TokenReq, meets_requirements, required_alternatives};
+pub use required::{
+    AllowedChildren, Req, TokenReq, children_allowed, children_allowed_with, meets_requirements,
+    required_alternatives,
+};
 pub use sql_text::{TextRange, TextSize};
 pub use stmt_kind::StmtKind;

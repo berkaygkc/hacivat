@@ -11,8 +11,8 @@ pub(crate) static STMT_TABLE: [StmtEntry; 30] = [
         second: None,
         kind: StmtKind::Select,
         kinds: &[StmtKind::Select],
-        parse: unknown_stmt,
-    }, // T17
+        parse: super::core::select_statement,
+    }, // T17 (## m5-t04b: the core grammar until T17)
     StmtEntry {
         first: "WITH",
         second: None,
@@ -38,8 +38,8 @@ pub(crate) static STMT_TABLE: [StmtEntry; 30] = [
         second: None,
         kind: StmtKind::Insert,
         kinds: &[StmtKind::Insert],
-        parse: unknown_stmt,
-    }, // T17
+        parse: super::core::insert_statement,
+    }, // T17 (## m5-t04b: the core grammar until T17)
     StmtEntry {
         first: "REPLACE",
         second: None,
@@ -52,15 +52,15 @@ pub(crate) static STMT_TABLE: [StmtEntry; 30] = [
         second: None,
         kind: StmtKind::Update,
         kinds: &[StmtKind::Update],
-        parse: unknown_stmt,
-    }, // T17
+        parse: super::core::update_statement,
+    }, // T17 (## m5-t04b: the core grammar until T17)
     StmtEntry {
         first: "DELETE",
         second: None,
         kind: StmtKind::Delete,
         kinds: &[StmtKind::Delete],
-        parse: unknown_stmt,
-    }, // T17
+        parse: super::core::delete_statement,
+    }, // T17 (## m5-t04b: the core grammar until T17)
     StmtEntry {
         first: "CREATE",
         second: Some("TABLE"),
