@@ -88,7 +88,16 @@ impl<'t> Input<'t> {
                 input.raw_kinds.reserve(l.len());
                 input.raw_starts.reserve(l.len());
                 for i in 0..l.len() {
-                    let kind = SyntaxKind::from_token(l.kind(i)).unwrap_or(SyntaxKind::UNKNOWN);
+                    let kind = SyntaxKind::from_token(l.kind(i)).unwrap_or_else(|| {
+                        // A lexer kind this build has no syntax kind for (fix round 1, M5):
+                        // an `UNKNOWN` token with a lexer error, so Strict rejects it.
+                        input.lex_errors.push(SyntaxError {
+                            range: l.range(i),
+                            code: ParseErrorCode::LexError,
+                            args: SmallVec::from_iter([DiagArg::Sql("unmapped-token".into())]),
+                        });
+                        SyntaxKind::UNKNOWN
+                    });
                     input.raw_kinds.push(kind);
                     input.raw_starts.push(l.range(i).start());
                     if !kind.is_trivia() {
@@ -220,7 +229,16 @@ pub struct Parser<'t> {
     probe: Option<RefCell<Probe>>,
     stmt_kinds: Vec<StmtKind>,
     unsupported: Vec<TextRange>,
+    /// The statement rule answered a kind its dispatch row does not declare (fix round 1, I2):
+    /// the statement node becomes `ERROR`.
+    stmt_mismatch: bool,
+    /// At most this many events (fix round 1, M3): a legitimate grammar makes a few per token.
+    max_events: usize,
 }
+
+/// Events allowed per significant token, and in all (fix round 1, M3).
+const EVENTS_PER_TOKEN: usize = 16;
+const EVENTS_BASE: usize = 1024;
 
 impl<'t> Parser<'t> {
     fn new(
@@ -253,7 +271,22 @@ impl<'t> Parser<'t> {
             probe,
             stmt_kinds: Vec::new(),
             unsupported: Vec::new(),
+            stmt_mismatch: false,
+            max_events: input
+                .sig_len()
+                .saturating_add(1)
+                .saturating_mul(EVENTS_PER_TOKEN)
+                .saturating_add(EVENTS_BASE),
         }
+    }
+
+    /// Whether one more event fits; past the bound the parse is stuck (a rule that opens nodes or
+    /// reports errors without consuming).
+    fn room_for_event(&self) -> bool {
+        if self.events.len() >= self.max_events && !self.aborted() {
+            self.abort_with(LimitKind::ParserStuck);
+        }
+        !self.aborted()
     }
 
     // ---------------------------------------------------------------- guards
@@ -569,7 +602,11 @@ impl<'t> Parser<'t> {
     /// Opens a node.
     pub fn start(&mut self) -> Marker {
         let _ = self.step();
-        let pos = u32::try_from(self.events.len()).unwrap_or(u32::MAX);
+        if !self.room_for_event() {
+            // After an abort nothing is recorded: a sentinel that completes to nothing.
+            return Marker::new(Marker::SENTINEL);
+        }
+        let pos = u32::try_from(self.events.len()).unwrap_or(Marker::SENTINEL);
         self.events.push(Event::TOMBSTONE);
         Marker::new(pos)
     }
@@ -583,7 +620,7 @@ impl<'t> Parser<'t> {
     /// Reports `code` with arguments.
     pub fn error_with(&mut self, code: ParseErrorCode, args: SmallVec<[DiagArg; 2]>) {
         let _ = self.step();
-        if self.aborted() {
+        if !self.room_for_event() {
             return;
         }
         let args = if args.is_empty() {
@@ -632,38 +669,17 @@ impl<'t> Parser<'t> {
 
     // ---------------------------------------------------------------- statements
 
-    /// Whether the current token is a statement head of the dialect's table (not `(`).
-    fn at_stmt_head(&self) -> bool {
-        if self.current() != SyntaxKind::WORD {
-            return false;
-        }
-        let word = self.current_text();
-        self.table
-            .iter()
-            .any(|e| e.first != "(" && e.first.eq_ignore_ascii_case(word))
-    }
-
-    /// Consumes an unknown statement: up to a `;` (at any depth: `;` is a hard stop), EOF, or a
-    /// statement head that starts a line outside parentheses. Consumes at least one token.
-    /// Nothing here is recorded by Probe mode.
+    /// Consumes an unknown statement: up to a `;` (at any depth: `;` is a hard stop) or EOF.
+    /// `parse_statement` gets one statement from `sql-split`, which already decided where it
+    /// ends (fix round 1, M2: no second guess at line starts). Nothing here is recorded by Probe
+    /// mode.
     pub fn skip_unknown_statement(&mut self) {
-        let mut parens = 0u32;
-        let mut first = true;
         loop {
             let k = self.current();
             if k == SyntaxKind::EOF || k == SyntaxKind::SEMICOLON {
                 break;
             }
-            if !first && parens == 0 && self.at_line_start() && self.at_stmt_head() {
-                break;
-            }
-            match k {
-                SyntaxKind::L_PAREN => parens += 1,
-                SyntaxKind::R_PAREN => parens = parens.saturating_sub(1),
-                _ => {}
-            }
             self.bump();
-            first = false;
         }
     }
 
@@ -671,7 +687,8 @@ impl<'t> Parser<'t> {
     fn statement(&mut self, rule: StmtFn) {
         let m = self.start();
         let before = self.pos;
-        let kind = rule(self);
+        self.stmt_mismatch = false;
+        let mut kind = rule(self);
         if self.pos == before && !self.aborted() {
             // A rule that consumed nothing: never loop on the same token.
             self.err_and_bump(ParseErrorCode::UnexpectedToken);
@@ -679,11 +696,17 @@ impl<'t> Parser<'t> {
         let k = self.current();
         if k == SyntaxKind::SEMICOLON {
             self.bump();
-        } else if k != SyntaxKind::EOF && !self.at_stmt_head() {
-            // Not the end of a statement: what follows starts the next one.
+        } else if k != SyntaxKind::EOF {
+            // Not the end of the statement: what follows is parsed as another one.
             self.error(ParseErrorCode::UnexpectedToken);
         }
-        m.complete(self, kind.node_kind());
+        let node = if self.stmt_mismatch {
+            kind = StmtKind::Unknown;
+            SyntaxKind::ERROR
+        } else {
+            kind.node_kind()
+        };
+        m.complete(self, node);
         self.stmt_kinds.push(kind);
         if let Some(probe) = &self.probe {
             probe.borrow_mut().statement_done();
@@ -754,6 +777,27 @@ impl<'t> Parser<'t> {
 /// head is an `UNKNOWN_STMT` (no error: Strict rejects it, and the PG oracle has the server's
 /// verdict).
 pub(crate) fn dispatch(p: &mut Parser<'_>) -> StmtKind {
+    let table = p.table;
+    dispatch_in(p, table)
+}
+
+/// Whether a rule reached through a row of kind `row` may answer `answered`: the row's kind,
+/// `Unknown` (`unknown_stmt`), or a refinement the dispatch declares (a second keyword read inside
+/// the rule). A grammar task that needs another refinement adds it here as a named exception.
+pub(crate) fn row_allows(row: StmtKind, answered: StmtKind) -> bool {
+    answered == row
+        || answered == StmtKind::Unknown
+        || matches!(
+            (row, answered),
+            (StmtKind::CreateTable, StmtKind::CreateTableAs)
+                | (StmtKind::CreateEnumType, StmtKind::CreateCompositeType)
+                | (StmtKind::Grant, StmtKind::GrantRole)
+                | (StmtKind::Begin, StmtKind::Compound)
+        )
+}
+
+/// [`dispatch`] over a given table (the tests' lying rows).
+pub(crate) fn dispatch_in(p: &mut Parser<'_>, table: &'static [StmtEntry]) -> StmtKind {
     p.record_heads();
     let k = p.current();
     let first = p.current_text();
@@ -763,7 +807,7 @@ pub(crate) fn dispatch(p: &mut Parser<'_>) -> StmtKind {
         ""
     };
     let mut found: Option<&StmtEntry> = None;
-    for e in p.table {
+    for e in table {
         let head = match e.first {
             "(" => k == SyntaxKind::L_PAREN,
             w => k == SyntaxKind::WORD && w.eq_ignore_ascii_case(first),
@@ -783,7 +827,18 @@ pub(crate) fn dispatch(p: &mut Parser<'_>) -> StmtKind {
         }
     }
     match found {
-        Some(e) => (e.parse)(p),
+        Some(e) => {
+            let answered = (e.parse)(p);
+            if row_allows(e.kind, answered) {
+                answered
+            } else {
+                // A rule answering a kind its row does not declare (fix round 1, I2): the
+                // statement is an ERROR node with an error, so Strict rejects it.
+                p.error(ParseErrorCode::UnexpectedToken);
+                p.stmt_mismatch = true;
+                StmtKind::Unknown
+            }
+        }
         None => {
             p.skip_unknown_statement();
             StmtKind::Unknown
@@ -916,5 +971,101 @@ mod tests {
             let root = sql_syntax::SyntaxNode::new_root(p.green);
             assert_eq!(root.text().to_string(), "SELECT 1, 2");
         }
+    }
+
+    /// Fix round 1, I2: a rule reached through a row must answer the row's kind (or a declared
+    /// refinement, or `Unknown`). One that consumes `DROP TABLE t` and answers `Select` makes an
+    /// `ERROR` statement with an error, which Strict rejects.
+    #[test]
+    fn a_rule_answering_a_kind_its_row_does_not_declare_is_an_error_node() {
+        fn lying(p: &mut Parser<'_>) -> StmtKind {
+            while !p.at_eof() && !p.at(SyntaxKind::SEMICOLON) {
+                p.bump();
+            }
+            StmtKind::Select
+        }
+        fn honest(p: &mut Parser<'_>) -> StmtKind {
+            while !p.at_eof() && !p.at(SyntaxKind::SEMICOLON) {
+                p.bump();
+            }
+            StmtKind::Unknown
+        }
+        static LYING: [StmtEntry; 1] = [StmtEntry {
+            first: "DROP",
+            second: Some("TABLE"),
+            kind: StmtKind::Drop,
+            parse: lying,
+        }];
+        static HONEST: [StmtEntry; 1] = [StmtEntry {
+            first: "DROP",
+            second: Some("TABLE"),
+            kind: StmtKind::Drop,
+            parse: honest,
+        }];
+        let ctx = DialectCtx::new(sql_dialect::DialectId::Postgres, None);
+        let run = move |rule: StmtFn| {
+            sql_text::stack::spawn_big_stack("t04a-rows".into(), move || {
+                parse_with(
+                    "DROP TABLE t",
+                    &ctx,
+                    ParseMode::Strict,
+                    Limits::STRICT,
+                    rule,
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+        };
+        let p = run(|p| dispatch_in(p, &LYING));
+        let root = sql_syntax::SyntaxNode::new_root(p.green.clone());
+        assert_eq!(root.text().to_string(), "DROP TABLE t");
+        assert_eq!(
+            root.first_child().map(|n| n.kind()),
+            Some(SyntaxKind::ERROR)
+        );
+        assert_eq!(p.stmt_kinds, [StmtKind::Unknown]);
+        assert!(
+            p.errors
+                .iter()
+                .any(|e| e.code == ParseErrorCode::UnexpectedToken)
+        );
+        assert!(matches!(
+            crate::validate_strict(&p, &ctx),
+            Err(crate::StrictParseError::Unparsed { .. })
+        ));
+        // `Unknown` is always allowed (it is `UNKNOWN_STMT`, which Strict rejects too).
+        let p = run(|p| dispatch_in(p, &HONEST));
+        assert_eq!(p.stmt_kinds, [StmtKind::Unknown]);
+        assert!(p.errors.is_empty());
+        // The declared refinements, and nothing else.
+        assert!(row_allows(StmtKind::CreateTable, StmtKind::CreateTableAs));
+        assert!(row_allows(StmtKind::Insert, StmtKind::Insert));
+        assert!(!row_allows(StmtKind::Drop, StmtKind::Select));
+        assert!(!row_allows(StmtKind::Insert, StmtKind::Replace));
+    }
+
+    /// Fix round 1, M3: after an abort, `start` records nothing, and events are bounded per
+    /// token, so a rule that opens markers in a loop cannot grow memory without bound.
+    #[test]
+    fn events_are_bounded_and_markers_after_an_abort_record_nothing() {
+        let ctx = DialectCtx::new(sql_dialect::DialectId::Postgres, None);
+        let (limit, events) = sql_text::stack::spawn_big_stack("t04a-events".into(), move || {
+            let input = Input::new("SELECT 1, 2", &ctx);
+            let mut p = Parser::new(&input, &ctx, ParseMode::Tolerant, Limits::EDITOR, 0);
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                loop {
+                    let m = p.start();
+                    m.abandon(&mut p);
+                }
+            }));
+            assert!(r.is_err(), "the hard stop ends the loop");
+            (p.limit_hit.get(), p.events.len())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+        assert_eq!(limit, Some(LimitKind::ParserStuck));
+        assert!(events <= 5 * EVENTS_PER_TOKEN + EVENTS_BASE, "{events}");
     }
 }

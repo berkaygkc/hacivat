@@ -7,12 +7,15 @@
 //!   `CASE`, function arguments); past `Limits::max_depth` it is `TooDeep`, and the group is one
 //!   `ERROR` node up to its closer.
 //! - **Stack:** every step also compares the address of a local with the parse's entry. Past
-//!   the budget ([`STACK_BUDGET`] on a big-stack thread, [`SMALL_STACK_BUDGET`] elsewhere) the
-//!   parse is `TooDeep`: recursion a grammar forgot to count still never overflows.
+//!   the budget the parse is `TooDeep`: recursion a grammar forgot to count still never
+//!   overflows. On a big-stack thread the budget is [`STACK_BUDGET`], capped by the room really
+//!   left below the parse's entry (`sql_text::stack::stack_room`, less [`STACK_MARGIN`]), so a
+//!   caller that already used more than half the stack still cannot be overflowed; elsewhere it
+//!   is [`SMALL_STACK_BUDGET`].
 //!
 //! - **Tree depth:** the build phase opens no node deeper than [`MAX_TREE_DEPTH`] (the text
-//!   stays whole) and reports `TooDeep`: rowan drops a tree recursively, wherever its last
-//!   reference goes, so an iterative 100,000-operator chain must not become a 100,000-deep tree.
+//!   stays whole) and reports `TooDeep`: rowan drops, hashes and compares a tree recursively,
+//!   wherever that happens, so an iterative chain must not become an arbitrarily deep tree.
 //!
 //! `ParserStuck` and the stack guard *abort* the parse: from then on every lookahead answers
 //! `EOF` and nothing is consumed or reported, so the grammar's rules unwind on their own, and the
@@ -35,13 +38,20 @@ pub const STACK_BUDGET: usize = PARSER_STACK_BYTES / 2 - (1 << 20);
 /// How much stack one parse may use on any other thread (a thread the parser did not start may
 /// be a 512 KiB GCD worker that is already half used). No parse belongs there (GC "Threading
 /// and stacks"); this only turns a mistake into `TooDeep` instead of an abort.
-pub const SMALL_STACK_BUDGET: usize = 256 << 10;
+pub const SMALL_STACK_BUDGET: usize = 128 << 10;
+
+/// What a parse on a big-stack thread leaves unused of the room it finds: the frames above the
+/// thread's recorded top, the hard stop's sixteenth, the frames below the last check and the
+/// build phase.
+pub const STACK_MARGIN: usize = 512 << 10;
 
 /// The deepest a green tree may be, the root included: the build phase's backstop (`build`).
-/// rowan drops a tree recursively wherever its last reference goes, about 365 bytes a level in
-/// debug and 78 in release (measured on `m5-t04a`), so a tree this deep drops on a 2 MiB thread
-/// in debug and on a 512 KiB one in release.
-pub const MAX_TREE_DEPTH: usize = 4096;
+/// R-M5-54 (controller, fix round 1): 1,024, because Task 4b builds long same-precedence,
+/// set-operation and dot chains flat (R-M5-53), so only genuinely nested shapes count. rowan
+/// drops, hashes and compares a tree recursively wherever that happens (dropping measured on
+/// `m5-t04a` at about 365 bytes a level in debug and 78 in release); a tree this deep is dropped,
+/// hashed and compared on a 512 KiB thread that already used 256 KiB (`tests/limits.rs`).
+pub const MAX_TREE_DEPTH: usize = 1024;
 
 /// Where the last parse on this thread started and the deepest frame its guards saw (stack
 /// addresses; the stack grows down on every supported target).
@@ -87,10 +97,10 @@ pub(crate) fn stack_here() -> usize {
 
 /// The stack budget of a parse starting on this thread.
 pub(crate) fn budget_here() -> usize {
-    if crate::pool::on_big_stack() {
-        STACK_BUDGET
-    } else {
-        SMALL_STACK_BUDGET
+    match sql_text::stack::stack_room() {
+        // The budget and the hard stop's sixteenth fit in the room left, less the margin.
+        Some(room) => STACK_BUDGET.min(room.saturating_sub(STACK_MARGIN) / 17 * 16),
+        None => SMALL_STACK_BUDGET,
     }
 }
 

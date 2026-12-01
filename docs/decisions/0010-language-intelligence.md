@@ -554,7 +554,7 @@ kind; the engine opens the node (`kind.node_kind()`) and takes the `;`. `dispatc
 by the first one or two words (ASCII case-insensitive; a row with a matching second word beats a
 row without one; `"("` is a parenthesised query). **An unknown head** is an `UNKNOWN_STMT` with
 no error (Strict rejects it; for PostgreSQL the oracle has the server's verdict); it ends at a
-`;` (at any depth), EOF, or a statement head that starts a line outside parentheses. **A head
+`;` (at any depth) or EOF (fix round 1, M2: no longer at a statement head on a new line). **A head
 whose grammar is not written yet** (`grammar::unknown_stmt`, every row until Tasks 13-17) is the
 same plus `NotImplemented` on the head, so `validate_strict` answers `NotImplemented` (F31). A
 dialect without a lexer (SQL Server, ClickHouse, Oracle) is one `UNKNOWN` token in one
@@ -571,7 +571,7 @@ dialect without a lexer (SQL Server, ClickHouse, Oracle) is one `UNKNOWN` token 
   `ERROR` node (from an opening bracket to its matching closer, otherwise up to a closer, `;` or
   EOF) with `TooDeep`, and parsing goes on after it.
 - **Stack.** Every step compares a local's address with the parse's entry. Past the budget
-  (`STACK_BUDGET` = 8 MiB − 1 MiB on a big-stack thread; `SMALL_STACK_BUDGET` = 256 KiB on any
+  (`STACK_BUDGET` = 8 MiB − 1 MiB on a big-stack thread; `SMALL_STACK_BUDGET` = 256 KiB, 128 KiB since fix round 1, on any
   other thread, where no parse belongs) the parse is `TooDeep`. This catches recursion a grammar
   forgot to count (`[[[[…` in the toy grammar, 150,000 deep, stops at the budget).
 - **Abort and hard stop.** `ParserStuck` and the stack guard abort the parse: every lookahead is
@@ -590,7 +590,7 @@ dialect without a lexer (SQL Server, ClickHouse, Oracle) is one `UNKNOWN` token 
   levels (≈ 365 bytes a level), release a 512 KiB thread between 6,500 and 7,000 (≈ 78 bytes).
   An iterative 100,000-operator left-associative chain built with `precede` is a 100,000-deep
   tree: ≈ 35 MiB to drop in debug, past any stack we have. So the build phase opens no node
-  deeper than `limits::MAX_TREE_DEPTH` = 4,096 (root included): deeper nodes are not opened, their
+  deeper than `limits::MAX_TREE_DEPTH` = 4,096 (1,024 since fix round 1, R-M5-54; root included): deeper nodes are not opened, their
   tokens stay in the deepest open node (lossless), and the parse reports `TooDeep`. A capped tree
   drops on a 2 MiB thread in debug and a 512 KiB one in release
   (`deep_trees_are_capped_so_any_thread_can_drop_them`, with spaced `1 + 1 + …`, space-free
@@ -610,7 +610,7 @@ dialect without a lexer (SQL Server, ClickHouse, Oracle) is one `UNKNOWN` token 
 - `TooManyTokens` and `TooLarge` are checked before parsing (over `max_bytes` the text is not even
   lexed): `SOURCE_FILE { ERROR { … } }` with the limit's error over the whole text.
 
-**Carry for Task 4b (needs a controller ruling).** The plan's `long_chain_is_iterative`
+**Carry for Task 4b (ruled: R-M5-53 builds these chains flat; see `m5-t04a-fr1`).** The plan's `long_chain_is_iterative`
 (`"a + " × 100,000`, `limits_hit.is_none()`) cannot hold with one `BIN_EXPR` per operator: the
 tree would be 100,000 deep, which the backstop reports as `TooDeep`, and which without the
 backstop overflows on drop. Either Task 4b builds a run of same-precedence left-associative
@@ -640,7 +640,7 @@ a `MISSING_EXPR` → `MissingChild { parent }`; a classifier-unsupported range �
 `ERROR` node, like `SELECT a, , b`, is still rejected); then anything but one statement →
 `NotOneStatement`; a statement node that is not its recorded kind's → `Unparsed`. The walk is
 rowan's iterative preorder. The `MISSING_EXPR` and recorded-error rules are the first line of
-defence. **Carry (Task 4b, after Task 3): the second line**, a seam today
+defence. **The second line** (wired in fix round 1 to `sql_syntax::meets_requirements`; was a seam)
 (`strict::required_children`, which accepts): each node's direct children checked against
 Task 3's generated `required_alternatives` with its ordered-subsequence matcher (placeholders
 excluded, entries matched with `SyntaxKind::covers`), answering `MissingChild`. Until then a
@@ -668,6 +668,69 @@ pins that every keyword fits). The parser never spawns a thread; `ParsePool` (Ta
 with its `Result<_, PoolError>` API) is the only spawner, and every pool thread is a big-stack
 thread (`pool_survives_a_too_deep_input_on_every_thread` runs a hostile parse on every thread at
 once, then checks each one still serves).
+
+## m5-t04a-fr1 — review fix round 1
+
+(The opus hostile review of `1fd8d403`: 0 Critical, 2 Important; the hard stop, the guards,
+losslessness and Strict held. This block supersedes the `m5-t04a` points it names.)
+
+- **I1, R-M5-54 (controller): `MAX_TREE_DEPTH` = 1,024.** Task 4b builds long same-precedence,
+  set-operation and dot chains flat (R-M5-53), so only genuinely nested shapes reach the cap.
+  `Limits::EDITOR.max_depth` (1,000) nested parentheses stay under it in the toy grammar
+  (`editor_max_depth_nesting_fits_the_tree_cap`); Task 4b checks its own shapes (a level of
+  `CASE` in function arguments in subqueries is several nodes, so the cap, not `max_depth`, may
+  bound such nesting). **Measured on this branch (macOS arm64)**: a 1,024-deep tree is dropped,
+  `==`-compared (two separately built trees), hashed, `Debug`-printed and its red tree dropped
+  on a 512 KiB thread with 256 KiB already used **in release**. **In debug** (rowan at
+  opt-level 0) drop, `==` and the red drop overflow with 192 KiB used and pass with 128 KiB
+  (hash passes with 192); the tests burn 256 KiB in release and 128 KiB in debug
+  (`a_tree_at_the_cap_drops_hashes_and_compares_on_a_half_used_512_kib_thread`, hostile
+  `h3`). Meeting 256 KiB in debug too would take a lower cap (about 512) or rowan built with
+  optimisation in the dev profile (a manifest change): left to the controller.
+  **Carry (Task 36):** drop, hash and compare green trees and `Parse` values on pool (big-stack)
+  threads where practical (the analysis host, the readers, the cache's evictions).
+- **I2: the dispatch checks the answered kind.** A rule reached through a row must answer the
+  row's `kind`, `Unknown`, or a declared refinement (`parser::row_allows`: `CreateTable` →
+  `CreateTableAs`, `CreateEnumType` → `CreateCompositeType`, `Grant` → `GrantRole`, `Begin` →
+  `Compound`; a grammar task adds another as a named exception). Otherwise the statement node is
+  `ERROR`, its kind `Unknown`, with an `UnexpectedToken` error, so Strict rejects it.
+- **The second line of Strict is wired:** after the first line (placeholders, `ERROR` and
+  `UNKNOWN_STMT`, malformed kinds, root tokens, recorded errors), every node of the tree must
+  meet its rule's requirements (`sql_syntax::meets_requirements`, Task 3: some reading is an
+  ordered subsequence of its non-trivia direct children; placeholders never count), else
+  `MissingChild { parent: the node's kind }`. Any placeholder (`is_placeholder`, now including
+  `UNKNOWN_ALTER_ACTION`) rejects in the first line. The toy grammar now builds `core.ungram`'s
+  shapes (`SELECT_STMT { SELECT_CORE … }`, `COLUMN_REF { QUALIFIED_NAME { NAME_REF } }`,
+  `BIN_EXPR { lhs BIN_OP rhs }`, `TABLE_REF`), so a clean toy statement passes both lines.
+- **M1:** Strict rejects any token of the root that is neither trivia nor `;` (a forged or
+  spliced statement must be a node).
+- **M2:** an unknown statement ends only at `;` or EOF: `parse_statement` gets one statement
+  from `sql-split`, which already decided where it ends; a rule that stops early leaves an
+  `UnexpectedToken` error at what follows (no exception for a statement head any more).
+- **M3:** after an abort `start` returns a sentinel marker that records nothing (completing or
+  abandoning it does nothing), and events are bounded at 16 a significant token plus 1,024
+  (past it the parse is `ParserStuck`), so a rule that opens markers or reports errors in a loop
+  cannot grow memory without bound (`events_are_bounded_and_markers_after_an_abort_record_nothing`;
+  hostile `h6` now ends in about 250 ms in debug). A peak-heap test with a counting global
+  allocator was not written: it needs `unsafe`, which the workspace denies outside
+  `hacivat-ui-core/src/platform/**`; the event count is the bound tested.
+- **M4 (named exception in `sql-text/src/stack.rs`):** `mark()` records a local's address when a
+  big-stack thread starts, and `stack_room()` answers the bytes left below the caller. A parse
+  on a big-stack thread uses `min(STACK_BUDGET, (room − STACK_MARGIN) × 16/17)` with
+  `STACK_MARGIN` = 512 KiB, so a caller that used more than half the stack before parsing inline
+  gets `TooDeep`, not an overflow (hostile `h4`: 9 MiB used, then 400,000 `[`). Off big stacks
+  the budget is 128 KiB (was 256 KiB): a plain 512 KiB thread with 256 KiB used survives (hostile
+  `h5`).
+- **M5:** a lexer token kind with no `SyntaxKind` is an `UNKNOWN` token with a `LexError`
+  (`unmapped-token`), so Strict rejects it.
+- **M6 (carry, Task 4b):** there is no total step budget: `max_steps` bounds lookaheads between
+  bumps, so a grammar that backtracks or re-scans can still cost steps × tokens. Task 4b keeps
+  lookahead bounded (alg/11: at most four tokens) and adds a total budget if it speculates.
+- The reviewer's hostile tests are adopted as `sql-parser/tests/hostile_review.rs`, with the
+  fixes' expectations; its stack-burning helper measures by addresses (debug frames are larger
+  than their locals).
+- New measurements: toy frames 464 bytes a level in debug (466,848 bytes at depth 1,000), 192 in
+  release (192,937).
 
 ## m5-t03 — the grammar codegen, the typed AST and the own-tree visitors
 

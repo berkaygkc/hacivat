@@ -25,6 +25,10 @@ pub struct CompletedMarker {
 }
 
 impl Marker {
+    /// The position of a marker started after an abort (fix round 1, M3): it records nothing,
+    /// and completing or abandoning it does nothing.
+    pub(crate) const SENTINEL: u32 = u32::MAX;
+
     pub(crate) fn new(pos: u32) -> Marker {
         Marker {
             pos,
@@ -66,6 +70,9 @@ impl CompletedMarker {
 
 impl Parser<'_> {
     fn complete_marker(&mut self, pos: u32, kind: SyntaxKind) {
+        if pos == Marker::SENTINEL {
+            return;
+        }
         if let Some(Event::Start { kind: k, .. }) = self.events.get_mut(pos as usize) {
             *k = kind;
         }
@@ -82,7 +89,9 @@ impl Parser<'_> {
 
     fn set_forward_parent(&mut self, child: u32, parent: u32) {
         if let Some(Event::Start { forward_parent, .. }) = self.events.get_mut(child as usize) {
-            *forward_parent = Some(parent - child);
+            *forward_parent = parent
+                .checked_sub(child)
+                .filter(|_| parent != Marker::SENTINEL);
         }
     }
 }

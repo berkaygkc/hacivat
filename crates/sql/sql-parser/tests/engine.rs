@@ -84,16 +84,14 @@ fn unknown_head_becomes_unknown_stmt() {
     assert!(p.limits_hit.is_none());
 }
 
+/// Fix round 1, M2: `parse_statement` gets one statement from `sql-split`, so an unknown
+/// statement ends only at `;` or EOF, never at a statement head on a new line.
 #[test]
-fn unknown_stmt_stops_at_a_statement_head_on_a_new_line_outside_parens() {
+fn unknown_stmt_ends_only_at_a_semicolon_or_eof() {
     let text = "FOO a (\nSELECT 1)\nINSERT INTO t VALUES (1)";
     let p = pg_parse(text);
     assert_eq!(root(&p).text().to_string(), text);
-    assert_eq!(
-        statements(&p),
-        vec![(K::UNKNOWN_STMT, r(0, 17)), (K::UNKNOWN_STMT, r(18, 42))]
-    );
-    // A head in the middle of a line is part of the statement.
+    assert_eq!(statements(&p), vec![(K::UNKNOWN_STMT, r(0, 42))]);
     let p = pg_parse("FOO SELECT 1");
     assert_eq!(statements(&p), vec![(K::UNKNOWN_STMT, r(0, 12))]);
 }
@@ -137,11 +135,11 @@ fn comments_keep_exact_offsets() {
     let p = toy(text);
     assert_eq!(
         token_of(&p, K::LINE_COMMENT).parent().unwrap().kind(),
-        K::SELECT_STMT
+        K::SELECT_CORE
     );
     assert_eq!(
         token_of(&p, K::BLOCK_COMMENT).parent().unwrap().kind(),
-        K::SELECT_STMT
+        K::SELECT_CORE
     );
     let list = root(&p)
         .descendants()
@@ -261,10 +259,10 @@ fn markers_and_precede_build_left_associative_chains_without_recursion() {
     assert_eq!(inner.text().to_string(), "1 + 2");
     assert!(p.errors.is_empty(), "{:?}", p.errors);
 
-    // A 2,000-operator chain is iterative: parsed on a plain 2 MiB thread, whose small stack
-    // budget (256 KiB) a recursion per operator would exceed, it hits no limit. (Its tree is
-    // 2,000 levels deep; `limits.rs` has the tree depth backstop for longer chains.)
-    let text = format!("SELECT {}1", "1 + ".repeat(2_000));
+    // An 800-operator chain is iterative: parsed on a plain 2 MiB thread, whose small stack
+    // budget (128 KiB) a recursion per operator would exceed, it hits no limit. (Its tree is
+    // about 800 levels deep; `limits.rs` has the tree depth backstop for longer chains.)
+    let text = format!("SELECT {}1", "1 + ".repeat(800));
     let p = std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn({
@@ -309,6 +307,7 @@ fn recovery_sets_keep_the_tree() {
             K::ERROR,
             K::TARGET,
             K::TARGET_LIST,
+            K::SELECT_CORE,
             K::SELECT_STMT,
             K::SOURCE_FILE
         ]

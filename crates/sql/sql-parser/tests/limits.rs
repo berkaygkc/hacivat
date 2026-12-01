@@ -250,10 +250,98 @@ fn deep_trees_are_capped_so_any_thread_can_drop_them() {
         .join()
         .unwrap();
     // Just under the cap is not a limit.
-    let text = format!("SELECT {}1", "1 + ".repeat(MAX_TREE_DEPTH - 6));
+    let text = format!("SELECT {}1", "1 + ".repeat(MAX_TREE_DEPTH - 7));
     let p = toy_on_big_stack(text.clone(), Limits::EDITOR);
     assert_eq!(p.limits_hit, None);
     assert!(tree_depth(&p) < MAX_TREE_DEPTH);
+}
+
+/// Burns about `bytes` of stack (measured by addresses from the first call, so debug builds'
+/// larger frames do not overshoot), then runs `f`.
+fn burn<R>(bytes: usize, f: &mut dyn FnMut() -> R) -> R {
+    let top = {
+        let x = 0u8;
+        std::hint::black_box(&raw const x).addr()
+    };
+    burn_from(top, bytes, f)
+}
+
+#[inline(never)]
+fn burn_from<R>(top: usize, bytes: usize, f: &mut dyn FnMut() -> R) -> R {
+    let buf = std::hint::black_box([1u8; 1024]);
+    let here = std::hint::black_box(&raw const buf).addr();
+    if top.saturating_sub(here) + 2048 >= bytes {
+        return f();
+    }
+    let r = burn_from(top, bytes, f);
+    std::hint::black_box(&buf);
+    r
+}
+
+/// R-M5-54: a tree at `MAX_TREE_DEPTH` is dropped, hashed and compared on a 512 KiB thread (a
+/// GPUI executor thread is 524 KiB on macOS) that already used 256 KiB in release. Debug builds
+/// (rowan at opt-level 0) use more: measured on `m5-t04a`, drop, `==` and a red-tree drop of a
+/// 1,024-deep tree overflow with 192 KiB used and pass with 128 KiB, so debug burns 128 KiB
+/// (ADR 0010 `m5-t04a-fr1`). `a` and `b` are built separately, so `==` compares node by node.
+#[test]
+fn a_tree_at_the_cap_drops_hashes_and_compares_on_a_half_used_512_kib_thread() {
+    use std::hash::{Hash, Hasher};
+    let text = format!("SELECT {}1", "1 + ".repeat(20_000));
+    let (a, b) = {
+        let (t1, t2) = (text.clone(), text.clone());
+        (
+            toy_on_big_stack(t1, Limits::EDITOR),
+            toy_on_big_stack(t2, Limits::EDITOR),
+        )
+    };
+    assert_eq!(tree_depth(&a), MAX_TREE_DEPTH);
+    let (equal, hashed) = std::thread::Builder::new()
+        .stack_size(512 << 10)
+        .spawn(move || {
+            let mut slot = Some(a);
+            let used = if cfg!(debug_assertions) {
+                128 << 10
+            } else {
+                256 << 10
+            };
+            burn(used, &mut || {
+                let a = slot.take().unwrap();
+                let equal = a == b;
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                a.hash(&mut h);
+                drop(a);
+                (equal, h.finish())
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(equal);
+    assert_ne!(hashed, 0);
+}
+
+/// `Limits::EDITOR.max_depth` nested parentheses stay under the tree cap in the toy grammar
+/// (one `PAREN_EXPR` a level plus the statement's few nodes); Task 4b checks its own shapes.
+#[test]
+fn editor_max_depth_nesting_fits_the_tree_cap() {
+    let depth = Limits::EDITOR.max_depth as usize;
+    let text = format!("SELECT {}1{}", "(".repeat(depth), ")".repeat(depth));
+    let p = toy_on_big_stack(text, Limits::EDITOR);
+    assert_eq!(p.limits_hit, None);
+    assert!(tree_depth(&p) < MAX_TREE_DEPTH, "{}", tree_depth(&p));
+}
+
+/// Fix round 1, M4: a big-stack caller that already used more than half its stack and parses
+/// inline still cannot be overflowed: the budget is capped by the room really left.
+#[test]
+fn an_inline_parse_after_the_caller_used_most_of_the_stack_is_too_deep_not_a_crash() {
+    let text = format!("SELECT {}1", "[".repeat(400_000));
+    let hit = big(move || {
+        burn(12 << 20, &mut || {
+            parse_toy(&text, ParseMode::Tolerant, Limits::EDITOR).limits_hit
+        })
+    });
+    assert_eq!(hit, Some(LimitKind::TooDeep));
 }
 
 #[test]
@@ -286,7 +374,7 @@ fn a_loop_that_never_bumps_is_parser_stuck() {
 fn steps_reset_on_every_bump() {
     // A long statement takes far more lookaheads than `max_steps` in total, but never that many
     // without a bump, so it is not stuck.
-    let text = format!("SELECT {}1", "1 + ".repeat(3_000));
+    let text = format!("SELECT {}1", "1 + ".repeat(800));
     let p = toy_on_big_stack(text.clone(), steps(64));
     assert_eq!(p.limits_hit, None);
     assert!(p.errors.is_empty());

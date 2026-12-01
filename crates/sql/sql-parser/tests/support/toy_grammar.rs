@@ -5,13 +5,14 @@
 //! the joint flags, plus a few deliberately broken rules that the guards must stop:
 //!
 //! ```text
-//! stmt   = 'SELECT' target (',' target)* ['FROM' name] ['WHERE' expr]
+//! stmt   = 'SELECT' target (',' target)* ['FROM' qname] ['WHERE' expr]  -- SELECT_STMT{SELECT_CORE}
 //! target = expr                     -- TARGET in TARGET_LIST; a missing one is an error
-//! expr   = atom ((binop | `.`) atom)*  -- BIN_EXPR / FIELD_EXPR via precede, iterative
+//! expr   = atom (binop atom)*        -- BIN_EXPR{lhs BIN_OP rhs} via precede, iterative
 //! atom   = NUMBER                    -- LITERAL
 //!        | '(' expr ')'              -- PAREN_EXPR, counted by `Parser::nest`
 //!        | '[' expr ']'              -- ARRAY_EXPR, recursion NOT counted (the stack guard's case)
-//!        | word                      -- COLUMN_REF{IDENT}
+//!        | qname                     -- COLUMN_REF{QUALIFIED_NAME}
+//! qname  = word ('.' word)*          -- nested QUALIFIED_NAME via precede, iterative
 //! ```
 //!
 //! Words with a meaning of their own (atom position): `SPIN` loops forever without bumping and
@@ -55,7 +56,10 @@ pub fn statement(p: &mut Parser<'_>) -> StmtKind {
     }
 }
 
+/// `SELECT_STMT { SELECT_CORE { … } }`: the shapes of `core.ungram`, so Strict's requirement
+/// check (Task 3's `meets_requirements`) accepts a clean toy statement.
 fn select(p: &mut Parser<'_>) {
+    let core = p.start();
     p.bump(); // SELECT
     let list = p.start();
     loop {
@@ -73,9 +77,9 @@ fn select(p: &mut Parser<'_>) {
         let m = p.start();
         p.bump();
         if p.at(K::WORD) || p.at(K::QUOTED_IDENT) {
-            let n = p.start();
-            p.bump_remap(K::IDENT);
-            n.complete(p, K::NAME_REF);
+            let table = p.start();
+            qualified_name(p);
+            table.complete(p, K::TABLE_REF);
         } else {
             p.err_recover(E::ExpectedIdentifier, &NAME_RECOVERY, &CLAUSE_KWS);
         }
@@ -89,30 +93,50 @@ fn select(p: &mut Parser<'_>) {
         }
         m.complete(p, K::WHERE_CLAUSE);
     }
+    core.complete(p, K::SELECT_CORE);
+}
+
+fn name_ref(p: &mut Parser<'_>) {
+    let n = p.start();
+    p.bump_remap(K::IDENT);
+    n.complete(p, K::NAME_REF);
+}
+
+/// `QUALIFIED_NAME { (QUALIFIED_NAME '.')? NAME_REF }`: `a.b.c` is a loop-built left-recursive
+/// chain (through `precede`), as deep as it is long.
+fn qualified_name(p: &mut Parser<'_>) {
+    let first = p.start();
+    name_ref(p);
+    let mut qn = first.complete(p, K::QUALIFIED_NAME);
+    while p.at(K::DOT) {
+        let m = qn.precede(p);
+        p.bump();
+        if p.at(K::WORD) || p.at(K::QUOTED_IDENT) {
+            name_ref(p);
+        } else {
+            p.error(E::ExpectedIdentifier);
+        }
+        qn = m.complete(p, K::QUALIFIED_NAME);
+    }
 }
 
 fn is_binop(text: &str) -> bool {
     matches!(text, "+" | "-" | "*" | "/" | "=")
 }
 
-/// `atom (binop atom)*`, left-associative through `precede`, with no recursion per operator.
+/// `atom (binop atom)*` as `BIN_EXPR { lhs BIN_OP { op } rhs }`, left-associative through
+/// `precede`, with no recursion per operator.
 pub fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let mut lhs = atom(p)?;
-    loop {
-        // `a.b.c` (a field chain) and `a + b` are both loop-built left-recursive chains.
-        let kind = if p.at(K::DOT) {
-            K::FIELD_EXPR
-        } else if p.at(K::OP) && is_binop(p.current_text()) {
-            K::BIN_EXPR
-        } else {
-            break;
-        };
+    while p.at(K::OP) && is_binop(p.current_text()) {
         let m = lhs.precede(p);
+        let op = p.start();
         p.bump();
+        op.complete(p, K::BIN_OP);
         if atom(p).is_none() {
             p.error(E::ExpectedExpression);
         }
-        lhs = m.complete(p, kind);
+        lhs = m.complete(p, K::BIN_EXPR);
     }
     Some(lhs)
 }
@@ -170,7 +194,7 @@ fn atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             _ => {}
         }
         let m = p.start();
-        p.bump_remap(K::IDENT);
+        qualified_name(p);
         return Some(m.complete(p, K::COLUMN_REF));
     }
     None
