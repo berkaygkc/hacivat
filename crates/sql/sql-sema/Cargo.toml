@@ -12,6 +12,10 @@ description = "The salsa query graph over sql-resolve and sql-parser: inputs, tr
 # `salsa` type in its public API: 0.x, so it is wrapped (R-M5-5).
 [dependencies]
 salsa.workspace = true
+# Held at salsa's own release (`=0.28.7`, Task 1d (i)): salsa asks for them with a caret, and a
+# skewed `salsa-macro-rules` does not compile with its `salsa-macros`.
+salsa-macros.workspace = true
+salsa-macro-rules.workspace = true
 sql-syntax.workspace = true
 sql-parser.workspace = true
 sql-resolve.workspace = true

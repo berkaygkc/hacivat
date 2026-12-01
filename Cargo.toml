@@ -229,9 +229,14 @@ trash = "=5.3.0"
 # git alpha (alg/10 §0.4: "pin one"); wrapped behind `sql-syntax`'s own aliases.
 rowan = "=0.17.0"
 # Incremental queries, `sql-sema` and `sql-ide` only (salsa exemption by name, ADR 0005
-# `m5-t01a`). 0.28.5 is the research-confirmed release (ver/02 S33); 0.x, so pinned exactly and
-# wrapped behind `sql-sema`'s API. Default features (Task 1d (i) may narrow them).
-salsa = "=0.28.5"
+# `m5-t01a`); 0.x, so pinned exactly and wrapped behind `sql-sema`'s API. Default features.
+# 0.28.7, not the research-time 0.28.5 (Task 1d (i), controller ruling): `salsa =0.28.5` alone
+# resolves `salsa-macros 0.28.5` with `salsa-macro-rules 0.28.7`, which fails (`no rules
+# expected 'lru'`). The two macro crates are pinned to the same release below and locked
+# (`Cargo.lock`), so they cannot skew; MSRV 1.95 fits the 1.98.1 toolchain.
+salsa = "=0.28.7"
+salsa-macros = "=0.28.7"
+salsa-macro-rules = "=0.28.7"
 # Persistent maps for the catalog overlays (alg/12 RES-03; Task 5). MIT from 1.1.2 on.
 rpds = "1.2.1"
 # rust-analyzer's grammar DSL, read by `xtask gen-syntax` only (Task 3).
