@@ -92,7 +92,12 @@ async fn assert_envelope_closed(console: &Console, lock: &Option<String>) {
     }
 }
 
-/// The server's count of prepared statements (MySQL family), read on the side channel.
+/// The server's count of prepared statements (MySQL family), read on the side channel. It is
+/// the global count, not the read-only console's own: the console's connection id cannot be
+/// read (a read-only console's internal statements go through the guard's count-only
+/// extended protocol, so `SELECT CONNECTION_ID()` answers no value), and `SHOW SESSION STATUS`
+/// on that connection is not possible mid-guard. The side's own reads are text queries (no
+/// prepare), and this test binary runs one test, so the delta is the console's EXPLAIN.
 fn prepare_count_sql(engine: DbmsKind) -> &'static str {
     if engine == DbmsKind::MariaDb {
         "SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS \

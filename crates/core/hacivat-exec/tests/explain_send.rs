@@ -799,7 +799,17 @@ const PG_CANARY: &str = "SELECT pg_catalog.txid_current_if_assigned()";
 /// A read-only PostgreSQL fake: the guard's canary answers `canary`, its reset probe `t`, and
 /// the settings as [`pg_shows`].
 fn pg_ro_fake(canary: Option<&str>, queries: Vec<FakeQuery>) -> FakeDriver {
-    let mut script = vec![
+    pg_ro_fake_with(Vec::new(), canary, queries)
+}
+
+/// [`pg_ro_fake`] whose `first` entries are taken before the usual ones of their prefix.
+fn pg_ro_fake_with(
+    first: Vec<FakeExec>,
+    canary: Option<&str>,
+    queries: Vec<FakeQuery>,
+) -> FakeDriver {
+    let mut script = first;
+    script.extend([
         entry(
             PG_CANARY,
             Ok(ExecSummary {
@@ -809,12 +819,114 @@ fn pg_ro_fake(canary: Option<&str>, queries: Vec<FakeQuery>) -> FakeDriver {
             }),
         ),
         entry("SELECT current_user = session_user", Ok(row(&["t"]))),
-    ];
+    ]);
     script.extend(pg_shows());
     FakeDriver::new(DbmsKind::Postgres)
         .tracks_transactions()
         .exec(script)
         .queries(queries)
+}
+
+/// The I-A failure branches on a read-only session (the controller's follow-up to round 4).
+#[tokio::test]
+async fn read_only_limit_failures_abandon_the_guard_or_break_the_session() {
+    // A limit statement fails: the guard is ended without the EXPLAIN; the session is kept.
+    let failing_show = entry("SHOW statement_timeout", Err(pg_error("42501", "no")));
+    let (h, fake) = ro_session(pg_ro_fake_with(
+        vec![failing_show],
+        None,
+        vec![plan_query(PG_PLAN)],
+    ))
+    .await;
+    let before = log(&fake).len();
+    let got = pg_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
+        .send(&h)
+        .await;
+    assert_eq!(failed_kind(&got), Some(ExecErrorKind::Db), "{got:?}");
+    assert_eq!(explains(&fake), 0, "no EXPLAIN after a failed limit");
+    let sent = log(&fake)[before..].to_vec();
+    assert!(
+        position(&sent, "SHOW statement_timeout") < position(&sent, "ROLLBACK"),
+        "the guard ended: {sent:?}"
+    );
+    let state = settled(&h).await.state;
+    assert!(!matches!(state, SessionState::Broken(_)), "kept: {state:?}");
+
+    // The limit fails and the guard cannot end either: the session is broken.
+    let (h, _fake) = ro_session(pg_ro_fake_with(
+        vec![
+            entry("SHOW statement_timeout", Err(pg_error("42501", "no"))),
+            entry("ROLLBACK", Err(pg_error("08006", "gone"))),
+        ],
+        None,
+        vec![plan_query(PG_PLAN)],
+    ))
+    .await;
+    let got = pg_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
+        .send(&h)
+        .await;
+    assert!(matches!(got, Err(ExplainError::Failed(_))), "{got:?}");
+    broken(&h).await;
+}
+
+/// A stop between the guard's halves (during a limit statement) ends the guard without the
+/// EXPLAIN; a cancel during the EXPLAIN on a read-only session reaches the server and the
+/// guard still ends.
+#[tokio::test]
+async fn a_cancel_on_the_read_only_path_ends_the_guard() {
+    let slow_show = FakeExec {
+        delay: Duration::from_millis(300),
+        ..entry("SHOW lock_timeout", Ok(row(&["0"])))
+    };
+    let (h, fake) = ro_session(
+        pg_ro_fake_with(vec![slow_show], None, vec![plan_query(PG_PLAN)]).ignores_cancel(),
+    )
+    .await;
+    let ticket = pg_cmd(&h, "SELECT 1", ExplainMode::Analyze, OpenTx::None)
+        .await
+        .start(&h);
+    eventually("the slow limit read sent", || {
+        log(&fake).iter().any(|s| s == "SHOW lock_timeout")
+    })
+    .await;
+    let _ = h.cancel(ticket.seq).await;
+    let got = ticket.plan().await;
+    assert_eq!(failed_kind(&got), Some(ExecErrorKind::Cancelled), "{got:?}");
+    assert_eq!(explains(&fake), 0);
+    assert_eq!(
+        fake.cancel_calls(),
+        0,
+        "no server cancel between the halves"
+    );
+    assert_eq!(
+        log(&fake).iter().filter(|s| *s == "ROLLBACK").count(),
+        1,
+        "the guard ended"
+    );
+
+    let slow = FakeQuery {
+        first_delay: Duration::from_secs(30),
+        ..plan_query(PG_PLAN)
+    };
+    let (h, fake) = ro_session(pg_ro_fake(None, vec![slow])).await;
+    let ticket = pg_cmd(&h, "SELECT 1", ExplainMode::Analyze, OpenTx::None)
+        .await
+        .start(&h);
+    eventually("the EXPLAIN sent", || explains(&fake) == 1).await;
+    let _ = h.cancel(ticket.seq).await;
+    let got = ticket.plan().await;
+    assert!(matches!(got, Err(ExplainError::Failed(_))), "{got:?}");
+    assert!(
+        fake.cancel_calls() >= 1,
+        "the EXPLAIN's fetch was cancelled"
+    );
+    let sent = log(&fake);
+    assert!(
+        position(&sent, "query: EXPLAIN") < sent.iter().rposition(|s| s == "ROLLBACK").unwrap_or(0),
+        "the guard ended after the EXPLAIN: {sent:?}"
+    );
 }
 
 fn position(sent: &[String], what: &str) -> usize {
@@ -1086,11 +1198,12 @@ async fn an_undeclared_analyze_is_refused_by_the_session() {
     );
 }
 
-/// M-e: the seal is taken only by `hacivat-exec`'s explain module (and by test code).
+/// M-e: the seal is taken only by `hacivat-exec`'s explain module (and its own tests), in
+/// `crates/`, `xtask/` and `fuzz/`.
 #[test]
 fn the_seal_is_taken_only_by_the_explain_module() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let mut stack = vec![root.join("crates")];
+    let mut stack = vec![root.join("crates"), root.join("xtask"), root.join("fuzz")];
     let mut callers = Vec::new();
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1119,7 +1232,7 @@ fn the_seal_is_taken_only_by_the_explain_module() {
         let s = p.to_string_lossy().replace('\\', "/");
         s.ends_with("hacivat-session/src/session/envelope.rs")
             || s.ends_with("hacivat-exec/src/explain/command.rs")
-            || s.contains("/tests/")
+            || s.contains("crates/core/hacivat-exec/tests/")
     };
     let strays: Vec<_> = callers.iter().filter(|p| !allowed(p)).collect();
     assert!(

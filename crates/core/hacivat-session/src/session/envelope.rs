@@ -17,7 +17,9 @@
 //!    keyword `EXPLAIN`, no `;` but a final one (dropped before sending), no executable
 //!    comment, no client command, no unknown character, and an `ANALYZE` in its options (PG
 //!    `(ANALYZE …)`, the legacy `EXPLAIN ANALYZE VERBOSE`, MySQL `EXPLAIN ANALYZE`) exactly when
-//!    the envelope says `analyze` (`ReadOnlyDenied(Input)` otherwise). It is sent through the
+//!    the envelope says `analyze` (`ReadOnlyDenied(Input)` otherwise; a PostgreSQL `U&"…"`
+//!    identifier among the options is refused rather than decoded: the trusted prefix never
+//!    holds one). It is sent through the
 //!    extended protocol (one prepared statement), its answer read through the typed path: one
 //!    result set (a second, or a skipped one, fails it and breaks the session), its rows and
 //!    cells capped.
@@ -40,8 +42,13 @@
 //! 6. A cancel of the request sets its stop signal only (as a typed request's): the stop is
 //!    honoured before every step and always before the `EXPLAIN`; the server cancel goes out
 //!    only for the `EXPLAIN`'s own query and fetch, once it is overdue (`Fire::OnStop`), never
-//!    for a close, restore or guard statement. The rest is skipped, the envelope closed and
-//!    restored, and the request answers `Cancelled`.
+//!    for a save, limit, close or restore statement. On a read-only session the watched query
+//!    step is the guard's step 3, which runs the guard's post steps itself when the server
+//!    refuses the `EXPLAIN` at once: a cancel can land on one of those (fail-closed: a failed
+//!    guard statement discards the connection, the session is broken). The rest is skipped,
+//!    the envelope closed and restored, and the request answers `Cancelled`.
+//! 9. Once the session is broken (a lost connection, a second result set), nothing more is
+//!    sent on its connection: no close, finish or restore (the connection is discarded).
 //! 7. The `EXPLAIN` is sent only when every earlier step succeeded. `Close` is sent only when
 //!    `Open` succeeded and the status shows the transaction; `Restore` only when `Save`
 //!    succeeded.
@@ -328,6 +335,11 @@ pub(crate) fn one_explain(sql: &str, kind: DbmsKind, analyze: bool) -> Option<St
             }
             // The options: every token after `EXPLAIN` until the inner statement starts.
             if n > 0 && in_options {
+                // A `U&"…"` name is not decoded here: among the options it is refused (the
+                // trusted prefix never holds one).
+                if lexed.kind(i) == TokenKind::UnicodeQuotedIdent {
+                    return None;
+                }
                 match word(i).as_deref() {
                     Some("ANALYZE" | "ANALYSE") => asks_analyze = true,
                     Some(w) if INNER_START.contains(&w) => in_options = false,
@@ -678,6 +690,13 @@ impl Core {
         };
         let fetched = self.explain_fetch(&mut w, s).await;
         self.note_settle(&mut w);
+        // 9: a broken session's connection (its query maybe still open) is discarded unended.
+        if self.broken.is_some() {
+            return Err(match fetched.reply {
+                Err(err) => self.raw_error(&err, true),
+                Ok(_) => internal(),
+            });
+        }
         let finished = {
             let raw = self.conn()?;
             cursor
@@ -717,8 +736,12 @@ impl Core {
             .is_some_and(|l| l.raw().tx_status() != TxStatus::Idle)
     }
 
-    /// Closes what `Open` opened; a failure breaks the session.
+    /// Closes what `Open` opened; a failure breaks the session. On a broken session nothing is
+    /// sent (9): its connection, with whatever is open on it, is discarded.
     async fn envelope_close(&mut self, statements: &[&str]) -> Result<(), ExecError> {
+        if self.broken.is_some() {
+            return Ok(());
+        }
         for sql in statements {
             if let Err(err) = self.envelope_step(sql).await {
                 self.broken.get_or_insert(ErrClass::Internal);
@@ -1058,6 +1081,13 @@ mod tests {
         ] {
             assert_eq!(one_explain(analyzing, my, false), None, "{analyzing}");
             assert!(one_explain(analyzing, my, true).is_some(), "{analyzing}");
+        }
+        // A `U&` name among the options is refused, never decoded (either flag).
+        for flag in [false, true] {
+            assert_eq!(
+                one_explain("EXPLAIN (U&\"\\0061nalyze\") SELECT 1", pg, flag),
+                None
+            );
         }
         // Plans: an `analyze` named inside the explained statement is not an option.
         for plan in [

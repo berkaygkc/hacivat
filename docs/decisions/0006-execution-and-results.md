@@ -1693,8 +1693,12 @@ which Task 1a has not created yet, so this execution decision sits here beside D
     named driver exception.
   - *M-b: a cancel is a stop.* `Request::Explain` is a typed request for the cancel ladder: a
     cancel sets the stop signal only. The server cancel goes out only around the `EXPLAIN`'s
-    own query and fetch (`Watch::guard(.., Fire::OnStop)`), never for a close, restore or
-    guard statement.
+    own query and fetch (`Watch::guard(.., Fire::OnStop)`), never for a save, limit, close or
+    restore statement. On a read-only session the watched step is the guard's step 3
+    (`OpenGuard::query`). When the server refuses the `EXPLAIN` at once, that step runs the
+    guard's post steps itself, so a cancel can land on one of them. This fails closed: a
+    failed guard statement discards the connection and the session is broken. (The approval
+    follow-up corrected the earlier "never for a guard statement".)
   - *M-c:* the context generation is required (`ExplainOptions::new(actor, open_tx,
     generation)`, read from `SessionHandle::run_context`).
   - *M-d:* a cut answer is `PlanError::TooManyRows` (rows) or `TooLarge` (a cell).
@@ -1704,6 +1708,21 @@ which Task 1a has not created yet, so this execution decision sits here beside D
   - *M-f:* the guard path is no longer a `guarded_query` call but its two halves
     (`open_guarded`, `OpenGuard::query`; `guarded_query` composes them unchanged for every
     other caller).
+- **Approval follow-up (round 4).**
+  - *Broken sessions:* once the session is broken (a lost connection, a second result set),
+    nothing more is sent on its connection. There is no close, guard finish or restore,
+    because the connection, with whatever query is still open on it, is discarded.
+  - *`U&` names:* a PostgreSQL `U&"…"` identifier among the `EXPLAIN`'s options is refused,
+    not decoded. The trusted prefix never holds one.
+  - *Tests:* the I-A failure branches are tested on a read-only session. A failing limit
+    abandons the guard and keeps the session; a failing abandon breaks it; a stop between
+    the halves ends the guard without the `EXPLAIN`, with no server cancel; a cancel during
+    the `EXPLAIN` reaches the server and the guard still ends.
+  - *Docker prepared-route check:* it reads the global `Com_stmt_prepare`. The console's own
+    thread cannot be named, since its connection id is not readable through the guard's
+    count-only protocol.
+  - *Seal test:* it scans `crates/`, `xtask/` and `fuzz/`, and allows test callers only in
+    `crates/core/hacivat-exec/tests/`.
 - **Carry for Task 47b.** Fix round 3 caps rows and cells in the session (item 8), so 47b
   needs no cap of its own. 47b wires `ExplainCommand::start`/`send` (never a statement of its
   own) with the session's real `OpenTx` and its context generation, and cancels through the
