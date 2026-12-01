@@ -44,7 +44,9 @@
 //!                { "name": "c", "kind": "composite" }, { "name": "b", "kind": "base" } ] } ] }
 //! ```
 //!
-//! A function without `"args"` is known by name only (`FnSig::args = None`, X-8). Names are the
+//! A column's `"nullable"` defaults to `false` in the primary key and `true` elsewhere; a
+//! nullable primary-key column, a column or type named twice, or a relation named twice is
+//! refused. A function without `"args"` is known by name only (`FnSig::args = None`, X-8). Names are the
 //! server's stored names; keys are built with the dialect's stored-name rule
 //! (`FoldRule::for_names`). Foreign keys must name relations and columns the fixture holds;
 //! `in_fk` is derived from them and `in_pk` from `"pk"`.
@@ -509,8 +511,9 @@ struct SeedCol {
     name: String,
     #[serde(rename = "type")]
     type_name: String,
-    #[serde(default = "yes")]
-    nullable: bool,
+    /// Absent: `NOT NULL` for a primary-key column, nullable otherwise.
+    #[serde(default)]
+    nullable: Option<bool>,
     #[serde(default)]
     default: Option<String>,
     #[serde(default)]
@@ -665,10 +668,11 @@ fn build(seed: Seed) -> Result<Mem, FixtureError> {
             FixtureError::Invalid(format!("no pinned name rule for {class:?} on {d:?}"))
         })
     };
-    let (schema_rule, table_rule, routine_rule) = (
+    let (schema_rule, table_rule, routine_rule, column_rule) = (
         rule(NameClass::Schema)?,
         rule(NameClass::Table)?,
         rule(NameClass::Routine)?,
+        rule(NameClass::Column)?,
     );
 
     // Relations by exact (schema, name), with their columns, before the edges.
@@ -680,6 +684,20 @@ fn build(seed: Seed) -> Result<Mem, FixtureError> {
                 schema: name(&s.name),
                 name: name(&r.name),
             };
+            let mut seen: Vec<IdentKey> = Vec::with_capacity(r.columns.len());
+            for c in &r.columns {
+                let key = column_rule.key(&name(&c.name));
+                if seen.contains(&key) {
+                    return invalid(format!("column {}.{}.{} twice", s.name, r.name, c.name));
+                }
+                seen.push(key);
+                if c.pk && c.nullable == Some(true) {
+                    return invalid(format!(
+                        "column {}.{}.{} is in the primary key and nullable",
+                        s.name, r.name, c.name
+                    ));
+                }
+            }
             let columns = r
                 .columns
                 .iter()
@@ -688,7 +706,7 @@ fn build(seed: Seed) -> Result<Mem, FixtureError> {
                     name: name(&c.name),
                     ordinal: u32::try_from(i + 1).unwrap_or(u32::MAX),
                     type_name: name(&c.type_name),
-                    nullable: c.nullable,
+                    nullable: c.nullable.unwrap_or(!c.pk),
                     default_raw: opt(&c.default),
                     identity: c.identity.map(|i| match i {
                         SeedIdentity::Always => IdentityKind::Always,
@@ -869,6 +887,9 @@ fn build(seed: Seed) -> Result<Mem, FixtureError> {
         }
         let mut types: Vec<TypeInfo> = Vec::new();
         for t in &s.types {
+            if types.iter().any(|x| *x.name == *t.name) {
+                return invalid(format!("type {}.{} twice", s.name, t.name));
+            }
             let kind = match (t.kind, &t.base, &t.subtype) {
                 (SeedTypeKind::Enum, None, None) => TypeKind::Enum {
                     labels: t.labels.iter().map(|l| name(l)).collect(),

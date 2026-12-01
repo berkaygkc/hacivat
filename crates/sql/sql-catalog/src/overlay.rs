@@ -6,7 +6,9 @@
 //! `IdentKey` (namespaces → [`NsLayer`] → relation and routine entries), so
 //! [`OverlayView::apply`] is O(log n) per op and two views that differ by one delta share every
 //! node the delta did not touch (salsa memoises per statement). A name the layer has no entry
-//! for is answered by the base view.
+//! for is answered by the base view. The overlay assumes every op succeeded (a statement that
+//! failed on the server is the producer's to leave out); lists (`schemas`, `relations`) are
+//! built on that assumption too.
 //!
 //! **Answers** (alg/12 RES-03 "first `Found` wins; an `Unknown` on the path turns a later miss
 //! into `Unknown`"):
@@ -27,16 +29,25 @@
 //!   path), to MySQL/MariaDB's current database, to SQLite's `main` (`temp` for temporary
 //!   objects); a drop, rename or alter goes to the first schema on the path that has the name.
 //!   Where that cannot be decided (no search path, a schema list or a lookup that is
-//!   `Unknown`), the name becomes unknown in **every** schema (fail closed), never `Missing`.
+//!   `Unknown`), the name becomes unknown in **every** schema, earlier entries for it included
+//!   (fail closed), never `Missing`; later ops on it are facts again.
+//! - **MySQL/MariaDB temporary tables** shadow a table of the same name in the same database;
+//!   dropping the temporary table brings back what it shadowed.
 //! - **Functions.** A file-created routine is known by name only (`ObjDef` carries no
-//!   signature); it is added to the base's overloads. Dropping one is a fact only when exactly
-//!   one overload is known; otherwise the name is `Unknown`. The [`BuiltinLayer`] then fills
-//!   name-only signatures and answers names nothing else knows (never for PostgreSQL).
+//!   signature); it is added to the base's overloads (PostgreSQL: one per `CREATE`). Dropping
+//!   one is a fact only when exactly one overload is certainly known; otherwise the name is
+//!   `Unknown`. The [`BuiltinLayer`] fills the base's name-only signatures (never the file's);
+//!   it never answers a schema-qualified lookup: an unqualified call reads
+//!   [`OverlayView::builtin_functions`] (Task 21 orders the two per dialect).
 //! - **Types.** `ObjDef` carries no type body, so a type op makes its schema's type list
 //!   `Unknown`.
+//! - **R-M4-41.** Where the server compares a name class with an unpinned Unicode rule
+//!   (MySQL/MariaDB caseless classes), a miss in a namespace holding a file-created name with a
+//!   non-ASCII cased letter is `Unknown(ServerDependent)`, as the base answers for its own.
 //! - Lists (`relations`, `functions_in`, `types`, `schemas`) are the base list patched by the
 //!   entries, and `Unknown` where any entry, marker or unplaced name makes them incomplete.
-//! - **Hits allocate nothing**: entries hold `Arc`s; `RelRef` names are folded on the stack.
+//! - **Hits allocate nothing**: entries hold `Arc`s (a routine's base overloads joined with the
+//!   file's at apply time); `RelRef` names are folded on the stack.
 //!
 //! [`probe_relation`] and [`probe_column`] key a typed name for any [`CatalogView`] and answer
 //! `Unknown(ServerDependent)`, never `Missing`, where the server's matching rule for the text
@@ -44,7 +55,7 @@
 
 use std::sync::Arc;
 
-use rpds::{RedBlackTreeMapSync, RedBlackTreeSetSync};
+use rpds::{RedBlackTreeMapSync, RedBlackTreeSetSync, VectorSync};
 use smallvec::SmallVec;
 use sql_dialect::{DialectId, PgWireFlavor};
 use sql_ident::Ident;
@@ -64,14 +75,19 @@ use crate::view::{CatalogView, SearchPathEntry};
 
 /// The reason an `UnknownScope` marker, an unknown entry or an unplaced name gives: the file's
 /// effect there was not read (there is no dedicated `UnknownReason` yet; ADR 0010 `## m5-t05`).
+/// It is not a request to load anything: a consumer that starts a background load on
+/// `NotLoaded` gains nothing from one the overlay answered.
 const MARKER: UnknownReason = UnknownReason::NotLoaded;
+
+/// How far a rename chain is followed when mapping a foreign key's end.
+const RENAME_CHAIN: usize = 64;
 
 /// A view of `base` with the deltas of a session and of a file prefix applied on top.
 #[derive(Clone)]
 pub struct OverlayView {
     base: Arc<dyn CatalogView>,
     builtins: BuiltinLayer,
-    deltas: Vec<Arc<DdlDelta>>,
+    deltas: VectorSync<Arc<DdlDelta>>,
     layer: Layer,
     path: Option<Lookup<Arc<[SearchPathEntry]>>>,
     rules: Rules,
@@ -105,7 +121,7 @@ pub struct Layer {
     /// `UnknownScope { schema: None }`: a namespace the layer has no node for answers a miss
     /// with `Unknown`.
     all_unknown: bool,
-    /// Relation names an op could not place: `Unknown` in every schema without an entry.
+    /// Relation names an op could not place: `Unknown` in every schema without a later entry.
     unplaced: RedBlackTreeSetSync<IdentKey>,
     /// Routine names an op could not place.
     unplaced_fns: RedBlackTreeSetSync<IdentKey>,
@@ -114,6 +130,8 @@ pub struct Layer {
     /// PostgreSQL: the `pg_temp` namespace the file's temporary objects went to when the
     /// session had no temporary schema; it leads the search path.
     temp_schema: Option<IdentKey>,
+    /// The file created a schema whose name holds a non-ASCII cased letter (R-M4-41).
+    non_ascii_schema: bool,
 }
 
 impl Layer {
@@ -125,6 +143,7 @@ impl Layer {
             unplaced_fns: RedBlackTreeSetSync::new_sync(),
             types_unknown: false,
             temp_schema: None,
+            non_ascii_schema: false,
         }
     }
 
@@ -160,11 +179,18 @@ pub struct NsLayer {
     state: NsState,
     /// An `UnknownScope` marker: a miss is `Unknown`.
     unknown: bool,
+    /// Dropped by a rename: its objects live on under another name.
+    renamed_away: bool,
     /// The server's name of a namespace the file created.
     spelling: Option<Name>,
     relations: RedBlackTreeMapSync<IdentKey, RelEntry>,
+    /// Relation renames in this namespace: old key → new key.
+    renamed_to: RedBlackTreeMapSync<IdentKey, IdentKey>,
     functions: RedBlackTreeMapSync<IdentKey, FnEntry>,
     types_touched: bool,
+    /// The file put a relation (routine) name with a non-ASCII cased letter here (R-M4-41).
+    non_ascii_rel: bool,
+    non_ascii_fn: bool,
 }
 
 impl NsLayer {
@@ -172,10 +198,14 @@ impl NsLayer {
         NsLayer {
             state,
             unknown,
+            renamed_away: false,
             spelling: None,
             relations: RedBlackTreeMapSync::new_sync(),
+            renamed_to: RedBlackTreeMapSync::new_sync(),
             functions: RedBlackTreeMapSync::new_sync(),
             types_touched: false,
+            non_ascii_rel: false,
+            non_ascii_fn: false,
         }
     }
 
@@ -215,7 +245,7 @@ impl NsLayer {
                     k.clone(),
                     FnEntry {
                         base: BaseVis::Uncertain,
-                        added: e.added.clone(),
+                        ..e.clone()
                     },
                 )
             })
@@ -227,7 +257,7 @@ impl NsLayer {
 }
 
 /// What the deltas did to one relation name.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelEntry {
     /// Created, replaced, renamed into or patched: this definition.
     Defined(Arc<RelDef>),
@@ -245,6 +275,17 @@ pub struct RelDef {
     /// The base relation this definition patches (its foreign keys, row estimate); `None` for
     /// one the file created.
     base_ref: Option<RelRef>,
+    /// MySQL/MariaDB temporary table: what it shadows, brought back when it is dropped.
+    shadows: Option<Arc<Shadowed>>,
+}
+
+/// What a MySQL/MariaDB temporary table shadows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Shadowed {
+    /// An earlier entry of the layer.
+    Entry(RelEntry),
+    /// Whatever the base holds.
+    Base,
 }
 
 /// How much of the base's overloads of a routine name still stand.
@@ -259,7 +300,24 @@ enum BaseVis {
 #[derive(Debug, Clone)]
 struct FnEntry {
     base: BaseVis,
+    /// The file's routines, name only, one per create (PostgreSQL overloads).
     added: Arc<[FnSig]>,
+    /// `added` counts the file's overloads exactly (no `CREATE OR REPLACE` over a known one).
+    exact: bool,
+    /// The base's overloads at apply time followed by `added`, and how many came from the base
+    /// (a hit then allocates nothing).
+    joined: Option<(usize, Arc<[FnSig]>)>,
+}
+
+impl FnEntry {
+    fn uncertain() -> FnEntry {
+        FnEntry {
+            base: BaseVis::Uncertain,
+            added: Arc::from([]),
+            exact: false,
+            joined: None,
+        }
+    }
 }
 
 /// Where an op lands.
@@ -271,7 +329,8 @@ enum Place {
     Nowhere,
 }
 
-/// What the layer says about one name in one namespace.
+/// What the layer says about one name in one namespace. `sd`: a miss is
+/// `Unknown(ServerDependent)` (R-M4-41).
 enum At<'a> {
     Entry(&'a RelEntry),
     /// The namespace was dropped; `unknown`: a marker since.
@@ -281,12 +340,22 @@ enum At<'a> {
     /// The file created the namespace and has no such entry.
     Created {
         miss_unknown: bool,
+        sd: bool,
     },
     /// The base answers; `hit_unknown`: an unplaced op may have changed the name.
     Base {
         miss_unknown: bool,
         hit_unknown: bool,
+        sd: bool,
     },
+}
+
+/// What a foreign key's end becomes in the overlay.
+enum End {
+    Same,
+    To(RelRef),
+    Hidden,
+    Uncertain,
 }
 
 /// Whether `d` uses PostgreSQL's catalog rules (search path, `pg_temp`, overloads).
@@ -295,6 +364,16 @@ fn pg_like(d: DialectId) -> bool {
         d,
         DialectId::Postgres | DialectId::PgWire(PgWireFlavor::Timescale | PgWireFlavor::Yugabyte)
     )
+}
+
+fn mysql_like(d: DialectId) -> bool {
+    matches!(d, DialectId::MySql | DialectId::MariaDb)
+}
+
+/// Whether `rule` under `ctx` leaves non-ASCII cased letters unpinned (MySQL/MariaDB caseless
+/// classes, R-M4-41).
+fn unpinned(ctx: &IdentCtx, rule: FoldRule) -> bool {
+    mysql_like(ctx.dialect) && rule == FoldRule::AsciiCaseless
 }
 
 /// Calls `f` with `name` keyed under `rule`, folding on the stack (no allocation for names up
@@ -322,6 +401,22 @@ fn unknown<T>() -> Lookup<T> {
     Lookup::Unknown(MARKER)
 }
 
+fn server_dependent<T>() -> Lookup<T> {
+    Lookup::Unknown(UnknownReason::ServerDependent)
+}
+
+/// A miss: `Unknown` under a marker, `Unknown(ServerDependent)` where R-M4-41 leaves it open,
+/// else `Missing`.
+fn miss<T>(miss_unknown: bool, sd: bool) -> Lookup<T> {
+    if miss_unknown {
+        unknown()
+    } else if sd {
+        server_dependent()
+    } else {
+        missing()
+    }
+}
+
 impl OverlayView {
     /// `base` with `deltas` applied in order (the session delta first, then the file's).
     pub fn new(base: Arc<dyn CatalogView>, deltas: Vec<Arc<DdlDelta>>) -> Self {
@@ -330,7 +425,7 @@ impl OverlayView {
             builtins: BuiltinLayer::for_dialect(ctx.dialect),
             rules: Rules::of(ctx),
             base,
-            deltas: Vec::with_capacity(deltas.len()),
+            deltas: VectorSync::new_sync(),
             layer: Layer::new(),
             path: None,
         };
@@ -348,7 +443,7 @@ impl OverlayView {
         next
     }
 
-    /// The view with `builtins` as its fallback layer (Task 34's curated rows).
+    /// The view with `builtins` as its built-ins layer (Task 34's curated rows).
     pub fn with_builtins(mut self, builtins: BuiltinLayer) -> Self {
         self.builtins = builtins;
         self
@@ -362,8 +457,8 @@ impl OverlayView {
         self
     }
 
-    /// The deltas applied, in order.
-    pub fn deltas(&self) -> &[Arc<DdlDelta>] {
+    /// The deltas applied, in order (persistent: `apply` shares the earlier ones).
+    pub fn deltas(&self) -> &VectorSync<Arc<DdlDelta>> {
         &self.deltas
     }
 
@@ -377,11 +472,24 @@ impl OverlayView {
         &self.base
     }
 
+    /// The built-ins layer.
+    pub fn builtins(&self) -> &BuiltinLayer {
+        &self.builtins
+    }
+
+    /// The built-in overloads of `name` for an **unqualified** call (a schema-qualified call
+    /// never reaches a built-in; [`CatalogView::functions`] does not consult this layer).
+    /// Which of this and the search path wins is the dialect's rule (MySQL/MariaDB: the
+    /// built-in; Task 21).
+    pub fn builtin_functions(&self, name: &IdentKey) -> Lookup<Arc<[FnSig]>> {
+        self.builtins.functions(name)
+    }
+
     fn push(&mut self, delta: Arc<DdlDelta>) {
         for op in delta.ops() {
             self.apply_op(op);
         }
-        self.deltas.push(delta);
+        self.deltas.push_back_mut(delta);
     }
 
     fn dialect(&self) -> DialectId {
@@ -391,6 +499,24 @@ impl OverlayView {
     // ------------------------------------------------------------------------------------
     // Reading the layer.
 
+    /// Whether a miss of `name` (class `rule`) in `ns` is open under R-M4-41.
+    fn sd_miss(&self, ns: Option<&NsLayer>, name: &str, rule: Option<FoldRule>, fns: bool) -> bool {
+        let ctx = self.base.ident_ctx();
+        match ns {
+            None => {
+                self.layer.non_ascii_schema && self.rules.schema.is_some_and(|r| unpinned(ctx, r))
+            }
+            Some(ns) => {
+                rule.is_some_and(|r| unpinned(ctx, r))
+                    && (if fns {
+                        ns.non_ascii_fn
+                    } else {
+                        ns.non_ascii_rel
+                    } || (ns.state == NsState::Created && has_non_ascii_cased(name)))
+            }
+        }
+    }
+
     fn rel_at(&self, schema: &str, name: &str) -> At<'_> {
         let unplaced = self.layer.unplaced.contains(name);
         match self.layer.namespaces.get(schema) {
@@ -399,20 +525,23 @@ impl OverlayView {
                     return At::Entry(e);
                 }
                 let miss_unknown = ns.unknown || unplaced;
+                let sd = self.sd_miss(Some(&**ns), name, self.rules.table, false);
                 match ns.state {
                     NsState::Dropped => At::NsDropped {
                         unknown: ns.unknown,
                     },
-                    NsState::Created => At::Created { miss_unknown },
+                    NsState::Created => At::Created { miss_unknown, sd },
                     NsState::Base => At::Base {
                         miss_unknown,
                         hit_unknown: unplaced,
+                        sd,
                     },
                 }
             }
             None => At::Base {
                 miss_unknown: self.layer.all_unknown || unplaced,
                 hit_unknown: unplaced,
+                sd: self.sd_miss(None, name, self.rules.table, false),
             },
         }
     }
@@ -424,6 +553,7 @@ impl OverlayView {
             return Some(At::Base {
                 miss_unknown: false,
                 hit_unknown: false,
+                sd: false,
             });
         }
         let (Some(srule), Some(trule)) = (self.rules.schema, self.rules.table) else {
@@ -434,35 +564,103 @@ impl OverlayView {
         }))
     }
 
-    /// Whether the layer hides `rel` (dropped, unknown, renamed away, schema dropped).
-    fn hides(&self, rel: &RelRef) -> bool {
-        match self.rel_at_ref(rel) {
-            None => true,
-            Some(At::Entry(RelEntry::Defined(d))) => d.info.name != *rel,
-            Some(At::Entry(_)) | Some(At::NsDropped { .. }) => true,
-            Some(At::Created { .. }) => true,
-            Some(At::Base { hit_unknown, .. }) => hit_unknown,
-        }
-    }
-
-    /// `edges` without the ones whose other end the layer hides (no allocation when none is).
-    fn visible_edges(&self, edges: Arc<[FkEdge]>, rel: &RelRef) -> Arc<[FkEdge]> {
+    /// What the base relation `r` (a foreign key's end) is in the overlay: the same object
+    /// under its name, renamed, gone (dropped, or another object now holds the name), or not
+    /// known.
+    fn map_end(&self, r: &RelRef) -> End {
         if self.layer.is_empty() {
-            return edges;
+            return End::Same;
         }
-        if !edges.iter().any(|e| self.hides(other_end(e, rel))) {
-            return edges;
-        }
-        edges
-            .iter()
-            .filter(|e| !self.hides(other_end(e, rel)))
-            .cloned()
-            .collect()
+        let (Some(srule), Some(trule)) = (self.rules.schema, self.rules.table) else {
+            return End::Uncertain;
+        };
+        with_key(srule, &r.schema, |s| {
+            with_key(trule, &r.name, |n| {
+                let unplaced = self.layer.unplaced.contains(n);
+                let Some(ns) = self.layer.namespaces.get(s) else {
+                    return if unplaced { End::Uncertain } else { End::Same };
+                };
+                let same = |d: &RelDef| d.base_ref.as_ref() == Some(r);
+                match ns.relations.get(n) {
+                    Some(RelEntry::Defined(d)) if same(d) => {
+                        if d.info.name == *r {
+                            End::Same
+                        } else {
+                            End::To(d.info.name.clone())
+                        }
+                    }
+                    Some(RelEntry::Defined(_)) => End::Hidden,
+                    Some(RelEntry::Unknown) => End::Uncertain,
+                    Some(RelEntry::Dropped) => {
+                        // Follow the renames of this name.
+                        let mut key = ns.renamed_to.get(n);
+                        for _ in 0..RENAME_CHAIN {
+                            let Some(k) = key else { break };
+                            match ns.relations.get(k) {
+                                Some(RelEntry::Defined(d)) if same(d) => {
+                                    return End::To(d.info.name.clone());
+                                }
+                                Some(RelEntry::Unknown) => return End::Uncertain,
+                                Some(RelEntry::Dropped) => key = ns.renamed_to.get(k),
+                                _ => return End::Hidden,
+                            }
+                        }
+                        End::Hidden
+                    }
+                    None => match ns.state {
+                        NsState::Dropped if ns.renamed_away || ns.unknown => End::Uncertain,
+                        NsState::Dropped | NsState::Created => End::Hidden,
+                        NsState::Base if unplaced => End::Uncertain,
+                        NsState::Base => End::Same,
+                    },
+                }
+            })
+        })
     }
 
-    fn fn_layered(&self, schema: &IdentKey, name: &IdentKey) -> Lookup<Arc<[FnSig]>> {
+    /// `edges` with both ends mapped through the overlay: renamed ends renamed, edges to gone
+    /// ends left out, `Unknown` when an end is not known (no allocation when nothing changes).
+    fn map_edges(&self, edges: Arc<[FkEdge]>) -> Lookup<Arc<[FkEdge]>> {
+        if self.layer.is_empty() {
+            return Lookup::Found(edges);
+        }
+        let mut changed = false;
+        for e in edges.iter() {
+            for end in [&e.from, &e.to] {
+                match self.map_end(end) {
+                    End::Same => {}
+                    End::Uncertain => return unknown(),
+                    End::To(_) | End::Hidden => changed = true,
+                }
+            }
+        }
+        if !changed {
+            return Lookup::Found(edges);
+        }
+        let mut out: Vec<FkEdge> = Vec::with_capacity(edges.len());
+        for e in edges.iter() {
+            let map = |r: &RelRef| match self.map_end(r) {
+                End::Same => Some(r.clone()),
+                End::To(n) => Some(n),
+                End::Hidden | End::Uncertain => None,
+            };
+            if let (Some(from), Some(to)) = (map(&e.from), map(&e.to)) {
+                out.push(FkEdge {
+                    from,
+                    to,
+                    ..e.clone()
+                });
+            }
+        }
+        Lookup::Found(out.into())
+    }
+
+    /// The layered overloads of `name` in `schema`, without the built-ins, and how many of the
+    /// first signatures came from the base (the only ones `fill` may complete).
+    fn fn_layered(&self, schema: &IdentKey, name: &IdentKey) -> (Lookup<Arc<[FnSig]>>, usize) {
         let unplaced = self.layer.unplaced_fns.contains(name.as_str());
-        let (entry, miss_unknown, state) = match self.layer.namespaces.get(schema) {
+        let ns = self.layer.namespaces.get(schema).map(|ns| &**ns);
+        let (entry, miss_unknown, state) = match ns {
             Some(ns) => (
                 ns.functions.get(name),
                 ns.unknown || unplaced,
@@ -471,10 +669,19 @@ impl OverlayView {
             None => (None, self.layer.all_unknown || unplaced, None),
         };
         if state == Some(NsState::Dropped) {
-            return if miss_unknown { unknown() } else { missing() };
+            return (miss(miss_unknown, false), 0);
+        }
+        let created = state == Some(NsState::Created);
+        if let Some(e) = entry
+            && e.base == BaseVis::Visible
+            && !unplaced
+            && !created
+            && let Some((n, joined)) = &e.joined
+        {
+            return (Lookup::Found(joined.clone()), *n);
         }
         let base = match entry.map(|e| e.base) {
-            _ if state == Some(NsState::Created) => missing(),
+            _ if created => missing(),
             None | Some(BaseVis::Visible) if unplaced => unknown(),
             None | Some(BaseVis::Visible) => self.base.functions(schema, name),
             Some(BaseVis::Hidden) => missing(),
@@ -482,16 +689,38 @@ impl OverlayView {
         };
         let added = entry.map(|e| &e.added).filter(|a| !a.is_empty());
         match (added, base) {
-            (Some(added), Lookup::Found(b)) => {
-                Lookup::Found(b.iter().chain(added.iter()).cloned().collect())
+            (Some(added), Lookup::Found(b)) => (
+                Lookup::Found(b.iter().chain(added.iter()).cloned().collect()),
+                b.len(),
+            ),
+            (Some(added), _) => (Lookup::Found(added.clone()), 0),
+            (None, Lookup::Found(b)) => {
+                let n = b.len();
+                (Lookup::Found(b), n)
             }
-            (Some(added), _) => Lookup::Found(added.clone()),
-            (None, Lookup::Found(b)) => Lookup::Found(b),
-            (None, miss) if miss_unknown => match miss {
-                Lookup::Unknown(r) => Lookup::Unknown(r),
-                _ => unknown(),
-            },
-            (None, miss) => miss,
+            (None, Lookup::Unknown(r)) => (Lookup::Unknown(r), 0),
+            (None, Lookup::Missing(r)) => {
+                let sd = self.sd_miss(ns, name.as_str(), self.rules.routine, true);
+                if miss_unknown || sd {
+                    (miss(miss_unknown, sd), 0)
+                } else {
+                    (Lookup::Missing(r), 0)
+                }
+            }
+        }
+    }
+
+    /// `sigs` with the first `n_base` (the base's) name-only signatures filled from the
+    /// built-ins; the file's own are never filled.
+    fn fill_base(&self, sigs: Arc<[FnSig]>, n_base: usize) -> Arc<[FnSig]> {
+        let n_base = n_base.min(sigs.len());
+        match self
+            .rules
+            .routine
+            .and_then(|r| self.builtins.fill(&sigs[..n_base], r))
+        {
+            Some(filled) => filled.iter().chain(&sigs[n_base..]).cloned().collect(),
+            None => sigs,
         }
     }
 
@@ -505,20 +734,111 @@ impl OverlayView {
         }
     }
 
-    fn put_ns(&mut self, schema: IdentKey, ns: NsLayer) {
+    /// `pg_temp`'s key on a PostgreSQL-like server.
+    fn pg_temp_key(&self) -> Option<IdentKey> {
+        if pg_like(self.dialect()) {
+            self.schema_key("pg_temp")
+        } else {
+            None
+        }
+    }
+
+    /// The session's own temporary schema (PostgreSQL: the search path's `relations_only`
+    /// entry), if it has one.
+    fn session_temp(&self) -> Option<IdentKey> {
+        match self.search_path() {
+            Lookup::Found(path) => path
+                .iter()
+                .find(|e| e.relations_only && Some(&e.schema) != self.layer.temp_schema.as_ref())
+                .map(|e| e.schema.clone()),
+            _ => None,
+        }
+    }
+
+    fn put_ns(&mut self, schema: IdentKey, mut ns: NsLayer) {
+        // The first op placed in `pg_temp` of a session without a temporary schema makes it:
+        // the file's temporary schema, holding only the file's objects, leading the path.
+        if self.layer.temp_schema.is_none()
+            && self.pg_temp_key().as_ref() == Some(&schema)
+            && self.session_temp().is_none()
+        {
+            self.layer.temp_schema = Some(schema.clone());
+            if !self.layer.namespaces.contains_key(&schema) && ns.state == NsState::Base {
+                ns.state = NsState::Created;
+            }
+        }
+        if ns.spelling.as_deref().is_some_and(has_non_ascii_cased) {
+            self.layer.non_ascii_schema = true;
+        }
         self.layer.namespaces.insert_mut(schema, Arc::new(ns));
     }
 
     fn put_rel(&mut self, schema: &IdentKey, name: IdentKey, entry: RelEntry) {
         let mut ns = self.ns_node(schema);
+        if let RelEntry::Defined(d) = &entry
+            && has_non_ascii_cased(&d.info.name.name)
+        {
+            ns.non_ascii_rel = true;
+        }
         ns.relations.insert_mut(name, entry);
         self.put_ns(schema.clone(), ns);
     }
 
-    fn put_fn(&mut self, schema: &IdentKey, name: IdentKey, entry: FnEntry) {
+    fn remove_rel(&mut self, schema: &IdentKey, name: &IdentKey) {
         let mut ns = self.ns_node(schema);
+        ns.relations.remove_mut(name);
+        self.put_ns(schema.clone(), ns);
+    }
+
+    /// Writes `entry`, joining the base's overloads to the file's when the base is visible (so
+    /// a hit allocates nothing).
+    fn put_fn(&mut self, schema: &IdentKey, name: IdentKey, mut entry: FnEntry) {
+        let mut ns = self.ns_node(schema);
+        entry.joined = None;
+        if entry.base == BaseVis::Visible
+            && ns.state != NsState::Created
+            && !entry.added.is_empty()
+            && let Lookup::Found(b) = self.base.functions(schema, &name)
+        {
+            let joined: Arc<[FnSig]> = b.iter().chain(entry.added.iter()).cloned().collect();
+            entry.joined = Some((b.len(), joined));
+        }
+        if entry.added.iter().any(|s| has_non_ascii_cased(&s.name)) {
+            ns.non_ascii_fn = true;
+        }
         ns.functions.insert_mut(name, entry);
         self.put_ns(schema.clone(), ns);
+    }
+
+    /// An op on relation name `key` could not be placed: every entry for it becomes unknown,
+    /// and it is unknown wherever no later op places it.
+    fn unplace_rel(&mut self, key: IdentKey) {
+        let hits: Vec<IdentKey> = self
+            .layer
+            .namespaces
+            .iter()
+            .filter(|(_, ns)| ns.relations.contains_key(&key))
+            .map(|(s, _)| s.clone())
+            .collect();
+        for s in hits {
+            self.put_rel(&s, key.clone(), RelEntry::Unknown);
+        }
+        self.layer.unplaced.insert_mut(key);
+    }
+
+    /// As [`Self::unplace_rel`], for a routine name.
+    fn unplace_fn(&mut self, key: IdentKey) {
+        let hits: Vec<IdentKey> = self
+            .layer
+            .namespaces
+            .iter()
+            .filter(|(_, ns)| ns.functions.contains_key(&key))
+            .map(|(s, _)| s.clone())
+            .collect();
+        for s in hits {
+            self.put_fn(&s, key.clone(), FnEntry::uncertain());
+        }
+        self.layer.unplaced_fns.insert_mut(key);
     }
 
     /// The key of a name as written (`None`: the server's rule for it is not pinned).
@@ -533,7 +853,7 @@ impl OverlayView {
     fn server_name(&self, key: &IdentKey, spelling: &str, class: NameClass) -> Name {
         let ctx = self.base.ident_ctx();
         let rule = FoldRule::for_names(ctx.dialect, ctx, class);
-        let lowered = matches!(ctx.dialect, DialectId::MySql | DialectId::MariaDb)
+        let lowered = mysql_like(ctx.dialect)
             && ctx.lower_case_table_names == 1
             && matches!(
                 class,
@@ -586,35 +906,37 @@ impl OverlayView {
         match_key(ctx.dialect, ctx, text, false, NameClass::Schema).ok()
     }
 
+    /// A written schema: PostgreSQL's `pg_temp` means the session's temporary schema when it
+    /// has one.
+    fn qualified(&self, s: &IdentKey) -> IdentKey {
+        if self.pg_temp_key().as_ref() == Some(s)
+            && let Some(t) = self.session_temp()
+        {
+            return t;
+        }
+        s.clone()
+    }
+
     /// Where a create of `obj` lands (module docs).
-    fn place_create(&mut self, obj: &ObjRef, temporary: bool) -> Place {
+    fn place_create(&self, obj: &ObjRef, temporary: bool) -> Place {
         if let Some(s) = &obj.schema {
-            return Place::At(s.clone());
+            return Place::At(self.qualified(s));
         }
         let d = self.dialect();
         let path = self.search_path();
         if pg_like(d) {
-            if temporary {
-                if let Lookup::Found(path) = &path
-                    && let Some(e) = path.iter().find(|e| e.relations_only)
-                {
-                    return Place::At(e.schema.clone());
-                }
-                let Lookup::Found(_) = path else {
-                    return Place::Uncertain;
-                };
-                let Some(key) = self.schema_key("pg_temp") else {
-                    return Place::Uncertain;
-                };
-                if self.layer.temp_schema.is_none() {
-                    self.layer.temp_schema = Some(key.clone());
-                    self.put_ns(key.clone(), NsLayer::with_state(NsState::Created, false));
-                }
-                return Place::At(key);
-            }
             let Lookup::Found(path) = path else {
                 return Place::Uncertain;
             };
+            if temporary {
+                if let Some(e) = path.iter().find(|e| e.relations_only) {
+                    return Place::At(e.schema.clone());
+                }
+                return match self.pg_temp_key() {
+                    Some(k) => Place::At(k),
+                    None => Place::Uncertain,
+                };
+            }
             for e in path.iter().filter(|e| !e.relations_only && !e.must_exist) {
                 match self.schema_exists(&e.schema) {
                     Some(true) => return Place::At(e.schema.clone()),
@@ -643,7 +965,7 @@ impl OverlayView {
     /// Where an op on the existing `obj` lands: the first schema on the path that has it.
     fn place_existing(&self, obj: &ObjRef) -> Place {
         if let Some(s) = &obj.schema {
-            return Place::At(s.clone());
+            return Place::At(self.qualified(s));
         }
         let routine = matches!(obj.kind, ObjKind::Function | ObjKind::Procedure);
         let Lookup::Found(path) = self.search_path() else {
@@ -654,7 +976,7 @@ impl OverlayView {
                 continue;
             }
             let found = if routine {
-                self.fn_layered(&e.schema, &obj.name).map(|_| ())
+                self.fn_layered(&e.schema, &obj.name).0.map(|_| ())
             } else {
                 self.relation(&e.schema, &obj.name).map(|_| ())
             };
@@ -684,6 +1006,7 @@ impl OverlayView {
                 columns: self.columns(&info.name),
                 base_ref: Some(info.name.clone()),
                 info,
+                shadows: None,
             })),
             Lookup::Missing(_) => Ok(None),
             Lookup::Unknown(_) => Err(()),
@@ -717,7 +1040,8 @@ impl OverlayView {
 
     fn apply_op(&mut self, op: &CatOp) {
         match op {
-            CatOp::Create(def) | CatOp::Replace(def) => self.create(def),
+            CatOp::Create(def) => self.create(def, false),
+            CatOp::Replace(def) => self.create(def, true),
             CatOp::Drop { obj, .. } => self.drop_obj(obj),
             CatOp::Rename { obj, new_name } => self.rename(obj, new_name),
             CatOp::AlterAddColumn { rel, col } => self.patch_columns(rel, |cols| {
@@ -768,7 +1092,7 @@ impl OverlayView {
         }
     }
 
-    fn create(&mut self, def: &ObjDef) {
+    fn create(&mut self, def: &ObjDef, replace: bool) {
         let obj = &def.obj;
         match obj.kind {
             ObjKind::Schema => {
@@ -792,6 +1116,19 @@ impl OverlayView {
                             ),
                             _ => unknown(),
                         };
+                        // MySQL/MariaDB: a temporary table shadows what the name held.
+                        let shadows = (def.temporary && mysql_like(self.dialect())).then(|| {
+                            let prior = self
+                                .layer
+                                .namespaces
+                                .get(&s)
+                                .and_then(|ns| ns.relations.get(&obj.name))
+                                .cloned();
+                            Arc::new(match prior {
+                                Some(e) => Shadowed::Entry(e),
+                                None => Shadowed::Base,
+                            })
+                        });
                         let info = RelInfo {
                             name: RelRef {
                                 schema: self.schema_name(&s),
@@ -805,46 +1142,87 @@ impl OverlayView {
                             info,
                             columns,
                             base_ref: None,
+                            shadows,
                         }));
                         self.put_rel(&s, obj.name.clone(), entry);
                     }
-                    Place::Uncertain => self.layer.unplaced.insert_mut(obj.name.clone()),
+                    Place::Uncertain => self.unplace_rel(obj.name.clone()),
                     Place::Nowhere => {}
                 }
             }
             ObjKind::Function | ObjKind::Procedure => match self.place_create(obj, false) {
-                Place::At(s) => {
-                    let fn_kind = if obj.kind == ObjKind::Procedure {
-                        FnKind::Procedure
-                    } else {
-                        FnKind::Function
-                    };
-                    let sig = FnSig::name_only(
-                        self.schema_name(&s),
-                        self.server_name(&obj.name, &def.spelling, NameClass::Routine),
-                        fn_kind,
-                    );
-                    let ns = self.ns_node(&s);
-                    let (base, mut added): (BaseVis, Vec<FnSig>) = match ns.functions.get(&obj.name)
-                    {
-                        Some(e) => (e.base, e.added.to_vec()),
-                        None => (BaseVis::Visible, Vec::new()),
-                    };
-                    if !added.contains(&sig) {
-                        added.push(sig);
-                    }
-                    let entry = FnEntry {
-                        base,
-                        added: added.into(),
-                    };
-                    self.put_fn(&s, obj.name.clone(), entry);
-                }
-                Place::Uncertain => self.layer.unplaced_fns.insert_mut(obj.name.clone()),
+                Place::At(s) => self.add_routine(&s, obj, &def.spelling, replace),
+                Place::Uncertain => self.unplace_fn(obj.name.clone()),
                 Place::Nowhere => {}
             },
             ObjKind::Type => self.touch_types(obj, true),
             ObjKind::Index | ObjKind::Trigger | ObjKind::Other => {}
         }
+    }
+
+    /// The number of overloads of `name` in `schema` that is certainly known (`None`: not
+    /// known): the base side must be a fact (visible or hidden, no marker, not unplaced) and
+    /// the file's count exact.
+    fn known_overloads(&self, schema: &IdentKey, name: &IdentKey) -> Option<usize> {
+        let ns = self.layer.namespaces.get(schema);
+        let marker = ns.map_or(self.layer.all_unknown, |n| n.unknown);
+        if marker || self.layer.unplaced_fns.contains(name.as_str()) {
+            return None;
+        }
+        let entry = ns.and_then(|n| n.functions.get(name));
+        let (vis, added, exact) = entry.map_or((BaseVis::Visible, 0, true), |e| {
+            (e.base, e.added.len(), e.exact)
+        });
+        if !exact {
+            return None;
+        }
+        let base = match vis {
+            BaseVis::Hidden => 0,
+            BaseVis::Uncertain => return None,
+            BaseVis::Visible if ns.is_some_and(|n| n.state == NsState::Created) => 0,
+            BaseVis::Visible => match self.base.functions(schema, name) {
+                Lookup::Found(b) => b.len(),
+                Lookup::Missing(_) => 0,
+                Lookup::Unknown(_) => return None,
+            },
+        };
+        Some(base + added)
+    }
+
+    /// Adds a file-created routine (name only) to `name`'s overloads. PostgreSQL overloads:
+    /// one per create, never merged; `CREATE OR REPLACE` over a known overload may replace it,
+    /// so the count is no longer exact. Other dialects have one routine per name.
+    fn add_routine(&mut self, s: &IdentKey, obj: &ObjRef, spelling: &str, replace: bool) {
+        let fn_kind = if obj.kind == ObjKind::Procedure {
+            FnKind::Procedure
+        } else {
+            FnKind::Function
+        };
+        let sig = FnSig::name_only(
+            self.schema_name(s),
+            self.server_name(&obj.name, spelling, NameClass::Routine),
+            fn_kind,
+        );
+        let overloads = pg_like(self.dialect());
+        let replaces_known = replace && self.known_overloads(s, &obj.name) != Some(0);
+        let ns = self.ns_node(s);
+        let (base, mut added, mut exact) = match ns.functions.get(&obj.name) {
+            Some(e) => (e.base, e.added.to_vec(), e.exact),
+            None => (BaseVis::Visible, Vec::new(), true),
+        };
+        if overloads {
+            exact &= !replaces_known;
+            added.push(sig);
+        } else if !added.contains(&sig) {
+            added.push(sig);
+        }
+        let entry = FnEntry {
+            base,
+            added: added.into(),
+            exact,
+            joined: None,
+        };
+        self.put_fn(s, obj.name.clone(), entry);
     }
 
     fn touch_types(&mut self, obj: &ObjRef, creating: bool) {
@@ -853,7 +1231,7 @@ impl OverlayView {
         } else {
             // A type is not looked up by name here: an unqualified type op is unplaced.
             match &obj.schema {
-                Some(s) => Place::At(s.clone()),
+                Some(s) => Place::At(self.qualified(s)),
                 None => Place::Uncertain,
             }
         };
@@ -878,14 +1256,14 @@ impl OverlayView {
             }
             ObjKind::Table | ObjKind::View | ObjKind::MaterializedView | ObjKind::Sequence => {
                 match self.place_existing(obj) {
-                    Place::At(s) => self.put_rel(&s, obj.name.clone(), RelEntry::Dropped),
-                    Place::Uncertain => self.layer.unplaced.insert_mut(obj.name.clone()),
+                    Place::At(s) => self.drop_rel(&s, &obj.name),
+                    Place::Uncertain => self.unplace_rel(obj.name.clone()),
                     Place::Nowhere => {}
                 }
             }
             ObjKind::Function | ObjKind::Procedure => match self.place_existing(obj) {
                 Place::At(s) => self.drop_routine(&s, &obj.name),
-                Place::Uncertain => self.layer.unplaced_fns.insert_mut(obj.name.clone()),
+                Place::Uncertain => self.unplace_fn(obj.name.clone()),
                 Place::Nowhere => {}
             },
             ObjKind::Type => self.touch_types(obj, false),
@@ -893,14 +1271,28 @@ impl OverlayView {
         }
     }
 
-    /// Drops one overload of `name`: a fact only when exactly one is known.
-    fn drop_routine(&mut self, schema: &IdentKey, name: &IdentKey) {
-        let known = match self.fn_layered(schema, name) {
-            Lookup::Found(sigs) => Some(sigs.len()),
-            Lookup::Missing(_) => Some(0),
-            Lookup::Unknown(_) => None,
+    /// Drops relation `name` in `schema`: a tombstone, or what a MySQL/MariaDB temporary
+    /// table shadowed.
+    fn drop_rel(&mut self, schema: &IdentKey, name: &IdentKey) {
+        let shadowed = match self
+            .layer
+            .namespaces
+            .get(schema)
+            .and_then(|ns| ns.relations.get(name))
+        {
+            Some(RelEntry::Defined(d)) => d.shadows.clone(),
+            _ => None,
         };
-        let base = match known {
+        match shadowed.as_deref() {
+            Some(Shadowed::Entry(e)) => self.put_rel(schema, name.clone(), e.clone()),
+            Some(Shadowed::Base) => self.remove_rel(schema, name),
+            None => self.put_rel(schema, name.clone(), RelEntry::Dropped),
+        }
+    }
+
+    /// Drops one overload of `name`: a fact only when exactly one is certainly known.
+    fn drop_routine(&mut self, schema: &IdentKey, name: &IdentKey) {
+        let base = match self.known_overloads(schema, name) {
             Some(0) => return,
             Some(1) => BaseVis::Hidden,
             _ => BaseVis::Uncertain,
@@ -908,53 +1300,30 @@ impl OverlayView {
         let entry = FnEntry {
             base,
             added: Arc::from([]),
+            exact: true,
+            joined: None,
         };
         self.put_fn(schema, name.clone(), entry);
     }
 
     fn rename(&mut self, obj: &ObjRef, new_name: &Ident) {
         match obj.kind {
-            ObjKind::Schema => {
-                let Some(new_key) = self.key_of(new_name, NameClass::Schema) else {
-                    self.unknown_everywhere();
-                    return;
-                };
-                let new_schema = self.server_name(&new_key, &new_name.text, NameClass::Schema);
-                let old = self.ns_node(&obj.name);
-                let mut moved = NsLayer::with_state(NsState::Created, true);
-                moved.spelling = Some(new_schema.clone());
-                for (k, e) in old.relations.iter() {
-                    let e = match e {
-                        RelEntry::Defined(d) => {
-                            let mut d = RelDef::clone(d);
-                            d.info.name.schema = new_schema.clone();
-                            d.base_ref = None;
-                            RelEntry::Defined(Arc::new(d))
-                        }
-                        RelEntry::Dropped | RelEntry::Unknown => continue,
-                    };
-                    moved.relations.insert_mut(k.clone(), e);
-                }
-                moved.functions = old.functions.clone();
-                self.put_ns(
-                    obj.name.clone(),
-                    NsLayer::with_state(NsState::Dropped, false),
-                );
-                self.put_ns(new_key, moved);
-            }
+            ObjKind::Schema => self.rename_schema(&obj.name, new_name),
             ObjKind::Table | ObjKind::View | ObjKind::MaterializedView | ObjKind::Sequence => {
                 let s = match self.place_existing(obj) {
                     Place::At(s) => s,
                     Place::Uncertain => {
-                        self.layer.unplaced.insert_mut(obj.name.clone());
+                        self.unplace_rel(obj.name.clone());
                         if let Some(k) = self.key_of(new_name, NameClass::Table) {
-                            self.layer.unplaced.insert_mut(k);
+                            self.unplace_rel(k);
                         }
                         return;
                     }
                     Place::Nowhere => return,
                 };
                 let Some(new_key) = self.key_of(new_name, NameClass::Table) else {
+                    // The old name is certainly gone, the new one cannot be keyed.
+                    self.put_rel(&s, obj.name.clone(), RelEntry::Unknown);
                     self.unknown_in(&s);
                     return;
                 };
@@ -962,44 +1331,99 @@ impl OverlayView {
                     Ok(Some(mut def)) => {
                         def.info.name.name =
                             self.server_name(&new_key, &new_name.text, NameClass::Table);
+                        // What a temporary table shadowed stays at the old name.
+                        def.shadows = None;
                         RelEntry::Defined(Arc::new(def))
                     }
                     Ok(None) => return,
                     Err(()) => RelEntry::Unknown,
                 };
-                self.put_rel(&s, obj.name.clone(), RelEntry::Dropped);
+                self.drop_rel(&s, &obj.name);
+                let mut ns = self.ns_node(&s);
+                ns.renamed_to.insert_mut(obj.name.clone(), new_key.clone());
+                self.put_ns(s.clone(), ns);
                 self.put_rel(&s, new_key, moved);
             }
             ObjKind::Function | ObjKind::Procedure => {
                 let s = match self.place_existing(obj) {
                     Place::At(s) => s,
                     Place::Uncertain => {
-                        self.layer.unplaced_fns.insert_mut(obj.name.clone());
+                        self.unplace_fn(obj.name.clone());
                         if let Some(k) = self.key_of(new_name, NameClass::Routine) {
-                            self.layer.unplaced_fns.insert_mut(k);
+                            self.unplace_fn(k);
                         }
                         return;
                     }
                     Place::Nowhere => return,
                 };
+                let Some(k) = self.key_of(new_name, NameClass::Routine) else {
+                    self.put_fn(&s, obj.name.clone(), FnEntry::uncertain());
+                    self.unknown_in(&s);
+                    return;
+                };
                 self.drop_routine(&s, &obj.name);
-                match self.key_of(new_name, NameClass::Routine) {
-                    Some(k) => self.create(&ObjDef {
-                        obj: ObjRef {
-                            kind: obj.kind,
-                            schema: Some(s),
-                            name: k,
-                        },
-                        spelling: new_name.text.clone(),
-                        columns: None,
-                        temporary: false,
-                    }),
-                    None => self.unknown_in(&s),
-                }
+                let target = ObjRef {
+                    kind: obj.kind,
+                    schema: Some(s.clone()),
+                    name: k,
+                };
+                self.add_routine(&s, &target, &new_name.text, false);
             }
             ObjKind::Type => self.touch_types(obj, false),
             ObjKind::Index | ObjKind::Trigger | ObjKind::Other => {}
         }
+    }
+
+    /// `ALTER SCHEMA old RENAME TO new`: the old namespace is gone; the new one holds the
+    /// file's objects of the old one and, unknown to the layer, the base's.
+    fn rename_schema(&mut self, old_key: &IdentKey, new_name: &Ident) {
+        let Some(new_key) = self.key_of(new_name, NameClass::Schema) else {
+            let mut gone = NsLayer::with_state(NsState::Dropped, true);
+            gone.renamed_away = true;
+            self.put_ns(old_key.clone(), gone);
+            self.unknown_everywhere();
+            return;
+        };
+        let new_schema = self.server_name(&new_key, &new_name.text, NameClass::Schema);
+        let old = self.ns_node(old_key);
+        let mut moved = NsLayer::with_state(NsState::Created, true);
+        moved.spelling = Some(new_schema.clone());
+        moved.non_ascii_rel = old.non_ascii_rel;
+        moved.non_ascii_fn = old.non_ascii_fn;
+        for (k, e) in old.relations.iter() {
+            let e = match e {
+                RelEntry::Defined(d) => {
+                    let mut d = RelDef::clone(d);
+                    d.info.name.schema = new_schema.clone();
+                    d.base_ref = None;
+                    d.shadows = None;
+                    RelEntry::Defined(Arc::new(d))
+                }
+                RelEntry::Dropped | RelEntry::Unknown => continue,
+            };
+            moved.relations.insert_mut(k.clone(), e);
+        }
+        for (k, e) in old.functions.iter() {
+            let added: Arc<[FnSig]> = e
+                .added
+                .iter()
+                .map(|f| FnSig {
+                    schema: new_schema.clone(),
+                    ..f.clone()
+                })
+                .collect();
+            let entry = FnEntry {
+                base: BaseVis::Uncertain,
+                added,
+                exact: false,
+                joined: None,
+            };
+            moved.functions.insert_mut(k.clone(), entry);
+        }
+        let mut gone = NsLayer::with_state(NsState::Dropped, false);
+        gone.renamed_away = true;
+        self.put_ns(old_key.clone(), gone);
+        self.put_ns(new_key, moved);
     }
 
     /// A function finding column `col` in a column list by the server's column rule.
@@ -1035,7 +1459,7 @@ impl OverlayView {
         let s = match self.place_existing(rel) {
             Place::At(s) => s,
             Place::Uncertain => {
-                self.layer.unplaced.insert_mut(rel.name.clone());
+                self.unplace_rel(rel.name.clone());
                 return;
             }
             Place::Nowhere => return,
@@ -1057,38 +1481,6 @@ impl OverlayView {
         };
         self.put_rel(&s, rel.name.clone(), entry);
     }
-
-    /// `layered` (the overloads of `name` before the built-ins) with the built-ins layer:
-    /// name-only signatures filled, a miss answered by a curated row.
-    fn fallback_builtins(
-        &self,
-        layered: Lookup<Arc<[FnSig]>>,
-        name: &IdentKey,
-    ) -> Lookup<Arc<[FnSig]>> {
-        match layered {
-            Lookup::Found(sigs) => match self
-                .rules
-                .routine
-                .and_then(|r| self.builtins.fill(&sigs, r))
-            {
-                Some(filled) => Lookup::Found(filled),
-                None => Lookup::Found(sigs),
-            },
-            Lookup::Missing(r) => match self.builtins.functions(name) {
-                Lookup::Missing(_) => Lookup::Missing(r),
-                other => other,
-            },
-            Lookup::Unknown(r) => match self.builtins.functions(name) {
-                Lookup::Found(sigs) => Lookup::Found(sigs),
-                _ => Lookup::Unknown(r),
-            },
-        }
-    }
-}
-
-/// The end of `e` that is not `rel` (a self edge: `rel`).
-fn other_end<'a>(e: &'a FkEdge, rel: &RelRef) -> &'a RelRef {
-    if e.from == *rel { &e.to } else { &e.from }
 }
 
 /// Where a column op's column is.
@@ -1096,12 +1488,6 @@ enum ColMatch {
     At(usize),
     Absent,
     Unknown,
-}
-
-/// Whether `rule` under `ctx` leaves non-ASCII cased letters unpinned (MySQL/MariaDB caseless
-/// classes, R-M4-41).
-fn unpinned(ctx: &IdentCtx, rule: FoldRule) -> bool {
-    matches!(ctx.dialect, DialectId::MySql | DialectId::MariaDb) && rule == FoldRule::AsciiCaseless
 }
 
 impl CatalogView for OverlayView {
@@ -1125,7 +1511,7 @@ impl CatalogView for OverlayView {
             return base;
         };
         let Some(rule) = self.rules.schema else {
-            return Lookup::Unknown(UnknownReason::ServerDependent);
+            return server_dependent();
         };
         let mut out: Vec<SchemaInfo> = list
             .iter()
@@ -1160,19 +1546,18 @@ impl CatalogView for OverlayView {
             At::Entry(RelEntry::Defined(d)) => Lookup::Found(d.info.clone()),
             At::Entry(RelEntry::Dropped) => missing(),
             At::Entry(RelEntry::Unknown) => unknown(),
-            At::NsDropped { unknown: true } | At::Created { miss_unknown: true } => unknown(),
-            At::NsDropped { unknown: false }
-            | At::Created {
-                miss_unknown: false,
-            } => missing(),
+            At::NsDropped { unknown } => miss(unknown, false),
+            At::Created { miss_unknown, sd } => miss(miss_unknown, sd),
             At::Base {
                 hit_unknown: true, ..
             } => unknown(),
-            At::Base { miss_unknown, .. } => match self.base.relation(schema, name) {
+            At::Base {
+                miss_unknown, sd, ..
+            } => match self.base.relation(schema, name) {
                 Lookup::Found(info) => Lookup::Found(info),
                 Lookup::Unknown(r) => Lookup::Unknown(r),
-                Lookup::Missing(_) if miss_unknown => unknown(),
-                Lookup::Missing(r) => Lookup::Missing(r),
+                Lookup::Missing(r) if !miss_unknown && !sd => Lookup::Missing(r),
+                Lookup::Missing(_) => miss(miss_unknown, sd),
             },
         }
     }
@@ -1193,8 +1578,7 @@ impl CatalogView for OverlayView {
                 .values()
                 .any(|e| matches!(e, RelEntry::Unknown));
         match ns.state {
-            NsState::Dropped if ns.unknown => unknown(),
-            NsState::Dropped => missing(),
+            NsState::Dropped => miss(ns.unknown, false),
             _ if uncertain => unknown(),
             NsState::Created => Lookup::Found(
                 ns.relations
@@ -1211,7 +1595,7 @@ impl CatalogView for OverlayView {
                     other => return other,
                 };
                 let Some(rule) = self.rules.table else {
-                    return Lookup::Unknown(UnknownReason::ServerDependent);
+                    return server_dependent();
                 };
                 let mut out: Vec<RelInfo> = Vec::with_capacity(list.len() + ns.relations.size());
                 for r in list.iter() {
@@ -1235,18 +1619,15 @@ impl CatalogView for OverlayView {
 
     fn columns(&self, rel: &RelRef) -> Lookup<Arc<[ColumnInfo]>> {
         let Some(at) = self.rel_at_ref(rel) else {
-            return Lookup::Unknown(UnknownReason::ServerDependent);
+            return server_dependent();
         };
         match at {
             At::Entry(RelEntry::Defined(d)) if d.info.name == *rel => d.columns.clone(),
             // Renamed into this name under another spelling: not this `RelRef`.
             At::Entry(RelEntry::Defined(_)) | At::Entry(RelEntry::Dropped) => missing(),
             At::Entry(RelEntry::Unknown) => unknown(),
-            At::NsDropped { unknown: true } | At::Created { miss_unknown: true } => unknown(),
-            At::NsDropped { unknown: false }
-            | At::Created {
-                miss_unknown: false,
-            } => missing(),
+            At::NsDropped { unknown } => miss(unknown, false),
+            At::Created { miss_unknown, .. } => miss(miss_unknown, false),
             At::Base {
                 hit_unknown: true, ..
             } => unknown(),
@@ -1257,33 +1638,33 @@ impl CatalogView for OverlayView {
         }
     }
 
+    /// The schema's own overloads of `name` (a qualified lookup: the built-ins only fill the
+    /// base's name-only signatures; see [`OverlayView::builtin_functions`]).
     fn functions(&self, schema: &IdentKey, name: &IdentKey) -> Lookup<Arc<[FnSig]>> {
-        let dropped = self
-            .layer
-            .namespaces
-            .get(schema)
-            .is_some_and(|ns| ns.state == NsState::Dropped);
-        let layered = self.fn_layered(schema, name);
-        if dropped {
-            return layered;
+        match self.fn_layered(schema, name) {
+            (Lookup::Found(sigs), n_base) => Lookup::Found(self.fill_base(sigs, n_base)),
+            (other, _) => other,
         }
-        self.fallback_builtins(layered, name)
     }
 
     fn functions_in(&self, schema: &IdentKey) -> Lookup<Arc<[FnSig]>> {
         let any_unplaced = !self.layer.unplaced_fns.is_empty();
-        let layered = match self.layer.namespaces.get(schema) {
-            None if self.layer.all_unknown || any_unplaced => unknown(),
-            None => self.base.functions_in(schema),
-            Some(ns) if ns.state == NsState::Dropped => {
-                return if ns.unknown { unknown() } else { missing() };
-            }
+        let (list, n_base) = match self.layer.namespaces.get(schema) {
+            None if self.layer.all_unknown || any_unplaced => return unknown(),
+            None => match self.base.functions_in(schema) {
+                Lookup::Found(list) => {
+                    let n = list.len();
+                    (list, n)
+                }
+                other => return other,
+            },
+            Some(ns) if ns.state == NsState::Dropped => return miss(ns.unknown, false),
             Some(ns)
                 if ns.unknown
                     || any_unplaced
                     || ns.functions.values().any(|e| e.base == BaseVis::Uncertain) =>
             {
-                unknown()
+                return unknown();
             }
             Some(ns) => {
                 let base = if ns.state == NsState::Created {
@@ -1292,7 +1673,10 @@ impl CatalogView for OverlayView {
                     self.base.functions_in(schema)
                 };
                 match (base, self.rules.routine) {
-                    (Lookup::Found(list), _) if ns.functions.is_empty() => Lookup::Found(list),
+                    (Lookup::Found(list), _) if ns.functions.is_empty() => {
+                        let n = list.len();
+                        (list, n)
+                    }
                     (Lookup::Found(list), Some(rule)) => {
                         let mut out: Vec<FnSig> = list
                             .iter()
@@ -1303,40 +1687,18 @@ impl CatalogView for OverlayView {
                             })
                             .cloned()
                             .collect();
+                        let n = out.len();
                         for e in ns.functions.values() {
                             out.extend(e.added.iter().cloned());
                         }
-                        Lookup::Found(out.into())
+                        (out.into(), n)
                     }
-                    (Lookup::Found(_), None) => Lookup::Unknown(UnknownReason::ServerDependent),
-                    (other, _) => other,
+                    (Lookup::Found(_), None) => return server_dependent(),
+                    (other, _) => return other,
                 }
             }
         };
-        let Lookup::Found(list) = layered else {
-            return layered;
-        };
-        let Some(rule) = self.rules.routine else {
-            return Lookup::Found(list);
-        };
-        let list = self.builtins.fill(&list, rule).unwrap_or(list);
-        match self.builtins.all_functions() {
-            Lookup::Found(all) if !all.is_empty() => {
-                let extra: Vec<&FnSig> = all
-                    .iter()
-                    .filter(|b| {
-                        let k = rule.key(&b.name);
-                        !list.iter().any(|f| rule.key(&f.name) == k)
-                    })
-                    .collect();
-                if extra.is_empty() {
-                    Lookup::Found(list)
-                } else {
-                    Lookup::Found(list.iter().chain(extra).cloned().collect())
-                }
-            }
-            _ => Lookup::Found(list),
-        }
+        Lookup::Found(self.fill_base(list, n_base))
     }
 
     fn types(&self, schema: &IdentKey) -> Lookup<Arc<[TypeInfo]>> {
@@ -1347,8 +1709,7 @@ impl CatalogView for OverlayView {
             None if self.layer.all_unknown => unknown(),
             None => self.base.types(schema),
             Some(ns) => match ns.state {
-                NsState::Dropped if ns.unknown => unknown(),
-                NsState::Dropped => missing(),
+                NsState::Dropped => miss(ns.unknown, false),
                 _ if ns.unknown || ns.types_touched => unknown(),
                 NsState::Created => Lookup::Found(Arc::from([])),
                 NsState::Base => self.base.types(schema),
@@ -1358,7 +1719,7 @@ impl CatalogView for OverlayView {
 
     fn foreign_keys(&self, rel: &RelRef) -> Lookup<Arc<[FkEdge]>> {
         let Some(at) = self.rel_at_ref(rel) else {
-            return Lookup::Unknown(UnknownReason::ServerDependent);
+            return server_dependent();
         };
         let base_ref = match at {
             At::Entry(RelEntry::Defined(d)) if d.info.name == *rel => match &d.base_ref {
@@ -1368,49 +1729,21 @@ impl CatalogView for OverlayView {
             },
             At::Entry(RelEntry::Defined(_)) | At::Entry(RelEntry::Dropped) => return missing(),
             At::Entry(RelEntry::Unknown) => return unknown(),
-            At::NsDropped { unknown: true } | At::Created { miss_unknown: true } => {
-                return unknown();
-            }
-            At::NsDropped { unknown: false }
-            | At::Created {
-                miss_unknown: false,
-            } => {
-                return missing();
-            }
+            At::NsDropped { unknown } => return miss(unknown, false),
+            At::Created { miss_unknown, .. } => return miss(miss_unknown, false),
             At::Base {
                 hit_unknown: true, ..
             } => return unknown(),
             At::Base { miss_unknown, .. } => {
                 return match self.base.foreign_keys(rel) {
-                    Lookup::Found(edges) => Lookup::Found(self.visible_edges(edges, rel)),
+                    Lookup::Found(edges) => self.map_edges(edges),
                     Lookup::Missing(_) if miss_unknown => unknown(),
                     other => other,
                 };
             }
         };
         match self.base.foreign_keys(base_ref) {
-            Lookup::Found(edges) if base_ref == rel => {
-                Lookup::Found(self.visible_edges(edges, rel))
-            }
-            // Renamed: the base's edges, with this name at the renamed end.
-            Lookup::Found(edges) => {
-                let rename = |r: &RelRef| {
-                    if r == base_ref {
-                        rel.clone()
-                    } else {
-                        r.clone()
-                    }
-                };
-                let moved: Arc<[FkEdge]> = edges
-                    .iter()
-                    .map(|e| FkEdge {
-                        from: rename(&e.from),
-                        to: rename(&e.to),
-                        ..e.clone()
-                    })
-                    .collect();
-                Lookup::Found(self.visible_edges(moved, rel))
-            }
+            Lookup::Found(edges) => self.map_edges(edges),
             other => other,
         }
     }
@@ -1419,15 +1752,44 @@ impl CatalogView for OverlayView {
         let Some(at) = self.rel_at_ref(rel) else {
             return Arc::from([]);
         };
-        match at {
+        let base_ref = match at {
             At::Base {
                 hit_unknown: false, ..
-            } => self.visible_edges(self.base.virtual_fks(rel), rel),
-            At::Entry(RelEntry::Defined(d)) if d.base_ref.as_ref() == Some(rel) => {
-                self.visible_edges(self.base.virtual_fks(rel), rel)
-            }
-            _ => Arc::from([]),
+            } => rel,
+            At::Entry(RelEntry::Defined(d)) if d.info.name == *rel => match &d.base_ref {
+                Some(b) => b,
+                None => return Arc::from([]),
+            },
+            _ => return Arc::from([]),
+        };
+        let edges = self.base.virtual_fks(base_ref);
+        if self.layer.is_empty() {
+            return edges;
         }
+        // An end that is not known drops its edge (this list has no `Unknown`).
+        let keep = |r: &RelRef| match self.map_end(r) {
+            End::Same => Some(r.clone()),
+            End::To(n) => Some(n),
+            End::Hidden | End::Uncertain => None,
+        };
+        if edges.iter().all(|e| {
+            matches!(
+                (self.map_end(&e.from), self.map_end(&e.to)),
+                (End::Same, End::Same)
+            )
+        }) {
+            return edges;
+        }
+        edges
+            .iter()
+            .filter_map(|e| {
+                Some(FkEdge {
+                    from: keep(&e.from)?,
+                    to: keep(&e.to)?,
+                    ..e.clone()
+                })
+            })
+            .collect()
     }
 
     fn databases(&self) -> Lookup<Arc<[Name]>> {
@@ -1480,7 +1842,7 @@ impl CatalogView for OverlayView {
 /// pinned: MySQL/MariaDB compare caseless classes case-insensitively, so an exact match is
 /// certainly a match (R-M4-41); elsewhere an unpinned rule may fold even an exact text.
 fn exact_match_holds(d: DialectId) -> bool {
-    matches!(d, DialectId::MySql | DialectId::MariaDb)
+    mysql_like(d)
 }
 
 /// The relation `schema.name` as typed, through `view`: `Unknown(ServerDependent)`, never
@@ -1489,7 +1851,6 @@ fn exact_match_holds(d: DialectId) -> bool {
 pub fn probe_relation(view: &dyn CatalogView, schema: &Ident, name: &Ident) -> Lookup<RelInfo> {
     let ctx = view.ident_ctx();
     let d = ctx.dialect;
-    let sd = Lookup::Unknown(UnknownReason::ServerDependent);
     let skey = match match_key(d, ctx, &schema.text, schema.quoted, NameClass::Schema) {
         Ok(k) => k,
         Err(_) => {
@@ -1503,19 +1864,19 @@ pub fn probe_relation(view: &dyn CatalogView, schema: &Ident, name: &Ident) -> L
             };
             match exact {
                 Some(k) => k,
-                None => return sd,
+                None => return server_dependent(),
             }
         }
     };
     match match_key(d, ctx, &name.text, name.quoted, NameClass::Table) {
         Ok(k) => view.relation(&skey, &k),
-        Err(_) if !exact_match_holds(d) => sd,
+        Err(_) if !exact_match_holds(d) => server_dependent(),
         Err(_) => match view.relations(&skey) {
             Lookup::Found(list) => list
                 .iter()
                 .find(|r| *r.name.name == *name.text)
                 .cloned()
-                .map_or(sd, Lookup::Found),
+                .map_or_else(server_dependent, Lookup::Found),
             Lookup::Missing(r) => Lookup::Missing(r),
             Lookup::Unknown(r) => Lookup::Unknown(r),
         },
@@ -1529,14 +1890,13 @@ pub fn probe_relation(view: &dyn CatalogView, schema: &Ident, name: &Ident) -> L
 pub fn probe_column(view: &dyn CatalogView, rel: &RelRef, col: &Ident) -> Lookup<ColumnInfo> {
     let ctx = view.ident_ctx();
     let d = ctx.dialect;
-    let sd = Lookup::Unknown(UnknownReason::ServerDependent);
     let cols = match view.columns(rel) {
         Lookup::Found(cols) => cols,
         Lookup::Missing(r) => return Lookup::Missing(r),
         Lookup::Unknown(r) => return Lookup::Unknown(r),
     };
     let Some(rule) = FoldRule::for_names(d, ctx, NameClass::Column) else {
-        return sd;
+        return server_dependent();
     };
     let pinned = cols
         .iter()
@@ -1550,7 +1910,7 @@ pub fn probe_column(view: &dyn CatalogView, rel: &RelRef, col: &Ident) -> Lookup
                 return Lookup::Found(c.clone());
             }
             if unpinned(ctx, rule) && cols.iter().any(|c| has_non_ascii_cased(&c.name)) {
-                return sd;
+                return server_dependent();
             }
             missing()
         }
@@ -1560,7 +1920,7 @@ pub fn probe_column(view: &dyn CatalogView, rel: &RelRef, col: &Ident) -> Lookup
                 .flatten();
             match exact.or(pinned) {
                 Some(c) => Lookup::Found(c.clone()),
-                None => sd,
+                None => server_dependent(),
             }
         }
     }

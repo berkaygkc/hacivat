@@ -345,4 +345,56 @@ manifest line). `crates/sql/sql-catalog/tests/overlay.rs` holds it under
 `#[expect(unsafe_code, reason = …)]`, forwarding to `System` unchanged with `// SAFETY:`
 comments, beside the workspace's `unsafe_code = "deny"` and the GC line "unsafe only in
 `hacivat-ui-core/src/platform/**`". **For the controller:** rule it a named test-only
-exception, or replace it with M4's `note_slow_path` counter pattern.
+exception, or replace it with M4's `note_slow_path` counter pattern. *(Ruled: R-M5-51 accepts
+it as a named test-only exception, precedent R-M5-40.)*
+
+### Fix round 1 (review of `ff0e860e`: every finding a wrong `Missing`/`Found` where the rule is `Unknown`)
+
+- **An unplaced op overrides earlier entries.** When an op on a name cannot be placed, every
+  existing entry for that key, in every namespace, becomes unknown (relations
+  `RelEntry::Unknown`; routines `Uncertain` with the file's overloads cleared), besides the
+  name joining the unplaced set; later placed ops are facts again. A rename to a name that
+  cannot be keyed makes the old name `Unknown` before the namespace marker.
+- **Routine counts.** On PostgreSQL-like dialects each `CREATE FUNCTION` adds one name-only
+  overload (never merged); `CREATE OR REPLACE` over a known overload makes the count inexact. A
+  drop is a fact (`Missing` after one known overload) only when the base side is a fact
+  (visible or hidden, no marker, not unplaced) and the count exact; otherwise `Unknown`.
+- **MySQL/MariaDB temporary tables** shadow the name in the current database; dropping one
+  brings back what it shadowed (an earlier entry, unknown included, or the base's object).
+- **`pg_temp`.** The first op placed in `pg_temp` (temporary create or qualified `pg_temp.x`)
+  of a session without a temporary schema makes it, as a file-created namespace starting
+  under any `UnknownScope { schema: None }` in force, leading the search path; later ops join
+  it. A qualified `pg_temp` means the session's own temporary schema when it has one.
+- **R-M4-41 for the layer's names.** A namespace holding a file-created relation or routine
+  name with a non-ASCII cased letter (and every namespace, once the file created such a schema
+  name) answers misses `Unknown(ServerDependent)` where the class's rule is unpinned
+  (MySQL/MariaDB caseless classes), as `MemCatalog`/`SnapshotView` do for stored names.
+- **Foreign keys** map both ends through the overlay: a renamed base relation is shown under
+  its new name at either end (orders keeps its key to `customers` renamed `clients`; the
+  earlier test's "empty" was wrong, named change); an end whose name now holds another object
+  (drop and re-create) or that is gone is left out; an end the overlay cannot know (unknown
+  entry, unplaced name, a schema renamed away or dropped under a marker) makes the list
+  `Unknown` (`virtual_fks`, which has no `Unknown`, leaves such edges out).
+- **Built-ins and qualification.** `CatalogView::functions(schema, name)` is a schema's own
+  overloads: the built-ins layer only fills the **base's** name-only signatures (never the
+  file's) and never answers a qualified miss (`hv.upper` is a stored-function lookup on
+  MySQL). An unqualified call reads `OverlayView::builtin_functions`. **Carry (Task 21):**
+  order the two per dialect: on MySQL/MariaDB a built-in name wins over a stored function for an
+  unqualified call (the stored one needs qualification: the MySQL manual, "Function Name Parsing and
+  Resolution"); on SQLite there are no stored functions; PostgreSQL
+  resolves through the search path (`pg_catalog`). **Carry (Task 34):** `functions_in` no
+  longer appends built-ins to each schema's list; completion of unqualified function names
+  reads `OverlayView::builtins()` for the curated rows. (M4's `SnapshotView` still lists
+  MySQL/MariaDB built-in names, name only, in every schema's answer; they are filled.)
+- **Minors.** A renamed schema moves its routines with their `FnSig::schema` rewritten;
+  `OverlayView::deltas` is a persistent `rpds::Vector` (no O(n²) copying over a file); a hit on
+  a base overload joined with a file-created one allocates nothing (the join is made when the
+  op is applied, against the base the view wraps); `MemCatalog::from_json` refuses a column or
+  type named twice and a nullable primary-key column (`"nullable"` defaults to `!pk`).
+- **Lists assume success.** `schemas()` and `relations()` are the base list patched as if every
+  op succeeded (the overlay's general assumption); a statement that failed on the server is the
+  producer's to leave out.
+- **Note for consumers: marker answers are not loads.** The overlay's own unknowns use
+  `UnknownReason::NotLoaded` (no dedicated reason yet). A consumer that starts a background load
+  on `NotLoaded` (HV-MODEL-02 step 5) would gain nothing from one the overlay answered; Task 36's
+  catalog bridge should enqueue loads from the base view's answers, not the overlay's.

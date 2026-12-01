@@ -174,6 +174,15 @@ fn malformed_fixtures_are_refused() {
         // The same relation twice.
         r#"{ "dialect": "postgres", "schemas": [ { "name": "s", "relations": [
             { "name": "t", "columns": [] }, { "name": "t", "columns": [] } ] } ] }"#,
+        // The same column twice; a nullable primary-key column; the same type twice.
+        r#"{ "dialect": "postgres", "schemas": [ { "name": "s", "relations": [
+            { "name": "t", "columns": [ { "name": "a", "type": "int" },
+                                        { "name": "a", "type": "text" } ] } ] } ] }"#,
+        r#"{ "dialect": "postgres", "schemas": [ { "name": "s", "relations": [
+            { "name": "t", "columns": [
+                { "name": "a", "type": "int", "pk": true, "nullable": true } ] } ] } ] }"#,
+        r#"{ "dialect": "postgres", "schemas": [ { "name": "s", "types": [
+            { "name": "e", "kind": "base" }, { "name": "e", "kind": "composite" } ] } ] }"#,
     ] {
         assert!(
             matches!(MemCatalog::from_json(bad), Err(FixtureError::Invalid(_))),

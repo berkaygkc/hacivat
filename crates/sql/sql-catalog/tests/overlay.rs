@@ -300,6 +300,23 @@ fn lookups_allocate_nothing_on_hits() {
         quoted("MixedCase"),
         k("f"),
     );
+    let fns = r#"{ "dialect": "postgres", "encoding": "UTF8", "search_path": ["public"],
+                   "schemas": [ { "name": "public", "functions": [
+                       { "name": "g", "args": [ { "type": "int" } ], "returns": "int" } ] } ] }"#;
+    let joined = OverlayView::new(
+        Arc::new(MemCatalog::from_json(fns).unwrap()),
+        vec![delta(vec![CatOp::Create(ObjDef {
+            obj: ObjRef {
+                kind: ObjKind::Function,
+                schema: None,
+                name: k("g"),
+            },
+            spelling: Arc::from("g"),
+            columns: None,
+            temporary: false,
+        })])],
+    );
+    let g = k("g");
     let (customers_ref, tmp_ref, sehir_ref) = (
         rel("public", "customers"),
         rel("public", "tmp_x"),
@@ -318,15 +335,22 @@ fn lookups_allocate_nothing_on_hits() {
         hits += usize::from(v.relation(&public, &tmp_x).found().is_some());
         hits += usize::from(v.columns(&tmp_ref).found().is_some());
         hits += usize::from(v.functions(&public, &f).found().is_some());
+        // A base overload joined with a file-created one (fix round 1).
+        hits += usize::from(
+            joined
+                .functions(&public, &g)
+                .found()
+                .is_some_and(|sigs| sigs.len() == 2),
+        );
         hits
     };
     // The counter is live.
     let (control, _) = allocations(|| std::hint::black_box(Vec::<u8>::with_capacity(8)));
     assert!(control > 0, "the counting allocator counts");
     // Warm up (lazy statics, thread-locals), then count.
-    assert_eq!(run(), 15);
+    assert_eq!(run(), 16);
     let (n, hits) = allocations(run);
-    assert_eq!(hits, 15);
+    assert_eq!(hits, 16);
     assert_eq!(n, 0, "lookups that hit allocated {n} times");
 }
 
@@ -377,23 +401,99 @@ fn builtins_fill_name_only_signatures_and_never_override() {
         panic!("my_fn is known");
     };
     assert_eq!(&*mine[0].args.as_ref().unwrap()[0].type_name, "int");
-    // Not in the snapshot at all: the curated row is the fallback.
-    assert!(v.functions(&key("hv"), &key("NOW")).found().is_some());
+    // Not in the snapshot: an unqualified call finds the curated row; a qualified `hv.now` is
+    // a stored function lookup and never a built-in (fix round 1).
+    assert!(v.builtin_functions(&key("NOW")).found().is_some());
     assert_eq!(
-        v.functions(&key("hv"), &key("nope")),
+        v.functions(&key("hv"), &key("NOW")),
         Lookup::Missing(MissingReason::NotFound)
     );
+    assert_eq!(
+        v.builtin_functions(&key("nope")),
+        Lookup::Missing(MissingReason::NotFound)
+    );
+    // A file-created routine named like a built-in is the file's, name only: never filled.
+    let mine = v.apply(delta(vec![CatOp::Create(ObjDef {
+        obj: ObjRef {
+            kind: ObjKind::Function,
+            schema: None,
+            name: key("date_format"),
+        },
+        spelling: Arc::from("date_format"),
+        columns: None,
+        temporary: false,
+    })]));
+    let Lookup::Found(df) = mine.functions(&key("hv"), &key("date_format")) else {
+        panic!("date_format is known");
+    };
+    assert_eq!(df.len(), 2, "{df:?}");
+    assert_eq!(df[0].args.as_ref().map(Vec::len), Some(2));
+    assert!(df[1].is_name_only());
 
-    // Without curated rows (Task 34 has not shipped them), a MySQL function miss is unknown.
+    // Without curated rows (Task 34 has not shipped them), an unqualified built-in lookup is
+    // unknown; a qualified miss is the base's.
     let base: Arc<dyn CatalogView> = Arc::new(MemCatalog::from_json(json).unwrap());
     let v = OverlayView::new(base, Vec::new());
     assert_eq!(
-        v.functions(&key("hv"), &key("nope")),
+        v.builtin_functions(&key("nope")),
         Lookup::Unknown(UnknownReason::NotLoaded)
+    );
+    assert_eq!(
+        v.functions(&key("hv"), &key("nope")),
+        Lookup::Missing(MissingReason::NotFound)
     );
     // PostgreSQL's built-ins are `pg_catalog`'s, from the snapshot: no second layer.
     assert_eq!(
         BuiltinLayer::for_dialect(DialectId::Postgres).functions(&k("abs")),
         Lookup::Missing(MissingReason::NotFound)
+    );
+}
+
+#[test]
+fn file_created_non_ascii_names_keep_misses_server_dependent() {
+    // R-M4-41 for the layer's own names: on MySQL a file-created `şehir` may compare equal to
+    // `SEHIR` on the server (unpinned), so that miss is not a fact.
+    let json = r#"{ "dialect": "mysql", "lower_case_table_names": 1, "search_path": ["hv"],
+                    "schemas": [ { "name": "hv", "relations": [
+                        { "name": "orders", "columns": [ { "name": "id", "type": "int" } ] } ] } ] }"#;
+    let base: Arc<dyn CatalogView> = Arc::new(MemCatalog::from_json(json).unwrap());
+    let before = OverlayView::new(base.clone(), Vec::new());
+    assert_eq!(
+        probe_relation(&before, &ident("hv"), &ident("SEHIR")),
+        Lookup::Missing(MissingReason::NotFound)
+    );
+    let my = IdentCtx {
+        lower_case_table_names: 1,
+        ..IdentCtx::new(DialectId::MySql)
+    };
+    let sehir = sql_ident::key::FoldRule::for_names(DialectId::MySql, &my, NameClass::Table)
+        .unwrap()
+        .key(&Arc::from("şehir"));
+    let v = OverlayView::new(
+        base,
+        vec![delta(vec![CatOp::Create(ObjDef {
+            obj: ObjRef {
+                kind: ObjKind::Table,
+                schema: None,
+                name: sehir,
+            },
+            spelling: Arc::from("şehir"),
+            columns: Some(vec![ColumnInfo::named("ad", "text")]),
+            temporary: false,
+        })])],
+    );
+    assert!(
+        probe_relation(&v, &ident("hv"), &ident("şehir"))
+            .found()
+            .is_some()
+    );
+    assert_eq!(
+        probe_relation(&v, &ident("hv"), &ident("SEHIR")),
+        Lookup::Unknown(UnknownReason::ServerDependent)
+    );
+    assert!(
+        probe_relation(&v, &ident("HV"), &ident("ORDERS"))
+            .found()
+            .is_some()
     );
 }
