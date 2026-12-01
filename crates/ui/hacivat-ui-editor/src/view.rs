@@ -620,6 +620,8 @@ impl EditorView {
     /// Sets (or clears, `None`) the find query the next steps use.
     // ## m3c-t33-find (named exception): an `Arc`, so the count runs off the UI thread.
     pub fn set_find(&mut self, m: Option<Arc<dyn FindMatcher>>, cx: &mut Context<Self>) {
+        // ## m5-t12a fix round 1 (named line): a new query drops a running replace job.
+        crate::replace::on_query_changed(self);
         find::set_find(self, m, cx);
     }
 

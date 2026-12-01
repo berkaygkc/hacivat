@@ -39,6 +39,20 @@
 //! - **What the host reads:** [`ReplaceStatus`] ("Replaced 5", valid while the text is the one
 //!   Replace all made, so an undo or an edit takes the note away; `running` while a job runs).
 //!   Every change of it emits `EditorEvent::FindChanged`.
+//!
+//! ## m5-t12a fix round 1
+//!
+//! - **"Replaced n" only for a commit** (`done` is set only when `commit_prebuilt` answers
+//!   `Some`). A Replace all that changes nothing (no match, only zero-length matches, every
+//!   replacement equal to its match) leaves the history alone and notes
+//!   [`ReplaceNote::Unchanged`]; one whose change cannot be built or is vetoed notes
+//!   [`ReplaceNote::Failed`]; one that gave up after [`MAX_RETRIES`] reruns notes
+//!   [`ReplaceNote::GaveUp`]. A note holds while the text is the one it was made for.
+//! - **One job at a time, by kind:** Replace (next) while a Replace all runs is refused
+//!   ([`ReplaceRefused::Busy`]); a new query (`set_find`, closing the bar) drops a running job.
+//! - **Several carets:** Replace (next) only steps (the step selects one match), decided when it
+//!   is asked.
+//! - Zero-length matches are passed over, as find passes them (a `^` query replaces nothing).
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -54,10 +68,12 @@ use crate::ime;
 use crate::view::{EditorEvent, EditorView};
 
 /// The text that replaces one match of the find query (built by the host over the original
-/// text: a regular expression's groups, Preserve case).
+/// text: a regular expression's groups, Preserve case). Called on the background executor,
+/// once per match, with the whole text as `hay`.
 pub trait Replacer: Send + Sync {
     /// The text that replaces the match `m` of `hay` (`&hay[m]` is the matched text). `None`
-    /// when `m` is not a match of the replacer's own query (nothing is replaced there).
+    /// to leave that match as it is (the host's query does not match there, e.g. a regular
+    /// expression's groups cannot be read at `m`); it is not counted.
     fn replacement(&self, hay: &str, m: Range<usize>) -> Option<String>;
 }
 
@@ -68,6 +84,22 @@ pub enum ReplaceRefused {
     ReadOnly,
     /// No find query is set (`EditorView::set_find`).
     NoQuery,
+    // ## m5-t12a fix round 1
+    /// A Replace all runs; Replace (next) waits for it (nothing is cancelled).
+    Busy,
+}
+
+// ## m5-t12a fix round 1
+/// What a Replace all that replaced nothing says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplaceNote {
+    /// No match would change: none, only zero-length ones, or every replacement equals its
+    /// match. Nothing was edited and nothing can be undone.
+    Unchanged,
+    /// The change could not be built or applied; the text is as it was.
+    Failed,
+    /// The text kept changing while it ran ([`MAX_RETRIES`] reruns); it stopped.
+    GaveUp,
 }
 
 /// What the host's replace row shows.
@@ -75,12 +107,16 @@ pub enum ReplaceRefused {
 pub struct ReplaceStatus {
     /// A replace runs on the background executor.
     pub running: bool,
-    /// Replace all replaced this many matches, and the text is still the one it made.
+    /// Replace all replaced this many matches (one undo group), and the text is still the one
+    /// it made.
     pub done: Option<u32>,
+    // ## m5-t12a fix round 1
+    /// What a Replace all that replaced nothing says, while the text is the one it saw.
+    pub note: Option<ReplaceNote>,
 }
 
 /// How many times a Replace all whose text changed under it runs again before it gives up.
-const MAX_RETRIES: u8 = 8;
+pub const MAX_RETRIES: u8 = 8;
 
 /// The replace module's state in `EditorView` (P11).
 #[derive(Default)]
@@ -89,6 +125,11 @@ pub struct ReplaceState {
     job: Option<Task<()>>,
     /// Replace all's count, and the text version it made.
     done: Option<(u64, u32)>,
+    // ## m5-t12a fix round 1
+    /// The running job is a Replace all.
+    all: bool,
+    /// The last Replace all's note, and the text version it is for.
+    note: Option<(u64, ReplaceNote)>,
 }
 
 impl std::fmt::Debug for ReplaceState {
@@ -96,6 +137,8 @@ impl std::fmt::Debug for ReplaceState {
         f.debug_struct("ReplaceState")
             .field("running", &self.job.is_some())
             .field("done", &self.done)
+            .field("all", &self.all)
+            .field("note", &self.note)
             .finish()
     }
 }
@@ -104,8 +147,8 @@ impl std::fmt::Debug for ReplaceState {
 pub struct Built {
     /// Matches the replacer replaced (identical replacements included).
     count: u32,
-    /// The change and the text it makes; `None` when it changes nothing.
-    plan: Option<(ChangeSet, TextBuffer)>,
+    /// The change and the text it makes.
+    plan: Plan,
     /// The new text's longest line, in bytes.
     longest: u64,
 }
@@ -114,9 +157,20 @@ impl std::fmt::Debug for Built {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Built")
             .field("count", &self.count)
-            .field("changes", &self.plan.is_some())
+            .field("changes", &matches!(self.plan, Plan::Change(..)))
             .finish_non_exhaustive()
     }
+}
+
+// ## m5-t12a fix round 1
+/// What the background half made.
+enum Plan {
+    /// Nothing changes.
+    Unchanged,
+    /// The change could not be built (a matcher answered a match before where it was asked).
+    Failed,
+    /// The change and the text it makes.
+    Change(ChangeSet, TextBuffer),
 }
 
 /// The longest line of `buf`, in bytes (O(lines · log n): the background's).
@@ -139,7 +193,17 @@ fn build_all(
     let mut edits: Vec<(Range<usize>, Arc<str>)> = Vec::new();
     let mut count = 0u32;
     let mut at = 0;
+    let mut broken = false;
     while let Some(found) = find::next_match(m, &hay, at) {
+        // A matcher that answers a match before where it was asked would loop or overlap: the
+        // change is not built (fix round 1).
+        if found.start < at
+            || !hay.is_char_boundary(found.start)
+            || !hay.is_char_boundary(found.end)
+        {
+            broken = true;
+            break;
+        }
         at = found.end;
         let Some(text) = r.replacement(&hay, found.clone()) else {
             continue;
@@ -150,19 +214,25 @@ fn build_all(
         }
     }
     drop(hay);
-    let plan = if edits.is_empty() {
-        None
+    let plan = if broken {
+        Plan::Failed
+    } else if edits.is_empty() {
+        Plan::Unchanged
     } else {
         // The matches are in order and never overlap (each search starts at the last end).
-        ChangeSet::from_edits(old.len_bytes(), edits)
-            .ok()
-            .map(|changes| {
+        match ChangeSet::from_edits(old.len_bytes(), edits) {
+            Ok(changes) => {
                 let mut after = old;
                 changes.apply(&mut after);
-                (changes, after)
-            })
+                Plan::Change(changes, after)
+            }
+            Err(_) => Plan::Failed,
+        }
     };
-    let longest = plan.as_ref().map_or(0, |(_, after)| longest_line(after));
+    let longest = match &plan {
+        Plan::Change(_, after) => longest_line(after),
+        _ => 0,
+    };
     Built {
         count,
         plan,
@@ -186,6 +256,7 @@ pub(crate) fn replace_all(
     cx: &mut Context<EditorView>,
 ) -> Result<(), ReplaceRefused> {
     let m = check(v)?;
+    v.replace.note = None;
     spawn_all(v, m, r, 0, cx);
     cx.emit(EditorEvent::FindChanged);
     cx.notify();
@@ -205,6 +276,7 @@ fn spawn_all(
     let ready = find::text_ready(v);
     let old = v.model.buffer().clone();
     let (m2, r2) = (m.clone(), r.clone());
+    v.replace.all = true;
     v.replace.job = Some(cx.spawn(async move |this, cx| {
         let built = cx
             .background_executor()
@@ -212,12 +284,19 @@ fn spawn_all(
             .await;
         let _ = this.update(cx, |v, cx| {
             v.replace.job = None;
+            v.replace.all = false;
             if v.model.version() != version || ime::must_hold(v) {
-                // The text moved under the job: it runs again over what is on screen now.
-                if tries < MAX_RETRIES && !v.config.read_only {
-                    spawn_all(v, m, r, tries + 1, cx);
+                // The text moved under the job: it runs again over what is on screen now, at
+                // most `MAX_RETRIES` times; then it stops and says so.
+                if !v.config.read_only {
+                    if tries < MAX_RETRIES {
+                        spawn_all(v, m, r, tries + 1, cx);
+                    } else {
+                        v.replace.note = Some((v.model.version(), ReplaceNote::GaveUp));
+                    }
                 }
                 cx.emit(EditorEvent::FindChanged);
+                cx.notify();
                 return;
             }
             land_all(v, built, cx);
@@ -237,51 +316,58 @@ pub(crate) fn land_all(v: &mut EditorView, built: Built, cx: &mut Context<Editor
         plan,
         longest,
     } = built;
-    let version = match plan {
-        None => Some(v.model.version()),
-        Some((changes, after)) => {
-            if changes.len_old() != v.model.buffer().len_bytes() {
-                cx.emit(EditorEvent::FindChanged);
-                return;
-            }
-            // Its own undo group: whatever came before is sealed, and so is the group itself.
-            v.model.seal_history();
-            let (was_longest, was_measured) = (v.longest_line, v.longest_measured);
-            // As the reload's landing: the longest line is the new text's (measured off the UI
-            // thread, so the fan-out scans nothing), and the width is measured again.
-            v.longest_line = longest;
-            v.longest_measured = true;
-            // The old text's last handle goes to the background, so the pieces the change
-            // replaced are freed there, not here.
-            let old = v.model.buffer().clone();
-            let ann = v.annotations(UserEvent::Command("replace_all"), Origin::User, cx);
-            let committed = v.commit_prebuilt(
-                Transaction {
-                    changes,
-                    selection: None,
-                    ann,
-                },
-                after,
-                cx,
-            );
-            v.longest_measured = false;
-            v.model.seal_history();
-            cx.background_executor()
-                .spawn(async move { drop(old) })
-                .detach();
-            match committed {
-                Some(c) => {
-                    v.scroll.known_width = 0.0;
-                    Some(c.version)
-                }
-                None => {
-                    (v.longest_line, v.longest_measured) = (was_longest, was_measured);
-                    None
-                }
-            }
-        }
+    let (changes, after) = match plan {
+        Plan::Change(changes, after) => (changes, after),
+        Plan::Unchanged => return note(v, ReplaceNote::Unchanged, cx),
+        Plan::Failed => return note(v, ReplaceNote::Failed, cx),
     };
-    v.replace.done = version.map(|at| (at, count));
+    if changes.len_old() != v.model.buffer().len_bytes() {
+        return note(v, ReplaceNote::Failed, cx);
+    }
+    // Its own undo group: whatever came before is sealed, and so is the group itself.
+    v.model.seal_history();
+    let (was_longest, was_measured) = (v.longest_line, v.longest_measured);
+    // As the reload's landing: the longest line is the new text's (measured off the UI
+    // thread, so the fan-out scans nothing), and the width is measured again.
+    v.longest_line = longest;
+    v.longest_measured = true;
+    // The old text's last handle goes to the background, so the pieces the change replaced
+    // are freed there, not here.
+    let old = v.model.buffer().clone();
+    let ann = v.annotations(UserEvent::Command("replace_all"), Origin::User, cx);
+    let committed = v.commit_prebuilt(
+        Transaction {
+            changes,
+            selection: None,
+            ann,
+        },
+        after,
+        cx,
+    );
+    v.longest_measured = false;
+    v.model.seal_history();
+    cx.background_executor()
+        .spawn(async move { drop(old) })
+        .detach();
+    // Fix round 1 (I1): "Replaced n" only for a commit; a vetoed change is a failure.
+    match committed {
+        Some(c) => {
+            v.scroll.known_width = 0.0;
+            v.replace.done = Some((c.version, count));
+        }
+        None => {
+            (v.longest_line, v.longest_measured) = (was_longest, was_measured);
+            return note(v, ReplaceNote::Failed, cx);
+        }
+    }
+    cx.emit(EditorEvent::FindChanged);
+    cx.notify();
+}
+
+// ## m5-t12a fix round 1
+/// Notes what a Replace all that replaced nothing says (for the current text).
+fn note(v: &mut EditorView, note: ReplaceNote, cx: &mut Context<EditorView>) {
+    v.replace.note = Some((v.model.version(), note));
     cx.emit(EditorEvent::FindChanged);
     cx.notify();
 }
@@ -294,6 +380,17 @@ pub(crate) fn replace_next(
     cx: &mut Context<EditorView>,
 ) -> Result<(), ReplaceRefused> {
     let m = check(v)?;
+    // ## m5-t12a fix round 1: a running Replace all is never cancelled by Replace.
+    if v.replace.all && v.replace.job.is_some() {
+        return Err(ReplaceRefused::Busy);
+    }
+    // With several carets, Replace only steps (the step selects one match), decided now.
+    if v.model.selection().ranges().len() > 1 {
+        v.replace.job = None;
+        find::find_step(v, false, cx);
+        cx.emit(EditorEvent::FindChanged);
+        return Ok(());
+    }
     let version = v.model.version();
     let main = v.model.selection().main().range();
     let ready = find::text_ready(v);
@@ -360,7 +457,20 @@ pub(crate) fn status(v: &EditorView) -> ReplaceStatus {
             .done
             .filter(|(at, _)| *at == v.model.version())
             .map(|(_, n)| n),
+        note: v
+            .replace
+            .note
+            .filter(|(at, _)| *at == v.model.version())
+            .map(|(_, n)| n),
     }
+}
+
+// ## m5-t12a fix round 1
+/// A new query (or none: the bar closed) drops a running replace job: it was asked for the old
+/// query's matches.
+pub(crate) fn on_query_changed(v: &mut EditorView) {
+    v.replace.job = None;
+    v.replace.all = false;
 }
 
 // ---- the commands ------------------------------------------------------------------------------

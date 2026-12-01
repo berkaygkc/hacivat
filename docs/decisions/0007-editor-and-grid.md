@@ -2502,3 +2502,42 @@ rows become commands; `seed` crate-visible), `lib.rs`, the stub-row tests
     field to close), Tab is unchanged, and the editor's own Shift+Tab still outdents
     (`shift_tab_leaves_the_find_fields_backwards`). The grid find bar (`results/find.rs`, not
     this task's file) wraps its field the same way and is a carry for its owner.
+- **Fix round 1 (review of `f062e877`).**
+  - **I1: "Replaced n" only for a commit.** `ReplaceStatus::done` is set only when
+    `commit_prebuilt` answers `Some`. A Replace all that changes nothing (no match, only
+    zero-length matches, every replacement equal to its match) edits nothing, adds nothing to
+    the history and notes `ReplaceNote::Unchanged` ("Nothing to replace: no match would
+    change.", no undo hint); a change that cannot be built (`from_edits` fails, a matcher
+    answers a match before where it was asked or inside a character) or that the model vetoes
+    notes `ReplaceNote::Failed` ("Nothing was replaced: the changes could not be applied.").
+    A note holds while the text is the one it was made for. `editor.replace_all` is enabled
+    only while a find bar can replace (`find_bar::replace_all_enabled`: open with its row, a
+    query with matches, a writable editor; `console/commands.rs`, named line), and the bar's
+    Replace all does nothing otherwise. Tests: `a_replace_all_that_changes_nothing_says_so_and_adds_no_undo`,
+    `a_replace_all_that_cannot_be_built_fails_without_an_edit` (editor), and
+    `replace_all_with_nothing_to_change_edits_nothing_and_never_says_replaced` (app); each checks
+    that ⌘Z afterwards undoes the earlier edit only.
+  - **m1:** Replace (next) while a Replace all runs is refused (`ReplaceRefused::Busy`) and
+    cancels nothing.
+  - **m2:** after `MAX_RETRIES` (8) reruns a Replace all stops with `ReplaceNote::GaveUp`
+    ("Nothing was replaced: the text kept changing. Try Replace all again."); pinned with an
+    open composition, which holds every landing.
+  - **m3:** with several carets, Replace (next) only steps (the step selects one match),
+    decided when asked.
+  - **m4:** a new query (`EditorView::set_find`, so also closing the bar) drops a running
+    replace job (`replace::on_query_changed`, a named line in `view.rs`).
+  - **m5:** zero-length matches are passed over, as find passes them: a `^` query replaces
+    nothing (and its Replace all is disabled, find counting no match).
+  - **m6:** tests added: a CRLF document with `İ` and `ş` through a regex Replace all and its
+    undo, byte-exact both ways; the `^` query; a Replace (next) whose editor becomes read-only
+    before it lands.
+  - **m7:** Preserve case is disabled in a read-only editor (`ToggleSpec::disabled`, a new
+    field: `text-disabled` ink, no click, no Tab stop, `disabled` for assistive technology; the
+    explorer's and the grid find bar's toggles pass `false`, named lines).
+  - **m8:** the replace field's read-only state is set when the bar opens, shows its row and
+    hears from the editor, never while drawing. The `Replacer` doc says when it is called and
+    what `None` means.
+  - **Grid find bar (carry fixed):** `results/find.rs` registered its field as a Tab stop twice
+    the same way; the input is now its own Tab stop and the wrapper tracks nothing (named
+    exception). `results_find.rs` `shift_tab_leaves_the_grid_find_field_backwards` fails with the
+    old wrapper (checked) and passes now.

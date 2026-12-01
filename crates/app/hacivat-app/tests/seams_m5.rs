@@ -370,11 +370,10 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         assert!(!listed.contains(id), "{id} is in the palette");
         assert!(!run(vcx, id), "{id} ran");
     }
-    // ## m5-t12a: the filled rows are enabled and listed with the editor focused.
-    for id in FILLED {
-        assert!(enabled.contains(&id), "{id} is enabled");
-        assert!(listed.contains(&id), "{id} is in the palette");
-    }
+    // ## m5-t12a: with the editor focused, Replace is enabled and listed; Replace all only
+    // while an open find bar can replace (fix round 1, I1), so not here.
+    assert!(enabled.contains(&"editor.replace") && listed.contains(&"editor.replace"));
+    assert!(!enabled.contains(&"editor.replace_all") && !listed.contains(&"editor.replace_all"));
     assert!(listed.contains(&"workspace.open_settings"));
     // ## m5-t07-completion: with the popup closed, Show suggestions is on (and listed); the
     // popup's own commands are off and out of the palette, so their keys stay the editor's.

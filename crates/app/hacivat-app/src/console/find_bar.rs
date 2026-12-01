@@ -100,7 +100,7 @@ use hacivat_ui_core::gpui_surface::{
 };
 use hacivat_ui_core::theme::{Theme, ThemeMode, focus_outline};
 use hacivat_ui_editor::{
-    EDITOR_CONTEXT, EditorEvent, EditorView, FindMatcher, FindStatus, Replacer,
+    EDITOR_CONTEXT, EditorEvent, EditorView, FindMatcher, FindStatus, ReplaceNote, Replacer,
 };
 use regex::{Regex, RegexBuilder};
 
@@ -910,6 +910,27 @@ fn notify_host(console: ConsoleId, cx: &mut App) {
     }
 }
 
+// ## m5-t12a fix round 1 (I1)
+/// `editor.replace_all` is enabled while the focused bar (or the focused editor's console's
+/// bar) can replace: open with its row, a query with matches, a writable editor.
+pub fn replace_all_enabled(cx: &App) -> bool {
+    let console = focused_bar(cx).or_else(|| {
+        let focused = cx
+            .try_global::<hacivat_ui_editor::FocusedEditor>()?
+            .0
+            .as_ref()?
+            .upgrade()?;
+        cx.try_global::<Bars>()?
+            .0
+            .iter()
+            .find(|(_, b)| b.read(cx).editor.upgrade().as_ref() == Some(&focused))
+            .map(|(c, _)| *c)
+    });
+    console
+        .and_then(|c| bar(c, cx))
+        .is_some_and(|b| b.read(cx).can_replace(cx))
+}
+
 // ---- test seams --------------------------------------------------------------------------------
 
 /// Whether console `console`'s bar is open.
@@ -1135,6 +1156,39 @@ impl FindBar {
                 .any(|h| h.is_focused(window))
     }
 
+    // ## m5-t12a fix round 1
+    /// The query has matches (or is still counting some): the find row's step buttons and
+    /// the replace buttons are enabled.
+    fn searchable(&self, cx: &App) -> bool {
+        let status = self
+            .editor
+            .upgrade()
+            .map(|e| e.read(cx).find_status())
+            .unwrap_or_default();
+        self.error.is_none()
+            && !self.input.read(cx).value().is_empty()
+            && status.total.is_none_or(|n| n > 0)
+            && (status.total.is_some() || status.counted > 0)
+    }
+
+    /// Replace all can run: the bar is open with its row, the query has matches and the editor
+    /// is writable.
+    fn can_replace(&self, cx: &App) -> bool {
+        self.open && self.replace_open && !self.read_only(cx) && self.searchable(cx)
+    }
+
+    /// Mirrors the editor's read-only state onto the replace field (called when the bar opens,
+    /// shows its row and hears from the editor; never while drawing).
+    fn sync_read_only(&mut self, cx: &mut Context<Self>) {
+        let ro = self.read_only(cx);
+        if self.replace_input.read(cx).is_read_only() != ro {
+            self.replace_input.update(cx, |i, cx| {
+                i.set_read_only(ro);
+                cx.notify();
+            });
+        }
+    }
+
     /// The editor is read-only (`EditorConfig::read_only`): nothing can be replaced.
     fn read_only(&self, cx: &App) -> bool {
         self.editor
@@ -1149,6 +1203,8 @@ impl FindBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // ## m5-t12a fix round 1 (m8): the replace field follows the editor's read-only state.
+        self.sync_read_only(cx);
         match event {
             EditorEvent::FindRequested { seed } => self.open(editor, seed.clone(), window, cx),
             // ## m3c-po (PO M3c-08)
@@ -1210,6 +1266,7 @@ impl FindBar {
     /// (its text selected).
     fn show_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_open = true;
+        self.sync_read_only(cx);
         self.focus_replace(window, cx);
         notify_host(self.console, cx);
         cx.notify();
@@ -1276,10 +1333,15 @@ impl FindBar {
         cx.notify();
     }
 
-    /// Replace all (⌥⌘↵): every match, one undo group. With the row hidden it is shown first.
+    /// Replace all (⌥⌘↵): every match, one undo group. With the row hidden it is shown first;
+    /// with nothing to replace (no match, an invalid or empty query, a read-only editor) it
+    /// does nothing (fix round 1; the command is disabled then, [`replace_all_enabled`]).
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.replace_open {
             self.show_replace(window, cx);
+            return;
+        }
+        if !self.can_replace(cx) {
             return;
         }
         let (Some(editor), Some(r)) = (self.editor.upgrade(), self.replacer(cx)) else {
@@ -1313,6 +1375,8 @@ impl FindBar {
         cx: &mut Context<Self>,
     ) {
         let main = editor.read(cx).snapshot().selection.main().range();
+        // ## m5-t12a fix round 1 (m8)
+        self.sync_read_only(cx);
         if !self.open {
             self.open = true;
             self.opts.tolerant = tolerant_default(cx);
@@ -1855,12 +1919,6 @@ impl FindBar {
         let t = theme.tokens;
         let c = &t.colors;
         let ro = self.read_only(cx);
-        if self.replace_input.read(cx).is_read_only() != ro {
-            self.replace_input.update(cx, |i, cx| {
-                i.set_read_only(ro);
-                cx.notify();
-            });
-        }
         let field_focused = self.replace_input.focus_handle(cx).is_focused(window);
         let entity = cx.entity();
         let e0 = entity.clone();
@@ -1875,6 +1933,8 @@ impl FindBar {
                 description: Some(message(cx, "hv-replace-preserve-case-tip", vec![])),
                 on: self.preserve_case,
                 handle: self.preserve.clone(),
+                // ## m5-t12a fix round 1 (m7): nothing to preserve in a read-only editor.
+                disabled: ro,
             },
             window,
             move |_, cx| e0.update(cx, |b, cx| b.flip_preserve(cx)),
@@ -1916,10 +1976,12 @@ impl FindBar {
             every = every.key_hint(chord.into());
         }
         // The note: the read-only reason, or what Replace all did and which key undoes it.
-        let done = self
+        let status = self
             .editor
             .upgrade()
-            .and_then(|e| e.read(cx).replace_status().done);
+            .map(|e| e.read(cx).replace_status())
+            .unwrap_or_default();
+        let done = status.done;
         let mut note = div()
             .id("replace-note")
             .flex()
@@ -1967,6 +2029,24 @@ impl FindBar {
                     .id("replace-note-text"),
                 );
             text
+        } else if let Some(n) = status.note {
+            // ## m5-t12a fix round 1 (I1): no "Replaced", no undo hint.
+            let id = match n {
+                ReplaceNote::Unchanged => "hv-replace-unchanged",
+                ReplaceNote::Failed => "hv-replace-failed",
+                ReplaceNote::GaveUp => "hv-replace-gave-up",
+            };
+            let text = message(cx, id, vec![]);
+            note = note.child(
+                Label::new(
+                    text.clone(),
+                    TextSource::Fluent,
+                    t.type_ramp.caption,
+                    c.text_2.to_hsla(),
+                )
+                .id("replace-note-text"),
+            );
+            text
         } else {
             SharedString::default()
         };
@@ -1999,6 +2079,7 @@ impl FindBar {
                 description: tolerant,
                 on: t.get(&self.opts),
                 handle: self.toggles[i].clone(),
+                disabled: false,
             },
             window,
             move |window, cx| entity.update(cx, |b, cx| b.flip(t, window, cx)),
@@ -2076,6 +2157,9 @@ pub(crate) struct ToggleSpec {
     pub description: Option<SharedString>,
     pub on: bool,
     pub handle: FocusHandle,
+    // ## m5-t12a fix round 1 (m7)
+    /// Drawn in `text-disabled`, no click, no Tab stop, `disabled` for assistive technology.
+    pub disabled: bool,
 }
 
 /// Draws `spec`; a click runs `on_click`.
@@ -2096,12 +2180,14 @@ pub(crate) fn toggle_element(
         description,
         on,
         handle,
+        disabled,
     } = spec;
-    let focused = handle.is_focused(window);
-    let body = div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .track_focus(&handle)
+    let focused = handle.is_focused(window) && !disabled;
+    let mut body = div().id(id).debug_selector(move || id.to_string());
+    if !disabled {
+        body = body.track_focus(&handle);
+    }
+    let body = body
         .flex()
         .flex_none()
         .items_center()
@@ -2116,17 +2202,25 @@ pub(crate) fn toggle_element(
             hacivat_ui_core::gpui_surface::hsla(0.0, 0.0, 0.0, 0.0)
         })
         .when_some_bg(on.then(|| c.blue_tint_strong.to_hsla()))
-        .hover(|s| s.bg(c.hover.to_hsla()))
-        .cursor_pointer()
-        .child(Icon::new(icon).size(IconSize::Chrome).color(if on {
+        .child(Icon::new(icon).size(IconSize::Chrome).color(if disabled {
+            c.text_disabled.to_hsla()
+        } else if on {
             c.text.to_hsla()
         } else {
             c.text_2.to_hsla()
         }))
-        .on_click(move |_, window, cx| on_click(window, cx))
         .tooltip(move |_, cx| Tip::view(tip.clone(), cx));
+    let body = if disabled {
+        body
+    } else {
+        body.hover(|s| s.bg(c.hover.to_hsla()))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| on_click(window, cx))
+    };
     let body = focus_outline(body, &theme, focused);
-    let mut node = A11yNode::new(node, Role::Button, name, false, body).toggled(on);
+    let mut node = A11yNode::new(node, Role::Button, name, false, body)
+        .toggled(on)
+        .disabled(disabled);
     if let Some(d) = description {
         node = node.description(d);
     }

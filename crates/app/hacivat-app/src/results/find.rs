@@ -1145,6 +1145,10 @@ impl GridFindBar {
             let mut input = TextInput::new(cx, placeholder);
             input.set_mono(true);
             input.set_frameless(true);
+            // ## m5-t12a fix round 1 (named exception): the input's own handle is the Tab stop;
+            // a wrapper tracking the same handle made it a stop twice, so Shift+Tab never left
+            // the field (the find bar's fix, ADR 0007 `## m5-t12a`).
+            input.set_tab_stop(true);
             input
         });
         // The field's keys reach `grid.find` and `grid.select_all_occurrences` (routed here,
@@ -1987,7 +1991,6 @@ impl Render for GridFindBar {
         let count = self.count(cx);
         let searchable = self.searchable(cx);
         let field_focused = self.input.focus_handle(cx).is_focused(window);
-        let field_handle = self.input.focus_handle(cx).tab_stop(true);
         let mut field = field_well("grid-find-field", self.error.is_some(), cx)
             .flex_none()
             .w(px(240.0))
@@ -1996,7 +1999,6 @@ impl Render for GridFindBar {
                     .id("grid-find-query")
                     .flex_1()
                     .min_w(px(40.0))
-                    .track_focus(&field_handle)
                     .capture_key_down(cx.listener(Self::on_field_key))
                     .tooltip({
                         let tip = message(cx, "hv-gfind-null-tip", vec![]);
@@ -2026,6 +2028,8 @@ impl Render for GridFindBar {
                     description: tip,
                     on,
                     handle: self.toggles[i].clone(),
+                    // ## m5-t12a fix round 1 (named line): the toggle's new field.
+                    disabled: false,
                 },
                 window,
                 move |_, cx| e.update(cx, |b, cx| b.flip(toggle, cx)),

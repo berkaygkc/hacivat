@@ -5675,3 +5675,9 @@ hv-replace-done = Replaced { $n } · { $key } undoes all
 hv-replace-ro = This editor is read-only, so nothing can be replaced here.
 # The Preserve case toggle's tooltip and accessible description (ruling R-M5-63): what it does, and that a replacement with letters beyond A–Z is never re-cased. Keep the example letters.
 hv-replace-preserve-case-tip = Preserve case: the replacement takes the capitals of each match. A replacement with letters beyond A–Z, such as ş or İ, is inserted as typed.
+# Shown in the replace row, and said politely, after Replace all found nothing to change: no match, or every match already reads as the replacement. Nothing was edited, so there is nothing to undo.
+hv-replace-unchanged = Nothing to replace: no match would change.
+# Shown in the replace row, and said politely, when Replace all could not apply its changes; the text is as it was.
+hv-replace-failed = Nothing was replaced: the changes could not be applied.
+# Shown in the replace row, and said politely, when Replace all stopped because the text kept changing while it ran (it tried again several times); nothing was replaced.
+hv-replace-gave-up = Nothing was replaced: the text kept changing. Try Replace all again.

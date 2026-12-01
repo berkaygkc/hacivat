@@ -12,13 +12,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui::{
-    AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
-    Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+    AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, IntoElement,
+    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
 };
 use hacivat_ui_core::theme::{Theme, ThemeMode};
 use hacivat_ui_editor::{
-    DocId, EditorConfig, EditorEvent, EditorView, FailClosedService, FindMatcher, ReplaceRefused,
-    Replacer,
+    DocId, EditorConfig, EditorEvent, EditorView, FailClosedService, FindMatcher, ReplaceNote,
+    ReplaceRefused, Replacer,
 };
 
 struct Host {
@@ -384,6 +384,202 @@ fn replace_commands_ask_the_host(cx: &mut TestAppContext) {
     assert_eq!(asked, [(Some("ab".to_owned()), false), (None, true)]);
     assert_eq!(text(&o), "SELECT ab FROM t");
     assert_eq!(main_range(&o), 7..9);
+}
+
+// ## m5-t12a fix round 1
+
+fn status(o: &Opened<'_>) -> hacivat_ui_editor::ReplaceStatus {
+    o.vcx.read(|cx| o.editor.read(cx).replace_status())
+}
+
+/// Types a line break at the end: an earlier edit of its own, which ⌘Z must undo afterwards.
+fn earlier_edit(o: &mut Opened<'_>) {
+    let end = text(o).len();
+    o.editor.update_in(o.vcx, |v, window, cx| {
+        v.select_range(end..end, cx);
+        v.run_command("editor.newline", window, cx);
+    });
+    o.vcx.run_until_parked();
+}
+
+/// A matcher that finds only zero-length matches (a `^`).
+struct Empty;
+
+impl FindMatcher for Empty {
+    fn find(&self, hay: &str, from: usize) -> Option<Range<usize>> {
+        (from <= hay.len()).then_some(from..from)
+    }
+    fn find_back(&self, _: &str, before: usize) -> Option<Range<usize>> {
+        Some(before..before)
+    }
+}
+
+/// A broken matcher: it finds `ş` but answers only its first byte (a range inside a
+/// character, which no edit may cut).
+struct HalfChar;
+
+impl FindMatcher for HalfChar {
+    fn find(&self, hay: &str, from: usize) -> Option<Range<usize>> {
+        let i = hay.get(from..)?.find('ş')?;
+        Some(from + i..from + i + 1)
+    }
+    fn find_back(&self, _: &str, _: usize) -> Option<Range<usize>> {
+        None
+    }
+}
+
+/// I1: a Replace all that changes nothing (no match, only zero-length matches, every
+/// replacement equal to its match) edits nothing, says "Replaced" never, notes `Unchanged`,
+/// and adds nothing to the history: ⌘Z then undoes the earlier edit.
+#[gpui::test]
+fn a_replace_all_that_changes_nothing_says_so_and_adds_no_undo(cx: &mut TestAppContext) {
+    let mut o = open(cx, "a x a", 0);
+    earlier_edit(&mut o);
+    let cases: [(Arc<dyn FindMatcher>, &'static str); 3] = [
+        (Lit::new("zz"), "b"),
+        (Arc::new(Empty), "b"),
+        (Lit::new("a"), "a"),
+    ];
+    for (m, with) in cases {
+        o.editor.update(o.vcx, |v, cx| v.set_find(Some(m), cx));
+        o.vcx.run_until_parked();
+        o.editor
+            .update(o.vcx, |v, cx| v.replace_all_matches(To::new(with), cx))
+            .unwrap();
+        o.vcx.run_until_parked();
+        assert_eq!(text(&o), "a x a\n");
+        let s = status(&o);
+        assert_eq!(
+            (s.done, s.note),
+            (None, Some(ReplaceNote::Unchanged)),
+            "{with}"
+        );
+    }
+    run_cmd(&mut o, "editor.undo");
+    assert_eq!(text(&o), "a x a", "⌘Z undid the earlier edit");
+    assert_eq!(
+        status(&o).note,
+        None,
+        "the note goes with the text it was for"
+    );
+}
+
+/// I1: a change that cannot be built (a matcher that answers a range inside a character) is a
+/// failure: nothing is edited, the note says so, and ⌘Z undoes the earlier edit only.
+#[gpui::test]
+fn a_replace_all_that_cannot_be_built_fails_without_an_edit(cx: &mut TestAppContext) {
+    let mut o = open(cx, "ş x ş", 0);
+    earlier_edit(&mut o);
+    o.editor
+        .update(o.vcx, |v, cx| v.set_find(Some(Arc::new(HalfChar)), cx));
+    o.vcx.run_until_parked();
+    o.editor
+        .update(o.vcx, |v, cx| v.replace_all_matches(To::new("b"), cx))
+        .unwrap();
+    o.vcx.run_until_parked();
+    assert_eq!(text(&o), "ş x ş\n");
+    let s = status(&o);
+    assert_eq!((s.done, s.note), (None, Some(ReplaceNote::Failed)));
+    run_cmd(&mut o, "editor.undo");
+    assert_eq!(text(&o), "ş x ş");
+    assert!(!can_undo(&o));
+}
+
+/// Minor 2: a Replace all whose text keeps changing under it (a composition holds the editor's
+/// edits) runs again at most `MAX_RETRIES` times, then stops and says so; nothing is replaced.
+#[gpui::test]
+fn a_replace_all_gives_up_while_the_text_keeps_changing(cx: &mut TestAppContext) {
+    let mut o = open(cx, "a x a", 5);
+    set(&mut o, Lit::new("a"));
+    o.editor.update_in(o.vcx, |v, window, cx| {
+        v.replace_all_matches(To::new("b"), cx).unwrap();
+        v.replace_and_mark_text_in_range(None, "ş", None, window, cx);
+    });
+    o.vcx.run_until_parked();
+    let s = status(&o);
+    assert_eq!(
+        (s.running, s.done, s.note),
+        (false, None, Some(ReplaceNote::GaveUp))
+    );
+    assert_eq!(text(&o), "a x aş", "only the composition's text");
+}
+
+/// Minor 1: Replace (next) while a Replace all runs is refused and cancels nothing.
+#[gpui::test]
+fn replace_next_waits_for_a_running_replace_all(cx: &mut TestAppContext) {
+    let mut o = open(cx, "a x a", 0);
+    set(&mut o, Lit::new("a"));
+    let next = o.editor.update(o.vcx, |v, cx| {
+        v.replace_all_matches(To::new("b"), cx).unwrap();
+        v.replace_next(To::new("c"), cx)
+    });
+    assert_eq!(next, Err(ReplaceRefused::Busy));
+    o.vcx.run_until_parked();
+    assert_eq!(text(&o), "b x b");
+    assert_eq!(status(&o).done, Some(2));
+}
+
+/// Minor 3: with several carets Replace only steps (one match selected), decided when asked.
+#[gpui::test]
+fn replace_next_with_several_carets_only_steps(cx: &mut TestAppContext) {
+    let mut o = open(cx, "a x a x a", 0);
+    set(&mut o, Lit::new("a"));
+    run_cmd(&mut o, "editor.select_all_occurrences");
+    assert_eq!(
+        o.vcx
+            .read(|cx| o.editor.read(cx).snapshot().selection.ranges().len()),
+        3
+    );
+    o.editor
+        .update(o.vcx, |v, cx| v.replace_next(To::new("b"), cx))
+        .unwrap();
+    o.vcx.run_until_parked();
+    assert_eq!(text(&o), "a x a x a", "nothing replaced");
+    let sel = o.vcx.read(|cx| o.editor.read(cx).snapshot().selection);
+    assert_eq!(sel.ranges().len(), 1, "one match selected");
+}
+
+/// Minor 4: a new query (or none: the bar closed) drops a running Replace all.
+#[gpui::test]
+fn a_new_query_drops_a_running_replace_all(cx: &mut TestAppContext) {
+    let mut o = open(cx, "a x a", 0);
+    set(&mut o, Lit::new("a"));
+    o.editor.update(o.vcx, |v, cx| {
+        v.replace_all_matches(To::new("b"), cx).unwrap();
+        v.set_find(Some(Lit::new("x")), cx);
+    });
+    o.vcx.run_until_parked();
+    assert_eq!(text(&o), "a x a");
+    assert!(!status(&o).running);
+    o.editor.update(o.vcx, |v, cx| {
+        v.replace_all_matches(To::new("y"), cx).unwrap();
+        v.set_find(None, cx);
+    });
+    o.vcx.run_until_parked();
+    assert_eq!(text(&o), "a x a");
+    assert_eq!(status(&o), hacivat_ui_editor::ReplaceStatus::default());
+}
+
+/// Minor 6: a Replace (next) that started on a writable editor lands nothing once the editor
+/// is read-only.
+#[gpui::test]
+fn replace_next_lands_nothing_once_the_editor_is_read_only(cx: &mut TestAppContext) {
+    let mut o = open(cx, "a x a", 0);
+    set(&mut o, Lit::new("a"));
+    o.editor.update(o.vcx, |v, cx| v.select_range(0..1, cx));
+    o.editor.update(o.vcx, |v, cx| {
+        v.replace_next(To::new("b"), cx).unwrap();
+        v.set_config(
+            EditorConfig {
+                read_only: true,
+                ..EditorConfig::default()
+            },
+            cx,
+        );
+    });
+    o.vcx.run_until_parked();
+    assert_eq!(text(&o), "a x a");
+    assert!(!can_undo(&o));
 }
 
 /// UI-EDIT-22 (Task 12a), the pipeline at 20 MB, as M3c's find measured its count and its

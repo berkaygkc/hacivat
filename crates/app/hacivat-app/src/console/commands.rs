@@ -194,6 +194,9 @@ pub fn register(cx: &mut App) {
             // ## m5-t07-completion (named exception): the popup's state decides.
             } else if let Some(enabled) = completion_enabled(id) {
                 enabled
+            // ## m5-t12a fix round 1 (named exception): Replace all only when the bar can.
+            } else if id == "editor.replace_all" {
+                crate::console::find_bar::replace_all_enabled
             } else if crate::console::find_bar::ROUTED.contains(&id) {
                 editor_or_find_bar_focused
             // ## m4-t25-ddl-view (named exception, T25 review m-6): Run is not offered in a

@@ -1185,6 +1185,11 @@ mod replace_t12a {
         // The chevron is disabled: a click leaves the row as it is.
         click(vcx, "find-replace-toggle");
         assert!(vcx.cx.read(|cx| find_bar::replace_shown(id, cx)));
+        // ## m5-t12a fix round 1 (m7, I1): Preserve case is disabled too, and so is the
+        // command.
+        click(vcx, "replace-preserve-case");
+        assert!(!vcx.cx.read(|cx| find_bar::preserve_case_on(id, cx)));
+        assert!(!run(vcx, "editor.replace_all"), "Replace all is disabled");
 
         // A read-only connection's console: its editor is writable, so replace works.
         let p = hacivat_session::profile::Profile {
@@ -1396,5 +1401,85 @@ mod replace_t12a {
             outdented.ends_with("a\n") && outdented.len() < 6,
             "{outdented:?}"
         );
+    }
+
+    // ## m5-t12a fix round 1
+
+    /// Types a line break at the end of `editor`'s text: an earlier edit, which ⌘Z must undo
+    /// after a Replace all that changed nothing.
+    fn earlier_edit(vcx: &mut VisualTestContext, editor: &Entity<EditorView>) {
+        let end = text(vcx, editor).len();
+        in_window(vcx, |window, cx| {
+            editor.update(cx, |v, cx| {
+                v.select_range(end..end, cx);
+                v.run_command("editor.newline", window, cx);
+            });
+        });
+        vcx.run_until_parked();
+    }
+
+    /// I1: Replace all is disabled while there is nothing to replace (no match; a `^` query,
+    /// whose zero-length matches find passes over too): its key edits nothing and says nothing.
+    /// With matches that all read as the replacement already, it runs and says "Nothing to
+    /// replace" without the undo hint, and ⌘Z then undoes the earlier edit.
+    #[gpui::test]
+    fn replace_all_with_nothing_to_change_edits_nothing_and_never_says_replaced(
+        cx: &mut TestAppContext,
+    ) {
+        let (vcx, id, editor) = console_with(cx, "en", "a x a", 0);
+        earlier_edit(vcx, &editor);
+        open_replace(vcx, id, "zz", "b");
+        assert!(!run(vcx, "editor.replace_all"), "no match: disabled");
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "a x a\n");
+        assert_eq!(note(vcx), None);
+        // A `^`: zero-length matches only.
+        in_window(vcx, |window, cx| find_bar::flip_toggle(id, 2, window, cx));
+        in_window(vcx, |window, cx| find_bar::set_query(id, "^", window, cx));
+        vcx.run_until_parked();
+        assert!(
+            !run(vcx, "editor.replace_all"),
+            "zero-length only: disabled"
+        );
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "a x a\n");
+        assert_eq!(note(vcx), None, "no undo hint");
+        // Every match already reads as the replacement.
+        in_window(vcx, |window, cx| find_bar::flip_toggle(id, 2, window, cx));
+        in_window(vcx, |window, cx| find_bar::set_query(id, "a", window, cx));
+        vcx.cx.update(|cx| find_bar::set_replacement(id, "a", cx));
+        vcx.run_until_parked();
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "a x a\n");
+        assert_eq!(
+            note(vcx).as_deref(),
+            Some("Nothing to replace: no match would change.")
+        );
+        undo(vcx, &editor);
+        assert_eq!(text(vcx, &editor), "a x a", "⌘Z undid the earlier edit");
+    }
+
+    /// Minor 6: a CRLF document with Turkish letters, a regex Replace all, then undo: the text
+    /// is byte-exact each way (the line breaks and the multi-byte letters untouched).
+    #[gpui::test]
+    fn a_crlf_turkish_document_replaces_and_undoes_byte_exact(cx: &mut TestAppContext) {
+        let doc = "İl ş\r\nşehir İl\r\nyok\r\n";
+        let (vcx, id, editor) = console_with(cx, "en", doc, 0);
+        press(vcx, "editor.replace", "Editor");
+        in_window(vcx, |window, cx| find_bar::flip_toggle(id, 2, window, cx));
+        in_window(vcx, |window, cx| {
+            find_bar::set_query(id, r"ş(\w*)", window, cx)
+        });
+        vcx.cx.update(|cx| find_bar::set_replacement(id, "S$1", cx));
+        vcx.run_until_parked();
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(
+            text(vcx, &editor).as_bytes(),
+            "İl S\r\nSehir İl\r\nyok\r\n".as_bytes()
+        );
+        let said = note(vcx).expect("the note");
+        assert!(said.starts_with("Replaced 2 · "), "{said}");
+        undo(vcx, &editor);
+        assert_eq!(text(vcx, &editor).as_bytes(), doc.as_bytes());
     }
 }
