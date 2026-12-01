@@ -2249,3 +2249,31 @@ rows become commands; `seed` crate-visible), `lib.rs`, the stub-row tests
   large Replace all applies the change in place on the UI thread (and the fan-out's
   `large_file::after_edit` measured ≈ 100 ms after undoing 9,930 matches), as every undo does
   today.
+- **Controller rulings on the open items (applied on top of `cd9fd51e`).**
+  - **R-M5-62 (performance), option (a).** The landing of a Replace all is a one-off cost of
+    an explicit action, not a per-keystroke budget. The perf test keeps the call ≤ 2 ms (and
+    one match's landing ≤ 2 ms: no O(document) work) and asserts the landing ≤ 16 ms (one
+    frame) up to 10,000 matches; above that it prints. **Task 43 carries:** option (c), a
+    `hacivat-text` named exception that lets a prebuilt commit carry its snapped change and its
+    history inverse built off the UI thread (the O(matches) landing, ≈ 73–78 ms at 476,625
+    matches); and the ≈ 100 ms UI-thread undo of a large edit (`large_file::after_edit` in the
+    fan-out after undoing 9,930 replacements, measured by this task).
+  - **R-M5-63 (Preserve case, Turkish).** Never a mixed casing such as `MüşTERI_NO`: Preserve
+    case re-cases the replacement only when every cased letter in it is ASCII; a replacement
+    with a non-ASCII cased letter (`ş`, `İ`, `ü`) is inserted exactly as typed
+    (`MÜŞTERİ` + `müşteri_no` → `müşteri_no`; `MÜŞTERİ` + `customer_no` → `CUSTOMER_NO`;
+    pinned). Non-letters beyond ASCII (`€`) are not cased and do not count. The toggle's tooltip
+    and accessible description say so (`hv-replace-preserve-case-tip`, EN and TR, TR for PO
+    review); this supersedes the "MüşTERI_NO" line above.
+  - **Shift+Tab in the find field (M3c bug, fixed here).** The cause was not
+    `editor.outdent`: that row resolves in the field (it carries `Editor`) but its action is
+    disabled there, so the key goes on to the workspace's Tab handler, which calls
+    `focus_prev`. The field's focus handle was a Tab stop twice in each frame (the `TextInput`
+    tracks its own handle, and the bar's wrapper tracked the same handle with `tab_stop(true)`);
+    GPUI's `TabStopMap` keeps the later copy as the handle's position, so the step back landed
+    on the earlier copy, the same field. The bar now makes each input its own Tab stop
+    (`TextInput::set_tab_stop(true)`) and the wrappers track nothing, for the find and the
+    replace field. Shift+Tab moves backwards from both (to the chevron, and from the replace
+    field to close), Tab is unchanged, and the editor's own Shift+Tab still outdents
+    (`shift_tab_leaves_the_find_fields_backwards`). The grid find bar (`results/find.rs`, not
+    this task's file) wraps its field the same way and is a carry for its owner.

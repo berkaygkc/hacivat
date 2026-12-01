@@ -391,8 +391,9 @@ fn replace_commands_ask_the_host(cx: &mut TestAppContext) {
 /// the matches; the search, the replacements, the new text and its longest line are the
 /// background executor's (`whole_ms`). The landing (the swap, the model's checks and inverse,
 /// the fan-out) does no O(document) work: ≤ 2 ms for one match in 20 MB. It is O(matches)
-/// (the model snaps and inverts each replaced range): 9,930 and 476,625 matches are printed,
-/// not bounded (ADR 0007 `## m5-t12a`, an open item for the controller). Release build,
+/// (the model snaps and inverts each replaced range), a one-off cost of an explicit action,
+/// not a keystroke's (ruling R-M5-62): ≤ 16 ms (one frame) up to 10,000 matches (9,930 here);
+/// 476,625 matches are printed, not bounded (Task 43 carries the fix). Release build,
 /// `HACIVAT_PERF=1` (without it the test says so and checks nothing); the bound on the work
 /// itself is `replace_all_never_searches_or_edits_on_the_ui_thread` (always on).
 #[gpui::test]
@@ -458,6 +459,10 @@ fn replace_all_runs_off_the_ui_thread_on_20mb(cx: &mut TestAppContext) {
             assert!(call.as_micros() <= 2_000, "{case}: call {call:?}");
             if n == 1 {
                 assert!(landing.as_micros() <= 2_000, "{case}: landing {landing:?}");
+            }
+            // ## m5-t12a (R-M5-62): one frame up to 10,000 matches.
+            if n <= 10_000 {
+                assert!(landing.as_micros() <= 16_000, "{case}: landing {landing:?}");
             }
         }
     }

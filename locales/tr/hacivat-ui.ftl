@@ -5515,3 +5515,5 @@ hv-replace-toggle = Değiştirmeyi göster
 hv-replace-done = { $n } yer değişti · { $key } hepsini geri alır
 # Review: PO
 hv-replace-ro = Bu düzenleyici salt okunur; burada değiştirme yapılamaz.
+# Review: PO
+hv-replace-preserve-case-tip = Harf büyüklüğünü koru: yeni metin her eşleşmenin büyük ve küçük harflerini alır. A–Z dışında harf (ş, İ gibi) içeren metin yazıldığı gibi eklenir.

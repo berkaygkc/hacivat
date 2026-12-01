@@ -1038,7 +1038,8 @@ mod replace_t12a {
     }
 
     /// Preserve case (off by default): the match's capitals, ASCII casing only (the editor's
-    /// case rule: no locale's `i` mapping; a non-ASCII letter stays as typed).
+    /// case rule: no locale's `i` mapping). R-M5-63: a replacement with a non-ASCII cased
+    /// letter is inserted exactly as typed, never half re-cased.
     #[test]
     fn preserve_case_follows_the_match() {
         assert_eq!(preserve_case("NAME", "full_name"), "FULL_NAME");
@@ -1046,8 +1047,16 @@ mod replace_t12a {
         assert_eq!(preserve_case("Name", "full_name"), "Full_name");
         assert_eq!(preserve_case("nAME", "Full"), "full");
         assert_eq!(preserve_case("_1", "Abc"), "Abc");
-        assert_eq!(preserve_case("MÜŞTERİ", "müşteri_no"), "MüşTERI_NO");
+        // A Turkish match, an ASCII replacement: it follows the match.
+        assert_eq!(preserve_case("MÜŞTERİ", "customer_no"), "CUSTOMER_NO");
+        assert_eq!(preserve_case("Müşteri", "customer"), "Customer");
+        // A replacement with a non-ASCII cased letter: as typed, whatever the match.
+        assert_eq!(preserve_case("MÜŞTERİ", "müşteri_no"), "müşteri_no");
+        assert_eq!(preserve_case("NAME", "isim_ş"), "isim_ş");
+        assert_eq!(preserve_case("name", "İsim"), "İsim");
         assert_eq!(preserve_case("id", "İd"), "İd");
+        // Non-letters beyond ASCII are not cased and do not count.
+        assert_eq!(preserve_case("NAME", "total_€"), "TOTAL_€");
         let m = matcher("name", FindOpts::default());
         let r = build_replacer(&m, "full_name", FindOpts::default(), true);
         assert_eq!(r.text_for("NAME", 0..4).as_deref(), Some("FULL_NAME"));
@@ -1326,5 +1335,66 @@ mod replace_t12a {
         vcx.run_until_parked();
         assert!(!is_open(vcx, id));
         assert!(editor_has_focus(vcx, &editor));
+    }
+
+    /// Shift+Tab in the find and replace fields moves the focus backwards (M3c left it in the
+    /// find field: its handle was a Tab stop twice, through the input and a wrapper, and GPUI's
+    /// step back from the later copy landed on the earlier one). Tab still moves forwards, and
+    /// the editor's own Shift+Tab is still `editor.outdent`.
+    #[gpui::test]
+    fn shift_tab_leaves_the_find_fields_backwards(cx: &mut TestAppContext) {
+        let (vcx, id, editor) = console_with(cx, "en", "a x a\n", 0);
+        open_replace(vcx, id, "a", "b");
+        let find = vcx.cx.read(|cx| find_bar::focus_order(id, cx));
+        let rep = vcx.cx.read(|cx| find_bar::replace_focus_order(id, cx));
+        let step = |vcx: &mut VisualTestContext, from: &gpui::FocusHandle, key: &str| {
+            in_window(vcx, |window, cx| window.focus(from, cx));
+            vcx.run_until_parked();
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            focused(vcx)
+        };
+        assert_eq!(
+            step(vcx, &find[0], "shift-tab"),
+            Some(rep[0].clone()),
+            "to the chevron"
+        );
+        assert_eq!(
+            step(vcx, &find[0], "tab"),
+            Some(find[1].clone()),
+            "to Match case"
+        );
+        assert_eq!(
+            step(vcx, &rep[1], "shift-tab"),
+            Some(find[8].clone()),
+            "to close"
+        );
+        assert_eq!(
+            step(vcx, &rep[1], "tab"),
+            Some(rep[2].clone()),
+            "to Preserve case"
+        );
+        assert_eq!(
+            step(vcx, &find[1], "shift-tab"),
+            Some(find[0].clone()),
+            "back in"
+        );
+        // In the editor Shift+Tab outdents and keeps the focus.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        in_window(vcx, |_, cx| {
+            editor.update(cx, |v, cx| {
+                v.set_text("    a\n", cx);
+                v.select_range(5..5, cx);
+            })
+        });
+        vcx.simulate_keystrokes("shift-tab");
+        vcx.run_until_parked();
+        assert!(editor_has_focus(vcx, &editor));
+        let outdented = text(vcx, &editor);
+        assert!(
+            outdented.ends_with("a\n") && outdented.len() < 6,
+            "{outdented:?}"
+        );
     }
 }

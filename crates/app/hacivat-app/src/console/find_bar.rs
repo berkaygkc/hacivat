@@ -74,7 +74,8 @@
 //! - **The replacement** ([`TemplateReplacer`]) is built here over the original text: the
 //!   matches are the find's own (Turkish-tolerant only when the toggle is on, D-074); in regex
 //!   mode the groups are expanded (`$1`, `${name}`, `$&`, `$$`; the placeholder says so), and
-//!   outside it `$1` is text. Preserve case is ASCII casing ([`preserve_case`]).
+//!   outside it `$1` is text. Preserve case is ASCII casing, and a replacement with a
+//!   non-ASCII cased letter is inserted as typed ([`preserve_case`], R-M5-63).
 //! - **Read-only editors** (`EditorConfig::read_only`, never the connection's state): the
 //!   chevron is disabled, the open row's field, toggle and buttons are disabled, and the note
 //!   gives the reason; the editor refuses anyway (`ReplaceRefused::ReadOnly`).
@@ -602,8 +603,16 @@ fn expand(caps: &regex::Captures<'_>, re: &Regex, template: &str) -> String {
 /// all small letters → small letters, a leading capital → a leading capital, a leading small
 /// letter → a leading small letter, anything else as typed. Casing is ASCII only, as every case
 /// operation in the editor (ALG UI-EDIT case rule, the machine-text rule): no locale's `i`
-/// mapping is applied to SQL, and a non-ASCII letter of `text` stays as typed.
+/// mapping is applied to SQL. Ruling R-M5-63: a `text` with any non-ASCII cased letter (`ş`,
+/// `İ`, `ü`) is inserted exactly as typed, never half re-cased (`MüşTERI_NO`); the toggle's
+/// tooltip says so.
 pub fn preserve_case(matched: &str, text: &str) -> String {
+    if text
+        .chars()
+        .any(|c| !c.is_ascii() && (c.is_uppercase() || c.is_lowercase()))
+    {
+        return text.to_owned();
+    }
     let has_upper = matched.chars().any(char::is_uppercase);
     let has_lower = matched.chars().any(char::is_lowercase);
     if has_upper && !has_lower {
@@ -1034,6 +1043,10 @@ impl FindBar {
             let mut input = TextInput::new(cx, placeholder);
             input.set_mono(true);
             input.set_frameless(true);
+            // ## m5-t12a: the input's own handle is the Tab stop (a wrapper tracking the same
+            // handle registered it twice, and GPUI's Shift+Tab stepped from the later copy back
+            // to the earlier one: it never left the field).
+            input.set_tab_stop(true);
             input
         });
         // The field's keys reach the editor's find commands (routed here, `run_in_bar`).
@@ -1056,6 +1069,10 @@ impl FindBar {
             let mut input = TextInput::new(cx, replace_placeholder);
             input.set_mono(true);
             input.set_frameless(true);
+            // ## m5-t12a: the input's own handle is the Tab stop (a wrapper tracking the same
+            // handle registered it twice, and GPUI's Shift+Tab stepped from the later copy back
+            // to the earlier one: it never left the field).
+            input.set_tab_stop(true);
             input
         });
         let replace_field = replace_input.focus_handle(cx);
@@ -1591,7 +1608,6 @@ impl Render for FindBar {
             && status.total.is_none_or(|n| n > 0)
             && (status.total.is_some() || status.counted > 0);
         let field_focused = self.input.focus_handle(cx).is_focused(window);
-        let field_handle = self.input.focus_handle(cx).tab_stop(true);
         // ## m3c-t37 (named exception): the well is shared with the grid find bar.
         let mut field = field_well("find-field", self.error.is_some(), cx)
             .flex_grow(1.0)
@@ -1604,7 +1620,6 @@ impl Render for FindBar {
                     .id("find-query")
                     .flex_1()
                     .min_w(px(40.0))
-                    .track_focus(&field_handle)
                     .capture_key_down(cx.listener(Self::on_field_key))
                     .child(self.input.clone()),
             );
@@ -1847,7 +1862,6 @@ impl FindBar {
             });
         }
         let field_focused = self.replace_input.focus_handle(cx).is_focused(window);
-        let field_handle = self.replace_input.focus_handle(cx).tab_stop(true);
         let entity = cx.entity();
         let e0 = entity.clone();
         let preserve = toggle_element(
@@ -1856,8 +1870,9 @@ impl FindBar {
                 node: ("replace-toggle-node", 0),
                 icon: IconName::CaseUpper,
                 name: message(cx, "hv-replace-preserve-case", vec![]),
-                tip: message(cx, "hv-replace-preserve-case", vec![]),
-                description: None,
+                // ## m5-t12a (R-M5-63): the tooltip says when the text is left as typed.
+                tip: message(cx, "hv-replace-preserve-case-tip", vec![]),
+                description: Some(message(cx, "hv-replace-preserve-case-tip", vec![])),
                 on: self.preserve_case,
                 handle: self.preserve.clone(),
             },
@@ -1876,7 +1891,6 @@ impl FindBar {
                     .id("replace-query")
                     .flex_1()
                     .min_w(px(40.0))
-                    .track_focus(&field_handle)
                     .capture_key_down(cx.listener(Self::on_replace_key))
                     .child(self.replace_input.clone()),
             )

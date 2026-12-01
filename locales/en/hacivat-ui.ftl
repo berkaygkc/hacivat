@@ -5630,3 +5630,5 @@ hv-replace-toggle = Show replace
 hv-replace-done = Replaced { $n } · { $key } undoes all
 # Shown in the replace row of a read-only editor; its controls are disabled.
 hv-replace-ro = This editor is read-only, so nothing can be replaced here.
+# The Preserve case toggle's tooltip and accessible description (ruling R-M5-63): what it does, and that a replacement with letters beyond A–Z is never re-cased. Keep the example letters.
+hv-replace-preserve-case-tip = Preserve case: the replacement takes the capitals of each match. A replacement with letters beyond A–Z, such as ş or İ, is inserted as typed.
