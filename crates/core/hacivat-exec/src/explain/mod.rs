@@ -6,12 +6,13 @@
 //!
 //! Every other dialect, and any output a reader cannot read, is [`Plan::Raw`]: the server's
 //! text, shown verbatim. Server output is untrusted: the readers never panic, and their size,
-//! depth and node count are bounded ([`MAX_PLAN_BYTES`], [`MAX_PLAN_NODES`]).
+//! depth, values, details and node count are bounded ([`MAX_PLAN_BYTES`], [`MAX_PLAN_NODES`]).
 //!
-//! **Safety.** This module sends nothing. A caller sends only an [`ExplainCommand`]'s text,
-//! and only [`explain_command`] makes one, after the classifier and the
+//! **Safety.** This module sends nothing. A caller sends only an [`ExplainCommand`]'s steps,
+//! in order, as one unit, and only [`explain_command`] makes one, after the classifier and the
 //! `ReadOnlyPlusExplain` policy allow it; `EXPLAIN ANALYZE` of anything but a read is never
-//! built ([`command`] module docs). The views are Task 47b's.
+//! built, and `ANALYZE` (like the plain `EXPLAIN` of a write) always comes inside a read-only
+//! transaction that is rolled back ([`command`] module docs). The views are Task 47b's.
 
 pub mod command;
 mod json;
@@ -20,11 +21,14 @@ pub mod mysql;
 pub mod pg;
 pub mod sqlite;
 
-pub use command::{ExplainCommand, ExplainMode, ExplainRefusal, explain_command};
+pub use command::{
+    DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_STATEMENT_TIMEOUT_MS, ExplainCommand, ExplainMode,
+    ExplainOptions, ExplainRefusal, ExplainStep, OpenTx, StepRole, explain_command,
+};
 pub use model::{
-    Actual, CombineKind, Cost, ESTIMATE_OFF_RATIO, Key, MAX_PLAN_BYTES, MAX_PLAN_NODES, NodeId,
-    NodeTiming, ObjectName, Plan, PlanError, PlanFormat, PlanNode, PlanTree, PlanWarning, RawPlan,
-    RawWhy, Value,
+    Actual, CombineKind, Cost, ESTIMATE_OFF_RATIO, Key, MAX_NODE_MS, MAX_PLAN_BYTES,
+    MAX_PLAN_NODES, NodeId, NodeTiming, ObjectName, Plan, PlanError, PlanFormat, PlanNode,
+    PlanTree, PlanWarning, RawPlan, RawWhy, Value,
 };
 pub use mysql::{MySqlFormat, normalize_mysql};
 pub use pg::normalize_pg_json;
@@ -36,6 +40,8 @@ use sql_dialect::DialectId;
 /// The plan in an `EXPLAIN`'s answer (`columns`, `rows`; `NULL` as `None`) read as `format`:
 /// the normalized tree, or the text verbatim ([`Plan::Raw`]) when the format has no reader or
 /// the reader fails. JSON and tree output is the first column of every row, one line each.
+/// Sizes are counted before any text is built: output over [`MAX_PLAN_BYTES`] (or SQLite rows
+/// over [`MAX_PLAN_NODES`]) is shown raw, cut at the limit.
 pub fn normalize_rows(
     format: PlanFormat,
     dialect: DialectId,
@@ -44,18 +50,37 @@ pub fn normalize_rows(
 ) -> Plan {
     let read: fn(&str) -> Result<PlanTree, PlanError> = match format {
         PlanFormat::SqliteEqp => {
+            if rows.len() > MAX_PLAN_NODES {
+                let (text, _) = rows_text(rows, false);
+                return raw(text, dialect, RawWhy::Failed(PlanError::TooManyNodes));
+            }
+            if let Some(bytes) = over_limit(rows, false) {
+                let (text, _) = rows_text(rows, false);
+                return raw(text, dialect, RawWhy::Failed(PlanError::TooLarge { bytes }));
+            }
             let eqp = eqp_rows(columns, rows);
             return match normalize_sqlite_eqp(&eqp) {
                 Ok(tree) => Plan::Tree(tree),
                 Err(e) => raw(eqp_raw_text(&eqp), dialect, RawWhy::Failed(e)),
             };
         }
-        PlanFormat::Raw => return raw(table_text(rows), dialect, RawWhy::NoNormalizer),
+        PlanFormat::Raw => {
+            let why = match over_limit(rows, false) {
+                Some(bytes) => RawWhy::Failed(PlanError::TooLarge { bytes }),
+                None => RawWhy::NoNormalizer,
+            };
+            let (text, _) = rows_text(rows, false);
+            return raw(text, dialect, why);
+        }
         PlanFormat::PgJson => normalize_pg_json,
         PlanFormat::MySqlJson => |t: &str| normalize_mysql(t, MySqlFormat::Json),
         PlanFormat::MySqlTree => |t: &str| normalize_mysql(t, MySqlFormat::Tree),
     };
-    let text = first_column(rows);
+    if let Some(bytes) = over_limit(rows, true) {
+        let (text, _) = rows_text(rows, true);
+        return raw(text, dialect, RawWhy::Failed(PlanError::TooLarge { bytes }));
+    }
+    let (text, _) = rows_text(rows, true);
     match read(&text) {
         Ok(mut tree) => {
             tree.dialect = dialect;
@@ -73,23 +98,57 @@ fn raw(text: String, dialect: DialectId, why: RawWhy) -> Plan {
     })
 }
 
-fn first_column(rows: &[Vec<Option<String>>]) -> String {
-    rows.iter()
-        .map(|r| r.first().cloned().flatten().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The cells of a row: its first, or all of them.
+fn cells(r: &[Option<String>], first_only: bool) -> &[Option<String>] {
+    if first_only { &r[..r.len().min(1)] } else { r }
 }
 
-fn table_text(rows: &[Vec<Option<String>>]) -> String {
-    rows.iter()
-        .map(|r| {
-            r.iter()
-                .map(|c| c.as_deref().unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join("\t")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The length of the rows' text when it is over [`MAX_PLAN_BYTES`] (counted, not built).
+fn over_limit(rows: &[Vec<Option<String>>], first_only: bool) -> Option<usize> {
+    let total = rows.iter().fold(0usize, |n, r| {
+        cells(r, first_only)
+            .iter()
+            .fold(n.saturating_add(1), |n, c| {
+                n.saturating_add(c.as_deref().map_or(0, str::len))
+                    .saturating_add(1)
+            })
+    });
+    (total > MAX_PLAN_BYTES).then_some(total)
+}
+
+/// The rows as text (cells tab-separated, rows on lines), cut at [`MAX_PLAN_BYTES`] on a
+/// character boundary; whether it was cut.
+fn rows_text(rows: &[Vec<Option<String>>], first_only: bool) -> (String, bool) {
+    let mut out = String::new();
+    for (i, r) in rows.iter().enumerate() {
+        if i > 0 && !push_capped(&mut out, "\n") {
+            return (out, true);
+        }
+        for (j, c) in cells(r, first_only).iter().enumerate() {
+            if j > 0 && !push_capped(&mut out, "\t") {
+                return (out, true);
+            }
+            if !push_capped(&mut out, c.as_deref().unwrap_or_default()) {
+                return (out, true);
+            }
+        }
+    }
+    (out, false)
+}
+
+/// Appends `s` while `out` stays within [`MAX_PLAN_BYTES`]; `false` when it was cut.
+fn push_capped(out: &mut String, s: &str) -> bool {
+    let room = MAX_PLAN_BYTES.saturating_sub(out.len());
+    if s.len() <= room {
+        out.push_str(s);
+        return true;
+    }
+    let mut cut = room;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    out.push_str(&s[..cut]);
+    false
 }
 
 /// SQLite's rows by column name (`id`, `parent`, `detail`). Without `id`/`parent` (SQLite

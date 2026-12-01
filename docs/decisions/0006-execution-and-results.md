@@ -1544,3 +1544,49 @@ Task 18 wires Task 12's runner to the app (HV-SCRIPT-12; `scripts::run_as_script
 - **`ConfirmPort::follow_run(run, choices, status, sql, session)`** is a defaulted method that follows nothing by default. The runner calls it for every unit it sends, with the unit's masked text, so the app's prompt of that unit's confirm-in-transaction question shows the statement and its loss (ADR 0009). Other ports and M3's run service are unchanged.
 - **`ScriptRunSummary::cancelled_in_flight`** is set when Stop reached a unit after it was sent (R-T18-2). The app then says "Stopped during statement N".
 
+
+## m5-t47a — explain plans: the envelope (C1) and the plain EXPLAIN of DML (R-M5-39)
+
+`hacivat_exec::explain` (HV-EXEC-13 model; R-M5-37) builds the `EXPLAIN` the explain views send
+(`explain_command`) and reads its output into one plan tree. Recorded from the Task 47a
+security review (fix round 1); the plan names ADR 0010 for M5, which Task 1a has not created yet,
+so the execution decision is recorded here beside D-062.
+
+- **C1: a mandatory rolled-back, read-only envelope.** `EXPLAIN ANALYZE` runs the statement, and
+  even a read can run code Hacivat cannot see into (a user operator such as `+++`, a cast, a
+  view's function). So the command is not a text but an ordered, typed sequence of steps
+  (`ExplainCommand::steps`: `Save`, `Limit`, `Open`, `Explain`, `Close`, `Restore`) that the
+  executor sends in order, as one unit, each step a statement of its own; no API answers the
+  `EXPLAIN` alone. PostgreSQL: `BEGIN READ ONLY`, `SET LOCAL statement_timeout` (default 5 min),
+  `SET LOCAL lock_timeout` (default 5 s), the `EXPLAIN`, `ROLLBACK`. MySQL and MariaDB: the
+  session's `lock_wait_timeout` saved and lowered, `START TRANSACTION READ ONLY`, the `EXPLAIN`,
+  `ROLLBACK`, `lock_wait_timeout` restored. SQLite: `BEGIN`, `EXPLAIN QUERY PLAN`, `ROLLBACK`.
+  Server functions may still run; the read-only transaction refuses their writes and the
+  rollback undoes the rest (the D-062 rolled-back wrap, read-only). What still escapes a
+  rollback (a remote `dblink` write, `COPY … PROGRAM`, advisory locks, sequence advances) is
+  refused by the classifier before anything is built: `ANALYZE` stays reads-only by every field
+  of the report (`reads_only`). The `EXPLAIN` step ends with a newline, so a trailing line
+  comment never reaches the next step.
+- **Inside an open user transaction** `ANALYZE` and the plain `EXPLAIN` of a write are refused
+  (`ExplainRefusal::InOpenTransaction`: "finish or roll back your transaction first"); v1 has no
+  savepoint path. The caller passes the session's state (`OpenTx`, no default). The plain
+  `EXPLAIN` of a read there is the bare `EXPLAIN` in the user's transaction.
+- **Fail closed:** MySQL `ANALYZE` needs a known version ≥ 8.0.18; an AI agent never gets
+  `ANALYZE` without `ExplainOptions::agent_may_analyze`.
+- **R-M5-39 (controller ruling, with the reviewer's guards).** The policy counts a plain
+  `EXPLAIN`'s inner statement as its own effects, so the plan of a write is denied under
+  `ReadOnlyPlusExplain`. For `INSERT`, `UPDATE`, `DELETE`, `MERGE` (MySQL `REPLACE`) only the
+  `WriteData` reason is lifted: the `EXPLAIN` is built when `WriteData` is the only reason
+  against it, both for the statement alone and for the composed `EXPLAIN`. Every other reason
+  (an unknown function, `EffectsUnknown`, dynamic SQL / `EXECUTE`, a sequence, an advisory lock,
+  external I/O, a schema change, session state, `PRAGMA`, CTAS / `SELECT INTO`, an unbounded
+  write) still denies. Only on PostgreSQL, MySQL ≥ 8.0, MariaDB ≥ 10.6 and SQLite, each with a
+  known version; never on PostgreSQL-wire servers, ClickHouse or other dialects. It is always
+  enveloped (above), with the lock timeouts, and refused inside an open user transaction. The
+  Docker leg (`docker_explain`, CI) checks rows, a sequence's `last_value` and a trigger log
+  unchanged, and the locks released.
+- **Readers (I1–I4).** The JSON reader is iterative (reading and dropping), bounded in depth
+  (512), values (8 per plan node) and size (50 MiB), and borrows plain strings and numbers; the
+  MySQL v1 walk is iterative over one bottom-up structural pass; details total at most twice the
+  output's size (`PlanWarning::DetailsTruncated`); timings are finite and ≥ 0; a `PlanTree` is
+  made only by the readers (private fields), so its ids are its own and it has no cycle.

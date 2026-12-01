@@ -6,6 +6,13 @@
 //! tables, wrappers (`ordering_operation`, `grouping_operation`, `duplicates_removal`, …) and
 //! subquery arrays. Every structural member becomes a node named by its key (a table: by its
 //! `access_type`), in document order; every other member is a detail, `cost_info` flattened.
+//!
+//! Fix round 1: which objects are structural is decided once, bottom up, in one pass over the
+//! document ([`Shapes`], I4); the walk is iterative (I3); an array element's scalar notes
+//! (`dependent`, `cacheable`) go to its first node only, and every detail is within the
+//! builder's budget (I1).
+
+use std::collections::HashMap;
 
 use sql_dialect::DialectId;
 
@@ -38,26 +45,26 @@ pub fn normalize_mysql(raw: &str, format: MySqlFormat) -> Result<PlanTree, PlanE
 
 fn json_plan(raw: &str) -> Result<PlanTree, PlanError> {
     let doc = json::parse(raw)?;
-    let mut b = Builder::new();
+    let mut b = Builder::new(raw.len());
     if let Some(block) = doc.get("query_block") {
-        v1(&mut b, None, "query_block", block)?;
-        let mut tree = PlanTree::new(b.nodes, raw, DialectId::MySql, PlanFormat::MySqlJson);
+        let (shapes, _) = Shapes::of(&doc);
+        v1(&mut b, &shapes, block)?;
         if let Some(c) = block
             .get("cost_info")
             .and_then(|c| c.get("query_cost"))
             .map(Json::render)
         {
-            tree.summary.push(("query_cost".into(), c.into()));
+            b.summary("query_cost", c);
         }
-        Ok(tree)
+        b.finish(raw, DialectId::MySql, PlanFormat::MySqlJson)
     } else if doc.get("operation").is_some() {
         v2(&mut b, &doc)?;
-        let mut tree = PlanTree::new(b.nodes, raw, DialectId::MySql, PlanFormat::MySqlJson);
+        if let Some(q) = doc.get("query").and_then(Json::as_str) {
+            b.summary("query", q.to_string());
+        }
+        let mut tree = b.finish(raw, DialectId::MySql, PlanFormat::MySqlJson)?;
         // Version 2's actual times are per loop, like the tree text's.
         tree.times_per_loop = true;
-        if let Some(q) = doc.get("query").and_then(Json::as_str) {
-            tree.summary.push(("query".into(), q.into()));
-        }
         Ok(tree)
     } else {
         Err(PlanError::NotAPlan)
@@ -77,31 +84,169 @@ const CONTAINERS: &[&str] = &[
     "materialized_from_subquery",
 ];
 
-/// A member that is a node: a known container, or an object holding one at any depth (MariaDB's
-/// `filesort` → `temporary_table` → `nested_loop`, `block-nl-join` → `table`). The JSON reader
-/// bounds the depth, so the recursion is bounded too.
-fn is_container(key: &str, v: &Json) -> bool {
-    let Some(members) = v.as_obj() else {
-        return false;
-    };
-    CONTAINERS.contains(&key)
-        || members
-            .iter()
-            .any(|(k, v)| is_container(k, v) || is_group(k, v))
+fn addr(v: &Json<'_>) -> usize {
+    std::ptr::from_ref(v) as usize
 }
 
-/// An array holding nodes: `nested_loop`, `query_specifications`, `attached_subqueries`, …
-fn is_group(_key: &str, v: &Json) -> bool {
-    v.as_arr().is_some_and(|items| {
-        items.iter().any(|i| {
-            i.as_obj()
-                .is_some_and(|m| m.iter().any(|(k, v)| is_container(k, v)))
+/// Whether each object of a document is structural: it holds a container or a group at any
+/// depth (MariaDB's `filesort` → `temporary_table` → `nested_loop`, `block-nl-join` → `table`).
+/// Decided once per object, children before parents.
+struct Shapes {
+    structural: HashMap<usize, bool>,
+}
+
+impl Shapes {
+    /// The shapes of `doc`'s objects, and how many values the pass visited (each once).
+    fn of(doc: &Json<'_>) -> (Shapes, usize) {
+        let mut s = Shapes {
+            structural: HashMap::new(),
+        };
+        let mut visits = 0usize;
+        let mut stack: Vec<(&Json<'_>, bool)> = vec![(doc, false)];
+        while let Some((v, done)) = stack.pop() {
+            match v {
+                Json::Obj(m) if !done => {
+                    visits += 1;
+                    stack.push((v, true));
+                    stack.extend(m.iter().map(|(_, c)| (c, false)));
+                }
+                Json::Arr(a) => {
+                    visits += 1;
+                    stack.extend(a.iter().map(|c| (c, false)));
+                }
+                Json::Obj(m) => {
+                    let structural = m.iter().any(|(k, c)| s.is_container(k, c) || s.is_group(c));
+                    s.structural.insert(addr(v), structural);
+                }
+                _ => visits += 1,
+            }
+        }
+        (s, visits)
+    }
+
+    fn structural(&self, v: &Json<'_>) -> bool {
+        self.structural.get(&addr(v)).copied().unwrap_or(false)
+    }
+
+    /// A member that is a node: a known container, or a structural object.
+    fn is_container(&self, key: &str, v: &Json<'_>) -> bool {
+        matches!(v, Json::Obj(_)) && (CONTAINERS.contains(&key) || self.structural(v))
+    }
+
+    /// An array holding nodes: `nested_loop`, `query_specifications`, `attached_subqueries`, …
+    fn is_group(&self, v: &Json<'_>) -> bool {
+        v.as_arr().is_some_and(|items| {
+            items
+                .iter()
+                .any(|i| matches!(i, Json::Obj(_)) && self.structural(i))
         })
-    })
+    }
 }
 
-/// Adds the version-1 node `key: v` under `parent`, then its structural members.
-fn v1(b: &mut Builder, parent: Option<NodeId>, key: &str, v: &Json) -> Result<NodeId, PlanError> {
+/// How many values the structural pass over `doc` visits (I4's test).
+#[cfg(test)]
+pub(crate) fn shape_visits(doc: &Json<'_>) -> usize {
+    Shapes::of(doc).1
+}
+
+/// A node still to add.
+enum Work<'d, 'a> {
+    /// The container `key: v` under `parent`, with the notes of its array element.
+    Container {
+        parent: Option<NodeId>,
+        key: &'d str,
+        v: &'d Json<'a>,
+        notes: Vec<(&'d str, &'d Json<'a>)>,
+    },
+    /// A node `key` under `parent` whose children are the array's elements.
+    Group {
+        parent: NodeId,
+        key: &'d str,
+        v: &'d Json<'a>,
+    },
+}
+
+/// Version 1, from the `query_block`, iteratively.
+fn v1(b: &mut Builder, shapes: &Shapes, block: &Json<'_>) -> Result<(), PlanError> {
+    let mut stack = vec![Work::Container {
+        parent: None,
+        key: "query_block",
+        v: block,
+        notes: Vec::new(),
+    }];
+    while let Some(work) = stack.pop() {
+        let mut next: Vec<Work<'_, '_>> = Vec::new();
+        match work {
+            Work::Container {
+                parent,
+                key,
+                v,
+                notes,
+            } => {
+                let n = v1_node(b, shapes, key, v, &notes)?;
+                let id = b.push(parent, n)?;
+                for (k, val) in v.as_obj().unwrap_or_default() {
+                    if shapes.is_container(k, val) {
+                        next.push(Work::Container {
+                            parent: Some(id),
+                            key: k,
+                            v: val,
+                            notes: Vec::new(),
+                        });
+                    } else if shapes.is_group(val) {
+                        next.push(Work::Group {
+                            parent: id,
+                            key: k,
+                            v: val,
+                        });
+                    }
+                }
+            }
+            Work::Group { parent, key, v } => {
+                let g = b.push(Some(parent), PlanNode::new(key))?;
+                for item in v.as_arr().unwrap_or_default() {
+                    let Some(members) = item.as_obj() else {
+                        continue;
+                    };
+                    let mut notes: Vec<(&str, &Json<'_>)> = members
+                        .iter()
+                        .filter(|(k, v)| !shapes.is_container(k, v) && !shapes.is_group(v))
+                        .map(|(k, v)| (&**k, v))
+                        .collect();
+                    for (k, val) in members {
+                        if shapes.is_container(k, val) {
+                            next.push(Work::Container {
+                                parent: Some(g),
+                                key: k,
+                                v: val,
+                                // The element's notes go with its first node only.
+                                notes: std::mem::take(&mut notes),
+                            });
+                        } else if shapes.is_group(val) {
+                            next.push(Work::Group {
+                                parent: g,
+                                key: k,
+                                v: val,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        // Reversed, so they are visited, and numbered, in document order.
+        stack.extend(next.into_iter().rev());
+    }
+    Ok(())
+}
+
+/// The version-1 node of container `key: v` (its details within the budget).
+fn v1_node(
+    b: &mut Builder,
+    shapes: &Shapes,
+    key: &str,
+    v: &Json<'_>,
+    notes: &[(&str, &Json<'_>)],
+) -> Result<PlanNode, PlanError> {
     let members = v.as_obj().ok_or(PlanError::NotAPlan)?;
     let text = |k: &str| v.get(k).and_then(Json::as_str);
     let cost = |k: &str| {
@@ -141,63 +286,43 @@ fn v1(b: &mut Builder, parent: Option<NodeId>, key: &str, v: &Json) -> Result<No
         }
     };
     for (k, val) in members {
-        if is_container(k, val) || is_group(k, val) {
+        if shapes.is_container(k, val) || shapes.is_group(val) {
             continue;
         }
-        match (k.as_str(), val) {
+        match (&**k, val) {
             ("table_name" | "access_type" | "key" | "rows", _) if key == "table" => {}
             ("table_name", _) => {}
             ("cost_info", Json::Obj(costs)) => {
                 for (ck, cv) in costs {
-                    n.extra.push((ck.as_str().into(), cv.render().into()));
+                    b.detail(&mut n, ck, cv.render());
                 }
             }
-            _ => n.extra.push((k.as_str().into(), val.render().into())),
+            _ => b.detail(&mut n, k, val.render()),
         }
     }
-    let id = b.push(parent, n)?;
-    for (k, val) in members {
-        if is_container(k, val) {
-            v1(b, Some(id), k, val)?;
-        } else if is_group(k, val) {
-            group(b, id, k, val)?;
-        }
+    for (k, val) in notes {
+        b.detail(&mut n, k, val.render());
     }
-    Ok(id)
-}
-
-/// A node `key` whose children are the array's elements. An element's scalar members
-/// (`dependent`, `cacheable`) describe its structural members, so they go with them.
-fn group(b: &mut Builder, parent: NodeId, key: &str, v: &Json) -> Result<(), PlanError> {
-    let g = b.push(Some(parent), PlanNode::new(key))?;
-    for item in v.as_arr().unwrap_or_default() {
-        let Some(members) = item.as_obj() else {
-            continue;
-        };
-        let notes: Vec<(&String, &Json)> = members
-            .iter()
-            .filter(|(k, v)| !is_container(k, v) && !is_group(k, v))
-            .map(|(k, v)| (k, v))
-            .collect();
-        for (k, val) in members {
-            if is_container(k, val) {
-                let id = v1(b, Some(g), k, val)?;
-                for (nk, nv) in &notes {
-                    b.nodes[id.index()]
-                        .extra
-                        .push((nk.as_str().into(), nv.render().into()));
-                }
-            } else if is_group(k, val) {
-                group(b, g, k, val)?;
-            }
-        }
-    }
-    Ok(())
+    Ok(n)
 }
 
 /// Version 2: `operation` nodes with `inputs`.
-fn v2(b: &mut Builder, root: &Json) -> Result<(), PlanError> {
-    let mut stack: Vec<(Option<NodeId>, &Json)> = vec![(None, root)];
+fn v2(b: &mut Builder, root: &Json<'_>) -> Result<(), PlanError> {
+    const READ: &[&str] = &[
+        "operation",
+        "table_name",
+        "schema_name",
+        "alias",
+        "index_name",
+        "estimated_rows",
+        "estimated_first_row_cost",
+        "estimated_total_cost",
+        "actual_loops",
+        "actual_first_row_ms",
+        "actual_last_row_ms",
+        "actual_rows",
+    ];
+    let mut stack: Vec<(Option<NodeId>, &Json<'_>)> = vec![(None, root)];
     while let Some((parent, v)) = stack.pop() {
         let members = v.as_obj().ok_or(PlanError::NotAPlan)?;
         let op = v
@@ -231,29 +356,15 @@ fn v2(b: &mut Builder, root: &Json) -> Result<(), PlanError> {
             }
             None => {}
         }
-        const READ: &[&str] = &[
-            "operation",
-            "table_name",
-            "schema_name",
-            "alias",
-            "index_name",
-            "estimated_rows",
-            "estimated_first_row_cost",
-            "estimated_total_cost",
-            "actual_loops",
-            "actual_first_row_ms",
-            "actual_last_row_ms",
-            "actual_rows",
-        ];
-        let mut kids: Vec<&Json> = Vec::new();
+        let mut kids: Vec<&Json<'_>> = Vec::new();
         for (k, val) in members {
             let nodes = val.as_arr().filter(|items| {
                 !items.is_empty() && items.iter().all(|i| i.get("operation").is_some())
             });
             match nodes {
                 Some(items) => kids.extend(items),
-                None if READ.contains(&k.as_str()) => {}
-                None => n.extra.push((k.as_str().into(), val.render().into())),
+                None if READ.contains(&&**k) => {}
+                None => b.detail(&mut n, k, val.render()),
             }
         }
         let id = b.push(parent, n)?;
@@ -268,7 +379,7 @@ fn v2(b: &mut Builder, root: &Json) -> Result<(), PlanError> {
 // The tree text
 
 fn tree_plan(raw: &str) -> Result<PlanTree, PlanError> {
-    let mut b = Builder::new();
+    let mut b = Builder::new(raw.len());
     // (indentation, node) of the open ancestors.
     let mut open: Vec<(usize, NodeId)> = Vec::new();
     let mut unread = 0usize;
@@ -284,8 +395,7 @@ fn tree_plan(raw: &str) -> Result<PlanTree, PlanError> {
                 return Err(PlanError::NotAPlan);
             };
             unread += 1;
-            let node = &mut b.nodes[last.index()];
-            node.extra.push(("detail".into(), body.trim().into()));
+            b.detail_at(last, "detail", body.trim().to_string());
             continue;
         };
         while open.last().is_some_and(|(i, _)| *i >= indent) {
@@ -301,14 +411,10 @@ fn tree_plan(raw: &str) -> Result<PlanTree, PlanError> {
         let id = b.push(parent, tree_node(text.trim()))?;
         open.push((indent, id));
     }
-    if b.nodes.is_empty() {
-        return Err(PlanError::NotAPlan);
-    }
-    let mut tree = PlanTree::new(b.nodes, raw, DialectId::MySql, PlanFormat::MySqlTree);
     if unread > 0 {
-        tree.warnings.push(PlanWarning::UnreadLines(unread));
+        b.warn(PlanWarning::UnreadLines(unread));
     }
-    Ok(tree)
+    b.finish(raw, DialectId::MySql, PlanFormat::MySqlTree)
 }
 
 /// One `->` line: `<label>  (cost=… rows=…) (actual time=a..b rows=… loops=…)`.

@@ -41,11 +41,12 @@ pub fn normalize_pg_json(raw: &str) -> Result<PlanTree, PlanError> {
         _ => return Err(PlanError::NotAPlan),
     };
     let plan = first.get("Plan").ok_or(PlanError::NotAPlan)?;
-    let mut b = Builder::new();
+    let mut b = Builder::new(raw.len());
     // Iterative: a plan's depth is the server's, not ours to recurse on.
-    let mut stack: Vec<(Option<NodeId>, &Json)> = vec![(None, plan)];
+    let mut stack: Vec<(Option<NodeId>, &Json<'_>)> = vec![(None, plan)];
     while let Some((parent, obj)) = stack.pop() {
-        let id = b.push(parent, node(obj)?)?;
+        let n = node(&mut b, obj)?;
+        let id = b.push(parent, n)?;
         if let Some(kids) = obj.get("Plans") {
             let kids = kids.as_arr().ok_or(PlanError::NotAPlan)?;
             // Pushed in reverse so they are visited, and numbered, in order.
@@ -54,20 +55,19 @@ pub fn normalize_pg_json(raw: &str) -> Result<PlanTree, PlanError> {
             }
         }
     }
-    let mut tree = PlanTree::new(b.nodes, raw, DialectId::Postgres, PlanFormat::PgJson);
     let members = first.as_obj().ok_or(PlanError::NotAPlan)?;
     for (k, v) in members {
         if k != "Plan" {
-            tree.summary.push((k.as_str().into(), v.render().into()));
+            b.summary(k, v.render());
         }
     }
     if more > 0 {
-        tree.warnings.push(PlanWarning::ExtraPlans(more));
+        b.warn(PlanWarning::ExtraPlans(more));
     }
-    Ok(tree)
+    b.finish(raw, DialectId::Postgres, PlanFormat::PgJson)
 }
 
-fn node(obj: &Json) -> Result<PlanNode, PlanError> {
+fn node(b: &mut Builder, obj: &Json<'_>) -> Result<PlanNode, PlanError> {
     let members = obj.as_obj().ok_or(PlanError::NotAPlan)?;
     let op = obj
         .get("Node Type")
@@ -102,8 +102,8 @@ fn node(obj: &Json) -> Result<PlanNode, PlanError> {
         }
     }
     for (k, v) in members {
-        if !READ.contains(&k.as_str()) {
-            n.extra.push((k.as_str().into(), v.render().into()));
+        if !READ.contains(&&**k) {
+            b.detail(&mut n, k, v.render());
         }
     }
     Ok(n)

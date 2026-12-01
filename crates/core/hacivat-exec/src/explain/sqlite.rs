@@ -12,7 +12,8 @@ use std::fmt::Write as _;
 use sql_dialect::DialectId;
 
 use super::model::{
-    Builder, NodeId, ObjectName, PlanError, PlanFormat, PlanNode, PlanTree, PlanWarning,
+    Builder, MAX_PLAN_BYTES, MAX_PLAN_NODES, NodeId, ObjectName, PlanError, PlanFormat, PlanNode,
+    PlanTree, PlanWarning,
 };
 
 /// One `EXPLAIN QUERY PLAN` row.
@@ -38,11 +39,19 @@ pub const EQP_ROOT: &str = "QUERY PLAN";
 
 /// The rows as the Raw view shows them: `id|parent|detail`, one per line.
 pub fn eqp_raw_text(rows: &[EqpRow]) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(eqp_raw_len(rows));
     for r in rows {
         let _ = writeln!(out, "{}|{}|{}", r.id, r.parent, r.detail);
     }
     out
+}
+
+/// The length of [`eqp_raw_text`] at most (two 20-digit ids, two bars, a newline), without
+/// building it.
+pub(crate) fn eqp_raw_len(rows: &[EqpRow]) -> usize {
+    rows.iter().fold(0usize, |n, r| {
+        n.saturating_add(r.detail.len()).saturating_add(43)
+    })
 }
 
 /// Reads SQLite's `EXPLAIN QUERY PLAN` rows.
@@ -50,8 +59,15 @@ pub fn normalize_sqlite_eqp(rows: &[EqpRow]) -> Result<PlanTree, PlanError> {
     if rows.is_empty() {
         return Err(PlanError::Empty);
     }
+    // Sizes first, before anything is allocated (fix round 1).
+    if rows.len() > MAX_PLAN_NODES {
+        return Err(PlanError::TooManyNodes);
+    }
+    let bound = eqp_raw_len(rows);
+    if bound > MAX_PLAN_BYTES {
+        return Err(PlanError::TooLarge { bytes: bound });
+    }
     let raw = eqp_raw_text(rows);
-    super::model::check_size(&raw)?;
     // Children per parent id, rows in order; an unknown parent is the top level.
     let mut seen: HashMap<i64, usize> = HashMap::new();
     let mut kids: Vec<Vec<usize>> = vec![Vec::new(); rows.len()];
@@ -70,7 +86,7 @@ pub fn normalize_sqlite_eqp(rows: &[EqpRow]) -> Result<PlanTree, PlanError> {
         // The first row with an id owns it.
         seen.entry(r.id).or_insert(i);
     }
-    let mut b = Builder::new();
+    let mut b = Builder::new(raw.len());
     let (root, firsts): (Option<NodeId>, Vec<usize>) = match top.as_slice() {
         [one] => (None, vec![*one]),
         many => (Some(b.push(None, PlanNode::new(EQP_ROOT))?), many.to_vec()),
@@ -78,21 +94,21 @@ pub fn normalize_sqlite_eqp(rows: &[EqpRow]) -> Result<PlanTree, PlanError> {
     let mut stack: Vec<(Option<NodeId>, usize)> =
         firsts.into_iter().rev().map(|i| (root, i)).collect();
     while let Some((parent, i)) = stack.pop() {
-        let id = b.push(parent, node(&rows[i].detail))?;
+        let n = node(&mut b, &rows[i].detail);
+        let id = b.push(parent, n)?;
         for k in kids[i].iter().rev() {
             stack.push((Some(id), *k));
         }
     }
-    let mut tree = PlanTree::new(b.nodes, &raw, DialectId::Sqlite, PlanFormat::SqliteEqp);
     if orphans > 0 {
-        tree.warnings.push(PlanWarning::OrphanRows(orphans));
+        b.warn(PlanWarning::OrphanRows(orphans));
     }
-    Ok(tree)
+    b.finish(&raw, DialectId::Sqlite, PlanFormat::SqliteEqp)
 }
 
 /// A row's node: `SCAN t`, `SEARCH t USING [COVERING] INDEX i (…)` and the older `SCAN TABLE t`
 /// name a table and an index; any other detail is the operation as written.
-fn node(detail: &str) -> PlanNode {
+fn node(b: &mut Builder, detail: &str) -> PlanNode {
     let words: Vec<&str> = detail.split_whitespace().collect();
     let mut n = PlanNode::new(detail);
     let Some(op @ ("SCAN" | "SEARCH")) = words.first().copied() else {
@@ -123,7 +139,7 @@ fn node(detail: &str) -> PlanNode {
         n.index = Some((*index).into());
     }
     if !rest.is_empty() {
-        n.extra.push(("detail".into(), detail.into()));
+        b.detail(&mut n, "detail", detail.to_string());
     }
     n
 }

@@ -664,8 +664,62 @@ fn mysql() -> ClassifyCtx {
     ctx(DialectId::MySql, Some(ServerVersion::new(8, 4, 0)))
 }
 
+fn human() -> ExplainOptions {
+    ExplainOptions::new(Actor::Human, OpenTx::None)
+}
+
 fn cmd(sql: &str, mode: ExplainMode, c: &ClassifyCtx) -> Result<ExplainCommand, ExplainRefusal> {
-    explain_command(sql, mode, c, Actor::Human)
+    explain_command(sql, mode, c, &human())
+}
+
+/// The one `Explain` step's text.
+fn explain_text(c: &ExplainCommand) -> &str {
+    let explains: Vec<&ExplainStep> = c
+        .steps()
+        .iter()
+        .filter(|s| s.role() == StepRole::Explain)
+        .collect();
+    assert_eq!(explains.len(), 1, "{c:?}");
+    explains[0].text()
+}
+
+fn roles(c: &ExplainCommand) -> Vec<StepRole> {
+    c.steps().iter().map(ExplainStep::role).collect()
+}
+
+/// The envelope per dialect (C1): read-only, limited, rolled back, the `EXPLAIN` inside.
+fn assert_enveloped(c: &ExplainCommand) {
+    use StepRole::*;
+    let texts: Vec<&str> = c.steps().iter().map(ExplainStep::text).collect();
+    match c.dialect() {
+        DialectId::Postgres => {
+            assert_eq!(roles(c), [Open, Limit, Limit, Explain, Close], "{c:?}");
+            assert_eq!(texts[0], "BEGIN READ ONLY");
+            assert!(texts[1].starts_with("SET LOCAL statement_timeout = '"));
+            assert!(texts[2].starts_with("SET LOCAL lock_timeout = '"));
+            assert_eq!(texts[4], "ROLLBACK");
+        }
+        DialectId::MySql | DialectId::MariaDb => {
+            assert_eq!(
+                roles(c),
+                [Save, Limit, Open, Explain, Close, Restore],
+                "{c:?}"
+            );
+            assert!(texts[1].starts_with("SET SESSION lock_wait_timeout = "));
+            assert_eq!(texts[2], "START TRANSACTION READ ONLY");
+            assert_eq!(texts[4], "ROLLBACK");
+            assert_eq!(
+                texts[5],
+                "SET SESSION lock_wait_timeout = @hv_explain_lock_wait_timeout"
+            );
+        }
+        DialectId::Sqlite => {
+            assert_eq!(roles(c), [Open, Explain, Close], "{c:?}");
+            assert_eq!((texts[0], texts[2]), ("BEGIN", "ROLLBACK"));
+        }
+        other => panic!("no envelope expected on {other:?}"),
+    }
+    assert!(c.enveloped());
 }
 
 #[test]
@@ -723,7 +777,8 @@ fn the_command_per_dialect_is_the_matrix_s_and_its_text_is_prefix_plus_the_state
     ];
     for (c, mode, prefix, format) in cases {
         let got = cmd(sql, mode, &c).unwrap_or_else(|e| panic!("{prefix}: {e:?}"));
-        assert_eq!(got.text(), format!("{prefix} {sql}"));
+        assert_eq!(explain_text(&got), format!("{prefix} {sql}\n"));
+        assert_enveloped(&got);
         assert_eq!(got.format(), format);
         assert_eq!(got.mode(), mode);
         assert_eq!(got.dialect(), c.dialect.id);
@@ -747,6 +802,16 @@ fn a_dialect_without_the_mode_is_refused() {
             ctx(DialectId::MySql, Some(ServerVersion::new(5, 7, 44))),
             ExplainMode::Analyze,
         ),
+        // Fix round 1: an unknown MySQL version gets no ANALYZE (fail closed).
+        (ctx(DialectId::MySql, None), ExplainMode::Analyze),
+        (
+            ctx(
+                DialectId::PgWire(sql_dialect::PgWireFlavor::Cockroach),
+                None,
+            ),
+            ExplainMode::Analyze,
+        ),
+        (ctx(DialectId::ClickHouse, None), ExplainMode::Analyze),
     ] {
         assert_eq!(
             cmd(sql, mode, &c),
@@ -834,26 +899,192 @@ fn analyze_of_anything_but_a_read_is_never_built() {
     assert!(cmd("SELECT * FROM t", ExplainMode::Analyze, &mysql()).is_ok());
 }
 
-/// The policy counts a plain `EXPLAIN`'s inner statement as its own effects
-/// (`sql-safety/data/profiles.toml` `[read]`), so under `ReadOnlyPlusExplain` even the plan of
-/// a write is refused: the feature never loosens the policy it routes through.
+fn sqlite_known() -> ClassifyCtx {
+    ctx(DialectId::Sqlite, Some(ServerVersion::new(3, 45, 0)))
+}
+
+fn maria(minor: u16) -> ClassifyCtx {
+    ctx(DialectId::MariaDb, Some(ServerVersion::new(10, minor, 0)))
+}
+
+/// R-M5-39: the plain `EXPLAIN` of a bounded DML statement is built when `WriteData` is the
+/// only reason against it, on the named dialects with a known version, always in the envelope.
 #[test]
-fn a_plain_explain_of_a_write_follows_the_policy_and_is_refused() {
+fn a_plain_explain_of_dml_is_built_only_when_write_data_is_the_only_reason() {
     for (c, sql) in [
         (pg(), "DELETE FROM t WHERE id = 1"),
         (pg(), "INSERT INTO t VALUES (1)"),
+        (pg(), "UPDATE t SET a = 1 WHERE id = 1"),
         (mysql(), "UPDATE t SET a = 1 WHERE id = 1"),
-        (ctx(DialectId::Sqlite, None), "DELETE FROM t WHERE id = 1"),
+        (mysql(), "REPLACE INTO t VALUES (1)"),
+        (mysql(), "INSERT INTO t VALUES (1)"),
+        (maria(6), "DELETE FROM t WHERE id = 1"),
+        (sqlite_known(), "DELETE FROM t WHERE id = 1"),
     ] {
+        let got = cmd(sql, ExplainMode::Plan, &c)
+            .unwrap_or_else(|e| panic!("{:?} `{sql}`: {e:?}", c.dialect.id));
+        assert_enveloped(&got);
+        assert!(explain_text(&got).ends_with(&format!("{sql}\n")));
+        assert_eq!(got.mode(), ExplainMode::Plan);
+    }
+}
+
+#[test]
+fn a_plain_explain_of_dml_with_any_other_reason_or_outside_the_named_versions_is_refused() {
+    let other_reasons = [
+        (pg(), "UPDATE t SET a = f_write() WHERE id = 1"),
+        (pg(), "INSERT INTO t VALUES (nextval('s'))"),
+        (pg(), "DELETE FROM t"),
+        (pg(), "UPDATE t SET a = 1"),
+        (pg(), "DELETE FROM t WHERE 1 = 1"),
+        (
+            pg(),
+            "WITH d AS (DELETE FROM t RETURNING *) INSERT INTO u SELECT * FROM d",
+        ),
+        (pg(), "INSERT INTO t SELECT pg_advisory_lock(1)"),
+        (pg(), "DELETE FROM t WHERE id = (SELECT f_write())"),
+        (pg(), "CREATE TABLE x AS SELECT 1"),
+        (pg(), "SELECT 1 INTO x"),
+        (pg(), "EXECUTE p"),
+        (pg(), "COPY t FROM '/tmp/x'"),
+        (pg(), "TRUNCATE t"),
+        (pg(), "SELECT * FROM t FOR UPDATE"),
+        (pg(), "SELECT nextval('s')"),
+        (mysql(), "DELETE FROM t"),
+        (mysql(), "UPDATE t SET a = f_write() WHERE id = 1"),
+        (mysql(), "INSERT INTO t SELECT GET_LOCK('x', 1)"),
+        (mysql(), "LOAD DATA INFILE '/tmp/x' INTO TABLE t"),
+        (mysql(), "SELECT 1 INTO OUTFILE '/tmp/x'"),
+        (sqlite_known(), "PRAGMA foreign_keys = OFF"),
+        (sqlite_known(), "ATTACH 'x.db' AS x"),
+        (sqlite_known(), "DELETE FROM t"),
+    ];
+    for (c, sql) in other_reasons {
         let got = cmd(sql, ExplainMode::Plan, &c);
         assert!(
-            matches!(&got, Err(ExplainRefusal::Denied(r)) if !r.is_empty()),
+            matches!(&got, Err(ExplainRefusal::Denied(r)) if !r.is_empty())
+                // Not explainable at all (`COPY`): the composed command is no EXPLAIN.
+                || matches!(got, Err(ExplainRefusal::NotTheExplainBuilt)),
             "{:?} `{sql}`: {got:?}",
             c.dialect.id
         );
     }
-    // The plan of a read is built.
-    assert!(cmd("SELECT * FROM t WHERE id = 1", ExplainMode::Plan, &pg()).is_ok());
+    // Only the named dialects, at the named versions, with a known version.
+    for c in [
+        ctx(DialectId::Postgres, None),
+        ctx(DialectId::MySql, None),
+        ctx(DialectId::MySql, Some(ServerVersion::new(5, 7, 44))),
+        maria(5),
+        ctx(DialectId::MariaDb, None),
+        ctx(DialectId::Sqlite, None),
+        ctx(
+            DialectId::PgWire(sql_dialect::PgWireFlavor::Cockroach),
+            None,
+        ),
+        ctx(
+            DialectId::PgWire(sql_dialect::PgWireFlavor::Cockroach),
+            Some(ServerVersion::new(24, 1, 0)),
+        ),
+        ctx(DialectId::ClickHouse, Some(ServerVersion::new(24, 1, 0))),
+    ] {
+        let got = cmd("DELETE FROM t WHERE id = 1", ExplainMode::Plan, &c);
+        assert!(
+            matches!(&got, Err(ExplainRefusal::Denied(r)) if !r.is_empty()),
+            "{:?}: {got:?}",
+            c.dialect
+        );
+    }
+}
+
+/// C1, R-M5-39: what needs the envelope is refused inside an open user transaction; the plan
+/// of a read there is the bare `EXPLAIN`.
+#[test]
+fn inside_an_open_transaction_only_the_plan_of_a_read_is_built_and_it_is_bare() {
+    let open = ExplainOptions::new(Actor::Human, OpenTx::Open);
+    for (c, sql, mode) in [
+        (pg(), "SELECT 1", ExplainMode::Analyze),
+        (mysql(), "SELECT 1", ExplainMode::Analyze),
+        (pg(), "DELETE FROM t WHERE id = 1", ExplainMode::Plan),
+        (
+            mysql(),
+            "UPDATE t SET a = 1 WHERE id = 1",
+            ExplainMode::Plan,
+        ),
+        (
+            sqlite_known(),
+            "DELETE FROM t WHERE id = 1",
+            ExplainMode::Plan,
+        ),
+    ] {
+        assert_eq!(
+            explain_command(sql, mode, &c, &open),
+            Err(ExplainRefusal::InOpenTransaction),
+            "{:?} {mode:?} `{sql}`",
+            c.dialect.id
+        );
+    }
+    for c in [pg(), mysql(), sqlite_known()] {
+        let got = explain_command("SELECT 1", ExplainMode::Plan, &c, &open).unwrap();
+        assert_eq!(roles(&got), [StepRole::Explain]);
+        assert!(!got.enveloped());
+    }
+    // A write is refused for what it is, open transaction or not.
+    assert_eq!(
+        explain_command(
+            "DELETE FROM t WHERE id = 1",
+            ExplainMode::Analyze,
+            &pg(),
+            &open
+        ),
+        Err(ExplainRefusal::AnalyzeNotRead(GateClass::Dml))
+    );
+}
+
+/// C1: every `ANALYZE` that is built, for any input, carries the envelope; the limits are the
+/// options'.
+#[test]
+fn every_analyze_built_carries_the_rolled_back_read_only_envelope() {
+    let inputs = [
+        "SELECT 1",
+        "SELECT 1 +++ 2",
+        "SELECT 1 OPERATOR(public.+) 2",
+        "SELECT a @@@ b FROM t",
+        "SELECT '1'::mytype",
+        "SELECT * FROM v_calls_f_write",
+        "TABLE v_calls_f_write",
+        "SELECT myagg(a) FROM t",
+        "SELECT * FROM t JOIN u USING (id) ORDER BY 1",
+        "SELECT 1 /* /* */ ; DELETE FROM t; -- */",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "VALUES (1), (2)",
+    ];
+    let agent = ExplainOptions {
+        agent_may_analyze: true,
+        ..ExplainOptions::new(Actor::AiAgent, OpenTx::None)
+    };
+    let mut built = 0;
+    for c in [pg(), mysql()] {
+        for sql in inputs {
+            for opts in [human(), agent] {
+                if let Ok(got) = explain_command(sql, ExplainMode::Analyze, &c, &opts) {
+                    assert_enveloped(&got);
+                    built += 1;
+                }
+            }
+        }
+    }
+    assert!(built >= 4, "the plain reads are built: {built}");
+    let opts = ExplainOptions {
+        statement_timeout_ms: 1_234,
+        lock_timeout_ms: 2_500,
+        ..human()
+    };
+    let got = explain_command("SELECT 1", ExplainMode::Analyze, &pg(), &opts).unwrap();
+    let texts: Vec<&str> = got.steps().iter().map(ExplainStep::text).collect();
+    assert_eq!(texts[1], "SET LOCAL statement_timeout = '1234ms'");
+    assert_eq!(texts[2], "SET LOCAL lock_timeout = '2500ms'");
+    let got = explain_command("SELECT 1", ExplainMode::Analyze, &mysql(), &opts).unwrap();
+    assert_eq!(got.steps()[1].text(), "SET SESSION lock_wait_timeout = 3");
 }
 
 #[test]
@@ -925,12 +1156,36 @@ fn explain_of_an_explain_is_refused() {
 #[test]
 fn an_ai_agent_is_held_to_its_own_rules() {
     // An executable comment is never allowed an AI agent (`alg/13` SAFE-04 step 5).
+    let agent = ExplainOptions::new(Actor::AiAgent, OpenTx::None);
     let sql = "SELECT /*!50000 1 */ FROM t";
     assert!(matches!(
-        explain_command(sql, ExplainMode::Plan, &mysql(), Actor::AiAgent),
+        explain_command(sql, ExplainMode::Plan, &mysql(), &agent),
         Err(ExplainRefusal::Denied(_))
     ));
-    assert!(explain_command("SELECT 1", ExplainMode::Plan, &mysql(), Actor::AiAgent).is_ok());
+    assert!(explain_command("SELECT 1", ExplainMode::Plan, &mysql(), &agent).is_ok());
+    // Fix round 1: no ANALYZE for an agent without the explicit permission.
+    for c in [pg(), mysql()] {
+        assert_eq!(
+            explain_command("SELECT 1", ExplainMode::Analyze, &c, &agent),
+            Err(ExplainRefusal::AgentAnalyzeNotPermitted)
+        );
+    }
+    let permitted = ExplainOptions {
+        agent_may_analyze: true,
+        ..agent
+    };
+    let got = explain_command("SELECT 1", ExplainMode::Analyze, &pg(), &permitted).unwrap();
+    assert_enveloped(&got);
+    // The permission does not reach writes.
+    assert!(matches!(
+        explain_command(
+            "DELETE FROM t WHERE id = 1",
+            ExplainMode::Analyze,
+            &pg(),
+            &permitted
+        ),
+        Err(ExplainRefusal::AnalyzeNotRead(_))
+    ));
 }
 
 /// SQLite end to end, in process: the command as built runs on a real engine and its rows
@@ -944,29 +1199,21 @@ fn sqlite_explain_query_plan_runs_and_normalizes() {
          CREATE INDEX u_a ON u (a);",
     )
     .unwrap();
-    let c = ctx(DialectId::Sqlite, None);
+    let c = sqlite_known();
     let sql = "SELECT t.b, u.c FROM t JOIN u ON u.a = t.a ORDER BY t.b";
     let command = cmd(sql, ExplainMode::Plan, &c).unwrap();
-    let mut stmt = db.prepare(command.text()).unwrap();
-    let columns: Vec<String> = stmt.column_names().map(String::from).collect();
-    let n = columns.len();
-    let rows: Vec<Vec<Option<String>>> = stmt
-        .query_map([], |r| {
-            (0..n)
-                .map(|i| {
-                    let v: rusqlite::types::Value = r.get(i)?;
-                    Ok(match v {
-                        rusqlite::types::Value::Null => None,
-                        rusqlite::types::Value::Integer(i) => Some(i.to_string()),
-                        rusqlite::types::Value::Text(s) => Some(s),
-                        other => Some(format!("{other:?}")),
-                    })
-                })
-                .collect()
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
+    assert_enveloped(&command);
+    // The steps in order, as one unit; the plan is the `Explain` step's answer.
+    let mut answer = None;
+    for s in command.steps() {
+        if s.role() == StepRole::Explain {
+            answer = Some(sqlite_rows(&db, s.text()));
+        } else {
+            db.execute_batch(s.text()).unwrap();
+        }
+    }
+    assert!(db.is_autocommit(), "the envelope is closed");
+    let (columns, rows) = answer.expect("the explain ran");
     let plan = command.plan(&columns, &rows);
     let t = plan.tree().unwrap_or_else(|| panic!("{plan:?}"));
     assert_eq!(t.format, PlanFormat::SqliteEqp);
@@ -991,4 +1238,280 @@ fn sqlite_explain_query_plan_runs_and_normalizes() {
         .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
         .unwrap();
     assert_eq!(count, 0);
+
+    // R-M5-39 in process: the plan of a DELETE, in its envelope, deletes nothing.
+    db.execute_batch("INSERT INTO t VALUES (1, 1, 'x'), (2, 2, 'y')")
+        .unwrap();
+    let command = cmd("DELETE FROM t WHERE id = 1", ExplainMode::Plan, &c).unwrap();
+    assert_enveloped(&command);
+    for s in command.steps() {
+        if s.role() == StepRole::Explain {
+            let (columns, rows) = sqlite_rows(&db, s.text());
+            assert!(command.plan(&columns, &rows).tree().is_some());
+        } else {
+            db.execute_batch(s.text()).unwrap();
+        }
+    }
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+    assert!(db.is_autocommit());
+}
+
+/// The rows of `sql` as text.
+fn sqlite_rows(db: &rusqlite::Connection, sql: &str) -> (Vec<String>, Vec<Vec<Option<String>>>) {
+    let mut stmt = db.prepare(sql).unwrap();
+    let columns: Vec<String> = stmt.column_names().map(String::from).collect();
+    let n = columns.len();
+    let rows: Vec<Vec<Option<String>>> = stmt
+        .query_map([], |r| {
+            (0..n)
+                .map(|i| {
+                    let v: rusqlite::types::Value = r.get(i)?;
+                    Ok(match v {
+                        rusqlite::types::Value::Null => None,
+                        rusqlite::types::Value::Integer(i) => Some(i.to_string()),
+                        rusqlite::types::Value::Text(s) => Some(s),
+                        other => Some(format!("{other:?}")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    (columns, rows)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 1: the readers' bounds
+
+/// I1: an element's notes go to its first node only, and details stay within twice the
+/// output's size (the reviewer's amplification input).
+#[test]
+fn mysql_element_notes_are_attached_once_and_details_stay_within_budget() {
+    let note = "x".repeat(64 * 1024);
+    let mut item = format!(r#"{{"note": "{note}""#);
+    for i in 0..2_000 {
+        item.push_str(&format!(r#", "c{i}": {{"table": {{}}}}"#));
+    }
+    item.push('}');
+    let raw = format!(r#"{{"query_block": {{"nested_loop": [{item}]}}}}"#);
+    let t = normalize_mysql(&raw, MySqlFormat::Json).unwrap();
+    let detail_bytes: usize = t
+        .nodes
+        .iter()
+        .flat_map(|n| n.extra.iter())
+        .map(|(k, v)| k.len() + v.len())
+        .sum();
+    assert!(
+        detail_bytes <= 2 * raw.len(),
+        "{detail_bytes} > 2 × {}",
+        raw.len()
+    );
+    let noted = t.nodes.iter().filter(|n| n.extra("note").is_some()).count();
+    assert_eq!(noted, 1, "the note is attached once");
+    // query_block, nested_loop, and per element member its wrapper and its table.
+    assert_eq!(t.len(), 2 + 2 * 2_000);
+}
+
+#[test]
+fn details_beyond_the_budget_are_left_out_and_flagged() {
+    // A tree whose details (100 copies of one long line) outgrow twice the output.
+    let long = "y".repeat(1_000);
+    let mut b = super::model::Builder::new(10_000);
+    let mut n = PlanNode::new("Result");
+    for _ in 0..100 {
+        b.detail(&mut n, "k", long.clone());
+    }
+    b.push(None, n).unwrap();
+    let t = b
+        .finish("raw", DialectId::Postgres, PlanFormat::PgJson)
+        .unwrap();
+    assert_eq!(
+        t.node(t.root).extra.len(),
+        19,
+        "19 × 1,001 bytes fit in 20,000"
+    );
+    assert_eq!(t.warnings, [PlanWarning::DetailsTruncated]);
+}
+
+fn mysql_wrapped(depth: usize) -> String {
+    let mut doc = String::from(r#"{"table": {"table_name": "t"}}"#);
+    for _ in 0..depth {
+        doc = format!(r#"{{"w": {doc}}}"#);
+    }
+    format!(r#"{{"query_block": {doc}}}"#)
+}
+
+/// I3: the MySQL walk is iterative: 510 levels of JSON on a 256 KiB thread.
+#[test]
+fn mysql_v1_at_depth_510_fits_a_256_kib_thread() {
+    let raw = mysql_wrapped(508);
+    let h = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || normalize_mysql(&raw, MySqlFormat::Json).map(|t| t.len()))
+        .unwrap();
+    // query_block, 508 wrappers, the table.
+    assert_eq!(h.join().expect("no overflow"), Ok(510));
+    let pg = format!(
+        "[{{\"Plan\": {}{}}}]",
+        "{\"Node Type\": \"M\", \"Plans\": [".repeat(254),
+        "{\"Node Type\": \"L\"}".to_string() + &"]}".repeat(254)
+    );
+    let h = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || normalize_pg_json(&pg).map(|t| t.len()))
+        .unwrap();
+    assert_eq!(h.join().expect("no overflow"), Ok(255));
+}
+
+/// I4: which objects are structural is decided in one pass that visits each value once.
+#[test]
+fn the_structural_pass_visits_each_value_once() {
+    let zeros = vec!["0"; 2_000].join(",");
+    let mut doc = String::from(r#"{"table": {"table_name": "t"}}"#);
+    for i in 0..400 {
+        doc = format!(r#"{{"bulk": [{zeros}], "w{i}": {doc}}}"#);
+    }
+    let raw = format!(r#"{{"query_block": {doc}}}"#);
+    let (json, values) = super::json::parse_counted(&raw).unwrap();
+    let visits = super::mysql::shape_visits(&json);
+    assert_eq!(visits, values);
+    let t = normalize_mysql(&raw, MySqlFormat::Json).unwrap();
+    assert_eq!(t.len(), 402, "query_block, 400 wrappers, the table");
+}
+
+/// Minor: timing math is finite and ≥ 0 whatever the numbers.
+#[test]
+fn timings_are_finite_and_never_negative() {
+    let raw = r#"[{"Plan": {"Node Type": "Nested Loop", "Actual Loops": 1, "Actual Total Time": 1.0,
+        "Plans": [
+          {"Node Type": "A", "Actual Loops": 1e300, "Actual Total Time": 1e300},
+          {"Node Type": "B", "Actual Loops": 1, "Actual Total Time": -5.0},
+          {"Node Type": "C", "Actual Loops": 18446744073709551615, "Actual Total Time": 1e15}
+        ]}}]"#;
+    let t = normalize_pg_json(raw).unwrap();
+    for x in t.timings().unwrap() {
+        assert!(x.total_ms.is_finite() && x.total_ms >= 0.0, "{x:?}");
+        assert!(x.self_ms.is_finite() && x.self_ms >= 0.0, "{x:?}");
+        assert!(x.total_ms <= MAX_NODE_MS);
+    }
+    assert!(t.timings().unwrap()[0].inconsistent);
+}
+
+/// Minor: sizes are checked before the text is built.
+#[test]
+fn oversized_row_output_is_refused_before_it_is_joined() {
+    let rows: Vec<Vec<Option<String>>> = (0..=MAX_PLAN_NODES)
+        .map(|i| vec![Some(i.to_string()), Some("0".into()), Some("SCAN t".into())])
+        .collect();
+    let cols: Vec<String> = ["id", "parent", "detail"].map(String::from).into();
+    let plan = normalize_rows(PlanFormat::SqliteEqp, DialectId::Sqlite, &cols, &rows);
+    assert!(matches!(
+        plan,
+        Plan::Raw(RawPlan {
+            why: RawWhy::Failed(PlanError::TooManyNodes),
+            ..
+        })
+    ));
+    let big = "z".repeat(MAX_PLAN_BYTES / 2 + 1);
+    let rows = vec![vec![Some(big.clone())], vec![Some(big)]];
+    let plan = normalize_rows(PlanFormat::PgJson, DialectId::Postgres, &cols, &rows);
+    match plan {
+        Plan::Raw(RawPlan {
+            text,
+            why: RawWhy::Failed(PlanError::TooLarge { bytes }),
+            ..
+        }) => {
+            assert!(bytes > MAX_PLAN_BYTES);
+            assert_eq!(text.len(), MAX_PLAN_BYTES, "cut at the limit");
+        }
+        other => panic!("{:?}", other.tree().map(PlanTree::len)),
+    }
+}
+
+/// The external API: a tree's ids are its own, and `get` answers `None` for others.
+#[test]
+fn a_tree_answers_only_its_own_ids() {
+    let t = normalize_pg_json(PG_PLAN_ONLY).unwrap();
+    assert_eq!(t.nodes().len(), 2);
+    assert_eq!(t.root(), NodeId(0));
+    assert!(t.get(NodeId(1)).is_some());
+    assert!(t.get(NodeId(2)).is_none());
+    for (id, _) in t.depth_first() {
+        assert!(t.get(id).is_some());
+    }
+    let n = t.node(NodeId(1));
+    assert_eq!(n.op(), "Seq Scan");
+    assert_eq!(n.relation().map(|r| &*r.name), Some("t"));
+    assert_eq!(n.est_rows(), Some(1200.0));
+    assert!(n.children().is_empty());
+    assert!(!n.extras().is_empty());
+}
+
+/// A statement that ends in a line comment cannot reach past its step: the `EXPLAIN` step ends
+/// with a newline, which was classified with it.
+#[test]
+fn the_explain_step_ends_any_line_comment() {
+    for (c, sql) in [
+        (pg(), "SELECT 1 -- note"),
+        (pg(), "SELECT 1 -- x\u{2028}tail"),
+        (mysql(), "SELECT 1 # note"),
+        (mysql(), "SELECT 1 -- note"),
+        (sqlite_known(), "SELECT 1 -- note"),
+    ] {
+        for mode in [ExplainMode::Plan, ExplainMode::Analyze] {
+            if let Ok(got) = cmd(sql, mode, &c) {
+                assert!(explain_text(&got).ends_with('\n'), "{got:?}");
+                assert_enveloped(&got);
+            }
+        }
+    }
+}
+
+mod fuzz {
+    use proptest::prelude::*;
+
+    use super::super::*;
+
+    const SEEDS: [&str; 4] = [
+        r#"[{"Plan": {"Node Type": "Hash Join", "Plans": [{"Node Type": "Seq Scan", "Relation Name": "a", "Actual Loops": 2, "Actual Total Time": 0.5}], "Total Cost": 1.5}, "Planning Time": 0.1}]"#,
+        r#"{"query_block": {"select_id": 1, "cost_info": {"query_cost": "1.2"}, "nested_loop": [{"table": {"table_name": "t", "access_type": "ALL", "rows_examined_per_scan": 3}}], "attached_subqueries": [{"dependent": false, "query_block": {"table": {"table_name": "u"}}}]}}"#,
+        r#"{"operation": "Nested loop", "inputs": [{"operation": "Table scan", "table_name": "t", "actual_loops": 1, "actual_last_row_ms": 0.5}]}"#,
+        "-> Nested loop  (cost=1 rows=2) (actual time=0.1..0.2 rows=2 loops=1)\n    -> Table scan on t  (cost=0.5 rows=1)\n",
+    ];
+    const ALPHABET: &[u8] = b"{}[]\",:\\u0123456789.eE+-tfnlrsa ()>\n\xc3\xa9\x01";
+
+    proptest! {
+        // The reviewer's 60k mutations, as a property: no reader panics on mutated plans.
+        #![proptest_config(ProptestConfig { cases: 60_000, failure_persistence: None, ..ProptestConfig::default() })]
+        #[test]
+        fn mutated_plans_never_panic(
+            seed in 0usize..SEEDS.len(),
+            edits in proptest::collection::vec((any::<usize>(), 0u8..3, any::<usize>()), 1..7),
+        ) {
+            let mut b = SEEDS[seed].as_bytes().to_vec();
+            for (at, op, pick) in edits {
+                let at = at % (b.len() + 1);
+                let byte = ALPHABET[pick % ALPHABET.len()];
+                match op {
+                    0 if at < b.len() => { b.remove(at); }
+                    1 => b.insert(at, byte),
+                    _ if at < b.len() => b[at] = byte,
+                    _ => {}
+                }
+            }
+            let s = String::from_utf8_lossy(&b);
+            for t in [
+                normalize_pg_json(&s),
+                normalize_mysql(&s, MySqlFormat::Json),
+                normalize_mysql(&s, MySqlFormat::Tree),
+            ].into_iter().flatten() {
+                let _ = t.timings();
+                prop_assert_eq!(t.depth_first().len(), t.len());
+            }
+        }
+    }
 }
