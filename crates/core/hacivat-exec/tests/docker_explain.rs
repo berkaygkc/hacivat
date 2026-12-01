@@ -98,13 +98,23 @@ async fn assert_envelope_closed(console: &Console, lock: &Option<String>) {
 /// extended protocol, so `SELECT CONNECTION_ID()` answers no value), and `SHOW SESSION STATUS`
 /// on that connection is not possible mid-guard. The side's own reads are text queries (no
 /// prepare), and this test binary runs one test, so the delta is the console's EXPLAIN.
-fn prepare_count_sql(engine: DbmsKind) -> &'static str {
-    if engine == DbmsKind::MariaDb {
-        "SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS \
-         WHERE VARIABLE_NAME = 'COM_STMT_PREPARE'"
-    } else {
-        "SELECT VARIABLE_VALUE FROM performance_schema.global_status \
-         WHERE VARIABLE_NAME = 'Com_stmt_prepare'"
+///
+/// Read with `SHOW GLOBAL STATUS` (its `Value` column): it needs no grant on
+/// `performance_schema` (CI run on `bd857438`: the test user read no row from
+/// `performance_schema.global_status` on mysql80). Panics with the line, the statement and
+/// what came back when the counter cannot be read.
+async fn prepare_count(side: &mut Side, id: &str) -> u64 {
+    const SQL: &str = "SHOW GLOBAL STATUS LIKE 'Com_stmt_prepare'";
+    let row = side
+        .first_row(SQL)
+        .await
+        .unwrap_or_else(|code| panic!("{id}: `{SQL}` failed: {code}"));
+    match row.as_slice() {
+        [Some(name), Some(value)] if name.eq_ignore_ascii_case("Com_stmt_prepare") => value
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("{id}: `{SQL}`: the Value `{value}` is not a whole number")),
+        other => panic!("{id}: `{SQL}`: no readable (Variable_name, Value) row: {other:?}"),
     }
 }
 
@@ -261,7 +271,7 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
             let prepares = if pg {
                 None
             } else {
-                Some(side.count(prepare_count_sql(line.engine)).await)
+                Some(prepare_count(&mut side, id).await)
             };
             let cmd = explain_command(
                 &join,
@@ -273,7 +283,7 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
             let plan = send(&ro, cmd).await;
             assert!(plan.tree().is_some(), "{id}: read-only: {plan:?}");
             if let Some(before) = prepares {
-                let after = side.count(prepare_count_sql(line.engine)).await;
+                let after = prepare_count(&mut side, id).await;
                 assert!(
                     after > before,
                     "{id}: the EXPLAIN was prepared ({before} → {after})"
