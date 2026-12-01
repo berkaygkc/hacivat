@@ -54,6 +54,8 @@ use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::capsule::env_swatch_on_raised;
 use hacivat_ui::checkbox::Checkbox;
 use hacivat_ui::focus_home::{HomeSlot, focus_home};
+// ## m5-t00a (PF-16)
+use hacivat_ui::focus_scope::focus_scope;
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::popover::Tip;
 use hacivat_ui::segmented::{SegmentContent, SegmentItem, Segmented};
@@ -202,6 +204,10 @@ pub struct DdlView {
     toolbar_focus: ToolbarFocus,
     // ## m4-t33d-fr1 (ruling R-T33d-5): the view is a focus home (`focus_target`).
     home: HomeSlot,
+    // ## m5-t00a (PF-16; T33b review item 10)
+    /// The options strip's focus scope: whether the focus is on one of its controls (they are
+    /// the toolbar's own; it is never focused itself, `hacivat_ui::focus_scope`).
+    strip_scope: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -298,9 +304,23 @@ impl DdlView {
                 provided: RefCell::default(),
             },
             home: HomeSlot::new(),
+            // ## m5-t00a (PF-16)
+            strip_scope: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         view.load(Why::Show, cx);
+        // ## m5-t00a fix round 1 (I3): NOTES' Tab order, through the workspace's Tab.
+        let weak = cx.entity().downgrade();
+        crate::shell::workspace::add_tab_route(
+            cx,
+            Rc::new(move |before, forward, window, cx| {
+                let view = weak.upgrade()?;
+                let Some(before) = before else {
+                    return Some(false);
+                };
+                Some(view.update(cx, |v, cx| v.route_tab(before, forward, window, cx)))
+            }),
+        );
         view
     }
 
@@ -351,6 +371,104 @@ impl DdlView {
         } else {
             self.toolbar_focus.refresh.clone()
         }
+    }
+
+    // ## m5-t00a (PF-16; T33b review item 10)
+    /// The notices' one Tab stop this frame draws: Reload (changed, couldn't check) or Close
+    /// tab (no longer exists).
+    fn notice_stop(&self) -> Option<FocusHandle> {
+        match self.freshness {
+            Freshness::Changed | Freshness::Unknown => Some(self.reload_focus.clone()),
+            Freshness::Gone => Some(self.close_focus.clone()),
+            Freshness::Checking | Freshness::Current => None,
+        }
+    }
+
+    // ## m5-t00a (PF-16; T33b review item 10)
+    /// Tab and Shift-Tab inside the view, in NOTES' order (surfaces 10 and 11: the toolbar, the
+    /// notice's button, the options strip, the code) while the elements are in the drawn order
+    /// (the strip above the notice). GPUI's order is the drawn one; only the moves across the
+    /// notice's button are changed:
+    /// - Tab: the toolbar's last stop → the notice's button (not the strip's first control);
+    ///   the notice's button → the strip's first control; the strip's last control → what
+    ///   follows the notice (the code).
+    /// - Shift-Tab, the reverse: the code → the strip's last control (the notice's button when
+    ///   the strip has none); the strip's first control → the notice's button; the notice's
+    ///   button → the toolbar's last stop.
+    ///
+    /// Every move goes through `focus_next`/`focus_prev` over the last frame's stops, so a
+    /// control hidden in the ⋯ overflow or disabled is skipped as before. Without a notice
+    /// button the drawn order is NOTES' order and nothing is changed.
+    ///
+    /// Fix round 1 (I3): a route of the workspace's Tab ([`crate::shell::workspace::TabRoutes`]),
+    /// told each step GPUI took (from `before`; the focus is where GPUI put it), so a step that
+    /// enters the view from outside it (Shift-Tab from the stop after it) is routed too.
+    /// Whether it moved the focus on.
+    fn route_tab(
+        &mut self,
+        before: &FocusHandle,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(notice) = self.notice_stop() else {
+            return false;
+        };
+        let scope = self.strip_scope.clone();
+        let in_strip = |window: &Window, cx: &App| scope.contains_focused(window, cx);
+        let on =
+            |h: &FocusHandle, window: &Window, cx: &App| window.focused(cx).as_ref() == Some(h);
+        // Bounded walks: a strip has a handful of controls.
+        const WALK: usize = 64;
+        let from_strip = self.strip_scope.contains(before, window);
+        let from_notice = *before == notice;
+        if forward && from_notice {
+            // GPUI went on past the notice; back over the strip to its first control.
+            let after = window.focused(cx);
+            window.focus(&notice, cx);
+            let mut first = None;
+            for _ in 0..WALK {
+                window.focus_prev(cx);
+                if !in_strip(window, cx) {
+                    break;
+                }
+                first = window.focused(cx);
+            }
+            match first.or(after) {
+                Some(f) => window.focus(&f, cx),
+                None => window.focus(&notice, cx),
+            }
+        } else if forward && !from_strip && in_strip(window, cx) {
+            // The toolbar's last stop → the notice's button.
+            window.focus(&notice, cx);
+        } else if forward && from_strip && on(&notice, window, cx) {
+            // The strip's last control → what follows the notice.
+            window.focus_next(cx);
+        } else if !forward && from_notice {
+            // GPUI went back into the strip; on back over it to the toolbar's last stop.
+            if !in_strip(window, cx) {
+                return false;
+            }
+            for _ in 0..WALK {
+                window.focus_prev(cx);
+                if !in_strip(window, cx) {
+                    break;
+                }
+            }
+        } else if !forward && !from_strip && on(&notice, window, cx) {
+            // From below the view (or the code): the strip's last control.
+            window.focus_prev(cx);
+            if !in_strip(window, cx) {
+                window.focus(&notice, cx);
+            }
+        } else if !forward && from_strip && !in_strip(window, cx) {
+            // The strip's first control → the notice's button.
+            window.focus(&notice, cx);
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     /// The object shown (its key follows a rename).
@@ -1539,21 +1657,19 @@ impl Render for DdlView {
             // ## m4-t33b-carries (T25 review m-5, NOTES surface 11 "Keyboard": the notice's
             // button is the first Tab stop after the toolbar; surface 10 "Keyboard": the
             // toolbar and the strip are Tab stops in visual order): the notices' buttons come
-            // right after the toolbar, though they are drawn below the options strip. Tab
-            // follows paint order, so the notices come first in the tree and a reversed column
-            // draws the strip above them.
+            // right after the toolbar, though they are drawn below the options strip.
+            // ## m5-t00a (PF-16; T33b review item 10): the tree is in the drawn order (the
+            // strip, then the notices), so assistive technology reads what it shows top to
+            // bottom; Tab keeps NOTES' order through `route_tab`, which moves the notice's button
+            // between the toolbar and the strip (before, a reversed column put the notices
+            // first in the tree, and VoiceOver read them before the strip drawn above them).
             .child(
                 div()
-                    .flex()
-                    .flex_col_reverse()
-                    .child(div().flex().flex_col().children(notices))
-                    .child(
-                        div()
-                            .border_b_1()
-                            .border_color(c.seam.to_hsla())
-                            .child(strip),
-                    ),
+                    .border_b_1()
+                    .border_color(c.seam.to_hsla())
+                    .child(focus_scope(&self.strip_scope, strip)),
             )
+            .child(div().flex().flex_col().children(notices))
             .child(self.code(cx));
         // ## m4-t33d-fr1 (ruling R-T33d-5)
         focus_home(&self.home, self.focus_target(cx), root)

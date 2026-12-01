@@ -3,6 +3,14 @@
 /// The GPUI key context of a focused editor (keymap rows `context = "Editor"`).
 pub const EDITOR_CONTEXT: &str = "Editor";
 
+// ## m5-t01b-seams (R-M5-18, UI-EDIT-16 step 4)
+/// The key context the editor adds over [`EDITOR_CONTEXT`] while its completion popup is
+/// visible (Task 7): Escape, ↑ and ↓ act on the popup.
+pub const COMPLETION_OPEN_CONTEXT: &str = "CompletionOpen";
+/// The key context the editor adds while the visible popup has a selected item (Task 7): only
+/// then do Enter and Tab accept; with nothing selected they keep `editor.newline`/`editor.tab`.
+pub const COMPLETION_SELECTED_CONTEXT: &str = "CompletionSelected";
+
 /// One editor document's ID (the app numbers consoles).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DocId(pub u64);

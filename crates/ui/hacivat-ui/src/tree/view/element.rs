@@ -138,8 +138,11 @@ impl<M: TreeModel> Element for TreeElement<M> {
         // ## m4-t32-shots (named exception): rows are laid out (and their labels measured)
         // inside the tree's own clip, noted as a scroll viewport first, so a row cut at the
         // tree's top or bottom edge counts as scrolled, not clipped (the 15,000-table shot).
+        // ## m5-t00a (PF-3, demofix r4): the viewport noted is the tree's own bounds (as at
+        // paint), not their intersection with the clip it is laid out in: a row an ancestor's
+        // clip cuts (the tree laid out taller than it) is clipped, not scrolled.
         let mask = window.content_mask().bounds.intersect(&bounds);
-        TextRegistry::note_scroll_viewport(cx, mask);
+        TextRegistry::note_scroll_viewport(cx, bounds);
         for ix in rows {
             let (mut el, top) = self.view.update(cx, |tree, cx| {
                 let top = ix as f64 * f64::from(tree.row_h) - tree.scroll_y;

@@ -34,9 +34,28 @@ pub use folds::folding_ranges;
 pub use preview::{SYNC_SELECTION_LIMIT, points as exec_points, preview_of};
 // ## m3b-t24-exec-ui (named exception: re-exports only)
 pub use preview::{InsideChoice, RunPolicy, preview_with, run_policy};
+// ## m5-t00a (PF-6): the band under an unknown SQL context (re-export only).
+pub use preview::preview_alike;
 pub use service::{SqlLanguageService, effective_flavor};
 // ## m4b-demofix-6 fix round 4 (m6): `main` installs it after every other panic hook.
 /// The statement spans of an analysis (the property tests read them without the executor).
 #[doc(hidden)]
 pub use statements::spans as statement_spans;
 pub use worker::install_quiet_panic_hook;
+
+// ## m5-t01b-seams: M5's modules (stubs until their tasks; the service answers M5's requests
+// with the editor's fail-closed defaults meanwhile).
+mod catalog_bridge;
+mod completion;
+mod diagnostics;
+mod exec_diagnostics;
+mod format;
+mod host;
+mod lint_config;
+mod origin;
+mod status_lang;
+mod usage;
+
+pub use origin::DocOrigin;
+// ## m5-t01b-seams (T1a fix round N6): the usage seam `hacivat-app` implements.
+pub use usage::{NoUsage, UsageEntry, UsageScore, UsageSink};

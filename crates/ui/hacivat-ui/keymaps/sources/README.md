@@ -29,3 +29,12 @@ Legacy" and `Turkish-QWERTY` "Turkish Q – Legacy"), read on 2026-11-30 from ma
 `UCKeyTranslate` over each input source's `kTISPropertyUnicodeKeyLayoutData` (key-down, one key
 code per US key). Only those facts are committed. To read them again, a short Swift script over
 `TISCreateInputSourceList` and `UCKeyTranslate` prints the same four levels per key code.
+
+## m5-t01b (R-M5-18, C4): the Option levels
+
+The same tables also hold the Option and Shift+Option levels (`option`, `shift_option`; modifier
+states `optionKey >> 8` and `(optionKey | shiftKey) >> 8`; a key that types nothing is a space),
+and the US layout (`com.apple.keylayout.US`) is an eighth table. They were read on 2026-12-01
+from macOS 26.6.2 the same way; the reader reproduced the four earlier levels exactly. They give
+what the accepted Option chord ⇧⌥F types per layout (`../presets/hacivat.toml`) and the
+Option-level reachability check. ADR 0007 `## m5-t01b`.

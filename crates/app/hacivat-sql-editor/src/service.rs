@@ -45,7 +45,9 @@ use tokio::sync::watch;
 use crate::highlight::HighlightSource;
 use crate::preview::{PreviewKey, off_thread};
 // ## m3b-t24-exec-ui (named exception)
-use crate::preview::{RunPolicy, preview_with};
+use crate::preview::RunPolicy;
+// ## m5-t00a (PF-6)
+use crate::preview::preview_alike;
 use crate::statements;
 use crate::words::TokenWords;
 use crate::worker::{self, Analysis, Faults, Job, PreviewJob};
@@ -257,6 +259,11 @@ struct DocEntry {
     words: Rc<TokenWords>,
     ctx: DialectCtx,
     flavor: ClientFlavor,
+    // ## m5-t00a (PF-6)
+    /// The other readings of an unknown SQL context's lexing modes (empty: the context is
+    /// known); the worker splits the text under each, and the band agrees with Run's refusal
+    /// where they disagree (`preview_alike`).
+    variants: Arc<[DialectCtx]>,
     worker: Option<Worker>,
 }
 
@@ -270,6 +277,8 @@ impl DocEntry {
             // Until the console's context is set: the generic dialect, for highlighting only.
             ctx: DialectCtx::new(DialectId::Generic, None),
             flavor: ClientFlavor::None,
+            // ## m5-t00a (PF-6)
+            variants: Arc::from([]),
             worker: None,
         }
     }
@@ -284,6 +293,16 @@ impl DocEntry {
         }
     }
 
+    // ## m5-t00a fix round 1 (I2)
+    /// What the same-frame copies are analysed under: the context first, then each other
+    /// reading of an unknown context's modes (the same flavor: one dialect).
+    fn unders(&self) -> Vec<Under> {
+        let main = self.under();
+        std::iter::once(main)
+            .chain(self.variants.iter().map(|ctx| Under { ctx: *ctx, ..main }))
+            .collect()
+    }
+
     fn job(&self, snap: &Snapshot) -> Job {
         Job {
             version: snap.version,
@@ -291,6 +310,8 @@ impl DocEntry {
             buffer: snap.buffer.clone(),
             ctx: self.ctx,
             flavor: self.flavor,
+            // ## m5-t00a (PF-6)
+            variants: self.variants.clone(),
         }
     }
 }
@@ -308,6 +329,9 @@ pub struct SqlLanguageService {
     fast_faults: Faults,
     /// The same-frame copy's time budget (`fast::FAST_BUDGET`; tests lower it).
     fast_budget: Cell<Option<std::time::Duration>>,
+    // ## m5-t01b-seams (R-M5-35)
+    /// Where each open document's text comes from ([`SqlLanguageService::set_origin`]).
+    origins: RefCell<HashMap<DocId, crate::DocOrigin>>,
 }
 
 impl fmt::Debug for SqlLanguageService {
@@ -324,6 +348,28 @@ impl SqlLanguageService {
         Rc::new(SqlLanguageService::default())
     }
 
+    // ## m5-t01b-seams (R-M5-35)
+    /// Records where `doc`'s text comes from (a console or a library file); the app tells it
+    /// when it opens the document (Task 36 wires the call). Nothing reads it before Task 36 and
+    /// Task 40; it is forgotten when the document closes. Ignored for a closed document.
+    ///
+    /// ## m5-t01b fix round 1 (M4): call it after `open`. A call for a `DocId` that was closed
+    /// and not opened again is dropped, so one made before re-opening a closed id is lost; tell
+    /// the origin again after `open`, and again whenever it changes (a renamed or moved file, a
+    /// library re-rooted; Task 36's carry, ADR 0007 `## m5-t01b`).
+    pub fn set_origin(&self, doc: DocId, origin: crate::DocOrigin) {
+        if self.closed.borrow().contains(&doc) {
+            return;
+        }
+        self.origins.borrow_mut().insert(doc, origin);
+    }
+
+    // ## m5-t01b-seams (R-M5-35)
+    /// Where `doc`'s text comes from, as last told (`None`: not told, or closed).
+    pub fn origin(&self, doc: DocId) -> Option<crate::DocOrigin> {
+        self.origins.borrow().get(&doc).cloned()
+    }
+
     /// The dialect and client flavor `doc` is analysed with: the console's SQL context
     /// (R-M3-39). `ClientFlavor::None` takes the dialect's own client ([`effective_flavor`]).
     /// A new context re-analyses the document; until that analysis lands, no preview, token
@@ -334,13 +380,53 @@ impl SqlLanguageService {
     /// is asked again and finds no preview until the new analysis lands. Ignored for a closed
     /// document.
     pub fn set_sql_context(&self, doc: DocId, ctx: DialectCtx, flavor: ClientFlavor, cx: &mut App) {
+        self.set_sql_context_with(doc, ctx, &[], flavor, cx);
+    }
+
+    // ## m5-t00a (PF-6; R-M3-8, R-M3-39)
+    /// [`Self::set_sql_context`] for a console whose context is **unknown**: the text is
+    /// analysed under `ctx` (the dialect's defaults) and under each of `variants` (every other
+    /// reading of the unknown lexing modes), by the worker and, under the cap, by the
+    /// same-frame copies (fix round 1, I2: one copy per reading); the band then draws a range
+    /// only where every reading resolves alike, as Run sends only then
+    /// ([`crate::preview::preview_alike`]). A change of the variants is a context change.
+    pub fn set_sql_context_unknown(
+        &self,
+        doc: DocId,
+        ctx: DialectCtx,
+        variants: &[DialectCtx],
+        flavor: ClientFlavor,
+        cx: &mut App,
+    ) {
+        self.set_sql_context_with(doc, ctx, variants, flavor, cx);
+    }
+
+    fn set_sql_context_with(
+        &self,
+        doc: DocId,
+        ctx: DialectCtx,
+        variants: &[DialectCtx],
+        flavor: ClientFlavor,
+        cx: &mut App,
+    ) {
         if self.closed.borrow().contains(&doc) {
             return;
         }
         let flavor = effective_flavor(&ctx, flavor);
+        // ## m5-t00a (PF-6): the readings other than `ctx`, once each.
+        let mut others: Vec<DialectCtx> = Vec::new();
+        for v in variants {
+            if *v != ctx && !others.contains(v) {
+                others.push(*v);
+            }
+        }
         let mut docs = self.docs.borrow_mut();
         let e = docs.entry(doc).or_insert_with(DocEntry::new);
-        if e.shared.sql_set.get() && e.ctx == ctx && e.flavor == flavor {
+        if e.shared.sql_set.get()
+            && e.ctx == ctx
+            && e.flavor == flavor
+            && *e.variants == *others.as_slice()
+        {
             return;
         }
         if let Some(notify) = e.shared.notifier() {
@@ -348,6 +434,7 @@ impl SqlLanguageService {
         }
         e.ctx = ctx;
         e.flavor = flavor;
+        e.variants = Arc::from(others);
         e.shared.sql_set.set(true);
         // ## m4b-demofix-3 fix round 1 (I2)
         e.shared.epoch.set(e.shared.epoch.get() + 1);
@@ -358,11 +445,14 @@ impl SqlLanguageService {
         // context, on the next ask.
         e.shared.fast.borrow_mut().recontext();
         if let Some(w) = &e.worker {
+            let variants = e.variants.clone();
             w.jobs.send_modify(|job| {
                 if let Some(job) = job {
                     job.ctx = ctx;
                     job.flavor = flavor;
                     job.generation = generation;
+                    // ## m5-t00a (PF-6)
+                    job.variants = variants;
                 }
             });
         }
@@ -565,11 +655,12 @@ impl LanguageService for SqlLanguageService {
         };
         e.shared.record(snap.version, changes);
         // ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame copy, in the commit path.
-        e.shared.fast.borrow_mut().change(
+        // ## m5-t00a fix round 1 (I2): every reading's copy.
+        e.shared.fast.borrow_mut().change_all(
             snap.version,
             &snap.buffer,
             changes,
-            e.under(),
+            &e.unders(),
             &self.fast_faults,
             self.budget(),
         );
@@ -579,6 +670,8 @@ impl LanguageService for SqlLanguageService {
 
     fn close(&self, doc: DocId) {
         self.closed.borrow_mut().insert(doc);
+        // ## m5-t01b-seams (R-M5-35)
+        self.origins.borrow_mut().remove(&doc);
         let entry = self.docs.borrow_mut().remove(&doc);
         if let Some(e) = entry {
             // Sources the editor still holds paint nothing from here on.
@@ -626,17 +719,23 @@ impl LanguageService for SqlLanguageService {
         // Built here on the first ask (fix round 3, M8).
         let current = sh.generation.get();
         let worker = sh.latest().filter(|a| a.version == version);
-        let fast = || {
-            sh.fast
-                .borrow_mut()
-                .ensure(version, e.under(), &self.fast_faults, self.budget())
-                .cloned()
+        // ## m5-t00a (PF-6): with the context unknown, the band needs the text under every
+        // reading of its modes. Fix round 1 (I2, R-DF-11): the same-frame copies hold them all
+        // under the cap, as the worker's analysis does, so nothing blinks.
+        let fast = || -> Option<(DocSnapshot, Arc<[DocSnapshot]>)> {
+            let mut f = sh.fast.borrow_mut();
+            if !f.ensure_all(version, &e.unders(), &self.fast_faults, self.budget()) {
+                return None;
+            }
+            let mut snaps = f.snapshots().into_iter();
+            let main = snaps.next()?;
+            Some((main, snaps.collect()))
         };
-        let (doc, generation) = match worker {
-            Some(a) if a.generation == current => (a.doc.clone(), a.generation),
+        let (doc, generation, variants) = match worker {
+            Some(a) if a.generation == current => (a.doc.clone(), a.generation, a.variants.clone()),
             other => match (fast(), other) {
-                (Some(f), _) => (f, current),
-                (None, Some(a)) => (a.doc.clone(), a.generation),
+                (Some((f, v)), _) => (f, current, v),
+                (None, Some(a)) => (a.doc.clone(), a.generation, a.variants.clone()),
                 (None, None) => return None,
             },
         };
@@ -645,11 +744,21 @@ impl LanguageService for SqlLanguageService {
         if connected && !(sh.sql_set.get() && generation == current) {
             return None;
         }
-        if !off_thread(at) {
+        // ## m5-t00a fix round 1 (I2); fix round 2 (I-1): under several readings a selection
+        // lexes its text once per reading, so it is answered here only while the same-frame
+        // copies serve the document (under the cap, not demoted), where that work counts
+        // against their budget (below). Over the cap, or demoted, the preview worker answers
+        // it. A caret, or a known context, is answered here as before.
+        let in_frame = variants.is_empty()
+            || matches!(at, ExecAt::Carets(_))
+            || sh.fast.borrow().ready(version);
+        if !off_thread(at) && in_frame {
             let started = std::time::Instant::now();
             // ## m3b-t24-exec-ui (named exception): under the console's run policy.
-            let p = preview_with(
+            // ## m5-t00a (PF-6): and alike under every reading of an unknown context.
+            let p = preview_alike(
                 &doc,
+                &variants,
                 at,
                 action,
                 connected,
@@ -691,7 +800,8 @@ impl LanguageService for SqlLanguageService {
             && let Some(w) = &e.worker
         {
             *sh.asked.borrow_mut() = Some(key.clone());
-            w.previews.send_replace(Some(PreviewJob { key, doc }));
+            w.previews
+                .send_replace(Some(PreviewJob { key, doc, variants }));
         }
         None
     }

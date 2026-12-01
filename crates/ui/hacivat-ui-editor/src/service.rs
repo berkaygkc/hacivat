@@ -12,6 +12,144 @@ use hacivat_ui_core::gpui_surface::App;
 use smallvec::{SmallVec, smallvec};
 
 use crate::config::{DocContext, DocId};
+// ## m5-t01b-seams
+use crate::completion::{CompletionReply, CompletionRequest};
+use crate::diagnostics::{EditorDiagnostic, FixId};
+use crate::hover::HoverReply;
+
+// ## m5-t01b-seams
+/// One asynchronous request to the service (completion, hover, format, a fix), to cancel it or
+/// to drop a late reply. [`RequestId::NONE`] (0): nothing was asked, and nothing will reply.
+/// A real service numbers the requests it accepts from 1 ([`RequestId::new`]), so a caller can
+/// always tell a declined request from an accepted one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct RequestId(pub u64);
+
+impl RequestId {
+    /// No request: the service declined (the fail-closed defaults answer this).
+    pub const NONE: RequestId = RequestId(0);
+
+    // ## m5-t01b fix round 1 (M5)
+    /// An accepted request's id, `n` ≥ 1 (0 is [`RequestId::NONE`]; checked in debug builds).
+    pub fn new(n: u64) -> RequestId {
+        debug_assert!(n != 0, "a real service numbers its requests from 1");
+        RequestId(n)
+    }
+}
+
+// ## m5-t01b-seams
+/// What `editor.reformat` formats (Task 40).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FormatScope {
+    /// The units (statements) these selections intersect.
+    Selections(SmallVec<[Range<usize>; 1]>),
+    /// The unit at this caret.
+    Caret(usize),
+    /// The whole document ("Reformat file").
+    Document,
+}
+
+// ## m5-t01b-seams
+/// Why a unit was left as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SkipKind {
+    /// It does not parse.
+    SyntaxError,
+    /// The formatted text failed the safety verification (it would change what the unit
+    /// does), so nothing in it changed.
+    Verification,
+    /// The service cannot format this yet.
+    NotImplemented,
+}
+
+// ## m5-t01b-seams
+/// A unit the formatter left verbatim: its index in the scope (from 1) and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SkippedUnit {
+    pub index: u32,
+    pub kind: SkipKind,
+}
+
+// ## m5-t01b-seams
+/// A format answer: the edits (one undo group, bytes of `version`) and what was skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatOutcome {
+    pub version: u64,
+    pub edits: Arc<[(Range<usize>, Arc<str>)]>,
+    /// Units formatted (changed or already formatted).
+    pub formatted: u32,
+    pub skipped: SmallVec<[SkippedUnit; 1]>,
+}
+
+// ## m5-t01b-seams
+/// Why a fix was not applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// The text changed since the fix was computed.
+    Stale,
+    /// The fix could not be verified (it is never applied unverified).
+    NotVerified,
+    /// The service cannot apply fixes yet.
+    NotImplemented,
+}
+
+// ## m5-t01b-seams
+/// A fix answer: the edits to apply as one undo group, or why not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixOutcome {
+    Edits {
+        version: u64,
+        edits: Arc<[(Range<usize>, Arc<str>)]>,
+    },
+    Refused(Refusal),
+}
+
+// ## m5-t01b-seams
+/// The reply to a format request (at most once, on the UI thread, from a later task).
+pub type FormatReply = Box<dyn FnOnce(FormatOutcome, &mut App)>;
+/// The reply to a fix request (at most once, on the UI thread, from a later task).
+pub type FixReply = Box<dyn FnOnce(FixOutcome, &mut App)>;
+
+// ## m5-t01b-seams (R-M5-42)
+/// How much of the language the service runs for a document. One threshold (R-M5-42): the
+/// editor's reduced tier (T1 "Reduced mode") reduces the language to the unit at the caret;
+/// a document over the unit limit reduces only the analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Reduction {
+    /// Nothing reduced (or the service says nothing).
+    #[default]
+    Full,
+    /// The reduced tier: names for the unit at the caret only; soft wrap off.
+    Reduced,
+    /// The unit limit: analysis reduced, the tier unchanged ("Reduced analysis").
+    ReducedAnalysis,
+}
+
+// ## m5-t01b-seams
+/// How fresh the names the service knows are (the status bar's catalog segment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CatalogFreshness {
+    /// The service has no catalog for this document (no segment).
+    #[default]
+    None,
+    Loading,
+    /// Read this many seconds ago.
+    Read {
+        age_secs: u64,
+    },
+    Failed,
+}
+
+// ## m5-t01b-seams
+/// What the status bar shows about the language service for a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct LanguageStatus {
+    /// The service's mode as the Fluent ID of its label (for SQL, the resolve mode, D-055);
+    /// `None`: no mode segment.
+    pub mode: Option<&'static str>,
+    pub reduction: Reduction,
+    pub catalog: CatalogFreshness,
+}
 
 // ## m3c-t34-editor
 /// A dialect's comment tokens (`editor.toggle_comment`): the line comment and the block
@@ -223,6 +361,93 @@ pub trait LanguageService: 'static {
     /// carried band take over. Default: no.
     fn preview_now(&self, _doc: DocId) -> bool {
         false
+    }
+
+    // ## m5-t01b-seams
+    // M5's language features (UI-EDIT-15, -16, -18; SQL-FMT in the editor). Every default fails
+    // closed (F31): a request is declined with `RequestId::NONE` and its reply is dropped, never
+    // called; there are no diagnostics; the status says nothing. A service replies at most once,
+    // on the UI thread, from a later foreground task, never from inside a call of this trait
+    // (the `on_update` reentrancy rule above), and none of these is called from `change`.
+
+    /// Asks for completions at `req.offset`. Default: declined, `reply` never called.
+    fn request_completion(
+        &self,
+        req: CompletionRequest,
+        reply: CompletionReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let _ = (req, cx);
+        drop(reply);
+        RequestId::NONE
+    }
+
+    /// Cancels request `id` of `doc`: its reply is never called. Default: nothing to cancel.
+    fn cancel(&self, doc: DocId, id: RequestId) {
+        let _ = (doc, id);
+    }
+
+    /// Asks what the text at `offset` is (the hover card, `editor.show_info`). Default:
+    /// declined, `reply` never called.
+    fn hover(
+        &self,
+        doc: DocId,
+        version: u64,
+        offset: usize,
+        reply: HoverReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let _ = (doc, version, offset, cx);
+        drop(reply);
+        RequestId::NONE
+    }
+
+    /// The latest diagnostics pushed for `doc` that intersect `range`, as of `version` or
+    /// mapped to it (`on_update` notifies when they change). Default: none.
+    fn diagnostics(
+        &self,
+        doc: DocId,
+        version: u64,
+        range: Range<usize>,
+    ) -> Arc<[EditorDiagnostic]> {
+        let _ = (doc, version, range);
+        Arc::from([])
+    }
+
+    /// Formats `scope` of `doc` at `version`. Default: declined, `reply` never called (nothing
+    /// is formatted).
+    fn format(
+        &self,
+        doc: DocId,
+        version: u64,
+        scope: FormatScope,
+        reply: FormatReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let _ = (doc, version, scope, cx);
+        drop(reply);
+        RequestId::NONE
+    }
+
+    /// Computes and verifies fix `fix` of `doc` at `version`. Default: declined, `reply` never
+    /// called (a fix is never applied unverified).
+    fn apply_fix(
+        &self,
+        doc: DocId,
+        version: u64,
+        fix: FixId,
+        reply: FixReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let _ = (doc, version, fix, cx);
+        drop(reply);
+        RequestId::NONE
+    }
+
+    /// The status bar's language segments for `doc`. Default: nothing to show.
+    fn status(&self, doc: DocId) -> LanguageStatus {
+        let _ = doc;
+        LanguageStatus::default()
     }
 }
 

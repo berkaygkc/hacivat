@@ -11,9 +11,12 @@ mod reach;
 mod resolve;
 
 pub use altgr::{AltGrTable, AltGrTables, Collision, altgr_collisions, option_only_printables};
+// ## m5-t01b (R-M5-18, C4): the accepted Option chord and the AltGr/Option-level reachability.
+pub use altgr::AcceptedOptionChord;
 pub use display::display_chord;
 pub use normalize::{normalize, normalize_char};
 pub use parse::{chord_string, parse_chord};
+pub use reach::{LayerTable, unreachable_chords_at_level};
 pub use reach::{layout_id_from_platform, unreachable_chords};
 
 use std::collections::HashMap;
@@ -146,6 +149,16 @@ pub enum KeymapDiag {
         line: u32,
         message: String,
     },
+    // ## m5-t01b (PF-21)
+    /// A chord of several presses whose first press is already a one-press binding of the same
+    /// context (on the same layout): `Keymap::resolve` returns the one-press command first, so
+    /// the longer chord never fires.
+    ShadowedChord {
+        chord: String,
+        /// The one-press chord that fires instead.
+        by: String,
+        context: String,
+    },
 }
 
 /// A chord or keymap file that cannot be parsed.
@@ -175,10 +188,28 @@ pub struct Keymap {
     index: HashMap<KeyPress, Vec<usize>>,
     /// Per layout: base-layer characters that need Shift (`shift_level` of the layout overlays).
     shift_levels: HashMap<KeyboardLayoutId, Vec<char>>,
+    // ## m5-t01b (R-M5-18, C4)
+    /// Generic bindings that stand down on one layout ([`Keymap::yield_on`]).
+    yielded: Vec<Yielded>,
+}
+
+// ## m5-t01b (R-M5-18, C4)
+/// A generic default or preset binding of `chord` to `command` in `context` that does not apply
+/// on `layout`: there the chord types a character the layout needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Yielded {
+    chord: Vec<KeyPress>,
+    context: String,
+    command: String,
+    layout: KeyboardLayoutId,
 }
 
 impl Keymap {
     /// Every loaded binding, in load order (defaults, preset, layout overlays, user), F15.
+    ///
+    /// ## m5-t01b fix round 1 (M6): this includes bindings that yield on some layout
+    /// ([`Keymap::yield_on`]), which the CI checks need. What a user presses on a layout (the
+    /// palette, the menus, a hint) comes from [`Keymap::bindings_for`], which leaves them out.
     pub fn bindings(&self) -> &[Binding] {
         &self.bindings
     }
@@ -193,8 +224,45 @@ impl Keymap {
     pub fn bindings_for(&self, command: &str, layout: &KeyboardLayoutId) -> Vec<&Binding> {
         let of_command = || self.bindings.iter().filter(|b| b.command == command);
         let overlay = of_command().filter(|b| b.when_layout.as_ref() == Some(layout));
-        let generic = of_command().filter(|b| b.when_layout.is_none());
+        // ## m5-t01b: a binding that yields on `layout` is not one the user presses there.
+        let generic = of_command().filter(|b| b.when_layout.is_none() && !self.yields(b, layout));
         overlay.chain(generic).collect()
+    }
+
+    // ## m5-t01b (R-M5-18, C4)
+    /// Stands the generic default or preset binding of `chord` to `command` in `context` down on
+    /// `layout`: there the chord types its character, and the layout's overlay carries the
+    /// command's other chord (an accepted Option chord's `yield_on`, loaded by `hacivat-ui`).
+    /// A user binding never yields.
+    pub fn yield_on(
+        &mut self,
+        chord: &[KeyPress],
+        context: &str,
+        command: &str,
+        layout: &KeyboardLayoutId,
+    ) {
+        let y = Yielded {
+            chord: chord.to_vec(),
+            context: context.to_string(),
+            command: command.to_string(),
+            layout: layout.clone(),
+        };
+        if !self.yielded.contains(&y) {
+            self.yielded.push(y);
+        }
+    }
+
+    // ## m5-t01b (R-M5-18, C4)
+    /// Whether binding `b` stands down on `layout` ([`Keymap::yield_on`]).
+    pub(crate) fn yields(&self, b: &Binding, layout: &KeyboardLayoutId) -> bool {
+        b.when_layout.is_none()
+            && matches!(b.source, BindingSource::Default | BindingSource::Preset)
+            && self.yielded.iter().any(|y| {
+                y.layout == *layout
+                    && y.chord == b.chord
+                    && y.context == b.context
+                    && y.command == b.command
+            })
     }
 }
 

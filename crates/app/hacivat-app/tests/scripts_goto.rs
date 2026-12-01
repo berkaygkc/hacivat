@@ -209,14 +209,7 @@ fn active_spec(vcx: &VisualTestContext) -> Option<(ScriptTab, bool)> {
     })
 }
 
-/// The host chord for `key` (`cmd-…` on macOS, `ctrl-…` elsewhere).
-fn secondary(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("cmd-{key}")
-    } else {
-        format!("ctrl-{key}")
-    }
-}
+// ## m5-t00a (PF-5): the host chord for a key is `support::secondary`.
 
 fn host(vcx: &VisualTestContext) -> Entity<GotoHost> {
     vcx.cx

@@ -416,15 +416,7 @@ fn empty_and_no_match_states(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
-// ## m3b-t27-history (fix round 1)
-
-fn secondary(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("cmd-{key}")
-    } else {
-        format!("ctrl-{key}")
-    }
-}
+// ## m3b-t27-history (fix round 1). ## m5-t00a (PF-5): `secondary` is `support::secondary`.
 
 /// I1: a text the store or the run service masked never ran as it reads: Insert and run is off
 /// (button and chord) and the preview says why; Insert still works. Both the flagged entry and

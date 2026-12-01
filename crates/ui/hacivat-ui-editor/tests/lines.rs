@@ -662,6 +662,69 @@ fn a_recall_refused_for_the_text_says_why(cx: &mut TestAppContext) {
     assert_ne!(said(&o).as_deref(), Some("hv-editor-recall-empty-only"));
 }
 
+// ## m5-t00a (PF-4; demofix-4 re-review m2)
+/// On Windows and Linux, history recall's Alt+↑/↓ is VS Code's move-line chord: a recall
+/// refused for the text also names the keymap's move-line chord in the direction pressed. On
+/// macOS (⌃⌘↑/↓ recall; ⌥⇧↑/↓ moves lines) the sentence stays as it was; with no move-line
+/// chord bound it stays as it was everywhere.
+#[gpui::test]
+fn a_refused_recall_names_the_move_line_chord_off_macos(cx: &mut TestAppContext) {
+    let said = |o: &Opened<'_>| {
+        o.vcx
+            .read(|cx| hacivat_ui_editor::commands::status_message(o.editor.read(cx)))
+            .map(|s| s.to_string())
+    };
+    let mut o = open(cx, "SELECT 1;┃");
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = asked.clone();
+    o.vcx.update(|_, cx| {
+        cx.set_global(hacivat_ui_editor::commands::ShortcutHints(Rc::new(
+            move |_: &gpui::App, id: &str| {
+                seen.borrow_mut().push(id.to_string());
+                match id {
+                    "editor.move_line_up" => Some("Alt+Shift+Up".into()),
+                    "editor.move_line_down" => Some("Alt+Shift+Down".into()),
+                    _ => None,
+                }
+            },
+        )))
+    });
+    o.run("editor.history_prev");
+    let want = if cfg!(target_os = "macos") {
+        "hv-editor-recall-empty-only"
+    } else {
+        "hv-editor-recall-empty-only-move"
+    };
+    assert_eq!(said(&o).as_deref(), Some(want));
+    if !cfg!(target_os = "macos") {
+        assert!(
+            asked.borrow().iter().any(|id| id == "editor.move_line_up"),
+            "Previous names the up chord: {:?}",
+            asked.borrow()
+        );
+        asked.borrow_mut().clear();
+        o.run("editor.history_next");
+        assert!(
+            asked
+                .borrow()
+                .iter()
+                .any(|id| id == "editor.move_line_down"),
+            "Next names the down chord: {:?}",
+            asked.borrow()
+        );
+    }
+    // No move-line chord: the plain sentence.
+    o.vcx.update(|_, cx| {
+        cx.set_global(hacivat_ui_editor::commands::ShortcutHints(Rc::new(
+            |_: &gpui::App, _: &str| None,
+        )))
+    });
+    o.editor.update(o.vcx, |v, cx| v.set_text("SELECT 2;", cx));
+    o.editor.update(o.vcx, |v, cx| v.select_range(9..9, cx));
+    o.run("editor.history_next");
+    assert_eq!(said(&o).as_deref(), Some("hv-editor-recall-empty-only"));
+}
+
 #[gpui::test]
 fn drag_past_the_edge_autoscrolls(cx: &mut TestAppContext) {
     let text: String = (0..300).map(|i| format!("line {i}\n")).collect();

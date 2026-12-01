@@ -1,0 +1,7 @@
+-> Sort: t1.b  (actual time=0.120..0.121 rows=9 loops=1)
+    -> Stream results  (cost=4.95 rows=9) (actual time=0.045..0.080 rows=9 loops=1)
+        -> Nested loop inner join  (cost=4.95 rows=9) (actual time=0.040..0.064 rows=9 loops=1)
+            -> Filter: (t1.a is not null)  (cost=0.55 rows=3) (actual time=0.019..0.024 rows=3 loops=1)
+                -> Table scan on t1  (cost=0.55 rows=3) (actual time=0.017..0.021 rows=3 loops=1)
+            -> Index lookup on t2 using idx_a (a=t1.a)  (cost=0.98 rows=3) (actual time=0.009..0.012 rows=3 loops=3)
+        -> Index range scan on t4 using PRIMARY over (id < 0)  (cost=0.35 rows=1) (never executed)

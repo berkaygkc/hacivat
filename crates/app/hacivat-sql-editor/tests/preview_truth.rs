@@ -1076,6 +1076,8 @@ proptest! {
         };
         if !edits.iter().any(|(_, _, p)| bare_word(p)) {
             carried_through_edits(&text, id, flavor, c0, &edits)?;
+            // ## m5-t00a fix round 2 (m): and with the SQL context unknown (every reading).
+            carried_through_edits_under(&text, id, flavor, c0, &edits, true)?;
         }
     }
 }
@@ -1109,20 +1111,52 @@ fn carried_through_edits(
     c0: usize,
     edits: &[(bool, u16, &str)],
 ) -> Result<(), TestCaseError> {
+    carried_through_edits_under(text, id, flavor, c0, edits, false)
+}
+
+// ## m5-t00a fix round 2 (m): `readings`, the console's SQL context unknown: the answers are
+// asked under every reading of the dialect's modes (`preview_alike`), before and after.
+/// [`carried_through_edits`], with the context unknown when `readings`.
+fn carried_through_edits_under(
+    text: &str,
+    id: DialectId,
+    flavor: ClientFlavor,
+    c0: usize,
+    edits: &[(bool, u16, &str)],
+    readings: bool,
+) -> Result<(), TestCaseError> {
     use hacivat_text::{
         Annotations, Bias, ChangeSet, EditorModel, ModelConfig, Origin, SelectionRange,
         SelectionSet, Snapshot, Transaction, UserEvent,
     };
     use hacivat_ui_editor::preview::{BandStyle, answered, carry_band, plan};
     let ctx = DialectCtx::new(id, None);
-    let doc0 = SqlDocument::new(text.to_string(), ctx, flavor).snapshot();
-    let p0 = preview_of(
-        &doc0,
-        &ExecAt::Carets(smallvec![c0]),
-        ExecAction::Execute1,
-        true,
-        None,
-    );
+    let others = if readings {
+        other_readings(&ctx)
+    } else {
+        Vec::new()
+    };
+    let analyse = |text: &str| {
+        let doc = SqlDocument::new(text.to_string(), ctx, flavor).snapshot();
+        let variants: Vec<_> = others
+            .iter()
+            .map(|v| SqlDocument::new(text.to_string(), *v, flavor).snapshot())
+            .collect();
+        (doc, variants)
+    };
+    let ask = |(doc, variants): &(sql_split::DocSnapshot, Vec<sql_split::DocSnapshot>),
+               c: usize| {
+        hacivat_sql_editor::preview_alike(
+            doc,
+            variants,
+            &ExecAt::Carets(smallvec![c]),
+            ExecAction::Execute1,
+            true,
+            None,
+            &RunPolicy::default(),
+        )
+    };
+    let p0 = ask(&analyse(text), c0);
     if p0.state == PreviewState::Nothing {
         return Ok(());
     }
@@ -1171,7 +1205,7 @@ fn carried_through_edits(
     }
     let snap1 = model.snapshot();
     let new = snap1.buffer.to_string_with_bom();
-    let doc1 = SqlDocument::new(new.clone(), ctx, flavor).snapshot();
+    let docs1 = analyse(&new);
     let units = |r: &[std::ops::Range<usize>]| -> Vec<std::ops::Range<usize>> {
         r.iter()
             .filter(|r| !r.is_empty())
@@ -1187,13 +1221,7 @@ fn carried_through_edits(
         let Some(drawn) = plan(&band, &at) else {
             continue;
         };
-        let p1 = preview_of(
-            &doc1,
-            &ExecAt::Carets(smallvec![c]),
-            ExecAction::Execute1,
-            true,
-            None,
-        );
+        let p1 = ask(&docs1, c);
         let style = match p1.state {
             PreviewState::Units | PreviewState::AskPreselected => Some(BandStyle::Run),
             PreviewState::Uncertain => Some(BandStyle::Uncertain),
@@ -1292,6 +1320,299 @@ fn typing_the_demo_statement_keeps_the_band_in_every_frame(cx: &mut TestAppConte
         vcx.run_until_parked();
         assert_eq!(units(vcx), Some(vec![0..end - 1]), "asked at {at}");
     }
+}
+
+// ## m5-t00a fix round 1 (I2, R-DF-11)
+/// Every other reading of a MySQL console's unknown modes (`ANSI_QUOTES` ×
+/// `NO_BACKSLASH_ESCAPES`), as the app passes them.
+fn mysql_readings() -> (DialectCtx, ClientFlavor, Vec<DialectCtx>) {
+    let (ctx, flavor) = mysql();
+    (ctx, flavor, other_readings(&ctx))
+}
+
+// ## m5-t00a fix round 2 (m)
+/// The readings of `ctx`'s modes other than `ctx` itself, as the app's `context::variants`
+/// gives them for an unknown context (PostgreSQL `standard_conforming_strings`; MySQL
+/// `ANSI_QUOTES` × `NO_BACKSLASH_ESCAPES`; MariaDB also its Oracle mode); none for a dialect
+/// whose modes do not change how it splits.
+fn other_readings(ctx: &DialectCtx) -> Vec<DialectCtx> {
+    let with = |modes: sql_dialect::LexModes| DialectCtx { modes, ..*ctx };
+    let all: Vec<DialectCtx> = match ctx.id {
+        DialectId::Postgres | DialectId::PgWire(_) => [true, false]
+            .into_iter()
+            .map(|scs| {
+                with(sql_dialect::LexModes {
+                    standard_conforming_strings: scs,
+                    ..ctx.modes
+                })
+            })
+            .collect(),
+        DialectId::MySql | DialectId::MariaDb => {
+            let oracle: &[bool] = if ctx.id == DialectId::MariaDb {
+                &[false, true]
+            } else {
+                &[false]
+            };
+            let mut out = Vec::new();
+            for ansi in [false, true] {
+                for nbe in [false, true] {
+                    for &ora in oracle {
+                        out.push(with(sql_dialect::LexModes {
+                            ansi_quotes: ansi,
+                            no_backslash_escapes: nbe,
+                            mariadb_oracle_mode: ora,
+                            ..ctx.modes
+                        }));
+                    }
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    };
+    all.into_iter().filter(|v| v != ctx).collect()
+}
+
+// ## m5-t00a fix round 1 (I2, R-DF-11)
+/// An editor over the real service with the console's SQL context unknown (every reading of
+/// MySQL's modes), connected.
+fn unknown_mysql_editor(
+    cx: &mut TestAppContext,
+) -> (
+    gpui::Entity<hacivat_ui_editor::EditorView>,
+    &mut gpui::VisualTestContext,
+) {
+    let (ctx, flavor, readings) = mysql_readings();
+    let (_, editor, vcx) = service_editor(cx, std::time::Duration::MAX, move |svc, cx| {
+        svc.set_sql_context_unknown(DOC, ctx, &readings, flavor, cx)
+    });
+    (editor, vcx)
+}
+
+// ## m5-t00a fix round 2
+/// An editor over the real service, its SQL context set by `context`, the same-frame budget
+/// `budget`, connected.
+fn service_editor(
+    cx: &mut TestAppContext,
+    budget: std::time::Duration,
+    context: impl FnOnce(&hacivat_sql_editor::SqlLanguageService, &mut gpui::App),
+) -> (
+    Rc<hacivat_sql_editor::SqlLanguageService>,
+    gpui::Entity<hacivat_ui_editor::EditorView>,
+    &mut gpui::VisualTestContext,
+) {
+    use hacivat_sql_editor::SqlLanguageService;
+    use hacivat_ui_editor::{EditorConfig, EditorView};
+    let svc = SqlLanguageService::new();
+    svc.set_fast_budget(budget);
+    cx.update(|cx| context(&svc, cx));
+    let service: Rc<dyn LanguageService> = svc.clone();
+    let (editor, vcx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            DOC,
+            "",
+            EditorConfig::default(),
+            service,
+            Rc::new(|_: &gpui::App| "Console 1".into()),
+            window,
+            cx,
+        )
+    });
+    editor.update(vcx, |v, cx| v.set_doc_context(support::connected(), cx));
+    vcx.run_until_parked();
+    (svc, editor, vcx)
+}
+
+/// `text` padded past the same-frame cap with a trailing comment line.
+fn over_the_cap(text: &str) -> String {
+    format!(
+        "{text}\n-- {}",
+        "x".repeat(hacivat_sql_editor::FAST_PREVIEW_CAP)
+    )
+}
+
+/// Fix round 2 (I-1): with the context unknown and the text over the same-frame cap, a short
+/// keyboard selection is not lexed under every reading on the UI thread: its frame draws no
+/// band, and the preview worker's answer lands after.
+#[gpui::test]
+fn an_unknown_context_over_the_cap_answers_a_selection_from_the_worker(cx: &mut TestAppContext) {
+    use hacivat_ui_editor::preview::current;
+    let (editor, vcx) = unknown_mysql_editor(cx);
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let text = over_the_cap("select 1; select 2;");
+    editor.update(vcx, |v, cx| v.set_text(&text, cx));
+    vcx.run_until_parked();
+    editor.update(vcx, |v, cx| v.select_range(0..19, cx));
+    assert_eq!(
+        units(vcx),
+        None,
+        "nothing answered in the selection's frame"
+    );
+    wait_for(vcx, |vcx| units(vcx).is_some());
+    assert_eq!(units(vcx), Some(vec![0..8, 10..18]), "the worker's answer");
+}
+
+/// Waits (the clock moving) until `done`.
+fn wait_for(
+    vcx: &mut gpui::VisualTestContext,
+    mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+) {
+    for _ in 0..200 {
+        if done(vcx) {
+            return;
+        }
+        vcx.executor()
+            .advance_clock(hacivat_ui_editor::preview::PREVIEW_DELAY);
+        vcx.run_until_parked();
+    }
+    assert!(done(vcx), "timed out");
+}
+
+/// Fix round 2: a word character typed right before a quote may make a string's prefix: on a
+/// known PostgreSQL console (standard_conforming_strings on) over the cap, `E` typed before
+/// `'a\'` makes the string run on past its second quote, so the carried band is dropped in that
+/// keystroke's frame (truth before stillness) instead of drawing the old statement.
+#[gpui::test]
+#[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+fn a_letter_typed_before_a_quote_drops_the_carried_band(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_ui_editor::preview::current;
+    let (ctx, flavor) = pg();
+    let (_, editor, vcx) = service_editor(cx, std::time::Duration::MAX, move |svc, cx| {
+        svc.set_sql_context(DOC, ctx, flavor, cx)
+    });
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let text = over_the_cap("select 'a\\'; select 1;'");
+    editor.update(vcx, |v, cx| v.set_text(&text, cx));
+    vcx.run_until_parked();
+    editor.update(vcx, |v, cx| v.select_range(7..7, cx));
+    wait_for(vcx, |vcx| units(vcx).is_some());
+    assert_eq!(units(vcx), Some(vec![0..11]), "`select 'a\\'` with scs on");
+    editor.update_in(vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "E", window, cx);
+    });
+    assert_eq!(
+        units(vcx),
+        None,
+        "the carried band is dropped in the keystroke's frame"
+    );
+}
+
+/// Fix round 2 (m): several readings whose summed same-frame work goes over the budget demote
+/// the document to the worker path: typing keeps a band once one is in (the carried answer,
+/// then the worker's), and the worker's answer lands.
+#[gpui::test]
+#[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+fn several_readings_over_the_budget_demote_without_a_blank_frame(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_ui_editor::preview::{PREVIEW_DELAY, current};
+    let (ctx, flavor, readings) = mysql_readings();
+    let (svc, editor, vcx) = service_editor(cx, std::time::Duration::ZERO, move |svc, cx| {
+        svc.set_sql_context_unknown(DOC, ctx, &readings, flavor, cx)
+    });
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let line = "select ad from sehir";
+    let mut started = false;
+    for (i, ch) in line.char_indices() {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, &ch.to_string(), window, cx);
+        });
+        let what = format!("{:?}", &line[..i + ch.len_utf8()]);
+        for frame in ["the keystroke", "the analysis landed", "the 50 ms ask"] {
+            match frame {
+                "the analysis landed" => vcx.run_until_parked(),
+                "the 50 ms ask" => {
+                    vcx.executor().advance_clock(PREVIEW_DELAY);
+                    vcx.run_until_parked();
+                }
+                _ => {}
+            }
+            let band = units(vcx);
+            if started {
+                assert!(band.is_some(), "{what}: no band at {frame}");
+            }
+            started |= band.is_some();
+        }
+    }
+    assert!(started);
+    assert!(
+        !LanguageService::preview_now(&*svc, DOC),
+        "commits over the budget demoted the document"
+    );
+    wait_for(vcx, |vcx| units(vcx) == Some(vec![0..line.len()]));
+}
+
+/// Fix round 1 (I2): with the SQL context unknown, typing a statement and spaces after it keeps
+/// the band in every frame once the first answer is in, as with a known context: the
+/// same-frame copies hold every reading, and the readings name the same statement at the caret.
+#[gpui::test]
+#[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+fn an_unknown_context_keeps_the_band_in_every_frame(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_ui_editor::preview::{PREVIEW_DELAY, current};
+    let (editor, vcx) = unknown_mysql_editor(cx);
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let line = "select ad, nufus from sehir where ad like 'I%';";
+    let typed = format!("{line}  ");
+    let mut started = false;
+    for (i, ch) in typed.char_indices() {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, &ch.to_string(), window, cx);
+        });
+        let what = format!("{:?}", &typed[..i + ch.len_utf8()]);
+        for frame in ["the keystroke", "the analysis landed", "the 50 ms ask"] {
+            match frame {
+                "the analysis landed" => vcx.run_until_parked(),
+                "the 50 ms ask" => {
+                    vcx.executor().advance_clock(PREVIEW_DELAY);
+                    vcx.run_until_parked();
+                }
+                _ => {}
+            }
+            let band = units(vcx);
+            if started {
+                assert!(band.is_some(), "{what}: no band at {frame}");
+            }
+            started |= band.is_some();
+        }
+    }
+    assert!(started);
+    assert_eq!(units(vcx), Some(vec![0..line.len() - 1]));
+}
+
+/// Fix round 1 (I2): a keyboard selection on an unknown context is answered in its own frame
+/// under every reading: a statement every reading splits alike shows its band at once, and a
+/// selection whose statements the readings split differently (`\'` closes the string only
+/// under `NO_BACKSLASH_ESCAPES`) draws none.
+#[gpui::test]
+fn an_unknown_context_answers_a_selection_in_its_frame(cx: &mut TestAppContext) {
+    use hacivat_ui_editor::preview::current;
+    let (editor, vcx) = unknown_mysql_editor(cx);
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    editor.update(vcx, |v, cx| v.set_text("select 1; select 2;", cx));
+    vcx.run_until_parked();
+    editor.update(vcx, |v, cx| v.select_range(0..19, cx));
+    assert_eq!(
+        units(vcx),
+        Some(vec![0..8, 10..18]),
+        "both statements, in the selection's frame"
+    );
+    let split = "select 'a\\'; select 2;";
+    editor.update(vcx, |v, cx| v.set_text(split, cx));
+    vcx.run_until_parked();
+    editor.update(vcx, |v, cx| v.select_range(0..split.len(), cx));
+    vcx.run_until_parked();
+    assert_eq!(units(vcx), None, "the readings disagree: no band");
 }
 
 /// The PO demo's line: the answer holds from its first character to the end of its line

@@ -417,49 +417,55 @@ impl Tip {
 
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *Theme::get(cx);
-        let t = theme.tokens;
-        let (style, ink) = (t.type_ramp.body_sm, t.colors.text.to_hsla());
-        let surface = popover_surface(&theme).px(px(TIP_PAD_X)).py(px(4.0));
-        let room = window.viewport_size().width - px(2.0 * TIP_PAD_X);
-        if !self.text.contains('\n')
-            && line_width(&self.text, style, ink, window) + px(2.0 * TIP_PAD_X) <= room
-        {
-            return surface
-                .child(Label::new(
-                    self.text.clone(),
-                    TextSource::Fluent,
-                    style,
-                    ink,
-                ))
-                .into_any_element();
-        }
-        // ## m4b-t21-shots: wrapping lines in a set width (a tooltip is laid out at its
-        // min-content size, so a wrapping one needs its width): its widest line's, up to
-        // `TIP_WRAP_W` (fix round 1, m8: two short lines hug their text).
-        let lines: Vec<SharedString> = self
-            .text
-            .split('\n')
-            .map(|l| SharedString::from(l.to_string()))
-            .collect();
-        let widest = lines
-            .iter()
-            .map(|l| line_width(l, style, ink, window))
-            .fold(px(0.0), Pixels::max);
-        let width = (widest + px(2.0 * TIP_PAD_X + 1.0))
-            .min(px(TIP_WRAP_W))
-            .min(window.viewport_size().width - px(2.0 * TIP_PAD_X));
-        surface
-            .w(width)
-            .flex()
-            .flex_col()
-            .children(
-                lines
-                    .into_iter()
-                    .map(|l| crate::text::paragraph(l, TextSource::Fluent, style, ink)),
-            )
-            .into_any_element()
+        tip_body(&self.text, TextSource::Fluent, window, cx)
     }
+}
+
+// ## m5-t00a (PF-2, demofix r3): the shared body of [`Tip`] and of a truncating label's
+// full-text tooltip (`text::Label::truncate`), so an ellipsized sentence longer than the window
+// wraps inside it instead of running past its edge.
+/// A tooltip's surface holding `text` (of `source`): one line where it fits the window, else
+/// wrapping lines at most [`TIP_WRAP_W`] wide.
+pub(crate) fn tip_body(
+    text: &SharedString,
+    source: TextSource,
+    window: &mut Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = *Theme::get(cx);
+    let t = theme.tokens;
+    let (style, ink) = (t.type_ramp.body_sm, t.colors.text.to_hsla());
+    let surface = popover_surface(&theme).px(px(TIP_PAD_X)).py(px(4.0));
+    let room = window.viewport_size().width - px(2.0 * TIP_PAD_X);
+    if !text.contains('\n') && line_width(text, style, ink, window) + px(2.0 * TIP_PAD_X) <= room {
+        return surface
+            .child(Label::new(text.clone(), source, style, ink))
+            .into_any_element();
+    }
+    // ## m4b-t21-shots: wrapping lines in a set width (a tooltip is laid out at its
+    // min-content size, so a wrapping one needs its width): its widest line's, up to
+    // `TIP_WRAP_W` (fix round 1, m8: two short lines hug their text).
+    let lines: Vec<SharedString> = text
+        .split('\n')
+        .map(|l| SharedString::from(l.to_string()))
+        .collect();
+    let widest = lines
+        .iter()
+        .map(|l| line_width(l, style, ink, window))
+        .fold(px(0.0), Pixels::max);
+    let width = (widest + px(2.0 * TIP_PAD_X + 1.0))
+        .min(px(TIP_WRAP_W))
+        .min(window.viewport_size().width - px(2.0 * TIP_PAD_X));
+    surface
+        .w(width)
+        .flex()
+        .flex_col()
+        .children(
+            lines
+                .into_iter()
+                .map(|l| crate::text::paragraph(l, source, style, ink)),
+        )
+        .into_any_element()
 }
 
 /// The width `text` shapes to on one line in `style`.

@@ -1,0 +1,33 @@
+{
+  "query": "/* select#1 */ select `db`.`t1`.`a` AS `a` from `db`.`t1` join `db`.`t2` where (`db`.`t2`.`a` = `db`.`t1`.`a`)",
+  "inputs": [
+    {
+      "operation": "Table scan on t1",
+      "table_name": "t1",
+      "schema_name": "db",
+      "access_type": "table",
+      "estimated_rows": 3.0,
+      "estimated_total_cost": 0.55,
+      "estimated_first_row_cost": 0.25
+    },
+    {
+      "operation": "Index lookup on t2 using idx_a (a = t1.a)",
+      "table_name": "t2",
+      "schema_name": "db",
+      "index_name": "idx_a",
+      "access_type": "index",
+      "key_columns": ["a"],
+      "lookup_condition": "a = t1.a",
+      "estimated_rows": 3.0,
+      "estimated_total_cost": 1.05,
+      "estimated_first_row_cost": 0.3
+    }
+  ],
+  "join_type": "inner join",
+  "operation": "Nested loop inner join",
+  "access_type": "join",
+  "estimated_rows": 9.0,
+  "estimated_total_cost": 4.95,
+  "estimated_first_row_cost": 0.55,
+  "join_algorithm": "nested_loop"
+}

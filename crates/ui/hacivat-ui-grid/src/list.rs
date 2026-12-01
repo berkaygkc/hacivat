@@ -187,8 +187,10 @@ impl<R: RowRenderer> Element for ListElement<R> {
     ) -> Vec<AnyElement> {
         // ## demofix-1 fix round 1 (m8): the list scrolls, so a row its viewport cuts at the top
         // or bottom edge is scrolled, not clipped (the frame checks; as the tree does).
-        let mask = window.content_mask().bounds.intersect(&bounds);
-        hacivat_ui::text::TextRegistry::note_scroll_viewport(cx, mask);
+        // ## m5-t00a (PF-3, demofix r4): the viewport is the list's own bounds, not their
+        // intersection with the clip it is laid out in: laid out taller than an ancestor's
+        // clip, a row that clip cuts is clipped (no scroll of this list reveals it).
+        hacivat_ui::text::TextRegistry::note_scroll_viewport(cx, bounds);
         let (rows, row_h) = self.view.update(cx, |list, cx| {
             let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             list.scroll.set_viewport(w, h);

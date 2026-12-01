@@ -263,6 +263,261 @@ delete that profile's `completion_usage` rows (`history::usage::clear(store, Som
 Task 1c ships the stub API only. **Carry:** Task 36 writes the body and deletes the rows in
 `HistoryStore::clear`'s transaction; Task 42 calls it from profile deletion.
 
+## m5-t06 — position-aware quoting and completion-side key tests
+
+Task 6 adds, as named exceptions in M4's `sql-ident/src/quote.rs` (block `m5-t06`):
+`quote::Position { Relation, Column, Alias, ColumnLabel, Function }`,
+`needs_quoting_at(d, text, Position, &QuoteCtx) -> bool`,
+`quote_at(d, text, Position, &QuoteCtx) -> Result<String, QuoteError>` and
+`has_bidi_or_invisible(text) -> bool`. `key.rs` only widens two private helpers to
+`pub(crate)` (`has_pg_rule`, `is_titlecase`, the latter split out of `has_non_ascii_cased`);
+no key rule changes, and no lowercase table is generated (A-21).
+
+### PostgreSQL keyword classes per position (verified)
+
+On PostgreSQL and the forks that run its parser (Timescale, Yugabyte YSQL; `key.rs`'s
+`has_pg_rule` set): a relation, a column and an alias take unreserved and column-name keywords
+bare (`ColId`); an unqualified function call takes unreserved and type/function-name keywords
+(`type_function_name`); a column label **after `AS`** takes every keyword (`ColLabel`;
+without `AS` the stricter `BareColLabel` applies, so callers pass `Column`). Task 6 ran a
+throwaway libpg_query (PG 18) probe over every keyword of the PG table at every position, with
+7–10 statement templates per position and a check that the parsed tree names the word: no
+category admitted here failed, and no excluded word parsed everywhere. The probe found one
+exception, now coded and tested: `operator` is unreserved but `operator(` is the
+`OPERATOR(schema.op)` construct, so it is quoted as a function name. This is the only case
+where `needs_quoting_at` quotes what M4's `needs_quoting` leaves bare. CockroachDB, Redshift
+and other forks have their own grammars and keep `needs_quoting` at every position. The
+keyword categories are the table's single (PG 18) snapshot, the same assumption M4's
+`needs_quoting` makes. MySQL quotes its reserved words at every position; MariaDB's and
+SQLite's tables have no reserved flag, so every keyword stays quoted (over-quoting is never
+wrong). **Carry (T33b/T34):** SQLite built-ins named like keywords (`replace`, `like`) render
+quoted under `quote_at(…, Function, …)`; a built-in function list may insert its canonical
+spelling instead.
+
+### Deviation: PostgreSQL non-ASCII letters may stay bare (plan row 5)
+
+The plan's RES-02 row 5 expects `needs_quoting(pg, "müşteri") = false`, while M4's
+`needs_quoting` (following the server's `quote_identifier`) quotes every non-ASCII name, and
+M4's test pins that. M4's function is unchanged; row 5 is asserted through `needs_quoting_at`
+at every non-label position. On the PG-rule dialects, a non-ASCII character stays bare when it
+is a letter (`Alphabetic`) that is neither upper nor title case: the scanner takes every
+high-bit byte as an identifier character, a UTF-8 server lowers only `A`–`Z`, and a single-byte
+server lowers only bytes its locale calls upper case. `QuoteCtx` carries no server encoding
+(adding a field would break four struct literals outside this crate), so a non-ASCII upper or
+title case letter (`Ünvan`) stays quoted. **Carry (T33b):** `match_key` still answers
+`ServerDependent` for unquoted non-ASCII text when the encoding is not known UTF-8, so the
+re-resolution check of a bare `müşteri` escalates once to the quoted form there; on a UTF-8
+server it resolves bare.
+
+### Bidi and invisible characters
+
+`has_bidi_or_invisible` is Unicode `Default_Ignorable_Code_Point` (DerivedCoreProperties 16.0,
+17 ranges), which holds every `Bidi_Control` character and the Hangul fillers (letters, so the
+PG non-ASCII rule alone would leave them bare). Such a name is quoted at every position on
+every dialect, byte for byte, and the function is public so the UI can flag it (alg/12 RES-02
+step 3, "always quote + warn").
+
+### Tests and rows
+
+`tests/key_m5.rs` and `tests/quote_m5.rs`. Row 7 asserts M4 Task 17's recorded pairs (copied
+verbatim from M4's `RECORDED`, CI 44649745390) through `pinned_column_eq`, `ServerDependent`
+for every non-ASCII cased MySQL/MariaDB column name, and no claim for unprobed letters
+(`MÜŞTERİ`/`Müşteri`); alg/12's `İD`/`ID` and `MÜŞTERİ`/`Müşteri` "equal" values are not
+asserted because no probe recorded them. Rows 10–12 (SQL Server) and the Oracle row are data
+only (`#[ignore = "v1.x dialect"]`, asserting today's fail-closed answers). Row 14 has no
+`Truncated` notice: M4's API has none, and the cut is asserted. Row 15 is M4's existing
+`hacivat-introspect/tests/pg_rows.rs` check. `same_results_under_tr_tr_and_c_locale` re-runs a
+dump of every key and quoting answer in child processes under `tr_TR.UTF-8` and `C` and
+compares it with the parent's.
+
+## m5-t06-fr1 — review fix round 1 (supersedes the m5-t06 points named below)
+
+- **Labels without `AS` (I1).** New `Position::BareLabel`: a select-list output name right
+  after its expression quotes **every** keyword of the dialect (PG: `SELECT interval '1' day`
+  reads `day` as the interval's field; `over`, `filter`, `char` continue the expression).
+  `ColumnLabel` means after `AS` only. **Guidance (supersedes "callers pass `Column`"):**
+  completion inserts `AS <label>` and uses `ColumnLabel`; `BareLabel` is for a label typed
+  without `AS`. `Column` is never an output name.
+- **Grammar exceptions (I2, M2).** As a function name, `operator`, `cube` and `rollup` are
+  quoted: `GROUP BY cube(a)` / `rollup(a)` are grouping sets, not calls (a user function of
+  that name is called as `"cube"(a)`). As an alias, `set` is quoted (`UPDATE t set SET a = 1`
+  reads it as the `SET` clause). So `needs_quoting_at` may now add quotes M4's `needs_quoting`
+  leaves out in exactly these cases plus any keyword as a `BareLabel`
+  (`position_adds_quotes_only_where_documented`).
+- **R-M5-52 revised (controller; supersedes "Deviation: PostgreSQL non-ASCII letters may stay
+  bare").** A non-ASCII letter that is neither upper nor title case stays bare on the PG-rule
+  dialects only when the server encoding is known to be multibyte: `QuoteCtx` gains
+  `pg_server_encoding: Option<PgEncodingClass>` (`Multibyte`: `UTF8`, `EUC_CN`, `EUC_JP`,
+  `EUC_JIS_2004`, `EUC_KR`, `EUC_TW`, `MULE_INTERNAL`; `SingleByte`: `SQL_ASCII`, `LATIN*`,
+  `WIN*`, `KOI8*`, `ISO_8859_*`), built with `PgEncodingClass::of(server_encoding)`. The
+  default is `None` (unknown), which quotes every non-ASCII name; `SQL_ASCII` and every
+  single-byte encoding quote too (the server lowers the high-bit bytes its locale calls upper
+  case). Named exceptions: the `QuoteCtx` struct literals in
+  `hacivat-introspect/src/mysql/server.rs`, `hacivat-ddl/tests/render_ir.rs`,
+  `sql-safety/tests/quote_roundtrip.rs` and `sql-ident/tests/quote.rs` set it to `None`.
+  **Carry (T33b):** build the completion `QuoteCtx` with
+  `pg_server_encoding: PgEncodingClass::of(<ServerFacts' IdentCtx.encoding>)`; nothing sets it
+  yet, so until then every non-ASCII PG name is quoted.
+- **The grammar check is a committed test (I4).** `sql-safety/tests/quote_position_pg.rs`
+  (named exception, new file: the one crate depending on both `sql-ident` and
+  `sql-oracle-pg`, and reading TOML; no manifest change) takes every word of
+  `sql-dialect/data/keywords/pg.toml` plus plain and non-ASCII names, at every position,
+  through 4–11 templates per position (including `GROUP BY f(…)`, `UPDATE t <alias> SET`,
+  `SELECT <expr> <label>`, `SELECT interval '1' <label>`). It asserts that a name declared
+  bare parses with libpg_query (PG 18) and the tree names it in that role (`relname`, `sval`,
+  `aliasname`, `ctename`, `name`, `colname`), and that its `quote_at` form does too.
+- **Locale test (M1).** No `setlocale`: it needs `unsafe` FFI, which the workspace denies
+  outside `hacivat-ui-core`'s platform code. The comments now say what the test proves: Rust
+  never calls `setlocale`, so the C locale stays `"C"`, and the child processes show that no
+  answer depends on `LANG`/`LC_ALL`/`LC_CTYPE`.
+- **Hidden characters (M5).** `has_bidi_or_invisible` also flags the non-ASCII spaces that
+  look like U+0020 (U+00A0, U+2000–U+200A, U+202F, U+205F, U+3000) and U+2028/U+2029.
+- **Carry (T33b/T34, M3; extends the SQLite carry).** Built-in functions named like keywords:
+  on PostgreSQL schema-qualify (`pg_catalog.left(…)`) rather than quote where quoting would be
+  needed; on MySQL/MariaDB built-ins resolve before stored functions of the same name, so a
+  user function named like a built-in is inserted schema-qualified, never quoted alone; SQLite
+  as before.
+- **Carry (T33b, M4).** SQLite's double-quoted-string fallback (DQS): a `"name"` that matches
+  no column silently becomes a string literal. SQLite completion inserts should prefer
+  backtick or `[name]` quoting, which never falls back; `quote`/`quote_at` keep `"` (M4's
+  DDL contract) until T33b decides.
+
+## m5-t05 — catalog overlays, `DdlDelta`, the built-ins layer and the seed fixture
+
+### The overlay (`sql-catalog/src/overlay.rs`)
+
+`OverlayView` = the base `CatalogView` (in the app `SnapshotView`, with M4's system layer and
+virtual FKs) ⊕ the session delta ⊕ the file's deltas, with `BuiltinLayer` as a function fallback
+only (R-M5-33). What the deltas did is one persistent `Layer` of `rpds` red-black maps
+(namespace → `NsLayer` → relation/routine entries, all keyed by `IdentKey`); `apply(delta)`
+returns a new view that shares every untouched node (`overlays_share_structure`). Answers follow
+alg/12 RES-03: an entry answers (defined → `Found`, tombstone → `Missing` whatever the base
+holds, unknown → `Unknown`); a file-created schema holds only the file's objects; an
+`UnknownScope` marker turns later misses into `Unknown` and the earlier tombstones there into
+unknown entries (hits stay hits; ops after the marker are facts again). Hits allocate nothing
+(`RelRef` names are folded on a stack buffer), proven with a counting allocator.
+
+- **Placement of unqualified ops is the overlay's** (decision). `stmt_effects` is pure (no
+  catalog), so `DdlDelta` ops carry `schema: None` for unqualified names; the overlay places
+  them by the search path in force: `CatalogView::search_path` of the base, or the one
+  `sql-resolve` sets with `OverlayView::with_search_path` after an in-file `SET search_path` /
+  `USE` / `ATTACH`. Creates: PostgreSQL's first existing schema (entries flagged
+  `relations_only` or `must_exist` skipped: the server never creates in an implicit
+  `pg_catalog`/`pg_temp`; an explicit `pg_catalog` first in the path, where the server's create
+  would fail, is not modelled); temporary objects to the session's temporary schema, or to
+  `pg_temp`, which then leads the view's search path; MySQL/MariaDB the current database; SQLite
+  `main` (`temp`). Drops, renames, alters: the first schema on the path that has the name.
+  Undecidable (no path, an `Unknown` schema list or lookup) → the name is `Unknown` in every
+  schema (fail closed), never `Missing`.
+- **Probes** (`probe_relation`, `probe_column`, new): a typed name against any view, with
+  `Err(ServerDependent)` from `match_key` answered `Unknown(ServerDependent)`, an exact stored
+  name still `Found` on MySQL/MariaDB, M4's `pinned_column_eq` letters `Found`, and a miss among
+  stored caseless non-ASCII names `Unknown(ServerDependent)` (R-M4-41). Task 21 resolves typed
+  names through these.
+- **The marker's reason is `UnknownReason::NotLoaded`** (deviation): no reason says "the file's
+  effect was not read", and adding one changes M4's `lookup.rs` and its Fluent ids. **Carry
+  (Task 35 / hover):** a dedicated reason (e.g. `Unmodelled`) if hover must say why.
+
+### `DdlDelta` (`delta.rs`): what a producer writes (Task 22)
+
+- **`ObjDef::columns` is `Option<Vec<ColumnInfo>>`** (deviation from T1a's `Vec`): `None` is
+  "not known" (`CREATE TABLE … AS` over an unknown relation, `LIKE`, a sequence), never "no
+  columns". Column names are the server's stored names; the overlay assigns ordinals.
+- A name whose `match_key` is `Err(ServerDependent)` is not an op: write
+  `UnknownScope { schema }`. A rolled-back transaction's creates are `Drop` + `UnknownScope`
+  (RES-03: `Unknown`, not `Missing`). The overlay assumes every op succeeded.
+- **Limits of the op set (carry to Task 22/34):** `ObjDef` has no signature, constraints, type
+  body or `IF NOT EXISTS`. So a file-created routine is name-only (added to the base's
+  overloads), a routine drop is a fact only when exactly one overload is known, a file-created
+  relation's foreign keys are `Unknown`, a type op makes its schema's type list `Unknown`, and
+  `CREATE TABLE IF NOT EXISTS` over an existing table replaces its columns (Task 22 should emit
+  nothing for it when the table is known to exist).
+
+### The built-ins layer (`builtin.rs`)
+
+`BuiltinLayer::for_dialect`: PostgreSQL (and Timescale/Yugabyte) has **no** layer (answers
+`Missing`, so it never changes an answer: `pg_catalog` comes from the snapshot); MySQL, MariaDB
+and SQLite have no curated rows until Task 34 (`Unknown(NotLoaded)`, so a function miss there is
+never a fact); other dialects `Unknown`. `BuiltinLayer::from_rows` is Task 34's entry (it reads
+`data/functions/*.toml` and builds the layer); the overlay fills name-only signatures from it,
+never overrides a known one, and answers names the snapshot misses. `BuiltinLayer` is no longer
+`Copy`.
+
+### The seed fixture (`fixture.rs`, `sql-testkit/corpus/catalog/seed.json`)
+
+`MemCatalog` (moved to `fixture.rs`, still re-exported from `overlay`) reads a JSON catalog
+(format in the module docs; unknown fields refused; FKs checked). `MemCatalog::new` still knows
+nothing (`Unknown(NotLoaded)`, the seam test stands). `seed.json` is FX-SEED-PG of
+`datagrip/13` §3.1.2 written by Hacivat as a PostgreSQL 16 catalog (UTF-8): the seven tables,
+`numbers`, JOIN-07's `shipments` (composite FK to `order_items`), the `order_status` enum, and
+the corpus's created names `şehir`, `"MixedCase"`, `"select"`, `in_stock`, `"Order Details"`,
+`şube_kayıtları` (their columns are ours; the corpus gives only `şehir(ad)` and
+`"MixedCase"(id)`/`"select"(id)`); `pg_catalog` is listed unloaded. A view filter
+(`view_filters`) is explorer metadata (`MemCatalog::hidden_by_view_filter`); lookups never read
+it (HV-MODEL-02 edge 6). `FixtureError::NotImplemented` (the stub's) is gone.
+
+### Named exception requested: a test-only `unsafe impl GlobalAlloc`
+
+The plan's `lookups_allocate_nothing_on_hits` asks for a counting allocator, which needs
+`unsafe impl GlobalAlloc` (no allocator-counting crate is in the lock file, and Task 5 adds no
+manifest line). `crates/sql/sql-catalog/tests/overlay.rs` holds it under
+`#[expect(unsafe_code, reason = …)]`, forwarding to `System` unchanged with `// SAFETY:`
+comments, beside the workspace's `unsafe_code = "deny"` and the GC line "unsafe only in
+`hacivat-ui-core/src/platform/**`". **For the controller:** rule it a named test-only
+exception, or replace it with M4's `note_slow_path` counter pattern. *(Ruled: R-M5-51 accepts
+it as a named test-only exception, precedent R-M5-40.)*
+
+### Fix round 1 (review of `ff0e860e`: every finding a wrong `Missing`/`Found` where the rule is `Unknown`)
+
+- **An unplaced op overrides earlier entries.** When an op on a name cannot be placed, every
+  existing entry for that key, in every namespace, becomes unknown (relations
+  `RelEntry::Unknown`; routines `Uncertain` with the file's overloads cleared), besides the
+  name joining the unplaced set; later placed ops are facts again. A rename to a name that
+  cannot be keyed makes the old name `Unknown` before the namespace marker.
+- **Routine counts.** On PostgreSQL-like dialects each `CREATE FUNCTION` adds one name-only
+  overload (never merged); `CREATE OR REPLACE` over a known overload makes the count inexact. A
+  drop is a fact (`Missing` after one known overload) only when the base side is a fact
+  (visible or hidden, no marker, not unplaced) and the count exact; otherwise `Unknown`.
+- **MySQL/MariaDB temporary tables** shadow the name in the current database; dropping one
+  brings back what it shadowed (an earlier entry, unknown included, or the base's object).
+- **`pg_temp`.** The first op placed in `pg_temp` (temporary create or qualified `pg_temp.x`)
+  of a session without a temporary schema makes it, as a file-created namespace starting
+  under any `UnknownScope { schema: None }` in force, leading the search path; later ops join
+  it. A qualified `pg_temp` means the session's own temporary schema when it has one.
+- **R-M4-41 for the layer's names.** A namespace holding a file-created relation or routine
+  name with a non-ASCII cased letter (and every namespace, once the file created such a schema
+  name) answers misses `Unknown(ServerDependent)` where the class's rule is unpinned
+  (MySQL/MariaDB caseless classes), as `MemCatalog`/`SnapshotView` do for stored names.
+- **Foreign keys** map both ends through the overlay: a renamed base relation is shown under
+  its new name at either end (orders keeps its key to `customers` renamed `clients`; the
+  earlier test's "empty" was wrong, named change); an end whose name now holds another object
+  (drop and re-create) or that is gone is left out; an end the overlay cannot know (unknown
+  entry, unplaced name, a schema renamed away or dropped under a marker) makes the list
+  `Unknown` (`virtual_fks`, which has no `Unknown`, leaves such edges out).
+- **Built-ins and qualification.** `CatalogView::functions(schema, name)` is a schema's own
+  overloads: the built-ins layer only fills the **base's** name-only signatures (never the
+  file's) and never answers a qualified miss (`hv.upper` is a stored-function lookup on
+  MySQL). An unqualified call reads `OverlayView::builtin_functions`. **Carry (Task 21):**
+  order the two per dialect: on MySQL/MariaDB a built-in name wins over a stored function for an
+  unqualified call (the stored one needs qualification: the MySQL manual, "Function Name Parsing and
+  Resolution"); on SQLite there are no stored functions; PostgreSQL
+  resolves through the search path (`pg_catalog`). **Carry (Task 34):** `functions_in` no
+  longer appends built-ins to each schema's list; completion of unqualified function names
+  reads `OverlayView::builtins()` for the curated rows. (M4's `SnapshotView` still lists
+  MySQL/MariaDB built-in names, name only, in every schema's answer; they are filled.)
+- **Minors.** A renamed schema moves its routines with their `FnSig::schema` rewritten;
+  `OverlayView::deltas` is a persistent `rpds::Vector` (no O(n²) copying over a file); a hit on
+  a base overload joined with a file-created one allocates nothing (the join is made when the
+  op is applied, against the base the view wraps); `MemCatalog::from_json` refuses a column or
+  type named twice and a nullable primary-key column (`"nullable"` defaults to `!pk`).
+- **Lists assume success.** `schemas()` and `relations()` are the base list patched as if every
+  op succeeded (the overlay's general assumption); a statement that failed on the server is the
+  producer's to leave out.
+- **Note for consumers: marker answers are not loads.** The overlay's own unknowns use
+  `UnknownReason::NotLoaded` (no dedicated reason yet). A consumer that starts a background load
+  on `NotLoaded` (HV-MODEL-02 step 5) would gain nothing from one the overlay answered; Task 36's
+  catalog bridge should enqueue loads from the base view's answers, not the overlay's.
+
 ## m5-t04a — the parser engine, limits, modes and the parse pool
 
 (Task 4a: `sql-parser/src/{event,parser,marker,token_set,limits,build,strict,probe,pool}.rs`;

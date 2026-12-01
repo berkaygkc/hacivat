@@ -1,0 +1,176 @@
+{
+  "about": "Hacivat's seed catalog (M5 Task 5): the retail mini-schema of docs/research/datagrip/13 §3.1.2 (FX-SEED-PG) as a PostgreSQL 16 catalog, plus the names the corpus creates for its Turkish and quoting cases (COMPL-25, COMPL-32, ALIAS-04, ALIAS-06, ALIAS-07, INSP-14) and the composite-FK table of JOIN-07. Written by Hacivat from the corpus text; loaded by sql_catalog::MemCatalog::from_json.",
+  "dialect": "postgres",
+  "encoding": "UTF8",
+  "generation": 1,
+  "databases": ["postgres"],
+  "search_path": [
+    { "schema": "pg_catalog", "must_exist": true },
+    { "schema": "public" }
+  ],
+  "schemas": [
+    { "name": "pg_catalog", "system": true, "loaded": false },
+    {
+      "name": "public",
+      "comment": "standard public schema",
+      "types": [
+        { "name": "order_status", "kind": "enum", "labels": ["new", "paid", "shipped", "cancelled"] }
+      ],
+      "relations": [
+        {
+          "name": "customers",
+          "row_estimate": 4,
+          "columns": [
+            { "name": "id", "type": "bigint", "nullable": false, "identity": "by_default", "pk": true },
+            { "name": "email", "type": "text", "nullable": false },
+            { "name": "full_name", "type": "text", "nullable": false },
+            { "name": "city", "type": "text" },
+            { "name": "referred_by", "type": "bigint" },
+            { "name": "created_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" },
+            { "name": "is_active", "type": "boolean", "nullable": false, "default": "true" },
+            { "name": "external_ref", "type": "uuid", "default": "gen_random_uuid()" }
+          ],
+          "foreign_keys": [
+            { "name": "customers_referred_by_fkey", "columns": ["referred_by"], "references": { "schema": "public", "table": "customers", "columns": ["id"] } }
+          ]
+        },
+        {
+          "name": "products",
+          "row_estimate": 3,
+          "columns": [
+            { "name": "sku", "type": "text", "nullable": false, "pk": true },
+            { "name": "title", "type": "text", "nullable": false },
+            { "name": "price", "type": "numeric(12,2)", "nullable": false },
+            { "name": "weight_g", "type": "integer" },
+            { "name": "tags", "type": "text[]", "default": "'{}'::text[]" },
+            { "name": "attrs", "type": "jsonb" },
+            { "name": "photo", "type": "bytea" }
+          ]
+        },
+        {
+          "name": "orders",
+          "row_estimate": 3,
+          "columns": [
+            { "name": "id", "type": "bigint", "nullable": false, "identity": "always", "pk": true },
+            { "name": "customer_id", "type": "bigint", "nullable": false },
+            { "name": "status", "type": "order_status", "nullable": false, "default": "'new'::order_status" },
+            { "name": "ordered_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" },
+            { "name": "note", "type": "text" }
+          ],
+          "foreign_keys": [
+            { "name": "orders_customer_id_fkey", "columns": ["customer_id"], "references": { "schema": "public", "table": "customers", "columns": ["id"] } }
+          ]
+        },
+        {
+          "name": "order_items",
+          "row_estimate": 3,
+          "columns": [
+            { "name": "order_id", "type": "bigint", "nullable": false, "pk": true },
+            { "name": "line_no", "type": "integer", "nullable": false, "pk": true },
+            { "name": "sku", "type": "text", "nullable": false },
+            { "name": "qty", "type": "integer", "nullable": false },
+            { "name": "unit_price", "type": "numeric(12,2)", "nullable": false },
+            { "name": "line_total", "type": "numeric(14,2)", "generated": "stored" }
+          ],
+          "foreign_keys": [
+            { "name": "order_items_order_id_fkey", "columns": ["order_id"], "references": { "schema": "public", "table": "orders", "columns": ["id"] } },
+            { "name": "order_items_sku_fkey", "columns": ["sku"], "references": { "schema": "public", "table": "products", "columns": ["sku"] } }
+          ]
+        },
+        {
+          "name": "audit_log",
+          "comment": "no primary key, no unique key",
+          "row_estimate": 2,
+          "columns": [
+            { "name": "happened_at", "type": "timestamp with time zone", "default": "now()" },
+            { "name": "actor", "type": "text" },
+            { "name": "message", "type": "text" }
+          ]
+        },
+        {
+          "name": "warehouses",
+          "comment": "no primary key; warehouses_code_uk is unique and not null",
+          "row_estimate": 2,
+          "columns": [
+            { "name": "code", "type": "text", "nullable": false },
+            { "name": "name", "type": "text" }
+          ]
+        },
+        {
+          "name": "visits",
+          "comment": "customer_id intentionally has no foreign key",
+          "row_estimate": 3,
+          "columns": [
+            { "name": "visit_id", "type": "bigint", "nullable": false, "pk": true },
+            { "name": "customer_id", "type": "bigint" },
+            { "name": "page", "type": "text" }
+          ]
+        },
+        {
+          "name": "numbers",
+          "row_estimate": 1234,
+          "columns": [
+            { "name": "n", "type": "integer", "nullable": false, "pk": true },
+            { "name": "h", "type": "text" }
+          ]
+        },
+        {
+          "name": "shipments",
+          "comment": "JOIN-07: a composite foreign key",
+          "columns": [
+            { "name": "order_id", "type": "bigint" },
+            { "name": "line_no", "type": "integer" }
+          ],
+          "foreign_keys": [
+            { "name": "shipments_order_id_line_no_fkey", "columns": ["order_id", "line_no"], "references": { "schema": "public", "table": "order_items", "columns": ["order_id", "line_no"] } }
+          ]
+        },
+        {
+          "name": "şehir",
+          "comment": "COMPL-32: a Turkish table name",
+          "columns": [
+            { "name": "ad", "type": "text" }
+          ]
+        },
+        {
+          "name": "MixedCase",
+          "comment": "COMPL-25: created quoted, so completion must insert it quoted",
+          "columns": [
+            { "name": "id", "type": "integer" }
+          ]
+        },
+        {
+          "name": "select",
+          "comment": "INSP-14: a reserved word as a table name",
+          "columns": [
+            { "name": "id", "type": "integer" }
+          ]
+        },
+        {
+          "name": "in_stock",
+          "comment": "ALIAS-04: its initials are a keyword",
+          "columns": [
+            { "name": "sku", "type": "text" },
+            { "name": "qty", "type": "integer" }
+          ]
+        },
+        {
+          "name": "Order Details",
+          "comment": "ALIAS-06: a quoted name with a space",
+          "columns": [
+            { "name": "order_id", "type": "bigint" },
+            { "name": "sku", "type": "text" }
+          ]
+        },
+        {
+          "name": "şube_kayıtları",
+          "comment": "ALIAS-07: Turkish initials",
+          "columns": [
+            { "name": "id", "type": "integer" },
+            { "name": "şube_adı", "type": "text" }
+          ]
+        }
+      ]
+    }
+  ]
+}
