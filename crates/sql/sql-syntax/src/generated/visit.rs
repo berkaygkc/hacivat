@@ -6,7 +6,6 @@
 //! (M5 Task 3). Do not edit: change the grammar or the generator and run it again. CI
 //! fails when this file is stale (`gen-syntax --check`, and `sql-syntax`'s
 //! `generated_code_is_fresh` compares the digest on the first line with the grammar).
-
 //!
 //! Both are driven by an iterative pre-order walk ([`walk`], [`walk_exhaustive`]): no frame per
 //! tree level, so a 100,000-deep `a + a + …` chain cannot overflow the walker's stack. Each
