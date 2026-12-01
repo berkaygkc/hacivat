@@ -4,6 +4,10 @@
 //! `completion_usage` table (schema version 2, [`super::schema`]). Names and kinds only, never
 //! values; a 14-day half-life ([`HALF_LIFE_DAYS`]); nothing leaves the machine.
 //!
+//! The editor (`hacivat-sql-editor`) does not depend on this crate: it records accepted items
+//! through the `UsageSink` trait that `hacivat-app` implements over these functions (ADR 0010
+//! `## m5-t01a`, Task 36).
+//!
 //! **Stub (Task 1c):** [`record`] records nothing, [`top`] answers no items and [`clear`]
 //! deletes nothing. The bodies (Task 36) go through the store's one writer and keep its rules:
 //! nothing is recorded while history is off (`settings.history.enabled`: the app opens no
