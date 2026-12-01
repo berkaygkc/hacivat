@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sql_ident::key::{IdentCtx, IdentKey};
 
-use crate::lookup::Lookup;
+use crate::lookup::{Lookup, UnknownReason};
 use crate::types::{
     ColumnInfo, FkEdge, FnSig, Name, RelInfo, RelRef, SchemaInfo, SettingInfo, TypeInfo,
 };
@@ -40,4 +40,17 @@ pub trait CatalogView: Send + Sync {
     fn settings(&self) -> Lookup<Arc<[SettingInfo]>>;
     /// The `Statistics` facet's row estimate of `rel` (display only), if loaded.
     fn row_estimate(&self, rel: &RelRef) -> Option<u64>;
+
+    // ## m5-t01a-seams (R-M5-33, named exception in M4's crate)
+    /// The session's search order for unqualified names: the schemas, keyed as
+    /// [`Self::relation`] expects, in the order the server searches them (PostgreSQL: the
+    /// temporary schema and `pg_catalog` where the server puts them, `$user` expanded; MySQL/
+    /// MariaDB: the current database; SQLite: `temp`, `main`, then the attached schemas).
+    /// PostgreSQL's temporary schema is searched for relations and types only. `Unknown` when
+    /// any entry is unknown: a partial order would resolve a name to the wrong object.
+    /// `sql-resolve` reads it and overrides it only with in-file effects (`SET search_path`,
+    /// `USE`, `ATTACH`; Script mode). The default answers `Unknown(NotLoaded)` (fail closed).
+    fn search_path(&self) -> Lookup<Arc<[IdentKey]>> {
+        Lookup::Unknown(UnknownReason::NotLoaded)
+    }
 }

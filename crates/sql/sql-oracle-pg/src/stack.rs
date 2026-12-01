@@ -32,6 +32,19 @@ pub(crate) const PARSER_STACK_BYTES: usize = 16 << 20;
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
+// ## m5-t01a-seams (R-M5-28, named item; Task 29 turns the FIFO below into a priority queue)
+/// What a libpg_query job is for, highest priority first: a classification a Run waits for
+/// overtakes a queued fix verification, which overtakes formatting, which overtakes
+/// diagnostics. Every existing caller is [`OraclePriority::Classify`]. Until Task 29 the queue
+/// is FIFO and the priority is recorded only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OraclePriority {
+    Classify,
+    FixVerify,
+    Format,
+    Diagnostics,
+}
+
 /// The parser thread's queue; started on first use, and again if the thread is gone.
 static QUEUE: Mutex<Option<Sender<Job>>> = Mutex::new(None);
 

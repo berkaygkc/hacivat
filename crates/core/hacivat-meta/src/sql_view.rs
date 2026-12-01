@@ -479,6 +479,29 @@ impl CatalogView for SnapshotView {
         self.snapshot().generation
     }
 
+    // ## m5-t01a-seams (R-M5-33, named exception): the search order from the path this view
+    // already holds (`search_path.rs`; built from the session's `SchemaCtx`). An unknown entry
+    // (`$user` with no user, an empty setting) or no entry at all makes the whole order
+    // unknown; a dialect without a pinned schema rule is `ServerDependent`.
+    fn search_path(&self) -> Lookup<Arc<[IdentKey]>> {
+        let ctx = self.sql_ctx();
+        let Some(rule) = FoldRule::for_names(ctx.dialect, ctx, NameClass::Schema) else {
+            return Lookup::Unknown(UnknownReason::ServerDependent);
+        };
+        let path = SnapshotView::search_path(self);
+        if path.entries.is_empty() {
+            return Lookup::Unknown(UnknownReason::NotLoaded);
+        }
+        let mut keys: Vec<IdentKey> = Vec::with_capacity(path.entries.len());
+        for e in &path.entries {
+            let Some(schema) = e.ns.as_ref().and_then(|ns| ns.path.last()) else {
+                return Lookup::Unknown(UnknownReason::NotLoaded);
+            };
+            keys.push(rule.key(schema));
+        }
+        Lookup::Found(Arc::from(keys))
+    }
+
     fn ident_ctx(&self) -> &IdentCtx {
         &self.snapshot().server.ident
     }

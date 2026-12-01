@@ -66,6 +66,8 @@
 
 mod candidates;
 mod policy;
+// ## m5-t01a-seams: the subquery candidate (Task 28; fail-closed stub).
+mod subquery;
 
 use sql_lexer::LexState;
 /// The offsets and ranges this API speaks in (`sql-text`'s), for callers that reach the text
@@ -77,6 +79,8 @@ pub use candidates::{
     UnitKind, UnitSpan,
 };
 pub use policy::{ExecPolicy, InsidePolicy, OutsidePolicy, SelectionPolicy};
+// ## m5-t01a-seams
+pub use subquery::NoSubquery;
 
 use crate::document::DocSnapshot;
 use crate::item::{
