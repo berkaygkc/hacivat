@@ -38,6 +38,8 @@ pub use crate::actions::{InertCommand, RunCommand};
 /// `.when(..)`/`.map(..)` builders (`gpui::prelude::FluentBuilder` at the pin).
 pub use gpui::prelude::FluentBuilder;
 pub use gpui::{Anchor, AnchoredPositionMode, PathPromptOptions, anchored, deferred};
+// ## m5-t07-completion (named item): the completion popup is Hacivat's first `uniform_list`.
+pub use gpui::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 // ## m4b-demofix-2 (F12, R-DF-2): the tab title reveal grows in (GPUI's animations land on
 // their end state under `App::reduce_motion`).
 pub use gpui::{Animation, AnimationExt};

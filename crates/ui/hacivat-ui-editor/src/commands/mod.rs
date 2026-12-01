@@ -317,6 +317,41 @@ const fn stub(
 /// through and the palette does not list it).
 fn not_yet(_: &mut EditorView, _: &mut Window, _: &mut Context<EditorView>) {}
 
+// ## m5-t07-completion
+/// The completion rows' bodies (`completion::state`): each acts only when the popup's state
+/// enables it (`EditorView::command_enabled`), so a stale context never makes one act.
+mod completion {
+    use hacivat_ui_core::gpui_surface::{Context, Window};
+
+    use crate::completion::state;
+    use crate::view::EditorView;
+
+    pub(super) fn complete(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+        super::acted(v);
+        state::invoke(v, cx);
+    }
+
+    pub(super) fn accept(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+        state::accept(v, false, cx);
+    }
+
+    pub(super) fn accept_replace(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+        state::accept(v, true, cx);
+    }
+
+    pub(super) fn dismiss(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+        state::close(v, cx);
+    }
+
+    pub(super) fn select_next(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+        state::select_step(v, false, cx);
+    }
+
+    pub(super) fn select_prev(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+        state::select_step(v, true, cx);
+    }
+}
+
 /// Every editor command, in palette order.
 #[rustfmt::skip]
 static COMMANDS: [EditorCommand; 85] = [
@@ -405,12 +440,13 @@ static COMMANDS: [EditorCommand; 85] = [
     // ## m5-t01b-seams: the M5 rows (R-M5-18), stubs until the named task fills them (it turns
     // its rows into `command(..)` rows, a named exception).
     // Task 7: completion (the popup's keys act in `CompletionOpen`/`CompletionSelected`).
-    stub("editor.complete", "hv-cmd-editor-complete", not_yet),
-    stub("editor.complete_accept", "hv-cmd-editor-complete-accept", not_yet),
-    stub("editor.complete_accept_replace", "hv-cmd-editor-complete-accept-replace", not_yet),
-    stub("editor.complete_dismiss", "hv-cmd-editor-complete-dismiss", not_yet),
-    stub("editor.complete_select_next", "hv-cmd-editor-complete-select-next", not_yet),
-    stub("editor.complete_select_prev", "hv-cmd-editor-complete-select-prev", not_yet),
+    // ## m5-t07-completion (named exception): Task 7 fills the six completion rows.
+    command("editor.complete", "hv-cmd-editor-complete", completion::complete, false),
+    command("editor.complete_accept", "hv-cmd-editor-complete-accept", completion::accept, false),
+    command("editor.complete_accept_replace", "hv-cmd-editor-complete-accept-replace", completion::accept_replace, false),
+    command("editor.complete_dismiss", "hv-cmd-editor-complete-dismiss", completion::dismiss, false),
+    command("editor.complete_select_next", "hv-cmd-editor-complete-select-next", completion::select_next, false),
+    command("editor.complete_select_prev", "hv-cmd-editor-complete-select-prev", completion::select_prev, false),
     // Task 8: problems and the hover card by keyboard.
     stub("editor.next_problem", "hv-cmd-editor-next-problem", not_yet),
     stub("editor.prev_problem", "hv-cmd-editor-prev-problem", not_yet),

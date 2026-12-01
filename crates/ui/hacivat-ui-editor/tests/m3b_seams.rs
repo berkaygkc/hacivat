@@ -130,8 +130,9 @@ fn m3b_editor_commands_are_in_the_table() {
     // ## m3c-t34-editor (named exception): 8 less Task 34's eight: no editor stub is left.
     // ## m5-t01b-seams (named exception): M5's sixteen rows are stubs again (`seams_m5`), all
     // after the M3 rows.
-    // ## m5-t12a (named exception): 16 less Task 12a's two (`replace`).
-    assert_eq!(commands().iter().filter(|c| c.stub).count(), 14);
+    // ## m5-t07-completion (named exception): less Task 7's six completion rows.
+    // ## m5-t12a (named exception): and Task 12a's two (`replace`).
+    assert_eq!(commands().iter().filter(|c| c.stub).count(), 8);
     assert!(commands().iter().take(69).all(|c| !c.stub));
     // M3a's commands are not stubs.
     for c in commands().iter().take(45) {

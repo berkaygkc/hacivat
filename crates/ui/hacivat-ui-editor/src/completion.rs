@@ -6,13 +6,118 @@
 //! Task 1b: types only. Task 7 owns the popup's state machine (`Idle → Armed → Requested → Open`),
 //! its filtering and its key contexts ([`crate::COMPLETION_OPEN_CONTEXT`],
 //! [`crate::COMPLETION_SELECTED_CONTEXT`]); Task 38 wires the real service.
+//!
+//! ## m5-t07-completion
+//! Task 7: [`state`] (the lifecycle: activation, requests, stale replies, refiltering, accept,
+//! dismissal, the key contexts), [`matcher`] (the tiered local matcher with the tolerant tier)
+//! and [`popup`] (the editor-owned overlay: placement chosen once at open, the `uniform_list`,
+//! the detail pane, the footer, the listbox's accessibility). ADR 0007 `## m5-t07`.
+
+pub mod matcher;
+pub(crate) mod popup;
+pub(crate) mod state;
 
 use std::ops::Range;
 use std::sync::Arc;
 
-use hacivat_ui_core::gpui_surface::{App, SharedString};
+use hacivat_ui_core::gpui_surface::{App, SharedString, Window};
 
 use crate::config::DocId;
+
+pub use matcher::{MAX_ITEMS, tolerant_fold};
+pub use popup::{ListBoxNodes, OptionNode, option_nodes};
+pub(crate) use state::CompletionState;
+
+// ## m5-t07-completion
+/// How a language activates completion while the user types (UI-EDIT-16 step 2), from
+/// [`crate::LanguageService::completion_triggers`]. Typing a word character (`XID_Continue`)
+/// always arms the 100 ms timer; these add the language's own rules. The default has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CompletionTriggers {
+    /// Characters that ask at once when typed after a word or a closing quote (`.` for SQL).
+    pub chars: &'static [char],
+    /// Words after which a typed space arms the timer (`FROM`, `JOIN`, …; matched with ASCII
+    /// case folding), when `CompletionConfig::after_words` is on.
+    pub after_words: &'static [&'static str],
+    /// Characters that open a quoted name and so start a word (`"`, `` ` ``, `[`).
+    pub word_openers: &'static [char],
+}
+
+/// The completion settings the host maps into the editor (`[completion]`, Task 42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CompletionConfig {
+    /// `completion.auto_popup`: typing a word character opens the list after 100 ms.
+    pub auto_popup: bool,
+    /// `completion.after_relation_keyword`: a space after one of the service's
+    /// [`CompletionTriggers::after_words`] opens it (D-071).
+    pub after_words: bool,
+}
+
+impl Default for CompletionConfig {
+    fn default() -> Self {
+        CompletionConfig {
+            auto_popup: true,
+            after_words: true,
+        }
+    }
+}
+
+/// The lowest y (window coordinates) the popup may reach: the host's status bar top
+/// ([`crate::EditorView::set_popup_bottom`]). Without one, the window's bottom.
+pub type PopupBottom = std::rc::Rc<dyn Fn(&Window) -> hacivat_ui_core::gpui_surface::Pixels>;
+
+/// How well the typed prefix matches an item, best first (UI-EDIT-16 step 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MatchTier {
+    /// The whole key.
+    Exact,
+    /// The key starts with the prefix.
+    Prefix,
+    /// The prefix is made of word starts (`us` in `user_settings`).
+    WordPrefix,
+    /// The key contains the prefix.
+    Substring,
+    /// The prefix's characters appear in order.
+    Fuzzy,
+    /// Only with `ı İ I i` as one letter and the diacritics ignored ("Similar spellings").
+    Tolerant,
+}
+
+/// Which side of the caret's line the popup hangs on; decided once when it opens (R-DF-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PopupSide {
+    Below,
+    Above,
+}
+
+/// One row of the open popup, as drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupRow {
+    pub label: SharedString,
+    pub kind: ItemKind,
+    pub tier: MatchTier,
+    /// The label's matched bytes (underlined in blue).
+    pub ranges: Vec<Range<usize>>,
+    pub detail: Option<SharedString>,
+}
+
+/// What the open popup shows ([`crate::EditorView::completion_popup`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupView {
+    /// The matching items, best first.
+    pub rows: Vec<PopupRow>,
+    /// The selected row (`None`: Enter and Tab keep their editor meaning).
+    pub selected: Option<usize>,
+    /// `None` until the first (measuring) frame placed it.
+    pub side: Option<PopupSide>,
+    /// The detail pane is on screen (after the first 75 ms rest; then it stays while open).
+    pub pane: bool,
+    /// The row (match index) whose detail the pane shows: the selected one, while the pane is
+    /// on screen.
+    pub detail: Option<usize>,
+    /// The last polite announcement ("n suggestions, x selected").
+    pub announcement: SharedString,
+}
 
 /// What asked for completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,7 +147,9 @@ pub type CompletionReply = Box<dyn FnOnce(CompletionResponse, &mut App)>;
 /// How long an answer holds while the user keeps typing (UI-EDIT-16 step 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ValidFor {
-    /// Only at the version it was asked for.
+    /// Only at the version it was asked for: a later keystroke asks again in the background
+    /// (## m5-t07 fix round 1, m-4: the popup shows the cached items refiltered meanwhile, and
+    /// a stale reply is not applied).
     #[default]
     Version,
     /// Also while the text only grows the word at `replace` with word characters: the popup

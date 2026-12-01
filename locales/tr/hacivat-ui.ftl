@@ -5498,6 +5498,32 @@ hv-cmd-console-toggle-resolve-mode = Deneme ile Betik arasında geç
 # Review: PO
 hv-editor-recall-empty-only-move = Geçmişten çağırma boş konsolda çalışır. Satırı taşımak için { $chord } tuşlarına basın.
 
+## m5-t07-completion
+# Review: PO
+hv-compl-count = { $n } öneri
+# Review: PO
+hv-compl-key-insert = ekle
+# Review: PO
+hv-compl-key-replace = sözcüğü değiştir
+# Review: PO
+hv-compl-key-close = kapat
+# Review: PO
+hv-compl-key-choose = seç
+# Review: PO
+hv-compl-key-newline = yeni satır
+# Review: PO
+hv-compl-tier-tolerant = Benzer yazımlar
+# Review: PO
+hv-compl-announce = { $n } öneri, { $item } seçili
+# Review: PO
+hv-compl-announce-none = { $n } öneri, hiçbiri seçili değil
+
+## m5-t07-completion-fr1
+# Review: PO
+hv-compl-list = Öneriler
+# Review: PO
+hv-compl-not-inserted = Öneri eklenmedi: metin değişti.
+
 ## m5-t12a
 # Review: PO
 hv-replace-placeholder = Değiştir

@@ -226,14 +226,15 @@ fn own_backend_hook_is_test_only() {
         }
     }
     assert!(files.len() > 100);
-    let mentions: Vec<String> = files
+    // ## m5-ci-3: compared as `Path` components, so `\` and `/` separators (and the `..` walk's
+    // mixed spelling on Windows) do not matter.
+    let mentions: Vec<&std::path::PathBuf> = files
         .iter()
         .filter(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("own_backend_classify")))
-        .map(|f| f.display().to_string())
         .collect();
     assert_eq!(mentions.len(), 1, "{mentions:?}");
     assert!(
-        mentions[0].ends_with("sql-safety/src/lib.rs"),
+        mentions[0].ends_with(Path::new("sql-safety").join("src").join("lib.rs")),
         "{mentions:?}"
     );
 }

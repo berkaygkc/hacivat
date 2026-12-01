@@ -74,6 +74,9 @@ pub struct EditorConfig {
     /// being refused. Off by default, so a host that shows no dialog keeps M3's refusal past
     /// 20 MB (R-M3-49) and no paste waits for an answer that never comes.
     pub confirm_large_paste: bool,
+    // ## m5-t07-completion (named item)
+    /// When the completion popup opens by itself (`[completion]`; Task 42 maps the settings).
+    pub completion: crate::completion::CompletionConfig,
 }
 
 impl Default for EditorConfig {
@@ -91,6 +94,8 @@ impl Default for EditorConfig {
             a11y_optimized: false,
             read_only: false,
             confirm_large_paste: false,
+            // ## m5-t07-completion
+            completion: crate::completion::CompletionConfig::default(),
         }
     }
 }

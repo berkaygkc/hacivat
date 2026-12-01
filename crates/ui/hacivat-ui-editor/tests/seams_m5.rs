@@ -131,10 +131,18 @@ const M5_EDITOR_COMMANDS: [&str; 14] = [
     "editor.keyword_case",
 ];
 
+// ## m5-t07-completion (named exception): Task 7 filled the six completion rows; they are
+// commands now (their tests: `completion_popup.rs`).
+const FILLED_BY_T7: usize = 6;
+
 #[test]
 fn m5_editor_commands_are_stub_rows() {
     let stubs: Vec<&str> = commands().iter().filter(|c| c.stub).map(|c| c.id).collect();
-    assert_eq!(stubs, M5_EDITOR_COMMANDS);
+    assert_eq!(stubs, M5_EDITOR_COMMANDS[FILLED_BY_T7..]);
+    for id in &M5_EDITOR_COMMANDS[..FILLED_BY_T7] {
+        let c = commands().iter().find(|c| c.id == *id).expect("a row");
+        assert!(id.starts_with("editor.complete") && !c.stub, "{id}");
+    }
     for id in M5_EDITOR_COMMANDS {
         let c = commands().iter().find(|c| c.id == id).expect("a row");
         assert_eq!(
