@@ -352,45 +352,50 @@ pub(crate) fn paragraph(
         .into_any_element()
 }
 
-/// The connection menu's items for `id` (NOTES §8): Connect or Disconnect, Edit…,
-/// Duplicate, Copy as URL, a separator, Delete…. They run on the selection.
+/// The connection menu's items for `id` (spec "Connection row menu", modelled on DataGrip):
+/// New ▸ (Query console, Connection…, Connection from URL…); Connect, Disconnect, Query
+/// console, Refresh; Edit…, Duplicate, Copy as URL; Clear query history… (and a SQLite root's
+/// Scripts items); Delete… (red, last). Every row is its command's (`reasons::command_item`):
+/// disabled with its reason while it cannot run. They run on the selection.
+// ## xtb-t3-submenu (named exception: the M2a menu's rows and order)
 pub fn menu_items(cx: &App, id: ProfileId) -> Vec<MenuItemSpec> {
-    let live = cx
-        .try_global::<ConnectionsModel>()
-        .map(|m| m.live(id))
-        .unwrap_or_default();
-    let connected = matches!(live, LiveState::Connected(_) | LiveState::Connecting(_));
-    let enabled = |action: &str| {
-        cx.try_global::<ActionRegistry>()
-            .and_then(|r| r.get(action))
-            .is_some_and(|d| (d.enabled)(cx))
-    };
-    let item = |label: TextFn, action: &'static str| {
-        // A command that cannot run now (a read-only store) shows disabled.
-        let mut item = MenuItemSpec::new(label, action).disabled(!enabled(action));
-        if shortcut_label(cx, action).is_some() {
-            let keys: TextFn =
-                Rc::new(move |cx: &App| shortcut_label(cx, action).unwrap_or_default().into());
-            item = item.keys(keys);
-        }
-        item
-    };
+    use crate::commands::reasons::command_item;
+    use crate::l10n_global::text_fn_id;
+    let item = |label: TextFn, action: &'static str| command_item(label, action, cx);
     let mut items = vec![
-        item(
-            text_fn(if connected {
-                ids::hv::CONN_MENU_DISCONNECT
-            } else {
-                ids::hv::CONN_MENU_CONNECT
-            }),
-            "connection.toggle_connect",
+        MenuItemSpec::submenu(
+            text_fn_id("hv-menu-new"),
+            vec![
+                item(
+                    text_fn_id("hv-menu-query-console"),
+                    "console.new_for_selection",
+                ),
+                item(text_fn_id("hv-conn-menu-new-connection"), "connection.new"),
+                item(
+                    text_fn_id("hv-conn-menu-new-from-url"),
+                    "connection.paste_url",
+                ),
+            ],
         ),
+        MenuItemSpec::separator(),
+        item(text_fn(ids::hv::CONN_MENU_CONNECT), "connection.connect"),
+        item(
+            text_fn(ids::hv::CONN_MENU_DISCONNECT),
+            "connection.disconnect",
+        ),
+        item(
+            text_fn_id("hv-menu-query-console"),
+            "console.new_for_selection",
+        ),
+        item(text_fn_id("hv-conn-menu-refresh"), "explorer.refresh"),
+        MenuItemSpec::separator(),
         item(text_fn(ids::hv::CONN_MENU_EDIT), "connection.edit"),
         item(text_fn(ids::hv::CONN_MENU_DUP), "connection.duplicate"),
         item(text_fn(ids::hv::CONN_MENU_COPY_URL), "connection.copy_url"),
         MenuItemSpec::separator(),
         // ## m4-t32-shots (named exception; PO R-W5-14 b)
         item(
-            crate::l10n_global::text_fn_id("hv-conn-menu-clear-history"),
+            text_fn_id("hv-conn-menu-clear-history"),
             "connection.clear_history",
         ),
     ];
@@ -408,10 +413,11 @@ pub fn menu_items(cx: &App, id: ProfileId) -> Vec<MenuItemSpec> {
         if !scripts.is_empty() {
             items.push(MenuItemSpec::separator());
             items.extend(scripts);
-            items.push(MenuItemSpec::separator());
         }
     }
     // ## m2a-t21-shots: "Delete… in red" (NOTES §8).
+    // ## xtb-t3-submenu: in its own group, last, on every root.
+    items.push(MenuItemSpec::separator());
     items.push(item(text_fn(ids::hv::CONN_MENU_DELETE), "connection.delete").danger(true));
     items
 }

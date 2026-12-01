@@ -181,7 +181,13 @@ fn menu_items(vcx: &mut VisualTestContext) -> Vec<String> {
             if spec.separator {
                 "—".to_string()
             } else {
-                vcx.cx.read(|cx| (spec.label)(cx).to_string())
+                // ## xtb-t3-submenu: a submenu row reads "Label ▸".
+                let label = vcx.cx.read(|cx| (spec.label)(cx).to_string());
+                if spec.submenu.is_some() {
+                    format!("{label} ▸")
+                } else {
+                    label
+                }
             }
         })
         .collect()
@@ -409,14 +415,22 @@ fn context_menu_items(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("shift-f10");
     assert_eq!(
         menu_items(vcx),
+        // ## xtb-t3-submenu (named update; spec "Connection row menu", modelled on DataGrip)
         [
+            "New ▸",
+            "—",
             "Connect",
+            "Disconnect",
+            "Query console",
+            "Refresh",
+            "—",
             "Edit…",
             "Duplicate",
             "Copy as URL",
             "—",
             // ## m4-t32-shots (named exception; PO R-W5-14 b)
             "Clear query history…",
+            "—",
             "Delete…"
         ]
     );
@@ -652,7 +666,15 @@ fn a_read_only_store_disables_the_mutating_commands(cx: &mut TestAppContext) {
     // Connect, Edit…, Duplicate, Copy as URL, Clear query history… (## m4-t32-shots, named
     // exception: not a profile write, and it opens the history file itself, fix round 1 M-2),
     // Delete…
-    assert_eq!(disabled, [false, true, true, false, false, true]);
+    // ## xtb-t3-submenu (named exception): New ▸ (its Query console runs), Connect, Disconnect
+    // (not connected), Query console, Refresh (nothing open), Edit…, Duplicate, Copy as URL,
+    // Clear query history…, Delete….
+    assert_eq!(
+        disabled,
+        [
+            false, false, true, false, true, true, true, false, false, true
+        ]
+    );
 }
 
 /// Review minor: the home entry points are real buttons (tab stops) that run their command.
@@ -753,8 +775,13 @@ fn only_delete_is_red_in_the_connection_menu(cx: &mut TestAppContext) {
     });
     assert_eq!(
         danger,
+        // ## xtb-t3-submenu (named update): the DataGrip-style rows; still only Delete… is red.
         [
+            ("New".to_string(), false),
             ("Connect".to_string(), false),
+            ("Disconnect".to_string(), false),
+            ("Query console".to_string(), false),
+            ("Refresh".to_string(), false),
             ("Edit…".to_string(), false),
             ("Duplicate".to_string(), false),
             ("Copy as URL".to_string(), false),

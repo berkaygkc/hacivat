@@ -429,6 +429,9 @@ fn modify_is_disabled_with_a_tooltip(cx: &mut TestAppContext) {
     assert_eq!(
         menu_lines(vcx, &items),
         [
+            // ## xtb-t3-submenu (named update): New ▸ Query console leads a table's menu.
+            "New",
+            "—",
             "Open data",
             "View DDL",
             "—",
@@ -488,6 +491,9 @@ fn provided_actions_appear_in_their_slot_for_matching_kinds(cx: &mut TestAppCont
     assert_eq!(
         menu_lines(vcx, &items),
         [
+            // ## xtb-t3-submenu (named update): New ▸ Query console leads a table's menu.
+            "New",
+            "—",
             "Open data",
             "fake.data",
             "View DDL",

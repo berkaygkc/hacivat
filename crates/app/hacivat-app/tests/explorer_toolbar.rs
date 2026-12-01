@@ -911,3 +911,182 @@ fn light_theme_header_and_filter_sit_on_the_side_token(cx: &mut TestAppContext) 
         .collect();
     assert!(wide.is_empty(), "{wide:?}");
 }
+
+// ## xtb-t3-submenu -------------------------------------------------------------------------------
+
+/// The connection menu's rows as `(label, disabled, hint)`; a submenu row reads "Label ▸".
+fn conn_menu(vcx: &VisualTestContext, name: &str) -> Vec<(String, bool, Option<String>)> {
+    let id = profile_id(vcx, name);
+    vcx.cx.read(|cx| {
+        explorer::menu_items(cx, id)
+            .iter()
+            .filter(|i| !i.separator)
+            .map(|i| {
+                let mut label = strip(&(i.label)(cx));
+                if i.submenu.is_some() {
+                    label.push_str(" ▸");
+                }
+                (label, i.disabled, i.hint.as_ref().map(|h| strip(&h(cx))))
+            })
+            .collect()
+    })
+}
+
+fn row<'a>(
+    rows: &'a [(String, bool, Option<String>)],
+    label: &str,
+) -> &'a (String, bool, Option<String>) {
+    rows.iter()
+        .find(|r| r.0 == label)
+        .unwrap_or_else(|| panic!("{label} in {rows:?}"))
+}
+
+#[gpui::test]
+fn connection_menu_greys_connect_or_disconnect_by_state(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a"]);
+    focus_list(vcx);
+    select(vcx, "a");
+    let rows = conn_menu(vcx, "a");
+    assert!(!row(&rows, "Connect").1);
+    assert_eq!(
+        row(&rows, "Disconnect"),
+        &(
+            "Disconnect".to_string(),
+            true,
+            Some("Not connected".to_string())
+        )
+    );
+    assert!(run(vcx, "connection.connect"));
+    wait_until(vcx, "connected", |vcx| connected(vcx, "a"));
+    let rows = conn_menu(vcx, "a");
+    assert!(!row(&rows, "Disconnect").1);
+    assert_eq!(
+        row(&rows, "Connect").2.as_deref(),
+        Some("Already connected")
+    );
+}
+
+/// Review Focus 2: a read-only store greys New ▸'s connection rows; its Query console stays.
+#[gpui::test]
+fn read_only_store_greys_the_new_submenu_rows(cx: &mut TestAppContext) {
+    let vcx = shell_with_connections_file(
+        cx,
+        "en",
+        "version = 2\n[[connection]]\nid = \"6f9619ff-8b86-d011-b42d-00c04fc964ff\"\nname = \"a\"\nengine = \"postgres\"\nhost = \"127.0.0.1\"\nenvironment = \"dev\"\n",
+    );
+    focus_list(vcx);
+    let id = profile_id(vcx, "a");
+    let sub: Vec<(String, bool, Option<String>)> = vcx.cx.read(|cx| {
+        let items = explorer::menu_items(cx, id);
+        let new = items.first().expect("New ▸");
+        new.submenu
+            .as_ref()
+            .expect("a submenu")
+            .iter()
+            .map(|i| {
+                (
+                    strip(&(i.label)(cx)),
+                    i.disabled,
+                    i.hint.as_ref().map(|h| strip(&h(cx))),
+                )
+            })
+            .collect()
+    });
+    let disabled: Vec<&str> = sub.iter().filter(|r| r.1).map(|r| r.0.as_str()).collect();
+    assert_eq!(disabled, ["Connection…", "Connection from URL…"]);
+    assert!(!row(&sub, "Query console").1);
+    assert_eq!(
+        row(&sub, "Connection…").2.as_deref(),
+        Some("The connections file is read-only")
+    );
+}
+
+/// The connection menu from the keyboard: Shift-F10, → into New ▸, Enter on Query console
+/// opens a console (the choice comes out of the parent menu).
+#[gpui::test]
+fn the_new_submenu_runs_its_command_from_the_keyboard(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a"]);
+    focus_list(vcx);
+    select(vcx, "a");
+    let tabs = tab_count_now(vcx);
+    vcx.simulate_keystrokes("shift-f10");
+    vcx.run_until_parked();
+    assert_eq!(layer_ids(vcx), ["menu"]);
+    vcx.simulate_keystrokes("right");
+    vcx.run_until_parked();
+    assert_eq!(
+        layer_ids(vcx),
+        ["menu"],
+        "one layer: the submenu is the menu's"
+    );
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert_eq!(layer_ids(vcx), ["menu"], "Escape closed only the submenu");
+    vcx.simulate_keystrokes("right enter");
+    vcx.run_until_parked();
+    assert!(layer_ids(vcx).is_empty());
+    assert_eq!(tab_count_now(vcx), tabs + 1, "a query console opened");
+    stop_core_runtime_test(cx);
+}
+
+/// Spec "Object rows": database, schema, table and view rows lead with New ▸ Query console;
+/// other rows do not.
+#[gpui::test]
+fn schema_table_and_view_menus_lead_with_new_query_console(cx: &mut TestAppContext) {
+    let (vcx, _src, id) = connected_loaded(cx, &[]);
+    let first = |key: TreeKey| -> String {
+        put_cursor(vcx, key);
+        vcx.cx.read(|cx| {
+            let items = hacivat_app::explorer::node_menu(key, cx).expect("a menu");
+            let i = &items[0];
+            format!(
+                "{}{}",
+                strip(&(i.label)(cx)),
+                if i.submenu.is_some() { " ▸" } else { "" }
+            )
+        })
+    };
+    assert_eq!(first(database_key(id, "app")), "New ▸");
+    set_expanded(vcx, database_key(id, "app"), true);
+    assert_eq!(first(namespace_key(id, &public())), "New ▸");
+    let group = adapter::group_key(
+        namespace_key(id, &public()),
+        hacivat_app::explorer::rows::DisplayGroup::of(hacivat_meta::ObjectKind::Table)
+            .expect("a group"),
+    );
+    assert_ne!(first(group), "New ▸", "a kind group has no New");
+}
+
+/// New ▸ Query console on a table row opens a console in its schema: a table's context is its
+/// namespace's.
+#[gpui::test]
+fn new_query_console_from_a_table_row_opens_in_its_schema(cx: &mut TestAppContext) {
+    let (vcx, _src, id) = connected_loaded(cx, &[]);
+    let log = hacivat_meta::ObjectKey {
+        kind: hacivat_meta::ObjectKind::Table,
+        path: ["app", "public", "users"]
+            .iter()
+            .map(|s| hacivat_meta::Name::from(*s))
+            .collect(),
+        server_id: None,
+        overload_sig: None,
+        raw_kind: None,
+    };
+    let ctx = vcx.cx.read(|cx| {
+        hacivat_app::console::context::context_of_node(
+            &adapter::NodeInfo::Object {
+                profile: id,
+                key: log,
+            },
+            cx,
+        )
+    });
+    assert_eq!(
+        ctx,
+        Some(ConsoleContext {
+            profile: id,
+            database: Some("app".into()),
+            schema: Some("public".into()),
+        })
+    );
+}

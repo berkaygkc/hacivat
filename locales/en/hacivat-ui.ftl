@@ -5510,3 +5510,15 @@ hv-explorer-new-import = Import pg_service.conf…
 ## xtb-t2-toolbar
 # The accessible name of the explorer's toolbar row (New, Connect, Disconnect, Query console, Refresh, Locate, Expand all, Collapse all).
 hv-explorer-toolbar-label = Explorer actions
+
+## xtb-t3-submenu
+# A menu row that opens a submenu of things to create (a connection row's and a database, schema, table or view row's menu): Query console, Connection…, Connection from URL….
+hv-menu-new = New
+# A menu row (in the New submenu, and in the connection menu itself): opens a new query console in the row's connection, database and schema.
+hv-menu-query-console = Query console
+# The connection menu's New submenu: a new connection, filled in by hand.
+hv-conn-menu-new-connection = Connection…
+# The connection menu's New submenu: a new connection filled in from a URL copied to the clipboard.
+hv-conn-menu-new-from-url = Connection from URL…
+# The connection menu: reads the connection's catalog again.
+hv-conn-menu-refresh = Refresh

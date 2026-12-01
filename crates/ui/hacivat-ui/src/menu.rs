@@ -14,6 +14,9 @@
 //! not selectable; the mock's `.menu .mh`), and an item can draw its label in Fragment Mono
 //! 11.5 (`mono`: host aliases, paths).
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use hacivat_ui_core::gpui_surface::Entity;
 use hacivat_ui_core::gpui_surface::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, EventEmitter, FocusHandle, Focusable,
@@ -21,6 +24,8 @@ use hacivat_ui_core::gpui_surface::{
     Point, Render, Role, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit, div, px,
 };
+// ## xtb-t3-submenu
+use hacivat_ui_core::gpui_surface::{MouseDownEvent, Subscription, anchored, deferred, point};
 use hacivat_ui_core::theme::{Theme, popover_surface};
 
 use crate::accesskey::{AccessKey, AccessKeyAssigner, AccessKeyLocale, typed_matches};
@@ -74,6 +79,9 @@ pub struct MenuItemSpec {
     /// An on/off row (a toolbar checkbox moved into ⋯): its check shows its state, it is a
     /// menu checkbox to assistive technology, and the highlight never starts on it.
     pub toggle: bool,
+    // ## xtb-t3-submenu
+    /// The rows of the submenu this row opens (a "New ▸" row); `None` for a plain row.
+    pub submenu: Option<Rc<Vec<MenuItemSpec>>>,
 }
 
 impl MenuItemSpec {
@@ -95,6 +103,19 @@ impl MenuItemSpec {
             // ## m3b-t29-shots
             wraps: false,
             toggle: false,
+            submenu: None,
+        }
+    }
+
+    // ## xtb-t3-submenu
+    /// A row that opens `items` as a submenu beside it (→, Enter, Space, a click or the
+    /// pointer); it runs nothing itself, and it is disabled when no row of `items` can be
+    /// chosen.
+    pub fn submenu(label: TextFn, items: Vec<MenuItemSpec>) -> Self {
+        let disabled = !items.iter().any(MenuItemSpec::selectable);
+        Self {
+            submenu: Some(Rc::new(items)),
+            ..Self::new(label, "").disabled(disabled)
         }
     }
 
@@ -116,6 +137,7 @@ impl MenuItemSpec {
             // ## m3b-t29-shots
             wraps: false,
             toggle: false,
+            submenu: None,
         }
     }
 
@@ -250,6 +272,28 @@ pub struct PopupMenu {
     first: usize,
     /// Wheel travel not yet turned into rows.
     wheel: f32,
+    // ## xtb-t3-submenu
+    /// The open submenu.
+    child: Option<ChildMenu>,
+    /// This menu is a submenu: ← closes it (as Escape does).
+    is_child: bool,
+    /// Where each drawn row was last painted (window coordinates), by item index.
+    row_bounds: RowBounds,
+}
+
+// ## xtb-t3-submenu
+/// Where each drawn row of a menu was last painted, by item index.
+type RowBounds = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
+
+/// An open submenu: the row it belongs to, the menu, where it was placed (its side is decided
+/// once, when it opens: the Still Focus Rule) and where it was last drawn.
+struct ChildMenu {
+    row: usize,
+    menu: Entity<PopupMenu>,
+    at: Point<Pixels>,
+    left: bool,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    _events: Subscription,
 }
 
 impl EventEmitter<PopupMenuEvent> for PopupMenu {}
@@ -309,8 +353,106 @@ impl PopupMenu {
                 key_hints: Vec::new(),
                 first: 0,
                 wheel: 0.0,
+                child: None,
+                is_child: false,
+                row_bounds: Rc::default(),
             }
         })
+    }
+
+    // ## xtb-t3-submenu
+
+    /// The open submenu, if any (tests).
+    pub fn child_menu(&self) -> Option<Entity<PopupMenu>> {
+        self.child.as_ref().map(|c| c.menu.clone())
+    }
+
+    /// Whether the open submenu sits on this menu's left (tests: its side never changes).
+    pub fn child_on_left(&self) -> Option<bool> {
+        self.child.as_ref().map(|c| c.left)
+    }
+
+    /// The menu's rows (tests).
+    pub fn items(&self) -> &[MenuItemSpec] {
+        &self.items
+    }
+
+    /// Opens row `row`'s submenu beside the row and gives it the focus (nothing for a row
+    /// without one, or a disabled one). A submenu already open for the row stays.
+    pub fn open_child(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(items) = self
+            .items
+            .get(row)
+            .filter(|i| i.selectable())
+            .and_then(|i| i.submenu.clone())
+        else {
+            return;
+        };
+        if self.child.as_ref().is_some_and(|c| c.row == row) {
+            return;
+        }
+        self.close_child(false, window, cx);
+        self.selected = Some(row);
+        let theme = *Theme::get(cx);
+        let xs = theme.tokens.spacing.xs;
+        let at_row = self
+            .row_bounds
+            .borrow()
+            .iter()
+            .find(|(i, _)| *i == row)
+            .map(|(_, b)| *b);
+        let viewport = window.viewport_size();
+        let (at, left) = match at_row {
+            Some(b) => {
+                // x = the parent's right less 2, y = the row's top less 4 (its padding).
+                let right = b.right() + px(xs - 2.0);
+                let left = f32::from(right) + MENU_MIN_WIDTH_PX > f32::from(viewport.width);
+                let x = if left {
+                    (b.left() - px(xs) - px(MENU_MIN_WIDTH_PX) + px(2.0)).max(px(0.0))
+                } else {
+                    right
+                };
+                (point(x, b.top() - px(xs)), left)
+            }
+            None => (point(px(0.0), px(0.0)), false),
+        };
+        let menu = PopupMenu::build(None, (*items).clone(), window, cx);
+        menu.update(cx, |m, _| m.is_child = true);
+        let events = cx.subscribe_in(
+            &menu,
+            window,
+            |this, _, event: &PopupMenuEvent, window, cx| match event {
+                PopupMenuEvent::Chosen(action) => {
+                    let action = action.clone();
+                    this.close_child(false, window, cx);
+                    cx.emit(PopupMenuEvent::Chosen(action));
+                }
+                PopupMenuEvent::Dismissed => this.close_child(true, window, cx),
+            },
+        );
+        self.child = Some(ChildMenu {
+            row,
+            menu,
+            at,
+            left,
+            bounds: Rc::default(),
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Closes the open submenu; with `refocus`, the focus returns to this menu, whose
+    /// highlight stays on the submenu's row.
+    fn close_child(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(child) = self.child.take() else {
+            return;
+        };
+        // Dropped once this update is done: the event in flight still reaches its subscribers.
+        cx.defer(move |_| drop(child));
+        if refocus {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
     }
 
     /// Widens the menu to at least `width` (never under [`MENU_MIN_WIDTH_PX`]).
@@ -403,10 +545,16 @@ impl PopupMenu {
         self.selected = if last { rows.next_back() } else { rows.next() };
     }
 
-    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(item) = self.items.get(index).filter(|i| i.selectable()) {
-            cx.emit(PopupMenuEvent::Chosen(item.action.clone()));
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(index).filter(|i| i.selectable()) else {
+            return;
+        };
+        // ## xtb-t3-submenu: a submenu row opens its submenu instead.
+        if item.submenu.is_some() {
+            self.open_child(index, window, cx);
+            return;
         }
+        cx.emit(PopupMenuEvent::Chosen(item.action.clone()));
     }
 
     /// The access key of each row: explicit keys from the catalog, then the first free letter.
@@ -430,8 +578,16 @@ impl PopupMenu {
         AccessKeyAssigner::assign(&rows)
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // ## xtb-t3-submenu: while a submenu is open the keys are its own.
+        if self.child.is_some() {
+            return;
+        }
         let stroke = &event.keystroke;
+        let on_submenu = self
+            .selected
+            .and_then(|i| self.items.get(i))
+            .is_some_and(|i| i.submenu.is_some());
         match stroke.key.as_str() {
             "down" => self.step(true),
             "up" => self.step(false),
@@ -439,9 +595,17 @@ impl PopupMenu {
             "end" => self.edge(true),
             "enter" => {
                 if let Some(i) = self.selected {
-                    self.choose(i, cx);
+                    self.choose(i, window, cx);
                 }
             }
+            // ## xtb-t3-submenu: → and Space open the highlighted row's submenu; ← in a
+            // submenu closes it (its parent's highlight stays on its row).
+            "right" | "space" if on_submenu => {
+                if let Some(i) = self.selected {
+                    self.open_child(i, window, cx);
+                }
+            }
+            "left" if self.is_child => cx.emit(PopupMenuEvent::Dismissed),
             "escape" => cx.emit(PopupMenuEvent::Dismissed),
             _ if self.access_keys && !stroke.modifiers.control && !stroke.modifiers.platform => {
                 let Some(typed) = stroke
@@ -467,7 +631,7 @@ impl PopupMenu {
                     })
                     .map(|(i, _)| i);
                 if let Some(i) = hit {
-                    self.choose(i, cx);
+                    self.choose(i, window, cx);
                 }
             }
             _ => return,
@@ -861,17 +1025,50 @@ impl Render for PopupMenu {
                     }
                     row = row.child(trail);
                 }
+                // ## xtb-t3-submenu: a submenu row ends in a 12 px chevron (in the keys column).
+                if item.submenu.is_some() {
+                    let ink = if item.disabled {
+                        c.text_disabled
+                    } else if active {
+                        c.text
+                    } else {
+                        c.text_2
+                    };
+                    row = row.child(
+                        div()
+                            .debug_selector(move || format!("menu-item-submenu-{i}"))
+                            .flex_none()
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(IconSize::Chrome)
+                                    .color(ink.to_hsla()),
+                            ),
+                    );
+                }
                 if !item.disabled {
                     let action_index = i;
                     row = row
                         .cursor_pointer()
-                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        .on_mouse_move(cx.listener(move |this, _, window, cx| {
+                            // ## xtb-t3-submenu: the pointer opens a submenu row's submenu, and
+                            // closes one on another row (no delay timer).
+                            let opens = this
+                                .items
+                                .get(action_index)
+                                .is_some_and(|i| i.submenu.is_some());
+                            if opens {
+                                this.open_child(action_index, window, cx);
+                            } else if this.child.is_some() {
+                                this.close_child(true, window, cx);
+                            }
                             if this.selected != Some(action_index) {
                                 this.selected = Some(action_index);
                                 cx.notify();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(action_index, cx)));
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose(action_index, window, cx)
+                        }));
                     if selected {
                         // ## m3a-f2-visual: `blue-tint-strong` where the row reads as a
                         // selection (the chooser), else the hover fill.
@@ -914,6 +1111,10 @@ impl Render for PopupMenu {
                 }
                 if item.toggle {
                     decl = decl.toggled(item.checked);
+                }
+                // ## xtb-t3-submenu: a submenu row says whether its submenu is open.
+                if item.submenu.is_some() {
+                    decl = decl.expanded(self.child.as_ref().is_some_and(|c| c.row == i));
                 }
                 let row = row.declare_full(decl);
                 if radio && !item.toggle {
@@ -977,17 +1178,29 @@ impl Render for PopupMenu {
         if let Some(max) = max {
             menu = menu.max_w(max);
         }
-        let menu = menu
-            .py(px(t.spacing.xs))
-            .px(px(t.spacing.xs))
-            .flex()
-            .flex_col()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PopupMenuEvent::Dismissed)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // ## m4b-demofix-9 (PO demo F28): what is under the menu does not see the pointer
-            // either (a pane under an embedded menu focuses on a press in the capture phase).
-            .occlude();
+        let menu =
+            menu.py(px(t.spacing.xs))
+                .px(px(t.spacing.xs))
+                .flex()
+                .flex_col()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    this.on_key(event, window, cx)
+                }))
+                // ## xtb-t3-submenu: a press in the open submenu is not outside this menu.
+                .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let in_child = this
+                        .child
+                        .as_ref()
+                        .and_then(|c| c.bounds.get())
+                        .is_some_and(|b| b.contains(&e.position));
+                    if !in_child {
+                        cx.emit(PopupMenuEvent::Dismissed);
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // ## m4b-demofix-9 (PO demo F28): what is under the menu does not see the pointer
+                // either (a pane under an embedded menu focuses on a press in the capture phase).
+                .occlude();
         // ## m2b-t24-shots: the title row (the mock's `.menu .mh`: padding 4/10, 12 px text-2;
         // Raised Ink Rule).
         let title = self.title.as_ref().map(|title| {
@@ -1050,8 +1263,16 @@ impl Render for PopupMenu {
         // ## m3a-f5-demo (follow-up): the rows in their own column, which scrolls when the menu
         // has less room than its rows (`rows_window`, whole rows); an anchored menu records
         // where its rows drew for the frame checks ([`MenuLayout`]).
+        // ## xtb-t3-submenu: and every menu keeps its rows' bounds (a submenu opens beside one).
+        let row_bounds = self.row_bounds.clone();
+        let first_shown = shown.start;
         let column = div()
             .on_children_prepainted(move |bounds, _, _| {
+                *row_bounds.borrow_mut() = bounds
+                    .iter()
+                    .enumerate()
+                    .map(|(k, b)| (first_shown + k, *b))
+                    .collect();
                 *drawn_rows.borrow_mut() = bounds;
             })
             .id("popup-menu-rows")
@@ -1066,6 +1287,26 @@ impl Render for PopupMenu {
         };
         let column = column.children(rows);
         let menu = menu.children(title).child(column).children(footer);
+        // ## xtb-t3-submenu: the open submenu, beside its row, over everything; it records
+        // where it drew (a press there is not outside this menu).
+        let menu = match &self.child {
+            Some(child) => {
+                let bounds = child.bounds.clone();
+                let wrapper = div()
+                    .on_children_prepainted(move |b, _, _| bounds.set(b.first().copied()))
+                    .child(child.menu.clone());
+                menu.child(
+                    deferred(
+                        anchored()
+                            .position(child.at)
+                            .snap_to_window_with_margin(px(t.spacing.xs))
+                            .child(wrapper),
+                    )
+                    .with_priority(2),
+                )
+            }
+            None => menu,
+        };
         // ## m3c-t41-chrome (fix round 1, m5)
         // ## m3c-shotfix F1 (fix round 1, controller ruling): snapped inside the window with a
         // 4 px margin on every side.

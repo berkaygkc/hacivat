@@ -523,7 +523,6 @@ mod t24 {
     use hacivat_meta::name::quote::{QuoteCtx, quote_qualified};
     use hacivat_meta::{NsKey, ObjectKey, ObjectKind};
     use hacivat_proto::{DbmsKind, ProfileId};
-    use hacivat_ui::actions::ActionRegistry;
     use hacivat_ui::menu::MenuItemSpec;
     use hacivat_ui::text::TextFn;
     use hacivat_ui::toast::{Toast, ToastKind, ToastQueue};
@@ -539,7 +538,6 @@ mod t24 {
     use crate::explorer::level_pill::{self, namespace_object_key};
     use crate::explorer::{live, userdata};
     use crate::l10n_global::{L10nGlobal, text_fn_id};
-    use crate::shell::keymap_state::shortcut_label;
 
     /// The kinds Open data (and a double click) opens.
     pub fn opens_data(kind: ObjectKind) -> bool {
@@ -959,18 +957,10 @@ mod t24 {
 
     // ---- the menus ----------------------------------------------------------------------------
 
+    // ## xtb-t3-submenu: every row is its command's (`reasons::command_item`: disabled with
+    // its reason as the hint, its shortcut in the keys column).
     fn item(label: &'static str, action: &'static str, cx: &App) -> MenuItemSpec {
-        let enabled = cx
-            .try_global::<ActionRegistry>()
-            .and_then(|r| r.get(action))
-            .is_some_and(|d| (d.enabled)(cx));
-        let mut spec = MenuItemSpec::new(text_fn_id(label), action).disabled(!enabled);
-        if shortcut_label(cx, action).is_some() {
-            let keys: TextFn =
-                Rc::new(move |cx: &App| shortcut_label(cx, action).unwrap_or_default().into());
-            spec = spec.keys(keys);
-        }
-        spec
+        crate::commands::reasons::command_item(text_fn_id(label), action, cx)
     }
 
     /// An item only while its command can run (later-task items stay hidden, PO-Q16).
@@ -1001,6 +991,25 @@ mod t24 {
         let info = tree.read(cx).model().info(key)?;
         let sep = MenuItemSpec::separator;
         let mut out: Vec<MenuItemSpec> = Vec::new();
+        // ## xtb-t3-submenu: a database, schema, table or view row leads with New ▸ Query
+        // console (in that row's database and schema), then the menu it had.
+        let leads_new = match &info {
+            NodeInfo::Database { .. } | NodeInfo::Schema { .. } => true,
+            NodeInfo::Object { key: object, .. } => opens_data(object.kind),
+            _ => false,
+        };
+        if leads_new {
+            out.push(MenuItemSpec::submenu(
+                text_fn_id("hv-menu-new"),
+                vec![item(
+                    "hv-menu-query-console",
+                    "console.new_for_selection",
+                    cx,
+                )],
+            ));
+            out.push(sep());
+        }
+        let base = out.len();
         match &info {
             NodeInfo::Database { .. } | NodeInfo::Schema { .. } => {
                 out.push(item("hv-explorer-menu-refresh", "explorer.refresh", cx));
@@ -1080,7 +1089,7 @@ mod t24 {
                     "explorer.view_ddl",
                     cx,
                 ));
-                if !out.is_empty() {
+                if out.len() > base {
                     out.push(sep());
                 }
                 out.push(item(

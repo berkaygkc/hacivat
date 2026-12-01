@@ -5410,3 +5410,15 @@ hv-explorer-new-import = pg_service.conf içe aktar…
 ## xtb-t2-toolbar
 # Review: PO
 hv-explorer-toolbar-label = Gezgin eylemleri
+
+## xtb-t3-submenu
+# Review: PO
+hv-menu-new = Yeni
+# Review: PO
+hv-menu-query-console = Sorgu konsolu
+# Review: PO
+hv-conn-menu-new-connection = Bağlantı…
+# Review: PO
+hv-conn-menu-new-from-url = URL'den bağlantı…
+# Review: PO
+hv-conn-menu-refresh = Yenile
