@@ -258,6 +258,10 @@ pub struct ConnectionDialog {
     pub(crate) open_tls: bool,
     pub(crate) open_adv: bool,
     pub(crate) notice: Option<Notice>,
+    // ## m4b-demofix-13 (PO demo F32 follow-up, ruling R-DF-13a)
+    /// The field a paste went into, other than the URL row: the paste notice shows under it, so
+    /// it is seen at once and nothing above the focused field moves. `None`: under the URL row.
+    pub(crate) notice_at: Option<Field>,
     pub(crate) undo: Option<paste::Snapshot>,
     pub(crate) tint: Option<Tint>,
     pub(crate) issues: Vec<ValidationIssue>,
@@ -697,6 +701,7 @@ impl ConnectionDialog {
             open_tls: false,
             open_adv: false,
             notice: None,
+            notice_at: None,
             undo: None,
             tint: None,
             issues: Vec::new(),
@@ -2258,6 +2263,9 @@ pub fn file_refused_fixture(create: bool, window: &mut Window, cx: &mut App) {
             cx.notify();
         });
         d.edit_field(Field::Name, "orders".to_string(), window, cx);
+        // The paste goes into the File field (R-DF-13a: its notice shows under it).
+        let file = d.inputs[&Field::File].read(cx).focus_handle(cx);
+        window.focus(&file, cx);
         d.apply_text("file:///srv/shop/orders.sqlite", window, cx);
         if let ProfileEndpoint::File {
             create_if_missing, ..

@@ -518,9 +518,6 @@ fn paste_url_into_host_fills_tints_and_explains(cx: &mut TestAppContext) {
     vcx.executor().advance_clock(Duration::from_millis(1840));
     vcx.run_until_parked();
     assert!(!tinted(vcx, "host"));
-    // ## m4b-demofix-13 (F32 follow-up, R-DF-8): the notice went in above the focused Host
-    // field, so the body scrolled to keep Host still: Undo is a scroll up away.
-    scroll_form_body_to(vcx, "button-notice-undo");
     click(vcx, "notice-undo");
     assert_eq!(field(vcx, "host"), "");
 }
@@ -2589,81 +2586,127 @@ fn a_pasted_file_outside_the_roots_is_refused_from_the_paste_on(cx: &mut TestApp
     }
 }
 
-/// F32 follow-up (R-DF-8, the Still Focus Rule): the "Filled from the pasted URL" notice that a
-/// paste inserts above the focused File field never moves it: the body's scroll takes the
-/// notice's height (scroll anchoring; where the content was no taller than the body, the body
-/// keeps its height so it can), and the notice is a scroll up away. The dialog's top and its
-/// footer stay put. A paste into the URL row puts the notice below the row, which stays put
-/// too. At 1280 x 800 and the 960 x 600 minimum.
+/// Whether `inner` lies wholly inside `outer`.
+fn within(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) -> bool {
+    inner.top() >= outer.top()
+        && inner.bottom() <= outer.bottom()
+        && inner.left() >= outer.left()
+        && inner.right() <= outer.right()
+}
+
+/// F32 follow-up, ruling R-DF-13a (and R-DF-8, the Still Focus Rule): the "Filled from the
+/// pasted URL" notice shows under the field the paste went into (File, Host), at once and with
+/// Undo in view; nothing above the focused field moves, so its bounds, the dialog's top and
+/// the footer stay put. A paste into the URL row still puts the notice under the row, which
+/// stays put too. At 1280 x 800 and the 960 x 600 minimum.
 #[gpui::test]
-fn the_paste_notice_never_moves_the_focused_field(cx: &mut TestAppContext) {
+fn the_paste_notice_shows_under_the_pasted_field(cx: &mut TestAppContext) {
+    for (w, h) in [(1280.0, 800.0), (960.0, 600.0)] {
+        for (name, text) in [
+            ("file", "file:///hv-f32-outside/x.sqlite"),
+            ("host", "postgres://deploy@db.acme.io:5432/orders"),
+            ("url", "postgres://deploy@db.acme.io:5432/orders"),
+        ] {
+            let what = format!("{name} {w}x{h}");
+            let vcx = open_new(cx, "en");
+            vcx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+            if name == "file" {
+                choose_engine(vcx, DbmsKind::Sqlite);
+            }
+            type_into(vcx, "name", "demo");
+            focus_field(vcx, name);
+            let selector: &'static str = Box::leak(format!("conn-field-{name}").into_boxed_str());
+            let field_before = bounds_of(vcx, selector);
+            let card_before = bounds_of(vcx, "form-dialog");
+            paste_into(vcx, name, text);
+            vcx.run_until_parked();
+            assert_eq!(focused_field(vcx), name, "{what}");
+            let field_after = bounds_of(vcx, selector);
+            assert_eq!(field_after, field_before, "{what}: the field stays");
+            let card = bounds_of(vcx, "form-dialog");
+            assert_eq!(
+                card.top(),
+                card_before.top(),
+                "{what}: the dialog's top stays"
+            );
+            let footer = bounds_of(vcx, "form-dialog-footer");
+            assert!(
+                footer.bottom() <= card.bottom() && card.bottom() <= gpui::px(h),
+                "{what}: the footer shows: {footer:?} in {card:?}"
+            );
+            // The notice under the field, in view at once, Undo with it.
+            let body = bounds_of(vcx, "form-dialog-body");
+            let notice = bounds_of(vcx, "inline-notice");
+            assert!(
+                notice.top() >= field_after.bottom(),
+                "{what}: under the field: {notice:?} under {field_after:?}"
+            );
+            assert!(
+                within(notice, body),
+                "{what}: in view: {notice:?} in {body:?}"
+            );
+            let undo = bounds_of(vcx, "button-notice-undo");
+            assert!(
+                within(undo, body),
+                "{what}: Undo in view: {undo:?} in {body:?}"
+            );
+            click(vcx, "notice-undo");
+            assert!(
+                vcx.debug_bounds("inline-notice").is_none(),
+                "{what}: Undo went"
+            );
+            keys(vcx, "escape");
+            vcx.run_until_parked();
+        }
+    }
+}
+
+/// R-DF-8 (the Still Focus Rule; F32 follow-up): any other row inserted above the focused field
+/// (here an issue's notice at the top of the form) leaves the field where it was: the body
+/// scrolls by the row's height (scroll anchoring; where the content was no taller than the
+/// body, the body keeps its height so it can), and the row is a scroll up away.
+#[gpui::test]
+fn a_row_inserted_above_the_focused_field_never_moves_it(cx: &mut TestAppContext) {
+    use hacivat_session::pipeline::{IssueCode, ValidationIssue};
     for (w, h) in [(1280.0, 800.0), (960.0, 600.0)] {
         let what = format!("{w}x{h}");
-        // Into the File field.
         let vcx = open_new(cx, "en");
         vcx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
         choose_engine(vcx, DbmsKind::Sqlite);
         type_into(vcx, "name", "demo");
-        focus_field(vcx, "file");
+        type_into(vcx, "file", "/tmp/hv-f32.sqlite");
         let field_before = bounds_of(vcx, "conn-field-file");
         let card_before = bounds_of(vcx, "form-dialog");
-        paste_into(vcx, "file", "file:///hv-f32-outside/x.sqlite");
+        let d = dialog(vcx);
+        in_window(vcx, |_, cx| {
+            d.update(cx, |d, cx| {
+                d.show_issues_for_test(
+                    vec![ValidationIssue {
+                        field: None,
+                        code: IssueCode::TransportUnavailable,
+                    }],
+                    cx,
+                )
+            })
+        });
         vcx.run_until_parked();
-        in_window(vcx, |window, _| window.refresh());
-        vcx.run_until_parked();
-        assert!(
-            vcx.debug_bounds("inline-notice").is_some(),
-            "{what}: the notice is there"
-        );
+        assert!(vcx.debug_bounds("inline-notice").is_some(), "{what}");
         assert_eq!(focused_field(vcx), "file", "{what}");
         assert_eq!(
             bounds_of(vcx, "conn-field-file"),
             field_before,
-            "{what}: the File field stays"
+            "{what}: the field stays"
         );
-        let card = bounds_of(vcx, "form-dialog");
         assert_eq!(
-            card.top(),
+            bounds_of(vcx, "form-dialog").top(),
             card_before.top(),
-            "{what}: the dialog's top stays"
+            "{what}"
         );
-        let footer = bounds_of(vcx, "form-dialog-footer");
-        assert!(
-            footer.bottom() <= card.bottom() && card.bottom() <= gpui::px(h),
-            "{what}: the footer shows: {footer:?} in {card:?}"
-        );
-        // A scroll up shows the notice.
         scroll_form_body_to(vcx, "inline-notice");
         let body = bounds_of(vcx, "form-dialog-body");
-        let notice = bounds_of(vcx, "inline-notice");
         assert!(
-            notice.top() >= body.top() && notice.bottom() <= body.bottom(),
-            "{what}: the notice shows after a scroll up: {notice:?} in {body:?}"
-        );
-        keys(vcx, "escape");
-        vcx.run_until_parked();
-
-        // Into the URL row: the notice goes under it.
-        let vcx = open_new(cx, "en");
-        vcx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
-        type_into(vcx, "name", "demo");
-        focus_field(vcx, "url");
-        let url_before = bounds_of(vcx, "conn-field-url");
-        paste_into(vcx, "url", "postgres://deploy@db.acme.io:5432/orders");
-        vcx.run_until_parked();
-        in_window(vcx, |window, _| window.refresh());
-        vcx.run_until_parked();
-        assert_eq!(focused_field(vcx), "url", "{what}");
-        assert_eq!(
-            bounds_of(vcx, "conn-field-url"),
-            url_before,
-            "{what}: the URL field stays"
-        );
-        let body = bounds_of(vcx, "form-dialog-body");
-        let notice = bounds_of(vcx, "inline-notice");
-        assert!(
-            notice.top() >= url_before.bottom() && notice.bottom() <= body.bottom(),
-            "{what}: the notice shows under the URL row: {notice:?} in {body:?}"
+            within(bounds_of(vcx, "inline-notice"), body),
+            "{what}: a scroll up shows it"
         );
         keys(vcx, "escape");
         vcx.run_until_parked();

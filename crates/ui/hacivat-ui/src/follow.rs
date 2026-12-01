@@ -236,7 +236,7 @@ impl FollowFocus {
                 if (f32::from(offset.y) - y).abs() > 0.5 {
                     offset.y = px(y);
                     self.scroll.set_offset(offset);
-                    window.refresh();
+                    next_frame(window, cx);
                 }
                 return;
             }
@@ -250,7 +250,7 @@ impl FollowFocus {
             let mut offset = self.scroll.offset();
             offset.y = px(0.0);
             self.scroll.set_offset(offset);
-            window.refresh();
+            next_frame(window, cx);
         }
         // ## m4b-demofix-7 fix round 2 (M2): the viewport shrank: the control holding the focus
         // is followed again (shown by the least scroll if it is now under the fold).
@@ -288,7 +288,7 @@ impl FollowFocus {
         if (f32::from(offset.y) - y).abs() > 0.5 {
             offset.y = px(y);
             self.scroll.set_offset(offset);
-            window.refresh();
+            next_frame(window, cx);
         }
     }
 }
@@ -370,7 +370,8 @@ impl FollowFocus {
 // ## m4b-demofix-13 (F32 follow-up)
 /// Draws the window again once this frame is done: a refresh asked for while drawing is
 /// dropped, and the offset just set must show at once (in the next frame), not at the next
-/// caret blink.
+/// caret blink. Every scroll this module sets (following the focus, a reveal, going home,
+/// anchoring) asks for its frame this way.
 fn next_frame(window: &mut Window, cx: &mut App) {
     window.defer(cx, |window, _| window.refresh());
 }

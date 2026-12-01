@@ -1272,6 +1272,38 @@ impl ConnectionDialog {
         }
     }
 
+    // ## m4b-demofix-13 (PO demo F32 follow-up, ruling R-DF-13a)
+    /// The field the paste notice shows under: the one the paste went into, while its row is
+    /// drawn (its engine, sign-in and section still show it); else `None`, under the URL row
+    /// (a paste into the URL row, or one that switched the form away from its field).
+    pub(crate) fn notice_place(&self) -> Option<Field> {
+        let field = self.notice_at?;
+        let shown = self.field_visible(field)
+            && match field {
+                Field::Ca => self.open_tls,
+                Field::Timeout | Field::AppName => self.open_adv,
+                _ => true,
+            };
+        shown.then_some(field)
+    }
+
+    // ## m4b-demofix-13 (R-DF-13a)
+    /// The paste notice, under the row of `fields` (and its issues) when the paste went into
+    /// one of them.
+    fn paste_notice_rows(
+        &self,
+        rows: &mut Rows,
+        fields: &[Field],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) {
+        if self.notice_place().is_some_and(|f| fields.contains(&f))
+            && let Some(notice) = self.render_notice(theme, cx)
+        {
+            rows.push(Kind::Row, notice);
+        }
+    }
+
     // ## m4b-demofix-13 (PO demo F32, R-DF-13)
     /// Whether the untrusted-path sentence shows under `field` (a field with a Choose… button)
     /// before Validate refused it: the file of a pasted or imported profile lies outside the
@@ -1453,7 +1485,10 @@ impl ConnectionDialog {
             Kind::Row,
             form_row(theme, tr(cx, ids::hv::CONN_DLG_URL, NoArgs), url),
         );
-        if let Some(notice) = self.render_notice(theme, cx) {
+        // ## m4b-demofix-13 (R-DF-13a): unless the paste went into a field drawn below.
+        if self.notice_place().is_none()
+            && let Some(notice) = self.render_notice(theme, cx)
+        {
             rows.push(Kind::Row, notice);
         }
 
@@ -1498,6 +1533,7 @@ impl ConnectionDialog {
             ),
         );
         self.issue_rows(&mut rows, Field::Name, theme, cx);
+        self.paste_notice_rows(&mut rows, &[Field::Name], theme, cx);
 
         // Environment, with its marks.
         let envs = EnvTag::ALL.iter().fold(
@@ -1673,6 +1709,7 @@ impl ConnectionDialog {
             form_row(theme, tr(cx, ids::hv::CONN_DLG_FILE, NoArgs), file),
         );
         self.issue_rows(rows, Field::File, theme, cx);
+        self.paste_notice_rows(rows, &[Field::File], theme, cx);
         let create = matches!(
             p.endpoint,
             ProfileEndpoint::File {
@@ -1768,6 +1805,7 @@ impl ConnectionDialog {
         );
         self.issue_rows(rows, Field::Host, theme, cx);
         self.issue_rows(rows, Field::Port, theme, cx);
+        self.paste_notice_rows(rows, &[Field::Host, Field::Port], theme, cx);
         rows.push(
             Kind::Row,
             form_row(
@@ -1777,6 +1815,7 @@ impl ConnectionDialog {
             ),
         );
         self.issue_rows(rows, Field::Database, theme, cx);
+        self.paste_notice_rows(rows, &[Field::Database], theme, cx);
         rows.push(
             Kind::Row,
             form_row(
@@ -1786,6 +1825,7 @@ impl ConnectionDialog {
             ),
         );
         self.issue_rows(rows, Field::User, theme, cx);
+        self.paste_notice_rows(rows, &[Field::User], theme, cx);
     }
 
     /// A masked secret field, its "Remember" label and the retention select.
@@ -2021,6 +2061,7 @@ impl ConnectionDialog {
                         .child(self.choose_button(id, field, None, cx));
                     rows.push(Kind::Row, form_row(theme, tr(cx, label, NoArgs), row));
                     self.issue_rows(rows, field, theme, cx);
+                    self.paste_notice_rows(rows, &[field], theme, cx);
                 }
                 // ## m2b-t19-tls: the key's passphrase, masked, kept as the profile remembers
                 // its secrets (B25). A pasted `sslpassword` fills it too.
@@ -2111,6 +2152,7 @@ impl ConnectionDialog {
             form_row(theme, tr(cx, ids::hv::CONN_TLS_CA, NoArgs), ca),
         );
         self.issue_rows(&mut content, Field::Ca, theme, cx);
+        self.paste_notice_rows(&mut content, &[Field::Ca], theme, cx);
         // ## m2b-t19-tls: the pinned certificate of this endpoint (NOTES M2a surface 1).
         let pin_row = self.render_pin(theme, cx);
         content.push(
@@ -2247,6 +2289,7 @@ impl ConnectionDialog {
             Kind::Row,
             form_row(theme, tr(cx, ids::hv::CONN_ADV_TIMEOUT, NoArgs), timeout),
         );
+        self.paste_notice_rows(&mut content, &[Field::Timeout], theme, cx);
         content.push(
             Kind::Row,
             form_row(
@@ -2263,6 +2306,7 @@ impl ConnectionDialog {
                 self.field_box(Field::AppName, theme, window, cx),
             ),
         );
+        self.paste_notice_rows(&mut content, &[Field::AppName], theme, cx);
         // ## m3b-t22-tx-ui (named exception, NOTES surface 12, ruling 25): one session for every
         // console says so in the Connections row; the "Sessions" row below holds the setting
         // (written through `ConnectionsModel` when the dialog saves, as every field).

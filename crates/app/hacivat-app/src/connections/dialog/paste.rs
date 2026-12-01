@@ -37,7 +37,7 @@ use hacivat_ui::icon::IconName;
 use hacivat_ui::input::PasteFilter;
 use hacivat_ui::notice::{InlineNotice, NoticeIcon};
 use hacivat_ui_core::gpui_surface::{
-    AnyElement, App, Context, IntoElement, SharedString, Task, WeakEntity, Window,
+    AnyElement, App, Context, Focusable as _, IntoElement, SharedString, Task, WeakEntity, Window,
 };
 use hacivat_ui_core::theme::Theme;
 use secrecy::{ExposeSecret, SecretString};
@@ -154,6 +154,11 @@ impl ConnectionDialog {
     /// Applies pasted (or typed) connection text: fills the form, asks before switching the
     /// engine of a form with input, or says the text is not a connection.
     pub(crate) fn apply_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // ## m4b-demofix-13 (F32 follow-up, R-DF-13a): the notice shows under the field the
+        // text was pasted into (the focused one); from the URL row, under the row.
+        self.notice_at = Field::ALL.into_iter().find(|f| {
+            *f != Field::Url && self.inputs[f].read(cx).focus_handle(cx).is_focused(window)
+        });
         match parse(text, Some(self.draft.profile.engine)) {
             ParseResult::Unrecognised(_) => {
                 self.notice = Some(Notice::Unrecognised);
@@ -172,6 +177,8 @@ impl ConnectionDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // ## m4b-demofix-13 (R-DF-13a): the URL row's own text: under the row.
+        self.notice_at = None;
         match parse(text, Some(self.draft.profile.engine)) {
             ParseResult::Unrecognised(_) => {
                 self.notice = Some(Notice::Unrecognised);
