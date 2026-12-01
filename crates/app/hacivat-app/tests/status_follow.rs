@@ -1712,6 +1712,31 @@ fn empty_console_draws_its_placeholder(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## m4b-demofix-11 (F30, review M3)
+/// A window left with no focus gives the keyboard back to the focused pane's editor: the
+/// capsule and the status bar keep describing that console.
+#[gpui::test]
+fn a_blur_gives_the_keyboard_back_to_the_consoles_editor(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let prod = console_of(vcx, PROD);
+    focus_console(vcx, prod);
+    in_window(vcx, |window, cx| {
+        window.blur(cx);
+        window.refresh();
+    });
+    vcx.run_until_parked();
+    let back = in_window(vcx, |window, cx| {
+        Consoles::get(cx, prod)
+            .and_then(|s| s.editor.clone())
+            .is_some_and(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx))
+    });
+    assert!(back, "the console's editor has the keyboard again");
+    assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
+    let s = status(vcx);
+    assert!(s.contains("production · read-write"), "{s}");
+    stop_core_runtime_test(cx);
+}
+
 #[gpui::test]
 fn a_click_on_the_active_console_tab_follows_it_again(cx: &mut TestAppContext) {
     // Ledger 331: after an explorer pick, a click on the console's tab that is already active

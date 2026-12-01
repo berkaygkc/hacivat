@@ -3006,3 +3006,111 @@ fn cmd_q_from_a_lost_focus_asks_then_quits(cx: &mut TestAppContext) {
         vcx.cx.read(hacivat_app::commands::quit_requests) == quits + 1
     });
 }
+
+/// ⌘Q asks about the dirty `a.sql` (the one-prompt slot is free), and Esc answers Cancel.
+#[track_caller]
+fn cmd_q_asks(vcx: &mut VisualTestContext, step: &str) {
+    assert!(
+        layer_ids(vcx).is_empty(),
+        "{step}: no layer open, {:?}",
+        layer_ids(vcx)
+    );
+    let quits = vcx.cx.read(hacivat_app::commands::quit_requests);
+    vcx.simulate_keystrokes("cmd-q");
+    vcx.run_until_parked();
+    assert!(
+        has_dialog(vcx, "Save changes to a.sql?"),
+        "{step}: ⌘Q asks ({}); layers {:?}",
+        focus_report(vcx),
+        layer_ids(vcx)
+    );
+    press_key(vcx, "escape");
+    assert!(layer_ids(vcx).is_empty(), "{step}: Cancel closes it");
+    assert_eq!(
+        vcx.cx.read(hacivat_app::commands::quit_requests),
+        quits,
+        "{step}"
+    );
+}
+
+/// Middle-clicks tab `tab` and waits for its save prompt.
+fn middle_close(vcx: &mut VisualTestContext, tab: TabId) {
+    use gpui::{Modifiers, MouseButton};
+    let at = vcx
+        .debug_bounds(selector(&format!("tab-{}", tab.0)))
+        .expect("the tab")
+        .center();
+    vcx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+    vcx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+    vcx.run_until_parked();
+    wait_until(vcx, "the save prompt", |vcx| {
+        has_dialog(vcx, "Save changes to a.sql?")
+    });
+}
+
+/// F30 review I2 (hypothesis): the middle click's save prompt, answered Cancel every way the
+/// PO could have (the Cancel button with the mouse, Esc, a press on the scrim beside the card,
+/// ⌘Q itself while it is open, a middle click while a left press on another tab is still
+/// held), never leaves the one-prompt slot held: a later ⌘Q asks again. The dirty tab and the
+/// prompt's tab are the active one and an inactive one.
+#[gpui::test]
+fn the_save_prompt_answered_any_way_leaves_quit_asking(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (mut r, prod, _) = prod_staging(cx, &[("a.sql", "SELECT 1"), ("b.sql", "SELECT 2")]);
+    let a = r.open("a.sql", Some(prod), Some("orders"));
+    r.type_text(a, " -- mine");
+    let b = r.open("b.sql", Some(prod), Some("orders"));
+    for (active, label) in [(a, "the active tab"), (b, "an inactive tab")] {
+        r.focus(active);
+        // The Cancel button, with the mouse.
+        middle_close(r.vcx, a);
+        click(r.vcx, "button-dialog-button-2");
+        cmd_q_asks(r.vcx, &format!("{label}: Cancel clicked"));
+        // Esc.
+        middle_close(r.vcx, a);
+        press_key(r.vcx, "escape");
+        cmd_q_asks(r.vcx, &format!("{label}: Esc"));
+        // A press on the scrim beside the card (it closes nothing), then Cancel.
+        middle_close(r.vcx, a);
+        let card = r.vcx.debug_bounds("dialog").expect("the card");
+        let beside = point(px(8.0), card.center().y);
+        r.vcx.simulate_click(beside, Modifiers::none());
+        r.vcx.run_until_parked();
+        assert!(
+            has_dialog(r.vcx, "Save changes to a.sql?"),
+            "{label}: scrim"
+        );
+        click(r.vcx, "button-dialog-button-2");
+        cmd_q_asks(
+            r.vcx,
+            &format!("{label}: a press on the scrim, then Cancel"),
+        );
+        // ⌘Q while the prompt is open answers it Cancel (P47); the next ⌘Q asks.
+        middle_close(r.vcx, a);
+        r.vcx.simulate_keystrokes("cmd-q");
+        r.vcx.run_until_parked();
+        assert!(
+            layer_ids(r.vcx).is_empty(),
+            "{label}: ⌘Q cancelled the prompt"
+        );
+        cmd_q_asks(r.vcx, &format!("{label}: ⌘Q under the prompt"));
+        // A middle click while a left press on another tab is held (inside the dead zone).
+        let other = r
+            .vcx
+            .debug_bounds(selector(&format!("tab-{}", b.0)))
+            .expect("b's tab")
+            .center();
+        r.vcx
+            .simulate_mouse_down(other, MouseButton::Left, Modifiers::none());
+        r.vcx.run_until_parked();
+        middle_close(r.vcx, a);
+        r.vcx
+            .simulate_mouse_up(other, MouseButton::Left, Modifiers::none());
+        r.vcx.run_until_parked();
+        if layer_ids(r.vcx).contains(&"dialog") {
+            click(r.vcx, "button-dialog-button-2");
+        }
+        cmd_q_asks(r.vcx, &format!("{label}: during a left press"));
+        assert!(r.dirty(a), "{label}: still dirty");
+    }
+}

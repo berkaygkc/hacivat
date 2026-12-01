@@ -522,7 +522,14 @@ impl M3a {
                     at(SCRIPT, "  FROM")..after(SCRIPT, "'İzmir'"),
                     Expect::Band(BandStyle::Run),
                 );
-                s.push(instant(|window, cx| window.blur(cx)));
+                // ## m4b-demofix-11 (F30): the focus leaves the editor for the workspace root;
+                // a blur (no focus at all) now gives the keyboard back to the editor.
+                s.push(instant(|window, cx| {
+                    if let Some(ws) = window.root::<Workspace>().flatten() {
+                        let root = gpui::Focusable::focus_handle(ws.read(cx), cx);
+                        window.focus(&root, cx);
+                    }
+                }));
                 s
             }
             ConsoleLongLine => {

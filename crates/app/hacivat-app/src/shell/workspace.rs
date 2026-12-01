@@ -244,10 +244,10 @@ pub struct Workspace {
     // render (`focus_frame` for that frame), applied or not.
     focus_moved: Option<(TabId, Option<FocusHandle>)>,
     focus_frame: Option<(TabId, Option<FocusHandle>)>,
-    // ## m4b-demofix-11 (F30): the focus rests on this handle, which the last frame did not
-    // draw; if the next frame does not draw it either, the keyboard goes home
-    // (`on_keyboard_lost`).
-    keyboard_lost: Option<WeakFocusHandle>,
+    // ## m4b-demofix-11 (F30): the focus rests on this handle (`None`: on nothing), which the
+    // last frame did not draw; if the next frame does not draw it either, the keyboard goes
+    // home (`on_keyboard_lost`, `keyboard_lost_check`).
+    keyboard_lost: Option<Option<WeakFocusHandle>>,
     state_path: Option<PathBuf>,
     /// Writes `workspace.json`; a pending state is flushed on quit and when the view goes.
     saver: LatestWriter<(PathBuf, serde_json::Value)>,
@@ -2636,6 +2636,11 @@ impl Workspace {
         if keystroke.is_modifier_key() || ws.read(cx).focus.contains_focused(window, cx) {
             return;
         }
+        // Review M4: GPUI's debug inspector (debug builds) draws its own root, outside the
+        // workspace; its keys are its own.
+        if cfg!(debug_assertions) && window.is_inspector_picking(cx) {
+            return;
+        }
         let event = KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
@@ -2662,7 +2667,7 @@ impl Workspace {
         match window.focused(cx) {
             None => self.keyboard_home(window, cx),
             Some(handle) => {
-                self.keyboard_lost = Some(handle.downgrade());
+                self.keyboard_lost = Some(Some(handle.downgrade()));
                 // A view notified while the frame is being drawn asks for no frame: the next
                 // one is asked for once this draw is over.
                 cx.defer_in(window, |_, _, cx| cx.notify());
@@ -2671,9 +2676,11 @@ impl Workspace {
     }
 
     // ## m4b-demofix-11 (F30)
-    /// The second look at a lost focus on a live handle (`keyboard_lost`, taken here): right
-    /// after this frame, if the focus is still on that handle, this frame did not draw it
-    /// inside the workspace either and no layer is open, the keyboard goes home.
+    /// The second look at a lost focus (`keyboard_lost`, taken here): right after this frame,
+    /// if the focus is still on that handle (or on nothing), this frame did not draw it inside
+    /// the workspace either and no layer is open, the keyboard goes home. A program that
+    /// focused a handle it draws in this frame keeps it; one that no frame draws is taken home
+    /// (ADR 0001, m4b-demofix-11).
     fn keyboard_lost_check(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lost = self.keyboard_lost.take()?;
         let ws = cx.entity().downgrade();
@@ -2687,9 +2694,9 @@ impl Workspace {
                             return;
                         };
                         // Still there, or gone with its view (a closed tab's editor).
-                        let still = window
-                            .focused(cx)
-                            .is_none_or(|f| lost.upgrade().as_ref() == Some(&f));
+                        let still = window.focused(cx).is_none_or(|f| {
+                            lost.as_ref().and_then(WeakFocusHandle::upgrade).as_ref() == Some(&f)
+                        });
                         let home = ws.read(cx);
                         if !still
                             || !home.layers.is_empty()
@@ -3921,6 +3928,14 @@ impl Render for Workspace {
         // until that canvas's task runs right after the frame: the focus events of that one
         // frame (a palette handing the focus back) cannot take the pane focus back, and
         // nothing else is held.
+        // ## m4b-demofix-11 (F30, review M2): GPUI reports a focus lost only when the focus
+        // leaves the drawn tree, not when it moves from one undrawn handle to another (a layer
+        // handing it back to a closed tab's editor while another is focused nowhere). Every
+        // render (a focus move re-renders) looks again: a focus the last frame did not draw
+        // inside the workspace, with no layer open, gets the second look after this frame.
+        if self.layers.is_empty() && !self.focus.contains_focused(window, cx) {
+            self.keyboard_lost = Some(window.focused(cx).map(|f| f.downgrade()));
+        }
         if let Some(waiting) = self.keyboard_wait.get()
             && (waiting != self.panes.focused || !self.panes.panes.contains_key(&waiting))
         {
