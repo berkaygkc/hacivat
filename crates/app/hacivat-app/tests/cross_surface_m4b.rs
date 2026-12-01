@@ -932,8 +932,8 @@ fn at_the_floor_save_and_stop_show(r: &mut Rig, tab: TabId, what: &str) {
 }
 
 // One rig per test: a second shell opened in the same app after a rig whose strip shows never
-// settles (its first frames redraw without end). That is so on `m5` before this task too; it is
-// reported to the controller, not worked around here.
+// settles (two windows' rooms redraw each other without end; ADR 0007 `## m5-t00a`, an M9
+// carry).
 
 /// ρ1: a focused button of a less severe notice (the connection deleted, then the file), at the
 /// results split's floor.
@@ -956,4 +956,65 @@ fn split_floor_holds_a_focused_button_of_the_head_notice(cx: &mut TestAppContext
 fn split_floor_rises_under_a_strip_in_tr_xt(cx: &mut TestAppContext) {
     let (mut r, tab) = under_a_strip(cx, "tr-XT", &[Notice::Removed, Notice::Deleted], true);
     at_the_floor_save_and_stop_show(&mut r, tab, "ρ1 tr-XT");
+}
+
+// ## m5-t00a fix round 1 (I1, R-DF-8): where the strip's floor does not fit (three stacked
+// panes in a 600 px window), a run starting changes nothing: no pane moves, the editor tile
+// keeps its size, and the focus stays on the sibling pane it was in.
+#[gpui::test]
+fn a_strip_that_does_not_fit_moves_no_pane_and_no_focus(cx: &mut TestAppContext) {
+    let (r, prod) = prod_rig(cx, &[("big.sql", big_script().into_bytes())]);
+    let mut r = r;
+    let tab = r.open_until("big.sql", prod, ready);
+    // Three stacked panes, the script's on top: split in a tall window, then the window at
+    // its 600 px minimum height.
+    r.vcx
+        .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(900.0)));
+    redraw_full(r.vcx);
+    with_ws(r.vcx, |ws, window, cx| {
+        ws.move_results_seam(400.0, window, cx)
+    });
+    redraw_full(r.vcx);
+    assert!(run(r.vcx, "workspace.split_down"));
+    redraw_full(r.vcx);
+    assert!(run(r.vcx, "workspace.split_down"));
+    redraw_full(r.vcx);
+    r.vcx
+        .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    redraw_full(r.vcx);
+    // The results split up as far as the panes allow: the tile holds the three panes at 120 px.
+    with_ws(r.vcx, |ws, window, cx| {
+        ws.move_results_seam(-1000.0, window, cx)
+    });
+    redraw_full(r.vcx);
+    let panes = layout(r.vcx).0;
+    assert_eq!(panes.panes.len(), 3, "three panes");
+    let ids: Vec<_> = panes.leaves().iter().map(|p| p.0).collect();
+    let bounds = |r: &mut Rig| -> Vec<gpui::Bounds<gpui::Pixels>> {
+        ids.iter()
+            .map(|id| {
+                r.vcx
+                    .debug_bounds(selector(&format!("pane-{id}")))
+                    .unwrap_or_else(|| panic!("pane {id} is drawn"))
+            })
+            .collect()
+    };
+    let before = bounds(&mut r);
+    let tile = r.vcx.debug_bounds("editor-tile").expect("the editor tile");
+    let focus = focused(r.vcx).expect("a sibling pane has the focus");
+    assert_ne!(
+        layout(r.vcx).0.focused,
+        panes.leaves()[0],
+        "the focus is in a sibling of the script's pane"
+    );
+    r.strip(tab);
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    assert_eq!(bounds(&mut r), before, "no pane moved");
+    assert_eq!(
+        r.vcx.debug_bounds("editor-tile"),
+        Some(tile),
+        "the editor tile kept its size"
+    );
+    assert_focus_on(r.vcx, "the sibling pane's focus", &focus);
 }

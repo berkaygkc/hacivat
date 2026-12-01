@@ -974,16 +974,20 @@ impl Workspace {
             size,
             t.spacing.titlebar_height,
             t.spacing.statusbar_height,
-            &self.pane_floors(cx),
+            &self.pane_floors(&self.panes, window, cx),
         );
         l
     }
 
     // ## m5-t00a (PF-1)
-    /// The panes whose active tab is a console showing a Run-as-script strip.
-    fn pane_floors(&self, cx: &App) -> PaneFloors {
-        PaneFloors(
-            self.panes
+    /// The panes of `panes` whose active tab is a console showing a Run-as-script strip, when
+    /// their taller floors fit the window. Fix round 1 (I1, R-DF-8): when they do not (stacked
+    /// panes in a short window), no pane is raised: the layout is exactly what it is without a
+    /// strip, so a sibling is never pushed out of the tile and the focus never moves because a
+    /// run started.
+    fn pane_floors(&self, panes: &PaneTree, window: &Window, cx: &App) -> PaneFloors {
+        let strips = PaneFloors(
+            panes
                 .panes
                 .iter()
                 .filter(|(_, p)| {
@@ -994,7 +998,22 @@ impl Workspace {
                 })
                 .map(|(id, _)| *id)
                 .collect(),
-        )
+        );
+        if strips.0.is_empty() {
+            return strips;
+        }
+        let t = Theme::get(cx).tokens;
+        let (_, (_, height)) = content_size(window);
+        let max_tall =
+            height - t.spacing.titlebar_height - t.spacing.statusbar_height - tiles::MIN_TILE_PX;
+        let tall = panes
+            .root
+            .min_extent_by(Axis::Vertical, &|p, along| strips.at(p, along));
+        if tall <= max_tall {
+            strips
+        } else {
+            PaneFloors::default()
+        }
     }
 
     // ## xtb-t2-toolbar
@@ -1047,7 +1066,9 @@ impl Workspace {
         );
         // ## m4b-demofix-5 pre-merge (M-2): a step the panes' room absorbs (the seam is drawn
         // where it was) writes nothing.
-        if self.tiles.editor_h == drawn {
+        // ## m5-t00a fix round 1 (m): also a step a Run-as-script strip's floor absorbs (the
+        // seam is drawn where it was).
+        if self.tiles.editor_h == drawn || self.effective_tiles(window, cx).editor_h == drawn {
             self.tiles.editor_h = saved;
             return;
         }
@@ -1215,8 +1236,8 @@ impl Workspace {
             content,
             t.spacing.titlebar_height,
             t.spacing.statusbar_height,
-            // ## m5-t00a (PF-1)
-            &self.pane_floors(cx),
+            // ## m5-t00a (PF-1); fix round 1 (m): the floors of the tree laid out (a drop's).
+            &self.pane_floors(panes, window, cx),
         );
         let left = if l.explorer_visible {
             l.explorer_w + PANE_SEAM_PX
@@ -2529,6 +2550,51 @@ impl Render for AnchoredHost {
     }
 }
 
+// ## m5-t00a fix round 1 (I3; PF-16, T33b review item 10)
+/// One surface's Tab route: told a Tab step (`forward`, or Shift-Tab) that GPUI just took from
+/// `before` (the drawn order), it may move the focus on to where its own order goes, and says
+/// whether it did. `None`: the surface is gone (the route is dropped).
+pub type TabRoute = Rc<dyn Fn(Option<&FocusHandle>, bool, &mut Window, &mut App) -> Option<bool>>;
+
+/// The surfaces whose Tab order differs from their drawn order (the DDL view: its notice's
+/// button comes before the options strip drawn above it). GPUI's tab groups cannot express it:
+/// a group's stops sort after every stop outside it at the same depth, whatever the paint
+/// order, which would move the whole view after the status bar.
+#[derive(Default, Clone)]
+pub struct TabRoutes(Vec<TabRoute>);
+
+impl Global for TabRoutes {}
+
+/// Adds a Tab route (a surface calls it once, at creation).
+pub fn add_tab_route(cx: &mut App, route: TabRoute) {
+    cx.default_global::<TabRoutes>().0.push(route);
+}
+
+/// Hands the Tab step GPUI just took from `before` to the routes; the first that moves the
+/// focus ends it. Routes of surfaces that are gone are dropped.
+fn route_tab(before: Option<&FocusHandle>, forward: bool, window: &mut Window, cx: &mut App) {
+    let Some(routes) = cx.try_global::<TabRoutes>().cloned() else {
+        return;
+    };
+    let mut gone = false;
+    for route in &routes.0 {
+        match route(before, forward, window, cx) {
+            Some(true) => break,
+            Some(false) => {}
+            None => gone = true,
+        }
+    }
+    if gone {
+        // Each route answers `None` from then on: drop those, keep the live ones.
+        let live: Vec<TabRoute> = routes
+            .0
+            .into_iter()
+            .filter(|r| r(None, true, window, cx).is_some())
+            .collect();
+        cx.set_global(TabRoutes(live));
+    }
+}
+
 /// The menus follow the first modal layer opening and the last one closing (P47: their items
 /// turn inert, all but Quit). Rebuilt once this update is done, when the workspace is readable.
 fn rebuild_menus_later(cx: &mut App) {
@@ -2892,11 +2958,15 @@ impl Workspace {
         if !ws.read(cx).layers.is_empty() {
             return false;
         }
+        // ## m5-t00a fix round 1 (I3): a surface whose Tab order differs from its drawn order
+        // moves the step on ([`TabRoutes`]).
+        let before = window.focused(cx);
         if m.shift {
             window.focus_prev(cx);
         } else {
             window.focus_next(cx);
         }
+        route_tab(before.as_ref(), !m.shift, window, cx);
         cx.stop_propagation();
         true
     }
@@ -2991,7 +3061,11 @@ impl Workspace {
                 );
                 // ## m4b-demofix-5 pre-merge (M-2): back where it was drawn at the press, the
                 // seam keeps its saved size (the room it is drawn with is not saved).
-                if seam_size(&self.tiles, seam) == drawn {
+                // ## m5-t00a fix round 1 (m): so does a move a Run-as-script strip's floor
+                // absorbs (the drawn seam stays at the floor).
+                if seam_size(&self.tiles, seam) == drawn
+                    || seam_size(&self.effective_tiles(window, cx), seam) == drawn
+                {
                     set_seam_size(&mut self.tiles, seam, saved);
                 }
                 cx.notify();
@@ -3378,7 +3452,7 @@ impl Workspace {
         let live = &self.panes.panes;
         self.strips.retain(|p, _| live.contains_key(p));
         // ## m5-t00a (PF-1): each side of a split keeps its panes' floors, a strip's included.
-        let floors = self.pane_floors(cx);
+        let floors = self.pane_floors(&self.panes, window, cx);
         let editor = self.pane_node(&root, &mut Vec::new(), &floors, theme, window, cx);
         // ## m4b-demofix-5 fix round 1 (I-3): after the panes are laid out, a focused pane the
         // editor tile clips hands the focus to the nearest pane in view (R-T22-2: the focus is

@@ -232,6 +232,19 @@ pub fn preview_with(
     remembered: Option<CandidateKind>,
     custom: &RunPolicy,
 ) -> ExecPreview {
+    preview_and_run(doc, at, action, connected, remembered, custom).0
+}
+
+// ## m5-t00a fix round 1 (m): [`preview_with`] with Run's own resolution, which
+// [`preview_alike`] compares across the readings (resolved once).
+fn preview_and_run(
+    doc: &DocSnapshot,
+    at: &ExecAt,
+    action: ExecAction,
+    connected: bool,
+    remembered: Option<CandidateKind>,
+    custom: &RunPolicy,
+) -> (ExecPreview, RangeResolution) {
     let points = points(at);
     let policy = run_policy(action, custom);
     let as_one = policy.selection == SelectionPolicy::AsOne;
@@ -307,33 +320,50 @@ pub fn preview_with(
     // That holds because the answer depends on the caret only through its statement: the
     // preview resolves with no subquery oracle (fix round 1, M3), and a policy that would ask
     // one for the caret's subquery names no reach.
-    let by_statement = policy.inside != InsidePolicy::SmallestSubqueryOrStatement;
-    let reach = match at {
-        ExecAt::Carets(c) if state != PreviewState::Nothing && by_statement => match c.as_slice() {
-            [one] => caret_statement(doc, size(*one)).map(|s| CaretReach {
-                smart: to_range(s.smart),
-                end: match s.end {
-                    StatementEnd::Closed => ReachEnd::Closed,
-                    StatementEnd::Open { quote } => ReachEnd::Open { quote },
-                    StatementEnd::LineComment => ReachEnd::LineComment,
-                },
-                delimiter: s.delimiter,
-            }),
-            _ => None,
-        },
-        _ => None,
+    let reach = if state == PreviewState::Nothing {
+        None
+    } else {
+        reach_of(doc, at, &policy)
     };
-    ExecPreview {
-        ranges,
-        state: if connected {
-            state
-        } else {
-            PreviewState::NoConnection
+    (
+        ExecPreview {
+            ranges,
+            state: if connected {
+                state
+            } else {
+                PreviewState::NoConnection
+            },
+            choices,
+            as_one,
+            reach,
         },
-        choices,
-        as_one,
-        reach,
+        run,
+    )
+}
+
+/// The statement a lone caret at `at` means over `doc`, by the rule `resolve` decides by
+/// (`caret_statement`); `None` for selections, several carets, or a policy that would ask the
+/// subquery oracle for the caret's subquery (its answer then does not depend on the statement
+/// alone).
+fn reach_of(doc: &DocSnapshot, at: &ExecAt, policy: &ExecPolicy) -> Option<CaretReach> {
+    if policy.inside == InsidePolicy::SmallestSubqueryOrStatement {
+        return None;
     }
+    let ExecAt::Carets(c) = at else {
+        return None;
+    };
+    let [one] = c.as_slice() else {
+        return None;
+    };
+    caret_statement(doc, size(*one)).map(|s| CaretReach {
+        smart: to_range(s.smart),
+        end: match s.end {
+            StatementEnd::Closed => ReachEnd::Closed,
+            StatementEnd::Open { quote } => ReachEnd::Open { quote },
+            StatementEnd::LineComment => ReachEnd::LineComment,
+        },
+        delimiter: s.delimiter,
+    })
 }
 
 // ## m5-t00a (PF-6; R-M3-8, the band truth rule; M4b demofix-6 re-review ticket)
@@ -343,9 +373,14 @@ pub fn preview_with(
 /// `same_runnable`, the same rule as [`same_runnable`] here) and is uncertain otherwise; so
 /// where the readings disagree the band is `Uncertain` with no range (it draws nothing, and the
 /// status line says the boundary is uncertain), exactly Run's refusal. Where they agree the
-/// answer is `preview_with`'s, without a caret reach: no answer is carried to a later text,
-/// whose readings may disagree (truth before stillness). An empty `variants` (a known context)
-/// is `preview_with` itself.
+/// answer is `preview_with`'s. An empty `variants` (a known context) is `preview_with` itself.
+///
+/// Fix round 1 (I2, R-DF-11): the caret reach is kept when every reading names the same
+/// statement at the caret (`caret_statement` under each), so the band is carried across
+/// keystrokes as on a known context instead of blinking; readings that name different
+/// statements carry nothing. The carry stays sound: the characters whose reading differs
+/// between the modes (quotes, backslashes, `$`) are ones whose insertion already drops a
+/// carried answer (`moves_boundary` in the editor's band).
 pub fn preview_alike(
     doc: &DocSnapshot,
     variants: &[DocSnapshot],
@@ -355,17 +390,18 @@ pub fn preview_alike(
     remembered: Option<CandidateKind>,
     custom: &RunPolicy,
 ) -> ExecPreview {
-    let mut p = preview_with(doc, at, action, connected, remembered, custom);
+    let (mut p, run) = preview_and_run(doc, at, action, connected, remembered, custom);
     if variants.is_empty() {
         return p;
     }
-    p.reach = None;
     let points = points(at);
     let policy = run_policy(action, custom);
     let ask =
         |d: &DocSnapshot| resolve(d, &points, &policy, SplitMode::Execution, None, remembered);
-    let run = ask(doc);
     if variants.iter().all(|v| same_runnable(&run, &ask(v))) {
+        if p.reach.is_some() && !variants.iter().all(|v| reach_of(v, at, &policy) == p.reach) {
+            p.reach = None;
+        }
         return p;
     }
     ExecPreview {
@@ -386,7 +422,14 @@ pub fn preview_alike(
 /// chooser over the same ranges with the same preselected row, or both nothing to run; any two
 /// answers that send nothing agree, and one never agrees with an answer that sends (the rule
 /// of Run's `same_runnable` in the app's orchestrator, over the splitter's answers).
+///
+/// Fix round 1 (m): Run compares each unit's range and text; here each unit's range and kind,
+/// because every reading is an analysis of the one text: a unit's text is built from its range
+/// by its kind, so equal ranges of equal kinds send equal text.
 fn same_runnable(a: &RangeResolution, b: &RangeResolution) -> bool {
+    let ranges = |units: &[UnitSpan]| -> Vec<(Range<usize>, UnitKind)> {
+        units.iter().map(|u| (to_range(u.range), u.kind)).collect()
+    };
     let sends = |r: &RangeResolution| {
         matches!(
             r,

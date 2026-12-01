@@ -1061,12 +1061,14 @@ fn ddl_view_reading_order_matches_the_visual_order(cx: &mut TestAppContext) {
         "Tab from the strip's last control skips Reload: at {:?}",
         now(vcx)
     );
-    // Back from the strip's last control (the code area keeps Shift-Tab for itself; here what
-    // follows Reload lies outside the view).
-    in_window(vcx, |window, cx| {
-        window.focus(strip.last().expect("the strip has controls"), cx)
-    });
-    vcx.run_until_parked();
+    // ## m5-t00a fix round 1 (I3): Shift-Tab from the stop after the view (outside it) enters
+    // at the strip's last control, not at Reload, which is drawn last.
+    press(vcx, "shift-tab");
+    assert!(
+        focused_on(vcx, strip.last().expect("the strip has controls")),
+        "Shift-Tab from the stop after the view is the strip's last control: at {:?}",
+        now(vcx)
+    );
     for (i, stop) in strip.iter().enumerate().rev().skip(1) {
         press(vcx, "shift-tab");
         assert!(

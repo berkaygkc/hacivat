@@ -69,8 +69,6 @@ use hacivat_ui_core::gpui_surface::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
-// ## m5-t00a (PF-16)
-use hacivat_ui_core::gpui_surface::KeyDownEvent;
 use hacivat_ui_core::theme::Theme;
 use hacivat_ui_editor::{DocId, EDITOR_CONTEXT, EditorConfig, EditorView, LanguageService};
 use sql_dialect::{ClientFlavor, DialectCtx};
@@ -311,6 +309,18 @@ impl DdlView {
             _subscriptions: subscriptions,
         };
         view.load(Why::Show, cx);
+        // ## m5-t00a fix round 1 (I3): NOTES' Tab order, through the workspace's Tab.
+        let weak = cx.entity().downgrade();
+        crate::shell::workspace::add_tab_route(
+            cx,
+            Rc::new(move |before, forward, window, cx| {
+                let view = weak.upgrade()?;
+                let Some(before) = before else {
+                    return Some(false);
+                };
+                Some(view.update(cx, |v, cx| v.route_tab(before, forward, window, cx)))
+            }),
+        );
         view
     }
 
@@ -389,14 +399,20 @@ impl DdlView {
     /// Every move goes through `focus_next`/`focus_prev` over the last frame's stops, so a
     /// control hidden in the ⋯ overflow or disabled is skipped as before. Without a notice
     /// button the drawn order is NOTES' order and nothing is changed.
-    fn on_tab(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let m = &k.modifiers;
-        if k.key != "tab" || m.control || m.alt || m.platform || m.function {
-            return;
-        }
+    ///
+    /// Fix round 1 (I3): a route of the workspace's Tab ([`crate::shell::workspace::TabRoutes`]),
+    /// told each step GPUI took (from `before`; the focus is where GPUI put it), so a step that
+    /// enters the view from outside it (Shift-Tab from the stop after it) is routed too.
+    /// Whether it moved the focus on.
+    fn route_tab(
+        &mut self,
+        before: &FocusHandle,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(notice) = self.notice_stop() else {
-            return;
+            return false;
         };
         let scope = self.strip_scope.clone();
         let in_strip = |window: &Window, cx: &App| scope.contains_focused(window, cx);
@@ -404,55 +420,55 @@ impl DdlView {
             |h: &FocusHandle, window: &Window, cx: &App| window.focused(cx).as_ref() == Some(h);
         // Bounded walks: a strip has a handful of controls.
         const WALK: usize = 64;
-        let from_strip = in_strip(window, cx);
-        let from_notice = on(&notice, window, cx);
-        if !m.shift {
-            if from_notice {
-                // Back from the notice's button over the strip to its first control.
-                let mut first = None;
-                for _ in 0..WALK {
-                    window.focus_prev(cx);
-                    if !in_strip(window, cx) {
-                        break;
-                    }
-                    first = window.focused(cx);
+        let from_strip = self.strip_scope.contains(before, window);
+        let from_notice = *before == notice;
+        if forward && from_notice {
+            // GPUI went on past the notice; back over the strip to its first control.
+            let after = window.focused(cx);
+            window.focus(&notice, cx);
+            let mut first = None;
+            for _ in 0..WALK {
+                window.focus_prev(cx);
+                if !in_strip(window, cx) {
+                    break;
                 }
-                match first {
-                    Some(f) => window.focus(&f, cx),
-                    None => {
-                        window.focus(&notice, cx);
-                        window.focus_next(cx);
-                    }
-                }
-            } else {
-                window.focus_next(cx);
-                if !from_strip && in_strip(window, cx) {
-                    window.focus(&notice, cx);
-                } else if from_strip && on(&notice, window, cx) {
-                    window.focus_next(cx);
-                }
+                first = window.focused(cx);
             }
-        } else if from_notice {
-            // Back over the strip to the toolbar's last stop.
+            match first.or(after) {
+                Some(f) => window.focus(&f, cx),
+                None => window.focus(&notice, cx),
+            }
+        } else if forward && !from_strip && in_strip(window, cx) {
+            // The toolbar's last stop → the notice's button.
+            window.focus(&notice, cx);
+        } else if forward && from_strip && on(&notice, window, cx) {
+            // The strip's last control → what follows the notice.
+            window.focus_next(cx);
+        } else if !forward && from_notice {
+            // GPUI went back into the strip; on back over it to the toolbar's last stop.
+            if !in_strip(window, cx) {
+                return false;
+            }
             for _ in 0..WALK {
                 window.focus_prev(cx);
                 if !in_strip(window, cx) {
                     break;
                 }
             }
-        } else {
+        } else if !forward && !from_strip && on(&notice, window, cx) {
+            // From below the view (or the code): the strip's last control.
             window.focus_prev(cx);
-            if !from_strip && on(&notice, window, cx) {
-                window.focus_prev(cx);
-                if !in_strip(window, cx) {
-                    window.focus(&notice, cx);
-                }
-            } else if from_strip && !in_strip(window, cx) {
+            if !in_strip(window, cx) {
                 window.focus(&notice, cx);
             }
+        } else if !forward && from_strip && !in_strip(window, cx) {
+            // The strip's first control → the notice's button.
+            window.focus(&notice, cx);
+        } else {
+            return false;
         }
-        cx.stop_propagation();
         cx.notify();
+        true
     }
 
     /// The object shown (its key follows a rename).
@@ -1644,7 +1660,7 @@ impl Render for DdlView {
             // right after the toolbar, though they are drawn below the options strip.
             // ## m5-t00a (PF-16; T33b review item 10): the tree is in the drawn order (the
             // strip, then the notices), so assistive technology reads what it shows top to
-            // bottom; Tab keeps NOTES' order through `on_tab`, which moves the notice's button
+            // bottom; Tab keeps NOTES' order through `route_tab`, which moves the notice's button
             // between the toolbar and the strip (before, a reversed column put the notices
             // first in the tree, and VoiceOver read them before the strip drawn above them).
             .child(
@@ -1654,8 +1670,7 @@ impl Render for DdlView {
                     .child(focus_scope(&self.strip_scope, strip)),
             )
             .child(div().flex().flex_col().children(notices))
-            .child(self.code(cx))
-            .on_key_down(cx.listener(Self::on_tab));
+            .child(self.code(cx));
         // ## m4-t33d-fr1 (ruling R-T33d-5)
         focus_home(&self.home, self.focus_target(cx), root)
     }

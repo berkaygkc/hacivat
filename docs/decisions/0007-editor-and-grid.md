@@ -1900,6 +1900,17 @@ PF-16's DDL reading order and per-profile question). Tests: `m5_preflight_ui.rs`
   to the drawn layout only (`effective_tiles`, the split sides' `min_h`): a drag saves the plain
   floors, so the size the user left comes back when the strip closes (the N-2 rule of
   demofix-5). The workspace follows the strips (`run_as_script::observe_strips`).
+  - Fix round 1 (I1, R-DF-8): the raised floors apply only where they all fit the window (the
+    stacked panes' floors within the editor tile's largest height). Where they do not (three
+    stacked panes at 600 px), no pane is raised: the layout is exactly the one without a
+    strip, so no sibling is pushed out of the tile and the I-3 hand-off never moves the focus
+    because a run started.
+  - The floor follows the pane's *visible* console: switching that pane to a tab without a
+    strip drops it, and the seam goes back to the size the user left (and up again when the
+    strip's tab shows). Ruled as R-T22-3 intends: the room is for the strip on screen.
+  - Fix round 1 (m): a seam move (pointer or keyboard) that the floor absorbs (the seam is
+    drawn where it was) keeps the saved size; a tab drop's preview lays out the post-drop
+    tree's floors.
 - **PF-2, a truncating label's tooltip wraps.** `Label::truncate`'s full-text tooltip shares
   `Tip`'s body (`popover::tip_body`): one line where it fits the window, else wrapping lines at
   most 360 px wide. Before, an ellipsized Output sentence's tooltip was one line cut at the
@@ -1917,16 +1928,44 @@ PF-16's DDL reading order and per-profile question). Tests: `m5_preflight_ui.rs`
   every reading of the modes resolves alike. The language service now knows those readings
   (`set_sql_context_unknown`): its worker splits the text under each, and `preview_alike` draws
   no range (state `Uncertain`, so the status line says the boundary is uncertain) where they
-  disagree, the same rule as the orchestrator's `same_runnable`. Such a document has no
-  same-frame copy (`preview_now` is false) and its answers name no caret reach; a selection is
-  answered by the preview worker. A known context is unchanged.
+  disagree, the same rule as the orchestrator's `same_runnable` (units compared by range and
+  kind: every reading analyses the one text, so equal ranges of equal kinds send equal text).
+  A known context is unchanged.
+  - Fix round 1 (I2, R-DF-11, no blink): under the cap the same-frame copy is kept per reading
+    (`FastState` holds one `SqlDocument` per reading, updated, built and timed together; their
+    sum counts against `FAST_BUDGET`), and the worker keeps one document per reading between
+    jobs, brought up incrementally. A keyboard selection is answered in its frame under every
+    reading. The caret reach is kept when every reading names the same statement at the caret
+    (`caret_statement` under each); it is sound to carry because the characters whose reading
+    differs between the modes (quotes, backslashes, `$`) already drop a carried answer
+    (`moves_boundary`).
 - **PF-15, the open-layer fallback.** The focus-home recovery's fallback (the active pane's
   default) is off only while a *modal* layer is open (T33d r3): a lost control outside a menu or
   popover no longer keeps a dead focus.
 - **PF-16.** The DDL view's element tree is in the drawn order (strip, then notices), so
   assistive technology reads it top to bottom; Tab keeps NOTES' order (toolbar → the notice's
-  button → strip → what follows) through the view's own Tab handler, which reroutes only the
-  moves across the notice's button (GPUI's tab groups would reorder the whole window). The
-  history-clear question is remembered per profile.
+  button → strip → what follows), both ways. The history-clear question is remembered per
+  profile.
+  - Fix round 1 (I3): the reroute is a route of the workspace's own Tab
+    (`workspace::TabRoutes`, `add_tab_route`): after GPUI's step, a surface whose Tab order
+    differs from its drawn order moves the focus on. So a step that enters the view from
+    outside (Shift-Tab from the stop after it) lands on the strip's last control, not on the
+    notice's button drawn last. GPUI's tab groups (`tab_index`) were the review's ask and do
+    not fit: a group's stops sort after every stop outside it at the same depth, whatever the
+    paint order (`TabStopMap` orders by the index path, a shorter path first), so the DDL view
+    would be reached after the status bar and every other pane.
 - **PF-5 (tests).** `support::{press_command, press_quit, secondary}`; tests press a command's
   chord from the active keymap, never a literal `cmd-`/`ctrl-`.
+- **Carry to M9 (R-M3-72): two workspace windows redraw each other without end.** Found while
+  testing PF-1, and so before this task too: with two workspace windows in one app, each window's
+  render writes its own panes' room (`SplitRoom`: split right or down allowed, the tab moves) into
+  one app global. Where the two differ, every write is a change, a change rebuilds the macOS menus
+  (`rebuild_menus_later`), and a rebuild of the key equivalents redraws every window
+  (`clear_key_bindings`/`bind_keys` push `RefreshWindows`), whose renders write again. The
+  shipped app opens one workspace window, so it is unreachable today; the multi-window work (M9)
+  owns the fix (the room per window, the menus following the active one). Now: `menus::rebuild`
+  is idempotent (it installs nothing and redraws nothing when the menus, their states and the key
+  equivalents are what it installed last, and no binding was added since; off macOS it clears
+  only bindings that exist), which takes the redraw out of every unchanged rebuild. The loop
+  itself needs the windows' rooms to stop disagreeing, which is M9's. Tests open one shell per
+  rig.

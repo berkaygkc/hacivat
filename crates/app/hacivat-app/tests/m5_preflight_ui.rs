@@ -511,7 +511,9 @@ fn band_draws_nothing_where_run_refuses_on_unknown_context(cx: &mut TestAppConte
 
 /// T33d r3: while only a non-modal layer is open, a control with no focus home (a toast's ✕)
 /// that stops being drawn hands the focus to the active pane's default, as it does with no
-/// layer open (before, any open layer turned the fallback off and the focus stayed dead).
+/// layer open (before, any open layer turned the fallback off and the focus stayed dead). The
+/// layer here has no Tab stop of its own (a focusable surface only), so no home of its can
+/// take the focus either.
 #[gpui::test]
 fn a_lost_control_under_a_non_modal_layer_goes_to_the_pane(cx: &mut TestAppContext) {
     let vcx = shell_with_connections(cx, "en");
@@ -555,6 +557,76 @@ fn a_lost_control_under_a_non_modal_layer_goes_to_the_pane(cx: &mut TestAppConte
     redraw_full(vcx);
     assert_eq!(layer_ids(vcx), ["probe"], "the layer stays open");
     assert_focus_on(vcx, "the active pane's default", &pane);
+    stop_core_runtime_test(cx);
+}
+
+/// A non-modal layer with two buttons (Tab stops); the second goes when `gone` is set.
+struct TwoButtons {
+    first: gpui::FocusHandle,
+    second: gpui::FocusHandle,
+    gone: bool,
+}
+
+impl Render for TwoButtons {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use hacivat_ui::button::Button;
+        div()
+            .child(Button::new("probe-first", "First".into()).focus_handle(self.first.clone()))
+            .children((!self.gone).then(|| {
+                Button::new("probe-second", "Second".into()).focus_handle(self.second.clone())
+            }))
+    }
+}
+
+// ## m5-t00a fix round 1 (m): PF-15's other half.
+/// A control that goes from inside a non-modal layer hands the focus to the layer's own home
+/// (its first Tab stop), never to the pane under it.
+#[gpui::test]
+fn a_lost_control_inside_a_non_modal_layer_goes_to_the_layers_first_stop(cx: &mut TestAppContext) {
+    let vcx = shell_with_connections(cx, "en");
+    in_window(vcx, |window, _| window.activate_window());
+    let p = test_profile("orders-dev", None, "10.0.0.5");
+    let profile = add_profile(vcx, p.clone());
+    let (session, _fake) = test_session(vcx, p);
+    let _id = register_test_console(vcx, profile, session);
+    redraw_full(vcx);
+    let layer = with_ws(vcx, |w, window, cx| {
+        let view = cx.new(|cx| TwoButtons {
+            first: cx.focus_handle().tab_stop(true),
+            second: cx.focus_handle().tab_stop(true),
+            gone: false,
+        });
+        w.push_layer(
+            hacivat_app::shell::Layer {
+                id: "probe",
+                context: "Probe",
+                view: view.clone().into(),
+                restore_focus: None,
+                modal: false,
+            },
+            window,
+            cx,
+        );
+        let second = view.read(cx).second.clone();
+        window.focus(&second, cx);
+        view
+    });
+    redraw_full(vcx);
+    let (first, second) = vcx
+        .cx
+        .read(|cx| (layer.read(cx).first.clone(), layer.read(cx).second.clone()));
+    assert_focus_on(vcx, "the layer's second button", &second);
+    vcx.cx.update(|cx| {
+        layer.update(cx, |l, cx| {
+            l.gone = true;
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    redraw_full(vcx);
+    redraw_full(vcx);
+    assert_eq!(layer_ids(vcx), ["probe"], "the layer stays open");
+    assert_focus_on(vcx, "the layer's first stop", &first);
     stop_core_runtime_test(cx);
 }
 

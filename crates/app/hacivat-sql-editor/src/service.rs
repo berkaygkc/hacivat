@@ -293,6 +293,16 @@ impl DocEntry {
         }
     }
 
+    // ## m5-t00a fix round 1 (I2)
+    /// What the same-frame copies are analysed under: the context first, then each other
+    /// reading of an unknown context's modes (the same flavor: one dialect).
+    fn unders(&self) -> Vec<Under> {
+        let main = self.under();
+        std::iter::once(main)
+            .chain(self.variants.iter().map(|ctx| Under { ctx: *ctx, ..main }))
+            .collect()
+    }
+
     fn job(&self, snap: &Snapshot) -> Job {
         Job {
             version: snap.version,
@@ -350,11 +360,11 @@ impl SqlLanguageService {
 
     // ## m5-t00a (PF-6; R-M3-8, R-M3-39)
     /// [`Self::set_sql_context`] for a console whose context is **unknown**: the text is
-    /// analysed under `ctx` (the dialect's defaults) and, off the UI thread, under each of
-    /// `variants` (every other reading of the unknown lexing modes); the band then draws a
-    /// range only where every reading resolves alike, as Run sends only then
-    /// ([`crate::preview::preview_alike`]). Such a document has no same-frame copy: its band
-    /// comes from the worker's analyses. A change of the variants is a context change.
+    /// analysed under `ctx` (the dialect's defaults) and under each of `variants` (every other
+    /// reading of the unknown lexing modes), by the worker and, under the cap, by the
+    /// same-frame copies (fix round 1, I2: one copy per reading); the band then draws a range
+    /// only where every reading resolves alike, as Run sends only then
+    /// ([`crate::preview::preview_alike`]). A change of the variants is a context change.
     pub fn set_sql_context_unknown(
         &self,
         doc: DocId,
@@ -620,11 +630,12 @@ impl LanguageService for SqlLanguageService {
         };
         e.shared.record(snap.version, changes);
         // ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame copy, in the commit path.
-        e.shared.fast.borrow_mut().change(
+        // ## m5-t00a fix round 1 (I2): every reading's copy.
+        e.shared.fast.borrow_mut().change_all(
             snap.version,
             &snap.buffer,
             changes,
-            e.under(),
+            &e.unders(),
             &self.fast_faults,
             self.budget(),
         );
@@ -682,22 +693,21 @@ impl LanguageService for SqlLanguageService {
         let current = sh.generation.get();
         let worker = sh.latest().filter(|a| a.version == version);
         // ## m5-t00a (PF-6): with the context unknown, the band needs the text under every
-        // reading of its modes, which only the worker's analysis holds: no same-frame copy.
-        let unknown = !e.variants.is_empty();
-        let fast = || {
-            if unknown {
+        // reading of its modes. Fix round 1 (I2, R-DF-11): the same-frame copies hold them all
+        // under the cap, as the worker's analysis does, so nothing blinks.
+        let fast = || -> Option<(DocSnapshot, Arc<[DocSnapshot]>)> {
+            let mut f = sh.fast.borrow_mut();
+            if !f.ensure_all(version, &e.unders(), &self.fast_faults, self.budget()) {
                 return None;
             }
-            sh.fast
-                .borrow_mut()
-                .ensure(version, e.under(), &self.fast_faults, self.budget())
-                .cloned()
+            let mut snaps = f.snapshots().into_iter();
+            let main = snaps.next()?;
+            Some((main, snaps.collect()))
         };
-        let no_variants = || -> Arc<[DocSnapshot]> { Arc::from([]) };
         let (doc, generation, variants) = match worker {
             Some(a) if a.generation == current => (a.doc.clone(), a.generation, a.variants.clone()),
             other => match (fast(), other) {
-                (Some(f), _) => (f, current, no_variants()),
+                (Some((f, v)), _) => (f, current, v),
                 (None, Some(a)) => (a.doc.clone(), a.generation, a.variants.clone()),
                 (None, None) => return None,
             },
@@ -707,9 +717,10 @@ impl LanguageService for SqlLanguageService {
         if connected && !(sh.sql_set.get() && generation == current) {
             return None;
         }
-        // ## m5-t00a (PF-6): a selection under several readings lexes its text once per
-        // reading: the preview worker answers it, never the UI thread.
-        if !off_thread(at) && (variants.is_empty() || matches!(at, ExecAt::Carets(_))) {
+        // ## m5-t00a fix round 1 (I2): a keyboard selection under the cap is answered here
+        // under every reading too; it lexes its text once per reading, and that counts against
+        // the same budget as the copies (below), which demotes a document that is too slow.
+        if !off_thread(at) {
             let started = std::time::Instant::now();
             // ## m3b-t24-exec-ui (named exception): under the console's run policy.
             // ## m5-t00a (PF-6): and alike under every reading of an unknown context.
@@ -795,10 +806,9 @@ impl LanguageService for SqlLanguageService {
 
     // ## m4b-demofix-6 fix round 2 (R-DF-11)
     fn preview_now(&self, doc: DocId) -> bool {
-        // ## m5-t00a (PF-6): an unknown context's band waits for the worker (no copy).
         self.docs.borrow().get(&doc).is_some_and(|e| {
             let sh = &e.shared;
-            e.variants.is_empty() && sh.fast.borrow().ready(sh.editor_version.get())
+            sh.fast.borrow().ready(sh.editor_version.get())
         })
     }
 

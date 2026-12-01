@@ -1294,6 +1294,126 @@ fn typing_the_demo_statement_keeps_the_band_in_every_frame(cx: &mut TestAppConte
     }
 }
 
+// ## m5-t00a fix round 1 (I2, R-DF-11)
+/// Every other reading of a MySQL console's unknown modes (`ANSI_QUOTES` ×
+/// `NO_BACKSLASH_ESCAPES`), as the app passes them.
+fn mysql_readings() -> (DialectCtx, ClientFlavor, Vec<DialectCtx>) {
+    let (ctx, flavor) = mysql();
+    let mut out = Vec::new();
+    for ansi in [false, true] {
+        for nbe in [false, true] {
+            out.push(DialectCtx {
+                modes: sql_dialect::LexModes {
+                    ansi_quotes: ansi,
+                    no_backslash_escapes: nbe,
+                    ..ctx.modes
+                },
+                ..ctx
+            });
+        }
+    }
+    (ctx, flavor, out)
+}
+
+// ## m5-t00a fix round 1 (I2, R-DF-11)
+/// An editor over the real service with the console's SQL context unknown (every reading of
+/// MySQL's modes), connected.
+fn unknown_mysql_editor(
+    cx: &mut TestAppContext,
+) -> (
+    gpui::Entity<hacivat_ui_editor::EditorView>,
+    &mut gpui::VisualTestContext,
+) {
+    use hacivat_sql_editor::SqlLanguageService;
+    use hacivat_ui_editor::{EditorConfig, EditorView};
+    let svc = SqlLanguageService::new();
+    svc.set_fast_budget(std::time::Duration::MAX);
+    let (ctx, flavor, readings) = mysql_readings();
+    cx.update(|cx| svc.set_sql_context_unknown(DOC, ctx, &readings, flavor, cx));
+    let service: Rc<dyn LanguageService> = svc.clone();
+    let (editor, vcx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            DOC,
+            "",
+            EditorConfig::default(),
+            service,
+            Rc::new(|_: &gpui::App| "Console 1".into()),
+            window,
+            cx,
+        )
+    });
+    editor.update(vcx, |v, cx| v.set_doc_context(support::connected(), cx));
+    vcx.run_until_parked();
+    (editor, vcx)
+}
+
+/// Fix round 1 (I2): with the SQL context unknown, typing a statement and spaces after it keeps
+/// the band in every frame once the first answer is in, as with a known context: the
+/// same-frame copies hold every reading, and the readings name the same statement at the caret.
+#[gpui::test]
+#[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+fn an_unknown_context_keeps_the_band_in_every_frame(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_ui_editor::preview::{PREVIEW_DELAY, current};
+    let (editor, vcx) = unknown_mysql_editor(cx);
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let line = "select ad, nufus from sehir where ad like 'I%';";
+    let typed = format!("{line}  ");
+    let mut started = false;
+    for (i, ch) in typed.char_indices() {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, &ch.to_string(), window, cx);
+        });
+        let what = format!("{:?}", &typed[..i + ch.len_utf8()]);
+        for frame in ["the keystroke", "the analysis landed", "the 50 ms ask"] {
+            match frame {
+                "the analysis landed" => vcx.run_until_parked(),
+                "the 50 ms ask" => {
+                    vcx.executor().advance_clock(PREVIEW_DELAY);
+                    vcx.run_until_parked();
+                }
+                _ => {}
+            }
+            let band = units(vcx);
+            if started {
+                assert!(band.is_some(), "{what}: no band at {frame}");
+            }
+            started |= band.is_some();
+        }
+    }
+    assert!(started);
+    assert_eq!(units(vcx), Some(vec![0..line.len() - 1]));
+}
+
+/// Fix round 1 (I2): a keyboard selection on an unknown context is answered in its own frame
+/// under every reading: a statement every reading splits alike shows its band at once, and a
+/// selection whose statements the readings split differently (`\'` closes the string only
+/// under `NO_BACKSLASH_ESCAPES`) draws none.
+#[gpui::test]
+fn an_unknown_context_answers_a_selection_in_its_frame(cx: &mut TestAppContext) {
+    use hacivat_ui_editor::preview::current;
+    let (editor, vcx) = unknown_mysql_editor(cx);
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    editor.update(vcx, |v, cx| v.set_text("select 1; select 2;", cx));
+    vcx.run_until_parked();
+    editor.update(vcx, |v, cx| v.select_range(0..19, cx));
+    assert_eq!(
+        units(vcx),
+        Some(vec![0..8, 10..18]),
+        "both statements, in the selection's frame"
+    );
+    let split = "select 'a\\'; select 2;";
+    editor.update(vcx, |v, cx| v.set_text(split, cx));
+    vcx.run_until_parked();
+    editor.update(vcx, |v, cx| v.select_range(0..split.len(), cx));
+    vcx.run_until_parked();
+    assert_eq!(units(vcx), None, "the readings disagree: no band");
+}
+
 /// The PO demo's line: the answer holds from its first character to the end of its line
 /// (after the terminator, among the blanks before the line break), never on the blank line
 /// after it, in the next statement, or where a statement starts right after another.
