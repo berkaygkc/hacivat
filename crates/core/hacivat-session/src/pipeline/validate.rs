@@ -1048,7 +1048,9 @@ mod tests {
     }
 
     // ## m4b-demofix-8 (F25 fix round 2, m-2, m-5)
-    /// An imported SQLite profile on `path` (a new file may be created).
+    /// An imported SQLite profile on `path` (a new file may be created). Unix only, like
+    /// its one caller (the symlink test).
+    #[cfg(unix)]
     fn imported_sqlite(path: &Path) -> Profile {
         Profile {
             name: "demo".into(),
@@ -1065,6 +1067,7 @@ mod tests {
     }
 
     /// Validate's verdict on `path` and whether it refused the file, in one walk.
+    #[cfg(unix)]
     fn verdict_and_refusal(path: &Path, roots: &ApprovedRoots) -> (Option<PathVerdict>, bool) {
         let (issues, verdicts) = validate_with_verdicts(
             &imported_sqlite(path),
