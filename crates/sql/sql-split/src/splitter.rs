@@ -718,7 +718,14 @@ impl<'a> Walker<'a, '_> {
         while let Some(mut t) = self.stream.next() {
             // A token of the stream starts where the lexer's state is `Initial` (the first
             // token of a carried state and `COPY` data lines aside): a place to lex on from.
-            if t.start() >= self.next_checkpoint && t.kind != TokenKind::InlineData {
+            // Never at a byte-order mark (`sql_lexer`'s `checkpoint_at` rule): lexing on from
+            // there reads it as white space where this pass may have read it as part of a
+            // word (`\u{feff}$q$` is a word; from the BOM, `$q$` opens a dollar quote), so
+            // `split_start_at` would answer a state the pass never had (m5-t09-fu).
+            if t.start() >= self.next_checkpoint
+                && t.kind != TokenKind::InlineData
+                && !self.text.as_bytes()[t.start()..].starts_with(BOM)
+            {
                 self.out.checkpoints.push(t.range.start());
                 self.next_checkpoint = t.start() + CHECKPOINT_BYTES;
             }

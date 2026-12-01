@@ -17,6 +17,9 @@ pub const BIG_STACK_BYTES: usize = 16 << 20;
 
 thread_local! {
     static ON_BIG_STACK: Cell<bool> = const { Cell::new(false) };
+    // ## m5-t04a (fix round 1, M4; named exception): the address of a local at the thread's
+    // start, so a parse can measure the room really left on the stack.
+    static STACK_TOP: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the current thread was started by [`spawn_big_stack`] or [`scoped_big_stack`].
@@ -24,8 +27,28 @@ pub fn on_big_stack() -> bool {
     ON_BIG_STACK.with(Cell::get)
 }
 
+/// The address of a local in the caller's frame.
+#[inline(always)]
+fn here() -> usize {
+    let x = 0u8;
+    std::hint::black_box(&raw const x).addr()
+}
+
 fn mark() {
     ON_BIG_STACK.with(|on| on.set(true));
+    STACK_TOP.with(|t| t.set(here()));
+}
+
+/// On a big-stack thread, how many bytes of its [`BIG_STACK_BYTES`] are left below the caller's
+/// frame (measured from a local recorded when the thread started, so the few frames above that
+/// are not counted: callers keep a margin). `None` on any other thread. The stack grows down on
+/// every supported target.
+pub fn stack_room() -> Option<usize> {
+    if !on_big_stack() {
+        return None;
+    }
+    let used = STACK_TOP.with(Cell::get).saturating_sub(here());
+    Some(BIG_STACK_BYTES.saturating_sub(used))
 }
 
 /// Starts a thread named `name` with [`BIG_STACK_BYTES`] of stack, marks it, and runs `f` on it.
@@ -76,6 +99,28 @@ mod tests {
         });
         assert!(scoped);
         assert!(!on_big_stack(), "the caller stays unmarked");
+        assert_eq!(stack_room(), None);
+    }
+
+    #[test]
+    fn stack_room_shrinks_as_the_stack_is_used() {
+        fn burn(n: u32) -> usize {
+            let buf = std::hint::black_box([n as u8; 64 * 1024]);
+            if n == 0 {
+                stack_room().unwrap() + usize::from(buf[0])
+            } else {
+                burn(n - 1) + usize::from(buf[1])
+            }
+        }
+        let (fresh, deep) = spawn_big_stack("room".into(), || (stack_room().unwrap(), burn(16)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(
+            fresh <= BIG_STACK_BYTES && fresh > BIG_STACK_BYTES - (64 << 10),
+            "{fresh}"
+        );
+        assert!(fresh - deep >= 16 * 64 * 1024, "{fresh} {deep}");
     }
 
     #[test]

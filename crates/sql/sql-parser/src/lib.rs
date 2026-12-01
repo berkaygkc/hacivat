@@ -6,15 +6,18 @@
 //!   expected set at a marker), under [`Limits`].
 //! - [`parse_fragment`] (M6's `ExprValidator`, P-2) and [`statement_head`] (M7's source edits,
 //!   P-3).
-//! - [`pool`]: the big-stack parse pool every parse runs on (R-M5-25).
+//! - [`parser`], [`marker`], [`token_set`]: the event parser grammar rules are written against
+//!   (Task 4a); [`limits`]: its guards; [`pool`]: the big-stack parse pool every parse runs on
+//!   (R-M5-25).
 //! - [`incremental`]: per-statement reparse and the shared green cache (Task 18).
 //! - [`split_check`]: the own Strict parser as the editor's boundary-refinement oracle
 //!   (Task 46).
 //!
-//! **Fail closed until Tasks 4a/4b and 13-17 land (F31):** `parse_statement` returns one
-//! `UNKNOWN_STMT` wrapping every token (lossless) with `ParseErrorCode::NotImplemented`;
-//! `validate_strict` is `Err(StrictParseError::NotImplemented)`; `parse_fragment` is one `ERROR`
-//! node with `NotImplemented`; `statement_head` is `None`.
+//! **Fail closed until Tasks 4b and 13-17 land (F31):** `parse_statement` runs the engine (Task
+//! 4a), but every row of the statement dispatch is still `grammar::unknown_stmt`, so each
+//! statement is an `UNKNOWN_STMT` (lossless) with `ParseErrorCode::NotImplemented` on its head,
+//! and `validate_strict` answers `Err(StrictParseError::NotImplemented)` for it;
+//! `parse_fragment` is one `ERROR` node with `NotImplemented`; `statement_head` is `None`.
 //!
 //! Salsa-free, tokio-free, l10n-free (§5.1 rule 3). Every call that parses runs on a thread with
 //! [`pool::PARSER_STACK_BYTES`] (GC "Threading and stacks").
@@ -25,17 +28,17 @@ use sql_lexer::{LexState, lex};
 use sql_syntax::{DiagArg, GreenNode, SqlLanguage, StmtKind, SyntaxKind};
 use sql_text::{TextRange, TextSize};
 
-// The engine (Task 4a) and the expression parser (Task 4b); empty until then.
+// The engine (Task 4a) and the expression parser (Task 4b; empty until then).
 mod build;
 mod event;
 mod expr;
 pub mod fragment;
-mod limits;
-mod marker;
-mod parser;
+pub mod limits;
+pub mod marker;
+pub mod parser;
 mod probe;
 mod strict;
-mod token_set;
+pub mod token_set;
 // The dispatch tables are read by Task 4a's `statement()`; until then only their tests do.
 #[allow(dead_code)]
 mod grammar;
@@ -143,12 +146,21 @@ pub struct ExpectedSet {
 }
 
 /// A parse: the lossless green tree and what went wrong.
+///
+/// The root is `SOURCE_FILE`; each statement is one child node, its `;` included (a bare `;` is
+/// an empty statement, a token of the root). `errors` are sorted by range.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Parse {
     pub green: GreenNode,
     pub errors: Vec<SyntaxError>,
     pub limits_hit: Option<LimitKind>,
     pub expected_at_marker: Option<ExpectedSet>,
+    /// The kind of each statement node, in order (Task 4a): what the statement rule answered,
+    /// which `validate_strict` returns (a node kind alone cannot tell `INSERT` from `REPLACE`).
+    pub stmt_kinds: Vec<StmtKind>,
+    /// Constructs the grammar marked as unsupported by the classifier
+    /// (`Parser::flag_classifier_unsupported`): Tolerant mode accepts them, Strict does not.
+    pub classifier_unsupported: Vec<TextRange>,
 }
 
 /// Why [`validate_strict`] rejected a parse.
@@ -174,24 +186,18 @@ pub enum StrictParseError {
     NotOneStatement,
 }
 
-/// Parses one statement's text. **Stub (Task 1a):** one `UNKNOWN_STMT` node wrapping every
-/// lexer token of `text` (lossless) and a `NotImplemented` error over the whole text; a text
-/// over `limits.max_bytes` also reports `LimitKind::TooLarge`. `mode` and the other limits are
-/// read by Task 4a.
+/// Parses one statement's text (a text with several statements gives several statement nodes;
+/// Strict accepts exactly one) through the dialect's statement dispatch (Task 4a). Callers hop
+/// to the parse pool first (R-M5-25).
 pub fn parse_statement(text: &str, ctx: &DialectCtx, mode: ParseMode, limits: Limits) -> Parse {
-    let _ = mode;
-    let mut p = unparsed(text, ctx, SyntaxKind::UNKNOWN_STMT);
-    if u32::try_from(text.len()).map_or(true, |n| n > limits.max_bytes) {
-        p.limits_hit = Some(LimitKind::TooLarge);
-    }
-    p
+    parser::parse_with(text, ctx, mode, limits, parser::dispatch)
 }
 
-/// Whether `p` is a tree the Strict reader accepts, and its statement kind. **Stub (Task 1a):**
-/// always `Err(NotImplemented)`, so every caller that needs Strict denies (F31).
+/// Whether `p` is a tree the Strict reader accepts, and its statement kind (Task 4a: whatever
+/// Tolerant mode had to repair is rejected; see `strict`). Every head whose grammar is not
+/// written yet answers `Err(NotImplemented)`, so every caller that needs Strict denies (F31).
 pub fn validate_strict(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictParseError> {
-    let _ = (p, ctx);
-    Err(StrictParseError::NotImplemented)
+    strict::validate(p, ctx)
 }
 
 /// A lossless tree of one `root` node over every lexer token of `text`, with one
@@ -225,5 +231,7 @@ pub(crate) fn unparsed(text: &str, ctx: &DialectCtx, root: SyntaxKind) -> Parse 
         }],
         limits_hit: None,
         expected_at_marker: None,
+        stmt_kinds: Vec::new(),
+        classifier_unsupported: Vec::new(),
     }
 }

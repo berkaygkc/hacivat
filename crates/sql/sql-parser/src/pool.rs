@@ -1,7 +1,7 @@
 //! The parse pool (R-M5-25, controller ruling C1): every call that parses or walks a syntax tree
 //! runs on a thread with [`PARSER_STACK_BYTES`]. One pool per app, owned by the analysis host
-//! (Task 36), `min(4, cores / 2)` threads. Task 1a ships it working (its seam tests need real
-//! stacks); Task 4a owns it from here.
+//! (Task 36), `min(4, cores / 2)` threads. Task 1a shipped it working (its seam tests need real
+//! stacks); Task 4a owns it: the parser itself never spawns a thread, only this module does.
 //!
 //! Threads are started only through `sql_text::stack` (fix round 1): they are marked big inside
 //! the thread, and nothing else can set the mark. A stack overflow aborts the process and
@@ -10,9 +10,10 @@
 //!
 //! **Inline nesting.** A job already on a big stack that calls [`ParsePool::run`] or
 //! [`ParsePool::run_blocking`] runs the nested job inline, on the same 16 MiB stack, so no pool
-//! thread ever waits on another. The nested parse then has what the caller left: the parser's
-//! depth limit is sized to half the stack (`max_depth_fits_half_the_parser_stack`, Tasks 4a/4b),
-//! so a caller may use up to the other half before nesting (ADR 0010 `m5-t01a`).
+//! thread ever waits on another. The nested parse then has what the caller left: one parse uses
+//! at most `limits::STACK_BUDGET` (half the stack less 1 MiB; its stack guard measures it, and a
+//! `max_depth` parse measures far below it, `tests/limits.rs`), so a caller may use up to the
+//! other half before nesting (ADR 0010 `m5-t01a`, `m5-t04a`).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, Sender};
