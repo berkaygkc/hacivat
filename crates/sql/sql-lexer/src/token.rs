@@ -50,6 +50,118 @@ pub enum TokenKind {
     Unknown,
 }
 
+// ## m5-t03-token-kinds (named exception): every kind, for the tables that mirror the lexer
+// (`sql_syntax::SyntaxKind::from_token`, test `token_kinds_mirror_the_lexer`). The enum is
+// `#[non_exhaustive]`, so other crates cannot list it themselves.
+impl TokenKind {
+    /// Every kind, in declaration order (`ALL[k as usize] == k`).
+    pub const ALL: [TokenKind; 33] = [
+        TokenKind::Whitespace,
+        TokenKind::Newline,
+        TokenKind::LineComment,
+        TokenKind::BlockComment,
+        TokenKind::HintComment,
+        TokenKind::ExecutableComment,
+        TokenKind::Word,
+        TokenKind::QuotedIdent,
+        TokenKind::UnicodeQuotedIdent,
+        TokenKind::String,
+        TokenKind::DollarString,
+        TokenKind::Number,
+        TokenKind::BitString,
+        TokenKind::HexString,
+        TokenKind::InlineData,
+        TokenKind::PositionalParam,
+        TokenKind::QuestionParam,
+        TokenKind::NamedParam,
+        TokenKind::UserVar,
+        TokenKind::SystemVar,
+        TokenKind::ClientVar,
+        TokenKind::Op,
+        TokenKind::LParen,
+        TokenKind::RParen,
+        TokenKind::LBracket,
+        TokenKind::RBracket,
+        TokenKind::LBrace,
+        TokenKind::RBrace,
+        TokenKind::Comma,
+        TokenKind::Semicolon,
+        TokenKind::Dot,
+        TokenKind::ClientCommand,
+        TokenKind::Unknown,
+    ];
+
+    /// Every kind, in declaration order.
+    pub fn all() -> impl Iterator<Item = TokenKind> {
+        Self::ALL.into_iter()
+    }
+
+    /// The kind's position in [`TokenKind::ALL`]; exhaustive, so a new kind fails to build
+    /// here until it is placed (and `all_lists_every_kind_once` checks `ALL` agrees).
+    const fn position(self) -> usize {
+        match self {
+            TokenKind::Whitespace => 0,
+            TokenKind::Newline => 1,
+            TokenKind::LineComment => 2,
+            TokenKind::BlockComment => 3,
+            TokenKind::HintComment => 4,
+            TokenKind::ExecutableComment => 5,
+            TokenKind::Word => 6,
+            TokenKind::QuotedIdent => 7,
+            TokenKind::UnicodeQuotedIdent => 8,
+            TokenKind::String => 9,
+            TokenKind::DollarString => 10,
+            TokenKind::Number => 11,
+            TokenKind::BitString => 12,
+            TokenKind::HexString => 13,
+            TokenKind::InlineData => 14,
+            TokenKind::PositionalParam => 15,
+            TokenKind::QuestionParam => 16,
+            TokenKind::NamedParam => 17,
+            TokenKind::UserVar => 18,
+            TokenKind::SystemVar => 19,
+            TokenKind::ClientVar => 20,
+            TokenKind::Op => 21,
+            TokenKind::LParen => 22,
+            TokenKind::RParen => 23,
+            TokenKind::LBracket => 24,
+            TokenKind::RBracket => 25,
+            TokenKind::LBrace => 26,
+            TokenKind::RBrace => 27,
+            TokenKind::Comma => 28,
+            TokenKind::Semicolon => 29,
+            TokenKind::Dot => 30,
+            TokenKind::ClientCommand => 31,
+            TokenKind::Unknown => 32,
+        }
+    }
+}
+
+// `ALL` agrees with the exhaustive `position` at compile time.
+const _: () = {
+    let mut i = 0;
+    while i < TokenKind::ALL.len() {
+        assert!(TokenKind::ALL[i].position() == i);
+        i += 1;
+    }
+};
+
+#[cfg(test)]
+mod all_tests {
+    use super::TokenKind;
+
+    #[test]
+    fn all_lists_every_kind_once() {
+        for (i, k) in TokenKind::ALL.iter().enumerate() {
+            assert_eq!(k.position(), i, "{k:?}");
+            assert_eq!(*k as usize, i, "{k:?}");
+        }
+        assert_eq!(TokenKind::all().count(), TokenKind::ALL.len());
+        // The largest position is the last index: no kind sits past the end of `ALL`.
+        assert_eq!(TokenKind::Unknown.position(), TokenKind::ALL.len() - 1);
+    }
+}
+
 bitflags::bitflags! {
     /// What a token carries besides its kind.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
