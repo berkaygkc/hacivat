@@ -913,12 +913,13 @@ impl ResultsHost {
             .track_focus(&self.focus)
             // ## m4b-demofix-14 (F33, R-DF-14): an Esc nothing inside took (a find field, the
             // go-to popover and the value viewer stop theirs; a grid's runs `grid.escape`)
-            // gives the keyboard back to the console's editor.
+            // gives the keyboard back to the console's editor; fix round 1 (I2): after an open
+            // layer and the shell's own Esc (`focus::on_results_escape`).
             .on_key_down(move |event, window, cx| {
                 let k = &event.keystroke;
                 if k.key == "escape"
                     && !k.modifiers.modified()
-                    && super::focus::focus_editor_of(console, window, cx)
+                    && super::focus::on_results_escape(console, window, cx)
                 {
                     cx.stop_propagation();
                 }
@@ -1739,8 +1740,12 @@ fn escape_grid(window: &mut Window, cx: &mut App) {
     let focused = table
         .as_ref()
         .is_some_and(|t| super::views::shown_focus(t, cx).is_focused(window));
-    if focused && selections(cx) == before {
-        super::focus::focus_editor(window, cx);
+    // Fix round 1 (I2): as the tile's own Esc, after the shell's (a connect in progress).
+    if focused
+        && selections(cx) == before
+        && let Some((console, _)) = console_in(window, cx)
+    {
+        super::focus::on_results_escape(console, window, cx);
     }
 }
 

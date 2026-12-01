@@ -1856,7 +1856,8 @@ hv-cmd-grid-select-row = Grid: select the row
 hv-cmd-grid-select-column = Grid: select the column
 hv-cmd-grid-copy = Grid: copy
 hv-cmd-grid-copy-with-headers = Grid: copy with headers
-hv-cmd-grid-escape = Grid: clear the selection
+# Esc in a result grid (m4b-demofix-14, PO demo F33): several selected cells shrink to the current cell; with one cell selected, the keyboard goes back to the console's SQL editor.
+hv-cmd-grid-escape = Grid: keep only the current cell, or back to the editor
 ## m3a-t33-exec-ui
 
 # Command: stop the running statement of the focused console (or stop fetching its rows).

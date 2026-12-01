@@ -7,26 +7,38 @@
 //!   to ⌘J (macOS) / Ctrl+J (Windows, Linux): VS Code's "toggle the panel". ⌥⌘↑/↓ stay add
 //!   caret above/below. Palette rows; the Window menu lists them with the chord.
 //! - **Which console:** the focused pane's active console, the one the results tile shows
-//!   (R-M3-41; demofix-9/11's pane focus rules).
-//! - **Where the focus lands:** the active results tab's own target. Output: the log, with its
-//!   newest line selected when no line is (so the next Tab reaches that line's Roll back); a
-//!   result: the view shown (the grid with its current cell, the Transposed grid, the text).
-//!   A console that has not run shows no results, so `console.focus_results` is off then.
+//!   (R-M3-41; demofix-9/11's pane focus rules). `enabled` and `run` both read it from
+//!   [`ActiveTab`] (the workspace mirrors its focused pane's active tab there on every layout
+//!   change and frame); a run also needs its window's workspace to show that tab. A tab that is
+//!   no console (a DDL view, Settings) leaves the commands off, so ⌘J passes through.
+//! - **Where the focus lands:** the active results tab's own target. Output: the log. A log
+//!   that follows its newest lines keeps following (F8): the newest line is selected and the
+//!   view goes to the end. A log the user scrolled up (paused) keeps its position: the last
+//!   line shown whole is selected, or none. A result: the view shown (the grid with its current
+//!   cell, the Transposed grid, the text). A console that has not run shows no results, so
+//!   `console.focus_results` is off then.
+//! - **Tab from the log** goes to the controls inside it in their order: the Roll back that
+//!   F29 draws on the newest refusal of a failed transaction is the first, whichever line is
+//!   selected (the selection is not what leads there).
 //! - **Back:** the toggle, `console.focus_editor`, or Esc in the results area when nothing
-//!   inside takes it (a find field, the go-to popover, the value viewer and a menu keep their
-//!   Esc; a grid's Esc first collapses a selection of several cells). The editor's caret and
-//!   selection are untouched.
+//!   inside takes it: a find field, the go-to popover and the value viewer keep their Esc; a
+//!   grid's or the text view's Esc first shrinks a selection of several cells or lines; an open
+//!   layer (a menu, a popover) and the shell's own Esc (cancelling a connect) come first. The
+//!   go-to popover and the value viewer close when the keyboard goes back, so they never float
+//!   over the results without it. The editor's caret and selection are untouched.
 
 // ## m4b-demofix-14 (F33, R-DF-14)
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use hacivat_l10n::ids;
 use hacivat_ui::actions::{ActionDef, ActionRegistry};
 use hacivat_ui_core::gpui_surface::{App, Entity, Focusable as _, Window};
+use hacivat_ui_grid::model::ScrollState;
 
 use crate::console::{ConsoleId, Consoles};
-use crate::results::view::{Landing, ResultsHost, console_in, hosts};
+use crate::results::view::{Landing, ResultsHost, hosts};
 use crate::shell::Workspace;
 use crate::shell::workspace::ActiveTab;
 
@@ -67,6 +79,18 @@ pub(crate) fn register(cx: &mut App) {
     });
 }
 
+/// The console the commands act on: the focused pane's active tab's console ([`ActiveTab`]).
+fn target(cx: &App) -> Option<ConsoleId> {
+    Consoles::by_tab(cx, cx.try_global::<ActiveTab>()?.0?)
+}
+
+/// [`target`], when `window`'s workspace shows its tab in the focused pane (the run bodies).
+fn target_in(window: &Window, cx: &App) -> Option<ConsoleId> {
+    let console = target(cx)?;
+    let ws = window.root::<Workspace>().flatten()?;
+    (ws.read(cx).active_tab() == Some(Consoles::get(cx, console)?.tab)).then_some(console)
+}
+
 /// The results tile showing `console` (the tile of its window).
 fn host_showing(console: ConsoleId, cx: &App) -> Option<Entity<ResultsHost>> {
     hosts(cx)
@@ -74,56 +98,48 @@ fn host_showing(console: ConsoleId, cx: &App) -> Option<Entity<ResultsHost>> {
         .find(|h| h.read(cx).shown() == Some(console))
 }
 
-/// The console of the focused pane's active tab, in `window`.
-fn console_of(window: &Window, cx: &App) -> Option<ConsoleId> {
-    let ws = window.root::<Workspace>().flatten()?;
-    Consoles::by_tab(cx, ws.read(cx).active_tab()?)
+/// Where the keyboard would land in `console`'s results.
+fn landing(console: ConsoleId, cx: &App) -> Option<Landing> {
+    host_showing(console, cx)?.read(cx).landing(console, cx)
 }
 
-/// Whether the results of the shown console can take the keyboard: it has run.
+/// Whether the results of the target console can take the keyboard: it has run.
 fn can_focus_results(cx: &App) -> bool {
-    let Some(tab) = cx.try_global::<ActiveTab>().and_then(|a| a.0) else {
-        return false;
-    };
-    Consoles::by_tab(cx, tab)
-        .and_then(|console| Some((console, host_showing(console, cx)?)))
-        .is_some_and(|(console, host)| host.read(cx).landing(console, cx).is_some())
+    target(cx).is_some_and(|console| landing(console, cx).is_some())
 }
 
-/// Whether the focused pane's active tab is a console with an editor.
+/// Whether the target console has an editor.
 fn can_focus_editor(cx: &App) -> bool {
-    cx.try_global::<ActiveTab>()
-        .and_then(|a| a.0)
-        .and_then(|tab| Consoles::by_tab(cx, tab))
+    target(cx)
         .and_then(|console| Consoles::get(cx, console)?.editor.clone())
         .is_some()
 }
 
 /// Whether the keyboard is in the results area of the console `window` shows.
 pub fn results_focused(window: &Window, cx: &App) -> bool {
-    console_in(window, cx)
-        .and_then(|(console, _)| host_showing(console, cx))
+    target_in(window, cx)
+        .and_then(|console| host_showing(console, cx))
         .is_some_and(|h| h.read(cx).contains_focus(window, cx))
 }
 
 /// Moves the keyboard to the results of the console `window` shows: the active tab's own
 /// target (module docs). Returns whether it moved.
 pub fn focus_results(window: &mut Window, cx: &mut App) -> bool {
-    let Some((console, _)) = console_in(window, cx) else {
-        return false;
-    };
-    let Some(landing) = host_showing(console, cx).and_then(|h| h.read(cx).landing(console, cx))
-    else {
+    let Some(landing) = target_in(window, cx).and_then(|console| landing(console, cx)) else {
         return false;
     };
     match landing {
         Landing::Log { focus, list } => {
-            // The newest line, when none is selected: the next Tab reaches its Roll back.
             list.update(cx, |l, cx| {
-                if l.rows().selected().is_none()
-                    && let Some(row) = l.rows_mut(cx).step(false)
-                {
-                    l.scroll_into_view(row, cx);
+                let scroll = *l.scroll_state();
+                if scroll.paused() {
+                    // F8: a log the user scrolled up stays where it is.
+                    let shown = whole_rows(&scroll, l.row_height());
+                    l.rows_mut(cx).select_last_in(shown);
+                } else {
+                    // Still following: the newest line, the end in view (and followed).
+                    l.rows_mut(cx).select_newest();
+                    l.scroll_to_end(cx);
                 }
             });
             window.focus(&focus, cx);
@@ -133,23 +149,67 @@ pub fn focus_results(window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// The rows `scroll` shows whole (`row_h` px each).
+fn whole_rows(scroll: &ScrollState, row_h: f32) -> Range<u64> {
+    let shown = scroll.visible_rows();
+    let offset = if scroll.top_row_offset.is_finite() && scroll.top_row_offset > 0.0 {
+        scroll.top_row_offset
+    } else {
+        0.0
+    };
+    let (_, height) = scroll.viewport();
+    let start = scroll.top_row + u64::from(offset > 0.0);
+    let fit = if row_h > 0.0 {
+        ((offset + height) / row_h).floor().max(0.0) as u64
+    } else {
+        0
+    };
+    start..scroll.top_row.saturating_add(fit).min(shown.end)
+}
+
 /// Moves the keyboard to the editor of the console `window` shows; its caret stays. Returns
 /// whether it moved.
 pub fn focus_editor(window: &mut Window, cx: &mut App) -> bool {
-    match console_of(window, cx) {
+    match target_in(window, cx) {
         Some(console) => focus_editor_of(console, window, cx),
         None => false,
     }
 }
 
-/// Moves the keyboard to `console`'s editor. Returns whether it has one.
+/// Moves the keyboard to `console`'s editor, closing the go-to popover and the value viewer it
+/// leaves behind. Returns whether it has an editor.
 pub(crate) fn focus_editor_of(console: ConsoleId, window: &mut Window, cx: &mut App) -> bool {
     let Some(editor) = Consoles::get(cx, console).and_then(|s| s.editor.clone()) else {
         return false;
     };
+    // ## m4b-demofix-14 fix round 1 (M4): neither floats over the results once the keyboard
+    // left them, and neither takes the focus back (their own close would).
+    super::goto::hide_quietly(console, cx);
+    super::value_viewer::hide_quietly(console, cx);
     let handle = editor.read(cx).focus_handle(cx);
     window.focus(&handle, cx);
     true
+}
+
+// ## m4b-demofix-14 fix round 1 (I2)
+/// A plain Esc that reached the results tile of `console` (nothing inside took it). An open
+/// layer gets it from the workspace (it closes), and the shell's own Esc (cancelling a connect
+/// in progress) runs first; only an Esc neither takes gives the keyboard back to the editor.
+/// Returns whether the key was used.
+pub(crate) fn on_results_escape(console: ConsoleId, window: &mut Window, cx: &mut App) -> bool {
+    let layers_open = window
+        .root::<Workspace>()
+        .flatten()
+        .is_some_and(|ws| !ws.read(cx).layer_ids().is_empty());
+    if layers_open {
+        return false;
+    }
+    if let Some(hook) = crate::shell::hooks::hooks(cx).escape
+        && hook(window, cx)
+    {
+        return true;
+    }
+    focus_editor_of(console, window, cx)
 }
 
 /// `console.toggle_results_focus`: from the results to the editor; from anywhere else to the

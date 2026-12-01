@@ -1714,7 +1714,7 @@ hv-cmd-grid-copy = Tablo: kopyala
 # Review: PO
 hv-cmd-grid-copy-with-headers = Tablo: başlıklarla kopyala
 # Review: PO
-hv-cmd-grid-escape = Tablo: seçimi temizle
+hv-cmd-grid-escape = Tablo: yalnız geçerli hücreyi seç ya da editöre dön
 ## m3a-t33-exec-ui
 
 # Review: PO

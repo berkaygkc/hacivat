@@ -1628,3 +1628,50 @@ fn streamed_run_memory_stays_flat(cx: &mut TestAppContext) {
     );
 }
 // ## demofix-1
+
+// ## m4b-demofix-14 fix round 1 (M6): a script tab's console (key context `ScriptTab`, not
+// `Console`) has the editor ↔ results toggle too: ⌘J (Ctrl+J) reaches its Output log and
+// returns to its editor.
+#[gpui::test]
+fn the_results_focus_toggle_works_in_a_script_tab(cx: &mut TestAppContext) {
+    let mut r = rig(
+        cx,
+        vec![(DbmsKind::Postgres, DEV, pg_fake("orders"))],
+        &[("a.sql", "SELECT 1;\n")],
+    );
+    let dev = add_profile(r.vcx, pg_profile("orders-dev", EnvTag::Dev, DEV, "orders"));
+    connected(&r, "orders-dev");
+    let tab = r.open("a.sql", dev);
+    r.wait_session(tab);
+    let console = r.console(tab);
+    // The console has run: its Output has a line.
+    r.vcx.cx.read(|cx| {
+        Consoles::get(cx, console).expect("the console").log.append(
+            hacivat_exec::LogMsg::Completed { ms: 3 },
+            None,
+            None,
+        )
+    });
+    redraw_full(r.vcx);
+    r.focus_editor(tab);
+    let chord = if cfg!(target_os = "macos") {
+        "cmd-j"
+    } else {
+        "ctrl-j"
+    };
+    let log = r
+        .vcx
+        .cx
+        .read(|cx| {
+            hacivat_app::results::view::hosts(cx)
+                .into_iter()
+                .find_map(|h| h.read(cx).log_focus(console))
+        })
+        .expect("the script console's log");
+    r.vcx.simulate_keystrokes(chord);
+    redraw_full(r.vcx);
+    assert_focus_on(r.vcx, "the log", &log);
+    r.vcx.simulate_keystrokes(chord);
+    redraw_full(r.vcx);
+    assert_focus_on(r.vcx, "the script's editor", &r.editor_focus(tab));
+}
