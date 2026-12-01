@@ -5564,3 +5564,42 @@ hv-about-trademarks =
     SQLite is a registered trademark of Hipp, Wyrick & Company, Inc.
     MySQL is a registered trademark of Oracle and/or its affiliates.
     MariaDB is a trademark of MariaDB plc.
+
+## m5-t01b-seams
+# M5 commands (Task 1b): palette rows; the completion rows act on the suggestion list under the caret.
+# Opens the list of names and keywords that fit at the caret in the SQL editor (completion).
+hv-cmd-editor-complete = Show suggestions
+# Writes the selected suggestion at the caret (Enter while the suggestion list has a selected row).
+hv-cmd-editor-complete-accept = Accept suggestion
+# Writes the selected suggestion in place of the whole word at the caret (Tab while a row is selected).
+hv-cmd-editor-complete-accept-replace = Accept suggestion, replacing the word
+# Closes the suggestion list without writing anything.
+hv-cmd-editor-complete-dismiss = Close suggestions
+# Moves the selection one row down in the suggestion list.
+hv-cmd-editor-complete-select-next = Next suggestion
+# Moves the selection one row up in the suggestion list.
+hv-cmd-editor-complete-select-prev = Previous suggestion
+# Moves the caret to the next error or warning in the SQL editor.
+hv-cmd-editor-next-problem = Next problem
+# Moves the caret to the previous error or warning in the SQL editor.
+hv-cmd-editor-prev-problem = Previous problem
+# Shows the card that explains the name or the problem at the caret, as the pointer would on hover.
+hv-cmd-editor-show-info = Show info
+# Shows the card of the problem at the caret.
+hv-cmd-editor-show-problem = Show problem
+# Opens find with its replace row in the SQL editor.
+hv-cmd-editor-replace = Replace
+# Replaces every match of the find query at once (one undo step).
+hv-cmd-editor-replace-all = Replace all
+# Turns soft wrap on or off: long lines continue on the next row of the screen instead of scrolling sideways.
+hv-cmd-editor-toggle-soft-wrap = Toggle soft wrap
+# Lays out the selected statements, or the statement at the caret, in the formatter's style.
+hv-cmd-editor-reformat = Reformat SQL
+# Lays out every statement of the editor's text in the formatter's style.
+hv-cmd-editor-reformat-file = Reformat the whole file
+# Rewrites the SQL keywords of the selected statements in capitals; names and text are left as they are.
+hv-cmd-editor-keyword-case = Keyword case: UPPER
+# Shows the Problems tab of the console's results area: every error and warning found in its SQL.
+hv-cmd-console-show-problems = Show problems
+# Switches how names are checked: Playground treats each statement on its own, Script reads the file top to bottom.
+hv-cmd-console-toggle-resolve-mode = Switch between Playground and Script

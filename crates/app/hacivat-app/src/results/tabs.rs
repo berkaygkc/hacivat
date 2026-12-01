@@ -74,6 +74,10 @@ pub enum ActiveResult {
     Output,
     /// The result tab at this index (after Output).
     Tab(usize),
+    // ## m5-t01b-seams (R-M5-23, R-M5-38)
+    /// The Problems tab beside Output (`results::problems`). Never shown until Task 39:
+    /// [`ConsoleResults::set_active`] refuses it and the strip draws no tab for it.
+    Problems,
 }
 
 /// The memory banner of a result paused at a memory limit (R-M3-33).
@@ -366,7 +370,8 @@ impl ConsoleResults {
     /// The active result tab (`None` while Output is active).
     pub fn active_tab(&self) -> Option<&ResultEntry> {
         match self.active {
-            ActiveResult::Output => None,
+            // ## m5-t01b-seams: `Problems` is no result tab.
+            ActiveResult::Output | ActiveResult::Problems => None,
             ActiveResult::Tab(ix) => self.tabs.get(ix),
         }
     }
@@ -574,6 +579,9 @@ impl ConsoleResults {
             ActiveResult::Output => self.unread_output = false,
             ActiveResult::Tab(ix) if ix >= self.tabs.len() => return,
             ActiveResult::Tab(_) => {}
+            // ## m5-t01b-seams (R-M5-38): never shown until Task 39 draws the tab (its named
+            // line turns this into `{}`).
+            ActiveResult::Problems => return,
         }
         self.active = active;
         // ## m3b-t25-results
@@ -687,6 +695,8 @@ impl ConsoleResults {
         self.active = match self.active {
             ActiveResult::Output => ActiveResult::Output,
             ActiveResult::Tab(_) => ActiveResult::Tab(0),
+            // ## m5-t01b-seams: closing result tabs leaves Problems where it is.
+            ActiveResult::Problems => ActiveResult::Problems,
         };
         if active != Some(keep) && self.active == ActiveResult::Tab(0) {
             self.on_shown(cx);
@@ -926,7 +936,8 @@ pub(crate) fn step_tab(forward: bool, window: &mut Window, cx: &mut App) {
     results.update(cx, |r, cx| {
         let count = r.tabs.len() + 1;
         let at = match r.active {
-            ActiveResult::Output => 0,
+            // ## m5-t01b-seams: Problems steps like Output until Task 39 places it.
+            ActiveResult::Output | ActiveResult::Problems => 0,
             ActiveResult::Tab(ix) => ix + 1,
         };
         let next = if forward {

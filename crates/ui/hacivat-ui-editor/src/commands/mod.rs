@@ -295,7 +295,7 @@ const fn command(
 /// A stub row: no-op body, no history seal, disabled in the app until its task fills it.
 // ## m3c-t34-editor (named exception): Task 34 filled the last editor stubs; the constructor
 // stays for a later seam.
-#[allow(dead_code, reason = "no editor row is a stub since Task 34")]
+// ## m5-t01b-seams: M5's rows use it again.
 const fn stub(
     id: &'static str,
     title_id: &'static str,
@@ -310,9 +310,14 @@ const fn stub(
     }
 }
 
+// ## m5-t01b-seams
+/// The body of an M5 stub row: nothing (the app registers the row disabled, so its key passes
+/// through and the palette does not list it).
+fn not_yet(_: &mut EditorView, _: &mut Window, _: &mut Context<EditorView>) {}
+
 /// Every editor command, in palette order.
 #[rustfmt::skip]
-static COMMANDS: [EditorCommand; 69] = [
+static COMMANDS: [EditorCommand; 85] = [
     command("editor.move_left", "hv-cmd-editor-move-left", movement::move_left, false),
     command("editor.move_right", "hv-cmd-editor-move-right", movement::move_right, false),
     command("editor.move_up", "hv-cmd-editor-move-up", movement::move_up, false),
@@ -395,6 +400,29 @@ static COMMANDS: [EditorCommand; 69] = [
     command("editor.normalize_line_endings", "hv-cmd-editor-normalize-line-endings", lines::normalize_line_endings, false),
     command("editor.history_prev", "hv-cmd-editor-history-prev", lines::history_prev, false),
     command("editor.history_next", "hv-cmd-editor-history-next", lines::history_next, false),
+    // ## m5-t01b-seams: the M5 rows (R-M5-18), stubs until the named task fills them (it turns
+    // its rows into `command(..)` rows, a named exception).
+    // Task 7: completion (the popup's keys act in `CompletionOpen`/`CompletionSelected`).
+    stub("editor.complete", "hv-cmd-editor-complete", not_yet),
+    stub("editor.complete_accept", "hv-cmd-editor-complete-accept", not_yet),
+    stub("editor.complete_accept_replace", "hv-cmd-editor-complete-accept-replace", not_yet),
+    stub("editor.complete_dismiss", "hv-cmd-editor-complete-dismiss", not_yet),
+    stub("editor.complete_select_next", "hv-cmd-editor-complete-select-next", not_yet),
+    stub("editor.complete_select_prev", "hv-cmd-editor-complete-select-prev", not_yet),
+    // Task 8: problems and the hover card by keyboard.
+    stub("editor.next_problem", "hv-cmd-editor-next-problem", not_yet),
+    stub("editor.prev_problem", "hv-cmd-editor-prev-problem", not_yet),
+    stub("editor.show_info", "hv-cmd-editor-show-info", not_yet),
+    stub("editor.show_problem", "hv-cmd-editor-show-problem", not_yet),
+    // Task 12a: replace (`editor.replace_all` in the find bar's `FindBar` context).
+    stub("editor.replace", "hv-cmd-editor-replace", not_yet),
+    stub("editor.replace_all", "hv-cmd-editor-replace-all", not_yet),
+    // Task 12b: soft wrap.
+    stub("editor.toggle_soft_wrap", "hv-cmd-editor-toggle-soft-wrap", not_yet),
+    // Task 40: format (palette: "Reformat file" and keyword case; mocks, PO-approved).
+    stub("editor.reformat", "hv-cmd-editor-reformat", not_yet),
+    stub("editor.reformat_file", "hv-cmd-editor-reformat-file", not_yet),
+    stub("editor.keyword_case", "hv-cmd-editor-keyword-case", not_yet),
 ];
 
 /// Every editor command (the app registers them; the keymap's `editor.*` rows name them).

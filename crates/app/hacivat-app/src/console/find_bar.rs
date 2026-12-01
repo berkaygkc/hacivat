@@ -624,6 +624,11 @@ pub fn focused_bar(cx: &App) -> Option<ConsoleId> {
         .map(|(c, _)| *c)
 }
 
+// ## m5-t01b-seams (R-M5-18)
+/// The key context the find field adds over the editor's (keymap rows `context = "FindBar"`:
+/// `editor.replace_all`); innermost while the field has the focus.
+pub const FIND_BAR_CONTEXT: &str = "FindBar";
+
 /// The editor commands that act on the bar while its field has the focus.
 pub const ROUTED: [&str; 5] = [
     "editor.find",
@@ -784,7 +789,9 @@ impl FindBar {
         });
         // The field's keys reach the editor's find commands (routed here, `run_in_bar`).
         let field = input.focus_handle(cx);
-        crate::shell::register_focus_context(cx, field, EDITOR_CONTEXT);
+        crate::shell::register_focus_context(cx, field.clone(), EDITOR_CONTEXT);
+        // ## m5-t01b-seams (R-M5-18): and the bar's own rows (`editor.replace_all`, Task 12a).
+        crate::shell::hooks::add_focus_context(cx, field, FIND_BAR_CONTEXT);
         let subscriptions = vec![
             cx.subscribe_in(editor, window, Self::on_editor_event),
             cx.subscribe_in(&input, window, Self::on_input_event),

@@ -15,9 +15,16 @@
 pub mod a11y;
 pub mod clipboard;
 pub mod commands;
+// ## m5-t01b-seams: completion (Task 7), diagnostics and hover (Task 8), replace (Task 12a),
+// soft wrap (Task 12b); types only until their tasks.
+pub mod completion;
 mod config;
 mod decor;
+pub mod diagnostics;
 pub mod element;
+pub mod hover;
+mod replace;
+mod wrap;
 // ## m3b-t01b-seams: find (Task 33) and folding (Task 32).
 pub mod find;
 pub mod fold_gutter;
@@ -74,3 +81,15 @@ pub use reload::{DiskEdit, disk_edit};
 pub use view::UiWork;
 // ## m4b-t17-secrets-ui
 pub use line_marks::LineMark;
+// ## m5-t01b-seams
+pub use completion::{
+    CompletionReply, CompletionRequest, CompletionResponse, CompletionTrigger, ItemEdit, ItemKind,
+    PopupItem, ValidFor,
+};
+pub use config::{COMPLETION_OPEN_CONTEXT, COMPLETION_SELECTED_CONTEXT};
+pub use diagnostics::{DiagSource, EditorDiagnostic, FixId, Severity};
+pub use hover::{HoverAction, HoverContent, HoverPart, HoverReply, HoverRow, HoverTarget};
+pub use service::{
+    CatalogFreshness, FixOutcome, FixReply, FormatOutcome, FormatReply, FormatScope,
+    LanguageStatus, Reduction, Refusal, RequestId, SkipKind, SkippedUnit,
+};

@@ -6,6 +6,8 @@ mod compose;
 mod height;
 mod rangeset;
 mod scroll;
+// ## m5-t01b-seams: the soft-wrap map (Task 12b).
+mod wrap;
 
 pub use compose::{
     Fragment, VisualLine, compose_folded, compose_line, control_glyph, control_name,

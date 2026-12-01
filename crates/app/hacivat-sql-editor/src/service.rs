@@ -308,6 +308,9 @@ pub struct SqlLanguageService {
     fast_faults: Faults,
     /// The same-frame copy's time budget (`fast::FAST_BUDGET`; tests lower it).
     fast_budget: Cell<Option<std::time::Duration>>,
+    // ## m5-t01b-seams (R-M5-35)
+    /// Where each open document's text comes from ([`SqlLanguageService::set_origin`]).
+    origins: RefCell<HashMap<DocId, crate::DocOrigin>>,
 }
 
 impl fmt::Debug for SqlLanguageService {
@@ -322,6 +325,28 @@ impl fmt::Debug for SqlLanguageService {
 impl SqlLanguageService {
     pub fn new() -> Rc<Self> {
         Rc::new(SqlLanguageService::default())
+    }
+
+    // ## m5-t01b-seams (R-M5-35)
+    /// Records where `doc`'s text comes from (a console or a library file); the app tells it
+    /// when it opens the document (Task 36 wires the call). Nothing reads it before Task 36 and
+    /// Task 40; it is forgotten when the document closes. Ignored for a closed document.
+    ///
+    /// ## m5-t01b fix round 1 (M4): call it after `open`. A call for a `DocId` that was closed
+    /// and not opened again is dropped, so one made before re-opening a closed id is lost; tell
+    /// the origin again after `open`, and again whenever it changes (a renamed or moved file, a
+    /// library re-rooted; Task 36's carry, ADR 0007 `## m5-t01b`).
+    pub fn set_origin(&self, doc: DocId, origin: crate::DocOrigin) {
+        if self.closed.borrow().contains(&doc) {
+            return;
+        }
+        self.origins.borrow_mut().insert(doc, origin);
+    }
+
+    // ## m5-t01b-seams (R-M5-35)
+    /// Where `doc`'s text comes from, as last told (`None`: not told, or closed).
+    pub fn origin(&self, doc: DocId) -> Option<crate::DocOrigin> {
+        self.origins.borrow().get(&doc).cloned()
     }
 
     /// The dialect and client flavor `doc` is analysed with: the console's SQL context
@@ -579,6 +604,8 @@ impl LanguageService for SqlLanguageService {
 
     fn close(&self, doc: DocId) {
         self.closed.borrow_mut().insert(doc);
+        // ## m5-t01b-seams (R-M5-35)
+        self.origins.borrow_mut().remove(&doc);
         let entry = self.docs.borrow_mut().remove(&doc);
         if let Some(e) = entry {
             // Sources the editor still holds paint nothing from here on.

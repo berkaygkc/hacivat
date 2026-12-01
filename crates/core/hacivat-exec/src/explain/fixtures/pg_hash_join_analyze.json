@@ -1,0 +1,78 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Hash Join",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 1.07,
+      "Total Cost": 2.15,
+      "Plan Rows": 3,
+      "Plan Width": 8,
+      "Actual Startup Time": 0.050,
+      "Actual Total Time": 0.090,
+      "Actual Rows": 3,
+      "Actual Loops": 1,
+      "Output": ["a.id", "b.v"],
+      "Inner Unique": false,
+      "Hash Cond": "(a.id = b.a_id)",
+      "Shared Hit Blocks": 2,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Relation Name": "orders",
+          "Schema": "public",
+          "Alias": "a",
+          "Startup Cost": 0.00,
+          "Total Cost": 1.03,
+          "Plan Rows": 3,
+          "Plan Width": 4,
+          "Actual Startup Time": 0.010,
+          "Actual Total Time": 0.020,
+          "Actual Rows": 3,
+          "Actual Loops": 1,
+          "Output": ["a.id"]
+        },
+        {
+          "Node Type": "Hash",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Startup Cost": 1.03,
+          "Total Cost": 1.03,
+          "Plan Rows": 3,
+          "Plan Width": 8,
+          "Actual Startup Time": 0.030,
+          "Actual Total Time": 0.030,
+          "Actual Rows": 3,
+          "Actual Loops": 1,
+          "Hash Buckets": 1024,
+          "Peak Memory Usage": 9,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Relation Name": "lines",
+              "Schema": "public",
+              "Alias": "b",
+              "Startup Cost": 0.00,
+              "Total Cost": 1.03,
+              "Plan Rows": 3,
+              "Plan Width": 8,
+              "Actual Startup Time": 0.008,
+              "Actual Total Time": 0.012,
+              "Actual Rows": 3,
+              "Actual Loops": 1,
+              "Output": ["b.a_id", "b.v"]
+            }
+          ]
+        }
+      ]
+    },
+    "Planning Time": 0.210,
+    "Triggers": [],
+    "Execution Time": 0.130
+  }
+]
