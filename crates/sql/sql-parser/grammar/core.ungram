@@ -558,7 +558,7 @@ MissingExpr =
 
 // Adjacent PG strings `'a'\n'b'` are one literal of two tokens (Task 13).
 Literal =
-  'string'*
+  'string' 'string'*
 | 'number'
 | 'NULL'
 | 'TRUE'
@@ -1229,7 +1229,7 @@ TruncateStmt =
 // SNAPSHOT]`, SQLite `BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE]`.
 BeginStmt =
   ('BEGIN' | 'START') ('WORK' | 'TRANSACTION')? ('DEFERRED' | 'IMMEDIATE' | 'EXCLUSIVE')?
-  TransactionMode (','? TransactionMode)*
+  (TransactionMode (','? TransactionMode)*)?
 
 TransactionMode =
   'ISOLATION' 'LEVEL' 'ident' 'ident'*

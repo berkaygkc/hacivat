@@ -25,7 +25,9 @@ fn pg() -> DialectCtx {
 
 fn stmt(text: &str) -> Stmt {
     let p = parse_statement(text, &pg(), ParseMode::Tolerant, Limits::EDITOR);
-    Stmt::cast(SyntaxNode::new_root(p.green)).expect("a statement node")
+    // ## m5-t04a: the parse's root is the file; its one statement is the first child.
+    let first = SyntaxNode::new_root(p.green).first_child();
+    first.and_then(Stmt::cast).expect("a statement node")
 }
 
 /// A lookup that finds everything: the stubs must not consult it into a `Found`/`Missing`.

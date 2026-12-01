@@ -34,7 +34,13 @@ fn stub_parse_is_lossless_unknown() {
     let p = parse_statement("SELECT 1", &pg(), ParseMode::Tolerant, Limits::EDITOR);
     let root = SyntaxNode::new_root(p.green.clone());
     assert_eq!(root.text().to_string(), "SELECT 1");
-    assert_eq!(root.kind(), SyntaxKind::UNKNOWN_STMT);
+    // ## m5-t04a: the engine's root is the file; the one statement is still `UNKNOWN_STMT`
+    // (every dispatch row is the stub until Tasks 13-17).
+    assert_eq!(root.kind(), SyntaxKind::SOURCE_FILE);
+    let stmts: Vec<_> = root.children().collect();
+    assert_eq!(stmts.len(), 1);
+    assert_eq!(stmts[0].kind(), SyntaxKind::UNKNOWN_STMT);
+    assert_eq!(stmts[0].text().to_string(), "SELECT 1");
     assert!(
         p.errors
             .iter()
