@@ -120,18 +120,17 @@ pub fn engine_label(p: &Profile, info: Option<&LiveInfo>) -> SharedString {
 }
 
 // ## xtb-t4-marks
-/// The engine mark of `kind` (our own drawings, `icons/hacivat/NOTICE.md`): the PostgreSQL
-/// family's, MySQL's (and TiDB's), MariaDB's, SQLite's; any other engine keeps the plain
-/// database glyph.
+/// The engine logo of `kind` (## xtb-logos, PO ruling R-EX-10: the official logos,
+/// `icons/engines/NOTICE.md`): the PostgreSQL family's, MySQL's (and TiDB's), MariaDB's,
+/// SQLite's; any other engine keeps the neutral database glyph. This table is the one place an
+/// engine gets its logo: mapping it to `IconName::Database` puts it back on the glyph.
 pub fn engine_icon(kind: DbmsKind) -> hacivat_ui::icon::IconName {
     use hacivat_ui::icon::IconName;
+    // A logo names its own product only: the PostgreSQL and MySQL families' other products
+    // (Redshift, CockroachDB, YugabyteDB, TimescaleDB, TiDB) keep the neutral glyph.
     match kind {
-        DbmsKind::Postgres
-        | DbmsKind::Redshift
-        | DbmsKind::Cockroach
-        | DbmsKind::Yugabyte
-        | DbmsKind::Timescale => IconName::EnginePostgres,
-        DbmsKind::MySql | DbmsKind::TiDb => IconName::EngineMySql,
+        DbmsKind::Postgres => IconName::EnginePostgres,
+        DbmsKind::MySql => IconName::EngineMySql,
         DbmsKind::MariaDb => IconName::EngineMariaDb,
         DbmsKind::Sqlite => IconName::EngineSqlite,
         _ => IconName::Database,

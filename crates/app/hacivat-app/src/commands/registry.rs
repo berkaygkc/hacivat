@@ -503,13 +503,20 @@ fn open_about(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
     let spec = DialogSpec {
         title: text_fn(ids::hv::ABOUT_TITLE),
         body: Rc::new(move |cx: &App| {
-            tr(
+            let version = tr(
                 cx,
                 ids::hv::ABOUT_VERSION,
                 ids::hv::HvAboutVersion {
                     version: Text(version.to_string()),
                 },
+            );
+            // ## xtb-logos (R-EX-10): the database logos' trademark notices.
+            format!(
+                "{version}\n\n{}\n{}",
+                tr(cx, ids::hv::ABOUT_TRADEMARKS_TITLE, hacivat_l10n::NoArgs),
+                tr(cx, ids::hv::ABOUT_TRADEMARKS, hacivat_l10n::NoArgs),
             )
+            .into()
         }),
         buttons: vec![DialogButton {
             label: text_fn_id("hui-dialog-close"),

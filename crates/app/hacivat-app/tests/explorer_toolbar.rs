@@ -1528,3 +1528,26 @@ fn a_cancelled_connect_drops_the_queued_switch(cx: &mut TestAppContext) {
     fake(vcx).release();
     stop_core_runtime_test(cx);
 }
+
+// ## xtb-logos (PO ruling R-EX-10)
+/// `engine_icon` is the one engine → logo table: a logo names its own product only, so the
+/// PostgreSQL and MySQL families' other products and every engine without a logo keep the
+/// neutral database glyph.
+#[test]
+fn only_the_four_engines_get_their_logo() {
+    use hacivat_app::connections::capsule::engine_icon;
+    use hacivat_ui::icon::IconName;
+    assert_eq!(engine_icon(DbmsKind::Postgres), IconName::EnginePostgres);
+    assert_eq!(engine_icon(DbmsKind::MySql), IconName::EngineMySql);
+    assert_eq!(engine_icon(DbmsKind::MariaDb), IconName::EngineMariaDb);
+    assert_eq!(engine_icon(DbmsKind::Sqlite), IconName::EngineSqlite);
+    for other in [
+        DbmsKind::Redshift,
+        DbmsKind::Cockroach,
+        DbmsKind::Yugabyte,
+        DbmsKind::Timescale,
+        DbmsKind::TiDb,
+    ] {
+        assert_eq!(engine_icon(other), IconName::Database, "{other:?}");
+    }
+}

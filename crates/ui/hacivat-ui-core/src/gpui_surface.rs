@@ -36,6 +36,8 @@ pub use crate::actions::{InertCommand, RunCommand};
 /// `.when(..)`/`.map(..)` builders (`gpui::prelude::FluentBuilder` at the pin).
 pub use gpui::prelude::FluentBuilder;
 pub use gpui::{Anchor, AnchoredPositionMode, PathPromptOptions, anchored, deferred};
+// ## xtb-logos (R-EX-10): full-colour bundled images (the engines' official logos).
+pub use gpui::{ImageSource, ObjectFit, Resource, StyledImage, img};
 // ## m4b-demofix-2 (F12, R-DF-2): the tab title reveal grows in (GPUI's animations land on
 // their end state under `App::reduce_motion`).
 pub use gpui::{Animation, AnimationExt};

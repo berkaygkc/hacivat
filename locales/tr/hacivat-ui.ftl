@@ -5432,3 +5432,14 @@ hv-explorer-engine-tip-version = { $engine } { $version }
 ## xtb-fr1
 # Review: PO
 hv-reason-all-loaded-open = Yüklenenlerin tümü açık
+
+## xtb-logos
+# Review: PO
+hv-about-trademarks-title = Ticari markalar
+# Review: PO
+hv-about-trademarks =
+    Bu logolar sahiplerinin ticari markalarıdır ve yalnızca her bağlantının işaret ettiği veritabanını belirtmek için kullanılır.
+    Postgres, PostgreSQL ve Slonik logosu, PostgreSQL Community Association of Canada'nın ticari markaları veya tescilli ticari markalarıdır ve onların izniyle kullanılmaktadır.
+    SQLite, Hipp, Wyrick & Company, Inc.'in tescilli ticari markasıdır.
+    MySQL, Oracle ve/veya iştiraklerinin tescilli ticari markasıdır.
+    MariaDB, MariaDB plc'nin ticari markasıdır.
