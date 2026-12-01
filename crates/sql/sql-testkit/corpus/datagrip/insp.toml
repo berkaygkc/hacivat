@@ -39,9 +39,10 @@ kind = "lint"
 status = "pending"
 flip = "T31"
 input = "INSERT INTO warehouses VALUES ('A');"
-expect.diagnostics = [{ rule = "correctness.insert-values-count", severity = "error", at = "('A')" }]
-sources = ["alg/13 SQL-LINT-02 row 5 (insert-values-count: VALUES arity ≠ target columns, Error; parity INSP-03): one value, warehouses has two columns"]
-note = "PostgreSQL itself accepts fewer VALUES than columns without a column list (the rest take their defaults); row 5 as written flags it. Raised with the controller in the Task 10 report."
+expect.absent_rules = ["correctness.insert-values-count"]
+control = "INSP-01"
+sources = ["R-M5-57 (PostgreSQL: without a column list the targets are the first N columns, so fewer values than columns is no violation)", "PostgreSQL documentation, INSERT (without a column list the targets are all columns in declared order, or the first N when VALUES supplies only N)", "alg/13 SQL-LINT-02 row 5 (insert-values-count; parity INSP-03)"]
+note = "Expects no insert-values-count diagnostic (control: INSP-01, also flipped by T31). The rule's positives stay Task 31's goldens: on PostgreSQL more values than columns, or a column list whose length differs from the values; on MySQL and SQLite fewer values than columns without a list."
 
 [[case]]
 id = "INSP-04"
@@ -70,7 +71,7 @@ version = "15.0.0"
 input = "SELECT * FROM (SELECT 1) ;"
 expect.diagnostics = [{ rule = "correctness.derived-table-alias", severity = "error", at = "(SELECT 1)" }]
 sources = ["alg/13 SQL-LINT-02 row 9 (derived-table-alias: MySQL, SQL Server, PG < 16; Error; parity INSP-06)", "plan Task 31 test `derived_alias_rule_respects_pg16`"]
-note = "Runs as PostgreSQL 15: from 16 on the alias is optional and the rule is silent (the corpus environment is 16; Task 31 pins that negative)."
+note = "Runs as PostgreSQL 15: from 16 on the alias is optional and the rule is silent (the corpus environment is 16; Task 31 pins that negative in `derived_alias_rule_respects_pg16`; a second corpus row for it would need a new id, and the INSP ids are pinned)."
 
 [[case]]
 id = "INSP-07"

@@ -14,7 +14,14 @@
 # defaults open; R-M5-19 fixes the options, not every break), so their output is a text-dump
 # golden (`output_golden`, under `corpus/datagrip/fmt/`) that Task 30 writes with
 # `HACIVAT_BLESS=1` when it flips the row and its review checks against alg/13 and R-M5-19;
-# what the spec does fix is checked now (every statement formatted, idempotent, width).
+# what the spec does fix is checked now (every statement formatted, idempotent, width 100,
+# reserved words in the preset's case, one blank line between statements for Default
+# (R-M5-19), and the changed option's mark: FMT-04 leading commas, FMT-05 AND/OR at line ends,
+# FMT-06 a 2-space indent, FMT-07 lower case). Every format row fails both fail-closed answers
+# (every statement verbatim; the unchanged text claimed as formatted) on these checks alone,
+# without its golden (fix round 1). T30's review checks every blessed golden against
+# SQL-FMT-01 step 3 and R-M5-19 (carry, ADR 0010 `## m5-t10-fr1`). FMT-02..07's mapping to
+# Hacivat's presets and options is R-M5-55.
 # FMT-08 and FMT-10 run the keyword-case normaliser (SQL-FMT-03, `editor.keyword_case`), whose
 # output the spec fixes byte for byte.
 
@@ -29,6 +36,8 @@ expect.output_golden = "fmt/FMT-01.sql"
 expect.skipped = []
 expect.idempotent = true
 expect.max_width = 100
+expect.keyword_case = "upper"
+expect.one_blank_line_between_statements = true
 sources = ["alg/13 SQL-FMT-01 test cases (FX-FMT-01 → golden output per preset)", "R-M5-19 (Default: keywords UPPER, 4-space indent, width 100, trailing commas, AND/OR leading, one blank line between statements, VALUES matrix on)", "alg/13 SQL-FMT-02 step 6 and test cases (FX-FMT-01 twice → identical)"]
 
 [[case]]
@@ -41,6 +50,8 @@ settings = { "format.preset" = "compact" }
 expect.output_golden = "fmt/FMT-02.sql"
 expect.skipped = []
 expect.idempotent = true
+expect.max_width = 100
+expect.keyword_case = "upper"
 sources = ["R-M5-19 (Compact: DBeaver-like flat keywords)", "alg/13 SQL-FMT-01 test cases (Compact-preset scenarios: `select * from mytable;` → keyword lines, tab indent)", "alg/13 SQL-FMT-02 step 6"]
 note = "DataGrip's \"Modern\" scheme has no Hacivat counterpart; the row runs Hacivat's Compact preset."
 
@@ -54,6 +65,8 @@ settings = { "format.preset" = "aligned" }
 expect.output_golden = "fmt/FMT-03.sql"
 expect.skipped = []
 expect.idempotent = true
+expect.max_width = 100
+expect.keyword_case = "upper"
 sources = ["R-M5-19 (Aligned: aliases and column definitions aligned)", "alg/13 SQL-FMT-01 step 5 (alignment pre-pass, max_align_width 40, display width)", "alg/13 SQL-FMT-02 step 6"]
 note = "DataGrip's \"Joe Celko\" scheme has no Hacivat counterpart; the row runs Hacivat's Aligned preset."
 
@@ -67,6 +80,10 @@ settings = { "format.preset" = "default", "format.comma" = "leading" }
 expect.output_golden = "fmt/FMT-04.sql"
 expect.skipped = []
 expect.idempotent = true
+expect.max_width = 100
+expect.keyword_case = "upper"
+expect.leading_commas = true
+expect.one_blank_line_between_statements = true
 sources = ["alg/13 SQL-FMT-01 inputs (FormatOptions.comma: Trailing | Leading)", "alg/13 SQL-FMT-02 step 6"]
 note = "DataGrip's \"Allman\" scheme has no Hacivat counterpart; the row runs Default with leading commas."
 
@@ -80,6 +97,10 @@ settings = { "format.preset" = "default", "format.logical_operator" = "after" }
 expect.output_golden = "fmt/FMT-05.sql"
 expect.skipped = []
 expect.idempotent = true
+expect.max_width = 100
+expect.keyword_case = "upper"
+expect.operators_after = true
+expect.one_blank_line_between_statements = true
 sources = ["alg/13 SQL-FMT-01 inputs (FormatOptions.logical_operator: Before | After) and step 3 (boolean chains break before/after AND/OR per option)", "alg/13 SQL-FMT-02 step 6"]
 note = "DataGrip's \"Whitesmiths\" scheme has no Hacivat counterpart; the row runs Default with AND/OR at line ends."
 
@@ -93,6 +114,10 @@ settings = { "format.preset" = "default", "format.indent" = 2 }
 expect.output_golden = "fmt/FMT-06.sql"
 expect.skipped = []
 expect.idempotent = true
+expect.max_width = 100
+expect.keyword_case = "upper"
+expect.indent_unit = 2
+expect.one_blank_line_between_statements = true
 sources = ["alg/13 SQL-FMT-01 inputs (FormatOptions.indent: Spaces(2) | Spaces(4) | Tab)", "alg/13 SQL-FMT-02 step 6"]
 note = "DataGrip's \"Egypt\" scheme has no Hacivat counterpart; the row runs Default with a 2-space indent."
 
@@ -106,6 +131,9 @@ settings = { "format.preset" = "default", "format.keyword_case" = "lower" }
 expect.output_golden = "fmt/FMT-07.sql"
 expect.skipped = []
 expect.idempotent = true
+expect.max_width = 100
+expect.keyword_case = "lower"
+expect.one_blank_line_between_statements = true
 sources = ["alg/13 SQL-FMT-01 inputs (FormatOptions.keyword_case: Upper | Lower | Preserve) and step 4 (ASCII-only re-casing of keyword tokens)", "alg/13 SQL-FMT-02 step 6"]
 note = "DataGrip's \"Old idea\" scheme has no Hacivat counterpart; the row runs Default with lower-case keywords."
 
@@ -161,6 +189,9 @@ settings = { "format.preset" = "default" }
 expect.output_golden = "fmt/FMT-01.sql"
 expect.skipped = []
 expect.idempotent = true
+expect.max_width = 100
+expect.keyword_case = "upper"
+expect.one_blank_line_between_statements = true
 sources = ["plan Task 10 fixed value (FMT-11 idempotent)", "alg/13 SQL-FMT-02 step 6 and test cases (FX-FMT-01 twice → identical)"]
 note = "The same input and preset as FMT-01, so the same golden."
 
@@ -184,6 +215,8 @@ generate = { insert_values_rows = 1200 }
 settings = { "format.preset" = "default" }
 expect.skipped = []
 expect.no_padding = true
+expect.max_width = 100
+expect.keyword_case = "upper"
 sources = ["plan Task 10 fixed value (FMT-13 → matrix alignment off, 1,200 rows)", "alg/13 SQL-FMT-01 step 5 (VALUES matrix disabled above 1,000 rows) and edge cases (10k-row INSERT: alignment off, linear time)", "R-M5-19 (VALUES matrix on up to 1,000 rows)"]
 note = "Row numbers 1..1200 differ in width, so an aligned matrix would pad them; no line may pad."
 
@@ -198,6 +231,8 @@ expect.output_golden = "fmt/FMT-14.sql"
 expect.unchanged = ["$body$\nDECLARE s text := $$x;y$$;\nBEGIN\n  RETURN s || ';';\nEND\n$body$"]
 expect.skipped = []
 expect.idempotent = true
+expect.keyword_case = "upper"
+expect.one_blank_line_between_statements = true
 sources = ["alg/13 SQL-FMT-01 step 4 (dollar bodies emitted verbatim) and per-dialect matrix (embedded formatting later)", "R-M5-10 (CreateFunctionStmt: the header is parsed, the body is a string)"]
 
 [[case]]

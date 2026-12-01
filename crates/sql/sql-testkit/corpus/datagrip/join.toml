@@ -7,6 +7,8 @@
 # `R_o alias ON <existing>.<col> = alias.<col> [AND …]` (existing first, D-056), the alias from
 # SQL-COMPL-03 (mandatory when the relation is already in scope). Tier scores: tier 1 +150,
 # tier 4 +90 (SQL-COMPL-05 step 3).
+# Order: A9 (R-M5-59) of `compl.toml`'s header: score, then label length, then lexical, with the
+# distance as −10 × distance rank in the score. Alias positions: A8.
 # Rows R-M5-9 defers are `divergent` (`divergences.toml`).
 
 [[case]]
@@ -18,7 +20,7 @@ input = "SELECT * FROM orders o JOIN ┃"
 expect.top = ["customers c ON o.customer_id = c.id", "order_items oi ON o.id = oi.order_id"]
 expect.preselect = ""
 expect.inserts = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id┃"
-sources = ["plan Task 10 fixed value (COMPL-05/JOIN-01 → `customers c ON o.customer_id = c.id`, existing first, D-056)", "alg/12 SQL-COMPL-02 step 1a (FKs both directions), 1f, step 3 (lexical within the tier)", "alg/12 SQL-COMPL-05 steps 3-5 (A5; equal scores: no preselect)"]
+sources = ["plan Task 10 fixed value (COMPL-05/JOIN-01 → `customers c ON o.customer_id = c.id`, existing first, D-056)", "alg/12 SQL-COMPL-02 step 1a (FKs both directions), 1f", "R-M5-59 (A9: COMPL-05 step 4 governs: equal scores, 35 bytes before 36)", "alg/12 SQL-COMPL-05 steps 3-5 (A5; equal scores: no preselect)"]
 note = "The third item is a tier-4 name-heuristic join whose order alg/12 does not fix."
 
 [[case]]
@@ -52,7 +54,7 @@ input = "SELECT * FROM order_items oi JOIN ┃"
 expect.top = ["products p ON oi.sku = p.sku", "orders o ON oi.order_id = o.id", "shipments s ON oi.order_id = s.order_id AND oi.line_no = s.line_no"]
 expect.preselect = ""
 expect.inserts = "SELECT * FROM order_items oi JOIN products p ON oi.sku = p.sku┃"
-sources = ["alg/12 SQL-COMPL-02 step 1a (order_items' two FKs, and shipments' composite FK to it, AND-joined in FK column order)", "alg/12 SQL-COMPL-02 step 3 (multiple FKs: separate items)", "alg/12 SQL-COMPL-05 steps 3-5 (three tier-1 items, A5: equal scores; 28, 30, then 66 bytes)"]
+sources = ["alg/12 SQL-COMPL-02 step 1a (order_items' two FKs, and shipments' composite FK to it, AND-joined in FK column order)", "alg/12 SQL-COMPL-02 step 3 (multiple FKs: separate items)", "alg/12 SQL-COMPL-05 steps 3-5 (three tier-1 items, A5: equal scores)", "R-M5-59 (A9: then label length: 28, 30, then 66 bytes)"]
 
 [[case]]
 id = "JOIN-05"
@@ -75,7 +77,7 @@ flip = "T34"
 input = "SELECT * FROM customers c JOIN customers ┃"
 expect.top = ["c2"]
 expect.inserts = "SELECT * FROM customers c JOIN customers c2┃"
-sources = ["alg/12 SQL-COMPL-03 step 5 (`c` collides with the alias in scope → c2) and edge case (same table twice: c, c2)", "plan Task 10 fixed value (COMPL-39/ALIAS-03 → c2)"]
+sources = ["A8 (an alias position offers alias names)", "R-M5-56 (JOIN-06 stays c2)", "alg/12 SQL-COMPL-03 step 5 (`c` collides with the alias in scope → c2) and edge case (same table twice: c, c2)", "plan Task 10 fixed value (COMPL-39/ALIAS-03 → c2)"]
 
 [[case]]
 id = "JOIN-07"
@@ -145,7 +147,7 @@ input = "SELECT * FROM customers c JOIN orders o ON o.customer_id = c.id JOIN �
 expect.top = ["order_items oi ON o.id = oi.order_id"]
 expect.order = [["order_items oi ON o.id = oi.order_id", "orders o2 ON c.id = o2.customer_id"]]
 expect.inserts = "SELECT * FROM customers c JOIN orders o ON o.customer_id = c.id JOIN order_items oi ON o.id = oi.order_id┃"
-sources = ["alg/12 SQL-COMPL-02 step 1 (every in-scope item, nearest first) and step 3 (distance)", "alg/12 SQL-COMPL-05 step 3 (−10 × distance rank; A5: order_items not yet mentioned +10)", "alg/12 SQL-COMPL-02 step 1e (orders again needs an alias: o2)"]
+sources = ["alg/12 SQL-COMPL-02 step 1 (every in-scope item, nearest first) and step 3 (distance)", "alg/12 SQL-COMPL-05 step 3 (−10 × distance rank; A5: order_items not yet mentioned +10)", "R-M5-59 (A9)", "alg/12 SQL-COMPL-02 step 1e (orders again needs an alias: o2)"]
 
 [[case]]
 id = "JOIN-15"

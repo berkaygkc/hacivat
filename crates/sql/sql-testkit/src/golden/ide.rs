@@ -44,7 +44,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use serde::Deserialize;
-use sql_dialect::{ClientFlavor, DialectCtx, keyword_lookup};
+use sql_dialect::{ClientFlavor, DialectCtx, DialectId, KwCategory, keyword_lookup};
 use sql_lexer::TokenKind;
 use sql_split::SplitMode;
 
@@ -178,6 +178,10 @@ pub struct IdeExpect {
     /// The diagnostics of the rules they name, exactly (other rules are not compared).
     #[serde(default)]
     pub diagnostics: Option<Vec<DiagSpec>>,
+    /// Rules that must report nothing on the text (fr1, R-M5-57; such a row names a
+    /// `control`).
+    #[serde(default)]
+    pub absent_rules: Vec<String>,
     // ---- format and keyword_case ----
     /// The whole output.
     #[serde(default)]
@@ -197,9 +201,26 @@ pub struct IdeExpect {
     /// No line pads with two spaces after its indentation (no alignment).
     #[serde(default)]
     pub no_padding: bool,
-    /// No line is wider than this (in chars).
+    /// No line is wider than this, in chars (the corpus texts are ASCII or Latin, where chars
+    /// are display columns; East Asian widths are `sql-fmt`'s own tests).
     #[serde(default)]
     pub max_width: Option<usize>,
+    /// Every reserved word (`KwCategory::Reserved`) of the output is in this case: `upper`
+    /// or `lower` (SQL-FMT-01 step 4).
+    #[serde(default)]
+    pub keyword_case: Option<String>,
+    /// Indentation is spaces only and its smallest step is this many (FMT-06).
+    #[serde(default)]
+    pub indent_unit: Option<usize>,
+    /// Some line starts with `,` and none ends with one (FMT-04, leading commas).
+    #[serde(default)]
+    pub leading_commas: bool,
+    /// No line starts with `AND`/`OR`; a broken chain ends its lines with them (FMT-05).
+    #[serde(default)]
+    pub operators_after: bool,
+    /// Between two statements exactly one blank line (R-M5-19 Default).
+    #[serde(default)]
+    pub one_blank_line_between_statements: bool,
 }
 
 /// One row.
@@ -572,7 +593,15 @@ fn nth(text: &str, needle: &str, occurrence: usize) -> Result<Range<usize>, Stri
 /// Names what differs.
 pub fn check_lint(case: &IdeCase, p: &Prepared, out: &LintOut) -> Result<(), String> {
     let e = case.expect.as_ref().ok_or("no expectation")?;
-    let specs = e.diagnostics.as_ref().ok_or("no `diagnostics`")?;
+    let specs = e.diagnostics.as_deref().unwrap_or_default();
+    if specs.is_empty() && e.absent_rules.is_empty() {
+        return Err("neither `diagnostics` nor `absent_rules`".into());
+    }
+    for rule in &e.absent_rules {
+        if let Some(d) = out.diags.iter().find(|d| d.rule == *rule) {
+            return Err(format!("{rule} must report nothing, got {d:?}"));
+        }
+    }
     let mut want = Vec::with_capacity(specs.len());
     for s in specs {
         want.push(DiagOut {
@@ -615,15 +644,40 @@ pub struct FormatOut {
     pub skipped: Vec<usize>,
 }
 
-/// Whether `output` keeps `input`'s tokens (SQL-FMT-02 steps 2-3, re-specified here so the
+/// Which words may change ASCII case under [`token_equivalent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CaseRelax {
+    /// Any keyword of the dialect (a reformat: SQL-FMT-01 step 4 re-cases parser-classified
+    /// keywords).
+    Keywords,
+    /// Only `KwCategory::Reserved` words (the keyword-case normaliser, SQL-FMT-03 step 1).
+    Reserved,
+}
+
+fn is_reserved(ctx: &DialectCtx, word: &str) -> bool {
+    keyword_lookup(ctx.id, word).is_some_and(|k| k.category == KwCategory::Reserved)
+}
+
+/// Whether `output` keeps `input`'s tokens (SQL-FMT-02 steps 2-4, re-specified here so the
 /// corpus does not trust the formatter's own check): the same non-trivia tokens with the same
-/// texts, except keywords of the dialect, compared ASCII-case-insensitively; the same comments.
+/// texts, except the words `relax` allows, compared ASCII-case-insensitively; the same
+/// comments (a block comment's lines compared without their trailing spaces, step 3; a line
+/// comment without its trailing spaces, which the printer trims, SQL-FMT-01 step 6); on
+/// PostgreSQL two adjacent string literals separated by a newline stay so (step 4: the
+/// newline makes them one continued literal). Step 4's other checks follow from the token
+/// comparison (a line comment that lost its newline swallows the next tokens).
 ///
 /// # Errors
 /// Names the first token that differs.
-pub fn token_equivalent(input: &str, output: &str, ctx: &DialectCtx) -> Result<(), String> {
-    /// The code tokens (kind, text) and the sorted comments of a text.
-    type Split = (Vec<(TokenKind, String)>, Vec<String>);
+pub fn token_equivalent(
+    input: &str,
+    output: &str,
+    ctx: &DialectCtx,
+    relax: CaseRelax,
+) -> Result<(), String> {
+    /// Each code token (kind, text, whether a newline precedes it among the trivia) and the
+    /// sorted comments of a text.
+    type Split = (Vec<(TokenKind, String, bool)>, Vec<String>);
     let split = |text: &str| -> Result<Split, String> {
         let lexed = lex_in(ctx, text);
         if !lexed.errors().is_empty() {
@@ -631,12 +685,21 @@ pub fn token_equivalent(input: &str, output: &str, ctx: &DialectCtx) -> Result<(
         }
         let mut code = Vec::new();
         let mut comments = Vec::new();
+        let mut newline = false;
         for (i, t) in texts_of(text, &lexed).into_iter().enumerate() {
             match lexed.kind(i) {
-                TokenKind::Whitespace | TokenKind::Newline => {}
+                TokenKind::Whitespace => {}
+                TokenKind::Newline => newline = true,
                 TokenKind::LineComment => comments.push(t.trim_end().to_owned()),
-                TokenKind::BlockComment => comments.push(t.to_owned()),
-                k => code.push((k, t.to_owned())),
+                TokenKind::BlockComment => {
+                    let lines: Vec<&str> = t.split('\n').map(str::trim_end).collect();
+                    comments.push(lines.join("\n"));
+                    newline |= t.contains('\n');
+                }
+                k => {
+                    code.push((k, t.to_owned(), newline));
+                    newline = false;
+                }
             }
         }
         comments.sort();
@@ -650,15 +713,24 @@ pub fn token_equivalent(input: &str, output: &str, ctx: &DialectCtx) -> Result<(
     if a.len() != b.len() {
         return Err(format!("{} tokens became {}", a.len(), b.len()));
     }
-    for ((ka, ta), (kb, tb)) in a.iter().zip(&b) {
+    let mut prev_string = false;
+    for ((ka, ta, nla), (kb, tb, nlb)) in a.iter().zip(&b) {
+        let relaxed = match relax {
+            CaseRelax::Keywords => keyword_lookup(ctx.id, ta).is_some(),
+            CaseRelax::Reserved => is_reserved(ctx, ta),
+        };
         let same = ka == kb
-            && (ta == tb
-                || (*ka == TokenKind::Word
-                    && ta.eq_ignore_ascii_case(tb)
-                    && keyword_lookup(ctx.id, ta).is_some()));
+            && (ta == tb || (*ka == TokenKind::Word && ta.eq_ignore_ascii_case(tb) && relaxed));
         if !same {
             return Err(format!("{ka:?} {ta:?} became {kb:?} {tb:?}"));
         }
+        let string = *ka == TokenKind::String;
+        if ctx.id == DialectId::Postgres && prev_string && string && *nla && !*nlb {
+            return Err(format!(
+                "the newline before the continued literal {ta:?} was lost"
+            ));
+        }
+        prev_string = string;
     }
     Ok(())
 }
@@ -666,6 +738,148 @@ pub fn token_equivalent(input: &str, output: &str, ctx: &DialectCtx) -> Result<(
 /// Whether text-dump goldens are (re)written instead of compared (`HACIVAT_BLESS=1`).
 fn bless() -> bool {
     std::env::var_os("HACIVAT_BLESS").is_some_and(|v| v == "1")
+}
+
+fn check_golden(rel: &str, output: &str) -> Result<(), String> {
+    let path = corpus(&format!("datagrip/{rel}"));
+    match std::fs::read_to_string(&path) {
+        Ok(want) if want == output => Ok(()),
+        _ if bless() => {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, output).map_err(|e| e.to_string())
+        }
+        Ok(want) => Err(format!(
+            "output differs from {}:\n{output}\n---- expected ----\n{want}",
+            path.display()
+        )),
+        Err(_) => Err(format!(
+            "no golden at {}: write it with HACIVAT_BLESS=1 and have it reviewed",
+            path.display()
+        )),
+    }
+}
+
+/// The spec-fixed layout properties of a format answer.
+fn check_layout(e: &IdeExpect, p: &Prepared, output: &str) -> Result<(), String> {
+    let mut indents = Vec::new();
+    for line in output.lines() {
+        let body = line.trim_start();
+        if e.no_padding && body.contains("  ") {
+            return Err(format!("a padded line: {line:?}"));
+        }
+        if let Some(w) = e.max_width
+            && line.chars().count() > w
+        {
+            return Err(format!("a line wider than {w}: {line:?}"));
+        }
+        let indent = &line[..line.len() - body.len()];
+        if !body.is_empty() && !indent.is_empty() {
+            indents.push(indent);
+        }
+        if e.operators_after {
+            let head = body.split(' ').next().unwrap_or("");
+            if head.eq_ignore_ascii_case("AND") || head.eq_ignore_ascii_case("OR") {
+                return Err(format!("a line starts with {head}: {line:?}"));
+            }
+        }
+        if e.leading_commas && body.trim_end().ends_with(',') {
+            return Err(format!("a trailing comma with leading commas on: {line:?}"));
+        }
+    }
+    if e.leading_commas && !output.lines().any(|l| l.trim_start().starts_with(',')) {
+        return Err("no line starts with a comma".into());
+    }
+    if let Some(unit) = e.indent_unit {
+        if let Some(tab) = indents.iter().find(|i| i.contains('\t')) {
+            return Err(format!("a tab in the indentation {tab:?}"));
+        }
+        let smallest = indents.iter().map(|i| i.len()).min();
+        if smallest != Some(unit) {
+            return Err(format!(
+                "the smallest indentation is {smallest:?}, expected {unit}"
+            ));
+        }
+    }
+    if let Some(case) = &e.keyword_case {
+        let lexed = lex_in(&p.ctx, output);
+        for (i, t) in texts_of(output, &lexed).into_iter().enumerate() {
+            if lexed.kind(i) != TokenKind::Word || !is_reserved(&p.ctx, t) {
+                continue;
+            }
+            let ok = match case.as_str() {
+                "upper" => t == t.to_ascii_uppercase(),
+                "lower" => t == t.to_ascii_lowercase(),
+                other => return Err(format!("unknown keyword case {other:?}")),
+            };
+            if !ok {
+                return Err(format!("the reserved word {t:?} is not {case} case"));
+            }
+        }
+    }
+    if e.one_blank_line_between_statements {
+        let ranges = statements(output, &p.ctx);
+        for pair in ranges.windows(2) {
+            let gap = &output[pair[0].end..pair[1].start];
+            let lines: Vec<&str> = gap.split('\n').collect();
+            let blank = lines.len().saturating_sub(2);
+            let all_blank = lines[1..lines.len() - 1]
+                .iter()
+                .all(|l| l.trim().is_empty());
+            if blank != 1 || !all_blank {
+                return Err(format!("not one blank line between statements: {gap:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_format_inner(
+    case: &IdeCase,
+    p: &Prepared,
+    out: &FormatOut,
+    again: impl Fn(&str) -> FormatOut,
+    goldens: bool,
+) -> Result<(), String> {
+    let e = case.expect.as_ref().ok_or("no expectation")?;
+    if let Some(want) = &e.skipped
+        && out.skipped != *want
+    {
+        return Err(format!(
+            "statements left verbatim: {:?}, expected {want:?}",
+            out.skipped
+        ));
+    }
+    let relax = match case.kind {
+        CaseKind::KeywordCase => CaseRelax::Reserved,
+        _ => CaseRelax::Keywords,
+    };
+    token_equivalent(&p.text, &out.output, &p.ctx, relax)?;
+    if let Some(want) = &e.output
+        && out.output != *want
+    {
+        return Err(format!("output {:?}, expected {want:?}", out.output));
+    }
+    for u in &e.unchanged {
+        if !out.output.contains(u.as_str()) {
+            return Err(format!("{u:?} is not in the output byte for byte"));
+        }
+    }
+    check_layout(e, p, &out.output)?;
+    if e.idempotent {
+        let twice = again(&out.output);
+        if twice.output != out.output {
+            return Err(format!(
+                "not idempotent: formatting the output again gives {:?}",
+                twice.output
+            ));
+        }
+    }
+    if goldens && let Some(rel) = &e.output_golden {
+        check_golden(rel, &out.output)?;
+    }
+    Ok(())
 }
 
 /// Checks a format answer against the row; `again` formats a text again (idempotency).
@@ -678,95 +892,52 @@ pub fn check_format(
     out: &FormatOut,
     again: impl Fn(&str) -> FormatOut,
 ) -> Result<(), String> {
-    let e = case.expect.as_ref().ok_or("no expectation")?;
-    if let Some(want) = &e.skipped
-        && out.skipped != *want
-    {
-        return Err(format!(
-            "statements left verbatim: {:?}, expected {want:?}",
-            out.skipped
-        ));
-    }
-    token_equivalent(&p.text, &out.output, &p.ctx)?;
-    if let Some(want) = &e.output
-        && out.output != *want
-    {
-        return Err(format!("output {:?}, expected {want:?}", out.output));
-    }
-    if let Some(rel) = &e.output_golden {
-        let path = corpus(&format!("datagrip/{rel}"));
-        match std::fs::read_to_string(&path) {
-            Ok(want) if want == out.output => {}
-            _ if bless() => {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(&path, &out.output).map_err(|e| e.to_string())?;
-            }
-            Ok(want) => {
-                return Err(format!(
-                    "output differs from {}:\n{}\n---- expected ----\n{want}",
-                    path.display(),
-                    out.output
-                ));
-            }
-            Err(_) => {
-                return Err(format!(
-                    "no golden at {}: write it with HACIVAT_BLESS=1 and have it reviewed",
-                    path.display()
-                ));
-            }
-        }
-    }
-    for u in &e.unchanged {
-        if !out.output.contains(u.as_str()) {
-            return Err(format!("{u:?} is not in the output byte for byte"));
-        }
-    }
-    for line in out.output.lines() {
-        let body = line.trim_start();
-        if e.no_padding && body.contains("  ") {
-            return Err(format!("a padded line: {line:?}"));
-        }
-        if let Some(w) = e.max_width
-            && line.chars().count() > w
-        {
-            return Err(format!("a line wider than {w}: {line:?}"));
-        }
-    }
-    if e.idempotent {
-        let twice = again(&out.output);
-        if twice.output != out.output {
-            return Err(format!(
-                "not idempotent: formatting the output again gives {:?}",
-                twice.output
-            ));
-        }
-    }
-    Ok(())
+    check_format_inner(case, p, out, again, true)
 }
 
-/// The answer of a fail-closed seam (F31): no completion, no diagnostic, every statement
-/// verbatim. Every runnable row must fail on it, or name a `control` row that does.
+/// The answers of a fail-closed seam (F31): no completion, no diagnostic, every statement
+/// verbatim and skipped; for format rows also the unchanged text claimed as formatted. Every
+/// runnable row must fail on each of them, or name a `control` row that does. Format rows are
+/// judged without their text-dump goldens, so what the spec fixes must catch them alone.
+///
+/// # Errors
+/// The first of those answers the row accepts, by name.
 pub fn fail_closed_check(case: &IdeCase) -> Result<(), String> {
     let p = prepare(case)?;
+    let fails = |r: Result<(), String>, what: &str| match r {
+        Ok(()) => Err(format!("accepts {what}")),
+        Err(_) => Ok(()),
+    };
     match case.kind {
-        CaseKind::Completion => check_completion(
-            case,
-            &p,
-            &CompletionOut {
-                items: Vec::new(),
-                replace: p.caret.unwrap_or(0)..p.caret.unwrap_or(0),
-            },
+        CaseKind::Completion => fails(
+            check_completion(
+                case,
+                &p,
+                &CompletionOut {
+                    items: Vec::new(),
+                    replace: p.caret.unwrap_or(0)..p.caret.unwrap_or(0),
+                },
+            ),
+            "an empty list",
         ),
-        CaseKind::Lint => check_lint(case, &p, &LintOut::default()),
+        CaseKind::Lint => fails(check_lint(case, &p, &LintOut::default()), "no diagnostic"),
         CaseKind::Format | CaseKind::KeywordCase => {
             let verbatim = |t: &str| FormatOut {
                 output: t.to_owned(),
                 skipped: (0..statements(t, &p.ctx).len()).collect(),
             };
-            let out = verbatim(&p.text);
-            check_format(case, &p, &out, verbatim)
+            let identity = |t: &str| FormatOut {
+                output: t.to_owned(),
+                skipped: Vec::new(),
+            };
+            fails(
+                check_format_inner(case, &p, &verbatim(&p.text), verbatim, false),
+                "every statement verbatim and skipped",
+            )?;
+            fails(
+                check_format_inner(case, &p, &identity(&p.text), identity, false),
+                "the unchanged text as formatted",
+            )
         }
     }
 }
@@ -1041,8 +1212,13 @@ mod tests {
                 || e.idempotent
                 || !e.unchanged.is_empty()
                 || e.no_padding
-                || e.max_width.is_some();
-            let lint = e.diagnostics.is_some();
+                || e.max_width.is_some()
+                || e.keyword_case.is_some()
+                || e.indent_unit.is_some()
+                || e.leading_commas
+                || e.operators_after
+                || e.one_blank_line_between_statements;
+            let lint = e.diagnostics.is_some() || !e.absent_rules.is_empty();
             let (want_c, want_l, want_f) = match c.kind {
                 CaseKind::Completion => (true, false, false),
                 CaseKind::Lint => (false, true, false),
@@ -1079,8 +1255,16 @@ mod tests {
                     cat.display()
                 );
             }
+            if c.kind == CaseKind::Lint {
+                // A row that expects no diagnostic (R-M5-57) leans on a control row.
+                let none = e.diagnostics.as_ref().is_none_or(Vec::is_empty);
+                assert!(
+                    !none || (!e.absent_rules.is_empty() && c.control.is_some()),
+                    "{}: a lint row expects a diagnostic, or names absent rules and a control",
+                    c.id
+                );
+            }
             if let Some(ds) = &e.diagnostics {
-                assert!(!ds.is_empty(), "{}: a lint row expects a diagnostic", c.id);
                 for d in ds {
                     assert!(
                         matches!(d.severity.as_str(), "error" | "warning" | "info"),
@@ -1099,13 +1283,23 @@ mod tests {
         }
     }
 
-    /// F31: no runnable row passes on a fail-closed seam's answer, unless it names a control
+    /// F31: no runnable row passes on a fail-closed seam's answers, unless it names a control
     /// row, flipped by the same task, that does not.
     #[test]
     fn fail_closed_answers_fail_every_runnable_row() {
         let all = load_all();
         for c in all.iter().filter(|c| c.runnable()) {
-            if fail_closed_check(c).is_ok() {
+            if matches!(c.kind, CaseKind::Format | CaseKind::KeywordCase) {
+                // Format rows have no control: each must fail on both answers itself.
+                assert_eq!(fail_closed_check(c), Ok(()), "{}", c.id);
+                assert!(
+                    c.control.is_none(),
+                    "{}: a format row takes no control",
+                    c.id
+                );
+                continue;
+            }
+            if fail_closed_check(c).is_err() {
                 let ctl = c
                     .control
                     .as_deref()
@@ -1120,7 +1314,7 @@ mod tests {
                     c.id
                 );
                 assert!(
-                    fail_closed_check(ctl).is_err(),
+                    fail_closed_check(ctl).is_ok(),
                     "{}: its control {} passes too",
                     c.id,
                     ctl.id
@@ -1212,6 +1406,20 @@ mod tests {
         let mut warn = hit;
         warn.severity = "warning".into();
         assert!(check_lint(&c, &p, &LintOut { diags: vec![warn] }).is_err());
+
+        // INSP-03 (R-M5-57): the rule must stay silent; other rules are not compared.
+        let c3 = row("INSP-03");
+        let p3 = prepare(&c3).unwrap();
+        assert_eq!(
+            check_lint(&c3, &p3, &LintOut { diags: vec![other] }),
+            Ok(())
+        );
+        let count = DiagOut {
+            rule: "correctness.insert-values-count".into(),
+            severity: "error".into(),
+            range: 30..35,
+        };
+        assert!(check_lint(&c3, &p3, &LintOut { diags: vec![count] }).is_err());
     }
 
     #[test]
@@ -1235,17 +1443,64 @@ mod tests {
     #[test]
     fn token_equivalence_is_strict_where_the_spec_is() {
         let pg = dialect_ctx("postgres", Some("16.0.0"));
+        let kw = |a: &str, b: &str| token_equivalent(a, b, &pg, CaseRelax::Keywords);
+        assert_eq!(kw("select a from t", "SELECT a\nFROM t"), Ok(()));
+        // `- -1` must never become a comment (SQL-FMT-02 edge case).
+        assert!(kw("SELECT 1 - -1", "SELECT 1 --1").is_err());
+        // Identifiers keep their case; only keywords may change it.
+        assert!(kw("SELECT ıd FROM t", "SELECT ID FROM t").is_err());
+        assert!(kw("SELECT col FROM t", "SELECT COL FROM t").is_err());
+        // A dropped comment is caught; a block comment's trailing spaces are not (step 3).
+        assert!(kw("SELECT 1 /* a */", "SELECT 1").is_err());
+        assert_eq!(kw("SELECT 1 /* a  \n b */", "SELECT 1 /* a\n b */"), Ok(()));
+        // PG adjacent literals across a newline are one continued literal (step 4).
+        assert_eq!(kw("SELECT 'a'\n'b'", "SELECT 'a'\n    'b'"), Ok(()));
+        assert!(kw("SELECT 'a'\n'b'", "SELECT 'a' 'b'").is_err());
+        // The normaliser (SQL-FMT-03) may re-case only Reserved words: `join` is
+        // type_func_name in PostgreSQL's kwlist.
+        let reserved = |a: &str, b: &str| token_equivalent(a, b, &pg, CaseRelax::Reserved);
+        assert_eq!(reserved("select a from t", "SELECT a from t"), Ok(()));
+        assert!(
+            reserved(
+                "select * from a join b on true",
+                "select * from a JOIN b on true"
+            )
+            .is_err()
+        );
         assert_eq!(
-            token_equivalent("select a from t", "SELECT a\nFROM t", &pg),
+            kw(
+                "select * from a join b on true",
+                "select * from a JOIN b on true"
+            ),
             Ok(())
         );
-        // `- -1` must never become a comment (SQL-FMT-02 edge case).
-        assert!(token_equivalent("SELECT 1 - -1", "SELECT 1 --1", &pg).is_err());
-        // Identifiers keep their case; only keywords may change it.
-        assert!(token_equivalent("SELECT ıd FROM t", "SELECT ID FROM t", &pg).is_err());
-        assert!(token_equivalent("SELECT col FROM t", "SELECT COL FROM t", &pg).is_err());
-        // A dropped comment is caught.
-        assert!(token_equivalent("SELECT 1 /* a */", "SELECT 1", &pg).is_err());
+    }
+
+    #[test]
+    fn the_layout_checks_catch_their_violations() {
+        let p = prepare(&row("FMT-06")).unwrap();
+        let e = |f: fn(&mut IdeExpect)| {
+            let mut e = IdeExpect::default();
+            f(&mut e);
+            e
+        };
+        let indent2 = e(|e| e.indent_unit = Some(2));
+        assert_eq!(check_layout(&indent2, &p, "SELECT\n  a,\n    b"), Ok(()));
+        assert!(check_layout(&indent2, &p, "SELECT\n    a").is_err());
+        assert!(check_layout(&indent2, &p, "SELECT\n\ta").is_err());
+        let leading = e(|e| e.leading_commas = true);
+        assert_eq!(check_layout(&leading, &p, "SELECT a\n, b"), Ok(()));
+        assert!(check_layout(&leading, &p, "SELECT a,\nb").is_err());
+        let after = e(|e| e.operators_after = true);
+        assert_eq!(check_layout(&after, &p, "WHERE a AND\n  b"), Ok(()));
+        assert!(check_layout(&after, &p, "WHERE a\n  AND b").is_err());
+        let lower = e(|e| e.keyword_case = Some("lower".into()));
+        assert_eq!(check_layout(&lower, &p, "select a from t"), Ok(()));
+        assert!(check_layout(&lower, &p, "select a FROM t").is_err());
+        let blank = e(|e| e.one_blank_line_between_statements = true);
+        assert_eq!(check_layout(&blank, &p, "SELECT 1;\n\nSELECT 2;\n"), Ok(()));
+        assert!(check_layout(&blank, &p, "SELECT 1;\nSELECT 2;\n").is_err());
+        assert!(check_layout(&blank, &p, "SELECT 1;\n\n\nSELECT 2;\n").is_err());
     }
 
     #[test]
@@ -1256,7 +1511,10 @@ mod tests {
         let c = row("FMT-08");
         let p = prepare(&c).unwrap();
         let want = c.expect.as_ref().unwrap().output.as_ref().unwrap();
-        assert_eq!(token_equivalent(&p.text, want, &p.ctx), Ok(()));
+        assert_eq!(
+            token_equivalent(&p.text, want, &p.ctx, CaseRelax::Reserved),
+            Ok(())
+        );
         assert!(p.text.eq_ignore_ascii_case(want));
         assert_ne!(&p.text, want);
     }

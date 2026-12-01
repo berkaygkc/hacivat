@@ -791,3 +791,61 @@ tree).
   `completion.suggest_scope` (QUAL-01..03), `connection.read_only` (INSP-26). The runners
   refuse any setting they cannot pass to the seam, so a flipped row fails until its task wires
   it.
+
+## m5-t10-fr1 — review fix round 1 (supersedes the m5-t10 points named below)
+
+- **Base.** `m5` merged at 7e842ff9: Task 5's `corpus/catalog/seed.json` is now in place (byte
+  for byte the fixture the rows were written against).
+- **R-M5-56 (controller).** COMPL-39 → `c` (alg/12 SQL-COMPL-03 steps 3, 5, 6: `c` collides
+  with neither `c1` nor `customers`); supersedes the m5-t10 "plan fixed value c2". JOIN-06
+  stays `c2` (`c` is taken there). The plan's fixed values are amended by the controller.
+- **A8 (controller reading, `compl.toml` header).** An alias position offers alias-name
+  suggestions (SQL-COMPL-03's output, up to 3) and no other item kind (SQL-COMPL-01 step 5).
+  Cited by COMPL-39, JOIN-06 and COMPL-21; COMPL-21 now expects `c` first, no keyword or
+  column item, and `SELECT * FROM customers c┃` (SQL-COMPL-01 test case 14's DBeaver legacy
+  keyword list gives way to step 5).
+- **R-M5-57 (controller).** INSP-03: on PostgreSQL an `INSERT … VALUES` without a column list
+  and with fewer values than columns is no violation (the targets are the first N columns,
+  PostgreSQL's INSERT reference). The row expects no `correctness.insert-values-count`
+  diagnostic (`expect.absent_rules`, new) with `control = "INSP-01"`; a lint row may expect no
+  diagnostic only with absent rules and a control. The rule's positives (PG more values than
+  columns or a mismatched column list; MySQL/SQLite fewer values) stay Task 31's goldens.
+- **R-M5-58 (controller).** The spec wins over the plan's COMPL-32 value: a FROM-less SELECT
+  list is a column position (SQL-COMPL-01 step 5), so COMPL-32 expects no `şehir` relation
+  item (control COMPL-28, also T34's) and COMPL-40 keeps `customers` excluded. Carry: the
+  Turkish prefix tier (`şeh` → şehir) is pinned in Task 34's `rank` unit test.
+- **R-M5-59 (controller), A9.** JOIN items sort by SQL-COMPL-05's final key (score, then
+  label length, then lexical); SQL-COMPL-02 step 3's distance enters the score as −10 ×
+  distance rank. JOIN-01's "lexical within the tier" citation is replaced; JOIN-04, JOIN-14
+  and COMPL-05 cite it.
+- **Format rows fail closed on their own (I5).** `fail_closed_check` now tries two answers
+  for format rows, every statement verbatim and skipped, and the unchanged text claimed as
+  formatted (`skipped = []`), judged without text-dump goldens; every format row must fail
+  both (no control). New spec-fixed checks: `max_width = 100` on every FX-FMT-01 row and
+  FMT-13; `keyword_case` (every `KwCategory::Reserved` word in the preset's case: upper, FMT-07
+  lower); `one_blank_line_between_statements` for the Default-based rows (R-M5-19);
+  `leading_commas` (FMT-04), `operators_after` (FMT-05: no line starts with AND/OR),
+  `indent_unit = 2` (FMT-06: spaces only, smallest indentation 2).
+- **R-M5-55 (controller).** Deviation 1 (FMT-02..07 run Hacivat's presets and options) is
+  confirmed. Deviation 2 (text-dump goldens) is accepted with conditions: what the spec fixes
+  is asserted now (above), and **T30's review checks every blessed golden against SQL-FMT-01
+  step 3 and R-M5-19** (carry). The layout choices the goldens will settle, which alg/13
+  leaves open (SQ-7): where a clause body breaks (same line vs indented), whether JOIN's ON
+  goes on its own line, `name (` vs `name(` before a column list, the Compact preset's indent
+  (tab, per the DBeaver example) and keyword-per-line rule, the Aligned preset's alignment
+  columns, the VALUES matrix layout under 1,000 rows, type-name case (`type_case`).
+- **Token equivalence (minors).** The case relaxation is `CaseRelax::Keywords` for reformat
+  rows and `CaseRelax::Reserved` for the keyword-case rows (SQL-FMT-03 step 1); a block
+  comment's lines are compared without trailing spaces (SQL-FMT-02 step 3); PostgreSQL
+  adjacent string literals separated by a newline must stay so (step 4). `max_width` counts
+  chars, which equal display columns for the corpus texts (ASCII and Latin letters); display
+  width proper (East Asian 2, combining 0) stays `sql-fmt`'s own test
+  (`alignment_uses_display_width`), since `sql-testkit` has no `unicode-width` edge and no task
+  edits its manifest.
+- **INSP-06 at PG 16.** Not added as a row (the INSP ids are pinned at 30); Task 31's
+  `derived_alias_rule_respects_pg16` holds the negative.
+- **Gate.** The three `#[ignore]` tests `no_pending_completion_rows_at_the_gate`
+  (`sql-ide`), `no_pending_insp_rows_at_the_gate` (`sql-lint`) and
+  `no_pending_fmt_rows_at_the_gate` (`sql-fmt`) run in the full test set's
+  `cargo test --release -p … -p sql-ide -p sql-lint -p sql-fmt -- --ignored` line (plan Global
+  Constraints) and are listed for E3 and the formatter/lint exits.
