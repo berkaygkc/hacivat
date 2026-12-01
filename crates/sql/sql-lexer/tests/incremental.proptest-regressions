@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e9a2421a33170064018c707b286eb31bdfb900cdf71e89c81ea9644ebc5649f1 # shrinks to (doc, edit) = ("--\\;/*+ SET_VAR(a=1) */SELECT E'a\\'b';\n\u{feff}select 'it''s';\n$$DELIMITER //\n\\g\n  BEGIN;\nSELECT \"q;\" FROM `t;`;\nCREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql;\n\\endif\n\"SELECT \"q;\" FROM `t;`;\nDELIMITER ;\n  /*M! SELECT 1 */;\n\\set x 'a\nb'01'DELIMITER ;\n-- a note\nSELECT 1;\n", TextEdit { delete: 1..2, insert: "x'SELECT 2;\n" }), (ctx, client) = (DialectCtx { id: Postgres, version: Some(ServerVersion { major: 14, minor: 0, patch: 0 }), modes: LexModes { standard_conforming_strings: true, ansi_quotes: false, no_backslash_escapes: false, pipes_as_concat: false, high_not_precedence: false, mariadb_oracle_mode: false } }, Psql), modes = None
+cc d99e7c57a5ed2f59119621713fb8622852249662cd94fee2d86af2a37373af6b # shrinks to seed = 8787010104893331683
