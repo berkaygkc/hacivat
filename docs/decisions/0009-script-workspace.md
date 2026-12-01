@@ -1976,4 +1976,4 @@ The review found no Critical and no M3 regression, and its 60,000-case fuzz uphe
   - Hidden but quiet (no warning): a body built at run time (`format`, concatenation, `CONCAT`), a body past the depth limit, psql `\password`/`\setenv` lines, and `password=\u{a0}x` inside a connection string.
   - Hidden but echoed: the bare secret stays in an error message when the recorded value is longer than the echo (`E'…\'x'`, a URI user part with `:` or `%`), or when the body was masked whole at the depth limit.
   - The reviewer's parser-only gaps stay listed. `PRAGMA "key"` and `` SET @`pw` `` were trivial and are fixed.
-- **Slot.** All `ext-*` slots were taken, so this round built in the internal fallback `slot-core-1` (a core task; 15–16 GiB free). The app tests ran there too.
+- **Slot.** All `ext-*` slots were taken, so the core work built in the internal fallback `slot-core-1` (a core task; 14–16 GiB free). The gpui builds (workspace clippy, the app tests) waited for `ext-1`, because the internal disk was below the 25 GiB gpui floor.
