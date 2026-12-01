@@ -702,6 +702,16 @@ fn new_slots_render_nothing_so_m3_shots_hold(cx: &mut TestAppContext) {
     assert_eq!(service.origin(DocId(9)), None);
     service.set_origin(DocId(9), DocOrigin::Console);
     assert_eq!(service.origin(DocId(9)), None, "ignored once closed");
+    // The usage seam (T1a N6): until Task 36 nothing is recorded or ranked.
+    use hacivat_sql_editor::{NoUsage, UsageEntry, UsageSink};
+    let sink = NoUsage;
+    sink.record(UsageEntry {
+        profile: "orders-dev".into(),
+        kind: hacivat_ui_editor::ItemKind::Record,
+        name: "customers".into(),
+    });
+    assert!(sink.top("orders-dev", 10).is_empty());
+    sink.clear(None);
 }
 
 /// The find field adds `FindBar` innermost, so `editor.replace_all`'s row resolves there and
@@ -915,6 +925,54 @@ fn a_stale_popup_context_never_swallows_editor_keys(cx: &mut TestAppContext) {
     let before = text_of(vcx, &editor);
     press_key(vcx, "enter");
     assert_eq!(text_of(vcx, &editor).len(), before.len() + 1);
+}
+
+/// M1's guard is scoped to the popup's contexts: with none on the stack, a key whose command is
+/// off (F8, `editor.next_problem`, a stub) is not resolved again, so a Workspace row on the same
+/// key never runs in its place. A Workspace row on another key runs from the editor (the
+/// control: such rows are live there).
+#[cfg(unix)]
+#[gpui::test]
+fn an_off_command_is_not_resolved_again_without_popup_contexts(cx: &mut TestAppContext) {
+    let (vcx, _, editor) = console_with(cx, "SELECT 1");
+    let hits = Rc::new(Cell::new(0u32));
+    let h = hits.clone();
+    let active = active_keymap(vcx);
+    let user = "[[binding]]\nchord = \"f8\"\ncommand = \"test.probe\"\ncontext = \"Workspace\"\n\
+                [[binding]]\nchord = \"f9\"\ncommand = \"test.probe\"\ncontext = \"Workspace\"\n";
+    vcx.cx.update(|cx| {
+        let _ = cx
+            .default_global::<ActionRegistry>()
+            .register(hacivat_ui::actions::ActionDef {
+                id: "test.probe",
+                title_id: "hv-cmd-test-probe",
+                context: "Workspace",
+                run: Rc::new(move |_, _| h.set(h.get() + 1)),
+                enabled: |_| true,
+            });
+        hacivat_app::shell::install_keymap_with(
+            cx,
+            active.platform,
+            active.layout.clone(),
+            Some(user.to_string()),
+        );
+    });
+    focus(vcx, &editor);
+    let stack = context_stack(vcx);
+    assert!(
+        !stack.0.contains(&COMPLETION_OPEN_CONTEXT)
+            && !stack.0.contains(&COMPLETION_SELECTED_CONTEXT),
+        "{stack:?}"
+    );
+    press_key(vcx, "f8");
+    assert_eq!(hits.get(), 0, "F8 stays the editor's (off) command");
+    assert_eq!(text_of(vcx, &editor), "SELECT 1");
+    press_key(vcx, "f9");
+    assert_eq!(
+        hits.get(),
+        1,
+        "the control: a Workspace row runs from the editor"
+    );
 }
 
 /// M3: the real find field's context stack ends in `FindBar`, over the editor's.

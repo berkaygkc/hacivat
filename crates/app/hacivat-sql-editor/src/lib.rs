@@ -55,3 +55,5 @@ mod status_lang;
 mod usage;
 
 pub use origin::DocOrigin;
+// ## m5-t01b-seams (T1a fix round N6): the usage seam `hacivat-app` implements.
+pub use usage::{NoUsage, UsageEntry, UsageScore, UsageSink};
