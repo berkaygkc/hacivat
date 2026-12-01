@@ -3,11 +3,6 @@
 //! embedding. Tests wait on conditions (`run_until_parked`) and drive time through the fake
 //! clock only.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -127,7 +122,7 @@ fn lines(n: usize) -> String {
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 
@@ -242,7 +237,7 @@ fn theme_switch_reshapes_only_visible_lines(cx: &mut TestAppContext) {
     let before = shapes(&o);
     o.vcx.update(|window, cx| {
         Theme::install(cx, ThemeMode::Light);
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     o.vcx.run_until_parked();
     assert_eq!(

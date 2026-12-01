@@ -8,11 +8,6 @@
 //! window resize places it again. The history dialog's own tests are in `history_ui.rs`, the
 //! layer host's in `shell/layers.rs`.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::cell::Cell;
@@ -114,7 +109,7 @@ impl Render for Growing {
 
 fn grow(vcx: &mut VisualTestContext, height: &Cell<f32>, h: f32) -> Bounds<Pixels> {
     height.set(h);
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     bounds(vcx, "growing-popover")
 }
 

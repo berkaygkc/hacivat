@@ -960,8 +960,15 @@ impl ConsoleHost {
         register_focus_context(cx, focus_handle.clone(), EDITOR_CONTEXT);
         let subscriptions = [
             cx.subscribe_in(&editor, window, Self::on_editor_event),
-            cx.on_focus(&focus_handle, window, move |_, _, cx| {
-                Consoles::set_focused(cx, Some(console));
+            // ## m4b-refresh-fix (review m-5): a focus listener runs while the window draws, after
+            // this frame's renders read `Consoles::focused` (the explorer's current database,
+            // `explorer::live::session_database`): a change asks for the next frame, which
+            // renders them on it.
+            cx.on_focus(&focus_handle, window, move |_, window, cx| {
+                if Consoles::focused(cx) != Some(console) {
+                    Consoles::set_focused(cx, Some(console));
+                    hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
+                }
             }),
         ];
         self._subscriptions.extend(subscriptions);

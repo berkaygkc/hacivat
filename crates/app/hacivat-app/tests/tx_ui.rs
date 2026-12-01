@@ -13,11 +13,6 @@
 //! Consoles are `register_test_console` (a real editor over a FakeDriver session on the shell's
 //! core runtime). Every wait is on a condition.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::time::Duration;
@@ -116,7 +111,7 @@ fn focus_console(vcx: &VisualTestContext, id: ConsoleId) {
             .expect("the console has an editor");
         let handle = editor.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }

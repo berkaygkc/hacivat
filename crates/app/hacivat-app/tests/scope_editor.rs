@@ -4,11 +4,6 @@
 //! Profile data files and cache files are read and written on the core runtime, so tests that
 //! change them wait for the result with `wait_until` (a condition, never a fixed time).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::Arc;
@@ -835,7 +830,7 @@ fn scope_section_fits_960x600_in_tr(cx: &mut TestAppContext) {
     open(vcx, DialogMode::Edit(id));
     enable_registry(vcx);
     let check = |vcx: &mut VisualTestContext, what: &str| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let frame = registry_frame(vcx);
         let mine: Vec<_> = frame
@@ -1064,7 +1059,7 @@ fn level_override_persists_in_the_user_data_file(cx: &mut TestAppContext) {
     // Read again from the file (a restart): the pills come back.
     vcx.cx.update(userdata::forget_all);
     vcx.run_until_parked();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     wait_data(vcx, id);
     let app = row_of(vcx, "app").pill.expect("the database's pill");
     assert!(app.explicit);

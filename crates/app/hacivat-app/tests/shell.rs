@@ -2,11 +2,6 @@
 //! content, the key-capture hook, layout restore and startup diagnostics. Line 4 of the full test
 //! set runs it with `scene-check` and `pseudo`.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::time::Duration;
@@ -1021,7 +1016,7 @@ fn a_slow_drag_over_an_editor_scrollbar_track_follows_the_pointer(cx: &mut TestA
     });
     assert!(run(vcx, "workspace.split_right"));
     for _ in 0..3 {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
     let split = drawn(vcx, "pane-split-pane-root");

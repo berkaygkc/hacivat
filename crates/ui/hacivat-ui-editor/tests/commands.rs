@@ -4,11 +4,6 @@
 //! ([`SPECIAL`]). Words come from a small test lexer behind the token-oracle seam, as Task 24's
 //! adapter will give them. Tests wait on conditions (`run_until_parked`), never on time.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -191,7 +186,7 @@ fn marked(text: &str, anchor: usize, head: usize) -> String {
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

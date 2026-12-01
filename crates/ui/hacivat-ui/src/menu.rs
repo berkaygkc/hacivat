@@ -1466,7 +1466,7 @@ impl Render for PopupMenu {
                         child.row_at.top() - px(t.spacing.xs),
                     ),
                 };
-                let me = cx.entity_id();
+                let me = cx.weak_entity();
                 let wrapper = div()
                     .on_children_prepainted(move |b, window, _| {
                         let first = bounds.get().is_none();
@@ -1477,7 +1477,7 @@ impl Render for PopupMenu {
                             // `window.refresh()` here, while the window draws, does nothing
                             // (GPUI drops it), so in the app the submenu stayed unseen until
                             // something else drew a frame (the pointer moving to another row).
-                            crate::frame::request_next_frame(window, me);
+                            crate::frame::request_next_frame(window, me.clone());
                         }
                     })
                     .opacity(if decided { 1.0 } else { 0.0 })

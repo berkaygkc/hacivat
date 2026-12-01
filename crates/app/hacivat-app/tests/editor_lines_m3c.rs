@@ -3,11 +3,6 @@
 //! line of an empty or recalled console reads the profile's history (⌃⌘↑ / ⌃⌘↓) and says where
 //! it is, and the mixed line endings menu offers the dominant ending first.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::Arc;
@@ -430,7 +425,7 @@ fn a_palette_recall_reaches_its_console_while_another_editor_has_the_focus(
         in_window(vcx, |window, cx| {
             let handle = gpui::Focusable::focus_handle(e.read(cx), cx);
             window.focus(&handle, cx);
-            window.refresh();
+            hacivat_ui::frame::force_frame(window);
         });
         vcx.run_until_parked();
         assert_eq!(

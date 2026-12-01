@@ -1,11 +1,6 @@
 //! M4 Task 14: the explorer tree over catalog snapshots (design/m4-explorer surfaces 1–5, 12;
 //! R-M4-18, R-M4-19, R-M4-49, R-M4-50, D-074).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::rc::Rc;
@@ -763,7 +758,7 @@ fn a_control_character_in_a_name_is_drawn_visibly(cx: &mut TestAppContext) {
     assert_eq!(row.badge.as_deref(), Some("invisible characters"));
     assert!(row_of(vcx, "bell\u{2407}s").badge.is_some());
     // A frame draws it (gpui's line shaping refuses a `\n`).
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 
@@ -1190,7 +1185,7 @@ fn profile_rows_keep_their_m2a_content_and_bindings(cx: &mut TestAppContext) {
 
 /// Whether the key context stack holds `Explorer` (the tree is focused in these tests).
 fn explorer_context(vcx: &VisualTestContext) -> bool {
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     context_stack(vcx).0.contains(&"Explorer")
 }
@@ -1631,7 +1626,7 @@ fn escape_clears_the_filter_and_down_enters_the_tree(cx: &mut TestAppContext) {
 fn resolves(vcx: &VisualTestContext, chord: &'static str) -> hacivat_ui_core::keymap::Resolution {
     let press = hacivat_ui_core::keymap::normalize(&gpui::Keystroke::parse(chord).unwrap())
         .expect("a chord");
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let stack = context_stack(vcx);
     let active = active_keymap(vcx);

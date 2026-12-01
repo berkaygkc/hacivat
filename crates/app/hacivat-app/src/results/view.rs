@@ -888,7 +888,7 @@ impl ResultsHost {
             cx,
         );
         let measured = strip_width.clone();
-        let host = cx.entity_id();
+        let host = cx.weak_entity();
         let strip_tabs = div()
             .relative()
             .w_full()
@@ -902,7 +902,7 @@ impl ResultsHost {
                             measured.set(Some(w));
                             // ## m4b-refresh-fix: asked for outside the draw
                             // (`hacivat_ui::frame`).
-                            hacivat_ui::frame::request_next_frame(window, host);
+                            hacivat_ui::frame::request_next_frame(window, host.clone());
                         }
                     },
                     |_, _, _, _| {},

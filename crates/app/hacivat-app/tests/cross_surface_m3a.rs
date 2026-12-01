@@ -18,11 +18,6 @@
 //! - closing a console with an open transaction asks; Roll back and close rolls it back and
 //!   closes the tab.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
@@ -150,7 +145,7 @@ fn typed_queries(fake: &FakeDriver) -> Vec<String> {
 }
 
 fn refresh(vcx: &VisualTestContext) {
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

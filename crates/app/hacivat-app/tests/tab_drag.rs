@@ -8,11 +8,6 @@
 //! Esc, or a release outside every target, puts the tab back. Every gesture here is real
 //! pointer and key events through the window (`simulate_mouse_*`, `simulate_keystrokes`).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::time::Duration;
@@ -135,7 +130,7 @@ fn drop_matches_preview(vcx: &mut VisualTestContext, tab: u32, at: Point<Pixels>
     };
     let kept = shown(vcx, "tab-drop-kept").then(|| drawn(vcx, "tab-drop-kept"));
     release(vcx, at);
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let landed = pane_of(vcx, tab);
     assert_same(
@@ -257,7 +252,7 @@ fn dragging_a_tab_along_its_strip_reorders_it_and_the_order_survives_a_restart(
     // The gap opens after the other two tabs (they slid left to make way).
     vcx.executor().advance_clock(Duration::from_millis(300));
     vcx.run_until_parked();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let gap = drawn(vcx, "tab-gap");
     assert!(gap.left() >= tab_at(vcx, 2).right() - px(1.0), "{gap:?}");
@@ -763,7 +758,7 @@ fn a_chord_mid_drag_moves_the_dragged_tabs_place(cx: &mut TestAppContext) {
     assert!(dragging(vcx));
     vcx.executor().advance_clock(Duration::from_millis(300));
     vcx.run_until_parked();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let gap = drawn(vcx, "tab-gap");
     let first = tab_at(vcx, 0);
@@ -801,7 +796,7 @@ fn a_click_on_the_active_tab_saves_nothing(cx: &mut TestAppContext) {
 fn settle_frames(vcx: &mut VisualTestContext) {
     for _ in 0..3 {
         vcx.executor().advance_clock(Duration::from_millis(200));
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
 }

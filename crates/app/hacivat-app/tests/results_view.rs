@@ -7,11 +7,6 @@
 //! fixtures (R-M3-15): the tile needs a console's results and log, not a live session.
 
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::cell::RefCell;
@@ -203,7 +198,7 @@ fn apply_to(vcx: &VisualTestContext, results: &Entity<ConsoleResults>, tabs: &[R
             r.apply(tabs, cx);
         })
     });
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 
@@ -659,7 +654,7 @@ fn zero_rows_keep_the_header_and_say_so(cx: &mut TestAppContext) {
     // ## m4-t32-shots (named exception; carries-w4 flake): under load the first frame after
     // `apply` can be the grid's empty one; wait until the grid has drawn its text.
     wait_until(t.vcx, "the grid draws No rows", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         texts_drawn_by(vcx, "hacivat-ui-grid/src/view.rs")
             .iter()
@@ -815,7 +810,7 @@ fn ten_thousand_log_lines_render_at_constant_cost(cx: &mut TestAppContext) {
     // ## m4-t33d: one frame exactly (`redraw` draws two since T33d).
     t.vcx.run_until_parked();
     t.vcx.read(|cx| list.read(cx).rows().reset_built());
-    in_window(t.vcx, |window, _| window.refresh());
+    in_window(t.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     let built = t.vcx.read(|cx| list.read(cx).rows().built());
     // ## m4-t32-shots (named exception; carries-w4, Windows CI 44629840018): Windows may lay a
     // frame out twice, so there a frame builds the visible rows at most once per layout pass:
@@ -941,7 +936,7 @@ fn run_command(vcx: &VisualTestContext, id: &str) -> bool {
     let ran = in_window(vcx, |window, cx| {
         hacivat_ui::actions::ActionRegistry::run(id, window, cx)
     });
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     ran
 }
@@ -1439,7 +1434,7 @@ fn rerun_from_a_result_tab_resends_that_tabs_unit(cx: &mut TestAppContext) {
     wait_until(vcx, "the delete", |_| queries().len() == 2);
     wait_until(vcx, "the delete's end", ended);
     // The tile shows the console (its subscription is made on first sight).
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let ordinal = vcx
         .cx

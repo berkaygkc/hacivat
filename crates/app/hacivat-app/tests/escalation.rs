@@ -19,11 +19,6 @@
 //! only), so that one test waits for it with a longer bound; the session crate pins the 10 s
 //! with a paused clock (`cancel.rs`).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::Arc;
@@ -438,7 +433,7 @@ fn slow_cancel_toast_after_ten_seconds(cx: &mut TestAppContext) {
     let toasts = c.vcx.cx.read(escalation::slow_toasts);
     assert_eq!(toasts.len(), 1, "one toast");
     assert_eq!(toasts[0].0, c.id);
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     let texts = toast_texts(c.vcx);
     assert!(
@@ -493,7 +488,7 @@ fn second_press_opens_the_dialog_with_keep_waiting_focused(cx: &mut TestAppConte
     assert!(!refused);
     // Fix round 1 (I2): the subtitle names the environment and the connection.
     assert_eq!(facts.env, Some(EnvTag::Dev));
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     let drawn = registry_frame(c.vcx);
     assert!(
@@ -569,7 +564,7 @@ fn failed_terminate_shows_the_server_text_verbatim(cx: &mut TestAppContext) {
     wait_until(c.vcx, "the focus back on Keep waiting", |_| {
         c.focused_part().as_deref() == Some("escalation-keep")
     });
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     let markers = rendered_markers(c.vcx);
     assert!(markers.contains(&"escalation-terminate-failed".to_string()));
@@ -650,7 +645,7 @@ fn refused_terminate_keeps_the_buttons(cx: &mut TestAppContext, window: Option<(
         .simulate_click(before[1].center(), gpui::Modifiers::none());
     c.vcx.run_until_parked();
     wait_until(c.vcx, "the refusal", |_| c.refused().is_some());
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     let after = [
         bounds(&mut c, "button-escalation-disconnect"),

@@ -1,11 +1,6 @@
 //! M3a Task 1b: the editor's seams fail closed, the minimal view and input handler work, and
 //! the command table matches the keymap rows.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -249,7 +244,7 @@ fn focus_makes_the_editor_the_focused_editor_and_a_frame_runs_every_seam(cx: &mu
         window.focus(&focus, cx);
     });
     // Focus events go out when the next frame is drawn.
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let is_focused =
         vcx.update(|window, cx| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window));
@@ -261,7 +256,7 @@ fn focus_makes_the_editor_the_focused_editor_and_a_frame_runs_every_seam(cx: &mu
     });
     assert_eq!(focused, Some(e.clone()));
     // A frame paints through `element::paint_frame` (every module seam is a no-op in Task 1b).
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(!vcx.read(|cx| e.read(cx).command_state().tab_moves_focus));
 }

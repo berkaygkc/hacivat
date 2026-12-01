@@ -487,7 +487,7 @@ pub(crate) fn sync(
     let hidden = mode != ViewMode::Table;
     if grid.read(cx).a11y_hidden() != hidden {
         grid.update(cx, |g, cx| g.set_a11y_hidden(hidden, cx));
-        hacivat_ui::frame::request_next_frame(window, grid.entity_id());
+        hacivat_ui::frame::request_next_frame(window, grid.downgrade());
     }
     match mode {
         ViewMode::Table => {}
@@ -578,7 +578,7 @@ fn ensure_transposed(
     adapter: &Rc<GridAdapter>,
     force: bool,
     cx: &mut App,
-) -> Option<EntityId> {
+) -> Option<WeakEntity<GridView>> {
     // ## m3c-int (I1): a re-run retargets the adapter in place: the view is rebuilt at once,
     // also while the new result streams, so the old rows and column names never read the new
     // result's cells. Until the table grid paints the re-run, its map and columns are the old
@@ -662,7 +662,7 @@ fn ensure_transposed(
         }
         // ## m4b-refresh-fix: the grid kept was changed in place (its notifies, made from the
         // host's `render`, are dropped).
-        return Some(grid.entity_id());
+        return Some(grid.downgrade());
     }
     let mut config = super::view::grid_config(number, adapter);
     config.row_height = TRANSPOSED_ROW_PX;

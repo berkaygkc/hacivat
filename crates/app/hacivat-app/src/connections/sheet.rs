@@ -481,7 +481,7 @@ impl Render for SheetView {
                         self.scroll.set_offset(point(x, -max));
                         // ## m4b-refresh-fix: asked for outside the draw (a notify in
                         // `render` is dropped).
-                        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+                        hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
                     }
                 }
                 let overflows = f32::from(self.scroll.max_offset().y) >= 0.5;

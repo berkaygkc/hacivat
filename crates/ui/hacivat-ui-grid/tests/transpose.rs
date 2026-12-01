@@ -5,11 +5,6 @@
 //! transposed (`GridView::set_transposed`): its name column stays frozen and it shows no sort
 //! indicator (sorting by a row is not offered, alg/22). Needs `--features test-support`.
 #![cfg(feature = "test-support")]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -125,7 +120,7 @@ fn open(
     });
     vcx.simulate_resize(size(gpui::px(800.0), gpui::px(400.0)));
     vcx.update(|_, cx| view.update(cx, |v, _| v.set_paint_recording(true)));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     (view, vcx)
 }
@@ -143,7 +138,7 @@ fn a_transposed_grid_keeps_its_name_column_frozen_and_shows_no_sort(cx: &mut Tes
     assert_eq!(view.read_with(vcx, |v, _| v.frozen()), 1);
     // Unfreezing leaves the names in place: the next frame freezes them again.
     vcx.update(|_, cx| view.update(cx, |v, cx| v.set_frozen(0, cx)));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(view.read_with(vcx, |v, _| v.frozen()), 1);
     // A sort's indicator never shows on a transposed grid.
@@ -152,7 +147,7 @@ fn a_transposed_grid_keeps_its_name_column_frozen_and_shows_no_sort(cx: &mut Tes
             v.set_sort(SortSpec::by(ColId(1), false), Vec::new(), cx)
         })
     });
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(view.read_with(vcx, |v, _| v.sort().is_empty()));
     assert!(view.read_with(vcx, |v, _| v.painted_sort_marks().is_empty()));
@@ -192,7 +187,7 @@ fn a_table_grid_is_left_alone(cx: &mut TestAppContext) {
             v.set_sort(SortSpec::by(ColId(1), false), Vec::new(), cx)
         })
     });
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(!view.read_with(vcx, |v, _| v.sort().is_empty()));
 }
@@ -279,19 +274,19 @@ fn a_hidden_grid_has_no_accessibility_subtree_and_says_nothing(cx: &mut TestAppC
             v.set_a11y_hidden(true, cx);
         })
     });
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(view.read_with(vcx, |v, _| v.a11y_builds()), 0);
     assert!(view.read_with(vcx, |v, _| v.a11y_nodes().is_empty()));
     vcx.update(|_, cx| view.update(cx, |v, cx| v.focus_cell(mc(3, 1), cx)));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     vcx.executor()
         .advance_clock(std::time::Duration::from_secs(5));
     vcx.run_until_parked();
     assert_eq!(view.read_with(vcx, |v, _| v.a11y_announcements()), 0);
     vcx.update(|_, cx| view.update(cx, |v, cx| v.set_a11y_hidden(false, cx)));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(view.read_with(vcx, |v, _| v.a11y_builds()) > 0);
 }
@@ -314,7 +309,7 @@ fn the_name_column_is_headed_by_a_chrome_title_and_the_rows_by_data(cx: &mut Tes
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
     let frame = vcx.read(|cx| cx.global::<TextRegistry>().frame.clone());
@@ -335,7 +330,7 @@ fn the_name_column_is_headed_by_a_chrome_title_and_the_rows_by_data(cx: &mut Tes
     // `ColumnHeader` node named "Column" in the header row.
     let view = _view;
     vcx.update(|_, cx| view.update(cx, |v, cx| v.assume_a11y_active(true, cx)));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let nodes = view.read_with(vcx, |v, _| v.a11y_nodes());
     let header = nodes

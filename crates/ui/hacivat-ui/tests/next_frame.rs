@@ -7,11 +7,6 @@
 //! refresh) and checks the frame that follows is planned on the new measure. With the old
 //! `window.refresh()` no frame follows, and the stale frame stays on screen.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::cell::{Cell, RefCell};
@@ -57,7 +52,7 @@ fn texts(vcx: &mut VisualTestContext) -> Vec<SharedString> {
 
 /// Draws the frame of a change made outside the draw (what a model's notify draws in the app).
 fn change_frame(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

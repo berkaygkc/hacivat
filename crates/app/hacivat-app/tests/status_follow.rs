@@ -11,11 +11,6 @@
 //! Consoles are Task 1b's `register_test_console` (a real editor over a FakeDriver session on
 //! the shell's core runtime, P12). Every wait is on a condition (`wait_until`).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -136,11 +131,12 @@ fn focus_console(vcx: &VisualTestContext, id: ConsoleId) {
             .and_then(|s| s.editor.clone())
             .expect("the console has an editor");
         let handle = editor.read(cx).focus_handle(cx);
+        // `Window::focus` outside a draw dirties the window: focus events go out in that frame.
         window.focus(&handle, cx);
-        // Focus events go out when the next frame is drawn.
-        window.refresh();
     });
-    vcx.run_until_parked();
+    // ## m4b-refresh-fix: the frames the focus listeners ask for, delivered as the platform
+    // does (never a forced refresh).
+    settle_frames(vcx, 16);
 }
 
 /// Activates `tab` in the focused pane as Ctrl+Tab does: the focus does not move.
@@ -174,9 +170,9 @@ fn blur(vcx: &VisualTestContext) {
     in_window(vcx, |window, cx| {
         let root = ws.read(cx).focus_handle(cx);
         window.focus(&root, cx);
-        window.refresh();
     });
-    vcx.run_until_parked();
+    // ## m4b-refresh-fix: as `focus_console`.
+    settle_frames(vcx, 16);
 }
 
 /// Every text the status bar drew (the shared segments in `hacivat-ui`, the connection and
@@ -1725,11 +1721,10 @@ fn a_blur_gives_the_keyboard_back_to_the_consoles_editor(cx: &mut TestAppContext
     let vcx = shell_two(cx);
     let prod = console_of(vcx, PROD);
     focus_console(vcx, prod);
-    in_window(vcx, |window, cx| {
-        window.blur(cx);
-        window.refresh();
-    });
-    vcx.run_until_parked();
+    in_window(vcx, |window, cx| window.blur(cx));
+    // ## m4b-refresh-fix: the focus-lost listener hands the keyboard home and asks for the
+    // frame that shows it, delivered as the platform does.
+    settle_frames(vcx, 16);
     let back = in_window(vcx, |window, cx| {
         Consoles::get(cx, prod)
             .and_then(|s| s.editor.clone())
@@ -1803,5 +1798,62 @@ fn display_settings_changed_before_the_first_frame_are_followed(cx: &mut TestApp
     wait_until(vcx, "the results to take the new region", |vcx| {
         locale(vcx) == "tr-TR"
     });
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-refresh-fix (review I-1)
+/// A settled shell (connected consoles, the explorer, the title bar's capsule) asks for no
+/// frame: every frame request made while drawing is answered, and none keeps asking. Ticks of
+/// the clock (a caret's blink draws) leave nothing asked for either.
+#[gpui::test]
+fn a_settled_shell_asks_for_no_frame(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let prod = console_of(vcx, PROD);
+    let _stg = console_of(vcx, STAGING);
+    focus_console(vcx, prod);
+    assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
+    assert!(
+        vcx.debug_bounds("capsule").is_some(),
+        "the title bar draws the capsule"
+    );
+    settle_frames(vcx, 16);
+    for tick in 0..20 {
+        vcx.executor().advance_clock(Duration::from_millis(100));
+        vcx.run_until_parked();
+        assert_eq!(
+            next_frame(vcx),
+            0,
+            "tick {tick}: a frame was asked for while the shell is idle"
+        );
+    }
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-refresh-fix (review m-5)
+/// The focused console is noted by its editor's focus listener, which runs while the window
+/// draws, after that frame's renders read it (the explorer's current database follows the
+/// focused console): the change asks for the next frame, which renders them on it.
+#[gpui::test]
+fn focusing_another_console_asks_for_the_frame_that_shows_it(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let prod = console_of(vcx, PROD);
+    let stg = console_of(vcx, STAGING);
+    focus_console(vcx, prod);
+    blur(vcx);
+    activate_tab(vcx, tab_of(vcx, stg));
+    settle_frames(vcx, 16);
+    assert_eq!(vcx.cx.read(Consoles::focused), Some(prod));
+    in_window(vcx, |window, cx| {
+        let editor = Consoles::get(cx, stg)
+            .and_then(|s| s.editor.clone())
+            .expect("the console has an editor");
+        let handle = editor.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(vcx.cx.read(Consoles::focused), Some(stg));
+    assert!(next_frame(vcx) > 0, "the focus move asked for no frame");
+    settle_frames(vcx, 16);
+    assert_eq!(capsule_name(vcx), (STAGING.to_string(), EnvKind::Staging));
     stop_core_runtime_test(cx);
 }

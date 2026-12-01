@@ -141,7 +141,7 @@ impl Element for GridElement {
         if degraded {
             // A fast-scroll frame painted below full quality: the next frame repaints, at full
             // quality once the velocity is back under the threshold.
-            hacivat_ui::frame::request_next_frame(window, self.view.entity_id());
+            hacivat_ui::frame::request_next_frame(window, self.view.downgrade());
         }
     }
 }
@@ -195,7 +195,7 @@ fn sync_data(v: &mut GridView, frame: &dyn GridFrame, window: &Window, cx: &mut 
     v.data.rows = v.scroll_rows();
     if v.shows_no_rows() != showed_no_rows {
         // ## m4b-refresh-fix: this runs in the prepaint, where a notify is dropped.
-        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+        hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
     }
 }
 
@@ -248,7 +248,7 @@ pub(crate) fn prepaint_frame(
     let autosize = super::autosize::step(v, &*frame, body_w, window, cx);
     let autosize_measures = autosize.measured;
     if (v.autosize.pending() || v.autosize.fits_pending()) && autosize_measures > 0 {
-        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+        hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
     }
     // ## m3c-t35: an auto-fit's width is the user's; the host keeps it like a dragged one.
     for (col, width) in autosize.fitted {
@@ -434,7 +434,7 @@ pub(crate) fn paint_frame(
 
     if v.paint.header_tips != v.paint.header_tips_before {
         // The view's tooltip areas were built from the frame before: render again.
-        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+        hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
     }
     stats.shapes = budget.shapes;
     stats.header_shapes = header_budget.shapes;

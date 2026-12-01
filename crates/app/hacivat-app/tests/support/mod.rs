@@ -5,11 +5,6 @@
 //! open several shells in one app. Every getter takes `&VisualTestContext`. Every text getter
 //! strips the Unicode isolation marks U+2068/U+2069.
 #![allow(dead_code)]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -256,7 +251,7 @@ pub fn registry_frame(vcx: &VisualTestContext) -> Vec<RenderedText> {
 pub fn full_frame(vcx: &VisualTestContext) -> Vec<RenderedText> {
     vcx.run_until_parked();
     // The update draws the dirty window before it returns (GPUI's test mode).
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.cx
         .read(|cx| {
             cx.try_global::<TextRegistry>()
@@ -283,11 +278,17 @@ pub fn next_frame(vcx: &VisualTestContext) -> usize {
     ran
 }
 
-/// Delivers frames as the platform does until none is asked for (at most `limit`); returns how
-/// many were delivered.
+/// Delivers frames as the platform does until none is asked for; returns how many were
+/// delivered. Panics when frames are still asked for after `limit` (a frame loop: a settled
+/// window asks for none), so every caller asserts that it settled.
 pub fn settle_frames(vcx: &VisualTestContext, limit: usize) -> usize {
     vcx.run_until_parked();
-    (0..limit).take_while(|_| next_frame(vcx) > 0).count()
+    let delivered = (0..limit).take_while(|_| next_frame(vcx) > 0).count();
+    assert!(
+        delivered < limit,
+        "still asking for frames after {limit} delivered: the window does not settle"
+    );
+    delivered
 }
 
 // ## m4-t33d (T33 flaky3 follow-up)
@@ -302,9 +303,9 @@ pub fn settle_frames(vcx: &VisualTestContext, limit: usize) -> usize {
 /// [`next_frame`] instead.
 pub fn redraw_full(vcx: &VisualTestContext) {
     vcx.run_until_parked();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
 }
 
 /// Texts drawn by `file` (a path suffix such as `hacivat-ui/src/toast.rs`), in paint order.

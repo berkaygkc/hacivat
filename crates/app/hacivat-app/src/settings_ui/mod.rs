@@ -186,12 +186,12 @@ impl SettingsPage {
         // dropped): what they change is drawn in the next frame, asked for here.
         let field_blur = cx.on_focus_out(&field_focus, window, |this, _, window, cx| {
             this.settle_limit(window, cx);
-            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+            hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
         });
         let unit_focus = limit_unit.focus_handle(cx);
         let unit_blur = cx.on_focus_out(&unit_focus, window, |this, _, window, cx| {
             this.settle_limit(window, cx);
-            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+            hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
         });
         // The menu closing without a choice (a press elsewhere) leaves the row too.
         let unit_closed = cx.observe_in(&limit_unit, window, |this, _, window, cx| {

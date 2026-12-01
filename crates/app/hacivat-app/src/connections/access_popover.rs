@@ -743,7 +743,7 @@ impl Render for AccessPopover {
         // The card's laid-out height: a card that does not fit below its trigger goes above it
         // on the next frame.
         let height = self.height.clone();
-        let me = cx.entity_id();
+        let me = cx.weak_entity();
         card = card.child(
             canvas(
                 move |bounds, window, _| {
@@ -751,7 +751,7 @@ impl Render for AccessPopover {
                         height.set(Some(bounds.size.height));
                         // ## m4b-refresh-fix: asked for outside the draw (a notify in the
                         // prepaint is dropped).
-                        hacivat_ui::frame::request_next_frame(window, me);
+                        hacivat_ui::frame::request_next_frame(window, me.clone());
                     }
                 },
                 |_, _, _, _| {},

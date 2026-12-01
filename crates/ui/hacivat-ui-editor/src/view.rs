@@ -351,11 +351,11 @@ impl EditorView {
             // dropped): what they change is drawn in the next frame, asked for here.
             cx.on_focus(&focus, window, |v, window, cx| {
                 v.focused(window, cx);
-                hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+                hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
             }),
             cx.on_blur(&focus, window, |v, window, cx| {
                 v.blurred(window, cx);
-                hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+                hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
             }),
         ];
         // ## m3c-t34-editor (named exception): the line endings' state starts from the text.
@@ -1318,10 +1318,6 @@ impl Render for EditorView {
 // ## m3a-t19-editor-view: tests of the view's crate-private paths (an edit with a mapped
 // selection, the IME core's state).
 #[cfg(test)]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
 mod t19_tests {
     use std::cell::RefCell;
 
@@ -1364,7 +1360,7 @@ mod t19_tests {
     }
 
     fn draw(vcx: &mut VisualTestContext) {
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
 

@@ -10,11 +10,6 @@
 //! The parse tests need no features; the view tests need `--features test-support` (the fixture
 //! sources).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use hacivat_ui_grid::model::{GotoError, GotoTarget, parse_goto};
 use hacivat_ui_grid::{Align, ColId, ColumnKind, ColumnSpec};
 
@@ -161,7 +156,7 @@ mod view {
     }
 
     fn frame(vcx: &mut VisualTestContext) {
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
 

@@ -12,11 +12,6 @@
 //!   slow cancel into the escalation dialog's Keep waiting (HV-EXEC-09), and History's Insert
 //!   and run through the gate (D-061).
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::Arc;
@@ -1426,7 +1421,7 @@ impl Console {
     }
 
     fn toasts(&self) -> Vec<String> {
-        in_window(self.vcx, |window, _| window.refresh());
+        in_window(self.vcx, |window, _| hacivat_ui::frame::force_frame(window));
         toast_texts(self.vcx)
     }
 }

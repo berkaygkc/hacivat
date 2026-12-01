@@ -12,11 +12,6 @@
 //! `ctrl` elsewhere), window text is read with `support::full_frame`, and every wait is on a
 //! condition.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::cell::RefCell;
@@ -1623,7 +1618,7 @@ fn the_chooser_names_each_rows_environment(cx: &mut TestAppContext) {
     // Fix round 1 (m5): the names the rows declared in a frame (what AccessKit reads).
     r.vcx.run_until_parked();
     hacivat_ui::popover::a11y_record();
-    in_window(r.vcx, |window, _| window.refresh());
+    in_window(r.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     let labels: Vec<String> = hacivat_ui::popover::a11y_take()
         .into_iter()
         .filter(|d| d.role == Some(gpui::Role::ListBoxOption))

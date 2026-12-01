@@ -3,11 +3,6 @@
 //! shrink from the on-screen columns, auto-fit, and edge autoscroll while the pointer is still.
 //! Needs `--features test-support` (the fixture sources); without it the file is empty.
 #![cfg(feature = "test-support")]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -60,7 +55,7 @@ fn run(view: &Entity<GridView>, vcx: &mut VisualTestContext, cmd: GridCommand) {
 }
 
 fn frame(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

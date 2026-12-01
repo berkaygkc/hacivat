@@ -1,11 +1,6 @@
 //! The Overflow Rule toolbar (Task 21): the pure fit, the measured-equals-painted width, the
 //! collapse order at 960 in long locales, and the overflow menu from the keyboard.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::cell::Cell;
@@ -881,7 +876,7 @@ fn an_on_off_item_keeps_its_check_in_the_overflow_menu(cx: &mut TestAppContext) 
     vcx.simulate_click(at, gpui::Modifiers::none());
     assert!(vcx.debug_bounds("popup-menu").is_some());
     a11y_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let decls = a11y_take();
     let row = |name: &str| {
@@ -909,7 +904,7 @@ fn an_on_off_item_keeps_its_check_in_the_overflow_menu(cx: &mut TestAppContext) 
     );
     vcx.simulate_keystrokes("down");
     a11y_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let decls = a11y_take();
     let active = |name: &str| {

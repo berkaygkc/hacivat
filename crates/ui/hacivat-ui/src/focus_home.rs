@@ -198,7 +198,7 @@ pub fn recover_lost_focus<T: 'static>(
             // GPUI draws nothing for a focus a focus-lost listener moves: the next frame shows it
             // (the focus ring, the caret) and sends its focus events. ## m4b-refresh-fix: asked
             // for outside the draw (a notify here, in the focus phase, is dropped).
-            crate::frame::request_next_frame(window, cx.entity_id());
+            crate::frame::request_next_frame(window, cx.weak_entity());
         }
     })
 }

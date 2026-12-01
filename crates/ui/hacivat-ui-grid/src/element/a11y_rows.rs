@@ -632,7 +632,7 @@ pub(crate) fn prepaint(
     );
     if *v.a11y.nodes != nodes {
         v.a11y.nodes = Rc::new(nodes);
-        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+        hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
     }
     // A selection change is pending its event this frame (`flush_frame_events` runs after
     // this hook): count it once, and say it once it settles (## m3c-t40 fix round 1, I2).

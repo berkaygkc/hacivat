@@ -4,11 +4,6 @@
 //! dominant one, a NUL kept visibly with a warning, a paste that would take the document past
 //! 20 MB refused (R-M3-49). Tests wait on conditions (`run_until_parked`), never on time.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -56,7 +51,7 @@ fn parse(marked: &str) -> (String, usize, usize) {
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

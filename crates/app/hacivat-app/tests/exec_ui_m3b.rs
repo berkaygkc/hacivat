@@ -3,11 +3,6 @@
 //! run, Run as one, the console's run policy (CHOOSE-06), and production read-only until Task 26
 //! (## m3b-t26-prod-unlock: since then production writes behind its confirmations).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -272,7 +267,7 @@ impl Console {
 
     fn drawn(&self) -> Vec<String> {
         enable_registry(self.vcx);
-        in_window(self.vcx, |window, _| window.refresh());
+        in_window(self.vcx, |window, _| hacivat_ui::frame::force_frame(window));
         self.vcx.run_until_parked();
         registry_frame(self.vcx)
             .into_iter()

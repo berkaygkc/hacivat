@@ -391,7 +391,7 @@ impl TextInput {
             };
             *cx.default_global::<FocusedInput>() = current;
             // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
-            crate::frame::request_next_frame(window, cx.entity_id());
+            crate::frame::request_next_frame(window, cx.weak_entity());
         });
         // Focus loss mid-composition: a focus move inside the active window commits; an app
         // switch leaves the composition to the platform (`ImeState::blur`). No
@@ -408,7 +408,7 @@ impl TextInput {
                 *global = FocusedInput::default();
             }
             // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
-            crate::frame::request_next_frame(window, cx.entity_id());
+            crate::frame::request_next_frame(window, cx.weak_entity());
         });
         self.focus_subscriptions = vec![focus, blur];
     }

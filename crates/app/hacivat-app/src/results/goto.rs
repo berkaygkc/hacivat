@@ -299,7 +299,7 @@ pub(crate) fn overlay(console: ConsoleId, cx: &App) -> Option<AnyElement> {
 pub(crate) fn room_probe(console: ConsoleId, cx: &App) -> Option<AnyElement> {
     let p = popover(console, cx)?;
     let room = p.read(cx).room.clone();
-    let reader = p.entity_id();
+    let reader = p.downgrade();
     Some(
         hacivat_ui_core::gpui_surface::canvas(
             move |bounds, window, _| {
@@ -307,7 +307,7 @@ pub(crate) fn room_probe(console: ConsoleId, cx: &App) -> Option<AnyElement> {
                 if room.get().is_none_or(|r| (r - h).abs() > 0.5) {
                     room.set(Some(h));
                     // ## m4b-refresh-fix: asked for outside the draw (`hacivat_ui::frame`).
-                    hacivat_ui::frame::request_next_frame(window, reader);
+                    hacivat_ui::frame::request_next_frame(window, reader.clone());
                 }
             },
             |_, (), _, _| {},

@@ -1,11 +1,6 @@
 //! The M2a form primitives (NOTES.md "NEW primitives"): dialog sizes, checkbox, select,
 //! disclosure, choice list, roving segmented, masked input, paste filter and inline notice.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::borrow::Cow;
@@ -76,7 +71,7 @@ fn enable_registry(vcx: &mut VisualTestContext) {
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }
@@ -273,7 +268,7 @@ fn mount_checkbox(cx: &mut TestAppContext, disabled: bool) -> (&mut VisualTestCo
                     .on_toggle(move |checked, window, _| {
                         state.set(checked);
                         sink.borrow_mut().push(checked);
-                        window.refresh();
+                        hacivat_ui::frame::force_frame(window);
                     }),
             )
             .into_any_element()
@@ -500,7 +495,7 @@ fn mount_disclosure(cx: &mut TestAppContext, open: bool) -> &mut VisualTestConte
                     .open(state.get())
                     .on_toggle(move |open, window, _| {
                         state.set(open);
-                        window.refresh();
+                        hacivat_ui::frame::force_frame(window);
                     })
                     .content(
                         Label::new(
@@ -613,7 +608,7 @@ fn mount_segmented(
                 a11y_name: None,
                 on_click: Rc::new(move |_, window, _| {
                     state.set(i);
-                    window.refresh();
+                    hacivat_ui::frame::force_frame(window);
                 }),
             });
         }
@@ -696,7 +691,7 @@ fn primary(key: &str) -> String {
 }
 
 fn painted_text(vcx: &mut VisualTestContext, input: &Entity<TextInput>) -> String {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     read(vcx, input, |i| i.painted_text().to_string())
 }
@@ -709,7 +704,7 @@ fn clipboard_text(vcx: &mut VisualTestContext) -> Option<String> {
 /// Every accessibility declaration of the next frame.
 fn a11y_frame(vcx: &mut VisualTestContext) -> Vec<A11yDecl> {
     a11y_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     a11y_take()
 }
@@ -1294,7 +1289,7 @@ fn disclosure_summary_icon_shows_only_while_folded(cx: &mut TestAppContext) {
                     .open(state.get())
                     .on_toggle(move |open, window, _| {
                         state.set(open);
-                        window.refresh();
+                        hacivat_ui::frame::force_frame(window);
                     }),
             )
             .into_any_element()
@@ -1302,7 +1297,7 @@ fn disclosure_summary_icon_shows_only_while_folded(cx: &mut TestAppContext) {
     let frame = |vcx: &mut VisualTestContext| {
         icon_record();
         a11y_record();
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let icons: Vec<IconName> = icon_take().into_iter().map(|i| i.name).collect();
         let row = a11y_take()
@@ -1325,7 +1320,7 @@ fn disclosure_summary_icon_shows_only_while_folded(cx: &mut TestAppContext) {
             .into_any_element()
     });
     icon_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let icons: Vec<IconName> = icon_take().into_iter().map(|i| i.name).collect();
     assert_eq!(icons, [IconName::ChevronRight]);

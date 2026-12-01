@@ -175,10 +175,6 @@ impl Layers {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
 mod tests {
     use super::*;
     use gpui::{
@@ -335,7 +331,7 @@ mod tests {
     /// Sets the card's height, draws a frame and returns the card's bounds.
     fn grow(vcx: &mut VisualTestContext, height: &Cell<f32>, h: f32) -> Bounds<Pixels> {
         height.set(h);
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         card(vcx)
     }

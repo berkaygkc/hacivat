@@ -1,11 +1,6 @@
 //! ## m4-t33d-fr1 (ruling R-T33d-5): a focused control that stops being drawn hands the focus
 //! to its home's primary target (`hacivat_ui::focus_home`).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -103,7 +98,7 @@ fn self_removing(id: &'static str, handle: &FocusHandle, gone: &Rc<Cell<bool>>) 
         .tab_stop(true)
         .on_click(move |_, window, _| {
             gone.set(true);
-            window.refresh();
+            hacivat_ui::frame::force_frame(window);
         })
 }
 
@@ -154,7 +149,7 @@ fn a_button_that_turns_disabled_while_focused_hands_the_focus_on(cx: &mut TestAp
     });
     focus(vcx, &go);
     off.set(true);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(focused(vcx), Some(editor));
 }
@@ -291,7 +286,7 @@ fn a_drawn_control_keeps_the_focus(cx: &mut TestAppContext) {
     });
     focus(vcx, &stay);
     gone.set(true);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(focused(vcx), Some(stay));
 }

@@ -695,7 +695,7 @@ impl ConnectionDialog {
         subscriptions.push(cx.on_blur(&url_focus, window, |this, window, cx| {
             this.apply_url_row(window, cx);
             // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
-            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+            hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
         }));
 
         let mut dialog = ConnectionDialog {

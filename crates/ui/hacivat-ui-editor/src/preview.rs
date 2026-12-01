@@ -1371,10 +1371,6 @@ pub fn paint_band(
 
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1729,7 +1725,7 @@ mod tests {
     /// Draws a frame and returns how many band rectangles it painted for the text on screen
     /// (rectangles of another version are never painted: `paint_band`).
     fn painted(e: &Entity<EditorView>, vcx: &mut VisualTestContext) -> usize {
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         vcx.read(|cx| {
             let v = e.read(cx);

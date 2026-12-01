@@ -5,11 +5,6 @@
 //! otherwise; a line mark never removes a ▶ (the column's arrows visit marked rows, and a
 //! focused ▶ stays when a scan marks its row).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -133,7 +128,7 @@ fn open(cx: &mut TestAppContext) -> Opened<'_> {
 fn draw(vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| {
         cx.global_mut::<TextRegistry>().frame.clear();
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }

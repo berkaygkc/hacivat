@@ -9,11 +9,6 @@
 //! never reach `popover::a11y_record` (the grid's T40 subtree has the same limit); the root's
 //! `Tree` role is a recorded declaration. The widget's full behaviour is `tests/tree.rs`.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -99,7 +94,7 @@ fn open(cx: &mut TestAppContext, model: Model) -> (Tree, &mut VisualTestContext,
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

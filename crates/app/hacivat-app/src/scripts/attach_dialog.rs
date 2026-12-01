@@ -972,7 +972,7 @@ impl Render for AttachDialog {
             // flips inside `render` (only a drawn frame proves the bytes were on screen) and
             // costs one more frame per folder read; nothing renders differently in it.
             // ## m4b-refresh-fix: asked for outside the draw (a notify in `render` is dropped).
-            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+            hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
         }
         let theme = *Theme::get(cx);
         let t = theme.tokens;

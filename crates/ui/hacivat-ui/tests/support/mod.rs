@@ -43,11 +43,17 @@ pub fn next_frame(vcx: &mut VisualTestContext) -> usize {
     ran
 }
 
-/// Delivers frames as the platform does until none is asked for (at most `limit`); returns how
-/// many were delivered.
+/// Delivers frames as the platform does until none is asked for; returns how many were
+/// delivered. Panics when frames are still asked for after `limit` (a frame loop: a settled
+/// window asks for none), so every caller asserts that it settled.
 pub fn settle_frames(vcx: &mut VisualTestContext, limit: usize) -> usize {
     vcx.run_until_parked();
-    (0..limit).take_while(|_| next_frame(vcx) > 0).count()
+    let delivered = (0..limit).take_while(|_| next_frame(vcx) > 0).count();
+    assert!(
+        delivered < limit,
+        "still asking for frames after {limit} delivered: the window does not settle"
+    );
+    delivered
 }
 
 // ## m3a-t01b-seams

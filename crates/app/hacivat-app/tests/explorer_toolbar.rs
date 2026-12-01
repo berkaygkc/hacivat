@@ -5,11 +5,6 @@
 //! console in the selection's context, Refresh's "else every connected profile", Expand all
 //! (reads nothing), Collapse all, Locate, and the disabled reasons every surface shares.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::Arc;
@@ -796,7 +791,7 @@ fn query_console_chord_is_bound_on_macos_only_and_collides_with_nothing(cx: &mut
     focus_list(vcx);
     let press = hacivat_ui_core::keymap::normalize(&gpui::Keystroke::parse("enter").unwrap())
         .expect("a chord");
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let stack = context_stack(vcx);
     let active = active_keymap(vcx);

@@ -3,11 +3,6 @@
 //! hits, the paint-level rules. The target builds only with `--features test-support`
 //! (`SyntheticSource`, P6).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -38,7 +33,7 @@ fn open(
 
 /// Repaints the window once (no input).
 fn frame(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 
@@ -550,7 +545,7 @@ fn painted_runs_are_recorded_as_data_and_catalog(cx: &mut TestAppContext) {
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
     let frame = vcx.read(|cx| cx.global::<TextRegistry>().frame.clone());
@@ -582,7 +577,7 @@ fn a_run_wider_than_its_cell_is_recorded_clipped(cx: &mut TestAppContext) {
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
     let frame = vcx.read(|cx| cx.global::<TextRegistry>().frame.clone());
@@ -657,7 +652,7 @@ fn eleven_px_floor_no_cp_fill_and_snapped_hairlines(cx: &mut TestAppContext) {
     let near = |a: f32, b: f32| (a - b).abs() <= 1.0 / 255.0;
     for scale in [1.0f32, 1.5, 2.0] {
         vcx.simulate_scale_factor_change(scale);
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let texts = vcx.read(|cx| cx.global::<TextRegistry>().frame.clone());
         assert!(!texts.is_empty());

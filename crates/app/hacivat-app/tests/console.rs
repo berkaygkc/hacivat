@@ -4,11 +4,6 @@
 //! the Edit menu. Every console here is the real host's (FakeDriver connections through the
 //! real pipeline); every wait is on a condition.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::cell::RefCell;
@@ -1429,7 +1424,7 @@ fn a_moved_tab_takes_no_focus_from_a_prompt_or_later(cx: &mut TestAppContext) {
         hacivat_l10n::ids::hv::EXPLORER_EMPTY.id,
     );
     for _ in 0..3 {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
     assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));
@@ -1447,7 +1442,7 @@ fn a_moved_tab_takes_no_focus_from_a_prompt_or_later(cx: &mut TestAppContext) {
         .center();
     vcx.simulate_click(moved, Modifiers::none());
     for _ in 0..3 {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
     assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));

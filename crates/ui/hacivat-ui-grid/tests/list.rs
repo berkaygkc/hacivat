@@ -2,11 +2,6 @@
 //! reveals, appended rows are followed at the bottom. The target builds only with
 //! `--features test-support`.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -67,7 +62,7 @@ fn open(
 
 fn last_frame(built: &Built, vcx: &mut VisualTestContext) -> Vec<u64> {
     built.borrow_mut().clear();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     built.borrow().clone()
 }

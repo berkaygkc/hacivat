@@ -9,11 +9,6 @@
 //! catalog ([`FakeCatalog`], the plan's "fake `IntroHandle`"); the engine's own path runs on
 //! Task 15's fakes where it can (elevation, the real stubs).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::cell::{Cell, RefCell};
@@ -1147,7 +1142,7 @@ fn a_provided_action_disabled_while_focused_hands_the_focus_to_the_code_area(
     let action = focused(vcx).expect("Shift-Tab from Refresh is the provided action");
     assert_ne!(action, h.refresh);
     enabled.set(false);
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(
         focused_on(vcx, &h.code),

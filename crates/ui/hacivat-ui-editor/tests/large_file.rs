@@ -3,11 +3,6 @@
 //! the status segment, and the editor's accessible description in T1. Tests wait on conditions
 //! (`run_until_parked`); the one wall-clock check is a perf test (`HACIVAT_PERF=1`).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -198,7 +193,7 @@ fn open(cx: &mut TestAppContext, text: String) -> (Entity<EditorView>, &mut Visu
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

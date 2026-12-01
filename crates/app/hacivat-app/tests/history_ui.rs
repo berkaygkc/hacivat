@@ -3,11 +3,6 @@
 //! the Turkish-tolerant, debounced search, Insert at the caret as one undo group, Insert and
 //! run through the console's own Run, the redacted marker, and the empty and no-match states.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::Arc;
@@ -639,7 +634,7 @@ fn a_stale_answer_is_dropped(cx: &mut TestAppContext) {
 /// The declarations one fresh frame of the window makes.
 fn declared(vcx: &VisualTestContext) -> Vec<hacivat_ui::popover::A11yDecl> {
     hacivat_ui::popover::a11y_record();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     hacivat_ui::popover::a11y_take()
 }

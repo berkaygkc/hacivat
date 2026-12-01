@@ -2,11 +2,6 @@
 //! trail, the dev and test marks, the live capsule segments, the status-bar environment segment,
 //! sticky toasts with actions, the explanation popover and the inert title bar.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::borrow::Cow;
@@ -72,7 +67,7 @@ fn enable_registry(vcx: &mut VisualTestContext) {
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }
@@ -91,7 +86,7 @@ fn texts(vcx: &mut VisualTestContext) -> Vec<SharedString> {
 /// The icons one fresh frame draws, in drawing order.
 fn frame_icons(vcx: &mut VisualTestContext) -> Vec<DrawnIcon> {
     icon_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     icon_take()
 }
@@ -1144,7 +1139,7 @@ fn every_capsule_state_gives_way_and_never_pushes_the_bar(cx: &mut TestAppContex
             "{what}: no collapsed state glyph"
         );
         a11y_record();
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let decls = a11y_take();
         let first = texts_gone[0];
@@ -1379,7 +1374,7 @@ fn a_focused_toast_never_moves_while_toasts_come_and_go(cx: &mut TestAppContext)
     let back = input.clone();
     vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(visible(vcx), [focused_id]);
     assert_eq!(vcx.read(ToastQueue::waiting), 0);
@@ -1405,7 +1400,7 @@ fn an_expired_toast_under_the_focused_one_goes_when_the_focus_leaves(cx: &mut Te
     let back = input.clone();
     vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(visible(vcx), [focused_id]);
 }
@@ -1465,7 +1460,7 @@ fn the_stack_never_pushes_an_urgent_toast_off_screen(cx: &mut TestAppContext) {
         })
         .collect();
     for _ in 0..3 {
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
     let alert = bounds_of(vcx, format!("toast-{urgent}"));
@@ -1537,7 +1532,7 @@ fn an_urgent_toast_shows_at_once_while_a_toast_holds_the_focus(cx: &mut TestAppC
     let back = input.clone();
     vcx.update(|window, cx| back.focus_handle(cx).focus(window, cx));
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(visible(vcx), [alert, again, focused_id]);
     // Slots free: the displaced notice comes back.
@@ -1745,7 +1740,7 @@ fn the_capsule_probe_is_empty_in_a_frame_without_the_capsule(cx: &mut TestAppCon
     let probed = |vcx: &mut VisualTestContext| vcx.read(|cx| cx.global::<CapsuleProbe>().bounds);
     assert!(probed(vcx).is_some(), "the capsule was painted");
     show.set(false);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(probed(vcx), None, "no stale bounds from the earlier frame");
 }
@@ -1913,10 +1908,8 @@ fn next_frame(vcx: &mut VisualTestContext) {
 
 fn resize_and_settle(vcx: &mut VisualTestContext, width: f32) {
     vcx.simulate_resize(gpui::size(px(width), px(300.0)));
-    vcx.run_until_parked();
-    for _ in 0..8 {
-        next_frame(vcx);
-    }
+    // ## m4b-refresh-fix (review I-1): until it settles, asserted.
+    support::settle_frames(vcx, 8);
 }
 
 /// What a frame shows of the bar: the capsule's texts drawn, the capsule's and the palette
@@ -2258,7 +2251,7 @@ fn the_palette_field_collapses_to_its_icon_before_a_trust_word_goes(cx: &mut Tes
     );
     a11y_record();
     // A frame drawn to record what it declares (a read: the bar has settled and asks for none).
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let decls = a11y_take();
     assert!(

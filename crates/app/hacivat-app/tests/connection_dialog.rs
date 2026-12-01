@@ -5,11 +5,6 @@
 //! Core work (validation, the keyring probe, profile writes) runs on the core runtime, so tests
 //! that save wait for it with `wait_until`/`wait_task` (P22).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
-
 mod support;
 
 use std::sync::Arc;
@@ -1089,7 +1084,7 @@ fn the_form_words_a_refused_file_without_touching_the_file_system(cx: &mut TestA
         })
     });
     for _ in 0..3 {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         assert_eq!(
             issue_under(vcx, "file").as_deref(),
@@ -2437,7 +2432,7 @@ fn verdicts_belong_to_their_dialog(cx: &mut TestAppContext) {
     // Another window, another dialog: it starts with none, the first keeps its own.
     let second = open_new(cx, "en");
     assert_eq!(verdicts(second), 0);
-    in_window(first, |window, _| window.refresh());
+    in_window(first, |window, _| hacivat_ui::frame::force_frame(window));
     first.run_until_parked();
     assert_eq!(verdicts(first), 2);
     assert_eq!(labels(first, "issue-cert"), [untrusted_with_choose("en")]);
@@ -2829,7 +2824,7 @@ fn a_reported_issue_is_brought_into_view(cx: &mut TestAppContext) {
         vcx.run_until_parked();
     }
     focus_field(vcx, "file");
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let body = bounds_of(vcx, "form-dialog-body");
     assert!(
@@ -2983,7 +2978,7 @@ fn the_marked_choose_button_paints_its_accent(cx: &mut TestAppContext) {
     type_into(vcx, "name", "demo");
     // (fill, outline) painted over the Choose… button's own bounds.
     let accent = |vcx: &mut VisualTestContext| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let button = bounds_of(vcx, "button-conn-choose-file");
         in_window(vcx, |window, cx| {
@@ -3099,7 +3094,7 @@ fn a_failed_test_with_its_details_open_keeps_the_footer_in_the_window(cx: &mut T
     vcx.cx
         .update(|cx| view.update(cx, |v, cx| v.set_tech_open(true, cx)));
     vcx.run_until_parked();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let card = bounds_of(vcx, "form-dialog");
     let footer = bounds_of(vcx, "form-dialog-footer");
@@ -3136,7 +3131,7 @@ fn an_opened_section_is_brought_into_view(cx: &mut TestAppContext) {
     // The row itself: a user scrolls to it.
     scroll_into_view(vcx, "disclosure-conn-advanced");
     click_selector(vcx, "disclosure-conn-advanced");
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let body = bounds_of(vcx, "form-dialog-body");
     let row = bounds_of(vcx, "disclosure-conn-advanced");

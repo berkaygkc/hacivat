@@ -1078,10 +1078,6 @@ fn run_in(args: &Args, work: &BenchRoot) -> i32 {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
-)]
 mod tests {
     use super::*;
 
@@ -1178,7 +1174,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         let record = loop {
             vcx.executor().allow_parking();
-            vcx.update(|window, _| window.refresh());
+            vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             vcx.cx.update(|cx| watch.sample(cx));
             if let Some(r) = ws
