@@ -34,6 +34,8 @@ use hacivat_ui::text::TextFn;
 use hacivat_ui::toast::{Toast, ToastKind, ToastQueue};
 use hacivat_ui_core::gpui_surface::{App, Entity, Role, Window};
 
+// ## m4b-keytrace (F30)
+use crate::commands::key_trace::ktrace;
 use crate::console::{ConsoleId, Consoles};
 use crate::exec_ui::marks::message;
 use crate::exec_ui::orchestrator::console_name;
@@ -156,6 +158,8 @@ pub fn quit_guard(cx: &mut App) -> CloseDecision {
     let restart = crate::commands::take_restart_intent(cx);
     if prompt_open(cx) {
         // Any close while the prompt is open answers Cancel (NOTES surface 13).
+        // ## m4b-keytrace (F30)
+        ktrace!("quit guard: Defer: a close prompt is held open (it is answered Cancel)");
         answer_cancel(cx);
         return CloseDecision::Defer;
     }
@@ -163,15 +167,19 @@ pub fn quit_guard(cx: &mut App) -> CloseDecision {
         // ## m4b-t14-tabs (named exception, R-M4b-39): every dirty script tab asks in turn,
         // after the transactions.
         if let Some(decision) = crate::scripts::unsaved_prompt::quit_guard(restart, cx) {
+            ktrace!("quit guard: {decision:?}: a script tab has unsaved edits (its prompt)");
             return decision;
         }
+        ktrace!("quit guard: Proceed: no open transaction, no unsaved script tab");
         return CloseDecision::Proceed;
     };
     if workspace_window(cx).is_none() {
         // Nobody to ask: the app stays rather than lose the transaction silently.
         tracing::warn!("quit refused: a console holds a transaction and no window can ask");
+        ktrace!("quit guard: Defer: an open transaction and no window to ask in");
         return CloseDecision::Defer;
     }
+    ktrace!("quit guard: Defer: an open transaction (its prompt opens)");
     let closing = if restart {
         Closing::Restart
     } else {

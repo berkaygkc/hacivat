@@ -50,6 +50,8 @@ use hacivat_ui_core::gpui_surface::{Keystroke, WeakFocusHandle};
 use hacivat_ui_core::gpui_surface::Global;
 
 use crate::PendingChord;
+// ## m4b-keytrace (F30)
+use crate::commands::key_trace::{self, ktrace};
 use crate::l10n_global::{L10nGlobal, WINDOW_TITLE, switch_locale, tr, ui_language};
 use crate::shell::hooks::{focused_contexts, hooks, key_capture};
 // ## m3a-t01b-seams
@@ -402,9 +404,30 @@ impl Workspace {
         ws._subscriptions
             .push(cx.intercept_keystrokes(move |event, window, cx| {
                 if window.window_handle() != me {
+                    // ## m4b-keytrace (F30)
+                    ktrace!(
+                        "intercept: {} in another window (not the workspace's)",
+                        key_trace::key(&event.keystroke)
+                    );
                     return;
                 }
                 if let Some(ws) = weak.upgrade() {
+                    // ## m4b-keytrace (F30)
+                    if key_trace::on() && !event.keystroke.is_modifier_key() {
+                        let w = ws.read(cx);
+                        ktrace!(
+                            "intercept: {} focus={} focused ctx={:?} layers={:?}",
+                            key_trace::key(&event.keystroke),
+                            match window.focused(cx) {
+                                None => "none (lost)",
+                                Some(_) if w.focus.contains_focused(window, cx) =>
+                                    "in the workspace",
+                                Some(_) => "not drawn in the workspace (lost)",
+                            },
+                            w.context_stack(window, cx).0,
+                            w.layer_ids()
+                        );
+                    }
                     Self::route_lost_key(&ws, &event.keystroke, window, cx);
                 }
             }));
@@ -2617,12 +2640,14 @@ impl Workspace {
     ) -> bool {
         // ## m4b-tabdrag-1 (R-TD-7): Esc cancels a tab drag before anything else sees it.
         if event.keystroke.key == "escape" && ws.update(cx, |ws, cx| ws.cancel_tab_drag(cx)) {
+            ktrace!("capture: escape ended a tab drag");
             return true;
         }
         // ## m4b-demofix-7 fix round 1 (I1, R-DF-8): a key settles the top modal layer before
         // the keymap may take it (and stop it before the layer sees it).
         ws.read(cx).layers.settle_top();
         let Some(hook) = key_capture(cx) else {
+            ktrace!("capture: no key-capture hook installed: the keymap never sees the key");
             return false;
         };
         let stack = if lost {
@@ -2660,9 +2685,11 @@ impl Workspace {
             prefer_character_input: false,
         };
         if Self::capture_key(ws, &event, true, window, cx) {
+            ktrace!("intercept: lost focus: the keymap took the key; propagation stopped here");
             cx.stop_propagation();
             return;
         }
+        ktrace!("intercept: lost focus: the keymap left the key (Esc and Tab handlers next)");
         Self::on_escape(ws, &event, window, cx);
     }
 
@@ -3914,7 +3941,11 @@ impl Render for Workspace {
             if let Some(ws) = weak.upgrade()
                 && Self::capture_key(&ws, event, false, window, cx)
             {
+                // ## m4b-keytrace (F30)
+                ktrace!("capture: the workspace root's capture listener stopped propagation");
                 cx.stop_propagation();
+            } else {
+                ktrace!("capture: the keymap left the key to the focused element");
             }
         };
         let escape = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {

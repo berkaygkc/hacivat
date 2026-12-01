@@ -30,6 +30,20 @@ const WORKSPACE: &str = "Workspace";
 /// `Proceed`; on `Defer` the guard calls `cx.quit()` itself after its prompt.
 pub fn request_quit(cx: &mut App) -> CloseDecision {
     let decision = crate::shell::hooks::quit_decision(cx);
+    // ## m4b-keytrace (F30)
+    crate::commands::key_trace::ktrace!(
+        "request_quit: quit guard {} -> {decision:?}{}",
+        if crate::shell::hooks::hooks(cx).quit_guard.is_some() {
+            "asked"
+        } else {
+            "absent"
+        },
+        if decision == CloseDecision::Proceed {
+            ": cx.quit() now (macOS terminates on its next main-queue turn)"
+        } else {
+            ": the guard quits later itself (its prompt), or never"
+        }
+    );
     if decision == CloseDecision::Proceed {
         #[cfg(feature = "test-support")]
         {
