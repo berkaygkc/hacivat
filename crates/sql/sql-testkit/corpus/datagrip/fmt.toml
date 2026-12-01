@@ -1,0 +1,210 @@
+# ## m5-t10-corpus
+# The FMT family (formatting) of `docs/research/datagrip/13-behavioral-test-corpus.md` §3.13, as
+# Hacivat goldens (M5 Task 10). Fields: `sql-testkit/src/golden/ide.rs`. Clean room: see
+# `compl.toml`; the expectations come from `alg/13` SQL-FMT-01..03 and R-M5-19.
+#
+# FX-FMT-01 is `corpus/fixtures/FX-FMT-01.sql`, verbatim from §3.3. Every format row also checks
+# token equivalence (SQL-FMT-02 steps 2-3, re-specified in `ide.rs`, so the corpus does not
+# trust the formatter's own verification).
+#
+# Hacivat ships three presets, not DataGrip's named schemes (R-M5-19): FMT-01 runs Default,
+# FMT-02 Compact, FMT-03 Aligned; FMT-04..07 run Default with one option changed each (comma,
+# logical operator, indent, keyword case), so the seven reformat rows cover the presets and
+# the layout options. The full layout of those rows is not fixed by alg/13 (SQ-7 leaves the
+# defaults open; R-M5-19 fixes the options, not every break), so their output is a text-dump
+# golden (`output_golden`, under `corpus/datagrip/fmt/`) that Task 30 writes with
+# `HACIVAT_BLESS=1` when it flips the row and its review checks against alg/13 and R-M5-19;
+# what the spec does fix is checked now (every statement formatted, idempotent, width).
+# FMT-08 and FMT-10 run the keyword-case normaliser (SQL-FMT-03, `editor.keyword_case`), whose
+# output the spec fixes byte for byte.
+
+[[case]]
+id = "FMT-01"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-FMT-01"
+settings = { "format.preset" = "default" }
+expect.output_golden = "fmt/FMT-01.sql"
+expect.skipped = []
+expect.idempotent = true
+expect.max_width = 100
+sources = ["alg/13 SQL-FMT-01 test cases (FX-FMT-01 → golden output per preset)", "R-M5-19 (Default: keywords UPPER, 4-space indent, width 100, trailing commas, AND/OR leading, one blank line between statements, VALUES matrix on)", "alg/13 SQL-FMT-02 step 6 and test cases (FX-FMT-01 twice → identical)"]
+
+[[case]]
+id = "FMT-02"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-FMT-01"
+settings = { "format.preset" = "compact" }
+expect.output_golden = "fmt/FMT-02.sql"
+expect.skipped = []
+expect.idempotent = true
+sources = ["R-M5-19 (Compact: DBeaver-like flat keywords)", "alg/13 SQL-FMT-01 test cases (Compact-preset scenarios: `select * from mytable;` → keyword lines, tab indent)", "alg/13 SQL-FMT-02 step 6"]
+note = "DataGrip's \"Modern\" scheme has no Hacivat counterpart; the row runs Hacivat's Compact preset."
+
+[[case]]
+id = "FMT-03"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-FMT-01"
+settings = { "format.preset" = "aligned" }
+expect.output_golden = "fmt/FMT-03.sql"
+expect.skipped = []
+expect.idempotent = true
+sources = ["R-M5-19 (Aligned: aliases and column definitions aligned)", "alg/13 SQL-FMT-01 step 5 (alignment pre-pass, max_align_width 40, display width)", "alg/13 SQL-FMT-02 step 6"]
+note = "DataGrip's \"Joe Celko\" scheme has no Hacivat counterpart; the row runs Hacivat's Aligned preset."
+
+[[case]]
+id = "FMT-04"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-FMT-01"
+settings = { "format.preset" = "default", "format.comma" = "leading" }
+expect.output_golden = "fmt/FMT-04.sql"
+expect.skipped = []
+expect.idempotent = true
+sources = ["alg/13 SQL-FMT-01 inputs (FormatOptions.comma: Trailing | Leading)", "alg/13 SQL-FMT-02 step 6"]
+note = "DataGrip's \"Allman\" scheme has no Hacivat counterpart; the row runs Default with leading commas."
+
+[[case]]
+id = "FMT-05"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-FMT-01"
+settings = { "format.preset" = "default", "format.logical_operator" = "after" }
+expect.output_golden = "fmt/FMT-05.sql"
+expect.skipped = []
+expect.idempotent = true
+sources = ["alg/13 SQL-FMT-01 inputs (FormatOptions.logical_operator: Before | After) and step 3 (boolean chains break before/after AND/OR per option)", "alg/13 SQL-FMT-02 step 6"]
+note = "DataGrip's \"Whitesmiths\" scheme has no Hacivat counterpart; the row runs Default with AND/OR at line ends."
+
+[[case]]
+id = "FMT-06"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-FMT-01"
+settings = { "format.preset" = "default", "format.indent" = 2 }
+expect.output_golden = "fmt/FMT-06.sql"
+expect.skipped = []
+expect.idempotent = true
+sources = ["alg/13 SQL-FMT-01 inputs (FormatOptions.indent: Spaces(2) | Spaces(4) | Tab)", "alg/13 SQL-FMT-02 step 6"]
+note = "DataGrip's \"Egypt\" scheme has no Hacivat counterpart; the row runs Default with a 2-space indent."
+
+[[case]]
+id = "FMT-07"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-FMT-01"
+settings = { "format.preset" = "default", "format.keyword_case" = "lower" }
+expect.output_golden = "fmt/FMT-07.sql"
+expect.skipped = []
+expect.idempotent = true
+sources = ["alg/13 SQL-FMT-01 inputs (FormatOptions.keyword_case: Upper | Lower | Preserve) and step 4 (ASCII-only re-casing of keyword tokens)", "alg/13 SQL-FMT-02 step 6"]
+note = "DataGrip's \"Old idea\" scheme has no Hacivat counterpart; the row runs Default with lower-case keywords."
+
+[[case]]
+id = "FMT-08"
+kind = "keyword_case"
+status = "pending"
+flip = "T29"
+fixture = "FX-FMT-01"
+settings = { "format.keyword_case" = "upper" }
+expect.skipped = []
+expect.output = '''
+-- FX-FMT-01  formatter input (PostgreSQL)
+SELECT c.id,c.full_name AS name,count(o.id) cnt FROM customers c left join orders o ON o.customer_id=c.id AND o.status IN ('paid','shipped') WHERE c.is_active AND (c.city='Ankara' OR c.city is NULL) GROUP by c.id,c.full_name HAVING count(o.id)>0 ORDER by cnt DESC,name LIMIT 10;
+insert INTO order_items(order_id,line_no,sku,qty,unit_price) values (1,3,'SKU-1',1,12.5),(1,4,'SKU-3',10,0),(3,2,'SKU-2',1,249.9);
+CREATE TABLE t_fmt(id int PRIMARY key,name varchar(100) NOT NULL DEFAULT 'x',created timestamptz DEFAULT now(),CONSTRAINT t_fmt_name_uk UNIQUE(name));
+update products set price=price*1.1,title=title||' (yeni)' WHERE sku IN (SELECT sku FROM order_items GROUP by sku HAVING sum(qty)>3);
+SELECT CASE WHEN price>100 THEN 'high' WHEN price>10 THEN 'mid' ELSE 'low' END AS band,count(*) FROM products GROUP by 1;
+'''
+sources = ["alg/13 SQL-FMT-03 steps 1-3 (only words whose keyword category is Reserved in the dialect table, ASCII re-casing, nothing else)", "crates/sql/sql-dialect/data/keywords/pg.toml (kwlist.h categories: left, join, is are type_func_name; by, insert, update, set, key are unreserved; values, int, varchar are col_name)"]
+note = "\"Keywords to upper\" without a reformat is Hacivat's keyword-case command (SQL-FMT-03, editor.keyword_case); identifiers, literals and the layout are untouched, which answers the corpus question. Reading: \"category Reserved\" is KwCategory::Reserved only (TypeFuncName and ColName words are left as typed); Task 29 confirms it."
+
+[[case]]
+id = "FMT-09"
+kind = "format"
+status = "pending"
+flip = "T30"
+input = "select ıd from customers"
+settings = { "format.preset" = "default" }
+expect.output = "SELECT ıd FROM customers"
+expect.skipped = []
+sources = ["plan Task 10 fixed value (FMT-09 → `SELECT ıd FROM customers`)", "alg/13 SQL-FMT-01 test cases (identifier untouched, FMT-09) and i18n notes (identifier case never changed in v1)", "plan Task 30 test `turkish_identifier_untouched`"]
+
+[[case]]
+id = "FMT-10"
+kind = "keyword_case"
+status = "pending"
+flip = "T29"
+input = "select id from customers"
+settings = { "format.keyword_case" = "upper" }
+expect.output = "SELECT id FROM customers"
+expect.skipped = []
+sources = ["alg/13 SQL-FMT-03 test cases (FMT-10 scenario: Turkish locale → ASCII SELECT) and i18n notes (process locale irrelevant)", "plan Task 29 test `token_case_is_ascii_under_tr_tr`"]
+note = "The locale half runs in CI's turkey-test job (the whole suite under tr_TR.UTF-8, Global Constraints)."
+
+[[case]]
+id = "FMT-11"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-FMT-01"
+settings = { "format.preset" = "default" }
+expect.output_golden = "fmt/FMT-01.sql"
+expect.skipped = []
+expect.idempotent = true
+sources = ["plan Task 10 fixed value (FMT-11 idempotent)", "alg/13 SQL-FMT-02 step 6 and test cases (FX-FMT-01 twice → identical)"]
+note = "The same input and preset as FMT-01, so the same golden."
+
+[[case]]
+id = "FMT-12"
+kind = "format"
+status = "pending"
+flip = "T30"
+input = "select 1 +;\n\nselect id from customers;\n"
+settings = { "format.preset" = "default" }
+expect.output = "select 1 +;\n\nSELECT id FROM customers;\n"
+expect.skipped = [0]
+sources = ["plan Task 10 fixed value (FMT-12 → only the good statement changes)", "alg/13 SQL-FMT-01 step 1 (statements with ERROR nodes verbatim) and test cases (FMT-12)", "alg/13 SQL-FMT-01 test cases (a short SELECT stays on one line at width 100)"]
+
+[[case]]
+id = "FMT-13"
+kind = "format"
+status = "pending"
+flip = "T30"
+generate = { insert_values_rows = 1200 }
+settings = { "format.preset" = "default" }
+expect.skipped = []
+expect.no_padding = true
+sources = ["plan Task 10 fixed value (FMT-13 → matrix alignment off, 1,200 rows)", "alg/13 SQL-FMT-01 step 5 (VALUES matrix disabled above 1,000 rows) and edge cases (10k-row INSERT: alignment off, linear time)", "R-M5-19 (VALUES matrix on up to 1,000 rows)"]
+note = "Row numbers 1..1200 differ in width, so an aligned matrix would pad them; no line may pad."
+
+[[case]]
+id = "FMT-14"
+kind = "format"
+status = "pending"
+flip = "T30"
+fixture = "FX-SPLIT-PG-02"
+settings = { "format.preset" = "default" }
+expect.output_golden = "fmt/FMT-14.sql"
+expect.unchanged = ["$body$\nDECLARE s text := $$x;y$$;\nBEGIN\n  RETURN s || ';';\nEND\n$body$"]
+expect.skipped = []
+expect.idempotent = true
+sources = ["alg/13 SQL-FMT-01 step 4 (dollar bodies emitted verbatim) and per-dialect matrix (embedded formatting later)", "R-M5-10 (CreateFunctionStmt: the header is parsed, the body is a string)"]
+
+[[case]]
+id = "FMT-15"
+kind = "format"
+status = "skipped"
+skip = "dialect:mssql"
+dialect = "mssql"
+sources = ["plan Task 10 (FMT-15 skipped dialect:mssql)", "alg/13 SQL-FMT-01 per-dialect matrix (SQL Server builders v1.x)"]
+note = "Input FX-SPLIT-MS-02 (not in corpus/fixtures: no SQL Server fixture is used in M5)."

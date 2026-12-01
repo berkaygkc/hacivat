@@ -24,6 +24,9 @@
 //!   `label_starts` (the preselected candidate's label);
 //! - `sources`: where the expectation comes from.
 
+// ## m5-t10-corpus
+/// The M5 IDE goldens: COMPL, JOIN, ALIAS, QUAL, INSP and FMT (Task 10).
+pub mod ide;
 pub mod markers;
 mod runner;
 

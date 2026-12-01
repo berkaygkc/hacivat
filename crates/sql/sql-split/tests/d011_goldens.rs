@@ -166,9 +166,12 @@ fn a_cst_case_runs_its_fallback_and_keeps_the_m5_answer() {
 
 #[test]
 fn the_divergence_register_names_real_cases() {
+    // ## m5-t10-corpus: the register also holds the M5 IDE families' divergences (Task 10).
     let ids: Vec<String> = FAMILIES
         .iter()
-        .flat_map(|(file, _, _)| golden::ids(file))
+        .map(|(file, _, _)| *file)
+        .chain(golden::ide::FAMILIES)
+        .flat_map(golden::ids)
         .collect();
     let register = golden::divergences();
     for d in &register {

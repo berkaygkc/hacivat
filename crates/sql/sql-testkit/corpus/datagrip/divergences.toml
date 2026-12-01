@@ -13,3 +13,91 @@ id = "SEL-07"
 what = "A selection run as one statement that ends inside a string literal sends nothing and answers Ambiguous."
 reason = "The catalogue sends such a selection as written and lets the server report the error. In M3a an uncertain boundary never reaches the server; running a verbatim selection arrives with M3b."
 sources = ["R-M3-24", "alg/10 SQL-SPLIT-04 edge cases (selection spanning half a string literal)"]
+
+# ## m5-t10-corpus
+# The M5 IDE families (COMPL, JOIN, ALIAS, QUAL; Task 10): the rows R-M5-9 defers. A divergent
+# row does not run (`sql-testkit/src/golden/ide.rs`); each one here is a row the PO can promote.
+
+[[divergence]]
+id = "COMPL-07"
+what = "No type-matching (\"smart\") completion: after `city = ` the list ranks by the ordinary scores, with no expected-type filter or bonus."
+reason = "Type matching needs expected types (SQL-SEM-03, light typing), which are v1.x; SQL-COMPL-05's type-compatibility score has no input in v1."
+sources = ["R-M5-9", "alg/12 SQL-COMPL-05 step 3 (type compatibility from SQL-SEM-03)", "plan M5 §4 deferrals (light typing (SEM-03) and type-matching completion: v1.x)"]
+
+[[divergence]]
+id = "COMPL-10"
+what = "No parameter-info popup inside `INSERT INTO products VALUES (`."
+reason = "Parameter info is signature help (UI-EDIT-17, SQL-COMPL-06), v1.x; the function catalog data is built but not shown."
+sources = ["R-M5-9", "R-M5-1 (no COMPL-06 signature help)", "alg/25 UI-EDIT-17", "alg/12 SQL-COMPL-06 (v1.x)"]
+
+[[divergence]]
+id = "COMPL-17"
+what = "No parameter info for `coalesce(`."
+reason = "Signature help (UI-EDIT-17, SQL-COMPL-06) is v1.x."
+sources = ["R-M5-9", "R-M5-1 (no COMPL-06 signature help)", "alg/25 UI-EDIT-17", "alg/12 SQL-COMPL-06 test cases (coalesce, v1.x)"]
+
+[[divergence]]
+id = "COMPL-22"
+what = "`SEL` completes the keyword SELECT only: no live template."
+reason = "Live templates are not in Hacivat's spec."
+sources = ["R-M5-9", "alg/12 SQL-COMPL-01 test case 14 (`SEL|` → SELECT)"]
+
+[[divergence]]
+id = "COMPL-48"
+what = "No JSON key completion inside `attrs->>'…'`."
+reason = "Not in the spec: inside a string literal only enum labels and paths complete."
+sources = ["R-M5-9", "alg/12 SQL-COMPL-01 step 1 (strings: EnumLiteral or FileOrPath only)"]
+
+[[divergence]]
+id = "JOIN-10"
+what = "No virtual-FK rule debugger."
+reason = "Rule-based virtual FKs (tier 3) ship as data in the profile's `[completion]` section, with no editor UI or debugger in v1."
+sources = ["R-M5-9", "R-M5-11", "plan M5 §4 deferrals (virtual-FK rule editor: v1.x)"]
+
+[[divergence]]
+id = "JOIN-11"
+what = "No \"Store table relation\" intention on an ON condition."
+reason = "The intentions menu is v1.x; stored virtual FKs (tier 2) come from M4's overlay (M4-6)."
+sources = ["R-M5-9", "R-M5-11", "R-M5-12 (the intentions menu stays v1.x)", "plan M5 §4 deferrals"]
+
+[[divergence]]
+id = "JOIN-12"
+what = "No postfix `.join` template on `orders.join`."
+reason = "Postfix templates are v1.x."
+sources = ["R-M5-9", "alg/12 SQL-COMPL-02 step 4 (postfix `.join`, v1.x)", "plan M5 §4 deferrals (postfix templates)"]
+
+[[divergence]]
+id = "JOIN-13"
+what = "No postfix `.join` template on `order_items.join`."
+reason = "Postfix templates are v1.x (they would apply only with exactly one tier-1 suggestion)."
+sources = ["R-M5-9", "alg/12 SQL-COMPL-02 step 4 (postfix `.join`, v1.x)", "plan M5 §4 deferrals (postfix templates)"]
+
+[[divergence]]
+id = "JOIN-15"
+what = "No JOIN cardinality inlay hint."
+reason = "Inlay hints, JOIN cardinality included, are v1.x."
+sources = ["R-M5-9", "alg/12 SQL-COMPL-02 step 5 (cardinality inlay, v1.x)", "alg/25 UI-EDIT-20", "plan M5 §4 deferrals (inlay hints)"]
+
+[[divergence]]
+id = "JOIN-16"
+what = "No JOIN cardinality inlay hint on a LEFT JOIN."
+reason = "Inlay hints, JOIN cardinality included, are v1.x."
+sources = ["R-M5-9", "alg/12 SQL-COMPL-02 step 5 (cardinality inlay, v1.x)", "alg/25 UI-EDIT-20"]
+
+[[divergence]]
+id = "JOIN-17"
+what = "No JOIN cardinality inlay hint over a nullable (virtual) FK."
+reason = "Inlay hints, JOIN cardinality included, are v1.x."
+sources = ["R-M5-9", "alg/12 SQL-COMPL-02 step 5 (cardinality inlay, v1.x)", "alg/25 UI-EDIT-20"]
+
+[[divergence]]
+id = "ALIAS-08"
+what = "No postfix `.afrom` template (column aliases from initials)."
+reason = "Postfix templates are v1.x."
+sources = ["R-M5-9", "plan M5 §4 deferrals (postfix templates `.join`, `.afrom`: v1.x)"]
+
+[[divergence]]
+id = "QUAL-06"
+what = "Not run: a column dragged from the Database Explorer into the editor."
+reason = "R-M5-9 runs QUAL-06 only if M4's explorer offers a drag source. It offers none at m5 110aa56d: `crates/app/hacivat-app/src/explorer/` has no drag source (the only drag in the app is the tab drag, m4b-tabdrag-1)."
+sources = ["R-M5-9", "crates/app/hacivat-app/src/explorer/ (no on_drag)", "crates/app/hacivat-app/src/shell/tab_drag.rs (tab drag only)"]
