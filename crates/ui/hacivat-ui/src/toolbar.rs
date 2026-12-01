@@ -112,6 +112,9 @@ pub struct ToolbarItem {
     /// Why the item's command cannot run: its ⋯ row is greyed while the command is disabled
     /// and shows this as its hint (ruling R-EX-5).
     pub reason: Option<TextFn>,
+    // ## xtb-t5-shots
+    /// A decoration (a separator): it leaves the row like any item, but is never a ⋯ row.
+    pub decor: bool,
 }
 
 // ## m3a-f2-visual (named exception): the toolbar's wrapping stage.
@@ -148,6 +151,7 @@ impl ToolbarItem {
             narrow_sized: None,
             checked: None,
             reason: None,
+            decor: false,
         }
     }
 
@@ -155,6 +159,13 @@ impl ToolbarItem {
     /// The hint of the item's ⋯ row while its command is disabled.
     pub fn reason(mut self, reason: Option<TextFn>) -> Self {
         self.reason = reason;
+        self
+    }
+
+    // ## xtb-t5-shots
+    /// A decoration (a separator): never a ⋯ row.
+    pub fn decor(mut self) -> Self {
+        self.decor = true;
         self
     }
 
@@ -1326,6 +1337,8 @@ impl Element for Row {
         let entries: Vec<MenuEntry> = staged
             .menu
             .iter()
+            // ## xtb-t5-shots: a decoration (a separator) is never a row.
+            .filter(|&&i| !all[i].decor)
             .map(|&i| MenuEntry {
                 label: all[i].overflow_label.clone(),
                 action: all[i].action.clone(),

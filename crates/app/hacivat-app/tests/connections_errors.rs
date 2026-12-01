@@ -677,8 +677,18 @@ fn selected_choice(vcx: &mut VisualTestContext) -> Option<usize> {
 
 /// The prompt's primary: the last button drawn (the prompt is the top layer).
 fn primary(vcx: &mut VisualTestContext) -> A11yDecl {
+    // ## xtb-t2-toolbar (named exception): the explorer toolbar declares its buttons while it
+    // lays them out (the Overflow Rule measures them), after the prompt's: they are not the
+    // prompt's buttons.
+    let toolbar: Vec<String> = vcx.cx.read(|cx| {
+        hacivat_app::connections::explorer::TOOL_BUTTONS
+            .iter()
+            .map(|b| hacivat_app::commands::reasons::command_title(b.command, cx).to_string())
+            .collect()
+    });
     decls(vcx)
         .into_iter()
+        .filter(|d| !toolbar.contains(&d.name.to_string()))
         .rfind(|d| d.role == Some(Role::Button))
         .expect("a button")
 }

@@ -461,7 +461,7 @@ pub fn open_new_menu(anchor: Option<Point<Pixels>>, window: &mut Window, cx: &mu
 }
 
 /// Where the toolbar's `+▾` button was last drawn.
-fn new_button_bounds(cx: &App) -> Option<Bounds<Pixels>> {
+pub fn new_button_bounds(cx: &App) -> Option<Bounds<Pixels>> {
     explorer(cx)?.read(cx).new_bounds.get()
 }
 
@@ -1605,11 +1605,15 @@ impl ExplorerView {
                         .bg(t.colors.seam.to_hsla())
                         .into_any_element()
                 });
-                bar = bar.item(ToolbarItem::new(
-                    SEPARATOR_PRIORITY,
-                    sep,
-                    Rc::new(|_: &App| SharedString::default()),
-                ));
+                // ## xtb-t5-shots: never a ⋯ row (an empty row there, before).
+                bar = bar.item(
+                    ToolbarItem::new(
+                        SEPARATOR_PRIORITY,
+                        sep,
+                        Rc::new(|_: &App| SharedString::default()),
+                    )
+                    .decor(),
+                );
             }
             let element: ItemFn = if b.command == "connection.new_menu" {
                 let bounds = self.new_bounds.clone();

@@ -889,6 +889,8 @@ fn selection_change_never_refits_the_toolbar(cx: &mut TestAppContext) {
     assert_eq!(staged(vcx), before);
 }
 
+// Reads the painted scene: `scene-check` only.
+#[cfg(feature = "scene-check")]
 #[gpui::test]
 fn light_theme_header_and_filter_sit_on_the_side_token(cx: &mut TestAppContext) {
     use hacivat_settings::ThemePref;

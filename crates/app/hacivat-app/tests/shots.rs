@@ -1915,7 +1915,10 @@ fn render(shot: Shot, dir: &Path) -> Vec<String> {
     let stepped =
         m3a_state.is_some() || m3b_state.is_some_and(|s| !s.is_fixture()) || m3c_state.is_some();
     // ## m4b-t14-tabs (named line): a connected script tab connects as an M3a state does.
-    let stepped = stepped || matches!(shot.surface, Surface::M4b(s) if s.connects());
+    // ## xtb-t5-shots (named line): and the explorer toolbar's connected development states.
+    let stepped = stepped
+        || matches!(shot.surface, Surface::M4b(s) if s.connects())
+        || matches!(shot.surface, Surface::M4b(m4b::M4b::Xtb(x)) if x.connects());
     let mut connections = shot.surface.needs_connections().then(|| {
         if stepped {
             m3a::connections(&paths)
