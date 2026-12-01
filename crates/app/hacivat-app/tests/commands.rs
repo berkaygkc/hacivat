@@ -522,6 +522,10 @@ fn reload_translations_shows_info_toast(cx: &mut TestAppContext) {
     assert_eq!(toast_texts(vcx), ["Translations reloaded"]);
 }
 
+// ## m4b-ci-fix-2: the prefix is a key no default binding of any platform starts with. It was
+// Ctrl+J, which Linux and Windows bind alone to `console.toggle_results_focus` since demofix-14
+// (macOS: ⌘J); a complete match in the same context wins over a longer chord, so the press ran
+// that command there and nothing was pending.
 #[gpui::test]
 fn pending_chord_shows_in_status_bar(cx: &mut TestAppContext) {
     let vcx = shell_with_keymap(
@@ -529,14 +533,27 @@ fn pending_chord_shows_in_status_bar(cx: &mut TestAppContext) {
         current_platform(),
         "us",
         Some(
-            "[[binding]]\nchord=\"ctrl-j ctrl-s\"\ncommand=\"workspace.toggle_theme\"\ncontext=\"Workspace\"",
+            "[[binding]]\nchord=\"ctrl-o ctrl-s\"\ncommand=\"workspace.toggle_theme\"\ncontext=\"Workspace\"",
         ),
     );
-    vcx.simulate_keystrokes("ctrl-j");
+    let prefix = hacivat_ui_core::keymap::parse_chord("ctrl-o").expect("a chord")[0];
+    let starting: Vec<String> = active_keymap(vcx)
+        .keymap
+        .bindings()
+        .iter()
+        .filter(|b| b.chord[0] == prefix)
+        .map(|b| b.command.clone())
+        .collect();
+    assert_eq!(
+        starting,
+        ["workspace.toggle_theme"],
+        "only the test's chord starts with Ctrl+O"
+    );
+    vcx.simulate_keystrokes("ctrl-o");
     let want = if cfg!(target_os = "macos") {
-        "⌃J"
+        "⌃O"
     } else {
-        "Ctrl+J"
+        "Ctrl+O"
     };
     assert_eq!(
         vcx.read(|cx| cx.global::<PendingChord>().0.clone())

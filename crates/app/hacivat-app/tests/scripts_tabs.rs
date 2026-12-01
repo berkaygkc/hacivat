@@ -2810,8 +2810,31 @@ fn strip(vcx: &VisualTestContext) -> Vec<TabId> {
     tree.panes[&tree.focused].tabs.clone()
 }
 
-/// The Workspace chords answer from wherever the keyboard is after `step`: ⌘K opens the
-/// palette (Esc closes it) and ⌘Q asks about the dirty script `file` (Cancel keeps the app).
+// ## m4b-ci-fix-2: the chords come from the active keymap (⌘ on macOS, Ctrl on Linux and
+// Windows), so these tests run on every platform.
+/// Presses the active keymap's Workspace chord of `command`.
+#[track_caller]
+fn press_command(vcx: &mut VisualTestContext, command: &str) {
+    let chord = chord_of(vcx, command).unwrap_or_else(|| panic!("{command} has a chord here"));
+    vcx.simulate_keystrokes(&chord);
+    vcx.run_until_parked();
+}
+
+/// Asks to quit the way this platform's keyboard does: the keymap's quit chord (⌘Q on macOS,
+/// Ctrl+Q on Linux). Windows binds none (Alt+F4 is the system's and goes through the window's
+/// close), so there File > Exit runs `app.quit`, which a modal layer lets through too (P47).
+#[track_caller]
+fn press_quit(vcx: &mut VisualTestContext) {
+    match chord_of(vcx, "app.quit") {
+        Some(chord) => vcx.simulate_keystrokes(&chord),
+        None => assert!(run(vcx, "app.quit"), "app.quit ran"),
+    }
+    vcx.run_until_parked();
+}
+
+/// The Workspace chords answer from wherever the keyboard is after `step`: the palette chord
+/// (⌘K / Ctrl+K) opens the palette (Esc closes it) and Quit asks about the dirty script `file`
+/// (Cancel keeps the app).
 fn workspace_chords_answer(vcx: &mut VisualTestContext, file: &str, step: &str) {
     let before = focus_report(vcx);
     assert!(
@@ -2819,22 +2842,21 @@ fn workspace_chords_answer(vcx: &mut VisualTestContext, file: &str, step: &str) 
         "{step}: no layer open, {:?}",
         layer_ids(vcx)
     );
-    vcx.simulate_keystrokes("cmd-k");
-    vcx.run_until_parked();
+    press_command(vcx, "workspace.command_palette");
     assert!(
         layer_ids(vcx).contains(&"palette"),
-        "{step}: ⌘K opens the palette ({before})"
+        "{step}: {} opens the palette ({before})",
+        chord_label(vcx, "workspace.command_palette")
     );
     press_key(vcx, "escape");
     assert!(layer_ids(vcx).is_empty(), "{step}: Esc closes the palette");
     let quits = vcx.cx.read(hacivat_app::commands::quit_requests);
     let before = focus_report(vcx);
-    vcx.simulate_keystrokes("cmd-q");
-    vcx.run_until_parked();
+    press_quit(vcx);
     let title = format!("Save changes to {file}?");
     assert!(
         has_dialog(vcx, &title),
-        "{step}: ⌘Q asks about the unsaved script ({before}); layers {:?}",
+        "{step}: Quit asks about the unsaved script ({before}); layers {:?}",
         layer_ids(vcx)
     );
     press_key(vcx, "escape");
@@ -2948,9 +2970,8 @@ fn closing_the_focused_tab_keeps_the_keyboard_in_the_workspace(cx: &mut TestAppC
     r.type_text(a, " -- mine");
     let b = r.open("b.sql", Some(prod), Some("orders"));
     r.focus(b);
-    r.vcx.simulate_keystrokes("cmd-w");
-    r.vcx.run_until_parked();
-    assert!(!strip(r.vcx).contains(&b), "Cmd+W closed b.sql");
+    press_command(r.vcx, "workspace.close_tab");
+    assert!(!strip(r.vcx).contains(&b), "Close Tab closed b.sql");
     assert!(keyboard_drawn(r.vcx), "{}", focus_report(r.vcx));
     let editor = r.editor(a);
     let on_a = in_window(r.vcx, |window, cx| {
@@ -2972,8 +2993,7 @@ fn a_new_tab_over_the_focused_editor_keeps_the_chords(cx: &mut TestAppContext) {
     let (mut r, prod, _) = prod_staging(cx, &[("a.sql", "SELECT 1")]);
     let a = r.open("a.sql", Some(prod), Some("orders"));
     r.type_text(a, " -- mine");
-    r.vcx.simulate_keystrokes("cmd-t");
-    r.vcx.run_until_parked();
+    press_command(r.vcx, "workspace.new_console_tab");
     assert_ne!(r.active(), a, "a console opened");
     assert!(keyboard_drawn(r.vcx), "{}", focus_report(r.vcx));
     workspace_chords_answer(r.vcx, "a.sql", "after Cmd+T");
@@ -2988,18 +3008,15 @@ fn cmd_q_from_a_lost_focus_asks_then_quits(cx: &mut TestAppContext) {
     r.type_text(a, " -- mine");
     let b = r.open("b.sql", Some(prod), Some("orders"));
     r.focus(b);
-    r.vcx.simulate_keystrokes("cmd-w");
-    r.vcx.run_until_parked();
+    press_command(r.vcx, "workspace.close_tab");
     let quits = r.vcx.cx.read(hacivat_app::commands::quit_requests);
-    r.vcx.simulate_keystrokes("cmd-q");
-    r.vcx.run_until_parked();
+    press_quit(r.vcx);
     assert!(has_dialog(r.vcx, "Save changes to a.sql?"));
     press_key(r.vcx, "escape");
     assert!(layer_ids(r.vcx).is_empty());
     assert_eq!(r.vcx.cx.read(hacivat_app::commands::quit_requests), quits);
     assert!(r.dirty(a), "Cancel keeps the edits");
-    r.vcx.simulate_keystrokes("cmd-q");
-    r.vcx.run_until_parked();
+    press_quit(r.vcx);
     assert!(has_dialog(r.vcx, "Save changes to a.sql?"));
     click(r.vcx, "button-dialog-button-0");
     wait_until(r.vcx, "the quit", |vcx| {
@@ -3016,11 +3033,10 @@ fn cmd_q_asks(vcx: &mut VisualTestContext, step: &str) {
         layer_ids(vcx)
     );
     let quits = vcx.cx.read(hacivat_app::commands::quit_requests);
-    vcx.simulate_keystrokes("cmd-q");
-    vcx.run_until_parked();
+    press_quit(vcx);
     assert!(
         has_dialog(vcx, "Save changes to a.sql?"),
-        "{step}: ⌘Q asks ({}); layers {:?}",
+        "{step}: Quit asks ({}); layers {:?}",
         focus_report(vcx),
         layer_ids(vcx)
     );
@@ -3087,13 +3103,12 @@ fn the_save_prompt_answered_any_way_leaves_quit_asking(cx: &mut TestAppContext) 
         );
         // ⌘Q while the prompt is open answers it Cancel (P47); the next ⌘Q asks.
         middle_close(r.vcx, a);
-        r.vcx.simulate_keystrokes("cmd-q");
-        r.vcx.run_until_parked();
+        press_quit(r.vcx);
         assert!(
             layer_ids(r.vcx).is_empty(),
-            "{label}: ⌘Q cancelled the prompt"
+            "{label}: Quit cancelled the prompt"
         );
-        cmd_q_asks(r.vcx, &format!("{label}: ⌘Q under the prompt"));
+        cmd_q_asks(r.vcx, &format!("{label}: Quit under the prompt"));
         // A middle click while a left press on another tab is held (inside the dead zone).
         let other = r
             .vcx
