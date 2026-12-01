@@ -1051,6 +1051,8 @@ pub(crate) fn prepaint_frame(
         // ## m3c-narrow
         bounds,
     });
+    // ## m5-t07-completion (named line): the popup's first frame places it (its side, once).
+    crate::completion::state::after_layout(v, window, cx);
     // ## m3c-narrow: the banner's form follows the width this frame gave the editor; a frame
     // whose width crossed the narrow line draws once more with the other form.
     // ## m3c-narrow (fix round 1, M5): only while a banner shows.

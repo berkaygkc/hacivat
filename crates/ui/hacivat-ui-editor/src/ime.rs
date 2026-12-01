@@ -688,6 +688,11 @@ impl EntityInputHandler for EditorView {
                 v.composition_changed(false, cx);
             }
         });
+        // ## m5-t07-completion (named line): plain typing's post-insert hook (UI-EDIT-12
+        // step 6, UI-EDIT-16 step 2); a composition's commit never activates completion.
+        if !was && !self.ime.is_composing() {
+            crate::completion::state::after_typed(self, text, cx);
+        }
         // ## m3a-t36-benches: a vetoed edit owes the fan-out no mark.
         self.input_handled();
     }
