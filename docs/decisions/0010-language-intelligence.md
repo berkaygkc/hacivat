@@ -741,6 +741,51 @@ losslessness and Strict held. This block supersedes the `m5-t04a` points it name
 - New measurements: toy frames 464 bytes a level in debug (466,848 bytes at depth 1,000), 192 in
   release (192,937).
 
+
+## m5-t04a-fr2 — review fix round 2
+
+(Re-review of `2a8355ca`: I1, I2, M1–M5 correct; R-M5-60 accepted. This block supersedes the
+`m5-t04a-fr1` points it names.)
+
+- **I-A: Strict reads the kind from the tree where two kinds share a node**
+  (`strict::kind_from_tree`); the claimed kind is verified, never trusted, and a mismatch is
+  `Unparsed`: `CreateTable`/`CreateTableAs` by a `CREATE_TABLE_AS` child,
+  `CreateView`/`CreateMaterializedView` by a `MATERIALIZED` token,
+  `CreateEnumType`/`CreateCompositeType` by an `ENUM` token, `Insert`/`Replace` by the head
+  token, `Grant`/`GrantRole` by an `ON` token, `Explain`/`Describe` by a statement node as the
+  target. Tests: each pair both ways, and a rule (outside the dispatch) that builds a CTAS tree
+  and answers `CreateTable` is rejected.
+- **I-B: per-row, per-dialect kind sets** replace fix round 1's global `row_allows`: every
+  dispatch row has `kinds` (holding its `kind`; `Unknown` is always allowed). Filled now: PG
+  `WITH` → Select, Insert, Update, Delete, Merge; MySQL/MariaDB `WITH` → Select, Insert, Update,
+  Delete; SQLite `WITH` → Select, Insert, Replace, Update, Delete; `CREATE TABLE` → +
+  `CreateTableAs`; PG `CREATE TEMP|TEMPORARY` → table, CTAS, view, sequence, `UNLOGGED` → table,
+  CTAS, sequence; SQLite `CREATE TEMP|TEMPORARY` → table, CTAS, view, trigger; PG `CREATE OR` →
+  view, function, procedure, trigger; MySQL/MariaDB `CREATE OR` → view, function, procedure,
+  trigger, event, table, CTAS, schema, index, sequence, user, role (MariaDB's `OR REPLACE`
+  objects); MySQL `CREATE DEFINER` → view, procedure, function, trigger, event; PG `CREATE TYPE`
+  → enum, composite; PG `ALTER TABLE`/`ALTER SEQUENCE` → + `Rename`, PG `ALTER …` → `AlterOther`,
+  `AlterTable` (index, view, materialized view), `Rename`; PG `GRANT` → + `GrantRole`; MySQL
+  `BEGIN` → + `Compound` (not PG or SQLite); MySQL `EXPLAIN` → + `Describe`, `DESCRIBE|DESC` → +
+  `Explain`. `every_rows_kinds_cover_what_its_head_can_produce` has one example statement per
+  (row, kind) and checks both directions. **Carries (T4b/T13/T14b):** no `CreateRule` variant:
+  PG `CREATE OR REPLACE RULE` maps to `CreateTrigger`; PG `REVOKE role FROM` maps to `Revoke` (no
+  `RevokeRole`); PG `CREATE OR REPLACE AGGREGATE` maps to `CreateFunction`; `LANGUAGE` and
+  `TRANSFORM` are `Unknown` until a task adds them.
+- **M-a/M-b (controller-serialised shared-rule change, authorised):** `core.ungram`'s
+  `BeginStmt` has its transaction modes optional and `Literal = 'string' 'string'*`
+  (regenerated with `cargo xtask gen-syntax`); a plain `BEGIN` / `START TRANSACTION` meets its
+  requirements and an empty `LITERAL` does not.
+- **M-d:** the first pass rejects a `SOURCE_FILE` anywhere but the root.
+- **Carries (Task 4b):** M-c — a generated `allowed_children` closed-set check (generator and
+  Strict), so a node with a child its rule does not allow is rejected; M-e — a corpus test that
+  keeps events per significant token ≤ 8 (the bound is 16 plus 1,024). **Carry (Task 36):** M-f —
+  a stack budget for any parse that would run on a GPUI thread (none should; the debug
+  assertion is the first line).
+- **Note for Task 26:** `StmtKind` is not a safety summary. The classifier walks the tree:
+  data-modifying CTEs (`WITH … DELETE` is `Delete`, but `WITH d AS (DELETE …) SELECT` is
+  `Select`), the query of a CTAS, compound bodies, and the inner statement of
+  `EXPLAIN ANALYZE` (which runs it).
 ## m5-t03 — the grammar codegen, the typed AST and the own-tree visitors
 
 (Written by Task 3; SQL-PARSE-02 data, P-01, R-M5-32.)

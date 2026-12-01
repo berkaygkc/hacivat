@@ -21,7 +21,7 @@ use sql_syntax::{DiagArg, StmtKind, SyntaxKind};
 use sql_text::{TextRange, TextSize};
 
 use crate::event::{Event, NO_ARGS};
-use crate::grammar::{StmtEntry, stmt_table};
+use crate::grammar::{StmtEntry, find_row, stmt_table};
 use crate::limits::{HardStop, StackUse, budget_here, record_last_parse, stack_here};
 use crate::marker::Marker;
 use crate::probe::Probe;
@@ -781,21 +781,6 @@ pub(crate) fn dispatch(p: &mut Parser<'_>) -> StmtKind {
     dispatch_in(p, table)
 }
 
-/// Whether a rule reached through a row of kind `row` may answer `answered`: the row's kind,
-/// `Unknown` (`unknown_stmt`), or a refinement the dispatch declares (a second keyword read inside
-/// the rule). A grammar task that needs another refinement adds it here as a named exception.
-pub(crate) fn row_allows(row: StmtKind, answered: StmtKind) -> bool {
-    answered == row
-        || answered == StmtKind::Unknown
-        || matches!(
-            (row, answered),
-            (StmtKind::CreateTable, StmtKind::CreateTableAs)
-                | (StmtKind::CreateEnumType, StmtKind::CreateCompositeType)
-                | (StmtKind::Grant, StmtKind::GrantRole)
-                | (StmtKind::Begin, StmtKind::Compound)
-        )
-}
-
 /// [`dispatch`] over a given table (the tests' lying rows).
 pub(crate) fn dispatch_in(p: &mut Parser<'_>, table: &'static [StmtEntry]) -> StmtKind {
     p.record_heads();
@@ -806,30 +791,16 @@ pub(crate) fn dispatch_in(p: &mut Parser<'_>, table: &'static [StmtEntry]) -> St
     } else {
         ""
     };
-    let mut found: Option<&StmtEntry> = None;
-    for e in table {
-        let head = match e.first {
-            "(" => k == SyntaxKind::L_PAREN,
-            w => k == SyntaxKind::WORD && w.eq_ignore_ascii_case(first),
-        };
-        if !head {
-            continue;
-        }
-        match e.second {
-            Some(s) if s.eq_ignore_ascii_case(second) => {
-                found = Some(e);
-                break;
-            }
-            Some(_) => {}
-            None => {
-                found.get_or_insert(e);
-            }
-        }
-    }
-    match found {
+    let first = match k {
+        SyntaxKind::L_PAREN => "(",
+        SyntaxKind::WORD => first,
+        _ => "",
+    };
+    match find_row(table, first, second) {
         Some(e) => {
             let answered = (e.parse)(p);
-            if row_allows(e.kind, answered) {
+            // The row's declared set (fix round 2, I-B), or `Unknown` (`unknown_stmt`).
+            if answered == StmtKind::Unknown || e.kinds.contains(&answered) {
                 answered
             } else {
                 // A rule answering a kind its row does not declare (fix round 1, I2): the
@@ -994,12 +965,14 @@ mod tests {
             first: "DROP",
             second: Some("TABLE"),
             kind: StmtKind::Drop,
+            kinds: &[StmtKind::Drop],
             parse: lying,
         }];
         static HONEST: [StmtEntry; 1] = [StmtEntry {
             first: "DROP",
             second: Some("TABLE"),
             kind: StmtKind::Drop,
+            kinds: &[StmtKind::Drop],
             parse: honest,
         }];
         let ctx = DialectCtx::new(sql_dialect::DialectId::Postgres, None);
@@ -1038,11 +1011,6 @@ mod tests {
         let p = run(|p| dispatch_in(p, &HONEST));
         assert_eq!(p.stmt_kinds, [StmtKind::Unknown]);
         assert!(p.errors.is_empty());
-        // The declared refinements, and nothing else.
-        assert!(row_allows(StmtKind::CreateTable, StmtKind::CreateTableAs));
-        assert!(row_allows(StmtKind::Insert, StmtKind::Insert));
-        assert!(!row_allows(StmtKind::Drop, StmtKind::Select));
-        assert!(!row_allows(StmtKind::Insert, StmtKind::Replace));
     }
 
     /// Fix round 1, M3: after an abort, `start` records nothing, and events are bounded per

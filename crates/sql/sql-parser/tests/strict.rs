@@ -222,6 +222,15 @@ fn strict_finds_an_error_node_however_deep_even_without_an_error_entry() {
         )),
     );
     assert!(validate_strict(&p, &pg()).is_err());
+    // Fix round 2, M-d: a SOURCE_FILE anywhere but the root.
+    let p = forged(
+        &clean,
+        green(&N(K::SOURCE_FILE, vec![stmt(N(K::MISSING_EXPR, vec![]))])),
+    );
+    assert_eq!(
+        validate_strict(&p, &pg()),
+        Err(StrictParseError::Unparsed { range: r(0, 10) })
+    );
     // A node kind used for a token, or a token kind used for a node.
     let p = forged(&clean, green(&stmt(T(K::COLUMN_REF, "b"))));
     assert!(validate_strict(&p, &pg()).is_err());
