@@ -5445,3 +5445,9 @@ hv-output-tx-rolled-back-name = The failed transaction was rolled back
 hv-tx-rollback-already-ended = That transaction has already ended; nothing was rolled back.
 # A short note after a Roll back was pressed while the session was still running a request or cancelling one: nothing was sent.
 hv-tx-rollback-waits = Roll back waits until the session finishes what it is running. Try again then.
+
+## m4b-demofix-13
+# Summary of the folded encryption section when its CA file is refused (PO demo F32, review M4): the connection was pasted or imported and the file lies outside the folders Hacivat trusts for it; opening the section shows why and Choose….
+# Variables:
+#   $mode (String) - the section's usual summary, e.g. "Auto: verify when the server offers TLS".
+hv-conn-tls-sum-refused = { $mode } · its CA file won't open

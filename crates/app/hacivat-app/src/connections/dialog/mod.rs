@@ -40,6 +40,7 @@ pub mod schemas;
 pub mod ssh;
 pub mod url_row;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -258,10 +259,21 @@ pub struct ConnectionDialog {
     pub(crate) open_tls: bool,
     pub(crate) open_adv: bool,
     pub(crate) notice: Option<Notice>,
-    // ## m4b-demofix-13 (PO demo F32 follow-up, ruling R-DF-13a)
-    /// The field a paste went into, other than the URL row: the paste notice shows under it, so
-    /// it is seen at once and nothing above the focused field moves. `None`: under the URL row.
-    pub(crate) notice_at: Option<Field>,
+    // ## m4b-demofix-13 (PO demo F32 follow-up, rulings R-DF-13a, R-DF-13b)
+    /// Where the paste behind `notice` went: the notice shows under that field (or the SSH host
+    /// row, or the extra options), so it is seen at once and nothing above the focused field
+    /// moves; under the URL row when it went there or its slot is not drawn.
+    pub(crate) notice_at: paste::PasteTarget,
+    /// The paste notice asks the body to show it (once; cleared when shown).
+    pub(crate) reveal_notice: Rc<Cell<bool>>,
+    // ## m4b-demofix-13 (R-DF-13b, I3)
+    /// The first issue (or the save problem) asks the body to show it: set when Validate
+    /// reports issues or a save problem is set; cleared when shown.
+    pub(crate) reveal_issue: Rc<Cell<bool>>,
+    /// The save problem last asked to be shown, so a new one is shown once.
+    pub(crate) problem_revealed: Cell<Option<SaveProblem>>,
+    /// Whether this frame drew the issue reveal's probe (the first issue row only).
+    pub(crate) issue_probe_drawn: Cell<bool>,
     pub(crate) undo: Option<paste::Snapshot>,
     pub(crate) tint: Option<Tint>,
     pub(crate) issues: Vec<ValidationIssue>,
@@ -453,7 +465,8 @@ pub fn open_connection_dialog(mode: DialogMode, window: &mut Window, cx: &mut Ap
     dialog.update(cx, |d, cx| {
         d.probe_keyring(cx);
         if let Some(text) = text {
-            d.apply_text(&text, window, cx);
+            // ## m4b-demofix-13 (M1): the text opens the dialog as if pasted into the URL row.
+            d.apply_text(&text, paste::PasteTarget::Url, window, cx);
         }
     });
 }
@@ -701,7 +714,11 @@ impl ConnectionDialog {
             open_tls: false,
             open_adv: false,
             notice: None,
-            notice_at: None,
+            notice_at: paste::PasteTarget::Url,
+            reveal_notice: Rc::new(Cell::new(false)),
+            reveal_issue: Rc::new(Cell::new(false)),
+            problem_revealed: Cell::new(None),
+            issue_probe_drawn: Cell::new(false),
             undo: None,
             tint: None,
             issues: Vec::new(),
@@ -720,9 +737,7 @@ impl ConnectionDialog {
             test_ca_imports: Vec::new(),
             pending_approval: None,
             absorbed_while_saving: Vec::new(),
-            // ## m4b-demofix-13 (F32 follow-up, R-DF-8): rows inserted above the focused field
-            // (the paste notice) never move it.
-            follow: hacivat_ui::follow::FollowFocus::new().anchor_focus(),
+            follow: hacivat_ui::follow::FollowFocus::new(),
         };
         if dialog.draft.profile.tls.allow_public_plaintext {
             dialog.consent_endpoint = Some(dialog.draft.profile.endpoint.clone());
@@ -1252,7 +1267,7 @@ impl ConnectionDialog {
         let read_only = self.read_only;
         let me = cx.weak_entity();
         let make = |placeholder: TextFn, text: &str, cx: &mut Context<Self>| {
-            let filter = paste::paste_filter(false, me.clone());
+            let filter = paste::paste_filter(paste::PasteTarget::Extras, me.clone());
             let input = cx.new(|cx| {
                 let mut i = TextInput::new(cx, placeholder);
                 i.set_value(text.to_string());
@@ -1983,6 +1998,8 @@ impl ConnectionDialog {
         if !issues.is_empty() {
             self.saving = false;
             self.issues = issues;
+            // ## m4b-demofix-13 (R-DF-13b, I3): the first issue is brought into view.
+            self.reveal_issue.set(true);
             let fields: Vec<_> = self
                 .issues
                 .iter()
@@ -2266,7 +2283,12 @@ pub fn file_refused_fixture(create: bool, window: &mut Window, cx: &mut App) {
         // The paste goes into the File field (R-DF-13a: its notice shows under it).
         let file = d.inputs[&Field::File].read(cx).focus_handle(cx);
         window.focus(&file, cx);
-        d.apply_text("file:///srv/shop/orders.sqlite", window, cx);
+        d.apply_text(
+            "file:///srv/shop/orders.sqlite",
+            paste::PasteTarget::Field(Field::File),
+            window,
+            cx,
+        );
         if let ProfileEndpoint::File {
             create_if_missing, ..
         } = &mut d.draft.profile.endpoint
@@ -2289,7 +2311,12 @@ pub fn engine_switch_fixture(window: &mut Window, cx: &mut App) {
                 cx.notify();
             });
             d.edit_field(Field::Host, "db-stg.acme.io".to_string(), window, cx);
-            d.apply_text("mysql://root@db-stg.acme.io:3306/shop", window, cx);
+            d.apply_text(
+                "mysql://root@db-stg.acme.io:3306/shop",
+                paste::PasteTarget::Url,
+                window,
+                cx,
+            );
         });
     }
 }

@@ -165,11 +165,6 @@ fn form_dialog_with(
         .overflow_y_scroll();
     if let Some(follow) = follow {
         scroll_body = scroll_body.track_scroll(follow.scroll_handle());
-        // ## m4b-demofix-13 (F32 follow-up, R-DF-8): while the body anchors the focused field
-        // (content inserted above it), it keeps its height and scrolls instead.
-        if let Some(held) = follow.held_height() {
-            scroll_body = scroll_body.max_h(held);
-        }
     }
     let scroll_body = scroll_body
         .pt(px(t.spacing.xl))

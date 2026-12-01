@@ -5356,3 +5356,7 @@ hv-output-tx-rolled-back-name = Başarısız transaction rollback edildi
 hv-tx-rollback-already-ended = O transaction zaten sona ermiş; hiçbir şey rollback edilmedi.
 # Review: PO
 hv-tx-rollback-waits = Rollback, oturum çalıştırdığı işi bitirene kadar bekler. Sonra yeniden deneyin.
+
+## m4b-demofix-13
+# Review: PO
+hv-conn-tls-sum-refused = { $mode } · CA dosyası açılmıyor

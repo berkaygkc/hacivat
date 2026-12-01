@@ -42,6 +42,7 @@ use hacivat_ui_core::gpui_surface::{
 use hacivat_ui_core::theme::{Theme, ThemeMode};
 use secrecy::ExposeSecret;
 
+use super::paste::PasteTarget;
 use super::{
     ConnectionDialog, ENGINES, KEEPALIVES, SaveProblem, TLS_MODES, is_mysql_family, on_dialog_key,
 };
@@ -247,10 +248,12 @@ pub(crate) fn new_input(
         input.set_placeholder_source(source);
         input.set_masked(field.masked());
         if !field.masked() {
-            input.set_paste_filter(Some(super::paste::paste_filter(
-                field == Field::Url,
-                dialog,
-            )));
+            // ## m4b-demofix-13 (M1): the field is the paste's target.
+            let target = match field {
+                Field::Url => super::paste::PasteTarget::Url,
+                field => super::paste::PasteTarget::Field(field),
+            };
+            input.set_paste_filter(Some(super::paste::paste_filter(target, dialog)));
         }
         input
     });
@@ -512,9 +515,37 @@ fn outside_roots(p: &Profile, v: &[PathVerdict], path: &std::path::Path, cx: &Ap
         return verdict.outside;
     }
     match hacivat_net::paths::local_path(path) {
-        Some(full) => !approved_roots(cx).iter().any(|root| full.starts_with(root)),
+        // ## m4b-demofix-13 (review M3): `..` taken out by the text alone, so `~/../x` is not
+        // read as inside the home folder (nor `/tmp/../Users/me/x` as outside it).
+        Some(full) => {
+            let full = lexically_normal(&full);
+            !approved_roots(cx).iter().any(|root| full.starts_with(root))
+        }
         None => true,
     }
+}
+
+// ## m4b-demofix-13 (review M3)
+/// `path` with its `.` and `..` parts resolved by the text alone (no file system call; a `..`
+/// above the root stays at the root). Validate's canonical verdict still decides links.
+fn lexically_normal(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(
+                    out.components().next_back(),
+                    None | Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Whether Validate refuses `path` of `p` (DRV-05, B26): a share or a device for every origin,
@@ -665,6 +696,21 @@ pub(crate) fn set_sqlite_mode_ro(p: &mut Profile, on: bool) {
 // ## m2a-t21-shots: where the password field's "from the pasted URL" tail may start (a share of
 // the field), so the dots before it stay visible.
 const TAIL_LEFT: f32 = 0.35;
+// ## m4b-demofix-13 (R-DF-13a, review M2)
+/// The fields with a paste notice slot under their row (a masked field takes no paste).
+const NOTICE_SLOTS: [Field; 11] = [
+    Field::Name,
+    Field::Host,
+    Field::Port,
+    Field::Database,
+    Field::User,
+    Field::File,
+    Field::Ca,
+    Field::Cert,
+    Field::Key,
+    Field::Timeout,
+    Field::AppName,
+];
 /// The Environment Select's width (the TLS mode Select's).
 const ENV_SELECT_PX: f32 = 200.0;
 
@@ -896,18 +942,25 @@ enum Kind {
 
 /// The form body: elements with the mock's spacing between them.
 struct Rows {
-    items: Vec<(Kind, AnyElement)>,
+    items: Vec<(Kind, AnyElement, Option<AnyElement>)>,
 }
 
 impl Rows {
     fn push(&mut self, kind: Kind, el: impl IntoElement) {
-        self.items.push((kind, el.into_any_element()));
+        self.items.push((kind, el.into_any_element(), None));
+    }
+
+    // ## m4b-demofix-13 (R-DF-13b, I3)
+    /// [`Self::push`] with a probe over the row (`follow::reveal_probe`: the body scrolls to
+    /// show the row while the probe's request is set).
+    fn push_probed(&mut self, kind: Kind, el: impl IntoElement, probe: Option<AnyElement>) {
+        self.items.push((kind, el.into_any_element(), probe));
     }
 
     fn into_column(self) -> Div {
         let mut column = div().flex().flex_col().w_full();
         let mut previous: Option<Kind> = None;
-        for (kind, el) in self.items {
+        for (kind, el, probe) in self.items {
             let top = match (previous, kind) {
                 (None, _) => 0.0,
                 (_, Kind::Section) => 14.0,
@@ -917,7 +970,14 @@ impl Rows {
                 (_, Kind::Hint) => 4.0,
                 _ => 8.0,
             };
-            column = column.child(div().w_full().mt(px(top)).child(el));
+            column = column.child(
+                div()
+                    .w_full()
+                    .mt(px(top))
+                    .relative()
+                    .child(el)
+                    .children(probe),
+            );
             previous = Some(kind);
         }
         column
@@ -1251,7 +1311,7 @@ impl ConnectionDialog {
             };
             let id = format!("issue-{}", field.name());
             let selector = id.clone();
-            rows.push(
+            rows.push_probed(
                 Kind::Hint,
                 hint_row(
                     theme,
@@ -1268,23 +1328,65 @@ impl ConnectionDialog {
                     )
                     .debug_selector(move || selector),
                 ),
+                self.issue_probe(),
             );
         }
     }
 
-    // ## m4b-demofix-13 (PO demo F32 follow-up, ruling R-DF-13a)
-    /// The field the paste notice shows under: the one the paste went into, while its row is
-    /// drawn (its engine, sign-in and section still show it); else `None`, under the URL row
-    /// (a paste into the URL row, or one that switched the form away from its field).
-    pub(crate) fn notice_place(&self) -> Option<Field> {
-        let field = self.notice_at?;
-        let shown = self.field_visible(field)
-            && match field {
-                Field::Ca => self.open_tls,
-                Field::Timeout | Field::AppName => self.open_adv,
-                _ => true,
-            };
-        shown.then_some(field)
+    // ## m4b-demofix-13 (PO demo F32 follow-up, rulings R-DF-13a, R-DF-13b; review M2)
+    /// Where the paste notice shows: where the paste went, while that slot is drawn (a field
+    /// with a notice slot whose engine, sign-in and section still show it; the open SSH
+    /// section's host row; the open extra options); else under the URL row (a paste into the
+    /// URL row, or one that took its field off the form).
+    pub(crate) fn notice_place(&self, cx: &Context<Self>) -> PasteTarget {
+        let p = &self.draft.profile;
+        let sqlite = p.engine == DbmsKind::Sqlite;
+        let drawn = match self.notice_at {
+            PasteTarget::Url => true,
+            PasteTarget::Field(field) => {
+                NOTICE_SLOTS.contains(&field)
+                    && self.field_visible(field)
+                    && match field {
+                        Field::Ca => self.open_tls,
+                        Field::Timeout | Field::AppName => self.open_adv,
+                        _ => true,
+                    }
+            }
+            PasteTarget::Ssh => {
+                !sqlite
+                    && matches!(p.transport, TransportSpec::SshTunnel(_))
+                    && super::ssh::section_open(cx.entity_id(), cx)
+            }
+            PasteTarget::Extras => !sqlite && self.open_adv,
+        };
+        if drawn {
+            self.notice_at
+        } else {
+            PasteTarget::Url
+        }
+    }
+
+    // ## m4b-demofix-13 (R-DF-13a, R-DF-13b)
+    /// The paste notice for the slot `at` when it shows there, with the probe that brings it
+    /// into view once after the paste (it is never left out of view).
+    fn paste_notice_at(
+        &self,
+        at: PasteTarget,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.notice_place(cx) != at {
+            return None;
+        }
+        let notice = self.render_notice(theme, cx)?;
+        Some(
+            div()
+                .w_full()
+                .relative()
+                .child(notice)
+                .child(hacivat_ui::follow::reveal_probe(self.reveal_notice.clone()))
+                .into_any_element(),
+        )
     }
 
     // ## m4b-demofix-13 (R-DF-13a)
@@ -1297,11 +1399,22 @@ impl ConnectionDialog {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) {
-        if self.notice_place().is_some_and(|f| fields.contains(&f))
-            && let Some(notice) = self.render_notice(theme, cx)
-        {
-            rows.push(Kind::Row, notice);
+        for field in fields {
+            if let Some(notice) = self.paste_notice_at(PasteTarget::Field(*field), theme, cx) {
+                rows.push(Kind::Row, notice);
+            }
         }
+    }
+
+    // ## m4b-demofix-13 (R-DF-13b, I3)
+    /// The probe that brings the first issue (or the save problem) into view once after it
+    /// was reported, for the first issue row drawn this frame.
+    fn issue_probe(&self) -> Option<AnyElement> {
+        if !self.reveal_issue.get() || self.issue_probe_drawn.get() {
+            return None;
+        }
+        self.issue_probe_drawn.set(true);
+        Some(hacivat_ui::follow::reveal_probe(self.reveal_issue.clone()).into_any_element())
     }
 
     // ## m4b-demofix-13 (PO demo F32, R-DF-13)
@@ -1429,6 +1542,15 @@ impl ConnectionDialog {
     fn render_body(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.draft.profile.clone();
         let mut rows = Rows { items: Vec::new() };
+        // ## m4b-demofix-13 (R-DF-13b, I3): a new save problem is brought into view once.
+        self.issue_probe_drawn.set(false);
+        if self.problem.is_some()
+            && !self.problem_stale
+            && self.problem != self.problem_revealed.get()
+        {
+            self.reveal_issue.set(true);
+        }
+        self.problem_revealed.set(self.problem);
 
         if let Some(problem) = self.problem {
             // ## m4b-demofix-7 fix round 1 (M4): after an edit, the same words dimmed (a past
@@ -1438,16 +1560,17 @@ impl ConnectionDialog {
             } else {
                 InlineNotice::new(NoticeIcon::Info).line(problem_text(problem, cx))
             };
-            rows.push(Kind::Row, notice);
+            rows.push_probed(Kind::Row, notice, self.issue_probe());
         }
         // ## m2b-t01-interfaces: the SSH section draws its own issues (Task 20, Q9).
         for issue in self.issues.iter().filter(|i| {
             self.issue_field(i, cx).is_none()
                 && !super::ssh::owns_issue(&self.draft.profile, &self.verdicts, i, cx)
         }) {
-            rows.push(
+            rows.push_probed(
                 Kind::Row,
                 InlineNotice::new(NoticeIcon::Info).line(issue_text(cx, issue)),
+                self.issue_probe(),
             );
         }
 
@@ -1486,9 +1609,7 @@ impl ConnectionDialog {
             form_row(theme, tr(cx, ids::hv::CONN_DLG_URL, NoArgs), url),
         );
         // ## m4b-demofix-13 (R-DF-13a): unless the paste went into a field drawn below.
-        if self.notice_place().is_none()
-            && let Some(notice) = self.render_notice(theme, cx)
-        {
+        if let Some(notice) = self.paste_notice_at(PasteTarget::Url, theme, cx) {
             rows.push(Kind::Row, notice);
         }
 
@@ -1662,6 +1783,8 @@ impl ConnectionDialog {
                 super::ssh::section(
                     &self.draft,
                     self.follow.scroll_handle().bounds(),
+                    // ## m4b-demofix-13 (R-DF-13b, I2)
+                    self.paste_notice_at(PasteTarget::Ssh, theme, cx),
                     window,
                     cx,
                 ),
@@ -1673,6 +1796,11 @@ impl ConnectionDialog {
                 super::schemas::section(&self.draft, window, cx),
             );
             self.render_advanced(&mut rows, &p, theme, window, cx);
+        }
+        // ## m4b-demofix-13 (I3): no issue row drawn (only the SSH section's own): nothing to
+        // show.
+        if !self.issue_probe_drawn.get() {
+            self.reveal_issue.set(false);
         }
         rows.into_column()
     }
@@ -1988,39 +2116,49 @@ impl ConnectionDialog {
                             "••••".to_string(),
                         ]
                         .join(":");
+                        // ## m4b-demofix-13 (review M8): the sentence wraps in the column and
+                        // the entry goes under it when it does not fit (cut with "…").
                         hint_row(
                             theme,
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(t.spacing.sm))
-                                .child(
-                                    Icon::new(IconName::Check)
-                                        .size(IconSize::Chrome)
-                                        .color(c.text_2.to_hsla()),
-                                )
-                                .child(
-                                    Label::new(
-                                        tr(
-                                            cx,
-                                            ids::hv::CONN_PGPASS_MATCH,
-                                            ids::hv::HvConnPgpassMatch {
-                                                n: Count(u64::from(n)),
-                                            },
+                            hint_line(
+                                theme,
+                                Some((IconName::Check, c.text_2.to_hsla())),
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_x(px(t.spacing.sm))
+                                    .min_w_0()
+                                    .child(
+                                        div().min_w_0().child(
+                                            paragraph(
+                                                tr(
+                                                    cx,
+                                                    ids::hv::CONN_PGPASS_MATCH,
+                                                    ids::hv::HvConnPgpassMatch {
+                                                        n: Count(u64::from(n)),
+                                                    },
+                                                ),
+                                                TextSource::Fluent,
+                                                t.type_ramp.caption,
+                                                c.text_2.to_hsla(),
+                                            )
+                                            .id("pgpass-line"),
                                         ),
-                                        TextSource::Fluent,
-                                        t.type_ramp.caption,
-                                        c.text_2.to_hsla(),
                                     )
-                                    .id("pgpass-line"),
-                                )
-                                .child(Label::new(
-                                    entry,
-                                    TextSource::Data,
-                                    t.type_ramp.mono_data,
-                                    c.text.to_hsla(),
-                                )),
+                                    .child(
+                                        div().min_w_0().child(
+                                            Label::new(
+                                                entry,
+                                                TextSource::Data,
+                                                t.type_ramp.mono_data,
+                                                c.text.to_hsla(),
+                                            )
+                                            .truncate(true),
+                                        ),
+                                    ),
+                            ),
                         )
                     }
                     None => Self::hint(
@@ -2100,6 +2238,20 @@ impl ConnectionDialog {
             TlsMode::Auto => tr(cx, ids::hv::CONN_TLS_SUM_AUTO, NoArgs),
             mode => tr(cx, tls_label(mode), NoArgs),
         };
+        // ## m4b-demofix-13 (review M4): a folded section whose CA file is refused says so in
+        // its summary (opening it would move the rows under the focus).
+        let refused = !self.open_tls && self.choose_hinted(Field::Ca, cx);
+        let summary = if refused {
+            tr(
+                cx,
+                ids::hv::CONN_TLS_SUM_REFUSED,
+                ids::hv::HvConnTlsSumRefused {
+                    mode: Text(summary.to_string()),
+                },
+            )
+        } else {
+            summary
+        };
         let mut content = Rows { items: Vec::new() };
         let mode = div()
             .flex()
@@ -2176,6 +2328,7 @@ impl ConnectionDialog {
         let me = cx.weak_entity();
         let disclosure = Disclosure::new("conn-tls", tr(cx, ids::hv::CONN_SECTION_TLS, NoArgs))
             .summary(summary)
+            .summary_icon(refused.then_some(IconName::TriangleAlert))
             .open(self.open_tls)
             .on_toggle(move |open, _, cx| {
                 let _ = me.update(cx, |d, cx| {
@@ -2415,6 +2568,10 @@ impl ConnectionDialog {
             form_row(theme, tr(cx, ids::hv::CONN_ADV_EXTRA, NoArgs), extras),
         );
         self.issue_rows(&mut content, Field::AppName, theme, cx);
+        // ## m4b-demofix-13 (R-DF-13b, I2): a paste into an extra option row.
+        if let Some(notice) = self.paste_notice_at(PasteTarget::Extras, theme, cx) {
+            content.push(Kind::Row, notice);
+        }
         // ## m3b-t22-tx-ui (named exception): the "Sessions" row, last in Advanced, so the rows
         // above keep their place (the Connections row above says what it changes).
         let me_single = cx.weak_entity();
@@ -2471,4 +2628,20 @@ fn escape_label(cx: &App) -> Option<SharedString> {
     let active = cx.try_global::<crate::shell::ActiveKeymap>()?;
     let chord = hacivat_ui_core::keymap::parse_chord("escape").ok()?;
     Some(hacivat_ui_core::keymap::display_chord(&chord, active.platform).into())
+}
+
+// ## m4b-demofix-13 (review M3)
+#[cfg(all(test, unix))]
+mod tests {
+    use super::lexically_normal;
+    use std::path::Path;
+
+    #[test]
+    fn dot_dot_is_taken_out_by_the_text() {
+        let n = |p: &str| lexically_normal(Path::new(p));
+        assert_eq!(n("/Users/me/../../tmp/x.db"), Path::new("/tmp/x.db"));
+        assert_eq!(n("/tmp/../Users/me/./x.db"), Path::new("/Users/me/x.db"));
+        assert_eq!(n("/../../x.db"), Path::new("/x.db"));
+        assert_eq!(n("/a/b"), Path::new("/a/b"));
+    }
 }
