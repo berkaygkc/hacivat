@@ -161,6 +161,18 @@ impl ConsoleTile {
     }
 }
 
+// ## m4b-demofix-14 (F33, R-DF-14)
+/// Where the keyboard lands in a console's results ([`ResultsHost::landing`]).
+pub(crate) enum Landing {
+    /// The Output log: its focus, and its list (the newest line is selected when none is).
+    Log {
+        focus: FocusHandle,
+        list: Entity<VirtualList<LogRows>>,
+    },
+    /// The view the active result shows.
+    View(FocusHandle),
+}
+
 /// The results tile's view.
 pub struct ResultsHost {
     shown: Option<ConsoleId>,
@@ -383,6 +395,41 @@ impl ResultsHost {
     /// `console`'s output list, once the tile has shown the console.
     pub fn log_list(&self, console: ConsoleId) -> Option<Entity<VirtualList<LogRows>>> {
         self.tiles.get(&console).map(|t| t.list.clone())
+    }
+
+    // ## m4b-demofix-14 (F33, R-DF-14)
+    /// The focus of `console`'s output log, once the tile has shown the console (tests).
+    pub fn log_focus(&self, console: ConsoleId) -> Option<FocusHandle> {
+        self.tiles.get(&console).map(|t| t.log_focus.clone())
+    }
+
+    // ## m4b-demofix-14 (F33, R-DF-14)
+    /// Where the keyboard lands in `console`'s results (`focus::focus_results`): the log while
+    /// Output is active, else the view the active result shows (the tile's root until its grid
+    /// is built). `None` while the console shows no results (it has not run).
+    pub(crate) fn landing(&self, console: ConsoleId, cx: &App) -> Option<Landing> {
+        let tile = self.tiles.get(&console)?;
+        let results = tile.results.read(cx);
+        if !tile.ran && results.tabs().is_empty() {
+            return None;
+        }
+        Some(match results.active() {
+            ActiveResult::Output => Landing::Log {
+                focus: tile.log_focus.clone(),
+                list: tile.list.clone(),
+            },
+            ActiveResult::Tab(ix) => Landing::View(
+                tile.grid(results, ix)
+                    .map_or_else(|| self.focus.clone(), |g| super::views::shown_focus(&g, cx)),
+            ),
+        })
+    }
+
+    // ## m4b-demofix-14 (F33, R-DF-14)
+    /// Whether the keyboard is inside the tile (its root, the log, a grid, a toolbar or strip
+    /// control, a find field, an overlay drawn in it).
+    pub(crate) fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     /// Starts following `console` (its results and its log), once.
@@ -864,6 +911,19 @@ impl ResultsHost {
             .id("results-tile")
             // ## m3b-t01b-seams (P-M3b-21): the `Results` key context's root.
             .track_focus(&self.focus)
+            // ## m4b-demofix-14 (F33, R-DF-14): an Esc nothing inside took (a find field, the
+            // go-to popover and the value viewer stop theirs; a grid's runs `grid.escape`)
+            // gives the keyboard back to the console's editor; fix round 1 (I2): after an open
+            // layer and the shell's own Esc (`focus::on_results_escape`).
+            .on_key_down(move |event, window, cx| {
+                let k = &event.keystroke;
+                if k.key == "escape"
+                    && !k.modifiers.modified()
+                    && super::focus::on_results_escape(console, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            })
             .flex()
             .flex_col()
             .size_full()
@@ -1658,6 +1718,37 @@ fn dispatch_grid(cmd: GridCommand, window: &mut Window, cx: &mut App) {
     }
 }
 
+// ## m4b-demofix-14 (F33, R-DF-14)
+/// `grid.escape`: collapses the selection of the grid `window` shows to its current cell. When
+/// there was nothing to collapse (one cell or none selected) and that view has the keyboard,
+/// the keyboard goes back to the console's editor: Esc in the results area returns to the
+/// editor once nothing inside it takes Esc.
+fn escape_grid(window: &mut Window, cx: &mut App) {
+    let table = active_grid(window, cx);
+    let grids: Vec<Entity<GridView>> = table
+        .iter()
+        .flat_map(|t| std::iter::once(t.clone()).chain(super::views::transposed_grid_of(t, cx)))
+        .collect();
+    let selections = |cx: &App| -> Vec<_> {
+        grids
+            .iter()
+            .map(|g| g.read(cx).selection().clone())
+            .collect()
+    };
+    let before = selections(cx);
+    dispatch_grid(GridCommand::Escape, window, cx);
+    let focused = table
+        .as_ref()
+        .is_some_and(|t| super::views::shown_focus(t, cx).is_focused(window));
+    // Fix round 1 (I2): as the tile's own Esc, after the shell's (a connect in progress).
+    if focused
+        && selections(cx) == before
+        && let Some((console, _)) = console_in(window, cx)
+    {
+        super::focus::on_results_escape(console, window, cx);
+    }
+}
+
 /// The active result of the shown console, with its index (the `enabled` checks get no
 /// window: with several windows they read the first live tile; the run bodies use their own
 /// window's console).
@@ -1724,7 +1815,13 @@ pub fn register_commands(cx: &mut App) {
             // ## m3c-t37: in the grid find field, `grid.find` and `grid.select_all_occurrences`
             // act on the bar.
             run: Rc::new(move |window, cx| {
-                if !super::find::run_in_bar(id, cx) {
+                if super::find::run_in_bar(id, cx) {
+                    return;
+                }
+                // ## m4b-demofix-14 (F33, R-DF-14)
+                if matches!(cmd, GridCommand::Escape) {
+                    escape_grid(window, cx);
+                } else {
                     dispatch_grid(cmd, window, cx);
                 }
             }),

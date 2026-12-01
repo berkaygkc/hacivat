@@ -712,6 +712,35 @@ fn copy_puts_raw_sql_on_the_clipboard(cx: &mut TestAppContext) {
     assert_eq!(clipboard(vcx), text);
 }
 
+// ## m4b-demofix-14 fix round 1 (M6): a DDL view is no console: the editor ↔ results commands
+// are off there, so ⌘J (Ctrl+J) passes through and the focus stays where it was.
+#[gpui::test]
+fn the_results_focus_toggle_passes_through_on_a_ddl_view(cx: &mut TestAppContext) {
+    let cat = pg_cat(1, vec![users(&[("id", "integer")])], false);
+    let (vcx, _s, id) = pg_shell(cx, "en", cat);
+    open_view(vcx, id, &users_key());
+    redraw_full(vcx);
+    let before = focused(vcx);
+    for command in [
+        "console.toggle_results_focus",
+        "console.focus_results",
+        "console.focus_editor",
+    ] {
+        let enabled = vcx.cx.read(|cx| {
+            let reg = cx.global::<hacivat_ui::actions::ActionRegistry>();
+            (reg.get(command).expect("registered").enabled)(cx)
+        });
+        assert!(!enabled, "{command} is off on a DDL view");
+    }
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-j"
+    } else {
+        "ctrl-j"
+    });
+    redraw_full(vcx);
+    assert_eq!(focused(vcx), before, "the key passed through");
+}
+
 #[gpui::test]
 fn open_in_console_inserts_without_running(cx: &mut TestAppContext) {
     let cat = pg_cat(1, vec![users(&[("id", "integer")])], false);

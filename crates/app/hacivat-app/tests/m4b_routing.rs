@@ -309,6 +309,76 @@ fn m4b_chords_avoid_altgr_the_palette_chord_and_reformat_and_take_no_ones_chord(
     }
 }
 
+// ## m4b-demofix-14 (PO demo F33, R-DF-14)
+/// The editor ↔ results toggle is ⌘J (macOS) / Ctrl+J (Windows, Linux) in the Workspace
+/// context, in every preset; no other row on any platform takes that key, in any context or
+/// layout overlay (one chord, one command; nothing starts a two-key chord with it), and Ctrl+J
+/// is no AltGr chord. Focus results and Focus editor have no row (palette and menu). The Mac
+/// layouts gate (`hacivat-ui` `tests/keymap_mac_layouts.rs`) and the AltGr CI cover the rest.
+#[gpui::test]
+fn the_results_focus_toggle_is_cmd_j_and_collides_with_nothing(cx: &mut TestAppContext) {
+    let reg = registry(cx);
+    let tr_ids = message_ids_in(TR_UI);
+    let en = l10n_en();
+    for id in [
+        "console.toggle_results_focus",
+        "console.focus_results",
+        "console.focus_editor",
+    ] {
+        let def = reg.get(id).unwrap_or_else(|| panic!("{id} is registered"));
+        assert_eq!(def.context, "Workspace", "{id}");
+        assert_eq!(
+            def.title_id,
+            format!("hv-cmd-{}", id.replace(['.', '_'], "-")),
+            "{id}"
+        );
+        assert!(!en.t_english(def.title_id).starts_with('⟦'), "{id}");
+        assert!(tr_ids.iter().any(|t| t == def.title_id), "{id}: no TR");
+    }
+    for platform in ALL_PLATFORMS {
+        let chord = if platform == KeymapPlatform::MacOs {
+            "cmd-j"
+        } else {
+            "ctrl-j"
+        };
+        let canon = canonical(platform, chord);
+        assert!(!is_altgr(platform, chord));
+        for preset in PRESETS {
+            assert_eq!(
+                chords(
+                    platform,
+                    preset,
+                    "console.toggle_results_focus",
+                    "Workspace"
+                ),
+                vec![canon.clone()],
+                "{platform:?} {preset}"
+            );
+            let km = load(platform, preset, None).0;
+            for b in km.bindings() {
+                let first = chord_string(&b.chord[..1]);
+                if b.command == "console.toggle_results_focus" {
+                    assert_eq!(chord_string(&b.chord), canon, "{platform:?} {preset}");
+                    continue;
+                }
+                assert_ne!(
+                    first, canon,
+                    "{platform:?} {preset}: {} ({}) takes {canon}",
+                    b.command, b.context
+                );
+                assert!(
+                    !matches!(
+                        b.command.as_str(),
+                        "console.focus_results" | "console.focus_editor"
+                    ),
+                    "{platform:?} {preset}: {} has a row",
+                    b.command
+                );
+            }
+        }
+    }
+}
+
 /// The M4b stubs: registered disabled until their tasks fill them. A task that fills one removes
 /// it from `scripts::STUB_COMMANDS` and lowers the count here (named exception).
 #[gpui::test]

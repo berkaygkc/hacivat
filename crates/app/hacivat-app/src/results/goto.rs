@@ -220,6 +220,15 @@ pub fn close(console: ConsoleId, cx: &mut App) {
     }
 }
 
+// ## m4b-demofix-14 fix round 1 (M4)
+/// Hides the popover without moving the focus (the keyboard left the results for the editor,
+/// F33); a fetching goes on.
+pub fn hide_quietly(console: ConsoleId, cx: &mut App) {
+    if let Some(p) = popover(console, cx) {
+        p.update(cx, |p, cx| p.hide_quietly(cx));
+    }
+}
+
 /// The tile shows `grid` over `adapter` for console `console`: the popover targets them, and a
 /// fetching toward a row goes on (or lands).
 pub(crate) fn sync(
@@ -749,11 +758,7 @@ impl GotoPopover {
 
     /// Escape: hides the popover; the question is dropped, a fetching goes on.
     fn hide(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.state, GotoState::Ask { .. }) {
-            self.state = GotoState::Idle;
-            self.pending = None;
-        }
-        self.open = false;
+        self.hide_quietly(cx);
         if let Some((grid, _)) = self.target() {
             let handle = grid.read(cx).focus_handle(cx);
             cx.defer(move |cx| {
@@ -762,6 +767,16 @@ impl GotoPopover {
                 }
             });
         }
+    }
+
+    // ## m4b-demofix-14 fix round 1 (M4)
+    /// [`hide`](Self::hide) without moving the focus: the keyboard went elsewhere (the editor).
+    fn hide_quietly(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, GotoState::Ask { .. }) {
+            self.state = GotoState::Idle;
+            self.pending = None;
+        }
+        self.open = false;
         cx.defer(notify_hosts);
         cx.notify();
     }

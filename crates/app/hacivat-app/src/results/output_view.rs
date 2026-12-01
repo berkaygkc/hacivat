@@ -527,6 +527,26 @@ impl LogRows {
         self.row_of(next)
     }
 
+    // ## m4b-demofix-14 fix round 1 (I1)
+    /// Selects the newest line (none while there is none).
+    pub(crate) fn select_newest(&mut self) {
+        self.selected = (!self.lines.is_empty()).then(|| self.first + self.lines.len() as u64 - 1);
+    }
+
+    // ## m4b-demofix-14 fix round 1 (I1)
+    /// Selects the last line whose own row is among `rows` (the rows a view shows whole), or
+    /// none when no line's own row is there. Nothing scrolls.
+    pub(crate) fn select_last_in(&mut self, rows: std::ops::Range<u64>) {
+        let header = self.header();
+        self.selected = rows.rev().find_map(|row| {
+            let ix = usize::try_from(row.checked_sub(header)?).ok()?;
+            match self.items.get(ix)? {
+                Item::Line(n) => Some(*n),
+                Item::Detail(_) | Item::Hint(_) => None,
+            }
+        });
+    }
+
     /// The row index of line `n`.
     fn row_of(&self, n: u64) -> Option<u64> {
         let at = self.items.partition_point(|i| i.line() < n);

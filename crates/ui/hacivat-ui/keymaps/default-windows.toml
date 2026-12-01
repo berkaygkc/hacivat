@@ -915,3 +915,19 @@ context = "TextInput"
 chord = "ctrl-shift-z"
 command = "input.redo"
 context = "TextInput"
+
+## m4b-demofix-14
+# PO demo F33, ruling R-DF-14: the keyboard's way between a console's editor and its results
+# (the Output log, a result grid or view) and back. Tab in the editor indents, so the editor
+# needs a chord; VS Code's Ctrl+J ("toggle the panel") is the habit. In the Workspace context so
+# a script tab's console has it too; the command is off where the focused pane shows no
+# console, and then the key passes through. Esc in the results area goes back too (no row: the
+# results tile's own key listener, after anything inside took it). `console.focus_results` and
+# `console.focus_editor` are palette and Window menu rows. Checks:
+# `crates/app/hacivat-app/tests/m4b_routing.rs` (no other row on the chord in any context or
+# preset; not AltGr) and the AltGr CI.
+
+[[binding]]
+chord = "ctrl-j"
+command = "console.toggle_results_focus"
+context = "Workspace"

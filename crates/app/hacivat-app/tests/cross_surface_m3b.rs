@@ -1857,3 +1857,671 @@ fn a_shared_sessions_line_follows_the_shared_transaction(cx: &mut TestAppContext
     assert_eq!(c.rollbacks_sent(), 1);
     c.end(cx);
 }
+
+// ---- m4b-demofix-14 (PO demo F33, R-DF-14): the keyboard's way to the results and back ------
+
+/// The chord of `console.toggle_results_focus`: ⌘J on macOS, Ctrl+J elsewhere.
+const TOGGLE_RESULTS: &str = if cfg!(target_os = "macos") {
+    "cmd-j"
+} else {
+    "ctrl-j"
+};
+
+impl Console {
+    /// Focuses this console's editor (the window's keyboard), as a click in it would.
+    fn focus_editor(&self) {
+        let editor = self.editor.clone();
+        in_window(self.vcx, |window, cx| {
+            let handle = editor.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        self.vcx.run_until_parked();
+    }
+
+    fn editor_focus(&self) -> gpui::FocusHandle {
+        self.vcx.cx.read(|cx| self.editor.read(cx).focus_handle(cx))
+    }
+
+    /// The editor's caret and selection.
+    fn caret(&self) -> std::ops::Range<usize> {
+        self.vcx
+            .cx
+            .read(|cx| self.editor.read(cx).snapshot().selection.main().range())
+    }
+
+    fn host(&self) -> Entity<hacivat_app::results::view::ResultsHost> {
+        self.vcx
+            .cx
+            .read(|cx| hacivat_app::results::view::hosts(cx).into_iter().next())
+            .expect("the results tile")
+    }
+
+    /// The focus of this console's Output log.
+    fn log_focus(&self) -> gpui::FocusHandle {
+        let host = self.host();
+        self.vcx
+            .cx
+            .read(|cx| host.read(cx).log_focus(self.id))
+            .expect("the log was shown")
+    }
+
+    /// The selected Output line (its index among the log's lines) and the newest line's index.
+    fn log_selection(&self) -> (Option<usize>, usize) {
+        let host = self.host();
+        self.vcx.cx.read(|cx| {
+            let list = host.read(cx).log_list(self.id).expect("the log list");
+            let rows = list.read(cx).rows();
+            (rows.selected(), rows.line_count() - 1)
+        })
+    }
+
+    /// The focus of the grid of this console's result tab `ix`.
+    fn grid_focus(&self, ix: usize) -> gpui::FocusHandle {
+        let host = self.host();
+        self.vcx.cx.read(|cx| {
+            let grid = host
+                .read(cx)
+                .grid_of(self.id, ix, cx)
+                .expect("the grid was shown");
+            grid.read(cx).focus_handle(cx)
+        })
+    }
+
+    fn results_focused(&self) -> bool {
+        in_window(self.vcx, |window, cx| {
+            hacivat_app::results::focus::results_focused(window, cx)
+        })
+    }
+
+    fn run_command(&self, id: &str) -> bool {
+        let ran = in_window(self.vcx, |window, cx| {
+            hacivat_ui::actions::ActionRegistry::run(id, window, cx)
+        });
+        self.vcx.run_until_parked();
+        ran
+    }
+}
+
+/// PO demo F33: from the editor, ⌘J (Ctrl+J) lands on the Output log, which follows its newest
+/// lines, so the newest line is selected; Tab reaches the Roll back of the transaction's newest
+/// refusal (the first control in the log, not reached through the selection); Enter rolls the
+/// failed transaction back; ⌘J returns to the editor with its caret where it was; ⌘J again and
+/// Esc return there too.
+#[gpui::test]
+fn the_toggle_reaches_the_outputs_roll_back_and_returns_to_the_editor(cx: &mut TestAppContext) {
+    let mut c = f29_console(cx, "en", 1);
+    c.fail_the_transaction();
+    let (seq, _tx) = c.refused_line();
+    c.show_output();
+    let log = c.log_focus();
+    c.select(3..5);
+    c.focus_editor();
+    let caret = c.caret();
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+    assert_eq!(c.log_selection().0, None, "no line is selected yet");
+
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the log", &log);
+    assert!(c.results_focused());
+    let (selected, newest) = c.log_selection();
+    assert_eq!(selected, Some(newest), "the newest line is selected");
+
+    // Tab: the newest line's Roll back.
+    redraw_full(c.vcx);
+    c.keys("tab");
+    let tabbed = focused(c.vcx);
+    let button = handle_of(c.vcx, rollback_selector(seq));
+    assert_eq!(tabbed.as_ref(), Some(&button), "Tab reaches the Roll back");
+    assert_eq!(c.rollbacks_sent(), 0);
+    c.press("enter");
+    wait_until(c.vcx, "the rollback", |_| c.status() == TxStatus::Idle);
+    c.wait_log("exec-tx-rolled-back");
+    assert_eq!(c.rollbacks_sent(), 1);
+    assert_focus_on(c.vcx, "the log", &log);
+
+    // Back to the editor, its caret unchanged.
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+    assert_eq!(c.caret(), caret);
+    assert!(!c.results_focused());
+
+    // Esc in the results area goes back too.
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the log", &log);
+    c.keys("escape");
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+    assert_eq!(c.caret(), caret);
+    c.end(cx);
+}
+
+/// The palette's and the menu's rows: Focus results and Focus editor, each one way; the
+/// Window menu lists the three, the toggle with its chord.
+#[gpui::test]
+fn focus_results_and_focus_editor_run_one_way_each(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 1);
+    c.fail_the_transaction();
+    c.show_output();
+    let log = c.log_focus();
+    c.focus_editor();
+    assert!(c.run_command("console.focus_editor"));
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+    assert!(c.run_command("console.focus_results"));
+    assert_focus_on(c.vcx, "the log", &log);
+    assert!(c.run_command("console.focus_results"));
+    assert_focus_on(c.vcx, "the log", &log);
+    assert!(c.run_command("console.focus_editor"));
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+    let window_menu = c.vcx.cx.read(|cx| {
+        hacivat_app::menus::menu_model(cx.global::<hacivat_ui::actions::ActionRegistry>())
+            .into_iter()
+            .find(|g| g.title_id == "hv-menu-window")
+            .expect("the Window menu")
+            .items
+    });
+    for id in [
+        "console.toggle_results_focus",
+        "console.focus_results",
+        "console.focus_editor",
+    ] {
+        assert!(
+            window_menu.contains(&hacivat_app::menus::MenuEntry::Action(id)),
+            "{id}"
+        );
+    }
+    let label = c.vcx.cx.read(|cx| {
+        hacivat_app::shell::keymap_state::shortcut_label(cx, "console.toggle_results_focus")
+    });
+    let want = if cfg!(target_os = "macos") {
+        "⌘J"
+    } else {
+        "Ctrl+J"
+    };
+    assert_eq!(label.as_deref(), Some(want));
+    c.end(cx);
+}
+
+/// With a result tab in front, ⌘J lands on its grid (its current cell kept). Esc with one
+/// cell selected goes back to the editor; with several, the first Esc collapses them and only
+/// the next goes back. Esc in the grid's find field closes the find and never jumps.
+#[gpui::test]
+fn the_toggle_lands_on_the_grid_and_esc_returns_once_nothing_takes_it(cx: &mut TestAppContext) {
+    let mut c = f29_console(cx, "en", 0);
+    c.set_text("SELECT 2");
+    c.run_at(0);
+    c.wait_run_end();
+    redraw_full(c.vcx);
+    let grid = c.grid_focus(0);
+    c.focus_editor();
+
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the grid", &grid);
+    c.keys("escape");
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+
+    // Several cells: the first Esc collapses them.
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the grid", &grid);
+    assert!(c.run_command("grid.select_all"));
+    c.keys("escape");
+    assert_focus_on(c.vcx, "the grid", &grid);
+    c.keys("escape");
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+
+    // The find field keeps its Esc.
+    c.keys(TOGGLE_RESULTS);
+    assert!(c.run_command("grid.find"));
+    redraw_full(c.vcx);
+    assert!(c.results_focused(), "the find field is in the results");
+    assert_ne!(
+        focused(c.vcx).as_ref(),
+        Some(&grid),
+        "the field has the focus"
+    );
+    c.keys("escape");
+    redraw_full(c.vcx);
+    assert_ne!(
+        focused(c.vcx).as_ref(),
+        Some(&c.editor_focus()),
+        "Esc closed the find, it did not jump"
+    );
+    assert!(c.results_focused());
+    c.end(cx);
+}
+
+/// With two panes, ⌘J acts on the focused pane's console: from the second pane's console
+/// (which has not run, so it has no results) it stays in that console's editor and never jumps
+/// to the first one's results; from the first pane's console it reaches that console's log.
+#[gpui::test]
+fn the_toggle_acts_on_the_focused_panes_console(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 1);
+    c.fail_the_transaction();
+    c.show_output();
+    let log = c.log_focus();
+    let ws = workspace(c.vcx);
+    in_window(c.vcx, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.split_focused(gpui::Axis::Horizontal, window, cx)
+        })
+    });
+    c.vcx.run_until_parked();
+    let other = register_test_console(c.vcx, c.profile, c.session.clone());
+    let other_focus = c.vcx.cx.read(|cx| {
+        Consoles::get(cx, other)
+            .and_then(|s| s.editor.clone())
+            .expect("the other console's editor")
+            .read(cx)
+            .focus_handle(cx)
+    });
+    in_window(c.vcx, |window, cx| window.focus(&other_focus, cx));
+    redraw_full(c.vcx);
+    let front = in_window(c.vcx, |_, cx| {
+        ws.read(cx)
+            .active_tab()
+            .and_then(|t| Consoles::by_tab(cx, t))
+    });
+    assert_eq!(front, Some(other), "the second pane is focused");
+
+    c.vcx.simulate_keystrokes(TOGGLE_RESULTS);
+    redraw_full(c.vcx);
+    assert_focus_on(c.vcx, "the other console's editor", &other_focus);
+    assert!(!c.results_focused());
+
+    // The first pane's console: its log, and back.
+    c.focus_editor();
+    redraw_full(c.vcx);
+    c.vcx.simulate_keystrokes(TOGGLE_RESULTS);
+    redraw_full(c.vcx);
+    assert_focus_on(c.vcx, "the first console's log", &log);
+    c.vcx.simulate_keystrokes(TOGGLE_RESULTS);
+    redraw_full(c.vcx);
+    assert_focus_on(c.vcx, "the first console's editor", &c.editor_focus());
+    c.end(cx);
+}
+
+// ---- m4b-demofix-14 fix round 1 -----------------------------------------------------------------
+
+impl Console {
+    /// Appends `n` plain lines to this console's Output.
+    fn append_lines(&self, n: u64) {
+        self.vcx.cx.read(|cx| {
+            let log = Consoles::get(cx, self.id).expect("the console").log.clone();
+            for ms in 0..n {
+                log.append(hacivat_exec::LogMsg::Completed { ms }, None, None);
+            }
+        });
+        redraw_full(self.vcx);
+    }
+
+    fn log_list(
+        &self,
+    ) -> Entity<hacivat_ui_grid::VirtualList<hacivat_app::results::output_view::LogRows>> {
+        let host = self.host();
+        self.vcx
+            .cx
+            .read(|cx| host.read(cx).log_list(self.id))
+            .expect("the log list")
+    }
+
+    /// The log list's scroll state, rows and visible rows.
+    fn log_scroll(
+        &self,
+    ) -> (
+        hacivat_ui_grid::model::ScrollState,
+        u64,
+        std::ops::Range<u64>,
+    ) {
+        let list = self.log_list();
+        self.vcx.cx.read(|cx| {
+            let l = list.read(cx);
+            (
+                *l.scroll_state(),
+                hacivat_ui_grid::RowRenderer::len(l.rows()),
+                l.visible_rows(),
+            )
+        })
+    }
+}
+
+/// Fix round 1 (I1): landing on a short log that follows its newest lines keeps it following
+/// (F8): lines appended after ⌘J still scroll into view.
+#[gpui::test]
+fn the_toggle_keeps_a_following_log_following(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 0);
+    c.append_lines(2);
+    c.show_output();
+    let log = c.log_focus();
+    c.focus_editor();
+    c.vcx.simulate_keystrokes(TOGGLE_RESULTS);
+    redraw_full(c.vcx);
+    assert_focus_on(c.vcx, "the log", &log);
+    let (selected, newest) = c.log_selection();
+    assert_eq!(selected, Some(newest));
+    c.append_lines(300);
+    let (scroll, rows, visible) = c.log_scroll();
+    assert!(scroll.follow_tail, "still following");
+    assert!(!scroll.paused());
+    assert_eq!(visible.end, rows, "the newest lines are in view");
+    c.end(cx);
+}
+
+/// Fix round 1 (I1): a log the user scrolled up (paused) keeps its position when ⌘J lands on
+/// it; the last line it shows whole is selected.
+#[gpui::test]
+fn the_toggle_keeps_a_paused_logs_position(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 0);
+    c.append_lines(300);
+    c.show_output();
+    let list = c.log_list();
+    c.vcx
+        .cx
+        .update(|cx| list.update(cx, |l, cx| l.scroll_to_top(cx)));
+    redraw_full(c.vcx);
+    let (before, _, visible) = c.log_scroll();
+    assert!(before.paused(), "the log is paused");
+    c.focus_editor();
+    c.vcx.simulate_keystrokes(TOGGLE_RESULTS);
+    redraw_full(c.vcx);
+    assert_focus_on(c.vcx, "the log", &c.log_focus());
+    let (after, _, shown) = c.log_scroll();
+    assert_eq!(after.top_row, before.top_row, "the position is kept");
+    assert!(after.paused(), "still paused");
+    assert_eq!(shown, visible);
+    let (selected, newest) = c.log_selection();
+    let selected = selected.expect("a shown line is selected") as u64;
+    assert!(
+        selected < newest as u64 && shown.contains(&selected),
+        "{selected} in {shown:?}"
+    );
+    // The last line shown whole (plain lines are one row each, no header).
+    assert!(selected + 2 >= shown.end, "{selected} in {shown:?}");
+    c.end(cx);
+}
+
+/// Fix round 1 (M3): when the refusal is not the newest line, ⌘J still selects the newest line
+/// and Tab still reaches the refusal's Roll back (the log's first control).
+#[gpui::test]
+fn tab_reaches_the_roll_back_when_the_refusal_is_not_the_newest_line(cx: &mut TestAppContext) {
+    let mut c = f29_console(cx, "en", 1);
+    c.fail_the_transaction();
+    let (seq, _tx) = c.refused_line();
+    c.append_lines(1);
+    c.show_output();
+    let log = c.log_focus();
+    c.focus_editor();
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the log", &log);
+    let (selected, newest) = c.log_selection();
+    assert_eq!(selected, Some(newest), "the newest line, after the refusal");
+    redraw_full(c.vcx);
+    c.keys("tab");
+    let tabbed = focused(c.vcx);
+    let button = handle_of(c.vcx, rollback_selector(seq));
+    assert_eq!(tabbed.as_ref(), Some(&button), "Tab reaches the Roll back");
+    c.end(cx);
+}
+
+/// Fix round 1 (I2): Esc in the results while a connect is in progress cancels the connect
+/// (the shell's Esc comes first) and stays in the results; the next Esc returns to the editor.
+#[gpui::test]
+fn esc_in_the_results_cancels_a_connect_in_progress_first(cx: &mut TestAppContext) {
+    let vcx = shell_with_fake(
+        cx,
+        "en",
+        answers_probe(FakeDriver::new(DbmsKind::Postgres)).gated(),
+    );
+    in_window(vcx, |window, _| window.activate_window());
+    let p = profile("a", DbmsKind::Postgres, EnvTag::Dev);
+    let profile_id = add_profile(vcx, p.clone());
+    let rt = vcx.cx.read(|cx| {
+        cx.global::<hacivat_app::connections::ConnectionsModel>()
+            .core_runtime()
+            .handle()
+    });
+    let (session, fake) =
+        futures::executor::block_on(hacivat_session::testing::fake_session(rt, pg(), p));
+    let id = register_test_console(vcx, profile_id, session);
+    vcx.cx.read(|cx| {
+        Consoles::get(cx, id).expect("the console").log.append(
+            hacivat_exec::LogMsg::Completed { ms: 1 },
+            None,
+            None,
+        )
+    });
+    redraw_full(vcx);
+    connect(vcx, "a");
+    assert!(matches!(
+        live(vcx, "a"),
+        hacivat_session::LiveState::Connecting(_)
+    ));
+    let editor = vcx.cx.read(|cx| {
+        Consoles::get(cx, id)
+            .and_then(|s| s.editor.clone())
+            .expect("the editor")
+    });
+    let editor_focus = vcx.cx.read(|cx| editor.read(cx).focus_handle(cx));
+    let log = vcx
+        .cx
+        .read(|cx| {
+            hacivat_app::results::view::hosts(cx)
+                .into_iter()
+                .find_map(|h| h.read(cx).log_focus(id))
+        })
+        .expect("the log");
+    in_window(vcx, |window, cx| window.focus(&editor_focus, cx));
+    vcx.simulate_keystrokes(TOGGLE_RESULTS);
+    redraw_full(vcx);
+    assert_focus_on(vcx, "the log", &log);
+    vcx.simulate_keystrokes("escape");
+    settle(vcx, Duration::from_millis(50));
+    assert_eq!(live(vcx, "a"), hacivat_session::LiveState::Disconnected);
+    assert_eq!(toast_texts(vcx), ["Connecting to a was cancelled."]);
+    assert_focus_on(vcx, "the log (the Esc was the connect's)", &log);
+    vcx.simulate_keystrokes("escape");
+    redraw_full(vcx);
+    assert_focus_on(vcx, "the editor", &editor_focus);
+    fake.kill_connections();
+    stop_core_runtime_test(cx);
+}
+
+/// Fix round 1 (I2): with a non-modal layer open, Esc in the results closes the layer and
+/// stays in the results.
+#[gpui::test]
+fn esc_in_the_results_goes_to_an_open_layer_first(cx: &mut TestAppContext) {
+    let mut c = f29_console(cx, "en", 1);
+    c.fail_the_transaction();
+    c.show_output();
+    let log = c.log_focus();
+    c.focus_editor();
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the log", &log);
+    push_test_layer(c.vcx, "f33-layer", "F33Layer");
+    in_window(c.vcx, |window, cx| window.focus(&log, cx));
+    c.vcx.run_until_parked();
+    assert_eq!(layer_ids(c.vcx), ["f33-layer"]);
+    c.keys("escape");
+    assert!(layer_ids(c.vcx).is_empty(), "the layer closed");
+    assert_ne!(
+        focused(c.vcx).as_ref(),
+        Some(&c.editor_focus()),
+        "the Esc was the layer's"
+    );
+    c.end(cx);
+}
+
+/// Fix round 1 (M6): ⌘J lands on the Transposed grid and on the text view; in the text view
+/// Esc first shrinks several selected lines to one (M2), then returns to the editor.
+#[gpui::test]
+fn the_toggle_lands_on_the_transposed_and_text_views(cx: &mut TestAppContext) {
+    use hacivat_app::results::views::{self, TextState, ViewMode};
+    let mut c = f29_console(cx, "en", 0);
+    c.set_text("SELECT 2");
+    c.run_at(0);
+    c.wait_run_end();
+    redraw_full(c.vcx);
+
+    // Transposed.
+    assert!(
+        c.vcx
+            .cx
+            .update(|cx| views::set_mode(c.id, ViewMode::Transposed, cx))
+    );
+    redraw_full(c.vcx);
+    let transposed = c.vcx.cx.read(|cx| {
+        views::transposed_grid(c.id, cx)
+            .expect("the Transposed grid")
+            .read(cx)
+            .focus_handle(cx)
+    });
+    c.focus_editor();
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the Transposed grid", &transposed);
+    c.keys("escape");
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+
+    // Text.
+    assert!(
+        c.vcx
+            .cx
+            .update(|cx| views::set_mode(c.id, ViewMode::Text, cx))
+    );
+    wait_until_mut(c.vcx, "the text view", |vcx| {
+        redraw_full(vcx);
+        vcx.cx
+            .read(|cx| views::text_state(c.id, cx))
+            .is_some_and(|s| matches!(s, TextState::Ready))
+    });
+    let text = c
+        .vcx
+        .cx
+        .read(|cx| views::text_focus(c.id, cx))
+        .expect("the text view's focus");
+    // (Switching the view gave the text view the focus.)
+    c.focus_editor();
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the text view", &text);
+    let lines = c.vcx.cx.read(|cx| views::text_lines(c.id, cx)).len();
+    assert!(lines >= 2, "{lines} lines");
+    c.vcx.cx.update(|cx| {
+        views::text_select(c.id, 0, false, cx);
+        views::text_select(c.id, 1, true, cx);
+    });
+    redraw_full(c.vcx);
+    let selected = |c: &Console| {
+        c.vcx
+            .cx
+            .read(|cx| views::text_selection(c.id, cx))
+            .map(|s| s.lines().count())
+    };
+    assert_eq!(selected(&c), Some(2));
+    c.keys("escape");
+    assert_focus_on(c.vcx, "the text view", &text);
+    assert_eq!(selected(&c), Some(1), "Esc shrank the selection first");
+    c.keys("escape");
+    assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+    c.end(cx);
+}
+
+/// Fix round 1 (M4, M6): Esc in the go-to popover or the value viewer closes it and stays in
+/// the results; ⌘J or Focus editor while one is open closes it and the editor keeps the focus.
+#[gpui::test]
+fn the_popover_and_the_viewer_keep_their_esc_and_close_when_the_editor_takes_over(
+    cx: &mut TestAppContext,
+) {
+    use hacivat_app::results::{goto, value_viewer};
+    let mut c = f29_console(cx, "en", 0);
+    c.set_text("SELECT 2");
+    c.run_at(0);
+    c.wait_run_end();
+    redraw_full(c.vcx);
+    let grid = c.grid_focus(0);
+    c.focus_editor();
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the grid", &grid);
+    let editor_kept = |c: &Console| {
+        redraw_full(c.vcx);
+        c.vcx.run_until_parked();
+        redraw_full(c.vcx);
+        assert_focus_on(c.vcx, "the editor", &c.editor_focus());
+    };
+
+    // The go-to popover.
+    c.vcx.cx.update(|cx| goto::open(c.id, cx));
+    redraw_full(c.vcx);
+    assert!(c.results_focused(), "the popover is in the results");
+    assert_ne!(
+        focused(c.vcx).as_ref(),
+        Some(&grid),
+        "the popover has the focus"
+    );
+    c.keys("escape");
+    redraw_full(c.vcx);
+    assert!(!c.vcx.cx.read(|cx| goto::is_open(c.id, cx)));
+    assert_focus_on(c.vcx, "the grid", &grid);
+    c.vcx.cx.update(|cx| goto::open(c.id, cx));
+    redraw_full(c.vcx);
+    c.keys(TOGGLE_RESULTS);
+    assert!(!c.vcx.cx.read(|cx| goto::is_open(c.id, cx)), "it closed");
+    editor_kept(&c);
+
+    // The value viewer.
+    c.keys(TOGGLE_RESULTS);
+    assert_focus_on(c.vcx, "the grid", &grid);
+    let cell = hacivat_ui_grid::ModelCell {
+        row: hacivat_ui_grid::ModelRow(0),
+        col: hacivat_ui_grid::ColId(0),
+    };
+    let open_viewer = |c: &Console| {
+        c.vcx.cx.update(|cx| value_viewer::open(c.id, cell, cx));
+        redraw_full(c.vcx);
+        assert!(c.vcx.cx.read(|cx| value_viewer::is_open(c.id, cx)));
+    };
+    open_viewer(&c);
+    if !c.results_focused() {
+        // The viewer takes the focus on its next frame.
+        redraw_full(c.vcx);
+    }
+    c.keys("escape");
+    redraw_full(c.vcx);
+    assert!(!c.vcx.cx.read(|cx| value_viewer::is_open(c.id, cx)));
+    assert_ne!(
+        focused(c.vcx).as_ref(),
+        Some(&c.editor_focus()),
+        "the viewer's Esc never jumps"
+    );
+    open_viewer(&c);
+    assert!(c.run_command("console.focus_editor"));
+    assert!(
+        !c.vcx.cx.read(|cx| value_viewer::is_open(c.id, cx)),
+        "it closed"
+    );
+    editor_kept(&c);
+    c.end(cx);
+}
+
+/// Fix round 1 (M6): Settings is no console: the commands are off and ⌘J passes through.
+#[gpui::test]
+fn the_toggle_passes_through_on_settings(cx: &mut TestAppContext) {
+    let c = f29_console(cx, "en", 1);
+    c.fail_the_transaction();
+    let ws = workspace(c.vcx);
+    in_window(c.vcx, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_registered_tab("settings", window, cx))
+    });
+    redraw_full(c.vcx);
+    for command in [
+        "console.toggle_results_focus",
+        "console.focus_results",
+        "console.focus_editor",
+    ] {
+        let enabled = c.vcx.cx.read(|cx| {
+            let reg = cx.global::<hacivat_ui::actions::ActionRegistry>();
+            (reg.get(command).expect("registered").enabled)(cx)
+        });
+        assert!(!enabled, "{command} is off on Settings");
+    }
+    let before = focused(c.vcx);
+    c.vcx.simulate_keystrokes(TOGGLE_RESULTS);
+    redraw_full(c.vcx);
+    assert_eq!(focused(c.vcx), before, "the key passed through");
+    c.end(cx);
+}

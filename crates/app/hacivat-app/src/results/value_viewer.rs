@@ -876,6 +876,15 @@ pub fn close(console: ConsoleId, cx: &mut App) {
     }
 }
 
+// ## m4b-demofix-14 fix round 1 (M4)
+/// Closes the viewer without moving the focus (the keyboard left the results for the editor,
+/// F33).
+pub fn hide_quietly(console: ConsoleId, cx: &mut App) {
+    if let Some(v) = viewer(console, cx).filter(|v| v.read(cx).open) {
+        v.update(cx, |v, cx| v.hide(cx));
+    }
+}
+
 /// Forgets console `console`'s viewer (its console closed).
 pub fn console_closed(console: ConsoleId, cx: &mut App) {
     if cx.has_global::<Viewers>() {

@@ -1529,6 +1529,26 @@ impl TextView {
             if !matches!(self.state, TextState::Ready) {
                 self.back(cx);
                 cx.stop_propagation();
+                return;
+            }
+            // ## m4b-demofix-14 fix round 1 (M2): as in the grid, several selected lines shrink
+            // to the current one first; only then does Esc reach the results tile (back to the
+            // editor, F33).
+            let several = self
+                .list
+                .read(cx)
+                .rows()
+                .selected
+                .clone()
+                .filter(|r| r.len() > 1);
+            if let Some(r) = several {
+                let at = if self.anchor == Some(r.start) {
+                    r.end - 1
+                } else {
+                    r.start
+                };
+                self.select(at, false, cx);
+                cx.stop_propagation();
             }
             return;
         }
