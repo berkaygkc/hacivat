@@ -414,7 +414,8 @@ impl ResultsHost {
             return None;
         }
         Some(match results.active() {
-            ActiveResult::Output => Landing::Log {
+            // ## m5-t01b-seams: Problems is never shown before Task 39 (`set_active` refuses it).
+            ActiveResult::Output | ActiveResult::Problems => Landing::Log {
                 focus: tile.log_focus.clone(),
                 list: tile.list.clone(),
             },
@@ -540,7 +541,8 @@ impl ResultsHost {
         // (`ConsoleResults::apply` activates a run's first tab once).
         let active_run = match results.active() {
             ActiveResult::Tab(ix) => results.tab(ix).map(|t| t.unit().run),
-            ActiveResult::Output => None,
+            // ## m5-t01b-seams
+            ActiveResult::Output | ActiveResult::Problems => None,
         };
         let show_output = active_run.is_some_and(|active| {
             fresh.iter().any(|l| {
@@ -935,7 +937,9 @@ impl ResultsHost {
         // ## m4-t33d-fr1 (ruling R-T33d-5)
         let primary;
         match active {
-            ActiveResult::Output => {
+            // ## m5-t01b-seams: Problems is never shown before Task 39 (`set_active` refuses
+            // it); until then it would draw the log.
+            ActiveResult::Output | ActiveResult::Problems => {
                 self.guard_focus(None, window, cx);
                 let tile = self.tiles.get(&console)?;
                 let list = tile.list.clone();

@@ -392,6 +392,28 @@ const CASES: &[(&str, &str, &str)] = &[
     ("editor.delete_to_line_start", "ab\n┃cd", "ab┃cd"),
     ("editor.select_all", "a┃b\nc", "«ab\nc┃"),
     ("editor.escape", "a«bc┃d", "abc┃d"),
+    // ## m5-t01b-seams (named exception): M5's stub rows change nothing until their tasks
+    // fill them (`tests/seams_m5.rs`; the app registers them disabled).
+    ("editor.complete", "SELECT a«b┃c", "SELECT a«b┃c"),
+    ("editor.complete_accept", "SELECT ab┃", "SELECT ab┃"),
+    ("editor.complete_accept_replace", "SELECT a┃b", "SELECT a┃b"),
+    ("editor.complete_dismiss", "a«b┃", "a«b┃"),
+    ("editor.complete_select_next", "a\n┃b", "a\n┃b"),
+    ("editor.complete_select_prev", "a\n┃b", "a\n┃b"),
+    ("editor.next_problem", "SELEC┃T 1;\nx", "SELEC┃T 1;\nx"),
+    ("editor.prev_problem", "x;\nSELEC┃T 1", "x;\nSELEC┃T 1"),
+    ("editor.show_info", "SELECT a┃b", "SELECT a┃b"),
+    ("editor.show_problem", "SELEC┃T", "SELEC┃T"),
+    ("editor.replace", "a«b┃c", "a«b┃c"),
+    ("editor.replace_all", "ab ab┃", "ab ab┃"),
+    ("editor.toggle_soft_wrap", "a┃b", "a┃b"),
+    ("editor.reformat", "select   1┃", "select   1┃"),
+    (
+        "editor.reformat_file",
+        "select 1;┃select 2",
+        "select 1;┃select 2",
+    ),
+    ("editor.keyword_case", "«select 1┃", "«select 1┃"),
 ];
 
 /// Commands with a test of their own, and that test's name.

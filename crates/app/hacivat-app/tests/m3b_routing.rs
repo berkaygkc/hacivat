@@ -692,7 +692,16 @@ fn stub_commands_are_disabled_and_not_in_the_palette(cx: &mut TestAppContext) {
     // ## m3c-t32-fold (named exception): and Task 32's four folding rows.
     // ## m3c-t33-find (named exception): and Task 33's four find rows.
     // ## m3c-t34-editor (named exception): and Task 34's eight line rows: no editor stub.
-    assert_eq!(stubs.len(), 0);
+    // ## m5-t01b-seams (named exception): M5's sixteen editor rows are stubs (their own test is
+    // `seams_m5.rs`); none of M3's is.
+    assert_eq!(stubs.len(), 16);
+    assert!(stubs.iter().all(|id| {
+        hacivat_ui_editor::commands()
+            .iter()
+            .position(|c| c.id == *id)
+            .is_some_and(|ix| ix >= 69)
+    }));
+    stubs.clear();
     stubs.extend(hacivat_ui_grid::commands::STUB_COMMANDS);
     // ## m3c-t35 (named exception): Task 35 filled five grid commands (grow/shrink, auto-fit,
     // freeze/unfreeze); four grid stubs remain.

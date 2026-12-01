@@ -928,3 +928,100 @@ context = "TextInput"
 chord = "ctrl-j"
 command = "console.toggle_results_focus"
 context = "Workspace"
+
+## m5-t01b
+# M5's chords (ruling R-M5-18: VS Code habits in the default keymap, every chord remappable; PO
+# M3c-09, controller ruling C4). Checked at the M4b gate tip against the three default files,
+# both presets and the layout overlays: every chord below was unbound in its context. Checks:
+# `crates/app/hacivat-app/tests/seams_m5.rs` (the table, per platform and preset), the AltGr CI,
+# `tests/keymap_collisions.rs` and `tests/keymap_mac_layouts.rs` (the Mac layouts, the Option
+# level). The completion keys live in two contexts the editor pushes while its popup is open
+# (Task 7): `CompletionOpen` (the popup is visible) and `CompletionSelected` (an item is
+# selected). Enter and Tab accept only in `CompletionSelected`, so with nothing selected they
+# keep `editor.newline` / `editor.tab` (UI-EDIT-16 step 4). `editor.replace_all` lives in the
+# find bar's own context, `FindBar`. Palette only: `editor.keyword_case`, `editor.show_problem`,
+# `editor.reformat_file`, `console.toggle_resolve_mode`.
+# Ctrl+Space is taken by CJK IMEs (P25), so completion has a second chord, Ctrl+I. Show info is
+# Shift+F1: Ctrl+J is `console.toggle_results_focus` here (R-DF-14). Ctrl+Alt+Enter is a named
+# key: no AltGr character. Alt+Z and Shift+Alt+F hold no Ctrl, so they are no AltGr chords.
+# Linux also keeps VS Code's Ctrl+Shift+I as Reformat (never hover).
+
+[[binding]]
+chord = "ctrl-space"
+command = "editor.complete"
+context = "Editor"
+
+[[binding]]
+chord = "ctrl-i"
+command = "editor.complete"
+context = "Editor"
+
+[[binding]]
+chord = "shift-alt-f"
+command = "editor.reformat"
+context = "Editor"
+
+[[binding]]
+chord = "ctrl-shift-i"
+command = "editor.reformat"
+context = "Editor"
+
+[[binding]]
+chord = "f8"
+command = "editor.next_problem"
+context = "Editor"
+
+[[binding]]
+chord = "shift-f8"
+command = "editor.prev_problem"
+context = "Editor"
+
+[[binding]]
+chord = "shift-f1"
+command = "editor.show_info"
+context = "Editor"
+
+[[binding]]
+chord = "ctrl-h"
+command = "editor.replace"
+context = "Editor"
+
+[[binding]]
+chord = "ctrl-alt-enter"
+command = "editor.replace_all"
+context = "FindBar"
+
+[[binding]]
+chord = "alt-z"
+command = "editor.toggle_soft_wrap"
+context = "Editor"
+
+[[binding]]
+chord = "ctrl-shift-m"
+command = "console.show_problems"
+context = "Workspace"
+
+[[binding]]
+chord = "enter"
+command = "editor.complete_accept"
+context = "CompletionSelected"
+
+[[binding]]
+chord = "tab"
+command = "editor.complete_accept_replace"
+context = "CompletionSelected"
+
+[[binding]]
+chord = "escape"
+command = "editor.complete_dismiss"
+context = "CompletionOpen"
+
+[[binding]]
+chord = "down"
+command = "editor.complete_select_next"
+context = "CompletionOpen"
+
+[[binding]]
+chord = "up"
+command = "editor.complete_select_prev"
+context = "CompletionOpen"

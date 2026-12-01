@@ -5455,3 +5455,41 @@ hv-about-trademarks =
     SQLite, Hipp, Wyrick & Company, Inc.'in tescilli ticari markasıdır.
     MySQL, Oracle ve/veya iştiraklerinin tescilli ticari markasıdır.
     MariaDB, MariaDB plc'nin ticari markasıdır.
+
+## m5-t01b-seams
+# Review: PO
+hv-cmd-editor-complete = Önerileri göster
+# Review: PO
+hv-cmd-editor-complete-accept = Öneriyi kabul et
+# Review: PO
+hv-cmd-editor-complete-accept-replace = Öneriyi kelimenin yerine yaz
+# Review: PO
+hv-cmd-editor-complete-dismiss = Önerileri kapat
+# Review: PO
+hv-cmd-editor-complete-select-next = Sonraki öneri
+# Review: PO
+hv-cmd-editor-complete-select-prev = Önceki öneri
+# Review: PO
+hv-cmd-editor-next-problem = Sonraki sorun
+# Review: PO
+hv-cmd-editor-prev-problem = Önceki sorun
+# Review: PO
+hv-cmd-editor-show-info = Bilgiyi göster
+# Review: PO
+hv-cmd-editor-show-problem = Sorunu göster
+# Review: PO
+hv-cmd-editor-replace = Değiştir
+# Review: PO
+hv-cmd-editor-replace-all = Tümünü değiştir
+# Review: PO
+hv-cmd-editor-toggle-soft-wrap = Satır kaydırmayı aç/kapat
+# Review: PO
+hv-cmd-editor-reformat = SQL'i biçimlendir
+# Review: PO
+hv-cmd-editor-reformat-file = Dosyanın tamamını biçimlendir
+# Review: PO
+hv-cmd-editor-keyword-case = Anahtar sözcükler: BÜYÜK
+# Review: PO
+hv-cmd-console-show-problems = Sorunları göster
+# Review: PO
+hv-cmd-console-toggle-resolve-mode = Deneme ile Betik arasında geç

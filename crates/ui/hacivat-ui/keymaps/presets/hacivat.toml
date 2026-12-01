@@ -1,2 +1,25 @@
 # Preset "hacivat": the collision-safe defaults, unchanged. It adds no bindings and accepts no
 # AltGr shadowing (CI: `hacivat_preset_accepts_no_shadowing_and_datagrip_names_polish_s`).
+
+## m5-t01b
+# The one accepted macOS Option chord (ruling R-M5-18, PO M3c-09, controller ruling C4): ⇧⌥F,
+# VS Code's Format Document, which the PO asked for. On a Mac, Option with a printable key types
+# a character, so CI forbids such a chord (`option_only_printables`) unless it is listed here,
+# with what it types on every supported Mac layout. `produces` is read from the Option levels of
+# `tests/keymap_mac_layouts.rs` (UCKeyTranslate, macOS 26.6), never typed by hand, and CI
+# compares the two: us `Ï` (US, and Turkish Q - Legacy), tr-q `Ï`, tr-f `Ï` (Turkish F - Legacy;
+# the current Turkish F types nothing with ⇧⌥F), de `Ï`, fr `·`, pl `ž` (Polish Pro; not a
+# Polish letter). None of them is a letter of the layout's language or an ASCII character, so
+# no layout yields: `yield_on` is empty. A layout listed there would type its character with
+# ⇧⌥F, and its overlay (`layouts/<id>.toml`) would bind `alt-cmd-l` to `editor.reformat`
+# instead (`Keymap::yield_on`, loaded by `hacivat_ui::keymaps::load`). Elsewhere the character
+# stays reachable through Edit > Emoji & Symbols. The chord never fires during an IME
+# composition (no `during_composition`). ADR 0007 `## m5-t01b`.
+
+[[accepted_option_chord]]
+chord = "alt-shift-f"
+context = "Editor"
+command = "editor.reformat"
+ruling = "PO M3c-09 / C4"
+produces = { "us" = "Ï", "tr-q" = "Ï", "tr-f" = "Ï", "de" = "Ï", "fr" = "·", "pl" = "ž" }
+yield_on = []

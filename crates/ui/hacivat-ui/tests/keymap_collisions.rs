@@ -2,6 +2,8 @@
 //! reachability, over every shipped preset (F12, F27).
 
 use hacivat_ui::keymaps::{PRESETS, accepted_altgr_shadowing, layouts_altgr, load, shift_level};
+// ## m5-t01b
+use hacivat_ui::keymaps::accepted_option_chords;
 use hacivat_ui_core::keymap::{
     Collision, KeyboardLayoutId, Keymap, KeymapPlatform, altgr_collisions, option_only_printables,
     unreachable_chords,
@@ -53,14 +55,34 @@ fn adding_ctrl_alt_l_fails_naming_polish_l_stroke() {
     assert!(c.iter().any(|c| c.layout == "pl" && c.produces == 'ł'));
 }
 
+// ## m5-t01b (named exception; R-M5-18, controller ruling C4): was
+// `mac_defaults_never_use_bare_option_on_printable`. A macOS chord with bare Option on a
+// printable key is allowed only as an `[[accepted_option_chord]]` row of its preset (⇧⌥F in
+// "hacivat"), exactly as AltGr collisions are listed per preset.
 #[test]
-fn mac_defaults_never_use_bare_option_on_printable() {
+fn option_only_printables_equal_the_accepted_option_chords() {
     for preset in PRESETS {
-        assert!(
-            option_only_printables(&load(KeymapPlatform::MacOs, preset, None).0).is_empty(),
+        assert_eq!(
+            option_only_printables(&load(KeymapPlatform::MacOs, preset, None).0),
+            accepted_option_chords(preset)
+                .iter()
+                .map(|r| r.chord.clone())
+                .collect::<Vec<_>>(),
             "{preset}"
         );
     }
+    assert_eq!(
+        accepted_option_chords("hacivat")
+            .iter()
+            .map(|r| r.chord.as_str())
+            .collect::<Vec<_>>(),
+        ["alt-shift-f"]
+    );
+    // DataGrip binds Reformat to ⌥⌘L, so it accepts none.
+    assert!(accepted_option_chords("datagrip").is_empty());
+    // A second bare Option chord fails until it is listed.
+    let km = with_extra(KeymapPlatform::MacOs, "alt-z");
+    assert_eq!(option_only_printables(&km), ["alt-shift-f", "alt-z"]);
 }
 
 #[test]
@@ -194,7 +216,8 @@ fn datagrip_ctrl_alt_s_is_reported_on_turkish_f_too() {
         layout: "tr-f".into(),
         produces: '<'
     }));
-    assert_eq!(c.len(), 4, "{c:?}");
+    // ## m5-t01b (named exception): DataGrip's Reformat Code, `ctrl-alt-l`, types `ł` on PL.
+    assert_eq!(c.len(), 5, "{c:?}");
 }
 
 #[test]
@@ -237,7 +260,16 @@ fn azerty_digit_without_overlay_is_unreachable() {
 /// find field carries their context (the editor's and the grid's find bars), they stand down
 /// for the field (`find_bar::ROUTED`, the grid's disabled commands). A `TextInput` chord may
 /// also be bound there.
-const BESIDE_FIELDS: [&str; 4] = ["Editor", "Grid", "Explorer", "ExplorerTree"];
+// ## m5-t01b (named exception): the completion popup's contexts sit inside the editor (Task 7
+// pushes them on the editor's focus), so they are live only while the editor has the focus.
+const BESIDE_FIELDS: [&str; 6] = [
+    "Editor",
+    "Grid",
+    "Explorer",
+    "ExplorerTree",
+    "CompletionOpen",
+    "CompletionSelected",
+];
 
 /// `TextInput` chords also bound in a context that stays live while a text field has the
 /// focus (the workspace, a tab, a dialog or palette layer): the dispatcher sees the key first,
@@ -291,4 +323,64 @@ fn a_workspace_chord_over_a_field_key_is_caught() {
     // A two-key chord that starts with a field key shadows it too (the first press waits).
     let km = with_extra(KeymapPlatform::Windows, "home x");
     assert_eq!(shadowed_field_chords(&km).len(), 1);
+}
+
+// ## m5-t01b
+
+/// The M5 chords (R-M5-18) on Windows and Linux: in "hacivat" none holds Ctrl+Alt on a key
+/// that types an AltGr character on TR-Q, TR-F, DE, FR or PL (incl. the Shift+AltGr layer);
+/// in "datagrip" the only new collision is Reformat's `ctrl-alt-l` on PL, accepted.
+#[test]
+fn m5_chords_pass_the_altgr_collision_table() {
+    const M5: [&str; 14] = [
+        "editor.complete",
+        "editor.reformat",
+        "editor.next_problem",
+        "editor.prev_problem",
+        "editor.show_info",
+        "editor.replace",
+        "editor.replace_all",
+        "editor.toggle_soft_wrap",
+        "console.show_problems",
+        "editor.complete_accept",
+        "editor.complete_accept_replace",
+        "editor.complete_dismiss",
+        "editor.complete_select_next",
+        "editor.complete_select_prev",
+    ];
+    for preset in PRESETS {
+        for p in [KeymapPlatform::Windows, KeymapPlatform::Linux] {
+            let km = load(p, preset, None).0;
+            let m5_chords: Vec<String> = km
+                .bindings()
+                .iter()
+                .filter(|b| M5.contains(&b.command.as_str()))
+                .map(|b| hacivat_ui_core::keymap::chord_string(&b.chord))
+                .collect();
+            assert!(m5_chords.len() >= 15, "{preset} {p:?}: {m5_chords:?}");
+            let mine: Vec<Collision> = altgr_collisions(&km, &layouts_altgr())
+                .into_iter()
+                .filter(|c| m5_chords.contains(&c.chord))
+                .collect();
+            let want: Vec<Collision> = if preset == "datagrip" {
+                vec![Collision {
+                    chord: "ctrl-alt-l".into(),
+                    layout: "pl".into(),
+                    produces: 'ł',
+                }]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(mine, want, "{preset} {p:?}");
+        }
+    }
+}
+
+#[test]
+fn datagrip_accepts_ctrl_alt_l_on_polish() {
+    assert!(accepted_altgr_shadowing("datagrip").contains(&Collision {
+        chord: "ctrl-alt-l".into(),
+        layout: "pl".into(),
+        produces: 'ł'
+    }));
 }
