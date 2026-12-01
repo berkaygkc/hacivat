@@ -2234,6 +2234,39 @@ pub fn failed_test_settled_fixture(window: &mut Window, cx: &mut App) {
     }
 }
 
+// ## m4b-demofix-13 (PO demo F32, R-DF-13)
+/// Shots fixture: a settled new SQLite connection right after `file:///srv/shop/orders.sqlite`
+/// was pasted into its File field (an import): the untrusted-path sentence under the field
+/// before any Save, wrapped in the field column, and the marked Choose…; with `create` ("Create
+/// the file if missing" on) the longer "-new" sentence (the Turkish one the PO saw clipped).
+#[cfg(feature = "shots")]
+pub fn file_refused_fixture(create: bool, window: &mut Window, cx: &mut App) {
+    ensure_connections(cx);
+    open_connection_dialog(DialogMode::New, window, cx);
+    if let Some(ws) = window.root::<Workspace>().flatten() {
+        ws.read(cx).settle_top_layer();
+    }
+    let Some(dialog) = open_dialog(window, cx) else {
+        return;
+    };
+    dialog.update(cx, |d, cx| {
+        d.set_engine(DbmsKind::Sqlite, window, cx);
+        d.inputs[&Field::Name].update(cx, |i, cx| {
+            i.set_value("orders");
+            cx.notify();
+        });
+        d.edit_field(Field::Name, "orders".to_string(), window, cx);
+        d.apply_text("file:///srv/shop/orders.sqlite", window, cx);
+        if let ProfileEndpoint::File {
+            create_if_missing, ..
+        } = &mut d.draft.profile.endpoint
+        {
+            *create_if_missing = create;
+        }
+        d.after_edit(window, cx);
+    });
+}
+
 /// Shots fixture: a MySQL URL pasted into a PostgreSQL form that already has a host.
 #[cfg(feature = "shots")]
 pub fn engine_switch_fixture(window: &mut Window, cx: &mut App) {

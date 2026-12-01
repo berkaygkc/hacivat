@@ -51,7 +51,7 @@ use hacivat_session::profile::{Profile, ProfileDraft, ProfileEndpoint, Transport
 use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::checkbox::Checkbox;
 use hacivat_ui::disclosure::Disclosure;
-use hacivat_ui::form::{FORM_LABEL_PX, form_row, hint_row};
+use hacivat_ui::form::{FORM_LABEL_PX, form_row, hint_line, hint_row};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::input::{InputEvent, TextInput};
 use hacivat_ui::menu::{MenuItemSpec, PopupMenu, PopupMenuEvent};
@@ -2228,30 +2228,23 @@ fn field_box(
 }
 
 /// An issue under its field: the alert glyph and the sentence in ink (no new hue).
+/// ## m4b-demofix-13 (PO demo F32): the sentence wraps within the control column.
 fn issue_row(theme: &Theme, id: String, text: SharedString) -> Div {
     let t = theme.tokens;
     let c = &t.colors;
     hint_row(
         theme,
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(t.spacing.sm))
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(IconSize::Chrome)
-                    .color(c.text.to_hsla()),
+        hint_line(
+            theme,
+            Some((IconName::TriangleAlert, c.text.to_hsla())),
+            paragraph(
+                text,
+                TextSource::Fluent,
+                t.type_ramp.caption,
+                c.text.to_hsla(),
             )
-            .child(
-                Label::new(
-                    text,
-                    TextSource::Fluent,
-                    t.type_ramp.caption,
-                    c.text.to_hsla(),
-                )
-                .id(SharedString::from(id)),
-            ),
+            .id(id),
+        ),
     )
 }
 

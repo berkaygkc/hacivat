@@ -20,6 +20,38 @@ pub fn count_solid_quads(window: &Window, color: Hsla) -> usize {
         .count()
 }
 
+// ## m4b-demofix-13 (PO demo F32)
+/// Every quad of the last rendered frame as `(bounds in logical px, solid fill, border
+/// colour)`: what was really painted, for a check that a treatment shows in the app's own paint
+/// path (the marked Choose…), not only in a debug selector. GPUI paints an element's fill
+/// before its children and its border after them, as two quads with the same bounds.
+#[cfg(feature = "scene-check")]
+pub fn painted_quads(window: &Window) -> Vec<(Bounds<Pixels>, Option<Hsla>, Hsla)> {
+    let scale = window.scale_factor();
+    window
+        .rendered_scene()
+        .quads
+        .iter()
+        .map(|quad| {
+            let b = quad.bounds;
+            (
+                Bounds::new(
+                    gpui::point(px(b.origin.x.0 / scale), px(b.origin.y.0 / scale)),
+                    gpui::size(px(b.size.width.0 / scale), px(b.size.height.0 / scale)),
+                ),
+                quad.background.as_solid(),
+                quad.border_color,
+            )
+        })
+        .collect()
+}
+
+/// Whether two colours are the same within 1/255 per RGBA channel.
+#[cfg(feature = "scene-check")]
+pub fn same_color(a: Hsla, b: Hsla) -> bool {
+    same_rgba(Rgba::from(a), Rgba::from(b))
+}
+
 /// The One Filled Badge rule: exactly one `cp_fill` quad when the capsule shows production,
 /// none otherwise; panics with the count (`cp-fill quads: N`).
 #[cfg(feature = "scene-check")]

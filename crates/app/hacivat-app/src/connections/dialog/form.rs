@@ -25,7 +25,7 @@ use hacivat_ui::capsule::{EnvKind, env_swatch_on_raised};
 use hacivat_ui::checkbox::Checkbox;
 use hacivat_ui::dialog::{DialogSize, form_dialog_following};
 use hacivat_ui::disclosure::Disclosure;
-use hacivat_ui::form::{FORM_LABEL_PX, form_row, hint_row};
+use hacivat_ui::form::{FORM_LABEL_PX, form_row, hint_line, hint_row};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::input::TextInput;
 use hacivat_ui::l10n::ui_text;
@@ -33,7 +33,7 @@ use hacivat_ui::notice::{InlineNotice, NoticeIcon};
 use hacivat_ui::popover::A11yNode;
 use hacivat_ui::segmented::{SegmentContent, SegmentItem, Segmented, natural_width};
 use hacivat_ui::select::SelectOption;
-use hacivat_ui::text::{Label, TextFn, TextSource};
+use hacivat_ui::text::{Label, TextFn, TextSource, paragraph};
 use hacivat_ui_core::gpui_surface::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement as _,
@@ -1220,87 +1220,93 @@ impl ConnectionDialog {
     }
 
     /// The issues of `field` as hint rows (an alert glyph and the sentence, in ink: no new hue).
+    ///
+    /// ## m4b-demofix-13 (PO demo F32, R-DF-13): plus, before Validate says so, the refusal of
+    /// a pasted or imported file outside the approved roots ([`Self::live_untrusted`]); and
+    /// every sentence wraps within the control column (a long one ran past the card's edge).
     fn issue_rows(&self, rows: &mut Rows, field: Field, theme: &Theme, cx: &App) {
         let t = theme.tokens;
         let c = &t.colors;
+        let live = self.live_untrusted(field, cx).then_some(ValidationIssue {
+            field: None,
+            code: IssueCode::PathRefused,
+        });
         for issue in self
             .issues
             .iter()
             .filter(|i| self.issue_field(i, cx) == Some(field))
+            .chain(live.as_ref())
         {
+            let text = match (field, &issue.code) {
+                // ## m4b-demofix-4 (F17): a refused SQLite file says why.
+                // ## m4b-demofix-8 (F25): and a refused TLS file.
+                (Field::File, IssueCode::PathRefused) => {
+                    file_refused_text(cx, &self.draft.profile, &self.verdicts)
+                }
+                (Field::Ca | Field::Cert | Field::Key, IssueCode::PathRefused) => {
+                    let why = field_refusal(&self.draft.profile, &self.verdicts, field, cx);
+                    tr(cx, refused_msg(why), NoArgs)
+                }
+                _ => issue_text(cx, issue),
+            };
             let id = format!("issue-{}", field.name());
+            let selector = id.clone();
             rows.push(
                 Kind::Hint,
                 hint_row(
                     theme,
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(t.spacing.sm))
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(IconSize::Chrome)
-                                .color(c.text.to_hsla()),
+                    hint_line(
+                        theme,
+                        Some((IconName::TriangleAlert, c.text.to_hsla())),
+                        paragraph(
+                            text,
+                            TextSource::Fluent,
+                            t.type_ramp.caption,
+                            c.text.to_hsla(),
                         )
-                        .child(
-                            Label::new(
-                                // ## m4b-demofix-4 (F17): a refused SQLite file says why.
-                                // ## m4b-demofix-8 (F25): and a refused TLS file.
-                                match (field, &issue.code) {
-                                    (Field::File, IssueCode::PathRefused) => {
-                                        file_refused_text(cx, &self.draft.profile, &self.verdicts)
-                                    }
-                                    (
-                                        Field::Ca | Field::Cert | Field::Key,
-                                        IssueCode::PathRefused,
-                                    ) => {
-                                        let why = field_refusal(
-                                            &self.draft.profile,
-                                            &self.verdicts,
-                                            field,
-                                            cx,
-                                        );
-                                        tr(cx, refused_msg(why), NoArgs)
-                                    }
-                                    _ => issue_text(cx, issue),
-                                },
-                                TextSource::Fluent,
-                                t.type_ramp.caption,
-                                c.text.to_hsla(),
-                            )
-                            .id(SharedString::from(id)),
-                        ),
+                        .id(id),
+                    )
+                    .debug_selector(move || selector),
                 ),
             );
         }
     }
 
-    /// A hint under a row: an optional 12 px icon and a 12 px `text-2` line.
+    // ## m4b-demofix-13 (PO demo F32, R-DF-13)
+    /// Whether the untrusted-path sentence shows under `field` (a field with a Choose… button)
+    /// before Validate refused it: the file of a pasted or imported profile lies outside the
+    /// approved roots by the dialog's own check (`~` expanded, then a prefix compare; no file
+    /// system call), so the sentence is there as soon as the path is in the field. Validate's
+    /// verdict of the last save, for a path it checked, wins where the two disagree
+    /// ([`outside_roots`]), and its own issue, once shown, takes the place of this one.
+    fn live_untrusted(&self, field: Field, cx: &App) -> bool {
+        self.field_visible(field)
+            && field_refusal(&self.draft.profile, &self.verdicts, field, cx)
+                == Some(Refusal::Untrusted)
+            && !self
+                .issues
+                .iter()
+                .any(|i| i.code == IssueCode::PathRefused && self.issue_field(i, cx) == Some(field))
+    }
+
+    /// A hint under a row: an optional 12 px icon and a 12 px `text-2` sentence.
+    /// ## m4b-demofix-13 (F32): the sentence wraps within the control column.
     fn hint(theme: &Theme, icon: Option<IconName>, text: SharedString, id: &'static str) -> Div {
         let t = theme.tokens;
         let c = &t.colors;
         hint_row(
             theme,
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(t.spacing.sm))
-                .children(icon.map(|i| {
-                    Icon::new(i)
-                        .size(IconSize::Chrome)
-                        .color(c.text_2.to_hsla())
-                }))
-                .child(
-                    Label::new(
-                        text,
-                        TextSource::Fluent,
-                        t.type_ramp.caption,
-                        c.text_2.to_hsla(),
-                    )
-                    .id(id),
-                ),
+            hint_line(
+                theme,
+                icon.map(|i| (i, c.text_2.to_hsla())),
+                paragraph(
+                    text,
+                    TextSource::Fluent,
+                    t.type_ramp.caption,
+                    c.text_2.to_hsla(),
+                )
+                .id(id),
+            ),
         )
     }
 
@@ -1326,35 +1332,40 @@ impl ConnectionDialog {
     // ## m4b-demofix-8 (F25)
     /// Whether `field`'s Choose… button is the way out of the refusal under it: a pasted or
     /// imported file outside the approved roots, its issue shown under the field.
+    /// ## m4b-demofix-13 (F32, R-DF-13): as soon as the sentence shows, before Validate.
     pub(crate) fn choose_hinted(&self, field: Field, cx: &App) -> bool {
-        self.issues
-            .iter()
-            .any(|i| i.code == IssueCode::PathRefused && self.issue_field(i, cx) == Some(field))
+        (self.live_untrusted(field, cx)
+            || self.issues.iter().any(|i| {
+                i.code == IssueCode::PathRefused && self.issue_field(i, cx) == Some(field)
+            }))
             && field_refusal(&self.draft.profile, &self.verdicts, field, cx)
                 == Some(Refusal::Untrusted)
     }
 
     /// A field's Choose… button. ## m4b-demofix-8 (F25): when it is the way out of the
-    /// refusal under the field ([`Self::choose_hinted`]) it sits on the `blue-tint` fill (the
-    /// paste tint's hue, held), so the sentence's "Choose…" is found at a glance.
+    /// refusal under the field ([`Self::choose_hinted`]) it is marked, so the sentence's
+    /// "Choose…" is found at a glance.
+    /// ## m4b-demofix-13 (F32): with the accent treatment (`Button::accent_hint`:
+    /// blue-tint-strong, a 1 px blue outline): the F25 `blue-tint` fill behind the button did
+    /// not read in the app.
     fn choose_button(
         &self,
         id: &'static str,
         field: Field,
         icon: Option<IconName>,
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let button = self.choose_button_plain(id, field, icon, cx);
-        if !self.choose_hinted(field, cx) {
+        let hinted = self.choose_hinted(field, cx);
+        let button = self
+            .choose_button_plain(id, field, icon, cx)
+            .accent_hint(hinted);
+        if !hinted {
             return button.into_any_element();
         }
         let name = field.name();
         div()
             .debug_selector(move || format!("conn-choose-hint-{name}"))
             .flex_none()
-            .rounded(px(theme.tokens.radii.sm))
-            .bg(theme.tokens.colors.blue_tint.to_hsla())
             .child(button)
             .into_any_element()
     }
@@ -1655,7 +1666,6 @@ impl ConnectionDialog {
                 "conn-choose-file",
                 Field::File,
                 Some(IconName::FolderOpen),
-                theme,
                 cx,
             ));
         rows.push(
@@ -2008,7 +2018,7 @@ impl ConnectionDialog {
                                 .min_w_0()
                                 .child(self.field_box(field, theme, window, cx)),
                         )
-                        .child(self.choose_button(id, field, None, theme, cx));
+                        .child(self.choose_button(id, field, None, cx));
                     rows.push(Kind::Row, form_row(theme, tr(cx, label, NoArgs), row));
                     self.issue_rows(rows, field, theme, cx);
                 }
@@ -2095,7 +2105,7 @@ impl ConnectionDialog {
                     .min_w_0()
                     .child(self.field_box(Field::Ca, theme, window, cx)),
             )
-            .child(self.choose_button("conn-choose-ca", Field::Ca, None, theme, cx));
+            .child(self.choose_button("conn-choose-ca", Field::Ca, None, cx));
         content.push(
             Kind::Row,
             form_row(theme, tr(cx, ids::hv::CONN_TLS_CA, NoArgs), ca),

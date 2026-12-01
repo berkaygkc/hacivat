@@ -2145,7 +2145,7 @@ fn choose_hint_shown(vcx: &mut VisualTestContext, name: &str) -> bool {
 /// PO demo F25: a `file:` URL pasted into the File field fills the form as an import (B26), and
 /// its file outside the approved folders is refused. The sentence says why and names Choose…,
 /// whose button sits on the tint; a file picked with Choose… joins the roots and saves. EN and
-/// TR.
+/// TR. ## m4b-demofix-13 (F32): the sentence shows from the paste on; Validate keeps it.
 #[cfg(unix)]
 #[gpui::test]
 fn a_pasted_file_outside_the_approved_folders_says_why_and_points_at_choose(
@@ -2174,10 +2174,14 @@ fn a_pasted_file_outside_the_approved_folders_says_why_and_points_at_choose(
             ),
             "{lang}: a paste is an import"
         );
-        assert!(
-            !choose_hint_shown(vcx, "file"),
-            "{lang}: no hint before Validate"
+        // ## m4b-demofix-13 (F32, R-DF-13): the sentence and the marked Choose… show as soon
+        // as the path is in the field, before Validate.
+        assert_eq!(
+            issue_under(vcx, "file").as_deref(),
+            Some(untrusted_with_choose(lang)),
+            "{lang}: before Save"
         );
+        assert!(choose_hint_shown(vcx, "file"), "{lang}: before Save");
         keys(vcx, &primary("s"));
         wait(vcx);
         assert_eq!(
@@ -2329,6 +2333,13 @@ fn a_new_pasted_database_outside_the_approved_folders_is_told_where_to_go(cx: &m
             click_selector(vcx, "checkbox-conn-sqlite-create");
         }
         assert!(create(vcx), "{lang}");
+        // ## m4b-demofix-13 (F32, R-DF-13): before Save, from the create option.
+        assert_eq!(
+            issue_under(vcx, "file").as_deref(),
+            Some(want),
+            "{lang}: before Save"
+        );
+        assert!(choose_hint_shown(vcx, "file"), "{lang}: before Save");
         keys(vcx, &primary("s"));
         wait(vcx);
         assert_eq!(issue_under(vcx, "file").as_deref(), Some(want), "{lang}");
@@ -2421,6 +2432,265 @@ fn verdicts_belong_to_their_dialog(cx: &mut TestAppContext) {
     let second = open(second, DialogMode::New);
     assert_eq!(verdicts(second), 0);
     assert_eq!(verdicts(first), 2);
+}
+
+// ---- ## m4b-demofix-13 (PO demo F32, R-DF-13): the refusal from the paste on -------------
+
+/// The F25 sentence for a new database outside the approved folders, per language.
+fn untrusted_new(lang: &str) -> &'static str {
+    match lang {
+        "tr" => {
+            "Bu bağlantı yapıştırıldı ya da içe aktarıldı; bu yüzden Hacivat veritabanını yalnız \
+             ana klasörünüzde oluşturur. Ana klasörünüzün içinde bir yol girin ya da Seç… ile var \
+             olan bir dosyayı seçin."
+        }
+        _ => {
+            "This connection was pasted or imported, so Hacivat creates its database only in \
+             your home folder. Enter a path in your home folder, or pick an existing file with \
+             Choose…"
+        }
+    }
+}
+
+/// The issue sentence under `field` wraps inside its column and the dialog: drawn whole
+/// (nothing clipped, nothing past the card), no line wider than its box, the box inside the
+/// dialog card. Returns how many lines it took.
+fn issue_wraps_inside(vcx: &mut VisualTestContext, field: &str, what: &str) -> usize {
+    let id: &'static str = Box::leak(format!("issue-{field}").into_boxed_str());
+    let needle = format!("#{id}");
+    let frame = registry_frame(vcx);
+    let drawn: Vec<_> = frame.iter().filter(|r| r.path.ends_with(&needle)).collect();
+    assert_eq!(drawn.len(), 1, "{what}: one sentence under {field}");
+    let r = drawn[0];
+    assert!(
+        r.visible && !r.clipped && !r.truncated,
+        "{what}: drawn whole: {r:?}"
+    );
+    assert!(!r.outside_card, "{what}: inside the card: {r:?}");
+    let column = bounds_of(vcx, id);
+    let card = bounds_of(vcx, "form-dialog");
+    assert!(
+        r.painted_px <= f32::from(column.size.width) + 0.5,
+        "{what}: its widest line ({} px) fits its column {column:?}",
+        r.painted_px
+    );
+    assert!(
+        column.left() >= card.left() && column.right() <= card.right(),
+        "{what}: the sentence's box {column:?} lies inside the dialog {card:?}"
+    );
+    let line = vcx.cx.read(|cx| {
+        hacivat_ui_core::theme::Theme::get(cx)
+            .tokens
+            .type_ramp
+            .caption
+            .line_height
+    });
+    (f32::from(column.size.height) / line).round() as usize
+}
+
+/// F32 / R-DF-13: a `file:` URL pasted into the File field of a new SQLite connection: the
+/// untrusted-path sentence and the marked Choose… show at once, from the dialog's own check (no
+/// Save yet). With "Create the file if missing" the "-new" sentence; the long Turkish one wraps
+/// in the field column at the default window and at the 960 x 600 minimum. The Still Focus
+/// Rule: the sentence appears under the field, so the File field, the dialog's top and the
+/// footer stay put and the focus stays in the field. EN and TR.
+#[gpui::test]
+fn a_pasted_file_outside_the_roots_is_refused_from_the_paste_on(cx: &mut TestAppContext) {
+    for lang in ["en", "tr"] {
+        for (w, h) in [(1280.0, 800.0), (960.0, 600.0)] {
+            let what = format!("{lang} {w}x{h}");
+            let vcx = open_new(cx, lang);
+            vcx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+            choose_engine(vcx, DbmsKind::Sqlite);
+            type_into(vcx, "name", "demo");
+            assert_eq!(issue_under(vcx, "file"), None, "{what}: an empty field");
+            paste_into(vcx, "file", "file:///hv-f32-outside/x.sqlite");
+            vcx.run_until_parked();
+            assert_eq!(field(vcx, "file"), "/hv-f32-outside/x.sqlite", "{what}");
+            assert_eq!(
+                issue_under(vcx, "file").as_deref(),
+                Some(untrusted_with_choose(lang)),
+                "{what}: no Save yet"
+            );
+            assert!(choose_hint_shown(vcx, "file"), "{what}: Choose… is marked");
+            issue_wraps_inside(vcx, "file", &what);
+            // The Still Focus Rule: emptied, the field holds no path and no sentence; the
+            // sentence that comes back with the first typed character shows under the field,
+            // so the field, the dialog's top and the footer stay put.
+            keys(vcx, &primary("a"));
+            keys(vcx, "backspace");
+            assert_eq!(issue_under(vcx, "file"), None, "{what}: an emptied field");
+            let field_before = bounds_of(vcx, "conn-field-file");
+            let card_before = bounds_of(vcx, "form-dialog");
+            vcx.simulate_input("/");
+            vcx.run_until_parked();
+            assert_eq!(
+                issue_under(vcx, "file").as_deref(),
+                Some(untrusted_with_choose(lang)),
+                "{what}: typed"
+            );
+            assert_eq!(focused_field(vcx), "file", "{what}");
+            assert_eq!(bounds_of(vcx, "conn-field-file"), field_before, "{what}");
+            let card = bounds_of(vcx, "form-dialog");
+            assert_eq!(
+                card.top(),
+                card_before.top(),
+                "{what}: the dialog's top stays"
+            );
+            let footer = bounds_of(vcx, "form-dialog-footer");
+            assert!(
+                footer.bottom() <= card.bottom() && card.bottom() <= gpui::px(h),
+                "{what}: the footer shows: {footer:?} in {card:?}"
+            );
+            set_field(vcx, "file", "/hv-f32-outside/x.sqlite");
+            // Create the file if missing: the "-new" sentence, wrapped.
+            click_selector(vcx, "checkbox-conn-sqlite-create");
+            assert_eq!(
+                issue_under(vcx, "file").as_deref(),
+                Some(untrusted_new(lang)),
+                "{what}: a new database"
+            );
+            assert!(choose_hint_shown(vcx, "file"), "{what}");
+            let lines = issue_wraps_inside(vcx, "file", &format!("{what} new"));
+            assert!(
+                lines >= 2,
+                "{what}: the long sentence wraps ({lines} lines)"
+            );
+            // Typing on in the field: the sentence stays, the field stays put.
+            focus_field(vcx, "file");
+            let field_at = bounds_of(vcx, "conn-field-file");
+            vcx.simulate_input("x");
+            vcx.run_until_parked();
+            assert_eq!(field(vcx, "file"), "/hv-f32-outside/x.sqlitex", "{what}");
+            assert_eq!(
+                issue_under(vcx, "file").as_deref(),
+                Some(untrusted_new(lang)),
+                "{what}: while typing"
+            );
+            assert_eq!(bounds_of(vcx, "conn-field-file"), field_at, "{what}");
+            assert_eq!(focused_field(vcx), "file", "{what}");
+            // Save: Validate's canonical verdict keeps it (nothing at the path: new).
+            keys(vcx, &primary("s"));
+            wait(vcx);
+            assert_eq!(
+                issue_under(vcx, "file").as_deref(),
+                Some(untrusted_new(lang)),
+                "{what}: after Save"
+            );
+            assert_eq!(labels(vcx, "issue-file").len(), 1, "{what}: one sentence");
+            assert!(choose_hint_shown(vcx, "file"), "{what}: after Save");
+            assert!(profile_names(vcx).is_empty(), "{what}");
+            keys(vcx, "escape");
+            vcx.run_until_parked();
+        }
+    }
+}
+
+/// F32 / R-DF-13: the canonical verdict wins where the two checks disagree: a path Validate let
+/// through at the last save (as through a link into an approved folder) shows no live sentence
+/// though the prefix compare would refuse it; another path is the dialog's own check again.
+#[gpui::test]
+fn the_canonical_verdict_wins_over_the_live_check(cx: &mut TestAppContext) {
+    let vcx = open_new(cx, "en");
+    choose_engine(vcx, DbmsKind::Sqlite);
+    type_into(vcx, "name", "demo");
+    paste_into(vcx, "file", "file:///hv-f32-link/x.sqlite");
+    vcx.run_until_parked();
+    assert_eq!(
+        issue_under(vcx, "file").as_deref(),
+        Some(untrusted_with_choose("en"))
+    );
+    let d = dialog(vcx);
+    in_window(vcx, |_, cx| {
+        d.update(cx, |d, cx| {
+            d.set_verdicts_for_test(
+                vec![hacivat_session::pipeline::PathVerdict {
+                    path: "/hv-f32-link/x.sqlite".into(),
+                    outside: false,
+                    missing: false,
+                }],
+                cx,
+            )
+        })
+    });
+    vcx.run_until_parked();
+    assert_eq!(issue_under(vcx, "file"), None);
+    assert!(!choose_hint_shown(vcx, "file"));
+    set_field(vcx, "file", "/hv-f32-other/x.sqlite");
+    assert_eq!(
+        issue_under(vcx, "file").as_deref(),
+        Some(untrusted_with_choose("en"))
+    );
+}
+
+/// F32 / R-DF-13: a path the user typed into a new connection is theirs: no sentence, no mark,
+/// whatever folder it is in. EN and TR.
+#[gpui::test]
+fn a_typed_file_outside_the_roots_shows_no_sentence(cx: &mut TestAppContext) {
+    for lang in ["en", "tr"] {
+        let vcx = open_new(cx, lang);
+        choose_engine(vcx, DbmsKind::Sqlite);
+        type_into(vcx, "file", "/hv-f32-outside/x.sqlite");
+        assert!(matches!(
+            read(vcx, |d, _| d.profile().origin.clone()),
+            hacivat_proto::Origin::UserTyped
+        ));
+        assert_eq!(issue_under(vcx, "file"), None, "{lang}");
+        assert!(!choose_hint_shown(vcx, "file"), "{lang}");
+        click_selector(vcx, "checkbox-conn-sqlite-create");
+        assert_eq!(issue_under(vcx, "file"), None, "{lang}");
+        keys(vcx, "escape");
+        vcx.run_until_parked();
+    }
+}
+
+/// F32: the marked Choose… is painted in the app's own paint path, in both themes: a
+/// blue-tint-strong fill the size of the button and a blue outline (the F25 `blue-tint` fill
+/// behind a plain button did not read). An unmarked Choose… paints neither.
+#[cfg(feature = "scene-check")]
+#[gpui::test]
+fn the_marked_choose_button_paints_its_accent(cx: &mut TestAppContext) {
+    use hacivat_ui_core::named_rules::{painted_quads, same_color};
+    use hacivat_ui_core::theme::{Theme, ThemeMode};
+    let vcx = open_new(cx, "en");
+    choose_engine(vcx, DbmsKind::Sqlite);
+    type_into(vcx, "name", "demo");
+    // (fill, outline) painted over the Choose… button's own bounds.
+    let accent = |vcx: &mut VisualTestContext| {
+        in_window(vcx, |window, _| window.refresh());
+        vcx.run_until_parked();
+        let button = bounds_of(vcx, "button-conn-choose-file");
+        in_window(vcx, |window, cx| {
+            let c = Theme::get(cx).tokens.colors;
+            let near = |a: gpui::Pixels, b: gpui::Pixels| (f32::from(a) - f32::from(b)).abs() < 1.0;
+            let at: Vec<_> = painted_quads(window)
+                .into_iter()
+                .filter(|(b, _, _)| {
+                    near(b.left(), button.left())
+                        && near(b.top(), button.top())
+                        && near(b.size.width, button.size.width)
+                        && near(b.size.height, button.size.height)
+                })
+                .collect();
+            let fill = at.iter().any(|(_, bg, _)| {
+                bg.is_some_and(|bg| same_color(bg, c.blue_tint_strong.to_hsla()))
+            });
+            let outline = at
+                .iter()
+                .any(|(_, _, border)| same_color(*border, c.blue.to_hsla()));
+            (fill, outline)
+        })
+    };
+    assert_eq!(accent(vcx), (false, false), "no mark before a refusal");
+    paste_into(vcx, "file", "file:///hv-f32-outside/x.sqlite");
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        vcx.cx.update(|cx| cx.set_global(Theme::new(mode)));
+        assert_eq!(
+            accent(vcx),
+            (true, true),
+            "{mode:?}: the accent fill and outline"
+        );
+    }
 }
 
 // ---- ## m4b-demofix-7 fix round 1 (I1, I2, M4): a settled connection dialog ---------------
