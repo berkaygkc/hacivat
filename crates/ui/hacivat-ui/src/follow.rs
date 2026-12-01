@@ -13,6 +13,15 @@
 //! amount that shows it (its top when it is taller than the container), once. A dialog that
 //! keeps its top grows under the window's bottom more often, so what the user just opened is
 //! brought into view rather than left under the fold.
+//!
+//! ## m4b-demofix-13 (PO demo F32 follow-up, R-DF-8): a container that anchors the focus
+//! ([`FollowFocus::anchor_focus`], the connection dialog's body) keeps the control holding the
+//! focus at the same place on screen when content is inserted or removed above it (the paste
+//! notice above the File field): its scroll offset takes the difference (scroll anchoring). When
+//! it cannot scroll that far (its content no taller than its viewport), it holds its viewport's
+//! height ([`FollowFocus::held_height`]) so the content overflows and the offset can take it;
+//! the inserted rows are then a scroll up away. The hold ends when the user scrolls back to the
+//! top or the focus leaves the container.
 
 // ## m2b-t24-shots
 
@@ -115,6 +124,22 @@ pub struct FollowFocus {
     /// The viewport's height in the last frame: when it shrinks (a settled card meeting the
     /// window's bottom, the strip growing under the body), the focused control is followed again.
     last_view_h: Rc<Cell<Option<Pixels>>>,
+    // ## m4b-demofix-13 (F32 follow-up)
+    anchor: Option<Anchor>,
+}
+
+// ## m4b-demofix-13 (F32 follow-up)
+/// The scroll-anchoring state of a container that anchors the focus.
+#[derive(Clone, Default)]
+struct Anchor {
+    /// The focused control and its top in the content (its screen top less the viewport's top
+    /// and the scroll offset) in the last frame.
+    last: Rc<RefCell<Option<(FocusHandle, f32)>>>,
+    /// How far the focused control moved down in the content that the offset has not yet
+    /// taken (px; negative: up).
+    owed: Rc<Cell<f32>>,
+    /// The viewport's height held while the offset takes what the content alone could not.
+    hold: Rc<Cell<Option<Pixels>>>,
 }
 
 impl FollowFocus {
@@ -129,6 +154,20 @@ impl FollowFocus {
     pub fn home_on_leave(mut self) -> Self {
         self.home_on_leave = true;
         self
+    }
+
+    // ## m4b-demofix-13 (PO demo F32 follow-up, R-DF-8)
+    /// Keeps the control holding the focus still on screen when content above it changes
+    /// (see the module docs). The container applies [`Self::held_height`] as its `max_h`.
+    pub fn anchor_focus(mut self) -> Self {
+        self.anchor = Some(Anchor::default());
+        self
+    }
+
+    // ## m4b-demofix-13 (F32 follow-up)
+    /// The viewport height the container holds while it anchors the focus, if any.
+    pub fn held_height(&self) -> Option<Pixels> {
+        self.anchor.as_ref().and_then(|a| a.hold.get())
     }
 
     /// Whether a control inside the container held the focus in the last frame.
@@ -167,6 +206,18 @@ impl FollowFocus {
         cx.default_global::<FollowScopes>().0.pop();
         let found = self.found.borrow_mut().take();
         self.holds.set(found.is_some());
+        // ## m4b-demofix-13 (F32 follow-up): content changed above the focused control.
+        // The offset it set is applied in the next frame, where the control's bounds match it:
+        // nothing else scrolls on this frame's bounds.
+        if let Some(anchor) = &self.anchor
+            && self.anchor_focus_frame(anchor, found.as_ref(), window, cx)
+        {
+            let view_h = self.scroll.bounds().size.height;
+            self.last_view_h.set(Some(view_h));
+            *self.followed.borrow_mut() = found.map(|(focus, _)| focus);
+            *self.section.borrow_mut() = None;
+            return;
+        }
         // ## m4b-demofix-7 fix round 1 (I2): a section just disclosed is shown first; the
         // control holding the focus (its toggle, at its top) counts as followed.
         let section = self.section.borrow_mut().take();
@@ -240,6 +291,88 @@ impl FollowFocus {
             window.refresh();
         }
     }
+}
+
+impl FollowFocus {
+    // ## m4b-demofix-13 (PO demo F32 follow-up, R-DF-8)
+    /// One frame of scroll anchoring: when the control holding the focus (`found`, as laid out
+    /// this frame) is the one of the last frame and moved in the content, the offset takes the
+    /// move; what it cannot take yet (the content too short) holds the viewport's height so the
+    /// next frame can. Whether it scrolled or changed the hold (a new frame follows).
+    fn anchor_focus_frame(
+        &self,
+        anchor: &Anchor,
+        found: Option<&(FocusHandle, Bounds<Pixels>)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let view = self.scroll.bounds();
+        let offset = self.scroll.offset();
+        let Some((focus, bounds)) = found.filter(|_| view.size.height > px(0.0)) else {
+            // The focus left (or nothing is laid out yet): nothing to keep still.
+            *anchor.last.borrow_mut() = None;
+            anchor.owed.set(0.0);
+            if anchor.hold.take().is_some() {
+                next_frame(window, cx);
+            }
+            return false;
+        };
+        let in_content = f32::from(bounds.top() - view.top() - offset.y);
+        let last = anchor
+            .last
+            .borrow_mut()
+            .replace((focus.clone(), in_content));
+        match last {
+            Some((was, at)) if was == *focus => {
+                anchor.owed.set(anchor.owed.get() + (in_content - at));
+            }
+            // Another control, or the first frame: it is where it is.
+            _ => anchor.owed.set(0.0),
+        }
+        let owed = anchor.owed.get();
+        if owed.abs() <= 0.5 {
+            anchor.owed.set(0.0);
+            // Scrolled back to the top by the user: the held height is let go.
+            if offset.y >= px(0.0) && anchor.hold.take().is_some() {
+                next_frame(window, cx);
+            }
+            return false;
+        }
+        let max = f32::from(self.scroll.max_offset().y).max(0.0);
+        let y = (f32::from(offset.y) - owed).clamp(-max, 0.0);
+        let taken = f32::from(offset.y) - y;
+        let rest = owed - taken;
+        let scrolled = taken.abs() > 0.5;
+        if scrolled {
+            let mut next = offset;
+            next.y = px(y);
+            self.scroll.set_offset(next);
+        }
+        // What the offset cannot take yet: content inserted above while the content is no
+        // taller than the viewport. The viewport keeps last frame's height, so the content
+        // overflows by the rest and the next frame takes it. Content removed above a control
+        // already at the top cannot be taken; neither can what a held viewport still cannot.
+        let hold = rest > 0.5 && anchor.hold.get().is_none();
+        if hold {
+            let held = self.last_view_h.get().unwrap_or(view.size.height);
+            anchor.hold.set(Some(held.min(view.size.height)));
+            anchor.owed.set(rest);
+        } else {
+            anchor.owed.set(0.0);
+        }
+        if scrolled || hold {
+            next_frame(window, cx);
+        }
+        scrolled || hold
+    }
+}
+
+// ## m4b-demofix-13 (F32 follow-up)
+/// Draws the window again once this frame is done: a refresh asked for while drawing is
+/// dropped, and the offset just set must show at once (in the next frame), not at the next
+/// caret blink.
+fn next_frame(window: &mut Window, cx: &mut App) {
+    window.defer(cx, |window, _| window.refresh());
 }
 
 // ## m2b-t24-shots (follow-up, R3)

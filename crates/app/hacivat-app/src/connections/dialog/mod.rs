@@ -715,7 +715,9 @@ impl ConnectionDialog {
             test_ca_imports: Vec::new(),
             pending_approval: None,
             absorbed_while_saving: Vec::new(),
-            follow: hacivat_ui::follow::FollowFocus::new(),
+            // ## m4b-demofix-13 (F32 follow-up, R-DF-8): rows inserted above the focused field
+            // (the paste notice) never move it.
+            follow: hacivat_ui::follow::FollowFocus::new().anchor_focus(),
         };
         if dialog.draft.profile.tls.allow_public_plaintext {
             dialog.consent_endpoint = Some(dialog.draft.profile.endpoint.clone());
