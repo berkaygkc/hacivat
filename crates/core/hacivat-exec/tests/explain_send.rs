@@ -23,11 +23,11 @@ use hacivat_exec::{ClassifyCtx, Expect};
 use hacivat_proto::DbmsKind;
 use hacivat_session::session::envelope::exec_only;
 use hacivat_session::session::{
-    EnvelopeAccess, EnvelopeLimits, EnvelopeSpec, ExecErrorKind, ExecOrigin, ExplainEnvelope,
-    Request, SessionHandle, SessionState, TxError,
+    DenyLayer, EnvelopeAccess, EnvelopeLimits, EnvelopeSpec, ExecErrorKind, ExecOrigin,
+    ExplainEnvelope, Request, SessionHandle, SessionState, TxError,
 };
 use hacivat_session::testing::fake_session;
-use hacivat_values::{LogicalType, Value};
+use hacivat_values::{LenUnit, LogicalType, TruncatedVal, Value};
 use sql_dialect::{ClientFlavor, DialectCtx, DialectId, ServerVersion};
 
 const PG_PLAN: &str =
@@ -103,16 +103,23 @@ fn my_ctx() -> ClassifyCtx {
     )
 }
 
-fn human(open: OpenTx) -> ExplainOptions {
-    ExplainOptions::new(Actor::Human, open)
+fn human(open: OpenTx, generation: u64) -> ExplainOptions {
+    ExplainOptions::new(Actor::Human, open, generation)
 }
 
-fn pg_cmd(sql: &str, mode: ExplainMode, open: OpenTx) -> ExplainCommand {
-    explain_command(sql, mode, &pg_ctx(), &human(open)).unwrap()
+/// The session's context generation now (M-c: the caller reads it with the context).
+async fn generation(h: &SessionHandle) -> u64 {
+    h.run_context().await.1.expect("a generation")
 }
 
-fn my_cmd(sql: &str, mode: ExplainMode, open: OpenTx) -> ExplainCommand {
-    explain_command(sql, mode, &my_ctx(), &human(open)).unwrap()
+async fn pg_cmd(h: &SessionHandle, sql: &str, mode: ExplainMode, open: OpenTx) -> ExplainCommand {
+    let g = generation(h).await;
+    explain_command(sql, mode, &pg_ctx(), &human(open, g)).unwrap()
+}
+
+async fn my_cmd(h: &SessionHandle, sql: &str, mode: ExplainMode, open: OpenTx) -> ExplainCommand {
+    let g = generation(h).await;
+    explain_command(sql, mode, &my_ctx(), &human(open, g)).unwrap()
 }
 
 async fn session(fake: FakeDriver) -> (SessionHandle, std::sync::Arc<FakeDriver>) {
@@ -195,7 +202,7 @@ const PG_BEGIN: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY NOT DEFE
 #[tokio::test]
 async fn pg_analyze_runs_in_a_read_only_transaction_with_lowered_limits_and_is_rolled_back() {
     let (h, fake) = session(pg_fake(vec![], vec![plan_query(PG_PLAN)])).await;
-    let cmd = pg_cmd("SELECT * FROM t", ExplainMode::Analyze, OpenTx::None);
+    let cmd = pg_cmd(&h, "SELECT * FROM t", ExplainMode::Analyze, OpenTx::None).await;
     assert_eq!(cmd.shape(), EnvelopeShape::Transaction);
     let plan = cmd.send(&h).await.expect("a plan");
     assert!(matches!(plan, Plan::Tree(_)), "{plan:?}");
@@ -223,7 +230,8 @@ async fn pg_open_failing_sends_nothing_more() {
         vec![plan_query(PG_PLAN)],
     ))
     .await;
-    let got = pg_cmd("SELECT 1", ExplainMode::Analyze, OpenTx::None)
+    let got = pg_cmd(&h, "SELECT 1", ExplainMode::Analyze, OpenTx::None)
+        .await
         .send(&h)
         .await;
     assert_eq!(failed_kind(&got), Some(ExecErrorKind::Db), "{got:?}");
@@ -238,7 +246,8 @@ async fn pg_explain_failing_is_still_rolled_back_and_the_session_stays_usable() 
         ..plan_query(PG_PLAN)
     };
     let (h, fake) = session(pg_fake(vec![], vec![failing])).await;
-    let got = pg_cmd("SELECT * FROM t", ExplainMode::Plan, OpenTx::None)
+    let got = pg_cmd(&h, "SELECT * FROM t", ExplainMode::Plan, OpenTx::None)
+        .await
         .send(&h)
         .await;
     assert!(matches!(got, Err(ExplainError::Failed(_))), "{got:?}");
@@ -260,7 +269,8 @@ async fn pg_close_failing_breaks_the_session() {
         vec![plan_query(PG_PLAN)],
     ))
     .await;
-    let got = pg_cmd("SELECT 1", ExplainMode::Plan, OpenTx::None)
+    let got = pg_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
         .send(&h)
         .await;
     assert!(matches!(got, Err(ExplainError::Failed(_))), "{got:?}");
@@ -271,9 +281,10 @@ async fn pg_close_failing_breaks_the_session() {
 #[tokio::test]
 async fn a_transaction_state_that_is_not_the_caller_s_sends_nothing() {
     let (h, fake) = session(pg_fake(vec![], vec![plan_query(PG_PLAN)])).await;
-    // Built for an idle session; the session is in the user's transaction.
-    let cmd = pg_cmd("SELECT 1", ExplainMode::Analyze, OpenTx::None);
+    // Built for an idle session; the session is in the user's transaction (the generation is
+    // read after the BEGIN, so only the transaction state disagrees).
     exec(&h, "BEGIN").await;
+    let cmd = pg_cmd(&h, "SELECT 1", ExplainMode::Analyze, OpenTx::None).await;
     let before = log(&fake).len();
     assert_eq!(
         cmd.send(&h).await,
@@ -281,7 +292,7 @@ async fn a_transaction_state_that_is_not_the_caller_s_sends_nothing() {
     );
     // Built for an open transaction (a savepoint); the session is idle.
     exec(&h, "ROLLBACK").await;
-    let cmd = pg_cmd("SELECT 1", ExplainMode::Plan, OpenTx::Open);
+    let cmd = pg_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::Open).await;
     assert_eq!(cmd.shape(), EnvelopeShape::Savepoint);
     let mid = log(&fake).len();
     assert_eq!(
@@ -304,7 +315,8 @@ async fn a_transaction_state_that_is_not_the_caller_s_sends_nothing() {
 async fn pg_inside_the_user_s_transaction_uses_a_read_only_savepoint() {
     let (h, fake) = session(pg_fake(vec![], vec![plan_query(PG_PLAN)])).await;
     exec(&h, "BEGIN").await;
-    pg_cmd("SELECT 1", ExplainMode::Plan, OpenTx::Open)
+    pg_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::Open)
+        .await
         .send(&h)
         .await
         .expect("a plan");
@@ -340,19 +352,24 @@ async fn a_cancel_before_or_during_the_explain_skips_to_the_rollback() {
         "SET LOCAL lock_timeout",
     ] {
         let mut script = vec![FakeExec {
-            delay: Duration::from_secs(30),
+            delay: Duration::from_millis(300),
             ..entry(slow, Ok(row(&["0"])))
         }];
         // The slow entry is the one taken first for its prefix.
         script.extend(pg_shows());
+        // I-C: a server cancel would not end anything here (`ignores_cancel`), and M-b: none
+        // is sent for a step before the EXPLAIN, so only `halt()` can stop the later steps.
         let (h, fake) = session(
             FakeDriver::new(DbmsKind::Postgres)
                 .tracks_transactions()
+                .ignores_cancel()
                 .exec(script)
                 .queries(vec![plan_query(PG_PLAN)]),
         )
         .await;
-        let ticket = pg_cmd("SELECT 1", ExplainMode::Analyze, OpenTx::None).start(&h);
+        let ticket = pg_cmd(&h, "SELECT 1", ExplainMode::Analyze, OpenTx::None)
+            .await
+            .start(&h);
         eventually("the slow step sent", || {
             log(&fake).iter().any(|s| s.starts_with(slow))
         })
@@ -366,6 +383,11 @@ async fn a_cancel_before_or_during_the_explain_skips_to_the_rollback() {
         );
         assert_eq!(explains(&fake), 0, "{slow}: no EXPLAIN after a stop");
         assert_eq!(
+            fake.cancel_calls(),
+            0,
+            "{slow}: no server cancel before the EXPLAIN"
+        );
+        assert_eq!(
             log(&fake).last().map(String::as_str),
             Some("ROLLBACK"),
             "{slow}"
@@ -378,11 +400,18 @@ async fn a_cancel_before_or_during_the_explain_skips_to_the_rollback() {
         ..plan_query(PG_PLAN)
     };
     let (h, fake) = session(pg_fake(vec![], vec![slow])).await;
-    let ticket = pg_cmd("SELECT 1", ExplainMode::Analyze, OpenTx::None).start(&h);
+    let ticket = pg_cmd(&h, "SELECT 1", ExplainMode::Analyze, OpenTx::None)
+        .await
+        .start(&h);
     eventually("the EXPLAIN sent", || explains(&fake) == 1).await;
     let _ = h.cancel(ticket.seq).await;
     let got = ticket.plan().await;
     assert!(matches!(got, Err(ExplainError::Failed(_))), "{got:?}");
+    // M-b: the server cancel goes out for the EXPLAIN's own fetch (once overdue).
+    assert!(
+        fake.cancel_calls() >= 1,
+        "the EXPLAIN's query was cancelled"
+    );
     assert_eq!(log(&fake).last().map(String::as_str), Some("ROLLBACK"));
 }
 
@@ -394,12 +423,8 @@ async fn a_context_that_moved_since_classification_is_refused() {
         vec![plan_query(PG_PLAN), plan_query(PG_PLAN)],
     ))
     .await;
-    let (_, generation) = h.run_context().await;
-    let generation = generation.expect("a generation");
-    let opts = |g| ExplainOptions {
-        context_generation: Some(g),
-        ..human(OpenTx::None)
-    };
+    let generation = generation(&h).await;
+    let opts = |g| human(OpenTx::None, g);
     let moved = explain_command(
         "SELECT 1",
         ExplainMode::Plan,
@@ -427,7 +452,7 @@ async fn nothing_interleaves_with_the_envelope() {
         ..plan_query(PG_PLAN)
     };
     let (h, fake) = session(pg_fake(vec![], vec![slow])).await;
-    let cmd = pg_cmd("SELECT * FROM t", ExplainMode::Plan, OpenTx::None);
+    let cmd = pg_cmd(&h, "SELECT * FROM t", ExplainMode::Plan, OpenTx::None).await;
     let h2 = h.clone();
     let explain = tokio::spawn(async move { cmd.send(&h2).await });
     eventually("the EXPLAIN sent", || explains(&fake) == 1).await;
@@ -462,14 +487,15 @@ async fn an_answer_over_the_caps_is_shown_raw_never_read() {
         ..plan_query(PG_PLAN)
     };
     let (h, _fake) = session(pg_fake(vec![], vec![big])).await;
-    let plan = pg_cmd("SELECT 1", ExplainMode::Plan, OpenTx::None)
+    let plan = pg_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
         .send(&h)
         .await
         .expect("an answer");
     assert!(
         matches!(
             plan,
-            Plan::Raw(ref r) if matches!(r.why, RawWhy::Failed(PlanError::TooLarge { .. }))
+            Plan::Raw(ref r) if matches!(r.why, RawWhy::Failed(PlanError::TooManyRows { rows: 200_001 }))
         ),
         "{:?}",
         plan.tree().map(|t| t.len())
@@ -488,7 +514,13 @@ fn limits() -> EnvelopeLimits {
     }
 }
 
-fn envelope(explain: &str, shape: EnvelopeShape, access: EnvelopeAccess, analyze: bool) -> Request {
+fn envelope(
+    g: u64,
+    explain: &str,
+    shape: EnvelopeShape,
+    access: EnvelopeAccess,
+    analyze: bool,
+) -> Request {
     Request::Explain(ExplainEnvelope::sealed(
         exec_only::seal_for_hacivat_exec_explain(),
         EnvelopeSpec {
@@ -498,7 +530,7 @@ fn envelope(explain: &str, shape: EnvelopeShape, access: EnvelopeAccess, analyze
             analyze,
             caller_in_tx: false,
             limits: limits(),
-            context_generation: None,
+            context_generation: g,
         },
     ))
 }
@@ -506,6 +538,7 @@ fn envelope(explain: &str, shape: EnvelopeShape, access: EnvelopeAccess, analyze
 #[tokio::test]
 async fn the_session_refuses_smuggled_statements_and_shapes_it_never_runs() {
     let (h, fake) = session(pg_fake(vec![], vec![])).await;
+    let g = generation(&h).await;
     let before = log(&fake).len();
     for (text, layer) in [
         ("DELETE FROM t", "not an EXPLAIN"),
@@ -521,6 +554,7 @@ async fn the_session_refuses_smuggled_statements_and_shapes_it_never_runs() {
     ] {
         let got = h
             .submit(envelope(
+                g,
                 text,
                 EnvelopeShape::Transaction,
                 EnvelopeAccess::ReadOnly,
@@ -555,7 +589,17 @@ async fn the_session_refuses_smuggled_statements_and_shapes_it_never_runs() {
         ),
     ] {
         let got = h
-            .submit(envelope("EXPLAIN SELECT 1", shape, access, analyze))
+            .submit(envelope(
+                g,
+                if analyze {
+                    "EXPLAIN ANALYZE SELECT 1"
+                } else {
+                    "EXPLAIN SELECT 1"
+                },
+                shape,
+                access,
+                analyze,
+            ))
             .reply
             .await
             .unwrap();
@@ -593,7 +637,8 @@ async fn mysql_analyze_saves_lowers_and_restores_the_literal_limits() {
     let mut tree = plan_query(MY_TREE);
     tree.prefix = "EXPLAIN ANALYZE";
     let (h, fake) = session(my_fake(vec![], vec![tree])).await;
-    let plan = my_cmd("SELECT * FROM t", ExplainMode::Analyze, OpenTx::None)
+    let plan = my_cmd(&h, "SELECT * FROM t", ExplainMode::Analyze, OpenTx::None)
+        .await
         .send(&h)
         .await
         .expect("a plan");
@@ -619,10 +664,12 @@ async fn mysql_analyze_saves_lowers_and_restores_the_literal_limits() {
 async fn mysql_plain_explain_of_dml_uses_a_read_write_transaction_rolled_back() {
     let (h, fake) = session(my_fake(vec![], vec![plan_query(MY_JSON)])).await;
     let cmd = my_cmd(
+        &h,
         "DELETE FROM t WHERE id = 1",
         ExplainMode::Plan,
         OpenTx::None,
-    );
+    )
+    .await;
     assert_eq!(cmd.access(), EnvelopeAccess::ReadWrite);
     cmd.send(&h).await.expect("a plan");
     assert_eq!(
@@ -652,11 +699,15 @@ async fn mysql_save_failing_sends_nothing_more_and_explain_failing_still_restore
             )]),
     )
     .await;
-    let got = my_cmd("SELECT 1", ExplainMode::Plan, OpenTx::None)
+    let got = my_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
         .send(&h)
         .await;
     assert!(matches!(got, Err(ExplainError::Failed(_))));
-    assert_eq!(sent_from(&fake, "SELECT @@SESSION").len(), 1);
+    assert_eq!(
+        sent_from(&fake, "SELECT @@SESSION.lock_wait_timeout").len(),
+        1
+    );
 
     // The EXPLAIN fails: rolled back, the limits restored.
     let failing = FakeQuery {
@@ -664,7 +715,8 @@ async fn mysql_save_failing_sends_nothing_more_and_explain_failing_still_restore
         ..plan_query(MY_JSON)
     };
     let (h, fake) = session(my_fake(vec![], vec![failing])).await;
-    let got = my_cmd("SELECT * FROM t", ExplainMode::Plan, OpenTx::None)
+    let got = my_cmd(&h, "SELECT * FROM t", ExplainMode::Plan, OpenTx::None)
+        .await
         .send(&h)
         .await;
     assert!(matches!(got, Err(ExplainError::Failed(_))));
@@ -692,7 +744,8 @@ async fn mysql_restore_failing_breaks_the_session() {
         vec![plan_query(MY_JSON)],
     ))
     .await;
-    let got = my_cmd("SELECT 1", ExplainMode::Plan, OpenTx::None)
+    let got = my_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
         .send(&h)
         .await;
     assert!(matches!(got, Err(ExplainError::Failed(_))), "{got:?}");
@@ -708,7 +761,8 @@ async fn mysql_start_failing_after_set_transaction_breaks_the_session() {
         vec![plan_query(MY_JSON)],
     ))
     .await;
-    let got = my_cmd("SELECT 1", ExplainMode::Plan, OpenTx::None)
+    let got = my_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
         .send(&h)
         .await;
     assert!(matches!(got, Err(ExplainError::Failed(_))), "{got:?}");
@@ -722,7 +776,7 @@ async fn mysql_start_failing_after_set_transaction_breaks_the_session() {
 async fn mysql_bare_explain_in_the_user_s_transaction_lowers_the_lock_wait() {
     let (h, fake) = session(my_fake(vec![], vec![plan_query(MY_JSON)])).await;
     exec(&h, "START TRANSACTION").await;
-    let cmd = my_cmd("SELECT * FROM t", ExplainMode::Plan, OpenTx::Open);
+    let cmd = my_cmd(&h, "SELECT * FROM t", ExplainMode::Plan, OpenTx::Open).await;
     assert_eq!(cmd.shape(), EnvelopeShape::Bare);
     cmd.send(&h).await.expect("a plan");
     assert_eq!(
@@ -738,62 +792,104 @@ async fn mysql_bare_explain_in_the_user_s_transaction_lowers_the_lock_wait() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Read-only sessions (I3)
+// Read-only sessions (I3, I-A, I-C)
+
+const PG_CANARY: &str = "SELECT pg_catalog.txid_current_if_assigned()";
+
+/// A read-only PostgreSQL fake: the guard's canary answers `canary`, its reset probe `t`, and
+/// the settings as [`pg_shows`].
+fn pg_ro_fake(canary: Option<&str>, queries: Vec<FakeQuery>) -> FakeDriver {
+    let mut script = vec![
+        entry(
+            PG_CANARY,
+            Ok(ExecSummary {
+                rows: vec![vec![canary.map(str::to_string)]],
+                row_count: 1,
+                ..ExecSummary::default()
+            }),
+        ),
+        entry("SELECT current_user = session_user", Ok(row(&["t"]))),
+    ];
+    script.extend(pg_shows());
+    FakeDriver::new(DbmsKind::Postgres)
+        .tracks_transactions()
+        .exec(script)
+        .queries(queries)
+}
+
+fn position(sent: &[String], what: &str) -> usize {
+    sent.iter()
+        .position(|s| s.starts_with(what))
+        .unwrap_or_else(|| panic!("`{what}` not sent: {sent:?}"))
+}
 
 /// A read-only PostgreSQL session sends the EXPLAIN through its guard: the guard's own
-/// read-only transaction is the envelope (no second one), its canary and reset run.
+/// read-only transaction is the envelope (no second one); inside it, before the EXPLAIN, the
+/// envelope's limits are lowered (I-A); the canary and the rollback run after it.
 #[tokio::test]
-async fn a_read_only_session_sends_the_explain_through_its_guard() {
-    let canary = entry(
-        "SELECT pg_catalog.txid_current_if_assigned()",
-        Ok(ExecSummary {
-            rows: vec![vec![None]],
-            row_count: 1,
-            ..ExecSummary::default()
-        }),
-    );
-    let fake = FakeDriver::new(DbmsKind::Postgres)
-        .tracks_transactions()
-        .exec(vec![
-            canary,
-            entry("SELECT current_user = session_user", Ok(row(&["t"]))),
-        ])
-        .queries(vec![plan_query(PG_PLAN)]);
-    let (h, fake) = ro_session(fake).await;
-    let before = log(&fake).len();
-    let plan = pg_cmd("SELECT * FROM t", ExplainMode::Plan, OpenTx::None)
-        .send(&h)
+async fn a_read_only_session_sends_the_explain_through_its_guard_with_the_limits() {
+    for (mode, prefix) in [
+        (ExplainMode::Plan, "query: EXPLAIN (FORMAT JSON"),
+        (ExplainMode::Analyze, "query: EXPLAIN (ANALYZE"),
+    ] {
+        let (h, fake) = ro_session(pg_ro_fake(None, vec![plan_query(PG_PLAN)])).await;
+        let before = log(&fake).len();
+        let plan = pg_cmd(&h, "SELECT * FROM t", mode, OpenTx::None)
+            .await
+            .send(&h)
+            .await
+            .unwrap_or_else(|e| panic!("{mode:?}: {e:?}"));
+        assert!(plan.tree().is_some(), "{plan:?}");
+        let sent = log(&fake)[before..].to_vec();
+        assert!(
+            !sent.iter().any(|s| s == PG_BEGIN),
+            "no envelope of ours: {sent:?}"
+        );
+        let begins = sent.iter().filter(|s| s.starts_with("BEGIN")).count();
+        assert_eq!(
+            begins, 1,
+            "one read-only transaction, the guard's: {sent:?}"
+        );
+        let begin = position(&sent, "BEGIN");
+        let show = position(&sent, "SHOW statement_timeout");
+        let limit = position(&sent, "SET LOCAL statement_timeout = 300000");
+        let lock = position(&sent, "SET LOCAL lock_timeout = 1000");
+        let explain = position(&sent, prefix);
+        let canary = position(&sent, PG_CANARY);
+        let rollback = position(&sent, "ROLLBACK");
+        assert!(
+            begin < show && show < limit && limit < lock && lock < explain,
+            "the limits inside the guard's transaction, before the EXPLAIN: {sent:?}"
+        );
+        assert!(explain < canary && canary < rollback, "{sent:?}");
+    }
+}
+
+/// The guard's own refusals reach the caller through the envelope: a function no rollback
+/// undoes is `ReadOnlyDenied(Function)`, nothing of the EXPLAIN sent.
+#[tokio::test]
+async fn the_read_only_guard_refuses_through_the_envelope() {
+    let (h, fake) = ro_session(pg_ro_fake(None, vec![plan_query(PG_PLAN)])).await;
+    let got = h
+        .submit(envelope(
+            generation(&h).await,
+            "EXPLAIN SELECT pg_logical_emit_message(true, 'p', 'x')",
+            EnvelopeShape::Transaction,
+            EnvelopeAccess::ReadOnly,
+            false,
+        ))
+        .reply
         .await
-        .expect("a plan");
-    assert!(plan.tree().is_some(), "{plan:?}");
-    let sent = log(&fake)[before..].to_vec();
+        .unwrap();
     assert!(
-        !sent.iter().any(|s| s == PG_BEGIN),
-        "no envelope of ours: {sent:?}"
+        matches!(&got, Err(e) if e.kind == ExecErrorKind::ReadOnlyDenied(DenyLayer::Function)),
+        "{got:?}"
     );
-    assert!(!sent.iter().any(|s| s.starts_with("SHOW ")), "{sent:?}");
-    let begins = sent.iter().filter(|s| s.starts_with("BEGIN")).count();
-    assert_eq!(
-        begins, 1,
-        "one read-only transaction, the guard's: {sent:?}"
-    );
-    let explain = sent
-        .iter()
-        .position(|s| s.starts_with("query: EXPLAIN"))
-        .expect("the EXPLAIN");
-    let rollback = sent
-        .iter()
-        .position(|s| s == "ROLLBACK")
-        .expect("rolled back");
-    assert!(explain < rollback, "{sent:?}");
-    assert!(
-        sent.iter()
-            .any(|s| s.starts_with("SELECT pg_catalog.txid_current_if_assigned()")),
-        "the canary: {sent:?}"
-    );
+    assert_eq!(explains(&fake), 0);
     // A read-write envelope is never run on a read-only session.
     let got = h
         .submit(envelope(
+            generation(&h).await,
             "EXPLAIN FORMAT=JSON DELETE FROM t",
             EnvelopeShape::Transaction,
             EnvelopeAccess::ReadWrite,
@@ -805,6 +901,58 @@ async fn a_read_only_session_sends_the_explain_through_its_guard() {
     assert!(
         matches!(&got, Err(e) if e.kind == ExecErrorKind::Tx(TxError::Unsupported)),
         "{got:?}"
+    );
+}
+
+/// A canary that shows a transaction id (the EXPLAIN wrote) is an enforcement gap: the
+/// session is broken.
+#[tokio::test]
+async fn a_canary_gap_after_the_explain_breaks_the_read_only_session() {
+    let (h, _fake) = ro_session(pg_ro_fake(Some("731"), vec![plan_query(PG_PLAN)])).await;
+    let got = pg_cmd(&h, "SELECT * FROM t", ExplainMode::Analyze, OpenTx::None)
+        .await
+        .send(&h)
+        .await;
+    assert!(
+        matches!(&got, Err(ExplainError::Failed(e)) if matches!(e.kind, ExecErrorKind::EnforcementGap(_))),
+        "{got:?}"
+    );
+    broken(&h).await;
+}
+
+/// A read-only MySQL session: the guard's transaction, the lowered `lock_wait_timeout` inside
+/// it (undone by the guard's reset and replay, not by a restore of ours), the prepared EXPLAIN.
+#[tokio::test]
+async fn a_read_only_mysql_session_lowers_the_lock_wait_inside_the_guard() {
+    let fake = FakeDriver::new(DbmsKind::MySql)
+        .tracks_transactions()
+        .autocommit_flag(Vec::new())
+        .exec(vec![entry(
+            "SELECT @@SESSION.lock_wait_timeout",
+            Ok(row(&["50"])),
+        )])
+        .queries(vec![plan_query(MY_JSON)]);
+    let (h, fake) = ro_session(fake).await;
+    let before = (log(&fake).len(), fake.reset_calls());
+    let plan = my_cmd(&h, "SELECT * FROM t", ExplainMode::Plan, OpenTx::None)
+        .await
+        .send(&h)
+        .await
+        .expect("a plan");
+    assert!(plan.tree().is_some(), "{plan:?}");
+    let sent = log(&fake)[before.0..].to_vec();
+    let lowered = position(&sent, "SET SESSION lock_wait_timeout = 5");
+    let explain = position(&sent, "query: EXPLAIN FORMAT=JSON");
+    assert!(lowered < explain, "{sent:?}");
+    assert!(
+        !sent
+            .iter()
+            .any(|s| s == "SET SESSION lock_wait_timeout = 50"),
+        "the guard's reset restores, not a statement of ours: {sent:?}"
+    );
+    assert!(
+        fake.reset_calls() > before.1,
+        "the guard reset the connection"
     );
 }
 
@@ -826,7 +974,8 @@ async fn sqlite_explain_is_sent_through_the_real_session() {
     let mut ctx = ClassifyCtx::new(console.ctx, ClientFlavor::None, Expect::SingleStatement);
     ctx.dialect.version = ctx.dialect.version.or(Some(ServerVersion::new(3, 45, 0)));
     for sql in ["SELECT * FROM t WHERE id = 1", "DELETE FROM t WHERE id = 1"] {
-        let cmd = explain_command(sql, ExplainMode::Plan, &ctx, &human(OpenTx::None)).unwrap();
+        let g = generation(&console.s).await;
+        let cmd = explain_command(sql, ExplainMode::Plan, &ctx, &human(OpenTx::None, g)).unwrap();
         assert_eq!(cmd.shape(), EnvelopeShape::Transaction);
         let plan = cmd.send(&console.s).await.expect("a plan");
         let tree = plan.tree().unwrap_or_else(|| panic!("{plan:?}"));
@@ -843,4 +992,145 @@ async fn sqlite_explain_is_sent_through_the_real_session() {
     );
     assert_eq!(console.settled().await.tx.status, TxStatus::Idle);
     console.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 4: the answer's shape (M-a, M-d), the ANALYZE text (I-B), the seal (M-e)
+
+/// M-a: an answer with a second result set (more than the one statement checked ran) fails
+/// and breaks the session.
+#[tokio::test]
+async fn a_second_result_set_fails_and_breaks_the_session() {
+    let mut two = plan_query(PG_PLAN);
+    let set = two.sets[0].clone();
+    two.sets.push(set);
+    let (h, _fake) = session(pg_fake(vec![], vec![two])).await;
+    let got = pg_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
+        .send(&h)
+        .await;
+    assert!(matches!(got, Err(ExplainError::Failed(_))), "{got:?}");
+    broken(&h).await;
+}
+
+/// M-d: a cut cell is `TooLarge` (bytes), a cut row count `TooManyRows`.
+#[tokio::test]
+async fn a_cut_cell_and_a_cut_row_count_are_told_apart() {
+    let cut = FakeQuery {
+        sets: vec![FakeResultSet {
+            columns: vec![(
+                "QUERY PLAN",
+                LogicalType::Text {
+                    max_chars: None,
+                    fixed: false,
+                },
+            )],
+            rows: FakeRows::Literal(vec![vec![Value::Truncated(Box::new(TruncatedVal {
+                prefix: Value::Text("[{".into()),
+                total_len: Some(60 << 20),
+                unit: LenUnit::Bytes,
+            }))]]),
+        }],
+        ..plan_query(PG_PLAN)
+    };
+    let (h, _fake) = session(pg_fake(vec![], vec![cut])).await;
+    let plan = pg_cmd(&h, "SELECT 1", ExplainMode::Plan, OpenTx::None)
+        .await
+        .send(&h)
+        .await
+        .expect("an answer");
+    assert!(
+        matches!(&plan, Plan::Raw(r) if matches!(r.why, RawWhy::Failed(PlanError::TooLarge { .. }))),
+        "{plan:?}"
+    );
+}
+
+/// I-B, through the session: an ANALYZE in the text that the envelope does not declare (or
+/// the reverse) is refused before anything is sent.
+#[tokio::test]
+async fn an_undeclared_analyze_is_refused_by_the_session() {
+    let (h, fake) = session(pg_fake(vec![], vec![plan_query(PG_PLAN)])).await;
+    let before = log(&fake).len();
+    for (text, analyze) in [
+        ("EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1", false),
+        ("EXPLAIN (ANALYZE true) SELECT 1", false),
+        ("EXPLAIN ANALYZE VERBOSE SELECT 1", false),
+        ("EXPLAIN (FORMAT JSON) SELECT 1", true),
+    ] {
+        let got = h
+            .submit(envelope(
+                generation(&h).await,
+                text,
+                EnvelopeShape::Transaction,
+                EnvelopeAccess::ReadOnly,
+                analyze,
+            ))
+            .reply
+            .await
+            .unwrap();
+        assert!(
+            matches!(&got, Err(e) if e.kind == ExecErrorKind::ReadOnlyDenied(DenyLayer::Input)),
+            "`{text}` analyze={analyze}: {got:?}"
+        );
+    }
+    let sent: Vec<String> = log(&fake)[before..]
+        .iter()
+        .filter(|s| !s.starts_with("SELECT pg_catalog.current_setting"))
+        .cloned()
+        .collect();
+    assert!(
+        !sent
+            .iter()
+            .any(|s| s.starts_with("BEGIN") || s.starts_with("query:")),
+        "{sent:?}"
+    );
+}
+
+/// M-e: the seal is taken only by `hacivat-exec`'s explain module (and by test code).
+#[test]
+fn the_seal_is_taken_only_by_the_explain_module() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut stack = vec![root.join("crates")];
+    let mut callers = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if path.is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    stack.push(path);
+                }
+            } else if name.ends_with(".rs")
+                && std::fs::read_to_string(&path)
+                    .is_ok_and(|text| text.contains("seal_for_hacivat_exec_explain"))
+            {
+                callers.push(path);
+            }
+        }
+    }
+    let allowed = |p: &std::path::Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        s.ends_with("hacivat-session/src/session/envelope.rs")
+            || s.ends_with("hacivat-exec/src/explain/command.rs")
+            || s.contains("/tests/")
+    };
+    let strays: Vec<_> = callers.iter().filter(|p| !allowed(p)).collect();
+    assert!(
+        strays.is_empty(),
+        "the seal is taken outside the explain module: {strays:?}"
+    );
+    assert!(
+        callers.iter().any(|p| p
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("hacivat-exec/src/explain/command.rs")),
+        "{callers:?}"
+    );
 }

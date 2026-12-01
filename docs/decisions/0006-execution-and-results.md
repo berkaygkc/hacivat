@@ -1597,8 +1597,14 @@ which Task 1a has not created yet, so this execution decision sits here beside D
   10. **Read-only sessions (I3).** The `EXPLAIN` goes through step 0b and the read-only guard
       (`readonly::guarded_query`: `check_input`, the function check, the guard's read-only
       transaction, the canary, `check_post`, the reset); the guard's transaction is the
-      envelope, so none of Hacivat's is opened besides (and the session's limits are the
-      guard's).
+      envelope, so none of Hacivat's is opened besides. Fix round 4 (I-A) corrects what fix
+      round 3 said here: the envelope's limits apply on read-only sessions too. Between the
+      guard's opening (`readonly::open_guarded`) and its statement (`OpenGuard::query`), the
+      session sends its own trusted statements: PostgreSQL `SHOW` and the lowered `SET LOCAL
+      statement_timeout`/`lock_timeout` inside the guard's transaction; MySQL/MariaDB the
+      lowered `SET SESSION lock_wait_timeout` (and `max_execution_time` under `ANALYZE`), which
+      the guard's reset and replay undo. If they fail, the guard is ended without its statement
+      (`OpenGuard::abandon`); a guard that cannot end breaks the session.
   11. **Stop (I2).** A stop or cancel is honoured before every step and always before the
       `EXPLAIN`: the rest is skipped, the envelope closed and restored, the answer
       `Cancelled`. `ExplainCommand::start` answers the request's number for the cancel.
@@ -1670,6 +1676,34 @@ which Task 1a has not created yet, so this execution decision sits here beside D
   MySQL v1 walk is iterative over one bottom-up structural pass; details total at most twice the
   output's size (`PlanWarning::DetailsTruncated`); timings are finite and ≥ 0; a `PlanTree` is
   made only by the readers (private fields), so its ids are its own and it has no cycle.
+- **Fix round 4 (re-review of `fa756cbc`).**
+  - *I-B: the ANALYZE text must match the flag.* In every lexer reading, the session reads
+    the `EXPLAIN`'s options (every word before the explained statement's first keyword: PG
+    `(ANALYZE …)`, `(ANALYZE true)`, a quoted `"analyze"`, the legacy `EXPLAIN ANALYZE
+    VERBOSE`, MySQL `EXPLAIN ANALYZE [FORMAT=…]`). An `ANALYZE`/`ANALYSE` there that the
+    envelope does not declare, or a declared one that is missing, is `ReadOnlyDenied(Input)`.
+  - *M-a: one result set.* A second result set, or a skipped one, fails the request and breaks
+    the session (more than the one checked statement ran). The ruling also asked for a
+    "prepared only" flag, so that MySQL's 1295 text fallback is never taken for an EXPLAIN.
+    That flag was **not** added: it is a field on `hacivat_driver::QuerySpec`, which would
+    change 24 files across five crates. MySQL and MariaDB prepare `EXPLAIN` (its command is
+    the inner statement's), so the fallback is not reached. Were it reached, the text would
+    still be the one lexically checked statement. The Docker leg checks the prepared route
+    through the server's `Com_stmt_prepare`. The controller may still order the flag as a
+    named driver exception.
+  - *M-b: a cancel is a stop.* `Request::Explain` is a typed request for the cancel ladder: a
+    cancel sets the stop signal only. The server cancel goes out only around the `EXPLAIN`'s
+    own query and fetch (`Watch::guard(.., Fire::OnStop)`), never for a close, restore or
+    guard statement.
+  - *M-c:* the context generation is required (`ExplainOptions::new(actor, open_tx,
+    generation)`, read from `SessionHandle::run_context`).
+  - *M-d:* a cut answer is `PlanError::TooManyRows` (rows) or `TooLarge` (a cell).
+  - *M-e:* the test `the_seal_is_taken_only_by_the_explain_module` (in `hacivat-exec`)
+    allows the seal in `hacivat-exec/src/explain/command.rs`, its definition, and test code
+    only.
+  - *M-f:* the guard path is no longer a `guarded_query` call but its two halves
+    (`open_guarded`, `OpenGuard::query`; `guarded_query` composes them unchanged for every
+    other caller).
 - **Carry for Task 47b.** Fix round 3 caps rows and cells in the session (item 8), so 47b
   needs no cap of its own. 47b wires `ExplainCommand::start`/`send` (never a statement of its
   own) with the session's real `OpenTx` and its context generation, and cancels through the

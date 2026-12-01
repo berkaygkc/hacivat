@@ -21,7 +21,7 @@
 
 mod common;
 
-use common::matrix::{Console, Record, Side, admin, assert_every_line_ran, docker_enabled};
+use common::matrix::{Console, Opts, Record, Side, admin, assert_every_line_ran, docker_enabled};
 use common::matrix::{server_lines, unique};
 use hacivat_driver::TxStatus;
 use hacivat_exec::explain::{
@@ -92,6 +92,17 @@ async fn assert_envelope_closed(console: &Console, lock: &Option<String>) {
     }
 }
 
+/// The server's count of prepared statements (MySQL family), read on the side channel.
+fn prepare_count_sql(engine: DbmsKind) -> &'static str {
+    if engine == DbmsKind::MariaDb {
+        "SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS \
+         WHERE VARIABLE_NAME = 'COM_STMT_PREPARE'"
+    } else {
+        "SELECT VARIABLE_VALUE FROM performance_schema.global_status \
+         WHERE VARIABLE_NAME = 'Com_stmt_prepare'"
+    }
+}
+
 /// The side channel gets an exclusive lock on `table` within a short timeout: the console
 /// holds none.
 async fn assert_no_lock_held(side: &mut Side, engine: DbmsKind, table: &str) {
@@ -114,7 +125,6 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
     }
     let record = Record::new();
     let lines = server_lines();
-    let opts = ExplainOptions::new(Actor::Human, OpenTx::None);
     for line in &lines {
         let id = &line.id;
         let pg = line.engine == DbmsKind::Postgres;
@@ -172,6 +182,14 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
         };
 
         let console = Console::dev(line).await;
+        // M-c: the generation is read with the context the EXPLAIN is classified in.
+        let generation = console
+            .s
+            .run_context()
+            .await
+            .1
+            .expect("a context generation");
+        let opts = ExplainOptions::new(Actor::Human, OpenTx::None, generation);
         let ctx = ClassifyCtx::new(console.ctx, ClientFlavor::None, Expect::SingleStatement)
             .with_known_modes(console.ctx.modes);
         let lock = console
@@ -203,7 +221,7 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
         // read-only savepoint, rolled back to: the user's transaction stays open and writable.
         if pg {
             console.internal("BEGIN").await;
-            let in_tx = ExplainOptions::new(Actor::Human, OpenTx::Open);
+            let in_tx = ExplainOptions::new(Actor::Human, OpenTx::Open, generation);
             let cmd = explain_command(&join, ExplainMode::Plan, &ctx, &in_tx)
                 .unwrap_or_else(|e| panic!("{id}: the savepoint plan is refused: {e:?}"));
             assert_eq!(cmd.shape(), EnvelopeShape::Savepoint, "{id}");
@@ -219,6 +237,45 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
             );
             assert_eq!(console.snap().tx.status, TxStatus::InTx, "{id}: still open");
             console.internal("ROLLBACK").await;
+        }
+
+        // Fix round 4 (I-C): a read-only console sends the plan through its guard, as one
+        // prepared statement (MySQL family: the server's `Com_stmt_prepare` moves).
+        {
+            let ro = Console::open(
+                line,
+                Opts {
+                    read_only: true,
+                    ..Opts::dev()
+                },
+            )
+            .await;
+            let ro_ctx = ClassifyCtx::new(ro.ctx, ClientFlavor::None, Expect::SingleStatement)
+                .with_known_modes(ro.ctx.modes);
+            let g = ro.s.run_context().await.1.expect("a context generation");
+            let prepares = if pg {
+                None
+            } else {
+                Some(side.count(prepare_count_sql(line.engine)).await)
+            };
+            let cmd = explain_command(
+                &join,
+                ExplainMode::Plan,
+                &ro_ctx,
+                &ExplainOptions::new(Actor::Human, OpenTx::None, g),
+            )
+            .unwrap_or_else(|e| panic!("{id}: the read-only plan is refused: {e:?}"));
+            let plan = send(&ro, cmd).await;
+            assert!(plan.tree().is_some(), "{id}: read-only: {plan:?}");
+            if let Some(before) = prepares {
+                let after = side.count(prepare_count_sql(line.engine)).await;
+                assert!(
+                    after > before,
+                    "{id}: the EXPLAIN was prepared ({before} → {after})"
+                );
+            }
+            assert_eq!(ro.snap().tx.status, TxStatus::Idle, "{id}: the guard ended");
+            ro.shutdown().await;
         }
 
         // ANALYZE of the read, where the dialect has it.

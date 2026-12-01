@@ -665,7 +665,7 @@ fn mysql() -> ClassifyCtx {
 }
 
 fn human() -> ExplainOptions {
-    ExplainOptions::new(Actor::Human, OpenTx::None)
+    ExplainOptions::new(Actor::Human, OpenTx::None, 0)
 }
 
 fn cmd(sql: &str, mode: ExplainMode, c: &ClassifyCtx) -> Result<ExplainCommand, ExplainRefusal> {
@@ -974,7 +974,7 @@ fn a_plain_explain_of_dml_with_any_other_reason_or_outside_the_named_versions_is
 /// of a read there is the bare `EXPLAIN`.
 #[test]
 fn inside_an_open_transaction_only_the_plan_of_a_read_is_built_and_it_is_bare() {
-    let open = ExplainOptions::new(Actor::Human, OpenTx::Open);
+    let open = ExplainOptions::new(Actor::Human, OpenTx::Open, 0);
     for (c, sql, mode) in [
         (pg(), "SELECT 1", ExplainMode::Analyze),
         (mysql(), "SELECT 1", ExplainMode::Analyze),
@@ -1010,7 +1010,7 @@ fn inside_an_open_transaction_only_the_plan_of_a_read_is_built_and_it_is_bare() 
         assert_eq!(got.shape(), EnvelopeShape::Savepoint);
         assert!(got.enveloped());
     }
-    let agent_open = ExplainOptions::new(Actor::AiAgent, OpenTx::Open);
+    let agent_open = ExplainOptions::new(Actor::AiAgent, OpenTx::Open, 0);
     for c in [mysql(), sqlite_known()] {
         let got = explain_command("SELECT 1", ExplainMode::Plan, &c, &open).unwrap();
         assert_eq!(got.shape(), EnvelopeShape::Bare);
@@ -1056,7 +1056,7 @@ fn every_analyze_built_carries_the_rolled_back_read_only_envelope() {
     ];
     let agent = ExplainOptions {
         agent_may_analyze: true,
-        ..ExplainOptions::new(Actor::AiAgent, OpenTx::None)
+        ..ExplainOptions::new(Actor::AiAgent, OpenTx::None, 0)
     };
     let mut built = 0;
     for c in [pg(), mysql()] {
@@ -1196,7 +1196,7 @@ fn explain_of_an_explain_is_refused() {
 #[test]
 fn an_ai_agent_is_held_to_its_own_rules() {
     // An executable comment is never allowed an AI agent (`alg/13` SAFE-04 step 5).
-    let agent = ExplainOptions::new(Actor::AiAgent, OpenTx::None);
+    let agent = ExplainOptions::new(Actor::AiAgent, OpenTx::None, 0);
     let sql = "SELECT /*!50000 1 */ FROM t";
     assert!(matches!(
         explain_command(sql, ExplainMode::Plan, &mysql(), &agent),

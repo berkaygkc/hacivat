@@ -1446,6 +1446,9 @@ fn is_cursor_request(request: &Request) -> bool {
 /// Whether `request` runs on the typed path, where a cancel means "stop fetching" (R-M3-16).
 fn is_typed(request: &Request) -> bool {
     matches!(request, Request::Run(_)) || is_cursor_request(request)
+        // ## m5-t47a-explain-envelope (named exception, fix round 4, M-b): a cancel sets the
+        // stop only; the envelope fires the server cancel around its EXPLAIN alone.
+        || matches!(request, Request::Explain(_))
 }
 
 /// Whether `sql` ends a transaction on `kind` (not a `ROLLBACK [WORK | TRANSACTION] TO

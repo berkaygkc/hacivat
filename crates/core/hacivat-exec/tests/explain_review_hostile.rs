@@ -33,7 +33,7 @@ fn run(c: &ClassifyCtx, sql: &str, mode: ExplainMode) -> Result<ExplainCommand, 
         sql,
         mode,
         c,
-        &ExplainOptions::new(Actor::Human, OpenTx::None),
+        &ExplainOptions::new(Actor::Human, OpenTx::None, 0),
     )
 }
 
@@ -597,7 +597,7 @@ fn review_lexer_boundary_bytes() {
         "SELECT 1",
         ExplainMode::Analyze,
         &my(),
-        &ExplainOptions::new(Actor::AiAgent, OpenTx::None),
+        &ExplainOptions::new(Actor::AiAgent, OpenTx::None, 0),
     );
     assert_eq!(
         ai.as_ref().err(),

@@ -107,9 +107,10 @@ pub struct ExplainOptions {
     /// the session keeps its own when that is lower.
     pub lock_timeout_ms: u32,
     /// The session's context generation the classification context came from
-    /// (`SessionHandle::classifier_context`): the session refuses the `EXPLAIN` with
-    /// `ContextChanged` when its context moved since. `None`: not read from the session.
-    pub context_generation: Option<u64>,
+    /// (`SessionHandle::run_context`, read with the context): the session refuses the
+    /// `EXPLAIN` with `ContextChanged` when its context moved since (fix round 4, M-c: always
+    /// given).
+    pub context_generation: u64,
 }
 
 /// The envelope's default statement timeout: 5 minutes.
@@ -118,16 +119,17 @@ pub const DEFAULT_STATEMENT_TIMEOUT_MS: u32 = 300_000;
 pub const DEFAULT_LOCK_TIMEOUT_MS: u32 = 5_000;
 
 impl ExplainOptions {
-    /// `actor` in a session whose transaction state is `open_tx`, the default limits, and no
-    /// `ANALYZE` for an AI agent.
-    pub fn new(actor: Actor, open_tx: OpenTx) -> Self {
+    /// `actor` in a session whose transaction state is `open_tx` and whose context
+    /// (generation `context_generation`, `SessionHandle::run_context`) the classification
+    /// context came from; the default limits, and no `ANALYZE` for an AI agent.
+    pub fn new(actor: Actor, open_tx: OpenTx, context_generation: u64) -> Self {
         ExplainOptions {
             actor,
             open_tx,
             agent_may_analyze: false,
             statement_timeout_ms: DEFAULT_STATEMENT_TIMEOUT_MS,
             lock_timeout_ms: DEFAULT_LOCK_TIMEOUT_MS,
-            context_generation: None,
+            context_generation,
         }
     }
 }
@@ -181,7 +183,7 @@ pub struct ExplainCommand {
     access: EnvelopeAccess,
     open_tx: OpenTx,
     limits: EnvelopeLimits,
-    context_generation: Option<u64>,
+    context_generation: u64,
     format: PlanFormat,
     mode: ExplainMode,
     dialect: DialectId,
@@ -279,8 +281,9 @@ pub struct ExplainTicket {
 }
 
 impl ExplainTicket {
-    /// The plan in the answer. A cell or row count over the limits makes the plan raw
-    /// ([`PlanError::TooLarge`]), never a tree read from a cut answer.
+    /// The plan in the answer. A row count or a cell over the limits makes the plan raw
+    /// ([`PlanError::TooManyRows`], [`PlanError::TooLarge`]; fix round 4, M-d), never a tree
+    /// read from a cut answer.
     pub async fn plan(self) -> Result<Plan, ExplainError> {
         let Ok(reply) = self.reply.await else {
             return Err(ExplainError::Failed(Box::new(ExecError::of(
@@ -288,13 +291,23 @@ impl ExplainTicket {
             ))));
         };
         match reply {
-            Ok(answer) if answer.truncated => Ok(Plan::Raw(RawPlan {
-                text: Arc::from(""),
-                dialect: self.dialect,
-                why: RawWhy::Failed(PlanError::TooLarge {
-                    bytes: MAX_PLAN_BYTES + 1,
-                }),
-            })),
+            Ok(answer) if answer.truncated => {
+                let cut_rows = answer.row_count > answer.rows.len() as u64;
+                let why = if cut_rows {
+                    PlanError::TooManyRows {
+                        rows: answer.row_count,
+                    }
+                } else {
+                    PlanError::TooLarge {
+                        bytes: MAX_PLAN_BYTES + 1,
+                    }
+                };
+                Ok(Plan::Raw(RawPlan {
+                    text: Arc::from(""),
+                    dialect: self.dialect,
+                    why: RawWhy::Failed(why),
+                }))
+            }
             Ok(answer) => Ok(normalize_rows(
                 self.format,
                 self.dialect,

@@ -191,8 +191,10 @@ pub enum PlanWarning {
 pub enum PlanError {
     /// No output.
     Empty,
-    /// Output over [`MAX_PLAN_BYTES`].
+    /// Output over [`MAX_PLAN_BYTES`] (a cell over it: at least `MAX_PLAN_BYTES + 1`).
     TooLarge { bytes: usize },
+    /// An answer of more rows than [`MAX_PLAN_NODES`] (fix round 4, M-d).
+    TooManyRows { rows: u64 },
     /// JSON nested deeper than the reader's limit.
     TooDeep,
     /// More than [`MAX_PLAN_NODES`] nodes.

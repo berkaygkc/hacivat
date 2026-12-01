@@ -1,22 +1,26 @@
 // ## m5-t47a-explain-envelope (named exception into hacivat-session; controller rulings I-1
-// (fix round 2) and I1–I5, M1–M5 (fix round 3); ADR 0006 `## m5-t47a`)
+// (fix round 2), I1–I5, M1–M5 (fix round 3) and I-A, I-B, M-a–M-e (fix round 4); ADR 0006
+// `## m5-t47a`)
 //! The explain envelope (`Request::Explain`): one atomic, non-retryable request that runs an
 //! `EXPLAIN` inside Hacivat's own rolled-back transaction, its statements back to back with
 //! nothing else interleaved (the actor runs the whole request in one step).
 //!
 //! `hacivat_exec::explain` builds the [`ExplainEnvelope`] after the classifier and the policy
 //! allowed the `EXPLAIN` (its constructor takes a hidden seal, [`exec_only::Seal`], for that
-//! crate alone); the session writes every other statement, so the only text a caller supplies
-//! is the `EXPLAIN`.
+//! crate alone; a test pins its callers); the session writes every other statement, so the
+//! only text a caller supplies is the `EXPLAIN`.
 //!
 //! **The contract** (the actor's half is [`Core::explain_envelope`]):
-//! 0. A context generation the run was classified under must still be the session's
+//! 0. The context generation the `EXPLAIN` was classified under must still be the session's
 //!    (`ContextChanged` otherwise, as a run's).
 //! 1. The text must be one `EXPLAIN` statement in every lexer reading of the engine: its first
 //!    keyword `EXPLAIN`, no `;` but a final one (dropped before sending), no executable
-//!    comment, no client command, no unknown character (`ReadOnlyDenied(Input)` otherwise). It
-//!    is sent through the extended protocol (one prepared statement), its answer through the
-//!    typed path, its rows and cells capped.
+//!    comment, no client command, no unknown character, and an `ANALYZE` in its options (PG
+//!    `(ANALYZE …)`, the legacy `EXPLAIN ANALYZE VERBOSE`, MySQL `EXPLAIN ANALYZE`) exactly when
+//!    the envelope says `analyze` (`ReadOnlyDenied(Input)` otherwise). It is sent through the
+//!    extended protocol (one prepared statement), its answer read through the typed path: one
+//!    result set (a second, or a skipped one, fails it and breaks the session), its rows and
+//!    cells capped.
 //! 2. Shapes the session refuses itself: `ANALYZE` bare or read-write; read-write on a
 //!    read-only session or on another engine than MySQL/MariaDB; a savepoint off PostgreSQL.
 //! 3. The transaction state is read from the protocol before anything is sent (PostgreSQL's
@@ -25,15 +29,19 @@
 //!    `Transaction` envelope also needs `autocommit` on and no `LOCK TABLES`). Otherwise nothing
 //!    is sent (`TxError`).
 //! 4. **A read-only session** sends the `EXPLAIN` through its read-only guard (step 0b, then
-//!    `readonly::guarded_query`: `check_input`, the function check, the guard's own read-only
-//!    transaction, the canary, `check_post`, the reset): the guard's transaction is the
-//!    envelope, so none is opened twice.
+//!    `readonly::open_guarded` + `OpenGuard::query`: `check_input`, the function check, the
+//!    guard's own read-only transaction, the canary, `check_post`, the reset). The guard's
+//!    transaction is the envelope (none is opened twice); inside it, before the statement, the
+//!    session lowers its limits as below (PostgreSQL `SET LOCAL`; MySQL `SET SESSION`, which
+//!    the guard's reset and replay undo; a guard that cannot end breaks the session).
 //! 5. `Save` reads the session's limits; `Limit` takes the lower of the session's and the
 //!    caller's, never raising one (PostgreSQL `SET LOCAL` inside the transaction; MySQL session
 //!    values, restored from the literal values read back).
-//! 6. A stop asked for (the cancel ladder's signal) is honoured before every step and always
-//!    before the `EXPLAIN`: the rest is skipped, the envelope closed and restored, and the
-//!    request answers `Cancelled`.
+//! 6. A cancel of the request sets its stop signal only (as a typed request's): the stop is
+//!    honoured before every step and always before the `EXPLAIN`; the server cancel goes out
+//!    only for the `EXPLAIN`'s own query and fetch, once it is overdue (`Fire::OnStop`), never
+//!    for a close, restore or guard statement. The rest is skipped, the envelope closed and
+//!    restored, and the request answers `Cancelled`.
 //! 7. The `EXPLAIN` is sent only when every earlier step succeeded. `Close` is sent only when
 //!    `Open` succeeded and the status shows the transaction; `Restore` only when `Save`
 //!    succeeded.
@@ -45,10 +53,18 @@
 //!    inside the user's transaction (Redshift, CockroachDB), a failed `EXPLAIN` fails that
 //!    transaction like any statement would: the session is then broken and reconnects (the
 //!    user's transaction is lost).
+//!
+//! The driver's prepared route may fall back to the text protocol when a MySQL server cannot
+//! prepare a statement (1295, read-write connections only). MySQL and MariaDB prepare
+//! `EXPLAIN` (its command is the inner statement's), so the fallback is not reached; were it,
+//! the text would still be the one statement item 1 checked. A driver-level "prepared only"
+//! flag is a `QuerySpec` change across every driver (ADR 0006 `## m5-t47a`, fix round 4).
+
+use std::sync::Arc;
 
 use hacivat_driver::{
-    ExecOpts, ExecSummary, Protocol, QueryEvent, QuerySpec, RawConn, RawError, RawErrorKind,
-    ResultEnd, TxStatus,
+    ExecOpts, ExecSummary, Protocol, QueryEvent, QuerySpec, RawError, RawErrorKind, ResultEnd,
+    TxStatus,
 };
 use hacivat_proto::{DbmsKind, ErrClass};
 use hacivat_values::valfmt::{BinaryDisplay, ColumnFacts, RawText, raw_text};
@@ -58,7 +74,8 @@ use sql_lexer::{LexState, TokenKind, lex};
 
 use crate::meta::guard_contexts;
 use crate::session::actor::Core;
-use crate::session::readonly::guarded_query;
+use crate::session::cursor::{Fire, Watch};
+use crate::session::readonly::{GuardFailure, GuardedCursor, open_guarded};
 use crate::session::schema::first_keyword;
 use crate::session::{DenyLayer, ExecError, ExecErrorKind, Reply, TxError};
 
@@ -70,7 +87,8 @@ pub mod exec_only {
     #[derive(Debug)]
     pub struct Seal(pub(super) ());
 
-    /// The seal, for `hacivat_exec::explain::command` only.
+    /// The seal, for `hacivat_exec::explain::command` only (`hacivat-exec`'s test
+    /// `the_seal_is_taken_only_by_the_explain_module` pins its callers).
     #[doc(hidden)]
     pub fn seal_for_hacivat_exec_explain() -> Seal {
         Seal(())
@@ -106,7 +124,8 @@ pub struct EnvelopeLimits {
     pub statement_timeout_ms: u32,
     /// PostgreSQL `lock_timeout`; MySQL/MariaDB `lock_wait_timeout` (rounded up to seconds).
     pub lock_timeout_ms: u32,
-    /// The most rows of the `EXPLAIN`'s answer kept (more: `ExecSummary::truncated`).
+    /// The most rows of the `EXPLAIN`'s answer kept (more: `ExecSummary::truncated`, with
+    /// `row_count` past `rows.len()`).
     pub max_rows: usize,
     /// The most bytes of one cell kept (more: `ExecSummary::truncated`, the cell `NULL`).
     pub max_cell_bytes: u32,
@@ -123,9 +142,9 @@ pub struct EnvelopeSpec {
     /// Whether the caller saw the session's transaction open.
     pub caller_in_tx: bool,
     pub limits: EnvelopeLimits,
-    /// The session's context generation the `EXPLAIN` was classified under, when it was
-    /// classified in the session's context (`SessionHandle::classifier_context`).
-    pub context_generation: Option<u64>,
+    /// The session's context generation the `EXPLAIN` was classified under
+    /// (`SessionHandle::run_context`).
+    pub context_generation: u64,
 }
 
 /// One `EXPLAIN` in its envelope (the module docs). Its text is not readable back.
@@ -217,6 +236,20 @@ fn internal() -> ExecError {
     ExecError::of(ExecErrorKind::Internal)
 }
 
+fn lost() -> RawError {
+    RawError {
+        kind: RawErrorKind::Io(std::io::ErrorKind::NotConnected),
+        server: None,
+    }
+}
+
+fn protocol() -> RawError {
+    RawError {
+        kind: RawErrorKind::Protocol,
+        server: None,
+    }
+}
+
 /// A whole unsigned number, or nothing (server text is never spliced into SQL unread).
 fn whole(v: Option<&Option<String>>) -> Option<u64> {
     let s = v?.as_deref()?.trim();
@@ -246,9 +279,16 @@ fn pg_ms(v: Option<&Option<String>>) -> Option<u64> {
     Some(n.saturating_mul(per))
 }
 
+/// First words of the statement an `EXPLAIN` explains: the options end before one.
+const INNER_START: [&str; 13] = [
+    "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "VALUES", "TABLE", "REPLACE",
+    "EXECUTE", "DECLARE", "CREATE", "FOR",
+];
+
 /// The `EXPLAIN` to send: `sql` when it is one `EXPLAIN` statement in every lexer reading of
-/// `kind` (module docs, 1), without a final `;`.
-pub(crate) fn one_explain(sql: &str, kind: DbmsKind) -> Option<String> {
+/// `kind` whose options ask for `ANALYZE` exactly when `analyze` says (module docs, 1), without
+/// a final `;`.
+pub(crate) fn one_explain(sql: &str, kind: DbmsKind, analyze: bool) -> Option<String> {
     if first_keyword(sql) != "EXPLAIN" {
         return None;
     }
@@ -260,7 +300,21 @@ pub(crate) fn one_explain(sql: &str, kind: DbmsKind) -> Option<String> {
             return None;
         }
         let sig: Vec<usize> = (0..lexed.len()).filter(|&i| !lexed.is_trivia(i)).collect();
+        let word = |i: usize| -> Option<String> {
+            let r = lexed.range(i);
+            let text = &sql[usize::from(r.start())..usize::from(r.end())];
+            match lexed.kind(i) {
+                TokenKind::Word => Some(text.to_ascii_uppercase()),
+                TokenKind::QuotedIdent => Some(
+                    text.trim_matches(|c| c == '"' || c == '`')
+                        .to_ascii_uppercase(),
+                ),
+                _ => None,
+            }
+        };
         let mut cut = None;
+        let mut in_options = true;
+        let mut asks_analyze = false;
         for (n, &i) in sig.iter().enumerate() {
             match lexed.kind(i) {
                 TokenKind::Semicolon if n + 1 == sig.len() => {
@@ -272,6 +326,17 @@ pub(crate) fn one_explain(sql: &str, kind: DbmsKind) -> Option<String> {
                 | TokenKind::Unknown => return None,
                 _ => {}
             }
+            // The options: every token after `EXPLAIN` until the inner statement starts.
+            if n > 0 && in_options {
+                match word(i).as_deref() {
+                    Some("ANALYZE" | "ANALYSE") => asks_analyze = true,
+                    Some(w) if INNER_START.contains(&w) => in_options = false,
+                    _ => {}
+                }
+            }
+        }
+        if asks_analyze != analyze {
+            return None;
         }
         cuts.push(cut);
     }
@@ -292,83 +357,11 @@ struct Saved {
     max_execution_time: Option<u64>,
 }
 
-/// The `EXPLAIN`'s answer as text, its rows and cells capped; whether it ran to its end, and
-/// its result end.
-async fn fetch(
-    raw: &mut dyn RawConn,
-    kind: DbmsKind,
-    sql: &str,
-    limits: EnvelopeLimits,
-    guarded: bool,
-) -> (Result<ExecSummary, RawError>, bool, Option<ResultEnd>) {
-    let rows = u32::try_from(limits.max_rows.max(1)).unwrap_or(u32::MAX);
-    let spec = QuerySpec {
-        sql,
-        binds: &[],
-        protocol: Protocol::Extended,
-        suspendable: false,
-        first_rows: rows,
-        chunk_rows: rows,
-        chunk_bytes: 16 << 20,
-        cell_cap: limits.max_cell_bytes.max(1),
-        max_result_sets: 1,
-    };
-    // The guard path opened the query already (`guarded_query`).
-    if !guarded && let Err(e) = raw.query(spec).await {
-        return (Err(e), false, None);
-    }
-    let mut out = ExecSummary::default();
-    let mut types: Vec<LogicalType> = Vec::new();
-    let mut end = None;
-    loop {
-        let event = match raw.next_event().await {
-            Ok(event) => event,
-            Err(e) => return (Err(e), false, end),
-        };
-        match event {
-            QueryEvent::ResultStart(schema) => {
-                out.columns = schema.columns.iter().map(|c| c.name.to_string()).collect();
-                types = schema.columns.iter().map(|c| c.logical.clone()).collect();
-            }
-            QueryEvent::Rows(chunk) => {
-                for r in 0..chunk.rows() {
-                    out.row_count += 1;
-                    if out.rows.len() >= limits.max_rows {
-                        out.truncated = true;
-                        continue;
-                    }
-                    let mut row = Vec::with_capacity(types.len());
-                    for (c, logical) in types.iter().enumerate() {
-                        let cell = chunk.cell(r, c as u32);
-                        if matches!(cell, ValueRef::Truncated(_)) {
-                            out.truncated = true;
-                            row.push(None);
-                        } else {
-                            row.push(text(cell, logical, kind));
-                        }
-                    }
-                    out.rows.push(row);
-                }
-            }
-            QueryEvent::ResultEnd(e) => end = Some(e),
-            QueryEvent::Notice(_) => {}
-            QueryEvent::Done(_) => {
-                out.tx = raw.tx_status();
-                return (Ok(out), true, end);
-            }
-            // A query that is not suspendable never suspends.
-            QueryEvent::Suspended => {
-                return (
-                    Err(RawError {
-                        kind: RawErrorKind::Protocol,
-                        server: None,
-                    }),
-                    false,
-                    end,
-                );
-            }
-        }
-    }
+/// How a fetch ended.
+struct Fetched {
+    reply: Result<ExecSummary, RawError>,
+    completed: bool,
+    end: Option<ResultEnd>,
 }
 
 /// A cell as text; `None` for SQL NULL.
@@ -399,13 +392,11 @@ impl Core {
     pub(crate) async fn explain_envelope(&mut self, e: &ExplainEnvelope) -> Reply {
         let s = &e.spec;
         // 0.
-        if s.context_generation
-            .is_some_and(|g| g != self.context_generation)
-        {
+        if s.context_generation != self.context_generation {
             return Err(ExecError::of(ExecErrorKind::ContextChanged));
         }
         // 1.
-        let Some(text) = one_explain(&s.explain, self.kind) else {
+        let Some(text) = one_explain(&s.explain, self.kind, s.analyze) else {
             return Err(ExecError::of(ExecErrorKind::ReadOnlyDenied(
                 DenyLayer::Input,
             )));
@@ -452,10 +443,8 @@ impl Core {
                 return Err(tx(TxError::Unsupported));
             }
             self.step0b(&text).await?;
-            if self.stop.is_requested() {
-                return Err(cancelled());
-            }
-            let reply = self.envelope_guarded(s, &text).await;
+            self.halt()?;
+            let reply = self.envelope_guarded(s, &text, family).await;
             self.observe(false);
             return reply;
         }
@@ -463,10 +452,7 @@ impl Core {
             (EnvelopeShape::Bare, Some(f @ (Fam::MySql | Fam::MariaDb))) => {
                 self.my_bare(s, &text, f).await
             }
-            (EnvelopeShape::Bare, _) => match self.halt() {
-                Ok(()) => self.envelope_explain(s, &text).await,
-                Err(err) => Err(err),
-            },
+            (EnvelopeShape::Bare, _) => self.envelope_explain(s, &text).await,
             (EnvelopeShape::Transaction, Some(Fam::Pg)) => self.pg_transaction(s, &text).await,
             (EnvelopeShape::Transaction, Some(f @ (Fam::MySql | Fam::MariaDb))) => {
                 self.my_transaction(s, &text, f).await
@@ -495,23 +481,10 @@ impl Core {
         }
     }
 
-    /// The `EXPLAIN`: one prepared statement, its answer as text.
-    async fn envelope_explain(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
-        self.halt()?;
-        let kind = self.kind;
-        let (got, _, _) = {
-            let raw = self.conn()?;
-            fetch(raw, kind, text, s.limits, false).await
-        };
-        got.map_err(|err| self.raw_error(&err, true))
-    }
-
-    /// 4: the `EXPLAIN` through the read-only guard, whose transaction is the envelope.
-    async fn envelope_guarded(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
-        let replay = self.env_plan().replay();
-        let kind = self.kind;
+    /// The typed query of the `EXPLAIN` (one prepared statement), capped.
+    fn explain_spec<'q>(s: &EnvelopeSpec, text: &'q str) -> QuerySpec<'q> {
         let rows = u32::try_from(s.limits.max_rows.max(1)).unwrap_or(u32::MAX);
-        let spec = QuerySpec {
+        QuerySpec {
             sql: text,
             binds: &[],
             protocol: Protocol::Extended,
@@ -521,35 +494,200 @@ impl Core {
             chunk_bytes: 16 << 20,
             cell_cap: s.limits.max_cell_bytes.max(1),
             max_result_sets: 1,
+        }
+    }
+
+    /// The `EXPLAIN`, sent and read under the stop's watch (6).
+    async fn envelope_explain(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
+        self.halt()?;
+        let mut w = self.watch(Some(Arc::clone(&self.stop)));
+        let queried = match self.live.as_mut() {
+            Some(live) => {
+                w.guard(live.raw().query(Self::explain_spec(s, text)), Fire::OnStop)
+                    .await
+            }
+            None => Err(lost()),
         };
+        let fetched = match queried {
+            Ok(()) => self.explain_fetch(&mut w, s).await,
+            Err(e) => Fetched {
+                reply: Err(e),
+                completed: false,
+                end: None,
+            },
+        };
+        self.note_settle(&mut w);
+        fetched.reply.map_err(|err| self.raw_error(&err, true))
+    }
+
+    /// Reads the open `EXPLAIN` query to its end: one result set (M-a), rows and cells capped.
+    async fn explain_fetch(&mut self, w: &mut Watch, s: &EnvelopeSpec) -> Fetched {
+        let kind = self.kind;
+        let mut out = ExecSummary::default();
+        let mut types: Vec<LogicalType> = Vec::new();
+        let mut results = 0u32;
+        let mut end = None;
+        loop {
+            let event = match self.live.as_mut() {
+                Some(live) => w.guard(live.raw().next_event(), Fire::OnStop).await,
+                None => Err(lost()),
+            };
+            let event = match event {
+                Ok(event) => event,
+                Err(e) => {
+                    return Fetched {
+                        reply: Err(e),
+                        completed: false,
+                        end,
+                    };
+                }
+            };
+            match event {
+                QueryEvent::ResultStart(schema) => {
+                    results += 1;
+                    if results > 1 {
+                        // More than the one statement checked ran: never used again.
+                        self.broken.get_or_insert(ErrClass::Internal);
+                        return Fetched {
+                            reply: Err(protocol()),
+                            completed: false,
+                            end,
+                        };
+                    }
+                    out.columns = schema.columns.iter().map(|c| c.name.to_string()).collect();
+                    types = schema.columns.iter().map(|c| c.logical.clone()).collect();
+                }
+                QueryEvent::Rows(chunk) => {
+                    for r in 0..chunk.rows() {
+                        out.row_count += 1;
+                        if out.rows.len() >= s.limits.max_rows {
+                            out.truncated = true;
+                            continue;
+                        }
+                        let mut row = Vec::with_capacity(types.len());
+                        for (c, logical) in types.iter().enumerate() {
+                            let cell = chunk.cell(r, c as u32);
+                            if matches!(cell, ValueRef::Truncated(_)) {
+                                out.truncated = true;
+                                row.push(None);
+                            } else {
+                                row.push(text(cell, logical, kind));
+                            }
+                        }
+                        out.rows.push(row);
+                    }
+                }
+                QueryEvent::ResultEnd(e) => end = Some(e),
+                QueryEvent::Notice(_) => {}
+                QueryEvent::Done(done) => {
+                    if done.skipped_result_sets > 0 {
+                        self.broken.get_or_insert(ErrClass::Internal);
+                        return Fetched {
+                            reply: Err(protocol()),
+                            completed: true,
+                            end,
+                        };
+                    }
+                    out.tx = done.tx;
+                    return Fetched {
+                        reply: Ok(out),
+                        completed: true,
+                        end,
+                    };
+                }
+                // A query that is not suspendable never suspends.
+                QueryEvent::Suspended => {
+                    return Fetched {
+                        reply: Err(protocol()),
+                        completed: false,
+                        end,
+                    };
+                }
+            }
+        }
+    }
+
+    /// A guard failure: its connection discarded when it says so.
+    fn guard_failed(&mut self, failure: GuardFailure) -> ExecError {
+        if let Some(class) = failure.discard {
+            self.broken.get_or_insert(class);
+        }
+        failure.error
+    }
+
+    /// 4: the `EXPLAIN` through the read-only guard, whose transaction is the envelope; the
+    /// limits lowered inside it first.
+    async fn envelope_guarded(
+        &mut self,
+        s: &EnvelopeSpec,
+        text: &str,
+        family: Option<Fam>,
+    ) -> Reply {
+        let replay = self.env_plan().replay();
+        let kind = self.kind;
         let opened = {
             let raw = self.conn()?;
-            guarded_query(raw, kind, spec, &replay).await
+            open_guarded(raw, kind, text).await
         };
-        let guard = match opened {
-            Ok(guard) => guard,
-            Err(failure) => {
-                if let Some(class) = failure.discard {
-                    self.broken.get_or_insert(class);
-                }
-                return Err(failure.error);
+        let guard = opened.map_err(|f| self.guard_failed(f))?;
+        // The limits, inside the guard's transaction (trusted statements of the session's).
+        let limited = match self.halt() {
+            Ok(()) => match family {
+                Some(Fam::Pg) => self.pg_limit(s).await,
+                Some(f @ (Fam::MySql | Fam::MariaDb)) => match self.my_save(f, s.analyze).await {
+                    // The guard's reset and replay undo these.
+                    Ok(saved) => self.my_limit(s, saved).await,
+                    Err(err) => Err(err),
+                },
+                _ => Ok(()),
+            },
+            Err(err) => Err(err),
+        };
+        if let Err(err) = limited.and_then(|()| self.halt()) {
+            let ended = {
+                let raw = self.conn()?;
+                guard.abandon(raw, &replay).await
+            };
+            if let Err(f) = ended {
+                return Err(self.guard_failed(f));
+            }
+            return Err(err);
+        }
+        let mut w = self.watch(Some(Arc::clone(&self.stop)));
+        let queried: Result<GuardedCursor, GuardFailure> = match self.live.as_mut() {
+            Some(live) => {
+                w.guard(
+                    guard.query(live.raw(), Self::explain_spec(s, text), &replay),
+                    Fire::OnStop,
+                )
+                .await
+            }
+            None => Err(GuardFailure {
+                error: ExecError::of(ExecErrorKind::ConnectionLost {
+                    outcome_unknown: false,
+                }),
+                discard: Some(ErrClass::Internal),
+            }),
+        };
+        let cursor = match queried {
+            Ok(cursor) => cursor,
+            Err(f) => {
+                self.note_settle(&mut w);
+                return Err(self.guard_failed(f));
             }
         };
-        let (got, completed, end) = {
-            let raw = self.conn()?;
-            fetch(raw, kind, text, s.limits, true).await
-        };
+        let fetched = self.explain_fetch(&mut w, s).await;
+        self.note_settle(&mut w);
         let finished = {
             let raw = self.conn()?;
-            guard.finish(raw, &replay, completed, end.as_ref()).await
+            cursor
+                .finish(raw, &replay, fetched.completed, fetched.end.as_ref())
+                .await
         };
-        if let Err(failure) = finished {
-            if let Some(class) = failure.discard {
-                self.broken.get_or_insert(class);
-            }
-            return Err(failure.error);
+        if let Err(f) = finished {
+            return Err(self.guard_failed(f));
         }
-        got.map_err(|err| self.raw_error(&err, true))
+        fetched.reply.map_err(|err| self.raw_error(&err, true))
     }
 
     /// One control statement of the envelope.
@@ -600,7 +738,10 @@ impl Core {
                 DenyLayer::Transaction,
             )));
         }
-        let inside = self.pg_inside(s, text, false).await;
+        let inside = match self.pg_limit(s).await {
+            Ok(()) => self.envelope_explain(s, text).await,
+            Err(err) => Err(err),
+        };
         let closed = if self.envelope_in_tx() {
             self.envelope_close(&["ROLLBACK"]).await
         } else {
@@ -614,7 +755,10 @@ impl Core {
     async fn pg_savepoint(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
         self.halt()?;
         self.envelope_step("SAVEPOINT hv_explain").await?;
-        let inside = self.pg_inside(s, text, true).await;
+        let inside = match self.pg_read_only_savepoint(s).await {
+            Ok(()) => self.envelope_explain(s, text).await,
+            Err(err) => Err(err),
+        };
         let closed = if self.envelope_in_tx() {
             self.envelope_close(&[
                 "ROLLBACK TO SAVEPOINT hv_explain",
@@ -628,14 +772,16 @@ impl Core {
         both(inside, closed)
     }
 
-    /// Inside PostgreSQL's envelope: read-only first (a savepoint), the settings now (`SHOW`:
-    /// no snapshot is taken), the limits (never raised), the `EXPLAIN`.
-    async fn pg_inside(&mut self, s: &EnvelopeSpec, text: &str, savepoint: bool) -> Reply {
-        if savepoint {
-            self.halt()?;
-            self.envelope_step("SET LOCAL transaction_read_only = on")
-                .await?;
-        }
+    async fn pg_read_only_savepoint(&mut self, s: &EnvelopeSpec) -> Result<(), ExecError> {
+        self.halt()?;
+        self.envelope_step("SET LOCAL transaction_read_only = on")
+            .await?;
+        self.pg_limit(s).await
+    }
+
+    /// PostgreSQL `Save` and `Limit` inside a transaction: the settings now (`SHOW`: no
+    /// snapshot is taken), lowered with `SET LOCAL` (never raised).
+    async fn pg_limit(&mut self, s: &EnvelopeSpec) -> Result<(), ExecError> {
         self.halt()?;
         let statement = pg_ms(self.envelope_read("SHOW statement_timeout").await?.first())
             .ok_or_else(internal)?;
@@ -653,8 +799,7 @@ impl Core {
             .await?;
         self.halt()?;
         self.envelope_step(&format!("SET LOCAL lock_timeout = {lock}"))
-            .await?;
-        self.envelope_explain(s, text).await
+            .await
     }
 
     /// MySQL/MariaDB `Save`: the session's limits as literal values.
@@ -859,11 +1004,11 @@ mod tests {
     fn only_one_explain_statement_is_sent_and_a_final_semicolon_is_dropped() {
         let pg = DbmsKind::Postgres;
         assert_eq!(
-            one_explain("EXPLAIN SELECT 1;\n", pg).as_deref(),
+            one_explain("EXPLAIN SELECT 1;\n", pg, false).as_deref(),
             Some("EXPLAIN SELECT 1")
         );
         assert_eq!(
-            one_explain("EXPLAIN SELECT 1 -- c\n", pg).as_deref(),
+            one_explain("EXPLAIN SELECT 1 -- c\n", pg, false).as_deref(),
             Some("EXPLAIN SELECT 1 -- c\n")
         );
         for bad in [
@@ -875,14 +1020,52 @@ mod tests {
             "EXPLAIN SELECT 'unterminated",
             "",
         ] {
-            assert_eq!(one_explain(bad, pg), None, "{bad:?}");
+            assert_eq!(one_explain(bad, pg, false), None, "{bad:?}");
         }
         let my = DbmsKind::MySql;
         assert_eq!(
-            one_explain("EXPLAIN SELECT 1 /*!; DELETE FROM t */", my),
+            one_explain("EXPLAIN SELECT 1 /*!; DELETE FROM t */", my, false),
             None
         );
-        assert_eq!(one_explain("EXPLAIN SELECT 1; DELETE FROM t", my), None);
-        assert!(one_explain("EXPLAIN FORMAT=JSON SELECT 1\n", my).is_some());
+        assert_eq!(
+            one_explain("EXPLAIN SELECT 1; DELETE FROM t", my, false),
+            None
+        );
+        assert!(one_explain("EXPLAIN FORMAT=JSON SELECT 1\n", my, false).is_some());
+    }
+
+    /// I-B: the text's `ANALYZE` and the envelope's flag must agree, in every reading.
+    #[test]
+    fn an_analyze_in_the_text_must_match_the_flag() {
+        let pg = DbmsKind::Postgres;
+        for analyzing in [
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, VERBOSE) SELECT 1",
+            "EXPLAIN (ANALYZE true) SELECT 1",
+            "EXPLAIN (FORMAT JSON, ANALYSE) SELECT 1",
+            "EXPLAIN (\"analyze\") SELECT 1",
+            "EXPLAIN ANALYZE VERBOSE SELECT 1",
+            "EXPLAIN ANALYSE SELECT 1",
+            "EXPLAIN VERBOSE ANALYZE SELECT 1",
+        ] {
+            assert_eq!(one_explain(analyzing, pg, false), None, "{analyzing}");
+            assert!(one_explain(analyzing, pg, true).is_some(), "{analyzing}");
+        }
+        let my = DbmsKind::MySql;
+        for analyzing in [
+            "EXPLAIN ANALYZE SELECT 1",
+            "EXPLAIN ANALYZE FORMAT=TREE SELECT 1",
+            "EXPLAIN FORMAT=TREE ANALYZE SELECT 1",
+        ] {
+            assert_eq!(one_explain(analyzing, my, false), None, "{analyzing}");
+            assert!(one_explain(analyzing, my, true).is_some(), "{analyzing}");
+        }
+        // Plans: an `analyze` named inside the explained statement is not an option.
+        for plan in [
+            "EXPLAIN (FORMAT JSON, VERBOSE) SELECT analyze FROM t",
+            "EXPLAIN SELECT 1 AS analyze",
+        ] {
+            assert!(one_explain(plan, pg, false).is_some(), "{plan}");
+            assert_eq!(one_explain(plan, pg, true), None, "{plan}");
+        }
     }
 }
