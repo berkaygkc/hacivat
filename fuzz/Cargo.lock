@@ -650,9 +650,12 @@ name = "sql-catalog"
 version = "0.0.0"
 dependencies = [
  "rpds",
+ "serde",
+ "serde_json",
  "smallvec",
  "sql-dialect",
  "sql-ident",
+ "toml",
 ]
 
 [[package]]
