@@ -2106,3 +2106,47 @@ M5 Task 11. Tests: `hacivat-ui-editor/tests/ime_view.rs` (block `## m5-t11`):
   removing the `parked` mark, the inactive-frame end, the `dropped_inactive` mark, the
   activation end or the focus listener's discard fails at least one of the three tests (checked
   by hand-made mutations).
+- **Fix round 1 (review of `d32cc46d`).**
+  - **I1: the owed discard belongs to the window.** The focus that leaves the editor while the
+    window is inactive usually lands on another text input (a second editor, the palette's
+    query), and that input is the one focused on return, so a debt kept by editor A was paid
+    late or never. Now `hacivat_ui::input::{owe_ime_discard, ime_discard_owed,
+    pay_ime_discard}` (named exception in `hacivat-ui`) keep an `OwedImeDiscards` global keyed
+    by `AnyWindowHandle`. The editor owes it (the inactive-frame end and the activation end);
+    the first text input focused in the window once it is active pays it from its focus
+    listener, once: `EditorView` (unless read-only: the platform would ignore it, so the debt
+    waits for the next input) and `hacivat_ui::input::TextInput`. `InputState::dropped_inactive`
+    and `send_dropped_discard` are gone; the duplicate active-window guard went with them.
+  - **Tests added:** `the_editor_focused_on_return_pays_the_discard_another_editor_owed` (B pays:
+    counts A 0, B 1, window 1; A's text once; B's keystroke in B),
+    `the_text_input_focused_on_return_pays_the_discard_the_editor_owed` (a `TextInput` pays),
+    `a_read_only_end_in_the_active_window_owes_no_discard` (pins the `!focused && !active` guard:
+    only a move seen in an inactive window owes). The plan's
+    `no_text_is_doubled_when_the_window_reactivates` is renamed
+    `a_return_to_the_window_discards_the_platforms_copy_once`: the test platform cannot replay a
+    composition it kept, so the test checks the discard and the editor's text, not the
+    platform's behaviour.
+  - **Not asserted: `FocusLost`/`FocusGained`.** `TestWindow::text_input_state_changes` exists,
+    but neither `Window::platform_window` nor `TestAppContext::test_window` is public at
+    `e9dd32a`, so a Hacivat test cannot read it. Asserting it would need a one-line
+    test-support accessor in the fork (as `marked_text_discards` was added); not done (the
+    ruling keeps T11 app-local). The sequence rests on the code reading above and on the fork's
+    own `input::tests::focus_move_between_text_inputs_reports_loss_then_gain`.
+  - **The return before the first frame.** The discard is sent from the first active frame's
+    focus listener, after GPUI registers the focused input. If the macOS input method
+    re-delivers a kept composition as soon as the window is key, before that frame, the
+    discard comes too late: until that frame the installed handler is the one the last
+    inactive frame registered (the input focused then), and GPUI's
+    `PlatformInputHandler::query_accepts_focused_text_input` (`platform.rs:2313`) accepts for it
+    whenever the focus is still there, so such a delivery would land in that input. Whether
+    `gpui_macos` consults it there, and in what order AppKit reactivates the input context, is
+    outside the clean room and unverified.
+  - **A stale debt is harmless.** A debt paid late, or by an input that never had the
+    composition, sends a discard with nothing marked, which input methods ignore.
+  - **Windows and Linux.** GPUI's `discard_marked_text` and `text_input_state_changed` are
+    no-ops there by default, so the debt does nothing. A backend or input method that commits
+    a composition on focus loss could insert the text again beside the editor's locally ended
+    copy. Recorded as "not run / assumption" rows in the M0 checklist until those hosts exist.
+  - Stale gap-2 notes updated: `docs/benchmarks/m3a-ime-checklist.md` (Known gaps),
+    `docs/benchmarks/m1.md` (O-IME1), `patches/README.md` (the contradicting bullets edited in
+    place).

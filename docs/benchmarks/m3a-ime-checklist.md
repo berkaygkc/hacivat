@@ -104,7 +104,7 @@ The manual rows above sit on top of the scripted IME traces, which run on every 
 
 ## Known gaps
 
-- **Focus move while the window is inactive** (M0, still open → M5): GPUI delivers no blur for an inactive window, so a composition can stay on the old editor. Task 27's `blur_rule_active_and_inactive_window` and `a_composition_dropped_while_the_window_was_inactive_ends` pin what the editor does today.
+- **Focus move while the window is inactive** (M0 gap 2): **closed in M5 Task 11** (named exception, ## m5-t11). GPUI still runs no blur for an inactive window, so the editor ends the composition itself when it sees the move, and the window owes the platform a discard that the first text input focused on return sends. The traces are in `ime_view.rs` (block `## m5-t11`); the limit and the details are in `m0-ime-checklist.md` (Known gaps) and ADR 0007 `## m5-t11`.
 - **Windows and Linux rows** are open until those hosts exist (R-M3-7), and so is whether the clipboard's line-wise metadata survives on those platforms.
 - **Fallback if 1a–1c duplicate text** (Task 27): a fork carry that discards the marked text on `ContentChanged` while composing.
 

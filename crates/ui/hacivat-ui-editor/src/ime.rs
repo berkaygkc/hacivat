@@ -34,10 +34,11 @@
 //!   dropped without a blur (the focus moved while the window was inactive, or the editor
 //!   turned read-only) is ended locally by the next frame. ## m5-t11 (UI-EDIT-12, M0 gap 2):
 //!   for an inactive window, the frame that shows the move ends it (the window still
-//!   inactive), the activation ends one no frame showed, and once the editor is the focused
-//!   input of an active window again the platform is told to drop its copy
-//!   ([`send_dropped_discard`]). The limit: a move away and back while the window is inactive,
-//!   with the editor not drawn in between, goes unseen.
+//!   inactive), the activation ends one no frame showed, and the window then owes the platform
+//!   a discard, which the first text input focused in it once it is active pays, this editor or
+//!   any other (`hacivat_ui::input::{owe_ime_discard, pay_ime_discard}`; fix round 1, I1). The
+//!   limit: a move away and back while the window is inactive, with the editor not drawn in
+//!   between, goes unseen.
 //! - **Several carets** (## m3c-t31-multi, R-M3-64): typing goes to every caret and a
 //!   composition is mirrored to every caret by `ImeCore`, but only when the language service
 //!   puts no caret inside a string or a comment; otherwise the other carets collapse before the
@@ -57,7 +58,7 @@ use hacivat_text::{
     UserEvent,
     ime::{bytes_to_utf16, utf16_to_bytes},
 };
-use hacivat_ui::input::FocusedInput;
+use hacivat_ui::input::{FocusedInput, owe_ime_discard, pay_ime_discard};
 use hacivat_ui_core::gpui_surface::{
     Autocapitalize, Bounds, ClipboardItem, Context, EntityInputHandler, Pixels, Point,
     Subscription, TextInputConfiguration, UTF16Selection, Window, point, px, size,
@@ -101,10 +102,6 @@ pub struct InputState {
     /// until a frame of the inactive window draws the focus elsewhere. Cleared on return (no
     /// composition can open while the window is inactive).
     parked: bool,
-    /// A composition was ended locally because the focus left the editor while the window was
-    /// inactive: the platform is told to drop its copy once the editor is its focused input in
-    /// an active window again (an inactive window's input context may have kept it).
-    dropped_inactive: bool,
     /// The window-activation observer, registered by the first frame.
     activation: Option<Subscription>,
 }
@@ -251,10 +248,12 @@ pub(crate) fn hold(v: &mut EditorView, edit: AppEdit) {
 /// The editor took the focus: it is the focused input, composing or not.
 pub(crate) fn on_focus(v: &mut EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
     publish_focused(v, cx);
-    // ## m5-t11: a focus listener runs after the draw registered the editor's input handler,
-    // so a discard owed since an inactive window reaches the platform now.
-    if window.is_window_active() {
-        send_dropped_discard(v, window);
+    // ## m5-t11 (fix round 1, I1): a focus listener runs after the draw registered the editor's
+    // input handler, so the discard the window owes (whichever input ended the composition)
+    // reaches the platform now. A read-only editor is not the platform's input: it leaves the
+    // debt to the next input.
+    if !v.config.read_only && pay_ime_discard(window, &v.focus, cx) {
+        v.input.discards += 1;
     }
 }
 
@@ -370,11 +369,13 @@ pub(crate) fn on_frame(v: &mut EditorView, window: &mut Window, cx: &mut Context
     // ## m5-t11: the focus left the editor with no blur listener run (the window is, or was,
     // inactive): this frame does not register the editor's input handler, so the platform hears
     // `FocusLost` and drops its composition. Seen in an inactive window (the composition parked
-    // there by the app switch), the platform is also told again on return.
+    // there by the app switch), the window owes the platform a discard on return. Only that
+    // case owes one: a read-only end, or an end in an active window, is a focus loss the
+    // platform saw while it was the key window.
     let active = window.is_window_active();
     if v.ime.is_composing() && (v.config.read_only || (!focused && (active || v.input.parked))) {
         if !focused && !active {
-            v.input.dropped_inactive = true;
+            owe_ime_discard(window, cx);
         }
         schedule_end_dropped(v, cx);
     }
@@ -389,28 +390,16 @@ pub(crate) fn on_frame(v: &mut EditorView, window: &mut Window, cx: &mut Context
 /// composition the focus left while the window was inactive ends even when no frame of the
 /// editor showed the move (it was not drawn then); otherwise a later frame that draws it focused
 /// again would keep a composition the platform no longer has. A plain app switch (the focus
-/// never left) is left alone: the platform resumes the composition (the blur rule).
+/// never left) is left alone: the platform resumes the composition (the blur rule). The window
+/// owes the platform a discard for one ended here, paid by the first text input focused in it.
 fn on_activation(v: &mut EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
     if !window.is_window_active() {
         return;
     }
     let parked = std::mem::take(&mut v.input.parked);
     if parked && v.ime.is_composing() && !v.focus.is_focused(window) {
-        v.input.dropped_inactive = true;
+        owe_ime_discard(window, cx);
         end_dropped(v, cx);
-    }
-}
-
-/// Tells the platform to drop a composition the editor ended because the focus left it while
-/// the window was inactive, once the editor is focused in an active window (from its focus
-/// listener, which runs on return to the window and on a later focus), so the input method
-/// never inserts it a second time. `Window::discard_marked_text` reaches the platform only for
-/// its focused input, which the draw running the listener has just registered.
-fn send_dropped_discard(v: &mut EditorView, window: &mut Window) {
-    if v.input.dropped_inactive && window.is_window_active() && v.focus.is_focused(window) {
-        v.input.dropped_inactive = false;
-        window.discard_marked_text(&v.focus);
-        v.input.discards += 1;
     }
 }
 
@@ -489,7 +478,7 @@ fn flush(v: &mut EditorView, cx: &mut Context<EditorView>) {
 /// the editor turned read-only (it accepts no text, so the platform lost its input), or the
 /// focus moved elsewhere while the window was inactive (GPUI sent `FocusLost`, but no blur
 /// listener ran). Nothing is owed: the platform's copy is gone (## m5-t11: but see
-/// [`send_dropped_discard`] for an inactive window).
+/// `hacivat_ui::input::owe_ime_discard` for an inactive window).
 fn schedule_end_dropped(v: &mut EditorView, cx: &mut Context<EditorView>) {
     if v.input.end_scheduled {
         return;

@@ -1079,13 +1079,16 @@ fn focus_move_in_an_inactive_window_ends_the_composition(cx: &mut TestAppContext
     assert_eq!(text(&o), "SELECT ", "the composition is one group");
 }
 
-/// An inactive window's input context may keep its copy of a composition through the focus
-/// loss: when the editor is the focused input again in an active window (on return, or when the
-/// focus comes back later), it tells the platform to drop that copy, once, so the input method
-/// never inserts the text a second time. A plain app switch leaves the composition with the
-/// platform, which commits it once on return; nothing is discarded then.
+/// (The plan's `no_text_is_doubled_when_the_window_reactivates`, renamed in fix round 1: the
+/// test platform cannot replay a kept composition, so what is checked is the discard that stops
+/// one, and the editor's text.) An inactive window's input context may keep its copy of a
+/// composition through the focus loss: when the editor is the focused input again in an active
+/// window (on return, or when the focus comes back later), the platform is told to drop that
+/// copy, once, and the composed text is in the editor once, with the next keystroke after it. A
+/// plain app switch leaves the composition with the platform, which commits it once on return;
+/// nothing is discarded then.
 #[gpui::test]
-fn no_text_is_doubled_when_the_window_reactivates(cx: &mut TestAppContext) {
+fn a_return_to_the_window_discards_the_platforms_copy_once(cx: &mut TestAppContext) {
     let mut o = open(cx, "SELECT ", 7);
     // A plain app switch: the platform resumes the composition and commits it once.
     mark(&mut o, "感じ");
@@ -1240,4 +1243,194 @@ fn a_move_no_editor_frame_showed_ends_the_composition_on_return(cx: &mut TestApp
         vcx.read(|cx| editor.read(cx).snapshot().buffer.to_string()),
         "SELECT şx"
     );
+}
+
+// ## m5-t11 (fix round 1, I1): the discard belongs to the window. The focus that leaves the
+// editor while the window is inactive usually lands on another text input (a second editor, the
+// palette's query), and that input is the one focused on return: it pays the window's debt.
+
+/// Editor A above a second surface (another editor, or a `hacivat_ui` text input).
+struct PairHost {
+    editor: Entity<EditorView>,
+    second: gpui::AnyView,
+}
+
+impl Render for PairHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(div().w(px(800.0)).h(px(300.0)).child(self.editor.clone()))
+            .child(div().w(px(800.0)).h(px(40.0)).child(self.second.clone()))
+    }
+}
+
+fn new_editor(text: &str, window: &mut Window, cx: &mut gpui::App) -> Entity<EditorView> {
+    cx.new(|cx| {
+        EditorView::new(
+            DocId(27),
+            text,
+            EditorConfig::default(),
+            Rc::new(FailClosedService),
+            Rc::new(|_: &gpui::App| "Console 1".into()),
+            window,
+            cx,
+        )
+    })
+}
+
+/// Opens editor A (`SELECT `, caret at the end) over `second`, in the active window, and drives
+/// the trace: A composes `かな`, the app switch, the focus moves to `second_focus` while the
+/// window is inactive. Answers A, after checking that A ended the composition, kept its text
+/// once, and that the window owes the platform a discard that nobody has sent yet.
+fn compose_then_move_while_inactive(
+    cx: &mut TestAppContext,
+    second: impl FnOnce(&mut Window, &mut gpui::App) -> (gpui::AnyView, FocusHandle) + 'static,
+) -> (Entity<EditorView>, FocusHandle, &mut VisualTestContext) {
+    cx.update(|cx| Theme::install(cx, ThemeMode::Dark));
+    let slot: Rc<RefCell<Option<Parts>>> = Rc::default();
+    let out = slot.clone();
+    let (_, vcx) = cx.add_window_view(move |window, cx| {
+        let editor = new_editor("SELECT ", window, cx);
+        let (second, focus) = second(window, cx);
+        *out.borrow_mut() = Some((editor.clone(), focus));
+        PairHost { editor, second }
+    });
+    let (a, second_focus) = slot.borrow().clone().unwrap();
+    vcx.update(|window, _| window.activate_window());
+    a.update_in(vcx, |v, window, cx| {
+        let f = v.focus_handle(cx);
+        window.focus(&f, cx);
+        v.select_range(7..7, cx);
+    });
+    draw(vcx);
+    a.update_in(vcx, |v, window, cx| {
+        v.replace_and_mark_text_in_range(None, "かな", None, window, cx);
+    });
+    draw(vcx);
+    vcx.deactivate_window();
+    draw(vcx);
+    let f = second_focus.clone();
+    vcx.update(|window, cx| window.focus(&f, cx));
+    draw(vcx);
+    assert!(!vcx.read(|cx| a.read(cx).status().composing));
+    assert_eq!(
+        vcx.read(|cx| a.read(cx).snapshot().buffer.to_string()),
+        "SELECT かな"
+    );
+    assert!(vcx.update(|window, cx| hacivat_ui::input::ime_discard_owed(window, cx)));
+    assert_eq!(vcx.read(|cx| a.read(cx).marked_text_discards()), 0);
+    assert_eq!(
+        window_discards(vcx),
+        0,
+        "nothing is sent to an inactive window"
+    );
+    (a, second_focus, vcx)
+}
+
+/// How many discards reached the test platform window.
+fn window_discards(vcx: &VisualTestContext) -> usize {
+    let window = gpui::VisualContext::window_handle(vcx);
+    vcx.cx.marked_text_discards(window)
+}
+
+/// The focus moves from editor A to editor B while the window is inactive: on return B, the
+/// focused input, tells the platform to drop the composition A ended, once; A's text is there
+/// once, and B's first keystroke lands in B alone.
+#[gpui::test]
+fn the_editor_focused_on_return_pays_the_discard_another_editor_owed(cx: &mut TestAppContext) {
+    let b_slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::default();
+    let b_out = b_slot.clone();
+    let (a, _, vcx) = compose_then_move_while_inactive(cx, move |window, cx| {
+        let b = new_editor("", window, cx);
+        let focus = b.read(cx).focus_handle(cx);
+        *b_out.borrow_mut() = Some(b.clone());
+        (b.into(), focus)
+    });
+    let b = b_slot.borrow().clone().unwrap();
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    draw(vcx);
+    let counts = |vcx: &VisualTestContext| {
+        (
+            vcx.read(|cx| a.read(cx).marked_text_discards()),
+            vcx.read(|cx| b.read(cx).marked_text_discards()),
+            window_discards(vcx),
+        )
+    };
+    assert_eq!(counts(vcx), (0, 1, 1), "B pays, once");
+    assert!(!vcx.update(|window, cx| hacivat_ui::input::ime_discard_owed(window, cx)));
+    b.update_in(vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "x", window, cx)
+    });
+    draw(vcx);
+    assert_eq!(vcx.read(|cx| b.read(cx).snapshot().buffer.to_string()), "x");
+    assert_eq!(
+        vcx.read(|cx| a.read(cx).snapshot().buffer.to_string()),
+        "SELECT かな"
+    );
+    assert_eq!(counts(vcx), (0, 1, 1));
+}
+
+/// The focus moves from the editor to a `hacivat_ui` text input (the palette's query field)
+/// while the window is inactive: on return the text input pays the window's discard, once.
+#[gpui::test]
+fn the_text_input_focused_on_return_pays_the_discard_the_editor_owed(cx: &mut TestAppContext) {
+    let slot: Rc<RefCell<Option<Entity<hacivat_ui::input::TextInput>>>> = Rc::default();
+    let out = slot.clone();
+    let (a, _, vcx) = compose_then_move_while_inactive(cx, move |_, cx| {
+        let input = cx.new(|cx| {
+            hacivat_ui::input::TextInput::new(cx, Rc::new(|_: &gpui::App| "Query".into()))
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        *out.borrow_mut() = Some(input.clone());
+        (input.into(), focus)
+    });
+    let input = slot.borrow().clone().unwrap();
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    draw(vcx);
+    assert_eq!(window_discards(vcx), 1, "the text input pays, once");
+    assert_eq!(vcx.read(|cx| a.read(cx).marked_text_discards()), 0);
+    assert!(!vcx.update(|window, cx| hacivat_ui::input::ime_discard_owed(window, cx)));
+    input.update_in(vcx, |i, window, cx| {
+        i.replace_text_in_range(None, "x", window, cx)
+    });
+    draw(vcx);
+    assert_eq!(vcx.read(|cx| input.read(cx).value().to_string()), "x");
+    assert_eq!(
+        vcx.read(|cx| a.read(cx).snapshot().buffer.to_string()),
+        "SELECT かな"
+    );
+    assert_eq!(window_discards(vcx), 1);
+}
+
+/// Only a move seen in an inactive window owes a discard: a composition ended because the
+/// editor turned read-only in the active window owes none, so a later focus sends nothing.
+#[gpui::test]
+fn a_read_only_end_in_the_active_window_owes_no_discard(cx: &mut TestAppContext) {
+    let mut o = open(cx, "SELECT ", 7);
+    mark(&mut o, "ş");
+    draw(o.vcx);
+    let set_read_only = |o: &mut Opened<'_>, read_only: bool| {
+        o.editor.update(o.vcx, |v, cx| {
+            let cfg = EditorConfig {
+                read_only,
+                ..*v.config()
+            };
+            v.set_config(cfg, cx);
+        });
+        draw(o.vcx);
+    };
+    set_read_only(&mut o, true);
+    assert!(!composing(&o));
+    assert!(
+        !o.vcx
+            .update(|window, cx| hacivat_ui::input::ime_discard_owed(window, cx))
+    );
+    set_read_only(&mut o, false);
+    focus_other(&mut o);
+    draw(o.vcx);
+    focus_editor(&mut o);
+    draw(o.vcx);
+    assert_eq!((discards(&o), platform_discards(&o)), (0, 0));
+    assert_eq!(text(&o), "SELECT ş");
 }
