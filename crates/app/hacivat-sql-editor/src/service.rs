@@ -717,10 +717,15 @@ impl LanguageService for SqlLanguageService {
         if connected && !(sh.sql_set.get() && generation == current) {
             return None;
         }
-        // ## m5-t00a fix round 1 (I2): a keyboard selection under the cap is answered here
-        // under every reading too; it lexes its text once per reading, and that counts against
-        // the same budget as the copies (below), which demotes a document that is too slow.
-        if !off_thread(at) {
+        // ## m5-t00a fix round 1 (I2); fix round 2 (I-1): under several readings a selection
+        // lexes its text once per reading, so it is answered here only while the same-frame
+        // copies serve the document (under the cap, not demoted), where that work counts
+        // against their budget (below). Over the cap, or demoted, the preview worker answers
+        // it. A caret, or a known context, is answered here as before.
+        let in_frame = variants.is_empty()
+            || matches!(at, ExecAt::Carets(_))
+            || sh.fast.borrow().ready(version);
+        if !off_thread(at) && in_frame {
             let started = std::time::Instant::now();
             // ## m3b-t24-exec-ui (named exception): under the console's run policy.
             // ## m5-t00a (PF-6): and alike under every reading of an unknown context.

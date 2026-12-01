@@ -1935,10 +1935,15 @@ PF-16's DDL reading order and per-profile question). Tests: `m5_preflight_ui.rs`
     (`FastState` holds one `SqlDocument` per reading, updated, built and timed together; their
     sum counts against `FAST_BUDGET`), and the worker keeps one document per reading between
     jobs, brought up incrementally. A keyboard selection is answered in its frame under every
-    reading. The caret reach is kept when every reading names the same statement at the caret
+    reading while the same-frame copies serve the document (its lexing per reading counts
+    against their budget); over the cap or demoted, the preview worker answers it, as any long
+    selection (fix round 2, I-1). The caret reach is kept when every reading names the same statement at the caret
     (`caret_statement` under each); it is sound to carry because the characters whose reading
     differs between the modes (quotes, backslashes, `$`) already drop a carried answer
     (`moves_boundary`).
+  - Fix round 2: `moves_boundary` also drops a carried answer when a word character (or `&`) is
+    typed right before a quote: it may make a string's prefix (`E'`, `B'`, `X'`, `N'`, `U&'`,
+    MySQL `_charset'`), which changes how the string reads in any context (`E'a\'` runs on).
 - **PF-15, the open-layer fallback.** The focus-home recovery's fallback (the active pane's
   default) is off only while a *modal* layer is open (T33d r3): a lost control outside a menu or
   popover no longer keeps a dead focus.

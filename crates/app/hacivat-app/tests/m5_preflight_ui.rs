@@ -630,6 +630,49 @@ fn a_lost_control_inside_a_non_modal_layer_goes_to_the_layers_first_stop(cx: &mu
     stop_core_runtime_test(cx);
 }
 
+// ---- PF-16: the workspace's Tab routes ---------------------------------------------------------
+
+// ## m5-t00a fix round 2 (m)
+/// A route added while the routes are walked (a surface created by a step) is kept when a gone
+/// route is dropped in the same walk: the next Tab reaches it.
+#[gpui::test]
+fn a_tab_route_added_during_the_walk_is_kept(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let vcx = shell(cx, "en");
+    let calls = Rc::new(Cell::new(0));
+    let added = Rc::new(Cell::new(false));
+    let (c, a) = (calls.clone(), added.clone());
+    vcx.cx.update(|cx| {
+        hacivat_app::shell::workspace::add_tab_route(
+            cx,
+            Rc::new(move |_, _, _, cx| {
+                if !a.replace(true) {
+                    let c = c.clone();
+                    hacivat_app::shell::workspace::add_tab_route(
+                        cx,
+                        Rc::new(move |before, _, _, _| {
+                            if before.is_some() {
+                                c.set(c.get() + 1);
+                            }
+                            Some(false)
+                        }),
+                    );
+                }
+                // Gone from now on: the walk drops it.
+                None
+            }),
+        )
+    });
+    redraw_full(vcx);
+    in_window(vcx, |window, cx| window.focus_next(cx));
+    redraw_full(vcx);
+    press_key(vcx, "tab");
+    assert!(added.get(), "the first route ran");
+    press_key(vcx, "tab");
+    assert!(calls.get() >= 1, "the route added during the walk was kept");
+}
+
 // ---- PF-16: one clear question per profile -----------------------------------------------------
 
 /// The clear questions open now.

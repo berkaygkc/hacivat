@@ -1018,3 +1018,53 @@ fn a_strip_that_does_not_fit_moves_no_pane_and_no_focus(cx: &mut TestAppContext)
     );
     assert_focus_on(r.vcx, "the sibling pane's focus", &focus);
 }
+
+// ## m5-t00a fix round 2 (m)
+/// Two stacked panes at 960 × 600: one strip's floor fits (its pane grows to 240 px), and a
+/// second strip in the other pane makes the floors not fit, so the layout drops back to the
+/// strip-less one (both panes as before the first strip).
+#[gpui::test]
+fn a_second_strip_that_does_not_fit_drops_the_floors_back(cx: &mut TestAppContext) {
+    let (r, prod) = prod_rig(cx, &[("big.sql", big_script().into_bytes())]);
+    let mut r = r;
+    let top = r.open_until("big.sql", prod, ready);
+    r.vcx
+        .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    redraw_full(r.vcx);
+    assert!(run(r.vcx, "workspace.split_down"));
+    redraw_full(r.vcx);
+    let panes = layout(r.vcx).0;
+    let leaves = panes.leaves();
+    assert_eq!(leaves.len(), 2);
+    let below = panes.panes[&leaves[1]].tabs[panes.panes[&leaves[1]].active];
+    let heights = |r: &mut Rig| -> Vec<f32> {
+        leaves
+            .iter()
+            .map(|id| {
+                let b = r
+                    .vcx
+                    .debug_bounds(selector(&format!("pane-{}", id.0)))
+                    .unwrap_or_else(|| panic!("pane {id:?} is drawn"));
+                f32::from(b.size.height)
+            })
+            .collect()
+    };
+    let plain = heights(&mut r);
+    r.strip(top);
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    let one = heights(&mut r);
+    assert!(
+        one[0] >= 240.0 - 0.5,
+        "one strip's floor fits: the top pane is {} px",
+        one[0]
+    );
+    r.strip(below);
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    assert_eq!(
+        heights(&mut r),
+        plain,
+        "two floors do not fit: the plain layout"
+    );
+}

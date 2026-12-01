@@ -2927,8 +2927,21 @@ pub(super) mod xtb {
                     window.dispatch_keystroke(key, cx);
                 }
             },
-            move |_, cx| menu_rows(cx) > seen.get(),
+            // ## m5-t00a fix round 2 (m): and every key hint drawn has its text (a frame can
+            // draw the submenu's rows before their hints are read: an empty `#menu-item-hint`).
+            move |_, cx| menu_rows(cx) > seen.get() && !empty_hint(cx),
         )
+    }
+
+    // ## m5-t00a fix round 2 (m)
+    /// Whether the last frame drew a menu item's key hint with no text.
+    fn empty_hint(cx: &App) -> bool {
+        cx.try_global::<hacivat_ui::text::TextRegistry>()
+            .is_some_and(|r| {
+                r.frame
+                    .iter()
+                    .any(|t| t.path.ends_with("#menu-item-hint") && t.text.trim().is_empty())
+            })
     }
 
     /// The explorer at `width` px, then ⋯ clicked (it sits at the toolbar's right end).

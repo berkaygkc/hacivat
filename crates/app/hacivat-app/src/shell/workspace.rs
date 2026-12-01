@@ -2585,9 +2585,10 @@ fn route_tab(before: Option<&FocusHandle>, forward: bool, window: &mut Window, c
         }
     }
     if gone {
-        // Each route answers `None` from then on: drop those, keep the live ones.
-        let live: Vec<TabRoute> = routes
-            .0
+        // Each route answers `None` from then on: drop those, keep the live ones, those added
+        // during the walk included (fix round 2: the current list, not the one walked).
+        let current = cx.default_global::<TabRoutes>().0.clone();
+        let live: Vec<TabRoute> = current
             .into_iter()
             .filter(|r| r(None, true, window, cx).is_some())
             .collect();
