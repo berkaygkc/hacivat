@@ -51,7 +51,7 @@ use hacivat_session::profile::{Profile, ProfileDraft, ProfileEndpoint, Transport
 use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::checkbox::Checkbox;
 use hacivat_ui::disclosure::Disclosure;
-use hacivat_ui::form::{FORM_LABEL_PX, form_row, hint_row};
+use hacivat_ui::form::{FORM_LABEL_PX, form_row, hint_line, hint_row};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::input::{InputEvent, TextInput};
 use hacivat_ui::menu::{MenuItemSpec, PopupMenu, PopupMenuEvent};
@@ -333,9 +333,13 @@ pub struct SshSection {
 
 /// The SSH section of the form for `draft` (the dialog's hook calls it while drawing); `body`
 /// is the visible part of the dialog's body (fix round 1, M8: where the import menu fits).
+///
+/// ## m4b-demofix-13 (R-DF-13b, I2): `notice` is the paste notice of a paste into one of the
+/// section's fields, drawn under the SSH host row.
 pub(crate) fn section(
     draft: &ProfileDraft,
     body: Bounds<Pixels>,
+    notice: Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -343,7 +347,16 @@ pub(crate) fn section(
         return div().into_any_element();
     };
     let state = state_for(&dialog, || Seed::of(draft), window, cx);
-    render(&state, draft, body, window, cx)
+    render(&state, draft, body, notice, window, cx)
+}
+
+// ## m4b-demofix-13 (R-DF-13b, I2)
+/// Whether the SSH section of `dialog` is open (its rows, the paste notice's slot among them,
+/// are drawn).
+pub(crate) fn section_open(dialog: EntityId, cx: &App) -> bool {
+    cx.try_global::<Sections>()
+        .and_then(|s| s.0.get(&dialog))
+        .is_some_and(|s| s.read(cx).open)
 }
 
 /// The "Connect through SSH" fix: the edit dialog of `id` with the SSH section open, its
@@ -1853,7 +1866,7 @@ fn new_input(
         input.set_masked(masked);
         input.set_mono(!masked);
         if !masked {
-            input.set_paste_filter(Some(paste_filter(false, dialog)));
+            input.set_paste_filter(Some(paste_filter(super::paste::PasteTarget::Ssh, dialog)));
         }
         input
     });
@@ -2228,30 +2241,23 @@ fn field_box(
 }
 
 /// An issue under its field: the alert glyph and the sentence in ink (no new hue).
+/// ## m4b-demofix-13 (PO demo F32): the sentence wraps within the control column.
 fn issue_row(theme: &Theme, id: String, text: SharedString) -> Div {
     let t = theme.tokens;
     let c = &t.colors;
     hint_row(
         theme,
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(t.spacing.sm))
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(IconSize::Chrome)
-                    .color(c.text.to_hsla()),
+        hint_line(
+            theme,
+            Some((IconName::TriangleAlert, c.text.to_hsla())),
+            paragraph(
+                text,
+                TextSource::Fluent,
+                t.type_ramp.caption,
+                c.text.to_hsla(),
             )
-            .child(
-                Label::new(
-                    text,
-                    TextSource::Fluent,
-                    t.type_ramp.caption,
-                    c.text.to_hsla(),
-                )
-                .id(SharedString::from(id)),
-            ),
+            .id(id),
+        ),
     )
 }
 
@@ -2332,6 +2338,7 @@ fn render(
     state: &Entity<SshSection>,
     draft: &ProfileDraft,
     body: Bounds<Pixels>,
+    notice: Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -2343,10 +2350,10 @@ fn render(
     let content = if open {
         Some(render_content(
             state,
-            s,
             &draft.profile,
             &theme,
             body,
+            notice,
             window,
             cx,
         ))
@@ -2409,15 +2416,16 @@ pub(crate) fn summary(cx: &App, p: &Profile) -> SharedString {
 
 fn render_content(
     state: &Entity<SshSection>,
-    s: &SshSection,
     p: &Profile,
     theme: &Theme,
     body: Bounds<Pixels>,
+    notice: Option<AnyElement>,
     window: &mut Window,
     cx: &App,
 ) -> AnyElement {
     let t = theme.tokens;
     let c = &t.colors;
+    let s = state.read(cx);
     let weak = state.downgrade();
     let placed = s.placed_issues(p, cx);
     let issues_at = |rows: &mut Rows, place: Place| {
@@ -2550,6 +2558,10 @@ fn render_content(
     ));
     issues_at(&mut rows, Place::Host);
     issues_at(&mut rows, Place::Port);
+    // ## m4b-demofix-13 (R-DF-13b, I2): a paste into the section shows its notice here.
+    if let Some(notice) = notice {
+        rows.row(notice);
+    }
     rows.row(form_row(
         theme,
         tr(cx, ids::hv::CONN_SSH_USER, NoArgs),

@@ -237,6 +237,11 @@ enum Surface {
     // ## m4b-demofix-7 fix round 1 (I2, R-DF-8): a settled connection dialog, a failed test,
     // its technical details open.
     ConnTestFailedSettled,
+    // ## m4b-demofix-13 (PO demo F32): a pasted file outside the approved folders, refused
+    // under the File field before any Save (wrapped; Choose… marked); and with "Create the
+    // file if missing" on, the longer "-new" sentence.
+    ConnFileRefused,
+    ConnFileRefusedNew,
     // ## m3a-t35-shots: every M3a state (`m3a::M3A`), at 1280x800 and 960x600.
     M3a(m3a::M3a),
     // ## m3b-t21-confirm, ## m3b-t24-exec-ui; ## m3b-t29-shots: every M3b state (`m3b::all`:
@@ -424,6 +429,9 @@ impl Surface {
             Surface::ErrTlsNotOffered => "conn-error-tls-not-offered",
             Surface::LiveVaultSecret => "live-vault-secret",
             Surface::ConnTestFailedSettled => "conn-test-failed-settled",
+            // ## m4b-demofix-13 (F32)
+            Surface::ConnFileRefused => "conn-file-refused",
+            Surface::ConnFileRefusedNew => "conn-file-refused-new",
             // ## m3a-t35-shots
             Surface::M3a(s) => s.name(),
             // ## m3b-t29-shots
@@ -477,6 +485,10 @@ impl Surface {
         match self {
             // ## m4b-demofix-7 fix round 1 (I2): the minimum window is the point.
             Surface::ConnTestFailedSettled => &[(1280.0, 800.0), (960.0, 600.0)],
+            // ## m4b-demofix-13 (F32)
+            Surface::ConnFileRefused | Surface::ConnFileRefusedNew => {
+                &[(1280.0, 800.0), (960.0, 600.0)]
+            }
             Surface::ShellNarrow => &[(1024.0, 700.0)],
             Surface::ShellMinimum => &[(960.0, 600.0)],
             // ## m3a-f5-demo (review m-5): the in-window app menu is taller than the minimum
@@ -677,6 +689,8 @@ impl Surface {
             Surface::ErrTlsNotOffered => ("#button-label-fix-ssh", None),
             Surface::LiveVaultSecret => ("#sheet-secret-vault", None),
             Surface::ConnTestFailedSettled => ("#tech-code-value", Some("28P01")),
+            // ## m4b-demofix-13 (F32): the sentence itself.
+            Surface::ConnFileRefused | Surface::ConnFileRefusedNew => ("#issue-file", None),
             // ## m3a-t35-shots
             Surface::M3a(s) => s.marker(),
             // ## m3b-t29-shots: each M3b state's own label.
@@ -703,6 +717,10 @@ impl Surface {
             // ## m2b-t24-shots (follow-up): the status bar says it too; the fix's neighbour.
             Surface::LiveTlsPinned => &["#status-enc-pinned"],
             Surface::ErrTlsNotOffered => &["#button-label-fix-edit"],
+            // ## m4b-demofix-13 (F32): the Choose… the sentence names.
+            Surface::ConnFileRefused | Surface::ConnFileRefusedNew => {
+                &["#button-label-conn-choose-file"]
+            }
             // ## m3a-t35-shots: a grid state shows its grid (a header it drew), whatever its
             // own marker (the strip, the copy toast).
             Surface::M3a(s) if s.is_grid() => &["#header"],
@@ -975,6 +993,9 @@ fn open_m2a(surface: Surface, window: &mut Window, cx: &mut App) {
         Surface::LiveVaultSecret => capsule::vault_secret_fixture(window, cx),
         // ## m4b-demofix-7 fix round 1 (I2)
         Surface::ConnTestFailedSettled => dialog::failed_test_settled_fixture(window, cx),
+        // ## m4b-demofix-13 (F32)
+        Surface::ConnFileRefused => dialog::file_refused_fixture(false, window, cx),
+        Surface::ConnFileRefusedNew => dialog::file_refused_fixture(true, window, cx),
         // The widget owns no copy: the app's strings (the Copy as URL toast, the keyring
         // fallback as a long bullet that wraps, the toast's own Dismiss).
         Surface::ToastStickyDemo => hacivat_ui::toast::sticky_demo_fixture(
@@ -1154,6 +1175,9 @@ fn shots() -> Vec<Shot> {
     }
     // ## m4b-demofix-7 fix round 1 (I2): last, so every earlier shot keeps its place.
     push_matrix(&mut out, Surface::ConnTestFailedSettled);
+    // ## m4b-demofix-13 (F32): after it, so every earlier shot keeps its place.
+    push_matrix(&mut out, Surface::ConnFileRefused);
+    push_matrix(&mut out, Surface::ConnFileRefusedNew);
     out
 }
 
@@ -2507,6 +2531,8 @@ fn the_matrix_covers_every_surface_locale_and_theme() {
             + m4b::M4B_STATES.len() * 8 * 2
             // ## m4b-demofix-7 fix round 1 (I2): the settled connection dialog.
             + 8 * 2
+            // ## m4b-demofix-13 (F32): the two refused-file states.
+            + 2 * 8 * 2
     );
     // ## m3a-t35-shots: the 1,012 M1/M2 shots first, unchanged; then 68 M3a states x 16.
     // ## demofix-1 fix round 1 (named exception, review m8): 70, with the two Output states
@@ -2538,6 +2564,8 @@ fn the_matrix_covers_every_surface_locale_and_theme() {
             + m4b::M4B_STATES.len() * 16
             // ## m4b-demofix-7 fix round 1 (I2)
             + 16
+            // ## m4b-demofix-13 (F32)
+            + 2 * 16
     );
     let m3b_from = 1020 + 70 * 16;
     let order = [
@@ -2599,6 +2627,14 @@ fn the_matrix_covers_every_surface_locale_and_theme() {
             .all(|s| s.surface == Surface::ConnTestFailedSettled)
     );
     at += 16;
+    // ## m4b-demofix-13 (F32): the refused-file states after it.
+    for surface in [Surface::ConnFileRefused, Surface::ConnFileRefusedNew] {
+        assert!(
+            all[at..at + 16].iter().all(|s| s.surface == surface),
+            "{surface:?} at {at}"
+        );
+        at += 16;
+    }
     assert_eq!(at, all.len());
     assert!(
         all[..1020]

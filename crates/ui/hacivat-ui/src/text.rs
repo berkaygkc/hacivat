@@ -946,7 +946,8 @@ pub struct Paragraph {
     source: TextSource,
     style: TypeStyle,
     color: Hsla,
-    id: Option<&'static str>,
+    // ## m4b-demofix-13 (F32): any ID (an issue row's, built from its field or hop).
+    id: Option<SharedString>,
     centered: bool,
     location: &'static Location<'static>,
 }
@@ -972,8 +973,8 @@ pub fn paragraph(
 
 impl Paragraph {
     /// Appended to the recorded path as `#id`, for tests.
-    pub fn id(mut self, id: &'static str) -> Self {
-        self.id = Some(id);
+    pub fn id(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = Some(id.into());
         self
     }
 

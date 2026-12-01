@@ -70,6 +70,8 @@ pub struct Button {
     tab_stop: Option<bool>,
     // ## m4b-demofix-10 fix round 1 (M3): an accessible name with more context than the label.
     a11y_name: Option<SharedString>,
+    // ## m4b-demofix-13 (PO demo F32): the way out the sentence beside it names.
+    accent_hint: bool,
 }
 
 impl Button {
@@ -93,6 +95,7 @@ impl Button {
             glyph_only: false,
             tab_stop: None,
             a11y_name: None,
+            accent_hint: false,
         }
     }
 
@@ -224,6 +227,17 @@ impl Button {
         self.a11y_name = Some(name);
         self
     }
+
+    // ## m4b-demofix-13 (PO demo F32)
+    /// Marks a Default button as the way out a sentence beside it names ("…pick with
+    /// Choose…"): the accent treatment of a pressed toggle (DESIGN.md: blue-tint-strong, a 1 px
+    /// blue outline, text ink), so it reads as "use this" in both themes. A fill behind a plain
+    /// button (the F25 tint) was too faint to see. Other kinds, and a disabled button, keep
+    /// their look.
+    pub fn accent_hint(mut self, on: bool) -> Self {
+        self.accent_hint = on;
+        self
+    }
 }
 
 /// The ink, fill and outline of a button in one state.
@@ -290,6 +304,18 @@ fn look(kind: ButtonKind, disabled: bool, hot: bool, theme: &Theme) -> Look {
             fill: Some(c.red.to_hsla()),
             outline: c.red.to_hsla(),
         },
+    }
+}
+
+// ## m4b-demofix-13 (F32)
+/// A Default button marked as the way out ([`Button::accent_hint`]): blue-tint-strong and a
+/// 1 px blue outline with text ink; hover deepens the outline (`blue-hover`).
+fn hinted_look(hot: bool, theme: &Theme) -> Look {
+    let c = &theme.tokens.colors;
+    Look {
+        ink: c.text.to_hsla(),
+        fill: Some(c.blue_tint_strong.to_hsla()),
+        outline: if hot { c.blue_hover } else { c.blue }.to_hsla(),
     }
 }
 
@@ -426,6 +452,7 @@ impl Button {
             glyph_only,
             tab_stop,
             a11y_name,
+            accent_hint,
         } = self;
         // m4b-demofix-10 fix round 1 (M3)
         let name = a11y_name.unwrap_or_else(|| label.clone());
@@ -443,7 +470,11 @@ impl Button {
         let focused = !disabled && focus_visible(&handle, window);
         let hot =
             !disabled && !inert && (*hover.read(cx) || (kind == ButtonKind::Danger && focused));
-        let look = look(kind, disabled, hot, &theme);
+        let mut look = look(kind, disabled, hot, &theme);
+        // ## m4b-demofix-13 (F32)
+        if accent_hint && kind == ButtonKind::Default && !disabled {
+            look = hinted_look(hot, &theme);
+        }
 
         let mut style = t.type_ramp.control;
         // ## m3a-f2-visual: the compact size (the strip).
@@ -568,6 +599,17 @@ mod tests {
         assert_eq!(rest.outline, DARK.colors.seam_strong.to_hsla());
         let hot = look(ButtonKind::Default, false, true, &theme());
         assert_eq!(hot.fill, Some(DARK.colors.hover.to_hsla()));
+    }
+
+    // ## m4b-demofix-13 (F32)
+    #[test]
+    fn an_accent_hinted_button_is_blue_tint_strong_with_a_blue_outline() {
+        let rest = hinted_look(false, &theme());
+        assert_eq!(rest.fill, Some(DARK.colors.blue_tint_strong.to_hsla()));
+        assert_eq!(rest.outline, DARK.colors.blue.to_hsla());
+        assert_eq!(rest.ink, DARK.colors.text.to_hsla());
+        let hot = hinted_look(true, &theme());
+        assert_eq!(hot.outline, DARK.colors.blue_hover.to_hsla());
     }
 
     #[test]

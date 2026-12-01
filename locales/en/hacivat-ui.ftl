@@ -5454,3 +5454,9 @@ hv-cmd-console-focus-results = Focus results
 hv-cmd-console-focus-editor = Focus editor
 # One command for both directions (Cmd+J / Ctrl+J): to the results from the editor, back to the editor from the results.
 hv-cmd-console-toggle-results-focus = Toggle focus between editor and results
+
+## m4b-demofix-13
+# Summary of the folded encryption section when its CA file is refused (PO demo F32, review M4): the connection was pasted or imported and the file lies outside the folders Hacivat trusts for it; opening the section shows why and Choose….
+# Variables:
+#   $mode (String) - the section's usual summary, e.g. "Auto: verify when the server offers TLS".
+hv-conn-tls-sum-refused = { $mode } · its CA file won't open

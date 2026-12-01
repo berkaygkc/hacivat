@@ -5364,3 +5364,7 @@ hv-cmd-console-focus-results = Sonuçlara odaklan
 hv-cmd-console-focus-editor = Editöre odaklan
 # Review: PO
 hv-cmd-console-toggle-results-focus = Editör ile sonuçlar arasında odak değiştir
+
+## m4b-demofix-13
+# Review: PO
+hv-conn-tls-sum-refused = { $mode } · CA dosyası açılmıyor
