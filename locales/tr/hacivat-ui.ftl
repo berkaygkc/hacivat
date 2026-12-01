@@ -5493,3 +5493,7 @@ hv-cmd-editor-keyword-case = Anahtar sözcükler: BÜYÜK
 hv-cmd-console-show-problems = Sorunları göster
 # Review: PO
 hv-cmd-console-toggle-resolve-mode = Deneme ile Betik arasında geç
+
+## m5-t00a
+# Review: PO
+hv-editor-recall-empty-only-move = Geçmişten çağırma boş konsolda çalışır. Satırı taşımak için { $chord } tuşlarına basın.

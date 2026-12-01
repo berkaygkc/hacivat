@@ -882,3 +882,189 @@ fn a_short_tile_keeps_the_strip_and_stop(cx: &mut TestAppContext) {
             .read(|cx| run_as_script::fixtures::stop_asked(console, cx))
     });
 }
+
+// ## m5-t00a (PF-1; T22-pre review ρ1, ρ2; ruling R-T22-3): while a Run-as-script strip shows,
+// the results split's floor rises, so a console tile at the floor holds the toolbar, the
+// strip with its Stop, the most severe notice's title and a focused notice button together.
+
+/// The results split dragged up as far as it goes, then the focus on the Deleted notice's Save
+/// (the Tab stop two before the strip's Stop): Save is whole in the notices' room and the
+/// strip's Stop is inside the tile.
+fn at_the_floor_save_and_stop_show(r: &mut Rig, tab: TabId, what: &str) {
+    // The handles are learnt in the tall tile, where Stop is drawn whole.
+    let stop = handle_of(r.vcx, "button-script-run-stop");
+    let order = tab_order(r.vcx);
+    let at = order
+        .iter()
+        .position(|h| *h == stop)
+        .expect("Stop is a Tab stop");
+    let save = order[at - 2].clone();
+    in_window(r.vcx, |window, cx| window.blur(cx));
+    console_tile_to(r, 10.0);
+    redraw_full(r.vcx);
+    in_window(r.vcx, |window, cx| window.focus(&save, cx));
+    // The scroll lands in the next frame.
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    let tile = r
+        .vcx
+        .debug_bounds("console-tile")
+        .expect("the console tile");
+    let (top, bottom) = notice_room(r);
+    let save = r
+        .vcx
+        .debug_bounds(selector(&format!("button-script-recreate-{}", tab.0)))
+        .unwrap_or_else(|| panic!("{what}: Save is drawn"));
+    assert!(
+        f32::from(save.top()) >= top - 0.5 && f32::from(save.bottom()) <= bottom + 0.5,
+        "{what}: the focused Save {save:?} shows whole in the notices' room {top}..{bottom} \
+         (tile {tile:?})"
+    );
+    let stop = r
+        .vcx
+        .debug_bounds("button-script-run-stop")
+        .expect("the strip's Stop");
+    assert!(
+        stop.top() >= tile.top() - gpui::px(0.5) && stop.bottom() <= tile.bottom() + gpui::px(0.5),
+        "{what}: the strip's Stop {stop:?} inside the tile {tile:?}"
+    );
+}
+
+// One rig per test: a second shell opened in the same app after a rig whose strip shows never
+// settles (two windows' rooms redraw each other without end; ADR 0007 `## m5-t00a`, an M9
+// carry).
+
+/// ρ1: a focused button of a less severe notice (the connection deleted, then the file), at the
+/// results split's floor.
+#[gpui::test]
+fn split_floor_rises_while_a_run_as_script_strip_shows(cx: &mut TestAppContext) {
+    let (mut r, tab) = under_a_strip(cx, "en", &[Notice::Removed, Notice::Deleted], true);
+    at_the_floor_save_and_stop_show(&mut r, tab, "ρ1 en");
+}
+
+/// ρ2: a focused button of the most severe notice itself, at the results split's floor.
+#[gpui::test]
+fn split_floor_holds_a_focused_button_of_the_head_notice(cx: &mut TestAppContext) {
+    let (mut r, tab) = under_a_strip(cx, "en", &[Notice::Deleted], true);
+    at_the_floor_save_and_stop_show(&mut r, tab, "ρ2 en");
+}
+
+/// ρ1 in the longest pseudo-locale (the notices' titles and buttons are widest there).
+#[cfg(feature = "pseudo")]
+#[gpui::test]
+fn split_floor_rises_under_a_strip_in_tr_xt(cx: &mut TestAppContext) {
+    let (mut r, tab) = under_a_strip(cx, "tr-XT", &[Notice::Removed, Notice::Deleted], true);
+    at_the_floor_save_and_stop_show(&mut r, tab, "ρ1 tr-XT");
+}
+
+// ## m5-t00a fix round 1 (I1, R-DF-8): where the strip's floor does not fit (three stacked
+// panes in a 600 px window), a run starting changes nothing: no pane moves, the editor tile
+// keeps its size, and the focus stays on the sibling pane it was in.
+#[gpui::test]
+fn a_strip_that_does_not_fit_moves_no_pane_and_no_focus(cx: &mut TestAppContext) {
+    let (r, prod) = prod_rig(cx, &[("big.sql", big_script().into_bytes())]);
+    let mut r = r;
+    let tab = r.open_until("big.sql", prod, ready);
+    // Three stacked panes, the script's on top: split in a tall window, then the window at
+    // its 600 px minimum height.
+    r.vcx
+        .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(900.0)));
+    redraw_full(r.vcx);
+    with_ws(r.vcx, |ws, window, cx| {
+        ws.move_results_seam(400.0, window, cx)
+    });
+    redraw_full(r.vcx);
+    assert!(run(r.vcx, "workspace.split_down"));
+    redraw_full(r.vcx);
+    assert!(run(r.vcx, "workspace.split_down"));
+    redraw_full(r.vcx);
+    r.vcx
+        .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    redraw_full(r.vcx);
+    // The results split up as far as the panes allow: the tile holds the three panes at 120 px.
+    with_ws(r.vcx, |ws, window, cx| {
+        ws.move_results_seam(-1000.0, window, cx)
+    });
+    redraw_full(r.vcx);
+    let panes = layout(r.vcx).0;
+    assert_eq!(panes.panes.len(), 3, "three panes");
+    let ids: Vec<_> = panes.leaves().iter().map(|p| p.0).collect();
+    let bounds = |r: &mut Rig| -> Vec<gpui::Bounds<gpui::Pixels>> {
+        ids.iter()
+            .map(|id| {
+                r.vcx
+                    .debug_bounds(selector(&format!("pane-{id}")))
+                    .unwrap_or_else(|| panic!("pane {id} is drawn"))
+            })
+            .collect()
+    };
+    let before = bounds(&mut r);
+    let tile = r.vcx.debug_bounds("editor-tile").expect("the editor tile");
+    let focus = focused(r.vcx).expect("a sibling pane has the focus");
+    assert_ne!(
+        layout(r.vcx).0.focused,
+        panes.leaves()[0],
+        "the focus is in a sibling of the script's pane"
+    );
+    r.strip(tab);
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    assert_eq!(bounds(&mut r), before, "no pane moved");
+    assert_eq!(
+        r.vcx.debug_bounds("editor-tile"),
+        Some(tile),
+        "the editor tile kept its size"
+    );
+    assert_focus_on(r.vcx, "the sibling pane's focus", &focus);
+}
+
+// ## m5-t00a fix round 2 (m)
+/// Two stacked panes at 960 × 600: one strip's floor fits (its pane grows to 240 px), and a
+/// second strip in the other pane makes the floors not fit, so the layout drops back to the
+/// strip-less one (both panes as before the first strip).
+#[gpui::test]
+fn a_second_strip_that_does_not_fit_drops_the_floors_back(cx: &mut TestAppContext) {
+    let (r, prod) = prod_rig(cx, &[("big.sql", big_script().into_bytes())]);
+    let mut r = r;
+    let top = r.open_until("big.sql", prod, ready);
+    r.vcx
+        .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    redraw_full(r.vcx);
+    assert!(run(r.vcx, "workspace.split_down"));
+    redraw_full(r.vcx);
+    let panes = layout(r.vcx).0;
+    let leaves = panes.leaves();
+    assert_eq!(leaves.len(), 2);
+    let below = panes.panes[&leaves[1]].tabs[panes.panes[&leaves[1]].active];
+    let heights = |r: &mut Rig| -> Vec<f32> {
+        leaves
+            .iter()
+            .map(|id| {
+                let b = r
+                    .vcx
+                    .debug_bounds(selector(&format!("pane-{}", id.0)))
+                    .unwrap_or_else(|| panic!("pane {id:?} is drawn"));
+                f32::from(b.size.height)
+            })
+            .collect()
+    };
+    let plain = heights(&mut r);
+    r.strip(top);
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    let one = heights(&mut r);
+    assert!(
+        one[0] >= 240.0 - 0.5,
+        "one strip's floor fits: the top pane is {} px",
+        one[0]
+    );
+    r.strip(below);
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    assert_eq!(
+        heights(&mut r),
+        plain,
+        "two floors do not fit: the plain layout"
+    );
+}

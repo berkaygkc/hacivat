@@ -34,6 +34,8 @@ pub use folds::folding_ranges;
 pub use preview::{SYNC_SELECTION_LIMIT, points as exec_points, preview_of};
 // ## m3b-t24-exec-ui (named exception: re-exports only)
 pub use preview::{InsideChoice, RunPolicy, preview_with, run_policy};
+// ## m5-t00a (PF-6): the band under an unknown SQL context (re-export only).
+pub use preview::preview_alike;
 pub use service::{SqlLanguageService, effective_flavor};
 // ## m4b-demofix-6 fix round 4 (m6): `main` installs it after every other panic hook.
 /// The statement spans of an analysis (the property tests read them without the executor).

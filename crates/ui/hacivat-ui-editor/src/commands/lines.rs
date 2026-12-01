@@ -38,6 +38,7 @@ use hacivat_text::{
     Bias, ChangeSet, LineEnding, LineEndingStats, Origin, SelectionRange, SelectionSet, TextBuffer,
     Transaction, UserEvent,
 };
+use hacivat_ui::l10n::UiArg;
 use hacivat_ui_core::gpui_surface::{Context, SharedString, Window};
 
 use super::{change, say};
@@ -674,7 +675,20 @@ fn recall(v: &mut EditorView, older: bool, cx: &mut Cx<'_>) {
         // ## m4b-demofix-4 (F16): a recall refused for the text says so in the status line
         // (it did nothing silently before); one refused for the caret stays silent.
         if !recall_text(v) {
-            let text = super::message(cx, "hv-editor-recall-empty-only", &[]);
+            // ## m5-t00a (PF-4; demofix-4 re-review m2): off macOS recall's Alt+↑/↓ is VS
+            // Code's move-line chord, so the sentence also names this keymap's move-line
+            // chord in the same direction.
+            let move_line = if older {
+                "editor.move_line_up"
+            } else {
+                "editor.move_line_down"
+            };
+            let chord = cx
+                .try_global::<super::ShortcutHints>()
+                .cloned()
+                .and_then(|h| (h.0)(cx, move_line));
+            let (id, args) = recall_refusal(cfg!(target_os = "macos"), chord);
+            let text = super::message(cx, id, &args);
             // ## m4b-demofix-4 (F16 fix round 1, M3): said once, not again on every repeat
             // of a held key while it still shows.
             if super::status_message(v).as_ref() != Some(&text) {
@@ -684,6 +698,23 @@ fn recall(v: &mut EditorView, older: bool, cx: &mut Cx<'_>) {
         return;
     }
     cx.emit(EditorEvent::HistoryRecall { older });
+}
+
+// ## m5-t00a (PF-4; demofix-4 re-review m2)
+/// The sentence of a recall refused because the console holds text: on macOS (recall ⌃⌘↑/↓,
+/// move line ⌥⇧↑/↓) the plain one; elsewhere, where recall's Alt+↑/↓ is VS Code's move-line
+/// chord, the one that also names the keymap's move-line chord `move_line` when one is bound.
+fn recall_refusal(
+    macos: bool,
+    move_line: Option<SharedString>,
+) -> (&'static str, Vec<(&'static str, UiArg)>) {
+    match move_line {
+        Some(chord) if !macos => (
+            "hv-editor-recall-empty-only-move",
+            vec![("chord", UiArg::Text(chord))],
+        ),
+        _ => ("hv-editor-recall-empty-only", Vec::new()),
+    }
 }
 
 pub(super) fn history_prev(v: &mut EditorView, _: &mut Window, cx: &mut Cx<'_>) {
@@ -741,5 +772,30 @@ impl EditorView {
     pub fn select_ranges(&mut self, set: SelectionSet, cx: &mut Cx<'_>) {
         let set = set.snapped_to_graphemes(self.model.buffer());
         super::select_set(self, set, UserEvent::Select, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ## m5-t00a (PF-4 m2): both platforms' answers, on any host.
+    #[test]
+    fn recall_refusal_names_the_move_line_chord_off_macos_only() {
+        let chord = || Some(SharedString::from("Alt+Shift+Up"));
+        let (id, args) = recall_refusal(false, chord());
+        assert_eq!(id, "hv-editor-recall-empty-only-move");
+        assert!(
+            matches!(args.as_slice(), [("chord", UiArg::Text(c))] if c.as_ref() == "Alt+Shift+Up"),
+            "{args:?}"
+        );
+        assert_eq!(
+            recall_refusal(true, chord()),
+            ("hv-editor-recall-empty-only", Vec::new())
+        );
+        assert_eq!(
+            recall_refusal(false, None),
+            ("hv-editor-recall-empty-only", Vec::new())
+        );
     }
 }

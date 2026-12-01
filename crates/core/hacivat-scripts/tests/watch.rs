@@ -2901,6 +2901,19 @@ fn freshly_written(n: usize) -> Lib {
     lib
 }
 
+/// ## m5-cm5-1: pins `r`'s wall clock 500 ms after `freshly_written`'s file time (what the
+/// fixture's name promises: written half a second before the scan), so the scan's wall time
+/// no longer drifts with machine load. Answers the pinned instant.
+fn pin_after_write(r: &mut Reconciler, lib: &Lib) -> SystemTime {
+    let written = fs::metadata(lib.path("f0000.sql"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let pinned = written + ms(500);
+    r.pin_wall_clock(pinned);
+    pinned
+}
+
 fn hints_for(lib: &Lib, range: std::ops::Range<usize>) -> Vec<RawHint> {
     range.map(|i| lib.hint(&format!("f{i:04}.sql"))).collect()
 }
@@ -2913,6 +2926,8 @@ fn hints_for(lib: &Lib, range: std::ops::Range<usize>) -> Vec<RawHint> {
 fn late_hints_the_rescan_already_saw_fold_into_it() {
     let lib = freshly_written(1_200);
     let mut r = lib.rec();
+    // ## m5-cm5-1: the scan's wall time is pinned (the control below dates a file after it).
+    let pinned = pin_after_write(&mut r, &lib);
     assert_eq!(
         run(&mut r, hints_for(&lib, 0..1_200), t0()),
         vec![WatchEvent::Rescan]
@@ -2924,7 +2939,7 @@ fn late_hints_the_rescan_already_saw_fold_into_it() {
     );
     // Controls: a real change after the rescan, and a stamp dated after the scan began.
     lib.write("f0001.sql", "SELECT 22;");
-    set_mtime(&lib.path("f0002.sql"), SystemTime::now() + ms(900));
+    set_mtime(&lib.path("f0002.sql"), pinned + ms(900));
     let out = run(
         &mut r,
         vec![lib.hint("f0001.sql"), lib.hint("f0002.sql")],
@@ -2995,10 +3010,14 @@ fn late_chunks_after_the_lock_goes_stay_in_the_operations_burst() {
 
 /// The tail ends: a late hint long after the rescan is looked at under the ordinary rule
 /// (still racily clean by the wall clock, so `PossiblyChanged`).
+///
+/// ## m5-cm5-1: the wall clock is pinned 500 ms after the files' time, so "racily clean" no
+/// longer depends on how long the machine takes between writing them and the rescan.
 #[test]
 fn the_rescan_tail_ends() {
     let lib = freshly_written(1_200);
     let mut r = lib.rec();
+    pin_after_write(&mut r, &lib);
     assert_eq!(
         run(&mut r, hints_for(&lib, 0..1_200), t0()),
         vec![WatchEvent::Rescan]
