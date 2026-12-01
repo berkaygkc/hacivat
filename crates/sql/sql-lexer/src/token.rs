@@ -7,11 +7,28 @@ use sql_text::{TextRange, TextSize};
 
 use crate::state::LexState;
 
-/// What a token is.
-#[repr(u8)]
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TokenKind {
+// ## m5-t03-token-kinds (named exception; fix round 1 M1): the kinds are written once, in this
+// macro's list, which declares the enum and `ALL` together, so a new kind cannot be missing
+// from `ALL` (the tables that mirror the lexer, `sql_syntax::SyntaxKind::from_token`, read it).
+// The enum is `#[non_exhaustive]`, so other crates cannot list it themselves.
+macro_rules! token_kinds {
+    ($($(#[$doc:meta])* $name:ident,)*) => {
+        /// What a token is.
+        #[repr(u8)]
+        #[non_exhaustive]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum TokenKind {
+            $($(#[$doc])* $name,)*
+        }
+
+        impl TokenKind {
+            /// Every kind, in declaration order (`ALL[k as usize] == k`).
+            pub const ALL: &'static [TokenKind] = &[$(TokenKind::$name,)*];
+        }
+    };
+}
+
+token_kinds! {
     Whitespace,
     Newline,
     LineComment,
@@ -48,6 +65,27 @@ pub enum TokenKind {
     /// psql `\cmd`, mysql `DELIMITER`, sqlite3 `.cmd`.
     ClientCommand,
     Unknown,
+}
+
+impl TokenKind {
+    /// Every kind, in declaration order.
+    pub fn all() -> impl Iterator<Item = TokenKind> {
+        Self::ALL.iter().copied()
+    }
+}
+
+#[cfg(test)]
+mod all_tests {
+    use super::TokenKind;
+
+    #[test]
+    fn all_lists_every_kind_once() {
+        for (i, k) in TokenKind::ALL.iter().enumerate() {
+            assert_eq!(*k as usize, i, "{k:?}");
+        }
+        assert_eq!(TokenKind::all().count(), TokenKind::ALL.len());
+        assert_eq!(TokenKind::ALL.len(), TokenKind::Unknown as usize + 1);
+    }
 }
 
 bitflags::bitflags! {

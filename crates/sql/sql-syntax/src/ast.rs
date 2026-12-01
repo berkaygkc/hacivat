@@ -1,11 +1,21 @@
-//! The typed AST over [`SyntaxNode`] (M5 Task 1a: the trait, the file and the statement layer;
-//! Task 3 generates every node's struct and its `Option` accessors from the grammar).
+//! The typed AST over [`SyntaxNode`] (rust-analyzer `ungrammar` style, P-01).
+//!
+//! `cargo xtask gen-syntax` (M5 Task 3) generates one struct per node kind and one enum per
+//! typed-enum rule (`generated/nodes.rs`, re-exported here), with accessors that answer
+//! `Option` (or an iterator) so a tolerant tree with missing clauses reads safely. This file
+//! holds the trait, the accessor helpers and a few hand-written conveniences.
 
-use crate::{SyntaxKind, SyntaxNode};
+use crate::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
-/// A typed view of one node kind.
+pub use crate::nodes_generated::*;
+
+/// A typed view of one node kind (or of a typed enum's member kinds).
 pub trait AstNode {
-    /// `Some` when `n` is this node's kind.
+    /// Whether a node of `kind` casts to this type.
+    fn can_cast(kind: SyntaxKind) -> bool
+    where
+        Self: Sized;
+    /// `Some` when `n`'s kind casts to this type.
     fn cast(n: SyntaxNode) -> Option<Self>
     where
         Self: Sized;
@@ -13,166 +23,130 @@ pub trait AstNode {
     fn syntax(&self) -> &SyntaxNode;
 }
 
-macro_rules! ast_nodes {
-    ($($(#[$doc:meta])* $name:ident => $kind:ident,)*) => {$(
-        $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-        pub struct $name(SyntaxNode);
-
-        impl AstNode for $name {
-            fn cast(n: SyntaxNode) -> Option<Self> {
-                (n.kind() == SyntaxKind::$kind).then_some($name(n))
-            }
-            fn syntax(&self) -> &SyntaxNode {
-                &self.0
-            }
-        }
-    )*};
+/// The direct children of a node that cast to `N`, in order.
+#[derive(Debug, Clone)]
+pub struct AstChildren<N> {
+    inner: rowan::SyntaxNodeChildren<crate::SqlLanguage>,
+    ph: std::marker::PhantomData<N>,
 }
 
-ast_nodes! {
-    /// The root of a document parse.
-    SourceFile => SOURCE_FILE,
-    SelectStmt => SELECT_STMT,
-    ValuesStmt => VALUES_STMT,
-    TableStmt => TABLE_STMT,
-    InsertStmt => INSERT_STMT,
-    UpdateStmt => UPDATE_STMT,
-    DeleteStmt => DELETE_STMT,
-    MergeStmt => MERGE_STMT,
-    CreateTableStmt => CREATE_TABLE_STMT,
-    CreateViewStmt => CREATE_VIEW_STMT,
-    CreateIndexStmt => CREATE_INDEX_STMT,
-    CreateSchemaStmt => CREATE_SCHEMA_STMT,
-    CreateFunctionStmt => CREATE_FUNCTION_STMT,
-    CreateProcedureStmt => CREATE_PROCEDURE_STMT,
-    CreateTriggerStmt => CREATE_TRIGGER_STMT,
-    AlterTableStmt => ALTER_TABLE_STMT,
-    DropStmt => DROP_STMT,
-    TruncateStmt => TRUNCATE_STMT,
-    BeginStmt => BEGIN_STMT,
-    CommitStmt => COMMIT_STMT,
-    RollbackStmt => ROLLBACK_STMT,
-    SavepointStmt => SAVEPOINT_STMT,
-    ReleaseStmt => RELEASE_STMT,
-    SetStmt => SET_STMT,
-    ShowStmt => SHOW_STMT,
-    ExplainStmt => EXPLAIN_STMT,
-    GrantStmt => GRANT_STMT,
-    RevokeStmt => REVOKE_STMT,
-    /// Tolerant mode's statement for an unknown or unsupported head (Strict rejects it).
-    UnknownStmt => UNKNOWN_STMT,
+impl<N> AstChildren<N> {
+    fn new(parent: &SyntaxNode) -> Self {
+        AstChildren {
+            inner: parent.children(),
+            ph: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<N: AstNode> Iterator for AstChildren<N> {
+    type Item = N;
+    fn next(&mut self) -> Option<N> {
+        self.inner.by_ref().find_map(N::cast)
+    }
+}
+
+/// A typed node of the generated table [`NODES`]: its name, its kind and its cast check.
+#[derive(Debug, Clone, Copy)]
+pub struct NodeInfo {
+    /// The struct's name (`SelectStmt`).
+    pub name: &'static str,
+    /// Its node kind.
+    pub kind: SyntaxKind,
+    /// `<T as AstNode>::can_cast`.
+    pub can_cast: fn(SyntaxKind) -> bool,
+}
+
+/// A typed enum of the generated table [`ENUMS`]: its name, its category kind and its cast
+/// check.
+#[derive(Debug, Clone, Copy)]
+pub struct EnumInfo {
+    /// The enum's name (`Expr`).
+    pub name: &'static str,
+    /// Its category kind (`SyntaxKind::EXPR`), which never appears in a tree.
+    pub category: SyntaxKind,
+    /// `<T as AstNode>::can_cast`.
+    pub can_cast: fn(SyntaxKind) -> bool,
+}
+
+/// The accessor helpers the generated code calls.
+pub(crate) mod support {
+    use super::*;
+
+    /// The first direct child that casts to `N`.
+    pub(crate) fn child<N: AstNode>(parent: &SyntaxNode) -> Option<N> {
+        parent.children().find_map(N::cast)
+    }
+
+    /// Every direct child that casts to `N`.
+    pub(crate) fn children<N: AstNode>(parent: &SyntaxNode) -> AstChildren<N> {
+        AstChildren::new(parent)
+    }
+
+    /// The `n`-th direct child that casts to `N` (a labelled child, read by position).
+    pub(crate) fn nth_child<N: AstNode>(parent: &SyntaxNode, n: usize) -> Option<N> {
+        parent.children().filter_map(N::cast).nth(n)
+    }
+
+    fn matches(t: &SyntaxToken, kinds: &[SyntaxKind], keywords: &[&str], ops: &[&str]) -> bool {
+        crate::required::token_matches(t, kinds, keywords, ops)
+    }
+
+    /// The first direct child token that is one of `kinds`, a `WORD` spelling one of
+    /// `keywords` (ASCII case-insensitively) or an `OP` spelling one of `ops`.
+    pub(crate) fn token(
+        parent: &SyntaxNode,
+        kinds: &[SyntaxKind],
+        keywords: &[&str],
+        ops: &[&str],
+    ) -> Option<SyntaxToken> {
+        parent
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| matches(t, kinds, keywords, ops))
+    }
+
+    /// The first direct child that is a matching token or a node one of `casts` takes.
+    pub(crate) fn element(
+        parent: &SyntaxNode,
+        kinds: &[SyntaxKind],
+        keywords: &[&str],
+        ops: &[&str],
+        casts: &[fn(SyntaxKind) -> bool],
+    ) -> Option<SyntaxElement> {
+        parent.children_with_tokens().find(|e| match e {
+            rowan::NodeOrToken::Token(t) => matches(t, kinds, keywords, ops),
+            rowan::NodeOrToken::Node(n) => casts.iter().any(|c| c(n.kind())),
+        })
+    }
 }
 
 impl SourceFile {
-    /// The file's statements, in order.
-    pub fn statements(&self) -> impl Iterator<Item = Stmt> + '_ {
-        self.0.children().filter_map(Stmt::cast)
+    /// The file's statements, in order (the generated `stmts()`; Task 1a's name).
+    pub fn statements(&self) -> AstChildren<Stmt> {
+        self.stmts()
     }
 }
 
-/// One statement of the shared grammar (`core.ungram`'s `Stmt`). The dialect statements of
-/// Tasks 13-17 join it as named exceptions (Task 3 regenerates it); until a kind has a variant,
-/// [`Stmt::cast`] answers `None` for it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Stmt {
-    Select(SelectStmt),
-    Values(ValuesStmt),
-    Table(TableStmt),
-    Insert(InsertStmt),
-    Update(UpdateStmt),
-    Delete(DeleteStmt),
-    Merge(MergeStmt),
-    CreateTable(CreateTableStmt),
-    CreateView(CreateViewStmt),
-    CreateIndex(CreateIndexStmt),
-    CreateSchema(CreateSchemaStmt),
-    CreateFunction(CreateFunctionStmt),
-    CreateProcedure(CreateProcedureStmt),
-    CreateTrigger(CreateTriggerStmt),
-    AlterTable(AlterTableStmt),
-    Drop(DropStmt),
-    Truncate(TruncateStmt),
-    Begin(BeginStmt),
-    Commit(CommitStmt),
-    Rollback(RollbackStmt),
-    Savepoint(SavepointStmt),
-    Release(ReleaseStmt),
-    Set(SetStmt),
-    Show(ShowStmt),
-    Explain(ExplainStmt),
-    Grant(GrantStmt),
-    Revoke(RevokeStmt),
-    Unknown(UnknownStmt),
-}
-
-impl AstNode for Stmt {
-    fn cast(n: SyntaxNode) -> Option<Self> {
-        use SyntaxKind as K;
-        Some(match n.kind() {
-            K::SELECT_STMT => Stmt::Select(SelectStmt(n)),
-            K::VALUES_STMT => Stmt::Values(ValuesStmt(n)),
-            K::TABLE_STMT => Stmt::Table(TableStmt(n)),
-            K::INSERT_STMT => Stmt::Insert(InsertStmt(n)),
-            K::UPDATE_STMT => Stmt::Update(UpdateStmt(n)),
-            K::DELETE_STMT => Stmt::Delete(DeleteStmt(n)),
-            K::MERGE_STMT => Stmt::Merge(MergeStmt(n)),
-            K::CREATE_TABLE_STMT => Stmt::CreateTable(CreateTableStmt(n)),
-            K::CREATE_VIEW_STMT => Stmt::CreateView(CreateViewStmt(n)),
-            K::CREATE_INDEX_STMT => Stmt::CreateIndex(CreateIndexStmt(n)),
-            K::CREATE_SCHEMA_STMT => Stmt::CreateSchema(CreateSchemaStmt(n)),
-            K::CREATE_FUNCTION_STMT => Stmt::CreateFunction(CreateFunctionStmt(n)),
-            K::CREATE_PROCEDURE_STMT => Stmt::CreateProcedure(CreateProcedureStmt(n)),
-            K::CREATE_TRIGGER_STMT => Stmt::CreateTrigger(CreateTriggerStmt(n)),
-            K::ALTER_TABLE_STMT => Stmt::AlterTable(AlterTableStmt(n)),
-            K::DROP_STMT => Stmt::Drop(DropStmt(n)),
-            K::TRUNCATE_STMT => Stmt::Truncate(TruncateStmt(n)),
-            K::BEGIN_STMT => Stmt::Begin(BeginStmt(n)),
-            K::COMMIT_STMT => Stmt::Commit(CommitStmt(n)),
-            K::ROLLBACK_STMT => Stmt::Rollback(RollbackStmt(n)),
-            K::SAVEPOINT_STMT => Stmt::Savepoint(SavepointStmt(n)),
-            K::RELEASE_STMT => Stmt::Release(ReleaseStmt(n)),
-            K::SET_STMT => Stmt::Set(SetStmt(n)),
-            K::SHOW_STMT => Stmt::Show(ShowStmt(n)),
-            K::EXPLAIN_STMT => Stmt::Explain(ExplainStmt(n)),
-            K::GRANT_STMT => Stmt::Grant(GrantStmt(n)),
-            K::REVOKE_STMT => Stmt::Revoke(RevokeStmt(n)),
-            K::UNKNOWN_STMT => Stmt::Unknown(UnknownStmt(n)),
-            _ => return None,
-        })
-    }
-
-    fn syntax(&self) -> &SyntaxNode {
-        match self {
-            Stmt::Select(s) => s.syntax(),
-            Stmt::Values(s) => s.syntax(),
-            Stmt::Table(s) => s.syntax(),
-            Stmt::Insert(s) => s.syntax(),
-            Stmt::Update(s) => s.syntax(),
-            Stmt::Delete(s) => s.syntax(),
-            Stmt::Merge(s) => s.syntax(),
-            Stmt::CreateTable(s) => s.syntax(),
-            Stmt::CreateView(s) => s.syntax(),
-            Stmt::CreateIndex(s) => s.syntax(),
-            Stmt::CreateSchema(s) => s.syntax(),
-            Stmt::CreateFunction(s) => s.syntax(),
-            Stmt::CreateProcedure(s) => s.syntax(),
-            Stmt::CreateTrigger(s) => s.syntax(),
-            Stmt::AlterTable(s) => s.syntax(),
-            Stmt::Drop(s) => s.syntax(),
-            Stmt::Truncate(s) => s.syntax(),
-            Stmt::Begin(s) => s.syntax(),
-            Stmt::Commit(s) => s.syntax(),
-            Stmt::Rollback(s) => s.syntax(),
-            Stmt::Savepoint(s) => s.syntax(),
-            Stmt::Release(s) => s.syntax(),
-            Stmt::Set(s) => s.syntax(),
-            Stmt::Show(s) => s.syntax(),
-            Stmt::Explain(s) => s.syntax(),
-            Stmt::Grant(s) => s.syntax(),
-            Stmt::Revoke(s) => s.syntax(),
-            Stmt::Unknown(s) => s.syntax(),
+impl SelectStmt {
+    /// The query body when it is a plain `SELECT` core (not a set operation, a parenthesised
+    /// query, `VALUES` or `TABLE`).
+    pub fn core(&self) -> Option<SelectCore> {
+        match self.body()? {
+            QueryBody::SelectCore(c) => Some(c),
+            _ => None,
         }
+    }
+
+    /// The `FROM` clause of a plain `SELECT` core; `None` when there is none or the body is not
+    /// a plain core.
+    pub fn from_clause(&self) -> Option<FromClause> {
+        self.core()?.from_clause()
+    }
+
+    /// The `WHERE` clause of a plain `SELECT` core; `None` when there is none or the body is
+    /// not a plain core.
+    pub fn where_clause(&self) -> Option<WhereClause> {
+        self.core()?.where_clause()
     }
 }

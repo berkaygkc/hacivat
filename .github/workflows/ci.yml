@@ -246,6 +246,12 @@ jobs:
       # `pg_query.proto`; `--check` regenerates in memory (rustfmt from the pinned toolchain).
       - name: PG visitor is fresh
         run: cargo run --locked -p xtask -- gen-pg-visitor --check
+      # ## m5-t03-gen-syntax: the generated syntax kinds, typed AST and own-tree visitors
+      # (`crates/sql/sql-syntax/src/generated/**`) match `crates/sql/sql-parser/grammar/*.ungram`;
+      # `--check` regenerates in memory (rustfmt from the pinned toolchain). Never hand-merged:
+      # on a conflict, rerun `cargo xtask gen-syntax` over the merged grammar.
+      - name: Syntax codegen is fresh
+        run: cargo run --locked -p xtask -- gen-syntax --check
 
   l10n-check:
     name: l10n-check
