@@ -130,6 +130,12 @@ fn layout() -> [(&'static str, Vec<MenuEntry>); 6] {
                 A("workspace.split_right"),
                 A("workspace.split_down"),
                 A("workspace.focus_next_pane"),
+                // ## m4b-demofix-14 (F33, R-DF-14): the keyboard's way between the focused
+                // console's editor and its results.
+                S,
+                A("console.toggle_results_focus"),
+                A("console.focus_results"),
+                A("console.focus_editor"),
                 // ## m4b-tabdrag-1: a tab's drag, from the menu.
                 S,
                 A("workspace.move_tab_left"),

@@ -26,6 +26,8 @@ pub mod pin;
 pub mod sort;
 pub mod value_viewer;
 pub mod views;
+// ## m4b-demofix-14 (F33, R-DF-14): the keyboard's way between the editor and the results.
+pub mod focus;
 
 use std::rc::Rc;
 
@@ -49,6 +51,8 @@ pub fn install(cx: &mut App) {
     register_tab_steps(cx);
     sort::register(cx);
     views::register(cx);
+    // ## m4b-demofix-14 (F33, R-DF-14)
+    focus::register(cx);
 }
 
 // ## m3b-t01b-seams

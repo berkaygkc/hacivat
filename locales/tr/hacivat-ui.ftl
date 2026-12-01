@@ -5356,3 +5356,11 @@ hv-output-tx-rolled-back-name = Başarısız transaction rollback edildi
 hv-tx-rollback-already-ended = O transaction zaten sona ermiş; hiçbir şey rollback edilmedi.
 # Review: PO
 hv-tx-rollback-waits = Rollback, oturum çalıştırdığı işi bitirene kadar bekler. Sonra yeniden deneyin.
+
+## m4b-demofix-14
+# Review: PO
+hv-cmd-console-focus-results = Sonuçlara odaklan
+# Review: PO
+hv-cmd-console-focus-editor = Editöre odaklan
+# Review: PO
+hv-cmd-console-toggle-results-focus = Editör ile sonuçlar arasında odak değiştir

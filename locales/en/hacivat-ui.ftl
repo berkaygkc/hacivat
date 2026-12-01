@@ -5445,3 +5445,11 @@ hv-output-tx-rolled-back-name = The failed transaction was rolled back
 hv-tx-rollback-already-ended = That transaction has already ended; nothing was rolled back.
 # A short note after a Roll back was pressed while the session was still running a request or cancelling one: nothing was sent.
 hv-tx-rollback-waits = Roll back waits until the session finishes what it is running. Try again then.
+
+## m4b-demofix-14
+# Commands (palette rows, Window menu) that move the keyboard between a console's SQL editor and its results area below it: the Output tab, the result grids and views (PO demo F33). The keyboard way to the results, for keyboard-only and screen-reader users.
+hv-cmd-console-focus-results = Focus results
+# The way back from the results area to the console's SQL editor; the caret stays where it was.
+hv-cmd-console-focus-editor = Focus editor
+# One command for both directions (Cmd+J / Ctrl+J): to the results from the editor, back to the editor from the results.
+hv-cmd-console-toggle-results-focus = Toggle focus between editor and results
