@@ -15,7 +15,11 @@ use sql_text::{TextEdit, TextRange, TextSize};
 fn stub_lint_reports_nothing() {
     let d = DialectCtx::new(DialectId::Postgres, None);
     let p = parse_statement("DELETE FROM t", &d, ParseMode::Tolerant, Limits::EDITOR);
-    let stmt = Stmt::cast(SyntaxNode::new_root(p.green.clone())).expect("the stub's UNKNOWN_STMT");
+    // ## m5-t04a: the parse's root is the file; its one statement is the first child.
+    let stmt = SyntaxNode::new_root(p.green.clone())
+        .first_child()
+        .and_then(Stmt::cast)
+        .expect("the stub's UNKNOWN_STMT");
     let cx = LintCtx {
         dialect: &d,
         parse: &p,
