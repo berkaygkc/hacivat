@@ -705,6 +705,32 @@ fn a_cancelled_connect_ends_a_waiting_locate(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## xtb-fr2: a waiting Locate ends on a time cap, not on a count that other profiles' changes
+// could use up.
+#[gpui::test]
+fn a_waiting_locate_ends_after_its_time(cx: &mut TestAppContext) {
+    let (vcx, _) = waiting_locate(cx);
+    let other = profile_key(profile_id(vcx, "other"));
+    for _ in 0..80 {
+        set_expanded(vcx, other, true);
+        set_expanded(vcx, other, false);
+    }
+    assert!(
+        vcx.cx.read(actions::locate_pending),
+        "other rows' changes use nothing up"
+    );
+    vcx.executor().advance_clock(Duration::from_secs(11));
+    assert!(
+        matches!(live(vcx, "app-dev"), LiveState::Connecting(_)),
+        "still connecting: the time ends it, not the connection"
+    );
+    set_expanded(vcx, other, true);
+    vcx.run_until_parked();
+    assert!(!vcx.cx.read(actions::locate_pending));
+    fake(vcx).release();
+    stop_core_runtime_test(cx);
+}
+
 #[gpui::test]
 fn locate_without_a_bound_tab_is_disabled_with_its_reason(cx: &mut TestAppContext) {
     let vcx = with_profiles(cx, &["a"]);
@@ -1298,11 +1324,52 @@ fn engine_tip_uses_the_detected_engine_and_trims_the_version(cx: &mut TestAppCon
         answers_probe(FakeDriver::new(DbmsKind::Postgres).server(server)),
     );
     add_profile(vcx, test_profile("a", Some(EnvTag::Dev), "127.0.0.1"));
+    use hacivat_ui::icon::IconName;
+    assert_eq!(root_row(vcx, "a").icon, Some(IconName::EnginePostgres));
     connect(vcx, "a");
     wait_until(vcx, "connected", |vcx| connected(vcx, "a"));
     let tip = strip(root_row(vcx, "a").icon_tip.as_deref().expect("a tip"));
     assert_eq!(tip, "TimescaleDB 2.14.1");
+    // ## xtb-fr2 (I3): the logo names the engine the tooltip names: TimescaleDB has none of
+    // its own, so the row keeps the neutral glyph (never PostgreSQL's elephant).
+    assert_eq!(root_row(vcx, "a").icon, Some(IconName::Database));
 }
+
+// ## xtb-fr2 (I3)
+/// The row's logo follows the engine its tooltip names (`ProfileInput::engine`, the connected
+/// server's own kind): a MySQL profile whose server says MariaDB shows MariaDB's logo; with no
+/// detected engine the profile's own.
+#[test]
+fn the_row_logo_follows_the_detected_engine() {
+    use hacivat_app::explorer::adapter::{
+        ExplorerCache, ExplorerInputs, ExplorerModel, ProfileInput,
+    };
+    use hacivat_ui::icon::IconName;
+    use hacivat_ui::tree::TreeModel as _;
+    let profile = Arc::new(Profile {
+        name: "m".to_string(),
+        engine: DbmsKind::MySql,
+        ..Profile::default()
+    });
+    let icon = |engine: Option<DbmsKind>| {
+        let mut input = ProfileInput::new(profile.clone(), None);
+        input.engine = engine;
+        let model = ExplorerModel::build(
+            ExplorerInputs {
+                profiles: vec![input],
+                lang: "en".to_string(),
+                ..ExplorerInputs::default()
+            },
+            std::rc::Rc::new(ExplorerCache::default()),
+            1,
+        );
+        model.row(profile_key(profile.id)).and_then(|r| r.icon)
+    };
+    assert_eq!(icon(None), Some(IconName::EngineMySql));
+    assert_eq!(icon(Some(DbmsKind::MariaDb)), Some(IconName::EngineMariaDb));
+    assert_eq!(icon(Some(DbmsKind::TiDb)), Some(IconName::Database));
+}
+
 
 /// I3: Refresh on a closed profile's row (or one of its rows) is disabled ("Connect to
 /// refresh"), even while another profile is connected; on a connected one's row, that row.
@@ -1385,6 +1452,59 @@ fn the_expand_all_check_stops_early_and_is_remembered(cx: &mut TestAppContext) {
     assert!(enabled(vcx, "explorer.expand_all"));
     assert!(reason(vcx, "explorer.expand_all").is_none());
     assert_eq!(actions::expand_check_visits(), before, "remembered");
+}
+
+// ## xtb-fr2: the check and the action agree on a table: one whose columns are loaded counts
+// (by its child count, its columns never listed to answer), even when this model has not
+// worked its children out yet.
+#[gpui::test]
+fn the_expand_all_check_counts_a_table_with_loaded_columns(cx: &mut TestAppContext) {
+    use support::catalogs::{catalog, schema, table};
+    let vcx = with_profiles(cx, &[]);
+    let id = add_profile(vcx, pg_profile("small"));
+    let cat = || {
+        catalog(
+            DbmsKind::Postgres,
+            vec![schema(
+                DbmsKind::Postgres,
+                &["app", "public"],
+                false,
+                vec![
+                    table("t0", Some(20_000), &[("id", "bigint")]),
+                    table("t1", Some(20_001), &[("id", "bigint")]),
+                ],
+            )],
+        )
+    };
+    vcx.cx
+        .update(|cx| adapter::set_catalog(id, Some(cat()), None, cx));
+    for k in [
+        profile_key(id),
+        database_key(id, "app"),
+        namespace_key(id, &public()),
+    ] {
+        set_expanded(vcx, k, true);
+    }
+    assert!(run(vcx, "explorer.expand_all"));
+    let tables: Vec<TreeKey> = rows(vcx)
+        .into_iter()
+        .filter(|r| matches!(strip(&r.data.label).as_str(), "t0" | "t1"))
+        .map(|r| r.key)
+        .collect();
+    assert_eq!(tables.len(), 2);
+    for k in &tables {
+        assert!(is_expanded(vcx, *k), "Expand all opened the table");
+        set_expanded(vcx, *k, false);
+    }
+    // A new model: nothing worked out yet.
+    vcx.cx
+        .update(|cx| adapter::set_catalog(id, Some(cat()), None, cx));
+    redraw_full(vcx);
+    assert!(enabled(vcx, "explorer.expand_all"), "the tables would open");
+    assert!(run(vcx, "explorer.expand_all"));
+    vcx.run_until_parked();
+    assert!(tables.iter().all(|k| is_expanded(vcx, *k)));
+    assert!(!enabled(vcx, "explorer.expand_all"));
 }
 
 /// m11: the real SQLite path: Query console on its `main` opens a console on the file with no

@@ -243,9 +243,9 @@ mod xtb {
         tree.update(cx, |t, cx| t.set_expanded_keys(keys, cx));
     }
 
-    // ## xtb-fr1 (I2): the enabled check stops at the first row Expand all would open, reads
-    // an object's children only when they were already worked out (it never lists a table's
-    // columns to answer it), walks at most `EXPAND_ALL_CAP` rows, and is remembered per model
+    // ## xtb-fr1 (I2): the enabled check stops at the first row Expand all would open, never
+    // lists an object's children (a table's columns) to answer it: the object's child count,
+    // which Expand all opens it from, says whether it has any (## xtb-fr2), walks at most `EXPAND_ALL_CAP` rows, and is remembered per model
     // generation and expansion, so the button, its tooltip and the ⋯ row share one walk.
 
     thread_local! {
@@ -292,12 +292,13 @@ mod xtb {
                 continue;
             }
             EXPAND_VISITS.with(|v| v.set(v.get() + 1));
-            let kids = if model.is_object_row(row.key) {
-                model.children_cached(row.key)
-            } else {
-                Some(model.children(row.key))
+            // ## xtb-fr2: an object's children are not listed to answer; its child count
+            // (what Expand all opens it from) says whether it has any.
+            let has_kids = match model.object_has_children(row.key) {
+                Some(any) => any,
+                None => matches!(model.children(row.key), ChildState::Loaded(ref k) if !k.is_empty()),
             };
-            let openable = matches!(kids, Some(ChildState::Loaded(ref k)) if !k.is_empty())
+            let openable = has_kids
                 && model
                     .profile_root(row.key)
                     .is_none_or(|id| live::opens_without_reading(id, cx));
@@ -464,12 +465,13 @@ mod xtb {
     //   all), or edits the filter;
     // - the active tab changes;
     // - the profile leaves Connected or Connecting (a disconnect, a failed connect);
-    // - it has tried `MAX_TRIES` times.
+    // - `LOCATE_FOR` has passed since it started (## xtb-fr2: a time cap, so changes to other
+    //   profiles never use up its retries).
     // A retry opens only rows it has not opened before (a collapsed one ended the Locate) and
     // selects and scrolls only when it reached a deeper row.
 
-    /// How many retries a Locate makes at most.
-    const MAX_TRIES: u32 = 64;
+    /// How long a Locate waits for its target at most.
+    const LOCATE_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
     /// A Locate waiting for its target to load.
     struct Pending {
@@ -486,7 +488,8 @@ mod xtb {
         tab: Option<hacivat_ui::panes::TabId>,
         /// The profile was connected or connecting when the Locate started.
         live: bool,
-        tries: u32,
+        /// When it stops waiting (`LOCATE_FOR` after it started, on the executor's clock).
+        deadline: std::time::Instant,
         _watch: Vec<Subscription>,
     }
 
@@ -640,7 +643,7 @@ mod xtb {
             || p.opened.iter().any(|k| !t.is_expanded(*k))
             || cx.try_global::<ActiveTab>().and_then(|a| a.0) != p.tab
             || (p.live && !live::is_live(p.profile, cx))
-            || p.tries >= MAX_TRIES
+            || cx.background_executor().now() >= p.deadline
     }
 
     /// Checks the waiting Locate after a change: ends it, or tries again on a new model.
@@ -662,6 +665,16 @@ mod xtb {
             let Some(p) = cx.try_global::<Locating>().and_then(|l| l.0.as_ref()) else {
                 return;
             };
+            // ## xtb-fr2: one attempt per model generation (several changes may have queued
+            // this before the first one ran), and only while the Locate may go on.
+            let now = tree(cx).map(|t| t.read(cx).model().generation());
+            if now == Some(p.generation) {
+                return;
+            }
+            if must_end(p, cx) {
+                cancel_locate(cx);
+                return;
+            }
             let (target, depth, opened) = (p.target.clone(), p.depth, p.opened.clone());
             let Some((walk, opened, selected)) = attempt(&target, depth, &opened, cx) else {
                 cancel_locate(cx);
@@ -677,7 +690,6 @@ mod xtb {
                 p.selected = selected;
                 p.opened = opened;
                 p.generation = generation;
-                p.tries += 1;
             }
         });
     }
@@ -716,7 +728,7 @@ mod xtb {
             generation,
             tab: cx.try_global::<ActiveTab>().and_then(|a| a.0),
             live: live::is_live(profile, cx),
-            tries: 0,
+            deadline: cx.background_executor().now() + LOCATE_FOR,
             _watch: watch,
         });
     }

@@ -506,6 +506,8 @@ fn about_dialog_is_localized(cx: &mut TestAppContext) {
     ] {
         assert!(body.contains(line), "{line}: {body}");
     }
+    // ## xtb-fr2: no claim of a permission not granted.
+    assert!(!body.contains("permission"), "{body}");
     switch_to(vcx, "tr");
     vcx.run_until_parked();
     assert_eq!(dialog_title(vcx), "Hacivat Hakkında");

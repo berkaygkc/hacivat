@@ -5559,7 +5559,7 @@ hv-about-trademarks-title = Trademarks
 # The About dialog's trademark notices for the database logos shown in the explorer and the connection dialog. The owners' notices are legal text: keep their names and wording.
 hv-about-trademarks =
     These logos are trademarks of their respective owners and are used only to identify the database each connection points to.
-    Postgres, PostgreSQL and the Slonik Logo are trademarks or registered trademarks of the PostgreSQL Community Association of Canada, and used with their permission.
+    Postgres, PostgreSQL and the Slonik Logo are trademarks or registered trademarks of the PostgreSQL Community Association of Canada.
     SQLite is a registered trademark of Hipp, Wyrick & Company, Inc.
     MySQL is a registered trademark of Oracle and/or its affiliates.
     MariaDB is a trademark of MariaDB plc.

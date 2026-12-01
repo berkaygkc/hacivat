@@ -348,6 +348,9 @@ pub struct ProfileInput {
     // ## xtb-t4-marks (named exception): the engine mark's tooltip (the engine, and its
     // server version while connected).
     pub icon_tip: Option<SharedString>,
+    // ## xtb-fr2 (I3): the engine the row's logo and its tooltip name: the connected
+    // server's when it said (`capsule::shown_engine`); `None`: the profile's.
+    pub engine: Option<DbmsKind>,
 }
 
 impl fmt::Debug for ProfileInput {
@@ -378,6 +381,8 @@ impl ProfileInput {
             live: None,
             // ## xtb-t4-marks
             icon_tip: None,
+            // ## xtb-fr2 (I3)
+            engine: None,
         }
     }
 }
@@ -916,18 +921,15 @@ impl ExplorerModel {
         Some(self.inner.inputs.profiles[p].profile.id)
     }
 
-    // ## xtb-fr1 (I2)
-    /// `key`'s children when this generation already worked them out (nothing is computed).
-    pub fn children_cached(&self, key: TreeKey) -> Option<ChildState> {
-        self.inner.kids.borrow().get(&key).cloned()
-    }
-
-    /// Whether `key` is a catalog object's row (its children are the costly ones to list).
-    pub fn is_object_row(&self, key: TreeKey) -> bool {
-        matches!(
-            self.inner.nodes.borrow().get(&key),
-            Some(Node::Object { .. })
-        )
+    // ## xtb-fr1 (I2); ## xtb-fr2
+    /// Whether the catalog object of row `key` has children (columns, indexes, …) loaded,
+    /// without listing them: its child count, what [`Self::children`] opens from (`None` for
+    /// a row that is no catalog object).
+    pub fn object_has_children(&self, key: TreeKey) -> Option<bool> {
+        match self.inner.nodes.borrow().get(&key)? {
+            Node::Object { ns, idx, .. } => Some(ns.objs()[*idx as usize].child_count() > 0),
+            _ => None,
+        }
     }
 
     /// The profile whose root row `key` is.
@@ -1481,7 +1483,7 @@ impl ExplorerModel {
         // ## xtb-t4-marks (named exception): the engine's own mark in place of the kind icon,
         // with its tooltip.
         row.icon = Some(crate::connections::capsule::engine_icon(
-            input.profile.engine,
+            input.engine.unwrap_or(input.profile.engine),
         ));
         row.icon_tip = input.icon_tip.clone();
         row.strong = input.connected;

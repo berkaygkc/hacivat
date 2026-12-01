@@ -792,6 +792,11 @@ fn profile_input(p: &Arc<Profile>, cx: &App) -> ProfileInput {
             p,
             info.as_deref(),
         )),
+        // ## xtb-fr2 (I3): the logo names the engine the tooltip names.
+        engine: Some(crate::connections::capsule::shown_engine(
+            p,
+            info.as_deref(),
+        )),
     }
 }
 

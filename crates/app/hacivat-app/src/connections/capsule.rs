@@ -137,16 +137,23 @@ pub fn engine_icon(kind: DbmsKind) -> hacivat_ui::icon::IconName {
     }
 }
 
+// ## xtb-fr2 (I3)
+/// The engine a connection row's logo and its tooltip name: the connected server's own kind
+/// when it said one (a TimescaleDB behind a PostgreSQL profile is TimescaleDB, so the row
+/// keeps the neutral glyph; a MariaDB behind a MySQL profile is MariaDB), else the profile's.
+pub fn shown_engine(p: &Profile, info: Option<&LiveInfo>) -> DbmsKind {
+    info.map(|i| i.server.kind)
+        .filter(|k| *k != DbmsKind::Unknown)
+        .unwrap_or(p.engine)
+}
+
 /// The engine mark's tooltip: the engine's name, and its server version while connected
 /// (`raw_version`'s first token, else major.minor).
 pub fn engine_tip(cx: &App, p: &Profile, info: Option<&LiveInfo>) -> SharedString {
     use hacivat_l10n::ArgValue;
     // ## xtb-fr1 (m10): connected, the engine the server says it is (a MariaDB behind a
     // MySQL profile is MariaDB), and its version up to the first `-` (`10.11.6-MariaDB-1`).
-    let kind = info
-        .map(|i| i.server.kind)
-        .filter(|k| *k != DbmsKind::Unknown)
-        .unwrap_or(p.engine);
+    let kind = shown_engine(p, info);
     let engine = ArgValue::Text(kind.display_name().to_string());
     let version = info.and_then(|i| {
         i.server
