@@ -1108,3 +1108,44 @@ tree).
   `no_pending_fmt_rows_at_the_gate` (`sql-fmt`) run in the full test set's
   `cargo test --release -p … -p sql-ide -p sql-lint -p sql-fmt -- --ignored` line (plan Global
   Constraints) and are listed for E3 and the formatter/lint exits.
+
+
+## m5-t09-fu — no splitter checkpoint at a byte-order mark
+
+- **Found:** `sql-split/tests/incremental.rs` `incremental_resplit_over_edit_runs`, seed
+  `8961388481996421168` (PostgreSQL, psql; edit 2 types `"\r\nDELIMITER $$\n"` at 2040):
+  the incremental `split_start_at(4848)` was `Initial`, a fresh document's `InDollar("q")`.
+- **Not a Task 9 regression.** The same seed fails the same way on `6bb149aa` (m5 before the
+  Task 9 merge): the cause is older than `restart_after_client`. psql has no `DELIMITER`, so
+  the typed `$$` opens a dollar quote that the old text's `$$INSERT …` now closes; the window
+  to the end is split again, and its pass (lexed afresh from the window's start) placed its
+  2048-byte checkpoint on the token `\u{feff}$q$`, a BOM-led word (mid-text, the lexer reads a
+  BOM as a word character). `split_start_at` lexes on from the last checkpoint in `Initial`;
+  from there the BOM is a lexing's leading white space, `$q$ x; $q$` a closed dollar quote,
+  and everything after it clean, where the document (and a fresh pass, whose checkpoints fell
+  elsewhere) is inside the `$q$` the word's second `$q$` opens.
+- **Root cause and fix:** `Walker::run` recorded a checkpoint at any token start. It now
+  skips a token that starts with a BOM (the next token takes the checkpoint), as
+  `sql_lexer`'s own `checkpoint_at` does. A fresh document hit it too, not only a window
+  (`a_fresh_checkpoint_never_sits_at_a_byte_order_mark`: a psql command first, then a BOM-led
+  word as the first token 2048 bytes in).
+- **Open or closed:** both, by offset. Past the word (4848 in the seed) it erred **open**
+  (`Initial` inside a dollar quote: a selection split from there would be split as SQL from a
+  clean state). Right after the word's first `$q$ x;` it erred **closed** (`InDollar` where
+  the text is clean: a carried-state refusal). In the seed's offset the document's own token
+  (`token_cut_by`) still marked a selection there, so `selection_cuts` agreed; the wrong state
+  reached `split_selection` only where the splitter's lexing differs from the document's.
+- **Sibling, fixed with it:** before any restart, `split_start_at` lexed from the start of the
+  document's token at `at`; inside a BOM-led word that read the BOM as leading white space
+  (`SELECT \u{feff}$$x` → `InDollar("")` after `$$`). It now answers `Initial` inside a token
+  that starts with a BOM past the text's start (a word, or white space in SQLite). Not
+  reachable through Run (a selection edge inside a token is cut by `token_cut_by` first), but
+  `split_start_at` is public.
+- **Restarts at a BOM are unchanged:** the only ones the pass records are Task 9's (after a
+  client command, where it does lex afresh at the BOM, reading it as white space by design, M3).
+- **Tests:** the seed in `incremental.proptest-regressions` as an XorShift seed whose first
+  `u64` is the seed (`xs 2631591855 650256533 1 0`; a pass-through `pt` seed would replay in
+  the file's other property too, which then generates from zeros and never ends);
+  `a_window_checkpoint_never_sits_at_a_byte_order_mark` (the seed's edit, cut down to a
+  2.9 KB script), `a_fresh_checkpoint_never_sits_at_a_byte_order_mark`,
+  `split_start_at_inside_a_bom_led_word_is_initial`.

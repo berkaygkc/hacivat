@@ -726,3 +726,99 @@ fn typing_figures_inside_an_open_string_and_on_a_long_line() {
     );
     same_as_fresh(&d, &[0, one.len() / 2]).unwrap();
 }
+
+// ---- m5-t09-fu: no splitter checkpoint at a byte-order mark -------------------------------------
+
+/// The reviewer's seed `8961388481996421168` (edit 2), cut down: PostgreSQL with psql,
+/// `"\r\nDELIMITER $$\n"` typed at a line start. psql has no `DELIMITER`, so its `$$` opens a
+/// dollar quote that the old text's `$$INSERT …` now closes, and the `\echo` after it is a
+/// client command again (a restart). The window resplit from that line start lexes the rest
+/// afresh; its checkpoint (2048 bytes in) fell on the BOM that starts `\u{feff}$q$`, a word in
+/// the document's lexing, so `split_start_at` lexed on from the BOM, read it as white space and
+/// `$q$ x; $q$` as a closed dollar quote: `Initial` where the document is inside `$q$`.
+#[test]
+fn a_window_checkpoint_never_sits_at_a_byte_order_mark() {
+    let head = "SELECT 1;\n".repeat(30);
+    let typed = "\r\nDELIMITER $$\n";
+    let close = "$$INSERT INTO t VALUES (1, 'a;b');\n\\echo don't\n";
+    let bom_line = "\u{feff}$q$ x; $q$/*M! SELECT 1 */;\n";
+    // The BOM starts the first token 2048 bytes into the window (the typed line's start).
+    let pad = 2048 - typed.len() - close.len() - 1;
+    let filler = format!(
+        "{}{}\n",
+        "SELECT 2;\n".repeat(pad / 10),
+        "-".repeat(pad % 10)
+    );
+    let tail = "SELECT 3;\n".repeat(50);
+    let old = format!("{head}{close}{filler}{bom_line}{tail}");
+    let mut d = SqlDocument::new(old, pg(), ClientFlavor::Psql);
+    d.apply(&[edit(head.len(), head.len(), typed)]).unwrap();
+    assert_ne!(
+        d.last_apply_path().how,
+        "whole",
+        "the edit must take a window"
+    );
+    let bom = d.text().find('\u{feff}').unwrap();
+    assert_eq!(bom, head.len() + 2048);
+    // Inside `$q$`, to the text's end, as the document's own lexing reads it.
+    let end = d.text().len();
+    let fresh = SqlDocument::new(d.text().to_owned(), pg(), ClientFlavor::Psql);
+    assert_eq!(
+        &fresh.snapshot().split_start_at(at(end)).lex,
+        fresh.lexed().end_state()
+    );
+    for x in [bom + 3, bom + 9, bom + bom_line.len(), end] {
+        assert_eq!(
+            d.snapshot().split_start_at(at(x)),
+            fresh.snapshot().split_start_at(at(x)),
+            "split_start_at({x})"
+        );
+    }
+    same_as_fresh(&d, &[0, bom, bom + 3, bom + bom_line.len(), end]).unwrap();
+}
+
+/// The same checkpoint in a document built whole: after a restart (the psql command on the
+/// first line), the first token 2048 bytes in is a BOM-led word, and `split_start_at` must read
+/// the BOM as the document does (part of the word), not as a lexing's leading white space.
+#[test]
+fn a_fresh_checkpoint_never_sits_at_a_byte_order_mark() {
+    let first = "\\echo x\n";
+    let pad = 2048 - first.len() - 1;
+    let text = format!(
+        "{first}{}{}\n\u{feff}$q$ x; $q$ SELECT 1;\n{}",
+        "SELECT 2;\n".repeat(pad / 10),
+        "-".repeat(pad % 10),
+        "SELECT 3;\n".repeat(20)
+    );
+    assert_eq!(text.find('\u{feff}'), Some(2048));
+    let d = SqlDocument::new(text, pg(), ClientFlavor::Psql);
+    let end = d.text().len();
+    assert_eq!(
+        &d.snapshot().split_start_at(at(end)).lex,
+        d.lexed().end_state()
+    );
+    assert_ne!(d.lexed().end_state(), &sql_lexer::LexState::Initial);
+}
+
+/// Before any restart `split_start_at` lexes from the start of the document's token at `at`:
+/// inside a word that starts with a BOM (mid-text, part of the word) it must not lex the BOM as
+/// a lexing's leading white space, which reads `$$` after it as an opening dollar quote.
+#[test]
+fn split_start_at_inside_a_bom_led_word_is_initial() {
+    let d = SqlDocument::new(
+        "SELECT \u{feff}$$x;\nSELECT 2;\n".into(),
+        pg(),
+        ClientFlavor::None,
+    );
+    let word = d.lexed().token_at(at(7)).unwrap();
+    assert_eq!(d.lexed().range(word), TextRange::new(at(7), at(13)));
+    for x in 8..13 {
+        if d.text().is_char_boundary(x) {
+            assert_eq!(
+                d.snapshot().split_start_at(at(x)).lex,
+                sql_lexer::LexState::Initial,
+                "split_start_at({x})"
+            );
+        }
+    }
+}
