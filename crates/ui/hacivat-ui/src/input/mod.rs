@@ -24,13 +24,13 @@ use std::rc::Rc;
 use hacivat_ui_core::fonts::font_for;
 use hacivat_ui_core::gpui_surface::FluentBuilder as _;
 use hacivat_ui_core::gpui_surface::{
-    App, Bounds, ClipboardItem, ContentMask, Context, Element, ElementId, ElementInputHandler,
-    Entity, EntityId, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global,
-    GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, Render, Role, ShapedLine, SharedString, Style, Styled as _, Subscription,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point, px, relative,
-    size,
+    AnyWindowHandle, App, Bounds, ClipboardItem, ContentMask, Context, Element, ElementId,
+    ElementInputHandler, Entity, EntityId, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, Global, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement,
+    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, Role, ShapedLine, SharedString, Style, Styled as _,
+    Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point, px,
+    relative, size,
 };
 use hacivat_ui_core::theme::{Theme, ThemeMode, focus_outline};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -59,6 +59,47 @@ pub struct FocusedInput {
 }
 
 impl Global for FocusedInput {}
+
+// ## m5-t11 (fix round 1, I1; named exception): the discard an inactive window owes.
+/// Windows whose platform may still hold an IME composition that an input ended locally while
+/// the window was inactive (the focus left the input there, and GPUI ran no blur). The
+/// platform heard `FocusLost` then, but an inactive window's input context may keep its copy,
+/// and on return it belongs to the window, not to the input that ended it: the first text input
+/// focused in the window once it is active again tells the platform to drop it, once
+/// ([`pay_ime_discard`]), whoever that input is. A stale entry is harmless: a discard with no
+/// composition open is a no-op on every platform.
+#[derive(Debug, Default)]
+pub struct OwedImeDiscards(std::collections::HashSet<AnyWindowHandle>);
+
+impl Global for OwedImeDiscards {}
+
+/// Records that `window`'s platform may still hold a composition an input ended locally.
+pub fn owe_ime_discard(window: &Window, cx: &mut App) {
+    cx.default_global::<OwedImeDiscards>()
+        .0
+        .insert(window.window_handle());
+}
+
+/// Whether `window` owes the platform a discard ([`owe_ime_discard`]).
+pub fn ime_discard_owed(window: &Window, cx: &App) -> bool {
+    cx.try_global::<OwedImeDiscards>()
+        .is_some_and(|o| o.0.contains(&window.window_handle()))
+}
+
+/// From a text input's focus listener: when the window is active, `focus` is focused and the
+/// window owes a discard, tells the platform to drop its composition
+/// (`Window::discard_marked_text`, which reaches it because the draw running the listener has
+/// just registered this input) and clears the debt. `true` when it sent one. An input that
+/// accepts no text (a read-only editor) does not call it: the platform would ignore it.
+pub fn pay_ime_discard(window: &mut Window, focus: &FocusHandle, cx: &mut App) -> bool {
+    if !window.is_window_active() || !focus.is_focused(window) || !ime_discard_owed(window, cx) {
+        return false;
+    }
+    let handle = window.window_handle();
+    cx.default_global::<OwedImeDiscards>().0.remove(&handle);
+    window.discard_marked_text(focus);
+    true
+}
 
 /// What a masked input paints for each grapheme.
 const MASK: char = '•';
@@ -390,6 +431,9 @@ impl TextInput {
                 composing: this.ime.is_composing(),
             };
             *cx.default_global::<FocusedInput>() = current;
+            // ## m5-t11 (fix round 1, I1): the first input focused in the window on its return
+            // pays the discard an input owed while the window was inactive.
+            pay_ime_discard(window, &this.focus_handle, cx);
             // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
             crate::frame::request_next_frame(window, cx.weak_entity());
         });
