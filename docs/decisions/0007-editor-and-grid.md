@@ -1960,3 +1960,92 @@ Ruling R-M5-18 (PO M3c-09, controller ruling C4): VS Code habits in the default 
 - **Fix round 1 (M4): carry for Task 36, the document origin.** `SqlLanguageService::set_origin` is called after `open`. A call for a `DocId` that was closed and not reopened is dropped, so a call made before reopening is lost. Task 36 tells the origin again whenever it changes: a renamed or moved file, a library re-rooted.
 - **Fix round 1 (M6).** `hacivat_ui::keymaps::load` reports a `Parse` diagnostic for an accepted Option chord row that names a layout outside `MAC_LAYOUT_IDS`, in `yield_on` or `produces`. `Keymap::bindings` lists yielding bindings too, for the CI checks. Everything user-facing (menus, hints, the palette, `support::chord_of`) reads `bindings_for`, which leaves them out.
 - **PF-21: shadowed chords.** `Keymap::from_sources` reports `KeymapDiag::ShadowedChord` for a chord of several presses whose first press is a one-press binding of the same context, on a layout where both apply. `resolve` returns the exact match first, so such a chord never fires. The diagnostic is logged with the others (`keymap_state::load`). No shipped chord is shadowed (`shipped_data_loads_without_diagnostics`); held by `shadowed_chord_is_diagnosed`.
+
+## m5-t00a — M4b UI residuals before M5
+
+M5 Task 0a: the M4b carries routed to the M5 pre-flight (PF-1 to PF-6, PF-15's fallback rule,
+PF-16's DDL reading order and per-profile question). Tests: `m5_preflight_ui.rs`, plus
+`cross_surface_m4b.rs` (PF-1) and `ddl_view.rs` (PF-16 reading order) beside their rigs,
+`hacivat-ui` `tree.rs`/`panes.rs` and `hacivat-ui-editor` `lines.rs`.
+
+- **PF-1, the results split's floor under a Run-as-script strip (ruling R-T22-3, T22-pre ρ1/ρ2).**
+  While a pane's active console shows a strip, that pane's height floor is
+  `STRIP_PANE_FLOOR_PX` (240 px: the tab strip and a 210 px console tile, enough in English and
+  tr-XT at 960 × 600) instead of 120 px (`PaneNode::min_extent_by`, `PaneFloors`). It applies
+  to the drawn layout only (`effective_tiles`, the split sides' `min_h`): a drag saves the plain
+  floors, so the size the user left comes back when the strip closes (the N-2 rule of
+  demofix-5). The workspace follows the strips (`run_as_script::observe_strips`).
+  - Fix round 1 (I1, R-DF-8): the raised floors apply only where they all fit the window (the
+    stacked panes' floors within the editor tile's largest height). Where they do not (three
+    stacked panes at 600 px), no pane is raised: the layout is exactly the one without a
+    strip, so no sibling is pushed out of the tile and the I-3 hand-off never moves the focus
+    because a run started.
+  - The floor follows the pane's *visible* console: switching that pane to a tab without a
+    strip drops it, and the seam goes back to the size the user left (and up again when the
+    strip's tab shows). Ruled as R-T22-3 intends: the room is for the strip on screen.
+  - Fix round 1 (m): a seam move (pointer or keyboard) that the floor absorbs (the seam is
+    drawn where it was) keeps the saved size; a tab drop's preview lays out the post-drop
+    tree's floors.
+- **PF-2, a truncating label's tooltip wraps.** `Label::truncate`'s full-text tooltip shares
+  `Tip`'s body (`popover::tip_body`): one line where it fits the window, else wrapping lines at
+  most 360 px wide. Before, an ellipsized Output sentence's tooltip was one line cut at the
+  window's edge.
+- **PF-3, a list's viewport is its own bounds.** `VirtualList` and the tree note their own bounds
+  as the scroll viewport for the frame checks, not their intersection with the clip they are laid
+  out in: laid out taller than an ancestor's clip, a row that clip cuts is clipped (no scroll of
+  the list reveals it), not folded.
+- **PF-4.** m1: the Edit menu's labels follow the focused find field too (`HistoryLabels` has
+  `find_bar`; the menu follow observes `FocusedInput`), so ⌘F's label moves between Find and the
+  connection filter when the focus moves between a find field and the explorer or a grid. m2: off
+  macOS, a recall refused for the text also names the keymap's move-line chord in the same
+  direction (`hv-editor-recall-empty-only-move`): there recall's Alt+↑/↓ is VS Code's move line.
+- **PF-6, the band under an unknown SQL context.** Run with an unknown context sends only what
+  every reading of the modes resolves alike. The language service now knows those readings
+  (`set_sql_context_unknown`): its worker splits the text under each, and `preview_alike` draws
+  no range (state `Uncertain`, so the status line says the boundary is uncertain) where they
+  disagree, the same rule as the orchestrator's `same_runnable` (units compared by range and
+  kind: every reading analyses the one text, so equal ranges of equal kinds send equal text).
+  A known context is unchanged.
+  - Fix round 1 (I2, R-DF-11, no blink): under the cap the same-frame copy is kept per reading
+    (`FastState` holds one `SqlDocument` per reading, updated, built and timed together; their
+    sum counts against `FAST_BUDGET`), and the worker keeps one document per reading between
+    jobs, brought up incrementally. A keyboard selection is answered in its frame under every
+    reading while the same-frame copies serve the document (its lexing per reading counts
+    against their budget); over the cap or demoted, the preview worker answers it, as any long
+    selection (fix round 2, I-1). The caret reach is kept when every reading names the same statement at the caret
+    (`caret_statement` under each); it is sound to carry because the characters whose reading
+    differs between the modes (quotes, backslashes, `$`) already drop a carried answer
+    (`moves_boundary`).
+  - Fix round 2: `moves_boundary` also drops a carried answer when a word character (or `&`) is
+    typed right before a quote: it may make a string's prefix (`E'`, `B'`, `X'`, `N'`, `U&'`,
+    MySQL `_charset'`), which changes how the string reads in any context (`E'a\'` runs on).
+- **PF-15, the open-layer fallback.** The focus-home recovery's fallback (the active pane's
+  default) is off only while a *modal* layer is open (T33d r3): a lost control outside a menu or
+  popover no longer keeps a dead focus.
+- **PF-16.** The DDL view's element tree is in the drawn order (strip, then notices), so
+  assistive technology reads it top to bottom; Tab keeps NOTES' order (toolbar → the notice's
+  button → strip → what follows), both ways. The history-clear question is remembered per
+  profile.
+  - Fix round 1 (I3): the reroute is a route of the workspace's own Tab
+    (`workspace::TabRoutes`, `add_tab_route`): after GPUI's step, a surface whose Tab order
+    differs from its drawn order moves the focus on. So a step that enters the view from
+    outside (Shift-Tab from the stop after it) lands on the strip's last control, not on the
+    notice's button drawn last. GPUI's tab groups (`tab_index`) were the review's ask and do
+    not fit: a group's stops sort after every stop outside it at the same depth, whatever the
+    paint order (`TabStopMap` orders by the index path, a shorter path first), so the DDL view
+    would be reached after the status bar and every other pane.
+- **PF-5 (tests).** `support::{press_command, press_quit, secondary}`; tests press a command's
+  chord from the active keymap, never a literal `cmd-`/`ctrl-`.
+- **Carry to M9 (R-M3-72): two workspace windows redraw each other without end.** Found while
+  testing PF-1, and so before this task too: with two workspace windows in one app, each window's
+  render writes its own panes' room (`SplitRoom`: split right or down allowed, the tab moves) into
+  one app global. Where the two differ, every write is a change, a change rebuilds the macOS menus
+  (`rebuild_menus_later`), and a rebuild of the key equivalents redraws every window
+  (`clear_key_bindings`/`bind_keys` push `RefreshWindows`), whose renders write again. The
+  shipped app opens one workspace window, so it is unreachable today; the multi-window work (M9)
+  owns the fix (the room per window, the menus following the active one). Now: `menus::rebuild`
+  is idempotent (it installs nothing and redraws nothing when the menus, their states and the key
+  equivalents are what it installed last, and no binding was added since; off macOS it clears
+  only bindings that exist), which takes the redraw out of every unchanged rebuild. The loop
+  itself needs the windows' rooms to stop disagreeing, which is M9's. Tests open one shell per
+  rig.

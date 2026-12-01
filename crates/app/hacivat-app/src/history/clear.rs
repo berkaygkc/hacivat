@@ -67,15 +67,34 @@ pub fn can_clear(profile: Option<ProfileId>, cx: &App) -> bool {
         && profile.is_some_and(|p| profile_name(p, cx).is_some())
 }
 
-/// The open question (tests).
-struct OpenQuestion(Option<(ProfileId, WeakEntity<hacivat_ui::dialog::Dialog>)>);
+// ## m5-t00a (PF-16; T33b re-review 2 nit): one entry per profile, oldest first. Before, one
+// global held only the last question opened, so with two profiles' questions open the first
+// could be asked again and stacked a duplicate.
+/// The open questions, by profile, oldest first. Weak: the workspace's layer holds each
+/// dialog, so a question whose layer went (an event, `pop_layer`, the window closing) reads
+/// closed.
+#[derive(Default)]
+struct OpenQuestion(Vec<(ProfileId, WeakEntity<hacivat_ui::dialog::Dialog>)>);
 
 impl Global for OpenQuestion {}
 
-/// The profile whose clear question is open (tests, shots).
+/// The profile whose clear question was opened last of those still open (tests, shots).
 pub fn question(cx: &App) -> Option<ProfileId> {
-    let (p, d) = cx.try_global::<OpenQuestion>()?.0.as_ref()?;
-    d.upgrade().map(|_| *p)
+    cx.try_global::<OpenQuestion>()?
+        .0
+        .iter()
+        .rev()
+        .find(|(_, d)| d.upgrade().is_some())
+        .map(|(p, _)| *p)
+}
+
+// ## m5-t00a (PF-16)
+/// Whether `profile`'s clear question is open.
+pub fn question_open(profile: ProfileId, cx: &App) -> bool {
+    cx.try_global::<OpenQuestion>().is_some_and(|o| {
+        o.0.iter()
+            .any(|(p, d)| *p == profile && d.upgrade().is_some())
+    })
 }
 
 fn history_path(cx: &App) -> Option<std::path::PathBuf> {
@@ -124,7 +143,8 @@ pub fn ask(profile: ProfileId, cx: &mut App) {
     }
     // ## m4-t33b-carries (fix round 1, review 7): one question per profile, also while its
     // folder listing is on its way (no modal layer holds the window yet).
-    if question(cx) == Some(profile) || cx.default_global::<Asking>().0.contains(&profile) {
+    // ## m5-t00a (PF-16): this profile's question, whatever other profile's opened since.
+    if question_open(profile, cx) || cx.default_global::<Asking>().0.contains(&profile) {
         return;
     }
     let listing = match history_path(cx) {
@@ -215,14 +235,20 @@ fn open_question(profile: ProfileId, copies: Vec<std::path::PathBuf>, cx: &mut A
                 cx.notify();
             });
         }
-        cx.set_global(OpenQuestion(Some((profile, dialog.downgrade()))));
+        // ## m5-t00a (PF-16): beside the other profiles' (closed ones are dropped here).
+        let open = &mut cx.default_global::<OpenQuestion>().0;
+        open.retain(|(p, d)| *p != profile && d.upgrade().is_some());
+        open.push((profile, dialog.downgrade()));
         // Fix round 2 (re-review R-1): no strong handle here. The workspace holds the layer
         // and keeps the dialog alive until its event reached every subscriber
         // (`Workspace::open_dialog`); a layer removed without an event (`pop_layer`, the
         // window closing) releases it, so the weak `OpenQuestion` reads closed.
         let mut copies = copies;
         cx.subscribe(&dialog, move |_, event: &DialogEvent, cx| {
-            cx.set_global(OpenQuestion(None));
+            // ## m5-t00a (PF-16): this profile's question only.
+            cx.default_global::<OpenQuestion>()
+                .0
+                .retain(|(p, _)| *p != profile);
             if *event == DialogEvent::Pressed(CLEAR) {
                 let delete = if delete_backups.get() {
                     std::mem::take(&mut copies)

@@ -987,6 +987,108 @@ fn the_notice_button_is_the_first_tab_stop_after_the_toolbar(cx: &mut TestAppCon
     assert_eq!(fake(vcx).connect_calls(), 0, "no connect was asked for");
 }
 
+// ## m5-t00a (PF-16; T33b review item 10): assistive technology reads the view in the order it
+// is drawn (the options strip, then the notice under it), while Tab keeps NOTES' order
+// (toolbar → the notice's button → the strip → the code), both ways.
+#[gpui::test]
+fn ddl_view_reading_order_matches_the_visual_order(cx: &mut TestAppContext) {
+    let cat = pg_cat(1, vec![users(&[("id", "integer")])], false);
+    let (vcx, s, id) = pg_shell(cx, "en", cat);
+    s.verdict.set(Some(Staleness::Unknown));
+    open_view(vcx, id, &users_key());
+    redraw_full(vcx);
+    // The accessibility tree follows the element tree, which is the paint order the frame
+    // records: the strip's words come before the notice's, as they are drawn.
+    let frame = full_frame(vcx);
+    let strip = frame
+        .iter()
+        .position(|t| t.visible && t.text.as_ref() == "Qualification")
+        .expect("the strip's Qualification label");
+    let notice = frame
+        .iter()
+        .position(|t| t.visible && t.path.contains("#ddl-unknown"))
+        .expect("the notice's sentence");
+    assert!(
+        strip < notice,
+        "the strip ({strip}) reads before the notice ({notice}) drawn under it"
+    );
+    let q = vcx
+        .debug_bounds("segmented-ddl-qualify")
+        .expect("the strip's Qualification");
+    let notice_box = vcx
+        .debug_bounds("ddl-notice-ddl-unknown")
+        .expect("the notice row");
+    assert!(
+        q.bottom() <= notice_box.top(),
+        "the strip {q:?} is drawn above the notice {notice_box:?}"
+    );
+    // Tab follows NOTES' order over the stops GPUI keeps in the drawn order (toolbar, strip,
+    // Reload, then what follows the view): the toolbar's last stop → Reload → the strip's
+    // controls → what follows Reload; Shift-Tab back the same way.
+    let h = handles(vcx, id);
+    let order = tab_order(vcx);
+    let at = |f: &gpui::FocusHandle| order.iter().position(|o| o == f);
+    let (console, reload) = (
+        at(&h.console).expect("Open in console is a Tab stop"),
+        at(&h.reload).expect("Reload is a Tab stop"),
+    );
+    assert!(
+        reload > console + 1,
+        "drawn order: the strip's controls lie between the toolbar ({console}) and Reload \
+         ({reload})"
+    );
+    let strip = order[console + 1..reload].to_vec();
+    let after = order[(reload + 1) % order.len()].clone();
+    let now = |vcx: &VisualTestContext| focused(vcx).and_then(|f| at(&f));
+    in_window(vcx, |window, cx| window.focus(&h.console, cx));
+    vcx.run_until_parked();
+    press(vcx, "tab");
+    assert!(
+        focused_on(vcx, &h.reload),
+        "Tab from Open in console is Reload"
+    );
+    for (i, stop) in strip.iter().enumerate() {
+        press(vcx, "tab");
+        assert!(
+            focused_on(vcx, stop),
+            "Tab {i} into the strip: at {:?}",
+            now(vcx)
+        );
+    }
+    press(vcx, "tab");
+    assert!(
+        focused_on(vcx, &after),
+        "Tab from the strip's last control skips Reload: at {:?}",
+        now(vcx)
+    );
+    // ## m5-t00a fix round 1 (I3): Shift-Tab from the stop after the view (outside it) enters
+    // at the strip's last control, not at Reload, which is drawn last.
+    press(vcx, "shift-tab");
+    assert!(
+        focused_on(vcx, strip.last().expect("the strip has controls")),
+        "Shift-Tab from the stop after the view is the strip's last control: at {:?}",
+        now(vcx)
+    );
+    for (i, stop) in strip.iter().enumerate().rev().skip(1) {
+        press(vcx, "shift-tab");
+        assert!(
+            focused_on(vcx, stop),
+            "Shift-Tab {i} back into the strip: at {:?}",
+            now(vcx)
+        );
+    }
+    press(vcx, "shift-tab");
+    assert!(
+        focused_on(vcx, &h.reload),
+        "Shift-Tab from the strip's first control is Reload"
+    );
+    press(vcx, "shift-tab");
+    assert!(
+        focused_on(vcx, &h.console),
+        "Shift-Tab from Reload is Open in console"
+    );
+}
+
 // ## m4-t33d (T33 flaky2 review m1): a provided action (M7's Edit source) is a Tab stop in
 // its place, before Refresh (NOTES surface 10 "Keyboard": visual order).
 #[gpui::test]

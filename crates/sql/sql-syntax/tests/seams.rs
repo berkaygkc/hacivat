@@ -131,7 +131,8 @@ fn node_kinds_equal_the_core_ungram_rules_plus_the_declared_ahead_statements() {
         .collect();
     let nodes: BTreeSet<String> = SyntaxKind::ALL
         .iter()
-        .filter(|k| !k.is_token() && **k != SyntaxKind::ERROR)
+        // Task 3: the category kinds of the typed enums are not node kinds.
+        .filter(|k| k.is_node() && **k != SyntaxKind::ERROR)
         .map(|k| format!("{k:?}"))
         .collect();
     let expected: BTreeSet<String> = from_grammar.union(&ahead).cloned().collect();

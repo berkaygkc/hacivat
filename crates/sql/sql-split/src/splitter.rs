@@ -318,8 +318,18 @@ impl<'a> Stream<'a> {
     /// from there are what a fresh lex from `at` gives (the lexer reads no byte before a token's
     /// start), so they are kept; otherwise lexing restarts at `at`.
     fn restart(&mut self, at: usize, state: LexState) {
+        self.restart_with(at, state, true);
+    }
+
+    /// [`Self::restart`], with `reuse` off to lex afresh from `at` even where the current run
+    /// has a token starting there (a byte-order mark that starts a fresh lexing is whitespace).
+    fn restart_with(&mut self, at: usize, state: LexState, reuse: bool) {
         let n = self.text.len();
-        if state == LexState::Initial && at >= self.base && (at > self.base || self.initial) {
+        if reuse
+            && state == LexState::Initial
+            && at >= self.base
+            && (at > self.base || self.initial)
+        {
             if at < self.end {
                 let rel = size(at - self.base);
                 if let Some(i) = self.run.token_at(rel)
@@ -819,6 +829,33 @@ impl<'a> Walker<'a, '_> {
         self.stream.restart(at, state);
     }
 
+    /// Continues lexing after the client command that ends at `end`. A byte-order mark that
+    /// starts the next line is whitespace-class trivia there (a script saved with a BOM per
+    /// line, or pasted after a command), never the start of a word: lexing resumes afresh at it.
+    fn restart_after_client(&mut self, end: usize) {
+        let nl = client::next_line_start(self.text, end);
+        // Only when the command reaches its line end: a command that ends mid-line
+        // (psql `\;`, `\\`, mysql `\G`) leaves the rest of the line to the SQL lexer.
+        if nl > end && client::line_end(self.text, end) == end {
+            let mut at = nl;
+            while self.text.as_bytes()[at..].starts_with(BOM) {
+                at += BOM.len();
+            }
+            if at > nl {
+                // `nl` (a restart at a byte-order mark) keeps `incremental` from resplitting
+                // a window across the line; `at` is where lexing really resumes.
+                self.out.restarts.push((size(end), LexState::Initial));
+                self.out.restarts.push((size(nl), LexState::Initial));
+                if at > nl + BOM.len() {
+                    self.out.restarts.push((size(at), LexState::Initial));
+                }
+                self.stream.restart_with(at, LexState::Initial, false);
+                return;
+            }
+        }
+        self.restart(end, LexState::Initial);
+    }
+
     // ---- client delimiter (`DELIMITER $$`) -------------------------------------------------
 
     /// Ends the statement at the client delimiter `d` when it starts inside `t`.
@@ -957,11 +994,11 @@ impl<'a> Walker<'a, '_> {
                 ..seg
             };
             self.out.client.push(seg);
-            self.restart(end, LexState::Initial);
+            self.restart_after_client(end);
             return;
         }
         self.out.client.push(seg);
-        self.restart(end, LexState::Initial);
+        self.restart_after_client(end);
     }
 
     /// `DELIMITER x` (or `\d x`) at statement start: the line `[at, end)`, the argument `arg`.

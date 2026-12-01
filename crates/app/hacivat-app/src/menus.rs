@@ -451,12 +451,24 @@ fn menu_key_bindings(model: &[MenuGroup], cx: &App) -> Vec<KeyBinding> {
 /// then on macOS binds only the menu key equivalents, under [`MENU_KEY_CONTEXT`]. Widgets and
 /// later tasks must not call `bind_keys`; keys go through Hacivat's dispatcher (the key-capture
 /// hook and the keymap data, R7).
+// ## m5-t00a fix round 1 (m): idempotent. A rebuild that would install exactly what the last
+// one did (the same menus, labels, enabled states and key equivalents, and no binding added
+// since) changes nothing: GPUI's `clear_key_bindings` and `bind_keys` redraw every window, so
+// an unchanged rebuild cost a frame of every window for nothing (and fed the two-window loop
+// recorded in ADR 0007 `## m5-t00a`). Off macOS no menu bar is built and nothing is bound, so
+// the bindings are cleared only when there are some.
 pub fn rebuild(cx: &mut App) {
-    cx.clear_key_bindings();
     if !cfg!(target_os = "macos") {
+        if cx.key_bindings().borrow().bindings().next().is_some() {
+            cx.clear_key_bindings();
+        }
         return;
     }
     let Some(reg) = cx.try_global::<ActionRegistry>() else {
+        cx.clear_key_bindings();
+        if cx.has_global::<MenusBuilt>() {
+            cx.remove_global::<MenusBuilt>();
+        }
         return;
     };
     let model = menu_model(reg);
@@ -493,6 +505,76 @@ pub fn rebuild(cx: &mut App) {
         );
     }
     let menus = build_menus(&model, cx);
+    // ## m5-t00a fix round 1 (m)
+    let built = MenusBuilt {
+        menus: menus_signature(&menus),
+        bindings: bindings
+            .iter()
+            .map(|b| format!("{:?} {}", b.keystrokes(), command_of(b.action())))
+            .collect(),
+    };
+    let unchanged = cx.try_global::<MenusBuilt>() == Some(&built)
+        && cx.key_bindings().borrow().bindings().count() == built.bindings.len();
+    if unchanged {
+        return;
+    }
+    cx.set_global(built);
+    cx.clear_key_bindings();
     cx.bind_keys(bindings);
     cx.set_menus(menus);
+}
+
+// ## m5-t00a fix round 1 (m)
+/// What the last [`rebuild`] installed on macOS: the menus (names, commands, states) and the
+/// key equivalents (keystrokes and commands).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MenusBuilt {
+    menus: Vec<String>,
+    bindings: Vec<String>,
+}
+
+impl hacivat_ui_core::gpui_surface::Global for MenusBuilt {}
+
+/// `menus` as lines: each menu's name, then each item's name, command and states.
+fn menus_signature(menus: &[Menu]) -> Vec<String> {
+    fn items(out: &mut Vec<String>, list: &[MenuItem]) {
+        for item in list {
+            match item {
+                MenuItem::Separator => out.push("-".to_string()),
+                MenuItem::Submenu(menu) => {
+                    out.push(format!("> {}", menu.name));
+                    items(out, &menu.items);
+                    out.push("<".to_string());
+                }
+                MenuItem::SystemMenu(_) => out.push("system".to_string()),
+                MenuItem::Action {
+                    name,
+                    action,
+                    checked,
+                    disabled,
+                    ..
+                } => out.push(format!(
+                    "{name} {} {checked} {disabled}",
+                    command_of(action.as_ref())
+                )),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for menu in menus {
+        out.push(format!("# {} {}", menu.name, menu.disabled));
+        items(&mut out, &menu.items);
+    }
+    out
+}
+
+/// The command a menu action or key equivalent carries (`inert:` while held under a modal).
+fn command_of(action: &dyn Action) -> String {
+    if let Some(run) = action.as_any().downcast_ref::<RunCommand>() {
+        run.id.to_string()
+    } else if let Some(inert) = action.as_any().downcast_ref::<InertCommand>() {
+        format!("inert:{}", inert.id)
+    } else {
+        action.name().to_string()
+    }
 }

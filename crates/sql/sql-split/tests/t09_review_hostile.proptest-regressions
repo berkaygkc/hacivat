@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6f7be5ff63cd7e79ba3990b54da30b516b835a05f38137621bff782d109f0095 # shrinks to text = "*/\nCOPY t FROM STDIN;\n1\n\\.\n\u{feff}SELECT 1 \\; SELECT 2;\nSELECT 1 \\; SELECT '\n$$;\nSELECT 1\\G /*\nSELECT 1 \\g\nDELIMITER ;\n\\echo hi\n*/\n\u{feff}DELIMITER //\nSELECT 1 \\; SELECT 2;\n*/\n", edits = [(Index(9496252866347520655), 0, "\u{feff}SELECT 9;\n"), (Index(3040672100062014003), 0, "SELECT 1;\n"), (Index(2209766217163123371), 2, "SELECT 1;\n")], (id, flavor) = (MySql, MySqlCli)

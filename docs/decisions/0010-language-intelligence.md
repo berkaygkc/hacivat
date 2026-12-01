@@ -382,6 +382,349 @@ compares it with the parent's.
   backtick or `[name]` quoting, which never falls back; `quote`/`quote_at` keep `"` (M4's
   DDL contract) until T33b decides.
 
+## m5-t09 — Lexer carries (client-command EOL, BOM after a client command)
+
+- **EOL half already shipped** (recorded, not re-implemented): `sql-split/src/splitter.rs` client-command arm (`delimiter_arg` to `line_end` for `DELIMITER`; `line_commands` such as `source`, and SQLite dot commands, to `line_end`), `sql-split/src/client.rs` (`line_end` :20, `delimiter_arg` :210, test :326), and `lex_with_client` for backslash commands (m3b-t05). `delimiter_argument_ends_at_eol`, `sqlite_dot_command_argument_ends_at_eol` and `mysql_procedure_begin_end_under_delimiter_is_one_statement` pass on the m5 tip as written (regression tests in `sql-split/tests/client.rs`). `StreamPolicy::Eager` is unchanged (PF-25).
+- **BOM fix (splitter side):** `bom_after_client_command_is_trivia` failed before the change: after `DELIMITER $$\n` or a psql `\cmd\n`, a BOM at the start of the next line lexed as part of a word, so the next statement's range began at the BOM. `Splitter::segment` now resumes through `restart_after_client`, which lexes afresh at a BOM-led next line (`StreamSplitter::restart_with(.., reuse = false)`), where the lexer's existing rule (BOM at the start of a lexing is whitespace) applies.
+- **Deviation:** no lexer-level change and no `sql-lexer/tests/client_args.rs`. A context-dependent BOM rule in `Cursor::bom_at` ("previous line is a client command") was tried and breaks `incremental_relex_equals_full_relex` / `incremental_relex_over_edit_runs` (an edit to the previous line changes a token outside the relexed region). The plain lexer therefore keeps BOM = whitespace only at offset 0 (and anywhere in SQLite); the carry is the splitter's, which is what feeds Run. A later task that wants it in the lexer must also make relex invalidate the following BOM line.
+- Verified: `preview_truth` (35 pass; the test lives in `hacivat-sql-editor`, not `hacivat-app`), `sql-split` D-011 goldens (`d011_goldens`, 6 pass), `params` tests including `fuzz_params_rewrite_names_under_exec_rewrite_to_a_refused_question_mark` and the CALL/EXEC fragments (27 pass).
+- **Fix round 1 (review of 99607d0c):** (C1) the BOM resume applies only when the command reaches its line end (`client::line_end(end) == end`); a command that ends mid-line (psql `\;`, `\\`, mysql `\G`) leaves the rest of its line to the SQL lexer, so text there (a `/*`, a `'`) is no longer skipped. (I1) restarts are recorded at the command's end, at the BOM line start and past the BOMs, so `split_start_at` inside `[end, nl)` matches the BOM-less text. (M1) consecutive BOMs are all trivia. (M2) `client::only_blanks_before` treats a BOM as blank, so `\u{feff}DELIMITER ;` after a command is recognised. `incremental` also refuses a window whose old pass restarted at a BOM (the change may remove the command that made it); found by the reviewer's property (`tests/t09_review_hostile.rs`, with its saved regression seed).
+- **M3 (deviation, why):** psql and the mysql client strip a BOM only on a file's first line. Hacivat treats a BOM at the start of a line after a client command as whitespace: documents are often pasted or concatenated from files that each carry a BOM, and reading it as part of a word turns the next statement's range into one starting inside the BOM (a statement Run would send with a stray U+FEFF). Elsewhere mid-file BOMs keep the lexer's rule (word, except SQLite).
+
+## m5-t05 — catalog overlays, `DdlDelta`, the built-ins layer and the seed fixture
+
+### The overlay (`sql-catalog/src/overlay.rs`)
+
+`OverlayView` = the base `CatalogView` (in the app `SnapshotView`, with M4's system layer and
+virtual FKs) ⊕ the session delta ⊕ the file's deltas, with `BuiltinLayer` as a function fallback
+only (R-M5-33). What the deltas did is one persistent `Layer` of `rpds` red-black maps
+(namespace → `NsLayer` → relation/routine entries, all keyed by `IdentKey`); `apply(delta)`
+returns a new view that shares every untouched node (`overlays_share_structure`). Answers follow
+alg/12 RES-03: an entry answers (defined → `Found`, tombstone → `Missing` whatever the base
+holds, unknown → `Unknown`); a file-created schema holds only the file's objects; an
+`UnknownScope` marker turns later misses into `Unknown` and the earlier tombstones there into
+unknown entries (hits stay hits; ops after the marker are facts again). Hits allocate nothing
+(`RelRef` names are folded on a stack buffer), proven with a counting allocator.
+
+- **Placement of unqualified ops is the overlay's** (decision). `stmt_effects` is pure (no
+  catalog), so `DdlDelta` ops carry `schema: None` for unqualified names; the overlay places
+  them by the search path in force: `CatalogView::search_path` of the base, or the one
+  `sql-resolve` sets with `OverlayView::with_search_path` after an in-file `SET search_path` /
+  `USE` / `ATTACH`. Creates: PostgreSQL's first existing schema (entries flagged
+  `relations_only` or `must_exist` skipped: the server never creates in an implicit
+  `pg_catalog`/`pg_temp`; an explicit `pg_catalog` first in the path, where the server's create
+  would fail, is not modelled); temporary objects to the session's temporary schema, or to
+  `pg_temp`, which then leads the view's search path; MySQL/MariaDB the current database; SQLite
+  `main` (`temp`). Drops, renames, alters: the first schema on the path that has the name.
+  Undecidable (no path, an `Unknown` schema list or lookup) → the name is `Unknown` in every
+  schema (fail closed), never `Missing`.
+- **Probes** (`probe_relation`, `probe_column`, new): a typed name against any view, with
+  `Err(ServerDependent)` from `match_key` answered `Unknown(ServerDependent)`, an exact stored
+  name still `Found` on MySQL/MariaDB, M4's `pinned_column_eq` letters `Found`, and a miss among
+  stored caseless non-ASCII names `Unknown(ServerDependent)` (R-M4-41). Task 21 resolves typed
+  names through these.
+- **The marker's reason is `UnknownReason::NotLoaded`** (deviation): no reason says "the file's
+  effect was not read", and adding one changes M4's `lookup.rs` and its Fluent ids. **Carry
+  (Task 35 / hover):** a dedicated reason (e.g. `Unmodelled`) if hover must say why.
+
+### `DdlDelta` (`delta.rs`): what a producer writes (Task 22)
+
+- **`ObjDef::columns` is `Option<Vec<ColumnInfo>>`** (deviation from T1a's `Vec`): `None` is
+  "not known" (`CREATE TABLE … AS` over an unknown relation, `LIKE`, a sequence), never "no
+  columns". Column names are the server's stored names; the overlay assigns ordinals.
+- A name whose `match_key` is `Err(ServerDependent)` is not an op: write
+  `UnknownScope { schema }`. A rolled-back transaction's creates are `Drop` + `UnknownScope`
+  (RES-03: `Unknown`, not `Missing`). The overlay assumes every op succeeded.
+- **Limits of the op set (carry to Task 22/34):** `ObjDef` has no signature, constraints, type
+  body or `IF NOT EXISTS`. So a file-created routine is name-only (added to the base's
+  overloads), a routine drop is a fact only when exactly one overload is known, a file-created
+  relation's foreign keys are `Unknown`, a type op makes its schema's type list `Unknown`, and
+  `CREATE TABLE IF NOT EXISTS` over an existing table replaces its columns (Task 22 should emit
+  nothing for it when the table is known to exist).
+
+### The built-ins layer (`builtin.rs`)
+
+`BuiltinLayer::for_dialect`: PostgreSQL (and Timescale/Yugabyte) has **no** layer (answers
+`Missing`, so it never changes an answer: `pg_catalog` comes from the snapshot); MySQL, MariaDB
+and SQLite have no curated rows until Task 34 (`Unknown(NotLoaded)`, so a function miss there is
+never a fact); other dialects `Unknown`. `BuiltinLayer::from_rows` is Task 34's entry (it reads
+`data/functions/*.toml` and builds the layer); the overlay fills name-only signatures from it,
+never overrides a known one, and answers names the snapshot misses. `BuiltinLayer` is no longer
+`Copy`.
+
+### The seed fixture (`fixture.rs`, `sql-testkit/corpus/catalog/seed.json`)
+
+`MemCatalog` (moved to `fixture.rs`, still re-exported from `overlay`) reads a JSON catalog
+(format in the module docs; unknown fields refused; FKs checked). `MemCatalog::new` still knows
+nothing (`Unknown(NotLoaded)`, the seam test stands). `seed.json` is FX-SEED-PG of
+`datagrip/13` §3.1.2 written by Hacivat as a PostgreSQL 16 catalog (UTF-8): the seven tables,
+`numbers`, JOIN-07's `shipments` (composite FK to `order_items`), the `order_status` enum, and
+the corpus's created names `şehir`, `"MixedCase"`, `"select"`, `in_stock`, `"Order Details"`,
+`şube_kayıtları` (their columns are ours; the corpus gives only `şehir(ad)` and
+`"MixedCase"(id)`/`"select"(id)`); `pg_catalog` is listed unloaded. A view filter
+(`view_filters`) is explorer metadata (`MemCatalog::hidden_by_view_filter`); lookups never read
+it (HV-MODEL-02 edge 6). `FixtureError::NotImplemented` (the stub's) is gone.
+
+### Named exception requested: a test-only `unsafe impl GlobalAlloc`
+
+The plan's `lookups_allocate_nothing_on_hits` asks for a counting allocator, which needs
+`unsafe impl GlobalAlloc` (no allocator-counting crate is in the lock file, and Task 5 adds no
+manifest line). `crates/sql/sql-catalog/tests/overlay.rs` holds it under
+`#[expect(unsafe_code, reason = …)]`, forwarding to `System` unchanged with `// SAFETY:`
+comments, beside the workspace's `unsafe_code = "deny"` and the GC line "unsafe only in
+`hacivat-ui-core/src/platform/**`". **For the controller:** rule it a named test-only
+exception, or replace it with M4's `note_slow_path` counter pattern. *(Ruled: R-M5-51 accepts
+it as a named test-only exception, precedent R-M5-40.)*
+
+### Fix round 1 (review of `ff0e860e`: every finding a wrong `Missing`/`Found` where the rule is `Unknown`)
+
+- **An unplaced op overrides earlier entries.** When an op on a name cannot be placed, every
+  existing entry for that key, in every namespace, becomes unknown (relations
+  `RelEntry::Unknown`; routines `Uncertain` with the file's overloads cleared), besides the
+  name joining the unplaced set; later placed ops are facts again. A rename to a name that
+  cannot be keyed makes the old name `Unknown` before the namespace marker.
+- **Routine counts.** On PostgreSQL-like dialects each `CREATE FUNCTION` adds one name-only
+  overload (never merged); `CREATE OR REPLACE` over a known overload makes the count inexact. A
+  drop is a fact (`Missing` after one known overload) only when the base side is a fact
+  (visible or hidden, no marker, not unplaced) and the count exact; otherwise `Unknown`.
+- **MySQL/MariaDB temporary tables** shadow the name in the current database; dropping one
+  brings back what it shadowed (an earlier entry, unknown included, or the base's object).
+- **`pg_temp`.** The first op placed in `pg_temp` (temporary create or qualified `pg_temp.x`)
+  of a session without a temporary schema makes it, as a file-created namespace starting
+  under any `UnknownScope { schema: None }` in force, leading the search path; later ops join
+  it. A qualified `pg_temp` means the session's own temporary schema when it has one.
+- **R-M4-41 for the layer's names.** A namespace holding a file-created relation or routine
+  name with a non-ASCII cased letter (and every namespace, once the file created such a schema
+  name) answers misses `Unknown(ServerDependent)` where the class's rule is unpinned
+  (MySQL/MariaDB caseless classes), as `MemCatalog`/`SnapshotView` do for stored names.
+- **Foreign keys** map both ends through the overlay: a renamed base relation is shown under
+  its new name at either end (orders keeps its key to `customers` renamed `clients`; the
+  earlier test's "empty" was wrong, named change); an end whose name now holds another object
+  (drop and re-create) or that is gone is left out; an end the overlay cannot know (unknown
+  entry, unplaced name, a schema renamed away or dropped under a marker) makes the list
+  `Unknown` (`virtual_fks`, which has no `Unknown`, leaves such edges out).
+- **Built-ins and qualification.** `CatalogView::functions(schema, name)` is a schema's own
+  overloads: the built-ins layer only fills the **base's** name-only signatures (never the
+  file's) and never answers a qualified miss (`hv.upper` is a stored-function lookup on
+  MySQL). An unqualified call reads `OverlayView::builtin_functions`. **Carry (Task 21):**
+  order the two per dialect: on MySQL/MariaDB a built-in name wins over a stored function for an
+  unqualified call (the stored one needs qualification: the MySQL manual, "Function Name Parsing and
+  Resolution"); on SQLite there are no stored functions; PostgreSQL
+  resolves through the search path (`pg_catalog`). **Carry (Task 34):** `functions_in` no
+  longer appends built-ins to each schema's list; completion of unqualified function names
+  reads `OverlayView::builtins()` for the curated rows. (M4's `SnapshotView` still lists
+  MySQL/MariaDB built-in names, name only, in every schema's answer; they are filled.)
+- **Minors.** A renamed schema moves its routines with their `FnSig::schema` rewritten;
+  `OverlayView::deltas` is a persistent `rpds::Vector` (no O(n²) copying over a file); a hit on
+  a base overload joined with a file-created one allocates nothing (the join is made when the
+  op is applied, against the base the view wraps); `MemCatalog::from_json` refuses a column or
+  type named twice and a nullable primary-key column (`"nullable"` defaults to `!pk`).
+- **Lists assume success.** `schemas()` and `relations()` are the base list patched as if every
+  op succeeded (the overlay's general assumption); a statement that failed on the server is the
+  producer's to leave out.
+- **Note for consumers: marker answers are not loads.** The overlay's own unknowns use
+  `UnknownReason::NotLoaded` (no dedicated reason yet). A consumer that starts a background load
+  on `NotLoaded` (HV-MODEL-02 step 5) would gain nothing from one the overlay answered; Task 36's
+  catalog bridge should enqueue loads from the base view's answers, not the overlay's.
+
+## m5-t03 — the grammar codegen, the typed AST and the own-tree visitors
+
+(Written by Task 3; SQL-PARSE-02 data, P-01, R-M5-32.)
+
+### `cargo xtask gen-syntax [--check] [--grammar <dir>] [--out <dir>]`
+
+`xtask/src/gen_syntax.rs` reads `crates/sql/sql-parser/grammar/*.ungram` as **one** grammar
+(`core.ungram` first, then the fragments by file name; `ungrammar` refuses an undefined name, so a
+fragment that names core rules only parses together with them, and a rule defined twice, in any
+file, is an error) and writes `crates/sql/sql-syntax/src/generated/{kinds,nodes,visit}.rs`, piped
+through `rustfmt`. It follows `gen-pg-visitor`: `--check` regenerates in memory and exits 1 when a
+checked-in file differs (CI block `# ## m5-t03-gen-syntax` in the `check-deps` job), and anything
+the reader does not understand is an error: an unknown token literal, a label over a list or a
+sequence, a label whose position is not fixed (below), a label that is a Rust keyword, a typed
+enum whose members overlap, two accessors with one name, `core.ungram` defining a statement
+declared ahead. Every generated file starts with `// grammar-digest: fnv1a-64:<hex>` of the
+grammar files. `sql-syntax`'s `generated_code_is_fresh` compares that line, then runs the real
+generator (`cargo run --locked --offline -p xtask -- gen-syntax --grammar … --out <tmp>`, a
+nested cargo after the outer build released its lock) into `CARGO_TARGET_TMPDIR` and diffs, and
+proves that a fragment node added without regenerating makes the files stale (the review probe).
+
+### Kinds (335 today)
+
+Order (`repr`): the 36 token kinds (Task 1a's; `TokenSet` bits unchanged), `ERROR`,
+`core.ungram`'s node rules in definition order, the 43 statements declared ahead (Task 1a's
+order, whether or not a fragment defines them yet; a fragment that defines one keeps its slot),
+other fragment nodes in file then definition order, then the **categories**. The names equal
+Task 1a's (`generated_kinds_equal_the_t1a_names` holds Task 1a's list frozen; Tasks 4a/4b name
+the same kinds).
+
+**Deviation: category kinds.** The plan's test
+`required_children(SyntaxKind::WHERE_CLAUSE).contains(&SyntaxKind::EXPR)` needs a `SyntaxKind`
+for the typed enum `Expr`, which Task 1a gave no kind (an alternation-only rule is a typed enum).
+Each of the 13 typed enums (`Stmt`, `QueryBody`, `IntoTarget`, `FromItem`, `JoinConstraint`,
+`GroupingElement`, `InsertSource`, `SetTarget`, `Expr`, `TableElement`, `ColumnConstraintKind`,
+`TableConstraintKind`, `AlterAction`) gets a category kind (`STMT`, `EXPR`, …) **after** every
+node kind. A category is never a tree kind: `SqlLanguage::kind_from_raw` reads one as `ERROR`
+(fail closed, like an unknown raw kind), `is_category()` is true only for them, `is_node()` is
+neither token nor category, and `covers(kind)` answers "this child satisfies the requirement"
+(a category: its members, nested enums flattened; any other kind: itself). Task 1a's seam test
+`node_kinds_equal_the_core_ungram_rules_plus_the_declared_ahead_statements` now filters with
+`is_node()` (still an exact set equality).
+
+### The typed AST (P-01, rust-analyzer `ungrammar` style)
+
+One struct per node kind (285, declared-ahead statements included, with no accessors until a
+fragment defines them), one enum per typed-enum rule; `AstNode` gains `can_cast`. Every accessor
+answers `Option` or an iterator: an unlabelled child type that occurs once is `foo()` (first
+direct child castable to it), one that may repeat is `foos()` (plural: `s`, `ies`; a name already
+ending in `s` stays, `array_bounds`); keywords are `select_kw()` (a `WORD` token, ASCII
+case-insensitive: never re-cased with locale rules), punctuation and generic tokens
+`l_paren_token()`, `ident_token()` (`IDENT`, `QUOTED_IDENT`, `UNICODE_QUOTED_IDENT`),
+`string_token()` (`STRING`, `DOLLAR_STRING`, `BIT_STRING`, `HEX_STRING`), …, `'::'` is
+`colon_colon_token()` (an `OP` with that text). Enum variants drop the enum's name as a suffix
+(`Stmt::Select(SelectStmt)`, `Expr::Bin(BinExpr)`, `FromItem::TableRef(TableRef)`); the generated
+enums are **not** `#[non_exhaustive]` (Task 1a's hand-written `Stmt` was), so a statement added
+to `Stmt` breaks every exhaustive `match` downstream (the CVE lesson again). Tables
+`ast::NODES`/`ast::ENUMS` list every typed node and enum with its kind and cast check.
+
+- **Labels are positional.** `lhs:Expr … rhs:Expr` reads the n-th direct child castable to the
+  label's type, n = the same-typed children before it. The generator refuses a label whose
+  position the tree cannot fix: an earlier child of an overlapping type that is optional,
+  repeated, inside an alternative or only partly of the label's type, or an optional label
+  followed by a child of its type. Positions assume the parser keeps a placeholder for a missing
+  required operand (`MISSING_EXPR`; Task 4b): a `BinExpr` with no left operand would otherwise
+  read its right operand as `lhs`.
+- **Ambiguous single accessors are not generated** (named in the struct's doc): `InExpr`'s
+  `subquery_expr` (a `SubqueryExpr` is also an `Expr`, and the left operand can be one) and
+  `SetAssignment`'s `expr` and `var_expr` (its `VarExpr 'op' Expr` arm). A wrapper node in the
+  grammar fixes either (a shared-rule change: a named exception the controller serialises).
+  Plural accessors return every child castable to the type, labelled ones included
+  (`IndexExpr::exprs()` includes `base`).
+- Hand-written: `SourceFile::statements()` (Task 1a's name for the generated `stmts()`) and
+  `SelectStmt::{core, from_clause, where_clause}` (the plain `SELECT` core's clauses; `None` for a
+  set operation or other body), which the plan's `select_accessors_tolerate_missing_clauses`
+  names.
+
+### Required children (`validate_strict`, alg/11 :108)
+
+`sql_syntax::required_children(kind)` (and `SyntaxKind::required_children`): every direct child
+that **every** reading of the rule requires, in order, repeated as often as required: a `Seq`
+concatenates, an alternation keeps the multiset common to all its branches (`CastExpr`: both
+forms need `[EXPR, TYPE_REF]`), anything under `?` or `*` is not required (`X (',' X)*` requires
+one `X`), tokens are not listed (a node starts at its keyword), a typed-enum child is its
+category. Tokens, `ERROR`, categories and declared-ahead statements without a rule require
+nothing. Task 4a's `validate_strict` matches each entry against the direct child nodes with
+`covers`.
+
+### Visitors (R-M5-32)
+
+`sql_syntax::visit` replaces Task 1a's one-method seam (`visit_node`/`visit_kind`):
+- `Visit`: `visit_node` (default: `dispatch` to the kind's method), `leave` (default: nothing),
+  `visit_error` and one `visit_<kind>(&ast::<Node>) -> Walk` per node kind, each defaulting to
+  `Walk::Children`. Run with `visit::walk(&mut v, &root)`.
+- `VisitExhaustive`: `leave`, `visit_error` and one `visit_<kind>` per node kind, **all
+  required** (`exhaustive_visitor_has_one_required_method_per_node_kind` checks the generated
+  source: no `{` in the trait). `dispatch_exhaustive` sends a node whose kind is not a node kind
+  (a token or category kind in a foreign tree) to `visit_error`. Run with `walk_exhaustive`.
+- Both walks are **iterative** (`rowan`'s preorder with `skip_subtree` for `Walk::Skip`; `leave`
+  runs after a skip too): `walk_is_iterative_on_a_deep_tree` walks 100,000 nested nodes on a
+  1 MiB thread.
+
+### Finding for Tasks 4a, 4b, 18 (rowan 0.17.0 and deep trees)
+
+Two recursions in `rowan` itself, found while writing the deep-tree test (not in the walk):
+- `GreenNodeBuilder`'s node cache dedups nodes with **three children or fewer**, and on a table
+  resize it rehashes every cached node with the recursive `node_hash` (`green/node_cache.rs`). In
+  a debug build, building a 200,000-deep chain of one-child nodes overflowed a 2 MiB test
+  thread, and a 100,000-deep one on a 1 GiB thread took over 60 s (each rehash is O(depth)). A left-associative `a+a+a…` without spaces is
+  exactly such a chain (`BIN_EXPR` with three children). The parser's builder needs a way around
+  it for deep trees (for instance `GreenNode::new` from its own event stack without the cache, or
+  a bounded tree depth) and `long_chain_is_iterative` should use the no-space form.
+- Dropping a green tree is recursive (`Arc` children), so the last reference to a very deep tree
+  must drop on a big stack; the green cache (Task 18) and any reader that keeps the last
+  reference inherit that.
+
+### Named exception: `sql_lexer::TokenKind::all()`
+
+The plan's `token_kinds_mirror_the_lexer` iterates `sql_lexer::TokenKind::all()`, which did not
+exist (`TokenKind` is `#[non_exhaustive]`, so other crates cannot list it). Task 3 adds
+`TokenKind::ALL` and `all()` to `crates/sql/sql-lexer/src/token.rs` (block `// ## m5-t03-token-kinds`),
+with a compile-time check against a private exhaustive `position` match, so a new lexer kind
+fails to build there until it is placed. No other lexer code changes.
+
+## m5-t03-fr1 — review fix round 1 (supersedes the m5-t03 points named below)
+
+**I1, I2: Strict reads per-reading metadata (R-M5-26).** The multiset intersection of
+`required_children` lost order, keywords and alternatives: `EXPLAIN ANALYZE` with no statement,
+`FOR` with no lock strength, `UPDATE SET` with no item in a `MergeAction`, `IS DISTINCT FROM`
+with no right operand and `CREATE TRIGGER … ON t FROM u` with no name all passed it. Now:
+- `gen-syntax` expands every node rule into its **readings**:
+  `SyntaxKind::required_alternatives(self) -> &'static [&'static [Req]]` (also
+  `sql_syntax::required_alternatives`), `Req = Node(kind or category) | Token(TokenReq)`,
+  `TokenReq { kinds, keywords, ops }`. A sequence concatenates, `?` and `*` require nothing, an
+  alternation's single-token branches merge into **one** token-set element (`IS [NOT] NULL |
+  TRUE | … | JSON` is one element, not six readings) and each other branch becomes readings of
+  its own; keywords are required elements. A rule past `MAX_ALTERNATIVES` (64) readings is
+  refused (factor it into nodes); every core rule fits.
+- `sql_syntax::meets_requirements(node)` accepts a node when **one** reading is an ordered
+  subsequence of its non-trivia direct children, matched greedily leftmost (exact for an
+  ordered subsequence of predicates). A node child satisfies `Req::Node(k)` when `k.covers` its
+  kind and it is **not a placeholder**: generated `SyntaxKind::is_placeholder()` is
+  `MISSING_EXPR | UNKNOWN_STMT | UNKNOWN_ALTER_ACTION` (the reviewer named the first two; the
+  third is the same kind of tolerant stand-in for an unrecognised `ALTER TABLE` action). A kind
+  with no rule (`ERROR`, a statement declared ahead without a fragment rule) has no reading and
+  **never** meets requirements.
+- `required_children` stays, as the node-only summary for display and diagnostics ("a WHERE
+  needs an expression") and for the plan's `required_children_are_listed_for_strict`; Strict
+  (Task 4a's `validate_strict`) uses `meets_requirements`.
+- Carry for Tasks 4a/4b: keywords stay `WORD` tokens in the tree (a keyword remapped to `IDENT`
+  no longer satisfies its reading), and a missing required child is either absent or a
+  placeholder, never an unrelated node in its place.
+
+**M1.** `sql_lexer::TokenKind` and `TokenKind::ALL` (now `&'static [TokenKind]`) are declared by
+one `macro_rules!` list (`token_kinds!`, block `m5-t03-token-kinds`), so a new kind cannot miss
+`ALL`; the `position` match and its const check are gone.
+
+**M2.** The generator also refuses a label under `*`, a label used twice in one rule (in any
+branch), and a rule or a label whose accessor would be a Rust keyword or shadow an `AstNode` or
+derived method (`syntax`, `cast`, `can_cast`, `clone`, `eq`, `ne`, `hash`, `fmt`).
+
+**M3 (carry for Task 4b; no grammar change).** `CreateTriggerStmt::table()` is
+`nth_child::<QualifiedName>(1)`: it is right only while the trigger's name, a certain child
+before it, is present. A tolerant tree that drops the name would read the `FROM` table (or
+nothing) as `table`. Task 4b's recovery must keep a placeholder (an `ERROR` node, or a
+`QUALIFIED_NAME` over a `MISSING` token) where a certain child before a label is missing;
+`meets_requirements` rejects such a tree in Strict either way (test
+`create_trigger_without_its_name_fails_by_order`). The same holds for every positional label
+(`BinExpr`'s `rhs`, `JoinExpr`'s `rhs`, `SetOperation`'s `rhs`). A wrapper node in `core.ungram`
+would remove the risk for triggers; it is a shared-rule change, so it is left to the controller.
+
+**M4.** `generated_code_is_fresh` compares the digest lines only (and that a new fragment changes
+the digest); it no longer runs a nested `cargo`. The full regeneration diff is xtask's
+`the_checked_in_files_are_fresh`, CI's `gen-syntax --check`, and the new
+`run_in_check_reports_a_stale_file` (a default body slipped into `VisitExhaustive`, a missing
+file).
+
+**M5.** `gen-syntax` writes a fourth file, `generated/visit_list.rs`: one
+`for_each_node_kind!` macro listing `(method, type, kind)` per node kind. **Only tests
+`include!` it** (the library never does; a uniform impl through it would give an exhaustive
+visitor default bodies by the back door, so a production `include!` of it is a review
+finding). `visit.rs`'s `exhaustive_walk_reaches_every_kind_through_its_own_method` implements
+`VisitExhaustive` through it and drives `walk_exhaustive` and `dispatch_exhaustive` over every
+kind, a skip and a token kind used as a node.
+
+**M6.** `SqlLanguage::kind_to_raw` has `debug_assert!(!kind.is_category())`.
+
+**rowan 0.17.0 and deep trees (the reviewer's confirmed analysis; carries for Tasks 4a, 4b, 18).**
+Recursive in `rowan`: the builder's `NodeCache` rehash (`node_hash`, for cached nodes with three
+children or fewer, on every table resize), and the green tree's `Drop`, derived `Hash` and
+`PartialEq`, and `Display`/`to_string`. So a deep tree overflows (or turns quadratic) wherever
+one of those runs on it, not only in the builder. Deep shapes need no spaces to reach three
+children or fewer per level: `a.a.a.…` (field access), `x::t::t…` (casts), `a COLLATE c COLLATE
+c…`, `a ISNULL ISNULL…`, and `a+a+a…`. Task 4a bounds or avoids them (its own green building
+without the cache, or a depth limit that covers these postfix and left-associative chains),
+Task 4b's `long_chain_is_iterative` uses the space-free forms, and Task 18's green cache never
+hashes, compares or drops a deep tree on a small stack (its key is the text's XXH3, not the
+tree).
 ## m5-t10 — the COMPL/JOIN/ALIAS/QUAL/INSP/FMT corpus as Hacivat goldens
 
 - **Where.** `crates/sql/sql-testkit/corpus/datagrip/{compl,join,alias,qual,insp,fmt}.toml`
