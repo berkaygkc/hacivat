@@ -56,6 +56,28 @@
 //!   its `HvNorm1` form (Task 6): `\name` and one `?` for every argument
 //!   (`\connect db u password=…` → `\connect ?`).
 //!
+//! - **The readings** (## m5-t48-redact, PF-11, R-M5-36). Production runs M3's two readings
+//!   unchanged and then the same two again with Task 48's rules, and masks the union, so the
+//!   M5 rules only ever add to what M3 masks (`hides_what_m3_hid`). The M5 readings:
+//!   - take a Unicode space (U+0085, U+00A0, U+1680, U+2000–U+200B, U+2028, U+2029, U+202F,
+//!     U+205F, U+3000, U+FEFF) as white space, so it separates a secret word from its value
+//!     (`PASSWORD\u{a0}'…'`). M3's readings keep it inside the word, as PostgreSQL and MySQL
+//!     do; a value glued to the next word by one is masked whole by them;
+//!   - read a string again as code, its quote style unescaped, when it is a dynamic SQL body
+//!     (the statement read `EXECUTE`, `EXEC` or `PREPARE`: `EXECUTE IMMEDIATE '…'`,
+//!     `PREPARE s FROM '…'`), or when it mentions `EXECUTE`, `EXEC`, `PREPARE` (a `DO` or
+//!     function body) or `IDENTIFIED`. If that reading masks anything, the whole string is
+//!     masked and its values are the record's secrets;
+//!   - take `Bearer` followed by a tab, a control byte or a Unicode space as a credential's
+//!     prefix in a string or a comment;
+//!   - take a name whose last part ends with a secret word glued to another (`dbpassword`,
+//!     `sslpassword`, `smtp_dbpassword`, `clientsecret`, `newpwd`) as a secret name when it is
+//!     assigned (`=`, `:=`, `TO`), quoted or not, and as a secret user variable (`@dbpassword`).
+//!
+//!   A psql meta-command line is normalised with every CR inside it read as a space, so a
+//!   lone CR no longer ends it early (`\connect\rpassword=…`). The error scrub masks every
+//!   whole occurrence of a secret in the text itself before it renders the masks.
+//!
 //! A masked string becomes `'***'`, a masked word `***`. The values found in value positions
 //! (and the `password=` values inside connection strings and comments, and the string
 //! arguments of the functions above) are the record's *secrets*: the writer also removes them
@@ -90,6 +112,15 @@
 //!   listed above (`hmac(d, '…', 'sha256')`, user-defined functions), or built at run time
 //!   (`EXECUTE 'ALTER ROLE r PASSWORD ' || quote_literal(v)`, the value from a column).
 //! - **Depth**: code quoted in code, and comments, are read to three levels.
+//! - **Dynamic SQL the lexer cannot see** (## m5-t48-redact; ADR 0009 `## m5-t48`): a body
+//!   split over a concatenation (`'… IDENTIFIED BY ' || 'x'`: each piece is read alone), one
+//!   kept in a variable that names no secret and run later (`SET @s = 'GRANT … PASSWORD …'` is
+//!   caught by its words; `SET @s = CONCAT(…)` then `PREPARE s FROM @s` is not), and a
+//!   string that runs dynamic SQL without the words above (`format(…)`, `query_to_xml('…')`,
+//!   `dblink_exec('…')`) unless the conninfo rules catch it.
+//! - **Unicode spaces inside a connection string** (m5-t48): `password=\u{a0}x` masks the
+//!   string (it names a password) but records no value, so a server echo of `x` stays in the
+//!   error text. Glued token and key names (`apikey`, `authtoken`) are still m3's.
 
 use std::ops::Range;
 
@@ -117,21 +148,59 @@ const MAX_DEPTH: u8 = 3;
 
 /// Masks the secrets in `text` (the module docs).
 pub(crate) fn redact(text: &str) -> Redacted {
-    redact_at(text, 0)
+    redact_at(text, 0, Readings::Full)
 }
 
-/// Both readings of `text` (module docs), their masks and secret values added to `masks` and
+// ## m5-t48-redact
+/// [`redact`] with only the given readings (the identity tests compare the M4b readings with
+/// M3's redactor).
+#[cfg(test)]
+fn redact_with(text: &str, readings: Readings) -> Redacted {
+    redact_at(text, 0, readings)
+}
+
+// ## m5-t48-redact
+/// Which readings a scan runs (module docs, "The readings").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Readings {
+    /// M3's two readings alone (backslash escapes or not), as M4b shipped them. Only the
+    /// identity tests run them alone.
+    #[cfg_attr(not(test), allow(dead_code))]
+    M4b,
+    /// Production: M3's two readings and the two M5 readings (the same two with Task 48's
+    /// rules). Their masks are a union, so the M5 readings only ever add to what M3 masks.
+    Full,
+}
+
+impl Readings {
+    /// Each reading's (backslash escapes, M5 rules).
+    fn list(self) -> &'static [(bool, bool)] {
+        match self {
+            Readings::M4b => &[(false, false), (true, false)],
+            Readings::Full => &[(false, false), (true, false), (false, true), (true, true)],
+        }
+    }
+}
+// ## m5-t48-redact
+
+/// Every reading of `text` (module docs), their masks and secret values added to `masks` and
 /// `secrets` with every range shifted by `offset`.
 fn scan_into(
     text: &str,
     depth: u8,
     offset: usize,
+    readings: Readings,
     masks: &mut Vec<Mask>,
     secrets: &mut Vec<String>,
 ) {
     let mut local = Vec::new();
-    for backslash in [false, true] {
-        Scan::new(text, backslash, depth, &mut local, secrets).run();
+    // ## m5-t48-redact: the M5 readings run after M3's two; the nested reads they share.
+    let mut seen = std::collections::HashSet::new();
+    for &reading in readings.list() {
+        Scan::new(
+            text, reading, readings, depth, &mut local, secrets, &mut seen,
+        )
+        .run();
     }
     masks.extend(local.into_iter().map(|m| Mask {
         range: m.range.start + offset..m.range.end + offset,
@@ -141,13 +210,41 @@ fn scan_into(
     }));
 }
 
-fn redact_at(text: &str, depth: u8) -> Redacted {
+fn redact_at(text: &str, depth: u8, readings: Readings) -> Redacted {
+    redact_hiding(text, depth, readings, None)
+}
+
+/// [`redact_at`]; with the M5 readings and `hide` ([`scrub`]'s secrets), every whole
+/// occurrence in `text` of one of `hide` or of the secrets found, of [`MIN_SCRUB`] bytes or
+/// more, is masked too.
+///
+/// ## m5-t48-redact
+/// Found in the text itself, not only in the redacted text: a mask that covers part of an
+/// occurrence (the M5 readings mask more than M3's) would otherwise leave the rest of it,
+/// which [`replace_whole`] no longer finds whole (`hides_what_m3_hid` found it).
+fn redact_hiding(text: &str, depth: u8, readings: Readings, hide: Option<&[String]>) -> Redacted {
     let mut masks = Vec::new();
     let mut secrets = Vec::new();
-    scan_into(text, depth, 0, &mut masks, &mut secrets);
+    scan_into(text, depth, 0, readings, &mut masks, &mut secrets);
     secrets.retain(|s: &String| !s.trim().is_empty() && s != MASK);
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     secrets.dedup();
+    // ## m5-t48-redact
+    if let Some(hide) = hide.filter(|_| readings == Readings::Full) {
+        for s in hide.iter().chain(&secrets) {
+            if s.len() < MIN_SCRUB {
+                continue;
+            }
+            for range in whole_occurrences(text, s) {
+                masks.push(Mask {
+                    range,
+                    kind: Kind::Word,
+                    role: Role::Value,
+                    depth,
+                });
+            }
+        }
+    }
     if masks.is_empty() {
         return Redacted {
             text: text.to_owned(),
@@ -176,6 +273,12 @@ fn redact_at(text: &str, depth: u8) -> Redacted {
         out.push_str(&text[at..m.range.start]);
         let piece = &text[m.range.clone()];
         match m.kind {
+            // ## m5-t48-redact: a lone CR inside the line is a space for `HvNorm1`, whose lexer
+            // would end the meta-command there and keep the rest as SQL (`\connect\rpassword=…`
+            // became `\connect PASSWORD = …`).
+            Kind::Meta if readings == Readings::Full => {
+                out.push_str(&hv_norm1(&lone_crs_as_spaces(piece), &psql()).normalized);
+            }
             Kind::Meta => out.push_str(&hv_norm1(piece, &psql()).normalized),
             Kind::Word => out.push_str(MASK),
             Kind::String => out.push_str(MASKED_STRING),
@@ -200,7 +303,13 @@ fn redact_at(text: &str, depth: u8) -> Redacted {
 /// only secrets of at least [`MIN_SCRUB`] bytes, so `ERROR 1054 … at line 1` survives a
 /// secret `1` and "integer" a secret `int`.
 pub(crate) fn scrub(text: &str, secrets: &[String]) -> (String, bool) {
-    let r = redact(text);
+    scrub_with(text, secrets, Readings::Full)
+}
+
+// ## m5-t48-redact
+/// [`scrub`] with only the given readings (the identity tests).
+fn scrub_with(text: &str, secrets: &[String], readings: Readings) -> (String, bool) {
+    let r = redact_hiding(text, 0, readings, Some(secrets));
     let mut out = r.text;
     let mut changed = r.changed;
     for s in secrets.iter().chain(&r.secrets) {
@@ -222,31 +331,46 @@ const MIN_SCRUB: usize = 4;
 // ## m3b-po-redact (fix round 1, I1)
 /// `out` with every whole occurrence of `s` replaced by [`MASK`]; `None` when there is none.
 fn replace_whole(out: &str, s: &str) -> Option<String> {
+    // ## m5-t48-redact: the occurrences are found by `whole_occurrences` (same rules).
+    let found = whole_occurrences(out, s);
+    if found.is_empty() {
+        return None;
+    }
+    let mut res = String::with_capacity(out.len());
+    let mut at = 0;
+    for r in found {
+        res.push_str(&out[at..r.start]);
+        res.push_str(MASK);
+        at = r.end;
+    }
+    res.push_str(&out[at..]);
+    Some(res)
+}
+
+// ## m3b-po-redact (fix round 1, I1); ## m5-t48-redact: split out of `replace_whole`.
+/// The whole occurrences of `s` in `out`, left to right, never overlapping: a secret that starts
+/// or ends with a word character does not continue a longer word there.
+fn whole_occurrences(out: &str, s: &str) -> Vec<Range<usize>> {
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
     let (b, sb) = (out.as_bytes(), s.as_bytes());
-    let (first, last) = (*sb.first()?, *sb.last()?);
-    let mut res = String::with_capacity(out.len());
-    let (mut at, mut from, mut any) = (0, 0, false);
+    let mut found = Vec::new();
+    let (Some(&first), Some(&last)) = (sb.first(), sb.last()) else {
+        return found;
+    };
+    let mut from = 0;
     while let Some(p) = out[from..].find(s) {
         let i = from + p;
         let j = i + s.len();
         let open = i == 0 || !word(first) || !word(b[i - 1]);
         let close = j == b.len() || !word(last) || !word(b[j]);
         if open && close {
-            res.push_str(&out[at..i]);
-            res.push_str(MASK);
-            at = j;
+            found.push(i..j);
             from = j;
-            any = true;
         } else {
             from = i + s.chars().next().map_or(1, char::len_utf8);
         }
     }
-    if !any {
-        return None;
-    }
-    res.push_str(&out[at..]);
-    Some(res)
+    found
 }
 
 fn psql() -> DialectCtx {
@@ -291,6 +415,12 @@ enum Role {
     Meta,
     /// Another string of a statement a secret word armed.
     Armed,
+    // ## m5-t48-redact
+    /// A whole string masked because the code in it, read again, has a secret: a dynamic SQL
+    /// body (`code`: after `EXECUTE`, `EXEC` or `PREPARE`, or a body that runs one), or a string
+    /// that mentions `IDENTIFIED`. [`secret_spans`] reads it again for its values; in a `code`
+    /// body a bare word in value position counts too.
+    Dynamic { code: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,6 +459,10 @@ enum Expect {
     Plugin,
     /// After `PASSWORD FOR`: the user, up to `=`.
     UserThenEq,
+    // ## m5-t48-redact
+    /// After a name that ends with a secret word glued to another (`dbpassword`,
+    /// `sslpassword`): `=`, `:=` or `TO` makes what follows a value; anything else ends it.
+    Assign,
 }
 
 /// A function whose string arguments carry secrets.
@@ -385,6 +519,32 @@ struct Scan<'a> {
     // ## m4b-t06-secrets (fix round 1, m2)
     /// The key arguments of the call named last ([`Call::key_args`]).
     pending_key_args: u8,
+    // ## m5-t48-redact
+    /// This reading applies Task 48's rules (module docs, "The readings").
+    m5: bool,
+    /// The readings a nested scan (a comment body, code quoted in code) runs.
+    readings: Readings,
+    /// M5 readings: the statement read `EXECUTE`, `EXEC` or `PREPARE`, so its strings are
+    /// dynamic SQL bodies.
+    dynamic: bool,
+    /// The nested reads a reading of this text already made, by range: the same range reads
+    /// the same way in every reading, so with [`Readings::Full`] the next reading skips it
+    /// (four readings would read each comment sixteen times, and code quoted three deep 512
+    /// times).
+    seen: &'a mut std::collections::HashSet<(usize, usize, Nested)>,
+}
+
+// ## m5-t48-redact
+/// What a nested read ([`Scan::first_read`]) reads again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Nested {
+    /// A comment body.
+    Comment,
+    /// A connection string's code, for its secret values.
+    Conninfo,
+    /// A dynamic SQL body ([`Scan::dynamic_body`]), unescaped with backslash escapes or not,
+    /// and whether it is code ([`Role::Dynamic`]).
+    Dynamic { backslash: bool, code: bool },
 }
 
 // ## m3b-po-redact (PO M3b-23)
@@ -399,12 +559,15 @@ enum Head {
 }
 
 impl<'a> Scan<'a> {
+    /// `reading`: (backslash escapes, Task 48's rules).
     fn new(
         text: &'a str,
-        backslash: bool,
+        (backslash, m5): (bool, bool),
+        readings: Readings,
         depth: u8,
         masks: &'a mut Vec<Mask>,
         secrets: &'a mut Vec<String>,
+        seen: &'a mut std::collections::HashSet<(usize, usize, Nested)>,
     ) -> Self {
         Scan {
             text,
@@ -425,7 +588,19 @@ impl<'a> Scan<'a> {
             strings: Vec::new(),
             named: false,
             pending_key_args: 0,
+            m5,
+            readings,
+            dynamic: false,
+            seen,
         }
+    }
+
+    // ## m5-t48-redact
+    /// Whether the nested read of `range` is due: always with M3's readings alone
+    /// (byte-identical to M3, duplicate secrets included), and once per range and kind with
+    /// [`Readings::Full`].
+    fn first_read(&mut self, range: (usize, usize), what: Nested) -> bool {
+        self.readings == Readings::M4b || self.seen.insert((range.0, range.1, what))
     }
 
     fn run(&mut self) {
@@ -443,6 +618,8 @@ impl<'a> Scan<'a> {
         self.head = None;
         self.into = false;
         self.strings.clear();
+        // ## m5-t48-redact
+        self.dynamic = false;
     }
 
     fn mask(&mut self, range: Range<usize>, kind: Kind, role: Role) {
@@ -494,6 +671,16 @@ impl<'a> Scan<'a> {
                     self.named = names_a_value(&kw_upper(content));
                     return;
                 }
+                // ## m5-t48-redact: `"dbPassword" = '…'`, as the bare glued name.
+                if self.m5
+                    && !value
+                    && self.bytes[range.start] == b'"'
+                    && glued_secret_name(&kw_upper(content))
+                {
+                    self.expect = Expect::Assign;
+                    self.named = true;
+                    return;
+                }
                 // ## m4b-t06-secrets (named exception, C9)
                 let value_role = self.value_role();
                 // ## m4b-t06-secrets (fix round 1, m2): a call's key argument, never its data,
@@ -506,29 +693,36 @@ impl<'a> Scan<'a> {
                     self.secret(content);
                 }
                 let in_call = self.call_string(content);
-                let conninfo = looks_like_conninfo(content);
+                let conninfo = looks_like_conninfo(content, self.m5);
                 if conninfo {
                     for v in key_values(content) {
                         self.secret(v);
                     }
                     // ## m3b-po-redact (fix round 1, I2, m1, m3)
-                    for v in string_secrets(content) {
+                    for v in string_secrets(content, self.m5) {
                         self.secret(v);
                     }
                     if let Some(pw) = uri_password(content) {
                         self.secret(pw);
                     }
                     // Code quoted in code: its own secret values, quotes unescaped.
-                    if self.depth < MAX_DEPTH {
+                    // ## m5-t48-redact: once per range ([`Scan::first_read`]).
+                    if self.depth < MAX_DEPTH
+                        && self.first_read((range.start, range.end), Nested::Conninfo)
+                    {
                         // A dollar body is code as it stands; a quoted string doubles its quote.
                         let unquoted = match self.bytes[range.start] {
                             b'\'' => content.replace("''", "'"),
                             b'"' => content.replace("\"\"", "\""),
                             _ => content.to_owned(),
                         };
-                        let inner = redact_at(&unquoted, self.depth + 1);
+                        let inner = redact_at(&unquoted, self.depth + 1, self.readings);
                         self.secrets.extend(inner.secrets);
                     }
+                }
+                // ## m5-t48-redact
+                if self.m5 {
+                    self.dynamic_body(range.clone(), content);
                 }
                 if self.armed || value || conninfo || in_call {
                     // ## m4b-t06-secrets (named exception, C9)
@@ -556,6 +750,15 @@ impl<'a> Scan<'a> {
                 // ## m4b-t06-secrets (named exception, C9)
                 self.named = names_a_value(&kw_upper(piece.trim_matches('`')));
             }
+            // ## m5-t48-redact: `` `dbpassword` = '…' ``, as the bare glued name.
+            Tok::Ident
+                if self.m5
+                    && !matches!(self.expect, Expect::Value | Expect::StrictValue)
+                    && glued_secret_name(&kw_upper(piece.trim_matches('`'))) =>
+            {
+                self.expect = Expect::Assign;
+                self.named = true;
+            }
             Tok::Ident | Tok::Number => {
                 if matches!(self.expect, Expect::Value | Expect::StrictValue) {
                     self.secret(piece);
@@ -573,6 +776,12 @@ impl<'a> Scan<'a> {
                 (Expect::Value | Expect::StrictValue, b':')
                     if self.bytes.get(range.end) == Some(&b'=') => {}
                 (Expect::UserThenEq, b'=') => self.expect = Expect::Value,
+                // ## m5-t48-redact: `dbpassword = …`, `@x := …` style `:=`.
+                (Expect::Assign, b'=') => {
+                    self.armed = true;
+                    self.expect = Expect::Value;
+                }
+                (Expect::Assign, b':') if self.bytes.get(range.end) == Some(&b'=') => {}
                 (Expect::UserThenEq | Expect::Plugin, _) => {}
                 _ => self.expect = Expect::Nothing,
             },
@@ -635,11 +844,13 @@ impl<'a> Scan<'a> {
     fn comment(&mut self, inner: (usize, usize)) {
         let text = self.text;
         let body = &text[inner.0..inner.1];
-        if self.depth < MAX_DEPTH {
+        // ## m5-t48-redact: once per range ([`Scan::first_read`]).
+        if self.depth < MAX_DEPTH && self.first_read(inner, Nested::Comment) {
             scan_into(
                 body,
                 self.depth + 1,
                 inner.0,
+                self.readings,
                 &mut *self.masks,
                 &mut *self.secrets,
             );
@@ -647,7 +858,7 @@ impl<'a> Scan<'a> {
         let mut found: Vec<&str> = key_values(body);
         found.extend(uri_password(body));
         // ## m3b-po-redact (fix round 1, I2)
-        found.extend(string_secrets(body));
+        found.extend(string_secrets(body, self.m5));
         for v in found {
             if v.is_empty() {
                 continue;
@@ -655,6 +866,49 @@ impl<'a> Scan<'a> {
             let start = inner.0 + (v.as_ptr() as usize - body.as_ptr() as usize);
             self.mask(start..start + v.len(), Kind::Word, Role::Connection);
             self.secret(v);
+        }
+    }
+
+    // ## m5-t48-redact
+    /// M5 readings: a string that is code is read again, with its quotes unescaped (a doubled
+    /// quote is one; in the backslash reading a backslash escapes the next character), by the
+    /// same rules and readings, one level deeper (to [`MAX_DEPTH`]). A string is code when the
+    /// statement read `EXECUTE`, `EXEC` or `PREPARE` (`EXECUTE IMMEDIATE '…'`, `PREPARE s FROM
+    /// '…'`, `EXEC('…')`), or when it mentions `EXECUTE`, `EXEC` or `PREPARE` (a `DO` or function
+    /// body that runs dynamic SQL) or `IDENTIFIED`. If that reading masks anything, the whole
+    /// string is masked and its secret values are the record's.
+    fn dynamic_body(&mut self, range: Range<usize>, content: &str) {
+        if self.depth >= MAX_DEPTH {
+            return;
+        }
+        let code = match (self.dynamic, mentions_code(content)) {
+            (true, _) => true,
+            (false, Some(code)) => code,
+            (false, None) => return,
+        };
+        let quote = self.bytes[range.start];
+        // Without a backslash in it, both M5 readings unescape the body alike: read it once.
+        let backslash = self.backslash && content.contains('\\');
+        if !self.first_read(
+            (range.start, range.end),
+            Nested::Dynamic { backslash, code },
+        ) {
+            return;
+        }
+        let Some(body) = unescape(content.as_bytes(), quote, backslash) else {
+            return;
+        };
+        let mut masks = Vec::new();
+        scan_into(
+            &body.text,
+            self.depth + 1,
+            0,
+            self.readings,
+            &mut masks,
+            &mut *self.secrets,
+        );
+        if !masks.is_empty() {
+            self.mask(range, Kind::String, Role::Dynamic { code });
         }
     }
 
@@ -692,6 +946,10 @@ impl<'a> Scan<'a> {
         {
             return;
         }
+        // ## m5-t48-redact: the statement's strings are dynamic SQL bodies from here on.
+        if self.m5 && matches!(upper.as_str(), "EXECUTE" | "EXEC" | "PREPARE") {
+            self.dynamic = true;
+        }
         // `crypt(…)`, `set_config(…)`: their string arguments, not the name, are the secrets.
         if let Some(kind) = call_kind(&upper)
             && matches!(self.expect, Expect::Nothing | Expect::Value)
@@ -708,7 +966,8 @@ impl<'a> Scan<'a> {
         let user_var = range.start >= 1
             && self.bytes[range.start - 1] == b'@'
             && (range.start < 2 || self.bytes[range.start - 2] != b'@');
-        if user_var && is_secret_variable(&upper) {
+        // ## m5-t48-redact: `@dbpassword` too.
+        if user_var && (is_secret_variable(&upper) || (self.m5 && glued_secret_name(&upper))) {
             // ## m4b-t06-secrets (named exception, C9): `@pw`, `@db_pass`, `@api_key` name
             // the value; `@password_hash` does not.
             self.named = names_a_value(&upper)
@@ -756,6 +1015,15 @@ impl<'a> Scan<'a> {
                 return;
             }
             Expect::UserThenEq => return,
+            // ## m5-t48-redact: PostgreSQL's `SET name TO value`; any other word ends it.
+            Expect::Assign => {
+                self.expect = Expect::Nothing;
+                if upper == "TO" {
+                    self.armed = true;
+                    self.expect = Expect::Value;
+                    return;
+                }
+            }
             Expect::Value => {
                 if upper == "FOR" {
                     self.expect = Expect::UserThenEq;
@@ -793,6 +1061,10 @@ impl<'a> Scan<'a> {
             // ## m4b-t06-secrets (named exception, C9): `PASSWORD`, `MASTER_PASSWORD`,
             // `api_key`, `PRAGMA key` name a value; `password_hash`, `passwd_changed` do not.
             self.named = names_a_value(&upper) || !is_secret_word(&upper);
+        } else if self.m5 && glued_secret_name(&upper) {
+            // ## m5-t48-redact: `dbpassword`, `sslpassword`: an assignment's value is a secret.
+            self.expect = Expect::Assign;
+            self.named = true;
         }
     }
 
@@ -819,7 +1091,12 @@ impl<'a> Scan<'a> {
                 // tab outside quotes made an empty token and the scan never ended (M3: the
                 // history writer and the secret scan spun forever). It is skipped as the white
                 // space this arm already takes it for; every other text scans as before.
-                self.at = self.skip_while(start, |c| c.is_ascii_whitespace() || c == 0x0b);
+                self.at = if self.m5 {
+                    // ## m5-t48-redact
+                    self.space_end(start)
+                } else {
+                    self.skip_while(start, |c| c.is_ascii_whitespace() || c == 0x0b)
+                };
                 Tok::Space
             }
             // `--`: in the MySQL reading only before whitespace or the end (`1--1` is
@@ -914,10 +1191,23 @@ impl<'a> Scan<'a> {
                 });
                 Tok::Number
             }
+            // ## m5-t48-redact: M5 readings: a Unicode space (NBSP, U+2000–U+200B, U+3000, …)
+            // separates words; M3's readings keep it inside the word.
+            _ if self.m5 && unicode_space_len(b, start).is_some() => {
+                self.at = self.space_end(start);
+                Tok::Space
+            }
             c if is_word_byte(c) => {
                 self.at = self.skip_while(start, |c| {
                     is_word_byte(c) || c.is_ascii_digit() || c == b'$'
                 });
+                // ## m5-t48-redact
+                if self.m5
+                    && let Some(space) =
+                        (start + 1..self.at).find(|&i| unicode_space_len(b, i).is_some())
+                {
+                    self.at = space;
+                }
                 Tok::Word
             }
             c => {
@@ -932,6 +1222,23 @@ impl<'a> Scan<'a> {
     fn skip_while(&self, mut i: usize, f: impl Fn(u8) -> bool) -> usize {
         while i < self.bytes.len() && f(self.bytes[i]) {
             i += 1;
+        }
+        i
+    }
+
+    // ## m5-t48-redact
+    /// The end of the run of white space at `i`: ASCII white space, the vertical tab and the
+    /// Unicode spaces ([`unicode_space_len`]).
+    fn space_end(&self, mut i: usize) -> usize {
+        let b = self.bytes;
+        while i < b.len() {
+            if b[i].is_ascii_whitespace() || b[i] == 0x0b {
+                i += 1;
+            } else if let Some(len) = unicode_space_len(b, i) {
+                i += len;
+            } else {
+                break;
+            }
         }
         i
     }
@@ -1246,25 +1553,30 @@ fn crypto_key_args(upper: &str) -> u8 {
 
 /// A string that looks like it carries a credential (a connection string, a URI with a
 /// password, a key=value list naming one).
-fn looks_like_conninfo(s: &str) -> bool {
+fn looks_like_conninfo(s: &str, m5: bool) -> bool {
     let lower = s.to_ascii_lowercase();
     ["password", "passwd", "pwd=", "pwd =", "secret"]
         .iter()
         .any(|k| lower.contains(k))
         || uri_password(s).is_some()
-        // ## m3b-po-redact (fix round 1, I1, I2, m1, m3)
-        || !string_secrets(s).is_empty()
+        // ## m3b-po-redact (fix round 1, I1, I2, m1, m3); ## m5-t48-redact: `m5` adds `Bearer`
+        // and a tab.
+        || !string_secrets(s, m5).is_empty()
 }
 
 // ## m3b-po-redact (fix round 1, I1, I2, m1, m3)
 /// The secret values inside a string: `name=value` pairs whose name is a secret name
 /// ([`secret_parts`]; `access_token=`, `api_key =`) or a SQLite URI key (`?key=`, `&hexkey=`,
 /// `textkey=`), JSON pairs whose name is one (`"access_token": "…"`, `"apiKey":"…"`), and the
-/// credential after `Bearer `.
-fn string_secrets(s: &str) -> Vec<&str> {
+/// credential after `Bearer ` (## m5-t48-redact: with `m5`, also after a tab, a control byte
+/// or a Unicode space).
+fn string_secrets(s: &str, m5: bool) -> Vec<&str> {
     let mut out = named_pairs(s);
     out.extend(json_pairs(s));
     out.extend(bearer_values(s));
+    if m5 {
+        out.extend(bearer_values_m5(s));
+    }
     out
 }
 
@@ -1402,6 +1714,146 @@ fn bearer_values(s: &str) -> Vec<&str> {
         out.extend(value_at(s, at, &['\'', '"', ',', ';']));
     }
     out
+}
+
+// ## m5-t48-redact
+/// The credential after `Bearer` and a run of separators with a tab, a control byte or a
+/// Unicode space in it (`Bearer\t…`; [`bearer_values`] reads the plain space).
+fn bearer_values_m5(s: &str) -> Vec<&str> {
+    let lower = s.to_ascii_lowercase();
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(p) = lower[from..].find("bearer") {
+        let mut at = from + p + "bearer".len();
+        from = at;
+        let mut other = false;
+        while at < b.len() {
+            if b[at] == b' ' {
+                at += 1;
+            } else if b[at].is_ascii_control() {
+                at += 1;
+                other = true;
+            } else if let Some(len) = unicode_space_len(b, at) {
+                at += len;
+                other = true;
+            } else {
+                break;
+            }
+        }
+        if other {
+            out.extend(value_at(s, at, &['\'', '"', ',', ';']));
+        }
+    }
+    out
+}
+
+// ## m5-t48-redact
+/// The length of the Unicode space that starts at byte `i` of `b`, if one does: U+0085,
+/// U+00A0, U+1680, U+2000–U+200B, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF (the
+/// spaces a copy from a web page or a chat carries; none is ASCII). Matched on the UTF-8
+/// bytes, so `i` need not be a character boundary: a continuation byte never matches.
+fn unicode_space_len(b: &[u8], i: usize) -> Option<usize> {
+    match *b.get(i..)? {
+        [0xc2, 0x85 | 0xa0, ..] => Some(2),
+        [0xe1, 0x9a, 0x80, ..] => Some(3),
+        [0xe2, 0x80, 0x80..=0x8b | 0xa8 | 0xa9 | 0xaf, ..] => Some(3),
+        [0xe2, 0x81, 0x9f, ..] => Some(3),
+        [0xe3, 0x80, 0x80, ..] => Some(3),
+        [0xef, 0xbb, 0xbf, ..] => Some(3),
+        _ => None,
+    }
+}
+
+// ## m5-t48-redact
+/// A name (`upper` from [`kw_upper`]) whose last `_` part ends with a secret word glued to
+/// another (`DBPASSWORD`, `SSLPASSWORD`, `SMTP_DBPASSWORD`, `CLIENTSECRET`, `NEWPWD`): it names
+/// the value ([`names_a_value`]), but no part is a secret word on its own, so M3's rules never
+/// armed on it.
+fn glued_secret_name(upper: &str) -> bool {
+    names_a_value(upper) && !is_secret_word(upper)
+}
+
+// ## m5-t48-redact
+/// Whether a string's content reads as code: `Some(true)` when it has the word `EXECUTE`,
+/// `EXEC` or `PREPARE` (a body that runs dynamic SQL), `Some(false)` when it has `IDENTIFIED`
+/// (a statement kept in a string), `None` otherwise. Words compare through [`kw_upper`].
+fn mentions_code(content: &str) -> Option<bool> {
+    let mut found = None;
+    for w in content.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii())) {
+        if !(4..=20).contains(&w.len()) {
+            continue;
+        }
+        // ASCII words compare in place; only a word with `İ`/`ı` (or another non-ASCII letter)
+        // goes through `kw_upper`.
+        let is = |k: &str| {
+            if w.is_ascii() {
+                w.eq_ignore_ascii_case(k)
+            } else {
+                kw_upper(w) == k
+            }
+        };
+        if is("EXECUTE") || is("EXEC") || is("PREPARE") {
+            return Some(true);
+        }
+        if is("IDENTIFIED") {
+            found = Some(false);
+        }
+    }
+    found
+}
+
+// ## m5-t48-redact
+/// A string's content with its quote style unescaped, and where each byte of it came from.
+struct Unescaped {
+    text: String,
+    /// `starts[i]`/`ends[i]`: where byte `i` of `text` starts and ends in the content;
+    /// `starts[text.len()]` is the content's length.
+    starts: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+// ## m5-t48-redact
+/// The content of a string opened by `quote`, unescaped: a doubled `'` or `"` is one, and with
+/// `backslash` a backslash escapes the next ASCII byte (MySQL). A dollar body is code as it
+/// stands. `None` when the result is not UTF-8 (it always is: only ASCII bytes are dropped).
+fn unescape(content: &[u8], quote: u8, backslash: bool) -> Option<Unescaped> {
+    let mut bytes = Vec::with_capacity(content.len());
+    let mut starts = Vec::with_capacity(content.len() + 1);
+    let mut ends = Vec::with_capacity(content.len());
+    let mut i = 0;
+    while i < content.len() {
+        let c = content[i];
+        let next = content.get(i + 1).copied();
+        let (byte, width) = match next {
+            Some(n) if matches!(quote, b'\'' | b'"') && c == quote && n == quote => (c, 2),
+            Some(n) if backslash && quote != b'$' && c == b'\\' && n.is_ascii() => (n, 2),
+            _ => (c, 1),
+        };
+        bytes.push(byte);
+        starts.push(i);
+        ends.push(i + width);
+        i += width;
+    }
+    starts.push(content.len());
+    Some(Unescaped {
+        text: String::from_utf8(bytes).ok()?,
+        starts,
+        ends,
+    })
+}
+
+// ## m5-t48-redact
+/// A psql meta-command line with every CR inside it (a CR that does not end the line) read as
+/// a space.
+fn lone_crs_as_spaces(piece: &str) -> std::borrow::Cow<'_, str> {
+    let body = piece.strip_suffix('\r').unwrap_or(piece);
+    if !body.contains('\r') {
+        return std::borrow::Cow::Borrowed(piece);
+    }
+    let mut out = body.replace('\r', " ");
+    out.push_str(&piece[body.len()..]);
+    std::borrow::Cow::Owned(out)
 }
 
 // ## m3b-po-redact (fix round 1, I1)
@@ -1931,7 +2383,7 @@ pub enum SecretSpanKind {
 /// start, without duplicates; every range lies on character boundaries of `text`.
 pub fn secret_spans(text: &str) -> Vec<(Range<usize>, SecretSpanKind)> {
     let mut out = Vec::new();
-    spans_into(text, 0, &|r| r, &mut out);
+    spans_into(text, 0, false, &|r| r, &mut out);
     out.sort_by_key(|(r, k)| (r.start, std::cmp::Reverse(r.end), *k as u8));
     out.dedup();
     out
@@ -1941,15 +2393,21 @@ pub fn secret_spans(text: &str) -> Vec<(Range<usize>, SecretSpanKind)> {
 // ## m4b-t06-secrets
 /// `secret_spans` of `text` read at `depth`, each range mapped into the outer text by `map`
 /// (a range of `text` to a range of the outermost text).
+///
+/// ## m5-t48-redact
+/// `code`: `text` is a dynamic SQL body ([`Role::Dynamic`]), so its own bare values count as
+/// they do at the top (`EXECUTE IMMEDIATE 'CREATE USER u IDENTIFIED BY tiger'`); its comments
+/// and the code quoted in it are still read as prose.
 fn spans_into(
     text: &str,
     depth: u8,
+    code: bool,
     map: &dyn Fn(Range<usize>) -> Range<usize>,
     out: &mut Vec<(Range<usize>, SecretSpanKind)>,
 ) {
     let mut masks = Vec::new();
     let mut secrets = Vec::new();
-    scan_into(text, depth, 0, &mut masks, &mut secrets);
+    scan_into(text, depth, 0, Readings::Full, &mut masks, &mut secrets);
     // ## m4b-t06-secrets (fix round 1, I1): what one reading masked inside a comment (`#` is
     // one in the MySQL reading only: `# password reset flow`).
     let in_comment: std::collections::HashSet<(usize, usize)> = masks
@@ -1965,7 +2423,8 @@ fn spans_into(
         // often prose or names (`-- rotate the password monthly`, `EXECUTE 'GRANT … ' ||
         // password_col`): only quoted values count there.
         // ## m4b-t06-secrets (fix round 2, n1): not when that comment is a `#` glued to a name.
-        let nested = depth > 0
+        // ## m5-t48-redact: not a dynamic SQL body's own scan (`code`).
+        let nested = (depth > 0 && !code)
             || m.depth > depth
             || (in_comment.contains(&(m.range.start, m.range.end))
                 && !glued
@@ -1978,14 +2437,23 @@ fn spans_into(
             // ## m4b-t06-secrets (fix round 1, I2): C9 inside comments too.
             Role::Connection if !pair_names_a_value(text, m.range.start) => SecretSpanKind::Armed,
             Role::Connection => SecretSpanKind::ConnectionValue,
-            Role::Conninfo | Role::Meta | Role::Armed => SecretSpanKind::Armed,
+            Role::Conninfo | Role::Meta | Role::Armed | Role::Dynamic { .. } => {
+                SecretSpanKind::Armed
+            }
         };
         out.push((map(m.range.clone()), kind));
+        // ## m5-t48-redact: a dynamic SQL body is read again for its values.
+        if let Role::Dynamic { code } = m.role {
+            if depth < MAX_DEPTH {
+                quoted_code(piece, m.range.start, depth + 1, code, true, map, out);
+            }
+            continue;
+        }
         if !matches!(m.role, Role::Conninfo | Role::Meta) {
             continue;
         }
         let mut values: Vec<&str> = key_values(piece);
-        values.extend(string_secrets(piece));
+        values.extend(string_secrets(piece, true));
         values.extend(uri_password(piece));
         for v in values {
             if v.is_empty() {
@@ -2000,7 +2468,7 @@ fn spans_into(
             out.push((map(start..start + v.len()), SecretSpanKind::ConnectionValue));
         }
         if m.role == Role::Conninfo && depth < MAX_DEPTH {
-            quoted_code(piece, m.range.start, depth + 1, map, out);
+            quoted_code(piece, m.range.start, depth + 1, false, false, map, out);
         }
     }
 }
@@ -2053,10 +2521,18 @@ impl GluedHashes {
 /// The spans of the code quoted in `piece` (a masked string token starting at `at` of the text
 /// `map` maps from): a dollar body as it stands, or a `'…'`/`"…"` string with a doubled quote
 /// (`EXECUTE 'ALTER ROLE r PASSWORD ''x'''`), read with each doubled quote as one.
+///
+/// ## m5-t48-redact
+/// With `force` (a dynamic SQL body, [`Role::Dynamic`]) a quoted string is read even without a
+/// doubled quote, and once more with backslash escapes when it has a backslash (MySQL
+/// `PREPARE s FROM '… \'x\''`). With `code`, the body's own bare values count
+/// ([`spans_into`]).
 fn quoted_code(
     piece: &str,
     at: usize,
     depth: u8,
+    code: bool,
+    force: bool,
     map: &dyn Fn(Range<usize>) -> Range<usize>,
     out: &mut Vec<(Range<usize>, SecretSpanKind)>,
 ) {
@@ -2075,7 +2551,13 @@ fn quoted_code(
             };
             let body = &piece[tag_len..body_end];
             let base = at + tag_len;
-            spans_into(body, depth, &|r| map(r.start + base..r.end + base), out);
+            spans_into(
+                body,
+                depth,
+                code,
+                &|r| map(r.start + base..r.end + base),
+                out,
+            );
         }
         Some(&q @ (b'\'' | b'"')) => {
             let end = if b.len() >= 2 && b[b.len() - 1] == q {
@@ -2084,45 +2566,34 @@ fn quoted_code(
                 b.len()
             };
             let cb = &b[1..end];
-            if !cb.windows(2).any(|w| w == [q, q]) {
+            if !force && !cb.windows(2).any(|w| w == [q, q]) {
                 return;
             }
-            // `starts[i]`/`ends[i]`: where byte `i` of the unescaped text starts and ends in
-            // `piece`; a doubled quote is two bytes of `piece` for one (ASCII, so the
-            // unescaped bytes stay UTF-8).
-            let mut bytes = Vec::with_capacity(cb.len());
-            let mut starts = Vec::with_capacity(cb.len() + 1);
-            let mut ends = Vec::with_capacity(cb.len());
-            let mut i = 0;
-            while i < cb.len() {
-                let width = if cb[i] == q && cb.get(i + 1) == Some(&q) {
-                    2
-                } else {
-                    1
+            // ## m5-t48-redact: the backslash reading of a dynamic SQL body too.
+            let backslash = force && cb.contains(&b'\\');
+            for escapes in [false, true].into_iter().take(1 + usize::from(backslash)) {
+                // `starts[i]`/`ends[i]`: where byte `i` of the unescaped text starts and ends in
+                // the content (one byte into `piece`); an escape is two bytes for one (ASCII, so
+                // the unescaped bytes stay UTF-8).
+                let Some(u) = unescape(cb, q, escapes) else {
+                    continue;
                 };
-                bytes.push(cb[i]);
-                starts.push(1 + i);
-                ends.push(1 + i + width);
-                i += width;
+                spans_into(
+                    &u.text,
+                    depth,
+                    code,
+                    &|r: Range<usize>| {
+                        let start = at + 1 + u.starts[r.start];
+                        let end = if r.end > r.start {
+                            at + 1 + u.ends[r.end - 1]
+                        } else {
+                            start
+                        };
+                        map(start..end)
+                    },
+                    out,
+                );
             }
-            starts.push(1 + cb.len());
-            let Ok(unescaped) = String::from_utf8(bytes) else {
-                return;
-            };
-            spans_into(
-                &unescaped,
-                depth,
-                &|r: Range<usize>| {
-                    let start = at + starts[r.start];
-                    let end = if r.end > r.start {
-                        at + ends[r.end - 1]
-                    } else {
-                        start
-                    };
-                    map(start..end)
-                },
-                out,
-            );
         }
         _ => {}
     }
@@ -2134,6 +2605,10 @@ fn quoted_code(
 #[cfg(test)]
 mod m3_base;
 
+// ## m5-t48-redact
+#[cfg(test)]
+mod m5_t48_tests;
+
 #[cfg(test)]
 mod m4b_t06_tests {
     use super::*;
@@ -2143,7 +2618,7 @@ mod m4b_t06_tests {
     fn covered(text: &str) -> Result<(), String> {
         let mut masks = Vec::new();
         let mut secrets = Vec::new();
-        scan_into(text, 0, 0, &mut masks, &mut secrets);
+        scan_into(text, 0, 0, Readings::Full, &mut masks, &mut secrets);
         let spans = secret_spans(text);
         for m in &masks {
             if !spans
@@ -2230,15 +2705,61 @@ mod m4b_t06_tests {
     // ## m4b-t06-secrets (fix round 1; controller ruling on deviation 1)
     /// `redact` and `scrub` give exactly what M3's redactor (`m3_base`, vendored for this
     /// test only) gives: the text, `changed`, the secrets and both scrubs.
-    fn same_as_m3(t: &str) -> Result<(), String> {
-        let (new, old) = (redact(t), super::m3_base::redact(t));
+    ///
+    /// ## m5-t48-redact (named exception)
+    /// Task 48 adds two readings, so the identity holds for M3's two readings alone
+    /// (`Readings::M4b`, the ones production still runs first); production (`Readings::Full`)
+    /// must then hide everything M3 hid ([`hides_what_m3_hid`]), on every text these tests
+    /// generate.
+    pub(super) fn same_as_m3(t: &str) -> Result<(), String> {
+        let (new, old) = (redact_with(t, Readings::M4b), super::m3_base::redact(t));
         if (&new.text, new.changed, &new.secrets) != (&old.text, old.changed, &old.secrets) {
             return Err(format!("redact {t:?}: {:?} vs {:?}", new.text, old.text));
         }
         let given = ["s3cret".to_owned(), "tiger".to_owned()];
         for secrets in [&given[..], &[]] {
-            if scrub(t, secrets) != super::m3_base::scrub(t, secrets) {
+            if scrub_with(t, secrets, Readings::M4b) != super::m3_base::scrub(t, secrets) {
                 return Err(format!("scrub {t:?}"));
+            }
+        }
+        hides_what_m3_hid(t, &old, &given)
+    }
+
+    // ## m5-t48-redact
+    /// Production redaction is never weaker than M3's on `t` (`old` is M3's redaction of it):
+    /// it masks whenever M3 masks, keeps every secret M3 found, and no secret of 4 bytes or
+    /// more (the scrub floor) that M3 removed from the text or from a scrubbed error comes
+    /// back.
+    fn hides_what_m3_hid(
+        t: &str,
+        old: &super::m3_base::Redacted,
+        given: &[String],
+    ) -> Result<(), String> {
+        let new = redact(t);
+        if old.changed && !new.changed {
+            return Err(format!("{t:?}: M3 masked, M5 does not"));
+        }
+        for s in &old.secrets {
+            if !new.secrets.contains(s) {
+                return Err(format!("{t:?}: M3's secret {s:?} is not M5's"));
+            }
+            if s.len() >= MIN_SCRUB
+                && !old.text.contains(s.as_str())
+                && new.text.contains(s.as_str())
+            {
+                return Err(format!(
+                    "{t:?}: {s:?} hidden by M3, kept by M5: {:?}",
+                    new.text
+                ));
+            }
+        }
+        let error = format!("ERROR near '{t}' at line 1");
+        let (old_err, _) = super::m3_base::scrub(&error, &old.secrets);
+        let (new_err, _) = scrub(&error, &new.secrets);
+        for s in old.secrets.iter().chain(given) {
+            if s.len() >= MIN_SCRUB && !old_err.contains(s.as_str()) && new_err.contains(s.as_str())
+            {
+                return Err(format!("{t:?}: the scrub keeps {s:?}: {new_err:?}"));
             }
         }
         Ok(())
