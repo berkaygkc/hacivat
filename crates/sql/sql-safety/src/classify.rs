@@ -697,6 +697,13 @@ pub fn classify_units<S: AsRef<str> + Sync>(units: &[S], ctx: &ClassifyCtx) -> V
 /// [`classify_units_carried`] with each batch, so every unit gets the report one
 /// [`classify_units`] call over the whole run would give, wherever the batches are cut. The
 /// default is the run's start: nothing carried.
+///
+/// Like one [`classify_units`] call, the carry assumes every earlier unit took effect as
+/// written: a literal switch the user then skips at its confirmation, or one a later
+/// `ROLLBACK` undoes, still sets the path the later units are read in. A caller may rely on
+/// these reports only for a decision it makes again before each send in the live context
+/// ("Run as script" pass 2 classifies and gates every unit in the session's context as it is
+/// then).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnitsCarry {
     search_path: Option<Arc<[Arc<str>]>>,

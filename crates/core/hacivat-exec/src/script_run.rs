@@ -800,6 +800,11 @@ struct Reader {
     digest: Option<Sha256>,
     variants: Vec<Variant>,
     peak: usize,
+    // ## m5-t00b-stream-bounds (n4, fr1)
+    /// How many readings pass 1 ran side by side: every splitter of both passes holds to its
+    /// share of the one bound for that many (`StreamSplitter::sharing`), so pass 2 splits
+    /// exactly as pass 1's own reading did.
+    readings: usize,
 }
 
 impl Reader {
@@ -810,9 +815,19 @@ impl Reader {
         flavor: ClientFlavor,
         others: &[DialectCtx],
     ) -> Reader {
-        // ## m5-t00b-stream-bounds (n4): the readings share the one bound (one reading: the
-        // single caps).
-        let readings = others.len() + 1;
+        Reader::with_readings(source, dialect, flavor, others, others.len() + 1)
+    }
+
+    // ## m5-t00b-stream-bounds (n4; fr1: pass 2 keeps pass 1's count)
+    /// [`Reader::new`] with every splitter holding to its share of the one bound for
+    /// `readings` readings (one reading: the single caps).
+    fn with_readings(
+        source: Box<dyn ScriptChunks>,
+        dialect: DialectCtx,
+        flavor: ClientFlavor,
+        others: &[DialectCtx],
+        readings: usize,
+    ) -> Reader {
         let splitter = |d: DialectCtx| {
             StreamSplitter::with_policy(d, flavor, StreamPolicy::Eager).sharing(readings)
         };
@@ -839,16 +854,19 @@ impl Reader {
                 })
                 .collect(),
             peak: 0,
+            readings,
         }
     }
 
     /// Pass 2 over `source` in this pass's dialect, checked against this pass's record.
+    /// ## m5-t00b-stream-bounds (fr1): with pass 1's caps (its readings count), so both passes
+    /// split identically by construction.
     fn second(self, source: Box<dyn ScriptChunks>) -> Reader {
         Reader {
             record: self.record,
             check: Some(0),
             peak: self.peak,
-            ..Reader::new(source, self.dialect, self.flavor, &[])
+            ..Reader::with_readings(source, self.dialect, self.flavor, &[], self.readings)
         }
     }
 
@@ -1643,7 +1661,10 @@ impl<'a> Run<'a> {
                         line,
                     };
                     // ## m4b-t18-run-as-script (named exception, n1)
-                    let reason = if items {
+                    // ## m5-t00b-stream-bounds (fr1): pass 1's share, in pass 1's words.
+                    let reason = if reader.readings > 1 {
+                        RefuseReason::ModesUnknownHeld
+                    } else if items {
                         RefuseReason::NoBoundaryItems
                     } else {
                         RefuseReason::NoBoundary
@@ -2135,6 +2156,11 @@ struct PassGate {
     /// across one call: the search path a literal switch set, and the stale mark after any
     /// other change (the later units are `Unknown`). One carry for the file, so pass 1's
     /// reports, and so its refusals, do not depend on where the 64 KiB chunks are cut.
+    ///
+    /// (fr1) The carry assumes every earlier unit took effect: a literal switch the user skips
+    /// at its confirmation, or one a later `ROLLBACK` undoes, still sets the path pass 1 reads
+    /// the later units in. That is safe: pass 1 only refuses, and pass 2 classifies and gates
+    /// every unit again in the session's live context before it is sent.
     carry: sql_safety::UnitsCarry,
 }
 

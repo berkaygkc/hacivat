@@ -1268,4 +1268,4 @@ exec-error-tx-already-ended = Rollback edilmedi: o transaction zaten sona ermiş
 
 ## m5-t00b-stream-bounds
 # Review: PO
-exec-script-modes-unknown-held = Dosyadaki hiçbir şey çalıştırılmadı: Hacivat bağlantının tırnak ve kaçış ayarlarını okuyamadı ve dosyada, bu sunucunun olası her ayarında denetlenemeyecek kadar uzun, ifade sınırı olmayan metin var. Dosyayı bölün ya da açıp Çalıştır'ı kullanın.
+exec-script-modes-unknown-held = Dosyadaki hiçbir şey çalıştırılmadı: Hacivat bağlantının tırnak ve kaçış ayarlarını okuyamadı ve dosyada, bu sunucunun olası her ayarında denetlenemeyecek kadar uzun, ifade sınırı olmayan metin var (MariaDB'de 8 MiB, MySQL'de 16 MiB, PostgreSQL'de 32 MiB). Dosyayı bölün ya da açıp Çalıştır'ı kullanın.

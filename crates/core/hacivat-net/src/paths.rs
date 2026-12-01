@@ -55,7 +55,10 @@ pub fn local_path(path: &Path) -> Option<PathBuf> {
 /// check), as the scripts' Windows name match does (M4b T7).
 ///
 /// For a live check that only says something early (the connection dialog's approved-roots
-/// sentence); a decision that guards a file stays on canonical paths (Validate).
+/// sentence); a decision that guards a file stays on canonical paths (Validate). The folding
+/// is a guess about the file system: a Windows folder can be made case-sensitive (a
+/// per-directory NTFS flag), and there `C:\Data\X` and `C:\data\x` are different folders that
+/// this check takes for one. Advisory only: Validate's canonical verdict decides.
 pub fn is_within(path: &Path, root: &Path) -> bool {
     within(path, root, cfg!(windows))
 }

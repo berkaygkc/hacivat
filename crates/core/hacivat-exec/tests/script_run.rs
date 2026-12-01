@@ -1283,5 +1283,69 @@ async fn unknown_modes_on_pg_share_the_item_cap() {
     );
     nothing_of(&r, &["SELECT 1"]);
 }
+
+/// `SELECT '` and then `len` bytes of one string literal, closed (`';`): one statement, made in
+/// 64 KiB chunks (no copy held by the test).
+struct OneLongString {
+    head: bool,
+    left: usize,
+    tail: bool,
+}
+
+impl hacivat_exec::ScriptChunks for OneLongString {
+    fn next_chunk(&mut self) -> Option<Result<String, ChunkError>> {
+        if !self.head {
+            self.head = true;
+            return Some(Ok("SELECT '".into()));
+        }
+        if self.left > 0 {
+            let n = self.left.min(SCRIPT_CHUNK_BYTES);
+            self.left -= n;
+            return Some(Ok("x".repeat(n)));
+        }
+        if !self.tail {
+            self.tail = true;
+            return Some(Ok("';\n".into()));
+        }
+        None
+    }
+
+    fn reopen_verified(
+        self: Box<Self>,
+    ) -> futures::future::BoxFuture<'static, Result<Box<dyn hacivat_exec::ScriptChunks>, ChunkError>>
+    {
+        Box::pin(async { Err(ChunkError::Changed) })
+    }
+}
+
+/// (fr1) The shared byte cap on the `Exact` path: with PostgreSQL's modes unknown, one
+/// statement of 40 MiB (under the single 64 MiB, over each of the two readings' 32 MiB share)
+/// is refused with the unknown modes' words, at its line. With the modes known (one reading)
+/// pass 1 holds it whole and comes out clean (the fake source then refuses to reopen).
+#[tokio::test]
+async fn unknown_modes_on_pg_share_the_byte_cap() {
+    let file = || {
+        Box::new(OneLongString {
+            head: false,
+            left: 40 << 20,
+            tail: false,
+        })
+    };
+    let r = rig(fake_pg(), false).await;
+    let (out, _) = r.run(r.request(file(), None, Answers::new(&[]))).await;
+    assert_eq!(
+        refused(&out),
+        (ScriptRefuseReason::ModesUnknownHeld, at(1, 1))
+    );
+    nothing_of(&r, &["SELECT '"]);
+
+    let r = rig(common::t12::pg_context(&["on"]), false).await;
+    let (out, _) = r.run(r.request(file(), None, Answers::new(&[]))).await;
+    assert_eq!(
+        refused(&out),
+        (ScriptRefuseReason::Read(ChunkError::Changed), None),
+        "pass 1 is clean with one reading"
+    );
+}
 // ## end m5-t00b-stream-bounds
 // ## end m5-t00b-pass-one-context
