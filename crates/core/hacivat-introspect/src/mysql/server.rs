@@ -135,6 +135,8 @@ impl ServerCtx {
             ansi_quotes: Some(self.ansi_quotes()),
             no_backslash_escapes: Some(self.no_backslash_escapes()),
             standard_conforming_strings: None,
+            // ## m5-t06 (named exception): not a PostgreSQL server.
+            pg_server_encoding: None,
         }
     }
 

@@ -146,6 +146,8 @@ fn target(d: DialectId) -> DdlTarget {
         ansi_quotes: Some(false),
         no_backslash_escapes: Some(false),
         standard_conforming_strings: Some(true),
+        // ## m5-t06 (named exception): the encoding is not known here.
+        pg_server_encoding: None,
     };
     t
 }

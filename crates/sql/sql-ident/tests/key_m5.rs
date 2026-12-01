@@ -8,9 +8,14 @@
 //! `lower()`/`ILIKE` on identifiers in introspection SQL) is M4's
 //! `crates/core/hacivat-introspect/tests/pg_rows.rs` check over every rendered PG query.
 //!
-//! The suite runs under the default locale and under `LC_ALL=tr_TR.UTF-8` (CI `turkey-test`);
-//! `same_results_under_tr_tr_and_c_locale` also re-runs a dump of every answer in child
-//! processes under both locales and compares it with this process's.
+//! The suite runs under the default environment and under `LC_ALL=tr_TR.UTF-8` (CI
+//! `turkey-test`). A Rust program never calls `setlocale`, so its C locale stays `"C"` whatever
+//! the environment says, and the functions under test call no locale-aware API (clippy bans
+//! Rust's Unicode case mapping). What `same_results_under_tr_tr_and_c_locale` proves is the
+//! remaining risk: that no answer depends on the locale **environment** (`LANG`, `LC_ALL`,
+//! `LC_CTYPE`). It re-runs a dump of every answer in child processes under `tr_TR.UTF-8` and
+//! `C` and compares it with this process's. (Calling `setlocale` itself would need `unsafe`
+//! FFI, which the workspace denies outside `hacivat-ui-core`'s platform code.)
 
 use std::process::Command;
 use std::sync::Arc;
@@ -21,15 +26,26 @@ use sql_ident::key::{
     DialectId, IdentCtx, IdentKey, NameClass, ServerDependent, has_non_ascii_cased, match_key,
     pinned_column_eq,
 };
-use sql_ident::quote::{Position, QuoteCtx, needs_quoting, needs_quoting_at, quote, quote_at};
+use sql_ident::quote::{
+    PgEncodingClass, Position, QuoteCtx, needs_quoting, needs_quoting_at, quote, quote_at,
+};
 
-const POSITIONS: [Position; 5] = [
+const POSITIONS: [Position; 6] = [
     Position::Relation,
     Position::Column,
     Position::Alias,
     Position::ColumnLabel,
+    Position::BareLabel,
     Position::Function,
 ];
+
+/// The quoting context of a PostgreSQL server with `server_encoding = 'UTF8'`.
+fn utf8_quote_ctx() -> QuoteCtx {
+    QuoteCtx {
+        pg_server_encoding: PgEncodingClass::of("UTF8"),
+        ..QuoteCtx::default()
+    }
+}
 
 /// The positions where a PostgreSQL reserved word is not a bare identifier (every one but a
 /// column label after `AS`).
@@ -94,7 +110,8 @@ fn rows_1_to_6_pg() {
         ),
         Err(ServerDependent)
     );
-    // Row 5: needs_quoting, at every position where a name (not a label) goes.
+    // Row 5: needs_quoting on a UTF-8 server (as rows 1–3), at every position where a name
+    // (not a label) goes.
     for pos in NAME_POSITIONS {
         for (name, expected) in [
             ("items", false),
@@ -105,7 +122,7 @@ fn rows_1_to_6_pg() {
             ("2fa", true),
         ] {
             assert_eq!(
-                needs_quoting_at(DialectId::Postgres, name, pos, &QuoteCtx::default()),
+                needs_quoting_at(DialectId::Postgres, name, pos, &utf8_quote_ctx()),
                 expected,
                 "{pos:?} {name}"
             );
@@ -394,6 +411,9 @@ fn dump() -> String {
         "int",
         "left",
         "operator",
+        "cube",
+        "day",
+        "set",
         "2fa",
         "a\u{202e}b",
         "a\u{3164}",
@@ -406,7 +426,7 @@ fn dump() -> String {
         DialectId::PgWire(PgWireFlavor::Cockroach),
     ];
     let classes = [NameClass::Table, NameClass::Column, NameClass::Routine];
-    let qc = QuoteCtx::default();
+    let qcs = [QuoteCtx::default(), utf8_quote_ctx()];
     let mut out = String::new();
     for d in dialects {
         let ctxs = if d == DialectId::Postgres {
@@ -421,14 +441,17 @@ fn dump() -> String {
             ]
         };
         for name in names {
-            let _ = write!(out, "{d:?}\t{name}\tq={}", needs_quoting(d, name, &qc));
-            for pos in POSITIONS {
-                let _ = write!(
-                    out,
-                    "\t{pos:?}={}/{:?}",
-                    needs_quoting_at(d, name, pos, &qc),
-                    quote_at(d, name, pos, &qc)
-                );
+            let _ = write!(out, "{d:?}\t{name}");
+            for qc in &qcs {
+                let _ = write!(out, "\tq={}", needs_quoting(d, name, qc));
+                for pos in POSITIONS {
+                    let _ = write!(
+                        out,
+                        "\t{pos:?}={}/{:?}",
+                        needs_quoting_at(d, name, pos, qc),
+                        quote_at(d, name, pos, qc)
+                    );
+                }
             }
             for ctx in &ctxs {
                 for class in classes {

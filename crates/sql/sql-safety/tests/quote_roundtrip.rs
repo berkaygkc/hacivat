@@ -79,6 +79,8 @@ fn ctxs() -> Vec<QuoteCtx> {
                     ansi_quotes: a,
                     no_backslash_escapes: n,
                     standard_conforming_strings: s,
+                    // ## m5-t06 (named exception): only identifiers read it.
+                    pg_server_encoding: None,
                 });
             }
         }

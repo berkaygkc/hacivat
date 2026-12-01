@@ -33,27 +33,34 @@
 //!
 //! Completion inserts a name at a known [`Position`], and PostgreSQL's grammar takes more
 //! words bare at some positions than [`needs_quoting`]'s one rule allows. [`needs_quoting_at`]
-//! and [`quote_at`] only drop quotes that [`needs_quoting`] adds and add one in a single case
-//! (PostgreSQL's unreserved `operator` as a function name):
+//! and [`quote_at`] drop quotes that [`needs_quoting`] adds where the grammar allows it, and
+//! add some it leaves out where a position needs them (a bare label quotes every keyword;
+//! `operator`, `cube` and `rollup` are quoted as function names):
 //! - **PostgreSQL**, and the forks running its own parser (Timescale, Yugabyte YSQL; the same
 //!   set as [`crate::key`]'s rule): `gram.y`'s keyword classes per position. A relation, a
-//!   column and an alias are a `ColId` (unreserved and column-name keywords bare), an
-//!   unqualified function call a `type_function_name` (unreserved and type/function-name
-//!   keywords bare, except `operator`, which starts `OPERATOR(schema.op)`), a column label
-//!   after `AS` a `ColLabel` (every keyword bare). Checked against libpg_query (PG 18) for
-//!   every keyword of the table at every position (ADR 0010 `m5-t06`). A name whose
-//!   non-ASCII characters are all letters that are neither upper nor title case stays bare
-//!   (`müşteri`, `ılık`, `日本`): the scanner takes every high-bit byte as an identifier
-//!   character, a UTF-8 server lowers only `A`–`Z`, and a single-byte server lowers only the
-//!   letters its locale calls upper case. A non-ASCII upper or title case letter is quoted
-//!   (its fold depends on the server encoding, which [`QuoteCtx`] does not carry).
+//!   column and an alias are a `ColId` (unreserved and column-name keywords bare, except `set`
+//!   as an alias: `UPDATE t set SET …` reads it as the `SET` clause); an unqualified function
+//!   call a `type_function_name` (unreserved and type/function-name keywords bare, except
+//!   `operator`, which starts `OPERATOR(schema.op)`, and `cube`/`rollup`, which are grouping
+//!   sets in `GROUP BY`); a column label after `AS` a `ColLabel` (every keyword bare); a label
+//!   without `AS` ([`Position::BareLabel`]) quotes every keyword (`SELECT interval '1' day`
+//!   reads `day` as the interval's field). The test
+//!   `sql-safety/tests/quote_position_pg.rs` checks every keyword of the table at every
+//!   position against libpg_query (PG 18).
+//! - **PostgreSQL non-ASCII letters**: a name whose non-ASCII characters are all letters that
+//!   are neither upper nor title case (`müşteri`, `ılık`, `日本`) stays bare only when the
+//!   server encoding is known to be multibyte ([`QuoteCtx::pg_server_encoding`],
+//!   [`PgEncodingClass::Multibyte`]: UTF-8, `EUC_*`, `MULE_INTERNAL`), where the server lowers
+//!   only `A`–`Z`. On a single-byte encoding (`SQL_ASCII`, `LATIN*`, `WIN*`, …) it lowers the
+//!   bytes its locale calls upper case, and an unknown encoding may be one, so the name is
+//!   quoted (R-M5-52). A non-ASCII upper or title case letter is always quoted.
 //! - **Every other dialect** (CockroachDB, Redshift and the other forks, MySQL, MariaDB,
 //!   SQLite, …): [`needs_quoting`] at every position. MySQL's reserved words are not bare at
 //!   any of these positions (`AS select` is a syntax error too); MariaDB's and SQLite's tables
 //!   carry no reserved flag, so every keyword stays quoted.
-//! - **Everywhere**: a name holding a bidi control or an invisible character
-//!   ([`has_bidi_or_invisible`]) is always quoted, so its characters stay where a reader (and
-//!   the UI's warning) can see them.
+//! - **Everywhere**: a name holding a bidi control, an invisible character or a non-ASCII
+//!   space ([`has_bidi_or_invisible`]) is always quoted, so its characters stay where a reader
+//!   (and the UI's warning) can see them.
 
 use sql_dialect::keywords::keyword_lookup_at;
 use sql_dialect::{DialectId, KwCategory, ServerVersion};
@@ -73,6 +80,81 @@ pub struct QuoteCtx {
     pub no_backslash_escapes: Option<bool>,
     /// PostgreSQL `standard_conforming_strings`.
     pub standard_conforming_strings: Option<bool>,
+    /// The class of PostgreSQL's `server_encoding` ([`PgEncodingClass::of`]); `None` when not
+    /// known, which quotes every non-ASCII name (R-M5-52).
+    pub pg_server_encoding: Option<PgEncodingClass>,
+}
+
+/// Whether a PostgreSQL server encoding stores a character in one byte or several: the
+/// server folds unquoted high-bit letters (by its locale) only in a single-byte encoding
+/// (`downcase_identifier`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PgEncodingClass {
+    /// `UTF8`, `EUC_CN`, `EUC_JP`, `EUC_JIS_2004`, `EUC_KR`, `EUC_TW`, `MULE_INTERNAL`: only
+    /// `A`–`Z` fold.
+    Multibyte,
+    /// `SQL_ASCII`, `LATIN1`–`LATIN10`, `WIN866`, `WIN874`, `WIN1250`–`WIN1258`, `KOI8R`,
+    /// `KOI8U`, `ISO_8859_5`–`ISO_8859_8`: high-bit letters the locale calls upper case fold.
+    SingleByte,
+}
+
+impl PgEncodingClass {
+    /// The class of a `server_encoding` name as PostgreSQL reports it (ASCII case ignored;
+    /// `UTF-8` accepted for `UTF8`). `None` for a name that is not a server encoding.
+    pub fn of(server_encoding: &str) -> Option<PgEncodingClass> {
+        const MULTI: [&str; 8] = [
+            "UTF8",
+            "UTF-8",
+            "EUC_CN",
+            "EUC_JP",
+            "EUC_JIS_2004",
+            "EUC_KR",
+            "EUC_TW",
+            "MULE_INTERNAL",
+        ];
+        const SINGLE: [&str; 28] = [
+            "SQL_ASCII",
+            "LATIN1",
+            "LATIN2",
+            "LATIN3",
+            "LATIN4",
+            "LATIN5",
+            "LATIN6",
+            "LATIN7",
+            "LATIN8",
+            "LATIN9",
+            "LATIN10",
+            "WIN866",
+            "WIN874",
+            "WIN1250",
+            "WIN1251",
+            "WIN1252",
+            "WIN1253",
+            "WIN1254",
+            "WIN1255",
+            "WIN1256",
+            "WIN1257",
+            "WIN1258",
+            "KOI8R",
+            "KOI8U",
+            "ISO_8859_5",
+            "ISO_8859_6",
+            "ISO_8859_7",
+            "ISO_8859_8",
+        ];
+        let is = |names: &[&str]| {
+            names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(server_encoding))
+        };
+        if is(&MULTI) {
+            Some(PgEncodingClass::Multibyte)
+        } else if is(&SINGLE) {
+            Some(PgEncodingClass::SingleByte)
+        } else {
+            None
+        }
+    }
 }
 
 /// Why a name or literal cannot be rendered.
@@ -193,46 +275,77 @@ pub enum Position {
     /// A table, view or other relation name (`FROM`, `INSERT INTO`, `UPDATE`, `CREATE TABLE`).
     Relation,
     /// A column name (select list, `WHERE`, `ORDER BY`, an `INSERT` or `USING` column list,
-    /// `SET`, a column definition).
+    /// `SET`, a column definition). Not an output name: see [`Position::ColumnLabel`] and
+    /// [`Position::BareLabel`].
     Column,
     /// A table alias or a CTE name.
     Alias,
-    /// A select-list output name **after `AS`** (PostgreSQL's `ColLabel`). Without `AS`, the
-    /// stricter `BareColLabel` applies: pass [`Position::Column`] there.
+    /// A select-list output name **after `AS`** (PostgreSQL's `ColLabel`: every keyword is
+    /// bare). Completion should insert `AS <label>` and use this position.
     ColumnLabel,
+    /// A select-list output name right after its expression, **without `AS`**: every keyword
+    /// of the dialect is quoted (`SELECT interval '1' day` reads `day` as the interval's
+    /// field; `over`, `filter` and `char` continue the expression).
+    BareLabel,
     /// An unqualified function name in a call.
     Function,
 }
 
+/// Words PostgreSQL's grammar reads as something else right where a bare name of `pos` goes,
+/// although their keyword class allows them there (found by the libpg_query test
+/// `sql-safety/tests/quote_position_pg.rs`).
+fn pg_position_exception(text: &str, pos: Position) -> bool {
+    match pos {
+        // `OPERATOR(schema.op)`; `GROUP BY cube(a)` and `rollup(a)` are grouping sets.
+        Position::Function => matches!(text, "operator" | "cube" | "rollup"),
+        // `UPDATE t set SET a = 1`: the alias is read as the `SET` clause.
+        Position::Alias => text == "set",
+        _ => false,
+    }
+}
+
 /// Whether `text` must be quoted to name itself exactly when inserted at `pos` on `d` (module
-/// docs). Never `true` where [`needs_quoting`] is `false`, so a name M4's DDL writes bare is
-/// bare at every position too, with one exception: PostgreSQL's unreserved `operator` as a
-/// function name.
+/// docs). It may be `false` where [`needs_quoting`] is `true` (a keyword the grammar takes
+/// bare at `pos`, a lower-case non-ASCII name on a multibyte PostgreSQL server) and `true`
+/// where [`needs_quoting`] is `false` (any keyword as a [`Position::BareLabel`], the position
+/// exceptions of the module docs).
 pub fn needs_quoting_at(d: DialectId, text: &str, pos: Position, ctx: &QuoteCtx) -> bool {
     if has_bidi_or_invisible(text) {
+        return true;
+    }
+    if pos == Position::BareLabel && keyword_somewhere(d, text) {
         return true;
     }
     if !has_pg_rule(d) {
         return needs_quoting(d, text, ctx);
     }
+    let multibyte = ctx.pg_server_encoding == Some(PgEncodingClass::Multibyte);
+    let non_ascii_ok = |c: char| multibyte && pg_bare_non_ascii(c);
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
         return true;
     };
-    let start_ok = first.is_ascii_lowercase() || first == '_' || pg_bare_non_ascii(first);
-    let rest_ok = chars
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || pg_bare_non_ascii(c));
+    let start_ok = first.is_ascii_lowercase() || first == '_' || non_ascii_ok(first);
+    let rest_ok =
+        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || non_ascii_ok(c));
     if !start_ok || !rest_ok {
         return true;
     }
     [None, OLDEST]
         .into_iter()
         .any(|v| keyword_lookup_at(d, v, text).is_some_and(|kw| !pg_bare_keyword(kw.category, pos)))
-        || (pos == Position::Function && text == "operator")
+        || pg_position_exception(text, pos)
+}
+
+/// Whether `word` is a keyword of `d` on some server line the tables know.
+fn keyword_somewhere(d: DialectId, word: &str) -> bool {
+    [None, OLDEST]
+        .into_iter()
+        .any(|v| keyword_lookup_at(d, v, word).is_some())
 }
 
 /// Whether a PostgreSQL keyword of `category` is a bare identifier at `pos` (`gram.y`:
-/// `ColId`, `type_function_name`, `ColLabel`).
+/// `ColId`, `type_function_name`, `ColLabel`; a bare label takes no keyword here).
 fn pg_bare_keyword(category: KwCategory, pos: Position) -> bool {
     match pos {
         Position::Relation | Position::Column | Position::Alias => {
@@ -240,12 +353,14 @@ fn pg_bare_keyword(category: KwCategory, pos: Position) -> bool {
         }
         Position::Function => matches!(category, KwCategory::Unreserved | KwCategory::TypeFuncName),
         Position::ColumnLabel => true,
+        Position::BareLabel => false,
     }
 }
 
-/// A non-ASCII character PostgreSQL keeps as written in an unquoted name whatever the server
-/// encoding: a letter (Unicode `Alphabetic`) that is neither upper nor title case. Property
-/// tests only; nothing is case-mapped. Bidi and invisible characters never get here.
+/// A non-ASCII character PostgreSQL keeps as written in an unquoted name on a multibyte server
+/// encoding (the caller checks the encoding): a letter (Unicode `Alphabetic`) that is neither
+/// upper nor title case. Property tests only; nothing is case-mapped. Bidi and invisible
+/// characters never get here.
 fn pg_bare_non_ascii(c: char) -> bool {
     !c.is_ascii() && c.is_alphabetic() && !c.is_uppercase() && !is_titlecase(c)
 }
@@ -272,19 +387,25 @@ pub fn quote_at(
     }
 }
 
-/// Unicode `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt 16.0): characters that
-/// render as nothing. It holds every `Bidi_Control` character (U+061C, U+200E–U+200F,
-/// U+202A–U+202E, U+2066–U+2069) and the Hangul fillers, which are letters.
-const INVISIBLE: [(u32, u32); 17] = [
+/// Characters a reader cannot see, or cannot tell from an ASCII space:
+/// - Unicode `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt 16.0), which holds
+///   every `Bidi_Control` character (U+061C, U+200E–U+200F, U+202A–U+202E, U+2066–U+2069)
+///   and the Hangul fillers (letters);
+/// - the non-ASCII spaces that look like U+0020 (`Zs` U+00A0, U+2000–U+200A, U+202F, U+205F,
+///   U+3000) and the line and paragraph separators U+2028/U+2029.
+const INVISIBLE: [(u32, u32); 20] = [
+    (0x00A0, 0x00A0),
     (0x00AD, 0x00AD),
     (0x034F, 0x034F),
     (0x061C, 0x061C),
     (0x115F, 0x1160),
     (0x17B4, 0x17B5),
     (0x180B, 0x180F),
-    (0x200B, 0x200F),
-    (0x202A, 0x202E),
+    (0x2000, 0x200F),
+    (0x2028, 0x202F),
+    (0x205F, 0x205F),
     (0x2060, 0x206F),
+    (0x3000, 0x3000),
     (0x3164, 0x3164),
     (0xFE00, 0xFE0F),
     (0xFEFF, 0xFEFF),
@@ -295,8 +416,8 @@ const INVISIBLE: [(u32, u32); 17] = [
     (0xE0000, 0xE0FFF),
 ];
 
-/// Whether `text` holds a bidi control or an invisible character (Trojan Source class, alg/12
-/// SQL-RES-02 step 3): such a name is always quoted, and the UI flags it.
+/// Whether `text` holds a bidi control, an invisible character or a non-ASCII space (Trojan
+/// Source class, alg/12 SQL-RES-02 step 3): such a name is always quoted, and the UI flags it.
 pub fn has_bidi_or_invisible(text: &str) -> bool {
     !text.is_ascii()
         && text.chars().any(|c| {

@@ -329,3 +329,55 @@ only (`#[ignore = "v1.x dialect"]`, asserting today's fail-closed answers). Row 
 `hacivat-introspect/tests/pg_rows.rs` check. `same_results_under_tr_tr_and_c_locale` re-runs a
 dump of every key and quoting answer in child processes under `tr_TR.UTF-8` and `C` and
 compares it with the parent's.
+
+## m5-t06-fr1 — review fix round 1 (supersedes the m5-t06 points named below)
+
+- **Labels without `AS` (I1).** New `Position::BareLabel`: a select-list output name right
+  after its expression quotes **every** keyword of the dialect (PG: `SELECT interval '1' day`
+  reads `day` as the interval's field; `over`, `filter`, `char` continue the expression).
+  `ColumnLabel` means after `AS` only. **Guidance (supersedes "callers pass `Column`"):**
+  completion inserts `AS <label>` and uses `ColumnLabel`; `BareLabel` is for a label typed
+  without `AS`. `Column` is never an output name.
+- **Grammar exceptions (I2, M2).** As a function name, `operator`, `cube` and `rollup` are
+  quoted: `GROUP BY cube(a)` / `rollup(a)` are grouping sets, not calls (a user function of
+  that name is called as `"cube"(a)`). As an alias, `set` is quoted (`UPDATE t set SET a = 1`
+  reads it as the `SET` clause). So `needs_quoting_at` may now add quotes M4's `needs_quoting`
+  leaves out in exactly these cases plus any keyword as a `BareLabel`
+  (`position_adds_quotes_only_where_documented`).
+- **R-M5-52 revised (controller; supersedes "Deviation: PostgreSQL non-ASCII letters may stay
+  bare").** A non-ASCII letter that is neither upper nor title case stays bare on the PG-rule
+  dialects only when the server encoding is known to be multibyte: `QuoteCtx` gains
+  `pg_server_encoding: Option<PgEncodingClass>` (`Multibyte`: `UTF8`, `EUC_CN`, `EUC_JP`,
+  `EUC_JIS_2004`, `EUC_KR`, `EUC_TW`, `MULE_INTERNAL`; `SingleByte`: `SQL_ASCII`, `LATIN*`,
+  `WIN*`, `KOI8*`, `ISO_8859_*`), built with `PgEncodingClass::of(server_encoding)`. The
+  default is `None` (unknown), which quotes every non-ASCII name; `SQL_ASCII` and every
+  single-byte encoding quote too (the server lowers the high-bit bytes its locale calls upper
+  case). Named exceptions: the `QuoteCtx` struct literals in
+  `hacivat-introspect/src/mysql/server.rs`, `hacivat-ddl/tests/render_ir.rs`,
+  `sql-safety/tests/quote_roundtrip.rs` and `sql-ident/tests/quote.rs` set it to `None`.
+  **Carry (T33b):** build the completion `QuoteCtx` with
+  `pg_server_encoding: PgEncodingClass::of(<ServerFacts' IdentCtx.encoding>)`; nothing sets it
+  yet, so until then every non-ASCII PG name is quoted.
+- **The grammar check is a committed test (I4).** `sql-safety/tests/quote_position_pg.rs`
+  (named exception, new file: the one crate depending on both `sql-ident` and
+  `sql-oracle-pg`, and reading TOML; no manifest change) takes every word of
+  `sql-dialect/data/keywords/pg.toml` plus plain and non-ASCII names, at every position,
+  through 4–11 templates per position (including `GROUP BY f(…)`, `UPDATE t <alias> SET`,
+  `SELECT <expr> <label>`, `SELECT interval '1' <label>`). It asserts that a name declared
+  bare parses with libpg_query (PG 18) and the tree names it in that role (`relname`, `sval`,
+  `aliasname`, `ctename`, `name`, `colname`), and that its `quote_at` form does too.
+- **Locale test (M1).** No `setlocale`: it needs `unsafe` FFI, which the workspace denies
+  outside `hacivat-ui-core`'s platform code. The comments now say what the test proves: Rust
+  never calls `setlocale`, so the C locale stays `"C"`, and the child processes show that no
+  answer depends on `LANG`/`LC_ALL`/`LC_CTYPE`.
+- **Hidden characters (M5).** `has_bidi_or_invisible` also flags the non-ASCII spaces that
+  look like U+0020 (U+00A0, U+2000–U+200A, U+202F, U+205F, U+3000) and U+2028/U+2029.
+- **Carry (T33b/T34, M3; extends the SQLite carry).** Built-in functions named like keywords:
+  on PostgreSQL schema-qualify (`pg_catalog.left(…)`) rather than quote where quoting would be
+  needed; on MySQL/MariaDB built-ins resolve before stored functions of the same name, so a
+  user function named like a built-in is inserted schema-qualified, never quoted alone; SQLite
+  as before.
+- **Carry (T33b, M4).** SQLite's double-quoted-string fallback (DQS): a `"name"` that matches
+  no column silently becomes a string literal. SQLite completion inserts should prefer
+  backtick or `[name]` quoting, which never falls back; `quote`/`quote_at` keep `"` (M4's
+  DDL contract) until T33b decides.
