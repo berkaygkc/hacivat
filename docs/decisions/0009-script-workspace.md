@@ -2041,3 +2041,9 @@ Rulings: the `named_pairs`/`key_values` skip from fix round 1 is signed off. The
   - Residual: a rule that looks back from past the window (`… INTO @pw` more than 16 KiB later) does not apply to the part kept.
 - **M7, the nested-body cost.** Measured, not changed: release `secret_spans` on the 2 MiB `scan_of_2mb_under_20ms` text takes 138 ms (69 ms at the M5 base, 8,963 findings unchanged). The two extra readings are the cost; shared nested reads are already read once per range.
 - **M8, bare words in a secret column's place.** A bare word there (`VALUES ('u', tiger)`) is a value. `NULL`, `DEFAULT`, `TRUE`, `FALSE`, keywords and function names are not.
+
+## m5-cm5-1 — watch test determinism (`the_rescan_tail_ends`)
+
+`the_rescan_tail_ends` (and the control in `late_hints_the_rescan_already_saw_fold_into_it`) flaked under machine load. Cause: "racily clean" is decided by `racy(mtime, seen_at)`, where `seen_at` is the real `SystemTime::now()` taken at the rescan/tick, while the fixture files carry a real mtime written earlier; a rescan more than 1.5 s after the fixture made the files not racy (no `PossiblyChanged`). The fixed-for-the-test monotonic clock does not reach it.
+
+Fix: `Reconciler::pin_wall_clock` (`test-support`/`cfg(test)` only; product reads the real clock unchanged) pins the wall clock read by `tick`, `rescan` and the folder scan. The tests pin it 500 ms after the fixture's mtime (`pin_after_write`) and date the "after the scan began" control relative to the pin. No expectation was weakened.
