@@ -81,6 +81,8 @@ fn every_reason_has_its_words_in_both_locales() {
         ScriptRefuseReason::Read(ChunkError::Io(std::io::ErrorKind::Other)),
         ScriptRefuseReason::ModesDiffer,
         ScriptRefuseReason::Cancelled,
+        // ## m5-t00b-stream-bounds
+        ScriptRefuseReason::ModesUnknownHeld,
     ];
     let stops = [
         ScriptStopReason::Cancelled,
@@ -1025,7 +1027,10 @@ async fn one_line_of_tiny_statements_is_refused_by_the_item_cap() {
     // runner refuses once the held text holds more than 65,536 items, long before 64 MiB. The
     // 65 MiB line is generated (no copy held by the test), so the test's peak RSS is the
     // runner's (fix round 1 measures it with `/usr/bin/time -l`).
-    let r = rig(fake_pg(), false).await;
+    // ## m5-t00b-stream-bounds (named lines): the session's modes are known (one reading, the
+    // single caps); with them unknown the two readings share the bound and the refusal says so
+    // (`unknown_modes_on_pg_share_the_item_cap`).
+    let r = rig(common::t12::pg_context(&["on"]), false).await;
     let line = Box::new(Repeat {
         unit: "SELECT 1;",
         left: 65 << 20,
@@ -1189,3 +1194,158 @@ async fn a_dump_that_commits_every_row_stays_bounded() {
     );
 }
 // ## demofix-1
+
+// ## m5-t00b-pass-one-context (plan PF-10, the T12 re-review's n2; ADR 0009 `m5-t00b`)
+/// Pass 1 classifies each 64 KiB chunk's units with what the units before carried (M3's
+/// `classify_units`, one carry for the file; `sql_safety::UnitsCarry`): a literal `USE` sets
+/// the current database the later units are read in, whether they sit in its chunk or chunks
+/// later. Before, a chunk after any context change was classified in a context with nothing
+/// known (no database, no lexing modes), so what pass 1 checked depended on where the 64 KiB
+/// chunks were cut. (A change that is not literal makes the later units `Unknown`, as M3's
+/// whole-run call does: `sql-safety/tests/units_carry.rs`.)
+#[tokio::test]
+async fn pass_one_context_crosses_chunk_boundaries() {
+    use std::sync::Mutex;
+
+    use hacivat_exec::{ClassifyPool, ExecService, ScriptRunner};
+    use hacivat_results::MemoryBudget;
+
+    let mut r = rig(mysql(), false).await;
+    // What pass 1 classified each batch in: the batch's first text, the database, the modes.
+    type Seen = Vec<(String, Vec<String>, sql_dialect::LexModes)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let hook = seen.clone();
+    r.runner = ScriptRunner::new(
+        Arc::new(ExecService::new(MemoryBudget::new(1 << 30, 256 << 20))),
+        ClassifyPool::observed(
+            1,
+            Arc::new(move |sql: &str, ctx: &hacivat_exec::ClassifyCtx| {
+                let path = ctx.search_path.iter().map(|s| s.to_string()).collect();
+                hook.lock()
+                    .unwrap()
+                    .push((sql.to_string(), path, ctx.dialect.modes));
+            }),
+        ),
+    );
+    let text = format!("USE shop;\n{}SELECT 42;\n", padding(SCRIPT_CHUNK_BYTES + 1));
+    let _ = r
+        .run(r.request(script(&text).boxed(), None, Answers::new(&[])))
+        .await;
+    let seen = seen.lock().unwrap().clone();
+    let (start_modes, probe) = (
+        seen.first().map(|s| s.2).expect("the first batch"),
+        seen.iter().find(|s| s.0 == "SELECT 42").expect("the probe"),
+    );
+    assert_eq!(probe.1, ["shop"], "the database `USE` set: {probe:?}");
+    assert_eq!(probe.2, start_modes, "the session's modes: {probe:?}");
+}
+
+// ## m5-t00b-stream-bounds (plan PF-10, the T12 re-review's n4; ADR 0009 `m5-t00b`)
+/// With the session's modes unknown, MariaDB's pass 1 reads the file eight times; the readings
+/// share the one held bound (`sql_split::stream::shared_caps`), so 9 MiB of comment lines with
+/// no statement boundary (under the single 64 MiB bound, past an eighth of it) is refused as
+/// soon as a reading passes its share, with the unknown modes' own words, before the eight
+/// readings hold eight times the text. (One reading, the modes known, keeps the single bound:
+/// `sql-split/tests/stream_bounds.rs`.)
+#[tokio::test]
+async fn mariadb_unknown_modes_refuse_up_front_past_the_shared_bound() {
+    let comments: String = (0..800_000).map(|i| format!("-- note {i}\n")).collect();
+    assert!(comments.len() > (64 << 20) / 8 && comments.len() < 64 << 20);
+    let text = format!("{comments}SELECT 42;\n");
+    let r = rig(mariadb(), false).await;
+    let (out, _) = r
+        .run(r.request(script(&text).boxed(), None, Answers::new(&[])))
+        .await;
+    assert_eq!(
+        refused(&out),
+        (ScriptRefuseReason::ModesUnknownHeld, at(1, 1)),
+        "{out:?}"
+    );
+    nothing_of(&r, &["SELECT 42"]);
+    let ids: Vec<&str> = r.log.lines().iter().map(|l| l.msg.fluent_id()).collect();
+    assert_eq!(ids, ["exec-script-modes-unknown-held"]);
+}
+
+/// The `Exact` path (PostgreSQL, two readings with the modes unknown): a line of 60,000 tiny
+/// statements, under one reading's 65,536 items but past each reading's share (32,768), is
+/// refused with the unknown modes' words.
+#[tokio::test]
+async fn unknown_modes_on_pg_share_the_item_cap() {
+    let r = rig(fake_pg(), false).await;
+    let line = Box::new(Repeat {
+        unit: "SELECT 1;",
+        left: 60_000 * "SELECT 1;".len(),
+    });
+    let (out, _) = r.run(r.request(line, None, Answers::new(&[]))).await;
+    assert_eq!(
+        refused(&out),
+        (ScriptRefuseReason::ModesUnknownHeld, at(1, 1))
+    );
+    nothing_of(&r, &["SELECT 1"]);
+}
+
+/// `SELECT '` and then `len` bytes of one string literal, closed (`';`): one statement, made in
+/// 64 KiB chunks (no copy held by the test).
+struct OneLongString {
+    head: bool,
+    left: usize,
+    tail: bool,
+}
+
+impl hacivat_exec::ScriptChunks for OneLongString {
+    fn next_chunk(&mut self) -> Option<Result<String, ChunkError>> {
+        if !self.head {
+            self.head = true;
+            return Some(Ok("SELECT '".into()));
+        }
+        if self.left > 0 {
+            let n = self.left.min(SCRIPT_CHUNK_BYTES);
+            self.left -= n;
+            return Some(Ok("x".repeat(n)));
+        }
+        if !self.tail {
+            self.tail = true;
+            return Some(Ok("';\n".into()));
+        }
+        None
+    }
+
+    fn reopen_verified(
+        self: Box<Self>,
+    ) -> futures::future::BoxFuture<'static, Result<Box<dyn hacivat_exec::ScriptChunks>, ChunkError>>
+    {
+        Box::pin(async { Err(ChunkError::Changed) })
+    }
+}
+
+/// (fr1) The shared byte cap on the `Exact` path: with PostgreSQL's modes unknown, one
+/// statement of 40 MiB (under the single 64 MiB, over each of the two readings' 32 MiB share)
+/// is refused with the unknown modes' words, at its line. With the modes known (one reading)
+/// pass 1 holds it whole and comes out clean (the fake source then refuses to reopen).
+#[tokio::test]
+async fn unknown_modes_on_pg_share_the_byte_cap() {
+    let file = || {
+        Box::new(OneLongString {
+            head: false,
+            left: 40 << 20,
+            tail: false,
+        })
+    };
+    let r = rig(fake_pg(), false).await;
+    let (out, _) = r.run(r.request(file(), None, Answers::new(&[]))).await;
+    assert_eq!(
+        refused(&out),
+        (ScriptRefuseReason::ModesUnknownHeld, at(1, 1))
+    );
+    nothing_of(&r, &["SELECT '"]);
+
+    let r = rig(common::t12::pg_context(&["on"]), false).await;
+    let (out, _) = r.run(r.request(file(), None, Answers::new(&[]))).await;
+    assert_eq!(
+        refused(&out),
+        (ScriptRefuseReason::Read(ChunkError::Changed), None),
+        "pass 1 is clean with one reading"
+    );
+}
+// ## end m5-t00b-stream-bounds
+// ## end m5-t00b-pass-one-context

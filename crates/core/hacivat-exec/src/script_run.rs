@@ -15,8 +15,10 @@
 //!   any mode combination that changes how the dialect lexes (M3's rule, `ModesDiffer`);
 //! - the gate, under the session's state at the start and the live environment tag, denies a
 //!   unit (R-T12-2: read-only connections, the classifier's and the policy's denials, everything
-//!   decided without the user). Units are classified in the starting context, and after a unit
-//!   that may change the context in a context the classifier reads as unknown;
+//!   decided without the user). Units are classified from the starting context as M3's
+//!   `classify_units` classifies one run, across the chunks (`sql_safety::UnitsCarry`; M5
+//!   T0b, the T12 re-review's n2): a literal `USE` / `SET search_path` sets the context of the
+//!   later units, and after any other unit that may change the context they are `Unknown`;
 //! - a read fails.
 //!
 //! Only a clean pass 1 opens pass 2 ([`ScriptChunks::reopen_verified`]), which runs. Every
@@ -35,8 +37,10 @@
 //! passes refuses the file (nothing ran); a change in pass 2 stops the run before the next unit.
 //!
 //! **Held text (T8 m-fr3-3, R-T8-3).** Off MySQL/MariaDB the stream is `Exact`, which holds a
-//! line with no boundary whole: once it holds more than [`STREAM_HELD_MAX`] (64 MiB) or more
-//! than [`STREAM_HELD_ITEMS_MAX`] items the file is refused with `NoBoundary`.
+//! line with no boundary whole: once it holds more than
+//! [`STREAM_HELD_MAX`](sql_split::stream::STREAM_HELD_MAX) (64 MiB) or more than
+//! [`STREAM_HELD_ITEMS_MAX`](sql_split::stream::STREAM_HELD_ITEMS_MAX) items the file is
+//! refused with `NoBoundary`.
 //!
 //! **Per unit (pass 2), as Run.** Before every unit the runner reads the session's context
 //! (`run_context`, answered after the previous unit's request) and stops when the connection
@@ -68,7 +72,11 @@
 //! 65,536 items held; about 287 MB RSS on MySQL's worst shapes; off MySQL the item cap keeps a
 //! line of tiny statements under about 100 MB) plus up to 64 MiB of line-count text. With the
 //! modes unknown, pass 1 runs one splitter per mode combination (2 on PostgreSQL, 4 on MySQL, 8
-//! on MariaDB), and the splitter's share multiplies by that many.
+//! on MariaDB). ## m5-t00b-stream-bounds (the T12 re-review's n4; ADR 0009 `m5-t00b`): those
+//! readings share the one bound (`sql_split::stream::shared_caps`: each holds at most its
+//! share of the 64 MiB and 65,536 items), and the file is refused (`ModesUnknownHeld`) as soon
+//! as any reading passes its share. Measured on MariaDB's worst T8 shape: 1,622 MiB peak RSS
+//! for eight readings at the single caps, 213 MiB shared (one reading alone: 274 MiB).
 //!
 //! [`ScriptChunks`] is the source: `hacivat_scripts::LibraryService::open_stream` returns that
 //! crate's own reader, which the app adapts (neither crate depends on the other, R-M4b-28).
@@ -88,9 +96,8 @@ use hacivat_session::session::{
 use sha2::{Digest, Sha256};
 use sql_dialect::{ClientFlavor, DialectCtx, DialectId, LexModes};
 use sql_split::exec_range::UnitKind;
-use sql_split::stream::{
-    STREAM_HELD_ITEMS_MAX, STREAM_HELD_MAX, StreamItem, StreamPolicy, StreamSplitter, any_refuses,
-};
+// ## m5-t00b-stream-bounds: the caps are each splitter's own (`StreamSplitter::caps`).
+use sql_split::stream::{StreamItem, StreamPolicy, StreamSplitter, any_refuses};
 use sql_split::{AmbiguityReason, Confidence, ParamDiag, ParamSettings, SplitMode, SplitStart};
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -194,6 +201,12 @@ pub enum RefuseReason {
     /// session is not on the tab's database, or that could not be checked (R-M4b-27).
     DatabaseCheck,
     // ## m4b-t18-run-as-script
+    // ## m5-t00b-stream-bounds (plan PF-10, the T12 re-review's n4; ADR 0009 `m5-t00b`)
+    /// The session's lexing modes are unknown, and a reading of the file under one of them
+    /// held more than its share of the one bound pass 1's readings share
+    /// (`sql_split::stream::shared_caps`): too much text with no statement boundary to check
+    /// it under every mode. Refused at once, before the readings hold more.
+    ModesUnknownHeld,
 }
 
 impl RefuseReason {
@@ -219,6 +232,8 @@ impl RefuseReason {
             RefuseReason::NoBoundaryItems => "exec-script-no-boundary-items",
             RefuseReason::ModesUnknown => "exec-script-modes-unknown",
             RefuseReason::DatabaseCheck => "exec-script-database-check",
+            // ## m5-t00b-stream-bounds
+            RefuseReason::ModesUnknownHeld => "exec-script-modes-unknown-held",
         }
     }
 
@@ -740,11 +755,18 @@ enum Step {
         // ## m4b-t18-run-as-script (named exception, n1): only the item cap was passed.
         items: bool,
     },
+    // ## m5-t00b-stream-bounds (n4)
+    /// The modes are unknown and a reading under other modes held more than its share of the
+    /// readings' one bound.
+    Shared,
 }
 
 /// The held-text guard of the `Exact` path (T8 m-fr3-3): over either cap.
+/// ## m5-t00b-stream-bounds (n4): the splitter's own caps, its share when it is one of several
+/// readings (the single caps, `STREAM_HELD_MAX` and `STREAM_HELD_ITEMS_MAX`, otherwise).
 fn over_caps(split: &StreamSplitter) -> bool {
-    split.held_len() > STREAM_HELD_MAX || split.held_items() > STREAM_HELD_ITEMS_MAX
+    let (bytes, items) = split.caps();
+    split.held_len() > bytes || split.held_items() > items
 }
 
 /// Another reading of the file under other lexing modes (pass 1 with the modes unknown): its
@@ -754,6 +776,10 @@ struct Variant {
     split: Option<StreamSplitter>,
     digest: Sha256,
     broken: bool,
+    // ## m5-t00b-stream-bounds (n4)
+    /// It held more than its share of the readings' one bound (a cap of the `Exact` path, or
+    /// the eager path's `NoBoundary`): the file is refused at once.
+    over: bool,
 }
 
 /// One pass over the file: the chunks, the splitter, the line count, the pass record and, in
@@ -774,6 +800,11 @@ struct Reader {
     digest: Option<Sha256>,
     variants: Vec<Variant>,
     peak: usize,
+    // ## m5-t00b-stream-bounds (n4, fr1)
+    /// How many readings pass 1 ran side by side: every splitter of both passes holds to its
+    /// share of the one bound for that many (`StreamSplitter::sharing`), so pass 2 splits
+    /// exactly as pass 1's own reading did.
+    readings: usize,
 }
 
 impl Reader {
@@ -784,7 +815,22 @@ impl Reader {
         flavor: ClientFlavor,
         others: &[DialectCtx],
     ) -> Reader {
-        let splitter = |d: DialectCtx| StreamSplitter::with_policy(d, flavor, StreamPolicy::Eager);
+        Reader::with_readings(source, dialect, flavor, others, others.len() + 1)
+    }
+
+    // ## m5-t00b-stream-bounds (n4; fr1: pass 2 keeps pass 1's count)
+    /// [`Reader::new`] with every splitter holding to its share of the one bound for
+    /// `readings` readings (one reading: the single caps).
+    fn with_readings(
+        source: Box<dyn ScriptChunks>,
+        dialect: DialectCtx,
+        flavor: ClientFlavor,
+        others: &[DialectCtx],
+        readings: usize,
+    ) -> Reader {
+        let splitter = |d: DialectCtx| {
+            StreamSplitter::with_policy(d, flavor, StreamPolicy::Eager).sharing(readings)
+        };
         Reader {
             chunks: Rechunk::new(source),
             dialect,
@@ -803,19 +849,24 @@ impl Reader {
                     split: Some(splitter(d)),
                     digest: Sha256::new(),
                     broken: false,
+                    // ## m5-t00b-stream-bounds
+                    over: false,
                 })
                 .collect(),
             peak: 0,
+            readings,
         }
     }
 
     /// Pass 2 over `source` in this pass's dialect, checked against this pass's record.
+    /// ## m5-t00b-stream-bounds (fr1): with pass 1's caps (its readings count), so both passes
+    /// split identically by construction.
     fn second(self, source: Box<dyn ScriptChunks>) -> Reader {
         Reader {
             record: self.record,
             check: Some(0),
             peak: self.peak,
-            ..Reader::new(source, self.dialect, self.flavor, &[])
+            ..Reader::with_readings(source, self.dialect, self.flavor, &[], self.readings)
         }
     }
 
@@ -852,6 +903,15 @@ impl Reader {
                         let items = s.feed(c);
                         if guard && over_caps(s) {
                             v.broken = true;
+                            // ## m5-t00b-stream-bounds (n4)
+                            v.over = true;
+                        }
+                        // ## m5-t00b-stream-bounds (n4): the eager path's own stop at its caps.
+                        if items
+                            .iter()
+                            .any(|i| matches!(i, StreamItem::NoBoundary { .. }))
+                        {
+                            v.over = true;
                         }
                         items
                     }
@@ -921,7 +981,8 @@ impl Reader {
                 let held = split.held_len();
                 let over = self.guard && over_caps(split);
                 // ## m4b-t18-run-as-script (named exception, n1)
-                let items_only = held <= STREAM_HELD_MAX;
+                // ## m5-t00b-stream-bounds (n4): against this reading's own byte cap.
+                let items_only = held <= split.caps().0;
                 let refuses = any_refuses(&items);
                 let located = self.locate(items);
                 self.feed_variants(Some(&chunk));
@@ -932,6 +993,12 @@ impl Reader {
                         line,
                         items: items_only,
                     };
+                }
+                // ## m5-t00b-stream-bounds (n4): a reading under other modes passed its share of
+                // the bound: the file is refused now, before the readings hold more (unless
+                // this reading's own items already refuse: they say where).
+                if !refuses && self.variants.iter().any(|v| v.over) {
+                    return Step::Shared;
                 }
                 // Later items start in the held text: what lies before it is never asked for.
                 self.lines.at(self.fed - held as u64);
@@ -1439,6 +1506,8 @@ impl<'a> Run<'a> {
         } else {
             mode_variants(&self.dialect).split_off(1)
         };
+        // ## m5-t00b-stream-bounds (n4): pass 1 reads the file more than once.
+        let shared = !others.is_empty();
         let placeholder: Box<dyn ScriptChunks> = Box::new(Spent);
         let source = std::mem::replace(&mut self.req.source, placeholder);
 
@@ -1465,13 +1534,19 @@ impl<'a> Run<'a> {
                         line,
                     };
                     // ## m4b-t18-run-as-script (named exception, n1)
-                    let reason = if items {
+                    // ## m5-t00b-stream-bounds (n4): with other readings, the cap passed is
+                    // this reading's share.
+                    let reason = if shared {
+                        RefuseReason::ModesUnknownHeld
+                    } else if items {
                         RefuseReason::NoBoundaryItems
                     } else {
                         RefuseReason::NoBoundary
                     };
                     return refuse(reason, Some(at));
                 }
+                // ## m5-t00b-stream-bounds (n4)
+                Step::Shared => return refuse(RefuseReason::ModesUnknownHeld, None),
                 Step::Items {
                     items,
                     end,
@@ -1497,6 +1572,11 @@ impl<'a> Run<'a> {
                         batch.push((*p, at));
                     }
                     Checked::Client => {}
+                    // ## m5-t00b-stream-bounds (n4): the eager path's stop at this reading's
+                    // share of the bound.
+                    Checked::Refused(RefuseReason::NoBoundary) if shared => {
+                        return refuse(RefuseReason::ModesUnknownHeld, Some(at));
+                    }
                     Checked::Refused(reason) => return refuse(reason, Some(at)),
                 }
             }
@@ -1581,12 +1661,19 @@ impl<'a> Run<'a> {
                         line,
                     };
                     // ## m4b-t18-run-as-script (named exception, n1)
-                    let reason = if items {
+                    // ## m5-t00b-stream-bounds (fr1): pass 1's share, in pass 1's words.
+                    let reason = if reader.readings > 1 {
+                        RefuseReason::ModesUnknownHeld
+                    } else if items {
                         RefuseReason::NoBoundaryItems
                     } else {
                         RefuseReason::NoBoundary
                     };
                     break 'run self.stop(StopReason::Split(reason), Some(at));
+                }
+                // ## m5-t00b-stream-bounds (n4): pass 2 reads once (never; fails closed).
+                Step::Shared => {
+                    break 'run self.stop(StopReason::Split(RefuseReason::ModesUnknownHeld), None);
                 }
                 Step::Items { items, end, .. } => (items, end),
             };
@@ -2064,17 +2151,24 @@ impl<'a> Run<'a> {
 /// the start and the live tag; a unit the gate denies refuses the file.
 struct PassGate {
     ctx: ClassifierContext,
-    /// A unit that may change the context was met: later ones are classified in a context the
-    /// classifier reads as unknown (fail closed), as M3's `classify_units` reads the units after
-    /// such a unit.
-    changed: bool,
+    // ## m5-t00b-pass-one-context (plan PF-10, the T12 re-review's n2; ADR 0009 `m5-t00b`)
+    /// What the units before the next batch carry into it, as M3's `classify_units` carries it
+    /// across one call: the search path a literal switch set, and the stale mark after any
+    /// other change (the later units are `Unknown`). One carry for the file, so pass 1's
+    /// reports, and so its refusals, do not depend on where the 64 KiB chunks are cut.
+    ///
+    /// (fr1) The carry assumes every earlier unit took effect: a literal switch the user skips
+    /// at its confirmation, or one a later `ROLLBACK` undoes, still sets the path pass 1 reads
+    /// the later units in. That is safe: pass 1 only refuses, and pass 2 classifies and gates
+    /// every unit again in the session's live context before it is sent.
+    carry: sql_safety::UnitsCarry,
 }
 
 impl PassGate {
     fn new(start: &ClassifierContext) -> PassGate {
         PassGate {
             ctx: start.clone(),
-            changed: false,
+            carry: sql_safety::UnitsCarry::default(),
         }
     }
 
@@ -2087,26 +2181,26 @@ impl PassGate {
         if batch.is_empty() {
             return None;
         }
-        let ctx = if self.changed {
-            ClassifierContext {
-                server_version: self.ctx.server_version.clone(),
-                ..ClassifierContext::default()
-            }
-        } else {
-            self.ctx.clone()
-        };
         let classify = run_ctx_in(
             run.req.engine,
             run.req.gate.allowlist.clone(),
-            &ctx,
+            &self.ctx,
             Expect::SingleStatement,
         );
         let (units, at): (Vec<PreparedUnit>, Vec<ScriptPosition>) = batch.into_iter().unzip();
         let texts: Vec<Arc<str>> = units.iter().map(|p| p.final_text.clone()).collect();
-        let reports = match run.runner.classifier.classify_units(texts, classify).await {
+        // ## m5-t00b-pass-one-context: the batch starts from what the units before it carried.
+        let carry = std::mem::take(&mut self.carry);
+        let (reports, carry) = match run
+            .runner
+            .classifier
+            .classify_units_carried(texts, classify, carry)
+            .await
+        {
             Ok(r) => r,
             Err(never) => match never {},
         };
+        self.carry = carry;
         let plan = gate(
             &units,
             &reports,
@@ -2118,13 +2212,6 @@ impl PassGate {
             if let GateDecision::Deny(reason) = &item.decision {
                 return Some((reason.clone(), *pos));
             }
-        }
-        if units
-            .iter()
-            .zip(&reports)
-            .any(|(p, r)| crate::changes_context(&p.final_text, r))
-        {
-            self.changed = true;
         }
         None
     }
