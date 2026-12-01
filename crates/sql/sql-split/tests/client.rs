@@ -63,3 +63,46 @@ fn mysql_procedure_begin_end_under_delimiter_is_one_statement() {
         ]
     );
 }
+
+#[test]
+fn bom_path_keeps_the_rest_of_a_mid_line_command_line() {
+    // psql `\;`: the rest of its line is SQL, and a `/*` there hides the next lines.
+    let text = "SELECT 1 \\; SELECT 2;\n\u{feff}SELECT 3;\n";
+    let s = run(text, DialectId::Postgres, ClientFlavor::Psql);
+    assert!(stmts(text, &s).iter().any(|t| t.contains("SELECT 2")));
+    for (text, id, fl) in [
+        (
+            "\\echo a \\\\ /*\n\u{feff}DROP TABLE t; */ SELECT 1;\n",
+            DialectId::Postgres,
+            ClientFlavor::Psql,
+        ),
+        (
+            "\\echo a \\\\ SELECT '\n\u{feff}; DROP TABLE t; ';\n",
+            DialectId::Postgres,
+            ClientFlavor::Psql,
+        ),
+        (
+            "SELECT 1\\G SELECT /*\n\u{feff}; DROP TABLE t; */ 2;\n",
+            DialectId::MySql,
+            ClientFlavor::MySqlCli,
+        ),
+    ] {
+        let s = run(text, id, fl);
+        assert!(
+            !stmts(text, &s)
+                .iter()
+                .any(|t| t.trim_start_matches('\u{feff}').starts_with("DROP")),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn consecutive_boms_and_a_bom_before_delimiter_are_trivia() {
+    let text = "DELIMITER $$\n\u{feff}\u{feff}SELECT 1$$\n";
+    let s = run(text, DialectId::MySql, ClientFlavor::MySqlCli);
+    assert_eq!(stmts(text, &s), ["SELECT 1"]);
+    let text = "DELIMITER $$\n\u{feff}DELIMITER ;\nSELECT 1;\n";
+    let s = run(text, DialectId::MySql, ClientFlavor::MySqlCli);
+    assert_eq!(stmts(text, &s), ["SELECT 1"]);
+}

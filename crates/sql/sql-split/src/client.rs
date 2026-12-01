@@ -34,11 +34,10 @@ pub(crate) fn next_line_start(text: &str, at: usize) -> usize {
 
 /// Whether only spaces and tabs stand between `at` and the start of its line.
 pub(crate) fn only_blanks_before(text: &str, at: usize) -> bool {
-    text.as_bytes()[..at]
-        .iter()
-        .rev()
-        .take_while(|c| **c != b'\n')
-        .all(|c| *c == b' ' || *c == b'\t')
+    // A byte-order mark is trivia here (`restart_after_client` resumes after one).
+    let line = &text[..at];
+    let line = &line[line.rfind('\n').map_or(0, |i| i + 1)..];
+    line.chars().all(|c| matches!(c, ' ' | '\t' | '\u{feff}'))
 }
 
 /// Whether `at` is at the left margin (the text's start, or right after a line feed).

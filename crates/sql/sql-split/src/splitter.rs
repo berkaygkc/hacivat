@@ -834,12 +834,26 @@ impl<'a> Walker<'a, '_> {
     /// line, or pasted after a command), never the start of a word: lexing resumes afresh at it.
     fn restart_after_client(&mut self, end: usize) {
         let nl = client::next_line_start(self.text, end);
-        if nl > end && self.text.as_bytes()[nl..].starts_with(BOM) {
-            self.out.restarts.push((size(nl), LexState::Initial));
-            self.stream.restart_with(nl, LexState::Initial, false);
-        } else {
-            self.restart(end, LexState::Initial);
+        // Only when the command reaches its line end: a command that ends mid-line
+        // (psql `\;`, `\\`, mysql `\G`) leaves the rest of the line to the SQL lexer.
+        if nl > end && client::line_end(self.text, end) == end {
+            let mut at = nl;
+            while self.text.as_bytes()[at..].starts_with(BOM) {
+                at += BOM.len();
+            }
+            if at > nl {
+                // `nl` (a restart at a byte-order mark) keeps `incremental` from resplitting
+                // a window across the line; `at` is where lexing really resumes.
+                self.out.restarts.push((size(end), LexState::Initial));
+                self.out.restarts.push((size(nl), LexState::Initial));
+                if at > nl + BOM.len() {
+                    self.out.restarts.push((size(at), LexState::Initial));
+                }
+                self.stream.restart_with(at, LexState::Initial, false);
+                return;
+            }
         }
+        self.restart(end, LexState::Initial);
     }
 
     // ---- client delimiter (`DELIMITER $$`) -------------------------------------------------
