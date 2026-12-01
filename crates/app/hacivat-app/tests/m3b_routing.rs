@@ -875,14 +875,9 @@ fn new_icons_are_embedded() {
 fn every_icon_name_resolves_to_an_asset() {
     for n in IconName::ALL {
         let bytes = asset_bytes(n.path()).unwrap_or_else(|| panic!("{n:?}: no asset"));
-        // ## xtb-logos (R-EX-10): the engines' logos are the vendors' files as fetched (an XML
-        // declaration or comment may come first).
-        let svg = if n.is_logo() {
-            bytes.windows(4).any(|w| w == b"<svg")
-        } else {
-            bytes.starts_with(b"<svg")
-        };
-        assert!(svg, "{n:?}");
+        // ## m4b-explorer-2 (R-EX-11): the engines' marks too (Simple Icons' files, no XML
+        // declaration).
+        assert!(bytes.starts_with(b"<svg"), "{n:?}");
     }
 }
 

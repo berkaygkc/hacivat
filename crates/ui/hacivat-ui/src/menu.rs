@@ -363,10 +363,15 @@ impl PopupMenu {
                 window.focus(&focus, cx);
             }
             // The highlight starts on the checked row (a Select's current option).
-            let selected = items
-                .iter()
-                .position(|i| i.checked && !i.toggle && i.selectable())
-                .or_else(|| items.iter().position(MenuItemSpec::selectable));
+            // ## m4b-explorer-2 (item 3): only in a menu the keyboard opened
+            // (Shift+F10, a chord, Enter on a button). One the pointer opened (a right click,
+            // a click on a button, the pointer's rest on a submenu row) highlights nothing
+            // until the pointer moves over a row or an arrow key is pressed: the row under a
+            // right click's pointer is not a choice yet.
+            let selected = window
+                .last_input_was_keyboard()
+                .then(|| Self::start_row(&items))
+                .flatten();
             PopupMenu {
                 anchor,
                 min_width: px(MENU_MIN_WIDTH_PX),
@@ -389,6 +394,16 @@ impl PopupMenu {
                 close_later: None,
             }
         })
+    }
+
+    // ## m4b-explorer-2 (item 3)
+    /// The row a keyboard-opened menu highlights first: the checked row (a Select's current
+    /// option), else the first row that can be chosen.
+    fn start_row(items: &[MenuItemSpec]) -> Option<usize> {
+        items
+            .iter()
+            .position(|i| i.checked && !i.toggle && i.selectable())
+            .or_else(|| items.iter().position(MenuItemSpec::selectable))
     }
 
     // ## xtb-t3-submenu; ## xtb-fr1 (I4, m5)
@@ -433,7 +448,16 @@ impl PopupMenu {
             self.close_later = None;
             if focus && !child.focused {
                 child.focused = true;
-                let handle = child.menu.read(cx).focus.clone();
+                // ## m4b-explorer-2 (item 3): → into a submenu the pointer opened highlights
+                // its first row, as a keyboard-opened one starts.
+                let keyboard = window.last_input_was_keyboard();
+                let handle = child.menu.update(cx, |m, cx| {
+                    if keyboard && m.selected.is_none() {
+                        m.selected = Self::start_row(&m.items);
+                        cx.notify();
+                    }
+                    m.focus.clone()
+                });
                 window.focus(&handle, cx);
                 cx.notify();
             }
@@ -636,6 +660,17 @@ impl PopupMenu {
     fn step(&mut self, forward: bool) {
         let n = self.items.len();
         if n == 0 {
+            return;
+        }
+        // ## m4b-explorer-2 (item 3): from no highlight (a menu the pointer opened), an arrow
+        // starts where the keyboard would have: on the checked row, if any.
+        if self.selected.is_none()
+            && let Some(checked) = self
+                .items
+                .iter()
+                .position(|i| i.checked && !i.toggle && i.selectable())
+        {
+            self.selected = Some(checked);
             return;
         }
         let start = self.selected.unwrap_or(if forward { n - 1 } else { 0 });
@@ -1431,13 +1466,18 @@ impl Render for PopupMenu {
                         child.row_at.top() - px(t.spacing.xs),
                     ),
                 };
+                let me = cx.entity_id();
                 let wrapper = div()
                     .on_children_prepainted(move |b, window, _| {
                         let first = bounds.get().is_none();
                         bounds.set(b.first().copied());
                         if first && !decided {
                             // Its width is known now: the next frame decides its side.
-                            window.refresh();
+                            // ## m4b-explorer-2 (item 3): asked for from the next frame.
+                            // `window.refresh()` here, while the window draws, does nothing
+                            // (GPUI drops it), so in the app the submenu stayed unseen until
+                            // something else drew a frame (the pointer moving to another row).
+                            window.on_next_frame(move |_, cx| cx.notify(me));
                         }
                     })
                     .opacity(if decided { 1.0 } else { 0.0 })

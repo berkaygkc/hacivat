@@ -1451,7 +1451,8 @@ fn a_crowded_strip_keeps_whole_tabs_and_lists_the_rest(cx: &mut TestAppContext) 
     let hidden_first = (0..30).find(|ix| !drawn(&mut t).contains(ix)).unwrap();
     t.click("results-tabs-more");
     assert_eq!(layer_ids(t.vcx).last(), Some(&"menu"));
-    t.vcx.simulate_keystrokes("enter");
+    // ## m4b-explorer-2 (item 3): clicked open, it highlights nothing until ↓.
+    t.vcx.simulate_keystrokes("down enter");
     t.vcx.run_until_parked();
     t.redraw();
     assert_eq!(

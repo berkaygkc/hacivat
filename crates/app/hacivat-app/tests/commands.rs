@@ -901,7 +901,11 @@ fn a_popup_menu_caller_receives_the_chosen_item(cx: &mut TestAppContext) {
         .detach();
     });
     vcx.run_until_parked();
+    // ## m4b-explorer-2 (item 3): opened with no key pressed, it highlights nothing: Enter
+    // chooses nothing until ↓ highlights the row.
     vcx.simulate_keystrokes("enter");
+    assert!(events.borrow().is_empty());
+    vcx.simulate_keystrokes("down enter");
     assert_eq!(events.take(), [PopupMenuEvent::Chosen("test.item".into())]);
     assert!(layer_ids(vcx).is_empty());
 }

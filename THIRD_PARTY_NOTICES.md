@@ -364,20 +364,23 @@ Global Development Group text under the PostgreSQL Licence quoted above under "P
 
 ## Trademarks (the database engine logos)
 
-Hacivat shows the official logos of the database engines it connects to (PostgreSQL, MySQL,
+Hacivat shows the official marks of the database engines it connects to (PostgreSQL, MySQL,
 MariaDB, SQLite) inside its UI, only to identify the database each connection points to:
 beside a connection's name in the explorer, and beside each engine's name in the connection
-dialog. They are never part of Hacivat's own branding. Their provenance and the edits made
-(a crop to the mark, a wordmark or backdrop removed; never recoloured or reshaped) are listed in
+dialog. They are never part of Hacivat's own branding. They are drawn as single-colour
+silhouettes in each brand's own official colour (PO ruling R-EX-11): Simple Icons' redraws of
+each mark, CC0 1.0. Their provenance and the edits made (a wordmark's subpaths removed, a
+`viewBox` crop, the brand colour set as the fill; never recoloured or reshaped) are listed in
 `crates/ui/hacivat-ui-core/assets/icons/engines/NOTICE.md`.
 
 These logos are trademarks of their respective owners and are used only to identify the
 database each connection points to.
 
 - Postgres, PostgreSQL and the Slonik Logo are trademarks or registered trademarks of the
-  PostgreSQL Community Association of Canada.
-- SQLite is a registered trademark of Hipp, Wyrick & Company, Inc. The SQLite logo artwork is
-  in the public domain.
+  PostgreSQL Community Association of Canada. The elephant artwork is Simple Icons' redraw
+  (CC0 1.0).
+- SQLite is a registered trademark of Hipp, Wyrick & Company, Inc. The feather artwork is
+  Simple Icons' redraw (CC0 1.0).
 - MySQL is a registered trademark of Oracle and/or its affiliates. Other names may be
   trademarks of their respective owners. The dolphin artwork is Simple Icons' redraw
   (CC0 1.0).

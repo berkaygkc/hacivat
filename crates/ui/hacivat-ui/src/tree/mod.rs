@@ -214,6 +214,10 @@ pub struct TreeRowData {
     /// A tooltip on the kind icon alone (a connection's engine mark: the engine, and its
     /// server version while connected).
     pub icon_tip: Option<SharedString>,
+    // ## m4b-explorer-2 (R-EX-11)
+    /// The kind icon at 16 px instead of 12 (a connection row's engine mark, or the neutral
+    /// glyph of an engine without one, so every connection's name starts at the same place).
+    pub icon_large: bool,
 }
 
 impl TreeRowData {
@@ -239,6 +243,7 @@ impl TreeRowData {
             filter_glyph: None,
             a11y_description: None,
             icon_tip: None,
+            icon_large: false,
         }
     }
 }

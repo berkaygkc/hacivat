@@ -519,8 +519,12 @@ pub struct ToolButton {
 
 /// The toolbar's ID (its `ToolbarProbe::by_bar` key).
 pub const TOOLBAR_ID: &str = "explorer-toolbar";
-/// The space between the buttons.
-const TOOLBAR_GAP_PX: f32 = 2.0;
+/// The space between the buttons. ## m4b-explorer-2 (R-EX-12): none: the 28 px hit areas
+/// meet (their hover fills are rounded), and the groups are set apart instead.
+const TOOLBAR_GAP_PX: f32 = 0.0;
+// ## m4b-explorer-2 (R-EX-12)
+/// The extra space after `+▾` (its own group, as the separator sets Locate's group apart).
+pub const TOOLBAR_GROUP_GAP_PX: f32 = 4.0;
 /// The separator follows this button (Refresh) and leaves the row after Locate.
 const SEPARATOR_AFTER: usize = 4;
 /// The separator's priority: never a menu row (it has no command).
@@ -586,7 +590,9 @@ fn tool_button(b: ToolButton, cx: &mut App) -> AnyElement {
     let tip = reasons::command_tip(b.command, cx);
     let command = b.command;
     let mut button = Button::new(b.id, tip.clone())
-        .kind(ButtonKind::Icon)
+        // ## m4b-explorer-2 (R-EX-12): 28 px, a 16 px glyph in full ink, Connect green and
+        // Disconnect red while enabled (`tool_tint`).
+        .kind(ButtonKind::Tool)
         .icon(b.icon)
         .icon_only(true)
         .tab_stop(false)
@@ -598,7 +604,28 @@ fn tool_button(b: ToolButton, cx: &mut App) -> AnyElement {
     if !enabled {
         button = button.disabled_tip(tip);
     }
+    if let Some(ink) = tool_tint(b.command, cx) {
+        button = button.tint(ink);
+    }
     button.into_any_element()
+}
+
+// ## m4b-explorer-2 (R-EX-12)
+/// The meaning colour of a toolbar glyph, as DataGrip colours a few (DESIGN.md: hue is
+/// meaning): New in `blue` (the accent), Connect in `green` (success), Disconnect in `red`
+/// (danger); every other glyph keeps the neutral `text` ink. Only while enabled (the button
+/// drops it when disabled).
+pub fn tool_tint(command: &str, cx: &App) -> Option<Hsla> {
+    let c = &Theme::get(cx).tokens.colors;
+    Some(
+        match command {
+            "connection.new_menu" => c.blue,
+            "connection.connect" => c.green,
+            "connection.disconnect" => c.red,
+            _ => return None,
+        }
+        .to_hsla(),
+    )
 }
 
 /// The `+▾` button: a plus and a small chevron (it opens the New menu under itself), drawn as
@@ -616,7 +643,20 @@ fn new_button(
     let enabled = reasons::is_enabled(b.command, cx);
     let tip = reasons::command_tip(b.command, cx);
     let name = reasons::command_title(b.command, cx);
-    let ink = if enabled { c.text_2 } else { c.text_disabled }.to_hsla();
+    // ## m4b-explorer-2 (R-EX-12): the tool buttons' look: a 16 px plus in `blue` and its
+    // chevron in `text` while enabled; both at 38 % of `text` while disabled.
+    let (ink, chevron_ink) = if enabled {
+        (
+            tool_tint(b.command, cx).unwrap_or_else(|| c.text.to_hsla()),
+            c.text.to_hsla(),
+        )
+    } else {
+        let off = c
+            .text
+            .to_hsla()
+            .opacity(hacivat_ui::button::TOOL_DISABLED_ALPHA);
+        (off, off)
+    };
     let record = canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
         .absolute()
         .top_0()
@@ -631,32 +671,41 @@ fn new_button(
         .flex_row()
         .items_center()
         .flex_none()
-        .gap(px(1.0))
-        .h(px(t.spacing.control_height))
-        .px(px(4.0))
+        .h(px(hacivat_ui::button::TOOL_BUTTON_PX))
+        .pl(px(5.0))
+        .pr(px(2.0))
         .rounded(px(t.radii.sm))
         .child(record)
-        .child(Icon::new(b.icon).size(IconSize::Chrome).color(ink))
+        .child(Icon::new(b.icon).size(IconSize::Large).color(ink))
         .child(
             Icon::new(IconName::ChevronDown)
                 .size(IconSize::Chrome)
-                .color(ink),
+                .color(chevron_ink),
         )
         .tooltip(move |_, cx| Tip::view(shown.clone(), cx));
+    // ## m4b-explorer-2 (R-EX-12): its group's gap after it, inside its toolbar slot.
+    let slot = div().flex_none().pr(px(TOOLBAR_GROUP_GAP_PX));
     if !enabled {
-        return A11yNode::new("explorer-tb-new-node", Role::Button, name, false, body)
-            .disabled(true)
-            .description(tip)
+        return slot
+            .child(
+                A11yNode::new("explorer-tb-new-node", Role::Button, name, false, body)
+                    .disabled(true)
+                    .description(tip),
+            )
             .into_any_element();
     }
     let command = b.command;
-    body.cursor_pointer()
-        .hover(move |s| s.bg(theme.tokens.colors.hover.to_hsla()))
-        .on_click(move |_, window, cx| {
-            ActionRegistry::run(command, window, cx);
-        })
-        .declare(Role::Button, name, None)
-        .into_any_element()
+    let pressed = c.seam.to_hsla();
+    slot.child(
+        body.cursor_pointer()
+            .hover(move |s| s.bg(theme.tokens.colors.hover.to_hsla()))
+            .active(move |s| s.bg(pressed))
+            .on_click(move |_, window, cx| {
+                ActionRegistry::run(command, window, cx);
+            })
+            .declare(Role::Button, name, None),
+    )
+    .into_any_element()
 }
 
 /// Opens the connection menu of the selection at `anchor` (or under the selected row).
@@ -1649,12 +1698,18 @@ impl ExplorerView {
             if i == SEPARATOR_AFTER + 1 {
                 let sep: ItemFn = Rc::new(|_, cx| {
                     let t = Theme::get(cx).tokens;
+                    // ## m4b-explorer-2 (R-EX-12): visible (`seam-strong`, the glyphs'
+                    // height), with a wider gap on each side (its groups set apart).
                     div()
-                        .debug_selector(|| "explorer-tb-separator".to_string())
-                        .w(px(1.0))
-                        .h(px(14.0))
-                        .mx(px(t.spacing.xs))
-                        .bg(t.colors.seam.to_hsla())
+                        .flex_none()
+                        .px(px(t.spacing.sm))
+                        .child(
+                            div()
+                                .debug_selector(|| "explorer-tb-separator".to_string())
+                                .w(px(1.0))
+                                .h(px(IconSize::Large.px()))
+                                .bg(t.colors.seam_strong.to_hsla()),
+                        )
                         .into_any_element()
                 });
                 // ## xtb-t5-shots: never a ⋯ row (an empty row there, before).

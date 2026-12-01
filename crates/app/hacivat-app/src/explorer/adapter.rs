@@ -1486,6 +1486,8 @@ impl ExplorerModel {
             input.engine.unwrap_or(input.profile.engine),
         ));
         row.icon_tip = input.icon_tip.clone();
+        // ## m4b-explorer-2 (R-EX-11): 16 px, the neutral glyph too (names stay aligned).
+        row.icon_large = true;
         row.strong = input.connected;
         row.flags = input.flags.clone();
         row.meta_mark = input.mark;

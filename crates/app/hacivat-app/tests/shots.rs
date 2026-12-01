@@ -12,7 +12,8 @@
 //! main check) runs only with `--ignored` or `--include-ignored`. A positional filter that
 //! names no test selects shots by file name (substring, or whole name with `--exact`):
 //! `-- --ignored palette-open` renders only those and keeps the other PNGs. `SHOTS_DIR`
-//! overrides the output directory.
+//! overrides the output directory; `SHOTS_SCALE=1` draws the captured frame at 1x (it fills
+//! the PNG's top-left quarter; the name says `@1x`).
 //!
 //! Every surface must show in its frame: a label drawn by its own source file (palette, dialog,
 //! toast, menu, settings page; the title bar for the shells, the capsule for the demo), and
@@ -1198,6 +1199,12 @@ fn push_matrix(out: &mut Vec<Shot>, surface: Surface) {
     }
 }
 
+// ## m4b-explorer-2 (R-EX-11)
+/// The scale `SHOTS_SCALE` asks the last frame to be drawn at (`None`: the platform's 2x).
+fn shots_scale() -> Option<f32> {
+    std::env::var("SHOTS_SCALE").ok()?.parse().ok()
+}
+
 fn out_dir() -> PathBuf {
     std::env::var_os("SHOTS_DIR")
         .map(PathBuf::from)
@@ -2045,6 +2052,13 @@ fn render(shot: Shot, dir: &Path) -> Vec<String> {
     }
     // ## m3c-t43b-fix (review I2): no capsule settle any more; the capsule's own fit (ccedf93)
     // no longer depends on the frames before, so the capture is the frame the steps reached.
+    // ## m4b-explorer-2 (R-EX-11): `SHOTS_SCALE=1` draws this last frame at 1x (a non-Retina
+    // screen: every glyph and mark rasterised at its real pixel size). The headless canvas
+    // keeps the platform's 2x size, so the frame fills its top-left quarter.
+    if let Some(scale) = shots_scale() {
+        cx.update_window(handle, |_, window, _| window.set_scale_factor(scale))
+            .expect("the window is open");
+    }
     cx.update(|cx| cx.refresh_windows());
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -2200,7 +2214,7 @@ fn render(shot: Shot, dir: &Path) -> Vec<String> {
 
     let image = cx.capture_screenshot(handle).expect("the frame renders");
     let want = ((w * scale).round() as u32, (h * scale).round() as u32);
-    if image.dimensions() != want {
+    if image.dimensions() != want && shots_scale().is_none() {
         failures.push(format!(
             "{name}: image is {:?}, expected {want:?}",
             image.dimensions()

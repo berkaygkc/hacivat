@@ -182,8 +182,9 @@ fn chip_sets_mode_and_isolation(cx: &mut TestAppContext) {
     assert_eq!(rows[1].0, "Manual");
     assert_eq!(rows[1].2.as_deref(), Some("changes wait for Commit"));
     assert!(rows.iter().take(4).all(|(_, disabled, _)| !disabled));
-    // Down, Enter: Manual.
-    vcx.simulate_keystrokes("down enter");
+    // Down, Enter: Manual. ## m4b-explorer-2 (item 3): opened by a click, nothing is
+    // highlighted; the first ↓ highlights the current mode (where a keyboard open starts).
+    vcx.simulate_keystrokes("down down enter");
     vcx.run_until_parked();
     wait_until(vcx, "the session in Manual", |_| {
         snapshot(&h).tx.mode == TxMode::Manual
@@ -195,7 +196,8 @@ fn chip_sets_mode_and_isolation(cx: &mut TestAppContext) {
     // Isolation: two rows down from Manual (Smart, then Isolation past the separator), its own
     // menu, then Serializable at its end.
     click(vcx, "tx-chip");
-    vcx.simulate_keystrokes("down down enter");
+    // (The first ↓ highlights Manual, the current mode: the menu was clicked open.)
+    vcx.simulate_keystrokes("down down down enter");
     vcx.run_until_parked();
     wait_until(vcx, "the isolation menu", |vcx| layer_ids(vcx) == ["menu"]);
     vcx.simulate_keystrokes("down down down down enter");

@@ -2913,16 +2913,19 @@ pub(super) mod xtb {
             })
     }
 
-    /// → on the open menu's first row (New ▸): its submenu opens, so the frame draws more menu
-    /// rows than before.
+    /// ↓, then → on the open menu's first row (New ▸): its submenu opens, so the frame draws
+    /// more menu rows than before. ## m4b-explorer-2 (item 3): a menu opened without a key
+    /// highlights nothing, so ↓ first.
     fn open_submenu() -> Step {
         let before = std::rc::Rc::new(std::cell::Cell::new(0usize));
         let seen = before.clone();
         step(
             move |window, cx| {
                 before.set(menu_rows(cx));
-                let right = gpui::Keystroke::parse("right").expect("a keystroke");
-                window.dispatch_keystroke(right, cx);
+                for key in ["down", "right"] {
+                    let key = gpui::Keystroke::parse(key).expect("a keystroke");
+                    window.dispatch_keystroke(key, cx);
+                }
             },
             move |_, cx| menu_rows(cx) > seen.get(),
         )
@@ -2966,8 +2969,14 @@ pub(super) mod xtb {
                     let Some(new) = new_bounds(window, cx) else {
                         return;
                     };
-                    // Connect follows New ▾ (a 2 px gap; the icon button is about 26 px).
-                    let at = gpui::point(new.right() + gpui::px(2.0 + 13.0), new.center().y);
+                    // Connect follows New ▾ (## m4b-explorer-2: its group's 4 px gap, then
+                    // the 28 px tool button).
+                    let at = gpui::point(
+                        new.right()
+                            + gpui::px(explorer::TOOLBAR_GROUP_GAP_PX)
+                            + gpui::px(hacivat_ui::button::TOOL_BUTTON_PX / 2.0),
+                        new.center().y,
+                    );
                     hover(at, window, cx);
                 },
                 |_, cx| tip_shown(cx),
