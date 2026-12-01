@@ -40,7 +40,19 @@ pub enum ButtonKind {
     Danger,
     /// An icon alone, 6 px padding.
     Icon,
+    // ## m4b-explorer-2 (PO ruling R-EX-12)
+    /// A toolbar's icon button (the explorer's): a 28 × 28 px hit area, a 16 px glyph in full
+    /// `text` ink (or its [`Button::tint`]) while enabled; disabled, the glyph at
+    /// [`TOOL_DISABLED_ALPHA`] of `text` with no tint and no hover. Hover fills `hover`, a
+    /// press fills `seam`; no outline.
+    Tool,
 }
+
+// ## m4b-explorer-2 (R-EX-12)
+/// A [`ButtonKind::Tool`] button's side.
+pub const TOOL_BUTTON_PX: f32 = 28.0;
+/// The opacity of a disabled [`ButtonKind::Tool`] button's `text` glyph.
+pub const TOOL_DISABLED_ALPHA: f32 = 0.38;
 
 pub struct Button {
     id: ElementId,
@@ -74,6 +86,8 @@ pub struct Button {
     accent_hint: bool,
     // ## xtb-t2-toolbar: the tooltip a disabled button keeps (why it is disabled).
     disabled_tip: Option<SharedString>,
+    // ## m4b-explorer-2 (R-EX-12): a tool button's semantic glyph ink while enabled.
+    tint: Option<Hsla>,
 }
 
 impl Button {
@@ -99,6 +113,7 @@ impl Button {
             a11y_name: None,
             accent_hint: false,
             disabled_tip: None,
+            tint: None,
         }
     }
 
@@ -249,6 +264,14 @@ impl Button {
         self.disabled_tip = Some(tip);
         self
     }
+
+    // ## m4b-explorer-2 (R-EX-12)
+    /// A [`ButtonKind::Tool`] button's glyph ink while enabled (a theme token with meaning:
+    /// `blue` for New, `green` for Connect, `red` for Disconnect); disabled, it is dropped.
+    pub fn tint(mut self, ink: Hsla) -> Self {
+        self.tint = Some(ink);
+        self
+    }
 }
 
 /// The ink, fill and outline of a button in one state.
@@ -262,6 +285,14 @@ struct Look {
 fn look(kind: ButtonKind, disabled: bool, hot: bool, theme: &Theme) -> Look {
     let c = &theme.tokens.colors;
     let clear = TRANSPARENT;
+    if disabled && kind == ButtonKind::Tool {
+        // ## m4b-explorer-2 (R-EX-12): the glyph clearly faded, never a fill or an outline.
+        return Look {
+            ink: c.text.to_hsla().opacity(TOOL_DISABLED_ALPHA),
+            fill: None,
+            outline: clear,
+        };
+    }
     if disabled {
         // ## m3c-t41 (M3c-38): the `text-disabled` ink (never remapped on a raised surface);
         // the seam-strong outline stays except on ghost, which has none.
@@ -303,6 +334,12 @@ fn look(kind: ButtonKind, disabled: bool, hot: bool, theme: &Theme) -> Look {
         (ButtonKind::Ghost | ButtonKind::Icon, true) => Look {
             ink: c.text.to_hsla(),
             fill: Some(c.hover.to_hsla()),
+            outline: clear,
+        },
+        // ## m4b-explorer-2 (R-EX-12): full `text` ink at rest (a tint replaces it).
+        (ButtonKind::Tool, hot) => Look {
+            ink: c.text.to_hsla(),
+            fill: hot.then(|| c.hover.to_hsla()),
             outline: clear,
         },
         (ButtonKind::Danger, false) => Look {
@@ -465,6 +502,7 @@ impl Button {
             a11y_name,
             accent_hint,
             disabled_tip,
+            tint,
         } = self;
         // m4b-demofix-10 fix round 1 (M3)
         let name = a11y_name.unwrap_or_else(|| label.clone());
@@ -487,10 +525,17 @@ impl Button {
         if accent_hint && kind == ButtonKind::Default && !disabled {
             look = hinted_look(hot, &theme);
         }
+        // ## m4b-explorer-2 (R-EX-12): a tool button's meaning colour, only while enabled.
+        let tool = kind == ButtonKind::Tool;
+        if let Some(ink) = tint.filter(|_| tool && !disabled) {
+            look.ink = ink;
+        }
 
         let mut style = t.type_ramp.control;
         // ## m3a-f2-visual: the compact size (the strip).
-        let (height, pad, gap) = if compact {
+        let (height, pad, gap) = if tool {
+            (TOOL_BUTTON_PX, 0.0, 0.0)
+        } else if compact {
             style.size_px = COMPACT_LABEL_PX;
             (COMPACT_HEIGHT_PX, COMPACT_PAD_PX, COMPACT_GAP_PX)
         } else {
@@ -500,7 +545,7 @@ impl Button {
             style.weight = 600;
         }
         // ## m3c-t41: or any kind drawn as its icon alone.
-        let icon_only = kind == ButtonKind::Icon || glyph_only;
+        let icon_only = kind == ButtonKind::Icon || tool || glyph_only;
         let selector = format!("button-{id}");
         let node_id = ElementId::from((id.clone(), "node"));
         // ## m2b-t24-shots (follow-up): the label's ID (`button-label-<id>`), so a test or a
@@ -526,8 +571,8 @@ impl Button {
             .rounded(px(t.radii.sm))
             .border_1()
             .border_color(look.outline);
-        if let Some(width) = fixed_width {
-            body = body.w(px(width)).justify_center();
+        if let Some(width) = fixed_width.or(tool.then_some(TOOL_BUTTON_PX)) {
+            body = body.w(px(width)).px(px(0.0)).justify_center();
         }
         // ## m3b-t21-confirm (named exception)
         if let Some(width) = min_width {
@@ -537,7 +582,13 @@ impl Button {
             body = body.bg(fill);
         }
         if let Some(name) = icon {
-            body = body.child(Icon::new(name).size(IconSize::Chrome).color(look.ink));
+            // ## m4b-explorer-2 (R-EX-12): a tool button's glyph is 16 px.
+            let size = if tool {
+                IconSize::Large
+            } else {
+                IconSize::Chrome
+            };
+            body = body.child(Icon::new(name).size(size).color(look.ink));
         }
         if !icon_only {
             body = body.child(key_label(
@@ -597,6 +648,11 @@ impl Button {
         if let Some(handler) = on_click {
             body = body.on_click(move |event, window, cx| handler(event, window, cx));
         }
+        // ## m4b-explorer-2 (R-EX-12): a press fills `seam`, one step past the hover fill.
+        if tool {
+            let pressed = t.colors.seam.to_hsla();
+            body = body.active(move |s| s.bg(pressed));
+        }
         if icon_only {
             let tip = label;
             body = body.tooltip(move |_, cx| Tip::view(tip.clone(), cx));
@@ -612,6 +668,29 @@ mod tests {
 
     fn theme() -> Theme {
         Theme::new(ThemeMode::Dark)
+    }
+
+    // ## m4b-explorer-2 (R-EX-12)
+    /// A tool button: full `text` ink and no outline at rest, the hover fill when hot; disabled,
+    /// the `text` glyph at 38 % with no fill and no hover response, in both themes.
+    #[test]
+    fn a_tool_button_is_full_ink_and_clearly_faded_when_disabled() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = Theme::new(mode);
+            let c = &theme.tokens.colors;
+            let rest = look(ButtonKind::Tool, false, false, &theme);
+            assert_eq!((rest.ink, rest.fill), (c.text.to_hsla(), None));
+            assert_eq!(rest.outline.a, 0.0);
+            let hot = look(ButtonKind::Tool, false, true, &theme);
+            assert_eq!(hot.fill, Some(c.hover.to_hsla()));
+            for hot in [false, true] {
+                let off = look(ButtonKind::Tool, true, hot, &theme);
+                assert_eq!(off.fill, None);
+                assert_eq!(off.ink.a, TOOL_DISABLED_ALPHA);
+                assert_eq!(off.ink.alpha(1.0), c.text.to_hsla(), "the text ink, faded");
+            }
+            assert!((0.35..=0.40).contains(&TOOL_DISABLED_ALPHA));
+        }
     }
 
     #[test]
