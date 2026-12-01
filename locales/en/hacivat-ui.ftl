@@ -5646,3 +5646,9 @@ hv-compl-announce-none = { $n ->
         [one] { $n } suggestion, none selected
        *[other] { $n } suggestions, none selected
     }
+
+## m5-t07-completion-fr1
+# The accessible name of the suggestion list under the caret (its count and selection are announced separately).
+hv-compl-list = Suggestions
+# Said politely by the screen reader when a chosen suggestion could not be written because the text changed under it; the list closes and nothing is inserted.
+hv-compl-not-inserted = The suggestion wasn't inserted: the text changed.

@@ -96,6 +96,9 @@ pub(crate) struct Open {
     resp_version: u64,
     replace: Range<usize>,
     is_incomplete: bool,
+    /// `ValidFor::Version`: a changed prefix asks again in the background (as an incomplete
+    /// list does); the cached items keep showing meanwhile.
+    version_only: bool,
     /// The word's start, in the current text.
     pub(crate) start: usize,
     /// What first asked for the list (its refreshes ask the same way).
@@ -109,17 +112,65 @@ pub(crate) struct Open {
     pub(crate) selected: Option<usize>,
     /// The user moved the selection (it then sticks to its item while refiltering).
     by_user: bool,
-    /// When the list's content last changed while on screen (accept keys wait [`REST`]);
-    /// `None`: not since it opened.
-    changed_at: Option<Instant>,
+    /// R-M5-61: when the accept guard started (the popup first drawn, or the selected item or
+    /// its row changed under the key). For [`REST`] after it, accept is *disabled*, so Enter and
+    /// Tab fall through to the editor; it never swallows a key.
+    guard_from: Option<Instant>,
     pub(crate) placement: Option<Placement>,
+    /// A frame drew the popup (the measuring frame does not).
+    visible: bool,
     pub(crate) list: popup::ListScroll,
-    /// The label of the item whose detail pane shows.
-    pub(crate) detail: Option<SharedString>,
+    /// The detail pane is on screen. Once shown it stays while the popup is open and its
+    /// content follows the selection (no width jump on ↓/↑; only its first appearance waits
+    /// [`REST`]).
+    pane: bool,
     rest: Option<Task<()>>,
+    /// The count and the selected item last announced (only a change is said again).
+    said: Option<(usize, Option<ItemKey>)>,
     /// A background request (an incomplete list, a shorter prefix, an explicit refresh).
     pending: Option<Asked>,
     refresh: Option<Task<()>>,
+}
+
+/// An item's identity across answers: two items are the same suggestion when their label,
+/// kind, detail and inserted text agree (two `id` columns of different tables differ by their
+/// detail and insertion). Within one answer items are told apart by their index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemKey {
+    label: SharedString,
+    kind: super::ItemKind,
+    detail: Option<SharedString>,
+    insert: SharedString,
+}
+
+impl ItemKey {
+    fn of(item: &PopupItem) -> ItemKey {
+        ItemKey {
+            label: item.label.clone(),
+            kind: item.kind,
+            detail: item.detail.clone(),
+            insert: item.insert.text.clone(),
+        }
+    }
+}
+
+impl Open {
+    /// The selected item's index in `items`.
+    fn selected_item(&self) -> Option<usize> {
+        self.selected.map(|i| self.matches[i].index)
+    }
+
+    /// The selected item's identity and row.
+    fn selected_key(&self) -> Option<(ItemKey, usize)> {
+        let i = self.selected?;
+        Some((ItemKey::of(&self.items[self.matches[i].index]), i))
+    }
+
+    /// The accept guard holds at `now` (R-M5-61).
+    fn guarded(&self, now: Instant) -> bool {
+        self.guard_from
+            .is_some_and(|t| now.saturating_duration_since(t) < REST)
+    }
 }
 
 #[derive(Default)]
@@ -287,19 +338,21 @@ fn sync_contexts(v: &mut EditorView, cx: &mut Context<EditorView>) {
     }
 }
 
-/// Whether the popup's command `id` runs now (`None`: not one of the popup's).
-pub(crate) fn enabled(v: &EditorView, id: &str) -> Option<bool> {
+/// Whether the popup's command `id` runs at `now` (`None`: not one of the popup's).
+pub(crate) fn enabled(v: &EditorView, id: &str, now: Instant) -> Option<bool> {
     let open = v.completion.open();
     Some(match id {
         "editor.complete" => !v.config.read_only,
+        // m-1: only while drawn (a popup that cannot be placed is closed).
         "editor.complete_dismiss"
         | "editor.complete_select_next"
-        | "editor.complete_select_prev" => open.is_some(),
-        // Only once drawn: before its first frame placed it, Enter and Tab keep their editor
-        // meaning (the user has not seen the list).
-        "editor.complete_accept" | "editor.complete_accept_replace" => {
-            open.is_some_and(|o| o.selected.is_some() && o.placement.is_some())
-        }
+        | "editor.complete_select_prev" => open.is_some_and(|o| o.placement.is_some()),
+        // Only once drawn, and not while the accept guard holds (R-M5-61): before the user saw
+        // the list, or right after the selected item moved under the key, Enter and Tab keep
+        // their editor meaning through the dispatcher's fall-through.
+        "editor.complete_accept" | "editor.complete_accept_replace" => open.is_some_and(|o| {
+            o.selected.is_some() && o.placement.is_some() && o.visible && !o.guarded(now)
+        }),
         _ => return None,
     })
 }
@@ -553,58 +606,95 @@ fn on_reply(
         return;
     }
     let prepared: Arc<[Prepared]> = items.iter().map(Prepared::new).collect();
-    let at = now(cx);
-    // A background answer keeps the row the user chose, when it is still listed.
-    let keep = match v.completion.open() {
-        Some(o) if o.by_user => o
-            .selected
-            .map(|i| o.items[o.matches[i].index].label.clone()),
-        _ => None,
-    };
-    // A first answer opens the list (nothing moved under a key yet); a background answer
-    // replaces a list on screen, which counts as a change (UI-EDIT-16 step 7).
-    let changed_at = v.completion.open().map(|_| at);
-    let (placement, list, detail) = match v.completion.open_mut() {
-        // A background refresh keeps the place (R-DF-8), the scroll and a detail pane on
-        // screen (`restart_rest` keeps it while its item stays selected).
-        Some(o) => (o.placement.take(), o.list.clone(), o.detail.take()),
-        None => (None, popup::ListScroll::default(), None),
-    };
+    // A background answer replaces a list on screen: it keeps the place (R-DF-8), the scroll,
+    // the detail pane, the guard and what was said, and the selection the user made (by the
+    // item's identity, I-2) or the one shown (to compare rows for the guard).
+    let carried = v.completion.open_mut().map(|o| Carried {
+        placement: o.placement.take(),
+        visible: o.visible,
+        list: o.list.clone(),
+        pane: o.pane,
+        guard_from: o.guard_from,
+        said: o.said.take(),
+        shown: o.selected_key(),
+        by_user: o.by_user,
+        trigger: o.trigger,
+    });
+    let refresh = carried.is_some();
+    let c = carried.unwrap_or(Carried {
+        placement: None,
+        visible: false,
+        list: popup::ListScroll::default(),
+        pane: false,
+        guard_from: None,
+        said: None,
+        shown: None,
+        by_user: false,
+        trigger: asked.trigger,
+    });
     let open = Open {
         items,
         prepared,
         resp_version: resp.version,
         replace,
         is_incomplete: resp.is_incomplete,
+        version_only: resp.valid_for == ValidFor::Version,
         start,
         asked_prefix: asked.prefix.clone(),
-        trigger: asked.trigger,
+        trigger: c.trigger,
         prefix: String::new(),
         matches: Vec::new(),
         selected: None,
-        by_user: keep.is_some(),
-        changed_at,
-        placement,
-        list,
-        detail,
+        by_user: c.by_user,
+        guard_from: c.guard_from,
+        placement: c.placement,
+        visible: c.visible,
+        list: c.list,
+        pane: c.pane,
         rest: None,
+        said: c.said,
         pending: None,
         refresh: None,
     };
     v.completion.phase = Phase::Open(Box::new(open));
-    refilter(v, keep, true, cx);
+    let why = if refresh {
+        Why::NewAnswer(c.shown)
+    } else {
+        Why::FirstAnswer
+    };
+    refilter(v, why, cx);
+}
+
+/// Why the list is matched again.
+enum Why {
+    /// The prefix changed (same answer: items are told apart by index).
+    Typing,
+    /// The first answer opens the list.
+    FirstAnswer,
+    /// A background answer replaced the list on screen; the selection that was shown (its
+    /// identity and row).
+    NewAnswer(Option<(ItemKey, usize)>),
+}
+
+/// What a background answer takes over from the list on screen.
+struct Carried {
+    placement: Option<Placement>,
+    visible: bool,
+    list: popup::ListScroll,
+    pane: bool,
+    guard_from: Option<Instant>,
+    said: Option<(usize, Option<ItemKey>)>,
+    shown: Option<(ItemKey, usize)>,
+    by_user: bool,
+    trigger: CompletionTrigger,
 }
 
 // ---- open ------------------------------------------------------------------------------------
 
-/// Matches the items against the prefix at the caret again. `keep`: the label the user had
-/// selected (kept when still listed). `fresh`: a new answer (always announced).
-fn refilter(
-    v: &mut EditorView,
-    keep: Option<SharedString>,
-    fresh: bool,
-    cx: &mut Context<EditorView>,
-) {
+/// Matches the items against the prefix at the caret again, keeps or sets the selection,
+/// stamps the accept guard when the selected item or its row moved under the key (R-M5-61),
+/// and asks again in the background when the cached items no longer answer the prefix.
+fn refilter(v: &mut EditorView, why: Why, cx: &mut Context<EditorView>) {
     let Some((start, caret)) = word_at(v) else {
         close(v, cx);
         return;
@@ -623,56 +713,65 @@ fn refilter(
         if matches.is_empty() {
             None
         } else {
-            let before: Vec<usize> = o.matches.iter().map(|m| m.index).collect();
-            let after: Vec<usize> = matches.iter().map(|m| m.index).collect();
-            let changed = fresh || before != after;
-            if changed && !fresh {
-                o.changed_at = Some(at);
-            }
-            let old_selected = o.selected.map(|i| o.matches[i].index);
-            let keep_index = keep
-                .and_then(|label| o.items.iter().position(|it| it.label == label))
-                .or(if o.by_user { old_selected } else { None });
-            o.selected = match keep_index {
+            // What was shown before: within this answer by index, across answers by identity.
+            let (shown, kept) = match &why {
+                Why::Typing => (
+                    o.selected_key(),
+                    if o.by_user { o.selected_item() } else { None },
+                ),
+                Why::FirstAnswer => (None, None),
+                Why::NewAnswer(shown) => {
+                    let kept = shown
+                        .as_ref()
+                        .filter(|_| o.by_user)
+                        .and_then(|(key, _)| o.items.iter().position(|it| ItemKey::of(it) == *key));
+                    (shown.clone(), kept)
+                }
+            };
+            // I-4: a typed prefix (or an explicit invoke) before the service may preselect.
+            let may_preselect = !prefix.is_empty() || o.trigger == CompletionTrigger::Invoked;
+            o.selected = match kept {
                 Some(ix) => matches.iter().position(|m| m.index == ix),
-                None => preselected(&o.items, &matches),
+                None if o.by_user => None,
+                None => preselected(&o.items, &matches, may_preselect),
             };
             if o.selected.is_none() {
                 o.by_user = false;
             }
             o.matches = matches;
-            // The prefix no longer extends the one the items were asked for (a Backspace, a
-            // caret moved back), or the list was incomplete: ask again in the background
-            // (the popup keeps showing what still matches).
-            let grew_past = !prefix.starts_with(o.asked_prefix.as_str());
-            let prefix_changed = o.prefix != prefix;
-            o.prefix = prefix;
-            let new_selected = o.selected.map(|i| o.matches[i].index);
-            let refresh =
-                !fresh && o.pending.is_none() && (grew_past || (o.is_incomplete && prefix_changed));
-            if (changed || new_selected != old_selected)
+            let now_shown = o.selected_key();
+            // R-M5-61: the selected item's identity or row changed under the key while the
+            // list is on screen: accept is off for REST. An identical answer, or a refilter
+            // that keeps the selected row in place, changes nothing.
+            if o.visible && now_shown.is_some() && now_shown != shown {
+                o.guard_from = Some(at);
+            }
+            if now_shown.is_some()
+                && now_shown != shown
                 && let Some(sel) = o.selected
             {
                 o.list.reveal(popup::row_of(&o.matches, sel));
             }
-            Some((
-                changed || new_selected != old_selected,
-                o.matches.len(),
-                refresh,
-                !grew_past,
-            ))
+            // The prefix no longer extends the one the items were asked for (a Backspace, a
+            // caret moved back), or the list is incomplete or valid for its version only: ask
+            // again in the background (the popup keeps showing what still matches).
+            let grew_past = !prefix.starts_with(o.asked_prefix.as_str());
+            let prefix_changed = o.prefix != prefix;
+            o.prefix = prefix;
+            let refresh = matches!(why, Why::Typing)
+                && o.pending.is_none()
+                && (grew_past || ((o.is_incomplete || o.version_only) && prefix_changed));
+            Some((now_shown != shown, refresh, !grew_past))
         }
     };
-    let Some((moved, count, refresh, debounce)) = outcome else {
+    let Some((selection_moved, refresh, debounce)) = outcome else {
         close(v, cx);
         return;
     };
-    // The list or its selection changed: the detail pane waits for a new rest, and the count
-    // and the selection are said again.
-    if moved {
+    if selection_moved {
         restart_rest(v, cx);
-        announce(v, count, cx);
     }
+    announce(v, cx);
     if refresh {
         schedule_refresh(v, debounce, cx);
     }
@@ -680,11 +779,12 @@ fn refilter(
     cx.notify();
 }
 
-/// The first match, when the service preselected it and it matches by Prefix or better
-/// (UI-EDIT-16 step 4; a fuzzy-only match never takes Enter).
-fn preselected(items: &[PopupItem], matches: &[Matched]) -> Option<usize> {
+/// The first match, when the service preselected it, it matches by Prefix or better
+/// (UI-EDIT-16 step 4; a fuzzy-only match never takes Enter), and something was typed or the
+/// user asked (I-4: an auto-open after `FROM ` selects nothing, so Enter stays a newline).
+fn preselected(items: &[PopupItem], matches: &[Matched], allowed: bool) -> Option<usize> {
     let first = matches.first()?;
-    (items[first.index].preselect && first.tier <= MatchTier::Prefix).then_some(0)
+    (allowed && items[first.index].preselect && first.tier <= MatchTier::Prefix).then_some(0)
 }
 
 /// Asks again in the background, at once or after [`INCOMPLETE_DEBOUNCE`].
@@ -716,34 +816,38 @@ fn restart_rest(v: &mut EditorView, cx: &mut Context<EditorView>) {
     let Some(o) = v.completion.open_mut() else {
         return;
     };
-    let Some(sel) = o.selected else {
-        o.detail = None;
-        o.rest = None;
-        return;
-    };
-    let label = o.items[o.matches[sel].index].label.clone();
-    // The same item still selected (a refilter, a background answer): the pane stays, so
-    // typing never makes it blink or the popup's width jump (R-DF-8).
-    if o.detail.as_ref() == Some(&label) {
+    // I-1: once on screen the pane stays and its content follows the selection at once; no
+    // width jump on ↓/↑ (held or not), on typing or on a background answer (R-DF-8).
+    if o.pane || o.selected.is_none() {
         return;
     }
-    o.detail = None;
+    // Its first appearance waits for the selection to rest.
     let timer = cx.background_executor().timer(REST);
     o.rest = Some(cx.spawn(async move |this, cx| {
         timer.await;
         let _ = this.update(cx, |v, cx| {
             if let Some(o) = v.completion.open_mut()
-                && o.selected.map(|i| &o.items[o.matches[i].index].label) == Some(&label)
+                && o.selected.is_some()
             {
-                o.detail = Some(label);
+                o.pane = true;
                 cx.notify();
             }
         });
     }));
 }
 
-/// "8 suggestions, full_name selected" (polite).
-fn announce(v: &mut EditorView, count: usize, cx: &mut Context<EditorView>) {
+/// "8 suggestions, full_name selected" (polite), only when the count or the selected item
+/// changed since it was last said (m-6).
+fn announce(v: &mut EditorView, cx: &mut Context<EditorView>) {
+    let Some(o) = v.completion.open_mut() else {
+        return;
+    };
+    let count = o.matches.len();
+    let now = Some((count, o.selected_key().map(|(k, _)| k)));
+    if o.said == now {
+        return;
+    }
+    o.said = now;
     let Some(o) = v.completion.open() else {
         return;
     };
@@ -831,7 +935,7 @@ pub(crate) fn on_commit(
         _ => false,
     };
     if open {
-        refilter(v, None, false, cx);
+        refilter(v, Why::Typing, cx);
     }
 }
 
@@ -858,7 +962,7 @@ pub(crate) fn select_step(v: &mut EditorView, back: bool, cx: &mut Context<Edito
         o.list.reveal(popup::row_of(&o.matches, sel));
     }
     restart_rest(v, cx);
-    announce(v, n, cx);
+    announce(v, cx);
     sync_contexts(v, cx);
     cx.notify();
 }
@@ -871,11 +975,8 @@ pub(crate) fn accept(v: &mut EditorView, word: bool, cx: &mut Context<EditorView
     let Some(sel) = o.selected else {
         return;
     };
-    if o.placement.is_none()
-        || o.changed_at
-            .is_some_and(|t| now(cx).saturating_duration_since(t) < REST)
-    {
-        // The list just changed under the key: the press is ignored (UI-EDIT-16 step 7).
+    // Off (R-M5-61): the dispatcher already let the key through to the editor.
+    if enabled(v, "editor.complete_accept", now(cx)) != Some(true) {
         return;
     }
     let item = o.items[o.matches[sel].index].clone();
@@ -892,6 +993,14 @@ pub(crate) fn accept_row(v: &mut EditorView, ix: usize, cx: &mut Context<EditorV
     };
     let item = o.items[m.index].clone();
     accept_item(v, item, false, cx);
+}
+
+/// m-3: an accept that cannot be applied whole closes the popup and says so (the key is not
+/// silently eaten with the list still up).
+fn not_inserted(v: &mut EditorView, cx: &mut Context<EditorView>) {
+    close(v, cx);
+    let said = crate::commands::message(cx, "hv-compl-not-inserted", &[]);
+    v.announce(said, cx);
 }
 
 fn accept_item(v: &mut EditorView, item: PopupItem, word: bool, cx: &mut Context<EditorView>) {
@@ -950,6 +1059,7 @@ fn accept_item(v: &mut EditorView, item: PopupItem, word: bool, cx: &mut Context
     for (r, t) in item.insert.additional.iter() {
         // Fail closed: an item whose other edits cannot be placed is not applied in part.
         let Some(r) = rebase(r.clone()) else {
+            not_inserted(v, cx);
             return;
         };
         edits.push((r, Arc::from(t.as_ref())));
@@ -957,6 +1067,7 @@ fn accept_item(v: &mut EditorView, item: PopupItem, word: bool, cx: &mut Context
     edits.sort_by_key(|(r, _)| (r.start, r.end));
     let len = v.model.buffer().len_bytes();
     let Ok(changes) = hacivat_text::ChangeSet::from_edits(len, edits.clone()) else {
+        not_inserted(v, cx);
         return;
     };
     let desc = changes.desc();
@@ -1024,29 +1135,42 @@ pub(crate) fn after_layout(v: &mut EditorView, window: &mut Window, cx: &mut Con
         .bottom
         .as_ref()
         .map_or(viewport.height, |f| f(window).min(viewport.height));
+    let close_later = |cx: &mut Context<EditorView>| {
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, close);
+        });
+    };
+    // m-1: the word is off the painted rows (scrolled away): nothing to hang the popup on.
     let Some(anchor) = popup::anchor_of(layout, start) else {
-        // The word scrolled out of the painted rows: nothing to hang the popup on.
-        if v.completion.open().is_some_and(|o| o.placement.is_some()) {
-            let weak = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = weak.update(cx, close);
-            });
-        }
+        close_later(cx);
         return;
     };
     let code_top = layout.rows().bounds.origin.y;
     let editor_w = layout.rows().bounds.size.width;
+    let at = now(cx);
     let Some(o) = v.completion.open_mut() else {
         return;
     };
-    let next = popup::place(
+    // This frame's render drew it (it had a place): from now on it is on screen, and the
+    // accept guard starts (R-M5-61: stamped at the drawn frame, not the measuring layout).
+    if o.placement.is_some() && !o.visible {
+        o.visible = true;
+        o.guard_from = Some(at);
+    }
+    // m-2: no row fits on the kept side: closed rather than drawn over the status bar or above
+    // the code area.
+    let Some(next) = popup::place(
         o.placement.as_ref(),
         anchor,
         code_top,
         limit,
         viewport,
         editor_w,
-    );
+    ) else {
+        close_later(cx);
+        return;
+    };
     if o.placement.as_ref() != Some(&next) {
         o.placement = Some(next);
         hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
@@ -1075,11 +1199,8 @@ pub(crate) fn view(v: &EditorView) -> Option<PopupView> {
         rows,
         selected: o.selected,
         side: o.placement.as_ref().map(|p| p.side),
-        detail: o.detail.as_ref().and_then(|label| {
-            o.matches
-                .iter()
-                .position(|m| o.items[m.index].label == *label)
-        }),
+        pane: o.pane,
+        detail: o.selected.filter(|_| o.pane),
         announcement: v.completion.said.clone(),
     })
 }

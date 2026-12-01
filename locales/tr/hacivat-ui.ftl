@@ -5517,3 +5517,9 @@ hv-compl-tier-tolerant = Benzer yazımlar
 hv-compl-announce = { $n } öneri, { $item } seçili
 # Review: PO
 hv-compl-announce-none = { $n } öneri, hiçbiri seçili değil
+
+## m5-t07-completion-fr1
+# Review: PO
+hv-compl-list = Öneriler
+# Review: PO
+hv-compl-not-inserted = Öneri eklenmedi: metin değişti.

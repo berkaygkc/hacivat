@@ -110,7 +110,10 @@ pub struct PopupView {
     pub selected: Option<usize>,
     /// `None` until the first (measuring) frame placed it.
     pub side: Option<PopupSide>,
-    /// The row whose detail pane shows (after a 75 ms rest).
+    /// The detail pane is on screen (after the first 75 ms rest; then it stays while open).
+    pub pane: bool,
+    /// The row (match index) whose detail the pane shows: the selected one, while the pane is
+    /// on screen.
     pub detail: Option<usize>,
     /// The last polite announcement ("n suggestions, x selected").
     pub announcement: SharedString,
@@ -144,7 +147,9 @@ pub type CompletionReply = Box<dyn FnOnce(CompletionResponse, &mut App)>;
 /// How long an answer holds while the user keeps typing (UI-EDIT-16 step 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ValidFor {
-    /// Only at the version it was asked for.
+    /// Only at the version it was asked for: a later keystroke asks again in the background
+    /// (## m5-t07 fix round 1, m-4: the popup shows the cached items refiltered meanwhile, and
+    /// a stale reply is not applied).
     #[default]
     Version,
     /// Also while the text only grows the word at `replace` with word characters: the popup

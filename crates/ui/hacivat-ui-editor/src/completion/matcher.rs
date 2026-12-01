@@ -5,9 +5,9 @@
 //! ignored) for items no exact-script tier took. Ties go to the service's `sort_score`, then to
 //! the service's order.
 //!
-//! Matching folds case per character with Unicode *simple* folding (a character whose lower
-//! case is one character), never Turkic folding: `I` matches `i`, `İ` only itself, `ı` only
-//! itself. The tolerant tier is where `ı` finds `id` and `musteri` finds `müşteri_id`, below
+//! Matching folds case per character with Unicode's *simple lowercase mapping* (a character
+//! whose lower case is one character; close to, not exactly, simple case folding: `ς` stays
+//! `ς`), never a Turkic rule: `I` matches `i`, `İ` only itself, `ı` only itself. The tolerant tier is where `ı` finds `id` and `musteri` finds `müşteri_id`, below
 //! every exact-script match. Nothing here is shown to the user: labels are drawn as the service
 //! sent them, byte-exact.
 
@@ -37,17 +37,18 @@ pub(crate) struct Prepared {
     /// The key's length in bytes.
     len: usize,
     /// The indices (into `chars`) where a word starts: the first character, one after `_`,
-    /// an upper-case letter after a lower-case one.
+    /// an upper-case letter after a lower-case one or a digit.
     starts: SmallVec<[usize; 4]>,
     /// The tolerant key, folded.
     tolerant: String,
 }
 
-/// Simple case folding of one character: its lower case when that is one character, else the
-/// character itself (`İ` lowers to two characters, so it stays `İ`; `I` is `i`, `ı` is `ı`).
+/// The simple lowercase mapping of one character: its lower case when that is one character,
+/// else the character itself (`İ` lowers to two characters, so it stays `İ`; `I` is `i`, `ı`
+/// is `ı`).
 #[expect(
     clippy::disallowed_methods,
-    reason = "UI-EDIT-16 step 5: Unicode simple case folding of identifiers for matching only (never \
+    reason = "UI-EDIT-16 step 5: Unicode simple lowercase mapping of identifiers for matching only (never \
               displayed, never stored); a one-character result keeps İ and ı in their own class, so \
               no Turkic or locale rule applies (sql-tooling-04 §6)"
 )]
@@ -116,7 +117,8 @@ impl Prepared {
             let start = match prev {
                 None => true,
                 Some('_') => c != '_',
-                Some(p) => p.is_lowercase() && c.is_uppercase(),
+                // m-8: a capital after a lower-case letter or a digit (`col1Name`).
+                Some(p) => (p.is_lowercase() || p.is_numeric()) && c.is_uppercase(),
             };
             if start {
                 starts.push(at);
@@ -176,15 +178,23 @@ impl Prepared {
     /// `q` as pieces, each a non-empty prefix of a word of the key, words in order (initials:
     /// `us` in `user_settings`, `uSet` in `userSettings`).
     fn word_prefix(&self, k: &[char], q: &[char]) -> Option<SmallVec<[Range<usize>; 2]>> {
+        /// The search, with the states known to fail memoized (m-5): `(characters of q left,
+        /// first word)` fails or not whatever path led there, so each is tried once and a key
+        /// like `a_a_a_…` against `aaa…b` stays O(|q| × words × word length).
         fn go(
             p: &Prepared,
             k: &[char],
             q: &[char],
             word: usize,
             out: &mut SmallVec<[Range<usize>; 2]>,
+            failed: &mut [bool],
         ) -> bool {
             if q.is_empty() {
                 return true;
+            }
+            let state = q.len() * (p.starts.len() + 1) + word;
+            if failed[state] {
+                return false;
             }
             for w in word..p.starts.len() {
                 let s = p.starts[w];
@@ -194,18 +204,20 @@ impl Prepared {
                 for n in (1..=most).rev() {
                     if k[s..s + n] == q[..n] {
                         out.push(p.span(s, s + n));
-                        if go(p, k, &q[n..], w + 1, out) {
+                        if go(p, k, &q[n..], w + 1, out, failed) {
                             return true;
                         }
                         out.pop();
                     }
                 }
             }
+            failed[state] = true;
             false
         }
         let mut out = SmallVec::new();
+        let mut failed = vec![false; (q.len() + 1) * (self.starts.len() + 1)];
         // Only a match over more than one word is a word-prefix match (one word is Prefix).
-        (go(self, k, q, 0, &mut out) && out.len() > 1).then_some(out)
+        (go(self, k, q, 0, &mut out, &mut failed) && out.len() > 1).then_some(out)
     }
 
     /// `q` as a subsequence of the key (adjacent matched characters joined into one range).
@@ -347,6 +359,32 @@ mod tests {
         assert_eq!(
             run(&["userSettings"], "uset"),
             [("userSettings".into(), MatchTier::WordPrefix)]
+        );
+    }
+
+    /// m-5: a key of many one-letter words against a prefix that almost matches them all is
+    /// decided at once (failed states are memoized; without it this search is exponential).
+    #[test]
+    fn word_prefix_search_is_bounded_on_a_a_a_keys() {
+        let key = vec!["a"; 60].join("_");
+        let typed = format!("{}b", "a".repeat(40));
+        let started = std::time::Instant::now();
+        assert_eq!(run(&[key.as_str()], &typed), []);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        // The same key still matches its initials.
+        assert_eq!(run(&[key.as_str()], "aaa")[0].1, MatchTier::WordPrefix);
+    }
+
+    /// m-8: a capital after a digit starts a word (`col1Name`).
+    #[test]
+    fn a_capital_after_a_digit_starts_a_word() {
+        assert_eq!(
+            run(&["col1Name"], "cona"),
+            [("col1Name".into(), MatchTier::WordPrefix)]
         );
     }
 

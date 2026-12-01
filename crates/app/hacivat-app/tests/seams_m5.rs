@@ -1003,3 +1003,217 @@ fn the_find_field_stack_ends_in_find_bar(cx: &mut TestAppContext) {
     assert_eq!(stack.0.last(), Some(&FIND_BAR_CONTEXT), "{stack:?}");
     assert!(stack.0.contains(&"Editor"), "{stack:?}");
 }
+
+// ## m5-t07-completion fix round 1 (m-7)
+
+/// A language service that answers completion with fixed items, from a later foreground task.
+struct CompletionFake {
+    items: Vec<hacivat_ui_editor::PopupItem>,
+    text: std::cell::RefCell<String>,
+    asked: Cell<u32>,
+}
+
+impl LanguageService for CompletionFake {
+    fn open(
+        &self,
+        _: DocId,
+        snap: &hacivat_text::Snapshot,
+        _: hacivat_ui_editor::DocContext,
+        _: &mut gpui::App,
+    ) {
+        *self.text.borrow_mut() = snap.buffer.to_string();
+    }
+    fn set_context(&self, _: DocId, _: hacivat_ui_editor::DocContext, _: &mut gpui::App) {}
+    fn change(
+        &self,
+        _: DocId,
+        snap: &hacivat_text::Snapshot,
+        _: &hacivat_text::ChangeDesc,
+        _: &mut gpui::App,
+    ) {
+        *self.text.borrow_mut() = snap.buffer.to_string();
+    }
+    fn close(&self, _: DocId) {}
+    fn on_update(&self, _: DocId, _: hacivat_ui_editor::InvalidateFn) {}
+    fn statements(
+        &self,
+        _: DocId,
+        _: u64,
+        _: std::ops::Range<usize>,
+    ) -> Arc<[hacivat_ui_editor::StatementSpan]> {
+        Arc::from([])
+    }
+    fn exec_preview(
+        &self,
+        _: DocId,
+        _: u64,
+        _: &hacivat_ui_editor::ExecAt,
+        _: hacivat_ui_editor::ExecAction,
+    ) -> Option<hacivat_ui_editor::ExecPreview> {
+        None
+    }
+    fn token_oracle(&self, _: DocId) -> Rc<dyn hacivat_text::TokenOracle> {
+        Rc::new(hacivat_ui_editor::NoTokens)
+    }
+    fn decoration_sources(
+        &self,
+        _: DocId,
+    ) -> SmallVec<[Rc<dyn hacivat_ui_editor::DecorationSource>; 2]> {
+        SmallVec::new()
+    }
+    fn request_completion(
+        &self,
+        req: CompletionRequest,
+        reply: hacivat_ui_editor::CompletionReply,
+        cx: &mut gpui::App,
+    ) -> hacivat_ui_editor::RequestId {
+        self.asked.set(self.asked.get() + 1);
+        let text = self.text.borrow().clone();
+        let start = text[..req.offset]
+            .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .map_or(0, |i| i + 1);
+        let resp = hacivat_ui_editor::CompletionResponse {
+            version: req.version,
+            items: Arc::from(self.items.clone()),
+            replace: start..req.offset,
+            valid_for: hacivat_ui_editor::ValidFor::WordExtension,
+            is_incomplete: false,
+        };
+        cx.spawn(async move |cx| cx.update(|cx| reply(resp, cx)))
+            .detach();
+        hacivat_ui_editor::RequestId::new(u64::from(self.asked.get()))
+    }
+}
+
+fn popup_item(label: &str, preselect: bool) -> hacivat_ui_editor::PopupItem {
+    hacivat_ui_editor::PopupItem {
+        label: label.to_string().into(),
+        kind: hacivat_ui_editor::ItemKind::Record,
+        detail: None,
+        insert: hacivat_ui_editor::ItemEdit {
+            text: label.to_string().into(),
+            caret: None,
+            additional: Arc::from([]),
+        },
+        sort_score: 0,
+        preselect,
+        filter_key: label.to_string().into(),
+        tolerant_key: label.to_string().into(),
+    }
+}
+
+/// A console whose editor completes from `items`; `typed` is typed and the popup opens and is
+/// looked at past its 75 ms accept guard (R-M5-61).
+fn console_completing(
+    cx: &mut TestAppContext,
+    text: &str,
+    caret: Option<usize>,
+    items: Vec<hacivat_ui_editor::PopupItem>,
+    typed: &str,
+) -> (&'static mut VisualTestContext, Entity<EditorView>) {
+    let (vcx, _, editor) = console_with(cx, text);
+    let fake = Rc::new(CompletionFake {
+        items,
+        text: Default::default(),
+        asked: Cell::new(0),
+    });
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |v, cx| {
+            v.set_language_service(fake, cx);
+            if let Some(at) = caret {
+                v.select_range(at..at, cx);
+            }
+        });
+    });
+    vcx.simulate_input(typed);
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    settle_frames(vcx, 8);
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(75));
+    settle_frames(vcx, 8);
+    (vcx, editor)
+}
+
+/// m-7: the popup in a real console, through the real dispatcher, keymap and focus contexts:
+/// the editor's contexts reach the workspace's stack (`sync_completion_contexts`), ↓ selects,
+/// Enter accepts (`completion_enabled`), and the stack is clean afterwards.
+#[cfg(unix)]
+#[gpui::test]
+fn the_popup_runs_through_the_real_dispatcher(cx: &mut TestAppContext) {
+    let (vcx, editor) = console_completing(
+        cx,
+        "SELECT * FROM u",
+        None,
+        vec![
+            popup_item("users", false),
+            popup_item("user_settings", false),
+        ],
+        "s",
+    );
+    assert!(
+        vcx.cx
+            .read(|cx| editor.read(cx).completion_popup())
+            .is_some(),
+        "open"
+    );
+    let stack = context_stack(vcx);
+    assert!(stack.0.ends_with(&[COMPLETION_OPEN_CONTEXT]), "{stack:?}");
+    press_key(vcx, "down");
+    settle_frames(vcx, 8);
+    let stack = context_stack(vcx);
+    assert!(
+        stack
+            .0
+            .ends_with(&[COMPLETION_OPEN_CONTEXT, COMPLETION_SELECTED_CONTEXT]),
+        "{stack:?}"
+    );
+    press_key(vcx, "enter");
+    assert_eq!(text_of(vcx, &editor), "SELECT * FROM users");
+    let stack = context_stack(vcx);
+    assert!(
+        !stack.0.contains(&COMPLETION_OPEN_CONTEXT)
+            && !stack.0.contains(&COMPLETION_SELECTED_CONTEXT),
+        "{stack:?}"
+    );
+}
+
+/// m-7: with the popup open and nothing selected, Enter is a newline through the real
+/// dispatcher (the accept is off, the key falls through).
+#[cfg(unix)]
+#[gpui::test]
+fn enter_without_a_selection_is_a_newline_in_a_real_console(cx: &mut TestAppContext) {
+    let (vcx, editor) = console_completing(
+        cx,
+        "SELECT * FROM u",
+        None,
+        vec![popup_item("users", false)],
+        "s",
+    );
+    assert!(context_stack(vcx).0.ends_with(&[COMPLETION_OPEN_CONTEXT]));
+    press_key(vcx, "enter");
+    assert_eq!(text_of(vcx, &editor), "SELECT * FROM us\n");
+}
+
+/// m-7: with a (preselected) selection, Tab accepts through the real dispatcher, replacing
+/// the whole word.
+#[cfg(unix)]
+#[gpui::test]
+fn tab_accepts_the_selection_in_a_real_console(cx: &mut TestAppContext) {
+    let (vcx, editor) = console_completing(
+        cx,
+        "SELECT * FROM uxyz",
+        Some(15),
+        vec![popup_item("users", true)],
+        "s",
+    );
+    let stack = context_stack(vcx);
+    assert!(
+        stack
+            .0
+            .ends_with(&[COMPLETION_OPEN_CONTEXT, COMPLETION_SELECTED_CONTEXT]),
+        "{stack:?}"
+    );
+    press_key(vcx, "tab");
+    assert_eq!(text_of(vcx, &editor), "SELECT * FROM users");
+}

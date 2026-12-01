@@ -307,6 +307,19 @@ impl EditorView {
     }
 }
 
+/// The repaint hook a service calls when a fresh analysis of the editor's document lands.
+fn analysis_landed(weak: WeakEntity<EditorView>) -> crate::service::InvalidateFn {
+    Rc::new(move |cx: &mut App| {
+        let _ = weak.update(cx, |v, cx| {
+            // ## m3c-t32-fold (named exception, fix round 1 I1): the foldable ranges are asked
+            // again.
+            fold_gutter::on_analysis(v);
+            preview::on_update(v, Refresh::AnalysisLanded, cx);
+            cx.notify();
+        });
+    })
+}
+
 /// The longest line of `text`, in bytes (the tier's long-line rule).
 fn longest_line(text: &str) -> u64 {
     text.split(['\n', '\r']).map(str::len).max().unwrap_or(0) as u64
@@ -338,19 +351,9 @@ impl EditorView {
         let sources = service.decoration_sources(doc);
         let fanned = model.snapshot();
         // A fresh analysis lands: the preview may change, and the decorations repaint.
-        let weak = cx.entity().downgrade();
-        service.on_update(
-            doc,
-            Rc::new(move |cx: &mut App| {
-                let _ = weak.update(cx, |v, cx| {
-                    // ## m3c-t32-fold (named exception, fix round 1 I1): the foldable ranges
-                    // are asked again.
-                    fold_gutter::on_analysis(v);
-                    preview::on_update(v, Refresh::AnalysisLanded, cx);
-                    cx.notify();
-                });
-            }),
-        );
+        // ## m5-t07-completion fix round 1 (named lines): the hook is shared with
+        // `set_language_service`.
+        service.on_update(doc, analysis_landed(cx.entity().downgrade()));
         let focus = cx.focus_handle();
         let subscriptions = vec![
             // ## m4b-refresh-fix: focus listeners run while the window draws (a notify is
@@ -656,12 +659,33 @@ impl EditorView {
         crate::completion::state::key_contexts(self)
     }
 
-    /// Whether command `id` would act now: the popup's commands only while it is open (accept
-    /// only with a selection), `editor.complete` only in an editable editor; every other
-    /// command, yes. The host's `enabled` reads it, so a key whose command is off falls
-    /// through to the editor's (ADR 0007 `## m5-t01b` M1).
-    pub fn command_enabled(&self, id: &str) -> bool {
-        crate::completion::state::enabled(self, id).unwrap_or(true)
+    /// Whether command `id` would act now: the popup's commands only while it is drawn
+    /// (accept only with a selection and outside the accept guard, R-M5-61),
+    /// `editor.complete` only in an editable editor; every other command, yes. The host's
+    /// `enabled` reads it, so a key whose command is off falls through to the editor's
+    /// (ADR 0007 `## m5-t01b` M1).
+    pub fn command_enabled(&self, id: &str, cx: &App) -> bool {
+        crate::completion::state::enabled(self, id, cx.background_executor().now()).unwrap_or(true)
+    }
+
+    // ## m5-t07-completion fix round 1 (named item; review m-7)
+    /// Hands the document to another language service: the old one closes it, the new one
+    /// opens it at the current text and context and takes the repaint hook; the popup closes.
+    /// For a host that swaps its analysis (and the app's tests, which drive the completion
+    /// popup through a fake service in a real console).
+    pub fn set_language_service(
+        &mut self,
+        service: Rc<dyn LanguageService>,
+        cx: &mut Context<Self>,
+    ) {
+        crate::completion::state::close(self, cx);
+        self.service.close(self.doc);
+        let snap = self.model.snapshot();
+        service.open(self.doc, &snap, self.ctx, cx);
+        service.on_update(self.doc, analysis_landed(cx.entity().downgrade()));
+        self.sources = service.decoration_sources(self.doc);
+        self.service = service;
+        cx.notify();
     }
 
     /// What the open completion popup shows (`None` while closed).

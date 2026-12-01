@@ -2221,3 +2221,56 @@ against a fake `LanguageService`), plus unit tests in `matcher.rs` and `popup.rs
   for the PO's review) holds NOTES' ids: `hv-compl-count`, `-key-insert`, `-key-replace`,
   `-key-close`, `-key-choose`, `-key-newline`, `-tier-tolerant`, `-announce`,
   `-announce-none`.
+- **The post-insert hook.** `ime.rs`'s `replace_text_in_range` calls `state::after_typed` after
+  a plain-typing commit (UI-EDIT-12 step 6). A composition's commit never calls it, so an IME
+  never activates completion (a named line in `ime.rs`).
+- **Fix round 1** (review of fc9ca72d: Enter stealing and flicker). Where it differs from the
+  bullets above, this wins.
+  - **R-M5-61 (controller): the accept guard disables, it never swallows.** This supersedes
+    "The 75 ms accept guard, interpreted" above.
+    - For 75 ms after the guard starts, `complete_accept` and `_accept_replace` are off.
+      `EditorView::command_enabled` now takes `cx` for the clock. Enter and Tab fall through
+      to the editor (newline, indent), as CodeMirror's `interactionDelay` does.
+    - The guard starts when the popup is first **drawn**: in the prepaint of the frame that
+      rendered it, not in the measuring layout before it. So Enter pressed right as it appears
+      is a newline.
+    - It starts again when the selected item's identity or its row changes under the key (a
+      refilter, a background answer).
+    - It does not start for an identical answer, a refilter that keeps the selected row in
+      place, or the user's own ↓/↑.
+  - **I-1: the detail pane stays once shown.** Only its first appearance waits for the 75 ms
+    rest. From then on it stays on screen while the popup is open. Its content follows the
+    selection at once (blank with nothing selected), so ↓/↑, pressed or held, never change
+    the width. `PopupView` gained `pane`; `detail` is the selected row's match index while the
+    pane shows.
+  - **I-2: item identity.**
+    - Within one answer, items are told apart by index.
+    - Across answers, by `(label, kind, detail, insert.text)`. Two `id` columns of different
+      tables stay distinct: the user's selection follows its item through a reordered
+      background answer, and so does the pane.
+  - **I-4.** The service's `preselect` counts only when something was typed, or the user asked
+    (`Invoked`). An auto-open after `FROM ` selects nothing, so Enter stays a newline.
+  - **m-1.** The popup closes when its word is off the painted rows, placed or not. Dismiss and
+    select are on only while it is drawn.
+  - **m-2.** When the kept side holds no row, `place` gives no place and the popup closes. It
+    never crosses the status bar or the code area's top.
+  - **m-3.** An accept that cannot be applied whole writes nothing, closes the popup and says
+    "The suggestion wasn't inserted: the text changed." (`hv-compl-not-inserted`, polite).
+  - **m-4.** `ValidFor::Version` now asks again in the background when the prefix changes, as
+    an incomplete list does; the cached items show meanwhile.
+  - **m-5.** The word-prefix search memoizes failed states `(characters left, first word)`, so
+    a key like `a_a_a…` is decided at once.
+  - **m-6.** Announcements are made only when the count or the selected item changed. The
+    listbox's name is the stable "Suggestions" (`hv-compl-list`), not the announcement.
+  - **m-7: tests.**
+    - The overlay declares through `hacivat_ui::popover::Declare`, so a test reads the drawn
+      roles (`a11y_record`/`a11y_take`).
+    - `EditorView::set_language_service` (named item) hands the document to another service.
+      The app's tests use it to drive the popup through a fake service in a real console:
+      Dispatcher, `sync_completion_contexts` and `completion_enabled`.
+  - **m-8.** A capital after a digit starts a word (`col1Name`). The matcher's folding is
+    described as what it is: Unicode's simple **lowercase mapping**, one character to one, which
+    is close to simple case folding but not the same.
+  - **Carried to Task 38 / 44.** The tolerant rows' dotted underline. A middle ellipsis with a
+    full-label tooltip for long labels (today: an end ellipsis with `Label`'s tooltip). The
+    blue underline of the typed prefix (today: blue ink).

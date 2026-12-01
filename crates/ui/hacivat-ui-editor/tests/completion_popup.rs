@@ -55,6 +55,8 @@ struct Fake {
     hold: Cell<bool>,
     cancelled: Cell<u32>,
     next: Cell<u64>,
+    /// Answers say more items exist (typing asks again in the background).
+    incomplete: Cell<bool>,
 }
 
 impl Fake {
@@ -77,7 +79,7 @@ impl Fake {
             items: Arc::from(self.items.borrow().clone()),
             replace: start..req.offset,
             valid_for: ValidFor::WordExtension,
-            is_incomplete: false,
+            is_incomplete: self.incomplete.get(),
         }
     }
 
@@ -421,6 +423,18 @@ fn type_and_wait(o: &mut Opened<'_>, s: &str) {
     settle(o.vcx);
 }
 
+/// [`type_and_wait`], then the user looks at the list for longer than the accept guard (75 ms,
+/// R-M5-61), so Enter and Tab accept.
+fn type_and_see(o: &mut Opened<'_>, s: &str) {
+    type_and_wait(o, s);
+    advance(o, 75);
+    settle(o.vcx);
+}
+
+fn enabled(o: &Opened<'_>, id: &str) -> bool {
+    o.vcx.read(|cx| o.editor.read(cx).command_enabled(id, cx))
+}
+
 fn popup(o: &Opened<'_>) -> Option<PopupView> {
     o.vcx.read(|cx| o.editor.read(cx).completion_popup())
 }
@@ -467,7 +481,7 @@ fn press(o: &mut Opened<'_>, key: &str) -> String {
     let mut id = resolve(&stack);
     let enabled = o
         .vcx
-        .read(|cx| o.editor.read(cx).command_enabled(id.as_str()));
+        .read(|cx| o.editor.read(cx).command_enabled(id.as_str(), cx));
     if !enabled {
         let outer: Vec<&'static str> = stack
             .iter()
@@ -523,10 +537,92 @@ fn prefix_match_is_preselected_and_enter_inserts(cx: &mut TestAppContext) {
     assert_eq!(req.offset, "SELECT * FROM us".len());
     assert_eq!(labels(&o), ["users", "user_settings"]);
     assert_eq!(popup(&o).unwrap().selected, Some(0));
+    // The user sees it (past the 75 ms accept guard, R-M5-61), then presses Enter.
+    advance(&mut o, 75);
     assert_eq!(press(&mut o, "enter"), "editor.complete_accept");
     assert_eq!(text(&o), "SELECT * FROM users");
     assert!(popup(&o).is_none(), "the popup closed");
     assert_eq!(contexts(&o), Vec::<&str>::new());
+}
+
+/// R-M5-61 (a): Enter pressed right as the popup appears is the editor's newline (the accept
+/// is disabled, never swallowed), the guard starting at the first drawn frame.
+#[gpui::test]
+fn enter_right_after_the_popup_appears_is_a_newline(cx: &mut TestAppContext) {
+    let fake = Fake::with(vec![item("users", true)]);
+    let mut o = open(cx, "SELECT * FROM u", fake);
+    type_and_wait(&mut o, "s");
+    assert_eq!(popup(&o).unwrap().selected, Some(0));
+    assert!(popup_bounds(&mut o).is_some(), "drawn");
+    assert!(!enabled(&o, "editor.complete_accept"));
+    assert!(!enabled(&o, "editor.complete_accept_replace"));
+    assert_eq!(press(&mut o, "enter"), "editor.newline");
+    assert_eq!(text(&o), "SELECT * FROM us\n");
+}
+
+/// R-M5-61 (b): a background answer identical to the list on screen keeps the selection where
+/// it is, so it does not start the guard: Enter accepts at once.
+#[gpui::test]
+fn an_identical_background_answer_keeps_enter_accepting(cx: &mut TestAppContext) {
+    let fake = Fake::with(vec![item("users", true), item("user_settings", false)]);
+    fake.incomplete.set(true);
+    let mut o = open(cx, "SELECT * FROM u", fake);
+    type_and_see(&mut o, "s");
+    assert!(enabled(&o, "editor.complete_accept"));
+    // An incomplete list asks again 30 ms after the keystroke; the same items come back.
+    type_text(&mut o, "e");
+    advance(&mut o, 30);
+    settle(o.vcx);
+    assert_eq!(o.fake.requests(), 2, "asked again in the background");
+    assert_eq!(popup(&o).unwrap().selected, Some(0));
+    assert!(enabled(&o, "editor.complete_accept"), "no guard");
+    assert_eq!(press(&mut o, "enter"), "editor.complete_accept");
+    assert_eq!(text(&o), "SELECT * FROM users");
+}
+
+/// R-M5-61 (c): a refilter that narrows the list and keeps the selected row in place does not
+/// start the guard.
+#[gpui::test]
+fn a_narrowing_refilter_with_the_selection_in_place_keeps_enter(cx: &mut TestAppContext) {
+    let fake = Fake::with(vec![
+        item("users", true),
+        item("user_settings", false),
+        item("orders_us", false),
+    ]);
+    let mut o = open(cx, "SELECT * FROM u", fake);
+    type_and_see(&mut o, "s");
+    assert_eq!(labels(&o), ["users", "user_settings", "orders_us"]);
+    type_text(&mut o, "e");
+    settle(o.vcx);
+    assert_eq!(labels(&o), ["users", "user_settings"]);
+    assert_eq!(popup(&o).unwrap().selected, Some(0));
+    assert_eq!(press(&mut o, "enter"), "editor.complete_accept");
+    assert_eq!(text(&o), "SELECT * FROM users");
+}
+
+/// I-4: a list that opened by itself on an empty word (after `FROM `) selects nothing, even
+/// when the service marked an item: Enter stays a newline.
+#[gpui::test]
+fn auto_open_after_from_selects_nothing(cx: &mut TestAppContext) {
+    let fake = Fake::with(vec![item("users", true)]);
+    let mut o = open(cx, "SELECT * FROM", fake);
+    type_text(&mut o, " ");
+    advance(&mut o, 100);
+    settle(o.vcx);
+    advance(&mut o, 75);
+    assert_eq!(
+        o.fake.asked.borrow()[0].trigger,
+        CompletionTrigger::TriggerChar(' ')
+    );
+    let p = popup(&o).expect("open");
+    assert_eq!(p.selected, None);
+    assert_eq!(press(&mut o, "enter"), "editor.newline");
+    assert_eq!(text(&o), "SELECT * FROM \n");
+    // The control: `editor.complete` on the same empty word may preselect.
+    run(&mut o, "editor.delete_backward");
+    assert_eq!(text(&o), "SELECT * FROM ");
+    run(&mut o, "editor.complete");
+    assert_eq!(popup(&o).unwrap().selected, Some(0));
 }
 
 /// Case 3: a weak (fuzzy-only) match opens without a selection, even when the service marked
@@ -687,7 +783,7 @@ fn dot_retriggers_after_accepting_a_schema(cx: &mut TestAppContext) {
     public.insert.text = "public.".into();
     let fake = Fake::with(vec![public]);
     let mut o = open(cx, "SELECT * FROM p", fake);
-    type_and_wait(&mut o, "u");
+    type_and_see(&mut o, "u");
     assert_eq!(labels(&o), ["public"]);
     assert_eq!(o.fake.requests(), 1);
     press(&mut o, "enter");
@@ -716,7 +812,7 @@ fn accept_is_one_undo_group_at_every_matching_cursor(cx: &mut TestAppContext) {
         Rig::default(),
     );
     run(&mut o, "editor.add_caret_below");
-    type_and_wait(&mut o, "s");
+    type_and_see(&mut o, "s");
     assert_eq!(text(&o), "SELECT us\nSELECT us\nSELECT x");
     assert_eq!(labels(&o), ["users"]);
     press(&mut o, "enter");
@@ -725,33 +821,50 @@ fn accept_is_one_undo_group_at_every_matching_cursor(cx: &mut TestAppContext) {
     assert_eq!(text(&o), "SELECT us\nSELECT us\nSELECT x", "one undo group");
 }
 
-/// Step 7: accept keys are ignored for 75 ms after the list's content changed.
+/// Step 7 as ruled by R-M5-61: for 75 ms after the selected item moved under the key (here a
+/// refilter moves the chosen `user_settings` from row 3 to row 2), accept is *disabled*: the
+/// keys keep their editor meaning (never swallowed). After the 75 ms Enter accepts.
 #[gpui::test]
 fn accept_keys_ignored_75ms_after_content_changes(cx: &mut TestAppContext) {
-    let fake = Fake::with(vec![
-        item("users", true),
-        item("user_settings", false),
-        item("orders_us", false),
-    ]);
+    let fake = Fake::with(items(&["usage", "users", "user_settings"]));
     let mut o = open(cx, "SELECT * FROM u", fake);
-    type_and_wait(&mut o, "s");
-    assert_eq!(labels(&o), ["users", "user_settings", "orders_us"]);
-    // Right after it opens, Enter accepts (nothing moved under the key)...
+    type_and_see(&mut o, "s");
+    assert_eq!(labels(&o), ["usage", "users", "user_settings"]);
+    for _ in 0..3 {
+        press(&mut o, "down");
+    }
+    assert_eq!(popup(&o).unwrap().selected, Some(2));
     assert!(
-        o.vcx
-            .read(|cx| o.editor.read(cx).command_enabled("editor.complete_accept"))
+        enabled(&o, "editor.complete_accept"),
+        "moving it yourself is no guard"
     );
-    advance(&mut o, 100);
+    // `use`: `usage` drops to the fuzzy tier, so `user_settings` moves up a row.
     type_text(&mut o, "e");
-    assert_eq!(labels(&o), ["users", "user_settings"]);
-    assert_eq!(popup(&o).unwrap().selected, Some(0));
-    // The list just changed: Enter does nothing (no newline either).
-    assert_eq!(press(&mut o, "enter"), "editor.complete_accept");
-    assert_eq!(text(&o), "SELECT * FROM use");
+    settle(o.vcx);
+    assert_eq!(labels(&o), ["users", "user_settings", "usage"]);
+    assert_eq!(popup(&o).unwrap().selected, Some(1));
+    assert!(!enabled(&o, "editor.complete_accept"));
+    assert!(!enabled(&o, "editor.complete_accept_replace"));
     assert!(popup(&o).is_some());
     advance(&mut o, 75);
-    press(&mut o, "enter");
-    assert_eq!(text(&o), "SELECT * FROM users");
+    assert!(enabled(&o, "editor.complete_accept"));
+    assert_eq!(press(&mut o, "enter"), "editor.complete_accept");
+    assert_eq!(text(&o), "SELECT * FROM user_settings");
+}
+
+/// R-M5-61 at work: Enter during the guard is the editor's newline, never eaten.
+#[gpui::test]
+fn enter_during_the_guard_is_a_newline(cx: &mut TestAppContext) {
+    let fake = Fake::with(items(&["usage", "users", "user_settings"]));
+    let mut o = open(cx, "SELECT * FROM u", fake);
+    type_and_see(&mut o, "s");
+    for _ in 0..3 {
+        press(&mut o, "down");
+    }
+    type_text(&mut o, "e");
+    settle(o.vcx);
+    assert_eq!(press(&mut o, "enter"), "editor.newline");
+    assert_eq!(text(&o), "SELECT * FROM use\n");
 }
 
 /// Step 7: the popup hangs above the caret's line when fewer than six rows fit below it.
@@ -879,7 +992,6 @@ fn listbox_announces_the_active_item(cx: &mut TestAppContext) {
         said.as_deref(),
         Some("hv-compl-announce n=2 item=user_settings")
     );
-    // Typing that leaves no selection says so.
     settle(o.vcx);
     let mut weak = popup(&o).unwrap();
     weak.selected = None;
@@ -888,6 +1000,39 @@ fn listbox_announces_the_active_item(cx: &mut TestAppContext) {
             .options
             .iter()
             .all(|n| !n.active_descendant)
+    );
+    // m-6: a keystroke that changes neither the count nor the selection says nothing new.
+    let said = o.editor.update_in(o.vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "e", window, cx);
+        hacivat_ui_editor::a11y::state(v).nodes().pending.len()
+    });
+    assert_eq!(said, 0, "nothing changed for the listener");
+
+    // m-7: what the drawn frame declared (GPUI builds no AccessKit tree without assistive
+    // technology; the widgets record what they applied).
+    hacivat_ui::popover::a11y_record();
+    draw(o.vcx);
+    let decls = hacivat_ui::popover::a11y_take();
+    let listbox: Vec<_> = decls
+        .iter()
+        .filter(|d| d.role == Some(Role::ListBox))
+        .map(|d| d.name.to_string())
+        .collect();
+    assert_eq!(listbox, ["hv-compl-list"], "a stable name");
+    let mut options: Vec<(String, Option<bool>, bool)> = decls
+        .iter()
+        .filter(|d| d.role == Some(Role::ListBoxOption))
+        .map(|d| (d.name.to_string(), d.selected, d.active_descendant))
+        .collect();
+    // `uniform_list` also renders its first row to measure the row height: the same
+    // declaration repeats.
+    options.dedup();
+    assert_eq!(
+        options,
+        [
+            ("users".into(), Some(false), false),
+            ("user_settings".into(), Some(true), true),
+        ]
     );
 }
 
@@ -913,7 +1058,7 @@ fn read_only_editor_never_opens_but_read_only_connection_does(cx: &mut TestAppCo
         );
         assert!(
             !o.vcx
-                .read(|cx| o.editor.read(cx).command_enabled("editor.complete"))
+                .read(|cx| o.editor.read(cx).command_enabled("editor.complete", cx))
         );
         run(&mut o, "editor.complete");
         advance(&mut o, 300);
@@ -925,7 +1070,7 @@ fn read_only_editor_never_opens_but_read_only_connection_does(cx: &mut TestAppCo
     let mut o = open_rig(cx, "SELECT * FROM us", 16, fake, Rig::default());
     assert!(
         o.vcx
-            .read(|cx| o.editor.read(cx).command_enabled("editor.complete"))
+            .read(|cx| o.editor.read(cx).command_enabled("editor.complete", cx))
     );
     run(&mut o, "editor.complete");
     settle(o.vcx);
@@ -941,7 +1086,8 @@ fn read_only_editor_never_opens_but_read_only_connection_does(cx: &mut TestAppCo
 fn popup_sets_completion_key_contexts(cx: &mut TestAppContext) {
     let fake = Fake::with(items(&["users", "user_settings"]));
     let mut o = open(cx, "SELECT * FROM ", fake);
-    let enabled = |o: &Opened<'_>, id: &str| o.vcx.read(|cx| o.editor.read(cx).command_enabled(id));
+    let enabled =
+        |o: &Opened<'_>, id: &str| o.vcx.read(|cx| o.editor.read(cx).command_enabled(id, cx));
     assert_eq!(contexts(&o), Vec::<&str>::new());
     for id in [
         "editor.complete_accept",
@@ -953,7 +1099,7 @@ fn popup_sets_completion_key_contexts(cx: &mut TestAppContext) {
         assert!(!enabled(&o, id), "{id} is off while closed");
     }
     assert!(enabled(&o, "editor.complete"));
-    type_and_wait(&mut o, "us");
+    type_and_see(&mut o, "us");
     assert_eq!(contexts(&o), [COMPLETION_OPEN_CONTEXT]);
     assert!(enabled(&o, "editor.complete_dismiss"));
     assert!(enabled(&o, "editor.complete_select_next"));
@@ -985,7 +1131,7 @@ fn tab_replaces_the_whole_word(cx: &mut TestAppContext) {
     let fake = Fake::with(vec![item("users", true)]);
     let text0 = "SELECT * FROM uxyz";
     let mut o = open_rig(cx, text0, "SELECT * FROM u".len(), fake, Rig::default());
-    type_and_wait(&mut o, "s");
+    type_and_see(&mut o, "s");
     assert_eq!(labels(&o), ["users"]);
     assert_eq!(press(&mut o, "tab"), "editor.complete_accept_replace");
     assert_eq!(text(&o), "SELECT * FROM users");
@@ -1030,6 +1176,120 @@ fn backspace_refreshes_without_closing(cx: &mut TestAppContext) {
     o.vcx.update(|_, cx| f.release(vec![answer], cx));
     settle(o.vcx);
     assert_eq!(labels(&o), ["users", "user_settings", "usage"]);
+}
+
+/// I-1: the detail pane's first appearance waits for a 75 ms rest; from then on it stays on
+/// screen while ↓/↑ move the selection (pressed or held) and swaps its content at once: the
+/// popup's width never jumps.
+#[gpui::test]
+fn the_detail_pane_stays_while_the_selection_moves(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..8).map(|i| format!("user_{i}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let fake = Fake::with(items(&refs));
+    let mut o = open(cx, "SELECT * FROM u", fake);
+    type_and_see(&mut o, "s");
+    let narrow = popup_bounds(&mut o).unwrap();
+    // Held ↓ before any rest: no pane yet, the width holds.
+    for _ in 0..3 {
+        press(&mut o, "down");
+        advance(&mut o, 30);
+        assert_eq!(popup_bounds(&mut o).unwrap().size.width, narrow.size.width);
+        assert!(!popup(&o).unwrap().pane);
+    }
+    advance(&mut o, 75);
+    settle(o.vcx);
+    let wide = popup_bounds(&mut o).unwrap();
+    assert!(
+        wide.size.width > narrow.size.width,
+        "the pane shows after the rest"
+    );
+    assert_eq!(popup(&o).unwrap().detail, Some(2));
+    // ↓ pressed, then held (key repeat, no rest): the pane stays and follows at once.
+    for (i, wait) in [(3, 200), (4, 0), (5, 0), (6, 0), (7, 0)] {
+        press(&mut o, "down");
+        if wait > 0 {
+            advance(&mut o, wait);
+        }
+        let p = popup(&o).unwrap();
+        assert_eq!((p.pane, p.detail), (true, Some(i)));
+        let b = popup_bounds(&mut o).unwrap();
+        assert_eq!(
+            (b.left(), b.top(), b.size.width),
+            (wide.left(), wide.top(), wide.size.width)
+        );
+    }
+    press(&mut o, "up");
+    assert_eq!(popup_bounds(&mut o).unwrap().size.width, wide.size.width);
+}
+
+/// I-2: items are told apart by identity, not label: two `id` columns of different tables.
+/// The selection and the detail pane follow the chosen one across a background answer that
+/// reorders them, and ↓ moves between them.
+#[gpui::test]
+fn same_label_items_keep_selection_and_detail_across_answers(cx: &mut TestAppContext) {
+    let id = |table: &str, alias: &str| {
+        let mut it = item("id", false);
+        it.kind = ItemKind::Field;
+        it.detail = Some(format!("column of {table}").into());
+        it.insert.text = format!("{alias}.id").into();
+        it
+    };
+    let fake = Fake::with(vec![id("users", "u"), id("orders", "o")]);
+    fake.incomplete.set(true);
+    let mut o = open(cx, "SELECT ", fake);
+    type_and_see(&mut o, "i");
+    press(&mut o, "down");
+    press(&mut o, "down");
+    advance(&mut o, 75);
+    settle(o.vcx);
+    let p = popup(&o).unwrap();
+    assert_eq!(p.selected, Some(1));
+    assert_eq!(p.detail, Some(1));
+    assert_eq!(p.rows[1].detail.as_deref(), Some("column of orders"));
+    // The next answer lists the two the other way round.
+    *o.fake.items.borrow_mut() = vec![id("orders", "o"), id("users", "u")];
+    type_text(&mut o, "d");
+    advance(&mut o, 30);
+    settle(o.vcx);
+    assert_eq!(o.fake.requests(), 2);
+    let p = popup(&o).unwrap();
+    assert_eq!(p.selected, Some(0), "still the orders column");
+    assert_eq!(p.rows[0].detail.as_deref(), Some("column of orders"));
+    assert_eq!((p.pane, p.detail), (true, Some(0)));
+    // ↓ goes to the users column; the pane follows.
+    press(&mut o, "down");
+    let p = popup(&o).unwrap();
+    assert_eq!(p.selected, Some(1));
+    assert_eq!(p.rows[1].detail.as_deref(), Some("column of users"));
+    assert_eq!(p.detail, Some(1));
+    advance(&mut o, 75);
+    press(&mut o, "enter");
+    assert_eq!(text(&o), "SELECT u.id");
+}
+
+/// m-3: an accept that cannot be applied whole (its other edit overlaps the word) writes
+/// nothing, closes the popup and says why; the next Enter is the editor's again.
+#[gpui::test]
+fn a_failed_accept_closes_the_popup_and_says_so(cx: &mut TestAppContext) {
+    let start = "SELECT * FROM ".len();
+    let mut bad = item("users", true);
+    bad.insert.additional = Arc::from([(start..start + 1, SharedString::from("x"))]);
+    let fake = Fake::with(vec![bad]);
+    let mut o = open(cx, "SELECT * FROM u", fake);
+    type_and_see(&mut o, "s");
+    let said = o.editor.update_in(o.vcx, |v, window, cx| {
+        v.run_command("editor.complete_accept", window, cx);
+        hacivat_ui_editor::a11y::state(v)
+            .nodes()
+            .pending
+            .back()
+            .map(|s| s.to_string())
+    });
+    assert_eq!(said.as_deref(), Some("hv-compl-not-inserted"));
+    settle(o.vcx);
+    assert_eq!(text(&o), "SELECT * FROM us");
+    assert!(popup(&o).is_none());
+    assert_eq!(press(&mut o, "enter"), "editor.newline");
 }
 
 // ---- the v3 frame, layer and focus rules -------------------------------------------------------

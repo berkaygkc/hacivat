@@ -564,6 +564,14 @@ impl ConsoleHost {
         // Its keys reach the editor's commands like a console of ours.
         let focus = editor.focus_handle(cx);
         register_focus_context(cx, focus, EDITOR_CONTEXT);
+        // ## m5-t07-completion fix round 1 (named lines): and its completion popup's contexts
+        // follow it on the focus, as for our own editor (`on_editor_event`).
+        self._subscriptions
+            .push(cx.subscribe(&editor, |_, editor, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::KeyContextsChanged) {
+                    sync_completion_contexts(&editor, cx);
+                }
+            }));
         self.set_segment(&editor, cx);
         self.mode = Mode::Ready {
             console,

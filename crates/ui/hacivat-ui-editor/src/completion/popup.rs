@@ -24,12 +24,12 @@ use std::rc::Rc;
 
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::l10n::UiArg;
+use hacivat_ui::popover::{A11yDecl, Declare};
 use hacivat_ui::text::{Label, TextSource};
 use hacivat_ui_core::gpui_surface::{
     Anchor, AnyElement, App, Context, FluentBuilder, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Role, ScrollStrategy, SharedString, Size,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, anchored, deferred, div,
-    point, px, uniform_list,
+    ParentElement, Pixels, Point, Role, ScrollStrategy, SharedString, Size, Styled,
+    UniformListScrollHandle, Window, anchored, deferred, div, point, px, uniform_list,
 };
 use hacivat_ui_core::theme::{Theme, popover_surface};
 
@@ -119,7 +119,7 @@ pub(crate) fn place(
     limit: Pixels,
     viewport: Size<Pixels>,
     editor_w: Pixels,
-) -> Placement {
+) -> Option<Placement> {
     let below = rows_in(limit - anchor.bottom);
     let above = rows_in(anchor.top - code_top);
     let side = match prev {
@@ -131,20 +131,25 @@ pub(crate) fn place(
         PopupSide::Below => below,
         PopupSide::Above => above,
     };
+    // m-2: not one row fits on that side: no place (the caller closes it), never a popup over
+    // the status bar or above the code area.
+    if fit == 0 {
+        return None;
+    }
     let max_x = (viewport.width - px(LIST_PX)).max(px(0.0));
     let left = (anchor.x - px(NAME_INSET_PX)).max(px(0.0)).min(max_x);
     let y = match side {
         PopupSide::Below => anchor.bottom,
         PopupSide::Above => anchor.top,
     };
-    Placement {
+    Some(Placement {
         side,
         anchor: point(left, y),
-        max_rows: fit.clamp(1, MAX_VISIBLE_ROWS),
+        max_rows: fit.min(MAX_VISIBLE_ROWS),
         viewport,
         detail_fits: left + px(LIST_PX + DETAIL_PX) <= viewport.width
             && editor_w >= px(DETAIL_MIN_EDITOR_PX),
-    }
+    })
 }
 
 /// The list's scroll, kept while the popup is open (a background answer keeps it too).
@@ -325,10 +330,16 @@ pub(crate) fn overlay(
                     div()
                         .id(("completion-row", ix))
                         .debug_selector(move || format!("completion-row-{ix}"))
-                        .role(Role::ListBoxOption)
-                        .aria_label(row.label.clone())
-                        .aria_selected(row.selected)
-                        .when(row.selected, |d| d.aria_active_descendant())
+                        // Through `Declare`, so the drawn roles are recorded for tests.
+                        .declare_full({
+                            let d = A11yDecl::new(Role::ListBoxOption, row.label.clone())
+                                .selected(Some(row.selected));
+                            if row.selected {
+                                d.active_descendant()
+                            } else {
+                                d
+                            }
+                        })
                         .h(px(ROW_PX))
                         .pl(px(5.0))
                         .pr(px(7.0))
@@ -385,42 +396,45 @@ pub(crate) fn overlay(
     })
     .track_scroll(&o.list.0)
     .h(px(visible as f32 * ROW_PX));
+    // m-6: a stable name ("Suggestions"); the count and the selection are announced instead.
     let listbox = div()
         .id("completion-listbox")
-        .role(Role::ListBox)
-        .aria_label(view.announcement.clone())
+        .declare(
+            Role::ListBox,
+            crate::commands::message(cx, "hv-compl-list", &[]),
+            None,
+        )
         .w(px(LIST_PX))
         .py(px(LIST_PAD_PX))
         .px(px(LIST_PAD_PX))
         .child(list);
-    let detail =
-        view.detail
-            .filter(|_| detail_fits)
-            .and_then(|i| view.rows.get(i))
-            .map(|r| {
-                let mut name = ty.code;
-                name.weight = 600;
-                // As tall as the list: the pane grows the popup to the right only (NOTES).
-                div()
-                    .w(px(DETAIL_PX))
-                    .h(px(visible as f32 * ROW_PX + 2.0 * LIST_PAD_PX))
-                    .overflow_hidden()
-                    .p(px(8.0))
-                    .border_l_1()
-                    .border_color(c.seam.to_hsla())
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(Label::new(
-                        r.label.clone(),
-                        TextSource::Catalog,
-                        name,
-                        c.text.to_hsla(),
-                    ))
-                    .children(r.detail.clone().map(|d| {
-                        Label::new(d, TextSource::Catalog, ty.caption, c.text_2.to_hsla())
-                    }))
-            });
+    // I-1: once on screen the pane stays while the popup is open (no width jump); its content
+    // is the selected row's, empty when nothing is selected.
+    let detail = (view.pane && detail_fits).then(|| {
+        let mut name = ty.code;
+        name.weight = 600;
+        let row = view.detail.and_then(|i| view.rows.get(i));
+        // As tall as the list: the pane grows the popup to the right only (NOTES).
+        div()
+            .w(px(DETAIL_PX))
+            .h(px(visible as f32 * ROW_PX + 2.0 * LIST_PAD_PX))
+            .overflow_hidden()
+            .p(px(8.0))
+            .border_l_1()
+            .border_color(c.seam.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .children(
+                row.map(|r| {
+                    Label::new(r.label.clone(), TextSource::Catalog, name, c.text.to_hsla())
+                }),
+            )
+            .children(
+                row.and_then(|r| r.detail.clone())
+                    .map(|d| Label::new(d, TextSource::Catalog, ty.caption, c.text_2.to_hsla())),
+            )
+    });
     let selected = view.selected.is_some();
     let key = |chord: Option<SharedString>, word: &'static str, cx: &App| {
         div()
@@ -533,6 +547,39 @@ mod tests {
             top: px(top),
             bottom: px(top + 18.0),
         }
+    }
+
+    /// `super::place` where a row fits.
+    fn place(
+        prev: Option<&Placement>,
+        anchor: AnchorAt,
+        code_top: Pixels,
+        limit: Pixels,
+        viewport: Size<Pixels>,
+        editor_w: Pixels,
+    ) -> Placement {
+        super::place(prev, anchor, code_top, limit, viewport, editor_w).expect("a row fits")
+    }
+
+    /// m-2: when the kept side holds no row, there is no place (the popup closes), never one
+    /// over the status bar or above the code area.
+    #[test]
+    fn no_place_when_no_row_fits_on_the_kept_side() {
+        let vp = size(px(1200.0), px(800.0));
+        let p = place(None, at(100.0), px(40.0), px(800.0), vp, px(1000.0));
+        assert_eq!(p.side, PopupSide::Below);
+        // The line scrolled to the very bottom: below holds nothing, and the side is kept.
+        let low = at(800.0 - 18.0);
+        assert_eq!(
+            super::place(Some(&p), low, px(40.0), px(800.0), vp, px(1000.0)),
+            None
+        );
+        // Neither side holds a row (a tiny window).
+        let tiny = size(px(1200.0), px(60.0));
+        assert_eq!(
+            super::place(None, at(20.0), px(10.0), px(60.0), tiny, px(1000.0)),
+            None
+        );
     }
 
     #[test]

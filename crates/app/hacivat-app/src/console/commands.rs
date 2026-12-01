@@ -160,7 +160,7 @@ fn disabled(_: &App) -> bool {
 /// swallows Enter, Tab, Escape, ↑ or ↓.
 fn completion_enabled(id: &'static str) -> Option<fn(&App) -> bool> {
     fn on(cx: &App, id: &str) -> bool {
-        focused_editor(cx).is_some_and(|e| e.read(cx).command_enabled(id))
+        focused_editor(cx).is_some_and(|e| e.read(cx).command_enabled(id, cx))
     }
     Some(match id {
         "editor.complete" => |cx| on(cx, "editor.complete"),
