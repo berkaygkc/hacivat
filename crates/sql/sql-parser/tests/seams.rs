@@ -225,6 +225,18 @@ fn pool_threads_really_have_sixteen_mib() {
     assert!(pool.run_blocking(move || deep(levels)).is_ok());
 }
 
+/// Release builds keep each level near its 64 KiB local, so about 12 MiB of frames run on a pool
+/// thread: room a 2 MiB thread does not have, with a quarter of the 16 MiB left over (fix round
+/// 2, N9). Debug builds may double the frames, so this variant is release-only (CI runs the
+/// release suite).
+#[cfg(not(debug_assertions))]
+#[test]
+fn twelve_mib_of_frames_fit_a_pool_thread_in_release() {
+    let levels = u32::try_from(12 * 1024 * 1024 / (64 * 1024)).unwrap();
+    let pool = ParsePool::new(1);
+    assert!(pool.run(move || deep(levels)).is_ok());
+}
+
 #[test]
 fn run_blocking_on_a_pool_thread_runs_inline() {
     let pool = std::sync::Arc::new(ParsePool::new(1));
@@ -313,11 +325,31 @@ fn green_keys_separate_everything_a_parse_depends_on() {
     let cache = GreenCache::new(1);
     let mut p: CachedParse = parse_statement("SELECT 1", &ctx, t, e);
     p.limits_hit = Some(LimitKind::TooDeep);
-    cache.insert(a, p.clone());
-    assert_eq!(cache.get(&a), Some(p.clone()));
+    cache.insert(a, "SELECT 1", p.clone());
+    assert_eq!(cache.get(&a, "SELECT 1"), Some(p.clone()));
     let b = GreenKey::new(&ctx, t, e, "SELECT 2");
-    cache.insert(b, p);
-    assert_eq!(cache.get(&a), None, "capacity 1 evicts the older entry");
+    cache.insert(b, "SELECT 2", p);
+    assert_eq!(
+        cache.get(&a, "SELECT 1"),
+        None,
+        "capacity 1 evicts the older entry"
+    );
+}
+
+#[test]
+fn a_hash_collision_is_a_miss_not_another_statements_tree() {
+    let ctx = pg();
+    let (t, e) = (ParseMode::Tolerant, Limits::EDITOR);
+    // Two texts forced onto one key (same context, mode, limits and hash).
+    let key = GreenKey::with_hash(&ctx, t, e, 42);
+    let cache = GreenCache::new(4);
+    let p = parse_statement("SELECT 1", &ctx, t, e);
+    cache.insert(key, "SELECT 1", p.clone());
+    assert_eq!(cache.get(&key, "SELECT 1"), Some(p));
+    // Same length, other bytes; and another length.
+    assert_eq!(cache.get(&key, "DELETE 1"), None);
+    assert_eq!(cache.get(&key, "SELECT 11"), None);
+    assert_eq!(cache.get(&key, ""), None);
 }
 
 /// The rules of `core.ungram`, comments removed: rule name to body.

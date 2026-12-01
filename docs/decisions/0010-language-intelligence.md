@@ -42,6 +42,8 @@ spike report, `spike-m5-report.md`.)
   salsa crate, by any edge kind; no Core-layer crate names `sql-ide`, by any edge kind.
 - `ResolveBelowSafety` keeps `sql-resolve` (dev edges included) off `sql-safety`.
 - `RowanOutsideSql` keeps `rowan` inside `crates/sql`, by any edge kind.
+- `SqlEditorReachesExec` (follow-up N6) keeps `hacivat-sql-editor` off `hacivat-exec`, by any
+  direct edge or a normal path.
 
 `sql-split` cannot depend on `sql-parser` or `sql-resolve` (`sql-parser -> sql-split` for the
 refinement oracle would make a cycle), so the subquery oracle lives in `sql-resolve`, which reaches
@@ -52,6 +54,17 @@ trait and has no M5 edge.
 `sql-safety -> sql-resolve -> rpds`: from Task 1a on, `rowan` (and its `countme`, `hashbrown`,
 `rustc-hash`, `text-size`) and `rpds` (and `archery`, `triomphe`) are in the classifier's graph,
 so they reach Karagöz with it. `salsa` does not (`SemaOutsideApp`, `SqlNotRuntimeFree`).
+
+**Binary size (follow-up N7).** M3b had no size budget; it recorded `sqlparser` at ≈ 6.5 MiB of
+the release binary by symbol attribution (`docs/benchmarks/m3b.md` §4.3). Measured on
+`m5-t01a-fu` (release rlibs, `size` of their object code; no `cargo bloat`): `rowan` 56 KiB of
+non-generic code, `countme` 3 KiB, `triomphe` 2 KiB, `text-size` < 1 KiB; `hashbrown 0.14`,
+`rpds`, `archery` and `rustc-hash` are generic, so their code is instantiated in the crates that
+use them and grows with use. Today the classifier calls none of the new code (the own backend is
+a stub outside `plan_for`), so the linker drops it and the Karagöz-side delta is about zero. The
+estimate once Task 23's own backend runs: the own parser and grammars plus a few hundred KiB of
+`rowan`/`rpds` instances, an order of magnitude under `sqlparser`'s 6.5 MiB. Task 45 measures the
+real delta with M3b's method (§4.3) and reports it next to `sqlparser`'s.
 
 **The app crates.** `hacivat-sql-editor` depends on every M5 SQL crate, `hacivat-meta` (`catalog`
 feature only), `hacivat-scripts` (`DocOrigin`'s ids), `hacivat-settings` and `sql-oracle-pg`, but
@@ -87,7 +100,9 @@ execution errors reach `exec_diagnostics` as data from the app. `hacivat-app` de
 ### salsa snapshots (R-M5-5 clarification, Task 1d (i))
 
 The snapshot is a moved clone of the database: `SqlDb` is `Send` and not `Sync`, and
-`sql_sema::Analysis` has the same shape (it is not `Clone` either). A HIGH-durability write sets
+`sql_sema::Analysis` has the same shape (it is not `Clone` either). The seam types have that shape
+now (`PhantomData<Cell<()>>`), with compile-time tests for not `Sync` and not `Clone` (follow-up
+N4). A HIGH-durability write sets
 the cancellation flag and **blocks until every clone is dropped**; readers see
 `Cancelled::{PendingWrite, Local, PropagatedPanic}`, which `sql_sema::Cancelled` names. A panic in
 a query does not poison the database. Rules Tasks 25 and 36 follow:
@@ -118,12 +133,22 @@ a query does not poison the database. Rules Tasks 25 and 36 follow:
   big-stack thread (a borrowed job cannot be sent to a pool thread without `unsafe`). Both return
   `Result<R, PoolError>`: `SpawnFailed` when no thread starts, `JobPanicked` when the job panics;
   neither panics itself.
+- **Hot paths use `run`** (follow-up N10): completion, hover, per-statement diagnostics and the
+  worker's statement parses send owned jobs to the pool's threads; `run_blocking` starts a fresh
+  16 MiB thread per call and is for rare borrowed work.
+- **libpg_query never runs inline on a pool thread** (follow-up N11): its calls always hop to its
+  own thread (stderr redirection serialises them); `on_parser_stack` is inline only inside a
+  libpg_query job. A pool job that needs libpg_query waits on the oracle's queue (Task 29's
+  priorities decide the order).
 - **Inline nesting headroom.** A caller already on a big stack (a pool job, the host) that calls
   `run` or `run_blocking` runs the nested job inline, on its own 16 MiB stack, so no pool thread
   waits on another. The nested parse gets what the caller left. `Limits::EDITOR.max_depth = 1000`
   is accepted only if `max_depth_fits_half_the_parser_stack` passes (Tasks 4a/4b), so a caller
   may use up to half the stack (8 MiB) before it nests a parse; deeper callers (a parse that
-  parses again from deep inside its own recursion) are not allowed.
+  parses again from deep inside its own recursion) are not allowed. Task 4a checks the half by
+  measuring stack addresses (a local's address at the job's entry and at the deepest frame), in
+  debug and release (follow-up N1). `sql-parser/tests/seams.rs` runs about 12 MiB of frames on a
+  pool thread in release (N9).
 - **Why not the GPUI background executor** (Task 1d (iv); GPUI fork `e9dd32a`):
 
 | Thread | macOS arm64 (measured) | Linux (from code; CI probe pending) | Windows (from code; CI probe pending) |
@@ -139,11 +164,16 @@ a query does not poison the database. Rules Tasks 25 and 36 follow:
 
 ### The green cache key (R-M5-44)
 
-`GreenKey` holds everything a parse's result depends on: dialect, server version (grammar gates
-reach the patch level, e.g. MySQL 8.0.19 row aliases), lex modes, parse mode (a Probe marker
-included), limits profile, and the XXH3-128 of the text. A cached entry is the whole `Parse`
-(`CachedParse = Parse`): `limits_hit` and `expected_at_marker` included, so a hit never answers
-less than a parse would.
+`GreenKey` holds everything a parse's result depends on: the whole `DialectCtx` (dialect, server
+version, lex modes; grammar gates reach the patch level, e.g. MySQL 8.0.19 row aliases), parse
+mode (a Probe marker included), limits profile, and the XXH3-128 of the text. A cached entry is the
+whole `Parse` (`CachedParse = Parse`): `limits_hit` and `expected_at_marker` included, so a hit
+never answers less than a parse would. Each entry keeps its text, and `GreenCache::get(&key,
+text)` serves a hit only when the texts are equal byte for byte (follow-up N2): a hash collision
+is a miss, never another statement's tree. Probe-mode parses skip the cache (Task 18, N8).
+**Lex-mode candidate for Tasks 15/16 (N3):** MySQL `IGNORE_SPACE` changes whether `f (x)` is a call
+(built-in names become reserved words); if the grammar reads it, it belongs in `LexModes`, which
+the key already holds through `DialectCtx`.
 
 ### The search order (R-M5-33, R-M5-45)
 

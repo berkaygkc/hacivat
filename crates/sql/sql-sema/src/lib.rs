@@ -32,10 +32,12 @@ pub enum Cancelled {
     PropagatedPanic,
 }
 
-/// The database: the single writer, owned by the analysis host thread.
+/// The database: the single writer, owned by the analysis host thread. `Send` (it moves into the
+/// host thread) and not `Sync`, like salsa's database (Task 1d (i)).
 #[derive(Debug, Default)]
 pub struct SqlDb {
     revision: u64,
+    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl SqlDb {
