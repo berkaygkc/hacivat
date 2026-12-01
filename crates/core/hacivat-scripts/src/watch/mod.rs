@@ -958,6 +958,10 @@ struct Candidate {
     tries: u32,
     /// Looked at by scans (a link, a new name, a folder change), not by `lstat`.
     via_scan: bool,
+    // ## m5-t00b-scripts (PF-7, gatefix-1 r-fr2-1)
+    /// An open file a rescan kept back (`learn_state`): that rescan learned every name the
+    /// burst held, so it may settle while an ordinary burst still holds.
+    kept: bool,
 }
 
 enum Look {
@@ -989,6 +993,9 @@ enum HintKind {
     ManifestFolder,
     File(RelPath),
     Scan,
+    // ## m5-t00b-scripts (PF-9)
+    /// A script name the watcher does not know: a scan, paced to one per window.
+    NewName,
 }
 
 /// ## m4b-t10-service fix round 3 (G2): the manifest's folder and file names (`manifest.rs`).
@@ -1111,7 +1118,10 @@ const MAX_OPENED: usize = 1_024;
 /// ## m4b-gatefix-1 fix round 2 (m-fr1-2): how long a tab's read stamp the watcher has not
 /// learned keeps the file open. The watcher learns it within a settle or two; past this the
 /// file is open only if a tab remembers it again (each read and save does).
-pub const OPENED_TTL: Duration = Duration::from_secs(30);
+/// ## m5-t00b-scripts (PF-8, gatefix-1 r-fr2-2): twice [`poll::MAX_POLL_INTERVAL`], so a
+/// polled library at its slowest pace learns the stamp at a pass well before the entry goes
+/// (it equalled one interval: the entry could go just before the pass that learns it).
+pub const OPENED_TTL: Duration = Duration::from_secs(2 * poll::MAX_POLL_INTERVAL.as_secs());
 
 /// At most this many open files are kept back from one rescan to be settled and reported on
 /// their own (fix round 2, N1).
@@ -1179,6 +1189,11 @@ pub struct Reconciler {
     /// ## m4b-gatefix-1 fix round 2 (m-fr1-2): with when the tab read it (wall clock); an
     /// entry goes once the watcher learns the stamp, or after [`OPENED_TTL`].
     opened: HashMap<RelPath, (DiskStamp, SystemTime)>,
+    // ## m5-t00b-scripts (PF-9, gatefix-1 m-fr1-3)
+    /// When the last scan of a tick ran (a scan diff or a rescan; tick clock).
+    last_scan: Option<Instant>,
+    /// A scan hints asked for less than a window after the last one: when it runs.
+    scan_wanted: Option<Instant>,
 }
 
 impl fmt::Debug for Reconciler {
@@ -1220,6 +1235,9 @@ impl Reconciler {
             learned_at: SystemTime::now(),
             // ## m4b-gatefix-1 fix round 1
             opened: HashMap::new(),
+            // ## m5-t00b-scripts (PF-9)
+            last_scan: None,
+            scan_wanted: None,
         };
         let started = SystemTime::now();
         let s = r.scan();
@@ -1394,6 +1412,18 @@ impl Reconciler {
     }
     // ## m4b-gatefix-1 fix round 1
 
+    // ## m5-t00b-scripts (PF-8; test doubles only)
+    /// Whether a tab has `rel` open once the tabs' unlearned read stamps are looked at as of
+    /// wall time `wall` (the TTL tests reach the wall clock this way; never in a product
+    /// build).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn is_open_at(&mut self, rel: &RelPath, wall: SystemTime) -> bool {
+        self.adopt_opened_at(wall);
+        self.is_open(rel)
+    }
+    // ## end m5-t00b-scripts
+
     /// ## m4b-t09-watcher fix round 1 (I8, R-T9-2): from `from` on, a root hint every
     /// [`WatchOpts::backstop`] (nothing when it is `None`).
     pub fn start_backstop(&mut self, from: Instant) {
@@ -1420,7 +1450,9 @@ impl Reconciler {
             .min();
         [
             settle,
-            held(self.scan_due),
+            // ## m5-t00b-scripts (PF-9): never sooner than a window after the last scan.
+            held(self.scan_due).map(|t| self.after_last_scan(t)),
+            self.scan_wanted,
             self.debouncer.due(),
             self.debouncer.pending_at(),
             self.backstop_next,
@@ -1444,10 +1476,27 @@ impl Reconciler {
     /// waits like any other, for the burst's rescan or the hold's end, so a move inside a
     /// checkout is paired with its new name (which the burst held) and never reported deleted
     /// first.
+    ///
+    /// ## m5-t00b-scripts (PF-7, gatefix-1 r-fr2-1): an open file found gone **by a rescan**
+    /// (`learn_state` kept it) settles while an ordinary burst still holds: that rescan already
+    /// learned the names the burst held, so a move is still paired by the service's scan, and
+    /// a burst that never quiets no longer delays the removal to its end. While a repository
+    /// operation runs it still waits (the operation's rescan comes at the lock's end).
     fn settles_while_held(&self, rel: &RelPath) -> bool {
-        self.is_open(rel) && self.candidates.get(rel).is_none_or(|c| c.last.is_some())
+        self.is_open(rel)
+            && self
+                .candidates
+                .get(rel)
+                .is_none_or(|c| c.last.is_some() || (c.kept && !self.debouncer.in_operation()))
     }
     // ## m4b-gatefix-1 fix round 2
+
+    // ## m5-t00b-scripts (PF-9, gatefix-1 m-fr1-3)
+    /// `t`, or a window after the last scan if that is later: scans are a window apart.
+    fn after_last_scan(&self, t: Instant) -> Instant {
+        self.last_scan.map_or(t, |l| t.max(l + self.opts.window))
+    }
+    // ## end m5-t00b-scripts
 
     /// The files known now (for tests and diagnostics).
     pub fn known_files(&self) -> usize {
@@ -1483,6 +1532,8 @@ impl Reconciler {
         let mut manifest = false;
         let mut need_scan = false;
         let mut backstop_tick = false;
+        // ## m5-t00b-scripts (PF-9): a hint named a new script (its scan is paced).
+        let mut new_names = false;
         if let Some(due) = self.backstop_next
             && due <= now
         {
@@ -1515,6 +1566,8 @@ impl Reconciler {
                                 need_scan = true;
                             }
                             HintKind::Scan => need_scan = true,
+                            // ## m5-t00b-scripts (PF-9)
+                            HintKind::NewName => new_names = true,
                             HintKind::File(rel) => match self.look(&rel) {
                                 Look::RootGone => return self.rescan(),
                                 Look::Escalate => need_scan = true,
@@ -1544,11 +1597,24 @@ impl Reconciler {
             }
             due = open;
         }
+        // ## m5-t00b-scripts (PF-9): a scan the hints asked for is coming (this tick, or put
+        // off to a window after the last one).
+        let scan_coming = need_scan || new_names || self.scan_wanted.is_some();
         for rel in due {
             let Some(c) = self.candidates.get(&rel).cloned() else {
                 continue;
             };
             if c.via_scan {
+                continue;
+            }
+            // ## m5-t00b-scripts (PF-9): a look that settles only when nothing holds (a gone
+            // file, an unopened one) waits a window past the coming scan, which takes a changed
+            // file over (a vanished name is then judged with the new names the hints announced,
+            // so a rename is still paired). Present open files and the files a rescan kept
+            // settle on their own, as before.
+            if scan_coming && !self.settles_while_held(&rel) {
+                self.settle
+                    .schedule(rel, self.after_last_scan(now) + self.opts.window);
                 continue;
             }
             match self.look(&rel) {
@@ -1561,8 +1627,26 @@ impl Reconciler {
             }
         }
 
-        let scan_check = !holding && self.scan_due.is_some_and(|t| t <= now);
-        if need_scan || scan_check {
+        let mut scan_check = !holding && self.scan_due.is_some_and(|t| t <= now);
+        // ## m5-t00b-scripts (PF-9, gatefix-1 m-fr1-3): the scan a new script's name asks for
+        // runs only a window after the last scan; until then it waits (`scan_wanted`) and
+        // covers every new name announced meanwhile, so a generator of new files costs one
+        // library scan per window, not one per tick. The settle scan (`scan_due`) keeps the
+        // same distance. Every other reason (the root, a folder, an escalated look, the
+        // backstop) scans at once, as before, and takes a waiting scan along.
+        let mut paced = new_names || self.scan_wanted.is_some_and(|t| t <= now);
+        if !need_scan && (paced || scan_check) {
+            let not_before = self.after_last_scan(now);
+            if now < not_before {
+                if paced {
+                    self.scan_wanted = Some(not_before);
+                }
+                paced = false;
+                scan_check = false;
+            }
+        }
+        if need_scan || paced || scan_check {
+            self.scan_wanted = None;
             let diff = match self.scan_diff() {
                 ScanOutcome::Diff(diff) => diff,
                 // The scan re-learned the library (and kept open files' changes back).
@@ -1612,6 +1696,8 @@ impl Reconciler {
                             last: obs,
                             tries: 0,
                             via_scan: true,
+                            // ## m5-t00b-scripts (PF-7)
+                            kept: false,
                         },
                     );
                 }
@@ -1634,6 +1720,8 @@ impl Reconciler {
 
     /// Forgets every pending look, re-learns the library from one scan and says `Rescan`.
     fn rescan(&mut self) -> Vec<WatchEvent> {
+        // ## m5-t00b-scripts (PF-9)
+        self.last_scan = Some(self.now);
         let started = SystemTime::now();
         let s = self.scan();
         self.learn_state(&s, started);
@@ -1654,6 +1742,8 @@ impl Reconciler {
         self.candidates.clear();
         self.settle.clear();
         self.scan_due = None;
+        // ## m5-t00b-scripts (PF-9): the scan it waited for is this one.
+        self.scan_wanted = None;
         self.root_problem = s.root.clone();
         self.limited = s.stopped;
         if s.root.is_some() {
@@ -1701,6 +1791,8 @@ impl Reconciler {
                     last: obs,
                     tries: 0,
                     via_scan: false,
+                    // ## m5-t00b-scripts (PF-7)
+                    kept: true,
                 },
             );
             self.settle.schedule(rel, due);
@@ -1722,6 +1814,8 @@ impl Reconciler {
         let clock = Instant::now();
         let s = self.scan();
         self.info.scanned = true;
+        // ## m5-t00b-scripts (PF-9)
+        self.last_scan = Some(self.now);
         self.info.cost += clock.elapsed();
         if let Some(problem) = &s.root {
             if self.root_problem.as_ref() == Some(problem) {
@@ -1810,12 +1904,15 @@ impl Reconciler {
             return;
         }
         let tries = pending.map_or(0, |c| c.tries);
+        // ## m5-t00b-scripts (PF-7): a later hint keeps what the rescan said of it.
+        let kept = pending.is_some_and(|c| c.kept);
         self.candidates.insert(
             rel.clone(),
             Candidate {
                 last: obs,
                 tries,
                 via_scan: false,
+                kept,
             },
         );
         self.settle.schedule(rel, now + self.opts.window);
@@ -1846,6 +1943,8 @@ impl Reconciler {
                     last: obs,
                     tries: c.tries + 1,
                     via_scan: c.via_scan,
+                    // ## m5-t00b-scripts (PF-7)
+                    kept: c.kept,
                 },
             );
         }
@@ -2182,7 +2281,8 @@ impl Reconciler {
             return HintKind::Scan;
         }
         if scan::script_kind(rel.name()).is_some() {
-            return HintKind::Scan;
+            // ## m5-t00b-scripts (PF-9)
+            return HintKind::NewName;
         }
         match pathsafe::join_with(&*self.opts.fs, &self.root, &rel) {
             Ok(j) if j.kind == JoinedKind::Folder => HintKind::Scan,

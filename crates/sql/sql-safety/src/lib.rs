@@ -37,6 +37,8 @@ pub use classify::{
     carried_switches, changes_context, classify, classify_units, spawn_classifier_thread,
     unknown_report,
 };
+// ## m5-t00b-pass-one-context (named exception: M3's crate, the T12 re-review's n2)
+pub use classify::{UnitsCarry, classify_units_carried};
 pub use destructive::{DestructiveKind, DestructiveReason};
 pub use effects::{CoarseClass, EffectSet, RiskFlags};
 pub use fingerprint::classified_hash;
