@@ -1164,6 +1164,10 @@ pub struct Reconciler {
     backstop_next: Option<Instant>,
     /// The wall clock at the start of the current tick (before any look).
     wall: SystemTime,
+    /// ## m5-cm5-1: a pinned wall clock (`test-support`): the tick, the rescan and the
+    /// folder scan read it instead of the real one, so a test fixes what is "racily clean".
+    #[cfg(any(test, feature = "test-support"))]
+    wall_pin: Option<SystemTime>,
     /// The tick's own clock (fix round 2: candidates a rescan keeps back are due from it).
     now: Instant,
     /// A hint arrived since the last backstop (m-fr1-5).
@@ -1223,6 +1227,8 @@ impl Reconciler {
             root_problem: None,
             backstop_next: None,
             wall: SystemTime::now(),
+            #[cfg(any(test, feature = "test-support"))]
+            wall_pin: None,
             now: Instant::now(),
             hinted_since_backstop: false,
             info: TickInfo::default(),
@@ -1243,6 +1249,22 @@ impl Reconciler {
         let s = r.scan();
         r.learn_state(&s, started);
         r
+    }
+
+    /// ## m5-cm5-1: the wall clock the watcher reads (the real one unless a test pinned it).
+    fn wall_now(&self) -> SystemTime {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(t) = self.wall_pin {
+            return t;
+        }
+        SystemTime::now()
+    }
+
+    /// Pins the wall clock every later tick, rescan and folder scan reads (`test-support`;
+    /// the monotonic clock stays the caller's). Never used by a product path.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pin_wall_clock(&mut self, t: SystemTime) {
+        self.wall_pin = Some(t);
     }
 
     /// The echo table the save path records into.
@@ -1517,7 +1539,7 @@ impl Reconciler {
     }
 
     fn tick_inner(&mut self, now: Instant) -> Vec<WatchEvent> {
-        self.wall = SystemTime::now();
+        self.wall = self.wall_now();
         self.now = now;
         self.info = TickInfo::default();
         // ## m4b-cifix-2-repo-op: an operation's lock is looked at again once per window, so
@@ -1722,7 +1744,7 @@ impl Reconciler {
     fn rescan(&mut self) -> Vec<WatchEvent> {
         // ## m5-t00b-scripts (PF-9)
         self.last_scan = Some(self.now);
-        let started = SystemTime::now();
+        let started = self.wall_now();
         let s = self.scan();
         self.learn_state(&s, started);
         vec![WatchEvent::Rescan]
@@ -1810,7 +1832,7 @@ impl Reconciler {
     /// at the same limit with the same files as before, is `Quiet`; only a change of that
     /// state is a `Rescan` (before, every poll pass of a library at its limit was one).
     fn scan_diff(&mut self) -> ScanOutcome {
-        let started = SystemTime::now();
+        let started = self.wall_now();
         let clock = Instant::now();
         let s = self.scan();
         self.info.scanned = true;
