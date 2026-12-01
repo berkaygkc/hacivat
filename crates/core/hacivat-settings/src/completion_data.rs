@@ -1,0 +1,72 @@
+// ## m5-t01c-core
+//! The `[completion]` section of the per-profile data file `<config>/profiles/<uuid>.toml`
+//! (R-M5-11, A-19): the rule-based virtual foreign keys that JOIN completion's tier 3 reads
+//! (Task 34). It is data with no editor UI in v1; nothing in it leaves the machine (D-057).
+//!
+//! Read and written only through [`crate::profile_data::ProfileDataDoc`], the file's single
+//! writer: a save replaces this section and leaves every other byte of the file (M4's
+//! `[metadata]` included) as it was. Keys a newer build wrote, in the section or in a rule, are
+//! kept as read and written back unchanged, so no build drops another's data (M4's write-back
+//! rule, R-W5-12).
+//!
+//! ```toml
+//! [completion]
+//! [[completion.vfk_rules]]
+//! column = "(.*)_id"
+//! target = "$1s.id"
+//! ```
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::paths::LocalPaths;
+use crate::profile_data::{ProfileDataDoc, ProfileDataError};
+
+/// The section's name in the profile data file.
+pub const SECTION: &str = "completion";
+
+/// The `[completion]` section (default: no rules).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CompletionData {
+    /// The rules in the order the user wrote them (Task 34 tries them in this order).
+    #[serde(default)]
+    pub vfk_rules: Vec<VfkRule>,
+    /// Every other key, as read.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+/// One rule-based virtual foreign key: a column whose name matches `column` (a pattern over the
+/// whole column name) refers to `target` (`table.column`, where `$1`… are the pattern's groups).
+/// Task 34 owns the pattern syntax and checks it; this crate stores the text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VfkRule {
+    pub column: String,
+    pub target: String,
+    /// Every other key of the rule, as read.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+impl VfkRule {
+    pub fn new(column: impl Into<String>, target: impl Into<String>) -> Self {
+        VfkRule {
+            column: column.into(),
+            target: target.into(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// The section of `uuid`'s file; the default when the file or the section is missing.
+pub fn load(paths: &LocalPaths, uuid: &str) -> Result<CompletionData, ProfileDataError> {
+    let doc = ProfileDataDoc::load(paths, uuid)?;
+    Ok(doc.section(SECTION)?.unwrap_or_default())
+}
+
+/// Replaces the section in `uuid`'s file (the file's other sections are untouched).
+pub fn save(paths: &LocalPaths, uuid: &str, data: &CompletionData) -> Result<(), ProfileDataError> {
+    let mut doc = ProfileDataDoc::load(paths, uuid)?;
+    doc.save_section(SECTION, data)
+}

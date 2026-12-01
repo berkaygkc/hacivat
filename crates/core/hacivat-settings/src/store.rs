@@ -16,6 +16,12 @@ use crate::schema::{
 use crate::schema::{ExecSettings, HistorySettings, ValueLimit};
 // ## m4-t01c-core
 use crate::schema::{CacheMb, MetadataSettings, RefreshAfterDdl, ValidateInterval};
+// ## m5-t01c-core
+use crate::schema::{
+    AliasMode, CaseStyle, CommaStyle, CompletionKeywordCase, CompletionSettings, FormatIndent,
+    FormatPreset, FormatSettings, JoinOperandOrder, LINT_RULE_IDS, LintLevel, LintSettings,
+    LogicalOperatorStyle, QualifyPolicy, ResolveModeSetting,
+};
 
 /// A problem found while loading; Task 13 shows each code as a toast.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +103,13 @@ pub fn load(path: &Path) -> LoadOutcome {
             def.find_turkish_tolerant,
             d,
         );
+        // ## m5-t01c-core
+        s.editor.soft_wrap = read_key_or(ed, "editor", "soft_wrap", def.soft_wrap, d);
+        if let Some(rm) = subsection(ed, "editor.resolve_mode", "resolve_mode", d) {
+            let (sec, def) = ("editor.resolve_mode", def.resolve_mode);
+            s.editor.resolve_mode.console = read_key_or(rm, sec, "console", def.console, d);
+            s.editor.resolve_mode.file = read_key_or(rm, sec, "file", def.file, d);
+        }
     }
     // ## m3b-t01c-core-seams (P-M3b-9): a missing table means its defaults.
     if let Some(ex) = section(root, "exec", d) {
@@ -137,7 +150,136 @@ pub fn load(path: &Path) -> LoadOutcome {
         s.metadata.cache_mb_total =
             read_key_or(md, "metadata", "cache_mb_total", def.cache_mb_total, d);
     }
+    // ## m5-t01c-core: a missing table means its defaults; a bad value is its default (a
+    // `[format]` option: the preset's), with a diagnostic.
+    if let Some(co) = section(root, "completion", d) {
+        read_completion(co, &mut s.completion, d);
+    }
+    if let Some(fm) = section(root, "format", d) {
+        read_format(fm, &mut s.format, d);
+    }
+    if let Some(rules) =
+        section(root, "lint", d).and_then(|li| subsection(li, "lint.rules", "rules", d))
+    {
+        read_lint_rules(rules, "", &mut s.lint, d);
+    }
     out
+}
+
+// ## m5-t01c-core
+
+/// The table `name` inside `table` (its full key is `key`), or `None` (with a diagnostic when it
+/// exists but is not a table).
+fn subsection<'a>(
+    table: &'a dyn TableLike,
+    key: &str,
+    name: &str,
+    diags: &mut Vec<SettingsDiag>,
+) -> Option<&'a dyn TableLike> {
+    let item = table.get(name)?;
+    let sub = item.as_table_like();
+    if sub.is_none() {
+        diags.push(diag("settings-invalid-value", key));
+    }
+    sub
+}
+
+fn read_completion(co: &dyn TableLike, c: &mut CompletionSettings, d: &mut Vec<SettingsDiag>) {
+    const SEC: &str = "completion";
+    let def = CompletionSettings::default();
+    c.auto_popup = read_key_or(co, SEC, "auto_popup", def.auto_popup, d);
+    c.after_relation_keyword = read_key_or(
+        co,
+        SEC,
+        "after_relation_keyword",
+        def.after_relation_keyword,
+        d,
+    );
+    c.aliases = read_key(co, SEC, "aliases", d);
+    if let Some(q) = subsection(co, "completion.qualify", "qualify", d) {
+        let sec = "completion.qualify";
+        c.qualify.database = read_key(q, sec, "database", d);
+        c.qualify.schema = read_key(q, sec, "schema", d);
+        c.qualify.table = read_key(q, sec, "table", d);
+    }
+    c.keyword_case = read_key(co, SEC, "keyword_case", d);
+    c.join_operand_order = read_key(co, SEC, "join_operand_order", d);
+    c.name_heuristics = read_key_or(co, SEC, "name_heuristics", def.name_heuristics, d);
+    c.usage_ranking = read_key_or(co, SEC, "usage_ranking", def.usage_ranking, d);
+}
+
+fn read_format(fm: &dyn TableLike, f: &mut FormatSettings, d: &mut Vec<SettingsDiag>) {
+    const SEC: &str = "format";
+    f.preset = read_key(fm, SEC, "preset", d);
+    f.on_save = read_key(fm, SEC, "on_save", d);
+    f.line_width = read_opt::<LineWidth>(fm, SEC, "line_width", d).map(|w| w.0);
+    f.indent = read_opt(fm, SEC, "indent", d);
+    f.keyword_case = read_opt(fm, SEC, "keyword_case", d);
+    f.type_case = read_opt(fm, SEC, "type_case", d);
+    f.function_case = read_opt(fm, SEC, "function_case", d);
+    f.literal_case = read_opt(fm, SEC, "literal_case", d);
+    f.identifier_case = read_opt::<IdentifierCase>(fm, SEC, "identifier_case", d).map(|c| c.0);
+    f.comma = read_opt(fm, SEC, "comma", d);
+    f.logical_operator = read_opt(fm, SEC, "logical_operator", d);
+    f.align_aliases = read_opt(fm, SEC, "align_aliases", d);
+    f.align_column_defs = read_opt(fm, SEC, "align_column_defs", d);
+    f.align_assignments = read_opt(fm, SEC, "align_assignments", d);
+    f.values_matrix = read_opt(fm, SEC, "values_matrix", d);
+    f.blank_lines_between_statements =
+        read_opt::<BlankLines>(fm, SEC, "blank_lines_between_statements", d).map(|b| b.0);
+    f.semicolon_newline = read_opt(fm, SEC, "semicolon_newline", d);
+    f.final_newline = read_opt(fm, SEC, "final_newline", d);
+}
+
+/// The rows of `[lint.rules]`, in either spelling (`group.name = …` nests a table, `"group.name"
+/// = …` does not): a row for a rule this build does not know, or with a value it cannot read, is
+/// left out with a diagnostic. A `"default"` row is the same as no row.
+fn read_lint_rules(
+    table: &dyn TableLike,
+    prefix: &str,
+    lint: &mut LintSettings,
+    diags: &mut Vec<SettingsDiag>,
+) {
+    for (key, item) in table.iter() {
+        let id = if prefix.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        if let Some(nested) = item.as_table_like() {
+            read_lint_rules(nested, &id, lint, diags);
+            continue;
+        }
+        let level = LINT_RULE_IDS
+            .contains(&id.as_str())
+            .then(|| LintLevel::from_item(item))
+            .flatten();
+        match level {
+            Some(LintLevel::Default) => {
+                lint.rules.remove(&id);
+            }
+            Some(level) => {
+                lint.rules.insert(id, level);
+            }
+            None => diags.push(diag("settings-invalid-value", &format!("lint.rules.{id}"))),
+        }
+    }
+}
+
+/// An option that is absent unless the user set it (a `[format]` key): a bad value is absent,
+/// with a diagnostic.
+fn read_opt<T: Pref>(
+    table: &dyn TableLike,
+    section: &str,
+    key: &str,
+    diags: &mut Vec<SettingsDiag>,
+) -> Option<T> {
+    let item = table.get(key)?;
+    let value = T::from_item(item);
+    if value.is_none() {
+        diags.push(diag("settings-invalid-value", &format!("{section}.{key}")));
+    }
+    value
 }
 
 // ## m3b-t01c-core-seams (P-M3b-9)
@@ -278,7 +420,218 @@ pub fn save_changes(path: &Path, new: &Settings) -> io::Result<()> {
         &md.cache_mb_total,
         &def.cache_mb_total,
     );
+    // ## m5-t01c-core: as above; a `[format]` option set back to the preset's leaves the file.
+    write_m5_keys(&mut doc, new);
     fsio::atomic_write(path, doc.to_string().as_bytes())
+}
+
+// ## m5-t01c-core
+fn write_m5_keys(doc: &mut DocumentMut, new: &Settings) {
+    let def = EditorSettings::default();
+    let ed = &new.editor;
+    write_key_or(doc, "editor", "soft_wrap", &ed.soft_wrap, &def.soft_wrap);
+    let rm = ["editor", "resolve_mode"];
+    let (now, def) = (ed.resolve_mode, def.resolve_mode);
+    write_at(doc, &rm, "console", &now.console, Some(&def.console));
+    write_at(doc, &rm, "file", &now.file, Some(&def.file));
+
+    let def = CompletionSettings::default();
+    let c = &new.completion;
+    let co = ["completion"];
+    write_at(doc, &co, "auto_popup", &c.auto_popup, Some(&def.auto_popup));
+    write_at(
+        doc,
+        &co,
+        "after_relation_keyword",
+        &c.after_relation_keyword,
+        Some(&def.after_relation_keyword),
+    );
+    write_at(doc, &co, "aliases", &c.aliases, Some(&def.aliases));
+    let q = ["completion", "qualify"];
+    write_at(
+        doc,
+        &q,
+        "database",
+        &c.qualify.database,
+        Some(&def.qualify.database),
+    );
+    write_at(
+        doc,
+        &q,
+        "schema",
+        &c.qualify.schema,
+        Some(&def.qualify.schema),
+    );
+    write_at(doc, &q, "table", &c.qualify.table, Some(&def.qualify.table));
+    write_at(
+        doc,
+        &co,
+        "keyword_case",
+        &c.keyword_case,
+        Some(&def.keyword_case),
+    );
+    write_at(
+        doc,
+        &co,
+        "join_operand_order",
+        &c.join_operand_order,
+        Some(&def.join_operand_order),
+    );
+    write_at(
+        doc,
+        &co,
+        "name_heuristics",
+        &c.name_heuristics,
+        Some(&def.name_heuristics),
+    );
+    write_at(
+        doc,
+        &co,
+        "usage_ranking",
+        &c.usage_ranking,
+        Some(&def.usage_ranking),
+    );
+
+    let f = &new.format;
+    let fm = ["format"];
+    write_at(
+        doc,
+        &fm,
+        "preset",
+        &f.preset,
+        Some(&FormatPreset::default()),
+    );
+    write_at(doc, &fm, "on_save", &f.on_save, Some(&false));
+    write_opt(doc, &fm, "line_width", f.line_width.map(LineWidth));
+    write_opt(doc, &fm, "indent", f.indent);
+    write_opt(doc, &fm, "keyword_case", f.keyword_case);
+    write_opt(doc, &fm, "type_case", f.type_case);
+    write_opt(doc, &fm, "function_case", f.function_case);
+    write_opt(doc, &fm, "literal_case", f.literal_case);
+    // v1 reads `"preserve"` alone, so nothing else is ever written.
+    let identifier_case = f.identifier_case.filter(|c| *c == CaseStyle::Preserve);
+    write_opt(
+        doc,
+        &fm,
+        "identifier_case",
+        identifier_case.map(IdentifierCase),
+    );
+    write_opt(doc, &fm, "comma", f.comma);
+    write_opt(doc, &fm, "logical_operator", f.logical_operator);
+    write_opt(doc, &fm, "align_aliases", f.align_aliases);
+    write_opt(doc, &fm, "align_column_defs", f.align_column_defs);
+    write_opt(doc, &fm, "align_assignments", f.align_assignments);
+    write_opt(doc, &fm, "values_matrix", f.values_matrix);
+    write_opt(
+        doc,
+        &fm,
+        "blank_lines_between_statements",
+        f.blank_lines_between_statements.map(BlankLines),
+    );
+    write_opt(doc, &fm, "semicolon_newline", f.semicolon_newline);
+    write_opt(doc, &fm, "final_newline", f.final_newline);
+
+    write_lint_rules(doc, &new.lint);
+}
+
+/// The item at `path` + `key`, when every table on the way exists.
+fn item_at<'a>(doc: &'a DocumentMut, path: &[&str], key: &str) -> Option<&'a Item> {
+    let mut table: &dyn TableLike = doc.as_table();
+    for name in path {
+        table = table.get(name)?.as_table_like()?;
+    }
+    table.get(key)
+}
+
+/// The table at `path`, made when missing: the last one as a standard table, the ones above it
+/// implicit (no header of their own). A value that is not a table is replaced, as
+/// [`write_key_or`] always did.
+fn table_mut<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> &'a mut dyn TableLike {
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
+    for (i, name) in path.iter().enumerate() {
+        if !table.get(name).is_some_and(Item::is_table_like) {
+            let mut fresh = Table::new();
+            fresh.set_implicit(i + 1 < path.len());
+            table.insert(name, Item::Table(fresh));
+        }
+        table = match table.get_mut(name).and_then(Item::as_table_like_mut) {
+            Some(t) => t,
+            None => unreachable!("a table was just put at {name}"),
+        };
+    }
+    table
+}
+
+/// [`write_key_or`] for a key under nested tables; with no `default`, a missing key is always
+/// written.
+fn write_at<T: Pref>(
+    doc: &mut DocumentMut,
+    path: &[&str],
+    key: &str,
+    new: &T,
+    default: Option<&T>,
+) {
+    let existing = item_at(doc, path, key);
+    match existing {
+        // Unchanged: the file already means this value (even if spelled differently).
+        Some(item) if T::from_item(item).as_ref() == Some(new) => return,
+        None if default == Some(new) => return,
+        _ => {}
+    }
+    let mut v = new.to_value();
+    if let Some(old) = existing.and_then(Item::as_value) {
+        *v.decor_mut() = old.decor().clone();
+    }
+    table_mut(doc, path).insert(key, Item::Value(v));
+}
+
+/// An option that is in the file only when set: `None` removes a key that holds a value (a key
+/// this build cannot read stays as written).
+fn write_opt<T: Pref>(doc: &mut DocumentMut, path: &[&str], key: &str, new: Option<T>) {
+    match new {
+        Some(v) => write_at(doc, path, key, &v, None),
+        None => {
+            if item_at(doc, path, key).and_then(T::from_item).is_some() {
+                table_mut(doc, path).remove(key);
+            }
+        }
+    }
+}
+
+/// Each known rule's row, where the file already has it (a quoted `"group.name"` key or the
+/// dotted `group.name`), else as a dotted key under `[lint.rules]`. A rule at
+/// [`LintLevel::Default`] that the file does not mention adds nothing; rows for rules this build
+/// does not know stay as written.
+fn write_lint_rules(doc: &mut DocumentMut, lint: &LintSettings) {
+    for id in LINT_RULE_IDS {
+        let Some((group, name)) = id.split_once('.') else {
+            continue;
+        };
+        let new = lint.level(id);
+        let quoted = (["lint", "rules"].as_slice(), *id);
+        let dotted_path = ["lint", "rules", group];
+        let dotted = (dotted_path.as_slice(), name);
+        let spellings: Vec<(&[&str], &str)> = [quoted, dotted]
+            .into_iter()
+            .filter(|(path, key)| item_at(doc, path, key).is_some())
+            .collect();
+        if spellings.is_empty() {
+            if new == LintLevel::Default {
+                continue;
+            }
+            let rules = table_mut(doc, &["lint", "rules"]);
+            if !rules.get(group).is_some_and(Item::is_table_like) {
+                let mut t = Table::new();
+                t.set_dotted(true);
+                rules.insert(group, Item::Table(t));
+            }
+            write_at(doc, &dotted_path, name, &new, None);
+            continue;
+        }
+        for (path, key) in spellings {
+            write_at(doc, path, key, &new, None);
+        }
+    }
 }
 
 fn diag(code: &'static str, key: &str) -> SettingsDiag {
@@ -302,7 +655,7 @@ fn section<'a>(
     table
 }
 
-fn read_key<T: Pref>(
+fn read_key<T: Pref + Default>(
     table: &dyn TableLike,
     section: &str,
     key: &str,
@@ -329,37 +682,20 @@ fn read_key_or<T: Pref>(
     }
 }
 
-fn write_key<T: Pref>(doc: &mut DocumentMut, section: &str, key: &str, new: &T) {
+fn write_key<T: Pref + Default>(doc: &mut DocumentMut, section: &str, key: &str, new: &T) {
     write_key_or(doc, section, key, new, &T::default());
 }
 
-/// [`write_key`] with the key's own default (## m3a-t01b-seams).
+/// [`write_key`] with the key's own default (## m3a-t01b-seams; ## m5-t01c-core: through
+/// [`write_at`], which also writes under nested tables).
 fn write_key_or<T: Pref>(doc: &mut DocumentMut, section: &str, key: &str, new: &T, default: &T) {
-    let existing = doc
-        .get(section)
-        .and_then(Item::as_table_like)
-        .and_then(|t| t.get(key));
-    match existing {
-        // Unchanged: the file already means this value (even if spelled differently).
-        Some(item) if T::from_item(item).as_ref() == Some(new) => return,
-        None if new == default => return,
-        _ => {}
-    }
-    let mut v = new.to_value();
-    if let Some(old) = existing.and_then(Item::as_value) {
-        *v.decor_mut() = old.decor().clone();
-    }
-    if !doc.get(section).is_some_and(Item::is_table_like) {
-        doc[section] = Item::Table(Table::new());
-    }
-    if let Some(t) = doc[section].as_table_like_mut() {
-        t.insert(key, Item::Value(v));
-    }
+    write_at(doc, &[section], key, new, Some(default));
 }
 
 /// A setting that is stored as a TOML string (an integer or a boolean overrides `from_item` and
-/// `to_value`, ## m3a-t01b-seams).
-trait Pref: Sized + PartialEq + Default {
+/// `to_value`, ## m3a-t01b-seams). ## m5-t01c-core: `Default` is asked only where a key's
+/// default is its type's ([`read_key`], [`write_key`]).
+trait Pref: Sized + PartialEq {
     fn parse(text: &str) -> Option<Self>;
     fn as_text(&self) -> String;
     fn from_item(item: &Item) -> Option<Self> {
@@ -630,6 +966,149 @@ impl Pref for CacheMb {
     }
     fn to_value(&self) -> Value {
         Value::from(i64::from(self.get()))
+    }
+}
+
+// ## m5-t01c-core
+
+/// A setting stored as one of a fixed set of TOML strings.
+macro_rules! text_pref {
+    ($ty:ty { $($variant:ident => $text:literal),+ $(,)? }) => {
+        impl Pref for $ty {
+            fn parse(text: &str) -> Option<Self> {
+                match text {
+                    $($text => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+            fn as_text(&self) -> String {
+                match self {
+                    $(Self::$variant => $text,)+
+                }
+                .to_owned()
+            }
+        }
+    };
+}
+
+text_pref!(ResolveModeSetting { Playground => "playground", Script => "script" });
+text_pref!(AliasMode { Off => "off", Plain => "plain", WithAs => "with_as" });
+text_pref!(QualifyPolicy { Always => "always", OnCollisions => "on_collisions", Never => "never" });
+text_pref!(CompletionKeywordCase { AsTyped => "as_typed", Upper => "upper", Lower => "lower" });
+text_pref!(JoinOperandOrder { ExistingFirst => "existing_first", NewFirst => "new_first" });
+text_pref!(FormatPreset { Default => "default", Compact => "compact", Aligned => "aligned" });
+text_pref!(CaseStyle { Upper => "upper", Lower => "lower", Preserve => "preserve" });
+text_pref!(CommaStyle { Trailing => "trailing", Leading => "leading" });
+text_pref!(LogicalOperatorStyle { Before => "before", After => "after" });
+text_pref!(LintLevel {
+    Default => "default",
+    Off => "off",
+    Error => "error",
+    Warning => "warning",
+    WeakWarning => "weak_warning",
+    Info => "info",
+});
+
+/// `format.indent`: a TOML integer `2` or `4`, or the string `"tab"`.
+impl Pref for FormatIndent {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "tab" => Some(Self::Tab),
+            _ => None,
+        }
+    }
+    fn as_text(&self) -> String {
+        match self {
+            Self::Spaces(n) => n.to_string(),
+            Self::Tab => "tab".to_owned(),
+        }
+    }
+    fn from_item(item: &Item) -> Option<Self> {
+        match item.as_integer() {
+            Some(n @ (2 | 4)) => u8::try_from(n).ok().map(Self::Spaces),
+            Some(_) => None,
+            None => item.as_str().and_then(Self::parse),
+        }
+    }
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Spaces(n) => Value::from(i64::from(*n)),
+            Self::Tab => Value::from("tab"),
+        }
+    }
+}
+
+/// `format.line_width`: a TOML integer in [`FormatSettings`]' range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LineWidth(u16);
+
+impl Pref for LineWidth {
+    fn parse(text: &str) -> Option<Self> {
+        text.parse::<u16>()
+            .ok()
+            .filter(|w| Self::fits(*w))
+            .map(Self)
+    }
+    fn as_text(&self) -> String {
+        self.0.to_string()
+    }
+    fn from_item(item: &Item) -> Option<Self> {
+        item.as_integer()
+            .and_then(|v| u16::try_from(v).ok())
+            .filter(|w| Self::fits(*w))
+            .map(Self)
+    }
+    fn to_value(&self) -> Value {
+        Value::from(i64::from(self.0))
+    }
+}
+
+impl LineWidth {
+    fn fits(w: u16) -> bool {
+        (FormatSettings::LINE_WIDTH_MIN..=FormatSettings::LINE_WIDTH_MAX).contains(&w)
+    }
+}
+
+/// `format.blank_lines_between_statements`: a TOML integer, 1 or 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlankLines(u8);
+
+impl Pref for BlankLines {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "1" => Some(Self(1)),
+            "2" => Some(Self(2)),
+            _ => None,
+        }
+    }
+    fn as_text(&self) -> String {
+        self.0.to_string()
+    }
+    fn from_item(item: &Item) -> Option<Self> {
+        match item.as_integer() {
+            Some(1) => Some(Self(1)),
+            Some(2) => Some(Self(2)),
+            _ => None,
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::from(i64::from(self.0))
+    }
+}
+
+/// `format.identifier_case`: `"preserve"` is the only value v1 reads (identifiers are never
+/// re-cased).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IdentifierCase(CaseStyle);
+
+impl Pref for IdentifierCase {
+    fn parse(text: &str) -> Option<Self> {
+        CaseStyle::parse(text)
+            .filter(|c| *c == CaseStyle::Preserve)
+            .map(Self)
+    }
+    fn as_text(&self) -> String {
+        self.0.as_text()
     }
 }
 

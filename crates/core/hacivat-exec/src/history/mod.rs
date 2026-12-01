@@ -27,6 +27,8 @@ mod redact;
 pub use redact::{SecretSpanKind, secret_spans};
 mod schema;
 mod search;
+// ## m5-t01c-core: completion usage (R-M5-15), the history file's `completion_usage` table.
+pub mod usage;
 mod writer;
 
 use std::collections::HashSet;
