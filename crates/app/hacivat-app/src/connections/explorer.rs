@@ -138,6 +138,8 @@ pub struct ExplorerView {
     // the node a loaded child was listed under (kept with `loads`).
     owners: HashMap<TreeKey, Rc<dyn ExplorerContributor>>,
     load_owners: HashMap<TreeKey, Rc<dyn ExplorerContributor>>,
+    // ## xtb-t1-commands: where the toolbar's `+▾` was drawn (the New menu opens under it).
+    new_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,6 +170,31 @@ pub fn focus_filter(window: &mut Window, cx: &mut App) {
         let handle = view.read(cx).filter_focus(cx);
         window.focus(&handle, cx);
     }
+}
+
+// ## xtb-t1-commands
+/// Clears the filter (Locate, ruling R-EX-3): the field empties and the tree shows every row
+/// again; the focus stays where it is.
+pub fn clear_filter_for(_window: &mut Window, cx: &mut App) {
+    if let Some(view) = explorer(cx) {
+        view.update(cx, |v, cx| {
+            if v.query(cx).is_empty() && v.result.is_none() {
+                return;
+            }
+            v.filter.update(cx, |f, cx| {
+                f.set_value("");
+                cx.notify();
+            });
+            v.query_changed(cx);
+        });
+    }
+}
+
+/// The filter field's text (tests).
+pub fn filter_text(cx: &App) -> String {
+    explorer(cx).map_or_else(String::new, |v| {
+        v.read(cx).filter.read(cx).value().to_string()
+    })
 }
 
 /// Whether `id`'s root row is shown under the current filter (true without an explorer view).
@@ -382,6 +409,49 @@ pub fn menu_items(cx: &App, id: ProfileId) -> Vec<MenuItemSpec> {
     // ## m2a-t21-shots: "Delete… in red" (NOTES §8).
     items.push(item(text_fn(ids::hv::CONN_MENU_DELETE), "connection.delete").danger(true));
     items
+}
+
+// ## xtb-t1-commands
+/// The New menu's rows (the toolbar's `+▾`): Connection…, Connection from URL…, Import
+/// pg_service.conf…, each its command's row (disabled with the read-only store's reason).
+pub fn new_menu_items(cx: &App) -> Vec<MenuItemSpec> {
+    use crate::commands::reasons::command_item;
+    vec![
+        command_item(
+            crate::l10n_global::text_fn_id("hv-explorer-new-connection"),
+            "connection.new",
+            cx,
+        ),
+        command_item(
+            crate::l10n_global::text_fn_id("hv-explorer-new-from-url"),
+            "connection.paste_url",
+            cx,
+        ),
+        command_item(
+            crate::l10n_global::text_fn_id("hv-explorer-new-import"),
+            "connection.import_pg_service",
+            cx,
+        ),
+    ]
+}
+
+/// Opens the New menu at `anchor`, or under the toolbar's `+▾` button (`connection.new_menu`).
+pub fn open_new_menu(anchor: Option<Point<Pixels>>, window: &mut Window, cx: &mut App) {
+    let anchor = anchor
+        .or_else(|| new_button_bounds(cx).map(|b| b.bottom_left()))
+        .unwrap_or_default();
+    let items = new_menu_items(cx);
+    let Some(ws) = window.root::<Workspace>().flatten() else {
+        return;
+    };
+    ws.update(cx, |ws, cx| {
+        ws.open_popup_menu(anchor, items, window, cx);
+    });
+}
+
+/// Where the toolbar's `+▾` button was last drawn.
+fn new_button_bounds(cx: &App) -> Option<Bounds<Pixels>> {
+    explorer(cx)?.read(cx).new_bounds.get()
 }
 
 /// Opens the connection menu of the selection at `anchor` (or under the selected row).
@@ -708,6 +778,8 @@ impl ExplorerView {
             // ## m4b-t01b-seams
             owners: HashMap::new(),
             load_owners: HashMap::new(),
+            // ## xtb-t1-commands
+            new_bounds: Rc::default(),
             _subscriptions: subscriptions,
         };
         view.refresh(cx);
@@ -989,8 +1061,10 @@ impl ExplorerView {
         }
     }
 
-    /// Enter or a double click: a profile connects or disconnects (M2a), a table or view
-    /// opens its data (R-M4-13, the handler Task 24 installs), a container toggles.
+    /// Enter or a double click: a profile connects and expands, or only toggles once it is
+    /// connected or connecting (## xtb-t1-commands, `connection.open`: never a disconnect,
+    /// never a console), a table or view opens its data (R-M4-13, the handler Task 24
+    /// installs), a container toggles.
     fn activate(&mut self, key: TreeKey, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.tree.read(cx).model().clone();
         match model.info(key) {
@@ -999,7 +1073,7 @@ impl ExplorerView {
                 // Deferred: the action reads this view (the visible-row check), which is
                 // leased to this listener until it returns.
                 window.defer(cx, |window, cx| {
-                    ActionRegistry::run("connection.toggle_connect", window, cx);
+                    ActionRegistry::run("connection.open", window, cx);
                 });
             }
             Some(NodeInfo::Object {

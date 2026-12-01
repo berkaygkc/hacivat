@@ -20,11 +20,7 @@ use crate::shell::tiles;
 const ENTRIES: [(&str, MsgRef<NoArgs>, &str); 4] = [
     ("home-new", ids::hv::HOME_NEW, "connection.new"),
     ("home-paste", ids::hv::HOME_PASTE, "connection.paste_url"),
-    (
-        "home-connect",
-        ids::hv::HOME_CONNECT,
-        "connection.toggle_connect",
-    ),
+    ("home-connect", ids::hv::HOME_CONNECT, "connection.connect"),
     (
         "home-palette",
         ids::hv::TITLEBAR_PALETTE,

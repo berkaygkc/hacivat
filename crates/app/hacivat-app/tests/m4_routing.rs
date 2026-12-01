@@ -100,7 +100,7 @@ const M4_ROWS: &[Row] = &[
         Some("f5"),
     ),
     // Palette only. Enter on a table or view row is the tree's own activate (Open data); on a
-    // profile row it stays `connection.toggle_connect`.
+    // profile row it is `connection.open` (## xtb-t1-commands).
     (
         "explorer.open_data",
         "ExplorerTree",
@@ -110,6 +110,22 @@ const M4_ROWS: &[Row] = &[
     ),
     (
         "explorer.expand_all_children",
+        "ExplorerTree",
+        "ExplorerTree",
+        None,
+        None,
+    ),
+    // ## xtb-t1-commands (named exception): the explorer toolbar's Expand all and Locate:
+    // toolbar and palette only, no chord.
+    (
+        "explorer.expand_all",
+        "ExplorerTree",
+        "ExplorerTree",
+        None,
+        None,
+    ),
+    (
+        "explorer.locate_active",
         "ExplorerTree",
         "ExplorerTree",
         None,

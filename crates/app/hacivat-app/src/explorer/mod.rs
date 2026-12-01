@@ -57,7 +57,7 @@ pub const EXPLORER_TREE_CONTEXT: &str = crate::connections::explorer::EXPLORER_T
 
 /// The M4 explorer commands, each with its title and the task that fills it. Registered
 /// disabled (no palette row, the chord passes through) until then.
-const COMMANDS: [(&str, &str); 12] = [
+const COMMANDS: [(&str, &str); 14] = [
     // Task 25 (opens the DDL view; Task 24 puts it in the menu).
     ("explorer.view_ddl", "hv-cmd-explorer-view-ddl"),
     // Task 24.
@@ -89,6 +89,9 @@ const COMMANDS: [(&str, &str); 12] = [
     ),
     // Task 27.
     ("metadata.clear_cache", "hv-cmd-metadata-clear-cache"),
+    // ## xtb-t1-commands: the explorer toolbar's Expand all and Locate (palette, toolbar).
+    ("explorer.expand_all", "hv-cmd-explorer-expand-all"),
+    ("explorer.locate_active", "hv-cmd-explorer-locate-active"),
 ];
 
 /// The M4 explorer commands that are still stubs (registered disabled). A task that fills one
@@ -161,6 +164,9 @@ fn filled(id: &str) -> Option<(ActionFn, Enabled)> {
         "explorer.hide_like_this" => Some((actions::hide_like_this, actions::can_hide)),
         "explorer.show_hidden" => Some((actions::show_hidden, actions::can_show_hidden)),
         "explorer.level_menu" => Some((actions::level_menu, level_pill::can_set_level)),
+        // ## xtb-t1-commands
+        "explorer.expand_all" => Some((actions::expand_all, actions::can_expand_all)),
+        "explorer.locate_active" => Some((actions::locate_active, actions::can_locate_active)),
         actions::MODIFY => Some((|_, _| {}, actions::never)),
         _ => None,
     };
@@ -193,4 +199,22 @@ pub fn install(cx: &mut App) {
     }
     // ## m4-t24-live: the default open-data handler (R-M4-13; M6 replaces it).
     actions::install_default_open_data(cx);
+    // ## xtb-t1-commands: why the toolbar's explorer commands are disabled.
+    use crate::commands::reasons::{self, fixed};
+    reasons::register(
+        "explorer.refresh",
+        |cx| Some(fixed("hv-reason-connect-to-refresh", cx)),
+        cx,
+    );
+    reasons::register("explorer.locate_active", actions::locate_reason, cx);
+    reasons::register(
+        "explorer.expand_all",
+        |cx| Some(fixed("hv-reason-nothing-loaded", cx)),
+        cx,
+    );
+    reasons::register(
+        "explorer.collapse_all",
+        |cx| Some(fixed("hv-reason-nothing-expanded", cx)),
+        cx,
+    );
 }

@@ -967,4 +967,39 @@ fn double_click_on_a_row_connects_without_reentering_the_view(cx: &mut TestAppCo
     wait_until(vcx, "the double-click connect", |vcx| {
         connect_calls(vcx) == ["orders-local"]
     });
+    // ## xtb-t1-commands (named extension): the connect expanded the row; once connected, a
+    // second double-click only collapses it, never disconnects (spec).
+    let key = hacivat_app::explorer::adapter::profile_key(profile_id(vcx, "orders-local"));
+    let expanded = |vcx: &VisualTestContext| {
+        vcx.cx
+            .read(|cx| explorer::tree(cx).is_some_and(|t| t.read(cx).is_expanded(key)))
+    };
+    assert!(expanded(vcx), "the connect expands the row");
+    wait_until(vcx, "connected", |vcx| {
+        matches!(
+            live(vcx, "orders-local"),
+            hacivat_session::LiveState::Connected(_)
+        )
+    });
+    for click_count in [1, 2] {
+        vcx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+        });
+    }
+    vcx.run_until_parked();
+    assert!(matches!(
+        live(vcx, "orders-local"),
+        hacivat_session::LiveState::Connected(_)
+    ));
+    assert!(!expanded(vcx), "a connected row only toggles");
 }

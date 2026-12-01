@@ -5356,3 +5356,53 @@ hv-output-tx-rolled-back-name = Başarısız transaction rollback edildi
 hv-tx-rollback-already-ended = O transaction zaten sona ermiş; hiçbir şey rollback edilmedi.
 # Review: PO
 hv-tx-rollback-waits = Rollback, oturum çalıştırdığı işi bitirene kadar bekler. Sonra yeniden deneyin.
+
+## xtb-t1-commands
+# Review: PO
+hv-cmd-connection-connect = Bağlan
+# Review: PO
+hv-cmd-connection-disconnect = Bağlantıyı kes
+# Review: PO
+hv-cmd-connection-open = Bağlan ve genişlet
+# Review: PO
+hv-cmd-connection-new-menu = Yeni bağlantı menüsü
+# Review: PO
+hv-cmd-console-new-for-selection = Yeni sorgu konsolu
+# Review: PO
+hv-cmd-explorer-locate-active = Etkin sekmeyi gezginde bul
+# Review: PO
+hv-cmd-explorer-expand-all = Yüklenenlerin tümünü genişlet
+# Review: PO
+hv-reason-select-connection = Bir bağlantı seçin
+# Review: PO
+hv-reason-already-connected = Zaten bağlı
+# Review: PO
+hv-reason-connecting = Bağlanıyor…
+# Review: PO
+hv-reason-not-connected = Bağlı değil
+# Review: PO
+hv-reason-store-read-only = Bağlantılar dosyası salt okunur
+# Review: PO
+hv-reason-connect-to-refresh = Yenilemek için bağlanın
+# Review: PO
+hv-reason-no-locatable-tab = Bulmak için bir konsol ya da betik açın
+# Review: PO
+hv-reason-tab-unbound = Bu sekmenin bağlantısı yok
+# Review: PO
+hv-reason-nothing-loaded = Genişletilecek yüklü bir şey yok
+# Review: PO
+hv-reason-nothing-expanded = Açık satır yok
+# Review: PO
+hv-reason-console-other-db = Bu bağlantının konsolları { $database } değil, { $current } üzerinde çalışır
+# Review: PO
+hv-reason-console-db-unknown = { $database } için konsol açmak üzere önce bağlanın
+# Review: PO
+hv-tool-tip-keys = { $name } ({ $keys })
+# Review: PO
+hv-tool-tip-disabled = { $name }: { $reason }
+# Review: PO
+hv-explorer-new-connection = Bağlantı…
+# Review: PO
+hv-explorer-new-from-url = URL'den bağlantı…
+# Review: PO
+hv-explorer-new-import = pg_service.conf içe aktar…

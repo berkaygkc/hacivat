@@ -8,6 +8,8 @@
 
 pub mod autosave;
 pub mod commands;
+// ## xtb-t1-commands: the context a new query console opens in.
+pub mod context;
 pub mod decor;
 // ## m3b-t01b-seams: the editor's find bar (Task 33).
 pub mod find_bar;
@@ -44,6 +46,8 @@ pub fn install(cx: &mut App) {
     // ## m3a-t01b-seams (fix round 1): the profile a new console tab binds to (R-M3-37).
     set_console_binding(cx, Rc::new(view::console_binding));
     commands::register(cx);
+    // ## xtb-t1-commands
+    context::register(cx);
     // ## m3b-t22-tx-ui (named exception): the transaction mirror and the idle reminders.
     tx_badge::install(cx);
     idle_toast::install(cx);

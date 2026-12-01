@@ -3114,3 +3114,43 @@ fn the_save_prompt_answered_any_way_leaves_quit_asking(cx: &mut TestAppContext) 
         assert!(r.dirty(a), "{label}: still dirty");
     }
 }
+
+// ## xtb-t1-commands: Locate on a script tab opens the way down and selects its file's row.
+#[gpui::test]
+fn locate_script_tab_selects_its_file_row(cx: &mut TestAppContext) {
+    use hacivat_app::connections::explorer;
+    use hacivat_app::explorer::adapter;
+    use hacivat_app::scripts::projection;
+    use support::catalogs::{catalog, schema, table};
+    let (mut r, prod, _) = prod_staging(cx, &[("sub/b.sql", "SELECT 1")]);
+    let cat = catalog(
+        DbmsKind::Postgres,
+        vec![schema(
+            DbmsKind::Postgres,
+            &["orders", "public"],
+            false,
+            vec![table("t", Some(16_400), &[("id", "bigint")])],
+        )],
+    );
+    r.vcx
+        .cx
+        .update(|cx| adapter::set_catalog(prod, Some(cat), None, cx));
+    r.vcx.run_until_parked();
+    r.open("sub/b.sql", Some(prod), Some("orders"));
+    assert!(
+        r.vcx
+            .cx
+            .read(|cx| { hacivat_app::explorer::actions::locate_target(cx).is_some() })
+    );
+    assert!(run(r.vcx, "explorer.locate_active"));
+    let file = projection::key_for(prod, "orders", Some(r.lib), Some(("sub/b.sql", false)));
+    wait_until(r.vcx, "the file's row", |vcx| {
+        vcx.cx
+            .read(|cx| explorer::tree(cx).and_then(|t| t.read(cx).cursor()))
+            == Some(file)
+    });
+    assert!(r.vcx.cx.read(|cx| explorer::tree(cx).is_some_and(|t| {
+        t.read(cx)
+            .is_expanded(adapter::database_key(prod, "orders"))
+    })));
+}

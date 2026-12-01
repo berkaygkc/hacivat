@@ -2078,78 +2078,47 @@ fn toolbar_fixtures_show_running_waiting_and_the_lock(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
-// ## m3a-f5-demo (DEMO-1): connecting a profile from the Explorer (double-click or Connect, both
-// `connection.toggle_connect`) opens a console bound to it and focuses it when none is bound to
-// it; an existing one is focused instead; an unbound focused console still binds first.
+// ## xtb-t1-commands (named F31 flip of m3a-f5-demo DEMO-1, ruling R-EX-1): the spec's Intent
+// says "the first connect opens a query editor ... surprise[s] the PO", so a connect from the
+// Explorer (Connect, a double-click, Enter) opens no console any more. It still binds the
+// focused unbound console (R-M3-37), as every connect does. DEMO-1's "cancelled elsewhere
+// leaves no intent" test went with the intent machinery it pinned.
 
-/// The Explorer's connect of `name`: select its row, then what a double-click (or the menu's
-/// Connect) runs.
+/// The Explorer's Connect on `name` (`connection.connect` on its selected row).
 fn explorer_connect(vcx: &VisualTestContext, name: &str) {
     let id = profile_id(vcx, name);
     vcx.cx.update(|cx| ConnectionsModel::select(cx, Some(id)));
     vcx.run_until_parked();
-    assert!(run(vcx, "connection.toggle_connect"), "toggle_connect ran");
-}
-
-/// The profile the active tab's console is bound to.
-fn active_binding(vcx: &VisualTestContext) -> Option<ProfileId> {
-    match with_ws(vcx, |ws, _, _| ws.active_tab_kind()) {
-        Some(TabKind::Console { profile, .. }) => profile,
-        _ => None,
-    }
-}
-
-fn console_tabs(vcx: &VisualTestContext) -> usize {
-    tab_titles(vcx).len()
+    assert!(run(vcx, "connection.connect"), "connect ran");
 }
 
 #[gpui::test]
-fn an_explorer_connect_opens_and_focuses_a_console_for_that_profile(cx: &mut TestAppContext) {
+fn an_explorer_connect_opens_no_console(cx: &mut TestAppContext) {
     let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
     add_profile(
         vcx,
         test_profile("orders-stg", Some(EnvTag::Staging), "10.0.0.8"),
     );
     activate(vcx);
-    let (dev, stg) = (profile_id(vcx, "orders-dev"), profile_id(vcx, "orders-stg"));
-
-    // The unbound focused console binds first (R-M3-37): no new tab.
+    // The unbound focused console binds to the first connect (R-M3-37): no new tab.
     explorer_connect(vcx, "orders-dev");
-    wait_until(vcx, "orders-dev's console", |vcx| {
-        active_binding(vcx) == Some(dev) && active_console(vcx).is_some()
+    wait_until(vcx, "orders-dev to connect", |vcx| {
+        matches!(live(vcx, "orders-dev"), LiveState::Connected(_))
     });
+    wait_active_console(vcx);
     assert_eq!(tab_titles(vcx), vec!["orders-dev".to_string()]);
-
-    // The focused console is bound to another profile: a new console opens for orders-stg,
-    // active and focused.
-    explorer_connect(vcx, "orders-stg");
-    wait_until(vcx, "orders-stg's console", |vcx| {
-        active_binding(vcx) == Some(stg) && active_console(vcx).is_some()
-    });
-    assert_eq!(
-        tab_titles(vcx),
-        vec!["orders-dev".to_string(), "orders-stg".to_string()]
-    );
-    let stg_console = active_console(vcx).expect("the console");
-    let stg_editor = editor_of(vcx, stg_console);
-    wait_until(vcx, "its editor to take the focus", |vcx| {
-        editor_focused(vcx, &stg_editor)
-    });
-
-    // Back on orders-dev; orders-stg disconnects and connects again from the Explorer: its
-    // console exists, so it is focused, and nothing new opens.
-    vcx.cx.update(|cx| ConnectionsModel::disconnect(cx, stg));
-    wait_until(vcx, "orders-stg to disconnect", |vcx| {
-        matches!(live(vcx, "orders-stg"), LiveState::Disconnected)
-    });
-    with_ws(vcx, |ws, window, cx| ws.activate_prev_tab(window, cx));
+    // Another profile connected from the Explorer opens nothing, and the focus stays where
+    // it was.
+    in_window(vcx, hacivat_app::connections::explorer::focus_list);
     vcx.run_until_parked();
-    assert_eq!(active_binding(vcx), Some(dev));
+    let before = focused(vcx);
     explorer_connect(vcx, "orders-stg");
-    wait_until(vcx, "orders-stg's console to be focused", |vcx| {
-        active_binding(vcx) == Some(stg) && editor_focused(vcx, &stg_editor)
+    wait_until(vcx, "orders-stg to connect", |vcx| {
+        matches!(live(vcx, "orders-stg"), LiveState::Connected(_))
     });
-    assert_eq!(console_tabs(vcx), 2);
+    vcx.run_until_parked();
+    assert_eq!(tab_titles(vcx), vec!["orders-dev".to_string()]);
+    assert_eq!(focused(vcx), before, "the focus stays in the explorer");
     stop_core_runtime_test(cx);
 }
 
@@ -2163,42 +2132,6 @@ fn another_connect_opens_no_console(cx: &mut TestAppContext) {
         test_profile("orders-stg", Some(EnvTag::Staging), "10.0.0.8"),
     );
     activate(vcx);
-    connect_and_wait(vcx, "orders-dev");
-    wait_active_console(vcx);
-    connect_and_wait(vcx, "orders-stg");
-    vcx.run_until_parked();
-    assert_eq!(tab_titles(vcx), vec!["orders-dev".to_string()]);
-    stop_core_runtime_test(cx);
-}
-
-/// Review m-8: an Explorer connect cancelled from elsewhere (the capsule's or the dialog's
-/// cancel) leaves no intent behind: a later connect of that profile from elsewhere opens no
-/// console.
-#[gpui::test]
-fn an_explorer_connect_cancelled_elsewhere_leaves_no_intent(cx: &mut TestAppContext) {
-    let vcx = shell_with_fake(cx, "en", pg_fake().gated());
-    add_profile(
-        vcx,
-        test_profile("orders-dev", Some(EnvTag::Dev), "10.0.0.7"),
-    );
-    add_profile(
-        vcx,
-        test_profile("orders-stg", Some(EnvTag::Staging), "10.0.0.8"),
-    );
-    activate(vcx);
-    let stg = profile_id(vcx, "orders-stg");
-    // Held at the driver: the Explorer's connect is under way, then cancelled elsewhere.
-    explorer_connect(vcx, "orders-stg");
-    wait_until(vcx, "orders-stg to be connecting", |vcx| {
-        matches!(live(vcx, "orders-stg"), LiveState::Connecting(_))
-    });
-    vcx.cx
-        .update(|cx| ConnectionsModel::cancel_connect(cx, stg));
-    wait_until(vcx, "orders-stg to stop", |vcx| {
-        !matches!(live(vcx, "orders-stg"), LiveState::Connecting(_))
-    });
-    fake(vcx).release();
-    // orders-dev binds the unbound console; orders-stg then connects from elsewhere.
     connect_and_wait(vcx, "orders-dev");
     wait_active_console(vcx);
     connect_and_wait(vcx, "orders-stg");

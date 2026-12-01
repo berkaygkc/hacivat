@@ -4,6 +4,8 @@
 pub mod debug;
 pub mod dispatch;
 pub mod palette;
+// ## xtb-t1-commands
+pub mod reasons;
 pub mod registry;
 
 pub use dispatch::{DispatchOutcome, Dispatcher, PENDING_TIMEOUT};

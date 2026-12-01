@@ -1173,20 +1173,22 @@ fn profile_rows_keep_their_m2a_content_and_bindings(cx: &mut TestAppContext) {
         layer_ids(vcx).is_empty(),
         "Backspace on a database row opens no delete dialog"
     );
-    // Back on the root, Enter disconnects (the M2a binding).
+    // ## xtb-t1-commands (named flip of the M2a binding): back on the root, Enter only toggles
+    // a connected row (`connection.open`); it never disconnects (spec).
     let root = adapter::profile_key(id);
     vcx.cx.update(|cx| {
         let tree = explorer::tree(cx).unwrap();
         tree.update(cx, |t, cx| t.select(root, cx));
     });
     vcx.run_until_parked();
+    let was = is_expanded(vcx, root);
     vcx.simulate_keystrokes("enter");
-    wait_until(vcx, "the disconnect", |vcx| {
-        matches!(
-            live(vcx, "orders-prod"),
-            hacivat_session::LiveState::Disconnected
-        )
-    });
+    vcx.run_until_parked();
+    assert_eq!(is_expanded(vcx, root), !was, "Enter toggles the root");
+    assert!(matches!(
+        live(vcx, "orders-prod"),
+        hacivat_session::LiveState::Connected(_)
+    ));
 }
 
 /// Whether the key context stack holds `Explorer` (the tree is focused in these tests).
@@ -1669,7 +1671,8 @@ fn object_rows_resolve_on_catalog_rows_and_connection_rows_only_on_roots(cx: &mu
         stack.0.ends_with(&["ExplorerTree", "Explorer"]),
         "{stack:?}"
     );
-    assert_eq!(resolves(vcx, "enter"), run("connection.toggle_connect"));
+    // ## xtb-t1-commands (named exception): Enter on a profile root is `connection.open`.
+    assert_eq!(resolves(vcx, "enter"), run("connection.open"));
     assert_eq!(resolves(vcx, "f5"), run("explorer.refresh"));
     // A table row: the object rows, no connection row.
     open(vcx, &["orders-prod", "app", "public", "TABLES"]);

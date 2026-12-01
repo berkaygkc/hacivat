@@ -5445,3 +5445,64 @@ hv-output-tx-rolled-back-name = The failed transaction was rolled back
 hv-tx-rollback-already-ended = That transaction has already ended; nothing was rolled back.
 # A short note after a Roll back was pressed while the session was still running a request or cancelling one: nothing was sent.
 hv-tx-rollback-waits = Roll back waits until the session finishes what it is running. Try again then.
+
+## xtb-t1-commands
+# Command palette title: connects the connection selected in the explorer (the explorer toolbar's Connect button).
+hv-cmd-connection-connect = Connect
+# Command palette title: disconnects the connection selected in the explorer, or stops its connect.
+hv-cmd-connection-disconnect = Disconnect
+# Command palette title: what Enter or a double-click does on a connection row: connects a disconnected connection and opens its row; on a connected one it only opens or closes the row.
+hv-cmd-connection-open = Connect and expand
+# Command palette title: opens the explorer toolbar's New menu (Connection…, Connection from URL…, Import pg_service.conf…).
+hv-cmd-connection-new-menu = New connection menu
+# Command palette title: opens a new query console on the connection selected in the explorer, in the database and schema of the selected row.
+hv-cmd-console-new-for-selection = New query console
+# Command palette title: selects the explorer row of the active tab (a script's file, or a console's connection, database and schema).
+hv-cmd-explorer-locate-active = Locate the active tab in the explorer
+# Command palette title: opens every explorer row whose contents are already loaded; nothing new is read from the server.
+hv-cmd-explorer-expand-all = Expand all loaded
+# Why a command is unavailable (a disabled toolbar button's tooltip, a greyed menu row's hint): no connection is selected in the explorer.
+hv-reason-select-connection = Select a connection
+# Why Connect is unavailable: the selected connection is already connected.
+hv-reason-already-connected = Already connected
+# Why Connect is unavailable: the selected connection is connecting now.
+hv-reason-connecting = Connecting…
+# Why Disconnect is unavailable: the selected connection is not connected.
+hv-reason-not-connected = Not connected
+# Why the commands that add, change or delete connections are unavailable: the connections file was written by a newer version and is opened read-only.
+hv-reason-store-read-only = The connections file is read-only
+# Why Refresh is unavailable: no connected connection has a catalog to read again.
+hv-reason-connect-to-refresh = Connect to refresh
+# Why Locate is unavailable: the active tab is not a query console or a script.
+hv-reason-no-locatable-tab = Open a console or a script to locate it
+# Why Locate is unavailable: the active console or script has no connection.
+hv-reason-tab-unbound = This tab has no connection
+# Why Expand all is unavailable: no row has loaded contents that are not shown already.
+hv-reason-nothing-loaded = Nothing loaded to expand
+# Why Collapse all is unavailable: no row is open.
+hv-reason-nothing-expanded = Nothing is expanded
+# Why New query console is unavailable on a PostgreSQL database row: a console's session is on the connection's own database, so another database cannot get a console.
+# Variables:
+#   $current (String) - the database the connection's sessions are on, e.g. app.
+#   $database (String) - the database of the selected row, e.g. reports.
+hv-reason-console-other-db = Consoles of this connection work in { $current }, not { $database }
+# Why New query console is unavailable on a PostgreSQL database row while it is not known which database the connection's sessions are on.
+# Variables:
+#   $database (String) - the database of the selected row, e.g. reports.
+hv-reason-console-db-unknown = Connect first to open a console in { $database }
+# A toolbar button's tooltip: the command's name and its keyboard shortcut.
+# Variables:
+#   $name (String) - the command's name, e.g. New query console.
+#   $keys (String) - the shortcut as the platform shows it, e.g. ⇧⌘L.
+hv-tool-tip-keys = { $name } ({ $keys })
+# A disabled toolbar button's tooltip: the command's name and why it is unavailable.
+# Variables:
+#   $name (String) - the command's name, e.g. Disconnect.
+#   $reason (String) - why it is unavailable, e.g. Not connected.
+hv-tool-tip-disabled = { $name }: { $reason }
+# The explorer toolbar's New menu (the +▾ button): a new connection, filled in by hand.
+hv-explorer-new-connection = Connection…
+# The explorer toolbar's New menu: a new connection filled in from a URL copied to the clipboard.
+hv-explorer-new-from-url = Connection from URL…
+# The explorer toolbar's New menu: imports connections from a pg_service.conf file. "pg_service.conf" is a file name and stays as is.
+hv-explorer-new-import = Import pg_service.conf…
