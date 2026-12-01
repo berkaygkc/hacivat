@@ -1265,3 +1265,7 @@ exec-script-quiet = { $n ->
 ## m4b-demofix-10
 # Review: PO
 exec-error-tx-already-ended = Rollback edilmedi: o transaction zaten sona ermiş.
+
+## m5-t00b-stream-bounds
+# Review: PO
+exec-script-modes-unknown-held = Dosyadaki hiçbir şey çalıştırılmadı: Hacivat bağlantının tırnak ve kaçış ayarlarını okuyamadı ve dosyada, bu sunucunun olası her ayarında denetlenemeyecek kadar uzun, ifade sınırı olmayan metin var. Dosyayı bölün ya da açıp Çalıştır'ı kullanın.
