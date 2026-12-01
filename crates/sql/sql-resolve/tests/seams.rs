@@ -79,7 +79,11 @@ fn stub_effects_are_unknown_and_fold_to_an_unknown_context() {
     assert!(e.unknown);
     let start = StmtContext::from_session(PinnedSession::unknown());
     for mode in [ResolveMode::Playground, ResolveMode::Script] {
-        let before = [Arc::new(e.clone()), Arc::new(StmtEffects::default())];
+        let known = StmtEffects {
+            delta: sql_catalog::DdlDelta::default(),
+            unknown: false,
+        };
+        let before = [Arc::new(e.clone()), Arc::new(known)];
         let folded = fold_effects(&start, &before, mode);
         assert!(folded.effects_unknown, "{mode:?}");
     }
@@ -103,4 +107,31 @@ fn stub_touched_facade_is_not_implemented() {
         None,
     );
     assert!(!t.complete && t.objects.is_empty());
+}
+
+#[test]
+fn stub_subquery_oracle_names_nothing() {
+    use sql_dialect::ClientFlavor;
+    use sql_resolve::subquery::TreeSubqueryOracle;
+    use sql_split::exec_range::SubqueryOracle;
+    use sql_split::{Item, SqlDocument};
+
+    let text = "SELECT * FROM (SELECT 1) s";
+    let doc = SqlDocument::new(text.to_string(), pg(), ClientFlavor::None);
+    let snap = doc.snapshot();
+    let stmt = snap
+        .editor_split()
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Statement(s) => Some(*s),
+            _ => None,
+        })
+        .expect("one statement");
+    for caret in [0u32, 15, 22] {
+        assert_eq!(
+            TreeSubqueryOracle.innermost_runnable_subquery(&snap, &stmt, caret.into()),
+            None
+        );
+    }
 }

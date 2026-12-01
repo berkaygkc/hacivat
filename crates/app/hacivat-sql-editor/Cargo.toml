@@ -30,8 +30,10 @@ futures.workspace = true
 # ## m5-t01a-manifests: the analysis host and the parse pool's owner (Task 36), completion,
 # diagnostics, format and lint wiring (Tasks 38-40), the catalog bridge over M4's `Catalog`
 # (`catalog` feature only: never `embedded-system`), the document origin (`hacivat-scripts`
-# ids, R-M5-35), settings, usage recording (`hacivat-exec` history, R-M5-15) and PG first-error
-# diagnostics (`sql-oracle-pg`, `OraclePriority::Diagnostics`).
+# ids, R-M5-35), settings and PG first-error diagnostics (`sql-oracle-pg`,
+# `OraclePriority::Diagnostics`). Fix round 1: no `hacivat-exec` edge. Usage recording goes
+# through a `UsageSink` trait `hacivat-app` implements over the history store (R-M5-15), and
+# execution errors reach `exec_diagnostics` as data from the app (ADR 0010 `m5-t01a`).
 sql-syntax.workspace = true
 sql-parser.workspace = true
 sql-resolve.workspace = true
@@ -46,7 +48,6 @@ sql-oracle-pg.workspace = true
 hacivat-meta = { workspace = true, features = ["catalog"] }
 hacivat-scripts.workspace = true
 hacivat-settings.workspace = true
-hacivat-exec.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true

@@ -34,8 +34,9 @@ pub enum SkipReason {
     OracleUnavailable,
 }
 
-/// The edits that format `range`, and the statements left verbatim.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The edits that format `range`, and the statements left verbatim. No `Default`: "no edit and
+/// nothing skipped" says every statement was formatted (fix round 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatResult {
     pub edits: Vec<TextEdit>,
     pub skipped: Vec<(TextRange, SkipReason)>,

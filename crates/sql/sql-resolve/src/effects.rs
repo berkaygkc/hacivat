@@ -12,8 +12,9 @@ use sql_syntax::ast::Stmt;
 
 use crate::context::{ResolveMode, StmtContext};
 
-/// What one statement does to the context of later ones.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What one statement does to the context of later ones. No `Default`: an empty, known effect
+/// set is a claim only Task 22's reading of a statement may make (fix round 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StmtEffects {
     /// The catalog changes.
     pub delta: DdlDelta,

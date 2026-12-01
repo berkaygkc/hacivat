@@ -2187,14 +2187,21 @@ re-export list is not in this task's files):
 
 - P22 kept `salsa` and `sql-sema` out of every `crates/sql` crate and named M5's exemptions for
   this ADR. M5 Task 1a takes exactly two, by crate name (`xtask/src/check_deps.rs`
-  `SALSA_EXEMPT`): `sql-sema` may reach `salsa`; `sql-ide` may reach `salsa` and `sql-sema`.
+  `SALSA_EXEMPT`): `sql-sema` may reach `salsa` (with `salsa-macros` and `salsa-macro-rules`);
+  `sql-ide` may reach those and `sql-sema`.
   Every other `crates/sql` crate, `sql-lint` and `sql-fmt` included (R-M5-3), stays salsa-free;
   the exemption does not lift any other forbidden name (a runtime, `hacivat-l10n`, GPUI).
 - `SemaOutsideApp`: only `sql-ide` (normal), `hacivat-sql-editor` (any) and the tests of
-  `sql-lint`/`sql-fmt` depend on `sql-sema`; no `crates/core` crate reaches it. The guard's own
-  list (`GUARD_FORBIDDEN`) is unchanged.
+  `sql-lint`/`sql-fmt` depend on `sql-sema`; no `crates/core` crate reaches it. Fix round 1: no
+  crate but `sql-sema` and `sql-ide` names a salsa crate, and no Core-layer crate names `sql-ide`,
+  by any edge kind. The guard's own list (`GUARD_FORBIDDEN`) is unchanged.
 - `ResolveBelowSafety` (R-M5-32): `sql-safety -> sql-resolve` is the only direction.
 - The classifier's M5 seams are fail-closed stubs: `backend/own.rs` (`Unknown` +
-  `NotImplemented`, not in `plan_for`), `second_opinion.rs` (the only way other crates reach
+  `NotImplemented`, not in `plan_for`; reached only through the hidden test hook
+  `own_backend_classify`, and a test proves no production source names it), `second_opinion.rs` (the only way other crates reach
   `sqlparser`; no `sqlparser` type in its API) and `views.rs` (Task 23 moves `build_views` there).
   `plan_for` is unchanged until Task 26.
+- Fix round 1 (R-M5-25): the classifier threads (`spawn_classifier_thread`, the scoped classifier
+  thread) start through `sql_text::stack`, so they are big-stack threads for the parser too
+  (ADR 0010 `m5-t01a`). `CLASSIFIER_STACK_BYTES` is `sql_text::stack::BIG_STACK_BYTES` (16 MiB,
+  unchanged).

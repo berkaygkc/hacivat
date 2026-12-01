@@ -38,7 +38,7 @@ use sql_catalog::types::{
     ColumnInfo, FkEdge, FnSig, GeneratedKind as SqlGenerated, IdentityKind, Name, RelInfo, RelKind,
     RelRef, SchemaInfo, SettingInfo, TypeInfo, TypeKind,
 };
-use sql_catalog::view::CatalogView;
+use sql_catalog::view::{CatalogView, SearchPathEntry};
 
 use crate::ids::{NsKey, NsKind, ObjectKey};
 use crate::kind::{KindGroup, ObjectKind, mysql_family, pg_family};
@@ -480,10 +480,11 @@ impl CatalogView for SnapshotView {
     }
 
     // ## m5-t01a-seams (R-M5-33, named exception): the search order from the path this view
-    // already holds (`search_path.rs`; built from the session's `SchemaCtx`). An unknown entry
-    // (`$user` with no user, an empty setting) or no entry at all makes the whole order
-    // unknown; a dialect without a pinned schema rule is `ServerDependent`.
-    fn search_path(&self) -> Lookup<Arc<[IdentKey]>> {
+    // already holds (`search_path.rs`; built from the session's `SchemaCtx`), with each entry's
+    // flags (fix round 1, R-M5-45). An unknown entry (`$user` with no user, an empty setting) or
+    // no entry at all makes the whole order unknown; a dialect without a pinned schema rule is
+    // `ServerDependent`.
+    fn search_path(&self) -> Lookup<Arc<[SearchPathEntry]>> {
         let ctx = self.sql_ctx();
         let Some(rule) = FoldRule::for_names(ctx.dialect, ctx, NameClass::Schema) else {
             return Lookup::Unknown(UnknownReason::ServerDependent);
@@ -492,14 +493,18 @@ impl CatalogView for SnapshotView {
         if path.entries.is_empty() {
             return Lookup::Unknown(UnknownReason::NotLoaded);
         }
-        let mut keys: Vec<IdentKey> = Vec::with_capacity(path.entries.len());
+        let mut entries: Vec<SearchPathEntry> = Vec::with_capacity(path.entries.len());
         for e in &path.entries {
             let Some(schema) = e.ns.as_ref().and_then(|ns| ns.path.last()) else {
                 return Lookup::Unknown(UnknownReason::NotLoaded);
             };
-            keys.push(rule.key(schema));
+            entries.push(SearchPathEntry {
+                schema: rule.key(schema),
+                relations_only: e.relations_and_types_only,
+                must_exist: e.must_exist,
+            });
         }
-        Lookup::Found(Arc::from(keys))
+        Lookup::Found(Arc::from(entries))
     }
 
     fn ident_ctx(&self) -> &IdentCtx {

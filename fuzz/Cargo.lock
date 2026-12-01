@@ -778,7 +778,6 @@ dependencies = [
  "smallvec",
  "sql-dialect",
  "sql-lexer",
- "sql-syntax",
  "sql-text",
  "twox-hash",
 ]
