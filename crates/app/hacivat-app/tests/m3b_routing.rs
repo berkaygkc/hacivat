@@ -694,7 +694,8 @@ fn stub_commands_are_disabled_and_not_in_the_palette(cx: &mut TestAppContext) {
     // ## m3c-t34-editor (named exception): and Task 34's eight line rows: no editor stub.
     // ## m5-t01b-seams (named exception): M5's sixteen editor rows are stubs (their own test is
     // `seams_m5.rs`); none of M3's is.
-    assert_eq!(stubs.len(), 16);
+    // ## m5-t12a (named exception): 16 less Task 12a's two.
+    assert_eq!(stubs.len(), 14);
     assert!(stubs.iter().all(|id| {
         hacivat_ui_editor::commands()
             .iter()

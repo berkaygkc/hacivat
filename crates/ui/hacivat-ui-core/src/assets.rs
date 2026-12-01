@@ -138,6 +138,11 @@ const ICONS: &[(&str, &[u8])] = lucide![
     // ## xtb-t2-toolbar: the explorer toolbar's Locate and Collapse all.
     "locate-fixed",
     "chevrons-down-up",
+    // ## m5-t12a (named exception, the P-M3b-37 precedent): the find bar's replace row
+    // (`design/m5-language/NOTES.md` surface 6 and Q16): Replace, Replace all, Preserve case.
+    "replace",
+    "replace-all",
+    "case-upper",
 ];
 // ## xtb-t4-marks: Hacivat's own icons (`assets/icons/hacivat/NOTICE.md`).
 macro_rules! bundled {

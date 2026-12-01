@@ -27,7 +27,8 @@ type Cx<'a> = Context<'a, EditorView>;
 const SEED_MAX: usize = 1_000;
 
 /// The main selection's text when it is non-empty, on one line and short.
-fn seed(v: &EditorView) -> Option<String> {
+// ## m5-t12a (named exception): crate-visible, `editor.replace` seeds the same way.
+pub(crate) fn seed(v: &EditorView) -> Option<String> {
     let r = v.model.selection().main().range();
     if r.is_empty() || r.len() > SEED_MAX {
         return None;

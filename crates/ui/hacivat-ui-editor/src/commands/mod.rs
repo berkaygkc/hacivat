@@ -53,6 +53,8 @@ pub use selection::{double_click_range, escape_released};
 pub(crate) use selection::double_click;
 // ## m3c-t34-editor (named exception): the fan-out's line-ending hooks.
 pub(crate) use lines::{after_commit as lines_after_commit, opened as lines_opened};
+// ## m5-t12a (named exception): `editor.replace` seeds as `editor.find` does.
+pub(crate) use find::seed as find_seed;
 
 /// One editor command.
 #[derive(Clone, Copy)]
@@ -415,8 +417,10 @@ static COMMANDS: [EditorCommand; 85] = [
     stub("editor.show_info", "hv-cmd-editor-show-info", not_yet),
     stub("editor.show_problem", "hv-cmd-editor-show-problem", not_yet),
     // Task 12a: replace (`editor.replace_all` in the find bar's `FindBar` context).
-    stub("editor.replace", "hv-cmd-editor-replace", not_yet),
-    stub("editor.replace_all", "hv-cmd-editor-replace-all", not_yet),
+    // ## m5-t12a (named exception): the Task 12a rows are commands now. Each seals nothing
+    // itself: the replace module seals around the edit it lands.
+    command("editor.replace", "hv-cmd-editor-replace", crate::replace::replace_command, false),
+    command("editor.replace_all", "hv-cmd-editor-replace-all", crate::replace::replace_all_command, false),
     // Task 12b: soft wrap.
     stub("editor.toggle_soft_wrap", "hv-cmd-editor-toggle-soft-wrap", not_yet),
     // Task 40: format (palette: "Reformat file" and keyword case; mocks, PO-approved).

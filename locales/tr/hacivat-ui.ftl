@@ -5497,3 +5497,21 @@ hv-cmd-console-toggle-resolve-mode = Deneme ile Betik arasında geç
 ## m5-t00a
 # Review: PO
 hv-editor-recall-empty-only-move = Geçmişten çağırma boş konsolda çalışır. Satırı taşımak için { $chord } tuşlarına basın.
+
+## m5-t12a
+# Review: PO
+hv-replace-placeholder = Değiştir
+# Review: PO
+hv-replace-placeholder-re = Değiştir (grup için $1)
+# Review: PO
+hv-replace-one = Değiştir
+# Review: PO
+hv-replace-all = Tümünü değiştir
+# Review: PO
+hv-replace-preserve-case = Harf büyüklüğünü koru
+# Review: PO
+hv-replace-toggle = Değiştirmeyi göster
+# Review: PO
+hv-replace-done = { $n } yer değişti · { $key } hepsini geri alır
+# Review: PO
+hv-replace-ro = Bu düzenleyici salt okunur; burada değiştirme yapılamaz.

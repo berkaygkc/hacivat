@@ -583,8 +583,10 @@ fn a_click_into_another_panes_find_field_keeps_the_field_focused(cx: &mut TestAp
         .expect("the find field");
     click_editor(vcx, 1, &editors[1]);
     assert_eq!(layout(vcx).0.focused, PaneId(1));
-    let bar = drawn(vcx, "find-bar");
-    let at = gpui::point(bar.left() + px(40.0), bar.center().y);
+    // ## m5-t12a (named exception): the replace chevron leads the find row now, so the click
+    // keeps its place in the field (28 px into its well, where 40 px into the bar was).
+    let bar = drawn(vcx, "find-field");
+    let at = gpui::point(bar.left() + px(28.0), bar.center().y);
     vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     vcx.run_until_parked();

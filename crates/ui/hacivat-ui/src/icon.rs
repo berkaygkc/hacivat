@@ -151,6 +151,10 @@ icon_names! {
     // ## xtb-t2-toolbar: the explorer toolbar's Locate and Collapse all (new SVGs).
     LocateFixed => "icons/lucide/locate-fixed.svg",
     ChevronsDownUp => "icons/lucide/chevrons-down-up.svg",
+    // ## m5-t12a (named exception): the find bar's replace row (NOTES M5 surface 6).
+    Replace => "icons/lucide/replace.svg",
+    ReplaceAll => "icons/lucide/replace-all.svg",
+    CaseUpper => "icons/lucide/case-upper.svg",
     // ## xtb-t4-marks; ## xtb-logos (R-EX-10); ## m4b-explorer-2 (PO ruling R-EX-11): the
     // engines' official marks as single-colour silhouettes (Simple Icons' CC0 redraws,
     // `icons/engines/NOTICE.md`): a connection row's kind icon and the connection dialog's
@@ -481,7 +485,8 @@ mod tests {
         // ## m4b-t01b-seams (named exception): the four M4b icons.
         // ## xtb-t2-toolbar (named exception): the explorer toolbar's two.
         // ## xtb-t4-marks (named exception): the four engine marks.
-        assert_eq!(IconName::ALL.len(), 98);
+        // ## m5-t12a (named exception): the replace row's three.
+        assert_eq!(IconName::ALL.len(), 101);
     }
 
     // ## m4b-explorer-2 (R-EX-11)

@@ -5609,3 +5609,24 @@ hv-cmd-console-toggle-resolve-mode = Switch between Playground and Script
 # Variables:
 #   $chord (String) - the keymap's chord that moves the line in the same direction, as the keyboard shows it, e.g. Alt+Shift+Up.
 hv-editor-recall-empty-only-move = History recall works in an empty console. To move the line, press { $chord }.
+
+## m5-t12a
+# The editor find bar's replace field: placeholder and accessible name (NOTES M5 surface 6).
+hv-replace-placeholder = Replace
+# The replace field's placeholder and accessible name while Regular expression is on: $1 puts the pattern's first group back. Keep "$1" as written.
+hv-replace-placeholder-re = Replace ($1 for a group)
+# The replace row's button that replaces the current match and selects the next one (Enter in the replace field).
+hv-replace-one = Replace
+# The replace row's button that replaces every match at once (one undo step).
+hv-replace-all = Replace all
+# The replace field's toggle: the replacement takes the matched text's capitals (tooltip and accessible name).
+hv-replace-preserve-case = Preserve case
+# The find bar's disclosure chevron that shows or hides the replace row (tooltip and accessible name).
+hv-replace-toggle = Show replace
+# Shown in the replace row after Replace all, and said politely: how many matches were replaced and the key that undoes them all at once.
+# Variables:
+#   $n (Number) - the matches replaced, e.g. 5.
+#   $key (String) - the keymap's Undo chord as the keyboard shows it, e.g. ⌘Z or Ctrl+Z.
+hv-replace-done = Replaced { $n } · { $key } undoes all
+# Shown in the replace row of a read-only editor; its controls are disabled.
+hv-replace-ro = This editor is read-only, so nothing can be replaced here.

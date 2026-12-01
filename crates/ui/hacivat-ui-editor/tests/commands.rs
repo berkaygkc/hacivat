@@ -404,6 +404,8 @@ const CASES: &[(&str, &str, &str)] = &[
     ("editor.prev_problem", "x;\nSELEC┃T 1", "x;\nSELEC┃T 1"),
     ("editor.show_info", "SELECT a┃b", "SELECT a┃b"),
     ("editor.show_problem", "SELEC┃T", "SELEC┃T"),
+    // ## m5-t12a (named exception): commands now, which ask the host
+    // (`EditorEvent::ReplaceRequested`) and edit nothing themselves (`tests/replace.rs`).
     ("editor.replace", "a«b┃c", "a«b┃c"),
     ("editor.replace_all", "ab ab┃", "ab ab┃"),
     ("editor.toggle_soft_wrap", "a┃b", "a┃b"),

@@ -144,7 +144,9 @@ impl FindState {
 }
 
 /// The buffer's text as one string.
-fn flatten(buf: &TextBuffer) -> Arc<str> {
+// ## m5-t12a (named exception): crate-visible for replace (`replace.rs`), as are
+// `next_match` and `text_ready`.
+pub(crate) fn flatten(buf: &TextBuffer) -> Arc<str> {
     let mut s = String::with_capacity(buf.len_bytes());
     for chunk in buf.chunks_in(0..buf.len_bytes()) {
         s.push_str(chunk);
@@ -159,7 +161,7 @@ fn after(hay: &str, at: usize) -> Option<usize> {
 }
 
 /// The next non-empty match at or after `from` (an empty match is passed over).
-fn next_match(m: &dyn FindMatcher, hay: &str, mut from: usize) -> Option<Range<usize>> {
+pub(crate) fn next_match(m: &dyn FindMatcher, hay: &str, mut from: usize) -> Option<Range<usize>> {
     loop {
         let r = m.find(hay, from)?;
         if r.end > r.start && r.end <= hay.len() {
@@ -187,7 +189,7 @@ fn scan(m: &dyn FindMatcher, hay: &str, from: usize) -> (Vec<Range<usize>>, usiz
 }
 
 /// The text of the current version when a count already built it.
-fn text_ready(v: &EditorView) -> Option<Arc<str>> {
+pub(crate) fn text_ready(v: &EditorView) -> Option<Arc<str>> {
     let version = v.model.version();
     v.find
         .text

@@ -341,8 +341,10 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         .map(|c| c.id)
         .chain(problems::STUB_COMMANDS)
         .collect();
-    assert_eq!(stubs.len(), 18);
-    for r in M5_ROWS {
+    // ## m5-t12a (named exception): Task 12a filled `editor.replace` and `editor.replace_all`.
+    const FILLED: [&str; 2] = ["editor.replace", "editor.replace_all"];
+    assert_eq!(stubs.len(), 16);
+    for r in M5_ROWS.iter().filter(|r| !FILLED.contains(&r.id)) {
         assert!(stubs.contains(&r.id), "{} is a stub", r.id);
     }
     let (enabled, listed) = vcx.cx.read(|cx| {
@@ -363,6 +365,11 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         assert!(!enabled.contains(id), "{id} is enabled");
         assert!(!listed.contains(id), "{id} is in the palette");
         assert!(!run(vcx, id), "{id} ran");
+    }
+    // ## m5-t12a: the filled rows are enabled and listed with the editor focused.
+    for id in FILLED {
+        assert!(enabled.contains(&id), "{id} is enabled");
+        assert!(listed.contains(&id), "{id} is in the palette");
     }
     assert!(listed.contains(&"workspace.open_settings"));
 }

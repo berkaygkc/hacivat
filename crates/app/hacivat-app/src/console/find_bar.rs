@@ -52,6 +52,32 @@
 //! ## m3c-po (PO M3c-08): ⌘E (`editor.use_selection_for_find`, macOS; palette elsewhere) now
 //! makes the one-line selection the query and writes it to the pasteboard, the bar staying as
 //! it is (closed: the next find opens on it).
+//!
+//! ## m5-t12a
+//!
+//! **Replace** (UI-EDIT-22 replace half; design/m5-language surface 6, D-M5-T2-10). A
+//! disclosure chevron (18 × 24, `text-2`) leads the find row; the **replace row** is a second
+//! 32 px raised row under it, so the bar grows downwards, away from the find field, which
+//! never moves (R-DF-8: the field is in the same place with the row shown or hidden). The row
+//! holds the replace field (the same well, `replace` glyph, mono) with a **Preserve case**
+//! toggle inside (off by default), **Replace** (Enter in the field) and **Replace all** (its
+//! chord as a hint), then a note: "✓ Replaced 5 · ⌘Z undoes all" after Replace all (one undo
+//! group; the note goes when the text changes), or the read-only reason.
+//! - **Keys.** `editor.replace` (⌥⌘F / Ctrl+H, `Editor`) opens the bar with the row shown and
+//!   the focus in the replace field (a closed bar is seeded as `editor.find` seeds it);
+//!   `editor.replace_all` (⌥⌘↵ / Ctrl+Alt+Enter, context `FindBar`, which both fields carry)
+//!   replaces every match. Both route here from the bar's fields ([`ROUTED`]). `editor.find`
+//!   keeps an open bar's row as it is (no jump); a closed bar opens without it. Tab order:
+//!   the find row's stops (field, toggles, previous, next, Select all, close), then the replace
+//!   field, Preserve case, Replace, Replace all, in the window's order; the chevron is a stop
+//!   before the find field (Shift+Tab from it). Escape anywhere closes the bar.
+//! - **The replacement** ([`TemplateReplacer`]) is built here over the original text: the
+//!   matches are the find's own (Turkish-tolerant only when the toggle is on, D-074); in regex
+//!   mode the groups are expanded (`$1`, `${name}`, `$&`, `$$`; the placeholder says so), and
+//!   outside it `$1` is text. Preserve case is ASCII casing ([`preserve_case`]).
+//! - **Read-only editors** (`EditorConfig::read_only`, never the connection's state): the
+//!   chevron is disabled, the open row's field, toggle and buttons are disabled, and the note
+//!   gives the reason; the editor refuses anyway (`ReplaceRefused::ReadOnly`).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -72,7 +98,9 @@ use hacivat_ui_core::gpui_surface::{
     div, px,
 };
 use hacivat_ui_core::theme::{Theme, ThemeMode, focus_outline};
-use hacivat_ui_editor::{EDITOR_CONTEXT, EditorEvent, EditorView, FindMatcher, FindStatus};
+use hacivat_ui_editor::{
+    EDITOR_CONTEXT, EditorEvent, EditorView, FindMatcher, FindStatus, Replacer,
+};
 use regex::{Regex, RegexBuilder};
 
 use crate::console::{ConsoleId, Consoles};
@@ -461,6 +489,146 @@ impl FindMatcher for Nothing {
     }
 }
 
+// ---- the replacer (## m5-t12a) ----------------------------------------------------------------
+
+/// The replace field's text as a [`Replacer`] over the find query (module docs `## m5-t12a`):
+/// literal outside regex mode; in regex mode `$1`…`$99`, `${n}`, `${name}`, `$&` and `$0`
+/// are the match's groups and `$$` is a `$`; Preserve case gives the text the matched text's
+/// case.
+#[derive(Debug, Clone)]
+pub struct TemplateReplacer {
+    /// The find query's pattern (its groups), in regex mode only.
+    re: Option<Regex>,
+    template: Arc<str>,
+    preserve_case: bool,
+}
+
+/// The replacer for the replace field's `template` over matcher `m`, built with options `o`.
+pub fn build_replacer(
+    m: &RegexMatcher,
+    template: &str,
+    o: FindOpts,
+    preserve_case: bool,
+) -> TemplateReplacer {
+    TemplateReplacer {
+        re: o.regex.then(|| m.re.clone()),
+        template: Arc::from(template),
+        preserve_case,
+    }
+}
+
+impl TemplateReplacer {
+    /// The text that replaces the match `m` of `hay` (see [`Replacer::replacement`]).
+    pub fn text_for(&self, hay: &str, m: Range<usize>) -> Option<String> {
+        let matched = hay.get(m.clone())?;
+        let text = match &self.re {
+            None => self.template.to_string(),
+            Some(re) => {
+                let caps = re.captures_at(hay, m.start)?;
+                if caps.get(0).map(|g| g.range()) != Some(m) {
+                    return None;
+                }
+                expand(&caps, re, &self.template)
+            }
+        };
+        Some(if self.preserve_case {
+            preserve_case(matched, &text)
+        } else {
+            text
+        })
+    }
+}
+
+impl Replacer for TemplateReplacer {
+    fn replacement(&self, hay: &str, m: Range<usize>) -> Option<String> {
+        self.text_for(hay, m)
+    }
+}
+
+/// `template` with the groups of `caps` (a match of `re`) in place of its `$` references: `$$`
+/// is a `$`; `$&` and `$0` the whole match; `$n` (one or two digits, the longer one while that
+/// group exists) and `${n}` / `${name}` a group (empty when it did not take part); a reference
+/// to a group the pattern does not have, and any other `$`, stay as written.
+fn expand(caps: &regex::Captures<'_>, re: &Regex, template: &str) -> String {
+    let group = |i: usize| caps.get(i).map_or("", |g| g.as_str());
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count().min(2);
+        let (taken, used) = if tail.starts_with('$') {
+            ("$", 1)
+        } else if tail.starts_with('&') {
+            (group(0), 1)
+        } else if digits > 0 {
+            let two = (digits == 2)
+                .then(|| tail[..2].parse::<usize>().ok())
+                .flatten()
+                .filter(|&n| n < re.captures_len());
+            match two {
+                Some(n) => (group(n), 2),
+                None => match tail[..1].parse::<usize>() {
+                    Ok(n) if n < re.captures_len() => (group(n), 1),
+                    _ => ("$", 0),
+                },
+            }
+        } else if let Some(body) = tail.strip_prefix('{')
+            && let Some(end) = body.find('}')
+        {
+            let name = &body[..end];
+            let found = match name.parse::<usize>() {
+                Ok(n) => (n < re.captures_len()).then(|| group(n)),
+                Err(_) => re
+                    .capture_names()
+                    .any(|n| n == Some(name))
+                    .then(|| caps.name(name).map_or("", |g| g.as_str())),
+            };
+            match found {
+                Some(text) => (text, end + 2),
+                None => ("$", 0),
+            }
+        } else {
+            ("$", 0)
+        };
+        out.push_str(taken);
+        rest = &tail[used..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` in the case of `matched` (Preserve case; VS Code's rule): all capitals → capitals,
+/// all small letters → small letters, a leading capital → a leading capital, a leading small
+/// letter → a leading small letter, anything else as typed. Casing is ASCII only, as every case
+/// operation in the editor (ALG UI-EDIT case rule, the machine-text rule): no locale's `i`
+/// mapping is applied to SQL, and a non-ASCII letter of `text` stays as typed.
+pub fn preserve_case(matched: &str, text: &str) -> String {
+    let has_upper = matched.chars().any(char::is_uppercase);
+    let has_lower = matched.chars().any(char::is_lowercase);
+    if has_upper && !has_lower {
+        return text.to_ascii_uppercase();
+    }
+    if has_lower && !has_upper {
+        return text.to_ascii_lowercase();
+    }
+    let mut out = text.to_owned();
+    match matched.chars().next() {
+        Some(c) if c.is_uppercase() => {
+            if let Some(first) = out.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+        }
+        Some(c) if c.is_lowercase() => {
+            if let Some(first) = out.get_mut(..1) {
+                first.make_ascii_lowercase();
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 /// Turkish-tolerant's state when the bar opens: the remembered choice, else on when the UI
 /// language or the regional format is Turkish (D-074).
 pub fn tolerant_default(cx: &App) -> bool {
@@ -577,6 +745,20 @@ pub struct FindBar {
     last: Option<FindStatus>,
     /// The count's accessible name: changed only when a count settles (announced once).
     announced: SharedString,
+    // ## m5-t12a
+    /// The replace row is shown.
+    replace_open: bool,
+    /// The replace field (its placeholder follows Regular expression, `regex_on`).
+    replace_input: Entity<TextInput>,
+    regex_on: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Preserve case (off by default).
+    preserve_case: bool,
+    chevron: FocusHandle,
+    preserve: FocusHandle,
+    replace_one: FocusHandle,
+    replace_every: FocusHandle,
+    /// The compiled query, for the replacer (`None` while it is empty or invalid).
+    matcher: Option<RegexMatcher>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -618,9 +800,13 @@ pub fn focused_bar(cx: &App) -> Option<ConsoleId> {
     }
     let focused = cx.try_global::<FocusedInput>()?.entity?;
     let bars = cx.try_global::<Bars>()?;
+    // ## m5-t12a: the replace field is the bar's too.
     bars.0
         .iter()
-        .find(|(_, b)| b.read(cx).input.entity_id() == focused)
+        .find(|(_, b)| {
+            let b = b.read(cx);
+            b.input.entity_id() == focused || b.replace_input.entity_id() == focused
+        })
         .map(|(c, _)| *c)
 }
 
@@ -630,12 +816,15 @@ pub fn focused_bar(cx: &App) -> Option<ConsoleId> {
 pub const FIND_BAR_CONTEXT: &str = "FindBar";
 
 /// The editor commands that act on the bar while its field has the focus.
-pub const ROUTED: [&str; 5] = [
+// ## m5-t12a: and replace (its fields carry `Editor` and `FindBar`).
+pub const ROUTED: [&str; 7] = [
     "editor.find",
     "editor.find_next",
     "editor.find_prev",
     "editor.select_all_occurrences",
     "editor.find_close",
+    "editor.replace",
+    "editor.replace_all",
 ];
 
 /// Runs editor command `id` on the focused find bar; `false` when no bar has the focus or the
@@ -657,6 +846,9 @@ pub fn run_in_bar(id: &str, window: &mut Window, cx: &mut App) -> bool {
         "editor.find_next" => b.step(false, cx),
         "editor.find_prev" => b.step(true, cx),
         "editor.select_all_occurrences" => b.select_all(window, cx),
+        // ## m5-t12a
+        "editor.replace" => b.show_replace(window, cx),
+        "editor.replace_all" => b.replace_all(window, cx),
         _ => b.close(true, window, cx),
     });
     true
@@ -770,6 +962,63 @@ pub fn flip_toggle(console: ConsoleId, index: usize, window: &mut Window, cx: &m
     }
 }
 
+// ## m5-t12a
+/// Whether console `console`'s replace row is shown.
+pub fn replace_shown(console: ConsoleId, cx: &App) -> bool {
+    bar(console, cx).is_some_and(|b| b.read(cx).replace_open)
+}
+
+/// The replace field's text.
+pub fn replacement(console: ConsoleId, cx: &App) -> Option<String> {
+    Some(
+        bar(console, cx)?
+            .read(cx)
+            .replace_input
+            .read(cx)
+            .value()
+            .to_owned(),
+    )
+}
+
+/// Types `text` into console `console`'s replace field.
+pub fn set_replacement(console: ConsoleId, text: &str, cx: &mut App) {
+    let Some(bar) = bar(console, cx) else { return };
+    bar.update(cx, |b, cx| {
+        b.replace_input.update(cx, |i, cx| {
+            i.set_value(text.to_owned());
+            cx.notify();
+        });
+        cx.notify();
+    });
+}
+
+/// Whether Preserve case is on.
+pub fn preserve_case_on(console: ConsoleId, cx: &App) -> bool {
+    bar(console, cx).is_some_and(|b| b.read(cx).preserve_case)
+}
+
+/// Flips Preserve case, as a click would.
+pub fn flip_preserve_case(console: ConsoleId, cx: &mut App) {
+    let Some(bar) = bar(console, cx) else { return };
+    bar.update(cx, |b, cx| b.flip_preserve(cx));
+}
+
+/// The chevron's and the replace row's focus handles in Tab order: the chevron, the replace
+/// field, Preserve case, Replace, Replace all.
+pub fn replace_focus_order(console: ConsoleId, cx: &App) -> Vec<FocusHandle> {
+    let Some(bar) = bar(console, cx) else {
+        return Vec::new();
+    };
+    let b = bar.read(cx);
+    vec![
+        b.chevron.clone(),
+        b.replace_input.focus_handle(cx),
+        b.preserve.clone(),
+        b.replace_one.clone(),
+        b.replace_every.clone(),
+    ]
+}
+
 // ---- the view ----------------------------------------------------------------------------------
 
 impl FindBar {
@@ -792,9 +1041,30 @@ impl FindBar {
         crate::shell::register_focus_context(cx, field.clone(), EDITOR_CONTEXT);
         // ## m5-t01b-seams (R-M5-18): and the bar's own rows (`editor.replace_all`, Task 12a).
         crate::shell::hooks::add_focus_context(cx, field, FIND_BAR_CONTEXT);
+        // ## m5-t12a: the replace field, with the same contexts (⌥⌘↵, Enter, the find chords).
+        let regex_on = std::rc::Rc::new(std::cell::Cell::new(false));
+        let regex_now = regex_on.clone();
+        let replace_placeholder: TextFn = std::rc::Rc::new(move |cx: &App| {
+            let id = if regex_now.get() {
+                "hv-replace-placeholder-re"
+            } else {
+                "hv-replace-placeholder"
+            };
+            message(cx, id, vec![])
+        });
+        let replace_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, replace_placeholder);
+            input.set_mono(true);
+            input.set_frameless(true);
+            input
+        });
+        let replace_field = replace_input.focus_handle(cx);
+        crate::shell::register_focus_context(cx, replace_field.clone(), EDITOR_CONTEXT);
+        crate::shell::hooks::add_focus_context(cx, replace_field, FIND_BAR_CONTEXT);
         let subscriptions = vec![
             cx.subscribe_in(editor, window, Self::on_editor_event),
             cx.subscribe_in(&input, window, Self::on_input_event),
+            cx.subscribe_in(&replace_input, window, Self::on_replace_input_event),
         ];
         let handle = |cx: &mut Context<Self>| cx.focus_handle().tab_stop(true);
         FindBar {
@@ -815,6 +1085,15 @@ impl FindBar {
             origin: 0..0,
             last: None,
             announced: SharedString::default(),
+            replace_open: false,
+            replace_input,
+            regex_on,
+            preserve_case: false,
+            chevron: handle(cx),
+            preserve: handle(cx),
+            replace_one: handle(cx),
+            replace_every: handle(cx),
+            matcher: None,
             _subscriptions: subscriptions,
         }
     }
@@ -826,6 +1105,24 @@ impl FindBar {
                 .iter()
                 .chain([&self.prev, &self.next, &self.all, &self.close])
                 .any(|h| h.is_focused(window))
+            || self.replace_row_has_focus(window, cx)
+            || self.chevron.is_focused(window)
+    }
+
+    // ## m5-t12a
+    /// A control of the replace row has the focus.
+    fn replace_row_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.replace_input.focus_handle(cx).is_focused(window)
+            || [&self.preserve, &self.replace_one, &self.replace_every]
+                .into_iter()
+                .any(|h| h.is_focused(window))
+    }
+
+    /// The editor is read-only (`EditorConfig::read_only`): nothing can be replaced.
+    fn read_only(&self, cx: &App) -> bool {
+        self.editor
+            .upgrade()
+            .is_some_and(|e| e.read(cx).config().read_only)
     }
 
     fn on_editor_event(
@@ -839,6 +1136,16 @@ impl FindBar {
             EditorEvent::FindRequested { seed } => self.open(editor, seed.clone(), window, cx),
             // ## m3c-po (PO M3c-08)
             EditorEvent::FindSeeded { seed } => self.use_seed(seed, window, cx),
+            // ## m5-t12a: ⌥⌘F opens the row; ⌥⌘↵ from the editor (the palette) replaces every
+            // match when the row is shown, else opens it.
+            EditorEvent::ReplaceRequested { all: true, .. } if self.open && self.replace_open => {
+                self.replace_all(window, cx);
+            }
+            EditorEvent::ReplaceRequested { seed, .. } => {
+                self.replace_open = true;
+                self.open(editor, seed.clone(), window, cx);
+                self.focus_replace(window, cx);
+            }
             EditorEvent::FindChanged => {
                 // `editor.find_close` (or anyone) cleared the query: the bar closes in place.
                 if self.open && !editor.read(cx).find_status().active {
@@ -863,6 +1170,121 @@ impl FindBar {
             // Enter is taken before the input (`on_field_key`), so Shift+Enter steps back.
             InputEvent::Submitted | InputEvent::CompositionChanged(_) => {}
         }
+    }
+
+    // ## m5-t12a
+    /// The replace field: typing searches nothing; Escape closes the bar (Enter is taken before
+    /// the input, `on_replace_key`).
+    fn on_replace_input_event(
+        &mut self,
+        _: &Entity<TextInput>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Cancelled => self.close(true, window, cx),
+            InputEvent::Changed => cx.notify(),
+            InputEvent::Submitted | InputEvent::CompositionChanged(_) => {}
+        }
+    }
+
+    /// `editor.replace` from the bar: the row is shown and the replace field takes the focus
+    /// (its text selected).
+    fn show_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_open = true;
+        self.focus_replace(window, cx);
+        notify_host(self.console, cx);
+        cx.notify();
+    }
+
+    /// The replace field takes the focus, its text selected; in a read-only editor the find
+    /// field keeps it (the row's controls are disabled).
+    fn focus_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(cx) {
+            return;
+        }
+        self.replace_input.update(cx, |i, cx| {
+            i.select_all();
+            cx.notify();
+        });
+        let handle = self.replace_input.focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// The chevron: shows or hides the row. Hiding it with the focus in it gives the focus to
+    /// the find field (the focus never rests on a control that is gone).
+    fn toggle_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.replace_open {
+            let had_focus = self.replace_row_has_focus(window, cx);
+            self.replace_open = false;
+            if had_focus {
+                let handle = self.input.focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+            notify_host(self.console, cx);
+            cx.notify();
+        } else if !self.read_only(cx) {
+            self.show_replace(window, cx);
+        }
+    }
+
+    fn flip_preserve(&mut self, cx: &mut Context<Self>) {
+        self.preserve_case = !self.preserve_case;
+        cx.notify();
+    }
+
+    /// The replacer for the field's text over the current query; `None` while the query is
+    /// empty or invalid.
+    fn replacer(&self, cx: &App) -> Option<Arc<dyn Replacer>> {
+        let m = self.matcher.as_ref()?;
+        let template = self.replace_input.read(cx).value();
+        Some(Arc::new(build_replacer(
+            m,
+            template,
+            self.opts,
+            self.preserve_case,
+        )))
+    }
+
+    /// Replace: the current match, then the next (Enter in the replace field).
+    fn replace_next(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), Some(r)) = (self.editor.upgrade(), self.replacer(cx)) else {
+            return;
+        };
+        if self.replace_open {
+            let _ = editor.update(cx, |v, cx| v.replace_next(r, cx));
+            self.commit_query(cx);
+        }
+        cx.notify();
+    }
+
+    /// Replace all (⌥⌘↵): every match, one undo group. With the row hidden it is shown first.
+    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.replace_open {
+            self.show_replace(window, cx);
+            return;
+        }
+        let (Some(editor), Some(r)) = (self.editor.upgrade(), self.replacer(cx)) else {
+            return;
+        };
+        let _ = editor.update(cx, |v, cx| v.replace_all_matches(r, cx));
+        self.commit_query(cx);
+        cx.notify();
+    }
+
+    /// Enter in the replace field replaces (taken before the input, which would submit).
+    fn on_replace_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let m = &k.modifiers;
+        if k.key != "enter" || m.control || m.alt || m.platform || m.function || m.shift {
+            return;
+        }
+        if self.replace_input.read(cx).is_composing() {
+            return;
+        }
+        cx.stop_propagation();
+        self.replace_next(window, cx);
     }
 
     /// Opens the bar (or takes the focus back to it), seeded with `seed`.
@@ -942,6 +1364,11 @@ impl FindBar {
         let query = self.input.read(cx).value().to_owned();
         let built = build_matcher(&query, self.opts);
         self.error = built.as_ref().err().map(|e| SharedString::from(e.clone()));
+        // ## m5-t12a: the replacer's query, and the replace field's placeholder.
+        self.matcher = built.as_ref().ok().and_then(Clone::clone);
+        if self.regex_on.replace(self.opts.regex) != self.opts.regex {
+            self.replace_input.update(cx, |_, cx| cx.notify());
+        }
         let matcher: Arc<dyn FindMatcher> = match built {
             Ok(Some(m)) => Arc::new(m),
             Ok(None) | Err(_) => Arc::new(Nothing),
@@ -1011,6 +1438,8 @@ impl FindBar {
         let had_focus = self.has_focus(window, cx);
         self.commit_query(cx);
         self.last = None;
+        // ## m5-t12a: the next find opens without the row (replace opens it again).
+        self.replace_open = false;
         if let Some(editor) = self.editor.upgrade() {
             let origin = self.origin.clone();
             editor.update(cx, |v, cx| {
@@ -1287,22 +1716,11 @@ impl Render for FindBar {
             cx,
         )
         .on_click(move |_, window, cx| e4.update(cx, |b, cx| b.close(true, window, cx)));
-        let row = div()
-            .id(("find-bar", self.console.0))
-            .debug_selector(|| "find-bar".to_string())
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .h(px(32.0))
-            .gap(px(6.0))
-            .pl(px(12.0))
-            .pr(px(10.0))
-            .overflow_hidden()
-            .bg(c.raised.to_hsla())
-            .border_b_1()
-            .border_color(c.seam.to_hsla())
-            .on_key_down(cx.listener(Self::on_bar_key))
+        // ## m5-t12a: the chevron leads the row; the find field sits at 30 px with the replace
+        // row shown or hidden (R-DF-8), and the replace row grows the bar downwards.
+        let chevron = self.chevron_element(window, cx);
+        let row = bar_row("find-row", 6.0, cx)
+            .child(chevron)
             .child(field)
             .child(count_el)
             .child(prev)
@@ -1310,13 +1728,242 @@ impl Render for FindBar {
             .child(all)
             .child(div().flex_1().min_w(px(0.0)))
             .child(close);
+        let mut bar = div()
+            .id(("find-bar", self.console.0))
+            .debug_selector(|| "find-bar".to_string())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(c.raised.to_hsla())
+            .on_key_down(cx.listener(Self::on_bar_key))
+            .child(row);
+        if self.replace_open {
+            bar = bar.child(self.replace_row(searchable, window, cx));
+        }
         A11yNode::new(
             "find-bar-node",
             Role::Search,
             message(cx, "hv-find-placeholder", vec![]),
             false,
-            row,
+            bar,
         )
+    }
+}
+
+// ## m5-t12a
+/// One 32 px row of the bar (its seam below), `left` px from the bar's edge.
+fn bar_row(
+    id: &'static str,
+    left: f32,
+    cx: &App,
+) -> hacivat_ui_core::gpui_surface::Stateful<hacivat_ui_core::gpui_surface::Div> {
+    let c = Theme::get(cx).tokens.colors;
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .h(px(32.0))
+        .gap(px(6.0))
+        .pl(px(left))
+        .pr(px(10.0))
+        .overflow_hidden()
+        .border_b_1()
+        .border_color(c.seam.to_hsla())
+}
+
+impl FindBar {
+    // ## m5-t12a
+    /// The disclosure chevron (NOTES surface 6): 18 × 24, `text-2`; right while the replace row
+    /// is hidden, down while shown; disabled in a read-only editor. Its name is "Show replace",
+    /// its tooltip adds `editor.replace`'s chord.
+    fn chevron_element(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *Theme::get(cx);
+        let c = &theme.tokens.colors;
+        let disabled = self.read_only(cx);
+        let name = message(cx, "hv-replace-toggle", vec![]);
+        let tip = match crate::shell::keymap_state::shortcut_label(cx, "editor.replace") {
+            Some(chord) => SharedString::from(format!("{name} · {chord}")),
+            None => name.clone(),
+        };
+        let focused = self.chevron.is_focused(window);
+        let ink = if disabled {
+            c.text_disabled.to_hsla()
+        } else {
+            c.text_2.to_hsla()
+        };
+        let icon = if self.replace_open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let entity = cx.entity();
+        let mut body = div()
+            .id("find-replace-toggle")
+            .debug_selector(|| "find-replace-toggle".to_string())
+            .track_focus(&self.chevron)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(18.0))
+            .h(px(24.0))
+            .rounded(px(3.0))
+            .child(Icon::new(icon).size(IconSize::Chrome).color(ink))
+            .tooltip(move |_, cx| Tip::view(tip.clone(), cx));
+        if !disabled {
+            body = body
+                .hover(|s| s.bg(c.hover.to_hsla()))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |b, cx| b.toggle_replace(window, cx));
+                });
+        }
+        let body = focus_outline(body, &theme, focused);
+        A11yNode::new("find-replace-toggle-node", Role::Button, name, false, body)
+            .expanded(self.replace_open)
+            .disabled(disabled)
+            .into_any_element()
+    }
+
+    /// The replace row (NOTES surface 6): the replace field with Preserve case, Replace,
+    /// Replace all and the note. `searchable`: the query has matches.
+    fn replace_row(
+        &mut self,
+        searchable: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *Theme::get(cx);
+        let t = theme.tokens;
+        let c = &t.colors;
+        let ro = self.read_only(cx);
+        if self.replace_input.read(cx).is_read_only() != ro {
+            self.replace_input.update(cx, |i, cx| {
+                i.set_read_only(ro);
+                cx.notify();
+            });
+        }
+        let field_focused = self.replace_input.focus_handle(cx).is_focused(window);
+        let field_handle = self.replace_input.focus_handle(cx).tab_stop(true);
+        let entity = cx.entity();
+        let e0 = entity.clone();
+        let preserve = toggle_element(
+            ToggleSpec {
+                id: "replace-preserve-case",
+                node: ("replace-toggle-node", 0),
+                icon: IconName::CaseUpper,
+                name: message(cx, "hv-replace-preserve-case", vec![]),
+                tip: message(cx, "hv-replace-preserve-case", vec![]),
+                description: None,
+                on: self.preserve_case,
+                handle: self.preserve.clone(),
+            },
+            window,
+            move |_, cx| e0.update(cx, |b, cx| b.flip_preserve(cx)),
+            cx,
+        );
+        let field = well("replace-field", IconName::Replace, false, cx)
+            .flex_grow(1.0)
+            .flex_shrink(1.0)
+            .flex_basis(px(300.0))
+            .min_w(px(150.0))
+            .max_w(px(380.0))
+            .child(
+                div()
+                    .id("replace-query")
+                    .flex_1()
+                    .min_w(px(40.0))
+                    .track_focus(&field_handle)
+                    .capture_key_down(cx.listener(Self::on_replace_key))
+                    .child(self.replace_input.clone()),
+            )
+            .child(preserve);
+        let field = focus_outline(field, &theme, field_focused);
+        let blocked = ro || !searchable;
+        let (e1, e2) = (entity.clone(), entity);
+        let one = Button::new("replace-one", message(cx, "hv-replace-one", vec![]))
+            .icon(IconName::Replace)
+            .compact(true)
+            .on_raised(true)
+            .disabled(blocked)
+            .focus_handle(self.replace_one.clone())
+            .on_click(move |_, window, cx| e1.update(cx, |b, cx| b.replace_next(window, cx)));
+        let mut every = Button::new("replace-all", message(cx, "hv-replace-all", vec![]))
+            .icon(IconName::ReplaceAll)
+            .compact(true)
+            .on_raised(true)
+            .disabled(blocked)
+            .focus_handle(self.replace_every.clone())
+            .on_click(move |_, window, cx| e2.update(cx, |b, cx| b.replace_all(window, cx)));
+        if let Some(chord) = crate::shell::keymap_state::shortcut_label(cx, "editor.replace_all") {
+            every = every.key_hint(chord.into());
+        }
+        // The note: the read-only reason, or what Replace all did and which key undoes it.
+        let done = self
+            .editor
+            .upgrade()
+            .and_then(|e| e.read(cx).replace_status().done);
+        let mut note = div()
+            .id("replace-note")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .min_w(px(0.0))
+            .overflow_hidden();
+        let said = if ro {
+            let text = message(cx, "hv-replace-ro", vec![]);
+            note = note.child(
+                Label::new(
+                    text.clone(),
+                    TextSource::Fluent,
+                    t.type_ramp.caption,
+                    c.text_2.to_hsla(),
+                )
+                .id("replace-note-text"),
+            );
+            text
+        } else if let Some(n) = done {
+            let key =
+                crate::shell::keymap_state::shortcut_label(cx, "editor.undo").unwrap_or_default();
+            let text = message(
+                cx,
+                "hv-replace-done",
+                vec![
+                    ("n", ArgValue::Count(u64::from(n))),
+                    ("key", ArgValue::Text(key)),
+                ],
+            );
+            note = note
+                .child(
+                    Icon::new(IconName::Check)
+                        .size(IconSize::Chrome)
+                        .color(c.green.to_hsla()),
+                )
+                .child(
+                    Label::new(
+                        text.clone(),
+                        TextSource::Fluent,
+                        t.type_ramp.caption,
+                        c.text.to_hsla(),
+                    )
+                    .id("replace-note-text"),
+                );
+            text
+        } else {
+            SharedString::default()
+        };
+        let note = A11yNode::new("replace-note-node", Role::Status, said, false, note)
+            .live(hacivat_ui_core::gpui_surface::accesskit::Live::Polite);
+        bar_row("replace-row", 30.0, cx)
+            .child(field)
+            .child(one)
+            .child(every)
+            .child(note)
+            .into_any_element()
     }
 }
 
@@ -1356,6 +2003,17 @@ pub(crate) fn field_well(
     invalid: bool,
     cx: &App,
 ) -> hacivat_ui_core::gpui_surface::Stateful<hacivat_ui_core::gpui_surface::Div> {
+    well(id, IconName::Search, invalid, cx)
+}
+
+// ## m5-t12a: the well with its leading glyph (`replace` in the replace row).
+/// [`field_well`] with `icon` as its leading glyph.
+fn well(
+    id: &'static str,
+    icon: IconName,
+    invalid: bool,
+    cx: &App,
+) -> hacivat_ui_core::gpui_surface::Stateful<hacivat_ui_core::gpui_surface::Div> {
     let theme = *Theme::get(cx);
     let t = theme.tokens;
     let c = &t.colors;
@@ -1385,7 +2043,7 @@ pub(crate) fn field_well(
         .child(
             div().mr(px(4.0)).flex_none().child(
                 // Inside the well its fill restores text-3 (NOTES cross-cutting #4).
-                Icon::new(IconName::Search)
+                Icon::new(icon)
                     .size(IconSize::Chrome)
                     .color(c.text_3.to_hsla()),
             ),

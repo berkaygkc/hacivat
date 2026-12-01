@@ -2150,3 +2150,102 @@ M5 Task 11. Tests: `hacivat-ui-editor/tests/ime_view.rs` (block `## m5-t11`):
   - Stale gap-2 notes updated: `docs/benchmarks/m3a-ime-checklist.md` (Known gaps),
     `docs/benchmarks/m1.md` (O-IME1), `patches/README.md` (the contradicting bullets edited in
     place).
+
+## m5-t12a — replace (UI-EDIT-22 replace half)
+
+M5 Task 12a. Tests: `hacivat-ui-editor/tests/replace.rs` (the plan's
+`replace_all_is_one_undo_group`, `replace_refused_in_a_read_only_editor` and
+`replace_all_runs_off_the_ui_thread_on_20mb`, `#[ignore = "perf"]` with `HACIVAT_PERF=1` as
+M3c's 20 MB find; plus `replace_next_replaces_the_current_match_and_steps`,
+`replace_all_never_searches_or_edits_on_the_ui_thread` (always on, 4 MiB),
+`replace_commands_ask_the_host`) and `hacivat-app/tests/find_bar.rs` block `## m5-t12a` (the
+plan's `tolerant_replace_only_for_tr` and `regex_groups_only_in_regex_mode`, an app-level
+`replace_refused_in_a_read_only_editor`, plus `the_replace_row_grows_away_from_the_find_field`,
+`replace_keys_and_tab_order`, `replacement_templates_expand_groups_in_regex_mode_only`,
+`preserve_case_follows_the_match`). Code: `hacivat-ui-editor/src/replace.rs`,
+`hacivat-app/src/console/find_bar.rs`; named exceptions: `view.rs` (the `ReplaceRequested`
+event, the `replace` state field, `replace_all_matches`/`replace_next`/`replace_status`),
+`find.rs` (`flatten`, `next_match`, `text_ready` crate-visible), `commands/{mod,find}.rs` (the two
+rows become commands; `seed` crate-visible), `lib.rs`, the stub-row tests
+(`tests/{seams_m5,commands}.rs`), three Lucide icons (`replace`, `replace-all`, `case-upper`:
+`hacivat-ui-core/src/assets.rs`, `NOTICE.md`, `hacivat-ui/src/icon.rs`), FTL block `## m5-t12a`.
+
+- **The seam.** The host gives the editor the find query as before (`set_find`, a compiled
+  `FindMatcher`) and, per replace, a `Replacer` (the text for one match, read from the original
+  text around it). The editor never parses a pattern or a template; the matches are the find
+  matcher's, so Turkish-tolerant matching follows the find's own rule (D-074: on by default for
+  a Turkish UI or regional format only) and Match case and Whole words apply unchanged.
+- **Replace all is one transaction, one undo group, built off the UI thread.** The background
+  executor flattens the text (or reuses the count's), walks every match (the 100,000 kept cap
+  does not apply), asks the replacer, builds one `ChangeSet` from the sorted edits (ALG step 8),
+  applies it to a rope copy and measures the new longest line; the UI thread swaps the text in
+  through `commit_prebuilt` (the reload's landing; no rope edit in place, no line measured:
+  `ui_work` unchanged, pinned), `UserEvent::Command("replace_all")`, sealed on both sides, and
+  hands the old rope's last handle to the background to free. Carets map through the change.
+  A replacement that makes new matches is not searched again. When the text changed while the
+  job ran, it runs again over the new text (at most 8 times), so it never lands on stale text.
+  Identical replacements are counted but not edited. The editor method is
+  `replace_all_matches` (beside `select_all_matches`): `replace_all` was already the crate's
+  whole-text replacement (`set_text`'s body).
+- **Replace (next).** With the main selection on a match (checked by the matcher on the
+  background, from the selection's start), it is replaced as its own undo group
+  (`Command("replace")`), the caret goes after the new text and find's own step selects the
+  next match (wrapping); off a match it only steps (VS Code's first press). It lands only while
+  the text and the selection are the ones it was asked for.
+- **Read-only** is `EditorConfig::read_only` (a DDL view's text, a T2 preview), never the
+  connection's state (CL-17): `ReplaceRefused::ReadOnly`, and a job that lands on an editor
+  made read-only meanwhile lands nothing. A console on a read-only connection replaces (pinned in
+  the app test). In the bar: the chevron is disabled, the open row's field is read-only, Replace
+  and Replace all are disabled, the note says why; `editor.replace` still opens the row there,
+  with the focus left in the find field.
+- **Groups in regex mode only** (`TemplateReplacer`): `$1`…`$99` (two digits only while that
+  group exists, so `$10` with one group is group 1 then `0`), `${n}`, `${name}`, `$&` and `$0`
+  (the match), `$$` (a dollar); a reference to a group the pattern lacks, and any other `$`, stay
+  as written; a group that took no part is empty. The `regex` crate's own `expand` is not used:
+  it reads `$1Id` as a group named `1Id` (ALG test 2 needs `customerId`). Outside regex mode the
+  text is literal (`$1` included). `\n`/`\t` escapes and VS Code's `\u`/`\l` case modifiers are
+  not offered (no plan or mock row).
+- **Preserve case** (off by default; the mock's `case-upper` toggle): VS Code's rule (all
+  capitals, all small, leading capital, leading small), with **ASCII casing only** (ALG
+  UI-EDIT-22's case rule for the editor and the machine-text rule: no locale's `i` mapping on
+  SQL). A non-ASCII letter of the replacement stays as typed (`MÜŞTERİ` + `müşteri_no` →
+  `MüşTERI_NO`, pinned). For the PO: a Unicode (root, locale-free) casing would give
+  `MÜŞTERI_NO`; the ASCII rule was kept because the editor's other case operations are ASCII.
+- **The bar** (NOTES M5 surface 6, D-M5-T2-10). A disclosure chevron (18 × 24, `text-2`, a Tab
+  stop right before the find field) leads the find row; the find field now sits at 30 px with
+  the row shown or hidden (the M3c bar had it at 12 px; the approved mock moves it once, never on
+  a toggle). The replace row is a second 32 px row under the find row, the bar growing downwards
+  (R-DF-8: the find field's bounds are equal with the row shown and hidden, pinned); its field
+  lines up with the find field. `editor.find` keeps an open bar's row as it is; closing the bar
+  hides it. Replace all's button carries its chord as a key hint; the note "✓ Replaced n · ⌘Z
+  undoes all" (a polite status) lasts while the text is the one Replace all made.
+  - **Tab order** (deviation from NOTES' line "find field → replace field → Replace → Replace
+    all → close"): the window's order is the chevron, the find row (field, toggles, previous,
+    next, Select all, close), then the replace field, Preserve case, Replace, Replace all. Close
+    stays in the find row where it is drawn; making it last would need a Tab index that also
+    moves it after the editor.
+  - Clicking the chevron gives it the focus (GPUI focuses a clicked focusable element), so the
+    focus never rests on a hidden control; a hide with the focus inside the row (no path today)
+    gives the find field the focus.
+  - Shift+Tab inside the find field does nothing (its `Editor` context binds it to
+    `editor.outdent`, which the bar does not route): M3c behaviour, unchanged, recorded.
+- **Keys** (R-M5-18, rows by Task 1b): `editor.replace` (⌥⌘F / Ctrl+H, `Editor`) asks the host
+  (`EditorEvent::ReplaceRequested { seed, all: false }`, seeded as `editor.find`); the bar opens
+  with the row and the focus in the replace field. `editor.replace_all` (⌥⌘↵ / Ctrl+Alt+Enter,
+  `FindBar`, which both fields carry) replaces every match; from the editor (the palette) it
+  asks the host (`all: true`), which replaces when the row is shown and opens it otherwise. Both
+  are in `find_bar::ROUTED`. Enter in the replace field is Replace.
+- **Performance (open item for the controller).** Measured on the 20 MB INSERT script
+  (release, this machine, other builds running): the keystroke's call is 0.15–0.19 ms
+  whatever the matches (≤ 2 ms asserted); the background half 0.11–0.46 s. The landing has no
+  O(document) work (one match in 20 MB: 0.25–0.30 ms, ≤ 2 ms asserted) but is O(matches) in
+  `hacivat-text`: the model snaps each replaced range to characters and inverts it for the
+  history on the UI thread (each ≈ 1 ms per 10,000 matches), so 9,930 matches land in 2.6–3.5 ms
+  and 476,625 (a match on every line) in ≈ 73–78 ms, one frame burst. The plan's "UI share
+  ≤ 2 ms per keystroke" holds for the keystroke; the landing above ≈ 5,000 matches does not.
+  Options: (a) accept it; (b) ALG step 8's "confirm first above 10,000 matches" (not in the plan
+  or the approved mock; it needs PO strings); (c) a `hacivat-text` named exception that lets a
+  prebuilt commit carry its snapped change and its inverse built off the UI thread. Undo of a
+  large Replace all applies the change in place on the UI thread (and the fan-out's
+  `large_file::after_edit` measured ≈ 100 ms after undoing 9,930 matches), as every undo does
+  today.
