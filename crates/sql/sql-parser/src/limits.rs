@@ -1,7 +1,8 @@
 //! The limit guards (alg/11 PARSE-02 "Guards", R-M5-25).
 //!
-//! - **Steps:** every lookahead, every `start` and every `error` counts one step; a bump resets
-//!   the count. More than `Limits::max_steps` steps without a bump is `ParserStuck`.
+//! - **Steps:** every lookahead counts one step, and so does every call that makes no progress
+//!   (`start`, `error`, `nest`, a bump at EOF, a refused joint bump, a classifier flag); a bump
+//!   resets the count. More than `Limits::max_steps` steps without a bump is `ParserStuck`.
 //! - **Depth:** `Parser::nest` counts one level of prefix recursion (parentheses, subqueries,
 //!   `CASE`, function arguments); past `Limits::max_depth` it is `TooDeep`, and the group is one
 //!   `ERROR` node up to its closer.

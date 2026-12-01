@@ -35,12 +35,12 @@ fn expected(p: &Parse) -> ExpectedSet {
 
 #[test]
 fn probe_records_expected_keywords_at_the_marker() {
-    // After a target: another operator, another target, or a clause. The marker word is then
+    // After a target: a field, another operator, another target, or a clause. The marker word is then
     // left over (the toy has no aliases) and starts another statement, whose tests are not
     // recorded: the set is the first statement's that reached the marker.
     let p = probe_toy("SELECT a ", "");
     let e = expected(&p);
-    assert_eq!(e.kinds, vec![K::OP, K::COMMA]);
+    assert_eq!(e.kinds, vec![K::OP, K::COMMA, K::DOT]);
     assert_eq!(e.keywords, vec![kw::FROM, kw::WHERE]);
 
     // After FROM: a name (the marker is a word, so the toy's `at(WORD) || at(QUOTED_IDENT)`

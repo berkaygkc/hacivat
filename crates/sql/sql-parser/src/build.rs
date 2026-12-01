@@ -20,7 +20,7 @@
 //!   thread when it is dropped; at 4,096 levels a tree drops on a 2 MiB thread in debug and on a
 //!   512 KiB one in release.
 
-use rowan::{GreenNodeBuilder, Language};
+use rowan::{GreenNode, GreenToken, Language, NodeOrToken};
 use smallvec::SmallVec;
 use sql_syntax::{SqlLanguage, SyntaxKind};
 use sql_text::{TextRange, TextSize};
@@ -29,6 +29,50 @@ use crate::event::{Event, NO_ARGS};
 use crate::limits::MAX_TREE_DEPTH;
 use crate::parser::{Input, ParserOutput, limit_code};
 use crate::{LimitKind, Parse, ParseErrorCode, SyntaxError};
+
+/// Builds green nodes directly (`GreenNode::new`), without `rowan::GreenNodeBuilder`'s node
+/// cache: that cache hashes a cached node (three children or fewer) recursively over its subtree
+/// and rehashes every cached node when its table grows, so a deep `a+a+a…` chain costs time
+/// quadratic in its depth and recursion as deep as the tree (Task 3's finding, ADR 0010
+/// `m5-t03`). Nothing here recurses; identical subtrees are simply not shared.
+#[derive(Default)]
+struct TreeBuilder {
+    stack: Vec<(rowan::SyntaxKind, Vec<NodeOrToken<GreenNode, GreenToken>>)>,
+    root: Option<GreenNode>,
+}
+
+impl TreeBuilder {
+    fn start_node(&mut self, kind: rowan::SyntaxKind) {
+        self.stack.push((kind, Vec::new()));
+    }
+
+    fn token(&mut self, kind: rowan::SyntaxKind, text: &str) {
+        if let Some((_, children)) = self.stack.last_mut() {
+            children.push(NodeOrToken::Token(GreenToken::new(kind, text)));
+        }
+    }
+
+    fn finish_node(&mut self) {
+        let Some((kind, children)) = self.stack.pop() else {
+            return;
+        };
+        let node = GreenNode::new(kind, children);
+        match self.stack.last_mut() {
+            Some((_, parent)) => parent.push(NodeOrToken::Node(node)),
+            None => self.root = Some(node),
+        }
+    }
+
+    /// The finished root (an empty `SOURCE_FILE` if none was finished, which the callers never
+    /// leave).
+    fn finish(mut self) -> GreenNode {
+        while !self.stack.is_empty() {
+            self.finish_node();
+        }
+        self.root
+            .unwrap_or_else(|| GreenNode::new(raw(SyntaxKind::SOURCE_FILE), Vec::new()))
+    }
+}
 
 fn raw(kind: SyntaxKind) -> rowan::SyntaxKind {
     SqlLanguage::kind_to_raw(kind)
@@ -52,7 +96,7 @@ fn line_breaks(text: &str) -> usize {
 
 struct Builder<'a, 't> {
     input: &'a Input<'t>,
-    b: GreenNodeBuilder<'static>,
+    b: TreeBuilder,
     /// The next raw token to emit.
     next_raw: usize,
     /// The next significant token to emit.
@@ -200,7 +244,7 @@ pub(crate) fn build(input: &Input<'_>, mut events: Vec<Event>, out: ParserOutput
     let mut errors = Vec::new();
     let mut bld = Builder {
         input,
-        b: GreenNodeBuilder::new(),
+        b: TreeBuilder::default(),
         next_raw: 0,
         next_sig: 0,
         open: Vec::new(),
@@ -322,7 +366,7 @@ pub(crate) fn build(input: &Input<'_>, mut events: Vec<Event>, out: ParserOutput
 /// The parse of a text over a size limit: `SOURCE_FILE { ERROR { … } }` with the limit's error
 /// over the whole text. Over `max_bytes` the text is not even lexed (one `UNKNOWN` token).
 pub(crate) fn whole_text_error(text: &str, input: Option<&Input<'_>>, kind: LimitKind) -> Parse {
-    let mut b = GreenNodeBuilder::new();
+    let mut b = TreeBuilder::default();
     b.start_node(raw(SyntaxKind::SOURCE_FILE));
     if !text.is_empty() {
         b.start_node(raw(SyntaxKind::ERROR));

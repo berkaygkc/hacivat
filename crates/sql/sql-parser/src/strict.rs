@@ -11,9 +11,12 @@
 //! statement → `NotOneStatement`, and a statement whose node is not its recorded kind's →
 //! `Unparsed`. The walk is iterative (rowan's preorder), so a deep tree cannot overflow it.
 //!
-//! **Carry (Task 4b, after Task 3):** the required-child check from the generated grammar
-//! metadata (`MissingChild` for a required child a rule did not produce). Until then every
-//! missing required child must come with a parse error, which the rule above rejects.
+//! The first line of defence is the parse's own record: any `MISSING_EXPR` placeholder and any
+//! recorded parse error reject. **The second line is a seam (`required_children`):** Task 4b,
+//! once Task 3 lands, checks every node's direct children against the generated
+//! `required_alternatives` with Task 3's ordered-subsequence matcher (placeholders excluded,
+//! entries matched with `SyntaxKind::covers`) and answers `MissingChild`. Until then it accepts,
+//! and every missing required child must come with a parse error, which the first line rejects.
 
 use sql_dialect::DialectCtx;
 use sql_syntax::{NodeOrToken, StmtKind, SyntaxKind, SyntaxNode};
@@ -60,7 +63,7 @@ pub(crate) fn validate(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictPa
                         range: n.text_range(),
                     });
                 }
-                _ => {}
+                _ => required_children(&n)?,
             },
             NodeOrToken::Token(t) => {
                 let k = t.kind();
@@ -89,4 +92,11 @@ pub(crate) fn validate(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictPa
             range: stmt.text_range(),
         }),
     }
+}
+
+/// The second line of defence (a seam until Task 3's metadata lands; Task 4b wires it): `n`'s
+/// direct children against the grammar's required alternatives. Accepts for now.
+fn required_children(n: &SyntaxNode) -> Result<(), StrictParseError> {
+    let _ = n;
+    Ok(())
 }

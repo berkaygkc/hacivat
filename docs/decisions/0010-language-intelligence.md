@@ -307,8 +307,10 @@ dialect without a lexer (SQL Server, ClickHouse, Oracle) is one `UNKNOWN` token 
 
 ### The guards (R-M5-25)
 
-- **Steps.** Every lookahead, `start` and `error` counts a step; a bump resets the count. More
-  than `max_steps` without a bump is `ParserStuck`.
+- **Steps.** Every lookahead counts a step, and so does every engine call that makes no
+  progress (`start`, `error`, `nest`, a bump at EOF, a refused joint bump,
+  `flag_classifier_unsupported`), so a rule that loops on any of them is stuck, never endless;
+  a bump resets the count. More than `max_steps` without a bump is `ParserStuck`.
 - **Depth.** `Parser::nest` is the only depth counter: a rule that can reach itself again (parens,
   subqueries, `CASE`, function arguments) goes through it. Past `max_depth` the group becomes one
   `ERROR` node (from an opening bracket to its matching closer, otherwise up to a closer, `;` or
@@ -336,7 +338,20 @@ dialect without a lexer (SQL Server, ClickHouse, Oracle) is one `UNKNOWN` token 
   deeper than `limits::MAX_TREE_DEPTH` = 4,096 (root included): deeper nodes are not opened, their
   tokens stay in the deepest open node (lossless), and the parse reports `TooDeep`. A capped tree
   drops on a 2 MiB thread in debug and a 512 KiB one in release
-  (`deep_trees_are_capped_so_any_thread_can_drop_them`).
+  (`deep_trees_are_capped_so_any_thread_can_drop_them`, with spaced `1 + 1 + …`, space-free
+  `a+a+…` and `a.a.a…` chains of 100,000-200,000 operators). The count is the build phase's
+  `Start` nesting, so every `forward_parent` chain (each loop-driven `precede`) counts: this
+  covers every loop-built left-recursive shape a grammar can make (`a.a.a…` names,
+  `x::t::t…`, `x COLLATE c COLLATE c…`, `x ISNULL ISNULL…`, `BinExpr`, `SetOperation`,
+  `JoinExpr`). No tree above the bound exists, so no drop needs a big stack or an iterative
+  teardown helper.
+- **No `NodeCache` (Task 3's finding, ADR 0010 `m5-t03`; controller carries (b), (c)).** rowan's
+  `GreenNodeBuilder` hashes a cached node (three children or fewer) recursively over its
+  subtree and rehashes every cached node when its table grows: quadratic time and tree-deep
+  recursion on a deep chain. The build phase builds with its own parent/children stacks and
+  `GreenNode::new`/`GreenToken::new` (no cache, nothing shared across parses, nothing
+  recursive); identical subtrees and tokens are not deduplicated. A 200,000-operator `a+a+…`
+  parses in 195 ms in debug, 32 ms in release (`HV-FACT m5-t04a chain_200k_no_spaces_parse_ms`).
 - `TooManyTokens` and `TooLarge` are checked before parsing (over `max_bytes` the text is not even
   lexed): `SOURCE_FILE { ERROR { … } }` with the limit's error over the whole text.
 
@@ -355,7 +370,7 @@ pool job's entry and the deepest address the guards saw (`limits::last_parse_sta
 test hook) during a `Limits::EDITOR.max_depth` (1,000) parse of nested parentheses in the toy
 grammar, and asserts the difference is at most `PARSER_STACK_BYTES / 2`, in debug and release.
 Measured on `m5-t04a` (macOS arm64; `HV-FACT m5-t04a` lines): **448 bytes a level in debug
-(450,800 bytes at depth 1,000), 176 bytes in release (176,905 bytes)**, against an 8 MiB half.
+(450,800 bytes at depth 1,000), 192 bytes in release (192,905 bytes)**, against an 8 MiB half.
 These are the toy grammar's frames (atom → `nest` → expr → atom); Task 4b measures its own shapes
 (parens; `CASE` in function arguments in subqueries) the same way and keeps `max_depth = 1000`
 only if they fit.
@@ -369,9 +384,12 @@ a `MISSING_EXPR` → `MissingChild { parent }`; a classifier-unsupported range �
 `ClassifierUnsupported`; any other parse error → `Unparsed` at it (a repair that left no
 `ERROR` node, like `SELECT a, , b`, is still rejected); then anything but one statement →
 `NotOneStatement`; a statement node that is not its recorded kind's → `Unparsed`. The walk is
-rowan's iterative preorder. **Carry (Task 4b, after Task 3):** the required-child check from the
-generated grammar metadata; until then a missing required child must come with a parse error,
-which the rule above rejects.
+rowan's iterative preorder. The `MISSING_EXPR` and recorded-error rules are the first line of
+defence. **Carry (Task 4b, after Task 3): the second line**, a seam today
+(`strict::required_children`, which accepts): each node's direct children checked against
+Task 3's generated `required_alternatives` with its ordered-subsequence matcher (placeholders
+excluded, entries matched with `SyntaxKind::covers`), answering `MissingChild`. Until then a
+missing required child must come with a parse error, which the first line rejects.
 
 ### Probe mode
 

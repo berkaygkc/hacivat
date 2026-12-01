@@ -306,6 +306,8 @@ impl<'t> Parser<'t> {
     /// closer, or else up to a closer, `;` or EOF) becomes one `ERROR` node with `TooDeep`, and
     /// the answer is `None`.
     pub fn nest<R>(&mut self, f: impl FnOnce(&mut Parser<'t>) -> R) -> Option<R> {
+        // A step, so a loop that only nests is stuck, never endless.
+        let _ = self.step();
         if self.depth >= self.limits.max_depth {
             self.too_deep();
             return None;
@@ -498,10 +500,11 @@ impl<'t> Parser<'t> {
     /// trivia between); otherwise consumes nothing and answers `false`.
     pub fn bump_joint(&mut self, n: u8, kind: SyntaxKind) -> bool {
         let n_usize = usize::from(n);
-        if n < 2 || self.aborted() || self.pos + n_usize > self.input.sig_len() {
-            return false;
-        }
-        if !(0..n_usize - 1).all(|i| bit(&self.input.joint, self.pos + i)) {
+        if n < 2
+            || !self.step()
+            || self.pos + n_usize > self.input.sig_len()
+            || !(0..n_usize - 1).all(|i| bit(&self.input.joint, self.pos + i))
+        {
             return false;
         }
         self.bump_n(Some(kind), n);
@@ -510,6 +513,8 @@ impl<'t> Parser<'t> {
 
     fn bump_n(&mut self, remap: Option<SyntaxKind>, n: u8) {
         if self.aborted() || self.pos >= self.input.sig_len() {
+            // Nothing consumed: a step, so a loop that bumps at EOF is stuck, never endless.
+            let _ = self.step();
             return;
         }
         self.events.push(Event::Token { remap, n_raw: n });
@@ -620,7 +625,7 @@ impl<'t> Parser<'t> {
     /// Marks the current token as a construct the classifier does not support: Tolerant mode
     /// accepts it silently, `validate_strict` rejects it (`ClassifierUnsupported`).
     pub fn flag_classifier_unsupported(&mut self) {
-        if self.pos < self.input.sig_len() {
+        if self.step() && self.pos < self.input.sig_len() {
             self.unsupported.push(self.input.sig_range(self.pos));
         }
     }
@@ -859,4 +864,57 @@ pub fn parse_with(
     let (out, events) = p.finish();
     record_last_parse(out.stack);
     crate::build::build(&input, events, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FEW_STEPS: Limits = Limits {
+        max_steps: 1_000,
+        ..Limits::EDITOR
+    };
+
+    fn run(rule: StmtFn) -> Parse {
+        let ctx = DialectCtx::new(sql_dialect::DialectId::Postgres, None);
+        sql_text::stack::spawn_big_stack("t04a-steps".into(), move || {
+            parse_with("SELECT 1, 2", &ctx, ParseMode::Tolerant, FEW_STEPS, rule)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+    }
+
+    /// Every engine call that makes no progress is a step: a rule that loops on any one of them
+    /// (and ignores EOF) is stuck and hard-stopped, never endless.
+    #[test]
+    fn every_call_that_makes_no_progress_counts_a_step() {
+        let rules: [StmtFn; 6] = [
+            |p| loop {
+                p.bump();
+            },
+            |p| loop {
+                let _ = p.bump_joint(2, SyntaxKind::OP);
+            },
+            |p| loop {
+                let _ = p.nest(|_| ());
+            },
+            |p| loop {
+                p.flag_classifier_unsupported();
+            },
+            |p| loop {
+                let m = p.start();
+                m.abandon(p);
+            },
+            |p| loop {
+                p.error(ParseErrorCode::UnexpectedToken);
+            },
+        ];
+        for rule in rules {
+            let p = run(rule);
+            assert_eq!(p.limits_hit, Some(LimitKind::ParserStuck));
+            let root = sql_syntax::SyntaxNode::new_root(p.green);
+            assert_eq!(root.text().to_string(), "SELECT 1, 2");
+        }
+    }
 }

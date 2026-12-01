@@ -7,7 +7,7 @@
 //! ```text
 //! stmt   = 'SELECT' target (',' target)* ['FROM' name] ['WHERE' expr]
 //! target = expr                     -- TARGET in TARGET_LIST; a missing one is an error
-//! expr   = atom (binop atom)*        -- BIN_EXPR via precede, iterative
+//! expr   = atom ((binop | `.`) atom)*  -- BIN_EXPR / FIELD_EXPR via precede, iterative
 //! atom   = NUMBER                    -- LITERAL
 //!        | '(' expr ')'              -- PAREN_EXPR, counted by `Parser::nest`
 //!        | '[' expr ']'              -- ARRAY_EXPR, recursion NOT counted (the stack guard's case)
@@ -98,13 +98,21 @@ fn is_binop(text: &str) -> bool {
 /// `atom (binop atom)*`, left-associative through `precede`, with no recursion per operator.
 pub fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let mut lhs = atom(p)?;
-    while p.at(K::OP) && is_binop(p.current_text()) {
+    loop {
+        // `a.b.c` (a field chain) and `a + b` are both loop-built left-recursive chains.
+        let kind = if p.at(K::DOT) {
+            K::FIELD_EXPR
+        } else if p.at(K::OP) && is_binop(p.current_text()) {
+            K::BIN_EXPR
+        } else {
+            break;
+        };
         let m = lhs.precede(p);
         p.bump();
         if atom(p).is_none() {
             p.error(E::ExpectedExpression);
         }
-        lhs = m.complete(p, K::BIN_EXPR);
+        lhs = m.complete(p, kind);
     }
     Some(lhs)
 }

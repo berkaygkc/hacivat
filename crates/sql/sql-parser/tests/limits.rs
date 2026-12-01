@@ -218,6 +218,37 @@ fn deep_trees_are_capped_so_any_thread_can_drop_them() {
         .unwrap()
         .join()
         .unwrap();
+    // The same without spaces (`a+a+a…`: three-child BIN_EXPRs, the shape rowan's node cache
+    // would hash recursively; the engine builds without that cache, Task 3's finding), 200,000
+    // operators deep: built in linear time, capped, and dropped on a 2 MiB thread.
+    let text = format!("SELECT {}a", "a+".repeat(200_000));
+    let started = std::time::Instant::now();
+    let p = toy_on_big_stack(text.clone(), Limits::EDITOR);
+    println!(
+        "HV-FACT m5-t04a chain_200k_no_spaces_parse_ms={}",
+        started.elapsed().as_millis()
+    );
+    assert_eq!(p.limits_hit, Some(LimitKind::TooDeep));
+    assert_lossless(&p, &text);
+    assert_eq!(tree_depth(&p), MAX_TREE_DEPTH);
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || drop(p))
+        .unwrap()
+        .join()
+        .unwrap();
+    // A space-free field chain `a.a.a…` (QualifiedName-like, joint tokens), the same way.
+    let text = format!("SELECT {}a", "a.".repeat(200_000));
+    let p = toy_on_big_stack(text.clone(), Limits::EDITOR);
+    assert_eq!(p.limits_hit, Some(LimitKind::TooDeep));
+    assert_lossless(&p, &text);
+    assert_eq!(tree_depth(&p), MAX_TREE_DEPTH);
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || drop(p))
+        .unwrap()
+        .join()
+        .unwrap();
     // Just under the cap is not a limit.
     let text = format!("SELECT {}1", "1 + ".repeat(MAX_TREE_DEPTH - 6));
     let p = toy_on_big_stack(text.clone(), Limits::EDITOR);
