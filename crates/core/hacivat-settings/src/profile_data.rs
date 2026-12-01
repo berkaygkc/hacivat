@@ -113,6 +113,10 @@ impl ProfileDataDoc {
     /// Like [`ProfileDataDoc::save_section`], but inside the section a key whose value did not
     /// change keeps its formatting and the comments around it (a changed value keeps its
     /// comments; a nested table or array of tables is rewritten whole when it changed).
+    ///
+    /// ## m5-t01c fix round 2 (M-e): a key the new value lacks is dropped from the section, so
+    /// `T` must carry the keys it does not know (a `#[serde(flatten)] extra` map, as
+    /// `completion_data::CompletionData` does) or a newer build's keys are lost.
     pub fn save_section_keeping_layout<T: Serialize>(
         &mut self,
         name: &str,
@@ -129,6 +133,11 @@ impl ProfileDataDoc {
     /// cannot slip in between the read and the write. A section of the wrong shape is
     /// [`ProfileDataError::InvalidSection`] and nothing is written (the bytes may be a newer
     /// build's data).
+    ///
+    /// ## m5-t01c fix round 2 (M-d): `change` runs while this process's writer lock (a
+    /// non-reentrant mutex) is held. It must not save this or any other profile data file
+    /// (`save_section`, `save_section_keeping_layout`, `update_section`,
+    /// `completion_data::{save, update}`): that call would wait for the lock forever.
     pub fn update_section<T, R>(
         &mut self,
         name: &str,

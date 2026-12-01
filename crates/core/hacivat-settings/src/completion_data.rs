@@ -71,7 +71,8 @@ pub fn load(paths: &LocalPaths, uuid: &str) -> Result<CompletionData, ProfileDat
 /// it): `change` sees the section as the file holds it now, so a save made since this process
 /// last read the file is never lost. A section this build cannot read is
 /// [`ProfileDataError::InvalidSection`] and the file is left alone. Unchanged keys keep their
-/// formatting and comments.
+/// formatting and comments. `change` runs under the writer lock and must not save any profile
+/// data itself (it would deadlock; `ProfileDataDoc::update_section`).
 pub fn update<R>(
     paths: &LocalPaths,
     uuid: &str,
