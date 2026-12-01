@@ -2378,26 +2378,44 @@ fn a_noted_box_clipping_its_own_label_at_the_fold_is_still_clipped(cx: &mut Test
     assert!(box_at_fold(cx, 30.0, true), "box bottom on the fold, noted");
 }
 
-// ## xtb-fr2 (R-EX-10): an engine logo draws its own file as an image (never tinted), on the
-// neutral tile in the dark themes and bare in the light ones; a glyph draws no image.
+// ## xtb-fr2 (R-EX-10); ## m4b-explorer-2 (R-EX-11): an engine mark draws in its brand's
+// colour whatever ink it is given (a selected row's blue), bare where that colour keeps 3:1 on
+// `side` and on the neutral tile where it does not (MariaDB's and SQLite's in the dark theme);
+// a glyph keeps its ink and never a tile.
 #[gpui::test]
-fn an_engine_logo_draws_its_image_on_a_tile_in_the_dark_themes(cx: &mut TestAppContext) {
+fn an_engine_mark_draws_in_its_brand_colour_on_a_tile_only_where_faint(cx: &mut TestAppContext) {
     use hacivat_ui::icon::Icon;
+    use hacivat_ui_core::theme::DARK;
     let vcx = host(cx, |_, _| {
+        let blue = DARK.colors.blue.to_hsla();
         div()
-            .child(Icon::new(IconName::EnginePostgres))
-            .child(Icon::new(IconName::Database))
+            .child(Icon::new(IconName::EnginePostgres).color(blue))
+            .child(Icon::new(IconName::EngineMariaDb).color(blue))
+            .child(Icon::new(IconName::Database).color(blue))
             .into_any_element()
     });
+    let find = |icons: &[DrawnIcon], n: IconName| *icons.iter().find(|i| i.name == n).unwrap();
     let dark = frame_icons(vcx);
-    let pg = dark.iter().find(|i| i.name == IconName::EnginePostgres).unwrap();
-    assert_eq!(pg.image, Some("icons/engines/postgresql.svg"));
-    assert!(pg.tile, "on the tile in the dark themes");
-    let db = dark.iter().find(|i| i.name == IconName::Database).unwrap();
-    assert_eq!((db.image, db.tile), (None, false), "a glyph is tinted, no image");
+    let pg = find(&dark, IconName::EnginePostgres);
+    assert_eq!(
+        pg.color,
+        IconName::EnginePostgres.engine_mark().unwrap().to_hsla()
+    );
+    assert!(
+        pg.mark && !pg.tile,
+        "PostgreSQL's blue keeps 3:1 on the dark side: bare"
+    );
+    let maria = find(&dark, IconName::EngineMariaDb);
+    assert!(maria.mark && maria.tile, "MariaDB's dark blue: on the tile");
+    let db = find(&dark, IconName::Database);
+    assert_eq!(
+        (db.mark, db.tile, db.color),
+        (false, false, DARK.colors.blue.to_hsla()),
+        "a glyph keeps its ink"
+    );
     vcx.update(|_, cx| Theme::install(cx, ThemeMode::Light));
     let light = frame_icons(vcx);
-    let pg = light.iter().find(|i| i.name == IconName::EnginePostgres).unwrap();
-    assert_eq!(pg.image, Some("icons/engines/postgresql.svg"));
-    assert!(!pg.tile, "bare in the light themes");
+    for n in [IconName::EnginePostgres, IconName::EngineMariaDb] {
+        assert!(!find(&light, n).tile, "{n:?}: bare in the light theme");
+    }
 }

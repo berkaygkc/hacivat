@@ -6,9 +6,7 @@ use std::cell::RefCell;
 use hacivat_ui_core::gpui_surface::{
     AnyElement, Div, Hsla, IntoElement, ParentElement, Styled, div, px, svg,
 };
-// ## xtb-logos (R-EX-10)
-use hacivat_ui_core::gpui_surface::{ImageSource, ObjectFit, Resource, StyledImage as _, img};
-use hacivat_ui_core::theme::Theme;
+use hacivat_ui_core::theme::{Color, Theme};
 
 use crate::popover::lazy;
 
@@ -153,9 +151,11 @@ icon_names! {
     // ## xtb-t2-toolbar: the explorer toolbar's Locate and Collapse all (new SVGs).
     LocateFixed => "icons/lucide/locate-fixed.svg",
     ChevronsDownUp => "icons/lucide/chevrons-down-up.svg",
-    // ## xtb-t4-marks; ## xtb-logos (PO ruling R-EX-10): the engines' official logos
-    // (`icons/engines/NOTICE.md`), full colour: a connection row's kind icon and the connection
-    // dialog's engine selector. Drawn by [`Icon`] as images, never tinted ([`IconName::logo`]).
+    // ## xtb-t4-marks; ## xtb-logos (R-EX-10); ## m4b-explorer-2 (PO ruling R-EX-11): the
+    // engines' official marks as single-colour silhouettes (Simple Icons' CC0 redraws,
+    // `icons/engines/NOTICE.md`): a connection row's kind icon and the connection dialog's
+    // engine selector. Drawn by [`Icon`] as crisp glyphs in the brand's official colour
+    // ([`IconName::engine_mark`]).
     EnginePostgres => "icons/engines/postgresql.svg",
     EngineMySql => "icons/engines/mysql.svg",
     EngineMariaDb => "icons/engines/mariadb.svg",
@@ -164,21 +164,51 @@ icon_names! {
     HvMark => "icons/hacivat/hv-mark.svg",
 }
 
-// ## xtb-logos (R-EX-10); ## xtb-fr2
+// ## m4b-explorer-2 (PO ruling R-EX-11)
+/// The least contrast (WCAG) an engine mark keeps against the theme's `side` to sit on it
+/// bare; under it the mark sits on the neutral tile ([`IconName::engine_mark`]).
+pub const MARK_MIN_CONTRAST: f32 = 3.0;
+
 impl IconName {
-    /// Whether this icon is a full-colour logo (an engine's official logo): drawn as an image
-    /// of its file ([`IconName::path`]) in its own colours, never tinted; in the dark themes
-    /// on a small light neutral tile of ours (the logo itself untouched: the vendors' colours
-    /// and PostgreSQL's thin outlines are too faint on the dark `side`).
-    pub fn is_logo(self) -> bool {
-        matches!(
-            self,
-            IconName::EnginePostgres
-                | IconName::EngineMySql
-                | IconName::EngineMariaDb
-                | IconName::EngineSqlite
-        )
+    /// An engine's official mark (PO ruling R-EX-11): its single-colour silhouette, tinted with
+    /// the brand's own colour (Simple Icons' `hex` for the slug, `icons/engines/NOTICE.md`),
+    /// never a theme ink; `None` for every other icon. The colour is the brand's, so the mark
+    /// is not recoloured: where it keeps less than [`MARK_MIN_CONTRAST`] against the theme's
+    /// `side` (MariaDB's and SQLite's dark blues in the dark theme) it sits on a small light
+    /// neutral tile instead of being lightened.
+    pub fn engine_mark(self) -> Option<Color> {
+        Some(Color(match self {
+            IconName::EnginePostgres => 0x4169_E1FF,
+            IconName::EngineMySql => 0x4479_A1FF,
+            IconName::EngineMariaDb => 0x0035_45FF,
+            IconName::EngineSqlite => 0x003B_57FF,
+            _ => return None,
+        }))
     }
+}
+
+/// WCAG 2 contrast of two opaque colours (1 to 21).
+pub fn contrast(a: Color, b: Color) -> f32 {
+    fn luminance(c: Color) -> f32 {
+        let [r, g, b, _] = c.0.to_be_bytes();
+        let lin = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Whether engine mark `brand` sits on the neutral tile against `side` (it keeps less than
+/// [`MARK_MIN_CONTRAST`] there).
+pub fn mark_needs_tile(brand: Color, side: Color) -> bool {
+    contrast(brand, side) < MARK_MIN_CONTRAST
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -187,6 +217,9 @@ pub enum IconSize {
     Chrome,
     /// 16 px: the title-bar brand mark.
     Brand,
+    // ## m4b-explorer-2 (R-EX-11, R-EX-12)
+    /// 16 px: an engine mark on a connection row, an explorer toolbar glyph.
+    Large,
     /// 14 px.
     #[default]
     Default,
@@ -196,7 +229,7 @@ impl IconSize {
     pub fn px(self) -> f32 {
         match self {
             IconSize::Chrome => 12.0,
-            IconSize::Brand => 16.0,
+            IconSize::Brand | IconSize::Large => 16.0,
             IconSize::Default => 14.0,
         }
     }
@@ -255,9 +288,9 @@ pub struct DrawnIcon {
     pub name: IconName,
     pub color: Hsla,
     pub size_px: f32,
-    // ## xtb-fr2: a logo's image resource (`None` for a tinted glyph), and whether it sat on
-    // the dark themes' neutral tile.
-    pub image: Option<&'static str>,
+    // ## xtb-fr2; ## m4b-explorer-2 (R-EX-11): an engine mark (drawn in its brand colour,
+    // `color`), and whether it sat on the neutral tile.
+    pub mark: bool,
     pub tile: bool,
 }
 
@@ -292,38 +325,39 @@ impl IntoElement for Icon {
             let color = self
                 .color
                 .unwrap_or_else(|| Theme::get(cx).tokens.colors.text_2.to_hsla());
-            // ## xtb-logos (R-EX-10): a logo draws in its own colours, never tinted.
-            let logo = self.name.is_logo();
-            let tile = logo && Theme::get(cx).mode == hacivat_ui_core::theme::ThemeMode::Dark;
+            // ## m4b-explorer-2 (R-EX-11): an engine mark is a glyph like any other, drawn at
+            // its exact pixel size (crisp, never a scaled bitmap), in its brand's colour; on the
+            // neutral tile where that colour is too faint on the theme's `side`.
+            let brand = self.name.engine_mark();
+            let color = brand.map_or(color, Color::to_hsla);
+            let tile = brand.is_some_and(|b| mark_needs_tile(b, Theme::get(cx).tokens.colors.side));
             icon_note(DrawnIcon {
                 name: self.name,
                 color,
                 size_px: self.size.px(),
-                image: logo.then(|| self.name.path()),
+                mark: brand.is_some(),
                 tile,
             });
-            if logo {
+            if tile {
+                // The tile is ours: a light neutral square (3 px radius) around the unmodified
+                // mark, 1 px in from its edges.
                 let size = self.size.px();
-                let image = img(ImageSource::Resource(Resource::Embedded(
-                    self.name.path().into(),
-                )))
-                .object_fit(ObjectFit::Contain)
-                .flex_none();
-                if tile {
-                    // The tile is ours: a 1 px light frame around the unmodified logo.
-                    let inner = size - 2.0;
-                    return div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .size(px(size))
-                        .rounded(px(3.0))
-                        .bg(hacivat_ui_core::theme::LIGHT.colors.panel.to_hsla())
-                        .child(image.size(px(inner)))
-                        .into_any_element();
-                }
-                return image.size(px(size)).into_any_element();
+                return div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .size(px(size))
+                    .rounded(px(3.0))
+                    .bg(hacivat_ui_core::theme::LIGHT.colors.panel.to_hsla())
+                    .child(
+                        svg()
+                            .path(self.name.path())
+                            .size(px(size - 2.0))
+                            .flex_none()
+                            .text_color(color),
+                    )
+                    .into_any_element();
             }
             svg()
                 .path(self.name.path())
@@ -450,22 +484,19 @@ mod tests {
         assert_eq!(IconName::ALL.len(), 98);
     }
 
-    // ## xtb-logos (R-EX-10)
-    /// The four engine icons, and no other, are logos (drawn full colour, never tinted), each
-    /// from its bundled file under `icons/engines/`.
+    // ## m4b-explorer-2 (R-EX-11)
+    /// The four engine icons, and no other, are engine marks: each bundled under
+    /// `icons/engines/`, single colour (its file's one `fill` is the brand colour it is tinted
+    /// with).
     #[test]
-    fn the_engine_icons_are_bundled_full_colour_logos() {
-        let logos: Vec<IconName> = IconName::ALL
+    fn the_engine_icons_are_single_colour_marks_in_their_brand_colour() {
+        let marks: Vec<IconName> = IconName::ALL
             .iter()
             .copied()
-            .filter(|n| n.is_logo())
+            .filter(|n| n.engine_mark().is_some())
             .collect();
-        for n in &logos {
-            assert!(n.path().starts_with("icons/engines/"), "{n:?}");
-            assert!(BundledAssets.load(n.path()).unwrap().is_some(), "{n:?}");
-        }
         assert_eq!(
-            logos,
+            marks,
             [
                 IconName::EnginePostgres,
                 IconName::EngineMySql,
@@ -473,5 +504,39 @@ mod tests {
                 IconName::EngineSqlite
             ]
         );
+        for n in &marks {
+            assert!(n.path().starts_with("icons/engines/"), "{n:?}");
+            let svg = BundledAssets.load(n.path()).unwrap().unwrap();
+            let text = std::str::from_utf8(&svg).unwrap();
+            let [r, g, b, _] = n.engine_mark().unwrap().0.to_be_bytes();
+            let fill = format!("fill=\"#{r:02X}{g:02X}{b:02X}\"");
+            assert_eq!(text.matches("fill=").count(), 1, "{n:?}: one colour");
+            assert!(text.contains(&fill), "{n:?}: {fill}");
+        }
+    }
+
+    /// R-EX-11: a mark keeping 3:1 against `side` sits on it bare, else on the tile.
+    /// PostgreSQL's and MySQL's blues clear 3:1 on the dark `side`, MariaDB's and SQLite's dark
+    /// blues do not; every mark clears it on the light `side`.
+    #[test]
+    fn a_mark_sits_on_the_tile_only_where_it_is_too_faint() {
+        use hacivat_ui_core::theme::{DARK, LIGHT};
+        let tiled = |side: Color| -> Vec<IconName> {
+            IconName::ALL
+                .iter()
+                .copied()
+                .filter(|n| n.engine_mark().is_some_and(|b| mark_needs_tile(b, side)))
+                .collect()
+        };
+        assert_eq!(
+            tiled(DARK.colors.side),
+            [IconName::EngineMariaDb, IconName::EngineSqlite]
+        );
+        assert!(tiled(LIGHT.colors.side).is_empty());
+        for n in [IconName::EngineMariaDb, IconName::EngineSqlite] {
+            let on_tile = contrast(n.engine_mark().unwrap(), LIGHT.colors.panel);
+            assert!(on_tile >= 4.5, "{n:?} on the tile: {on_tile:.2}");
+        }
+        assert!((contrast(Color(0x0000_00FF), Color(0xFFFF_FFFF)) - 21.0).abs() < 1e-3);
     }
 }

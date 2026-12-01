@@ -152,8 +152,9 @@ macro_rules! bundled {
 /// Hacivat's own icons.
 const HACIVAT_ICONS: &[(&str, &[u8])] = bundled!["hacivat": "hv-mark"];
 
-// ## xtb-logos (PO ruling R-EX-10): the database engines' official logos, full colour, as
-// fetched (`assets/icons/engines/NOTICE.md`: provenance, edits, trademark notices).
+// ## xtb-logos (PO ruling R-EX-10); ## m4b-explorer-2 (R-EX-11): the database engines'
+// official marks as single-colour silhouettes (Simple Icons' CC0 redraws;
+// `assets/icons/engines/NOTICE.md`: provenance, edits, trademark notices).
 const ENGINE_LOGOS: &[(&str, &[u8])] = bundled![
     "engines": "postgresql",
     "mysql",
@@ -232,17 +233,20 @@ mod tests {
         }
     }
 
-    // ## xtb-logos (R-EX-10)
-    /// The engines' official logos are bundled and listed, full colour (never `currentColor`),
-    /// and no embedded raster image or script rides along.
+    // ## xtb-logos (R-EX-10); ## m4b-explorer-2 (R-EX-11)
+    /// The engines' official marks are bundled and listed as single-colour silhouettes (one
+    /// path in the brand's colour, the Simple Icons `hex`), sized by their `viewBox` alone (GPUI
+    /// draws them at the exact pixel size asked), and no embedded raster image or script rides
+    /// along.
     #[test]
     fn bundled_icons_include_the_engine_logos() {
         let listed = BundledAssets.list("icons/engines/").unwrap();
+        assert_eq!(listed.len(), 4, "no other engine file: {listed:?}");
         for (n, colour) in [
-            ("postgresql", "#336791"),
+            ("postgresql", "#4169E1"),
             ("mysql", "#4479A1"),
             ("mariadb", "#003545"),
-            ("sqlite", "#0f80cc"),
+            ("sqlite", "#003B57"),
         ] {
             let path = format!("icons/engines/{n}.svg");
             assert!(listed.iter().any(|p| p.as_ref() == path), "{n} listed");
@@ -257,6 +261,16 @@ mod tests {
             assert!(!text.contains("<image") && !text.contains("<script"), "{n}");
             // ## xtb-fr2: nothing outside the file is referenced (only `#id` fragments).
             assert_eq!(svg_unsafe(text), None, "{n}");
+            // ## m4b-explorer-2 (R-EX-11): one path, one colour, no root size.
+            assert_eq!(text.matches("<path").count(), 1, "{n}: one silhouette");
+            assert_eq!(text.matches("fill=").count(), 1, "{n}: one colour");
+            for multi in ["<linearGradient", "<radialGradient", "stroke=", "<g"] {
+                assert!(!text.contains(multi), "{n}: {multi}");
+            }
+            assert!(
+                !text.contains(" width=") && !text.contains(" height="),
+                "{n}"
+            );
         }
         assert!(
             BundledAssets
@@ -272,7 +286,13 @@ mod tests {
     /// `#id` fragment). `None` when it is clean.
     fn svg_unsafe(text: &str) -> Option<String> {
         let lower = text.to_ascii_lowercase();
-        for bad in ["<script", "foreignobject", "<image", "href=\"http", "url(http"] {
+        for bad in [
+            "<script",
+            "foreignobject",
+            "<image",
+            "href=\"http",
+            "url(http",
+        ] {
             if lower.contains(bad) {
                 return Some(bad.to_string());
             }
@@ -403,7 +423,10 @@ mod tests {
     /// path's bounds (the wordmark's subpaths are removed, not cut off by the crop).
     #[test]
     fn the_mysql_crop_holds_the_whole_dolphin() {
-        let svg = BundledAssets.load("icons/engines/mysql.svg").unwrap().unwrap();
+        let svg = BundledAssets
+            .load("icons/engines/mysql.svg")
+            .unwrap()
+            .unwrap();
         let text = std::str::from_utf8(&svg).unwrap();
         let attr = |name: &str| {
             let at = text.find(&format!("{name}=\"")).unwrap() + name.len() + 2;

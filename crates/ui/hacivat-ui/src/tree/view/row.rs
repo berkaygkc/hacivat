@@ -3,7 +3,8 @@
 //! **Order** (NOTES M4 surface 1): chevron · kind icon · name · type text · badge · flags ·
 //! status · pill · spacer · meta mark + meta · row action. 23 px rows (`tree_row_height`), 14 px
 //! per level from an 8 px base (`tree_indent`), a 12 px chevron (swapped, never rotated), the
-//! 12 px kind icon (`text-2`; `blue` while selected), the 13 px name (`body`, `body_strong` on a
+//! 12 px kind icon (`text-2`; `blue` while selected; a connection's engine mark is 16 px in its
+//! brand colour, `TreeRowData::icon_large`, which the 23 px row holds), the 13 px name (`body`, `body_strong` on a
 //! connected root), the type text in mono 11 px at `text-2`, the outlined badge (`micro`; One
 //! Filled Badge holds), the flags (environment mark; lock: red only on production), the status
 //! glyph (amber/green/text-2/text-3, never red), the 16 px level pill (`inlay`; blue when set by
@@ -332,8 +333,14 @@ impl<M: TreeModel> TreeView<M> {
         // The give-way plan: each cell's natural width, its leading gap included.
         let mut plan = Plan::default();
         plan.push(Yield::Never, chevron_w);
+        // ## m4b-explorer-2 (R-EX-11): a connection row's engine mark is 16 px.
+        let icon_size = if data.icon_large {
+            IconSize::Large
+        } else {
+            IconSize::Chrome
+        };
         if data.icon.is_some() {
-            plan.push(Yield::Never, gap + chevron_w + t.spacing.s_2xs);
+            plan.push(Yield::Never, gap + icon_size.px() + t.spacing.s_2xs);
         }
         let name_w = gap + text_w(&data.label, name_style, window);
         let name_floor = gap + name_floor(&data.label, name_style, window);
@@ -414,11 +421,9 @@ impl<M: TreeModel> TreeView<M> {
                 .flex_none()
                 .ml(px(gap))
                 .pr(px(t.spacing.s_2xs))
-                .child(
-                    Icon::new(icon)
-                        .size(IconSize::Chrome)
-                        .color(icon_ink.to_hsla()),
-                );
+                .flex()
+                .items_center()
+                .child(Icon::new(icon).size(icon_size).color(icon_ink.to_hsla()));
             // ## xtb-t4-marks: a tooltip on the icon alone (the engine mark's).
             el = match data.icon_tip.clone() {
                 Some(tip) => el.child(

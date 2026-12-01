@@ -251,7 +251,8 @@ impl IntoElement for Segmented {
                             .child(
                                 div()
                                     .flex_none()
-                                    .child(Icon::new(icon).size(IconSize::Chrome).color(ink)),
+                                    // ## m4b-explorer-2 (R-EX-11): an engine mark at 14 px.
+                                    .child(Icon::new(icon).size(IconSize::Default).color(ink)),
                             )
                             .child(Label::new(text, source, style, ink).truncate(shrink))
                             .into_any_element()
