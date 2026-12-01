@@ -18,7 +18,7 @@ use hacivat_ui_core::gpui_surface::{
     SharedString, StatefulInteractiveElement as _, Style, Styled, TextAlign, TextRun,
     UnderlineStyle, Window, canvas, div, point, px, relative,
 };
-use hacivat_ui_core::theme::{Caps, Theme, TypeStyle, popover_surface};
+use hacivat_ui_core::theme::{Caps, TypeStyle};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Where a visible string comes from (INV-1, I18N-23).
@@ -516,21 +516,14 @@ struct TooltipText {
 }
 
 impl Render for TooltipText {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.shown.get() {
-            return div();
+            return div().into_any_element();
         }
-        let theme = Theme::get(cx);
-        let t = theme.tokens;
-        popover_surface(theme)
-            .px(px(t.spacing.sm))
-            .py(px(t.spacing.s_2xs))
-            .child(Label::new(
-                self.text.clone(),
-                self.source,
-                t.type_ramp.body_sm,
-                t.colors.text.to_hsla(),
-            ))
+        // ## m5-t00a (PF-2, demofix r3): the full text wraps inside the window when it is
+        // wider than the window (an Output sentence ellipsized at 960 in a long locale), as
+        // every other tooltip does, instead of one line cut at the window's edge.
+        crate::popover::tip_body(&self.text, self.source, window, cx)
     }
 }
 

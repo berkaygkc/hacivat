@@ -198,9 +198,10 @@ pub(crate) fn probe_context(console: ConsoleId, cx: &mut App) {
 fn apply_context(console: ConsoleId, ctx: SqlContext, cx: &mut App) {
     update_console_exec(cx, console, |e| e.context = ctx);
     match ctx {
-        SqlContext::Known(ctx) => set_context(console, ctx, cx),
+        SqlContext::Known(ctx) => set_context(console, ctx, &[], cx),
         SqlContext::Unknown(base) => {
-            set_context(console, base, cx);
+            // ## m5-t00a (PF-6): the band reads every mode reading, as Run does.
+            set_context(console, base, &context::variants(&base), cx);
             Consoles::update(cx, console, |s| s.sql = None);
         }
         SqlContext::Pending => {}
@@ -209,14 +210,20 @@ fn apply_context(console: ConsoleId, ctx: SqlContext, cx: &mut App) {
 
 /// Sets the console's SQL context: the registry, the language service (before the connected
 /// state, Task 24 M7), then the editor's `connected`.
-fn set_context(console: ConsoleId, ctx: DialectCtx, cx: &mut App) {
+// ## m5-t00a (PF-6): `variants`, an unknown context's other mode readings (empty: known); the
+// language service splits the text under each, so the band draws only what Run would send.
+fn set_context(console: ConsoleId, ctx: DialectCtx, variants: &[DialectCtx], cx: &mut App) {
     Consoles::update(cx, console, |s| s.sql = Some(ctx));
     let Some(editor) = console_exec(cx, console).and_then(|e| e.editor.upgrade()) else {
         return;
     };
     if let Some(service) = Consoles::get(cx, console).and_then(|s| s.service.clone()) {
         let doc = editor.read(cx).doc();
-        service.set_sql_context(doc, ctx, ClientFlavor::None, cx);
+        if variants.is_empty() {
+            service.set_sql_context(doc, ctx, ClientFlavor::None, cx);
+        } else {
+            service.set_sql_context_unknown(doc, ctx, variants, ClientFlavor::None, cx);
+        }
     }
     set_connected(console, true, cx);
 }

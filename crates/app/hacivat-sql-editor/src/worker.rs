@@ -24,7 +24,7 @@ use tokio::sync::watch;
 
 use crate::chunks::RopeChunks;
 // ## m3b-t24-exec-ui (named exception): under the console's run policy (CHOOSE-06).
-use crate::preview::{PreviewKey, preview_with};
+use crate::preview::{PreviewKey, preview_alike};
 use crate::{highlight, statements};
 
 /// What to analyse: one editor version under one SQL context.
@@ -37,6 +37,10 @@ pub(crate) struct Job {
     pub buffer: TextBuffer,
     pub ctx: DialectCtx,
     pub flavor: ClientFlavor,
+    // ## m5-t00a (PF-6)
+    /// With the console's SQL context unknown, the other readings of its lexing modes (none
+    /// when it is known): the text is split under each too, for the band (`preview_alike`).
+    pub variants: Arc<[DialectCtx]>,
 }
 
 /// One version's analysis: the document snapshot (its execution split already computed) and
@@ -46,6 +50,9 @@ pub(crate) struct Analysis {
     pub version: u64,
     pub generation: u64,
     pub doc: DocSnapshot,
+    // ## m5-t00a (PF-6)
+    /// The text under each of the job's `variants`, split (empty with a known context).
+    pub variants: Arc<[DocSnapshot]>,
     /// Client commands and `COPY … FROM STDIN` data (and its `\.`), sorted, not overlapping:
     /// painted as commands and data whatever the whole-text lexing says inside them.
     pub regions: Vec<(Range<usize>, HighlightClass)>,
@@ -65,6 +72,9 @@ pub(crate) struct Analysis {
 pub(crate) struct Kept {
     doc: SqlDocument,
     generation: u64,
+    // ## m5-t00a fix round 1 (I2): the document under each other reading of an unknown
+    // context, in the job's order, kept and brought up to date the same way.
+    variants: Vec<SqlDocument>,
 }
 
 /// Analyses `job` (on the worker; never on the UI thread) from the document kept from the
@@ -77,16 +87,27 @@ pub(crate) fn analyse_from(kept: Option<Kept>, job: &Job) -> (Analysis, Kept) {
     #[cfg(feature = "bench")]
     crate::bench::note_diff(std::time::Duration::ZERO);
     #[cfg_attr(not(feature = "bench"), allow(unused_variables))]
-    let (doc, built) = document(kept, job);
+    let (doc, built, kept_variants) = document(kept, job);
     #[cfg(feature = "bench")]
     let relex = started.elapsed();
     let snap = doc.snapshot();
     // Computed here, once, for every reader: the preview and Run's reuse never build it on the
     // UI thread.
     let _ = snap.execution_split();
+    // ## m5-t00a (PF-6): an unknown context's other readings, off the UI thread like the main
+    // one; fix round 1 (I2): each kept between jobs and brought up to date incrementally.
+    let variants: Arc<[DocSnapshot]> = kept_variants
+        .iter()
+        .map(|d| {
+            let v = d.snapshot();
+            let _ = v.execution_split();
+            v
+        })
+        .collect();
     let analysis = Analysis {
         version: job.version,
         generation: job.generation,
+        variants,
         regions: highlight::regions(&snap),
         exec_inner: highlight::exec_inner(&snap),
         statements: statements::spans(&snap),
@@ -114,20 +135,42 @@ pub(crate) fn analyse_from(kept: Option<Kept>, job: &Job) -> (Analysis, Kept) {
         Kept {
             doc,
             generation: job.generation,
+            variants: kept_variants,
         },
     )
 }
 
-/// `job`'s document: the kept one with the change to the job's text applied, or a fresh one
-/// (no document kept, another SQL context, or a change it cannot apply).
+/// `job`'s document, and its document under each of the job's other readings: the kept ones
+/// with the change to the job's text applied, or fresh ones (no document kept, another SQL
+/// context, or a change one cannot apply).
 // ## m3c-t44 (named lines): `document` also says how it was built (the bench's relex timer).
-fn document(kept: Option<Kept>, job: &Job) -> (SqlDocument, Built) {
-    if let Some(Kept {
-        mut doc,
-        generation,
-    }) = kept
-        && generation == job.generation
-        && *doc.snapshot().ctx() == job.ctx
+// ## m5-t00a fix round 1 (I2): and brings the readings' documents up too.
+fn document(kept: Option<Kept>, job: &Job) -> (SqlDocument, Built, Vec<SqlDocument>) {
+    let (doc, variants) = match kept {
+        Some(k) if k.generation == job.generation => (Some(k.doc), k.variants),
+        _ => (None, Vec::new()),
+    };
+    let (doc, built) = bring(doc, job, job.ctx, true);
+    let mut kept_variants = variants.into_iter();
+    let variants = job
+        .variants
+        .iter()
+        .map(|ctx| bring(kept_variants.next(), job, *ctx, false).0)
+        .collect();
+    (doc, built, variants)
+}
+
+/// `doc` (kept from the previous job) brought to `job`'s text under `ctx`, or a fresh one.
+/// `timed`: the bench's relex timer notes the scan (the context's document only).
+#[cfg_attr(not(feature = "bench"), allow(unused_variables))]
+fn bring(
+    doc: Option<SqlDocument>,
+    job: &Job,
+    ctx: DialectCtx,
+    timed: bool,
+) -> (SqlDocument, Built) {
+    if let Some(mut doc) = doc
+        && *doc.snapshot().ctx() == ctx
         && doc.snapshot().flavor() == job.flavor
     {
         // ## m3c-t44 (fix round 2, M1): the scan for the one edit is timed on its own.
@@ -135,7 +178,9 @@ fn document(kept: Option<Kept>, job: &Job) -> (SqlDocument, Built) {
         let scan = std::time::Instant::now();
         let change = change_between(doc.text(), &job.buffer);
         #[cfg(feature = "bench")]
-        crate::bench::note_diff(scan.elapsed());
+        if timed {
+            crate::bench::note_diff(scan.elapsed());
+        }
         let built = match change {
             None => Some(Built::Unchanged),
             Some(edit) => doc
@@ -148,7 +193,7 @@ fn document(kept: Option<Kept>, job: &Job) -> (SqlDocument, Built) {
         }
     }
     (
-        SqlDocument::from_chunks(&RopeChunks(job.buffer.clone()), job.ctx, job.flavor),
+        SqlDocument::from_chunks(&RopeChunks(job.buffer.clone()), ctx, job.flavor),
         Built::Fresh,
     )
 }
@@ -320,6 +365,9 @@ pub(crate) async fn run(
 pub(crate) struct PreviewJob {
     pub key: PreviewKey,
     pub doc: DocSnapshot,
+    // ## m5-t00a (PF-6)
+    /// The analysis's other readings (an unknown context; else empty).
+    pub variants: Arc<[DocSnapshot]>,
 }
 
 /// The preview loop: answers the newest preview job (latest wins) until either channel closes.
@@ -333,8 +381,17 @@ pub(crate) async fn previews(
         let job = jobs.borrow_and_update().clone();
         if let Some(job) = job {
             let k = &job.key;
+            // ## m5-t00a (PF-6): every reading of an unknown context must agree.
             let answer = contained(&faults, || {
-                preview_with(&job.doc, &k.at, k.action, true, k.remembered, &k.policy)
+                preview_alike(
+                    &job.doc,
+                    &job.variants,
+                    &k.at,
+                    k.action,
+                    true,
+                    k.remembered,
+                    &k.policy,
+                )
             });
             if let Some(answer) = answer
                 && out.send(Some((job.key.clone(), answer))).is_err()
@@ -428,6 +485,7 @@ mod tests {
             buffer: TextBuffer::from_str(text),
             ctx: DialectCtx::new(DialectId::Postgres, None),
             flavor: ClientFlavor::Psql,
+            variants: Arc::from([]),
         }
     }
 

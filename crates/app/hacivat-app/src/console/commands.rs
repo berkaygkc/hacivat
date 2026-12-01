@@ -262,16 +262,26 @@ fn menu_title(id: &str, cx: &App) -> Option<&'static str> {
 struct HistoryLabels {
     undo: Option<(&'static str, bool)>,
     redo: Option<(&'static str, bool)>,
+    // ## m5-t00a (PF-4; demofix-4 re-review m1)
+    /// The console whose find field has the focus: Edit > Find is enabled there, so it holds
+    /// ⌘F's label (`menus::shadowed_keys`); elsewhere View > Focus connection filter does.
+    find_bar: Option<ConsoleId>,
 }
 
 fn history_labels(cx: &App) -> HistoryLabels {
+    // ## m5-t00a (PF-4 m1)
+    let find_bar = crate::console::find_bar::focused_bar(cx);
     let Some(editor) = focused_editor(cx) else {
-        return HistoryLabels::default();
+        return HistoryLabels {
+            find_bar,
+            ..HistoryLabels::default()
+        };
     };
     let v = editor.read(cx);
     HistoryLabels {
         undo: Some((history_title(undo_kind(v), false), can_undo(v))),
         redo: Some((history_title(redo_kind(v), true), can_redo(v))),
+        find_bar,
     }
 }
 
@@ -317,6 +327,12 @@ fn install_menu_follow(cx: &mut App) {
         refresh_menu(cx);
     })
     .detach();
+    // ## m5-t00a (PF-4; demofix-4 re-review m1): the focus moving between a console's find
+    // field and a surface with no editor (the explorer, a results grid) changes no editor, so
+    // the focused text input is followed too: the find field holds ⌘F's label only while it
+    // has the focus. A change that keeps the labels rebuilds nothing.
+    cx.observe_global::<hacivat_ui::input::FocusedInput>(refresh_menu)
+        .detach();
     // ## m4b-demofix-4 (F16, F18 fix round 1, M2): history recall is every editor's, from its
     // creation to its release, not the focused one's: a palette or menu row runs in the editor
     // it was opened over while another may have the focus, and a subscription made when the

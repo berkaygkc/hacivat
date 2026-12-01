@@ -2452,3 +2452,37 @@ fn routed_shell(
     (finish(cx, window), fakes)
 }
 // ## m4b-t14-tabs
+
+// ## m5-t00a-helpers (PF-5; m4b-ci-fix-2's lesson, made binding by the M5 keymap rules): a test
+// presses a command's chord as the active keymap binds it, never a literal `cmd-` or `ctrl-`.
+/// `key` with this platform's secondary modifier, as `simulate_keystrokes` takes it: `cmd-…`
+/// on macOS, `ctrl-…` on Linux and Windows. For a command's chord prefer [`press_command`],
+/// which reads the active keymap.
+pub fn secondary(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("cmd-{key}")
+    } else {
+        format!("ctrl-{key}")
+    }
+}
+
+/// Presses the active keymap's Workspace chord of `command` ([`chord_of`]) and lets it land.
+/// Panics where this platform binds `command` to no Workspace chord.
+#[track_caller]
+pub fn press_command(vcx: &mut VisualTestContext, command: &str) {
+    let chord = chord_of(vcx, command).unwrap_or_else(|| panic!("{command} has a chord here"));
+    vcx.simulate_keystrokes(&chord);
+    vcx.run_until_parked();
+}
+
+/// Asks to quit the way this platform's keyboard does: the keymap's quit chord (⌘Q on macOS,
+/// Ctrl+Q on Linux). Windows binds none (Alt+F4 is the system's and goes through the window's
+/// close), so there File > Exit runs `app.quit`, which a modal layer lets through too (P47).
+#[track_caller]
+pub fn press_quit(vcx: &mut VisualTestContext) {
+    match chord_of(vcx, "app.quit") {
+        Some(chord) => vcx.simulate_keystrokes(&chord),
+        None => assert!(run(vcx, "app.quit"), "app.quit ran"),
+    }
+    vcx.run_until_parked();
+}

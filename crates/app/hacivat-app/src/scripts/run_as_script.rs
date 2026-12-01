@@ -259,6 +259,16 @@ struct Runs(HashMap<ConsoleId, Entity<ScriptRunView>>);
 
 impl Global for Runs {}
 
+// ## m5-t00a (PF-1, ruling R-T22-3)
+/// Calls `f` on `cx`'s view whenever a console's strip is shown or closed: the shell raises
+/// that pane's floor while the strip shows.
+pub(crate) fn observe_strips<V: 'static>(
+    cx: &mut hacivat_ui_core::gpui_surface::Context<V>,
+    f: impl FnMut(&mut V, &mut hacivat_ui_core::gpui_surface::Context<V>) + 'static,
+) -> hacivat_ui_core::gpui_surface::Subscription {
+    cx.observe_global::<Runs>(f)
+}
+
 fn editor_of(console: ConsoleId, cx: &App) -> Option<Entity<EditorView>> {
     Consoles::get(cx, console)?.editor.clone()
 }

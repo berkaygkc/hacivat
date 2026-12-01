@@ -5603,3 +5603,9 @@ hv-cmd-editor-keyword-case = Keyword case: UPPER
 hv-cmd-console-show-problems = Show problems
 # Switches how names are checked: Playground treats each statement on its own, Script reads the file top to bottom.
 hv-cmd-console-toggle-resolve-mode = Switch between Playground and Script
+
+## m5-t00a
+# Said in the editor's status line on Windows and Linux when Previous or Next statement from history (Alt+Up / Alt+Down, which move a line in VS Code) is used in a console that already holds text: recall only fills an empty console, and this keymap moves a line with another chord (demofix-4 m2).
+# Variables:
+#   $chord (String) - the keymap's chord that moves the line in the same direction, as the keyboard shows it, e.g. Alt+Shift+Up.
+hv-editor-recall-empty-only-move = History recall works in an empty console. To move the line, press { $chord }.

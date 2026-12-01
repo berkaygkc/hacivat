@@ -1541,3 +1541,84 @@ fn row_fields_of_the_mocks_render_and_reach_assistive_technology(cx: &mut TestAp
         Some("Introspection level: Structure (inherited)")
     );
 }
+
+// ## m5-t00a (PF-3, demofix r4): the tree notes its own bounds as its scroll viewport.
+
+/// A tree laid out `inner` px tall inside an ancestor that clips at `outer` px.
+struct ClippedTree {
+    tree: Tree,
+    outer: f32,
+    inner: f32,
+}
+
+impl gpui::Render for ClippedTree {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        gpui::div().size_full().child(
+            gpui::div()
+                .w_full()
+                .h(px(self.outer))
+                .overflow_hidden()
+                .child(
+                    gpui::div()
+                        .w_full()
+                        .h(px(self.inner))
+                        .child(self.tree.clone()),
+                ),
+        )
+    }
+}
+
+/// The frame record of root `label` in a tree `inner` px tall clipped at `outer` px.
+fn clipped_row(
+    cx: &mut TestAppContext,
+    outer: f32,
+    inner: f32,
+    label: &str,
+) -> hacivat_ui::text::RenderedText {
+    use gpui::AppContext as _;
+    cx.update(|cx| {
+        Theme::install(cx, ThemeMode::Dark);
+        cx.set_global(TextRegistry {
+            enabled: true,
+            frame: Vec::new(),
+        });
+    });
+    let (_, vcx) = cx.add_window_view(move |_, cx| ClippedTree {
+        tree: cx.new(|cx| TreeView::new(Fixture::flat_roots(40), cx)),
+        outer,
+        inner,
+    });
+    vcx.simulate_resize(size(px(320.0), px(600.0)));
+    draw(vcx);
+    texts(vcx)
+        .into_iter()
+        .find(|t| t.text.as_ref() == label)
+        .unwrap_or_else(|| panic!("{label} is drawn"))
+}
+
+/// demofix r4: a row the tree itself cuts at its edge is a scroll away; the same row cut by an
+/// ancestor's clip (the tree laid out taller than it) is clipped, since no scroll reveals it.
+#[gpui::test]
+fn tree_viewport_note_uses_the_trees_own_bounds(cx: &mut TestAppContext) {
+    // Row 4 spans 92..115 (23 px rows).
+    let own = clipped_row(cx, 100.0, 100.0, "r4");
+    assert!(
+        own.visible && !own.clipped && own.folded,
+        "cut by the tree's own edge: {own:?}"
+    );
+    let cut = clipped_row(cx, 100.0, 300.0, "r4");
+    assert!(
+        cut.visible && cut.clipped && !cut.folded,
+        "cut by an ancestor's clip: {cut:?}"
+    );
+    let whole = clipped_row(cx, 100.0, 300.0, "r1");
+    assert!(
+        whole.visible && !whole.clipped && !whole.folded,
+        "{whole:?}"
+    );
+}

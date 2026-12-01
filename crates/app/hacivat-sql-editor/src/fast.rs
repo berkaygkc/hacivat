@@ -68,7 +68,10 @@ pub(crate) struct Fast {
 /// One document's same-frame state.
 #[derive(Default)]
 pub(crate) struct FastState {
-    copy: Option<Fast>,
+    // ## m5-t00a fix round 1 (I2): one copy per reading, the console's context first, then
+    // each other reading of an unknown context's modes (none: nothing built). They are built,
+    // updated, dropped and timed together: a commit's budget counts them all.
+    copies: Vec<Fast>,
     /// The editor's text at its version: the lazy build reads it.
     text: Option<(u64, TextBuffer)>,
     /// Strikes in a row: commits (or keyboard selection previews) over the budget.
@@ -94,7 +97,7 @@ impl FastState {
     /// A new SQL context: the copy goes (the next ask builds it under the new one), and a
     /// copy disabled by a panic is tried again.
     pub fn recontext(&mut self) {
-        self.copy = None;
+        self.copies.clear();
         self.disabled = false;
         self.slow = 0;
         self.spent = None;
@@ -122,6 +125,9 @@ impl FastState {
 
     /// A commit made `version` (`buffer`) with `desc`: the copy, when it is at the version
     /// before under `under`, takes the edits; otherwise it goes (built again on the next ask).
+    /// ## m5-t00a fix round 1 (I2): the service uses [`Self::change_all`]; the copy's own
+    /// tests drive one reading.
+    #[cfg(test)]
     pub fn change(
         &mut self,
         version: u64,
@@ -131,10 +137,25 @@ impl FastState {
         faults: &Faults,
         budget: Duration,
     ) {
+        self.change_all(version, buffer, desc, &[under], faults, budget);
+    }
+
+    // ## m5-t00a fix round 1 (I2)
+    /// [`Self::change`] for the copies under `unders` (the context first, then each other
+    /// reading): all of them take the edits, timed together, or all go.
+    pub fn change_all(
+        &mut self,
+        version: u64,
+        buffer: &TextBuffer,
+        desc: &ChangeDesc,
+        unders: &[Under],
+        faults: &Faults,
+        budget: Duration,
+    ) {
         self.text = Some((version, buffer.clone()));
         if buffer.len_bytes() > FAST_PREVIEW_CAP {
             // Over the cap: the timer path; a demotion ends here.
-            self.copy = None;
+            self.copies.clear();
             self.demoted = None;
             self.slow = 0;
             self.spent = None;
@@ -149,18 +170,28 @@ impl FastState {
                 self.spent = None;
             }
         }
-        let Some(f) = self.copy.take() else {
-            return;
-        };
-        if !self.allowed() || f.version + 1 != version || f.under != under {
+        let copies = std::mem::take(&mut self.copies);
+        let fits = !copies.is_empty()
+            && copies.len() == unders.len()
+            && copies
+                .iter()
+                .zip(unders)
+                .all(|(f, u)| f.version + 1 == version && f.under == *u);
+        if !self.allowed() || !fits {
             return;
         }
         let started = Instant::now();
-        let out = contained(faults, move || applied(f, version, buffer, desc));
+        let out = contained(faults, move || {
+            copies
+                .into_iter()
+                .map(|f| applied(f, version, buffer, desc))
+                .collect::<Option<Vec<Fast>>>()
+        });
         self.settle(out, Some(version), started, budget);
     }
 
     /// The copy at `version` under `under`, built now when it is not there (lazily).
+    #[cfg(test)]
     pub fn ensure(
         &mut self,
         version: u64,
@@ -168,27 +199,60 @@ impl FastState {
         faults: &Faults,
         budget: Duration,
     ) -> Option<&DocSnapshot> {
-        if !self.ready(version) {
+        if !self.ensure_all(version, &[under], faults, budget) {
             return None;
         }
-        let current = self
-            .copy
-            .as_ref()
-            .is_some_and(|f| f.version == version && f.under == under);
+        self.copies.first().map(|f| &f.snap)
+    }
+
+    // ## m5-t00a fix round 1 (I2)
+    /// [`Self::ensure`] for the copies under `unders` (the context first, then each other
+    /// reading), built together when they are not all there; whether they are there now.
+    pub fn ensure_all(
+        &mut self,
+        version: u64,
+        unders: &[Under],
+        faults: &Faults,
+        budget: Duration,
+    ) -> bool {
+        if !self.ready(version) {
+            return false;
+        }
+        let current = self.copies.len() == unders.len()
+            && self
+                .copies
+                .iter()
+                .zip(unders)
+                .all(|(f, u)| f.version == version && f.under == *u);
         if !current {
-            let buffer = self.text.as_ref()?.1.clone();
+            let Some(buffer) = self.text.as_ref().map(|(_, b)| b.clone()) else {
+                return false;
+            };
             let started = Instant::now();
-            let out = contained(faults, || Some(built(version, &buffer, under)));
+            let out = contained(faults, || {
+                Some(
+                    unders
+                        .iter()
+                        .map(|u| built(version, &buffer, *u))
+                        .collect::<Vec<_>>(),
+                )
+            });
             self.settle(out, Some(version), started, budget);
         }
-        self.copy.as_ref().map(|f| &f.snap)
+        !self.copies.is_empty()
+    }
+
+    // ## m5-t00a fix round 1 (I2)
+    /// The copies' snapshots (the context first), as the last `ensure_all` left them.
+    pub fn snapshots(&self) -> Vec<DocSnapshot> {
+        self.copies.iter().map(|f| f.snap.clone()).collect()
     }
 
     /// Keeps what an update or a build of commit `version` gave, and counts it against the
     /// budget.
     fn settle(
         &mut self,
-        out: Option<Option<Fast>>,
+        out: Option<Option<Vec<Fast>>>,
         version: Option<u64>,
         started: Instant,
         budget: Duration,
@@ -199,10 +263,10 @@ impl FastState {
                 // A contained panic: no copy until the document is opened again or its
                 // context changes.
                 self.disabled = true;
-                self.copy = None;
+                self.copies.clear();
             }
-            Some(copy) => {
-                self.copy = copy;
+            Some(copies) => {
+                self.copies = copies.unwrap_or_default();
                 self.note(version, elapsed, budget);
             }
         }
@@ -248,7 +312,7 @@ impl FastState {
             self.slow = self.slow.saturating_add(1);
             if self.slow >= 2 {
                 self.demoted = Some((Instant::now(), 0));
-                self.copy = None;
+                self.copies.clear();
             }
         }
     }
@@ -473,7 +537,7 @@ mod tests {
                 let (next, desc) = commit(&buffer, &edits);
                 let version = 2 + i as u64;
                 s.change(version, &next, &desc, under, &Faults::default(), NO_BUDGET);
-                prop_assert!(s.copy.as_ref().is_some_and(|f| f.version == version), "applied");
+                prop_assert!(s.copies.first().is_some_and(|f| f.version == version), "applied");
                 buffer = next;
                 assert_fresh(&mut s, version, under, &format!("{current:?} {edits:?}"));
             }
@@ -493,7 +557,7 @@ mod tests {
         let (b2, d2) = commit(&b1, &[(9..9, " SELECT 2;")]);
         // A gap: version 3 after 1.
         s.change(3, &b2, &d2, pg(), &faults, NO_BUDGET);
-        assert!(s.copy.is_none());
+        assert!(s.copies.is_empty());
         assert_fresh(&mut s, 3, pg(), "after a gap");
         // Another context.
         s.change(
@@ -504,7 +568,7 @@ mod tests {
             &faults,
             NO_BUDGET,
         );
-        assert!(s.copy.is_none());
+        assert!(s.copies.is_empty());
         assert_fresh(&mut s, 4, mysql(), "another context");
         // Over the cap, then back under it.
         let big = TextBuffer::from_str(&"SELECT 1;\n".repeat(FAST_PREVIEW_CAP / 10 + 1));
@@ -523,7 +587,10 @@ mod tests {
         assert!(s.disabled && !s.ready(7));
         let (b8, d8) = commit(&b7, &[(10..10, "x")]);
         s.change(8, &b8, &d8, pg(), &faults, NO_BUDGET);
-        assert!(s.copy.is_none() && !s.ready(8), "no rebuild per keystroke");
+        assert!(
+            s.copies.is_empty() && !s.ready(8),
+            "no rebuild per keystroke"
+        );
         s.recontext();
         assert_fresh(&mut s, 8, pg(), "tried again under a new context");
         // Slow twice in a row: demoted until the text has been over the cap.

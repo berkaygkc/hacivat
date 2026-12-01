@@ -832,7 +832,8 @@ fn special(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bool {
 /// Whether text inserted at `r` of `buf` inside a statement may move a boundary: a
 /// [`special`] character; a line break (the splitter guesses a missing `;` where a line
 /// starts with a statement's keyword, and attaches a comment after a terminator only on its
-/// line); blanks that split a word (a keyword, a string's prefix: `E'…'`), doubled quotes or
+/// line); blanks that split a word (a keyword, a string's prefix: `E'…'`), a word character
+/// or `&` typed right before a quote (it may make a prefix: `E'`, `U&'`, `_utf8mb4'`), doubled quotes or
 /// a comment's `--`, `/*`, `*/`; anything typed next to a `$` (a dollar-quote tag), a backslash (a client
 /// command), or right after `/*` (an executable comment, a hint).
 fn moves_boundary(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bool {
@@ -855,7 +856,16 @@ fn moves_token(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bo
     let (before, after) = (before.flatten(), after.flatten());
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let only_blanks = blank(buf, r.clone());
+    // ## m5-t00a fix round 2: a word character (or `&`) typed right before a quote may make
+    // a string's prefix (`E'…'`, `B'`, `X'`, `N'`, `U&'`, MySQL `_utf8mb4'…'`), which changes
+    // how the string reads (`E'a\'` runs on past its second quote).
+    let last = {
+        let from = buf.snap(r.end.saturating_sub(4).max(r.start), Bias::Before);
+        buf.slice(from..r.end).chars().last()
+    };
+    let makes_prefix = (word(last) || last == Some('&')) && matches!(after, Some('\'' | '"'));
     special(buf, r.clone(), delimiter)
+        || makes_prefix
         || (only_blanks && word(before) && (word(after) || matches!(after, Some('\'' | '"'))))
         || (only_blanks
             && matches!(
