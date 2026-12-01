@@ -28,9 +28,37 @@
 //! on **any** server line the keyword tables know (over-quoting is never wrong: a quoted
 //! identifier names exactly itself). A bare name is never case-mapped; a quoted one doubles
 //! its quote character. A NUL is refused everywhere: no dialect can quote it.
+//!
+//! ## m5-t06 (M5 Task 6, SQL-RES-02 step 3): quoting by position
+//!
+//! Completion inserts a name at a known [`Position`], and PostgreSQL's grammar takes more
+//! words bare at some positions than [`needs_quoting`]'s one rule allows. [`needs_quoting_at`]
+//! and [`quote_at`] only drop quotes that [`needs_quoting`] adds and add one in a single case
+//! (PostgreSQL's unreserved `operator` as a function name):
+//! - **PostgreSQL**, and the forks running its own parser (Timescale, Yugabyte YSQL; the same
+//!   set as [`crate::key`]'s rule): `gram.y`'s keyword classes per position. A relation, a
+//!   column and an alias are a `ColId` (unreserved and column-name keywords bare), an
+//!   unqualified function call a `type_function_name` (unreserved and type/function-name
+//!   keywords bare, except `operator`, which starts `OPERATOR(schema.op)`), a column label
+//!   after `AS` a `ColLabel` (every keyword bare). Checked against libpg_query (PG 18) for
+//!   every keyword of the table at every position (ADR 0010 `m5-t06`). A name whose
+//!   non-ASCII characters are all letters that are neither upper nor title case stays bare
+//!   (`müşteri`, `ılık`, `日本`): the scanner takes every high-bit byte as an identifier
+//!   character, a UTF-8 server lowers only `A`–`Z`, and a single-byte server lowers only the
+//!   letters its locale calls upper case. A non-ASCII upper or title case letter is quoted
+//!   (its fold depends on the server encoding, which [`QuoteCtx`] does not carry).
+//! - **Every other dialect** (CockroachDB, Redshift and the other forks, MySQL, MariaDB,
+//!   SQLite, …): [`needs_quoting`] at every position. MySQL's reserved words are not bare at
+//!   any of these positions (`AS select` is a syntax error too); MariaDB's and SQLite's tables
+//!   carry no reserved flag, so every keyword stays quoted.
+//! - **Everywhere**: a name holding a bidi control or an invisible character
+//!   ([`has_bidi_or_invisible`]) is always quoted, so its characters stay where a reader (and
+//!   the UI's warning) can see them.
 
 use sql_dialect::keywords::keyword_lookup_at;
 use sql_dialect::{DialectId, KwCategory, ServerVersion};
+
+use crate::key::{has_pg_rule, is_titlecase};
 
 /// The session settings that change quoting, as the server reported them; `None` when they are
 /// not known (yet). An unknown setting makes [`string_literal`] pick a form that is safe under
@@ -138,6 +166,11 @@ pub fn quote(d: DialectId, text: &str, ctx: &QuoteCtx) -> Result<String, QuoteEr
     if !needs_quoting(d, text, ctx) {
         return Ok(text.to_owned());
     }
+    Ok(quoted_form(d, text))
+}
+
+/// `text` inside `d`'s quote character with that character doubled.
+fn quoted_form(d: DialectId, text: &str) -> String {
     let q = quote_char(d);
     let mut out = String::with_capacity(text.len() + 2);
     out.push(q);
@@ -148,8 +181,131 @@ pub fn quote(d: DialectId, text: &str, ctx: &QuoteCtx) -> Result<String, QuoteEr
         out.push(c);
     }
     out.push(q);
-    Ok(out)
+    out
 }
+
+// ## m5-t06
+
+/// Where completion inserts a name (SQL-RES-02 step 3): PostgreSQL takes different keyword
+/// classes bare at each (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Position {
+    /// A table, view or other relation name (`FROM`, `INSERT INTO`, `UPDATE`, `CREATE TABLE`).
+    Relation,
+    /// A column name (select list, `WHERE`, `ORDER BY`, an `INSERT` or `USING` column list,
+    /// `SET`, a column definition).
+    Column,
+    /// A table alias or a CTE name.
+    Alias,
+    /// A select-list output name **after `AS`** (PostgreSQL's `ColLabel`). Without `AS`, the
+    /// stricter `BareColLabel` applies: pass [`Position::Column`] there.
+    ColumnLabel,
+    /// An unqualified function name in a call.
+    Function,
+}
+
+/// Whether `text` must be quoted to name itself exactly when inserted at `pos` on `d` (module
+/// docs). Never `true` where [`needs_quoting`] is `false`, so a name M4's DDL writes bare is
+/// bare at every position too, with one exception: PostgreSQL's unreserved `operator` as a
+/// function name.
+pub fn needs_quoting_at(d: DialectId, text: &str, pos: Position, ctx: &QuoteCtx) -> bool {
+    if has_bidi_or_invisible(text) {
+        return true;
+    }
+    if !has_pg_rule(d) {
+        return needs_quoting(d, text, ctx);
+    }
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return true;
+    };
+    let start_ok = first.is_ascii_lowercase() || first == '_' || pg_bare_non_ascii(first);
+    let rest_ok = chars
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || pg_bare_non_ascii(c));
+    if !start_ok || !rest_ok {
+        return true;
+    }
+    [None, OLDEST]
+        .into_iter()
+        .any(|v| keyword_lookup_at(d, v, text).is_some_and(|kw| !pg_bare_keyword(kw.category, pos)))
+        || (pos == Position::Function && text == "operator")
+}
+
+/// Whether a PostgreSQL keyword of `category` is a bare identifier at `pos` (`gram.y`:
+/// `ColId`, `type_function_name`, `ColLabel`).
+fn pg_bare_keyword(category: KwCategory, pos: Position) -> bool {
+    match pos {
+        Position::Relation | Position::Column | Position::Alias => {
+            matches!(category, KwCategory::Unreserved | KwCategory::ColName)
+        }
+        Position::Function => matches!(category, KwCategory::Unreserved | KwCategory::TypeFuncName),
+        Position::ColumnLabel => true,
+    }
+}
+
+/// A non-ASCII character PostgreSQL keeps as written in an unquoted name whatever the server
+/// encoding: a letter (Unicode `Alphabetic`) that is neither upper nor title case. Property
+/// tests only; nothing is case-mapped. Bidi and invisible characters never get here.
+fn pg_bare_non_ascii(c: char) -> bool {
+    !c.is_ascii() && c.is_alphabetic() && !c.is_uppercase() && !is_titlecase(c)
+}
+
+/// `text` as an identifier of `d` inserted at `pos`: bare when [`needs_quoting_at`] allows
+/// it, else quoted as [`quote`] does. A NUL ([`QuoteError::Nul`]) and a dialect without a
+/// verified rule ([`QuoteError::NotImplemented`]) are refused, never rendered.
+pub fn quote_at(
+    d: DialectId,
+    text: &str,
+    pos: Position,
+    ctx: &QuoteCtx,
+) -> Result<String, QuoteError> {
+    if !has_rule(d) {
+        return Err(QuoteError::NotImplemented);
+    }
+    if text.contains('\0') {
+        return Err(QuoteError::Nul);
+    }
+    if needs_quoting_at(d, text, pos, ctx) {
+        Ok(quoted_form(d, text))
+    } else {
+        Ok(text.to_owned())
+    }
+}
+
+/// Unicode `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt 16.0): characters that
+/// render as nothing. It holds every `Bidi_Control` character (U+061C, U+200E–U+200F,
+/// U+202A–U+202E, U+2066–U+2069) and the Hangul fillers, which are letters.
+const INVISIBLE: [(u32, u32); 17] = [
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+];
+
+/// Whether `text` holds a bidi control or an invisible character (Trojan Source class, alg/12
+/// SQL-RES-02 step 3): such a name is always quoted, and the UI flags it.
+pub fn has_bidi_or_invisible(text: &str) -> bool {
+    !text.is_ascii()
+        && text.chars().any(|c| {
+            INVISIBLE
+                .iter()
+                .any(|&(a, b)| (a..=b).contains(&u32::from(c)))
+        })
+}
+// ## m5-t06
 
 /// The parts of a qualified name, outermost first, each through [`quote`], joined by `.`.
 pub fn quote_qualified(d: DialectId, parts: &[&str], ctx: &QuoteCtx) -> Result<String, QuoteError> {
