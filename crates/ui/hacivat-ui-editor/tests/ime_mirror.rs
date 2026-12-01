@@ -110,7 +110,7 @@ fn open<'a>(
             assert!(v.run_command("editor.add_caret_below", window, cx));
         }
     });
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     (editor, vcx)
 }

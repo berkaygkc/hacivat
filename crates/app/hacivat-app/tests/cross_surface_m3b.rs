@@ -12,7 +12,6 @@
 //!   slow cancel into the escalation dialog's Keep waiting (HV-EXEC-09), and History's Insert
 //!   and run through the gate (D-061).
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-
 mod support;
 
 use std::sync::Arc;
@@ -1422,7 +1421,7 @@ impl Console {
     }
 
     fn toasts(&self) -> Vec<String> {
-        in_window(self.vcx, |window, _| window.refresh());
+        in_window(self.vcx, |window, _| hacivat_ui::frame::force_frame(window));
         toast_texts(self.vcx)
     }
 }

@@ -6,7 +6,6 @@
 //!
 //! `┃` is a head, `«` the anchor of the selection whose head follows; several ranges may be
 //! marked, in order.
-
 #![allow(
     clippy::single_range_in_vec_init,
     clippy::cloned_ref_to_slice_refs,
@@ -123,7 +122,7 @@ fn marked(text: &str, sel: &SelectionSet) -> String {
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

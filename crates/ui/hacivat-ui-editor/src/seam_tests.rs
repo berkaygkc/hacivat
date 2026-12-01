@@ -197,7 +197,8 @@ fn a_commit_at_the_same_version_is_selection_only(cx: &mut TestAppContext) {
 fn no_a11y_work_without_assistive_technology(cx: &mut TestAppContext) {
     let f = fixture(cx, "SELECT 1");
     for _ in 0..3 {
-        f.vcx.update(|window, _| window.refresh());
+        f.vcx
+            .update(|window, _| hacivat_ui::frame::force_frame(window));
         f.vcx.run_until_parked();
     }
     assert_eq!(f.label_reads.get(), 0);

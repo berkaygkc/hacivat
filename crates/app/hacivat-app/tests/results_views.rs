@@ -15,7 +15,6 @@
 //! `results_find.rs`); the re-run tests run over FakeDriver sessions (as `exec_ui_m3b.rs`).
 
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
-
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -1031,7 +1030,7 @@ impl Console {
     /// Waits for the result tab, shows it, and opens the viewer on its first cell.
     fn open_viewer(&self) {
         wait_until(self.vcx, "the result tab and its grid", |vcx| {
-            in_window(vcx, |window, _| window.refresh());
+            in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             vcx.cx.read(|cx| {
                 hosts(cx)

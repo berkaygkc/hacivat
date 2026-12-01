@@ -98,7 +98,7 @@ fn self_removing(id: &'static str, handle: &FocusHandle, gone: &Rc<Cell<bool>>) 
         .tab_stop(true)
         .on_click(move |_, window, _| {
             gone.set(true);
-            window.refresh();
+            hacivat_ui::frame::force_frame(window);
         })
 }
 
@@ -149,7 +149,7 @@ fn a_button_that_turns_disabled_while_focused_hands_the_focus_on(cx: &mut TestAp
     });
     focus(vcx, &go);
     off.set(true);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(focused(vcx), Some(editor));
 }
@@ -286,7 +286,7 @@ fn a_drawn_control_keeps_the_focus(cx: &mut TestAppContext) {
     });
     focus(vcx, &stay);
     gone.set(true);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(focused(vcx), Some(stay));
 }

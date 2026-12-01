@@ -347,8 +347,16 @@ impl EditorView {
         );
         let focus = cx.focus_handle();
         let subscriptions = vec![
-            cx.on_focus(&focus, window, |v, window, cx| v.focused(window, cx)),
-            cx.on_blur(&focus, window, |v, window, cx| v.blurred(window, cx)),
+            // ## m4b-refresh-fix: focus listeners run while the window draws (a notify is
+            // dropped): what they change is drawn in the next frame, asked for here.
+            cx.on_focus(&focus, window, |v, window, cx| {
+                v.focused(window, cx);
+                hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
+            }),
+            cx.on_blur(&focus, window, |v, window, cx| {
+                v.blurred(window, cx);
+                hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
+            }),
         ];
         // ## m3c-t34-editor (named exception): the line endings' state starts from the text.
         let mut view = EditorView {
@@ -1352,7 +1360,7 @@ mod t19_tests {
     }
 
     fn draw(vcx: &mut VisualTestContext) {
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
 

@@ -7,7 +7,6 @@
 //! markers and its own hit target.
 #![cfg_attr(not(feature = "scene-check"), allow(dead_code, unused_imports))]
 #![allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
-
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -97,7 +96,7 @@ fn open<'a>(
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

@@ -876,7 +876,7 @@ fn an_on_off_item_keeps_its_check_in_the_overflow_menu(cx: &mut TestAppContext) 
     vcx.simulate_click(at, gpui::Modifiers::none());
     assert!(vcx.debug_bounds("popup-menu").is_some());
     a11y_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let decls = a11y_take();
     let row = |name: &str| {
@@ -904,7 +904,7 @@ fn an_on_off_item_keeps_its_check_in_the_overflow_menu(cx: &mut TestAppContext) 
     );
     vcx.simulate_keystrokes("down");
     a11y_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let decls = a11y_take();
     let active = |name: &str| {

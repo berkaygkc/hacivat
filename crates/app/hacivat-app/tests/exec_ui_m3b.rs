@@ -267,7 +267,7 @@ impl Console {
 
     fn drawn(&self) -> Vec<String> {
         enable_registry(self.vcx);
-        in_window(self.vcx, |window, _| window.refresh());
+        in_window(self.vcx, |window, _| hacivat_ui::frame::force_frame(window));
         self.vcx.run_until_parked();
         registry_frame(self.vcx)
             .into_iter()

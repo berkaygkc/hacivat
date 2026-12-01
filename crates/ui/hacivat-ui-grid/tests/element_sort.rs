@@ -4,7 +4,6 @@
 //! boundary above the unsorted tail, a re-run clearing both, and `request_sort` telling the
 //! host. Needs `--features test-support` (the fixture sources); without it the file is empty.
 #![cfg(feature = "test-support")]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -53,7 +52,7 @@ fn open(
 }
 
 fn frame(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

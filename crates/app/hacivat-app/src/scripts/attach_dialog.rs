@@ -964,14 +964,15 @@ impl AttachDialog {
 }
 
 impl Render for AttachDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // ## m4b-t16-attach fix round 1 (I5): this frame draws what Enter would attach.
         if matches!(self.found, Found::New) && !self.shown {
             self.shown = true;
             // ## m4b-t20-adversarial (named line, T16 re-review n2): intentional. The flag
             // flips inside `render` (only a drawn frame proves the bytes were on screen) and
             // costs one more frame per folder read; nothing renders differently in it.
-            cx.notify();
+            // ## m4b-refresh-fix: asked for outside the draw (a notify in `render` is dropped).
+            hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
         }
         let theme = *Theme::get(cx);
         let t = theme.tokens;

@@ -849,7 +849,8 @@ impl Capsule {
                         let full = f32::from(bounds.size.width) + 2.0 + saved;
                         if memo.get().full.is_none_or(|f| (f - full).abs() > 0.5) {
                             memo.set(FitMemo { full: Some(full) });
-                            window.refresh();
+                            // ## m4b-refresh-fix: asked for outside the draw (`crate::frame`).
+                            crate::frame::request_next_frame_here(window);
                         }
                         // ## m4-m3carry (U-6 c, P2-04): where its trust words give way.
                         if let Some(report) = &on_trust_room {

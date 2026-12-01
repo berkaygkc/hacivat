@@ -71,7 +71,7 @@ fn enable_registry(vcx: &mut VisualTestContext) {
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }
@@ -268,7 +268,7 @@ fn mount_checkbox(cx: &mut TestAppContext, disabled: bool) -> (&mut VisualTestCo
                     .on_toggle(move |checked, window, _| {
                         state.set(checked);
                         sink.borrow_mut().push(checked);
-                        window.refresh();
+                        hacivat_ui::frame::force_frame(window);
                     }),
             )
             .into_any_element()
@@ -455,6 +455,29 @@ fn select_opens_and_closes_by_pointer(cx: &mut TestAppContext) {
     assert_eq!(events(vcx, &select), [SelectEvent::Changed(2)]);
 }
 
+// ## m4b-refresh-fix: the focus leaving the open menu closes it from a focus listener, which
+// runs while the window draws (a notify there is dropped): the next frame, asked for outside the
+// draw and delivered as the platform does, no longer draws the menu.
+#[gpui::test]
+fn a_select_menu_the_focus_leaves_is_gone_in_the_next_frame(cx: &mut TestAppContext) {
+    let (vcx, select, _) = mount_select(cx, RETENTION, 0);
+    focus_select(vcx, &select);
+    vcx.simulate_keystrokes("space");
+    assert!(vcx.debug_bounds("popup-menu").is_some(), "the menu opened");
+    let elsewhere = vcx.update(|_, cx| cx.focus_handle());
+    vcx.update(|window, cx| window.focus(&elsewhere, cx));
+    vcx.run_until_parked();
+    assert!(
+        !read(vcx, &select, Select::is_open),
+        "the focus out closed it"
+    );
+    assert!(support::next_frame(vcx) > 0, "nothing asked for a frame");
+    assert!(
+        vcx.debug_bounds("popup-menu").is_none(),
+        "the closed menu is still drawn"
+    );
+}
+
 // ---- disclosure -------------------------------------------------------------------------------
 
 const TLS_SUMMARY: &str = "Auto: verify when the server offers TLS";
@@ -472,7 +495,7 @@ fn mount_disclosure(cx: &mut TestAppContext, open: bool) -> &mut VisualTestConte
                     .open(state.get())
                     .on_toggle(move |open, window, _| {
                         state.set(open);
-                        window.refresh();
+                        hacivat_ui::frame::force_frame(window);
                     })
                     .content(
                         Label::new(
@@ -585,7 +608,7 @@ fn mount_segmented(
                 a11y_name: None,
                 on_click: Rc::new(move |_, window, _| {
                     state.set(i);
-                    window.refresh();
+                    hacivat_ui::frame::force_frame(window);
                 }),
             });
         }
@@ -668,7 +691,7 @@ fn primary(key: &str) -> String {
 }
 
 fn painted_text(vcx: &mut VisualTestContext, input: &Entity<TextInput>) -> String {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     read(vcx, input, |i| i.painted_text().to_string())
 }
@@ -681,7 +704,7 @@ fn clipboard_text(vcx: &mut VisualTestContext) -> Option<String> {
 /// Every accessibility declaration of the next frame.
 fn a11y_frame(vcx: &mut VisualTestContext) -> Vec<A11yDecl> {
     a11y_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     a11y_take()
 }
@@ -1266,7 +1289,7 @@ fn disclosure_summary_icon_shows_only_while_folded(cx: &mut TestAppContext) {
                     .open(state.get())
                     .on_toggle(move |open, window, _| {
                         state.set(open);
-                        window.refresh();
+                        hacivat_ui::frame::force_frame(window);
                     }),
             )
             .into_any_element()
@@ -1274,7 +1297,7 @@ fn disclosure_summary_icon_shows_only_while_folded(cx: &mut TestAppContext) {
     let frame = |vcx: &mut VisualTestContext| {
         icon_record();
         a11y_record();
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let icons: Vec<IconName> = icon_take().into_iter().map(|i| i.name).collect();
         let row = a11y_take()
@@ -1297,7 +1320,7 @@ fn disclosure_summary_icon_shows_only_while_folded(cx: &mut TestAppContext) {
             .into_any_element()
     });
     icon_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let icons: Vec<IconName> = icon_take().into_iter().map(|i| i.name).collect();
     assert_eq!(icons, [IconName::ChevronRight]);

@@ -347,7 +347,12 @@ fn attach_shows_the_exact_file_it_will_write(cx: &mut TestAppContext) {
     let attach = handle_of(r.vcx, "button-scripts-attach-ok");
     assert_focus_on(r.vcx, "Attach", &attach);
     press_key(r.vcx, "enter");
-    wait_until(r.vcx, "the library", |_| r.library_at(&dir).is_some());
+    // ## m4b-refresh-fix: the service records the library on its own thread before the app has
+    // the answer; the dialog closes when the app handles it, so wait for both (the library
+    // alone raced the close under a loaded machine).
+    wait_until(r.vcx, "the library and the dialog closed", |vcx| {
+        r.library_at(&dir).is_some() && !layer_open(vcx, attach_dialog::ATTACH_LAYER)
+    });
     assert!(!layer_open(r.vcx, attach_dialog::ATTACH_LAYER));
     // The bytes written are the bytes shown; nothing else in the folder changed.
     let written = std::fs::read(dir.join(".hacivat/workspace.toml")).unwrap();

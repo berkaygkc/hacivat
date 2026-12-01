@@ -93,6 +93,7 @@
 //!
 //! Windows has no headless renderer at the pin: the test prints `shots: no headless renderer
 //! (R8)` and passes.
+
 // ## m3a-t01b-seams: the shared app test helpers (`stop_core_runtime`, P20).
 #[path = "support/mod.rs"]
 mod support;
@@ -2085,8 +2086,10 @@ fn render(shot: Shot, dir: &Path) -> Vec<String> {
     // shot. Any order that settles between the full frame and the read loses the cached views'
     // labels on every shot that has one, not once in a hundred runs.
     late_redraw(&mut cx, handle);
-    cx.update_window(handle, |_, window, _| window.refresh())
-        .expect("the window is open");
+    cx.update_window(handle, |_, window, _| {
+        hacivat_ui::frame::force_frame(window)
+    })
+    .expect("the window is open");
     if m3c_state.is_some() {
         m3c::take_icons();
     }

@@ -5,7 +5,6 @@
 //! title ellipsizes (F12). The scene is the shots' `narrow-*` layout: the centre column split
 //! side by side, the second pane focused and 120 px wide, written to `workspace.json` before
 //! the app starts. The window is the 960 x 600 minimum, where the console tile is the shortest.
-
 // ## m3c-t45 (controller fix, gate line 2): these are scene tests (`rendered_scene`, debug
 // bounds), so the file builds only with `scene-check`, like the other scene-test helpers.
 #![cfg(feature = "scene-check")]
@@ -171,7 +170,7 @@ fn large_text() -> String {
 /// frame it painted.
 fn settle(vcx: &VisualTestContext) {
     for _ in 0..3 {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
 }

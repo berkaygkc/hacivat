@@ -128,7 +128,7 @@ fn open(cx: &mut TestAppContext) -> Opened<'_> {
 fn draw(vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| {
         cx.global_mut::<TextRegistry>().frame.clear();
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }

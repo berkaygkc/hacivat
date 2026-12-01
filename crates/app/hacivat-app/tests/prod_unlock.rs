@@ -217,7 +217,7 @@ fn sent_since(f: &FakeDriver, mark: usize) -> Vec<FakeCall> {
 /// Every text the last frame drew.
 fn drawn(vcx: &mut VisualTestContext) -> Vec<String> {
     enable_registry(vcx);
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     registry_frame(vcx)
         .into_iter()

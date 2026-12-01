@@ -26,6 +26,8 @@ unicode-segmentation.workspace = true
 # F1: `#[gpui::test]` expands to `gpui::` paths; production code uses `gpui_surface` only.
 gpui = { workspace = true, features = ["test-support"] }
 hacivat-ui-core = { workspace = true, features = ["test-support"] }
+# ## m4b-refresh-fix: the tests force frames through `hacivat_ui::frame::force_frame`.
+hacivat-ui = { workspace = true, features = ["test-support"] }
 
 [[example]]
 name = "b1_synthetic"

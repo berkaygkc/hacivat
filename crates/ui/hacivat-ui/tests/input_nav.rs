@@ -543,7 +543,7 @@ fn the_accessible_value_follows_edits(cx: &mut TestAppContext) {
         &chords_of(KeymapPlatform::Linux, "input.delete_word_backward")[0],
     );
     a11y_record();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let decl = a11y_take()
         .into_iter()
@@ -1008,7 +1008,7 @@ fn a_full_width_field_in_a_scroll_body_draws_its_whole_ring(cx: &mut TestAppCont
             input.focus_handle(cx).focus(w, cx);
         });
         vcx.run_until_parked();
-        vcx.update(|w, _| w.refresh());
+        vcx.update(|w, _| hacivat_ui::frame::force_frame(w));
         vcx.run_until_parked();
         let (clipped, rings) = vcx.update(|w, _| {
             let blue = DARK.colors.blue.to_hsla();

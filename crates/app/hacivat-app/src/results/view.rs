@@ -888,6 +888,7 @@ impl ResultsHost {
             cx,
         );
         let measured = strip_width.clone();
+        let host = cx.weak_entity();
         let strip_tabs = div()
             .relative()
             .w_full()
@@ -899,7 +900,9 @@ impl ResultsHost {
                         let w = f32::from(b.size.width);
                         if measured.get() != Some(w) {
                             measured.set(Some(w));
-                            window.refresh();
+                            // ## m4b-refresh-fix: asked for outside the draw
+                            // (`hacivat_ui::frame`).
+                            hacivat_ui::frame::request_next_frame(window, host.clone());
                         }
                     },
                     |_, _, _, _| {},
@@ -1003,7 +1006,7 @@ impl ResultsHost {
                     super::goto::sync(console, &grid, &adapter, cx);
                     // ## m3c-t38: the Transposed and Text views follow the table; the value
                     // viewer closes when the result moves on.
-                    super::views::sync(console, &grid, &adapter, cx);
+                    super::views::sync(console, &grid, &adapter, window, cx);
                 }
                 self.guard_focus(Some(&grid), window, cx);
                 primary = super::views::shown_focus(&grid, cx);

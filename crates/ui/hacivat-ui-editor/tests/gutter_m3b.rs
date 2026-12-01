@@ -4,7 +4,6 @@
 //! lists the statement's last three runs; the escalation hourglass, the awaiting stamp and the
 //! rolled-back glyph; the fold header ranks an awaiting mark first; in "Tab moves focus" mode
 //! the gutter's buttons are tab stops and AccessKit buttons that Enter activates.
-
 #![allow(
     clippy::single_range_in_vec_init,
     clippy::cloned_ref_to_slice_refs,
@@ -155,7 +154,7 @@ fn open<'a>(cx: &'a mut TestAppContext, text: &str, svc: Svc) -> Opened<'a> {
 fn draw(vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| {
         cx.global_mut::<TextRegistry>().frame.clear();
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }

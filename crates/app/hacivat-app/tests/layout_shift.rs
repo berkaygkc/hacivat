@@ -109,7 +109,7 @@ impl Render for Growing {
 
 fn grow(vcx: &mut VisualTestContext, height: &Cell<f32>, h: f32) -> Bounds<Pixels> {
     height.set(h);
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     bounds(vcx, "growing-popover")
 }
 

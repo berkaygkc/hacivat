@@ -150,6 +150,8 @@ pub(super) fn context_menu(v: &mut EditorView, window: &mut Window, cx: &mut Con
     let blur = cx.on_focus_out(&focus, window, move |v, _, window, cx| {
         if is_open(v, id) {
             close(v, false, window, cx);
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
         }
     });
     v.commands.menu = Some(OpenMenu {

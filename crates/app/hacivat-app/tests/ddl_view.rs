@@ -1142,7 +1142,7 @@ fn a_provided_action_disabled_while_focused_hands_the_focus_to_the_code_area(
     let action = focused(vcx).expect("Shift-Tab from Refresh is the provided action");
     assert_ne!(action, h.refresh);
     enabled.set(false);
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(
         focused_on(vcx, &h.code),

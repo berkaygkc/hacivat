@@ -783,7 +783,7 @@ fn copy_chord_passes_through_outside_the_ddl_text(cx: &mut TestAppContext) {
         (hacivat_app::connections::explorer::focus_list, true),
     ] {
         in_window(vcx, focus);
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let stack = context_stack(vcx);
         assert!(stack.0.contains(&DDL_VIEW_CONTEXT), "{stack:?}");

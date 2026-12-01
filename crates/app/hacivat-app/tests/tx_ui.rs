@@ -111,7 +111,7 @@ fn focus_console(vcx: &VisualTestContext, id: ConsoleId) {
             .expect("the console has an editor");
         let handle = editor.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }

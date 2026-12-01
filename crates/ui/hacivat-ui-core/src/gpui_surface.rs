@@ -21,6 +21,8 @@ pub use gpui::WeakFocusHandle;
 // Widgets: stateful elements (`role`, `aria_label`, `aria_selected`, `on_click`, `on_drag`,
 // `tooltip` live on `StatefulInteractiveElement` at the pin), builders, pointer events.
 #[rustfmt::skip] pub use gpui::{AssetSource, DragMoveEvent, MouseMoveEvent, MouseUpEvent, Stateful, StatefulInteractiveElement, WeakEntity};
+// ## m4b-refresh-fix: `hacivat_ui::frame::request_next_frame` notifies a view only while it lives.
+pub use gpui::AnyWeakEntity;
 // M2a (Task 1): anchored popovers and selects (`deferred(anchored())`), file pickers.
 pub use crate::actions::{InertCommand, RunCommand};
 // ## m3a-t01b-seams: the editor and grid elements (Tasks 19, 20, 27, 28): hitboxes and cursor

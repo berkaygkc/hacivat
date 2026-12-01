@@ -14,8 +14,8 @@
 //! keeps its top grows under the window's bottom more often, so what the user just opened is
 //! brought into view rather than left under the fold.
 //!
-//! ## m4b-demofix-13 (F32 follow-up): each scroll asks for its frame after the draw
-//! ([`next_frame`]), so it shows at once.
+//! ## m4b-demofix-13 (F32 follow-up): each scroll asks for its frame after the draw, so it
+//! shows at once; ## m4b-refresh-fix: through [`crate::frame::request_next_frame_here`].
 
 // ## m2b-t24-shots
 
@@ -188,7 +188,7 @@ impl FollowFocus {
                 if (f32::from(offset.y) - y).abs() > 0.5 {
                     offset.y = px(y);
                     self.scroll.set_offset(offset);
-                    next_frame(window, cx);
+                    crate::frame::request_next_frame_here(window);
                 }
                 return;
             }
@@ -202,7 +202,7 @@ impl FollowFocus {
             let mut offset = self.scroll.offset();
             offset.y = px(0.0);
             self.scroll.set_offset(offset);
-            next_frame(window, cx);
+            crate::frame::request_next_frame_here(window);
         }
         // ## m4b-demofix-7 fix round 2 (M2): the viewport shrank: the control holding the focus
         // is followed again (shown by the least scroll if it is now under the fold).
@@ -240,17 +240,9 @@ impl FollowFocus {
         if (f32::from(offset.y) - y).abs() > 0.5 {
             offset.y = px(y);
             self.scroll.set_offset(offset);
-            next_frame(window, cx);
+            crate::frame::request_next_frame_here(window);
         }
     }
-}
-
-// ## m4b-demofix-13 (F32 follow-up)
-/// Draws the window again once this frame is done: a refresh asked for while drawing is
-/// dropped, so a scroll set here (following the focus, a reveal, going home) waited for the
-/// next caret blink to show.
-fn next_frame(window: &mut Window, cx: &mut App) {
-    window.defer(cx, |window, _| window.refresh());
 }
 
 // ## m2b-t24-shots (follow-up, R3)

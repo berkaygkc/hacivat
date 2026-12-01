@@ -975,7 +975,7 @@ mod tests {
         let deadline = Instant::now() + timeout;
         loop {
             vcx.executor().allow_parking();
-            vcx.update(|window, _| window.refresh());
+            vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             if pred(vcx) {
                 return;
@@ -1127,17 +1127,20 @@ mod tests {
             editor.update(cx, |e, cx| e.select_range(text.len()..text.len(), cx));
         })
         .unwrap();
-        h.vcx.update(|window, _| window.refresh());
+        h.vcx
+            .update(|window, _| hacivat_ui::frame::force_frame(window));
         h.vcx.run_until_parked();
         // Unarmed (warm-up) inputs are not measured.
         h.vcx.simulate_keystrokes("x");
-        h.vcx.update(|window, _| window.refresh());
+        h.vcx
+            .update(|window, _| hacivat_ui::frame::force_frame(window));
         h.vcx.run_until_parked();
         assert_eq!(probe.counts(), (0, 0));
         probe.arm(true);
         for key in ["a", "b", "c"] {
             h.vcx.simulate_keystrokes(key);
-            h.vcx.update(|window, _| window.refresh());
+            h.vcx
+                .update(|window, _| hacivat_ui::frame::force_frame(window));
             h.vcx.run_until_parked();
         }
         assert_eq!(probe.counts(), (3, 3));
@@ -1159,11 +1162,13 @@ mod tests {
             editor.update(cx, |e, cx| e.select_range(text.len()..text.len(), cx));
         })
         .unwrap();
-        h.vcx.update(|window, _| window.refresh());
+        h.vcx
+            .update(|window, _| hacivat_ui::frame::force_frame(window));
         h.vcx.run_until_parked();
         for key in b3::typing_script(4) {
             b3::send_key(h.vcx, h.ws, key).unwrap();
-            h.vcx.update(|window, _| window.refresh());
+            h.vcx
+                .update(|window, _| hacivat_ui::frame::force_frame(window));
             h.vcx.run_until_parked();
         }
         let typed = h
@@ -1183,7 +1188,8 @@ mod tests {
             window.focus(&handle, cx);
         })
         .unwrap();
-        h.vcx.update(|window, _| window.refresh());
+        h.vcx
+            .update(|window, _| hacivat_ui::frame::force_frame(window));
         h.vcx.run_until_parked();
     }
 
@@ -1205,7 +1211,8 @@ mod tests {
             } else {
                 b3::send_key(h.vcx, h.ws, *key).unwrap();
             }
-            h.vcx.update(|window, _| window.refresh());
+            h.vcx
+                .update(|window, _| hacivat_ui::frame::force_frame(window));
             h.vcx.run_until_parked();
         }
     }

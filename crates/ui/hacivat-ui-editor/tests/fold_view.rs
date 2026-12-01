@@ -3,7 +3,6 @@
 //! the accessibility runs and open when a caret lands in them; a vertical move steps over a
 //! fold; a mark inside a fold paints on its header with the order that most needs the user;
 //! Run at a caret on a folded statement's header previews the whole statement.
-
 #![allow(
     clippy::single_range_in_vec_init,
     clippy::cloned_ref_to_slice_refs,
@@ -142,7 +141,7 @@ fn open<'a>(
 fn draw(vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| {
         cx.global_mut::<TextRegistry>().frame.clear();
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }

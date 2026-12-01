@@ -193,7 +193,7 @@ fn open(cx: &mut TestAppContext, text: String) -> (Entity<EditorView>, &mut Visu
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

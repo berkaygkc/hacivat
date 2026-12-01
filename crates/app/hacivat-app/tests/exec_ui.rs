@@ -456,7 +456,7 @@ fn ambiguous_resolution_sends_nothing(cx: &mut TestAppContext) {
     assert!(c.chooser_open(), "the chooser shows its uncertain state");
     assert_eq!(c.chooser_selected(), None, "with no run item at all");
     enable_registry(c.vcx);
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     let drawn: Vec<String> = registry_frame(c.vcx)
         .into_iter()
@@ -495,7 +495,7 @@ fn read_only_denial_marks_the_gutter_failed_with_its_reason(cx: &mut TestAppCont
         c.queries()
     );
     enable_registry(c.vcx);
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     let drawn: Vec<String> = registry_frame(c.vcx)
         .into_iter()
@@ -1022,7 +1022,7 @@ fn a_stop_that_fails_the_users_transaction_says_so(cx: &mut TestAppContext) {
         c.tx().status == TxStatus::Failed
     });
     wait_until(c.vcx, "the toast", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         toast_texts(vcx).iter().any(|t| {
             t == "Stopping the statement failed the transaction on orders-dev. Only a rollback can end it now."
         })
@@ -1113,7 +1113,7 @@ fn a_stop_that_fails_the_transaction_says_so_after_the_session_settles(cx: &mut 
         c.tx().status == TxStatus::Failed
     });
     wait_until(c.vcx, "the toast", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         toast_texts(vcx).iter().any(|t| {
             t == "Stopping the statement failed the transaction on orders-dev. Only a rollback can end it now."
         })
@@ -1763,7 +1763,7 @@ fn run_refuses_while_the_console_waits_to_become_read_only(cx: &mut TestAppConte
     );
     assert!(!c.chooser_open());
     enable_registry(c.vcx);
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     assert!(
         toast_texts(c.vcx).iter().any(|t| t

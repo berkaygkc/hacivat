@@ -7,7 +7,6 @@
 //! 6 px below the top, the caret is 2 × 16 px `blue` 1 px below its row's top, the selection
 //! `blue_tint_strong` when focused and `seam_strong` when not.
 #![cfg_attr(not(feature = "scene-check"), allow(dead_code, unused_imports))]
-
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -88,7 +87,7 @@ fn open_with(
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

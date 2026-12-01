@@ -530,16 +530,19 @@ impl GridView {
     // ## m3c-t35 fix round 1 (I3)
     /// The grid lost the focus or its window was deactivated: a drag ends where it is (a
     /// resize keeps the width it reached and reports it), and the edge autoscroll stops.
-    pub(crate) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+    /// Ends a drag in progress; whether there was one (## m4b-refresh-fix: a blur that cancels
+    /// one asks for the next frame).
+    pub(crate) fn cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.pointer.drag else {
             self.autoscroll = None;
-            return;
+            return false;
         };
         self.end_drag();
         if let Drag::Resize { col, width, .. } = drag {
             cx.emit(GridEvent::ColumnResized { col, width });
         }
         cx.notify();
+        true
     }
 
     /// Ends drags on blur and on window deactivation (I3): subscribed once, from the first
@@ -549,10 +552,16 @@ impl GridView {
             return;
         }
         let focus = self.focus.clone();
-        let blur = cx.on_blur(&focus, window, |v, _, cx| v.cancel_drag(cx));
+        let blur = cx.on_blur(&focus, window, |v, window, cx| {
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is
+            // dropped): a cancelled drag asks for the next frame.
+            if v.cancel_drag(cx) {
+                hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
+            }
+        });
         let active = cx.observe_window_activation(window, |v, window, cx| {
             if !window.is_window_active() {
-                v.cancel_drag(cx);
+                let _ = v.cancel_drag(cx);
             }
         });
         self.drag_hooks = Some((blur, active));
@@ -665,7 +674,7 @@ impl GridView {
         // The grid lost the focus since the last tick (the blur hook may not have run yet):
         // the drag ends here.
         if !self.focus.contains_focused(window, cx) {
-            self.cancel_drag(cx);
+            let _ = self.cancel_drag(cx);
             return false;
         }
         let resting = match (

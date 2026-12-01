@@ -1725,7 +1725,7 @@ mod tests {
     /// Draws a frame and returns how many band rectangles it painted for the text on screen
     /// (rectangles of another version are never painted: `paint_band`).
     fn painted(e: &Entity<EditorView>, vcx: &mut VisualTestContext) -> usize {
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         vcx.read(|cx| {
             let v = e.read(cx);

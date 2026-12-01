@@ -164,7 +164,8 @@ impl AnchorHold {
                     if let Some(room) = room
                         && (b.size.height > room) != overflows
                     {
-                        window.refresh();
+                        // ## m4b-refresh-fix: asked for outside the draw (`crate::frame`).
+                        crate::frame::request_next_frame_here(window);
                     }
                 }
             })

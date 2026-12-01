@@ -1618,7 +1618,7 @@ fn the_chooser_names_each_rows_environment(cx: &mut TestAppContext) {
     // Fix round 1 (m5): the names the rows declared in a frame (what AccessKit reads).
     r.vcx.run_until_parked();
     hacivat_ui::popover::a11y_record();
-    in_window(r.vcx, |window, _| window.refresh());
+    in_window(r.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     let labels: Vec<String> = hacivat_ui::popover::a11y_take()
         .into_iter()
         .filter(|d| d.role == Some(gpui::Role::ListBoxOption))

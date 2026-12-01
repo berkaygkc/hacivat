@@ -361,9 +361,10 @@ impl MetadataControls {
                 cx.notify();
             }));
             let focus = input.focus_handle(cx);
-            subs.push(cx.on_focus_out(&focus, window, move |page, _, _, cx| {
+            subs.push(cx.on_focus_out(&focus, window, move |page, _, window, cx| {
                 page.metadata.caches[i].commit(cx);
-                cx.notify();
+                // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+                hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
             }));
             CacheField {
                 key,

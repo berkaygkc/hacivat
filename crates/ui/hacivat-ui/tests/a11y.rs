@@ -355,7 +355,7 @@ fn popup_triggers_declare_their_expanded_state(cx: &mut TestAppContext) {
     });
     let frame = |vcx: &mut VisualTestContext| {
         a11y_record();
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         a11y_take()
     };
@@ -407,7 +407,7 @@ fn popup_menu_title_row_and_mono_items(cx: &mut TestAppContext) {
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
     let n = a11y_nodes(vcx);

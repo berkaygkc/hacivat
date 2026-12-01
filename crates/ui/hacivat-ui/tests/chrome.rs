@@ -162,7 +162,7 @@ fn a_compact_button_is_20_px_with_a_12_px_label(cx: &mut TestAppContext) {
             frame: Vec::new(),
         })
     });
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let plain = vcx.debug_bounds("button-plain").unwrap();
     let small = vcx.debug_bounds("button-small").unwrap();
@@ -590,7 +590,7 @@ fn a_menu_at_its_max_width_ellipsizes_the_hint_not_the_label(cx: &mut TestAppCon
             });
             MenuHost(menu)
         });
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let frame = vcx.read(|cx| cx.global::<TextRegistry>().frame.clone());
         let hint = frame
@@ -650,7 +650,11 @@ fn a_menu_can_tint_its_active_row_and_list_its_keys(cx: &mut TestAppContext) {
         });
         MenuHost(menu)
     });
-    vcx.update(|window, _| window.refresh());
+    // ## m4b-refresh-fix: the tinted row is the active one, which a menu opened with no key
+    // pressed does not have (m4b-explorer-2 item 3): ↓ makes the first row active, as the
+    // keyboard would.
+    vcx.simulate_keystrokes("down");
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let menu = vcx.debug_bounds("popup-menu").expect("the menu");
     let footer = vcx.debug_bounds("popup-menu-footer").expect("the footer");
@@ -720,7 +724,7 @@ fn a_menu_can_tint_its_active_row_and_list_its_keys(cx: &mut TestAppContext) {
 // keeps it whole as the keys and the wheel move it; a short one near the bottom flips above its
 // anchor; one that fits the room but neither side of its anchor moves up until it fits.
 fn layout_of(vcx: &mut VisualTestContext) -> hacivat_ui::menu::MenuLayout {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     vcx.read(|cx| cx.global::<hacivat_ui::menu::MenuLayout>().clone())
 }
@@ -956,7 +960,7 @@ fn open_menu_at(
 }
 
 fn drawn(vcx: &mut VisualTestContext, text: &str) -> RenderedText {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     vcx.read(|cx| cx.global::<TextRegistry>().frame.clone())
         .into_iter()
@@ -1156,7 +1160,7 @@ fn a_wide_menu_near_the_right_edge_fits_on_its_first_frame(cx: &mut TestAppConte
         cx.observe(&menu, move |_, _| seen.set(seen.get() + 1))
             .detach()
     });
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let bounds = vcx.debug_bounds("popup-menu").expect("the menu");
     let width = vcx.update(|window, _| window.viewport_size().width);
@@ -1252,7 +1256,7 @@ fn draw_strip(cx: &mut TestAppContext, width: f32, tabs: Vec<TabSpec>) -> Vec<Re
             .into_any_element()
     });
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     vcx.cx.read(|cx| cx.global::<TextRegistry>().frame.clone())
 }
@@ -1447,7 +1451,7 @@ fn strip_widths_go_with_their_window_and_pane(cx: &mut TestAppContext) {
     assert_eq!(vcx.cx.read(hacivat_ui::panes::strip_widths_held), 2);
     // Pane 1 closes: its owner draws pane 0 only.
     live.set(1);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(
         vcx.cx.read(hacivat_ui::panes::strip_widths_held),
@@ -1581,7 +1585,7 @@ fn draw_strip_at(
     });
     vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     vcx
 }
@@ -1671,9 +1675,9 @@ fn the_strip_is_replanned_after_a_title_or_language_change(cx: &mut TestAppConte
     });
     let redraw = |vcx: &mut VisualTestContext| {
         vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     };
     redraw(vcx);
@@ -1736,7 +1740,7 @@ fn a_hovered_tab_keeps_its_title_at_the_plans_edge(cx: &mut TestAppContext) {
             let selector: &'static str = Box::leak(format!("tab-{}", spec.id.0).into_boxed_str());
             let vcx = draw_strip_at(cx, width, tabs.clone(), 0);
             hover(vcx, selector);
-            vcx.update(|window, _| window.refresh());
+            vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             let close: &'static str =
                 Box::leak(format!("tab-close-{}", spec.id.0).into_boxed_str());
@@ -1774,7 +1778,7 @@ const GROW: std::time::Duration = hacivat_ui::tab_reveal::REVEAL_GROW;
 fn advance(vcx: &mut VisualTestContext, by: std::time::Duration) {
     vcx.executor().advance_clock(by);
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 
@@ -1815,7 +1819,7 @@ fn a_shortened_tab_reveals_its_whole_title_without_moving_the_strip(cx: &mut Tes
     let tabs = demo_tabs();
     let vcx = draw_strip_at(cx, 1800.0, tabs.clone(), 0);
     hover(vcx, "tab-2");
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let laid = tab_bounds(vcx, &tabs);
     let close = vcx
@@ -1915,7 +1919,7 @@ fn a_tab_shortened_under_the_pointer_is_revealed(cx: &mut TestAppContext) {
             .into_any_element()
     });
     vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     hover(vcx, "tab-2");
     advance(vcx, DWELL + GROW);
@@ -1943,7 +1947,7 @@ fn moving_along_the_strip_reveals_at_once_and_leaving_hides(cx: &mut TestAppCont
     let three = vcx.debug_bounds("tab-3").unwrap();
     assert!((first.left() - three.left()).abs() < px(0.5));
     hover(vcx, "tab-4");
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let next = vcx.debug_bounds("tab-reveal").expect("at once, no dwell");
     let four = vcx.debug_bounds("tab-4").unwrap();
@@ -1958,7 +1962,7 @@ fn moving_along_the_strip_reveals_at_once_and_leaving_hides(cx: &mut TestAppCont
         "gone on mouse-out"
     );
     hover(vcx, "tab-5");
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(
         vcx.debug_bounds("tab-reveal").is_none(),
@@ -2038,7 +2042,7 @@ fn the_reveal_clicks_through_to_its_tab_and_keys_end_it(cx: &mut TestAppContext)
             .into_any_element()
     });
     vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     hover(vcx, "tab-2");
     advance(vcx, DWELL + GROW);
@@ -2049,7 +2053,7 @@ fn the_reveal_clicks_through_to_its_tab_and_keys_end_it(cx: &mut TestAppContext)
         gpui::Modifiers::none(),
     );
     assert_eq!(*log.borrow(), vec!["activate 2".to_string()]);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("tab-reveal").is_none(), "a press ends it");
     // The pointer moves on: revealed after the dwell; onto the close button: gone, and the
@@ -2059,7 +2063,7 @@ fn the_reveal_clicks_through_to_its_tab_and_keys_end_it(cx: &mut TestAppContext)
     assert!(vcx.debug_bounds("tab-reveal").is_some());
     let close = vcx.debug_bounds("tab-close-3").expect("hovered");
     vcx.simulate_mouse_move(close.center(), None, gpui::Modifiers::none());
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(
         vcx.debug_bounds("tab-reveal").is_none(),
@@ -2072,7 +2076,7 @@ fn the_reveal_clicks_through_to_its_tab_and_keys_end_it(cx: &mut TestAppContext)
     advance(vcx, DWELL);
     assert!(vcx.debug_bounds("tab-reveal").is_some());
     vcx.simulate_keystrokes("a");
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("tab-reveal").is_none(), "a key ends it");
 }
@@ -2141,7 +2145,7 @@ fn a_tab_drag_opens_its_gap_and_rests_the_reveal(cx: &mut TestAppContext) {
             .into_any_element()
     });
     vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let laid = tab_bounds(vcx, &tabs);
     let width = f32::from(laid[2].size.width);
@@ -2158,7 +2162,7 @@ fn a_tab_drag_opens_its_gap_and_rests_the_reveal(cx: &mut TestAppContext) {
         title: tabs[2].title.clone(),
         title_source: tabs[2].title_source,
     });
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("tab-lifted").is_some());
     let opening = vcx.debug_bounds("tab-gap").expect("the gap");
@@ -2199,7 +2203,7 @@ fn a_tab_drag_opens_its_gap_and_rests_the_reveal(cx: &mut TestAppContext) {
     // The drag ends: the strip is whole again, and a new hover reveals.
     *drag.borrow_mut() = None;
     vcx.simulate_mouse_move(point(px(10.0), px(300.0)), None, gpui::Modifiers::none());
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("tab-gap").is_none());
     assert_eq!(tab_bounds(vcx, &tabs), laid, "every tab back in place");

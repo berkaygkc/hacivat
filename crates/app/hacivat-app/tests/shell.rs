@@ -1016,7 +1016,7 @@ fn a_slow_drag_over_an_editor_scrollbar_track_follows_the_pointer(cx: &mut TestA
     });
     assert!(run(vcx, "workspace.split_right"));
     for _ in 0..3 {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
     }
     let split = drawn(vcx, "pane-split-pane-root");

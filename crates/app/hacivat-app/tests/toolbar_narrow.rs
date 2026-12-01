@@ -136,7 +136,7 @@ fn sweep(cx: &mut TestAppContext, lang: &str, floor: f32) -> Vec<String> {
         widths.push(floor);
         for px_now in widths {
             width.set(px_now);
-            vcx.update(|window, _| window.refresh());
+            vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             let bar = vcx
                 .debug_bounds("toolbar-console-toolbar")
@@ -324,7 +324,7 @@ fn sweep_case(cx: &mut TestAppContext, label: &str, case: Case) -> Vec<String> {
     widths.push(SPLIT_FLOOR_PX);
     for px_now in widths {
         width.set(px_now);
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let at = format!("{label} run={:?} {px_now}", case.run);
         let Some(bar) = vcx.debug_bounds("toolbar-console-toolbar") else {
@@ -595,7 +595,7 @@ fn sweep_strip(cx: &mut TestAppContext, lang: &str) -> Vec<String> {
     widths.push(SPLIT_FLOOR_PX);
     for px_now in widths {
         width.set(px_now);
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let bar = vcx
             .debug_bounds("toolbar-results-strip")
@@ -646,7 +646,7 @@ fn sweep_fetch_more(cx: &mut TestAppContext, lang: &str) -> (Vec<String>, bool) 
             .into_iter()
             .find(|r| r.path.ends_with("#button-label-strip-fetch-more"))
     };
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     // The wide strip draws the word; it names the icon form.
     let word = label(vcx)
@@ -662,7 +662,7 @@ fn sweep_fetch_more(cx: &mut TestAppContext, lang: &str) -> (Vec<String>, bool) 
     for px_now in widths {
         width.set(px_now);
         hacivat_ui::popover::a11y_record();
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let decls = hacivat_ui::popover::a11y_take();
         let strip = vcx
@@ -708,7 +708,7 @@ fn sweep_fetch_more(cx: &mut TestAppContext, lang: &str) -> (Vec<String>, bool) 
         for _ in 0..40 {
             vcx.executor()
                 .advance_clock(std::time::Duration::from_millis(50));
-            vcx.update(|window, _| window.refresh());
+            vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             let frame = vcx.read(|cx| cx.global::<TextRegistry>().frame.clone());
             if frame
@@ -807,7 +807,7 @@ fn copy_gives_way_last_in_a_narrow_result_toolbar(cx: &mut TestAppContext) {
     let (mut count_moved, mut view_compact, mut copy_moved) = (false, false, false);
     for px_now in (180..=900).rev().step_by(4) {
         width.set(px_now as f32);
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let staged = vcx
             .read(|cx| cx.global::<ToolbarProbe>().staged.clone())
@@ -854,7 +854,7 @@ fn the_narrow_lock_is_red_on_production(cx: &mut TestAppContext) {
             "the narrow lock chip draws its glyph"
         );
         hacivat_ui::icon::icon_record();
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         let locks: Vec<gpui::Hsla> = hacivat_ui::icon::icon_take()
             .into_iter()

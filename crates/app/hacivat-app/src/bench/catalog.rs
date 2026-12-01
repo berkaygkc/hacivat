@@ -1174,7 +1174,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         let record = loop {
             vcx.executor().allow_parking();
-            vcx.update(|window, _| window.refresh());
+            vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             vcx.cx.update(|cx| watch.sample(cx));
             if let Some(r) = ws

@@ -4,7 +4,6 @@
 //! new icons are bundled.
 
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
-
 mod support;
 
 use std::sync::Arc;
@@ -581,7 +580,7 @@ fn results_context_is_active_on_the_results_root(cx: &mut TestAppContext) {
             r.apply(&[one_result()], cx);
         })
     });
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(!context_stack(vcx).0.contains(&RESULTS_CONTEXT));
     let host = vcx
@@ -592,7 +591,7 @@ fn results_context_is_active_on_the_results_root(cx: &mut TestAppContext) {
         let handle = host.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
     });
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let stack = context_stack(vcx);
     assert_eq!(stack.0.last(), Some(&RESULTS_CONTEXT), "{stack:?}");

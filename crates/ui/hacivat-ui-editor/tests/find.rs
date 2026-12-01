@@ -4,7 +4,6 @@
 //! scrollbar's ticks by visible row, and drags the horizontal thumb. Tests wait on conditions
 //! (`run_until_parked`), never on time.
 #![allow(clippy::single_range_in_vec_init, reason = "line ranges as data")]
-
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -67,7 +66,7 @@ struct Opened<'a> {
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 

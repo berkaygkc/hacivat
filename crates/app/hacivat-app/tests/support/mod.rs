@@ -5,7 +5,6 @@
 //! open several shells in one app. Every getter takes `&VisualTestContext`. Every text getter
 //! strips the Unicode isolation marks U+2068/U+2069.
 #![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -252,7 +251,7 @@ pub fn registry_frame(vcx: &VisualTestContext) -> Vec<RenderedText> {
 pub fn full_frame(vcx: &VisualTestContext) -> Vec<RenderedText> {
     vcx.run_until_parked();
     // The update draws the dirty window before it returns (GPUI's test mode).
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.cx
         .read(|cx| {
             cx.try_global::<TextRegistry>()
@@ -267,17 +266,46 @@ pub fn full_frame(vcx: &VisualTestContext) -> Vec<RenderedText> {
         .collect()
 }
 
+// ## m4b-refresh-fix
+/// Delivers the next frame as the platform's frame source does: runs the callbacks queued with
+/// `Window::on_next_frame` (`hacivat_ui::frame::request_next_frame`), and the update around
+/// them draws the window when they dirtied it. Returns how many callbacks ran (0: nothing asked
+/// for a frame). Never a forced `window.refresh()`, which draws a frame the app would not and
+/// hides a request GPUI dropped (one made while the window draws).
+pub fn next_frame(vcx: &VisualTestContext) -> usize {
+    let ran = in_window(vcx, |window, cx| window.simulate_next_frame(cx));
+    vcx.run_until_parked();
+    ran
+}
+
+/// Delivers frames as the platform does until none is asked for; returns how many were
+/// delivered. Panics when frames are still asked for after `limit` (a frame loop: a settled
+/// window asks for none), so every caller asserts that it settled.
+pub fn settle_frames(vcx: &VisualTestContext, limit: usize) -> usize {
+    vcx.run_until_parked();
+    let delivered = (0..limit).take_while(|_| next_frame(vcx) > 0).count();
+    assert!(
+        delivered < limit,
+        "still asking for frames after {limit} delivered: the window does not settle"
+    );
+    delivered
+}
+
 // ## m4-t33d (T33 flaky3 follow-up)
 /// Brings the window up to date with every view rendered in its last frame: the app settles, a
 /// frame renders every view again, the app settles on what that frame started, and a last
 /// frame renders every view again. Nothing runs after that frame, so a getter that reads the
 /// last frame ([`registry_frame`], `debug_bounds`) sees every view, not a frame that reused a
 /// cached one (see [`full_frame`]). The `redraw()` helpers of the test targets use it.
+///
+/// ## m4b-refresh-fix: its frames are forced (a read of every view), so they also draw a frame
+/// the app would not: a test of a frame asked for from inside a draw delivers frames with
+/// [`next_frame`] instead.
 pub fn redraw_full(vcx: &VisualTestContext) {
     vcx.run_until_parked();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
 }
 
 /// Texts drawn by `file` (a path suffix such as `hacivat-ui/src/toast.rs`), in paint order.

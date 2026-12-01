@@ -791,7 +791,7 @@ fn query_console_chord_is_bound_on_macos_only_and_collides_with_nothing(cx: &mut
     focus_list(vcx);
     let press = hacivat_ui_core::keymap::normalize(&gpui::Keystroke::parse("enter").unwrap())
         .expect("a chord");
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let stack = context_stack(vcx);
     let active = active_keymap(vcx);
@@ -1369,7 +1369,6 @@ fn the_row_logo_follows_the_detected_engine() {
     assert_eq!(icon(Some(DbmsKind::MariaDb)), Some(IconName::EngineMariaDb));
     assert_eq!(icon(Some(DbmsKind::TiDb)), Some(IconName::Database));
 }
-
 
 /// I3: Refresh on a closed profile's row (or one of its rows) is disabled ("Connect to
 /// refresh"), even while another profile is connected; on a connected one's row, that row.

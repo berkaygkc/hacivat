@@ -227,7 +227,7 @@ fn view_seams_change_nothing(cx: &mut TestAppContext) {
             cx,
         );
     });
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(
         vcx.read(|cx| e.read(cx).marks().state(MarkKey(1)).cloned()),

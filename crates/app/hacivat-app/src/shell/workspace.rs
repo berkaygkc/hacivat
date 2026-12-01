@@ -877,12 +877,13 @@ impl Workspace {
     /// The keyboard focus entered `pane`: it becomes the focused pane, unless the keyboard is
     /// on its way to another pane (a command just focused it; the palette closing hands the
     /// focus back to where it was opened first).
-    fn focus_entered_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+    /// Whether the focused pane changed.
+    fn focus_entered_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) -> bool {
         let going = self.keyboard_to.or(self.keyboard_wait.get());
         if going.is_some_and(|to| to != pane) {
-            return;
+            return false;
         }
-        self.focus_pane(pane, cx);
+        self.focus_pane(pane, cx)
     }
 
     // ## m4b-demofix-9 fix round 1 (I1)
@@ -926,8 +927,12 @@ impl Workspace {
             return handle.clone();
         }
         let handle = cx.focus_handle();
-        let entered = cx.on_focus_in(&handle, window, move |this, _, cx| {
-            this.focus_entered_pane(pane, cx)
+        let entered = cx.on_focus_in(&handle, window, move |this, window, cx| {
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is
+            // dropped): a pane that became the focused one asks for the next frame.
+            if this.focus_entered_pane(pane, cx) {
+                hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
+            }
         });
         self.pane_scopes.insert(pane, (handle.clone(), entered));
         handle
@@ -2766,6 +2771,9 @@ impl Workspace {
             .unwrap_or_else(|| self.focus.clone());
         window.focus(&target, cx);
         cx.notify();
+        // ## m4b-refresh-fix: reached from a focus-lost listener, which runs while the window
+        // draws (the notify is dropped there; outside a draw this costs no extra frame).
+        hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
     }
 
     fn on_escape(ws: &Entity<Workspace>, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {

@@ -227,7 +227,7 @@ impl Console {
     }
 
     fn redraw(&self) {
-        in_window(self.vcx, |window, _| window.refresh());
+        in_window(self.vcx, |window, _| hacivat_ui::frame::force_frame(window));
         self.vcx.run_until_parked();
     }
 
@@ -561,7 +561,7 @@ impl Tile {
     }
 
     fn redraw(&self) {
-        in_window(self.vcx, |window, _| window.refresh());
+        in_window(self.vcx, |window, _| hacivat_ui::frame::force_frame(window));
         self.vcx.run_until_parked();
     }
 
@@ -583,7 +583,7 @@ impl Tile {
         });
         let g = grid.clone();
         wait_until(self.vcx, "the sort", move |vcx| {
-            in_window(vcx, |window, _| window.refresh());
+            in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             vcx.cx.read(|cx| {
                 sort::status(&g, cx).is_some_and(|s| s.running.is_none() && s.sorted.is_some())
@@ -620,7 +620,7 @@ impl Tile {
             find::set_query(c, &q, cx);
         });
         wait_until(self.vcx, "the scan", |vcx| {
-            in_window(vcx, |window, _| window.refresh());
+            in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
             vcx.run_until_parked();
             vcx.cx
                 .read(|cx| find::status(c, cx).is_some_and(|v| v.total.is_some()))
@@ -679,7 +679,7 @@ fn grid_find_filter_rows_then_copy_copies_the_kept_rows(cx: &mut TestAppContext)
         find::flip(c, Toggle::Filter, cx);
     });
     wait_until(t.vcx, "the filter", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         vcx.cx
             .read(|cx| find::status(c, cx).is_some_and(|v| v.filtered == Some(3)))
@@ -690,7 +690,7 @@ fn grid_find_filter_rows_then_copy_copies_the_kept_rows(cx: &mut TestAppContext)
     // Sorted by id descending: the kept rows follow the sort.
     t.sort_by(&grid, 0, true);
     wait_until(t.vcx, "the filter in the sort's order", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         vcx.cx.read(|cx| {
             let map = grid.read(cx).view_map().clone();
@@ -798,7 +798,7 @@ fn value_viewer_rerun_after_a_sort_takes_runs_path_and_drops_the_sort(cx: &mut T
         })
     };
     wait_until(c.vcx, "the result's grid", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         grid_of(vcx).is_some()
     });
@@ -809,7 +809,7 @@ fn value_viewer_rerun_after_a_sort_takes_runs_path_and_drops_the_sort(cx: &mut T
         })
     });
     wait_until(c.vcx, "the sort", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         vcx.cx
             .read(|cx| sort::status(&grid, cx).is_some_and(|s| s.sorted.is_some()))
@@ -844,7 +844,7 @@ fn value_viewer_rerun_after_a_sort_takes_runs_path_and_drops_the_sort(cx: &mut T
         "sent with the raised limit"
     );
     wait_until(c.vcx, "the new result, unsorted", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         grid_of(vcx).is_some_and(|g| vcx.cx.read(|cx| g.read(cx).sort().keys.is_empty()))
     });
@@ -882,7 +882,7 @@ fn grid_a11y_rows_follow_filter_and_sort(cx: &mut TestAppContext) {
         find::flip(c, Toggle::Filter, cx);
     });
     wait_until(t.vcx, "the filtered nodes", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         vcx.cx.read(|cx| {
             grid.read(cx)
@@ -902,7 +902,7 @@ fn grid_a11y_rows_follow_filter_and_sort(cx: &mut TestAppContext) {
     assert!(rows[0].1.contains("30"), "{rows:?}");
     t.sort_by(&grid, 0, true);
     wait_until(t.vcx, "the sorted nodes", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         vcx.cx.read(|cx| {
             grid.read(cx)
@@ -963,7 +963,7 @@ fn label(vcx: &VisualTestContext, id: &str) -> Option<hacivat_ui::text::Rendered
 /// and its mode chip inside it, the chip's word ("Manuel", N4) whole, and Run as its icon (N1).
 fn whole_in_the_narrow_pane(vcx: &mut VisualTestContext, when: &str) {
     let pane = (NARROW_WINDOW_PX - 120.0 - 0.5)..=(NARROW_WINDOW_PX + 0.5);
-    in_window(vcx, |window, _| window.refresh());
+    in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     for selector in ["console-env-swatch", "tx-chip"] {
         let b = vcx

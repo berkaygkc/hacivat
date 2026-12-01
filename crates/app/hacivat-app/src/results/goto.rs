@@ -297,14 +297,17 @@ pub(crate) fn overlay(console: ConsoleId, cx: &App) -> Option<AnyElement> {
 /// host's absolutely placed wrapper); a change draws again, so the frame shown is planned on
 /// the layout it shows.
 pub(crate) fn room_probe(console: ConsoleId, cx: &App) -> Option<AnyElement> {
-    let room = popover(console, cx)?.read(cx).room.clone();
+    let p = popover(console, cx)?;
+    let room = p.read(cx).room.clone();
+    let reader = p.downgrade();
     Some(
         hacivat_ui_core::gpui_surface::canvas(
             move |bounds, window, _| {
                 let h = f32::from(bounds.size.height);
                 if room.get().is_none_or(|r| (r - h).abs() > 0.5) {
                     room.set(Some(h));
-                    window.refresh();
+                    // ## m4b-refresh-fix: asked for outside the draw (`hacivat_ui::frame`).
+                    hacivat_ui::frame::request_next_frame(window, reader.clone());
                 }
             },
             |_, (), _, _| {},

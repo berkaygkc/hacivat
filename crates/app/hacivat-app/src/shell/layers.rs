@@ -331,7 +331,7 @@ mod tests {
     /// Sets the card's height, draws a frame and returns the card's bounds.
     fn grow(vcx: &mut VisualTestContext, height: &Cell<f32>, h: f32) -> Bounds<Pixels> {
         height.set(h);
-        vcx.update(|window, _| window.refresh());
+        vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
         vcx.run_until_parked();
         card(vcx)
     }
