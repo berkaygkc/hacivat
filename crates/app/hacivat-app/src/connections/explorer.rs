@@ -45,6 +45,9 @@ use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::input::{InputEvent, TextInput};
 use hacivat_ui::menu::MenuItemSpec;
 use hacivat_ui::text::{Label, RenderedText, TextFn, TextRegistry, TextSource};
+// ## xtb-t2-toolbar
+use hacivat_ui::popover::Declare as _;
+use hacivat_ui::toolbar::{ItemFn, Toolbar, ToolbarItem};
 use hacivat_ui::tree::{
     ChildState, KeySet, MetaMark, RowFlag, TreeEvent, TreeKey, TreeModel, TreeRowData, TreeView,
 };
@@ -54,9 +57,11 @@ use hacivat_ui_core::gpui_surface::{
     Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point,
     Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div, px,
 };
-use hacivat_ui_core::theme::{Theme, ThemeMode, TypeStyle};
+use hacivat_ui_core::gpui_surface::{Role, RunCommand};
+use hacivat_ui_core::theme::{Theme, TypeStyle};
 
 use crate::commands::palette::search_opts;
+use crate::commands::reasons;
 use crate::connections::capsule::{engine_label, env_kind, is_unencrypted, latency_label};
 use crate::connections::model::ConnectionsModel;
 use crate::connections::session_toasts;
@@ -452,6 +457,160 @@ pub fn open_new_menu(anchor: Option<Point<Pixels>>, window: &mut Window, cx: &mu
 /// Where the toolbar's `+▾` button was last drawn.
 fn new_button_bounds(cx: &App) -> Option<Bounds<Pixels>> {
     explorer(cx)?.read(cx).new_bounds.get()
+}
+
+// ## xtb-t2-toolbar ------------------------------------------------------------------------------
+
+/// One toolbar button: its element ID (and debug selector), the command it runs, its icon and
+/// its Overflow Rule priority (the lowest leaves the row first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolButton {
+    pub id: &'static str,
+    pub command: &'static str,
+    pub icon: IconName,
+    pub priority: u8,
+}
+
+/// The toolbar's ID (its `ToolbarProbe::by_bar` key).
+pub const TOOLBAR_ID: &str = "explorer-toolbar";
+/// The space between the buttons.
+const TOOLBAR_GAP_PX: f32 = 2.0;
+/// The separator follows this button (Refresh) and leaves the row after Locate.
+const SEPARATOR_AFTER: usize = 4;
+/// The separator's priority: never a menu row (it has no command).
+const SEPARATOR_PRIORITY: u8 = 45;
+
+/// The buttons, left to right (spec: "Order"); a separator sits after Refresh.
+pub const TOOL_BUTTONS: [ToolButton; 8] = [
+    ToolButton {
+        id: "explorer-tb-new",
+        command: "connection.new_menu",
+        icon: IconName::Plus,
+        priority: 90,
+    },
+    ToolButton {
+        id: "explorer-tb-connect",
+        command: "connection.connect",
+        icon: IconName::Plug,
+        priority: 80,
+    },
+    ToolButton {
+        id: "explorer-tb-disconnect",
+        command: "connection.disconnect",
+        icon: IconName::Unplug,
+        priority: 70,
+    },
+    ToolButton {
+        id: "explorer-tb-console",
+        command: "console.new_for_selection",
+        icon: IconName::Terminal,
+        priority: 60,
+    },
+    ToolButton {
+        id: "explorer-tb-refresh",
+        command: "explorer.refresh",
+        icon: IconName::RefreshCw,
+        priority: 50,
+    },
+    ToolButton {
+        id: "explorer-tb-locate",
+        command: "explorer.locate_active",
+        icon: IconName::LocateFixed,
+        priority: 40,
+    },
+    ToolButton {
+        id: "explorer-tb-expand",
+        command: "explorer.expand_all",
+        icon: IconName::ChevronsUpDown,
+        priority: 30,
+    },
+    ToolButton {
+        id: "explorer-tb-collapse",
+        command: "explorer.collapse_all",
+        icon: IconName::ChevronsDownUp,
+        priority: 20,
+    },
+];
+
+/// One icon button: its command's tooltip, disabled (still with its tooltip, which then says
+/// why) while the command is; never a Tab stop (ruling R-EX-6: the keyboard path is the
+/// command), and named by the command's title.
+fn tool_button(b: ToolButton, cx: &mut App) -> AnyElement {
+    let enabled = reasons::is_enabled(b.command, cx);
+    let tip = reasons::command_tip(b.command, cx);
+    let command = b.command;
+    let mut button = Button::new(b.id, tip.clone())
+        .kind(ButtonKind::Icon)
+        .icon(b.icon)
+        .icon_only(true)
+        .tab_stop(false)
+        .a11y_name(reasons::command_title(b.command, cx))
+        .disabled(!enabled)
+        .on_click(move |_, window, cx| {
+            ActionRegistry::run(command, window, cx);
+        });
+    if !enabled {
+        button = button.disabled_tip(tip);
+    }
+    button.into_any_element()
+}
+
+/// The `+▾` button: a plus and a small chevron (it opens the New menu under itself), drawn as
+/// one control of the icon buttons' size; it records where it was drawn.
+fn new_button(
+    b: ToolButton,
+    bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    cx: &mut App,
+) -> AnyElement {
+    use hacivat_ui::popover::{A11yNode, Declare as _, Tip};
+    use hacivat_ui_core::gpui_surface::{Role, StatefulInteractiveElement as _};
+    let theme = *Theme::get(cx);
+    let t = theme.tokens;
+    let c = &t.colors;
+    let enabled = reasons::is_enabled(b.command, cx);
+    let tip = reasons::command_tip(b.command, cx);
+    let name = reasons::command_title(b.command, cx);
+    let ink = if enabled { c.text_2 } else { c.text_disabled }.to_hsla();
+    let record = canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+    let shown = tip.clone();
+    let body = div()
+        .id(b.id)
+        .debug_selector(move || format!("button-{}", b.id))
+        .relative()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .gap(px(1.0))
+        .h(px(t.spacing.control_height))
+        .px(px(4.0))
+        .rounded(px(t.radii.sm))
+        .child(record)
+        .child(Icon::new(b.icon).size(IconSize::Chrome).color(ink))
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(IconSize::Chrome)
+                .color(ink),
+        )
+        .tooltip(move |_, cx| Tip::view(shown.clone(), cx));
+    if !enabled {
+        return A11yNode::new("explorer-tb-new-node", Role::Button, name, false, body)
+            .disabled(true)
+            .description(tip)
+            .into_any_element();
+    }
+    let command = b.command;
+    body.cursor_pointer()
+        .hover(move |s| s.bg(theme.tokens.colors.hover.to_hsla()))
+        .on_click(move |_, window, cx| {
+            ActionRegistry::run(command, window, cx);
+        })
+        .declare(Role::Button, name, None)
+        .into_any_element()
 }
 
 /// Opens the connection menu of the selection at `anchor` (or under the selected row).
@@ -1404,10 +1563,64 @@ impl ExplorerView {
             move |_, cx| entity.update(cx, |v, cx| v.flip_tolerant(cx)),
             cx,
         ));
-        if theme.mode == ThemeMode::Light {
-            row = row.bg(c.panel.to_hsla());
-        }
+        // ## xtb-t2-toolbar: no `panel` slab of its own in the light theme (the row sits on
+        // the explorer's `side`, as in dark; the field keeps its outline).
         row.into_any_element()
+    }
+
+    // ## xtb-t2-toolbar
+    /// The toolbar row (spec): icon buttons that run their commands, each with the command's
+    /// tooltip (its name and chord, or its name and why it is disabled); the rightmost move
+    /// into ⋯ when the explorer is narrow.
+    fn toolbar(&self, theme: &Theme, cx: &App) -> AnyElement {
+        let t = theme.tokens;
+        let mut bar = Toolbar::new(TOOLBAR_ID)
+            .bare()
+            .gap(TOOLBAR_GAP_PX)
+            .height(t.spacing.panel_header_height);
+        for (i, b) in TOOL_BUTTONS.iter().copied().enumerate() {
+            if i == SEPARATOR_AFTER + 1 {
+                let sep: ItemFn = Rc::new(|_, cx| {
+                    let t = Theme::get(cx).tokens;
+                    div()
+                        .debug_selector(|| "explorer-tb-separator".to_string())
+                        .w(px(1.0))
+                        .h(px(14.0))
+                        .mx(px(t.spacing.xs))
+                        .bg(t.colors.seam.to_hsla())
+                        .into_any_element()
+                });
+                bar = bar.item(ToolbarItem::new(
+                    SEPARATOR_PRIORITY,
+                    sep,
+                    Rc::new(|_: &App| SharedString::default()),
+                ));
+            }
+            let element: ItemFn = if b.command == "connection.new_menu" {
+                let bounds = self.new_bounds.clone();
+                Rc::new(move |_, cx| new_button(b, bounds.clone(), cx))
+            } else {
+                Rc::new(move |_, cx| tool_button(b, cx))
+            };
+            let label: TextFn = Rc::new(move |cx: &App| reasons::command_title(b.command, cx));
+            let reason: TextFn = Rc::new(move |cx: &App| {
+                reasons::disabled_reason(b.command, cx).unwrap_or_default()
+            });
+            bar = bar.item(
+                ToolbarItem::new(b.priority, element, label)
+                    .action(RunCommand {
+                        id: b.command.into(),
+                    })
+                    .reason(Some(reason)),
+            );
+        }
+        div()
+            .id(TOOLBAR_ID)
+            .flex_none()
+            .w_full()
+            .declare(Role::Toolbar, tr_id(cx, "hv-explorer-toolbar-label"), None)
+            .child(bar)
+            .into_any_element()
     }
 
     /// "Searches loaded names only…" under the field: when connections, databases or schemas
@@ -1700,17 +1913,26 @@ impl Render for ExplorerView {
         // the focused row with it, moved a line under the eye.
         let offline =
             crate::explorer::live::offline_note(cx).map(|text| self.offline_line(&theme, text));
-        let root = div()
+        // ## xtb-t2-toolbar: the toolbar row between the title and the filter; the header
+        // (the three together) sits on `side`, light theme included.
+        let header = div()
+            .debug_selector(|| "explorer-header".to_string())
             .flex()
             .flex_col()
-            .size_full()
-            .bg(c.side.to_hsla())
+            .flex_none()
             .child(panel_header(&theme).child(panel_title(
                 &theme,
                 tr(cx, ids::hv::PANEL_EXPLORER, NoArgs),
                 "panel-explorer-title",
             )))
-            .child(filter_row)
+            .child(self.toolbar(&theme, cx))
+            .child(filter_row);
+        let root = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(c.side.to_hsla())
+            .child(header)
             .children(hint)
             .child(body)
             .children(offline);

@@ -70,6 +70,8 @@ pub struct Button {
     tab_stop: Option<bool>,
     // ## m4b-demofix-10 fix round 1 (M3): an accessible name with more context than the label.
     a11y_name: Option<SharedString>,
+    // ## xtb-t2-toolbar: the tooltip a disabled button keeps (why it is disabled).
+    disabled_tip: Option<SharedString>,
 }
 
 impl Button {
@@ -93,6 +95,7 @@ impl Button {
             glyph_only: false,
             tab_stop: None,
             a11y_name: None,
+            disabled_tip: None,
         }
     }
 
@@ -222,6 +225,14 @@ impl Button {
     /// full ("Roll back the failed transaction").
     pub fn a11y_name(mut self, name: SharedString) -> Self {
         self.a11y_name = Some(name);
+        self
+    }
+
+    // ## xtb-t2-toolbar
+    /// While disabled, the button keeps a hover tooltip `tip` (why it cannot run) and describes
+    /// itself with it to assistive technology; it is still no Tab stop.
+    pub fn disabled_tip(mut self, tip: SharedString) -> Self {
+        self.disabled_tip = Some(tip);
         self
     }
 }
@@ -426,6 +437,7 @@ impl Button {
             glyph_only,
             tab_stop,
             a11y_name,
+            disabled_tip,
         } = self;
         // m4b-demofix-10 fix round 1 (M3)
         let name = a11y_name.unwrap_or_else(|| label.clone());
@@ -526,6 +538,16 @@ impl Button {
         }
 
         if disabled || inert {
+            // ## xtb-t2-toolbar: a disabled button with a reason keeps a hover tooltip that
+            // says why (the explorer toolbar), and describes itself with it.
+            if let Some(tip) = disabled_tip.filter(|_| disabled) {
+                let shown = tip.clone();
+                let body = body.tooltip(move |_, cx| Tip::view(shown.clone(), cx));
+                return A11yNode::new(node_id, Role::Button, name, false, body)
+                    .disabled(true)
+                    .description(tip)
+                    .into_any_element();
+            }
             return A11yNode::new(node_id, Role::Button, name, false, body)
                 .disabled(true)
                 .into_any_element();

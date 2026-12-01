@@ -135,6 +135,9 @@ const ICONS: &[(&str, &[u8])] = lucide![
     // folder and Markdown note rows (`design/m4b-scripts/NOTES.md`, "New primitives").
     "folder",
     "file-text",
+    // ## xtb-t2-toolbar: the explorer toolbar's Locate and Collapse all.
+    "locate-fixed",
+    "chevrons-down-up",
 ];
 const HV_MARK: &[u8] = include_bytes!("../assets/icons/hacivat/hv-mark.svg");
 

@@ -148,6 +148,9 @@ icon_names! {
     FileText => "icons/lucide/file-text.svg",
     Download => "icons/lucide/download.svg",
     FileDiff => "icons/lucide/file-diff.svg",
+    // ## xtb-t2-toolbar: the explorer toolbar's Locate and Collapse all (new SVGs).
+    LocateFixed => "icons/lucide/locate-fixed.svg",
+    ChevronsDownUp => "icons/lucide/chevrons-down-up.svg",
     /// The Hacivat mark (`icons/hacivat/hv-mark.svg`).
     HvMark => "icons/hacivat/hv-mark.svg",
 }
@@ -384,6 +387,7 @@ mod tests {
         // ## m3c-t38 (named exception): the view switch's two and the record toggle's.
         // ## m4-t01b-seams (named exception): the fifteen M4 icons.
         // ## m4b-t01b-seams (named exception): the four M4b icons.
-        assert_eq!(IconName::ALL.len(), 92);
+        // ## xtb-t2-toolbar (named exception): the explorer toolbar's two.
+        assert_eq!(IconName::ALL.len(), 94);
     }
 }

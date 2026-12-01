@@ -32,6 +32,37 @@ pub fn assert_one_filled_badge(window: &Window, cp_fill: Hsla, expect_production
     );
 }
 
+// ## xtb-t2-toolbar
+/// The solid quads of the last frame filled with `color` that lie inside `within` (logical px),
+/// in logical px. The explorer header's check: no `panel` slab behind the filter in light.
+#[cfg(feature = "scene-check")]
+pub fn solid_quads_within(
+    window: &Window,
+    color: Hsla,
+    within: Bounds<Pixels>,
+) -> Vec<Bounds<Pixels>> {
+    let want = Rgba::from(color);
+    let scale = window.scale_factor();
+    window
+        .rendered_scene()
+        .quads
+        .iter()
+        .filter(|quad| {
+            quad.background
+                .as_solid()
+                .is_some_and(|fill| same_rgba(Rgba::from(fill), want))
+        })
+        .map(|quad| {
+            let b = quad.bounds;
+            Bounds::new(
+                gpui::point(px(b.origin.x.0 / scale), px(b.origin.y.0 / scale)),
+                gpui::size(px(b.size.width.0 / scale), px(b.size.height.0 / scale)),
+            )
+        })
+        .filter(|b| contains(within, *b))
+        .collect()
+}
+
 // ## m2a-t21-shots
 /// A quad wider and taller than this (logical px) is badge-sized; the 7 px environment marks
 /// (NOTES "NEW primitives") are not badges.

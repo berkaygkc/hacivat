@@ -901,3 +901,89 @@ fn an_on_off_item_keeps_its_check_in_the_overflow_menu(cx: &mut TestAppContext) 
         "the highlight starts on the first row, not on the checked toggle"
     );
 }
+
+// ## xtb-t2-toolbar: a ⋯ row whose command is disabled is greyed and says why; the probe
+// records every bar by its ID.
+
+#[gpui::test]
+fn overflow_row_of_a_disabled_command_is_greyed_with_its_reason(cx: &mut TestAppContext) {
+    let ran_on = Rc::new(Cell::new(0));
+    let ran_off = Rc::new(Cell::new(0));
+    let vcx = host(cx, |_, _| {
+        let long = |s: &'static str| label_item(format!("{s} wants a lot of room in a bar"), 1);
+        Toolbar::new("cmds")
+            .item(button_item("Run"))
+            .item(
+                long("off")
+                    .priority(1)
+                    .action(RunCommand {
+                        id: "toolbar.off".into(),
+                    })
+                    .reason(Some(Rc::new(|_| "Not now".into()))),
+            )
+            .item(long("on").priority(2).action(RunCommand {
+                id: "toolbar.on".into(),
+            }))
+            .into_any_element()
+    });
+    {
+        let (on, off) = (ran_on.clone(), ran_off.clone());
+        vcx.update(|_, cx| {
+            let mut reg = ActionRegistry::default();
+            reg.register(ActionDef {
+                id: "toolbar.on",
+                title_id: "hv-cmd-test",
+                context: "Workspace",
+                run: Rc::new(move |_, _| on.set(on.get() + 1)),
+                enabled: |_| true,
+            })
+            .unwrap();
+            reg.register(ActionDef {
+                id: "toolbar.off",
+                title_id: "hv-cmd-test",
+                context: "Workspace",
+                run: Rc::new(move |_, _| off.set(off.get() + 1)),
+                enabled: |_| false,
+            })
+            .unwrap();
+            cx.set_global(reg);
+            cx.set_global(TextRegistry {
+                enabled: true,
+                frame: Vec::new(),
+            });
+        });
+    }
+    vcx.simulate_resize(gpui::size(px(160.0), px(600.0)));
+    vcx.run_until_parked();
+    tab_to_more(vcx);
+    press(vcx, "enter");
+    assert!(vcx.debug_bounds("popup-menu").is_some(), "the menu is open");
+    redraw(vcx);
+    let frame = vcx.read(|cx| cx.global::<TextRegistry>().frame.clone());
+    assert!(
+        frame.iter().any(|r| r.text.as_ref() == "Not now"),
+        "the disabled row's reason is its hint"
+    );
+    // The highlight skips the disabled row: Enter runs the enabled one.
+    press(vcx, "enter");
+    assert_eq!((ran_on.get(), ran_off.get()), (1, 0));
+}
+
+#[gpui::test]
+fn probe_records_each_bar_by_id(cx: &mut TestAppContext) {
+    let vcx = host(cx, |_, _| {
+        gpui::div()
+            .flex()
+            .flex_col()
+            .child(Toolbar::new("first").item(label_item("one".into(), 1)))
+            .child(Toolbar::new("second").item(label_item("two".into(), 1)))
+            .into_any_element()
+    });
+    vcx.update(|_, cx| cx.set_global(ToolbarProbe::default()));
+    vcx.simulate_resize(gpui::size(px(600.0), px(600.0)));
+    vcx.run_until_parked();
+    let probe = probe(vcx);
+    let mut bars: Vec<&String> = probe.by_bar.keys().collect();
+    bars.sort();
+    assert_eq!(bars, ["first", "second"]);
+}

@@ -684,3 +684,230 @@ fn query_console_chord_is_bound_on_macos_only_and_collides_with_nothing(cx: &mut
         Resolution::Command("connection.open".into())
     );
 }
+
+// ## xtb-t2-toolbar ------------------------------------------------------------------------------
+
+fn install_probe(vcx: &VisualTestContext) {
+    vcx.cx
+        .update(|cx| cx.set_global(hacivat_ui::toolbar::ToolbarProbe::default()));
+    redraw_full(vcx);
+}
+
+fn staged(vcx: &VisualTestContext) -> hacivat_ui::toolbar::Staged {
+    redraw_full(vcx);
+    vcx.cx.read(|cx| {
+        cx.global::<hacivat_ui::toolbar::ToolbarProbe>()
+            .by_bar
+            .get(explorer::TOOLBAR_ID)
+            .cloned()
+            .expect("the explorer toolbar was drawn")
+    })
+}
+
+fn set_explorer_width(vcx: &VisualTestContext, width: f32) {
+    with_ws(vcx, |ws, _, cx| ws.set_explorer_width(width, cx));
+    redraw_full(vcx);
+}
+
+/// What every button declared to assistive technology, by its command's title.
+fn button_decls(vcx: &VisualTestContext) -> Vec<hacivat_ui::popover::A11yDecl> {
+    hacivat_ui::popover::a11y_record();
+    redraw_full(vcx);
+    hacivat_ui::popover::a11y_take()
+}
+
+fn title(vcx: &VisualTestContext, id: &str) -> String {
+    strip(&vcx.cx.read(|cx| reasons::command_title(id, cx)))
+}
+
+/// The toolbar's index of button `i` of `TOOL_BUTTONS` (a separator sits after Refresh).
+fn bar_index(i: usize) -> usize {
+    if i > 4 { i + 1 } else { i }
+}
+
+#[gpui::test]
+fn toolbar_buttons_run_their_commands_and_share_enabled_state(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a"]);
+    focus_list(vcx);
+    select(vcx, "a");
+    let decls = button_decls(vcx);
+    for b in explorer::TOOL_BUTTONS {
+        let name = title(vcx, b.command);
+        let decl = decls
+            .iter()
+            .find(|d| strip(&d.name) == name)
+            .unwrap_or_else(|| panic!("{} declared ({name})", b.id));
+        assert_eq!(decl.disabled, !enabled(vcx, b.command), "{}", b.id);
+        let selector: &'static str = Box::leak(format!("button-{}", b.id).into_boxed_str());
+        assert!(vcx.debug_bounds(selector).is_some(), "{} drawn", b.id);
+    }
+    // A disabled button does nothing; an enabled one runs its command.
+    click(vcx, "button-explorer-tb-disconnect");
+    assert_eq!(live(vcx, "a"), LiveState::Disconnected);
+    click(vcx, "button-explorer-tb-connect");
+    assert_ne!(live(vcx, "a"), LiveState::Disconnected, "Connect ran");
+}
+
+#[gpui::test]
+fn disabled_button_tooltip_says_why(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a"]);
+    focus_list(vcx);
+    select(vcx, "a");
+    let tip = strip(
+        &vcx.cx
+            .read(|cx| reasons::command_tip("connection.disconnect", cx)),
+    );
+    assert_eq!(tip, "Disconnect: Not connected");
+    let decls = button_decls(vcx);
+    let decl = decls
+        .iter()
+        .find(|d| strip(&d.name) == "Disconnect")
+        .expect("the Disconnect button");
+    assert!(decl.disabled);
+    assert_eq!(decl.description.as_deref().map(strip), Some(tip));
+}
+
+#[gpui::test]
+fn enabled_button_tooltip_names_command_and_chord(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a"]);
+    focus_list(vcx);
+    select(vcx, "a");
+    let tip = strip(
+        &vcx.cx
+            .read(|cx| reasons::command_tip("console.new_for_selection", cx)),
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(tip, "New query console (⇧⌘L)");
+    } else {
+        assert_eq!(tip, "New query console", "palette only off macOS (R-EX-8)");
+    }
+}
+
+#[gpui::test]
+fn new_button_opens_the_new_menu_under_it(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a"]);
+    redraw_full(vcx);
+    let new = vcx
+        .debug_bounds("button-explorer-tb-new")
+        .expect("New is drawn");
+    click(vcx, "button-explorer-tb-new");
+    assert_eq!(layer_ids(vcx), ["menu"]);
+    let items = vcx.cx.read(explorer::new_menu_items);
+    let labels: Vec<String> = items
+        .iter()
+        .map(|i| strip(&vcx.cx.read(|cx| (i.label)(cx))))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Connection…",
+            "Connection from URL…",
+            "Import pg_service.conf…"
+        ]
+    );
+    redraw_full(vcx);
+    let menu = vcx.debug_bounds("popup-menu").expect("the menu is drawn");
+    assert!(menu.top() >= new.bottom(), "{menu:?} under {new:?}");
+}
+
+/// Review Focus 5: a narrow explorer moves the rightmost buttons into ⋯, lowest priority
+/// first; at the tile floor New ▾ stays and ⋯ greys a disabled row with its reason.
+#[gpui::test]
+fn narrow_explorer_moves_rightmost_buttons_into_overflow_in_priority_order(
+    cx: &mut TestAppContext,
+) {
+    let vcx = with_profiles(cx, &["a"]);
+    focus_list(vcx);
+    select(vcx, "a");
+    install_probe(vcx);
+    let full = staged(vcx);
+    assert!(
+        full.fit.overflow.is_empty(),
+        "the default width shows all: {full:?}"
+    );
+    set_explorer_width(vcx, 180.0);
+    let s = staged(vcx);
+    assert!(!s.fit.overflow.is_empty(), "{s:?}");
+    // The rightmost left first: every shown button is left of every moved one.
+    let shown_max = s.fit.shown.iter().max().copied().unwrap_or(0);
+    let moved_min = s.fit.overflow.iter().min().copied().unwrap_or(usize::MAX);
+    assert!(shown_max < moved_min, "{s:?}");
+    // The menu lists the moved buttons lowest priority first: Collapse all leads.
+    assert_eq!(s.menu.first(), Some(&bar_index(7)), "{s:?}");
+    set_explorer_width(vcx, hacivat_app::shell::tiles::MIN_TILE_PX);
+    let s = staged(vcx);
+    assert!(s.fit.shown.contains(&0), "New ▾ stays: {s:?}");
+    assert!(s.menu.contains(&bar_index(2)), "Disconnect moved: {s:?}");
+    click(vcx, "toolbar-overflow");
+    redraw_full(vcx);
+    let frame: Vec<String> = full_frame(vcx)
+        .into_iter()
+        .map(|r| r.text.to_string())
+        .collect();
+    assert!(
+        frame.iter().any(|t| strip(t) == "Not connected"),
+        "Disconnect's reason is its hint: {frame:?}"
+    );
+}
+
+/// Review Focus 5: the ⋯ menu stays inside the window in Turkish and the pseudo-locales.
+#[gpui::test]
+fn overflow_menu_fits_the_window_in_tr_and_pseudo(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a"]);
+    for lang in ["tr", "en-XA", "tr-XT"] {
+        switch_to(vcx, lang);
+        focus_list(vcx);
+        select(vcx, "a");
+        set_explorer_width(vcx, hacivat_app::shell::tiles::MIN_TILE_PX);
+        click(vcx, "toolbar-overflow");
+        redraw_full(vcx);
+        let menu = vcx.debug_bounds("popup-menu").expect("the ⋯ menu");
+        let size = in_window(vcx, |window, _| window.viewport_size());
+        assert!(
+            menu.left() >= gpui::px(0.0)
+                && menu.right() <= size.width
+                && menu.bottom() <= size.height,
+            "{lang}: {menu:?} in {size:?}"
+        );
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+    }
+}
+
+/// Still Focus Rule: a selection change never refits the row.
+#[gpui::test]
+fn selection_change_never_refits_the_toolbar(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a", "b"]);
+    connect(vcx, "b");
+    wait_until(vcx, "b connected", |vcx| connected(vcx, "b"));
+    focus_list(vcx);
+    select(vcx, "a");
+    install_probe(vcx);
+    set_explorer_width(vcx, 200.0);
+    let before = staged(vcx);
+    select(vcx, "b");
+    assert_eq!(staged(vcx), before);
+}
+
+#[gpui::test]
+fn light_theme_header_and_filter_sit_on_the_side_token(cx: &mut TestAppContext) {
+    use hacivat_settings::ThemePref;
+    use hacivat_ui_core::theme::LIGHT;
+    let vcx = with_profiles(cx, &["a"]);
+    apply(vcx, ThemePref::Light);
+    redraw_full(vcx);
+    let within = vcx.debug_bounds("explorer-header").expect("the header");
+    let slabs = in_window(vcx, |window, _| {
+        hacivat_ui_core::named_rules::solid_quads_within(
+            window,
+            LIGHT.colors.panel.to_hsla(),
+            within,
+        )
+    });
+    // The filter field's own fill may be `panel`; no slab as wide as the header is.
+    let wide: Vec<_> = slabs
+        .into_iter()
+        .filter(|b| b.size.width >= within.size.width - gpui::px(20.0))
+        .collect();
+    assert!(wide.is_empty(), "{wide:?}");
+}

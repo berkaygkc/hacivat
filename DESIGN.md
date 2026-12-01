@@ -627,6 +627,8 @@ A single 26px segmented capsule anchored left after the brand: cp-fill productio
 - **Filter field:** 28px, 4px radius, search icon, kbd hint.
 - **Group header:** small-caps label at text-3 followed by a seam-soft rule and a mono count.
 - **Rows:** 23px, chevron + type-specific icon + label, environment swatch and lock/path flags after the label, mono count or engine meta right-aligned. Hover fills hover; selection fills blue-tint with a 1px blue left edge and a blue icon.
+- **Explorer toolbar (xtb):** one 30px row under the panel title, above the filter: icon-only buttons (New ▾, Connect, Disconnect, Query console, Refresh, a seam separator, Locate, Expand all, Collapse all), each a registered command, so the button, the menus and the palette share its enabled state, its reason and its chord. The tooltip gives the name and the chord; a disabled button's tooltip gives the name and why. No fill of its own (it sits on `side`). The rightmost buttons move into an Overflow Rule ⋯ menu when the explorer is narrow, lowest priority first; a disabled row there is greyed with its reason as the hint. The buttons are no Tab stops (their keyboard path is the command); ⋯ is.
+- **Filter row:** on `side` in both themes; the field keeps its seam-strong outline.
 
 ### Connection Panel
 Mono connection name in the header, then 22px key/value rows on a 92px key column: environment, access with role, path with latency, agent, engine, grantor, audit.
