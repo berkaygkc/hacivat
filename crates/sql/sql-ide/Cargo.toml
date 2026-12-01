@@ -1,0 +1,33 @@
+[package]
+name = "sql-ide"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "IDE features over sql-sema: completion, hover, diagnostics aggregation, syntax roles and folds, with byte offsets in and out (SQL-COMPL-01..05)"
+
+# Core layer, `crates/sql`; the salsa reader (ADR 0005 `m5-t01a`, by name). Machine text only:
+# `(code, args)` rendered by Fluent in the app (spec §3.4).
+[dependencies]
+salsa.workspace = true
+sql-sema.workspace = true
+sql-resolve.workspace = true
+sql-parser.workspace = true
+sql-syntax.workspace = true
+sql-catalog.workspace = true
+sql-ident.workspace = true
+sql-lint.workspace = true
+sql-split.workspace = true
+sql-lexer.workspace = true
+sql-dialect.workspace = true
+sql-text.workspace = true
+rowan.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sql-testkit.workspace = true
+
+[lints]
+workspace = true

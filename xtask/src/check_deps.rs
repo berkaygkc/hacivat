@@ -249,6 +249,23 @@ const SQL_FORBIDDEN: [&str; 8] = [
 ];
 /// The dev-only SQL corpus crate: `SqlNotRuntimeFree` does not apply to it.
 const SQL_TESTKIT: &str = "sql-testkit";
+// ## m5-t01a-seams
+/// ADR 0005 `m5-t01a` (P22's named M5 exemptions): the salsa query graph and its reader may
+/// reach `salsa` (and the reader `sql-sema`); every other `crates/sql` crate stays salsa-free.
+/// By name: a crate is exempt only for the names it is listed with.
+const SALSA_EXEMPT: [(&str, &[&str]); 2] = [
+    ("sql-sema", &["salsa"]),
+    ("sql-ide", &["salsa", "sql-sema"]),
+];
+
+/// Whether `dep` is forbidden in the normal closure of the `crates/sql` crate `root`
+/// (`SqlNotRuntimeFree`), after the by-name exemptions of [`SALSA_EXEMPT`].
+fn sql_forbidden(root: &str, dep: &str) -> bool {
+    SQL_FORBIDDEN.contains(&dep)
+        && !SALSA_EXEMPT
+            .iter()
+            .any(|(krate, names)| *krate == root && names.contains(&dep))
+}
 /// Each parser backend and the one crate that may depend on it directly: `pg_query` only in
 /// `sql-oracle-pg` (R-M3-1); ## m3b-t01a-seams: `sqlparser` only in `sql-safety` (R-M3-54).
 /// ## m4b-t01a-seams (R-M4b-41, ADR 0009 D1): the script workspace's backends; a pattern
@@ -812,8 +829,9 @@ pub fn violations(md: &Metadata, manifest: &dyn Fn(&Path) -> String) -> Vec<Viol
         let in_sql = rel_dir(md, root).starts_with("crates/sql/");
         if in_sql
             && name != SQL_TESTKIT
+            // ## m5-t01a-seams: the salsa exemptions by name (ADR 0005 `m5-t01a`).
             && let Some(via) = normal_path_to(&root.id, &edges, &pkgs, |p| {
-                SQL_FORBIDDEN.contains(&p.name.as_str())
+                sql_forbidden(name, p.name.as_str())
             })
         {
             add(name, Rule::SqlNotRuntimeFree, via);

@@ -12,6 +12,9 @@ sql-dialect.workspace = true
 sql-text.workspace = true
 twox-hash.workspace = true
 smallvec.workspace = true
+# ## m5-t01a-manifests: the own syntax tree the subquery candidate reads (Task 28). No
+# `sql-parser`/`sql-resolve` edge: `sql-parser -> sql-split` (Task 46's oracle) would be a cycle.
+sql-syntax.workspace = true
 
 # ## m4b-t08-splitter: `StreamSplitter::with_caps` (small eager caps) for the test suite only.
 [features]

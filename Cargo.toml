@@ -83,6 +83,16 @@ sql-catalog = { path = "crates/sql/sql-catalog" }
 # and read-only git status, both Core (R-M4b-1). Membership comes from the `crates/core/*` glob.
 hacivat-scripts = { path = "crates/core/hacivat-scripts" }
 hacivat-git = { path = "crates/core/hacivat-git" }
+# ## m5-t01a-manifests: the language-intelligence crates (`crates/sql`, Core layer; membership
+# from the `crates/sql/*` glob). `sql-sema` and `sql-ide` are the only crates that may hold
+# `salsa` (ADR 0005 `m5-t01a`); no core crate depends on `sql-sema` (`SemaOutsideApp`).
+sql-syntax = { path = "crates/sql/sql-syntax" }
+sql-parser = { path = "crates/sql/sql-parser" }
+sql-resolve = { path = "crates/sql/sql-resolve" }
+sql-sema = { path = "crates/sql/sql-sema" }
+sql-ide = { path = "crates/sql/sql-ide" }
+sql-lint = { path = "crates/sql/sql-lint" }
+sql-fmt = { path = "crates/sql/sql-fmt" }
 
 # Localization (Fluent + ICU4X 2.4).
 fluent-bundle = "0.16.0"
@@ -213,6 +223,19 @@ notify-debouncer-full = "=0.7.0"
 encoding_rs = "=0.8.44"
 # "Move to Trash" (Q11), `hacivat-scripts` only. 5.3.0, not the four-day-old 5.4.0 (alg/28 C8).
 trash = "=5.3.0"
+# ## m5-t01a-manifests (the M5 manifest table, exhaustive; plan "Tech Stack"). No later M5
+# task edits a manifest (named exceptions: Task 11's GPUI rev, Task 26's one fuzz bin).
+# Lossless green/red trees, `crates/sql` only (`RowanOutsideSql`). The crates.io release, not the
+# git alpha (alg/10 §0.4: "pin one"); wrapped behind `sql-syntax`'s own aliases.
+rowan = "=0.17.0"
+# Incremental queries, `sql-sema` and `sql-ide` only (salsa exemption by name, ADR 0005
+# `m5-t01a`). 0.28.5 is the research-confirmed release (ver/02 S33); 0.x, so pinned exactly and
+# wrapped behind `sql-sema`'s API. Default features (Task 1d (i) may narrow them).
+salsa = "=0.28.5"
+# Persistent maps for the catalog overlays (alg/12 RES-03; Task 5). MIT from 1.1.2 on.
+rpds = "1.2.1"
+# rust-analyzer's grammar DSL, read by `xtask gen-syntax` only (Task 3).
+ungrammar = "=1.16.1"
 
 # M2b secure network and sessions (Task 1). SSH uses ring, never aws-lc (Q28): no default
 # features, so russh's `aws-lc-rs` default is off.

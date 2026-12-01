@@ -27,6 +27,29 @@ sql-text.workspace = true
 smallvec.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 futures.workspace = true
+# ## m5-t01a-manifests: the analysis host and the parse pool's owner (Task 36), completion,
+# diagnostics, format and lint wiring (Tasks 38-40), the catalog bridge over M4's `Catalog`
+# (`catalog` feature only: never `embedded-system`), the document origin (`hacivat-scripts`
+# ids, R-M5-35), settings, usage recording (`hacivat-exec` history, R-M5-15) and PG first-error
+# diagnostics (`sql-oracle-pg`, `OraclePriority::Diagnostics`).
+sql-syntax.workspace = true
+sql-parser.workspace = true
+sql-resolve.workspace = true
+sql-sema.workspace = true
+sql-ide.workspace = true
+sql-lint.workspace = true
+sql-fmt.workspace = true
+sql-catalog.workspace = true
+sql-ident.workspace = true
+sql-safety.workspace = true
+sql-oracle-pg.workspace = true
+hacivat-meta = { workspace = true, features = ["catalog"] }
+hacivat-scripts.workspace = true
+hacivat-settings.workspace = true
+hacivat-exec.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 # F1: `#[gpui::test]` expands to `gpui::` paths; production code uses `gpui_surface` only.

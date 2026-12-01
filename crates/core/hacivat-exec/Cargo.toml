@@ -52,6 +52,13 @@ proptest.workspace = true
 hacivat-guard.workspace = true
 toml.workspace = true
 serde.workspace = true
+# ## m5-t01a-manifests: the Docker tests of M5's SQL behaviour live here (P-M3b-13): the parse
+# differential vs the servers (Task 20) and the conformance rows (Task 37). Never `sql-sema`
+# (`SemaOutsideApp`).
+sql-parser.workspace = true
+sql-syntax.workspace = true
+sql-resolve.workspace = true
+sql-catalog.workspace = true
 
 [lints]
 workspace = true
