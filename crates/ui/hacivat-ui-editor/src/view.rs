@@ -171,6 +171,15 @@ pub enum EditorEvent {
     /// The completion popup's key contexts changed ([`EditorView::key_contexts`]): the host
     /// pushes them on the editor's focus (`CompletionOpen`, `CompletionSelected`).
     KeyContextsChanged,
+    // ## m5-t12a (named exception)
+    /// `editor.replace` (`all: false`): the host opens its find bar with the replace row,
+    /// seeded as `FindRequested` is. `editor.replace_all` (`all: true`, `seed: None`): the host
+    /// replaces every match with its replace text (`EditorView::replace_all_matches`), or
+    /// opens the row when it is not shown.
+    ReplaceRequested {
+        seed: Option<String>,
+        all: bool,
+    },
 }
 
 /// The focused editor, for the app's commands (`enabled` = an editor is focused).
@@ -216,6 +225,8 @@ pub struct EditorView {
     // ## m3b-t01b-seams: module-owned state of find (Task 33) and folding (Task 32).
     pub(crate) find: FindState,
     pub(crate) fold: FoldState,
+    // ## m5-t12a (named item): replace's state (`replace.rs`).
+    pub(crate) replace: crate::replace::ReplaceState,
     // ## m3c-t33-find (named exception): the horizontal thumb's drag (`scrollbar.rs`).
     pub(crate) hthumb: crate::scrollbar::ThumbDrag,
     _subscriptions: Vec<Subscription>,
@@ -403,6 +414,8 @@ impl EditorView {
             commands: CommandState::default(),
             find: FindState::default(),
             fold: FoldState::default(),
+            // ## m5-t12a
+            replace: crate::replace::ReplaceState::default(),
             // ## m3c-t33-find (named exception)
             hthumb: crate::scrollbar::ThumbDrag::default(),
             _subscriptions: subscriptions,
@@ -607,6 +620,8 @@ impl EditorView {
     /// Sets (or clears, `None`) the find query the next steps use.
     // ## m3c-t33-find (named exception): an `Arc`, so the count runs off the UI thread.
     pub fn set_find(&mut self, m: Option<Arc<dyn FindMatcher>>, cx: &mut Context<Self>) {
+        // ## m5-t12a fix round 1 (named line): a new query drops a running replace job.
+        crate::replace::on_query_changed(self);
         find::set_find(self, m, cx);
     }
 
@@ -639,6 +654,35 @@ impl EditorView {
     /// The selection find made last (a step, find as you type), while the text is the same.
     pub fn find_made(&self) -> Option<Range<usize>> {
         find::made(self)
+    }
+
+    // ## m5-t12a (named items): replace, each one line into `replace.rs`.
+
+    /// Replaces every match of the find query with `r`'s text, as one undo group, off the UI
+    /// thread; refused in a read-only editor or without a query. (`replace_all` is the whole
+    /// text's replacement, `set_text`'s body.)
+    pub fn replace_all_matches(
+        &mut self,
+        r: Arc<dyn crate::replace::Replacer>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::replace::ReplaceRefused> {
+        crate::replace::replace_all(self, r, cx)
+    }
+
+    /// Replaces the main selection when it is a match (its own undo group), then selects the
+    /// next match; else only selects the next match. Off the UI thread; refused in a read-only
+    /// editor or without a query.
+    pub fn replace_next(
+        &mut self,
+        r: Arc<dyn crate::replace::Replacer>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::replace::ReplaceRefused> {
+        crate::replace::replace_next(self, r, cx)
+    }
+
+    /// What the host's replace row shows ("Replaced 5", a replace running).
+    pub fn replace_status(&self) -> crate::replace::ReplaceStatus {
+        crate::replace::status(self)
     }
 
     /// The folded ranges.

@@ -1685,7 +1685,9 @@ fn editor_commands_are_disabled_without_a_focused_editor(cx: &mut TestAppContext
     // task fills it; every other row is enabled while an editor has the focus.
     // ## m5-t07-completion (named exception): the completion popup's own commands are on only
     // while it is open (none is now); `editor.complete` is on in this editable editor.
-    let popup_only = |id: &str| id.starts_with("editor.complete_");
+    // ## m5-t12a fix round 1 (named exception): Replace all is on only while a find bar can
+    // replace (none is open).
+    let popup_only = |id: &str| id.starts_with("editor.complete_") || id == "editor.replace_all";
     assert!(
         registered(vcx)
             .iter()

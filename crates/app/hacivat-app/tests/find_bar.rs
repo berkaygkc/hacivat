@@ -921,3 +921,565 @@ fn use_selection_for_find_seeds_the_closed_bar(cx: &mut TestAppContext) {
     assert!(vcx.cx.read(|cx| find_bar::error(id, cx)).is_none());
     assert_eq!(written.borrow().last().map(String::as_str), Some("f(a)"));
 }
+
+// ## m5-t12a
+// Replace (UI-EDIT-22 replace half; design/m5-language surface 6): the replace row, the
+// replacement template (groups in regex mode only), Preserve case, the Turkish-tolerant rule
+// (D-074, the find's own), one undo group, the read-only refusal and the Still Focus Rule.
+
+mod replace_t12a {
+    use super::*;
+    use hacivat_app::console::find_bar::{TemplateReplacer, build_replacer, preserve_case};
+
+    fn regex() -> FindOpts {
+        FindOpts {
+            regex: true,
+            ..FindOpts::default()
+        }
+    }
+
+    /// The replacement of the first match of `query` in `hay`.
+    fn replaced(query: &str, o: FindOpts, template: &str, hay: &str) -> Option<String> {
+        let m = matcher(query, o);
+        let r: TemplateReplacer = build_replacer(&m, template, o, false);
+        let at = m.find(hay, 0)?;
+        r.text_for(hay, at)
+    }
+
+    /// The active keymap's chord of `command` in `context`, as `simulate_keystrokes` takes it
+    /// (the M5 keymap rule: never a literal `cmd-` or `ctrl-`).
+    fn chord_in(vcx: &VisualTestContext, command: &str, context: &str) -> String {
+        let km = active_keymap(vcx);
+        km.keymap
+            .bindings_for(command, &km.layout)
+            .into_iter()
+            .find(|b| b.context == context)
+            .map(|b| hacivat_ui_core::keymap::chord_string(&b.chord))
+            .unwrap_or_else(|| panic!("{command} has a {context} chord"))
+    }
+
+    fn press(vcx: &mut VisualTestContext, command: &str, context: &str) {
+        let chord = chord_in(vcx, command, context);
+        vcx.simulate_keystrokes(&chord);
+        vcx.run_until_parked();
+    }
+
+    fn text(vcx: &VisualTestContext, editor: &Entity<EditorView>) -> String {
+        vcx.cx.read(|cx| {
+            let b = editor.read(cx).snapshot().buffer;
+            b.slice(0..b.len_bytes()).into_owned()
+        })
+    }
+
+    fn undo(vcx: &mut VisualTestContext, editor: &Entity<EditorView>) {
+        in_window(vcx, |window, cx| {
+            editor.update(cx, |v, cx| v.run_command("editor.undo", window, cx));
+        });
+        vcx.run_until_parked();
+    }
+
+    /// ⌥⌘F / Ctrl+H from the editor, then the query and the replacement typed.
+    fn open_replace(vcx: &mut VisualTestContext, id: ConsoleId, query: &str, with: &str) {
+        press(vcx, "editor.replace", "Editor");
+        assert!(is_open(vcx, id) && vcx.cx.read(|cx| find_bar::replace_shown(id, cx)));
+        in_window(vcx, |window, cx| find_bar::set_query(id, query, window, cx));
+        vcx.cx.update(|cx| find_bar::set_replacement(id, with, cx));
+        vcx.run_until_parked();
+    }
+
+    fn note(vcx: &VisualTestContext) -> Option<String> {
+        let _ = full_frame(vcx);
+        text_of(vcx, "replace-note-text").map(|s| s.replace(['\u{2068}', '\u{2069}'], ""))
+    }
+
+    /// ALG UI-EDIT-22 test 2 and its edge cases: `$1` is a group in regex mode only (literal
+    /// text outside it); `$$` is a dollar; `$&` and `$0` the match; `${n}` and `${name}` a
+    /// group; a two-digit reference takes two digits only while that group exists; a reference
+    /// to a group the pattern lacks stays as written.
+    #[test]
+    fn replacement_templates_expand_groups_in_regex_mode_only() {
+        let hay = "customer_id, order_id";
+        assert_eq!(
+            replaced(r"(\w+)_id", regex(), "$1Id", hay).as_deref(),
+            Some("customerId")
+        );
+        assert_eq!(
+            replaced("_id", FindOpts::default(), "$1Id", hay).as_deref(),
+            Some("$1Id"),
+            "outside regex mode `$1` is text"
+        );
+        assert_eq!(
+            replaced(r"(\w+)_id", regex(), "$$1 $& $0", hay).as_deref(),
+            Some("$1 customer_id customer_id")
+        );
+        assert_eq!(
+            replaced(r"(?P<t>\w+)_id", regex(), "${t}.${1}x", hay).as_deref(),
+            Some("customer.customerx")
+        );
+        assert_eq!(
+            replaced(r"(\w+)_id", regex(), "$10 $9 ${nope} $", hay).as_deref(),
+            Some("customer0 $9 ${nope} $")
+        );
+        let twelve = r"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)";
+        assert_eq!(
+            replaced(twelve, regex(), "$12$1", "abcdefghijkl").as_deref(),
+            Some("la")
+        );
+        // A group that took no part is empty.
+        assert_eq!(
+            replaced("(x)?(y)", regex(), "[$1$2]", "y").as_deref(),
+            Some("[y]")
+        );
+        // A range that is not a match of the query is never replaced.
+        let m = matcher(r"(\w+)_id", regex());
+        let r = build_replacer(&m, "$1", regex(), false);
+        assert_eq!(r.text_for(hay, 0..5), None);
+        assert_eq!(r.text_for(hay, 0..11).as_deref(), Some("customer"));
+    }
+
+    /// Preserve case (off by default): the match's capitals, ASCII casing only (the editor's
+    /// case rule: no locale's `i` mapping). R-M5-63: a replacement with a non-ASCII cased
+    /// letter is inserted exactly as typed, never half re-cased.
+    #[test]
+    fn preserve_case_follows_the_match() {
+        assert_eq!(preserve_case("NAME", "full_name"), "FULL_NAME");
+        assert_eq!(preserve_case("name", "Full_Name"), "full_name");
+        assert_eq!(preserve_case("Name", "full_name"), "Full_name");
+        assert_eq!(preserve_case("nAME", "Full"), "full");
+        assert_eq!(preserve_case("_1", "Abc"), "Abc");
+        // A Turkish match, an ASCII replacement: it follows the match.
+        assert_eq!(preserve_case("MÜŞTERİ", "customer_no"), "CUSTOMER_NO");
+        assert_eq!(preserve_case("Müşteri", "customer"), "Customer");
+        // A replacement with a non-ASCII cased letter: as typed, whatever the match.
+        assert_eq!(preserve_case("MÜŞTERİ", "müşteri_no"), "müşteri_no");
+        assert_eq!(preserve_case("NAME", "isim_ş"), "isim_ş");
+        assert_eq!(preserve_case("name", "İsim"), "İsim");
+        assert_eq!(preserve_case("id", "İd"), "İd");
+        // Non-letters beyond ASCII are not cased and do not count.
+        assert_eq!(preserve_case("NAME", "total_€"), "TOTAL_€");
+        let m = matcher("name", FindOpts::default());
+        let r = build_replacer(&m, "full_name", FindOpts::default(), true);
+        assert_eq!(r.text_for("NAME", 0..4).as_deref(), Some("FULL_NAME"));
+    }
+
+    /// `$1` is a group in regex mode only, end to end: Replace all through the bar (⌥⌘↵ /
+    /// Ctrl+Alt+Enter from the replace field) is one undo group, the note says how many and
+    /// which key undoes them, and the placeholder says how to write a group.
+    #[gpui::test]
+    fn regex_groups_only_in_regex_mode(cx: &mut TestAppContext) {
+        let (vcx, id, editor) = console_with(cx, "en", "customer_id, order_id\n", 0);
+        press(vcx, "editor.replace", "Editor");
+        in_window(vcx, |window, cx| find_bar::flip_toggle(id, 2, window, cx));
+        vcx.run_until_parked();
+        assert!(
+            full_frame(vcx)
+                .iter()
+                .any(|t| t.text.as_ref() == "Replace ($1 for a group)"),
+            "the regex placeholder"
+        );
+        in_window(vcx, |window, cx| {
+            find_bar::set_query(id, r"(\w+)_id", window, cx)
+        });
+        vcx.cx
+            .update(|cx| find_bar::set_replacement(id, "$1Id", cx));
+        vcx.run_until_parked();
+        let order = vcx.cx.read(|cx| find_bar::replace_focus_order(id, cx));
+        assert_eq!(focused(vcx), Some(order[1].clone()), "the replace field");
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "customerId, orderId\n");
+        let said = note(vcx).expect("the note");
+        assert!(
+            said.starts_with("Replaced 2 · ") && said.ends_with(" undoes all"),
+            "{said}"
+        );
+        undo(vcx, &editor);
+        assert_eq!(
+            text(vcx, &editor),
+            "customer_id, order_id\n",
+            "one undo group"
+        );
+        assert_eq!(note(vcx), None, "the note went with the text");
+        // Regular expression off: `$1` is text.
+        in_window(vcx, |window, cx| find_bar::flip_toggle(id, 2, window, cx));
+        in_window(vcx, |window, cx| find_bar::set_query(id, "_id", window, cx));
+        vcx.run_until_parked();
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "customer$1Id, order$1Id\n");
+    }
+
+    /// D-074: the replace matches are the find's, so Turkish-tolerant replaces İ, I, ı and i
+    /// alike only while the toggle is on, which it is by default for a Turkish UI only.
+    #[gpui::test]
+    fn tolerant_replace_only_for_tr(cx: &mut TestAppContext) {
+        let doc = "İSTANBUL ıstanbul Istanbul istanbul\n";
+        let (vcx, id, editor) = console_with(cx, "tr", doc, 0);
+        open_replace(vcx, id, "istanbul", "ankara");
+        assert!(
+            vcx.cx
+                .read(|cx| find_bar::options(id, cx))
+                .unwrap()
+                .tolerant
+        );
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "ankara ankara ankara ankara\n");
+        undo(vcx, &editor);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!is_open(vcx, id));
+        // English: the toggle is off when the bar opens, and plain case folding never reaches
+        // the dotted or dotless i.
+        switch_to(vcx, "en");
+        vcx.run_until_parked();
+        in_window(vcx, |window, cx| {
+            let handle = editor.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        open_replace(vcx, id, "istanbul", "ankara");
+        assert!(
+            !vcx.cx
+                .read(|cx| find_bar::options(id, cx))
+                .unwrap()
+                .tolerant
+        );
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "İSTANBUL ıstanbul ankara ankara\n");
+    }
+
+    /// `EditorConfig::read_only` refuses (the row says why, its buttons do nothing, the focus
+    /// stays in the find field); a console on a read-only connection is not a read-only editor
+    /// and replaces.
+    #[gpui::test]
+    fn replace_refused_in_a_read_only_editor(cx: &mut TestAppContext) {
+        let (vcx, id, editor) = console_with(cx, "en", "a x a\n", 0);
+        in_window(vcx, |_, cx| {
+            editor.update(cx, |v, cx| {
+                v.set_config(
+                    hacivat_ui_editor::EditorConfig {
+                        read_only: true,
+                        ..*v.config()
+                    },
+                    cx,
+                );
+            });
+        });
+        press(vcx, "editor.replace", "Editor");
+        assert!(vcx.cx.read(|cx| find_bar::replace_shown(id, cx)));
+        let order = vcx.cx.read(|cx| find_bar::focus_order(id, cx));
+        assert_eq!(
+            focused(vcx),
+            Some(order[0].clone()),
+            "the find field keeps it"
+        );
+        in_window(vcx, |window, cx| find_bar::set_query(id, "a", window, cx));
+        vcx.cx.update(|cx| find_bar::set_replacement(id, "b", cx));
+        vcx.run_until_parked();
+        press(vcx, "editor.replace_all", "FindBar");
+        let _ = full_frame(vcx);
+        click(vcx, "button-replace-all");
+        click(vcx, "button-replace-one");
+        assert_eq!(text(vcx, &editor), "a x a\n");
+        assert_eq!(
+            note(vcx).as_deref(),
+            Some("This editor is read-only, so nothing can be replaced here.")
+        );
+        // The chevron is disabled: a click leaves the row as it is.
+        click(vcx, "find-replace-toggle");
+        assert!(vcx.cx.read(|cx| find_bar::replace_shown(id, cx)));
+        // ## m5-t12a fix round 1 (m7, I1): Preserve case is disabled too, and so is the
+        // command.
+        click(vcx, "replace-preserve-case");
+        assert!(!vcx.cx.read(|cx| find_bar::preserve_case_on(id, cx)));
+        assert!(!run(vcx, "editor.replace_all"), "Replace all is disabled");
+
+        // A read-only connection's console: its editor is writable, so replace works.
+        let p = hacivat_session::profile::Profile {
+            read_only: true,
+            ..test_profile("orders-ro", None, "10.0.0.6")
+        };
+        let profile = add_profile(vcx, p.clone());
+        let (session, _fake) = test_session(vcx, p);
+        let ro_conn = register_test_console(vcx, profile, session);
+        let editor2 = vcx.cx.read(|cx| {
+            Consoles::get(cx, ro_conn)
+                .and_then(|s| s.editor.clone())
+                .expect("an editor")
+        });
+        in_window(vcx, |window, cx| {
+            editor2.update(cx, |v, cx| v.set_text("a x a\n", cx));
+            let handle = editor2.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        vcx.run_until_parked();
+        open_replace(vcx, ro_conn, "a", "b");
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor2), "b x b\n");
+    }
+
+    /// The Still Focus Rule (R-DF-8): showing the replace row grows the bar downwards; the find
+    /// field stays where it was, also when the chevron hides the row again (the chevron keeps
+    /// the focus a click gave it, so the focus never rests on a control that is gone).
+    #[gpui::test]
+    fn the_replace_row_grows_away_from_the_find_field(cx: &mut TestAppContext) {
+        let (vcx, id, editor) = console_with(cx, "en", TEXT, 0);
+        in_window(vcx, |window, cx| {
+            editor.update(cx, |v, cx| v.run_command("editor.find", window, cx));
+        });
+        vcx.run_until_parked();
+        let _ = full_frame(vcx);
+        let field = vcx.debug_bounds("find-field").expect("the find field");
+        let bar = vcx.debug_bounds("find-bar").expect("the bar");
+        assert_eq!(f32::from(bar.size.height), 32.0);
+        assert!(vcx.debug_bounds("replace-row").is_none());
+        // ⌥⌘F / Ctrl+H from the find field shows the row.
+        press(vcx, "editor.replace", "Editor");
+        let _ = full_frame(vcx);
+        assert_eq!(
+            vcx.debug_bounds("find-field"),
+            Some(field),
+            "the find field never moves"
+        );
+        let grown = vcx.debug_bounds("find-bar").expect("the bar");
+        assert_eq!(grown.origin, bar.origin);
+        assert_eq!(f32::from(grown.size.height), 64.0);
+        let row = vcx.debug_bounds("replace-row").expect("the replace row");
+        assert_eq!(
+            row.origin.y,
+            bar.origin.y + bar.size.height,
+            "under the find row"
+        );
+        let replace_field = vcx
+            .debug_bounds("replace-field")
+            .expect("the replace field");
+        assert_eq!(replace_field.origin.x, field.origin.x, "the fields line up");
+        // The chevron hides it.
+        let rep = vcx.cx.read(|cx| find_bar::replace_focus_order(id, cx));
+        assert_eq!(
+            focused(vcx),
+            Some(rep[1].clone()),
+            "the replace field had it"
+        );
+        click(vcx, "find-replace-toggle");
+        let _ = full_frame(vcx);
+        assert!(!vcx.cx.read(|cx| find_bar::replace_shown(id, cx)));
+        assert_eq!(vcx.debug_bounds("find-field"), Some(field));
+        assert_eq!(
+            f32::from(vcx.debug_bounds("find-bar").unwrap().size.height),
+            32.0
+        );
+        assert_eq!(focused(vcx), Some(rep[0].clone()), "on the chevron");
+        // `editor.find` on the open bar keeps the row as it is (no jump).
+        let order = vcx.cx.read(|cx| find_bar::focus_order(id, cx));
+        in_window(vcx, |window, cx| window.focus(&order[0], cx));
+        press(vcx, "editor.replace", "Editor");
+        assert!(vcx.cx.read(|cx| find_bar::replace_shown(id, cx)));
+        in_window(vcx, |window, cx| {
+            editor.update(cx, |v, cx| v.run_command("editor.find", window, cx));
+        });
+        vcx.run_until_parked();
+        assert!(vcx.cx.read(|cx| find_bar::replace_shown(id, cx)));
+    }
+
+    /// The keys: Enter in the replace field replaces the current match and selects the next
+    /// (each its own undo group); ⌥⌘↵ / Ctrl+Alt+Enter replaces every match (one group); in
+    /// the window's Tab order the chevron comes right before the find field, and the find
+    /// row's close is followed by the replace field, Preserve case (off), Replace and Replace
+    /// all.
+    #[gpui::test]
+    fn replace_keys_and_tab_order(cx: &mut TestAppContext) {
+        let (vcx, id, editor) = console_with(cx, "en", "a x a x a\n", 0);
+        open_replace(vcx, id, "a", "bb");
+        assert!(
+            !vcx.cx.read(|cx| find_bar::preserve_case_on(id, cx)),
+            "off by default"
+        );
+        assert_eq!(
+            main_range(vcx, &editor),
+            0..1,
+            "find selected the first match"
+        );
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert_eq!(text(vcx, &editor), "bb x a x a\n");
+        assert_eq!(main_range(vcx, &editor), 5..6);
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert_eq!(text(vcx, &editor), "bb x bb x a\n");
+        undo(vcx, &editor);
+        undo(vcx, &editor);
+        assert_eq!(text(vcx, &editor), "a x a x a\n");
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "bb x bb x bb\n");
+        undo(vcx, &editor);
+        assert_eq!(text(vcx, &editor), "a x a x a\n");
+        // Tab order.
+        let find = vcx.cx.read(|cx| find_bar::focus_order(id, cx));
+        let rep = vcx.cx.read(|cx| find_bar::replace_focus_order(id, cx));
+        let _ = full_frame(vcx);
+        let order = tab_order(vcx);
+        assert_consecutive(&order, &[("chevron", &rep[0]), ("find field", &find[0])]);
+        assert_consecutive(
+            &order,
+            &[
+                ("close", &find[8]),
+                ("replace field", &rep[1]),
+                ("Preserve case", &rep[2]),
+                ("Replace", &rep[3]),
+                ("Replace all", &rep[4]),
+            ],
+        );
+        // Tab walks it from the find row's close.
+        in_window(vcx, |window, cx| window.focus(&find[8], cx));
+        for (i, want) in rep.iter().enumerate().skip(1) {
+            vcx.simulate_keystrokes("tab");
+            vcx.run_until_parked();
+            assert_eq!(focused(vcx), Some(want.clone()), "replace stop {i}");
+        }
+        // Escape from the replace row closes the bar and gives the editor the focus.
+        in_window(vcx, |window, cx| window.focus(&rep[1], cx));
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!is_open(vcx, id));
+        assert!(editor_has_focus(vcx, &editor));
+    }
+
+    /// Shift+Tab in the find and replace fields moves the focus backwards (M3c left it in the
+    /// find field: its handle was a Tab stop twice, through the input and a wrapper, and GPUI's
+    /// step back from the later copy landed on the earlier one). Tab still moves forwards, and
+    /// the editor's own Shift+Tab is still `editor.outdent`.
+    #[gpui::test]
+    fn shift_tab_leaves_the_find_fields_backwards(cx: &mut TestAppContext) {
+        let (vcx, id, editor) = console_with(cx, "en", "a x a\n", 0);
+        open_replace(vcx, id, "a", "b");
+        let find = vcx.cx.read(|cx| find_bar::focus_order(id, cx));
+        let rep = vcx.cx.read(|cx| find_bar::replace_focus_order(id, cx));
+        let step = |vcx: &mut VisualTestContext, from: &gpui::FocusHandle, key: &str| {
+            in_window(vcx, |window, cx| window.focus(from, cx));
+            vcx.run_until_parked();
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            focused(vcx)
+        };
+        assert_eq!(
+            step(vcx, &find[0], "shift-tab"),
+            Some(rep[0].clone()),
+            "to the chevron"
+        );
+        assert_eq!(
+            step(vcx, &find[0], "tab"),
+            Some(find[1].clone()),
+            "to Match case"
+        );
+        assert_eq!(
+            step(vcx, &rep[1], "shift-tab"),
+            Some(find[8].clone()),
+            "to close"
+        );
+        assert_eq!(
+            step(vcx, &rep[1], "tab"),
+            Some(rep[2].clone()),
+            "to Preserve case"
+        );
+        assert_eq!(
+            step(vcx, &find[1], "shift-tab"),
+            Some(find[0].clone()),
+            "back in"
+        );
+        // In the editor Shift+Tab outdents and keeps the focus.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        in_window(vcx, |_, cx| {
+            editor.update(cx, |v, cx| {
+                v.set_text("    a\n", cx);
+                v.select_range(5..5, cx);
+            })
+        });
+        vcx.simulate_keystrokes("shift-tab");
+        vcx.run_until_parked();
+        assert!(editor_has_focus(vcx, &editor));
+        let outdented = text(vcx, &editor);
+        assert!(
+            outdented.ends_with("a\n") && outdented.len() < 6,
+            "{outdented:?}"
+        );
+    }
+
+    // ## m5-t12a fix round 1
+
+    /// Types a line break at the end of `editor`'s text: an earlier edit, which ⌘Z must undo
+    /// after a Replace all that changed nothing.
+    fn earlier_edit(vcx: &mut VisualTestContext, editor: &Entity<EditorView>) {
+        let end = text(vcx, editor).len();
+        in_window(vcx, |window, cx| {
+            editor.update(cx, |v, cx| {
+                v.select_range(end..end, cx);
+                v.run_command("editor.newline", window, cx);
+            });
+        });
+        vcx.run_until_parked();
+    }
+
+    /// I1: Replace all is disabled while there is nothing to replace (no match; a `^` query,
+    /// whose zero-length matches find passes over too): its key edits nothing and says nothing.
+    /// With matches that all read as the replacement already, it runs and says "Nothing to
+    /// replace" without the undo hint, and ⌘Z then undoes the earlier edit.
+    #[gpui::test]
+    fn replace_all_with_nothing_to_change_edits_nothing_and_never_says_replaced(
+        cx: &mut TestAppContext,
+    ) {
+        let (vcx, id, editor) = console_with(cx, "en", "a x a", 0);
+        earlier_edit(vcx, &editor);
+        open_replace(vcx, id, "zz", "b");
+        assert!(!run(vcx, "editor.replace_all"), "no match: disabled");
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "a x a\n");
+        assert_eq!(note(vcx), None);
+        // A `^`: zero-length matches only.
+        in_window(vcx, |window, cx| find_bar::flip_toggle(id, 2, window, cx));
+        in_window(vcx, |window, cx| find_bar::set_query(id, "^", window, cx));
+        vcx.run_until_parked();
+        assert!(
+            !run(vcx, "editor.replace_all"),
+            "zero-length only: disabled"
+        );
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "a x a\n");
+        assert_eq!(note(vcx), None, "no undo hint");
+        // Every match already reads as the replacement.
+        in_window(vcx, |window, cx| find_bar::flip_toggle(id, 2, window, cx));
+        in_window(vcx, |window, cx| find_bar::set_query(id, "a", window, cx));
+        vcx.cx.update(|cx| find_bar::set_replacement(id, "a", cx));
+        vcx.run_until_parked();
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(text(vcx, &editor), "a x a\n");
+        assert_eq!(
+            note(vcx).as_deref(),
+            Some("Nothing to replace: no match would change.")
+        );
+        undo(vcx, &editor);
+        assert_eq!(text(vcx, &editor), "a x a", "⌘Z undid the earlier edit");
+    }
+
+    /// Minor 6: a CRLF document with Turkish letters, a regex Replace all, then undo: the text
+    /// is byte-exact each way (the line breaks and the multi-byte letters untouched).
+    #[gpui::test]
+    fn a_crlf_turkish_document_replaces_and_undoes_byte_exact(cx: &mut TestAppContext) {
+        let doc = "İl ş\r\nşehir İl\r\nyok\r\n";
+        let (vcx, id, editor) = console_with(cx, "en", doc, 0);
+        press(vcx, "editor.replace", "Editor");
+        in_window(vcx, |window, cx| find_bar::flip_toggle(id, 2, window, cx));
+        in_window(vcx, |window, cx| {
+            find_bar::set_query(id, r"ş(\w*)", window, cx)
+        });
+        vcx.cx.update(|cx| find_bar::set_replacement(id, "S$1", cx));
+        vcx.run_until_parked();
+        press(vcx, "editor.replace_all", "FindBar");
+        assert_eq!(
+            text(vcx, &editor).as_bytes(),
+            "İl S\r\nSehir İl\r\nyok\r\n".as_bytes()
+        );
+        let said = note(vcx).expect("the note");
+        assert!(said.starts_with("Replaced 2 · "), "{said}");
+        undo(vcx, &editor);
+        assert_eq!(text(vcx, &editor).as_bytes(), doc.as_bytes());
+    }
+}

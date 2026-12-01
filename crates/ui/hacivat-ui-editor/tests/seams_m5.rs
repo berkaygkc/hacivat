@@ -112,7 +112,9 @@ fn default_service_has_no_diagnostics_and_says_nothing() {
 
 /// M5's editor rows (R-M5-18 and the mocks' palette rows): registered as stubs, titled
 /// `hv-cmd-editor-*`, sealing nothing.
-const M5_EDITOR_COMMANDS: [&str; 16] = [
+// ## m5-t12a (named exception): `editor.replace` and `editor.replace_all` are commands now
+// (`tests/replace.rs`).
+const M5_EDITOR_COMMANDS: [&str; 14] = [
     "editor.complete",
     "editor.complete_accept",
     "editor.complete_accept_replace",
@@ -123,8 +125,6 @@ const M5_EDITOR_COMMANDS: [&str; 16] = [
     "editor.prev_problem",
     "editor.show_info",
     "editor.show_problem",
-    "editor.replace",
-    "editor.replace_all",
     "editor.toggle_soft_wrap",
     "editor.reformat",
     "editor.reformat_file",

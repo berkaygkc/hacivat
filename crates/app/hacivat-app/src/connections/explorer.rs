@@ -1674,6 +1674,8 @@ impl ExplorerView {
                 description: Some(tip),
                 on: self.tolerant(cx),
                 handle: self.tolerant_focus.clone(),
+                // ## m5-t12a fix round 1 (named line): the toggle's new field.
+                disabled: false,
             },
             window,
             move |_, cx| entity.update(cx, |v, cx| v.flip_tolerant(cx)),

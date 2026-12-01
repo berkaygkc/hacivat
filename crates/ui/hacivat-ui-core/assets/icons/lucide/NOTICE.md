@@ -33,3 +33,7 @@ The M4b script-workspace icons (`design/m4b-scripts/NOTES.md`, "New primitives" 
 ## xtb-t2-toolbar
 
 The explorer toolbar's icons, Lucide v0.460.0 (ISC, see LICENSE): `locate-fixed` (Locate) and `chevrons-down-up` (Collapse all). Their path data is Lucide's own, with the modifications above (no licence comment or class, `stroke-width="2"` rewritten to `1.6`); nothing else is changed. The toolbar also draws the already bundled `plus`, `chevron-down`, `plug`, `unplug`, `terminal`, `refresh-cw`, `chevrons-up-down` and `ellipsis`.
+
+## m5-t12a
+
+The find bar's replace row (`design/m5-language/NOTES.md` surface 6, Q16), Lucide v0.460.0 (ISC, see LICENSE): `replace` (Replace and the replace field's glyph), `replace-all` (Replace all) and `case-upper` (Preserve case). Their path data is Lucide's own, as the approved M5 mock embeds it (`design/m5-language/index.html`, symbols `i-replace`, `i-replace-all`, `i-case-upper`), with the modifications above (no licence comment or class, `stroke-width="2"` rewritten to `1.6`); nothing else is changed.

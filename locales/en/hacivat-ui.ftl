@@ -5652,3 +5652,32 @@ hv-compl-announce-none = { $n ->
 hv-compl-list = Suggestions
 # Said politely by the screen reader when a chosen suggestion could not be written because the text changed under it; the list closes and nothing is inserted.
 hv-compl-not-inserted = The suggestion wasn't inserted: the text changed.
+
+## m5-t12a
+# The editor find bar's replace field: placeholder and accessible name (NOTES M5 surface 6).
+hv-replace-placeholder = Replace
+# The replace field's placeholder and accessible name while Regular expression is on: $1 puts the pattern's first group back. Keep "$1" as written.
+hv-replace-placeholder-re = Replace ($1 for a group)
+# The replace row's button that replaces the current match and selects the next one (Enter in the replace field).
+hv-replace-one = Replace
+# The replace row's button that replaces every match at once (one undo step).
+hv-replace-all = Replace all
+# The replace field's toggle: the replacement takes the matched text's capitals (tooltip and accessible name).
+hv-replace-preserve-case = Preserve case
+# The find bar's disclosure chevron that shows or hides the replace row (tooltip and accessible name).
+hv-replace-toggle = Show replace
+# Shown in the replace row after Replace all, and said politely: how many matches were replaced and the key that undoes them all at once.
+# Variables:
+#   $n (Number) - the matches replaced, e.g. 5.
+#   $key (String) - the keymap's Undo chord as the keyboard shows it, e.g. ⌘Z or Ctrl+Z.
+hv-replace-done = Replaced { $n } · { $key } undoes all
+# Shown in the replace row of a read-only editor; its controls are disabled.
+hv-replace-ro = This editor is read-only, so nothing can be replaced here.
+# The Preserve case toggle's tooltip and accessible description (ruling R-M5-63): what it does, and that a replacement with letters beyond A–Z is never re-cased. Keep the example letters.
+hv-replace-preserve-case-tip = Preserve case: the replacement takes the capitals of each match. A replacement with letters beyond A–Z, such as ş or İ, is inserted as typed.
+# Shown in the replace row, and said politely, after Replace all found nothing to change: no match, or every match already reads as the replacement. Nothing was edited, so there is nothing to undo.
+hv-replace-unchanged = Nothing to replace: no match would change.
+# Shown in the replace row, and said politely, when Replace all could not apply its changes; the text is as it was.
+hv-replace-failed = Nothing was replaced: the changes could not be applied.
+# Shown in the replace row, and said politely, when Replace all stopped because the text kept changing while it ran (it tried again several times); nothing was replaced.
+hv-replace-gave-up = Nothing was replaced: the text kept changing. Try Replace all again.
