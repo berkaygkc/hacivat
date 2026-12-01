@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use core::*;
 use sql_dialect::DialectCtx;
 use sql_dialect::prec::prec_table;
-use sql_parser::ParseErrorCode as E;
+use sql_parser::{ParseErrorCode as E, validate_strict};
 use sql_syntax::{SyntaxKind as K, SyntaxNode};
 
 #[test]
@@ -206,6 +206,27 @@ fn cases() -> Vec<(&'static str, DialectCtx, &'static str, &'static str)> {
         ("my-08", mysql(), "a & b << c", "&(a,<<(b,c))"),
         ("my-09", mysql(), "a | b & c", "|(a,&(b,c))"),
         ("my-10", mysql(), "a = b | c", "=(a,|(b,c))"),
+        // ## m5-t04b-fr1 (review I2): the predicate tier binds tighter than `=`.
+        ("my-10i", mysql(), "2 = 2 IN (1, 2)", "=(2,IN(2,1,2))"),
+        (
+            "my-10b",
+            mysql(),
+            "a = b BETWEEN c AND d",
+            "=(a,BETWEEN(b,c,d))",
+        ),
+        ("my-10l", mysql(), "a = b LIKE c", "=(a,LIKE(b,c))"),
+        (
+            "my-10r",
+            mysql(),
+            "a = b NOT REGEXP c",
+            "=(a,NOT REGEXP(b,c))",
+        ),
+        (
+            "my-10m",
+            mysql(),
+            "a <=> b MEMBER OF ('[1]')",
+            "<=>(a,MEMBER OF(b,('[1]')))",
+        ),
         (
             "my-11",
             mysql(),
@@ -213,19 +234,6 @@ fn cases() -> Vec<(&'static str, DialectCtx, &'static str, &'static str)> {
             "AND(=|<=>(a,b,c),SOUNDS LIKE(d,e))",
         ),
         ("my-11s", mysql(), "a = b IS NULL", "IS NULL(=(a,b))"),
-        (
-            "my-11l",
-            mysql(),
-            "a = b NOT REGEXP c",
-            "NOT REGEXP(=(a,b),c)",
-        ),
-        ("my-11i", mysql(), "a IN (1) = b", "=(IN(a,1),b)"),
-        (
-            "my-12",
-            mysql(),
-            "a BETWEEN b = c AND d",
-            "BETWEEN(a,=(b,c),d)",
-        ),
         (
             "my-13",
             mysql(),
@@ -396,4 +404,100 @@ fn prefix_operators_and_unary_minus() {
     );
     // A lone operator word with no operand is a missing slot, not a name.
     assert_eq!(shape("-", pg()), "-(<missing>) !ExpectedExpression");
+}
+
+/// Review I2 (## m5-t04b-fr1): MySQL's grammar builds `bool_pri` (comparisons, `IS NULL`) over
+/// `predicate` (`IN`, `BETWEEN`, `LIKE`, `REGEXP`/`RLIKE`, `MEMBER OF`, `SOUNDS LIKE`) over
+/// `bit_expr`. Conformance carry C-P1 (Task 37): `SELECT 2 = 2 IN (1, 2)` returns 0 on the
+/// server.
+#[test]
+fn mysql_predicates_bind_tighter_than_comparisons() {
+    for ctx in [mysql(), mariadb()] {
+        for (expr, want) in [
+            ("2 = 2 IN (1, 2)", "=(2,IN(2,1,2))"),
+            ("a = b LIKE c", "=(a,LIKE(b,c))"),
+            ("a = b BETWEEN c AND d", "=(a,BETWEEN(b,c,d))"),
+            ("a BETWEEN b AND c = d", "=(BETWEEN(a,b,c),d)"),
+            ("a = b REGEXP c", "=(a,REGEXP(b,c))"),
+            ("a <=> b MEMBER OF ('[1]')", "<=>(a,MEMBER OF(b,('[1]')))"),
+            ("a = b SOUNDS LIKE c", "=(a,SOUNDS LIKE(b,c))"),
+            // BETWEEN's first operand is a bit_expr, its second a predicate (right-recursive).
+            ("a BETWEEN b | c AND d", "BETWEEN(a,|(b,c),d)"),
+            ("a BETWEEN b AND c LIKE d", "BETWEEN(a,b,LIKE(c,d))"),
+            (
+                "a BETWEEN 1 AND 2 BETWEEN 3 AND 4",
+                "BETWEEN(a,1,BETWEEN(2,3,4))",
+            ),
+            // LIKE's right operand is a simple_expr: no bit operator.
+            ("a LIKE b ESCAPE c AND d", "AND(LIKE(a,b,ESCAPE c),d)"),
+            ("a LIKE -b", "LIKE(a,-(b))"),
+        ] {
+            assert_eq!(shape(expr, ctx), want, "{:?} {expr}", ctx.id);
+        }
+        // What the server's grammar has no place for is an error (Strict rejects it).
+        for bad in [
+            "a IN (1) IN (2)",
+            "a LIKE b LIKE c",
+            "a LIKE b + c",
+            "a BETWEEN b = c AND d",
+            "a REGEXP b IN (1)",
+        ] {
+            let p = tolerant(&format!("SELECT {bad}"), ctx);
+            assert!(!p.errors.is_empty(), "{:?} {bad}", ctx.id);
+            assert!(validate_strict(&strict(&format!("SELECT {bad}"), ctx), &ctx).is_err());
+        }
+    }
+    // PostgreSQL keeps its own levels: LIKE and IN bind tighter than `=` there too, while
+    // `a IN (1) IN (2)` is valid (the rule ends with a closed part).
+    assert_eq!(shape("a = b LIKE c", pg()), "=(a,LIKE(b,c))");
+    assert_eq!(shape("a IN (1) IN (2)", pg()), "IN(IN(a,1),2)");
+}
+
+/// Review M1 (## m5-t04b-fr1): statement and clause keywords are never function names, a
+/// reserved word names a function only where the dialect has one, and `ROW(…)` is a row
+/// constructor on PostgreSQL and MySQL.
+#[test]
+fn reserved_words_as_function_names() {
+    for (text, ctx) in [
+        ("SELECT SELECT(1)", pg()),
+        ("SELECT INTO(1)", mysql()),
+        ("SELECT * FROM t WHERE LATERAL(1)", pg()),
+        ("SELECT DELETE(1)", mysql()),
+        ("SELECT FROM(1)", sqlite()),
+        ("SELECT any(1)", pg()),
+    ] {
+        let p = tolerant(text, ctx);
+        assert!(!p.errors.is_empty(), "{:?} {text}", ctx.id);
+        assert!(
+            validate_strict(&strict(text, ctx), &ctx).is_err(),
+            "{:?} {text}",
+            ctx.id
+        );
+    }
+    for (text, ctx) in [
+        (
+            "SELECT left(a, 1), right(a, 1), replace(a, 'x', 'y') FROM t",
+            pg(),
+        ),
+        ("SELECT current_timestamp(3)", pg()),
+        (
+            "SELECT IF(a, 1, 2), INSERT('abc', 1, 1, 'x'), MOD(a, 2), LEFT(a, 1) FROM t",
+            mysql(),
+        ),
+        ("SELECT replace(a, 'x', 'y') FROM t", sqlite()),
+    ] {
+        let p = strict(text, ctx);
+        assert_eq!(
+            validate_strict(&p, &ctx),
+            Ok(sql_syntax::StmtKind::Select),
+            "{:?} {text}",
+            ctx.id
+        );
+    }
+    for ctx in [pg(), mysql()] {
+        let p = tolerant("SELECT ROW(1, 2) = ROW(a, b) FROM t", ctx);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(sexpr(&target_expr(&p)), "=(ROW(1,2),ROW(a,b))");
+        assert!(validate_strict(&strict("SELECT ROW(1, 2)", ctx), &ctx).is_ok());
+    }
 }

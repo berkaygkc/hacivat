@@ -250,7 +250,8 @@ fn nested_shapes_count_depth() {
 
 #[test]
 fn nesting_at_exactly_max_depth_is_not_a_limit() {
-    for (limits, depth) in [(Limits::EDITOR, 1000usize), (Limits::STRICT, 256)] {
+    let editor = Limits::EDITOR.max_depth as usize;
+    for (limits, depth) in [(Limits::EDITOR, editor), (Limits::STRICT, 256)] {
         let ok = format!("SELECT {}1{}", "(".repeat(depth), ")".repeat(depth));
         let p = parse_on(&ok, pg(), ParseMode::Tolerant, limits);
         assert_eq!(p.limits_hit, None, "depth {depth}");
@@ -274,39 +275,106 @@ fn stack_here() -> usize {
     std::hint::black_box(&raw const x).addr()
 }
 
-/// The recursion shapes at `levels` nesting levels (`Parser::nest` counts), closed so the
-/// text is a valid statement.
-fn shape_at(name: &str, levels: usize) -> String {
-    match name {
-        "parens" => format!("SELECT {}1{}", "(".repeat(levels), ")".repeat(levels)),
-        // One level is three nests: the subquery, the call's arguments, the CASE.
-        "case-in-args-in-subqueries" => {
-            let units = levels / 3;
-            let rest = levels - units * 3;
-            format!(
-                "SELECT {}{}1{}{}",
-                "(SELECT f(CASE WHEN ".repeat(units),
-                "(".repeat(rest),
-                ")".repeat(rest),
-                " THEN 1 END))".repeat(units)
-            )
-        }
-        // Every precedence level between two nests: the most Pratt frames a level can hold.
-        "operator-ladder" => format!(
-            "SELECT {}1{}",
-            "(a OR b AND c = d || e + f * g ^ - ".repeat(levels),
-            ")".repeat(levels)
-        ),
-        _ => unreachable!(),
-    }
+/// A recursion shape: its dialect, the text that opens one unit and the text that closes it,
+/// and how many `Parser::nest` levels one unit takes.
+struct Shape {
+    name: &'static str,
+    ctx: sql_dialect::DialectCtx,
+    open: &'static str,
+    close: &'static str,
+    nests: usize,
 }
 
-/// T1a carry N1, R-M5-25: on a pool job, the distance from a local at the job's entry to the
-/// deepest frame of a parse at exactly `Limits::EDITOR.max_depth` nesting levels is at most half
-/// the parser stack, for every recursion shape, so a caller that nests `run`/`run_blocking`
-/// inline keeps the other half (ADR 0010 `m5-t01a`). The parse must reach that depth without
-/// the stack guard (no abort: no root-level `ERROR`). Debug and release (CI runs both); the
-/// per-level frame size is printed as `HV-FACT m5-t04b` lines for ADR 0010 `m5-t04b`.
+/// Every recursion shape the measurement covers. The heavy ladders (review fix round 1, I1)
+/// spend one nest level per unit (a subquery) and, inside it, every special form whose last
+/// part is an expression, one operator per precedence level, and no prefix operator (a prefix
+/// would spend a nest level of its own): the most Pratt frames a nest level can hold.
+fn shapes() -> Vec<Shape> {
+    let pg_ladder = "(SELECT 1 FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h \
+                     * i ^ j AT TIME ZONE ";
+    vec![
+        Shape {
+            name: "parens",
+            ctx: pg(),
+            open: "(",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "case-in-args-in-subqueries",
+            ctx: pg(),
+            open: "(SELECT f(CASE WHEN ",
+            close: " THEN 1 END))",
+            nests: 3,
+        },
+        Shape {
+            name: "operator-ladder",
+            ctx: pg(),
+            open: "(a OR b AND c = d || e + f * g ^ - ",
+            close: ")",
+            nests: 2,
+        },
+        Shape {
+            name: "heavy-ladder-pg",
+            ctx: pg(),
+            open: pg_ladder,
+            close: " LIMIT 1)",
+            nests: 1,
+        },
+        Shape {
+            name: "heavy-ladder-pg-no-subquery",
+            ctx: pg(),
+            open: "(a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "heavy-ladder-mysql",
+            ctx: mysql(),
+            open: "(SELECT 1 FROM t WHERE a OR b XOR c AND d = e BETWEEN f AND g LIKE h | i & j \
+                   << k + l * m ^ ",
+            close: " LIMIT 1)",
+            // The subquery, and BETWEEN's predicate-level second operand (one nest deeper).
+            nests: 2,
+        },
+        Shape {
+            name: "heavy-ladder-mysql-pipes",
+            ctx: mysql_with(true, false),
+            open: "(SELECT 1 FROM t WHERE a OR b XOR c AND d = e BETWEEN f AND g LIKE h | i & j \
+                   << k + l * m ^ n || ",
+            close: " LIMIT 1)",
+            nests: 2,
+        },
+        Shape {
+            name: "heavy-ladder-sqlite",
+            ctx: sqlite(),
+            open: "(SELECT 1 FROM t WHERE a OR b AND c = d < e & f + g * h || ",
+            close: " LIMIT 1)",
+            nests: 1,
+        },
+        Shape {
+            name: "heavy-ladder-set-operations",
+            ctx: pg(),
+            open: "(SELECT 1 UNION SELECT 1 INTERSECT SELECT 1 FROM t WHERE a OR b AND c IS \
+                   DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: " LIMIT 1)",
+            nests: 1,
+        },
+    ]
+}
+
+/// `units` units of `s` around `1`.
+fn shape_text(s: &Shape, units: usize) -> String {
+    format!("SELECT {}1{}", s.open.repeat(units), s.close.repeat(units))
+}
+
+/// T1a carry N1, R-M5-25, R-M5-64: on a pool job, the distance from a local at the job's entry
+/// to the deepest frame of a parse at exactly `Limits::EDITOR.max_depth` nesting levels is at
+/// most half the parser stack, for every recursion shape, so a caller that nests
+/// `run`/`run_blocking` inline keeps the other half (ADR 0010 `m5-t01a`). The parse reaches
+/// that depth without the stack guard (no abort: no root-level `ERROR`), and one level more is
+/// stopped by the depth guard: `TooDeep` with no abort. Debug and release (CI runs both); the
+/// bytes a unit are printed as `HV-FACT m5-t04b-fr1` lines for ADR 0010 `m5-t04b-fr1`.
 #[test]
 fn max_depth_fits_half_the_parser_stack() {
     let pool = ParsePool::new(1);
@@ -316,46 +384,52 @@ fn max_depth_fits_half_the_parser_stack() {
     } else {
         "release"
     };
-    for name in ["parens", "case-in-args-in-subqueries", "operator-ladder"] {
-        let measure = |levels: usize| {
-            let text = shape_at(name, levels);
+    for s in shapes() {
+        let units_at_max = max / s.nests;
+        let measure = |units: usize| {
+            let text = shape_text(&s, units);
+            let ctx = s.ctx;
             pool.run(move || {
                 let entry = stack_here();
-                let p = parse_statement(&text, &pg(), ParseMode::Tolerant, Limits::EDITOR);
+                let p = parse_statement(&text, &ctx, ParseMode::Tolerant, Limits::EDITOR);
                 let used = last_parse_stack();
                 assert!(used.entry <= entry);
                 let aborted = root(&p).children().any(|c| c.kind() == K::ERROR);
-                (
-                    p.errors.is_empty(),
-                    aborted,
-                    entry - used.deepest,
-                    used.bytes(),
-                )
+                (p.limits_hit, aborted, entry - used.deepest, used.bytes())
             })
             .unwrap()
         };
-        let (_clean, aborted, from_job, at_max) = measure(max);
-        assert!(!aborted, "{name}: the stack guard stopped the parse");
+        let (_, aborted, from_job, at_max) = measure(units_at_max);
+        assert!(!aborted, "{}: the stack guard stopped the parse", s.name);
         assert!(
             from_job <= PARSER_STACK_BYTES / 2,
-            "{name}: a max-depth parse used {from_job} bytes of the {PARSER_STACK_BYTES}-byte stack"
+            "{}: a max-depth parse used {from_job} bytes of the {PARSER_STACK_BYTES}-byte stack",
+            s.name
         );
-        let (_, _, _, at_100) = measure(100);
-        let per_level = (at_max - at_100) / (max - 100);
+        // Past max_depth the depth guard, not the stack guard, ends it.
+        let (hit, aborted, _, _) = measure(units_at_max + 2);
+        assert_eq!(hit, Some(LimitKind::TooDeep), "{}", s.name);
+        assert!(!aborted, "{}: the stack guard, not the depth guard", s.name);
+        let (_, _, _, at_100) = measure(100 / s.nests);
+        let per_unit = (at_max - at_100) / (units_at_max - 100 / s.nests);
         println!(
-            "HV-FACT m5-t04b {profile} {name} bytes_per_level={per_level} bytes_at_max_depth={at_max} from_job={from_job}"
+            "HV-FACT m5-t04b-fr1 {profile} {} nests_per_unit={} bytes_per_unit={per_unit} \
+             bytes_at_max_depth={at_max} from_job={from_job}",
+            s.name, s.nests
         );
     }
     // Nesting at exactly max_depth is not a depth limit (parens stay under the tree cap too).
-    let (clean, aborted, _, _) = pool
+    let (clean, aborted) = pool
         .run(move || {
-            let text = shape_at("parens", 1000);
-            let p = parse_statement(&text, &pg(), ParseMode::Tolerant, Limits::EDITOR);
+            let p = parse_statement(
+                &shape_text(&shapes()[0], max),
+                &pg(),
+                ParseMode::Tolerant,
+                Limits::EDITOR,
+            );
             (
                 p.limits_hit.is_none(),
                 root(&p).children().any(|c| c.kind() == K::ERROR),
-                0,
-                0,
             )
         })
         .unwrap();

@@ -124,7 +124,8 @@ fn limits_are_the_alg11_values() {
             Limits::EDITOR.max_tokens,
             Limits::EDITOR.max_bytes
         ),
-        (1000, 15_000_000, u32::MAX, u32::MAX)
+        // ## m5-t04b-fr1 (named exception): R-M5-64 lowers alg/11's 1000 to 768.
+        (768, 15_000_000, u32::MAX, u32::MAX)
     );
     assert_eq!(
         (

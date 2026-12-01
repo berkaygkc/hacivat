@@ -10,8 +10,8 @@
 //! [`validate_fragment`] is the fragment's Strict check: the statement checks' two lines of
 //! defence (no `ERROR`, placeholder or recorded error; every node meets its rule), the root's
 //! one node is the fragment's, and the root holds no `;`. It also rejects a line comment that
-//! ends the text without a line break, and a block comment left open at the end (SQLite's lexer
-//! takes one): a caller splices the fragment into a statement (`WHERE <fragment> LIMIT 100`),
+//! no line feed (`\n`) follows (fix round 1, M2: a lone `\r` is a line end to some lexers
+//! only), and a block comment left open at the end (SQLite's lexer takes one): a caller splices the fragment into a statement (`WHERE <fragment> LIMIT 100`),
 //! and such a comment would hide what follows it. It checks syntax
 //! only: a fragment may hold subqueries and function calls, which the caller's classifier
 //! judges. `validate_strict` rejects a fragment parse (it is not a statement).
@@ -69,6 +69,21 @@ fn sort_list_fragment(p: &mut Parser<'_>) {
     m.complete(p, SyntaxKind::SORT_LIST_FRAGMENT);
 }
 
+/// Whether the text right after the comment `t` starts with a line feed (`\n` or `\r\n`, in
+/// one newline token or a `\r` token then a `\n` one).
+fn line_feed_follows(t: &sql_syntax::SyntaxToken) -> bool {
+    let Some(n) = t.next_token().filter(|n| n.kind() == SyntaxKind::NEWLINE) else {
+        return false;
+    };
+    let text = n.text();
+    if text.starts_with('\n') || text.starts_with("\r\n") {
+        return true;
+    }
+    text == "\r"
+        && n.next_token()
+            .is_some_and(|m| m.kind() == SyntaxKind::NEWLINE && m.text().starts_with('\n'))
+}
+
 /// Whether `p` (from [`parse_fragment`] with `frag`) is a fragment the Strict reader accepts.
 pub fn validate_fragment(
     p: &Parse,
@@ -77,19 +92,26 @@ pub fn validate_fragment(
 ) -> Result<(), StrictParseError> {
     let _ = ctx;
     crate::strict::validate_fragment(p, frag.node_kind())?;
-    // A line comment that ends the text, or a block comment left open at its end (SQLite's
-    // lexer accepts one), would hide what a caller splices after the fragment.
+    // A line comment no line feed follows (a lone `\r` ends one for some lexers only: ##
+    // m5-t04b-fr1, M2), or a block comment left open at its end (SQLite's lexer accepts one),
+    // would hide what a caller splices after the fragment.
     let root = SyntaxNode::new_root(p.green.clone());
-    if let Some(last) = root.last_token()
-        && (last.kind() == SyntaxKind::LINE_COMMENT
-            || (matches!(
-                last.kind(),
-                SyntaxKind::BLOCK_COMMENT | SyntaxKind::HINT_COMMENT
-            ) && (last.text().len() < 4 || !last.text().ends_with("*/"))))
+    for t in root
+        .descendants_with_tokens()
+        .filter_map(sql_syntax::NodeOrToken::into_token)
     {
-        return Err(StrictParseError::Unparsed {
-            range: last.text_range(),
-        });
+        let hides = match t.kind() {
+            SyntaxKind::LINE_COMMENT => !line_feed_follows(&t),
+            SyntaxKind::BLOCK_COMMENT | SyntaxKind::HINT_COMMENT => {
+                t.text().len() < 4 || !t.text().ends_with("*/")
+            }
+            _ => false,
+        };
+        if hides {
+            return Err(StrictParseError::Unparsed {
+                range: t.text_range(),
+            });
+        }
     }
     Ok(())
 }

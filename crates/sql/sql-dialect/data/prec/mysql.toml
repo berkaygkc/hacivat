@@ -109,13 +109,62 @@ ops = ["|"]
 form = "binary"
 assoc = "left"
 
+# The predicate tier (## m5-t04b-fr1, review I2): the server's grammar (sql_yacc.yy) builds
+# `bool_pri` (comparisons, IS NULL) over `predicate` (IN, BETWEEN, LIKE, REGEXP, MEMBER OF,
+# SOUNDS LIKE) over `bit_expr`, so a predicate binds tighter than `=` (`2 = 2 IN (1, 2)` is
+# `2 = (2 IN (1, 2))`, which is 0), and a predicate's left operand is a `bit_expr`, so two
+# predicates never chain (`assoc = "none"`). The manual's precedence list puts them with the
+# comparisons; the grammar decides. BETWEEN's second operand is itself a predicate
+# (`operand_level` 10.5, right-recursive), LIKE's right operand and its ESCAPE a `simple_expr`
+# (`operand_level` 4.5: no bit operator).
+
+[[row]]
+id = "my-10i"
+level = 10.5
+ops = ["IN"]
+form = "in"
+assoc = "none"
+
+[[row]]
+id = "my-10b"
+level = 10.5
+ops = ["BETWEEN"]
+form = "between"
+assoc = "none"
+operand_level = 10.5
+note = "bit_expr BETWEEN bit_expr AND predicate; CASE, WHEN, THEN, ELSE are primaries"
+
+[[row]]
+id = "my-10l"
+level = 10.5
+ops = ["LIKE"]
+form = "like"
+assoc = "none"
+operand_level = 4.5
+note = "bit_expr LIKE simple_expr [ESCAPE simple_expr]"
+
+[[row]]
+id = "my-10r"
+level = 10.5
+ops = ["REGEXP", "RLIKE"]
+form = "like"
+assoc = "none"
+note = "bit_expr REGEXP bit_expr"
+
+[[row]]
+id = "my-10m"
+level = 10.5
+ops = ["MEMBER OF", "SOUNDS LIKE"]
+form = "binary"
+assoc = "none"
+
 [[row]]
 id = "my-11"
 level = 11
-ops = ["=", "<=>", ">=", ">", "<=", "<", "<>", "!=", "MEMBER OF", "SOUNDS LIKE"]
+ops = ["=", "<=>", ">=", ">", "<=", "<", "<>", "!="]
 form = "binary"
 assoc = "left"
-note = "comparison operators (a = b = c is (a = b) = c)"
+note = "comparison operators (bool_pri: a = b = c is (a = b) = c)"
 
 [[row]]
 id = "my-11s"
@@ -123,28 +172,6 @@ level = 11
 ops = ["IS"]
 form = "is"
 assoc = "left"
-
-[[row]]
-id = "my-11l"
-level = 11
-ops = ["LIKE", "REGEXP", "RLIKE"]
-form = "like"
-assoc = "left"
-
-[[row]]
-id = "my-11i"
-level = 11
-ops = ["IN"]
-form = "in"
-assoc = "left"
-
-[[row]]
-id = "my-12"
-level = 12
-ops = ["BETWEEN"]
-form = "between"
-assoc = "left"
-note = "CASE, WHEN, THEN, ELSE share the level in the manual; CASE is a primary"
 
 [[row]]
 id = "my-13"

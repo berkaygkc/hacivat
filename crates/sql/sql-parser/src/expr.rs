@@ -146,20 +146,24 @@ pub(crate) fn expr_bp(p: &mut Parser<'_>, min_bp: u8) -> Option<CompletedMarker>
         None => atom::primary(p)?,
     };
     let Some(t) = table else { return Some(lhs) };
-    // The rank of the last non-associative operator whose last part was an expression.
+    // The rank of the last non-associative operator whose last part was an expression, and
+    // the rank of the last operator of this loop (MySQL's predicates never chain).
     let mut nonassoc: Option<u8> = None;
+    let mut last_rank: Option<u8> = None;
     while let Some(op) = peek_infix(p, t) {
         if op.bp() < min_bp || op.form() == Form::Escape {
             break;
         }
-        if nonassoc == Some(op.rank()) {
+        if nonassoc == Some(op.rank())
+            || (op.m.row.assoc == Assoc::None && last_rank == Some(op.rank()))
+        {
             p.error(E::NonAssocChain);
         }
         let (node, ends_with_operand) = match op.form() {
             Form::Binary => (binary(p, t, lhs, op), true),
-            Form::Between => (between(p, lhs, op), true),
+            Form::Between => (between(p, t, lhs, op), true),
             Form::In => (in_expr(p, lhs, op), false),
-            Form::Like => (like(p, lhs, op), true),
+            Form::Like => (like(p, t, lhs, op), true),
             Form::Is => is_expr(p, lhs, op),
             Form::PostfixNull => (
                 postfix_run(p, lhs, K::POSTFIX_EXPR, |p| {
@@ -188,6 +192,7 @@ pub(crate) fn expr_bp(p: &mut Parser<'_>, min_bp: u8) -> Option<CompletedMarker>
         };
         lhs = node;
         nonassoc = (op.m.row.assoc == Assoc::NonAssoc && ends_with_operand).then(|| op.rank());
+        last_rank = Some(op.rank());
     }
     Some(lhs)
 }
@@ -266,7 +271,7 @@ fn binary<'t>(
                     && next.rank() == rank
                     && !atom::quantifier_ahead(p, next.tokens()) =>
             {
-                if assoc == Assoc::NonAssoc {
+                if matches!(assoc, Assoc::NonAssoc | Assoc::None) {
                     p.error(E::NonAssocChain);
                 }
                 op = next;
@@ -292,8 +297,29 @@ fn tighter_operand(p: &mut Parser<'_>, op: Op<'_>) {
     }
 }
 
+/// The form's last right operand at the row's `operand_bp` (## m5-t04b-fr1): one nest deeper
+/// when it may hold the form's own level again (MySQL's `BETWEEN … AND predicate`, a right
+/// recursion), else a plain tighter expression. When the operand is read tighter than the next
+/// level (MySQL's `LIKE simple_expr`), an operator between the two levels after it is an error:
+/// the server's grammar has no place for it (`a LIKE b + c`).
+fn last_operand(p: &mut Parser<'_>, t: &PrecTable, op: Op<'_>) {
+    let bp = op.m.row.operand_bp();
+    if bp <= op.bp() {
+        nested_operand(p, bp);
+        return;
+    }
+    if expr_bp(p, bp).is_none() {
+        missing_expr(p);
+    }
+    if bp > op.bp() + 1
+        && peek_infix(p, t).is_some_and(|next| next.bp() > op.bp() && next.form() != Form::Escape)
+    {
+        p.error(E::UnexpectedToken);
+    }
+}
+
 /// `BETWEEN_EXPR { Expr 'NOT'? 'BETWEEN' 'SYMMETRIC'? Expr 'AND' Expr }`.
-fn between(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> CompletedMarker {
+fn between(p: &mut Parser<'_>, t: &PrecTable, lhs: CompletedMarker, op: Op<'_>) -> CompletedMarker {
     let m = lhs.precede(p);
     form_tokens(p, op);
     if crate::grammar::core::is_pg(p) && p.at_kw(kw::SYMMETRIC) {
@@ -301,7 +327,7 @@ fn between(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> CompletedMar
     }
     tighter_operand(p, op);
     if p.expect_kw(kw::AND) {
-        tighter_operand(p, op);
+        last_operand(p, t, op);
     } else {
         missing_expr(p);
     }
@@ -317,13 +343,13 @@ fn in_expr(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> CompletedMar
 }
 
 /// `LIKE_EXPR { Expr 'NOT'? ('LIKE' | …) Expr ('ESCAPE' Expr)? }`.
-fn like(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> CompletedMarker {
+fn like(p: &mut Parser<'_>, t: &PrecTable, lhs: CompletedMarker, op: Op<'_>) -> CompletedMarker {
     let m = lhs.precede(p);
     form_tokens(p, op);
-    tighter_operand(p, op);
+    last_operand(p, t, op);
     if p.at_kw(kw::ESCAPE) {
         p.bump();
-        tighter_operand(p, op);
+        last_operand(p, t, op);
     }
     m.complete(p, K::LIKE_EXPR)
 }

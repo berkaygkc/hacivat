@@ -1319,6 +1319,83 @@ head still on the stub: `VALUES` on PostgreSQL).
   `set_config`, `lo_unlink`, …) as `Select`: the classifier's own walk decides its effects.
 - **M6:** use `validate_fragment`, not `validate_strict`, for `parse_fragment`'s result.
 
+## m5-t04b-fr1 — review fix round 1 (supersedes the m5-t04b points named below)
+
+(The opus hostile review of `41d1ffde`: no Critical, no safety bypass, 2 Important. This
+block supersedes `m5-t04b`'s "The measurement behind `max_depth`" and the MySQL rows of its
+precedence-table text.)
+
+- **I1, R-M5-64 (controller): `Limits::EDITOR.max_depth` = 768** (was alg/11's 1000). The
+  review's heavy ladders spend one nest level a unit (a subquery) and hold, inside it, every
+  special form whose last part is an expression and one operator per precedence level, with no
+  prefix operator (which would spend a nest level of its own): the most Pratt frames a nest
+  level can hold. At 1000 they did not leave half the parser stack free in debug.
+  `stack_depth.rs` `max_depth_fits_half_the_parser_stack` now runs nine shapes at exactly
+  `max_depth` nest levels and checks, for each, that the stack guard never fired (no root-level
+  `ERROR`), that the distance from the pool job's entry is at most `PARSER_STACK_BYTES / 2`, and
+  that two units more is `TooDeep` from the depth guard (still no abort). Measured on this
+  branch (macOS arm64, `HV-FACT m5-t04b-fr1` lines; bytes per **unit**, a unit being
+  `nests` levels of `Parser::nest`):
+
+  | shape | nests a unit | debug bytes/unit | debug from job at 768 | release bytes/unit | release from job at 768 |
+  |---|---|---|---|---|---|
+  | parentheses | 1 | 800 | 618,656 | 432 | 334,137 |
+  | `CASE` in call arguments in subqueries | 3 | 3,584 | 921,760 | 1,744 | 448,825 |
+  | operator ladder (`(a OR b AND c = d \|\| e + f * g ^ - `) | 2 | 6,560 | 2,523,296 | 2,400 | 923,961 |
+  | heavy ladder, PG (`(SELECT 1 FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f \|\| g + h * i ^ j AT TIME ZONE `) | 1 | 8,512 | 6,541,504 | 3,248 | 2,496,985 |
+  | heavy ladder, PG, no subquery | 1 | 7,920 | 6,086,848 | 2,976 | 2,288,089 |
+  | heavy ladder, MySQL (`OR XOR AND = BETWEEN…AND LIKE \| & << + * ^`) | 2 | 9,472 | 3,641,504 | 3,536 | 1,360,345 |
+  | heavy ladder, MySQL with `PIPES_AS_CONCAT` | 2 | 10,192 | 3,917,984 | 3,776 | 1,452,505 |
+  | heavy ladder, SQLite | 1 | 7,152 | 5,496,992 | 2,624 | 2,017,753 |
+  | heavy ladder with set operations (PG) | 1 | 8,960 | 6,885,568 | 3,600 | 2,767,321 |
+
+  The worst, 6.89 MB in debug, fits the 8 MiB half; 768 is kept. (The MySQL ladders take two
+  nest levels a unit: BETWEEN's second operand is a predicate, read one nest deeper, below.)
+  `m5-t04b`'s table gave the operator ladder's bytes per *nest level*, mislabelled; this table
+  supersedes it. Named exceptions: `lib.rs` (the value and its doc), Task 4a's
+  `tests/limits.rs` `nesting_at_exactly_max_depth_is_not_a_limit` and Task 1a's
+  `tests/seams.rs` `limits_are_the_alg11_values` (768 for 1000).
+- **I2: MySQL/MariaDB's predicate tier** (the server's grammar, `sql_yacc.yy`: `bool_pri` over
+  `predicate` over `bit_expr`). `IN`, `BETWEEN`, `LIKE`, `REGEXP`/`RLIKE`, `MEMBER OF` and
+  `SOUNDS LIKE` are a level of their own, 10.5, tighter than the comparisons and `IS` (11) and
+  looser than `|` (10): `2 = 2 IN (1, 2)` is `=(2, IN(2, 1, 2))`. Rows `my-10i`, `my-10b`,
+  `my-10l`, `my-10r`, `my-10m` replace `my-11l`, `my-11i`, `my-12` and take `MEMBER OF`/`SOUNDS
+  LIKE` out of `my-11` (68 rows now). Two table features: `assoc = "none"` (`Assoc::None`: two
+  operators of the level never follow each other, whatever ends the first, since a predicate's
+  left operand is a `bit_expr`: `a IN (1) IN (2)` is `NonAssocChain`), and `operand_level` (the
+  level a form's last right operand is read at): BETWEEN's second operand is a predicate
+  (`a BETWEEN 1 AND 2 BETWEEN 3 AND 4` nests to the right, one `nest` level deeper, so the
+  recursion is counted), LIKE's right operand and its `ESCAPE` a `simple_expr` (level 4.5: no
+  bit operator; `a LIKE b + c` is an error, as on the server). The manual's precedence list puts
+  the predicates with the comparisons; the grammar decides. Tests: `expr_prec.rs`
+  `mysql_predicates_bind_tighter_than_comparisons` and the review's six shapes in
+  `every_precedence_row_has_a_test`. **Carry, Task 37 (C-P1):** `SELECT 2 = 2 IN (1, 2)`
+  returns 0 on MySQL and MariaDB.
+- **M1: call names.** A statement, clause, join or expression-structure keyword is never a
+  function name (`SELECT SELECT(1)`, `SELECT INTO(1)`, `WHERE LATERAL(1)`: the expression is
+  missing), and a reserved word names a function only where the dialect has one: every core
+  dialect `LEFT`, `RIGHT`, `REPLACE` and the `CURRENT_TIME`/`CURRENT_TIMESTAMP`/`LOCALTIME`/
+  `LOCALTIMESTAMP` precision forms; MySQL/MariaDB also `IF`, `INSERT`, `MOD`, `CHAR`, `CONVERT`,
+  `DATABASE`, `SCHEMA`, `REPEAT`, `DEFAULT`, `CURRENT_DATE`, `CURRENT_USER`, `UTC_DATE`,
+  `UTC_TIME`, `UTC_TIMESTAMP` (Task 15 extends the list). Any other reserved call name is
+  `ReservedWordAsIdentifier` (Strict rejects). **`ROW(…)` is now a row constructor**
+  (`ROW_EXPR`) on PostgreSQL and MySQL/MariaDB (supersedes `m5-t04b`'s "`ROW(` not read"); on
+  SQLite `row(…)` stays a call. Test: `reserved_words_as_function_names`.
+- **M2:** `validate_fragment` rejects a line comment that no line feed follows (`\n` or `\r\n`),
+  whatever the dialect's lexer makes of a lone `\r`.
+- **M3 (carry, Tasks 15 and 26):** MySQL optimizer hints (`/*+ … */`) are trivia today, but some
+  change what a statement does (`SET_VAR(foreign_key_checks=0)`, `SET_VAR(unique_checks=0)`,
+  `SET_VAR(sql_mode=…)` on DML): Task 15 attaches them to their keyword, and the classifier
+  (Task 26) must read hint trivia and treat such a hint as an effect.
+- **M5:** `INSERT INTO t ((SELECT 1))` is a query source: a column list never starts with `(`.
+- **M6 (note):** adversarial recovery inputs reach about 10 events a significant token (the
+  review's `CASE WHEN WHEN …`: 9.99); the engine's bound (16 a token plus 1,024) holds, and the
+  read corpus stays at 5.50.
+- **The review's hostile tests** are adopted as `sql-parser/tests/hostile_review_t04b.rs` with
+  three changes: PostgreSQL's `#` is an operator (bitwise XOR), so `a = 1 # x` is one expression
+  there; `a = 1 -- x\r` is rejected on PostgreSQL too (M2); and the `slices` shape writes
+  `a[1 : ` (PostgreSQL lexes `:a` as a psql variable, so `a[1:a[…` never nested).
+
 
 ## m5-t09-fu — no splitter checkpoint at a byte-order mark
 

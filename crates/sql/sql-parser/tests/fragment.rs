@@ -118,6 +118,21 @@ fn a_fragment_cannot_smuggle_a_second_statement() {
     }
     // A line comment that ends with a line break is fine; one that ends the text is not.
     assert!(ok("a = 1 -- c\n", Fragment::Expr, pg()));
+    // ## m5-t04b-fr1 (review M2): only a line feed ends a comment for every lexer; a lone `\r`
+    // does not, whatever the dialect's lexer makes of it.
+    for ctx in [pg(), mysql(), sqlite()] {
+        assert!(
+            ok("a = 1 -- c\r\n AND b", Fragment::Expr, ctx),
+            "{:?}",
+            ctx.id
+        );
+        assert!(!ok("a = 1 -- c\r", Fragment::Expr, ctx), "{:?}", ctx.id);
+        assert!(
+            !ok("a = 1 -- c\r AND b", Fragment::Expr, ctx),
+            "{:?}",
+            ctx.id
+        );
+    }
     let p = fragment("a = 1 -- c", Fragment::Expr, pg(), ParseMode::Strict);
     assert!(matches!(
         validate_fragment(&p, Fragment::Expr, &pg()),

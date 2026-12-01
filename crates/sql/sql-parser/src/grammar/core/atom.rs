@@ -6,7 +6,7 @@
 use sql_dialect::kw;
 use sql_syntax::SyntaxKind as K;
 
-use super::recovery::{ALIAS_STOP, EXPR_KWS, LIST_TOKENS};
+use super::recovery::{ALIAS_STOP, EXPR_KWS, LIST_TOKENS, STATEMENT_KWS};
 use super::{
     at_op, expect_r_paren, expr_or_missing, is_mysql, is_pg, name_node, nth_is_name,
     nth_starts_query, qualified_name, select,
@@ -75,15 +75,23 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if is("EXISTS") && call_follows {
         return Some(exists(p));
     }
+    // ## m5-t04b-fr1 (review M1): `ROW(…)` is a row constructor on PostgreSQL and MySQL.
+    if is("ROW") && call_follows && (is_pg(p) || is_mysql(p)) {
+        return Some(row(p));
+    }
     // A clause or expression-structure keyword never starts an expression (it ends the missing
-    // one); neither does a word the dialect reads as an operator, nor a join or clause word
-    // that is not a function call (`left(s, 2)` is one).
+    // one); neither does a word the dialect reads as an operator, nor a join, clause or
+    // statement word, even before `(` (`SELECT(1)`, `INTO(1)`, `LATERAL(1)`), unless the
+    // dialect has a function of that name (`left(s, 2)`, `replace(…)`, MySQL `IF(…)`).
+    let callable = call_follows && callable_reserved(p, w);
     if let Some(k) = p.nth_kw(0)
-        && (EXPR_KWS.contains(k) || (ALIAS_STOP.contains(k) && !call_follows))
+        && (EXPR_KWS.contains(k)
+            || (ALIAS_STOP.contains(k) && !callable)
+            || (call_follows && STATEMENT_KWS.contains(k) && !callable))
     {
         return None;
     }
-    if crate::expr::is_operator_word(p, p.current_text()) {
+    if !callable && crate::expr::is_operator_word(p, p.current_text()) {
         return None;
     }
     Some(name_or_call(p))
@@ -100,13 +108,71 @@ fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
         n += 2;
     }
     let is_call = p.nth(n) == K::L_PAREN;
-    qualified_name(p, !is_call);
+    // A reserved word names a function only where the dialect has one (## m5-t04b-fr1, M1).
+    let check_reserved = !is_call || (n == 1 && !callable_reserved(p, p.current_text()));
+    qualified_name(p, check_reserved);
     if is_call && p.at(K::L_PAREN) {
         arg_list(p);
         m.complete(p, K::CALL_EXPR)
     } else {
         m.complete(p, K::COLUMN_REF)
     }
+}
+
+/// Reserved words every core dialect has a function of (PostgreSQL's `current_timestamp(3)`
+/// precision form included).
+const CALLABLE: &[&str] = &[
+    "LEFT",
+    "RIGHT",
+    "REPLACE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "LOCALTIME",
+    "LOCALTIMESTAMP",
+];
+
+/// MySQL/MariaDB functions whose names the server reserves (the manual's "Keywords and
+/// Reserved Words" notes and the function reference; Task 15 extends the list).
+const CALLABLE_MYSQL: &[&str] = &[
+    "IF",
+    "INSERT",
+    "MOD",
+    "CHAR",
+    "CONVERT",
+    "DATABASE",
+    "SCHEMA",
+    "REPEAT",
+    "DEFAULT",
+    "CURRENT_DATE",
+    "CURRENT_USER",
+    "UTC_DATE",
+    "UTC_TIME",
+    "UTC_TIMESTAMP",
+];
+
+/// Whether `word`, reserved or a statement/clause keyword, names a function in this dialect.
+fn callable_reserved(p: &Parser<'_>, word: &str) -> bool {
+    let is = |list: &[&str]| list.iter().any(|w| w.eq_ignore_ascii_case(word));
+    is(CALLABLE) || (is_mysql(p) && is(CALLABLE_MYSQL))
+}
+
+/// `ROW_EXPR { 'ROW' '(' (Expr (',' Expr)*)? ')' }`, at `ROW` before `(`, one nesting level.
+fn row(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    let _ = p.nest(|p| {
+        p.bump(); // ROW
+        p.bump(); // (
+        if !p.at(K::R_PAREN) {
+            loop {
+                expr_or_missing(p);
+                if !p.eat(K::COMMA) {
+                    break;
+                }
+            }
+        }
+        expect_r_paren(p);
+    });
+    m.complete(p, K::ROW_EXPR)
 }
 
 /// Whether a `Star` starts here: `*`, or `name(.name)*.*` (a bounded look ahead of eight parts).

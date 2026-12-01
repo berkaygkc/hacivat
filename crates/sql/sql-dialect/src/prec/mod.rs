@@ -32,9 +32,13 @@ pub const OTHER: &str = "<other>";
 pub enum Assoc {
     Left,
     Right,
-    /// `a < b < c` is an error (PostgreSQL comparison operators, `BETWEEN`, `LIKE`, `IS`).
+    /// `a < b < c` is an error (PostgreSQL comparison operators, `BETWEEN`, `LIKE`, `IS`): a
+    /// second operator of the level after one whose last part is an expression.
     #[serde(rename = "nonassoc")]
     NonAssoc,
+    /// Never two of the level in a row, whatever ends the first (MySQL's predicates: their left
+    /// operand is a `bit_expr`, so `a IN (1) IN (2)` is an error; ## m5-t04b-fr1).
+    None,
 }
 
 /// How the parser reads an operator (which node it builds).
@@ -113,6 +117,12 @@ pub struct PrecRow {
     pub when: Option<Mode>,
     #[serde(default)]
     pub unless: Option<Mode>,
+    /// The level the form's (last) right operand is read at, when it is not the next tighter
+    /// one (## m5-t04b-fr1): MySQL's `BETWEEN … AND predicate` (its own level, read one nest
+    /// deeper) and `LIKE simple_expr` (4.5: no bit operator; a looser operator after it is an
+    /// error).
+    #[serde(default)]
+    pub operand_level: Option<f32>,
     #[serde(default)]
     pub note: String,
 }
@@ -132,7 +142,14 @@ impl PrecRow {
     /// The binding power: higher binds tighter. Two ranks apart, so `bp + 1` (a
     /// left-associative operator's right operand) never reaches the next level.
     pub fn bp(&self) -> u8 {
-        200u8.saturating_sub(self.rank().saturating_mul(4))
+        bp_of_level(self.level)
+    }
+
+    /// The binding power the form's (last) right operand is read at: `operand_level`'s, else
+    /// one above the row's own (only tighter operators).
+    pub fn operand_bp(&self) -> u8 {
+        self.operand_level
+            .map_or(self.bp().saturating_add(1), bp_of_level)
     }
 
     /// Whether the row names `w1` (and `w2`, for a two-word spelling), ASCII
@@ -145,6 +162,13 @@ impl PrecRow {
             None => (op != OTHER && op.eq_ignore_ascii_case(w1)).then_some(1),
         })
     }
+}
+
+/// The binding power of a level (1 is the tightest; half steps allowed).
+pub fn bp_of_level(level: f32) -> u8 {
+    // Levels are small positive multiples of 0.5 (checked when the table loads).
+    let rank = (level * 2.0).round() as u8;
+    200u8.saturating_sub(rank.saturating_mul(4))
 }
 
 /// One set-operation level (`UNION`, `INTERSECT`, `EXCEPT`): 1 is the tightest.
@@ -190,7 +214,11 @@ impl PrecTable {
                 && (half - half.round()).abs() < f32::EPSILON
                 && r.level >= last
                 && !r.ops.is_empty()
-                && (!r.ops.iter().any(|o| o == OTHER) || r.ops.len() == 1);
+                && (!r.ops.iter().any(|o| o == OTHER) || r.ops.len() == 1)
+                && r.operand_level.is_none_or(|l| {
+                    let h = l * 2.0;
+                    (1.0..=40.0).contains(&l) && (h - h.round()).abs() < f32::EPSILON
+                });
             if !ok {
                 return None;
             }

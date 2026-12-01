@@ -166,6 +166,8 @@ fn dml_core_parses_in_every_dialect() {
             StmtKind::Insert,
         ),
         ("INSERT INTO t (SELECT b FROM u)", StmtKind::Insert),
+        // ## m5-t04b-fr1 (review M5): a column list never starts with `(`.
+        ("INSERT INTO t ((SELECT b FROM u))", StmtKind::Insert),
         (
             "UPDATE t SET a = 1, b = DEFAULT WHERE c = 2",
             StmtKind::Update,

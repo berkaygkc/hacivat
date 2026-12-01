@@ -17,7 +17,9 @@ pub(crate) fn insert(p: &mut Parser<'_>) {
     p.bump(); // INSERT
     p.expect_kw(kw::INTO);
     expect_qualified_name(p);
-    if p.at(K::L_PAREN) && !nth_starts_query(p, 1) {
+    // A column list never starts with `(` (`INSERT INTO t ((SELECT 1))` is a query; ##
+    // m5-t04b-fr1, M5).
+    if p.at(K::L_PAREN) && !nth_starts_query(p, 1) && p.nth(1) != K::L_PAREN {
         column_name_list(p, K::COLUMN_LIST, K::NAME_REF);
     }
     if p.at_kw(kw::VALUES) {

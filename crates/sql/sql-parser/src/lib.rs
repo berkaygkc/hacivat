@@ -82,10 +82,11 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The editor's bounds. `max_depth` stays 1000 only if `max_depth_fits_half_the_parser_stack`
-    /// holds (R-M5-25, Tasks 4a/4b); otherwise ADR 0010 lowers it.
+    /// The editor's bounds. `max_depth` is 768 (R-M5-64, ADR 0010 `m5-t04b-fr1`; alg/11's 1000
+    /// did not leave the inline-nesting half of the parser stack free in debug builds for the
+    /// heaviest one-nest-a-level shape): `max_depth_fits_half_the_parser_stack` holds it.
     pub const EDITOR: Limits = Limits {
-        max_depth: 1000,
+        max_depth: 768,
         max_steps: 15_000_000,
         max_tokens: u32::MAX,
         max_bytes: u32::MAX,
