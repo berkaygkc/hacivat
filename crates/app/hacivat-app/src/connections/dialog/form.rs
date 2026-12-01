@@ -519,7 +519,10 @@ fn outside_roots(p: &Profile, v: &[PathVerdict], path: &std::path::Path, cx: &Ap
         // read as inside the home folder (nor `/tmp/../Users/me/x` as outside it).
         Some(full) => {
             let full = lexically_normal(&full);
-            !approved_roots(cx).iter().any(|root| full.starts_with(root))
+            // ## m5-t00b-root-compare (PF-22): names in any ASCII case on Windows.
+            !approved_roots(cx)
+                .iter()
+                .any(|root| hacivat_net::paths::is_within(&full, root))
         }
         None => true,
     }

@@ -97,6 +97,21 @@ pub const STREAM_HELD_MAX: usize = STREAM_STATEMENT_MAX;
 /// line would cost gigabytes; the item cap keeps that to about 25 MB.
 pub const STREAM_HELD_ITEMS_MAX: usize = 1 << 16;
 
+// ## m5-t00b-stream-bounds (plan PF-10, the M4b T12 re-review's n4; ADR 0009 `m5-t00b`)
+/// The caps of one of `readings` splitters that read the same text side by side ("Run as
+/// script" pass 1 with the session's lexing modes unknown: one reading per mode combination,
+/// 2 on PostgreSQL, 4 on MySQL, 8 on MariaDB). The readings share the single stream's bound:
+/// each holds at most [`STREAM_HELD_MAX`] / `readings` bytes and [`STREAM_HELD_ITEMS_MAX`] /
+/// `readings` items between two anchors, so together they hold about what one reading may,
+/// and a reading past its share refuses at once instead of at the single caps (eight MariaDB
+/// readings held up to eight times one reading's worst case before). One reading (or none
+/// given) keeps the single caps.
+pub fn shared_caps(readings: usize) -> (usize, usize) {
+    let n = readings.max(1);
+    (STREAM_HELD_MAX / n, STREAM_HELD_ITEMS_MAX / n)
+}
+// ## end m5-t00b-stream-bounds
+
 /// How long the last item must be before its line start counts as an anchor whose status is
 /// final: its first token can no longer become a comment (the splitter's own cut margin).
 const ESTABLISHED: usize = 16;
@@ -227,6 +242,23 @@ impl StreamSplitter {
         self.items_max = items_max.max(1);
         self
     }
+
+    // ## m5-t00b-stream-bounds (plan PF-10, n4)
+    /// This splitter as one of `readings` readings of the same text: its caps are its share of
+    /// the one bound ([`shared_caps`]). The eager path (MySQL/MariaDB) stops with `NoBoundary`
+    /// past them; on the `Exact` path the caller holds the stream to [`Self::caps`] as it holds
+    /// a single reading to the full caps ("Run as script").
+    pub fn sharing(mut self, readings: usize) -> Self {
+        (self.held_max, self.items_max) = shared_caps(readings);
+        self
+    }
+
+    /// The bytes and the items this splitter may hold between two anchors: the single caps,
+    /// or its share ([`Self::sharing`]).
+    pub fn caps(&self) -> (usize, usize) {
+        (self.held_max, self.items_max)
+    }
+    // ## end m5-t00b-stream-bounds
 
     /// The bytes held, not given out yet (the memory tests).
     #[doc(hidden)]
