@@ -52,6 +52,12 @@ pub(crate) const BATCH: usize = 1_000;
 const RETENTION_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The most bytes of an error message kept.
 pub(crate) const ERROR_CAP: usize = 4 << 10;
+
+// ## m5-t48-redact (fix round 2, M6)
+/// How many times a field's cap the error and parameter scrub reads (plus the longest secret):
+/// the rest of the text is past the cap and never stored. A rule that looks back from past the
+/// window (`… INTO @pw`) is not applied to the part kept, a residual (ADR 0009 `## m5-t48`).
+const SCRUB_WINDOW: usize = 4;
 /// What a search answers at most when its query gives no limit.
 const DEFAULT_LIMIT: u32 = 200;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -139,9 +145,14 @@ impl Row {
         };
         let statement = cap_at(&red.text, cap).to_owned();
         let mut redacted = r.redacted || red.changed;
+        // ## m5-t48-redact (fix round 2, M6): the scrub reads at most `SCRUB_WINDOW` times the
+        // field's cap plus the longest secret (a secret that crosses the cap is still whole in
+        // it), so its cost is bounded whatever the server sends; what it keeps is cut to the cap.
+        let longest = red.secrets.iter().map(String::len).max().unwrap_or(0);
         let mut clean = |t: &Option<String>, cap: usize| {
             t.as_deref().map(|t| {
-                let (s, changed) = scrub(t, &red.secrets);
+                let window = cap.saturating_mul(SCRUB_WINDOW).saturating_add(longest);
+                let (s, changed) = scrub(cap_at(t, window), &red.secrets);
                 redacted |= changed;
                 cap_at(&s, cap).to_owned()
             })
