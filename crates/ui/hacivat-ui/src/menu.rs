@@ -506,6 +506,9 @@ impl PopupMenu {
         let opens = self.items.get(row).is_some_and(|i| i.submenu.is_some());
         if self.child.as_ref().is_some_and(|c| c.row == row) {
             self.close_later = None;
+            // ## xtb-fr2 (I1): back on the open submenu's row, a pending opening of another
+            // row (crossed on the way) is dropped.
+            self.hover_open = None;
             return;
         }
         if opens {
@@ -516,7 +519,22 @@ impl PopupMenu {
                 cx.background_executor().timer(Self::HOVER_OPEN).await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.hover_open = None;
-                    this.open_child(row, false, window, cx);
+                    // ## xtb-fr2 (I1): only while the pointer still rests on the row, and not
+                    // on the open submenu (a diagonal move into it crossed this row).
+                    let pointer = window.mouse_position();
+                    let on_row = this
+                        .row_bounds
+                        .borrow()
+                        .iter()
+                        .any(|(i, b)| *i == row && b.contains(&pointer));
+                    let in_child = this
+                        .child
+                        .as_ref()
+                        .and_then(|c| c.bounds.get())
+                        .is_some_and(|b| b.contains(&pointer));
+                    if on_row && !in_child {
+                        this.open_child(row, false, window, cx);
+                    }
                 });
             });
             self.hover_open = Some((row, task));

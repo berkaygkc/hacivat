@@ -164,44 +164,20 @@ icon_names! {
     HvMark => "icons/hacivat/hv-mark.svg",
 }
 
-// ## xtb-logos (R-EX-10)
-/// How a full-colour logo draws: its file in the light themes, the vendor's own reversed file
-/// in the dark ones when there is one, else the same file on a small neutral tile of ours
-/// when its colours are too dark for the dark `side` (the logo itself untouched).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Logo {
-    pub light: &'static str,
-    pub dark: &'static str,
-    /// In the dark themes, drawn on a light neutral tile.
-    pub dark_tile: bool,
-}
-
+// ## xtb-logos (R-EX-10); ## xtb-fr2
 impl IconName {
-    /// The logo this icon is (`None` for a glyph, tinted as text).
-    pub fn logo(self) -> Option<Logo> {
-        Some(match self {
-            IconName::EnginePostgres => Logo {
-                light: "icons/engines/postgresql.svg",
-                dark: "icons/engines/postgresql-dark.svg",
-                dark_tile: false,
-            },
-            IconName::EngineMySql => Logo {
-                light: "icons/engines/mysql.svg",
-                dark: "icons/engines/mysql.svg",
-                dark_tile: true,
-            },
-            IconName::EngineMariaDb => Logo {
-                light: "icons/engines/mariadb.svg",
-                dark: "icons/engines/mariadb.svg",
-                dark_tile: true,
-            },
-            IconName::EngineSqlite => Logo {
-                light: "icons/engines/sqlite.svg",
-                dark: "icons/engines/sqlite.svg",
-                dark_tile: true,
-            },
-            _ => return None,
-        })
+    /// Whether this icon is a full-colour logo (an engine's official logo): drawn as an image
+    /// of its file ([`IconName::path`]) in its own colours, never tinted; in the dark themes
+    /// on a small light neutral tile of ours (the logo itself untouched: the vendors' colours
+    /// and PostgreSQL's thin outlines are too faint on the dark `side`).
+    pub fn is_logo(self) -> bool {
+        matches!(
+            self,
+            IconName::EnginePostgres
+                | IconName::EngineMySql
+                | IconName::EngineMariaDb
+                | IconName::EngineSqlite
+        )
     }
 }
 
@@ -279,6 +255,10 @@ pub struct DrawnIcon {
     pub name: IconName,
     pub color: Hsla,
     pub size_px: f32,
+    // ## xtb-fr2: a logo's image resource (`None` for a tinted glyph), and whether it sat on
+    // the dark themes' neutral tile.
+    pub image: Option<&'static str>,
+    pub tile: bool,
 }
 
 thread_local! {
@@ -312,22 +292,24 @@ impl IntoElement for Icon {
             let color = self
                 .color
                 .unwrap_or_else(|| Theme::get(cx).tokens.colors.text_2.to_hsla());
+            // ## xtb-logos (R-EX-10): a logo draws in its own colours, never tinted.
+            let logo = self.name.is_logo();
+            let tile = logo && Theme::get(cx).mode == hacivat_ui_core::theme::ThemeMode::Dark;
             icon_note(DrawnIcon {
                 name: self.name,
                 color,
                 size_px: self.size.px(),
+                image: logo.then(|| self.name.path()),
+                tile,
             });
-            // ## xtb-logos (R-EX-10): a logo draws in its own colours, never tinted.
-            if let Some(logo) = self.name.logo() {
-                let theme = *Theme::get(cx);
-                let dark = theme.mode == hacivat_ui_core::theme::ThemeMode::Dark;
+            if logo {
                 let size = self.size.px();
                 let image = img(ImageSource::Resource(Resource::Embedded(
-                    (if dark { logo.dark } else { logo.light }).into(),
+                    self.name.path().into(),
                 )))
                 .object_fit(ObjectFit::Contain)
                 .flex_none();
-                if dark && logo.dark_tile {
+                if tile {
                     // The tile is ours: a 1 px light frame around the unmodified logo.
                     let inner = size - 2.0;
                     return div()
@@ -469,23 +451,19 @@ mod tests {
     }
 
     // ## xtb-logos (R-EX-10)
-    /// The four engine icons are logos (drawn full colour, never tinted), every file each one
-    /// draws is bundled, PostgreSQL's dark themes use the vendor's white Slonik, and the logos
-    /// too dark for the dark `side` sit on a tile there; no other icon is a logo.
+    /// The four engine icons, and no other, are logos (drawn full colour, never tinted), each
+    /// from its bundled file under `icons/engines/`.
     #[test]
     fn the_engine_icons_are_bundled_full_colour_logos() {
-        for n in IconName::ALL {
-            let Some(logo) = n.logo() else { continue };
-            for path in [logo.light, logo.dark] {
-                assert!(BundledAssets.load(path).unwrap().is_some(), "{n:?} {path}");
-            }
-            assert_eq!(n.path(), logo.light, "{n:?}");
-        }
         let logos: Vec<IconName> = IconName::ALL
             .iter()
             .copied()
-            .filter(|n| n.logo().is_some())
+            .filter(|n| n.is_logo())
             .collect();
+        for n in &logos {
+            assert!(n.path().starts_with("icons/engines/"), "{n:?}");
+            assert!(BundledAssets.load(n.path()).unwrap().is_some(), "{n:?}");
+        }
         assert_eq!(
             logos,
             [
@@ -495,11 +473,5 @@ mod tests {
                 IconName::EngineSqlite
             ]
         );
-        let pg = IconName::EnginePostgres.logo().unwrap();
-        assert_eq!(pg.dark, "icons/engines/postgresql-dark.svg");
-        assert!(!pg.dark_tile);
-        assert!(IconName::EngineMariaDb.logo().unwrap().dark_tile);
-        assert!(IconName::EngineSqlite.logo().unwrap().dark_tile);
-        assert!(IconName::EngineMySql.logo().unwrap().dark_tile);
     }
 }

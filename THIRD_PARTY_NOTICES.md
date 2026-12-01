@@ -368,14 +368,14 @@ Hacivat shows the official logos of the database engines it connects to (Postgre
 MariaDB, SQLite) inside its UI, only to identify the database each connection points to:
 beside a connection's name in the explorer, and beside each engine's name in the connection
 dialog. They are never part of Hacivat's own branding. Their provenance and the edits made
-(a crop to the mark, a stray backdrop removed; never recoloured or reshaped) are listed in
+(a crop to the mark, a wordmark or backdrop removed; never recoloured or reshaped) are listed in
 `crates/ui/hacivat-ui-core/assets/icons/engines/NOTICE.md`.
 
 These logos are trademarks of their respective owners and are used only to identify the
 database each connection points to.
 
 - Postgres, PostgreSQL and the Slonik Logo are trademarks or registered trademarks of the
-  PostgreSQL Community Association of Canada, and used with their permission.
+  PostgreSQL Community Association of Canada.
 - SQLite is a registered trademark of Hipp, Wyrick & Company, Inc. The SQLite logo artwork is
   in the public domain.
 - MySQL is a registered trademark of Oracle and/or its affiliates. Other names may be

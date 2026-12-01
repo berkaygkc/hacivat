@@ -877,7 +877,7 @@ fn every_icon_name_resolves_to_an_asset() {
         let bytes = asset_bytes(n.path()).unwrap_or_else(|| panic!("{n:?}: no asset"));
         // ## xtb-logos (R-EX-10): the engines' logos are the vendors' files as fetched (an XML
         // declaration or comment may come first).
-        let svg = if n.logo().is_some() {
+        let svg = if n.is_logo() {
             bytes.windows(4).any(|w| w == b"<svg")
         } else {
             bytes.starts_with(b"<svg")

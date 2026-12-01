@@ -156,7 +156,6 @@ const HACIVAT_ICONS: &[(&str, &[u8])] = bundled!["hacivat": "hv-mark"];
 // fetched (`assets/icons/engines/NOTICE.md`: provenance, edits, trademark notices).
 const ENGINE_LOGOS: &[(&str, &[u8])] = bundled![
     "engines": "postgresql",
-    "postgresql-dark",
     "mysql",
     "mariadb",
     "sqlite",
@@ -241,7 +240,6 @@ mod tests {
         let listed = BundledAssets.list("icons/engines/").unwrap();
         for (n, colour) in [
             ("postgresql", "#336791"),
-            ("postgresql-dark", "#ffffff"),
             ("mysql", "#4479A1"),
             ("mariadb", "#003545"),
             ("sqlite", "#0f80cc"),
@@ -257,6 +255,8 @@ mod tests {
             assert!(text.contains(colour), "{n}: its own colour {colour}");
             assert!(!text.contains("currentColor"), "{n}: never tinted");
             assert!(!text.contains("<image") && !text.contains("<script"), "{n}");
+            // ## xtb-fr2: nothing outside the file is referenced (only `#id` fragments).
+            assert_eq!(svg_unsafe(text), None, "{n}");
         }
         assert!(
             BundledAssets
@@ -264,5 +264,167 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    // ## xtb-fr2
+    /// What a bundled SVG must not carry: a script, an embedded document, or a reference to
+    /// anything outside the file (a link, an external `xlink:href`, a `url(..)` that is no
+    /// `#id` fragment). `None` when it is clean.
+    fn svg_unsafe(text: &str) -> Option<String> {
+        let lower = text.to_ascii_lowercase();
+        for bad in ["<script", "foreignobject", "<image", "href=\"http", "url(http"] {
+            if lower.contains(bad) {
+                return Some(bad.to_string());
+            }
+        }
+        for attr in ["xlink:href=\"", "href=\""] {
+            for (i, _) in lower.match_indices(attr) {
+                if !lower[i + attr.len()..].starts_with('#') {
+                    return Some(lower[i..(i + 40).min(lower.len())].to_string());
+                }
+            }
+        }
+        for (i, _) in lower.match_indices("url(") {
+            let rest = lower[i + 4..].trim_start_matches(['\'', '"', ' ']);
+            if !rest.starts_with('#') {
+                return Some(lower[i..(i + 40).min(lower.len())].to_string());
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_svg_safety_check_rejects_outside_references() {
+        for bad in [
+            r#"<svg><a href="http://x.test/"><path d="M0 0"/></a></svg>"#,
+            r#"<svg><use xlink:href="other.svg#p"/></svg>"#,
+            r#"<svg><foreignObject><div/></foreignObject></svg>"#,
+            r#"<svg><path style="fill:url(http://x.test/g)"/></svg>"#,
+            r#"<svg><path style="fill:url('pattern.svg')"/></svg>"#,
+            r#"<svg><script>1</script></svg>"#,
+        ] {
+            assert!(svg_unsafe(bad).is_some(), "{bad}");
+        }
+        let ok = r##"<svg><use xlink:href="#p"/><path style="fill:url(#g)"/></svg>"##;
+        assert_eq!(svg_unsafe(ok), None);
+    }
+
+    /// The bounding box of SVG path data (control points included; an arc by its end point),
+    /// for checking that a crop keeps the whole drawing.
+    fn path_bounds(d: &str) -> (f32, f32, f32, f32) {
+        let b = d.as_bytes();
+        let mut i = 0;
+        let skip = |i: &mut usize| {
+            while *i < b.len() && (b[*i] == b' ' || b[*i] == b',' || b[*i] == b'\n') {
+                *i += 1;
+            }
+        };
+        let num = |i: &mut usize| -> f32 {
+            skip(i);
+            let start = *i;
+            if b[*i] == b'-' || b[*i] == b'+' {
+                *i += 1;
+            }
+            let mut dot = false;
+            while *i < b.len() && (b[*i].is_ascii_digit() || (b[*i] == b'.' && !dot)) {
+                dot |= b[*i] == b'.';
+                *i += 1;
+            }
+            d[start..*i].parse().unwrap()
+        };
+        let flag = |i: &mut usize| -> f32 {
+            skip(i);
+            *i += 1;
+            f32::from(b[*i - 1] - b'0')
+        };
+        let more = |i: &mut usize| {
+            let mut j = *i;
+            skip(&mut j);
+            j < b.len() && (b[j].is_ascii_digit() || b[j] == b'-' || b[j] == b'.')
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut pt = |x: f32, y: f32| {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        };
+        let (mut cx, mut cy, mut sx, mut sy) = (0.0, 0.0, 0.0, 0.0);
+        loop {
+            skip(&mut i);
+            if i >= b.len() {
+                break;
+            }
+            let cmd = b[i] as char;
+            i += 1;
+            let rel = cmd.is_ascii_lowercase();
+            let mut first = true;
+            while first || more(&mut i) {
+                // Relative coordinates count from the point the segment starts at.
+                let (ox, oy) = if rel { (cx, cy) } else { (0.0, 0.0) };
+                match cmd.to_ascii_uppercase() {
+                    'M' | 'L' | 'T' => {
+                        (cx, cy) = (num(&mut i) + ox, num(&mut i) + oy);
+                        if cmd.eq_ignore_ascii_case(&'m') && first {
+                            (sx, sy) = (cx, cy);
+                        }
+                    }
+                    'H' => cx = num(&mut i) + ox,
+                    'V' => cy = num(&mut i) + oy,
+                    'C' | 'S' | 'Q' => {
+                        let n = if cmd.eq_ignore_ascii_case(&'c') { 3 } else { 2 };
+                        for _ in 0..n {
+                            (cx, cy) = (num(&mut i) + ox, num(&mut i) + oy);
+                            pt(cx, cy);
+                        }
+                    }
+                    'A' => {
+                        num(&mut i);
+                        num(&mut i);
+                        num(&mut i);
+                        flag(&mut i);
+                        flag(&mut i);
+                        (cx, cy) = (num(&mut i) + ox, num(&mut i) + oy);
+                    }
+                    'Z' => {
+                        (cx, cy) = (sx, sy);
+                        break;
+                    }
+                    other => panic!("path command {other}"),
+                }
+                pt(cx, cy);
+                first = false;
+            }
+        }
+        (x0, y0, x1, y1)
+    }
+
+    /// The MySQL dolphin's crop keeps the whole dolphin, tail included: the `viewBox` holds the
+    /// path's bounds (the wordmark's subpaths are removed, not cut off by the crop).
+    #[test]
+    fn the_mysql_crop_holds_the_whole_dolphin() {
+        let svg = BundledAssets.load("icons/engines/mysql.svg").unwrap().unwrap();
+        let text = std::str::from_utf8(&svg).unwrap();
+        let attr = |name: &str| {
+            let at = text.find(&format!("{name}=\"")).unwrap() + name.len() + 2;
+            &text[at..at + text[at..].find('"').unwrap()]
+        };
+        let vb: Vec<f32> = attr("viewBox")
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        let (x0, y0, x1, y1) = path_bounds(attr(" d"));
+        // The tail's tip touches the icon's own edge (x 24); f32 sums land a hair off it.
+        let e = 1e-3;
+        assert!(
+            x0 >= vb[0] - e
+                && y0 >= vb[1] - e
+                && x1 <= vb[0] + vb[2] + e
+                && y1 <= vb[1] + vb[3] + e,
+            "path {:?} outside the viewBox {vb:?}",
+            (x0, y0, x1, y1)
+        );
+        // The wordmark (the letters, below y 13) is gone, not hidden.
+        assert!(y1 < 13.6, "{y1}");
     }
 }

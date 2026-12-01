@@ -279,3 +279,95 @@ fn a_click_on_the_submenu_row_opens_it(cx: &mut TestAppContext) {
         "the chevron"
     );
 }
+
+// ## xtb-fr2 (I1): two submenu rows next to each other.
+
+/// `[A ▸ [X, Y], B ▸ [P, Q], C]`, with A's submenu opened by the pointer's rest.
+fn two_submenus(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<PopupMenu>,
+    &mut VisualTestContext,
+    gpui::Bounds<gpui::Pixels>,
+    Entity<PopupMenu>,
+) {
+    cx.update(|cx| Theme::install(cx, ThemeMode::Dark));
+    let (host, vcx) = cx.add_window_view(|window, cx| {
+        MenuHost(PopupMenu::new(
+            point(px(10.), px(10.)),
+            vec![
+                MenuItemSpec::submenu(label("A"), xy()),
+                MenuItemSpec::submenu(
+                    label("B"),
+                    vec![
+                        MenuItemSpec::new(label("P"), "p"),
+                        MenuItemSpec::new(label("Q"), "q"),
+                    ],
+                ),
+                MenuItemSpec::new(label("C"), "c"),
+            ],
+            window,
+            cx,
+        ))
+    });
+    vcx.simulate_resize(size(px(800.), px(600.)));
+    vcx.run_until_parked();
+    let menu = host.read_with(vcx, |h, _| h.0.clone());
+    let a = vcx.debug_bounds("menu-item-0").expect("row A");
+    vcx.simulate_mouse_move(a.center(), None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.executor()
+        .advance_clock(PopupMenu::HOVER_OPEN + std::time::Duration::from_millis(10));
+    vcx.run_until_parked();
+    frames(vcx);
+    let sub_a = child(&menu, vcx).expect("A's submenu opened");
+    (menu, vcx, a, sub_a)
+}
+
+#[gpui::test]
+fn a_diagonal_across_the_next_submenu_row_keeps_the_first_open(cx: &mut TestAppContext) {
+    let (menu, vcx, a, sub_a) = two_submenus(cx);
+    // Across B's right end (resting there under the opening delay), then into A's submenu.
+    let b = vcx.debug_bounds("menu-item-1").expect("row B");
+    vcx.simulate_mouse_move(
+        point(b.right() - px(4.0), b.center().y),
+        None,
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    vcx.simulate_mouse_move(
+        point(a.right() + px(40.0), a.center().y + px(4.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    vcx.executor().advance_clock(PopupMenu::HOVER_CLOSE * 2);
+    vcx.run_until_parked();
+    assert_eq!(
+        child(&menu, vcx),
+        Some(sub_a),
+        "A's submenu stays; B's never opens"
+    );
+}
+
+#[gpui::test]
+fn back_on_the_open_row_within_the_delay_never_opens_the_other(cx: &mut TestAppContext) {
+    let (menu, vcx, a, sub_a) = two_submenus(cx);
+    let b = vcx.debug_bounds("menu-item-1").expect("row B");
+    vcx.simulate_mouse_move(b.center(), None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(50));
+    vcx.simulate_mouse_move(a.center(), None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.executor().advance_clock(PopupMenu::HOVER_CLOSE * 2);
+    vcx.run_until_parked();
+    assert_eq!(
+        child(&menu, vcx),
+        Some(sub_a),
+        "A's submenu stays; B's never opens"
+    );
+    assert_eq!(menu.read_with(vcx, |m, _| m.selected()), Some(0));
+}

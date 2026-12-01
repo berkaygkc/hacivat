@@ -2377,3 +2377,27 @@ fn a_box_clipping_its_label_at_the_fold_is_still_clipped(cx: &mut TestAppContext
 fn a_noted_box_clipping_its_own_label_at_the_fold_is_still_clipped(cx: &mut TestAppContext) {
     assert!(box_at_fold(cx, 30.0, true), "box bottom on the fold, noted");
 }
+
+// ## xtb-fr2 (R-EX-10): an engine logo draws its own file as an image (never tinted), on the
+// neutral tile in the dark themes and bare in the light ones; a glyph draws no image.
+#[gpui::test]
+fn an_engine_logo_draws_its_image_on_a_tile_in_the_dark_themes(cx: &mut TestAppContext) {
+    use hacivat_ui::icon::Icon;
+    let vcx = host(cx, |_, _| {
+        div()
+            .child(Icon::new(IconName::EnginePostgres))
+            .child(Icon::new(IconName::Database))
+            .into_any_element()
+    });
+    let dark = frame_icons(vcx);
+    let pg = dark.iter().find(|i| i.name == IconName::EnginePostgres).unwrap();
+    assert_eq!(pg.image, Some("icons/engines/postgresql.svg"));
+    assert!(pg.tile, "on the tile in the dark themes");
+    let db = dark.iter().find(|i| i.name == IconName::Database).unwrap();
+    assert_eq!((db.image, db.tile), (None, false), "a glyph is tinted, no image");
+    vcx.update(|_, cx| Theme::install(cx, ThemeMode::Light));
+    let light = frame_icons(vcx);
+    let pg = light.iter().find(|i| i.name == IconName::EnginePostgres).unwrap();
+    assert_eq!(pg.image, Some("icons/engines/postgresql.svg"));
+    assert!(!pg.tile, "bare in the light themes");
+}
