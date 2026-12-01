@@ -262,3 +262,122 @@ keeps the table's rows when it opens the file again.
 delete that profile's `completion_usage` rows (`history::usage::clear(store, Some(profile))`).
 Task 1c ships the stub API only. **Carry:** Task 36 writes the body and deletes the rows in
 `HistoryStore::clear`'s transaction; Task 42 calls it from profile deletion.
+
+## m5-t06 — position-aware quoting and completion-side key tests
+
+Task 6 adds, as named exceptions in M4's `sql-ident/src/quote.rs` (block `m5-t06`):
+`quote::Position { Relation, Column, Alias, ColumnLabel, Function }`,
+`needs_quoting_at(d, text, Position, &QuoteCtx) -> bool`,
+`quote_at(d, text, Position, &QuoteCtx) -> Result<String, QuoteError>` and
+`has_bidi_or_invisible(text) -> bool`. `key.rs` only widens two private helpers to
+`pub(crate)` (`has_pg_rule`, `is_titlecase`, the latter split out of `has_non_ascii_cased`);
+no key rule changes, and no lowercase table is generated (A-21).
+
+### PostgreSQL keyword classes per position (verified)
+
+On PostgreSQL and the forks that run its parser (Timescale, Yugabyte YSQL; `key.rs`'s
+`has_pg_rule` set): a relation, a column and an alias take unreserved and column-name keywords
+bare (`ColId`); an unqualified function call takes unreserved and type/function-name keywords
+(`type_function_name`); a column label **after `AS`** takes every keyword (`ColLabel`;
+without `AS` the stricter `BareColLabel` applies, so callers pass `Column`). Task 6 ran a
+throwaway libpg_query (PG 18) probe over every keyword of the PG table at every position, with
+7–10 statement templates per position and a check that the parsed tree names the word: no
+category admitted here failed, and no excluded word parsed everywhere. The probe found one
+exception, now coded and tested: `operator` is unreserved but `operator(` is the
+`OPERATOR(schema.op)` construct, so it is quoted as a function name. This is the only case
+where `needs_quoting_at` quotes what M4's `needs_quoting` leaves bare. CockroachDB, Redshift
+and other forks have their own grammars and keep `needs_quoting` at every position. The
+keyword categories are the table's single (PG 18) snapshot, the same assumption M4's
+`needs_quoting` makes. MySQL quotes its reserved words at every position; MariaDB's and
+SQLite's tables have no reserved flag, so every keyword stays quoted (over-quoting is never
+wrong). **Carry (T33b/T34):** SQLite built-ins named like keywords (`replace`, `like`) render
+quoted under `quote_at(…, Function, …)`; a built-in function list may insert its canonical
+spelling instead.
+
+### Deviation: PostgreSQL non-ASCII letters may stay bare (plan row 5)
+
+The plan's RES-02 row 5 expects `needs_quoting(pg, "müşteri") = false`, while M4's
+`needs_quoting` (following the server's `quote_identifier`) quotes every non-ASCII name, and
+M4's test pins that. M4's function is unchanged; row 5 is asserted through `needs_quoting_at`
+at every non-label position. On the PG-rule dialects, a non-ASCII character stays bare when it
+is a letter (`Alphabetic`) that is neither upper nor title case: the scanner takes every
+high-bit byte as an identifier character, a UTF-8 server lowers only `A`–`Z`, and a single-byte
+server lowers only bytes its locale calls upper case. `QuoteCtx` carries no server encoding
+(adding a field would break four struct literals outside this crate), so a non-ASCII upper or
+title case letter (`Ünvan`) stays quoted. **Carry (T33b):** `match_key` still answers
+`ServerDependent` for unquoted non-ASCII text when the encoding is not known UTF-8, so the
+re-resolution check of a bare `müşteri` escalates once to the quoted form there; on a UTF-8
+server it resolves bare.
+
+### Bidi and invisible characters
+
+`has_bidi_or_invisible` is Unicode `Default_Ignorable_Code_Point` (DerivedCoreProperties 16.0,
+17 ranges), which holds every `Bidi_Control` character and the Hangul fillers (letters, so the
+PG non-ASCII rule alone would leave them bare). Such a name is quoted at every position on
+every dialect, byte for byte, and the function is public so the UI can flag it (alg/12 RES-02
+step 3, "always quote + warn").
+
+### Tests and rows
+
+`tests/key_m5.rs` and `tests/quote_m5.rs`. Row 7 asserts M4 Task 17's recorded pairs (copied
+verbatim from M4's `RECORDED`, CI 44649745390) through `pinned_column_eq`, `ServerDependent`
+for every non-ASCII cased MySQL/MariaDB column name, and no claim for unprobed letters
+(`MÜŞTERİ`/`Müşteri`); alg/12's `İD`/`ID` and `MÜŞTERİ`/`Müşteri` "equal" values are not
+asserted because no probe recorded them. Rows 10–12 (SQL Server) and the Oracle row are data
+only (`#[ignore = "v1.x dialect"]`, asserting today's fail-closed answers). Row 14 has no
+`Truncated` notice: M4's API has none, and the cut is asserted. Row 15 is M4's existing
+`hacivat-introspect/tests/pg_rows.rs` check. `same_results_under_tr_tr_and_c_locale` re-runs a
+dump of every key and quoting answer in child processes under `tr_TR.UTF-8` and `C` and
+compares it with the parent's.
+
+## m5-t06-fr1 — review fix round 1 (supersedes the m5-t06 points named below)
+
+- **Labels without `AS` (I1).** New `Position::BareLabel`: a select-list output name right
+  after its expression quotes **every** keyword of the dialect (PG: `SELECT interval '1' day`
+  reads `day` as the interval's field; `over`, `filter`, `char` continue the expression).
+  `ColumnLabel` means after `AS` only. **Guidance (supersedes "callers pass `Column`"):**
+  completion inserts `AS <label>` and uses `ColumnLabel`; `BareLabel` is for a label typed
+  without `AS`. `Column` is never an output name.
+- **Grammar exceptions (I2, M2).** As a function name, `operator`, `cube` and `rollup` are
+  quoted: `GROUP BY cube(a)` / `rollup(a)` are grouping sets, not calls (a user function of
+  that name is called as `"cube"(a)`). As an alias, `set` is quoted (`UPDATE t set SET a = 1`
+  reads it as the `SET` clause). So `needs_quoting_at` may now add quotes M4's `needs_quoting`
+  leaves out in exactly these cases plus any keyword as a `BareLabel`
+  (`position_adds_quotes_only_where_documented`).
+- **R-M5-52 revised (controller; supersedes "Deviation: PostgreSQL non-ASCII letters may stay
+  bare").** A non-ASCII letter that is neither upper nor title case stays bare on the PG-rule
+  dialects only when the server encoding is known to be multibyte: `QuoteCtx` gains
+  `pg_server_encoding: Option<PgEncodingClass>` (`Multibyte`: `UTF8`, `EUC_CN`, `EUC_JP`,
+  `EUC_JIS_2004`, `EUC_KR`, `EUC_TW`, `MULE_INTERNAL`; `SingleByte`: `SQL_ASCII`, `LATIN*`,
+  `WIN*`, `KOI8*`, `ISO_8859_*`), built with `PgEncodingClass::of(server_encoding)`. The
+  default is `None` (unknown), which quotes every non-ASCII name; `SQL_ASCII` and every
+  single-byte encoding quote too (the server lowers the high-bit bytes its locale calls upper
+  case). Named exceptions: the `QuoteCtx` struct literals in
+  `hacivat-introspect/src/mysql/server.rs`, `hacivat-ddl/tests/render_ir.rs`,
+  `sql-safety/tests/quote_roundtrip.rs` and `sql-ident/tests/quote.rs` set it to `None`.
+  **Carry (T33b):** build the completion `QuoteCtx` with
+  `pg_server_encoding: PgEncodingClass::of(<ServerFacts' IdentCtx.encoding>)`; nothing sets it
+  yet, so until then every non-ASCII PG name is quoted.
+- **The grammar check is a committed test (I4).** `sql-safety/tests/quote_position_pg.rs`
+  (named exception, new file: the one crate depending on both `sql-ident` and
+  `sql-oracle-pg`, and reading TOML; no manifest change) takes every word of
+  `sql-dialect/data/keywords/pg.toml` plus plain and non-ASCII names, at every position,
+  through 4–11 templates per position (including `GROUP BY f(…)`, `UPDATE t <alias> SET`,
+  `SELECT <expr> <label>`, `SELECT interval '1' <label>`). It asserts that a name declared
+  bare parses with libpg_query (PG 18) and the tree names it in that role (`relname`, `sval`,
+  `aliasname`, `ctename`, `name`, `colname`), and that its `quote_at` form does too.
+- **Locale test (M1).** No `setlocale`: it needs `unsafe` FFI, which the workspace denies
+  outside `hacivat-ui-core`'s platform code. The comments now say what the test proves: Rust
+  never calls `setlocale`, so the C locale stays `"C"`, and the child processes show that no
+  answer depends on `LANG`/`LC_ALL`/`LC_CTYPE`.
+- **Hidden characters (M5).** `has_bidi_or_invisible` also flags the non-ASCII spaces that
+  look like U+0020 (U+00A0, U+2000–U+200A, U+202F, U+205F, U+3000) and U+2028/U+2029.
+- **Carry (T33b/T34, M3; extends the SQLite carry).** Built-in functions named like keywords:
+  on PostgreSQL schema-qualify (`pg_catalog.left(…)`) rather than quote where quoting would be
+  needed; on MySQL/MariaDB built-ins resolve before stored functions of the same name, so a
+  user function named like a built-in is inserted schema-qualified, never quoted alone; SQLite
+  as before.
+- **Carry (T33b, M4).** SQLite's double-quoted-string fallback (DQS): a `"name"` that matches
+  no column silently becomes a string literal. SQLite completion inserts should prefer
+  backtick or `[name]` quoting, which never falls back; `quote`/`quote_at` keep `"` (M4's
+  DDL contract) until T33b decides.

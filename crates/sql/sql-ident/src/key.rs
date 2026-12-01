@@ -181,14 +181,16 @@ const TITLECASE: [(u32, u32); 10] = [
 /// case-mapped.
 pub fn has_non_ascii_cased(text: &str) -> bool {
     !text.is_ascii()
-        && text.chars().any(|c| {
-            !c.is_ascii()
-                && (c.is_lowercase()
-                    || c.is_uppercase()
-                    || TITLECASE
-                        .iter()
-                        .any(|&(a, b)| (a..=b).contains(&u32::from(c))))
-        })
+        && text
+            .chars()
+            .any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase() || is_titlecase(c)))
+}
+
+/// Whether `c` is a Unicode titlecase letter (`Lt`): a property test, nothing is case-mapped.
+pub(crate) fn is_titlecase(c: char) -> bool {
+    TITLECASE
+        .iter()
+        .any(|&(a, b)| (a..=b).contains(&u32::from(c)))
 }
 
 /// The server's matching rule for this text is not pinned (R-M4-41): a lookup answers `Found`
@@ -236,7 +238,7 @@ pub fn match_key(
 /// ASCII letters too and allows 127 bytes (AWS "Names and identifiers"); CockroachDB lowercases
 /// unquoted names with Unicode rules (Inferred from its `lexbase.NormalizeName`); an unnamed
 /// fork is unknown. Those have no pinned rule.
-fn has_pg_rule(d: DialectId) -> bool {
+pub(crate) fn has_pg_rule(d: DialectId) -> bool {
     matches!(
         d,
         DialectId::Postgres | DialectId::PgWire(PgWireFlavor::Timescale | PgWireFlavor::Yugabyte)
