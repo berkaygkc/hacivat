@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 
-use sql_dialect::{DialectCtx, DialectId, LexModes};
+use sql_dialect::{DialectCtx, DialectId, LexModes, ServerVersion};
 use sql_parser::incremental::{CachedParse, GreenCache, GreenKey};
-use sql_parser::pool::{self, PARSER_STACK_BYTES, ParsePool};
+use sql_parser::pool::{self, PARSER_STACK_BYTES, ParsePool, PoolError};
 use sql_parser::split_check::OwnStrictOracle;
 use sql_parser::{
     Fragment, LimitKind, Limits, ParseErrorCode, ParseMode, StrictParseError, parse_fragment,
@@ -161,19 +161,29 @@ fn stub_own_strict_oracle_is_unavailable() {
 fn parse_pool_threads_have_the_big_stack() {
     let pool = ParsePool::new(2);
     assert_eq!(pool.threads(), 2);
-    assert!(pool.run_blocking(pool::on_big_stack));
+    assert_eq!(pool.run(pool::on_big_stack), Ok(true));
+    assert_eq!(pool.run_blocking(pool::on_big_stack), Ok(true));
     assert!(
         !pool::on_big_stack(),
         "the test thread is not a big-stack thread"
     );
-    // Spawned jobs run on the pool's marked threads too.
+    // `run` and `spawn` use the pool's own threads.
+    let name = pool
+        .run(|| std::thread::current().name().map(str::to_owned))
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        name.starts_with("hacivat-parse-") && !name.contains("blocking"),
+        "{name}"
+    );
     let (tx, rx) = mpsc::channel();
     for _ in 0..4 {
         let tx = tx.clone();
         pool.spawn(Box::new(move || {
             let name = std::thread::current().name().map(str::to_owned);
             tx.send((pool::on_big_stack(), name)).unwrap();
-        }));
+        }))
+        .unwrap();
     }
     for _ in 0..4 {
         let (big, name) = rx.recv().unwrap();
@@ -182,22 +192,49 @@ fn parse_pool_threads_have_the_big_stack() {
     }
 }
 
+/// Recursion that needs at least 4 MiB of stack: each level holds a 64 KiB local, and debug
+/// builds may double the frame, so a quarter of the 16 MiB is used at most. A default 2 MiB std
+/// thread (or the 512 KiB GPUI worker on macOS) would overflow and abort the process.
+fn deep(n: u32) -> u32 {
+    let buf = std::hint::black_box([n as u8; 64 * 1024]);
+    if n == 0 {
+        u32::from(buf[0])
+    } else {
+        deep(n - 1).wrapping_add(u32::from(buf[1]))
+    }
+}
+
+fn deep_levels() -> u32 {
+    u32::try_from(PARSER_STACK_BYTES / (64 * 1024) / 4).unwrap()
+}
+
 #[test]
 fn pool_threads_really_have_sixteen_mib() {
-    // Recursion that needs at least 4 MiB of stack completes on the pool (a default 2 MiB std
-    // thread would overflow and abort); each level holds a 64 KiB local, and debug builds may
-    // double the frame, so a quarter of the stack is used at most.
-    fn deep(n: u32) -> u32 {
-        let buf = std::hint::black_box([n as u8; 64 * 1024]);
-        if n == 0 {
-            u32::from(buf[0])
-        } else {
-            deep(n - 1).wrapping_add(u32::from(buf[1]))
-        }
-    }
-    let levels = u32::try_from(PARSER_STACK_BYTES / (64 * 1024) / 4).unwrap();
     let pool = ParsePool::new(1);
-    let _ = pool.run_blocking(move || deep(levels));
+    let (tx, rx) = mpsc::channel();
+    let levels = deep_levels();
+    // On the pool's own thread, through the queue.
+    pool.spawn(Box::new(move || {
+        let name = std::thread::current().name().map(str::to_owned);
+        tx.send((deep(levels), name)).unwrap();
+    }))
+    .unwrap();
+    let (_, name) = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(name.as_deref(), Some("hacivat-parse-0"));
+    // And on `run_blocking`'s scoped thread.
+    assert!(pool.run_blocking(move || deep(levels)).is_ok());
+}
+
+/// Release builds keep each level near its 64 KiB local, so about 12 MiB of frames run on a pool
+/// thread: room a 2 MiB thread does not have, with a quarter of the 16 MiB left over (fix round
+/// 2, N9). Debug builds may double the frames, so this variant is release-only (CI runs the
+/// release suite).
+#[cfg(not(debug_assertions))]
+#[test]
+fn twelve_mib_of_frames_fit_a_pool_thread_in_release() {
+    let levels = u32::try_from(12 * 1024 * 1024 / (64 * 1024)).unwrap();
+    let pool = ParsePool::new(1);
+    assert!(pool.run(move || deep(levels)).is_ok());
 }
 
 #[test]
@@ -206,63 +243,113 @@ fn run_blocking_on_a_pool_thread_runs_inline() {
     let (tx, rx) = mpsc::channel();
     let inner = std::sync::Arc::clone(&pool);
     pool.spawn(Box::new(move || {
-        // With one thread, a nested wait on the same pool would deadlock; it runs inline.
+        // With one thread, a nested wait on the same pool would deadlock; both forms run inline.
         let here = std::thread::current().id();
-        let same = inner.run_blocking(|| std::thread::current().id() == here);
-        tx.send(same).unwrap();
-    }));
+        let borrowed = inner.run_blocking(|| std::thread::current().id() == here);
+        let owned = inner.run(move || std::thread::current().id() == here);
+        tx.send((borrowed, owned)).unwrap();
+    }))
+    .unwrap();
     assert_eq!(
         rx.recv_timeout(std::time::Duration::from_secs(10)),
-        Ok(true)
+        Ok((Ok(true), Ok(true)))
     );
 }
 
 #[test]
-fn a_panicking_job_does_not_kill_the_pool_thread() {
+fn a_panicking_job_is_an_error_not_a_dead_thread() {
     let pool = ParsePool::new(1);
-    pool.spawn(Box::new(|| panic!("job panics")));
+    pool.spawn(Box::new(|| panic!("job panics"))).unwrap();
     let (tx, rx) = mpsc::channel();
-    pool.spawn(Box::new(move || tx.send(pool::on_big_stack()).unwrap()));
+    pool.spawn(Box::new(move || tx.send(pool::on_big_stack()).unwrap()))
+        .unwrap();
     assert_eq!(
         rx.recv_timeout(std::time::Duration::from_secs(10)),
         Ok(true)
     );
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pool.run_blocking(|| -> u8 { panic!("blocking job panics") })
-    }));
-    assert!(r.is_err(), "the panic reaches the caller of run_blocking");
+    assert_eq!(
+        pool.run(|| -> u8 { panic!("owned job panics") }),
+        Err(PoolError::JobPanicked)
+    );
+    assert_eq!(
+        pool.run_blocking(|| -> u8 { panic!("blocking job panics") }),
+        Err(PoolError::JobPanicked)
+    );
+    // The single pool thread still serves.
+    assert_eq!(pool.run(|| 7), Ok(7));
 }
 
 #[test]
-fn green_keys_never_share_across_dialects_or_modes() {
-    let pg_modes = LexModes::default_for(DialectId::Postgres);
-    let a = GreenKey::new(DialectId::Postgres, pg_modes, "SELECT 1");
-    assert_eq!(a, GreenKey::new(DialectId::Postgres, pg_modes, "SELECT 1"));
-    assert_ne!(a, GreenKey::new(DialectId::MySql, pg_modes, "SELECT 1"));
-    let other = LexModes {
-        standard_conforming_strings: !pg_modes.standard_conforming_strings,
-        ..pg_modes
+fn green_keys_separate_everything_a_parse_depends_on() {
+    let ctx = pg();
+    let t = ParseMode::Tolerant;
+    let e = Limits::EDITOR;
+    let a = GreenKey::new(&ctx, t, e, "SELECT 1");
+    assert_eq!(a, GreenKey::new(&ctx, t, e, "SELECT 1"));
+    assert_ne!(a, GreenKey::new(&mysql(), t, e, "SELECT 1"), "dialect");
+    let mut other_modes = ctx;
+    other_modes.modes = LexModes {
+        standard_conforming_strings: !ctx.modes.standard_conforming_strings,
+        ..ctx.modes
     };
-    assert_ne!(a, GreenKey::new(DialectId::Postgres, other, "SELECT 1"));
-    assert_ne!(a, GreenKey::new(DialectId::Postgres, pg_modes, "SELECT 2"));
-
-    let cache = GreenCache::new(1);
-    let p = parse_statement("SELECT 1", &pg(), ParseMode::Tolerant, Limits::EDITOR);
-    let cached = CachedParse {
-        green: p.green.clone(),
-        errors: p.errors.clone(),
-    };
-    cache.insert(a, cached.clone());
-    assert_eq!(cache.get(&a), Some(cached));
-    let b = GreenKey::new(DialectId::Postgres, pg_modes, "SELECT 2");
-    cache.insert(
-        b,
-        CachedParse {
-            green: p.green,
-            errors: Vec::new(),
-        },
+    assert_ne!(
+        a,
+        GreenKey::new(&other_modes, t, e, "SELECT 1"),
+        "lex modes"
     );
-    assert_eq!(cache.get(&a), None, "capacity 1 evicts the older entry");
+    let v17 = DialectCtx::new(DialectId::Postgres, Some(ServerVersion::new(17, 0, 0)));
+    let v18 = DialectCtx::new(DialectId::Postgres, Some(ServerVersion::new(18, 0, 0)));
+    assert_ne!(
+        GreenKey::new(&v17, t, e, "SELECT 1"),
+        GreenKey::new(&v18, t, e, "SELECT 1"),
+        "server version"
+    );
+    assert_ne!(
+        a,
+        GreenKey::new(&ctx, ParseMode::Strict, e, "SELECT 1"),
+        "mode"
+    );
+    assert_ne!(
+        GreenKey::new(&ctx, ParseMode::Probe { marker: 1.into() }, e, "SELECT 1"),
+        GreenKey::new(&ctx, ParseMode::Probe { marker: 2.into() }, e, "SELECT 1"),
+        "probe marker"
+    );
+    assert_ne!(
+        a,
+        GreenKey::new(&ctx, t, Limits::STRICT, "SELECT 1"),
+        "limits"
+    );
+    assert_ne!(a, GreenKey::new(&ctx, t, e, "SELECT 2"), "text");
+
+    // A cached entry is the whole parse, limit hit included.
+    let cache = GreenCache::new(1);
+    let mut p: CachedParse = parse_statement("SELECT 1", &ctx, t, e);
+    p.limits_hit = Some(LimitKind::TooDeep);
+    cache.insert(a, "SELECT 1", p.clone());
+    assert_eq!(cache.get(&a, "SELECT 1"), Some(p.clone()));
+    let b = GreenKey::new(&ctx, t, e, "SELECT 2");
+    cache.insert(b, "SELECT 2", p);
+    assert_eq!(
+        cache.get(&a, "SELECT 1"),
+        None,
+        "capacity 1 evicts the older entry"
+    );
+}
+
+#[test]
+fn a_hash_collision_is_a_miss_not_another_statements_tree() {
+    let ctx = pg();
+    let (t, e) = (ParseMode::Tolerant, Limits::EDITOR);
+    // Two texts forced onto one key (same context, mode, limits and hash).
+    let key = GreenKey::with_hash(&ctx, t, e, 42);
+    let cache = GreenCache::new(4);
+    let p = parse_statement("SELECT 1", &ctx, t, e);
+    cache.insert(key, "SELECT 1", p.clone());
+    assert_eq!(cache.get(&key, "SELECT 1"), Some(p));
+    // Same length, other bytes; and another length.
+    assert_eq!(cache.get(&key, "DELETE 1"), None);
+    assert_eq!(cache.get(&key, "SELECT 11"), None);
+    assert_eq!(cache.get(&key, ""), None);
 }
 
 /// The rules of `core.ungram`, comments removed: rule name to body.

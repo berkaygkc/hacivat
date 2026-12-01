@@ -3,10 +3,9 @@
 
 use std::sync::Arc;
 
-use sql_catalog::DdlDelta;
 use sql_catalog::lookup::{Lookup, UnknownReason};
 use sql_catalog::types::Name;
-use sql_ident::key::IdentKey;
+use sql_catalog::{DdlDelta, SearchPathEntry};
 
 /// D-055: how a file's own statements change what later ones see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -22,7 +21,7 @@ pub enum ResolveMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedSession {
     /// The session's search order (`CatalogView::search_path` or the session's report).
-    pub search_path: Lookup<Arc<[IdentKey]>>,
+    pub search_path: Lookup<Arc<[SearchPathEntry]>>,
     /// The current database (MySQL/MariaDB `DATABASE()`, PG `current_database()`).
     pub database: Option<Name>,
 }

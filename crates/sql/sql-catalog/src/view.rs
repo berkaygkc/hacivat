@@ -41,16 +41,30 @@ pub trait CatalogView: Send + Sync {
     /// The `Statistics` facet's row estimate of `rel` (display only), if loaded.
     fn row_estimate(&self, rel: &RelRef) -> Option<u64>;
 
-    // ## m5-t01a-seams (R-M5-33, named exception in M4's crate)
-    /// The session's search order for unqualified names: the schemas, keyed as
-    /// [`Self::relation`] expects, in the order the server searches them (PostgreSQL: the
-    /// temporary schema and `pg_catalog` where the server puts them, `$user` expanded; MySQL/
-    /// MariaDB: the current database; SQLite: `temp`, `main`, then the attached schemas).
-    /// PostgreSQL's temporary schema is searched for relations and types only. `Unknown` when
-    /// any entry is unknown: a partial order would resolve a name to the wrong object.
-    /// `sql-resolve` reads it and overrides it only with in-file effects (`SET search_path`,
-    /// `USE`, `ATTACH`; Script mode). The default answers `Unknown(NotLoaded)` (fail closed).
-    fn search_path(&self) -> Lookup<Arc<[IdentKey]>> {
+    // ## m5-t01a-seams (R-M5-33, named exception in M4's crate; fix round 1: R-M5-45 entries)
+    /// The session's search order for unqualified names, in the order the server searches
+    /// (PostgreSQL: the temporary schema and `pg_catalog` where the server puts them, `$user`
+    /// expanded; MySQL/MariaDB: the current database; SQLite: `temp`, `main`, then the attached
+    /// schemas), each with its flags ([`SearchPathEntry`]). `Unknown` when any entry is unknown:
+    /// a partial order would resolve a name to the wrong object. `sql-resolve` reads it and
+    /// overrides it only with in-file effects (`SET search_path`, `USE`, `ATTACH`; Script mode).
+    /// The default answers `Unknown(NotLoaded)` (fail closed).
+    fn search_path(&self) -> Lookup<Arc<[SearchPathEntry]>> {
         Lookup::Unknown(UnknownReason::NotLoaded)
     }
+}
+
+// ## m5-t01a fix round 1 (R-M5-45)
+/// One schema of the search order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SearchPathEntry {
+    /// The schema, keyed as [`CatalogView::relation`] expects.
+    pub schema: IdentKey,
+    /// PostgreSQL's temporary schema: searched for relations and types only, never for
+    /// routines or operators.
+    pub relations_only: bool,
+    /// The schema exists whatever the schema list says (`pg_catalog`, a temporary schema the
+    /// session reported): never skipped as absent; a lookup that finds it unlisted is `Unknown`.
+    /// Other entries naming no existing schema are skipped, as the server does.
+    pub must_exist: bool,
 }

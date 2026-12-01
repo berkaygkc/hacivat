@@ -106,8 +106,79 @@ fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// The public surface of a source file, as text items to search for a backend type: every
+/// `pub` item's header (a signature over several lines included), the whole body of every `pub
+/// enum` (variant payloads) and `pub trait` (method signatures), and every `impl` header
+/// (`impl From<backend::T> for Ours`). Line comments are dropped first.
+fn public_surface(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur: Option<String> = None;
+    // A `pub enum`/`pub trait` body is read to its closing brace.
+    let mut block_depth: Option<i32> = None;
+    for raw in src.lines() {
+        let l = raw.split("//").next().unwrap_or("").trim();
+        if let Some(depth) = block_depth.as_mut() {
+            let h = cur.as_mut().expect("a block has an item");
+            h.push_str(l);
+            h.push(' ');
+            *depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+            if *depth <= 0 {
+                out.push(cur.take().unwrap());
+                block_depth = None;
+            }
+            continue;
+        }
+        let starts = cur.is_none() && (l.starts_with("pub ") || l.starts_with("impl"));
+        if starts {
+            cur = Some(String::new());
+        }
+        if let Some(h) = cur.as_mut() {
+            h.push_str(l);
+            h.push(' ');
+            let block = h.starts_with("pub enum ") || h.starts_with("pub trait ");
+            let field = starts && l.ends_with(',') && !l.contains("fn ");
+            if block && l.contains('{') {
+                let depth = l.matches('{').count() as i32 - l.matches('}').count() as i32;
+                if depth > 0 {
+                    block_depth = Some(depth);
+                } else {
+                    out.push(cur.take().unwrap());
+                }
+            } else if !block && (field || l.contains('{') || l.ends_with(';') || l.contains(" = "))
+            {
+                out.push(cur.take().unwrap());
+            }
+        }
+    }
+    out.extend(cur);
+    out
+}
+
+/// The scanner sees each hiding place the review named (fix round 2, N5).
+fn assert_scanner_sees(backend: &str) {
+    let cases = [
+        format!("pub fn f(\n    x: u8,\n) -> {backend}::T {{\n"),
+        format!("pub struct S {{\n    pub inner: {backend}::T,\n}}\n"),
+        format!("pub enum E {{\n    A,\n    B({backend}::T),\n}}\n"),
+        format!("pub enum E {{\n    C {{\n        x: {backend}::T,\n    }},\n}}\n"),
+        format!("pub trait Tr {{\n    fn get(&self) -> {backend}::T;\n}}\n"),
+        format!("impl From<{backend}::T> for Ours {{\n    fn from(t: T) -> Self {{ Ours }}\n}}\n"),
+    ];
+    for c in &cases {
+        assert!(
+            public_surface(c).iter().any(|h| h.contains(backend)),
+            "missed: {c}"
+        );
+    }
+    // A private item and a comment are not the surface.
+    let private = format!("fn f() -> {backend}::T {{}}\n// pub fn g() -> {backend}::T\n");
+    assert!(!public_surface(&private).iter().any(|h| h.contains(backend)));
+}
+
 #[test]
 fn no_sqlparser_or_salsa_type_in_sql_safety_public_api() {
+    assert_scanner_sees("sqlparser");
+    assert_scanner_sees("salsa");
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     rs_files(&src, &mut files);
@@ -115,10 +186,10 @@ fn no_sqlparser_or_salsa_type_in_sql_safety_public_api() {
     let mut leaks = Vec::new();
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap();
-        for (n, line) in text.lines().enumerate() {
-            let l = line.trim_start();
-            if l.starts_with("pub ") && (l.contains("sqlparser") || l.contains("salsa")) {
-                leaks.push(format!("{}:{}: {l}", f.display(), n + 1));
+        for h in public_surface(&text) {
+            // `sqlparser::` paths and the crate's own name in a `use`/type position.
+            if h.contains("sqlparser::") || h.contains("salsa::") || h.contains("use sqlparser") {
+                leaks.push(format!("{}: {h}", f.display()));
             }
         }
     }
@@ -129,4 +200,40 @@ fn no_sqlparser_or_salsa_type_in_sql_safety_public_api() {
     // The second opinion's fields are this crate's own types.
     let so = std::fs::read_to_string(src.join("second_opinion.rs")).unwrap();
     assert!(!so.contains("use sqlparser"));
+}
+
+/// `own_backend_classify` is a test hook: no production source in the workspace calls it (the
+/// re-export line in `sql-safety/src/lib.rs` is the only mention outside tests).
+#[test]
+fn own_backend_hook_is_test_only() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut files = Vec::new();
+    for layer in [
+        "crates/core",
+        "crates/sql",
+        "crates/app",
+        "crates/ui",
+        "crates/bin",
+    ] {
+        let Ok(crates) = std::fs::read_dir(root.join(layer)) else {
+            continue;
+        };
+        for c in crates.flatten() {
+            let src = c.path().join("src");
+            if src.is_dir() {
+                rs_files(&src, &mut files);
+            }
+        }
+    }
+    assert!(files.len() > 100);
+    let mentions: Vec<String> = files
+        .iter()
+        .filter(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("own_backend_classify")))
+        .map(|f| f.display().to_string())
+        .collect();
+    assert_eq!(mentions.len(), 1, "{mentions:?}");
+    assert!(
+        mentions[0].ends_with("sql-safety/src/lib.rs"),
+        "{mentions:?}"
+    );
 }

@@ -20,7 +20,12 @@ use crate::report::StmtKind;
 pub struct SecondOpinion {
     /// Whether sqlparser parsed the view.
     pub parsed: bool,
-    /// The statement kind it read, if it parsed.
+    /// The statement kind it read, if it parsed: this crate's classifier kind
+    /// (`report::StmtKind`), mapped from sqlparser's `Statement` variant by the same table the
+    /// interim backend uses today (`backend/interim.rs`, moved here by Task 23, C2). The own
+    /// parser's `sql_syntax::StmtKind` maps onto the same type through
+    /// `data/<dialect>/own_kinds.toml` (Task 23), so the two opinions compare kind to kind
+    /// (`kind_disagreement_denies`).
     pub kind: Option<StmtKind>,
     pub effects: EffectSet,
     pub flags: RiskFlags,

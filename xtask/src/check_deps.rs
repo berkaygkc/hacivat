@@ -178,7 +178,10 @@ pub enum Rule {
     // ## m5-t01a-seams
     /// A member other than `sql-ide` (normal), `hacivat-sql-editor` (any kind), and `sql-lint` and
     /// `sql-fmt` (dev only) depends on `sql-sema` directly; or a `crates/core/*` member reaches
-    /// `sql-sema` through its normal dependencies (Karagöz links without it, D-10).
+    /// `sql-sema` through its normal dependencies (Karagöz links without it, D-10). Fix round 1:
+    /// also a member other than `sql-sema`/`sql-ide` with a direct edge (any kind) on `salsa`,
+    /// `salsa-macros` or `salsa-macro-rules`, and a Core-layer member with a direct edge (any
+    /// kind) on `sql-ide`.
     SemaOutsideApp,
     /// `sql-resolve` depends on `sql-safety`: directly through any edge kind (dev and build
     /// included), or transitively through normal edges (R-M5-32: `sql-safety -> sql-resolve`
@@ -188,6 +191,12 @@ pub enum Rule {
     /// rest of the workspace only through `sql-syntax`'s aliases.
     RowanOutsideSql,
     // ## m5-t01a-seams
+    // ## m5-t01a-fu (N6)
+    /// `hacivat-sql-editor` reaches `hacivat-exec`: directly through any edge kind (declared or
+    /// resolved), or transitively through normal edges. Usage recording goes through the
+    /// `UsageSink` trait the editor crate declares and `hacivat-app` implements (R-M5-15), and
+    /// execution errors arrive as data (ADR 0010 `m5-t01a`).
+    SqlEditorReachesExec,
 }
 
 // ## m2b-t01-interfaces
@@ -250,7 +259,7 @@ fn normal_path_to(
 /// What a `crates/sql/*` crate's normal-dependency closure may not contain: the guard list
 /// plus the other async runtimes (§5.1; P22 keeps `salsa` and `sql-sema` for every M3a crate;
 /// ## m5-t01a-seams: ADR 0005 `m5-t01a` names M5's exemptions, [`SALSA_EXEMPT`]).
-const SQL_FORBIDDEN: [&str; 8] = [
+const SQL_FORBIDDEN: [&str; 10] = [
     "tokio",
     "futures",
     "salsa",
@@ -259,6 +268,9 @@ const SQL_FORBIDDEN: [&str; 8] = [
     "gpui",
     "async-std",
     "smol",
+    // ## m5-t01a fix round 1: salsa's macro crates (a crate could reach them without `salsa`).
+    "salsa-macros",
+    "salsa-macro-rules",
 ];
 /// The dev-only SQL corpus crate: `SqlNotRuntimeFree` does not apply to it.
 const SQL_TESTKIT: &str = "sql-testkit";
@@ -267,9 +279,18 @@ const SQL_TESTKIT: &str = "sql-testkit";
 /// reach `salsa` (and the reader `sql-sema`); every other `crates/sql` crate stays salsa-free.
 /// By name: a crate is exempt only for the names it is listed with.
 const SALSA_EXEMPT: [(&str, &[&str]); 2] = [
-    ("sql-sema", &["salsa"]),
-    ("sql-ide", &["salsa", "sql-sema"]),
+    ("sql-sema", &["salsa", "salsa-macros", "salsa-macro-rules"]),
+    (
+        "sql-ide",
+        &["salsa", "salsa-macros", "salsa-macro-rules", "sql-sema"],
+    ),
 ];
+/// The salsa crates (fix round 1): only the two [`SALSA_EXEMPT`] crates may depend on one
+/// directly, by any edge kind (`SemaOutsideApp`).
+const SALSA_CRATES: [&str; 3] = ["salsa", "salsa-macros", "salsa-macro-rules"];
+/// The salsa reader (`SemaOutsideApp`, fix round 1): no Core-layer crate (`crates/core`,
+/// `crates/sql`) depends on it directly, by any edge kind.
+const IDE: &str = "sql-ide";
 
 /// The salsa query graph (`SemaOutsideApp`).
 const SEMA: &str = "sql-sema";
@@ -293,6 +314,8 @@ const RESOLVE: &str = "sql-resolve";
 const SAFETY: &str = "sql-safety";
 /// The tree crate only `crates/sql` may name (`RowanOutsideSql`).
 const ROWAN: &str = "rowan";
+/// The SQL language service, which never reaches the run service (`SqlEditorReachesExec`).
+const SQL_EDITOR: &str = "hacivat-sql-editor";
 
 /// Whether `dep` is forbidden in the normal closure of the `crates/sql` crate `root`
 /// (`SqlNotRuntimeFree`), after the by-name exemptions of [`SALSA_EXEMPT`].
@@ -906,6 +929,26 @@ pub fn violations(md: &Metadata, manifest: &dyn Fn(&Path) -> String) -> Vec<Viol
         {
             add(name, Rule::SemaOutsideApp, via);
         }
+        // ## m5-t01a fix round 1: salsa itself (and its macro crates) only in the two exempt
+        // crates, and the reader in no Core-layer crate, by any direct edge (dev included).
+        let salsa_ok = SALSA_EXEMPT.iter().any(|(k, _)| *k == name);
+        let core_layer = layers.get(&root.id) == Some(&Layer::Core);
+        let direct = |dep: &str| {
+            root.dependencies.iter().any(|d| d.name == dep)
+                || edges
+                    .get(&root.id)
+                    .into_iter()
+                    .flatten()
+                    .any(|(id, _)| pkgs.get(id).is_some_and(|d| d.name.as_str() == dep))
+        };
+        for s in SALSA_CRATES {
+            if !salsa_ok && direct(s) {
+                add(name, Rule::SemaOutsideApp, vec![s.into()]);
+            }
+        }
+        if core_layer && name != IDE && direct(IDE) {
+            add(name, Rule::SemaOutsideApp, vec![IDE.into()]);
+        }
         if name == RESOLVE {
             for d in root.dependencies.iter().filter(|d| d.name == SAFETY) {
                 add(name, Rule::ResolveBelowSafety, vec![d.name.clone()]);
@@ -914,6 +957,17 @@ pub fn violations(md: &Metadata, manifest: &dyn Fn(&Path) -> String) -> Vec<Viol
                 any_then_normal_path_to(&root.id, &edges, &pkgs, |p| p.name.as_str() == SAFETY)
             {
                 add(name, Rule::ResolveBelowSafety, via);
+            }
+        }
+        // ## m5-t01a-fu (N6)
+        if name == SQL_EDITOR {
+            for d in root.dependencies.iter().filter(|d| d.name == EXEC) {
+                add(name, Rule::SqlEditorReachesExec, vec![d.name.clone()]);
+            }
+            if let Some(via) =
+                any_then_normal_path_to(&root.id, &edges, &pkgs, |p| p.name.as_str() == EXEC)
+            {
+                add(name, Rule::SqlEditorReachesExec, via);
             }
         }
         if !in_sql {
@@ -6516,13 +6570,13 @@ mod tests {
 
     #[test]
     fn salsa_outside_sema_and_ide_is_flagged() {
-        assert_eq!(
-            rule_of(
-                &fx_at(&[("sql-resolve", "crates/sql", &["salsa"])]),
-                "sql-resolve"
-            ),
-            Rule::SqlNotRuntimeFree
-        );
+        // Both rules fire: the normal closure (`SqlNotRuntimeFree`) and the direct edge
+        // (`SemaOutsideApp`, fix round 1).
+        let both = |r: Vec<Rule>| {
+            r.contains(&Rule::SqlNotRuntimeFree) && r.contains(&Rule::SemaOutsideApp)
+        };
+        let md = fx_at(&[("sql-resolve", "crates/sql", &["salsa"])]);
+        assert!(both(rules_for(&md, "sql-resolve")));
         // R-M5-3: the lint and format crates stay salsa-free, as do the parser crates.
         for c in [
             "sql-syntax",
@@ -6534,7 +6588,7 @@ mod tests {
             "sql-ident",
         ] {
             let md = fx_at(&[(c, "crates/sql", &["salsa"])]);
-            assert_eq!(rule_of(&md, c), Rule::SqlNotRuntimeFree, "{c}");
+            assert!(both(rules_for(&md, c)), "{c}");
             // Transitively, through a helper that holds salsa.
             let md = fx_at(&[
                 (c, "crates/sql", &["helper"]),
@@ -6566,7 +6620,7 @@ mod tests {
         assert!(r.contains(&Rule::SqlNotRuntimeFree), "{r:?}");
         // The guard keeps salsa out entirely.
         let md = fx_at(&[("hacivat-guard", "crates/core", &["salsa"])]);
-        assert_eq!(rule_of(&md, "hacivat-guard"), Rule::GuardNotRuntimeFree);
+        assert!(rules_for(&md, "hacivat-guard").contains(&Rule::GuardNotRuntimeFree));
     }
 
     #[test]
@@ -6590,9 +6644,14 @@ mod tests {
             .into_iter()
             .filter(|v| v.krate == "hacivat-exec")
             .collect();
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!(v[0].rule, Rule::SemaOutsideApp);
-        assert_eq!(v[0].via, ["sql-ide", "sql-sema"]);
+        // The direct edge on the reader and the path to the graph both fire (fix round 1).
+        assert!(v.iter().all(|x| x.rule == Rule::SemaOutsideApp), "{v:?}");
+        let vias: Vec<&[String]> = v.iter().map(|x| x.via.as_slice()).collect();
+        assert!(
+            vias.contains(&&["sql-ide".to_string(), "sql-sema".to_string()][..]),
+            "{v:?}"
+        );
+        assert!(vias.contains(&&["sql-ide".to_string()][..]), "{v:?}");
         // `sql-lint` and `sql-fmt` may use it in their tests only.
         for c in ["sql-lint", "sql-fmt"] {
             let md = with_sema(member(
@@ -6867,4 +6926,153 @@ mod tests {
         }
     }
     // ## m5-t01a-seams
+
+    // ## m5-t01a fix round 1: the check-deps gaps the review found, one test each.
+
+    #[test]
+    fn salsa_crates_outside_sema_and_ide_are_flagged_by_any_edge() {
+        for s in ["salsa", "salsa-macros", "salsa-macro-rules"] {
+            // A core crate, directly: normal and dev.
+            let md = fx_at(&[("hacivat-exec", "crates/core", &[s])]);
+            assert_eq!(rule_of(&md, "hacivat-exec"), Rule::SemaOutsideApp, "{s}");
+            let md = fx_kind_at("hacivat-exec", "crates/core", s, DepKind::Development, &[]);
+            assert_eq!(
+                rule_of(&md, "hacivat-exec"),
+                Rule::SemaOutsideApp,
+                "{s} dev"
+            );
+            // The app crates too: salsa stays wrapped behind `sql-sema`.
+            let md = fx_at(&[("hacivat-sql-editor", "crates/app", &[s])]);
+            assert_eq!(
+                rule_of(&md, "hacivat-sql-editor"),
+                Rule::SemaOutsideApp,
+                "{s} app"
+            );
+            // A SQL crate: both rules (its normal closure, and the direct edge).
+            let md = fx_at(&[("sql-lint", "crates/sql", &[s])]);
+            let r = rules_for(&md, "sql-lint");
+            assert!(
+                r.contains(&Rule::SqlNotRuntimeFree) && r.contains(&Rule::SemaOutsideApp),
+                "{s}: {r:?}"
+            );
+            // The two exempt crates may.
+            for ok in ["sql-sema", "sql-ide"] {
+                let md = fx_at(&[(ok, "crates/sql", &[s])]);
+                assert!(rules_for(&md, ok).is_empty(), "{ok} {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn rowan_in_a_core_crate_is_flagged_by_any_edge() {
+        let md = fx_at(&[("hacivat-meta", "crates/core", &["rowan"])]);
+        assert_eq!(rule_of(&md, "hacivat-meta"), Rule::RowanOutsideSql);
+        let md = fx_kind_at("hacivat-meta", "crates/core", "rowan", DepKind::Build, &[]);
+        assert_eq!(rule_of(&md, "hacivat-meta"), Rule::RowanOutsideSql);
+    }
+
+    #[test]
+    fn ide_in_a_core_layer_crate_is_flagged_like_sema() {
+        let ide = || member("sql-ide", "crates/sql", vec![]);
+        for kind in [DepKind::Normal, DepKind::Development, DepKind::Build] {
+            for (c, dir) in [("hacivat-exec", "crates/core"), ("sql-lint", "crates/sql")] {
+                let md = metadata(vec![
+                    member(c, dir, vec![dep("sql-ide", kind, &[], None)]),
+                    ide(),
+                ]);
+                assert!(
+                    rules_for(&md, c).contains(&Rule::SemaOutsideApp),
+                    "{c} {kind:?}"
+                );
+            }
+        }
+        // The app crates may (the language service and the shell render its results).
+        for c in ["hacivat-sql-editor", "hacivat-app"] {
+            let md = metadata(vec![member(c, "crates/app", normal(&["sql-ide"])), ide()]);
+            assert!(rules_for(&md, c).is_empty(), "{c}");
+        }
+    }
+
+    /// salsa is built without its default features (fix round 1): no `rayon` (its threads have
+    /// default stacks, R-M5-25), so `salsa::par_map` does not exist to call.
+    #[test]
+    fn salsa_resolves_without_rayon() {
+        let md = cargo_metadata::MetadataCommand::new()
+            .current_dir(workspace_root())
+            .exec()
+            .unwrap();
+        let salsa = md
+            .packages
+            .iter()
+            .find(|p| p.name.as_str() == "salsa")
+            .expect("salsa in the graph");
+        let node = md
+            .resolve
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|n| n.id == salsa.id)
+            .unwrap();
+        let features: Vec<&str> = node.features.iter().map(|f| f.as_str()).collect();
+        assert!(!features.contains(&"rayon"), "{features:?}");
+        assert!(features.contains(&"macros"), "{features:?}");
+        let deps: Vec<&str> = node
+            .deps
+            .iter()
+            .filter_map(|d| md.packages.iter().find(|p| p.id == d.pkg))
+            .map(|p| p.name.as_str())
+            .collect();
+        assert!(!deps.contains(&"rayon"), "{deps:?}");
+    }
+    // ## m5-t01a fix round 1
+
+    // ## m5-t01a-fu (N6)
+    #[test]
+    fn sql_editor_reaching_exec_is_flagged() {
+        for kind in [DepKind::Normal, DepKind::Development, DepKind::Build] {
+            let md = metadata(vec![
+                member(
+                    "hacivat-sql-editor",
+                    "crates/app",
+                    vec![dep("hacivat-exec", kind, &[], None)],
+                ),
+                member("hacivat-exec", "crates/core", vec![]),
+            ]);
+            assert_eq!(
+                rule_of(&md, "hacivat-sql-editor"),
+                Rule::SqlEditorReachesExec,
+                "{kind:?}"
+            );
+        }
+        // Through a helper's normal edge.
+        let md = metadata(vec![
+            member("hacivat-sql-editor", "crates/app", normal(&["helper"])),
+            member("helper", "crates/app", normal(&["hacivat-exec"])),
+            member("hacivat-exec", "crates/core", vec![]),
+        ]);
+        let v: Vec<_> = violations(&md, &lints_ok)
+            .into_iter()
+            .filter(|v| v.krate == "hacivat-sql-editor")
+            .collect();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].rule, Rule::SqlEditorReachesExec);
+        assert_eq!(v[0].via, ["helper", "hacivat-exec"]);
+        // The app shell may.
+        let md = metadata(vec![
+            member("hacivat-app", "crates/app", normal(&["hacivat-exec"])),
+            member("hacivat-exec", "crates/core", vec![]),
+        ]);
+        assert!(violations(&md, &lints_ok).is_empty());
+        // And the real workspace holds the rule.
+        let md = cargo_metadata::MetadataCommand::new()
+            .current_dir(workspace_root())
+            .exec()
+            .unwrap();
+        let real = violations(&md, &|p| std::fs::read_to_string(p).unwrap_or_default());
+        assert!(
+            real.iter().all(|v| v.rule != Rule::SqlEditorReachesExec),
+            "{real:?}"
+        );
+    }
 }

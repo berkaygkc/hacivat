@@ -19,7 +19,18 @@ fn empty(dbms: DbmsKind, ctx: IdentCtx) -> Arc<CatalogSnapshot> {
 }
 
 fn order(v: &SnapshotView) -> Lookup<Vec<String>> {
-    CatalogView::search_path(v).map(|keys| keys.iter().map(|k| k.as_str().to_owned()).collect())
+    CatalogView::search_path(v).map(|e| e.iter().map(|e| e.schema.as_str().to_owned()).collect())
+}
+
+/// `(schema, relations_only, must_exist)` per entry.
+fn flags(v: &SnapshotView) -> Vec<(String, bool, bool)> {
+    match CatalogView::search_path(v) {
+        Lookup::Found(e) => e
+            .iter()
+            .map(|e| (e.schema.as_str().to_owned(), e.relations_only, e.must_exist))
+            .collect(),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -43,6 +54,16 @@ fn pg_order_puts_pg_catalog_first_and_expands_user() {
             "app_owner".into(),
             "public".into()
         ])
+    );
+    // The temporary schema is for relations and types only; it and `pg_catalog` must exist.
+    assert_eq!(
+        flags(&v),
+        [
+            ("pg_temp_3".to_string(), true, true),
+            ("pg_catalog".to_string(), false, true),
+            ("app_owner".to_string(), false, false),
+            ("public".to_string(), false, false),
+        ]
     );
     // `$user` with no known user: the order is unknown, not a shorter list.
     let v = SnapshotView::new(snap.clone()).with_search_path(SearchPath::for_pg(

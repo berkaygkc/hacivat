@@ -1,37 +1,44 @@
 //! The parse pool (R-M5-25, controller ruling C1): every call that parses or walks a syntax tree
 //! runs on a thread with [`PARSER_STACK_BYTES`]. One pool per app, owned by the analysis host
 //! (Task 36), `min(4, cores / 2)` threads. Task 1a ships it working (its seam tests need real
-//! stacks); Task 4a owns it from here (panic reporting as an error result, metrics).
+//! stacks); Task 4a owns it from here.
 //!
-//! A stack overflow aborts the process and `catch_unwind` cannot catch it, so the GPUI
-//! background executor (whose stack Hacivat does not control) never parses.
+//! Threads are started only through `sql_text::stack` (fix round 1): they are marked big inside
+//! the thread, and nothing else can set the mark. A stack overflow aborts the process and
+//! `catch_unwind` cannot catch it, so the GPUI background executor (whose stack Hacivat does not
+//! control: 512 KiB on macOS, ADR 0010) never parses.
+//!
+//! **Inline nesting.** A job already on a big stack that calls [`ParsePool::run`] or
+//! [`ParsePool::run_blocking`] runs the nested job inline, on the same 16 MiB stack, so no pool
+//! thread ever waits on another. The nested parse then has what the caller left: the parser's
+//! depth limit is sized to half the stack (`max_depth_fits_half_the_parser_stack`, Tasks 4a/4b),
+//! so a caller may use up to the other half before nesting (ADR 0010 `m5-t01a`).
 
-use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-/// The smallest stack any parse runs on: 16 MiB.
-pub const PARSER_STACK_BYTES: usize = 16 << 20;
+use sql_text::stack::{scoped_big_stack, spawn_big_stack};
 
-thread_local! {
-    static ON_BIG_STACK: Cell<bool> = const { Cell::new(false) };
-}
+/// The smallest stack any parse runs on: 16 MiB (`sql_text::stack::BIG_STACK_BYTES`).
+pub const PARSER_STACK_BYTES: usize = sql_text::stack::BIG_STACK_BYTES;
 
-/// Whether the current thread has marked itself as having [`PARSER_STACK_BYTES`] of stack.
-pub fn on_big_stack() -> bool {
-    ON_BIG_STACK.with(Cell::get)
-}
-
-/// Marks the current thread as a big-stack thread. Only a thread started with at least
-/// [`PARSER_STACK_BYTES`] calls it, at start (the pool's threads, the analysis host, the
-/// classifier pool, libpg_query's thread).
-pub fn mark_big_stack() {
-    ON_BIG_STACK.with(|on| on.set(true));
-}
+/// Whether the current thread is a big-stack thread (a pool thread, the analysis host, a
+/// classifier thread, libpg_query's thread, or a `run_blocking` thread).
+pub use sql_text::stack::on_big_stack;
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// Why a job did not give a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PoolError {
+    /// No big-stack thread could be started (the process is out of threads or memory).
+    SpawnFailed,
+    /// The job panicked; the thread that ran it survives.
+    JobPanicked,
+}
 
 /// A fixed set of big-stack std threads taking jobs from one queue.
 pub struct ParsePool {
@@ -40,20 +47,15 @@ pub struct ParsePool {
 }
 
 impl ParsePool {
-    /// A pool of `threads` threads (at least one), each with [`PARSER_STACK_BYTES`] and marked
-    /// big. A thread that cannot be started is skipped; with none at all, every job runs
-    /// inline on a fresh big-stack thread instead (see [`ParsePool::spawn`]).
+    /// A pool of `threads` threads (at least one is tried). A thread that cannot be started is
+    /// skipped; with none at all, every job runs on a one-off big-stack thread instead.
     pub fn new(threads: usize) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
         let mut started = 0;
         for n in 0..threads.max(1) {
             let rx = Arc::clone(&rx);
-            let spawned = thread::Builder::new()
-                .name(format!("hacivat-parse-{n}"))
-                .stack_size(PARSER_STACK_BYTES)
-                .spawn(move || worker(&rx));
-            if spawned.is_ok() {
+            if spawn_big_stack(format!("hacivat-parse-{n}"), move || worker(&rx)).is_ok() {
                 started += 1;
             }
         }
@@ -69,59 +71,64 @@ impl ParsePool {
     }
 
     /// Queues `job` (fire and forget; the caller replies through its own channel). A panic in
-    /// the job is caught; the thread keeps serving.
-    pub fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
+    /// the job is caught; the thread keeps serving. `Err` only when no thread could run it.
+    pub fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> Result<(), PoolError> {
         let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let job = match queue.as_ref() {
             Some(tx) => match tx.send(job) {
-                Ok(()) => return,
+                Ok(()) => return Ok(()),
                 Err(mpsc::SendError(job)) => job,
             },
             None => job,
         };
         drop(queue);
         // No pool thread is alive: a one-off big-stack thread runs the job.
-        let _ = thread::Builder::new()
-            .name("hacivat-parse-oneoff".into())
-            .stack_size(PARSER_STACK_BYTES)
-            .spawn(move || {
-                mark_big_stack();
-                let _ = catch_unwind(AssertUnwindSafe(job));
-            });
+        spawn_big_stack("hacivat-parse-oneoff".into(), move || {
+            let _ = catch_unwind(AssertUnwindSafe(job));
+        })
+        .map(drop)
+        .map_err(|_| PoolError::SpawnFailed)
     }
 
-    /// Runs `job` on a pool thread and waits for its result. Runs it inline when the caller is
-    /// already on a big stack (a pool job, the analysis host), so a nested call never waits on
-    /// the pool it occupies. A panic in `job` is resumed on the caller.
-    pub fn run_blocking<R: Send>(&self, job: impl FnOnce() -> R + Send) -> R {
+    /// Runs an owned job on a pool thread and waits for its result; inline when the caller is
+    /// already on a big stack (no nested wait).
+    pub fn run<R: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> R + Send + 'static,
+    ) -> Result<R, PoolError> {
         if on_big_stack() {
-            return job();
+            return catch_unwind(AssertUnwindSafe(job)).map_err(|_| PoolError::JobPanicked);
         }
-        // `job` may borrow from the caller, so it runs on a scoped big-stack thread when it
-        // cannot be sent to the pool as `'static`: the stack guarantee is what matters.
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.spawn(Box::new(move || {
+            // The receiver only goes away if the caller's thread is gone.
+            let _ = tx.send(catch_unwind(AssertUnwindSafe(job)));
+        }))?;
+        match rx.recv() {
+            Ok(Ok(r)) => Ok(r),
+            Ok(Err(_)) => Err(PoolError::JobPanicked),
+            // The job was dropped without running (its thread died outside `catch_unwind`).
+            Err(_) => Err(PoolError::JobPanicked),
+        }
+    }
+
+    /// Runs a job that borrows from the caller and waits for its result; inline when the caller
+    /// is already on a big stack. A borrowed job cannot be sent to a pool thread without
+    /// `unsafe`, so it runs on a scoped big-stack thread; callers with owned data use
+    /// [`ParsePool::run`], which uses the pool's threads.
+    pub fn run_blocking<R: Send>(&self, job: impl FnOnce() -> R + Send) -> Result<R, PoolError> {
+        if on_big_stack() {
+            return catch_unwind(AssertUnwindSafe(job)).map_err(|_| PoolError::JobPanicked);
+        }
         thread::scope(|s| {
-            let handle = thread::Builder::new()
-                .name("hacivat-parse-blocking".into())
-                .stack_size(PARSER_STACK_BYTES)
-                .spawn_scoped(s, move || {
-                    mark_big_stack();
-                    job()
-                });
-            match handle {
-                Ok(h) => match h.join() {
-                    Ok(r) => r,
-                    Err(panic) => std::panic::resume_unwind(panic),
-                },
-                // A thread that cannot be started: the process is out of resources; the pool
-                // cannot help either.
-                Err(e) => panic!("parse pool: cannot start a big-stack thread: {e}"),
-            }
+            let h = scoped_big_stack(s, "hacivat-parse-blocking".into(), job)
+                .map_err(|_| PoolError::SpawnFailed)?;
+            h.join().map_err(|_| PoolError::JobPanicked)
         })
     }
 }
 
 fn worker(rx: &Mutex<Receiver<Job>>) {
-    mark_big_stack();
     loop {
         let job = {
             let rx = rx.lock().unwrap_or_else(PoisonError::into_inner);

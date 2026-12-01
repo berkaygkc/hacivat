@@ -2,52 +2,73 @@
 //! R-M5-5; Task 18 fills `reparse_document`).
 //!
 //! One [`GreenCache`] per app serves both the worker's [`DocSyntax`] and salsa's `parse`
-//! query, so a statement is parsed once. Its key is the dialect, the lex modes and the XXH3-128
-//! of the statement text (the workspace's one XXH3, `twox-hash`).
+//! query, so a statement is parsed once. Its key (R-M5-44) is everything a parse's result
+//! depends on: the dialect, the server version (grammar gates reach the patch level: MySQL
+//! 8.0.19 row aliases, SQLite 3.35 `RETURNING`, PG 18 `OLD`/`NEW`), the lex modes, the parse
+//! mode (a Probe marker included), the limits profile, and the XXH3-128 of the statement text
+//! (the workspace's one XXH3, `twox-hash`). A cached entry is the whole [`Parse`]: its
+//! `limits_hit` and `expected_at_marker` too, so a hit never answers less than a parse would; and
+//! it keeps its text, so a hash collision is a miss, never a wrong tree. Probe-mode parses
+//! (completion, a marker per request) skip the cache (Task 18 carry, ADR 0010).
 
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
-use sql_dialect::{DialectId, LexModes};
+use sql_dialect::DialectCtx;
 use sql_syntax::GreenNode;
 use sql_text::TextRange;
 
-use crate::SyntaxError;
+use crate::{Limits, Parse, ParseMode, SyntaxError};
 
 /// The green cache's capacity (Task 18: `lru` 2,048).
 pub const GREEN_CACHE_ENTRIES: usize = 2048;
 
-/// What a cached parse is keyed by. Two texts that differ in dialect or lex modes never share
-/// a tree.
+/// What a cached parse is keyed by. Two parses that could differ never share an entry: the key
+/// holds the whole `DialectCtx` (dialect, server version, lex modes; a mode added to `LexModes`
+/// later, e.g. MySQL `IGNORE_SPACE` for Tasks 15/16, joins the key with no change here), the
+/// parse mode, the limits, and the XXH3-128 of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GreenKey {
-    dialect: DialectId,
-    modes: LexModes,
+    ctx: DialectCtx,
+    mode: ParseMode,
+    limits: Limits,
     hash: u128,
 }
 
 impl GreenKey {
-    /// The key of `text` parsed for `dialect` under `modes`.
-    pub fn new(dialect: DialectId, modes: LexModes, text: &str) -> Self {
+    /// The key of `text` parsed under `ctx` in `mode` with `limits`.
+    pub fn new(ctx: &DialectCtx, mode: ParseMode, limits: Limits, text: &str) -> Self {
+        Self::with_hash(
+            ctx,
+            mode,
+            limits,
+            twox_hash::XxHash3_128::oneshot(text.as_bytes()),
+        )
+    }
+
+    /// A key with a given text hash: the tests' way to force a hash collision. Hidden: not an
+    /// API.
+    #[doc(hidden)]
+    pub fn with_hash(ctx: &DialectCtx, mode: ParseMode, limits: Limits, hash: u128) -> Self {
         GreenKey {
-            dialect,
-            modes,
-            hash: twox_hash::XxHash3_128::oneshot(text.as_bytes()),
+            ctx: *ctx,
+            mode,
+            limits,
+            hash,
         }
     }
 }
 
-/// One cached statement parse.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CachedParse {
-    pub green: GreenNode,
-    pub errors: Vec<SyntaxError>,
-}
+/// One cached statement parse: the whole [`Parse`] (green tree, errors, limit hit, expected
+/// set).
+pub type CachedParse = Parse;
 
-/// The app-wide, `Arc`-shared LRU of statement parses.
+/// The app-wide, `Arc`-shared LRU of statement parses. Each entry keeps the text it parsed, and a
+/// hit is served only when the asked text equals it byte for byte (length first): a 128-bit hash
+/// collision can then never hand one statement another's tree (fix round 2, N2).
 #[derive(Debug)]
 pub struct GreenCache {
-    inner: Mutex<lru::LruCache<GreenKey, CachedParse>>,
+    inner: Mutex<lru::LruCache<GreenKey, (Box<str>, CachedParse)>>,
 }
 
 impl GreenCache {
@@ -59,22 +80,24 @@ impl GreenCache {
         }
     }
 
-    /// The cached parse for `key`, if any (marks it most recently used).
-    pub fn get(&self, key: &GreenKey) -> Option<CachedParse> {
+    /// The cached parse of `text` under `key`, if any and if the entry's text is `text` (marks it
+    /// most recently used).
+    pub fn get(&self, key: &GreenKey, text: &str) -> Option<CachedParse> {
         let mut c = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        c.get(key).cloned()
+        let (stored, parse) = c.get(key)?;
+        (stored.len() == text.len() && stored.as_bytes() == text.as_bytes()).then(|| parse.clone())
     }
 
-    /// Stores `parse` under `key`.
-    pub fn insert(&self, key: GreenKey, parse: CachedParse) {
+    /// Stores the parse of `text` under `key`.
+    pub fn insert(&self, key: GreenKey, text: &str, parse: CachedParse) {
         let mut c = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        c.put(key, parse);
+        c.put(key, (Box::from(text), parse));
     }
 }
 

@@ -191,8 +191,8 @@ pub fn classify(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
     )
 }
 
-/// A classifier thread's stack: 16 MiB (R-M3-3).
-pub const CLASSIFIER_STACK_BYTES: usize = 16 << 20;
+/// A classifier thread's stack: 16 MiB (R-M3-3). ## m5-t01a fix round 1: the shared big stack.
+pub const CLASSIFIER_STACK_BYTES: usize = sql_text::stack::BIG_STACK_BYTES;
 
 std::thread_local! {
     static ON_CLASSIFIER_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -207,13 +207,11 @@ pub fn spawn_classifier_thread<T: Send + 'static>(
     name: String,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<T>> {
-    std::thread::Builder::new()
-        .name(name)
-        .stack_size(CLASSIFIER_STACK_BYTES)
-        .spawn(move || {
-            ON_CLASSIFIER_STACK.with(|c| c.set(true));
-            f()
-        })
+    // ## m5-t01a fix round 1: started (and marked big) through `sql_text::stack` (R-M5-25).
+    sql_text::stack::spawn_big_stack(name, move || {
+        ON_CLASSIFIER_STACK.with(|c| c.set(true));
+        f()
+    })
 }
 
 /// Runs `f` on a classifier stack: here when the thread is marked, else on a scoped thread of
@@ -225,16 +223,14 @@ pub(crate) fn on_classifier_stack<R: Send>(
     if ON_CLASSIFIER_STACK.with(std::cell::Cell::get) {
         return f();
     }
+    // ## m5-t01a fix round 1: started (and marked big) through `sql_text::stack` (R-M5-25).
     let out = std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .name("hacivat-classify-scoped".to_string())
-            .stack_size(CLASSIFIER_STACK_BYTES)
-            .spawn_scoped(s, || {
-                ON_CLASSIFIER_STACK.with(|c| c.set(true));
-                f()
-            })
-            .ok()
-            .and_then(|h| h.join().ok())
+        sql_text::stack::scoped_big_stack(s, "hacivat-classify-scoped".to_string(), || {
+            ON_CLASSIFIER_STACK.with(|c| c.set(true));
+            f()
+        })
+        .ok()
+        .and_then(|h| h.join().ok())
     });
     out.unwrap_or_else(failed)
 }
