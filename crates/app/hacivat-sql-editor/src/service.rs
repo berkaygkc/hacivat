@@ -331,6 +331,11 @@ impl SqlLanguageService {
     /// Records where `doc`'s text comes from (a console or a library file); the app tells it
     /// when it opens the document (Task 36 wires the call). Nothing reads it before Task 36 and
     /// Task 40; it is forgotten when the document closes. Ignored for a closed document.
+    ///
+    /// ## m5-t01b fix round 1 (M4): call it after `open`. A call for a `DocId` that was closed
+    /// and not opened again is dropped, so one made before re-opening a closed id is lost; tell
+    /// the origin again after `open`, and again whenever it changes (a renamed or moved file, a
+    /// library re-rooted; Task 36's carry, ADR 0007 `## m5-t01b`).
     pub fn set_origin(&self, doc: DocId, origin: crate::DocOrigin) {
         if self.closed.borrow().contains(&doc) {
             return;

@@ -1894,9 +1894,9 @@ Ruling R-M5-18 (PO M3c-09, controller ruling C4): VS Code habits in the default 
 
   | Command | macOS | Windows | Linux | datagrip |
   |---|---|---|---|---|
-  | `editor.complete` | ⌃Space, ⌘I | Ctrl+Space, Ctrl+I | Ctrl+Space, Ctrl+I | same |
+  | `editor.complete` | ⌘I, ⌃Space | Ctrl+Space, Ctrl+I | Ctrl+Space, Ctrl+I | same |
   | `editor.reformat` | ⇧⌥F | Shift+Alt+F | Shift+Alt+F, Ctrl+Shift+I | ⌥⌘L / Ctrl+Alt+L |
-  | `editor.next_problem` / `prev_problem` | F8 / ⇧F8 | F8 / Shift+F8 | F8 / Shift+F8 | F2 / Shift+F2 |
+  | `editor.next_problem` / `prev_problem` | F8 / ⇧F8, ⌃⌥⌘↓ / ⌃⌥⌘↑ | F8 / Shift+F8 | F8 / Shift+F8 | F2 / Shift+F2 (macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑) |
   | `editor.show_info` | ⌃J | Shift+F1 | Shift+F1 | macOS ⌃J, Windows Ctrl+Q, Linux Shift+F1 |
   | `editor.replace` | ⌥⌘F | Ctrl+H | Ctrl+H | same |
   | `editor.replace_all` (`FindBar`) | ⌥⌘↵ | Ctrl+Alt+Enter | Ctrl+Alt+Enter | same |
@@ -1907,6 +1907,15 @@ Ruling R-M5-18 (PO M3c-09, controller ruling C4): VS Code habits in the default 
   | `editor.keyword_case`, `editor.show_problem`, `editor.reformat_file`, `console.toggle_resolve_mode` | palette only | | | |
 
   - Windows and Linux show info is Shift+F1 because Ctrl+J is the results toggle (R-DF-14). ⌘J / Ctrl+J are unchanged (`cmd_j_and_ctrl_j_stay_results_focus`).
+  - **Fix round 1 (I1).** On macOS ⌘I is completion's first chord, the one the palette and the menus show, in both presets. ⌃Space comes second: it works when only one input source is on, but macOS takes it to switch input sources when there are two (`completion_shows_cmd_i_first_on_macos`).
+  - **Fix round 1 (I2, ruling R-M5-49): a second macOS pair for problems.** F8 / ⇧F8 stay, for VS Code parity (F2 / ⇧F2 in DataGrip). But a Mac keyboard sends F8 to the app only with fn under the default "use F1, F2, etc. keys as standard function keys" setting (off). So both presets add ⌃⌥⌘↓ / ⌃⌥⌘↑ (next / previous problem, `Editor`), which need no fn.
+    - The preferred ⌃⌥↓ / ⌃⌥↑ is not a macOS default and is free in our keymaps. But R-DF-6 moved history recall off exactly those keys because Magnet and Rectangle take them as window chords. ⌃↑ / ⌃↓ are macOS's Mission Control and App Exposé. ⌃⌘↑ / ⌃⌘↓ are history recall, ⌥⌘↑ / ⌥⌘↓ add a caret, ⌥⇧↑ / ⌥⇧↓ move a line. ⌃⇧↑ / ⌃⇧↓ were left out: older macOS gave Shift with the Mission Control keys a slow-motion meaning.
+    - ⌃⌥⌘↑ / ⌃⌥⌘↓ are no macOS default. As far as we know they are not among Rectangle's or Magnet's default chords either (those use ⌃⌥⌘← / → for the next and previous display); this was not checked against the tools themselves, so the PO's demo confirms it. No other row on any platform, preset or context takes them (`problems_have_a_second_mac_pair_that_needs_no_fn`). With VoiceOver on, ⌃⌥ is its modifier, so a VoiceOver user may need F8.
+    - The chord shown stays F8 (F2). **Demo steps say "fn + F8" or "Control-Option-Command-Down Arrow"**, with the modifier keys written in words.
+  - **Fix round 1 (M8).**
+    - ⌃J (Control+J, Show info) and ⌘J (Command+J, the results toggle) are different keys on a Mac. PO steps name the modifier in words.
+    - ⌥⌘F means Replace in the editor (`Editor`) and Filter in the explorer tree (`ExplorerTree`). Only the focused view's context resolves, so the chord is one per context.
+    - On Linux, an XKB layout switch on Alt+Shift (`grp:alt_shift_toggle`) can take Shift+Alt+F and switch the layout instead. That is why Linux keeps VS Code's Ctrl+Shift+I as the second Reformat chord.
   - DataGrip's Ctrl+Alt+L types `ł` on Polish (Programmer) through AltGr. It is accepted in the preset (`[[accepted_altgr_shadowing]]`): there the letter types, and Reformat stays in the palette.
   - All M5 commands are stub rows (`EditorCommand::stub`, `results::problems::STUB_COMMANDS`) until their tasks fill them. They are registered disabled, so they are out of the palette and their keys pass through.
 - **New key contexts.**
@@ -1944,4 +1953,10 @@ Ruling R-M5-18 (PO M3c-09, controller ruling C4): VS Code habits in the default 
   - On macOS every default chord is reachable on every table (R-DF-10's overlays already cover `[` and `]`).
   - On Windows and Linux the check finds one gap from M3c: `ctrl-shift-[` / `ctrl-shift-]` (fold and unfold) on Turkish Q, Turkish F, German and French, where `[` and `]` are AltGr characters. Choosing their overlays needs what GPUI reports for Ctrl+Shift with the key right of P on those systems. Nothing in the repository records that, and the clean-room rule keeps the GPUI platform crates for Windows and Linux unread. The French key right of P is a dead key, too.
   - So no overlay is guessed. `default_chords_are_reachable_at_the_altgr_and_option_level` pins exactly those two chords on exactly those four layouts (`ALTGR_UNREACHABLE_KNOWN`), and any new unreachable chord fails. The overlays are routed to the controller, for a Windows/Linux probe as R-DF-10 did on macOS. Until then fold and unfold stay in the palette and the menus there.
+- **Fix round 1 (M1): a popup context never swallows a key.** The popup's contexts are focus registrations (Task 7 pushes them on the editor's focus). A registration left behind after a blur, a close or a document switch would keep Enter, Tab, Escape, ↑ and ↓ on popup commands.
+  - The dispatcher therefore guards it (`commands::on_key_down`). When the resolved command does not run (unregistered or off), and the stack holds `CompletionOpen` or `CompletionSelected`, the key resolves again without them and runs the editor's command. Enter is a newline, Tab indents, Escape, ↑ and ↓ act on the editor.
+  - Task 7 makes `editor.complete_*` enabled only while its popup is open (`complete_accept` and `complete_accept_replace` only with a selection), so the popup's state decides and a stale registration is harmless.
+  - Held by `a_stale_popup_context_never_swallows_editor_keys` (close, document switch, back) and `enter_under_a_selection_passes_through_while_composing`: while an IME composes, every one of these keys goes to the input method.
+- **Fix round 1 (M4): carry for Task 36, the document origin.** `SqlLanguageService::set_origin` is called after `open`. A call for a `DocId` that was closed and not reopened is dropped, so a call made before reopening is lost. Task 36 tells the origin again whenever it changes: a renamed or moved file, a library re-rooted.
+- **Fix round 1 (M6).** `hacivat_ui::keymaps::load` reports a `Parse` diagnostic for an accepted Option chord row that names a layout outside `MAC_LAYOUT_IDS`, in `yield_on` or `produces`. `Keymap::bindings` lists yielding bindings too, for the CI checks. Everything user-facing (menus, hints, the palette, `support::chord_of`) reads `bindings_for`, which leaves them out.
 - **PF-21: shadowed chords.** `Keymap::from_sources` reports `KeymapDiag::ShadowedChord` for a chord of several presses whose first press is a one-press binding of the same context, on a layout where both apply. `resolve` returns the exact match first, so such a chord never fires. The diagnostic is logged with the others (`keymap_state::load`). No shipped chord is shadowed (`shipped_data_loads_without_diagnostics`); held by `shadowed_chord_is_diagnosed`.

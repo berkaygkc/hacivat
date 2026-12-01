@@ -146,6 +146,35 @@ fn m5_editor_commands_are_stub_rows() {
     }
 }
 
+// ## m5-t01b fix round 1 (M5)
+/// `DiagSource::COUNT` and `ALL` follow the variants: each variant is its own index below
+/// `COUNT` (the match fails to compile when a variant is added without updating them).
+#[test]
+fn diag_source_count_follows_the_variants() {
+    use hacivat_ui_editor::DiagSource;
+    let index = |s: DiagSource| match s {
+        DiagSource::Parse
+        | DiagSource::Semantic
+        | DiagSource::Safety
+        | DiagSource::Lint
+        | DiagSource::Execution => s as usize,
+    };
+    assert_eq!(DiagSource::ALL.len(), DiagSource::COUNT);
+    for (i, s) in DiagSource::ALL.into_iter().enumerate() {
+        assert_eq!(index(s), i, "{s:?}");
+    }
+    // Real services number their requests from 1.
+    assert_eq!(RequestId::new(1), RequestId(1));
+    assert_ne!(RequestId::new(1), RequestId::NONE);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "from 1")]
+fn request_id_zero_is_refused_in_debug_builds() {
+    let _ = RequestId::new(0);
+}
+
 #[test]
 fn completion_contexts_sit_inside_the_editor() {
     assert_eq!(COMPLETION_OPEN_CONTEXT, "CompletionOpen");
@@ -200,6 +229,15 @@ fn completion_keys_act_only_in_their_contexts() {
             assert_eq!(at(&selected, "enter"), cmd("editor.complete_accept"));
             assert_eq!(at(&selected, "tab"), cmd("editor.complete_accept_replace"));
             assert_eq!(at(&selected, "down"), cmd("editor.complete_select_next"));
+            // ## m5-t01b fix round 1 (M7): while an IME composes, the popup's keys (and the
+            // editor's) go to the input method.
+            for key in ["enter", "tab", "escape", "up", "down"] {
+                assert_eq!(
+                    km.resolve(&selected, &[], &press(key), &us, true),
+                    Resolution::PassThrough,
+                    "{p:?} {preset} {key} while composing"
+                );
+            }
         }
     }
 }

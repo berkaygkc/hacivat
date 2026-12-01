@@ -14,6 +14,11 @@ use std::collections::{BTreeMap, HashMap};
 /// The keymap presets, in the order Settings lists them.
 pub const PRESETS: [&str; 2] = ["hacivat", "datagrip"];
 
+// ## m5-t01b fix round 1 (M6)
+/// The layout IDs a Mac keyboard maps to (`layout_id_from_platform`): what an accepted Option
+/// chord's `produces` and `yield_on` may name.
+pub const MAC_LAYOUT_IDS: [&str; 6] = ["us", "tr-q", "tr-f", "de", "fr", "pl"];
+
 const DEFAULT_MACOS: &str = include_str!("../keymaps/default-macos.toml");
 const DEFAULT_WINDOWS: &str = include_str!("../keymaps/default-windows.toml");
 const DEFAULT_LINUX: &str = include_str!("../keymaps/default-linux.toml");
@@ -76,7 +81,9 @@ pub fn load(
     // ## m5-t01b (R-M5-18, C4): an accepted Option chord stands down where it types a character
     // the layout needs (its overlay carries the command there).
     if platform == KeymapPlatform::MacOs {
-        apply_accepted_option_chords(&mut km, &accepted_option_chords(preset));
+        let rows = accepted_option_chords(preset);
+        diags.extend(accepted_option_chord_diags(&rows));
+        apply_accepted_option_chords(&mut km, &rows);
     }
     if unknown {
         diags.push(KeymapDiag::Parse {
@@ -197,6 +204,33 @@ pub fn accepted_option_chords(preset: &str) -> Vec<AcceptedOptionChord> {
             })
         })
         .collect()
+}
+
+// ## m5-t01b fix round 1 (M6)
+/// A `Parse` diagnostic (source `Preset`) for every layout an accepted Option chord row names
+/// in `yield_on` or `produces` that is not a Mac layout ID ([`MAC_LAYOUT_IDS`]): such a row
+/// would yield nowhere, or record what nothing types. `load` logs them with the others.
+pub fn accepted_option_chord_diags(rows: &[AcceptedOptionChord]) -> Vec<KeymapDiag> {
+    let mut out = Vec::new();
+    for row in rows {
+        let unknown = row
+            .yield_on
+            .iter()
+            .map(|l| l.0.as_str())
+            .chain(row.produces.keys().map(String::as_str))
+            .filter(|l| !MAC_LAYOUT_IDS.contains(l));
+        for layout in unknown {
+            out.push(KeymapDiag::Parse {
+                source: hacivat_ui_core::keymap::BindingSource::Preset,
+                line: 0,
+                message: format!(
+                    "accepted Option chord `{}` names unknown layout `{layout}`",
+                    row.chord
+                ),
+            });
+        }
+    }
+    out
 }
 
 // ## m5-t01b (R-M5-18, C4)
@@ -409,6 +443,23 @@ mod tests {
         assert!(shift_level(&layout("fr")).contains(&'1'));
         assert!(shift_level(&layout("tr-q")).contains(&'/'));
         assert!(shift_level(&layout("us")).is_empty());
+    }
+
+    // ## m5-t01b fix round 1 (M6)
+    #[test]
+    fn an_accepted_option_row_naming_an_unknown_layout_is_diagnosed() {
+        for preset in PRESETS {
+            assert!(accepted_option_chord_diags(&accepted_option_chords(preset)).is_empty());
+        }
+        let mut row = accepted_option_chords("hacivat")[0].clone();
+        row.yield_on = vec![layout("pl"), layout("polish")];
+        row.produces.insert("tr".into(), 'Ï');
+        let diags = accepted_option_chord_diags(&[row]);
+        assert_eq!(diags.len(), 2, "{diags:?}");
+        assert!(diags.iter().all(|d| matches!(
+            d,
+            KeymapDiag::Parse { message, .. } if message.contains("unknown layout")
+        )));
     }
 
     #[test]

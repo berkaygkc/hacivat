@@ -206,6 +206,10 @@ struct Yielded {
 
 impl Keymap {
     /// Every loaded binding, in load order (defaults, preset, layout overlays, user), F15.
+    ///
+    /// ## m5-t01b fix round 1 (M6): this includes bindings that yield on some layout
+    /// ([`Keymap::yield_on`]), which the CI checks need. What a user presses on a layout (the
+    /// palette, the menus, a hint) comes from [`Keymap::bindings_for`], which leaves them out.
     pub fn bindings(&self) -> &[Binding] {
         &self.bindings
     }

@@ -264,6 +264,20 @@ fn on_key_down(ev: &KeyDownEvent, ctx: &ContextStack, window: &mut Window, cx: &
                 crate::shell::workspace::split_refused_notice(cx);
                 return true;
             }
+            // ## m5-t01b fix round 1 (M1): a completion key whose command is off (no popup, no
+            // selection, a context left registered after a blur, a close or a document switch)
+            // never swallows the key: it resolves again without the popup's contexts, so Enter
+            // is a newline, Tab indents, Escape, ↑ and ↓ act on the editor.
+            if !ran && let Some(outer) = without_completion_contexts(ctx) {
+                let mut probe = state.0.borrow().clone();
+                if let DispatchOutcome::Run(other) = probe.on_key_down(ev, &outer, composing, now)
+                    && other != id
+                {
+                    let ran = ActionRegistry::run(&other, window, cx);
+                    ktrace!("keymap: {id} is off; fell through to {other}: {ran}");
+                    return ran;
+                }
+            }
             ran
         }
         DispatchOutcome::Pending(label) => {
@@ -276,6 +290,25 @@ fn on_key_down(ev: &KeyDownEvent, ctx: &ContextStack, window: &mut Window, cx: &
             false
         }
     }
+}
+
+// ## m5-t01b fix round 1 (M1)
+/// `ctx` without the completion popup's contexts (`CompletionOpen`, `CompletionSelected`);
+/// `None` when it holds neither.
+fn without_completion_contexts(ctx: &ContextStack) -> Option<ContextStack> {
+    let popup = [
+        hacivat_ui_editor::COMPLETION_OPEN_CONTEXT,
+        hacivat_ui_editor::COMPLETION_SELECTED_CONTEXT,
+    ];
+    ctx.0.iter().any(|c| popup.contains(c)).then(|| {
+        ContextStack(
+            ctx.0
+                .iter()
+                .copied()
+                .filter(|c| !popup.contains(c))
+                .collect(),
+        )
+    })
 }
 
 /// The action that quits the app; its binding and menu item stay live under a modal layer

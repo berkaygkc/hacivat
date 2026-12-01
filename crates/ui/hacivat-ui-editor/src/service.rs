@@ -19,13 +19,22 @@ use crate::hover::HoverReply;
 
 // ## m5-t01b-seams
 /// One asynchronous request to the service (completion, hover, format, a fix), to cancel it or
-/// to drop a late reply. [`RequestId::NONE`]: nothing was asked, and nothing will reply.
+/// to drop a late reply. [`RequestId::NONE`] (0): nothing was asked, and nothing will reply.
+/// A real service numbers the requests it accepts from 1 ([`RequestId::new`]), so a caller can
+/// always tell a declined request from an accepted one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct RequestId(pub u64);
 
 impl RequestId {
     /// No request: the service declined (the fail-closed defaults answer this).
     pub const NONE: RequestId = RequestId(0);
+
+    // ## m5-t01b fix round 1 (M5)
+    /// An accepted request's id, `n` ≥ 1 (0 is [`RequestId::NONE`]; checked in debug builds).
+    pub fn new(n: u64) -> RequestId {
+        debug_assert!(n != 0, "a real service numbers its requests from 1");
+        RequestId(n)
+    }
 }
 
 // ## m5-t01b-seams

@@ -154,6 +154,22 @@ chord = "shift-f2"
 command = "editor.prev_problem"
 context = "Editor"
 
+# Fix round 1 (I2, R-M5-49): a Mac sends F2 only with fn under the default function-key setting,
+# so the default's second pair, ⌃⌥⌘↓ / ⌃⌥⌘↑, is kept here too (this preset's rows replace the
+# default's for the command).
+
+[[binding]]
+chord = "ctrl-alt-cmd-down"
+command = "editor.next_problem"
+context = "Editor"
+platforms = ["macos"]
+
+[[binding]]
+chord = "ctrl-alt-cmd-up"
+command = "editor.prev_problem"
+context = "Editor"
+platforms = ["macos"]
+
 [[binding]]
 chord = "ctrl-q"
 command = "editor.show_info"

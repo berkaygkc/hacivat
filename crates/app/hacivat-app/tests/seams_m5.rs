@@ -86,7 +86,8 @@ const M5_ROWS: &[Row] = &[
         "editor.complete",
         "Editor",
         "Editor",
-        &["ctrl-space", "cmd-i"],
+        // ## m5-t01b fix round 1 (I1): ⌘I first on macOS.
+        &["cmd-i", "ctrl-space"],
         &["ctrl-space", "ctrl-i"],
     ),
     Row {
@@ -103,13 +104,16 @@ const M5_ROWS: &[Row] = &[
         )
     },
     Row {
-        dg_mac: Some(&["f2"]),
+        // ## m5-t01b fix round 1 (I2, R-M5-49): a second macOS pair that needs no fn.
+        mac: &["f8", "ctrl-alt-cmd-down"],
+        dg_mac: Some(&["f2", "ctrl-alt-cmd-down"]),
         dg_win: Some(&["f2"]),
         dg_linux: Some(&["f2"]),
         ..row("editor.next_problem", "Editor", "Editor", &["f8"], &["f8"])
     },
     Row {
-        dg_mac: Some(&["shift-f2"]),
+        mac: &["shift-f8", "ctrl-alt-cmd-up"],
+        dg_mac: Some(&["shift-f2", "ctrl-alt-cmd-up"]),
         dg_win: Some(&["shift-f2"]),
         dg_linux: Some(&["shift-f2"]),
         ..row(
@@ -318,9 +322,19 @@ fn every_m5_command_is_registered_and_bound_as_listed(cx: &mut TestAppContext) {
 
 /// The M5 stubs are registered disabled until their tasks fill them: out of the palette, and
 /// running one does nothing. A filling task removes its ids (a named exception here).
+// ## m5-t01b fix round 1 (M2): with an editor focused, where the editor rows would be enabled.
+#[cfg(unix)]
 #[gpui::test]
 fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext) {
-    let vcx = shell(cx, "en");
+    let (vcx, _, editor) = console_with(cx, "SELECT 1");
+    assert!(
+        in_window(vcx, |window, cx| gpui::Focusable::focus_handle(
+            editor.read(cx),
+            cx
+        )
+        .is_focused(window)),
+        "the editor has the focus"
+    );
     let stubs: Vec<&str> = hacivat_ui_editor::commands::commands()
         .iter()
         .filter(|c| c.stub)
@@ -711,4 +725,206 @@ fn replace_all_lives_in_the_find_bar_context() {
             Resolution::PassThrough
         );
     }
+}
+
+// ---- fix round 1 ------------------------------------------------------------------------------
+
+/// I1: on macOS ⌘I is the chord the palette and the menus show for completion (⌃Space switches
+/// the input source when two are on), in both presets.
+#[test]
+fn completion_shows_cmd_i_first_on_macos() {
+    for preset in PRESETS {
+        let km = load(KeymapPlatform::MacOs, preset, None).0;
+        let shown = km.bindings_for("editor.complete", &us());
+        assert_eq!(chord_string(&shown[0].chord), "cmd-i", "{preset}");
+        assert_eq!(chord_string(&shown[1].chord), "ctrl-space", "{preset}");
+    }
+}
+
+/// I2 (R-M5-49): F8 / ⇧F8 stay (VS Code parity; F2 / ⇧F2 in DataGrip), and a second macOS pair
+/// that a Mac keyboard sends without fn, ⌃⌥⌘↓ / ⌃⌥⌘↑, moves between problems in both presets.
+/// No other row on any platform, preset or context takes those keys; ⌃⌥↑ / ⌃⌥↓ stay unbound
+/// on macOS (window managers take them, R-DF-6).
+#[test]
+fn problems_have_a_second_mac_pair_that_needs_no_fn() {
+    for preset in PRESETS {
+        let km = load(KeymapPlatform::MacOs, preset, None).0;
+        let (next, prev) = if preset == "datagrip" {
+            ("f2", "shift-f2")
+        } else {
+            ("f8", "shift-f8")
+        };
+        for (chord, command) in [
+            (next, "editor.next_problem"),
+            (prev, "editor.prev_problem"),
+            ("ctrl-alt-cmd-down", "editor.next_problem"),
+            ("ctrl-alt-cmd-up", "editor.prev_problem"),
+        ] {
+            assert_eq!(
+                km.resolve(&editor_stack(), &[], &press(chord), &us(), false),
+                Resolution::Command(command.into()),
+                "{preset} {chord}"
+            );
+        }
+        // The shown chord stays F8 (F2): demo steps say "fn + F8" or the second chord.
+        assert_eq!(
+            chord_string(&km.bindings_for("editor.next_problem", &us())[0].chord),
+            next
+        );
+    }
+    for platform in ALL_PLATFORMS {
+        for preset in PRESETS {
+            let km = load(platform, preset, None).0;
+            for b in km.bindings() {
+                let first = chord_string(&b.chord[..1]);
+                if matches!(first.as_str(), "ctrl-alt-cmd-down" | "ctrl-alt-cmd-up") {
+                    assert!(
+                        matches!(
+                            b.command.as_str(),
+                            "editor.next_problem" | "editor.prev_problem"
+                        ) && b.context == "Editor"
+                            && platform == KeymapPlatform::MacOs,
+                        "{platform:?} {preset}: {} ({}) on {first}",
+                        b.command,
+                        b.context
+                    );
+                }
+                if platform == KeymapPlatform::MacOs {
+                    assert!(
+                        !matches!(first.as_str(), "ctrl-alt-up" | "ctrl-alt-down"),
+                        "{preset}: {} on {first}",
+                        b.command
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// M7 through the dispatcher: while an IME composes, Enter under `CompletionSelected` goes to
+/// the input method (not to the popup, not to the editor).
+#[test]
+fn enter_under_a_selection_passes_through_while_composing() {
+    let km = Arc::new(load(KeymapPlatform::MacOs, "hacivat", None).0);
+    let mut d = Dispatcher::new(km, us());
+    let selected = ContextStack(vec![
+        "Workspace",
+        "Console",
+        "Editor",
+        COMPLETION_OPEN_CONTEXT,
+        COMPLETION_SELECTED_CONTEXT,
+    ]);
+    let enter = KeyDownEvent {
+        keystroke: Keystroke::parse("enter").expect("a keystroke"),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    let now = std::time::Instant::now();
+    assert_eq!(
+        d.on_key_down(&enter, &selected, true, now),
+        DispatchOutcome::PassThrough
+    );
+    assert_eq!(
+        d.on_key_down(&enter, &selected, false, now),
+        DispatchOutcome::Run("editor.complete_accept".into())
+    );
+}
+
+/// Pushes both completion contexts on `editor`'s focus handle, as a popup with a selection
+/// would, and leaves them there (a registration gone stale).
+fn stale_popup_contexts(vcx: &mut VisualTestContext, editor: &Entity<EditorView>) {
+    in_window(vcx, |_, cx| {
+        let handle = gpui::Focusable::focus_handle(editor.read(cx), cx);
+        hacivat_app::shell::hooks::add_focus_context(cx, handle.clone(), COMPLETION_OPEN_CONTEXT);
+        hacivat_app::shell::hooks::add_focus_context(cx, handle, COMPLETION_SELECTED_CONTEXT);
+    });
+    vcx.run_until_parked();
+}
+
+fn focus(vcx: &mut VisualTestContext, editor: &Entity<EditorView>) {
+    in_window(vcx, |window, cx| {
+        let handle = gpui::Focusable::focus_handle(editor.read(cx), cx);
+        window.focus(&handle, cx);
+    });
+    vcx.run_until_parked();
+}
+
+fn caret(vcx: &VisualTestContext, editor: &Entity<EditorView>) -> usize {
+    vcx.cx
+        .read(|cx| editor.read(cx).snapshot().selection.main().range().end)
+}
+
+/// M1: a popup context left registered after the popup closed (its commands off) never
+/// swallows the editor's keys: the key falls through to the editor. Enter types a newline, Tab
+/// indents, ↑ moves the caret; after a document switch and back (a blur) the same.
+#[cfg(unix)]
+#[gpui::test]
+fn a_stale_popup_context_never_swallows_editor_keys(cx: &mut TestAppContext) {
+    let (vcx, id, editor) = console_with(cx, "SELECT 1");
+    stale_popup_contexts(vcx, &editor);
+    let stack = context_stack(vcx);
+    assert!(
+        stack
+            .0
+            .ends_with(&[COMPLETION_OPEN_CONTEXT, COMPLETION_SELECTED_CONTEXT]),
+        "{stack:?}"
+    );
+    // Closed popup: Enter is a newline.
+    press_key(vcx, "enter");
+    assert_eq!(text_of(vcx, &editor), "SELECT 1\n");
+    // Tab indents; ↑ goes back to the first line.
+    press_key(vcx, "tab");
+    let text = text_of(vcx, &editor);
+    assert!(
+        text.starts_with("SELECT 1\n") && text.len() > "SELECT 1\n".len(),
+        "{text:?}"
+    );
+    press_key(vcx, "up");
+    assert!(caret(vcx, &editor) <= "SELECT 1".len(), "↑ moved the caret");
+
+    // Document switch: a second console's editor; its keys are its own.
+    let p = test_profile("orders-qa", None, "10.0.0.6");
+    let profile = add_profile(vcx, p.clone());
+    let (session, _fake) = test_session(vcx, p);
+    let id2 = register_test_console(vcx, profile, session);
+    let other = vcx.cx.read(|cx| {
+        Consoles::get(cx, id2)
+            .and_then(|s| s.editor.clone())
+            .expect("the second console has an editor")
+    });
+    in_window(vcx, |_, cx| {
+        other.update(cx, |v, cx| {
+            v.set_text("SELECT 2", cx);
+            v.select_range(8..8, cx);
+        });
+    });
+    focus(vcx, &other);
+    press_key(vcx, "enter");
+    assert_eq!(text_of(vcx, &other), "SELECT 2\n");
+
+    // Back to the first (its registration still stale): Enter is still a newline.
+    let ws = workspace(vcx);
+    let first_tab = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, id).map(|s| s.tab).expect("the first tab"));
+    vcx.cx.update(|cx| {
+        ws.update(cx, |ws, cx| ws.focus_tab(first_tab, cx));
+    });
+    vcx.run_until_parked();
+    focus(vcx, &editor);
+    let before = text_of(vcx, &editor);
+    press_key(vcx, "enter");
+    assert_eq!(text_of(vcx, &editor).len(), before.len() + 1);
+}
+
+/// M3: the real find field's context stack ends in `FindBar`, over the editor's.
+#[cfg(unix)]
+#[gpui::test]
+fn the_find_field_stack_ends_in_find_bar(cx: &mut TestAppContext) {
+    let (vcx, _, _) = console_with(cx, "SELECT 1");
+    assert!(run(vcx, "editor.find"), "find opens");
+    vcx.run_until_parked();
+    let stack = context_stack(vcx);
+    assert_eq!(stack.0.last(), Some(&FIND_BAR_CONTEXT), "{stack:?}");
+    assert!(stack.0.contains(&"Editor"), "{stack:?}");
 }

@@ -42,6 +42,16 @@ impl DiagSource {
     /// How many sources there are (the field keeps one set per source, indexed by
     /// `source as usize`).
     pub const COUNT: usize = 5;
+
+    // ## m5-t01b fix round 1 (M5)
+    /// Every source, in index order: `ALL[i] as usize == i` (`seams_m5` ties it to the variants).
+    pub const ALL: [DiagSource; DiagSource::COUNT] = [
+        DiagSource::Parse,
+        DiagSource::Semantic,
+        DiagSource::Safety,
+        DiagSource::Lint,
+        DiagSource::Execution,
+    ];
 }
 
 /// A fix the service can apply (`LanguageService::apply_fix`); opaque to the editor.

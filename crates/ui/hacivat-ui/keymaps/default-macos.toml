@@ -1100,20 +1100,24 @@ context = "Workspace"
 # keep `editor.newline` / `editor.tab` (UI-EDIT-16 step 4). `editor.replace_all` lives in the
 # find bar's own context, `FindBar`. Palette only: `editor.keyword_case`, `editor.show_problem`,
 # `editor.reformat_file`, `console.toggle_resolve_mode`.
-# ⌃Space is also macOS's input-source switch (and CJK IMEs take it, P25), so completion has a
-# second chord, ⌘I. ⇧⌥F types a character on a Mac: it is the one accepted Option chord
+# ⌘I comes first (the chord the palette and the menus show; fix round 1, I1): ⌃Space is also
+# macOS's input-source switch whenever two input sources are on (and CJK IMEs take it, P25), so
+# it is the second chord. ⇧⌥F types a character on a Mac: it is the one accepted Option chord
 # (`[[accepted_option_chord]]` in `presets/hacivat.toml`, with what it types on each layout).
 # Show info is ⌃J (⌘J is `console.toggle_results_focus`, R-DF-14). Soft wrap is ⌥⌘Z, not VS
 # Code's ⌥Z, which types `ż` on Polish Pro. ⇧⌘M shares its key with ⌘M (Minimize): a default,
 # not a layout overlay, so the R-DF-10a overlay gate does not apply (VS Code's own chord).
+# Next and previous problem (fix round 1, I2, ruling R-M5-49): F8 / ⇧F8 for VS Code parity, which
+# a Mac keyboard sends only with fn under the default function-key setting, so a second pair that
+# needs no fn: ⌃⌥⌘↓ / ⌃⌥⌘↑ (ADR 0007 `## m5-t01b` says why not ⌃⌥↓ / ⌃⌥↑).
 
 [[binding]]
-chord = "ctrl-space"
+chord = "cmd-i"
 command = "editor.complete"
 context = "Editor"
 
 [[binding]]
-chord = "cmd-i"
+chord = "ctrl-space"
 command = "editor.complete"
 context = "Editor"
 
@@ -1129,6 +1133,16 @@ context = "Editor"
 
 [[binding]]
 chord = "shift-f8"
+command = "editor.prev_problem"
+context = "Editor"
+
+[[binding]]
+chord = "ctrl-alt-cmd-down"
+command = "editor.next_problem"
+context = "Editor"
+
+[[binding]]
+chord = "ctrl-alt-cmd-up"
 command = "editor.prev_problem"
 context = "Editor"
 
