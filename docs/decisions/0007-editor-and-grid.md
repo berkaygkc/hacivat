@@ -2049,3 +2049,175 @@ PF-16's DDL reading order and per-profile question). Tests: `m5_preflight_ui.rs`
   only bindings that exist), which takes the redraw out of every unchanged rebuild. The loop
   itself needs the windows' rooms to stop disagreeing, which is M9's. Tests open one shell per
   rig.
+
+## m5-t07 — the completion popup's lifecycle, filtering and placement
+
+M5 Task 7 (UI-EDIT-16; plan v3 "Task 7" and GC "Frames, layers and focus"). Code:
+`hacivat-ui-editor/src/completion/{state,matcher,popup}.rs`. Tests: `completion_popup.rs` (21,
+against a fake `LanguageService`), plus unit tests in `matcher.rs` and `popup.rs`.
+
+- **States.** `Idle → Armed{timer} → Requested{version, ticket} → Open → Idle` (`state.rs`).
+  - Every request carries a ticket. A reply whose ticket is not the live one is dropped.
+  - The reply is deferred (`App::defer`). A service that answered inside its own call could
+    otherwise update the editor inside the editor's own update.
+- **Activation (step 2).**
+  - `editor.complete` asks at once, even with an empty prefix.
+  - A typed word character (`CharClass::Ident`, or one of the service's quote openers) arms
+    100 ms; every keystroke re-arms.
+  - A service trigger character typed after a word or a closing quote (`.`) asks at once.
+  - A space after one of the service's words arms 100 ms.
+  - **Named items on the seam:** `LanguageService::completion_triggers` and
+    `completes_in_literal`.
+    - `CompletionTriggers` holds `chars`, `after_words` and `word_openers`.
+    - Both methods default to nothing. That fails closed: no trigger, and never inside a string
+      or comment.
+    - SQL's values (`.`; `FROM`, `JOIN`, `INTO`, `UPDATE`, `TABLE`; `"`, `` ` ``, `[`) are Task
+      38's to return. The editor names no language concept (ADR 0001 §4).
+  - `EditorConfig.completion` (`CompletionConfig { auto_popup, after_words }`, both on): Task 42
+    maps `completion.auto_popup` and `completion.after_relation_keyword` there.
+  - Never activated:
+    - while an IME composes (an IME commit never arms);
+    - inside a string or comment (the token oracle's `in_string_or_comment`), unless the service
+      says so;
+    - with several carets whose prefixes differ;
+    - in a read-only editor.
+  - The connection's read-only or production state is not the editor's concern: an editable
+    console on a read-only connection completes (CL-17).
+- **Stale replies (step 6).**
+  - A reply at the current version is applied.
+  - A reply at the asked version is applied when every change since is a pure insertion of
+    word characters at the end of the word, and the caret is at its end. The changes are read
+    from the model's `ChangeLog`.
+  - Otherwise it is dropped, and asked again once.
+  - A non-word character typed while waiting closes the request, so its reply is dropped.
+- **Refilter (step 5).**
+  - Typing inside the word refilters the cached items; no request goes out.
+  - Two cases ask again, in the background:
+    - a prefix that no longer extends the one the items were asked for (Backspace, the caret
+      moved back) asks at once;
+    - an incomplete list asks 30 ms after the last keystroke.
+  - Meanwhile the popup shows what still matches (no blink, R-DF-8).
+  - A refresh asks with the trigger that opened the list. The list closes when nothing
+    matches.
+- **Matcher.**
+  - Tiers: Exact > Prefix > WordPrefix > Substring > Fuzzy, then Tolerant. Ties go by
+    `sort_score`, then the service's order.
+  - WordPrefix needs at least two word pieces (one word is Prefix). Fuzzy is a subsequence, so
+    `use` keeps `usage`, in the fuzzy tier.
+  - The exact tiers fold case per character with simple folding.
+    - A character folds to its lower case when that is one character, else to itself.
+    - So `I` is `i`, and `İ` and `ı` stay themselves; no Turkic rule.
+    - `char::to_lowercase` is used under `#[expect(clippy::disallowed_methods)]`, for this
+      matching only (never displayed or stored).
+  - The tolerant tier (`tolerant_fold`):
+    - It maps `ı İ I i` to `i`, and the Latin-1 and Latin Extended-A accents to their base
+      letter (the grid's Go to column table). It drops combining accents.
+    - It matches when the folded key contains the folded prefix.
+    - It only takes items no exact-script tier took, so it never outranks one.
+    - The function is public, so the service can build `tolerant_key` with it.
+- **Preselection (step 4).**
+  - The first match is selected only when the service marks it `preselect` **and** its local
+    tier is Prefix or better.
+  - A fuzzy-only first match is never preselected, whatever the service says (the review probe
+    "Enter stolen by a fuzzy-only match").
+  - A selection the user moved sticks to its item while refiltering.
+- **Accept (step 8).**
+  - Enter replaces the reply's range, its end rebased through the change log and grown to the
+    caret. Tab replaces up to the end of the word right of the caret.
+  - Every other caret whose word prefix equals the main one gets the same text. Its caret lands
+    at `ItemEdit::caret` in it.
+  - `ItemEdit::additional` is rebased from the reply's version. When one cannot be (deleted, or
+    older than the log), the accept is cancelled: no partial edit.
+  - One transaction, `UserEvent::Command("input.complete")`, so one undo group (commands never
+    join a typing group).
+  - An inserted text ending in `.` asks again at once (step 9).
+- **The 75 ms accept guard (step 7), interpreted.**
+  - Accept keys are ignored for 75 ms after the list's content changes **while it is on
+    screen**: a refilter that changed the rows, or a background answer.
+  - The first answer opening the list is not such a change: Enter right after it opens accepts.
+  - Before the list's first visible frame, `complete_accept` and `_accept_replace` are off. The
+    user has not seen the list, so Enter and Tab keep their editor meaning (the dispatcher's
+    fall-through).
+- **Placement (R-DF-8), computed by the editor.**
+  - The side is decided in the first frame after the list opens. The element's prepaint calls
+    `state::after_layout` once `layout` holds the current version.
+  - That frame draws nothing and asks for the next one through `frame::request_next_frame`.
+    No `Window::refresh` is used: `popup_requests_a_visible_frame_after_measuring` asserts an
+    idle window afterwards.
+  - The rule: below the line, unless fewer than 6 rows fit below and more fit above.
+    - "Below" ends at the host's bottom (`EditorView::set_popup_bottom`; the console passes the
+      status bar's top).
+    - "Above" ends at the code area's top. So the title bar's capsule and the production
+      hairline are never covered.
+  - The visible rows are capped to the room on the chosen side, so `anchored().snap_to_window()`
+    never has to move the popup.
+  - The edge that touches the line is the anchor: `TopLeft` below, `BottomLeft` above. So
+    refiltering shrinks the popup away from the line.
+  - The side is kept until a window resize. A scroll moves the anchor and keeps the side.
+  - Why not `settle::AnchorHold`: it holds the place the window's snapping chose on a first
+    drawn frame. Here the side rule counts rows (UI-EDIT-16 step 7) and must respect the host's
+    bottom and the code area's top, which the snapping does not know.
+  - The width is fixed: 302 px, or 538 px with the detail pane. The footer's text never sets
+    it.
+  - The detail pane is as tall as the list, so it grows the popup to the right only. It shows
+    only when it fits the window to the right and the editor is at least 560 px wide (NOTES).
+  - x is the word's start − 31 px, so the names line up with the typed word; clamped to the
+    window.
+- **Layers and focus.**
+  - The editor draws the popup (`deferred(anchored(..))`, priority 1).
+  - It `occlude()`s and stops left and right presses, so the pane under it hears nothing.
+  - It never takes the focus.
+  - It closes on:
+    - Escape;
+    - the caret leaving the word, or a non-word character;
+    - any edit that is not typing (an undo, a paste, a program edit);
+    - an IME composition starting;
+    - the editor's blur (its pane losing the focus);
+    - the window deactivating (a new `observe_window_activation` subscription in
+      `EditorView::new`);
+    - `set_config` making the editor read-only.
+- **Key contexts.**
+  - `EditorView::key_contexts()` is `[]`, `[CompletionOpen]` or `[CompletionOpen,
+    CompletionSelected]`. A change emits `EditorEvent::KeyContextsChanged` (named item).
+  - The console host pushes them again on the editor's focus, after `Editor`
+    (`console::view::sync_completion_contexts`, `add_focus_context`).
+  - The app's `enabled` reads `EditorView::command_enabled(id)` for the six completion rows
+    (`console::commands::completion_enabled`):
+    - `editor.complete` is on in an editable editor;
+    - dismiss and select are on while the popup is open;
+    - accept is on with a drawn selection.
+  - So the M1 guard of `## m5-t01b` falls through whenever the popup's state says no.
+  - The six rows are commands now. The stub-pinning tests were updated as named exceptions:
+    `seams_m5.rs` (editor and app), `m3b_seams.rs`, `m3b_routing.rs` and `console.rs`.
+- **Accessibility.**
+  - The popup is a `ListBox` of `ListBoxOption`s; the selected one carries
+    `aria_active_descendant`. `popup::option_nodes` is what the overlay declares.
+  - Opening, a moved selection and a changed list each say "n suggestions, x selected" or "n
+    suggestions, none selected", politely (`hv-compl-announce`, `-none`).
+  - The popup is a deferred child of the editor's focused column. Tests cannot observe whether
+    AccessKit honours the active descendant through the deferred draw (no assistive technology
+    attaches there). Task 44's VoiceOver pass checks it.
+- **`uniform_list`, Hacivat's first.** `gpui_surface` now re-exports `uniform_list`,
+  `UniformListScrollHandle` and `ScrollStrategy` (`hacivat-ui-core`, a named item). A moved
+  selection scrolls its row in by the least amount (`ScrollStrategy::Nearest`).
+- **Deviations from the mocks (NOTES surface 1), for Task 44's shots review.**
+  - The typed prefix is drawn in blue ink (`Label::highlight`, as the palette does), not
+    underlined in blue. The row thus stays a `Label` in the text registry.
+  - The "Similar spellings" caption is a 23 px row, not 20 px: `uniform_list` rows share one
+    height.
+  - The kind glyphs come from the bundled icons:
+    - keyword `type`, namespace `folder-tree`, record `table-2`, field `columns-3`;
+    - function `square-function`, variable `list-tree`, snippet `link`, text `align-left`.
+    - `case-upper`, `tag` and `brackets` are not bundled; Task 38 or 44 may add them.
+  - The detail pane shows the label and the item's `detail` line. NOTES' definition list and
+    source line need the service's richer detail (Task 38).
+- **Left to Task 38.**
+  - "Loading suggestions…" (200 ms after an explicit invoke) and "No suggestions" (1.5 s);
+  - reduced mode;
+  - the SQL triggers and the settings mapping;
+  - usage recording;
+  - the kind words and row estimates in the type column.
+- **Fluent.** The block `## m5-t07-completion` in `hacivat-ui.ftl` (EN with plural forms; TR
+  for the PO's review) holds NOTES' ids: `hv-compl-count`, `-key-insert`, `-key-replace`,
+  `-key-close`, `-key-choose`, `-key-newline`, `-tier-tolerant`, `-announce`,
+  `-announce-none`.

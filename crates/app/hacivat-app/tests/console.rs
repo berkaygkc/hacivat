@@ -1683,11 +1683,14 @@ fn editor_commands_are_disabled_without_a_focused_editor(cx: &mut TestAppContext
     focus_editor(vcx, &editor);
     // ## m3b-t01b-seams (fix round 2, I3; named exception): a stub row stays disabled until its
     // task fills it; every other row is enabled while an editor has the focus.
+    // ## m5-t07-completion (named exception): the completion popup's own commands are on only
+    // while it is open (none is now); `editor.complete` is on in this editable editor.
+    let popup_only = |id: &str| id.starts_with("editor.complete_");
     assert!(
         registered(vcx)
             .iter()
             .zip(hacivat_ui_editor::commands())
-            .all(|(enabled, c)| *enabled != c.stub),
+            .all(|(enabled, c)| *enabled != (c.stub || popup_only(c.id))),
         "an editor has the focus"
     );
     assert!(context_stack(vcx).0.contains(&"Editor"));

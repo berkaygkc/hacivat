@@ -152,6 +152,27 @@ fn disabled(_: &App) -> bool {
     false
 }
 
+// ## m5-t07-completion (named items; ADR 0007 `## m5-t01b` M1)
+/// The completion rows: enabled only as the focused editor's popup state says
+/// (`EditorView::command_enabled`): `editor.complete` in an editable editor, the popup's
+/// commands while it is open, accept only with a drawn selection. A key whose command is off
+/// then falls through to the editor's (the dispatcher's guard), so a context left behind never
+/// swallows Enter, Tab, Escape, ↑ or ↓.
+fn completion_enabled(id: &'static str) -> Option<fn(&App) -> bool> {
+    fn on(cx: &App, id: &str) -> bool {
+        focused_editor(cx).is_some_and(|e| e.read(cx).command_enabled(id))
+    }
+    Some(match id {
+        "editor.complete" => |cx| on(cx, "editor.complete"),
+        "editor.complete_accept" => |cx| on(cx, "editor.complete_accept"),
+        "editor.complete_accept_replace" => |cx| on(cx, "editor.complete_accept_replace"),
+        "editor.complete_dismiss" => |cx| on(cx, "editor.complete_dismiss"),
+        "editor.complete_select_next" => |cx| on(cx, "editor.complete_select_next"),
+        "editor.complete_select_prev" => |cx| on(cx, "editor.complete_select_prev"),
+        _ => return None,
+    })
+}
+
 /// Registers the editor commands, the key hints, the Edit menu's labels and the console host's
 /// observers.
 pub fn register(cx: &mut App) {
@@ -170,6 +191,9 @@ pub fn register(cx: &mut App) {
             // ## m3c-t33-find (named exception): the find commands run in a focused find bar.
             enabled: if command.stub {
                 disabled
+            // ## m5-t07-completion (named exception): the popup's state decides.
+            } else if let Some(enabled) = completion_enabled(id) {
+                enabled
             } else if crate::console::find_bar::ROUTED.contains(&id) {
                 editor_or_find_bar_focused
             // ## m4-t25-ddl-view (named exception, T25 review m-6): Run is not offered in a

@@ -167,6 +167,10 @@ pub enum EditorEvent {
     FindSeeded {
         seed: String,
     },
+    // ## m5-t07-completion (named item)
+    /// The completion popup's key contexts changed ([`EditorView::key_contexts`]): the host
+    /// pushes them on the editor's focus (`CompletionOpen`, `CompletionSelected`).
+    KeyContextsChanged,
 }
 
 /// The focused editor, for the app's commands (`enabled` = an editor is focused).
@@ -265,6 +269,8 @@ pub struct EditorView {
     context_point: Option<Point<Pixels>>,
     // ## m3c-t31-multi: the selected count, keyed by the model's commit count.
     selected_cache: std::cell::Cell<Option<(u64, u64)>>,
+    // ## m5-t07-completion (named item): the completion popup's state (`completion::state`).
+    pub(crate) completion: crate::completion::CompletionState,
 }
 
 impl std::fmt::Debug for EditorView {
@@ -357,6 +363,13 @@ impl EditorView {
                 v.blurred(window, cx);
                 hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
             }),
+            // ## m5-t07-completion (named line): the window deactivating closes the popup
+            // (UI-EDIT-16 step 10).
+            cx.observe_window_activation(window, |v, window, cx| {
+                if !window.is_window_active() {
+                    crate::completion::state::close(v, cx);
+                }
+            }),
         ];
         // ## m3c-t34-editor (named exception): the line endings' state starts from the text.
         let mut view = EditorView {
@@ -412,6 +425,8 @@ impl EditorView {
             input_marked: false,
             context_point: None,
             selected_cache: std::cell::Cell::new(None),
+            // ## m5-t07-completion
+            completion: crate::completion::CompletionState::default(),
         };
         commands::lines_opened(&mut view);
         view
@@ -442,6 +457,8 @@ impl EditorView {
         self.blink.stop();
         // ## m3c-t31-multi (fix round 1, M2): the press's gesture ends with the focus.
         crate::mouse::end_drag(self);
+        // ## m5-t07-completion (named line): the popup closes with the focus (demofix-9).
+        crate::completion::state::close(self, cx);
         ime::on_blur(self, window, cx);
     }
 
@@ -496,6 +513,10 @@ impl EditorView {
         // ## m4b-t11-editor (named item): a T2 preview stays read-only whatever the host's
         // configuration says (it is a cut of a larger file; an edit would be saved over it).
         self.config.read_only |= self.tier.tier == Tier::Preview;
+        // ## m5-t07-completion (named line): a read-only editor shows no popup.
+        if self.config.read_only {
+            crate::completion::state::close(self, cx);
+        }
         if self.has_focus {
             self.restart_blink(cx);
         }
@@ -561,6 +582,11 @@ impl EditorView {
     /// an edit ends one): the preview freezes while composing (`preview::on_composition`), and
     /// the host hears of it.
     pub(crate) fn composition_changed(&mut self, composing: bool, cx: &mut Context<Self>) {
+        // ## m5-t07-completion (named line): a composition starting closes the popup
+        // (UI-EDIT-16 step 10, UI-EDIT-12 step 16).
+        if composing {
+            crate::completion::state::close(self, cx);
+        }
         preview::on_composition(&mut self.band, composing);
         // ## m3a-t27-ime-clipboard (named exception): `FocusedInput`, the platform's notify
         // owed when an app path ends a composition, the held app edits.
@@ -620,6 +646,33 @@ impl EditorView {
     /// Folds or unfolds at `line` (0-based); `true` when anything changed.
     pub fn toggle_fold_at(&mut self, line: u32, cx: &mut Context<Self>) -> bool {
         fold_gutter::toggle_fold_at(self, line, cx)
+    }
+
+    // ## m5-t07-completion (named items)
+    /// The key contexts the editor adds over `Editor` now: `CompletionOpen` while the popup is
+    /// open, and `CompletionSelected` too while a row is selected (UI-EDIT-16 step 4). The host
+    /// pushes them on the editor's focus when `EditorEvent::KeyContextsChanged` says so.
+    pub fn key_contexts(&self) -> &'static [&'static str] {
+        crate::completion::state::key_contexts(self)
+    }
+
+    /// Whether command `id` would act now: the popup's commands only while it is open (accept
+    /// only with a selection), `editor.complete` only in an editable editor; every other
+    /// command, yes. The host's `enabled` reads it, so a key whose command is off falls
+    /// through to the editor's (ADR 0007 `## m5-t01b` M1).
+    pub fn command_enabled(&self, id: &str) -> bool {
+        crate::completion::state::enabled(self, id).unwrap_or(true)
+    }
+
+    /// What the open completion popup shows (`None` while closed).
+    pub fn completion_popup(&self) -> Option<crate::completion::PopupView> {
+        crate::completion::state::view(self)
+    }
+
+    /// The lowest y the completion popup may reach (the host's status bar top); `None`: the
+    /// window's bottom. The popup never covers what lies below it.
+    pub fn set_popup_bottom(&mut self, bottom: Option<crate::completion::PopupBottom>) {
+        self.completion.bottom = bottom;
     }
 
     /// Runs the editor command `id`; `false` when there is no such command.
@@ -1192,6 +1245,9 @@ impl EditorView {
                 version: committed.version,
             });
         }
+        // ## m5-t07-completion (named line): the popup refilters, follows or closes (after the
+        // service heard of the change, so a request it makes is for a version it knows).
+        crate::completion::state::on_commit(self, &committed, event, text_changed, cx);
         let why = if text_changed {
             Refresh::Changed
         } else {
@@ -1289,6 +1345,8 @@ impl Render for EditorView {
             None
         };
         let overlay = commands::overlay(self, window, cx);
+        // ## m5-t07-completion (named line): the completion popup, an editor-owned overlay.
+        let completion = crate::completion::popup::overlay(self, window, cx);
         // ## m3c-t41
         let placeholder = self.placeholder_element(window, cx);
         let text = EditorElement::new(
@@ -1310,6 +1368,8 @@ impl Render for EditorView {
             .children(banner)
             .child(text)
             .children(overlay)
+            // ## m5-t07-completion
+            .children(completion)
             // ## m3c-t41
             .children(placeholder)
     }

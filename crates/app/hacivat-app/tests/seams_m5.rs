@@ -341,9 +341,13 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         .map(|c| c.id)
         .chain(problems::STUB_COMMANDS)
         .collect();
-    assert_eq!(stubs.len(), 18);
+    // ## m5-t07-completion (named exception): Task 7 filled the six completion rows; their
+    // `enabled` follows the popup (checked below with the popup closed, and in
+    // `hacivat-ui-editor/tests/completion_popup.rs` while it is open).
+    assert_eq!(stubs.len(), 12);
     for r in M5_ROWS {
-        assert!(stubs.contains(&r.id), "{} is a stub", r.id);
+        let filled = r.id.starts_with("editor.complete");
+        assert_eq!(stubs.contains(&r.id), !filled, "{} is a stub", r.id);
     }
     let (enabled, listed) = vcx.cx.read(|cx| {
         let reg = cx.global::<ActionRegistry>();
@@ -365,6 +369,19 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         assert!(!run(vcx, id), "{id} ran");
     }
     assert!(listed.contains(&"workspace.open_settings"));
+    // ## m5-t07-completion: with the popup closed, Show suggestions is on (and listed); the
+    // popup's own commands are off and out of the palette, so their keys stay the editor's.
+    assert!(enabled.contains(&"editor.complete") && listed.contains(&"editor.complete"));
+    for id in [
+        "editor.complete_accept",
+        "editor.complete_accept_replace",
+        "editor.complete_dismiss",
+        "editor.complete_select_next",
+        "editor.complete_select_prev",
+    ] {
+        assert!(!enabled.contains(&id), "{id} is enabled");
+        assert!(!listed.contains(&id), "{id} is in the palette");
+    }
 }
 
 #[test]

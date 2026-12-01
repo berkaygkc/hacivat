@@ -5609,3 +5609,40 @@ hv-cmd-console-toggle-resolve-mode = Switch between Playground and Script
 # Variables:
 #   $chord (String) - the keymap's chord that moves the line in the same direction, as the keyboard shows it, e.g. Alt+Shift+Up.
 hv-editor-recall-empty-only-move = History recall works in an empty console. To move the line, press { $chord }.
+
+## m5-t07-completion
+# The completion popup's footer and its screen-reader announcements (design/m5-language NOTES surface 1).
+# The count at the right of the suggestion list's footer.
+# Variables:
+#   $n (Number) - how many suggestions the list holds, e.g. 8.
+hv-compl-count = { $n ->
+        [one] { $n } suggestion
+       *[other] { $n } suggestions
+    }
+# Footer key hint: Enter writes the selected suggestion at the caret.
+hv-compl-key-insert = insert
+# Footer key hint: Tab writes the selected suggestion in place of the whole word at the caret.
+hv-compl-key-replace = replace word
+# Footer key hint: Escape closes the suggestion list.
+hv-compl-key-close = close
+# Footer key hint, while nothing is selected: the Down arrow selects the first suggestion.
+hv-compl-key-choose = choose
+# Footer key hint, while nothing is selected: Enter starts a new line, as it does without the list.
+hv-compl-key-newline = new line
+# The caption over the lower part of the list: names that match only when Turkish letters and accents are ignored (musteri → müşteri).
+hv-compl-tier-tolerant = Similar spellings
+# Said politely by the screen reader when the list opens or its selection or length changes.
+# Variables:
+#   $n (Number) - how many suggestions the list holds, e.g. 8.
+#   $item (String) - the selected suggestion, a database name as written, e.g. full_name.
+hv-compl-announce = { $n ->
+        [one] { $n } suggestion, { $item } selected
+       *[other] { $n } suggestions, { $item } selected
+    }
+# Said politely by the screen reader when the list shows with nothing selected.
+# Variables:
+#   $n (Number) - how many suggestions the list holds, e.g. 9.
+hv-compl-announce-none = { $n ->
+        [one] { $n } suggestion, none selected
+       *[other] { $n } suggestions, none selected
+    }
