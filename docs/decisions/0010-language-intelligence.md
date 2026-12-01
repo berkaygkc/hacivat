@@ -262,3 +262,87 @@ keeps the table's rows when it opens the file again.
 delete that profile's `completion_usage` rows (`history::usage::clear(store, Some(profile))`).
 Task 1c ships the stub API only. **Carry:** Task 36 writes the body and deletes the rows in
 `HistoryStore::clear`'s transaction; Task 42 calls it from profile deletion.
+
+## m5-t05 — catalog overlays, `DdlDelta`, the built-ins layer and the seed fixture
+
+### The overlay (`sql-catalog/src/overlay.rs`)
+
+`OverlayView` = the base `CatalogView` (in the app `SnapshotView`, with M4's system layer and
+virtual FKs) ⊕ the session delta ⊕ the file's deltas, with `BuiltinLayer` as a function fallback
+only (R-M5-33). What the deltas did is one persistent `Layer` of `rpds` red-black maps
+(namespace → `NsLayer` → relation/routine entries, all keyed by `IdentKey`); `apply(delta)`
+returns a new view that shares every untouched node (`overlays_share_structure`). Answers follow
+alg/12 RES-03: an entry answers (defined → `Found`, tombstone → `Missing` whatever the base
+holds, unknown → `Unknown`); a file-created schema holds only the file's objects; an
+`UnknownScope` marker turns later misses into `Unknown` and the earlier tombstones there into
+unknown entries (hits stay hits; ops after the marker are facts again). Hits allocate nothing
+(`RelRef` names are folded on a stack buffer), proven with a counting allocator.
+
+- **Placement of unqualified ops is the overlay's** (decision). `stmt_effects` is pure (no
+  catalog), so `DdlDelta` ops carry `schema: None` for unqualified names; the overlay places
+  them by the search path in force: `CatalogView::search_path` of the base, or the one
+  `sql-resolve` sets with `OverlayView::with_search_path` after an in-file `SET search_path` /
+  `USE` / `ATTACH`. Creates: PostgreSQL's first existing schema (entries flagged
+  `relations_only` or `must_exist` skipped: the server never creates in an implicit
+  `pg_catalog`/`pg_temp`; an explicit `pg_catalog` first in the path, where the server's create
+  would fail, is not modelled); temporary objects to the session's temporary schema, or to
+  `pg_temp`, which then leads the view's search path; MySQL/MariaDB the current database; SQLite
+  `main` (`temp`). Drops, renames, alters: the first schema on the path that has the name.
+  Undecidable (no path, an `Unknown` schema list or lookup) → the name is `Unknown` in every
+  schema (fail closed), never `Missing`.
+- **Probes** (`probe_relation`, `probe_column`, new): a typed name against any view, with
+  `Err(ServerDependent)` from `match_key` answered `Unknown(ServerDependent)`, an exact stored
+  name still `Found` on MySQL/MariaDB, M4's `pinned_column_eq` letters `Found`, and a miss among
+  stored caseless non-ASCII names `Unknown(ServerDependent)` (R-M4-41). Task 21 resolves typed
+  names through these.
+- **The marker's reason is `UnknownReason::NotLoaded`** (deviation): no reason says "the file's
+  effect was not read", and adding one changes M4's `lookup.rs` and its Fluent ids. **Carry
+  (Task 35 / hover):** a dedicated reason (e.g. `Unmodelled`) if hover must say why.
+
+### `DdlDelta` (`delta.rs`): what a producer writes (Task 22)
+
+- **`ObjDef::columns` is `Option<Vec<ColumnInfo>>`** (deviation from T1a's `Vec`): `None` is
+  "not known" (`CREATE TABLE … AS` over an unknown relation, `LIKE`, a sequence), never "no
+  columns". Column names are the server's stored names; the overlay assigns ordinals.
+- A name whose `match_key` is `Err(ServerDependent)` is not an op: write
+  `UnknownScope { schema }`. A rolled-back transaction's creates are `Drop` + `UnknownScope`
+  (RES-03: `Unknown`, not `Missing`). The overlay assumes every op succeeded.
+- **Limits of the op set (carry to Task 22/34):** `ObjDef` has no signature, constraints, type
+  body or `IF NOT EXISTS`. So a file-created routine is name-only (added to the base's
+  overloads), a routine drop is a fact only when exactly one overload is known, a file-created
+  relation's foreign keys are `Unknown`, a type op makes its schema's type list `Unknown`, and
+  `CREATE TABLE IF NOT EXISTS` over an existing table replaces its columns (Task 22 should emit
+  nothing for it when the table is known to exist).
+
+### The built-ins layer (`builtin.rs`)
+
+`BuiltinLayer::for_dialect`: PostgreSQL (and Timescale/Yugabyte) has **no** layer (answers
+`Missing`, so it never changes an answer: `pg_catalog` comes from the snapshot); MySQL, MariaDB
+and SQLite have no curated rows until Task 34 (`Unknown(NotLoaded)`, so a function miss there is
+never a fact); other dialects `Unknown`. `BuiltinLayer::from_rows` is Task 34's entry (it reads
+`data/functions/*.toml` and builds the layer); the overlay fills name-only signatures from it,
+never overrides a known one, and answers names the snapshot misses. `BuiltinLayer` is no longer
+`Copy`.
+
+### The seed fixture (`fixture.rs`, `sql-testkit/corpus/catalog/seed.json`)
+
+`MemCatalog` (moved to `fixture.rs`, still re-exported from `overlay`) reads a JSON catalog
+(format in the module docs; unknown fields refused; FKs checked). `MemCatalog::new` still knows
+nothing (`Unknown(NotLoaded)`, the seam test stands). `seed.json` is FX-SEED-PG of
+`datagrip/13` §3.1.2 written by Hacivat as a PostgreSQL 16 catalog (UTF-8): the seven tables,
+`numbers`, JOIN-07's `shipments` (composite FK to `order_items`), the `order_status` enum, and
+the corpus's created names `şehir`, `"MixedCase"`, `"select"`, `in_stock`, `"Order Details"`,
+`şube_kayıtları` (their columns are ours; the corpus gives only `şehir(ad)` and
+`"MixedCase"(id)`/`"select"(id)`); `pg_catalog` is listed unloaded. A view filter
+(`view_filters`) is explorer metadata (`MemCatalog::hidden_by_view_filter`); lookups never read
+it (HV-MODEL-02 edge 6). `FixtureError::NotImplemented` (the stub's) is gone.
+
+### Named exception requested: a test-only `unsafe impl GlobalAlloc`
+
+The plan's `lookups_allocate_nothing_on_hits` asks for a counting allocator, which needs
+`unsafe impl GlobalAlloc` (no allocator-counting crate is in the lock file, and Task 5 adds no
+manifest line). `crates/sql/sql-catalog/tests/overlay.rs` holds it under
+`#[expect(unsafe_code, reason = …)]`, forwarding to `System` unchanged with `// SAFETY:`
+comments, beside the workspace's `unsafe_code = "deny"` and the GC line "unsafe only in
+`hacivat-ui-core/src/platform/**`". **For the controller:** rule it a named test-only
+exception, or replace it with M4's `note_slow_path` counter pattern.
