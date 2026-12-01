@@ -1,2 +1,124 @@
-//! The limit guards (Task 4a). Empty until then: Task 1a writes the module line so the owning task
-//! edits only this file.
+//! The limit guards (alg/11 PARSE-02 "Guards", R-M5-25).
+//!
+//! - **Steps:** every lookahead, every `start` and every `error` counts one step; a bump resets
+//!   the count. More than `Limits::max_steps` steps without a bump is `ParserStuck`.
+//! - **Depth:** `Parser::nest` counts one level of prefix recursion (parentheses, subqueries,
+//!   `CASE`, function arguments); past `Limits::max_depth` it is `TooDeep`, and the group is one
+//!   `ERROR` node up to its closer.
+//! - **Stack:** every step also compares the address of a local with the parse's entry. Past
+//!   the budget ([`STACK_BUDGET`] on a big-stack thread, [`SMALL_STACK_BUDGET`] elsewhere) the
+//!   parse is `TooDeep`: recursion a grammar forgot to count still never overflows.
+//!
+//! - **Tree depth:** the build phase opens no node deeper than [`MAX_TREE_DEPTH`] (the text
+//!   stays whole) and reports `TooDeep`: rowan drops a tree recursively, wherever its last
+//!   reference goes, so an iterative 100,000-operator chain must not become a 100,000-deep tree.
+//!
+//! `ParserStuck` and the stack guard *abort* the parse: from then on every lookahead answers
+//! `EOF` and nothing is consumed or reported, so the grammar's rules unwind on their own, and the
+//! tokens left over become one `ERROR` node. A rule that ignores `EOF` (it loops or recurses
+//! without looking for it) is ended by a **hard stop**: another `max_steps` steps after the
+//! abort, or a stack past the budget by another sixteenth, unwind to `parse_with` with a private
+//! payload (`resume_unwind`, which runs no panic hook), and the build phase closes what was
+//! open. Under `panic = "abort"` (a fuzz build) the hard stop aborts the process instead, which
+//! is the report such a grammar bug deserves. Neither guard ever panics.
+
+use std::cell::Cell;
+
+use crate::pool::PARSER_STACK_BYTES;
+
+/// How much stack one parse may use on a big-stack thread: half the parser stack, less 1 MiB of
+/// margin for the frames below the last check and the build phase. The other half is the
+/// caller's (ADR 0010 `m5-t01a` "Inline nesting headroom").
+pub const STACK_BUDGET: usize = PARSER_STACK_BYTES / 2 - (1 << 20);
+
+/// How much stack one parse may use on any other thread (a thread the parser did not start may
+/// be a 512 KiB GCD worker that is already half used). No parse belongs there (GC "Threading
+/// and stacks"); this only turns a mistake into `TooDeep` instead of an abort.
+pub const SMALL_STACK_BUDGET: usize = 256 << 10;
+
+/// The deepest a green tree may be, the root included: the build phase's backstop (`build`).
+/// rowan drops a tree recursively wherever its last reference goes, about 365 bytes a level in
+/// debug and 78 in release (measured on `m5-t04a`), so a tree this deep drops on a 2 MiB thread
+/// in debug and on a 512 KiB one in release.
+pub const MAX_TREE_DEPTH: usize = 4096;
+
+/// Where the last parse on this thread started and the deepest frame its guards saw (stack
+/// addresses; the stack grows down on every supported target).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StackUse {
+    /// The address of a local in `parse_with`'s frame.
+    pub entry: usize,
+    /// The lowest address a guard check saw.
+    pub deepest: usize,
+}
+
+impl StackUse {
+    /// The bytes of stack the parse used below its entry.
+    pub fn bytes(&self) -> usize {
+        self.entry.saturating_sub(self.deepest)
+    }
+}
+
+thread_local! {
+    static LAST_PARSE: Cell<StackUse> = const {
+        Cell::new(StackUse { entry: 0, deepest: 0 })
+    };
+}
+
+/// The stack use of the last parse that finished on this thread (the measurement behind
+/// `Limits::EDITOR.max_depth`, R-M5-25; the T1a carry N1 test reads it). Hidden: a test hook,
+/// not an API.
+#[doc(hidden)]
+pub fn last_parse_stack() -> StackUse {
+    LAST_PARSE.with(Cell::get)
+}
+
+pub(crate) fn record_last_parse(used: StackUse) {
+    LAST_PARSE.with(|c| c.set(used));
+}
+
+/// The address of a local in the caller's frame.
+#[inline(always)]
+pub(crate) fn stack_here() -> usize {
+    let x = 0u8;
+    std::hint::black_box(&raw const x).addr()
+}
+
+/// The stack budget of a parse starting on this thread.
+pub(crate) fn budget_here() -> usize {
+    if crate::pool::on_big_stack() {
+        STACK_BUDGET
+    } else {
+        SMALL_STACK_BUDGET
+    }
+}
+
+/// The payload of a hard stop (never seen outside `parse_with`).
+pub(crate) struct HardStop;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_budget_leaves_the_caller_half_the_stack() {
+        const { assert!(STACK_BUDGET + STACK_BUDGET / 16 < PARSER_STACK_BYTES / 2) };
+        const { assert!(SMALL_STACK_BUDGET + SMALL_STACK_BUDGET / 16 < 512 << 10) };
+        assert_eq!(
+            StackUse {
+                entry: 10,
+                deepest: 4
+            }
+            .bytes(),
+            6
+        );
+        assert_eq!(
+            StackUse {
+                entry: 4,
+                deepest: 10
+            }
+            .bytes(),
+            0
+        );
+    }
+}

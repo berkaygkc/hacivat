@@ -3,23 +3,30 @@
 //! each pointing at [`unknown_stmt`]; a grammar task replaces only its own rows' `parse`
 //! (named lines). The core rules (`grammar/core/**`) are Task 4b's.
 //!
-//! `StmtFn` is the seam's placeholder for the event parser's rule type; Task 4a changes it to
-//! `fn(&mut Parser)` when the parser exists (every row keeps its head and kind).
+//! `StmtFn` is the event parser's statement rule (Task 4a, `parser::StmtFn`): it parses the
+//! statement's children and answers its kind; `parser::dispatch` opens and closes the node and
+//! takes the `;` (every row keeps its head and kind).
 
 use sql_dialect::DialectId;
-use sql_syntax::{StmtKind, SyntaxKind};
+use sql_syntax::StmtKind;
+
+use crate::ParseErrorCode;
+use crate::parser::Parser;
 
 pub(crate) mod core;
 pub(crate) mod mysql;
 pub(crate) mod pg;
 pub(crate) mod sqlite;
 
-/// A statement rule: the node kind it produces (Task 4a: `fn(&mut Parser)`).
-pub(crate) type StmtFn = fn() -> SyntaxKind;
+/// A statement rule (`parser::StmtFn`).
+pub(crate) use crate::parser::StmtFn;
 
-/// Tolerant mode's rule for a head without a grammar yet: `UNKNOWN_STMT` (Strict rejects it).
-pub(crate) fn unknown_stmt() -> SyntaxKind {
-    SyntaxKind::UNKNOWN_STMT
+/// The rule of a head whose grammar is not written yet (fail closed, F31): `NotImplemented` on
+/// the head, then the statement as an `UNKNOWN_STMT` (Strict answers `NotImplemented`).
+pub(crate) fn unknown_stmt(p: &mut Parser<'_>) -> StmtKind {
+    p.error(ParseErrorCode::NotImplemented);
+    p.skip_unknown_statement();
+    StmtKind::Unknown
 }
 
 /// One row of a dialect's dispatch table. Keywords are upper-case ASCII; `"("` is a
@@ -47,9 +54,11 @@ pub(crate) fn stmt_table(d: DialectId) -> &'static [StmtEntry] {
 mod tests {
     use std::collections::BTreeSet;
 
-    use sql_dialect::PgWireFlavor;
+    use sql_dialect::{DialectCtx, PgWireFlavor};
+    use sql_syntax::{SyntaxKind, SyntaxNode};
 
     use super::*;
+    use crate::{Limits, ParseMode};
 
     const DIALECTS: [DialectId; 5] = [
         DialectId::Postgres,
@@ -59,13 +68,35 @@ mod tests {
         DialectId::Sqlite,
     ];
 
-    /// The seam fails closed: every row produces `UNKNOWN_STMT` until its grammar task.
+    /// The seam fails closed: every row produces `UNKNOWN_STMT` with `NotImplemented` until
+    /// its grammar lands (each row's rule run through the engine on its own head).
     #[test]
     fn every_row_points_at_unknown_stmt_until_its_grammar_lands() {
         for d in DIALECTS {
             assert!(!stmt_table(d).is_empty(), "{d:?}");
+            let ctx = DialectCtx::new(d, None);
             for e in stmt_table(d) {
-                assert_eq!((e.parse)(), SyntaxKind::UNKNOWN_STMT, "{d:?} {e:?}");
+                let text = format!("{} {} x", e.first, e.second.unwrap_or(""));
+                let p = crate::parser::parse_with(
+                    &text,
+                    &ctx,
+                    ParseMode::Tolerant,
+                    Limits::EDITOR,
+                    e.parse,
+                );
+                assert_eq!(p.stmt_kinds, [StmtKind::Unknown], "{d:?} {e:?}");
+                let root = SyntaxNode::new_root(p.green);
+                assert_eq!(
+                    root.first_child().map(|n| n.kind()),
+                    Some(SyntaxKind::UNKNOWN_STMT),
+                    "{d:?} {e:?}"
+                );
+                assert!(
+                    p.errors
+                        .iter()
+                        .any(|e| e.code == ParseErrorCode::NotImplemented),
+                    "{d:?} {e:?}"
+                );
             }
         }
         assert!(stmt_table(DialectId::SqlServer).is_empty());
