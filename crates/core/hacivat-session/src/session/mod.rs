@@ -78,7 +78,7 @@ pub use schema::context_probe_sql;
 // ## m3b-t01c-core-seams
 pub use verdict::{RoCheck, SafetyDenial, SessionEffects, StatementClassifier, UnitVerdict};
 // ## m5-t47a-explain-envelope (named exception)
-pub use envelope::{EnvelopeAccess, EnvelopeLimits, EnvelopeShape, ExplainEnvelope};
+pub use envelope::{EnvelopeAccess, EnvelopeLimits, EnvelopeShape, EnvelopeSpec, ExplainEnvelope};
 // ## m3b-t18-safe06
 pub use verdict::{ClassifierContext, RoAnswer};
 

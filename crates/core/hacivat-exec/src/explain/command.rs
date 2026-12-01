@@ -50,13 +50,20 @@
 //! - PostgreSQL-wire servers other than Timescale and Yugabyte, and ClickHouse, get only the
 //!   plain `EXPLAIN` of a read, bare.
 //!
-//! The answer's rows are capped at [`MAX_PLAN_NODES`] + 1 by the session; a cell's size is
-//! not (the driver keeps whole cells), so the normalizers' byte limit applies after the fetch
-//! (a carry for Task 47b: cap the fetched cell before `plan`).
+//! - On a read-only session the session sends the `EXPLAIN` through its read-only guard, whose
+//!   own rolled-back transaction is the envelope (fix round 3, I3).
+//!
+//! The session fetches the answer through the typed path (one prepared statement, I4) with
+//! its rows capped at [`MAX_PLAN_NODES`] and its cells at [`MAX_PLAN_BYTES`]: a cut answer is
+//! shown as [`PlanError::TooLarge`], never read (fix round 3, M8). A cancel
+//! ([`ExplainCommand::start`]'s number) or a stop skips the rest and closes the envelope.
 
+use std::sync::Arc;
+
+use hacivat_session::session::envelope::exec_only;
 use hacivat_session::session::{
-    EnvelopeAccess, EnvelopeLimits, EnvelopeShape, ExecError, ExecErrorKind, ExplainEnvelope,
-    Request, SessionHandle, TxError,
+    EnvelopeAccess, EnvelopeLimits, EnvelopeShape, EnvelopeSpec, ExecError, ExecErrorKind,
+    ExplainEnvelope, Reply, Request, SessionHandle, TxError,
 };
 use sql_dialect::{DialectId, PgWireFlavor, ServerVersion};
 use sql_safety::{
@@ -64,7 +71,7 @@ use sql_safety::{
     Verdict, classify, decide, gate_class,
 };
 
-use super::model::{MAX_PLAN_NODES, Plan, PlanFormat};
+use super::model::{MAX_PLAN_BYTES, MAX_PLAN_NODES, Plan, PlanError, PlanFormat, RawPlan, RawWhy};
 use super::normalize_rows;
 use crate::explain_wrap::explain_analyze_inner;
 use crate::gate::reads_only;
@@ -99,6 +106,10 @@ pub struct ExplainOptions {
     /// PostgreSQL `lock_timeout`, MySQL/MariaDB `lock_wait_timeout` (rounded up to seconds);
     /// the session keeps its own when that is lower.
     pub lock_timeout_ms: u32,
+    /// The session's context generation the classification context came from
+    /// (`SessionHandle::classifier_context`): the session refuses the `EXPLAIN` with
+    /// `ContextChanged` when its context moved since. `None`: not read from the session.
+    pub context_generation: Option<u64>,
 }
 
 /// The envelope's default statement timeout: 5 minutes.
@@ -116,6 +127,7 @@ impl ExplainOptions {
             agent_may_analyze: false,
             statement_timeout_ms: DEFAULT_STATEMENT_TIMEOUT_MS,
             lock_timeout_ms: DEFAULT_LOCK_TIMEOUT_MS,
+            context_generation: None,
         }
     }
 }
@@ -169,6 +181,7 @@ pub struct ExplainCommand {
     access: EnvelopeAccess,
     open_tx: OpenTx,
     limits: EnvelopeLimits,
+    context_generation: Option<u64>,
     format: PlanFormat,
     mode: ExplainMode,
     dialect: DialectId,
@@ -226,24 +239,65 @@ impl ExplainCommand {
     /// Sends the command on `session`, as one atomic, non-retryable request (the module
     /// docs), and reads the plan from the answer.
     pub async fn send(self, session: &SessionHandle) -> Result<Plan, ExplainError> {
+        self.start(session).plan().await
+    }
+
+    /// [`Self::send`], with the request's number for a cancel (`SessionHandle::cancel`: the
+    /// session then skips to closing the envelope and answers `Cancelled`).
+    pub fn start(self, session: &SessionHandle) -> ExplainTicket {
         let (format, dialect) = (self.format, self.dialect);
-        let envelope = ExplainEnvelope::new(
-            self.explain,
-            self.shape,
-            self.access,
-            self.mode == ExplainMode::Analyze,
-            self.open_tx == OpenTx::Open,
-            self.limits,
+        let envelope = ExplainEnvelope::sealed(
+            exec_only::seal_for_hacivat_exec_explain(),
+            EnvelopeSpec {
+                explain: self.explain,
+                shape: self.shape,
+                access: self.access,
+                analyze: self.mode == ExplainMode::Analyze,
+                caller_in_tx: self.open_tx == OpenTx::Open,
+                limits: self.limits,
+                context_generation: self.context_generation,
+            },
         );
-        let Ok(reply) = session.submit(Request::Explain(envelope)).reply.await else {
+        let ticket = session.submit(Request::Explain(envelope));
+        ExplainTicket {
+            seq: ticket.seq,
+            reply: ticket.reply,
+            format,
+            dialect,
+        }
+    }
+}
+
+/// A sent [`ExplainCommand`].
+#[derive(Debug)]
+pub struct ExplainTicket {
+    /// The session request's number (for `SessionHandle::cancel`).
+    pub seq: u64,
+    reply: tokio::sync::oneshot::Receiver<Reply>,
+    format: PlanFormat,
+    dialect: DialectId,
+}
+
+impl ExplainTicket {
+    /// The plan in the answer. A cell or row count over the limits makes the plan raw
+    /// ([`PlanError::TooLarge`]), never a tree read from a cut answer.
+    pub async fn plan(self) -> Result<Plan, ExplainError> {
+        let Ok(reply) = self.reply.await else {
             return Err(ExplainError::Failed(Box::new(ExecError::of(
                 ExecErrorKind::NotConnected,
             ))));
         };
         match reply {
+            Ok(answer) if answer.truncated => Ok(Plan::Raw(RawPlan {
+                text: Arc::from(""),
+                dialect: self.dialect,
+                why: RawWhy::Failed(PlanError::TooLarge {
+                    bytes: MAX_PLAN_BYTES + 1,
+                }),
+            })),
             Ok(answer) => Ok(normalize_rows(
-                format,
-                dialect,
+                self.format,
+                self.dialect,
                 &answer.columns,
                 &answer.rows,
             )),
@@ -366,8 +420,11 @@ pub fn explain_command(
         limits: EnvelopeLimits {
             statement_timeout_ms: opts.statement_timeout_ms,
             lock_timeout_ms: opts.lock_timeout_ms,
-            max_rows: MAX_PLAN_NODES + 1,
+            max_rows: MAX_PLAN_NODES,
+            // The normalizers read at most `MAX_PLAN_BYTES`: a longer cell is never read.
+            max_cell_bytes: u32::try_from(MAX_PLAN_BYTES).unwrap_or(u32::MAX),
         },
+        context_generation: opts.context_generation,
         format,
         mode,
         dialect,

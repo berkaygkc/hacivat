@@ -24,7 +24,7 @@ pub mod sqlite;
 
 pub use command::{
     DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_STATEMENT_TIMEOUT_MS, ExplainCommand, ExplainError,
-    ExplainMode, ExplainOptions, ExplainRefusal, OpenTx, explain_command,
+    ExplainMode, ExplainOptions, ExplainRefusal, ExplainTicket, OpenTx, explain_command,
 };
 pub use hacivat_session::session::{EnvelopeAccess, EnvelopeShape};
 pub use model::{

@@ -1,49 +1,92 @@
-// ## m5-t47a-explain-envelope (named exception into hacivat-session; controller ruling I-1,
-// ADR 0006 `## m5-t47a`)
+// ## m5-t47a-explain-envelope (named exception into hacivat-session; controller rulings I-1
+// (fix round 2) and I1–I5, M1–M5 (fix round 3); ADR 0006 `## m5-t47a`)
 //! The explain envelope (`Request::Explain`): one atomic, non-retryable request that runs an
 //! `EXPLAIN` inside Hacivat's own rolled-back transaction, its statements back to back with
 //! nothing else interleaved (the actor runs the whole request in one step).
 //!
 //! `hacivat_exec::explain` builds the [`ExplainEnvelope`] after the classifier and the policy
-//! allowed the `EXPLAIN`; the session writes every other statement itself, so the only text a
-//! caller supplies is the `EXPLAIN` (its first keyword is checked, and on a read-only session
-//! the injected classifier sees it as it sees a user statement).
+//! allowed the `EXPLAIN` (its constructor takes a hidden seal, [`exec_only::Seal`], for that
+//! crate alone); the session writes every other statement, so the only text a caller supplies
+//! is the `EXPLAIN`.
 //!
 //! **The contract** (the actor's half is [`Core::explain_envelope`]):
-//! 1. The transaction state is read from the protocol before anything is sent (PostgreSQL's
+//! 0. A context generation the run was classified under must still be the session's
+//!    (`ContextChanged` otherwise, as a run's).
+//! 1. The text must be one `EXPLAIN` statement in every lexer reading of the engine: its first
+//!    keyword `EXPLAIN`, no `;` but a final one (dropped before sending), no executable
+//!    comment, no client command, no unknown character (`ReadOnlyDenied(Input)` otherwise). It
+//!    is sent through the extended protocol (one prepared statement), its answer through the
+//!    typed path, its rows and cells capped.
+//! 2. Shapes the session refuses itself: `ANALYZE` bare or read-write; read-write on a
+//!    read-only session or on another engine than MySQL/MariaDB; a savepoint off PostgreSQL.
+//! 3. The transaction state is read from the protocol before anything is sent (PostgreSQL's
 //!    `ReadyForQuery`, MySQL's `SERVER_STATUS_IN_TRANS`, SQLite's autocommit flag): it must be
-//!    the one the caller built for (`caller_in_tx`), with no open cursor (a `Transaction`
-//!    envelope also needs MySQL `autocommit` on and no `LOCK TABLES`). Otherwise nothing is
-//!    sent (`TxError`).
-//! 2. `Save` reads the limits the session has now; `Limit` lowers them, never raises them
-//!    (the minimum of the session's and the caller's; PostgreSQL `SET LOCAL` inside the
-//!    transaction, MySQL session values restored from the literal values read back).
-//! 3. The `EXPLAIN` is sent only when every earlier step succeeded.
-//! 4. `Close` (the rollback) is sent only when `Open` succeeded and the status shows the
-//!    transaction (or, for a savepoint, the user's); `Restore` only when `Save` succeeded.
-//! 5. Afterwards the session must be back where it was (idle, or in the user's transaction): a
-//!    failed `Close`, or any other state, breaks the session (closed and recovered by the
-//!    actor), so no statement ever runs inside a transaction of Hacivat's.
+//!    the one the caller built for, and the session's, with no open cursor (a MySQL
+//!    `Transaction` envelope also needs `autocommit` on and no `LOCK TABLES`). Otherwise nothing
+//!    is sent (`TxError`).
+//! 4. **A read-only session** sends the `EXPLAIN` through its read-only guard (step 0b, then
+//!    `readonly::guarded_query`: `check_input`, the function check, the guard's own read-only
+//!    transaction, the canary, `check_post`, the reset): the guard's transaction is the
+//!    envelope, so none is opened twice.
+//! 5. `Save` reads the session's limits; `Limit` takes the lower of the session's and the
+//!    caller's, never raising one (PostgreSQL `SET LOCAL` inside the transaction; MySQL session
+//!    values, restored from the literal values read back).
+//! 6. A stop asked for (the cancel ladder's signal) is honoured before every step and always
+//!    before the `EXPLAIN`: the rest is skipped, the envelope closed and restored, and the
+//!    request answers `Cancelled`.
+//! 7. The `EXPLAIN` is sent only when every earlier step succeeded. `Close` is sent only when
+//!    `Open` succeeded and the status shows the transaction; `Restore` only when `Save`
+//!    succeeded.
+//! 8. Afterwards the session must be where it was (idle, or in the user's transaction). A
+//!    failed `Close`, a `Restore` that fails twice, a MySQL `START TRANSACTION` that fails after
+//!    its `SET TRANSACTION ISOLATION LEVEL` was taken, or any other state breaks the session
+//!    (closed and recovered by the actor), so no statement ever runs inside a transaction or
+//!    with a setting of Hacivat's. On the PostgreSQL-wire servers that get the bare `EXPLAIN`
+//!    inside the user's transaction (Redshift, CockroachDB), a failed `EXPLAIN` fails that
+//!    transaction like any statement would: the session is then broken and reconnects (the
+//!    user's transaction is lost).
 
-use std::sync::Arc;
-
-use hacivat_driver::{ExecOpts, ExecSummary, Protocol, TxStatus};
+use hacivat_driver::{
+    ExecOpts, ExecSummary, Protocol, QueryEvent, QuerySpec, RawConn, RawError, RawErrorKind,
+    ResultEnd, TxStatus,
+};
 use hacivat_proto::{DbmsKind, ErrClass};
+use hacivat_values::valfmt::{BinaryDisplay, ColumnFacts, RawText, raw_text};
+use hacivat_values::{LogicalType, ValueRef};
+use sql_dialect::lex_profile;
+use sql_lexer::{LexState, TokenKind, lex};
 
+use crate::meta::guard_contexts;
 use crate::session::actor::Core;
+use crate::session::readonly::guarded_query;
 use crate::session::schema::first_keyword;
 use crate::session::{DenyLayer, ExecError, ExecErrorKind, Reply, TxError};
+
+/// The seal on [`ExplainEnvelope::sealed`]: for `hacivat_exec::explain`, which builds an
+/// envelope only after the classifier and the policy allowed its `EXPLAIN`.
+#[doc(hidden)]
+pub mod exec_only {
+    /// Proof of `hacivat_exec::explain`'s checks (see the module docs). Nothing else makes one.
+    #[derive(Debug)]
+    pub struct Seal(pub(super) ());
+
+    /// The seal, for `hacivat_exec::explain::command` only.
+    #[doc(hidden)]
+    pub fn seal_for_hacivat_exec_explain() -> Seal {
+        Seal(())
+    }
+}
 
 /// The envelope around the `EXPLAIN`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EnvelopeShape {
-    /// The `EXPLAIN` alone: a plan of a read inside the user's transaction (not PostgreSQL),
-    /// or on a server without an envelope (PostgreSQL-wire servers other than Timescale and
-    /// Yugabyte, ClickHouse).
+    /// The `EXPLAIN` alone: a plan of a read inside the user's transaction (not PostgreSQL;
+    /// MySQL/MariaDB with a lowered `lock_wait_timeout`), or on a server without an envelope
+    /// (PostgreSQL-wire servers other than Timescale and Yugabyte, ClickHouse).
     Bare,
     /// Hacivat's own transaction, rolled back: the session must be idle.
     Transaction,
-    /// PostgreSQL inside the user's transaction: `SAVEPOINT`, read-only, rolled back to it.
+    /// PostgreSQL inside the user's transaction: `SAVEPOINT`, read-only, rolled back to.
     Savepoint,
 }
 
@@ -63,65 +106,66 @@ pub struct EnvelopeLimits {
     pub statement_timeout_ms: u32,
     /// PostgreSQL `lock_timeout`; MySQL/MariaDB `lock_wait_timeout` (rounded up to seconds).
     pub lock_timeout_ms: u32,
-    /// The most rows of the `EXPLAIN`'s answer kept.
+    /// The most rows of the `EXPLAIN`'s answer kept (more: `ExecSummary::truncated`).
     pub max_rows: usize,
+    /// The most bytes of one cell kept (more: `ExecSummary::truncated`, the cell `NULL`).
+    pub max_cell_bytes: u32,
+}
+
+/// What the caller asks for.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct EnvelopeSpec {
+    /// The `EXPLAIN` statement.
+    pub explain: String,
+    pub shape: EnvelopeShape,
+    pub access: EnvelopeAccess,
+    pub analyze: bool,
+    /// Whether the caller saw the session's transaction open.
+    pub caller_in_tx: bool,
+    pub limits: EnvelopeLimits,
+    /// The session's context generation the `EXPLAIN` was classified under, when it was
+    /// classified in the session's context (`SessionHandle::classifier_context`).
+    pub context_generation: Option<u64>,
 }
 
 /// One `EXPLAIN` in its envelope (the module docs). Its text is not readable back.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ExplainEnvelope {
-    pub(crate) explain: Arc<str>,
-    pub(crate) shape: EnvelopeShape,
-    pub(crate) access: EnvelopeAccess,
-    pub(crate) analyze: bool,
-    pub(crate) caller_in_tx: bool,
-    pub(crate) limits: EnvelopeLimits,
+    pub(crate) spec: EnvelopeSpec,
 }
 
 impl std::fmt::Debug for ExplainEnvelope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = &self.spec;
         f.debug_struct("ExplainEnvelope")
-            .field("explain_len", &self.explain.len())
-            .field("shape", &self.shape)
-            .field("access", &self.access)
-            .field("analyze", &self.analyze)
-            .field("caller_in_tx", &self.caller_in_tx)
-            .field("limits", &self.limits)
+            .field("explain_len", &s.explain.len())
+            .field("shape", &s.shape)
+            .field("access", &s.access)
+            .field("analyze", &s.analyze)
+            .field("caller_in_tx", &s.caller_in_tx)
+            .field("limits", &s.limits)
+            .field("context_generation", &s.context_generation)
             .finish()
     }
 }
 
 impl ExplainEnvelope {
-    /// The envelope `shape` around `explain` (an `EXPLAIN` statement), for a session whose
-    /// transaction the caller saw open (`caller_in_tx`) or not.
-    pub fn new(
-        explain: String,
-        shape: EnvelopeShape,
-        access: EnvelopeAccess,
-        analyze: bool,
-        caller_in_tx: bool,
-        limits: EnvelopeLimits,
-    ) -> Self {
-        ExplainEnvelope {
-            explain: explain.into(),
-            shape,
-            access,
-            analyze,
-            caller_in_tx,
-            limits,
-        }
+    /// The envelope of `spec`, sealed (the module docs).
+    #[doc(hidden)]
+    pub fn sealed(_seal: exec_only::Seal, spec: EnvelopeSpec) -> Self {
+        ExplainEnvelope { spec }
     }
 
     pub fn shape(&self) -> EnvelopeShape {
-        self.shape
+        self.spec.shape
     }
 
     pub fn access(&self) -> EnvelopeAccess {
-        self.access
+        self.spec.access
     }
 
     pub fn analyze(&self) -> bool {
-        self.analyze
+        self.spec.analyze
     }
 }
 
@@ -165,6 +209,14 @@ fn tx(e: TxError) -> ExecError {
     ExecError::of(ExecErrorKind::Tx(e))
 }
 
+fn cancelled() -> ExecError {
+    ExecError::of(ExecErrorKind::Cancelled)
+}
+
+fn internal() -> ExecError {
+    ExecError::of(ExecErrorKind::Internal)
+}
+
 /// A whole unsigned number, or nothing (server text is never spliced into SQL unread).
 fn whole(v: Option<&Option<String>>) -> Option<u64> {
     let s = v?.as_deref()?.trim();
@@ -174,6 +226,65 @@ fn whole(v: Option<&Option<String>>) -> Option<u64> {
     s.parse().ok()
 }
 
+/// A PostgreSQL time setting as `SHOW` prints it (`0`, `250ms`, `5s`, `1min`, `2h`, `1d`), in
+/// milliseconds.
+fn pg_ms(v: Option<&Option<String>>) -> Option<u64> {
+    let s = v?.as_deref()?.trim();
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 15 {
+        return None;
+    }
+    let n: u64 = s[..digits].parse().ok()?;
+    let per = match &s[digits..] {
+        "" | "ms" => 1,
+        "s" => 1_000,
+        "min" => 60_000,
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => return None,
+    };
+    Some(n.saturating_mul(per))
+}
+
+/// The `EXPLAIN` to send: `sql` when it is one `EXPLAIN` statement in every lexer reading of
+/// `kind` (module docs, 1), without a final `;`.
+pub(crate) fn one_explain(sql: &str, kind: DbmsKind) -> Option<String> {
+    if first_keyword(sql) != "EXPLAIN" {
+        return None;
+    }
+    let mut cuts: Vec<Option<usize>> = Vec::new();
+    for ctx in guard_contexts(kind) {
+        let profile = lex_profile(&ctx).ok()?;
+        let lexed = lex(sql, profile, ctx.modes, &LexState::Initial);
+        if !lexed.errors().is_empty() {
+            return None;
+        }
+        let sig: Vec<usize> = (0..lexed.len()).filter(|&i| !lexed.is_trivia(i)).collect();
+        let mut cut = None;
+        for (n, &i) in sig.iter().enumerate() {
+            match lexed.kind(i) {
+                TokenKind::Semicolon if n + 1 == sig.len() => {
+                    cut = Some(usize::from(lexed.range(i).start()));
+                }
+                TokenKind::Semicolon
+                | TokenKind::ExecutableComment
+                | TokenKind::ClientCommand
+                | TokenKind::Unknown => return None,
+                _ => {}
+            }
+        }
+        cuts.push(cut);
+    }
+    let first = *cuts.first()?;
+    if cuts.iter().any(|c| *c != first) {
+        return None;
+    }
+    Some(match first {
+        Some(at) => sql[..at].to_string(),
+        None => sql.to_string(),
+    })
+}
+
 /// What `Save` read, to restore (MySQL family).
 #[derive(Debug, Clone, Copy)]
 struct Saved {
@@ -181,27 +292,137 @@ struct Saved {
     max_execution_time: Option<u64>,
 }
 
+/// The `EXPLAIN`'s answer as text, its rows and cells capped; whether it ran to its end, and
+/// its result end.
+async fn fetch(
+    raw: &mut dyn RawConn,
+    kind: DbmsKind,
+    sql: &str,
+    limits: EnvelopeLimits,
+    guarded: bool,
+) -> (Result<ExecSummary, RawError>, bool, Option<ResultEnd>) {
+    let rows = u32::try_from(limits.max_rows.max(1)).unwrap_or(u32::MAX);
+    let spec = QuerySpec {
+        sql,
+        binds: &[],
+        protocol: Protocol::Extended,
+        suspendable: false,
+        first_rows: rows,
+        chunk_rows: rows,
+        chunk_bytes: 16 << 20,
+        cell_cap: limits.max_cell_bytes.max(1),
+        max_result_sets: 1,
+    };
+    // The guard path opened the query already (`guarded_query`).
+    if !guarded && let Err(e) = raw.query(spec).await {
+        return (Err(e), false, None);
+    }
+    let mut out = ExecSummary::default();
+    let mut types: Vec<LogicalType> = Vec::new();
+    let mut end = None;
+    loop {
+        let event = match raw.next_event().await {
+            Ok(event) => event,
+            Err(e) => return (Err(e), false, end),
+        };
+        match event {
+            QueryEvent::ResultStart(schema) => {
+                out.columns = schema.columns.iter().map(|c| c.name.to_string()).collect();
+                types = schema.columns.iter().map(|c| c.logical.clone()).collect();
+            }
+            QueryEvent::Rows(chunk) => {
+                for r in 0..chunk.rows() {
+                    out.row_count += 1;
+                    if out.rows.len() >= limits.max_rows {
+                        out.truncated = true;
+                        continue;
+                    }
+                    let mut row = Vec::with_capacity(types.len());
+                    for (c, logical) in types.iter().enumerate() {
+                        let cell = chunk.cell(r, c as u32);
+                        if matches!(cell, ValueRef::Truncated(_)) {
+                            out.truncated = true;
+                            row.push(None);
+                        } else {
+                            row.push(text(cell, logical, kind));
+                        }
+                    }
+                    out.rows.push(row);
+                }
+            }
+            QueryEvent::ResultEnd(e) => end = Some(e),
+            QueryEvent::Notice(_) => {}
+            QueryEvent::Done(_) => {
+                out.tx = raw.tx_status();
+                return (Ok(out), true, end);
+            }
+            // A query that is not suspendable never suspends.
+            QueryEvent::Suspended => {
+                return (
+                    Err(RawError {
+                        kind: RawErrorKind::Protocol,
+                        server: None,
+                    }),
+                    false,
+                    end,
+                );
+            }
+        }
+    }
+}
+
+/// A cell as text; `None` for SQL NULL.
+fn text(v: ValueRef<'_>, logical: &LogicalType, engine: DbmsKind) -> Option<String> {
+    let v = match v {
+        ValueRef::Null => return None,
+        ValueRef::Bytes(b) => match std::str::from_utf8(b) {
+            Ok(s) => return Some(s.to_string()),
+            Err(_) => v,
+        },
+        other => other,
+    };
+    let col = ColumnFacts {
+        logical,
+        native_name: "",
+        id_like: false,
+        binary: BinaryDisplay::Hex,
+        engine,
+    };
+    match raw_text(v, &col) {
+        RawText::Null => None,
+        RawText::Text(t) => Some(t.to_string()),
+    }
+}
+
 impl Core {
     /// Runs `e` (the module docs' contract).
     pub(crate) async fn explain_envelope(&mut self, e: &ExplainEnvelope) -> Reply {
-        if first_keyword(&e.explain) != "EXPLAIN" {
+        let s = &e.spec;
+        // 0.
+        if s.context_generation
+            .is_some_and(|g| g != self.context_generation)
+        {
+            return Err(ExecError::of(ExecErrorKind::ContextChanged));
+        }
+        // 1.
+        let Some(text) = one_explain(&s.explain, self.kind) else {
             return Err(ExecError::of(ExecErrorKind::ReadOnlyDenied(
                 DenyLayer::Input,
             )));
-        }
-        let family = fam(self.kind);
-        let shape_known = match e.shape {
-            EnvelopeShape::Bare => true,
-            EnvelopeShape::Transaction => family.is_some(),
-            EnvelopeShape::Savepoint => family == Some(Fam::Pg),
         };
-        let access_known = e.access == EnvelopeAccess::ReadOnly
-            || (e.shape == EnvelopeShape::Transaction
-                && matches!(family, Some(Fam::MySql | Fam::MariaDb)));
-        if !shape_known || !access_known {
+        // 2.
+        let family = fam(self.kind);
+        let mysql_family = matches!(family, Some(Fam::MySql | Fam::MariaDb));
+        let refused = (s.analyze && s.shape == EnvelopeShape::Bare)
+            || (s.analyze && s.access == EnvelopeAccess::ReadWrite)
+            || (s.access == EnvelopeAccess::ReadWrite
+                && (self.read_only || !mysql_family || s.shape != EnvelopeShape::Transaction))
+            || (s.shape == EnvelopeShape::Transaction && family.is_none())
+            || (s.shape == EnvelopeShape::Savepoint && family != Some(Fam::Pg));
+        if refused {
             return Err(tx(TxError::Unsupported));
         }
-        // 1. The transaction state, from the protocol, before anything is sent.
+        // 3.
         let raw = self.conn()?.tx_status();
         let real_in_tx = match raw {
             TxStatus::Idle => false,
@@ -209,67 +430,126 @@ impl Core {
             TxStatus::Failed => return Err(tx(TxError::FailedNeedsRollback)),
         };
         let session_agrees = (self.tx.status == TxStatus::Idle) == !real_in_tx;
-        if real_in_tx != e.caller_in_tx || !session_agrees {
+        if real_in_tx != s.caller_in_tx || !session_agrees || self.cursor.is_some() {
             return Err(tx(TxError::InProgress));
         }
-        if self.cursor.is_some() {
+        let wants_tx = s.shape == EnvelopeShape::Savepoint;
+        if s.shape != EnvelopeShape::Bare && real_in_tx != wants_tx {
             return Err(tx(TxError::InProgress));
         }
-        match e.shape {
-            EnvelopeShape::Transaction | EnvelopeShape::Savepoint
-                if real_in_tx != (e.shape == EnvelopeShape::Savepoint) =>
-            {
-                return Err(tx(TxError::InProgress));
-            }
-            _ => {}
-        }
-        if e.shape == EnvelopeShape::Transaction
-            && matches!(family, Some(Fam::MySql | Fam::MariaDb))
-        {
-            if self.table_locks {
+        if mysql_family {
+            if s.shape == EnvelopeShape::Transaction && self.table_locks {
                 return Err(tx(TxError::TableLocksHeld));
             }
-            if self.conn()?.autocommit() != Some(true) || self.autocommit_off {
+            let autocommit = self.conn()?.autocommit() == Some(true) && !self.autocommit_off;
+            if s.shape == EnvelopeShape::Transaction && !autocommit {
                 return Err(tx(TxError::InProgress));
             }
         }
-        // A read-only session's classifier sees the `EXPLAIN` as it sees a user statement.
+        // 4.
         if self.read_only {
-            self.step0b(&e.explain).await?;
+            if real_in_tx {
+                return Err(tx(TxError::Unsupported));
+            }
+            self.step0b(&text).await?;
+            if self.stop.is_requested() {
+                return Err(cancelled());
+            }
+            let reply = self.envelope_guarded(s, &text).await;
+            self.observe(false);
+            return reply;
         }
-        let reply = match (e.shape, family) {
-            (EnvelopeShape::Bare, _) => self.envelope_explain(e).await,
-            // A read-only SQLite connection refuses `BEGIN` (its authorizer), and its engine is
-            // read-only already (`SQLITE_OPEN_READ_ONLY`, `query_only`).
-            (EnvelopeShape::Transaction, Some(Fam::Sqlite)) if self.read_only => {
-                self.envelope_explain(e).await
+        let reply = match (s.shape, family) {
+            (EnvelopeShape::Bare, Some(f @ (Fam::MySql | Fam::MariaDb))) => {
+                self.my_bare(s, &text, f).await
             }
-            (EnvelopeShape::Transaction, Some(Fam::Pg)) => self.pg_transaction(e).await,
+            (EnvelopeShape::Bare, _) => match self.halt() {
+                Ok(()) => self.envelope_explain(s, &text).await,
+                Err(err) => Err(err),
+            },
+            (EnvelopeShape::Transaction, Some(Fam::Pg)) => self.pg_transaction(s, &text).await,
             (EnvelopeShape::Transaction, Some(f @ (Fam::MySql | Fam::MariaDb))) => {
-                self.my_transaction(e, f).await
+                self.my_transaction(s, &text, f).await
             }
-            (EnvelopeShape::Transaction, Some(Fam::Sqlite)) => self.sqlite_transaction(e).await,
-            (EnvelopeShape::Savepoint, Some(Fam::Pg)) => self.pg_savepoint(e).await,
+            (EnvelopeShape::Transaction, Some(Fam::Sqlite)) => {
+                self.sqlite_transaction(s, &text).await
+            }
+            (EnvelopeShape::Savepoint, Some(Fam::Pg)) => self.pg_savepoint(s, &text).await,
             _ => Err(tx(TxError::Unsupported)),
         };
-        // 5. Back where it was, or broken.
+        // 8.
         let now = self.live.as_mut().map(|l| l.raw().tx_status());
-        let back = now == Some(raw);
-        if !back && self.broken.is_none() {
+        if now != Some(raw) && self.broken.is_none() {
             self.broken = Some(ErrClass::Internal);
         }
         self.observe(false);
         reply
     }
 
-    /// The `EXPLAIN` step: its rows.
-    async fn envelope_explain(&mut self, e: &ExplainEnvelope) -> Reply {
-        let opts = ExecOpts {
-            max_rows: e.limits.max_rows.max(1),
-            protocol: Protocol::Simple,
+    /// 6: `Cancelled` once a stop was asked for.
+    fn halt(&self) -> Result<(), ExecError> {
+        if self.stop.is_requested() {
+            Err(cancelled())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The `EXPLAIN`: one prepared statement, its answer as text.
+    async fn envelope_explain(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
+        self.halt()?;
+        let kind = self.kind;
+        let (got, _, _) = {
+            let raw = self.conn()?;
+            fetch(raw, kind, text, s.limits, false).await
         };
-        let sent = self.conn()?.execute(&e.explain, opts).await;
-        sent.map_err(|err| self.raw_error(&err, true))
+        got.map_err(|err| self.raw_error(&err, true))
+    }
+
+    /// 4: the `EXPLAIN` through the read-only guard, whose transaction is the envelope.
+    async fn envelope_guarded(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
+        let replay = self.env_plan().replay();
+        let kind = self.kind;
+        let rows = u32::try_from(s.limits.max_rows.max(1)).unwrap_or(u32::MAX);
+        let spec = QuerySpec {
+            sql: text,
+            binds: &[],
+            protocol: Protocol::Extended,
+            suspendable: false,
+            first_rows: rows,
+            chunk_rows: rows,
+            chunk_bytes: 16 << 20,
+            cell_cap: s.limits.max_cell_bytes.max(1),
+            max_result_sets: 1,
+        };
+        let opened = {
+            let raw = self.conn()?;
+            guarded_query(raw, kind, spec, &replay).await
+        };
+        let guard = match opened {
+            Ok(guard) => guard,
+            Err(failure) => {
+                if let Some(class) = failure.discard {
+                    self.broken.get_or_insert(class);
+                }
+                return Err(failure.error);
+            }
+        };
+        let (got, completed, end) = {
+            let raw = self.conn()?;
+            fetch(raw, kind, text, s.limits, true).await
+        };
+        let finished = {
+            let raw = self.conn()?;
+            guard.finish(raw, &replay, completed, end.as_ref()).await
+        };
+        if let Err(failure) = finished {
+            if let Some(class) = failure.discard {
+                self.broken.get_or_insert(class);
+            }
+            return Err(failure.error);
+        }
+        got.map_err(|err| self.raw_error(&err, true))
     }
 
     /// One control statement of the envelope.
@@ -287,7 +567,7 @@ impl Core {
         let sent = self.conn()?.execute(sql, opts).await;
         match sent {
             Ok(ExecSummary { mut rows, .. }) if !rows.is_empty() => Ok(rows.swap_remove(0)),
-            Ok(_) => Err(ExecError::of(ExecErrorKind::Internal)),
+            Ok(_) => Err(internal()),
             Err(err) => Err(self.raw_error(&err, true)),
         }
     }
@@ -311,7 +591,8 @@ impl Core {
     }
 
     /// PostgreSQL: `BEGIN … READ ONLY`, the limits, the `EXPLAIN`, `ROLLBACK`.
-    async fn pg_transaction(&mut self, e: &ExplainEnvelope) -> Reply {
+    async fn pg_transaction(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
+        self.halt()?;
         self.envelope_step("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY NOT DEFERRABLE")
             .await?;
         if !self.envelope_in_tx() {
@@ -319,22 +600,21 @@ impl Core {
                 DenyLayer::Transaction,
             )));
         }
-        let inside = self.pg_inside(e, false).await;
+        let inside = self.pg_inside(s, text, false).await;
         let closed = if self.envelope_in_tx() {
             self.envelope_close(&["ROLLBACK"]).await
         } else {
             Ok(())
         };
-        match (inside, closed) {
-            (Ok(rows), Ok(())) => Ok(rows),
-            (Err(err), _) | (Ok(_), Err(err)) => Err(err),
-        }
+        both(inside, closed)
     }
 
-    /// PostgreSQL inside the user's transaction: a savepoint made read-only, rolled back to.
-    async fn pg_savepoint(&mut self, e: &ExplainEnvelope) -> Reply {
+    /// PostgreSQL inside the user's transaction: a savepoint made read-only first, rolled back
+    /// to (M2).
+    async fn pg_savepoint(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
+        self.halt()?;
         self.envelope_step("SAVEPOINT hv_explain").await?;
-        let inside = self.pg_inside(e, true).await;
+        let inside = self.pg_inside(s, text, true).await;
         let closed = if self.envelope_in_tx() {
             self.envelope_close(&[
                 "ROLLBACK TO SAVEPOINT hv_explain",
@@ -343,48 +623,48 @@ impl Core {
             .await
         } else {
             self.broken.get_or_insert(ErrClass::Internal);
-            Err(ExecError::of(ExecErrorKind::Internal))
+            Err(internal())
         };
-        match (inside, closed) {
-            (Ok(rows), Ok(())) => Ok(rows),
-            (Err(err), _) | (Ok(_), Err(err)) => Err(err),
-        }
+        both(inside, closed)
     }
 
-    /// Inside PostgreSQL's envelope: the settings now, the limits (never raised), the
-    /// `EXPLAIN`.
-    async fn pg_inside(&mut self, e: &ExplainEnvelope, savepoint: bool) -> Reply {
-        let row = self
-            .envelope_read(
-                "SELECT (SELECT setting FROM pg_settings WHERE name = 'statement_timeout'), \
-                 (SELECT setting FROM pg_settings WHERE name = 'lock_timeout')",
-            )
-            .await?;
-        let (Some(statement), Some(lock)) = (whole(row.first()), whole(row.get(1))) else {
-            return Err(ExecError::of(ExecErrorKind::Internal));
-        };
+    /// Inside PostgreSQL's envelope: read-only first (a savepoint), the settings now (`SHOW`:
+    /// no snapshot is taken), the limits (never raised), the `EXPLAIN`.
+    async fn pg_inside(&mut self, s: &EnvelopeSpec, text: &str, savepoint: bool) -> Reply {
         if savepoint {
+            self.halt()?;
             self.envelope_step("SET LOCAL transaction_read_only = on")
                 .await?;
         }
+        self.halt()?;
+        let statement = pg_ms(self.envelope_read("SHOW statement_timeout").await?.first())
+            .ok_or_else(internal)?;
+        self.halt()?;
+        let lock =
+            pg_ms(self.envelope_read("SHOW lock_timeout").await?.first()).ok_or_else(internal)?;
         let statement = lower(
             statement,
-            u64::from(e.limits.statement_timeout_ms),
+            u64::from(s.limits.statement_timeout_ms),
             PG_MAX_MS,
         );
-        let lock = lower(lock, u64::from(e.limits.lock_timeout_ms), PG_MAX_MS);
+        let lock = lower(lock, u64::from(s.limits.lock_timeout_ms), PG_MAX_MS);
+        self.halt()?;
         self.envelope_step(&format!("SET LOCAL statement_timeout = {statement}"))
             .await?;
+        self.halt()?;
         self.envelope_step(&format!("SET LOCAL lock_timeout = {lock}"))
             .await?;
-        self.envelope_explain(e).await
+        self.envelope_explain(s, text).await
     }
 
-    /// MySQL/MariaDB: the session's limits saved and lowered, `START TRANSACTION [READ ONLY]`,
-    /// the `EXPLAIN`, `ROLLBACK AND NO CHAIN NO RELEASE`, the limits restored.
-    async fn my_transaction(&mut self, e: &ExplainEnvelope, family: Fam) -> Reply {
-        let mysql = family == Fam::MySql;
-        // Save.
+    /// MySQL/MariaDB `Save`: the session's limits as literal values.
+    async fn my_save(
+        &mut self,
+        family: Fam,
+        with_execution_time: bool,
+    ) -> Result<Saved, ExecError> {
+        self.halt()?;
+        let mysql = family == Fam::MySql && with_execution_time;
         let row = self
             .envelope_read(if mysql {
                 "SELECT @@SESSION.lock_wait_timeout, @@SESSION.max_execution_time"
@@ -392,16 +672,67 @@ impl Core {
                 "SELECT @@SESSION.lock_wait_timeout"
             })
             .await?;
-        let saved = Saved {
-            lock_wait_timeout: whole(row.first())
-                .ok_or_else(|| ExecError::of(ExecErrorKind::Internal))?,
+        Ok(Saved {
+            lock_wait_timeout: whole(row.first()).ok_or_else(internal)?,
             max_execution_time: if mysql {
-                Some(whole(row.get(1)).ok_or_else(|| ExecError::of(ExecErrorKind::Internal))?)
+                Some(whole(row.get(1)).ok_or_else(internal)?)
             } else {
                 None
             },
-        };
-        let inside = self.my_inside(e, saved).await;
+        })
+    }
+
+    /// MySQL/MariaDB `Restore`: the literal values read back; tried twice, then the session is
+    /// broken (I1).
+    async fn my_restore(&mut self, saved: Saved) -> Result<(), ExecError> {
+        if self.broken.is_some() {
+            return Ok(());
+        }
+        let mut sql = format!(
+            "SET SESSION lock_wait_timeout = {}",
+            saved.lock_wait_timeout
+        );
+        if let Some(m) = saved.max_execution_time {
+            sql.push_str(&format!(", max_execution_time = {m}"));
+        }
+        if self.envelope_step(&sql).await.is_ok() {
+            return Ok(());
+        }
+        match self.envelope_step(&sql).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.broken.get_or_insert(ErrClass::Internal);
+                Err(err)
+            }
+        }
+    }
+
+    /// MySQL/MariaDB `Limit`: `lock_wait_timeout` (and `max_execution_time` when saved).
+    async fn my_limit(&mut self, s: &EnvelopeSpec, saved: Saved) -> Result<(), ExecError> {
+        self.halt()?;
+        let lock_s = u64::from(s.limits.lock_timeout_ms).div_ceil(1000);
+        let lock = lower(saved.lock_wait_timeout, lock_s, MY_LOCK_MAX_S);
+        self.envelope_step(&format!("SET SESSION lock_wait_timeout = {lock}"))
+            .await?;
+        if let Some(current) = saved.max_execution_time {
+            self.halt()?;
+            let ms = lower(
+                current,
+                u64::from(s.limits.statement_timeout_ms),
+                u64::from(u32::MAX),
+            );
+            self.envelope_step(&format!("SET SESSION max_execution_time = {ms}"))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// MySQL/MariaDB: the limits saved and lowered, `SET TRANSACTION ISOLATION LEVEL
+    /// REPEATABLE READ`, `START TRANSACTION [READ ONLY]`, the `EXPLAIN`,
+    /// `ROLLBACK AND NO CHAIN NO RELEASE`, the limits restored.
+    async fn my_transaction(&mut self, s: &EnvelopeSpec, text: &str, family: Fam) -> Reply {
+        let saved = self.my_save(family, s.analyze).await?;
+        let inside = self.my_inside(s, text, saved).await;
         // Close: only our transaction.
         let closed = if self.envelope_in_tx() {
             self.envelope_close(&["ROLLBACK AND NO CHAIN NO RELEASE"])
@@ -409,74 +740,71 @@ impl Core {
         } else {
             Ok(())
         };
-        // Restore: Save succeeded; the literal values read back.
-        let restored = if self.broken.is_none() {
-            let mut sql = format!(
-                "SET SESSION lock_wait_timeout = {}",
-                saved.lock_wait_timeout
-            );
-            if let Some(m) = saved.max_execution_time {
-                sql.push_str(&format!(", max_execution_time = {m}"));
-            }
-            self.envelope_step(&sql).await
-        } else {
-            Ok(())
-        };
-        match (inside, closed, restored) {
-            (Ok(rows), Ok(()), Ok(())) => Ok(rows),
-            (Err(err), _, _) | (Ok(_), Err(err), _) | (Ok(_), Ok(()), Err(err)) => Err(err),
-        }
+        let restored = self.my_restore(saved).await;
+        both(both(inside, closed), restored)
     }
 
-    async fn my_inside(&mut self, e: &ExplainEnvelope, saved: Saved) -> Reply {
-        let lock_s = u64::from(e.limits.lock_timeout_ms).div_ceil(1000);
-        let lock = lower(saved.lock_wait_timeout, lock_s, MY_LOCK_MAX_S);
-        self.envelope_step(&format!("SET SESSION lock_wait_timeout = {lock}"))
-            .await?;
-        if e.analyze
-            && let Some(current) = saved.max_execution_time
-        {
-            let ms = lower(
-                current,
-                u64::from(e.limits.statement_timeout_ms),
-                u64::from(u32::MAX),
-            );
-            self.envelope_step(&format!("SET SESSION max_execution_time = {ms}"))
-                .await?;
-        }
+    async fn my_inside(&mut self, s: &EnvelopeSpec, text: &str, saved: Saved) -> Reply {
+        self.my_limit(s, saved).await?;
+        self.halt()?;
         self.envelope_step("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .await?;
-        let open = match e.access {
+        // M1: from here the isolation is taken for the next transaction; a `START` that does
+        // not open ours would leave it to the user's: the session is broken instead (no stop
+        // check between the two).
+        let open = match s.access {
             EnvelopeAccess::ReadOnly => "START TRANSACTION READ ONLY",
             EnvelopeAccess::ReadWrite => "START TRANSACTION",
         };
-        self.envelope_step(open).await?;
+        if let Err(err) = self.envelope_step(open).await {
+            self.broken.get_or_insert(ErrClass::Internal);
+            return Err(err);
+        }
         if !self.envelope_in_tx() {
+            self.broken.get_or_insert(ErrClass::Internal);
             return Err(ExecError::of(ExecErrorKind::ReadOnlyDenied(
                 DenyLayer::Transaction,
             )));
         }
-        self.envelope_explain(e).await
+        self.envelope_explain(s, text).await
+    }
+
+    /// MySQL/MariaDB inside the user's transaction (M3): `lock_wait_timeout` saved and
+    /// lowered, the `EXPLAIN`, restored.
+    async fn my_bare(&mut self, s: &EnvelopeSpec, text: &str, family: Fam) -> Reply {
+        let saved = self.my_save(family, false).await?;
+        let inside = match self.my_limit(s, saved).await {
+            Ok(()) => self.envelope_explain(s, text).await,
+            Err(err) => Err(err),
+        };
+        let restored = self.my_restore(saved).await;
+        both(inside, restored)
     }
 
     /// SQLite: `BEGIN`, the `EXPLAIN QUERY PLAN`, `ROLLBACK`.
-    async fn sqlite_transaction(&mut self, e: &ExplainEnvelope) -> Reply {
+    async fn sqlite_transaction(&mut self, s: &EnvelopeSpec, text: &str) -> Reply {
+        self.halt()?;
         self.envelope_step("BEGIN").await?;
         if !self.envelope_in_tx() {
             return Err(ExecError::of(ExecErrorKind::ReadOnlyDenied(
                 DenyLayer::Transaction,
             )));
         }
-        let inside = self.envelope_explain(e).await;
+        let inside = self.envelope_explain(s, text).await;
         let closed = if self.envelope_in_tx() {
             self.envelope_close(&["ROLLBACK"]).await
         } else {
             Ok(())
         };
-        match (inside, closed) {
-            (Ok(rows), Ok(())) => Ok(rows),
-            (Err(err), _) | (Ok(_), Err(err)) => Err(err),
-        }
+        both(inside, closed)
+    }
+}
+
+/// The first failure of a step and the steps after it, else the answer.
+fn both<T>(first: Result<T, ExecError>, then: Result<(), ExecError>) -> Result<T, ExecError> {
+    match (first, then) {
+        (Ok(v), Ok(())) => Ok(v),
+        (Err(err), _) | (Ok(_), Err(err)) => Err(err),
     }
 }
 
@@ -499,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn only_whole_numbers_are_read_back() {
+    fn only_whole_numbers_and_pg_times_are_read_back() {
         let v = |s: &str| whole(Some(&Some(s.to_string())));
         assert_eq!(v("50"), Some(50));
         assert_eq!(v(" 7 "), Some(7));
@@ -515,5 +843,46 @@ mod tests {
         }
         assert_eq!(whole(Some(&None)), None);
         assert_eq!(whole(None), None);
+        let ms = |s: &str| pg_ms(Some(&Some(s.to_string())));
+        assert_eq!(ms("0"), Some(0));
+        assert_eq!(ms("250ms"), Some(250));
+        assert_eq!(ms("5s"), Some(5_000));
+        assert_eq!(ms("2min"), Some(120_000));
+        assert_eq!(ms("1h"), Some(3_600_000));
+        assert_eq!(ms("1d"), Some(86_400_000));
+        for bad in ["", "s", "5 s", "5us", "1; SELECT", "-5s"] {
+            assert_eq!(ms(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_one_explain_statement_is_sent_and_a_final_semicolon_is_dropped() {
+        let pg = DbmsKind::Postgres;
+        assert_eq!(
+            one_explain("EXPLAIN SELECT 1;\n", pg).as_deref(),
+            Some("EXPLAIN SELECT 1")
+        );
+        assert_eq!(
+            one_explain("EXPLAIN SELECT 1 -- c\n", pg).as_deref(),
+            Some("EXPLAIN SELECT 1 -- c\n")
+        );
+        for bad in [
+            "EXPLAIN SELECT 1; COMMIT; DELETE FROM t",
+            "EXPLAIN SELECT 1; DELETE FROM t;",
+            "SELECT 1",
+            "DELETE FROM t",
+            "EXPLAIN SELECT 'a\\'; DELETE FROM t; --'",
+            "EXPLAIN SELECT 'unterminated",
+            "",
+        ] {
+            assert_eq!(one_explain(bad, pg), None, "{bad:?}");
+        }
+        let my = DbmsKind::MySql;
+        assert_eq!(
+            one_explain("EXPLAIN SELECT 1 /*!; DELETE FROM t */", my),
+            None
+        );
+        assert_eq!(one_explain("EXPLAIN SELECT 1; DELETE FROM t", my), None);
+        assert!(one_explain("EXPLAIN FORMAT=JSON SELECT 1\n", my).is_some());
     }
 }

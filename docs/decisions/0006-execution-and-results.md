@@ -1580,6 +1580,41 @@ which Task 1a has not created yet, so this execution decision sits here beside D
      variable).
   6. Afterwards the session is where it was (idle, or the user's transaction): a failed
      `Close`, or any other state, breaks the session (closed and recovered by the actor).
+
+  Fix round 3 (re-review of `c5fd85ba`) adds to the contract:
+  7. **Sealed (I4).** `ExplainEnvelope::sealed` takes `envelope::exec_only::Seal`, a hidden
+     token for `hacivat_exec::explain` only; the session refuses on its own an `ANALYZE` that is
+     bare or read-write, a read-write envelope on a read-only session or off MySQL/MariaDB, and
+     a savepoint off PostgreSQL.
+  8. **One statement (I4).** The text must be one `EXPLAIN` in every lexer reading of the
+     engine (the metadata guard's readings): no `;` but a final one (dropped before sending), no
+     executable comment, client command or unknown character. It is sent as one prepared
+     statement (the extended protocol, the typed path), its rows capped at `MAX_PLAN_NODES`
+     and each cell at `MAX_PLAN_BYTES`; a cut answer is shown raw (`TooLarge`), never read.
+  9. **Context (I5).** The envelope carries the context generation the `EXPLAIN` was
+     classified under (`ExplainOptions::context_generation`, from
+     `SessionHandle::run_context`); a moved context is `ContextChanged`, nothing sent.
+  10. **Read-only sessions (I3).** The `EXPLAIN` goes through step 0b and the read-only guard
+      (`readonly::guarded_query`: `check_input`, the function check, the guard's read-only
+      transaction, the canary, `check_post`, the reset); the guard's transaction is the
+      envelope, so none of Hacivat's is opened besides (and the session's limits are the
+      guard's).
+  11. **Stop (I2).** A stop or cancel is honoured before every step and always before the
+      `EXPLAIN`: the rest is skipped, the envelope closed and restored, the answer
+      `Cancelled`. `ExplainCommand::start` answers the request's number for the cancel.
+  12. **Breaks (I1, M1).** A MySQL `Restore` that fails twice, and a `START TRANSACTION` that
+      fails after its `SET TRANSACTION ISOLATION LEVEL` was taken (the isolation would apply to
+      the user's next transaction), break the session.
+  13. **Settings without a snapshot (M2).** PostgreSQL's limits are read with `SHOW` (no
+      snapshot, no name resolution), and inside a savepoint only after `SET LOCAL
+      transaction_read_only = on`. Residual: when the `EXPLAIN` is the first statement of the
+      user's `REPEATABLE READ` transaction, it takes that transaction's snapshot.
+  14. **MySQL inside the user's transaction (M3).** The bare `EXPLAIN` runs with
+      `lock_wait_timeout` saved, lowered and restored (literal values).
+  15. **PostgreSQL-wire servers inside a transaction (M4).** Redshift and CockroachDB get the
+      bare `EXPLAIN` there; one that fails fails the user's transaction like any statement, and
+      the session (no longer where it was) is broken and reconnects: the user's transaction is
+      lost.
 - **The envelopes.**
   - PostgreSQL, Timescale, Yugabyte (PostgreSQL planners, M6): `BEGIN ISOLATION LEVEL
     REPEATABLE READ READ ONLY NOT DEFERRABLE`, the settings read, `SET LOCAL statement_timeout`,
@@ -1635,8 +1670,7 @@ which Task 1a has not created yet, so this execution decision sits here beside D
   MySQL v1 walk is iterative over one bottom-up structural pass; details total at most twice the
   output's size (`PlanWarning::DetailsTruncated`); timings are finite and ≥ 0; a `PlanTree` is
   made only by the readers (private fields), so its ids are its own and it has no cycle.
-- **Carry for Task 47b (M8).** The session caps the `EXPLAIN`'s rows (`MAX_PLAN_NODES` + 1),
-  not a cell's size: the driver keeps whole cells, and the normalizers' 50 MiB limit applies
-  only after the fetch. 47b caps the fetched cell (or asks a driver-level cap) before `plan`,
-  and wires `ExplainCommand::send` (not a statement of its own) with the session's real
-  `OpenTx`.
+- **Carry for Task 47b.** Fix round 3 caps rows and cells in the session (item 8), so 47b
+  needs no cap of its own. 47b wires `ExplainCommand::start`/`send` (never a statement of its
+  own) with the session's real `OpenTx` and its context generation, and cancels through the
+  ticket's number.

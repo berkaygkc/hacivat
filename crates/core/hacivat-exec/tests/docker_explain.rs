@@ -23,9 +23,10 @@ mod common;
 
 use common::matrix::{Console, Record, Side, admin, assert_every_line_ran, docker_enabled};
 use common::matrix::{server_lines, unique};
+use hacivat_driver::TxStatus;
 use hacivat_exec::explain::{
-    Actor, ExplainCommand, ExplainMode, ExplainOptions, ExplainRefusal, OpenTx, Plan, PlanFormat,
-    PlanTree, explain_command,
+    Actor, EnvelopeShape, ExplainCommand, ExplainMode, ExplainOptions, ExplainRefusal, OpenTx,
+    Plan, PlanFormat, PlanTree, explain_command,
 };
 use hacivat_exec::{ClassifyCtx, Expect};
 use hacivat_proto::DbmsKind;
@@ -78,6 +79,17 @@ async fn assert_envelope_closed(console: &Console, lock: &Option<String>) {
         lock,
         "{id}: lock timeout restored"
     );
+    // Fix round 3 (M5): MySQL's `max_execution_time` (lowered under ANALYZE) is restored.
+    if console.line.engine == DbmsKind::MySql {
+        assert_eq!(
+            console
+                .internal("SELECT @@SESSION.max_execution_time")
+                .await
+                .as_deref(),
+            Some("0"),
+            "{id}: max_execution_time restored"
+        );
+    }
 }
 
 /// The side channel gets an exclusive lock on `table` within a short timeout: the console
@@ -186,6 +198,28 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
             "{id}: both tables are in the tree: {found:?}"
         );
         assert!(tree.timings().is_none(), "{id}: a plan has no actuals");
+
+        // Fix round 3 (M5, Q4): inside the user's transaction PostgreSQL plans the read in a
+        // read-only savepoint, rolled back to: the user's transaction stays open and writable.
+        if pg {
+            console.internal("BEGIN").await;
+            let in_tx = ExplainOptions::new(Actor::Human, OpenTx::Open);
+            let cmd = explain_command(&join, ExplainMode::Plan, &ctx, &in_tx)
+                .unwrap_or_else(|e| panic!("{id}: the savepoint plan is refused: {e:?}"));
+            assert_eq!(cmd.shape(), EnvelopeShape::Savepoint, "{id}");
+            let plan = send(&console, cmd).await;
+            assert!(plan.tree().is_some(), "{id}: {plan:?}");
+            assert_eq!(
+                console
+                    .internal("SELECT current_setting('transaction_read_only')")
+                    .await
+                    .as_deref(),
+                Some("off"),
+                "{id}: the user's transaction is writable again"
+            );
+            assert_eq!(console.snap().tx.status, TxStatus::InTx, "{id}: still open");
+            console.internal("ROLLBACK").await;
+        }
 
         // ANALYZE of the read, where the dialect has it.
         let analyzed = match explain_command(&join, ExplainMode::Analyze, &ctx, &opts) {
