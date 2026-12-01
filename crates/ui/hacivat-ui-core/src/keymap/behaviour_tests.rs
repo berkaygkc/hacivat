@@ -689,3 +689,125 @@ fn unreachable_needs_an_overlay_for_shift_level_characters() {
     assert!(d.is_empty(), "{d:?}");
     assert!(unreachable_chords(&fixed, &fr, &shift).is_empty());
 }
+
+// ## m5-t01b
+
+/// PF-21: a two-press chord whose first press is a one-press binding of the same context is
+/// diagnosed at load (it can never fire); in another context, or on another layout, it is not.
+#[test]
+fn shadowed_chord_is_diagnosed() {
+    let text = entry("ctrl-k", "t.palette") + &entry("ctrl-k ctrl-s", "t.save");
+    let (_, d) = Keymap::from_sources(KeymapPlatform::Windows, &text, "", &[], None);
+    assert_eq!(
+        d,
+        vec![KeymapDiag::ShadowedChord {
+            chord: "ctrl-k ctrl-s".into(),
+            by: "ctrl-k".into(),
+            context: "Workspace".into()
+        }]
+    );
+    // From a user file too (the loader logs it, `keymap_state`).
+    let (_, d) = Keymap::from_sources(
+        KeymapPlatform::Windows,
+        &entry("ctrl-k", "t.palette"),
+        "",
+        &[],
+        Some(&entry("ctrl-k x", "t.user")),
+    );
+    assert_eq!(d.len(), 1, "{d:?}");
+    // Another context: the inner context's longer chord waits, so nothing is shadowed.
+    let other = entry("ctrl-k", "t.palette")
+        + "[[binding]]\nchord=\"ctrl-k ctrl-s\"\ncommand=\"t.save\"\ncontext=\"Editor\"\n";
+    let (_, d) = Keymap::from_sources(KeymapPlatform::Windows, &other, "", &[], None);
+    assert!(d.is_empty(), "{d:?}");
+    // Two layout-limited bindings on different layouts never meet.
+    let fr = layout("fr");
+    let pl = layout("pl");
+    let (_, d) = Keymap::from_sources(
+        KeymapPlatform::Windows,
+        "",
+        "",
+        &[
+            (&fr, &entry("ctrl-k", "t.a")),
+            (&pl, &entry("ctrl-k ctrl-s", "t.b")),
+        ],
+        None,
+    );
+    assert!(d.is_empty(), "{d:?}");
+}
+
+/// R-M5-18 / C4: a yielding binding does not fire on its layout (the press passes through, so
+/// the character types) and is not the chord shown there; elsewhere it still runs. A user
+/// binding of the same chord never yields.
+#[test]
+fn a_yielding_binding_passes_through_on_its_layout_only() {
+    let opt_shift = m(false, true, true, false);
+    let text = "[[binding]]\nchord=\"alt-shift-f\"\ncommand=\"t.fmt\"\ncontext=\"Editor\"\n";
+    let pl = layout("pl");
+    let overlay = "[[binding]]\nchord=\"alt-cmd-l\"\ncommand=\"t.fmt\"\ncontext=\"Editor\"\n";
+    let (mut km, d) =
+        Keymap::from_sources(KeymapPlatform::MacOs, text, "", &[(&pl, overlay)], None);
+    assert!(d.is_empty(), "{d:?}");
+    let chord = parse_chord("alt-shift-f").unwrap();
+    km.yield_on(&chord, "Editor", "t.fmt", &pl);
+    let editor = ctx(&["Workspace", "Editor"]);
+    let press = kp_typed(opt_shift, 'f', 'ž');
+    assert_eq!(
+        km.resolve(&editor, &[], &press, &pl, false),
+        Resolution::PassThrough
+    );
+    assert_eq!(
+        km.resolve(&editor, &[], &press, &us(), false),
+        Resolution::Command("t.fmt".into())
+    );
+    let alt_cmd_l = parse_chord("alt-cmd-l").unwrap()[0];
+    assert_eq!(
+        km.resolve(&editor, &[], &alt_cmd_l, &pl, false),
+        Resolution::Command("t.fmt".into())
+    );
+    let shown: Vec<String> = km
+        .bindings_for("t.fmt", &pl)
+        .iter()
+        .map(|b| chord_string(&b.chord))
+        .collect();
+    assert_eq!(shown, ["alt-cmd-l"]);
+    // A user's own binding of the chord is theirs: it fires on every layout.
+    let (mut user, d) = Keymap::from_sources(KeymapPlatform::MacOs, "", "", &[], Some(text));
+    assert!(d.is_empty(), "{d:?}");
+    user.yield_on(&chord, "Editor", "t.fmt", &pl);
+    assert_eq!(
+        user.resolve(&editor, &[], &press, &pl, false),
+        Resolution::Command("t.fmt".into())
+    );
+}
+
+/// Carry T5-m: a chord on a character a layout types only behind AltGr (or Option) cannot be
+/// pressed there; an overlay for the same command and context, or the character on a base
+/// key, makes it reachable.
+#[test]
+fn a_chord_behind_the_altgr_level_is_unreachable_without_an_overlay() {
+    let tables = AltGrTables(vec![AltGrTable::parse(
+        "layout = \"tr-q\"\n[keys]\n\"8\" = \"[\"\nq = \"@\"\n\"ı\" = \"i\"\n\"<\" = \"|\"\n",
+    )]);
+    let level = LayerTable::altgr(&tables, "tr-q", &['>']);
+    assert_eq!(level.chars(), ['@', '[', '|']);
+    let tr = tr_q();
+    let km = fixture(
+        &(entry("ctrl-shift-[", "t.fold") + &entry("ctrl-i", "t.i") + &entry("ctrl-<", "t.lt")),
+    );
+    assert_eq!(
+        unreachable_chords_at_level(&km, &tr, &level),
+        vec!["ctrl-shift-[".to_string()]
+    );
+    let (fixed, d) = Keymap::from_sources(
+        KeymapPlatform::Windows,
+        &entry("ctrl-shift-[", "t.fold"),
+        "",
+        &[(&tr, &entry("ctrl-shift-ğ", "t.fold"))],
+        None,
+    );
+    assert!(d.is_empty(), "{d:?}");
+    assert!(unreachable_chords_at_level(&fixed, &tr, &level).is_empty());
+    // An unknown layout has no such level.
+    assert!(LayerTable::altgr(&tables, "de", &[]).chars().is_empty());
+}

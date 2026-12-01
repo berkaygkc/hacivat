@@ -84,6 +84,8 @@ impl Keymap {
             .into_iter()
             .map(|i| &self.bindings[i])
             .filter(|b| b.when_layout.as_ref().is_none_or(|l| l == layout))
+            // ## m5-t01b (R-M5-18, C4): a binding that yields on this layout types instead.
+            .filter(|b| !self.yields(b, layout))
             .filter(|b| !composing || b.during_composition)
             .filter(|b| {
                 b.chord.len() >= seq.len()

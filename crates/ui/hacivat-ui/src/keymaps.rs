@@ -6,7 +6,10 @@
 use hacivat_ui_core::keymap::{
     AltGrTable, AltGrTables, Collision, KeyboardLayoutId, Keymap, KeymapDiag, KeymapPlatform,
 };
+// ## m5-t01b (R-M5-18, C4)
+use hacivat_ui_core::keymap::{AcceptedOptionChord, chord_string, parse_chord};
 use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap};
 
 /// The keymap presets, in the order Settings lists them.
 pub const PRESETS: [&str; 2] = ["hacivat", "datagrip"];
@@ -69,7 +72,12 @@ pub fn load(
         Some(text) => (text, false),
         None => ("", true),
     };
-    let (km, mut diags) = Keymap::from_sources(platform, default, preset_text, &overlays, user);
+    let (mut km, mut diags) = Keymap::from_sources(platform, default, preset_text, &overlays, user);
+    // ## m5-t01b (R-M5-18, C4): an accepted Option chord stands down where it types a character
+    // the layout needs (its overlay carries the command there).
+    if platform == KeymapPlatform::MacOs {
+        apply_accepted_option_chords(&mut km, &accepted_option_chords(preset));
+    }
     if unknown {
         diags.push(KeymapDiag::Parse {
             source: hacivat_ui_core::keymap::BindingSource::Preset,
@@ -106,6 +114,22 @@ pub fn shift_level(layout: &KeyboardLayoutId) -> Vec<char> {
 struct PresetFile {
     #[serde(default)]
     accepted_altgr_shadowing: Vec<Accepted>,
+    // ## m5-t01b (R-M5-18, C4)
+    #[serde(default)]
+    accepted_option_chord: Vec<AcceptedOption>,
+}
+
+// ## m5-t01b (R-M5-18, C4)
+#[derive(Deserialize)]
+struct AcceptedOption {
+    chord: String,
+    context: String,
+    command: String,
+    ruling: String,
+    #[serde(default)]
+    produces: HashMap<String, String>,
+    #[serde(default)]
+    yield_on: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +163,55 @@ pub fn accepted_altgr_shadowing(preset: &str) -> Vec<Collision> {
         .collect();
     out.sort_by(|a, b| (&a.layout, &a.chord, a.produces).cmp(&(&b.layout, &b.chord, b.produces)));
     out
+}
+
+// ## m5-t01b (R-M5-18, controller ruling C4)
+/// The macOS Option chords `preset` knowingly accepts (`[[accepted_option_chord]]` in its file),
+/// in file order, chords in canonical spelling. Empty for an unknown preset; a row whose chord
+/// does not parse or whose `produces` value is not one character is left out (CI compares this
+/// list with `option_only_printables`, so a broken row fails there).
+pub fn accepted_option_chords(preset: &str) -> Vec<AcceptedOptionChord> {
+    let Some(text) = preset_text(preset) else {
+        return Vec::new();
+    };
+    let Ok(file) = toml::from_str::<PresetFile>(text) else {
+        return Vec::new();
+    };
+    file.accepted_option_chord
+        .into_iter()
+        .filter_map(|row| {
+            let chord = chord_string(&parse_chord(&row.chord).ok()?);
+            let mut produces = BTreeMap::new();
+            for (layout, typed) in row.produces {
+                let mut it = typed.chars();
+                let c = it.next().filter(|_| it.next().is_none())?;
+                produces.insert(layout, c);
+            }
+            Some(AcceptedOptionChord {
+                chord,
+                context: row.context,
+                command: row.command,
+                ruling: row.ruling,
+                produces,
+                yield_on: row.yield_on.into_iter().map(KeyboardLayoutId).collect(),
+            })
+        })
+        .collect()
+}
+
+// ## m5-t01b (R-M5-18, C4)
+/// Stands each accepted Option chord down on its `yield_on` layouts (`Keymap::yield_on`): there
+/// the chord types its character, and the layout's overlay (`layouts/<id>.toml`) binds the
+/// command to ⌥⌘L. `load` applies the preset's rows on macOS.
+pub fn apply_accepted_option_chords(km: &mut Keymap, rows: &[AcceptedOptionChord]) {
+    for row in rows {
+        let Ok(chord) = parse_chord(&row.chord) else {
+            continue;
+        };
+        for layout in &row.yield_on {
+            km.yield_on(&chord, &row.context, &row.command, layout);
+        }
+    }
 }
 
 #[cfg(test)]

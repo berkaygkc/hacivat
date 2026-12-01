@@ -122,3 +122,45 @@ chord = "ctrl-alt-shift-j"
 command = "grid.select_all_occurrences"
 context = "Grid"
 platforms = ["windows", "linux"]
+
+## m5-t01b
+# DataGrip's chords where M5's defaults differ (R-M5-18): Reformat Code is ⌥⌘L / Ctrl+Alt+L,
+# next and previous problem are F2 / Shift+F2, and Windows shows info on Ctrl+Q (DataGrip's Quick
+# Documentation; free there, never on Linux, where Ctrl+Q quits). macOS keeps ⌃J and Linux
+# Shift+F1. A preset row replaces the default rows of the same command and context, so ⇧⌥F is
+# not bound under this preset (and no Option chord needs accepting here). On Polish (Programmer)
+# AltGr+L types `ł`, so there Ctrl+Alt+L types the letter instead (AltGr text always passes
+# through); Reformat stays in the palette. Accepted below.
+
+[[binding]]
+chord = "alt-cmd-l"
+command = "editor.reformat"
+context = "Editor"
+platforms = ["macos"]
+
+[[binding]]
+chord = "ctrl-alt-l"
+command = "editor.reformat"
+context = "Editor"
+platforms = ["windows", "linux"]
+
+[[binding]]
+chord = "f2"
+command = "editor.next_problem"
+context = "Editor"
+
+[[binding]]
+chord = "shift-f2"
+command = "editor.prev_problem"
+context = "Editor"
+
+[[binding]]
+chord = "ctrl-q"
+command = "editor.show_info"
+context = "Editor"
+platforms = ["windows"]
+
+[[accepted_altgr_shadowing]]
+chord = "ctrl-alt-l"
+layout = "pl"
+produces = "ł"
