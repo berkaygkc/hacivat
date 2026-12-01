@@ -24,7 +24,7 @@ use tokio::sync::watch;
 
 use crate::chunks::RopeChunks;
 // ## m3b-t24-exec-ui (named exception): under the console's run policy (CHOOSE-06).
-use crate::preview::{PreviewKey, preview_with};
+use crate::preview::{PreviewKey, preview_alike};
 use crate::{highlight, statements};
 
 /// What to analyse: one editor version under one SQL context.
@@ -37,6 +37,10 @@ pub(crate) struct Job {
     pub buffer: TextBuffer,
     pub ctx: DialectCtx,
     pub flavor: ClientFlavor,
+    // ## m5-t00a (PF-6)
+    /// With the console's SQL context unknown, the other readings of its lexing modes (none
+    /// when it is known): the text is split under each too, for the band (`preview_alike`).
+    pub variants: Arc<[DialectCtx]>,
 }
 
 /// One version's analysis: the document snapshot (its execution split already computed) and
@@ -46,6 +50,9 @@ pub(crate) struct Analysis {
     pub version: u64,
     pub generation: u64,
     pub doc: DocSnapshot,
+    // ## m5-t00a (PF-6)
+    /// The text under each of the job's `variants`, split (empty with a known context).
+    pub variants: Arc<[DocSnapshot]>,
     /// Client commands and `COPY … FROM STDIN` data (and its `\.`), sorted, not overlapping:
     /// painted as commands and data whatever the whole-text lexing says inside them.
     pub regions: Vec<(Range<usize>, HighlightClass)>,
@@ -84,9 +91,22 @@ pub(crate) fn analyse_from(kept: Option<Kept>, job: &Job) -> (Analysis, Kept) {
     // Computed here, once, for every reader: the preview and Run's reuse never build it on the
     // UI thread.
     let _ = snap.execution_split();
+    // ## m5-t00a (PF-6): an unknown context's other readings, each built whole (rare: a probe
+    // that answered no value), off the UI thread like the main one.
+    let variants: Arc<[DocSnapshot]> = job
+        .variants
+        .iter()
+        .map(|ctx| {
+            let v = SqlDocument::from_chunks(&RopeChunks(job.buffer.clone()), *ctx, job.flavor)
+                .snapshot();
+            let _ = v.execution_split();
+            v
+        })
+        .collect();
     let analysis = Analysis {
         version: job.version,
         generation: job.generation,
+        variants,
         regions: highlight::regions(&snap),
         exec_inner: highlight::exec_inner(&snap),
         statements: statements::spans(&snap),
@@ -320,6 +340,9 @@ pub(crate) async fn run(
 pub(crate) struct PreviewJob {
     pub key: PreviewKey,
     pub doc: DocSnapshot,
+    // ## m5-t00a (PF-6)
+    /// The analysis's other readings (an unknown context; else empty).
+    pub variants: Arc<[DocSnapshot]>,
 }
 
 /// The preview loop: answers the newest preview job (latest wins) until either channel closes.
@@ -333,8 +356,17 @@ pub(crate) async fn previews(
         let job = jobs.borrow_and_update().clone();
         if let Some(job) = job {
             let k = &job.key;
+            // ## m5-t00a (PF-6): every reading of an unknown context must agree.
             let answer = contained(&faults, || {
-                preview_with(&job.doc, &k.at, k.action, true, k.remembered, &k.policy)
+                preview_alike(
+                    &job.doc,
+                    &job.variants,
+                    &k.at,
+                    k.action,
+                    true,
+                    k.remembered,
+                    &k.policy,
+                )
             });
             if let Some(answer) = answer
                 && out.send(Some((job.key.clone(), answer))).is_err()
@@ -428,6 +460,7 @@ mod tests {
             buffer: TextBuffer::from_str(text),
             ctx: DialectCtx::new(DialectId::Postgres, None),
             flavor: ClientFlavor::Psql,
+            variants: Arc::from([]),
         }
     }
 

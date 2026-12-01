@@ -1885,3 +1885,48 @@ row 4, even after the user had selected another row in the table.
     `transposed_follows_a_hidden_column_and_no_focus`,
     `a_rebuild_while_the_text_is_shown_keeps_the_selected_row` (`results_views.rs`) and
     `a_streaming_rerun_keeps_the_transposed_focus` (`results_m3c_int.rs`).
+
+## m5-t00a — M4b UI residuals before M5
+
+M5 Task 0a: the M4b carries routed to the M5 pre-flight (PF-1 to PF-6, PF-15's fallback rule,
+PF-16's DDL reading order and per-profile question). Tests: `m5_preflight_ui.rs`, plus
+`cross_surface_m4b.rs` (PF-1) and `ddl_view.rs` (PF-16 reading order) beside their rigs,
+`hacivat-ui` `tree.rs`/`panes.rs` and `hacivat-ui-editor` `lines.rs`.
+
+- **PF-1, the results split's floor under a Run-as-script strip (ruling R-T22-3, T22-pre ρ1/ρ2).**
+  While a pane's active console shows a strip, that pane's height floor is
+  `STRIP_PANE_FLOOR_PX` (240 px: the tab strip and a 210 px console tile, enough in English and
+  tr-XT at 960 × 600) instead of 120 px (`PaneNode::min_extent_by`, `PaneFloors`). It applies
+  to the drawn layout only (`effective_tiles`, the split sides' `min_h`): a drag saves the plain
+  floors, so the size the user left comes back when the strip closes (the N-2 rule of
+  demofix-5). The workspace follows the strips (`run_as_script::observe_strips`).
+- **PF-2, a truncating label's tooltip wraps.** `Label::truncate`'s full-text tooltip shares
+  `Tip`'s body (`popover::tip_body`): one line where it fits the window, else wrapping lines at
+  most 360 px wide. Before, an ellipsized Output sentence's tooltip was one line cut at the
+  window's edge.
+- **PF-3, a list's viewport is its own bounds.** `VirtualList` and the tree note their own bounds
+  as the scroll viewport for the frame checks, not their intersection with the clip they are laid
+  out in: laid out taller than an ancestor's clip, a row that clip cuts is clipped (no scroll of
+  the list reveals it), not folded.
+- **PF-4.** m1: the Edit menu's labels follow the focused find field too (`HistoryLabels` has
+  `find_bar`; the menu follow observes `FocusedInput`), so ⌘F's label moves between Find and the
+  connection filter when the focus moves between a find field and the explorer or a grid. m2: off
+  macOS, a recall refused for the text also names the keymap's move-line chord in the same
+  direction (`hv-editor-recall-empty-only-move`): there recall's Alt+↑/↓ is VS Code's move line.
+- **PF-6, the band under an unknown SQL context.** Run with an unknown context sends only what
+  every reading of the modes resolves alike. The language service now knows those readings
+  (`set_sql_context_unknown`): its worker splits the text under each, and `preview_alike` draws
+  no range (state `Uncertain`, so the status line says the boundary is uncertain) where they
+  disagree, the same rule as the orchestrator's `same_runnable`. Such a document has no
+  same-frame copy (`preview_now` is false) and its answers name no caret reach; a selection is
+  answered by the preview worker. A known context is unchanged.
+- **PF-15, the open-layer fallback.** The focus-home recovery's fallback (the active pane's
+  default) is off only while a *modal* layer is open (T33d r3): a lost control outside a menu or
+  popover no longer keeps a dead focus.
+- **PF-16.** The DDL view's element tree is in the drawn order (strip, then notices), so
+  assistive technology reads it top to bottom; Tab keeps NOTES' order (toolbar → the notice's
+  button → strip → what follows) through the view's own Tab handler, which reroutes only the
+  moves across the notice's button (GPUI's tab groups would reorder the whole window). The
+  history-clear question is remembered per profile.
+- **PF-5 (tests).** `support::{press_command, press_quit, secondary}`; tests press a command's
+  chord from the active keymap, never a literal `cmd-`/`ctrl-`.

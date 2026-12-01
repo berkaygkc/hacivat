@@ -335,3 +335,83 @@ pub fn preview_with(
         reach,
     }
 }
+
+// ## m5-t00a (PF-6; R-M3-8, the band truth rule; M4b demofix-6 re-review ticket)
+/// [`preview_with`] for a console whose SQL context is unknown: `variants` are `doc`'s text
+/// analysed under every other reading of the unknown lexing modes (`exec_ui::context`'s
+/// `variants`). Run then sends only what every reading resolves alike (`orchestrator`'s
+/// `same_runnable`, the same rule as [`same_runnable`] here) and is uncertain otherwise; so
+/// where the readings disagree the band is `Uncertain` with no range (it draws nothing, and the
+/// status line says the boundary is uncertain), exactly Run's refusal. Where they agree the
+/// answer is `preview_with`'s, without a caret reach: no answer is carried to a later text,
+/// whose readings may disagree (truth before stillness). An empty `variants` (a known context)
+/// is `preview_with` itself.
+pub fn preview_alike(
+    doc: &DocSnapshot,
+    variants: &[DocSnapshot],
+    at: &ExecAt,
+    action: ExecAction,
+    connected: bool,
+    remembered: Option<CandidateKind>,
+    custom: &RunPolicy,
+) -> ExecPreview {
+    let mut p = preview_with(doc, at, action, connected, remembered, custom);
+    if variants.is_empty() {
+        return p;
+    }
+    p.reach = None;
+    let points = points(at);
+    let policy = run_policy(action, custom);
+    let ask =
+        |d: &DocSnapshot| resolve(d, &points, &policy, SplitMode::Execution, None, remembered);
+    let run = ask(doc);
+    if variants.iter().all(|v| same_runnable(&run, &ask(v))) {
+        return p;
+    }
+    ExecPreview {
+        ranges: Ranges::new(),
+        state: if connected {
+            PreviewState::Uncertain
+        } else {
+            PreviewState::NoConnection
+        },
+        choices: 0,
+        as_one: 0,
+        reach: None,
+    }
+}
+
+// ## m5-t00a (PF-6)
+/// Whether two readings of one place send (or offer) the same text: the same units, the same
+/// chooser over the same ranges with the same preselected row, or both nothing to run; any two
+/// answers that send nothing agree, and one never agrees with an answer that sends (the rule
+/// of Run's `same_runnable` in the app's orchestrator, over the splitter's answers).
+fn same_runnable(a: &RangeResolution, b: &RangeResolution) -> bool {
+    let sends = |r: &RangeResolution| {
+        matches!(
+            r,
+            RangeResolution::Units(_) | RangeResolution::Ask { .. } | RangeResolution::NothingToRun
+        )
+    };
+    match (a, b) {
+        (RangeResolution::Units(x), RangeResolution::Units(y)) => ranges(x) == ranges(y),
+        (
+            RangeResolution::Ask {
+                candidates: x,
+                preselect: px,
+            },
+            RangeResolution::Ask {
+                candidates: y,
+                preselect: py,
+            },
+        ) => {
+            px == py
+                && x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|(c, d)| ranges(&c.units) == ranges(&d.units))
+        }
+        (RangeResolution::NothingToRun, RangeResolution::NothingToRun) => true,
+        _ => !sends(a) && !sends(b),
+    }
+}

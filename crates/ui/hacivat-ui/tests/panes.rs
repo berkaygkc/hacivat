@@ -512,3 +512,39 @@ fn a_split_with_a_closing_panes_tab_takes_a_fresh_id() {
     assert_ne!(new, right);
     assert_eq!(t.leaves(), [PaneId(0), new]);
 }
+
+// ## m5-t00a (PF-1, ruling R-T22-3)
+/// Each pane at its own floor: stacked, a pane's taller floor adds to its side; side by side,
+/// the taller of the two counts; a floor below 120 px is 120 px; the other axis is untouched.
+#[test]
+fn min_extent_by_takes_each_panes_own_floor() {
+    // pane 0 over (pane 1 | pane 2).
+    let mut t = PaneTree::new(TabId(1));
+    let below = t.split(PaneId(0), Axis::Vertical, TabId(2));
+    let right = t.split(below, Axis::Horizontal, TabId(3));
+    let tall = |raised: PaneId| {
+        move |pane: PaneId, along: Axis| {
+            if pane == raised && along == Axis::Vertical {
+                240.0
+            } else {
+                10.0
+            }
+        }
+    };
+    assert_eq!(
+        t.root.min_extent_by(Axis::Vertical, &tall(PaneId(0))),
+        240.0 + PANE_SEAM_PX + MIN_PANE_PX
+    );
+    assert_eq!(
+        t.root.min_extent_by(Axis::Vertical, &tall(right)),
+        MIN_PANE_PX + PANE_SEAM_PX + 240.0
+    );
+    assert_eq!(
+        t.root.min_extent_by(Axis::Horizontal, &tall(right)),
+        t.root.min_extent(Axis::Horizontal)
+    );
+    assert_eq!(
+        t.root.min_extent_by(Axis::Vertical, &|_, _| MIN_PANE_PX),
+        t.root.min_extent(Axis::Vertical)
+    );
+}

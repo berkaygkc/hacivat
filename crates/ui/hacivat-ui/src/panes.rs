@@ -100,12 +100,22 @@ impl PaneNode {
     /// The least room this node takes on `along` with every pane at [`MIN_PANE_PX`]: a split on
     /// that axis adds its sides and the seam, a split across it takes its larger side.
     pub fn min_extent(&self, along: Axis) -> f32 {
+        self.min_extent_by(along, &|_, _| MIN_PANE_PX)
+    }
+
+    // ## m5-t00a (PF-1; ruling R-T22-3)
+    /// [`Self::min_extent`] with each pane at its own floor on `along`, `floor(pane, along)`,
+    /// never less than [`MIN_PANE_PX`] (the shell raises a pane's height floor while it shows
+    /// a Run-as-script strip).
+    pub fn min_extent_by(&self, along: Axis, floor: &dyn Fn(PaneId, Axis) -> f32) -> f32 {
         match self {
-            PaneNode::Leaf(_) => MIN_PANE_PX,
+            PaneNode::Leaf(pane) => floor(*pane, along).max(MIN_PANE_PX),
             PaneNode::Split { axis, a, b, .. } if *axis == along => {
-                a.min_extent(along) + PANE_SEAM_PX + b.min_extent(along)
+                a.min_extent_by(along, floor) + PANE_SEAM_PX + b.min_extent_by(along, floor)
             }
-            PaneNode::Split { a, b, .. } => a.min_extent(along).max(b.min_extent(along)),
+            PaneNode::Split { a, b, .. } => a
+                .min_extent_by(along, floor)
+                .max(b.min_extent_by(along, floor)),
         }
     }
 

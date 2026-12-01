@@ -5455,3 +5455,7 @@ hv-about-trademarks =
     SQLite, Hipp, Wyrick & Company, Inc.'in tescilli ticari markasıdır.
     MySQL, Oracle ve/veya iştiraklerinin tescilli ticari markasıdır.
     MariaDB, MariaDB plc'nin ticari markasıdır.
+
+## m5-t00a
+# Review: PO
+hv-editor-recall-empty-only-move = Geçmişten çağırma boş konsolda çalışır. Satırı taşımak için { $chord } tuşlarına basın.

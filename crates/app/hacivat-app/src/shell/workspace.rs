@@ -306,6 +306,11 @@ impl Workspace {
                 this.end_drags(cx);
             }
         }));
+        // ## m5-t00a (PF-1, ruling R-T22-3): a strip shown or closed moves its pane's floor.
+        subscriptions.push(crate::scripts::run_as_script::observe_strips(
+            cx,
+            |_, cx| cx.notify(),
+        ));
         // ## m4b-demofix-5 fix round 2 (N-2): a resized window gives the panes their room in
         // the tiles as drawn (`effective_tiles`), never in the saved ones.
         // ## m3a-t01b-seams (fix round 1): the platform's close asks the quit guard (D-014).
@@ -383,8 +388,13 @@ impl Workspace {
         // ## m4-t33d-fr1 (ruling R-T33d-5, named exception): a focused control that stops being
         // drawn hands the focus to its surface's primary, else to the active pane's default
         // (none while a layer is open: the layer's own home serves it).
+        // ## m5-t00a (PF-15; T33d re-review r3): none while a *modal* layer is open. A
+        // non-modal layer (a menu, a popover) neither traps the keyboard nor dims the pane, so
+        // a lost control outside it (a toast's button, a status-bar segment) goes to the pane's
+        // default as with no layer, instead of keeping a dead focus; a lost control inside the
+        // layer still goes to the layer's own home first.
         let recovery = focus_home::recover_lost_focus(ws.focus.clone(), window, cx, |ws, _, _| {
-            if ws.layers.is_empty() {
+            if !ws.layers.has_modal() {
                 ws.pane_default()
             } else {
                 None
@@ -952,6 +962,8 @@ impl Workspace {
     /// The tiles as this window draws them: the saved ones (what the user dragged), with the
     /// panes' room where the window holds it (the explorer narrower, the editor tile taller).
     /// Never saved: a window grown back draws the user's sizes again.
+    // ## m5-t00a (PF-1, ruling R-T22-3): a pane showing a Run-as-script strip at its taller
+    // floor, in the drawn layout only.
     fn effective_tiles(&self, window: &Window, cx: &App) -> TileLayout {
         let t = Theme::get(cx).tokens;
         let (_, size) = content_size(window);
@@ -962,8 +974,27 @@ impl Workspace {
             size,
             t.spacing.titlebar_height,
             t.spacing.statusbar_height,
+            &self.pane_floors(cx),
         );
         l
+    }
+
+    // ## m5-t00a (PF-1)
+    /// The panes whose active tab is a console showing a Run-as-script strip.
+    fn pane_floors(&self, cx: &App) -> PaneFloors {
+        PaneFloors(
+            self.panes
+                .panes
+                .iter()
+                .filter(|(_, p)| {
+                    p.tabs
+                        .get(p.active)
+                        .and_then(|tab| crate::console::Consoles::by_tab(cx, *tab))
+                        .is_some_and(|c| crate::scripts::run_as_script::strip(c, cx).is_some())
+                })
+                .map(|(id, _)| *id)
+                .collect(),
+        )
     }
 
     // ## xtb-t2-toolbar
@@ -1184,6 +1215,8 @@ impl Workspace {
             content,
             t.spacing.titlebar_height,
             t.spacing.statusbar_height,
+            // ## m5-t00a (PF-1)
+            &self.pane_floors(cx),
         );
         let left = if l.explorer_visible {
             l.explorer_w + PANE_SEAM_PX
@@ -2243,15 +2276,19 @@ pub fn split_allowed(axis: Axis, cx: &App) -> bool {
 /// px above its bottom edge): the explorer leaves the centre column room for the panes side by
 /// side, and the editor tile keeps room for the panes stacked, where the window holds them
 /// (else the view clips what does not fit).
+// ## m5-t00a (PF-1, ruling R-T22-3): `floors`, each pane's own floor (a pane showing a
+// Run-as-script strip is taller, [`PaneFloors`]).
 fn keep_pane_room(
     tiles: &mut TileLayout,
     panes: &PaneTree,
     window: (f32, f32),
     top: f32,
     bottom: f32,
+    floors: &PaneFloors,
 ) {
-    let wide = panes.root.min_extent(Axis::Horizontal);
-    let tall = panes.root.min_extent(Axis::Vertical);
+    let floor = |pane: PaneId, along: Axis| floors.at(pane, along);
+    let wide = panes.root.min_extent_by(Axis::Horizontal, &floor);
+    let tall = panes.root.min_extent_by(Axis::Vertical, &floor);
     if tiles.explorer_visible {
         let max = window.0 - PANE_SEAM_PX - wide;
         if max >= tiles::MIN_TILE_PX && tiles.explorer_w > max {
@@ -2276,7 +2313,16 @@ fn keep_seam_room(
     bottom: f32,
 ) {
     let mut room = *tiles;
-    keep_pane_room(&mut room, panes, window, top, bottom);
+    // ## m5-t00a (PF-1): a drag saves only the plain floors; a strip's taller floor is the
+    // drawn layout's alone (`effective_tiles`), so the user's size comes back with the strip.
+    keep_pane_room(
+        &mut room,
+        panes,
+        window,
+        top,
+        bottom,
+        &PaneFloors::default(),
+    );
     match seam {
         Seam::Explorer => tiles.explorer_w = room.explorer_w,
         Seam::Editor => tiles.editor_h = room.editor_h,
@@ -2288,8 +2334,41 @@ fn keep_seam_room(
 /// copy; the saved sizes are kept).
 fn room_for_panes(tiles: TileLayout, panes: &PaneTree, bounds: TileBounds) -> TileLayout {
     let mut l = tiles;
-    keep_pane_room(&mut l, panes, bounds.window, bounds.top, bounds.bottom);
+    keep_pane_room(
+        &mut l,
+        panes,
+        bounds.window,
+        bounds.top,
+        bounds.bottom,
+        &PaneFloors::default(),
+    );
     l
+}
+
+// ## m5-t00a (PF-1; T22-pre review ρ1, ρ2; ruling R-T22-3)
+/// How tall a pane is at least while its active console shows a Run-as-script strip: its tab
+/// strip, then a console tile that holds the toolbar, the strip with Stop, the most severe
+/// notice's title and button row, a focused button of another notice, the T2 banner's title
+/// and the code's two lines together (at the plain 120 px floor a focused notice button pushed
+/// the strip's Stop out of the tile, or could not be drawn at all).
+pub const STRIP_PANE_FLOOR_PX: f32 = 240.0;
+
+// ## m5-t00a (PF-1)
+/// The panes whose floor is raised this frame: those whose active console shows a
+/// Run-as-script strip. Every other pane keeps [`hacivat_ui::panes::MIN_PANE_PX`].
+#[derive(Debug, Clone, Default)]
+struct PaneFloors(Vec<PaneId>);
+
+impl PaneFloors {
+    /// The floor of `pane` along `along`: [`STRIP_PANE_FLOOR_PX`] in height while it shows a
+    /// strip.
+    fn at(&self, pane: PaneId, along: Axis) -> f32 {
+        if along == Axis::Vertical && self.0.contains(&pane) {
+            STRIP_PANE_FLOOR_PX
+        } else {
+            hacivat_ui::panes::MIN_PANE_PX
+        }
+    }
 }
 
 // ## m4b-demofix-5 pre-merge (M-2)
@@ -3298,7 +3377,9 @@ impl Workspace {
         // ## m4b-tabdrag-1: a closed pane's strip geometry goes.
         let live = &self.panes.panes;
         self.strips.retain(|p, _| live.contains_key(p));
-        let editor = self.pane_node(&root, &mut Vec::new(), theme, window, cx);
+        // ## m5-t00a (PF-1): each side of a split keeps its panes' floors, a strip's included.
+        let floors = self.pane_floors(cx);
+        let editor = self.pane_node(&root, &mut Vec::new(), &floors, theme, window, cx);
         // ## m4b-demofix-5 fix round 1 (I-3): after the panes are laid out, a focused pane the
         // editor tile clips hands the focus to the nearest pane in view (R-T22-2: the focus is
         // never out of sight).
@@ -3398,6 +3479,7 @@ impl Workspace {
         &mut self,
         node: &PaneNode,
         path: &mut Vec<bool>,
+        floors: &PaneFloors,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3406,16 +3488,21 @@ impl Workspace {
             PaneNode::Leaf(pane) => self.pane(*pane, theme, window, cx),
             PaneNode::Split { axis, ratio, a, b } => {
                 path.push(false);
-                let first = self.pane_node(a, path, theme, window, cx);
+                let first = self.pane_node(a, path, floors, theme, window, cx);
                 path.pop();
                 path.push(true);
-                let second = self.pane_node(b, path, theme, window, cx);
+                let second = self.pane_node(b, path, floors, theme, window, cx);
                 path.pop();
                 // ## m4b-demofix-5 (F22, R-DF-4): each side is laid out at least as large as
                 // the panes it holds need (120 px each); the first side gives way to the
                 // second's floor, and what a too small area cannot hold is clipped. A ratio
                 // that leaves both sides their floors lays out exactly as before.
-                let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
+                // ## m5-t00a (PF-1): a pane showing a Run-as-script strip at its taller floor.
+                let floor = |pane: PaneId, along: Axis| floors.at(pane, along);
+                let (min_a, min_b) = (
+                    a.min_extent_by(*axis, &floor),
+                    b.min_extent_by(*axis, &floor),
+                );
                 let axis_of = *axis;
                 let sides = |basis: Div, rest: Div| -> (Div, Div) {
                     let basis = basis

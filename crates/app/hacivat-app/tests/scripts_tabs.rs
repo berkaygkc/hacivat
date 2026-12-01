@@ -2811,26 +2811,8 @@ fn strip(vcx: &VisualTestContext) -> Vec<TabId> {
 }
 
 // ## m4b-ci-fix-2: the chords come from the active keymap (⌘ on macOS, Ctrl on Linux and
-// Windows), so these tests run on every platform.
-/// Presses the active keymap's Workspace chord of `command`.
-#[track_caller]
-fn press_command(vcx: &mut VisualTestContext, command: &str) {
-    let chord = chord_of(vcx, command).unwrap_or_else(|| panic!("{command} has a chord here"));
-    vcx.simulate_keystrokes(&chord);
-    vcx.run_until_parked();
-}
-
-/// Asks to quit the way this platform's keyboard does: the keymap's quit chord (⌘Q on macOS,
-/// Ctrl+Q on Linux). Windows binds none (Alt+F4 is the system's and goes through the window's
-/// close), so there File > Exit runs `app.quit`, which a modal layer lets through too (P47).
-#[track_caller]
-fn press_quit(vcx: &mut VisualTestContext) {
-    match chord_of(vcx, "app.quit") {
-        Some(chord) => vcx.simulate_keystrokes(&chord),
-        None => assert!(run(vcx, "app.quit"), "app.quit ran"),
-    }
-    vcx.run_until_parked();
-}
+// Windows), so these tests run on every platform. ## m5-t00a (PF-5): `press_command` and
+// `press_quit` moved to `support` (block `m5-t00a-helpers`).
 
 /// The Workspace chords answer from wherever the keyboard is after `step`: the palette chord
 /// (⌘K / Ctrl+K) opens the palette (Esc closes it) and Quit asks about the dirty script `file`

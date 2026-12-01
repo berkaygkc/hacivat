@@ -5563,3 +5563,9 @@ hv-about-trademarks =
     SQLite is a registered trademark of Hipp, Wyrick & Company, Inc.
     MySQL is a registered trademark of Oracle and/or its affiliates.
     MariaDB is a trademark of MariaDB plc.
+
+## m5-t00a
+# Said in the editor's status line on Windows and Linux when Previous or Next statement from history (Alt+Up / Alt+Down, which move a line in VS Code) is used in a console that already holds text: recall only fills an empty console, and this keymap moves a line with another chord (demofix-4 m2).
+# Variables:
+#   $chord (String) - the keymap's chord that moves the line in the same direction, as the keyboard shows it, e.g. Alt+Shift+Up.
+hv-editor-recall-empty-only-move = History recall works in an empty console. To move the line, press { $chord }.

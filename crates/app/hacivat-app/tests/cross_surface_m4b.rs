@@ -882,3 +882,78 @@ fn a_short_tile_keeps_the_strip_and_stop(cx: &mut TestAppContext) {
             .read(|cx| run_as_script::fixtures::stop_asked(console, cx))
     });
 }
+
+// ## m5-t00a (PF-1; T22-pre review ρ1, ρ2; ruling R-T22-3): while a Run-as-script strip shows,
+// the results split's floor rises, so a console tile at the floor holds the toolbar, the
+// strip with its Stop, the most severe notice's title and a focused notice button together.
+
+/// The results split dragged up as far as it goes, then the focus on the Deleted notice's Save
+/// (the Tab stop two before the strip's Stop): Save is whole in the notices' room and the
+/// strip's Stop is inside the tile.
+fn at_the_floor_save_and_stop_show(r: &mut Rig, tab: TabId, what: &str) {
+    // The handles are learnt in the tall tile, where Stop is drawn whole.
+    let stop = handle_of(r.vcx, "button-script-run-stop");
+    let order = tab_order(r.vcx);
+    let at = order
+        .iter()
+        .position(|h| *h == stop)
+        .expect("Stop is a Tab stop");
+    let save = order[at - 2].clone();
+    in_window(r.vcx, |window, cx| window.blur(cx));
+    console_tile_to(r, 10.0);
+    redraw_full(r.vcx);
+    in_window(r.vcx, |window, cx| window.focus(&save, cx));
+    // The scroll lands in the next frame.
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    redraw_full(r.vcx);
+    let tile = r
+        .vcx
+        .debug_bounds("console-tile")
+        .expect("the console tile");
+    let (top, bottom) = notice_room(r);
+    let save = r
+        .vcx
+        .debug_bounds(selector(&format!("button-script-recreate-{}", tab.0)))
+        .unwrap_or_else(|| panic!("{what}: Save is drawn"));
+    assert!(
+        f32::from(save.top()) >= top - 0.5 && f32::from(save.bottom()) <= bottom + 0.5,
+        "{what}: the focused Save {save:?} shows whole in the notices' room {top}..{bottom} \
+         (tile {tile:?})"
+    );
+    let stop = r
+        .vcx
+        .debug_bounds("button-script-run-stop")
+        .expect("the strip's Stop");
+    assert!(
+        stop.top() >= tile.top() - gpui::px(0.5) && stop.bottom() <= tile.bottom() + gpui::px(0.5),
+        "{what}: the strip's Stop {stop:?} inside the tile {tile:?}"
+    );
+}
+
+// One rig per test: a second shell opened in the same app after a rig whose strip shows never
+// settles (its first frames redraw without end). That is so on `m5` before this task too; it is
+// reported to the controller, not worked around here.
+
+/// ρ1: a focused button of a less severe notice (the connection deleted, then the file), at the
+/// results split's floor.
+#[gpui::test]
+fn split_floor_rises_while_a_run_as_script_strip_shows(cx: &mut TestAppContext) {
+    let (mut r, tab) = under_a_strip(cx, "en", &[Notice::Removed, Notice::Deleted], true);
+    at_the_floor_save_and_stop_show(&mut r, tab, "ρ1 en");
+}
+
+/// ρ2: a focused button of the most severe notice itself, at the results split's floor.
+#[gpui::test]
+fn split_floor_holds_a_focused_button_of_the_head_notice(cx: &mut TestAppContext) {
+    let (mut r, tab) = under_a_strip(cx, "en", &[Notice::Deleted], true);
+    at_the_floor_save_and_stop_show(&mut r, tab, "ρ2 en");
+}
+
+/// ρ1 in the longest pseudo-locale (the notices' titles and buttons are widest there).
+#[cfg(feature = "pseudo")]
+#[gpui::test]
+fn split_floor_rises_under_a_strip_in_tr_xt(cx: &mut TestAppContext) {
+    let (mut r, tab) = under_a_strip(cx, "tr-XT", &[Notice::Removed, Notice::Deleted], true);
+    at_the_floor_save_and_stop_show(&mut r, tab, "ρ1 tr-XT");
+}
