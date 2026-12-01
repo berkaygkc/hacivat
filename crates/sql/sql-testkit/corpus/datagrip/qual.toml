@@ -1,0 +1,75 @@
+# ## m5-t10-corpus
+# The QUAL family (qualification on insertion) of
+# `docs/research/datagrip/13-behavioral-test-corpus.md` §3.12, as Hacivat goldens (M5 Task 10).
+# Fields: `sql-testkit/src/golden/ide.rs`; context and the ranking reading A1-A7: the header of
+# `compl.toml`. Clean room: see `compl.toml`.
+#
+# QUAL-02 and -03 are QUAL-01 with another schema policy (the corpus lists them as its
+# variations), so they share its Script-mode setup (`s2.customers` beside `public.customers`).
+
+[[case]]
+id = "QUAL-01"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+mode = "script"
+input = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM cust┃"
+settings = { "completion.suggest_scope" = "all_schemas" }
+expect.top = ["customers"]
+expect.items = [{ label = "customers", insert = "public.customers c" }, { label = "customers", insert = "s2.customers c" }]
+expect.inserts = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM public.customers c┃"
+sources = ["plan Task 10 fixed value (QUAL-01 → public.customers)", "alg/12 SQL-COMPL-04 step 2 (OnCollisions: qualify a name that exists in more than one schema of the suggestion scope) and test case (QUAL-01)", "alg/12 SQL-COMPL-05 step 3 (A4: public, on the search path, +11 over s2)", "R-M5-24"]
+
+[[case]]
+id = "QUAL-02"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+mode = "script"
+input = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM cust┃"
+settings = { "completion.suggest_scope" = "all_schemas", "completion.qualify.schema" = "always" }
+expect.top = ["customers"]
+expect.inserts = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM public.customers c┃"
+sources = ["plan Task 10 fixed value (QUAL-02 → public.customers)", "alg/12 SQL-COMPL-04 step 2 (schema policy Always) and test case (Schema=Always → public.customers)"]
+
+[[case]]
+id = "QUAL-03"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+mode = "script"
+input = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM cust┃"
+settings = { "completion.suggest_scope" = "all_schemas", "completion.qualify.schema" = "never" }
+expect.top = ["customers"]
+expect.inserts = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM customers c┃"
+sources = ["plan Task 10 fixed value (QUAL-03 → customers)", "alg/12 SQL-COMPL-04 step 2 (Never), step 4 (the bare name re-resolves to public.customers through the search path: no escalation)"]
+
+[[case]]
+id = "QUAL-04"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT ┃ FROM customers c JOIN orders o ON o.customer_id = c.id"
+expect.top = ["id", "id", "city"]
+expect.items = [{ label = "id", insert = "c.id" }, { label = "id", insert = "o.id" }]
+sources = ["plan Task 10 fixed value (QUAL-04 → c.id)", "alg/12 SQL-COMPL-04 step 1 (OnCollisions: id is in both items) and test case (two tables with id → u.id)", "alg/12 SQL-COMPL-05 steps 3-4 (A1, A2: both ids 965, then city)"]
+note = "Which `id` comes first is not fixed (equal labels and scores), so no `inserts`; both items must insert their qualified name."
+
+[[case]]
+id = "QUAL-05"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT ┃ FROM customers c"
+settings = { "completion.qualify.table" = "always" }
+expect.top = ["id", "city", "email"]
+expect.items = [{ label = "full_name", insert = "c.full_name" }]
+expect.accept = "full_name"
+expect.inserts = "SELECT c.full_name┃ FROM customers c"
+sources = ["plan Task 10 fixed value (QUAL-05 → c.full_name)", "alg/12 SQL-COMPL-04 step 1 (the alias policy Always qualifies even a lone relation's column)"]
+
+[[case]]
+id = "QUAL-06"
+kind = "completion"
+status = "divergent"
+sources = ["datagrip/13 §3.12 QUAL-06", "divergences.toml QUAL-06"]

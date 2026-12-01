@@ -1,0 +1,284 @@
+# ## m5-t10-corpus
+# The INSP family (inspections) of `docs/research/datagrip/13-behavioral-test-corpus.md` §3.13,
+# as Hacivat lint goldens (M5 Task 10). Fields: `sql-testkit/src/golden/ide.rs`. Clean room:
+# see `compl.toml`; the expectations come from `alg/13` SQL-LINT-02 (the 20 v1 rules, their
+# default severities and parity cases), never from the "Expected hint" column.
+#
+# A row runs when one of the 20 v1 rules is its parity rule (SQL-LINT-02's last column), and
+# records that rule's diagnostics exactly: rule id, severity (the rule's default), range (`at`:
+# the text the diagnostic covers; alg/13 fixes no range, so the row names the smallest
+# construct that carries the problem). Other rules' diagnostics on the same text are not
+# compared (each rule has its own goldens, Tasks 31-32). Every other row is a `v1.x-rule` skip:
+# its inspection is not in the v1 set (SQL-LINT-02: "DataGrip-style 66 inspections in v1"
+# rejected), and `note` names the backlog item when there is one.
+#
+# Context: PostgreSQL 16, Playground mode, Task 5's seed catalog, every rule at its default.
+
+[[case]]
+id = "INSP-01"
+kind = "lint"
+status = "pending"
+flip = "T31"
+input = "SELECT nope FROM customers;"
+expect.diagnostics = [{ rule = "correctness.unknown-column", severity = "error", at = "nope" }]
+sources = ["alg/13 SQL-LINT-02 row 2 (unknown-column, Catalog, Error; parity INSP-01)", "alg/13 SQL-LINT-01 step 3 (only `Missing` lookups: customers is loaded, `nope` is Missing)"]
+
+[[case]]
+id = "INSP-02"
+kind = "lint"
+status = "pending"
+flip = "T31"
+input = "SELECT id FROM customers, orders;"
+expect.diagnostics = [{ rule = "correctness.ambiguous-column", severity = "error", at = "id" }]
+sources = ["alg/13 SQL-LINT-02 row 3 (ambiguous-column, Error; parity INSP-02): id is in customers and orders"]
+note = "The comma join also draws suspicious.implicit-cross-join (row 19, weak warning, Task 32's goldens)."
+
+[[case]]
+id = "INSP-03"
+kind = "lint"
+status = "pending"
+flip = "T31"
+input = "INSERT INTO warehouses VALUES ('A');"
+expect.absent_rules = ["correctness.insert-values-count"]
+control = "INSP-01"
+sources = ["R-M5-57 (PostgreSQL: without a column list the targets are the first N columns, so fewer values than columns is no violation)", "PostgreSQL documentation, INSERT (without a column list the targets are all columns in declared order, or the first N when VALUES supplies only N)", "alg/13 SQL-LINT-02 row 5 (insert-values-count; parity INSP-03)"]
+note = "Expects no insert-values-count diagnostic (control: INSP-01, also flipped by T31). The rule's positives stay Task 31's goldens: on PostgreSQL more values than columns, or a column list whose length differs from the values; on MySQL and SQLite fewer values than columns without a list."
+
+[[case]]
+id = "INSP-04"
+kind = "lint"
+status = "pending"
+flip = "T32"
+input = "DELETE FROM audit_log;"
+expect.diagnostics = [{ rule = "destructive.delete-without-where", severity = "warning", at = "DELETE FROM audit_log" }]
+sources = ["alg/13 SQL-LINT-02 row 13 (delete-without-where, Warning; parity INSP-04)", "alg/13 SQL-LINT-01 test cases (`DELETE FROM t;` → destructive.delete-without-where)"]
+
+[[case]]
+id = "INSP-05"
+kind = "lint"
+status = "pending"
+flip = "T31"
+input = "SELECT city, count(*) FROM customers;"
+expect.diagnostics = [{ rule = "correctness.missing-group-by", severity = "warning", at = "city" }]
+sources = ["alg/13 SQL-LINT-02 row 8 (missing-group-by: a non-aggregated column with an aggregate and no GROUP BY, Warning; parity INSP-05)"]
+
+[[case]]
+id = "INSP-06"
+kind = "lint"
+status = "pending"
+flip = "T31"
+version = "15.0.0"
+input = "SELECT * FROM (SELECT 1) ;"
+expect.diagnostics = [{ rule = "correctness.derived-table-alias", severity = "error", at = "(SELECT 1)" }]
+sources = ["alg/13 SQL-LINT-02 row 9 (derived-table-alias: MySQL, SQL Server, PG < 16; Error; parity INSP-06)", "plan Task 31 test `derived_alias_rule_respects_pg16`"]
+note = "Runs as PostgreSQL 15: from 16 on the alias is optional and the rule is silent (the corpus environment is 16; Task 31 pins that negative in `derived_alias_rule_respects_pg16`; a second corpus row for it would need a new id, and the INSP ids are pinned)."
+
+[[case]]
+id = "INSP-07"
+kind = "lint"
+status = "pending"
+flip = "T31"
+input = "SELECT * FROM customers WHERE city = NULL;"
+expect.diagnostics = [{ rule = "correctness.null-comparison", severity = "warning", at = "city = NULL" }]
+sources = ["alg/13 SQL-LINT-02 row 4 (null-comparison, Warning, fix IS NULL; parity INSP-07)", "alg/13 SQL-LINT-01 test cases (`WHERE b = NULL` → correctness.null-comparison)"]
+
+[[case]]
+id = "INSP-08"
+kind = "lint"
+status = "pending"
+flip = "T32"
+input = "WITH x AS (SELECT 1) SELECT 2;"
+expect.diagnostics = [{ rule = "suspicious.unused-cte", severity = "warning", at = "x" }]
+sources = ["alg/13 SQL-LINT-02 row 18 (unused-cte, Warning; parity INSP-08)"]
+
+[[case]]
+id = "INSP-09"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+input = "SELECT coalesce(1, city) FROM customers;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for redundant COALESCE arguments)"]
+
+[[case]]
+id = "INSP-10"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+input = "SELECT * FROM customers ORDER BY id ASC;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for a redundant ASC)"]
+
+[[case]]
+id = "INSP-11"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+input = "SELECT CASE WHEN 1=1 THEN 'a' ELSE NULL END;"
+sources = ["alg/13 SQL-LINT-02 v1.x backlog (correctness.redundant-else-null, ST01)"]
+
+[[case]]
+id = "INSP-12"
+kind = "lint"
+status = "pending"
+flip = "T31"
+input = "INSERT INTO order_items(order_id,line_no,sku,qty,unit_price,line_total) VALUES (1,9,'SKU-1',1,1,1);"
+expect.diagnostics = [{ rule = "correctness.insert-into-generated", severity = "warning", at = "line_total" }]
+sources = ["alg/13 SQL-LINT-02 row 7 (insert-into-generated: a value into a GENERATED ALWAYS column, Warning; parity INSP-12): line_total is generated in the seed"]
+
+[[case]]
+id = "INSP-13"
+kind = "lint"
+status = "pending"
+flip = "T31"
+input = "INSERT INTO customers(email,full_name) VALUES (NULL,'x');"
+expect.diagnostics = [{ rule = "correctness.null-into-not-null", severity = "warning", at = "NULL" }]
+sources = ["alg/13 SQL-LINT-02 row 6 (null-into-not-null: a literal NULL into a NOT NULL column, Warning; parity INSP-13): email is NOT NULL"]
+
+[[case]]
+id = "INSP-14"
+kind = "lint"
+status = "pending"
+flip = "T32"
+mode = "script"
+input = "CREATE TABLE \"select\"(id int); SELECT * FROM select;"
+expect.diagnostics = [{ rule = "style.identifier-needs-quoting", severity = "warning", at = "select", occurrence = 2 }]
+sources = ["alg/13 SQL-LINT-02 row 20 (identifier-needs-quoting, Warning, fix: quote; parity INSP-14)", "plan Task 32 test `select_quoted_table_needs_quoting`"]
+note = "The second `select` is the unquoted reference (the first sits inside the quoted name)."
+
+[[case]]
+id = "INSP-15"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+input = "SELECT foo(1, b => 2, 3);"
+sources = ["alg/13 SQL-LINT-02 v1.x backlog (correctness.function-signature, needs SQL-COMPL-06)"]
+
+[[case]]
+id = "INSP-16"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+input = "CREATE FUNCTION f() RETURNS record AS $$ SELECT 1 $$ LANGUAGE sql; SELECT * FROM f();"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for selecting from a record-returning function)"]
+
+[[case]]
+id = "INSP-17"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+dialect = "mysql"
+input = "SELECT MAX (id) FROM orders;"
+sources = ["alg/13 SQL-LINT-02 v1.x backlog (MySQL whitespace after function name, INSP-17)"]
+
+[[case]]
+id = "INSP-18"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+dialect = "mysql"
+input = "LOAD DATA LOCAL INFILE '~/x.csv' INTO TABLE orders;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for LOAD DATA paths)"]
+
+[[case]]
+id = "INSP-19"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+dialect = "mssql"
+input = "SELECT * FROM (SELECT * FROM orders ORDER BY id) x;"
+sources = ["alg/13 SQL-LINT-02 v1.x backlog (T-SQL ORDER BY in a derived table without TOP, INSP-19)"]
+note = "Also a SQL Server row (no T-SQL lint in v1)."
+
+[[case]]
+id = "INSP-20"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+dialect = "mssql"
+input = "SELECT 'şçğ';"
+sources = ["alg/13 SQL-LINT-02 v1.x backlog (T-SQL Unicode literal without N, INSP-20)"]
+
+[[case]]
+id = "INSP-21"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+dialect = "mssql"
+input = "SELECT TOP 1 * FROM orders ORDER BY id OFFSET 1 ROWS;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for multiple limits)"]
+
+[[case]]
+id = "INSP-22"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+dialect = "oracle"
+input = "CREATE OR REPLACE FUNCTION f RETURN NUMBER AS BEGIN NULL; END;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for a missing RETURN; Oracle has no v1 parser)"]
+
+[[case]]
+id = "INSP-23"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+dialect = "oracle"
+input = "CREATE TABLE t (a LONG);"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for deprecated types)"]
+
+[[case]]
+id = "INSP-24"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+input = "SELECT a b, b FROM (SELECT 1 a, 2 b) t;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for a shadowing alias)"]
+
+[[case]]
+id = "INSP-25"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+sources = ["alg/13 SQL-LINT-02 (dialect detection is not a lint rule)"]
+note = "Scenario: a new .sql file attached to no dialect shows a dialect detection banner."
+
+[[case]]
+id = "INSP-26"
+kind = "lint"
+status = "pending"
+flip = "T32"
+input = "UPDATE customers SET city='x' WHERE id=1;"
+settings = { "connection.read_only" = true }
+expect.diagnostics = [{ rule = "suspicious.read-only-side-effect", severity = "error", at = "UPDATE customers SET city='x' WHERE id=1" }]
+sources = ["alg/13 SQL-LINT-02 row 17 (read-only-side-effect: statement class > Read on a read-only connection, Error; parity INSP-26)", "plan Task 32 (`read_only_side_effect_uses_the_classifier`)"]
+
+[[case]]
+id = "INSP-27"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+input = "SELECT * FROM a JOIN b JOIN c JOIN d JOIN e JOIN f;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for a JOIN count threshold)"]
+
+[[case]]
+id = "INSP-28"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for unused routine parameters)"]
+note = "Scenario: a function with an unused parameter."
+
+[[case]]
+id = "INSP-29"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+input = "SELECT x.a FROM (SELECT 1 a, 2 b) x;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for unused subquery items)"]
+
+[[case]]
+id = "INSP-30"
+kind = "lint"
+status = "skipped"
+skip = "v1.x-rule"
+dialect = "mysql"
+input = "SELECT TIME '12:13:' FROM dual;"
+sources = ["alg/13 SQL-LINT-02 (no v1 rule for ill-formed date/time literals)"]

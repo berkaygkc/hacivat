@@ -725,3 +725,127 @@ without the cache, or a depth limit that covers these postfix and left-associati
 Task 4b's `long_chain_is_iterative` uses the space-free forms, and Task 18's green cache never
 hashes, compares or drops a deep tree on a small stack (its key is the text's XXH3, not the
 tree).
+## m5-t10 — the COMPL/JOIN/ALIAS/QUAL/INSP/FMT corpus as Hacivat goldens
+
+- **Where.** `crates/sql/sql-testkit/corpus/datagrip/{compl,join,alias,qual,insp,fmt}.toml`
+  (one row per `datagrip/13` §3.11–§3.13 ID; `ids/<family>.txt` lists them), the register
+  `divergences.toml` (appended), `corpus/fixtures/FX-FMT-01.sql` (verbatim from §3.3), the
+  runner `sql-testkit/src/golden/ide.rs`, and one runner per feature crate
+  (`sql-{ide,lint,fmt}/tests/corpus.rs`). `sql-testkit` sits below the IDE crates (they
+  dev-depend on it), so it owns the rows, the checks and the bookkeeping, and each crate's
+  test owns only the call into its seam (on a 16 MiB thread).
+- **Status per row.** `pending` (runnable, waiting for the task in `flip`), `active` (runs),
+  `skipped` (with `skip`), `divergent` (registered; runs nothing). Feature tasks flip
+  `pending` → `active` for exactly the ids the plan names (T33a 34, T33b 15, T34 15, T31 8,
+  T32 4, T29 FMT-08/-10, T30 the other 12 FMT rows); the meta-test pins those lists. The
+  gate's "0 pending" is an `#[ignore]` test per crate (`no_pending_*_rows_at_the_gate`).
+- **Counts (R-M5-9).** COMPL 50: 3 skipped (43, 44 mssql; 45 oracle), 5 divergent (07, 10, 17,
+  22, 48), 42 run. JOIN 17: 7 divergent (10–13, 15–17), 10 run. ALIAS 8: ALIAS-08 divergent.
+  QUAL 6: **QUAL-06 divergent**, because M4's explorer offers no drag source at `110aa56d`
+  (the only drag is the tab drag). INSP 30: the 12 parity rows of the 20 v1 rules run (01–08,
+  12, 13, 14, 26), 18 are `v1.x-rule` skips. FMT 15: FMT-15 skipped (mssql), 14 run.
+- **F31 for data.** A meta-test runs every runnable row against a fail-closed seam's answer
+  (no item, no diagnostic, every statement verbatim) and requires it to fail. Rows whose
+  answer is an absence (COMPL-29 nothing in a string, COMPL-50 no `a` in Playground) name a
+  `control` row flipped by the same task that the fail-closed answer fails (COMPL-20, -49).
+- **Completion expectations** are the first labels in order (`top`, up to three), the
+  preselected item and the text after accepting (`inserts`, `┃` at the caret), plus
+  `includes`/`excludes`/`exactly`/`items`/`order`/`absent_kinds` where the row's question is a
+  property. The orders come from `alg/12` SQL-COMPL-05 under one written reading (header of
+  `compl.toml`, A1–A7): scores as written with an empty prefix in the Prefix tier and +100 for
+  the position's first role; no type or usage score; `label.len()` in UTF-8 bytes; in JOIN
+  position "+10 not yet mentioned" replaces "+20 mentioned"; the seed's `pg_catalog` is not
+  loaded, so built-in functions, types and settings are Unknown. Where `alg/12` leaves the
+  order open (tier-4 ties, keyword sets, self-FK aliases) a row records fewer than three and
+  says why in `note`.
+- **Lint expectations** compare the diagnostics of the row's parity rule exactly (rule id,
+  default severity, range given as the covered text), so a row flipped by T31 does not depend
+  on a T32 rule firing on the same text. alg/13 fixes no ranges: each row names the smallest
+  construct carrying the problem.
+- **Format expectations.** Token equivalence (SQL-FMT-02 steps 2–3) is re-specified in the
+  runner and checked on every format row, independent of `sql_fmt::verify`. Exact outputs
+  where the spec fixes them: FMT-08 (SQL-FMT-03 over FX-FMT-01), FMT-09, -10, -12. The
+  reformat rows of FX-FMT-01 (FMT-01..07, -11, -14) are text-dump goldens under
+  `corpus/datagrip/fmt/`, written by T30 with `HACIVAT_BLESS=1` when it flips them and checked
+  by its review; what the spec fixes is asserted now (all statements formatted, idempotent,
+  width 100 for Default, the dollar body verbatim, FMT-13 unpadded).
+- **Deviations.** (1) **FMT-02..07**: DataGrip's named schemes have no Hacivat counterpart
+  (R-M5-19 ships three presets) and R-M5-9 lists no FMT divergence, so the rows run Hacivat's
+  presets and options instead: 02 Compact, 03 Aligned, 04 leading commas, 05 AND/OR after,
+  06 indent 2, 07 lower-case keywords (the controller may re-rule; the rows are pending).
+  (2) **FMT-08/-10** run the keyword-case normaliser (SQL-FMT-03, `editor.keyword_case`),
+  reading "category Reserved" as `KwCategory::Reserved` only (`left`, `join`, `is` stay as
+  typed); T29 confirms the reading. (3) **INSP-06** runs as PostgreSQL 15 so the rule's
+  positive is pinned (PG ≥ 16 makes the alias optional). (4) The full layout of the reformat
+  rows is a text-dump golden, not hand-written here: alg/13 SQ-7 leaves the defaults open and
+  R-M5-19 fixes options, not every break. (5) Two edits outside the Files line, both forced
+  by it: `sql-testkit/src/golden/mod.rs` declares `pub mod ide;`, and
+  `sql-split/tests/d011_goldens.rs` counts the IDE families' ids as real corpus ids for the
+  appended register.
+- **Carries.** The seed fixture is Task 5's (`corpus/catalog/seed.json`, on `m5-t05`, not yet
+  in `m5`); an `active` row needs its catalog file (meta-test). COMPL-41/-42 need a MySQL seed
+  (`corpus/catalog/seed-mysql.json`, FX-SEED-PG's MySQL equivalent with `SHOW VARIABLES`
+  names) that no task owns yet. COMPL-27 needs `row_number` known as window-only (T34's
+  curated flag; the seed has no `pg_catalog`). COMPL-31 needs a settings list the seed lacks.
+  Settings without a Task 1c key: `completion.custom_aliases` (ALIAS-05),
+  `completion.suggest_scope` (QUAL-01..03), `connection.read_only` (INSP-26). The runners
+  refuse any setting they cannot pass to the seam, so a flipped row fails until its task wires
+  it.
+
+## m5-t10-fr1 — review fix round 1 (supersedes the m5-t10 points named below)
+
+- **Base.** `m5` merged at 7e842ff9: Task 5's `corpus/catalog/seed.json` is now in place (byte
+  for byte the fixture the rows were written against).
+- **R-M5-56 (controller).** COMPL-39 → `c` (alg/12 SQL-COMPL-03 steps 3, 5, 6: `c` collides
+  with neither `c1` nor `customers`); supersedes the m5-t10 "plan fixed value c2". JOIN-06
+  stays `c2` (`c` is taken there). The plan's fixed values are amended by the controller.
+- **A8 (controller reading, `compl.toml` header).** An alias position offers alias-name
+  suggestions (SQL-COMPL-03's output, up to 3) and no other item kind (SQL-COMPL-01 step 5).
+  Cited by COMPL-39, JOIN-06 and COMPL-21; COMPL-21 now expects `c` first, no keyword or
+  column item, and `SELECT * FROM customers c┃` (SQL-COMPL-01 test case 14's DBeaver legacy
+  keyword list gives way to step 5).
+- **R-M5-57 (controller).** INSP-03: on PostgreSQL an `INSERT … VALUES` without a column list
+  and with fewer values than columns is no violation (the targets are the first N columns,
+  PostgreSQL's INSERT reference). The row expects no `correctness.insert-values-count`
+  diagnostic (`expect.absent_rules`, new) with `control = "INSP-01"`; a lint row may expect no
+  diagnostic only with absent rules and a control. The rule's positives (PG more values than
+  columns or a mismatched column list; MySQL/SQLite fewer values) stay Task 31's goldens.
+- **R-M5-58 (controller).** The spec wins over the plan's COMPL-32 value: a FROM-less SELECT
+  list is a column position (SQL-COMPL-01 step 5), so COMPL-32 expects no `şehir` relation
+  item (control COMPL-28, also T34's) and COMPL-40 keeps `customers` excluded. Carry: the
+  Turkish prefix tier (`şeh` → şehir) is pinned in Task 34's `rank` unit test.
+- **R-M5-59 (controller), A9.** JOIN items sort by SQL-COMPL-05's final key (score, then
+  label length, then lexical); SQL-COMPL-02 step 3's distance enters the score as −10 ×
+  distance rank. JOIN-01's "lexical within the tier" citation is replaced; JOIN-04, JOIN-14
+  and COMPL-05 cite it.
+- **Format rows fail closed on their own (I5).** `fail_closed_check` now tries two answers
+  for format rows, every statement verbatim and skipped, and the unchanged text claimed as
+  formatted (`skipped = []`), judged without text-dump goldens; every format row must fail
+  both (no control). New spec-fixed checks: `max_width = 100` on every FX-FMT-01 row and
+  FMT-13; `keyword_case` (every `KwCategory::Reserved` word in the preset's case: upper, FMT-07
+  lower); `one_blank_line_between_statements` for the Default-based rows (R-M5-19);
+  `leading_commas` (FMT-04), `operators_after` (FMT-05: no line starts with AND/OR),
+  `indent_unit = 2` (FMT-06: spaces only, smallest indentation 2).
+- **R-M5-55 (controller).** Deviation 1 (FMT-02..07 run Hacivat's presets and options) is
+  confirmed. Deviation 2 (text-dump goldens) is accepted with conditions: what the spec fixes
+  is asserted now (above), and **T30's review checks every blessed golden against SQL-FMT-01
+  step 3 and R-M5-19** (carry). The layout choices the goldens will settle, which alg/13
+  leaves open (SQ-7): where a clause body breaks (same line vs indented), whether JOIN's ON
+  goes on its own line, `name (` vs `name(` before a column list, the Compact preset's indent
+  (tab, per the DBeaver example) and keyword-per-line rule, the Aligned preset's alignment
+  columns, the VALUES matrix layout under 1,000 rows, type-name case (`type_case`).
+- **Token equivalence (minors).** The case relaxation is `CaseRelax::Keywords` for reformat
+  rows and `CaseRelax::Reserved` for the keyword-case rows (SQL-FMT-03 step 1); a block
+  comment's lines are compared without trailing spaces (SQL-FMT-02 step 3); PostgreSQL
+  adjacent string literals separated by a newline must stay so (step 4). `max_width` counts
+  chars, which equal display columns for the corpus texts (ASCII and Latin letters); display
+  width proper (East Asian 2, combining 0) stays `sql-fmt`'s own test
+  (`alignment_uses_display_width`), since `sql-testkit` has no `unicode-width` edge and no task
+  edits its manifest.
+- **INSP-06 at PG 16.** Not added as a row (the INSP ids are pinned at 30); Task 31's
+  `derived_alias_rule_respects_pg16` holds the negative.
+- **Gate.** The three `#[ignore]` tests `no_pending_completion_rows_at_the_gate`
+  (`sql-ide`), `no_pending_insp_rows_at_the_gate` (`sql-lint`) and
+  `no_pending_fmt_rows_at_the_gate` (`sql-fmt`) run in the full test set's
+  `cargo test --release -p … -p sql-ide -p sql-lint -p sql-fmt -- --ignored` line (plan Global
+  Constraints) and are listed for E3 and the formatter/lint exits.
