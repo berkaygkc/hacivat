@@ -118,7 +118,10 @@ pub(super) enum M3c {
     // 15 · Folding (Task 32)
     /// The pointer over the gutter: every open range's chevron.
     FoldHover,
-    /// Two statements folded: their inlays, the line numbers skipping the hidden lines.
+    /// Two statements folded: their inlays, the line numbers skipping the hidden lines. The
+    /// caret is on the region's opening comment (line 1), which leads the first statement:
+    /// Run there would ask (2 choices) with that statement preselected, so the band covers
+    /// its folded header row (## m4b-ci-fix: the same-frame preview, R-DF-11, draws it at once).
     FoldFolded,
     /// Folds over statements with execution marks: each fold's header carries the one that
     /// most needs the user.
@@ -1322,7 +1325,8 @@ impl M3c {
                 s
             }
             FoldFolded => {
-                let mut s = live(DEV, FOLDS, 0..0, Expect::Any);
+                // ## m4b-ci-fix: wait for the band Run would show at the caret (the chooser).
+                let mut s = live(DEV, FOLDS, 0..0, Expect::Choices);
                 s.push(fold(&[1, 10]));
                 s
             }
@@ -2205,7 +2209,18 @@ impl M3c {
                         )
                     })
             }
-            FoldFolded => folded() == 2 && band().is_none_or(|b| b.style != BandStyle::Run),
+            // ## m4b-ci-fix: Run at the region's opening comment asks, preselecting the first
+            // (folded) statement: one Run unit before the UPDATE, two choices.
+            // `fold-run-caret` folds one statement and its caret is inside it.
+            FoldFolded => {
+                folded() == 2
+                    && band().is_some_and(|b| {
+                        b.style == BandStyle::Run
+                            && b.choices == 2
+                            && b.units.len() == 1
+                            && b.units[0].end <= at(FOLDS, "UPDATE orders")
+                    })
+            }
             FoldRunCaret => {
                 folded() == 1
                     && band().is_some_and(|b| b.style == BandStyle::Run && b.units.len() == 1)
