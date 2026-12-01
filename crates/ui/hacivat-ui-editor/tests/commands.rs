@@ -1383,7 +1383,9 @@ fn the_context_menu_opens_at_the_caret_and_runs_its_entries(cx: &mut TestAppCont
     assert_eq!(hint(5).as_deref(), Some("⌘↵"), "the host's shortcut");
     assert_eq!(hint(0), None);
     // ↓ ↓ ↓ ↵: Select all runs, the menu closes, the editor has the focus again.
-    o.vcx.simulate_keystrokes("down down down enter");
+    // ## m4b-explorer-2 (item 3): the command ran here without a key press (as the pointer
+    // would open it), so nothing is highlighted yet and the first ↓ highlights the first row.
+    o.vcx.simulate_keystrokes("down down down down enter");
     assert!(!menu_open(&o));
     assert_eq!(state(&o), "«SELECT 1;\nSELECT 2;┃");
     assert!(editor_focused(&mut o));

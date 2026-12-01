@@ -896,8 +896,25 @@ fn an_on_off_item_keeps_its_check_in_the_overflow_menu(cx: &mut TestAppContext) 
     let plain = row("a plain row");
     assert_eq!(plain.role, Some(Role::MenuItem));
     assert_eq!(plain.toggled, None);
+    // ## m4b-explorer-2 (item 3): opened by a click, it highlights nothing; ↓ then starts on
+    // the first row, not on the checked toggle.
     assert!(
-        plain.active_descendant && !grants.active_descendant,
+        !plain.active_descendant && !grants.active_descendant,
+        "nothing highlighted"
+    );
+    vcx.simulate_keystrokes("down");
+    a11y_record();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let decls = a11y_take();
+    let active = |name: &str| {
+        decls
+            .iter()
+            .find(|d| d.name.as_ref() == name)
+            .is_some_and(|d| d.active_descendant)
+    };
+    assert!(
+        active("a plain row") && !active("Grants"),
         "the highlight starts on the first row, not on the checked toggle"
     );
 }

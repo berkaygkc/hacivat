@@ -2913,16 +2913,19 @@ pub(super) mod xtb {
             })
     }
 
-    /// → on the open menu's first row (New ▸): its submenu opens, so the frame draws more menu
-    /// rows than before.
+    /// ↓, then → on the open menu's first row (New ▸): its submenu opens, so the frame draws
+    /// more menu rows than before. ## m4b-explorer-2 (item 3): a menu opened without a key
+    /// highlights nothing, so ↓ first.
     fn open_submenu() -> Step {
         let before = std::rc::Rc::new(std::cell::Cell::new(0usize));
         let seen = before.clone();
         step(
             move |window, cx| {
                 before.set(menu_rows(cx));
-                let right = gpui::Keystroke::parse("right").expect("a keystroke");
-                window.dispatch_keystroke(right, cx);
+                for key in ["down", "right"] {
+                    let key = gpui::Keystroke::parse(key).expect("a keystroke");
+                    window.dispatch_keystroke(key, cx);
+                }
             },
             move |_, cx| menu_rows(cx) > seen.get(),
         )

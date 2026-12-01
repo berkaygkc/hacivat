@@ -529,6 +529,10 @@ fn popup_menu_navigates_skips_disabled_and_chooses(cx: &mut TestAppContext) {
         MenuHost(menu)
     });
     let menu = host_view.read_with(vcx, |h, _| h.0.clone());
+    // ## m4b-explorer-2 (item 3): opened with no key pressed (the pointer's way): nothing is
+    // highlighted until ↓.
+    assert_eq!(menu.read_with(vcx, |m, _| m.selected()), None);
+    vcx.simulate_keystrokes("down");
     assert_eq!(menu.read_with(vcx, |m, _| m.selected()), Some(0));
     vcx.simulate_keystrokes("down");
     assert_eq!(

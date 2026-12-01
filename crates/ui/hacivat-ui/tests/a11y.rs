@@ -260,7 +260,7 @@ fn the_highlighted_menu_row_is_the_active_descendant(cx: &mut TestAppContext) {
     cx.update(|cx| Theme::install(cx, ThemeMode::Dark));
     a11y_record();
     let _ = cx.add_window_view(|window, cx| {
-        Wrap::Menu(PopupMenu::new(
+        let menu = PopupMenu::new(
             point(px(0.), px(0.)),
             vec![
                 MenuItemSpec::new(text("Cut"), "cut"),
@@ -268,7 +268,11 @@ fn the_highlighted_menu_row_is_the_active_descendant(cx: &mut TestAppContext) {
             ],
             window,
             cx,
-        ))
+        );
+        // ## m4b-explorer-2 (item 3): opened with no input yet (the pointer's way), nothing
+        // is highlighted until a key or the pointer highlights a row.
+        menu.update(cx, |m, _| m.select(0));
+        Wrap::Menu(menu)
     });
     let decls = a11y_take();
     assert!(declared(&decls, Role::MenuItem, "Cut").active_descendant);
