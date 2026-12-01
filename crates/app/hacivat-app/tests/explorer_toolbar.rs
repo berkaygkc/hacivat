@@ -130,6 +130,10 @@ fn audit() -> NsKey {
 fn pg_profile(name: &str) -> Profile {
     let mut p = test_profile(name, Some(EnvTag::Dev), "127.0.0.1");
     p.database = Some("app".to_string());
+    // ## m5-ci-3: the connect deadline runs on the real (tokio) clock, which the test's
+    // simulated `advance_clock` does not move; a slow runner's real seconds must not end a gated
+    // connect that the tests below hold open, so the deadline is far beyond any test's length.
+    p.connect_timeout_s = 3600;
     p
 }
 

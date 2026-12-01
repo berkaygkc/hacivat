@@ -1149,3 +1149,11 @@ tree).
   `a_window_checkpoint_never_sits_at_a_byte_order_mark` (the seed's edit, cut down to a
   2.9 KB script), `a_fresh_checkpoint_never_sits_at_a_byte_order_mark`,
   `split_start_at_inside_a_bom_led_word_is_initial`.
+
+## m5-ci-3
+
+CI run 46730842818 (m5 974cbf11) failed off macOS; tests only, no product change.
+
+- `editor_lines_m3c::history_recall_at_the_last_line`: the refused-recall hint is now expected per platform. Off macOS it is the `hv-editor-recall-empty-only-move` sentence with the move-line-up chord looked up from the active keymap (`chord_of`), never a literal. The last recall key is the older direction, so the up chord. No other test asserts the old hint text off macOS.
+- `sql-safety/tests/seams_m5.rs::own_backend_hook_is_test_only`: compares the single mention with `Path::ends_with` (component-wise), not a `/`-spelled string suffix that fails on Windows `\` paths. The sibling scanners added in M5 (`hacivat-exec` seal grep) already normalise `\` to `/`; `pg_coverage` uses `Path::ends_with`.
+- `explorer_toolbar::a_waiting_locate_ends_after_its_time`: the gated connect is bounded by the profile's `connect_timeout_s` (15 s) on the real tokio clock, which `advance_clock` does not move, so a slow runner could end the held connect before the assertion. The test profiles now set `connect_timeout_s = 3600`. Not reproducible locally (10 of 10 pass under `LANG=tr_TR`); this is the only real-clock path found, and the assertion is unchanged.
