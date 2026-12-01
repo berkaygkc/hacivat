@@ -1551,3 +1551,217 @@ fn a_window_resize_places_the_history_dialog_again(cx: &mut TestAppContext) {
     walk_keeps_the_list_still(&mut h, 1000.0);
     stop_core_runtime_test(cx);
 }
+
+// ---- ## m4b-demofix-12 (PO demo F31, ruling R-DF-12): the list keys from every control ------
+
+/// The dialog's control that has the focus (`dialog::focused_control`).
+fn focus_on(h: &History) -> Option<&'static str> {
+    in_window(h.vcx, |window, cx| dialog::focused_control(window, cx))
+}
+
+/// Twelve entries, `SELECT 1;` newest (shown first) to `SELECT 12;`, in the open dialog.
+fn twelve(cx: &mut TestAppContext) -> History {
+    let sqls: Vec<String> = (1..=12).map(|i| format!("SELECT {i};")).collect();
+    let sqls: Vec<&str> = sqls.iter().map(String::as_str).collect();
+    let h = history(cx, &sqls);
+    h.open();
+    assert_eq!(h.shown().statements.len(), 12);
+    h
+}
+
+/// Whether entry `i`'s row is drawn inside the list's box.
+fn row_in_view(h: &mut History, i: usize) -> bool {
+    h.vcx.run_until_parked();
+    let list = h.vcx.debug_bounds("history-list").expect("the list");
+    let id: &'static str = Box::leak(format!("history-row-{i}").into_boxed_str());
+    let row = h.vcx.debug_bounds(id).expect("the row");
+    row.top() >= list.top() && row.bottom() <= list.bottom()
+}
+
+/// R-DF-12: with the focus on a scope segment (by Tab), the closed outcome select, the ⋯
+/// button or any preview / footer button, ↑/↓ move the list's selection and the focus stays
+/// where it was; nothing opens. PageUp/PageDown move by a page and Home/End to the ends, the
+/// selected row scrolled into view.
+#[cfg(unix)]
+#[gpui::test]
+fn the_arrows_move_the_list_from_every_control_reached_by_tab(cx: &mut TestAppContext) {
+    let mut h = twelve(cx);
+    assert_eq!(focus_on(&h), Some("search"));
+    assert_eq!(h.shown().selected, Some(0));
+    let mut at = 0;
+    for control in [
+        "scope-this",
+        "outcome",
+        "more",
+        "pin",
+        "open-new",
+        "copy",
+        "insert-run",
+        "insert",
+    ] {
+        h.keys("tab");
+        assert_eq!(focus_on(&h), Some(control));
+        h.keys("down");
+        at += 1;
+        assert_eq!(h.shown().selected, Some(at), "↓ on {control}");
+        h.keys("up down");
+        assert_eq!(h.shown().selected, Some(at), "↑ ↓ on {control}");
+        assert_eq!(focus_on(&h), Some(control), "{control} keeps the focus");
+        assert!(!h.shown().outcome_open, "↓ on {control} opened the select");
+        assert!(
+            !layer_ids(h.vcx).contains(&"menu"),
+            "↓ on {control} opened a menu"
+        );
+        assert!(!h.closed());
+        assert!(row_in_view(&mut h, at), "{control}: row {at} in view");
+    }
+    // From the Insert button: the ends and the pages.
+    h.keys("end");
+    assert_eq!(h.shown().selected, Some(11));
+    assert!(row_in_view(&mut h, 11));
+    h.keys("home");
+    assert_eq!(h.shown().selected, Some(0));
+    assert!(row_in_view(&mut h, 0));
+    h.keys("pagedown");
+    let page = h.shown().selected.expect("a selection");
+    assert!(page > 1 && page < 11, "a page is {page} rows");
+    assert!(row_in_view(&mut h, page));
+    h.keys("pagedown pagedown");
+    assert_eq!(h.shown().selected, Some(11));
+    h.keys("pageup");
+    assert_eq!(h.shown().selected, Some(11 - page));
+    assert!(row_in_view(&mut h, 11 - page));
+    assert_eq!(focus_on(&h), Some("insert"));
+    assert_eq!(h.text(), "", "nothing was inserted");
+    stop_core_runtime_test(cx);
+}
+
+/// R-DF-12: a click on a scope segment gives it the focus; ↓ then moves the list, and ←/→
+/// still switch the scope there.
+#[cfg(unix)]
+#[gpui::test]
+fn the_arrows_move_the_list_after_a_click_on_the_scope(cx: &mut TestAppContext) {
+    let mut h = twelve(cx);
+    click(h.vcx, "history-scope-this");
+    assert_eq!(focus_on(&h), Some("scope-this"));
+    h.keys("down");
+    assert_eq!(h.shown().selected, Some(1));
+    click(h.vcx, "history-scope-all");
+    wait_until(h.vcx, "the all-connections search", |_| {
+        let s = h.shown();
+        s.all && s.answered == s.searches
+    });
+    h.vcx.run_until_parked();
+    assert_eq!(focus_on(&h), Some("scope-all"));
+    assert_eq!(h.shown().selected, Some(1), "the selected entry is kept");
+    h.keys("down down");
+    assert_eq!(h.shown().selected, Some(3));
+    h.keys("left");
+    assert!(!h.shown().all, "← still switches the scope");
+    assert_eq!(focus_on(&h), Some("scope-this"));
+    wait_until(h.vcx, "the this-connection search", |_| {
+        let s = h.shown();
+        s.answered == s.searches
+    });
+    h.vcx.run_until_parked();
+    h.keys("up");
+    assert_eq!(h.shown().selected, Some(2));
+    stop_core_runtime_test(cx);
+}
+
+/// R-DF-12's exception: while the outcome select's menu (or the ⋯ menu) is open, ↓ moves in
+/// that menu, not in the list.
+#[cfg(unix)]
+#[gpui::test]
+fn an_open_menu_keeps_its_arrows(cx: &mut TestAppContext) {
+    let mut h = twelve(cx);
+    h.keys("tab tab");
+    assert_eq!(focus_on(&h), Some("outcome"));
+    h.keys("enter");
+    assert!(h.shown().outcome_open, "↵ opens the outcome select");
+    h.keys("down");
+    assert_eq!(
+        h.shown().selected,
+        Some(0),
+        "↓ moved the list under the open select"
+    );
+    // The menu's highlight moved from "Any outcome" to "Succeeded"; ↵ picks it.
+    let before = h.shown().searches;
+    h.keys("enter");
+    assert!(!h.shown().outcome_open);
+    wait_until(h.vcx, "the outcome search", |_| {
+        let s = h.shown();
+        s.searches > before && s.answered == s.searches
+    });
+    h.vcx.run_until_parked();
+    assert_eq!(h.shown().query_outcome, Some(Outcome::Ok));
+    assert_eq!(focus_on(&h), Some("outcome"));
+    // The closed select again: ↓ moves the list.
+    h.keys("down");
+    assert_eq!(h.shown().selected, Some(1));
+    assert!(!h.shown().outcome_open);
+    // The ⋯ menu: ↓ stays in it.
+    h.keys("tab enter");
+    assert!(layer_ids(h.vcx).contains(&"menu"), "{:?}", layer_ids(h.vcx));
+    h.keys("down");
+    assert_eq!(
+        h.shown().selected,
+        Some(1),
+        "↓ moved the list under the ⋯ menu"
+    );
+    h.keys("escape");
+    assert!(!layer_ids(h.vcx).contains(&"menu"));
+    assert!(!h.closed(), "Escape closed only the menu");
+    stop_core_runtime_test(cx);
+}
+
+/// R-DF-12: in the search field Home/End move the caret (the list keeps its selection); ↑/↓
+/// and PageDown still move the list there.
+#[cfg(unix)]
+#[gpui::test]
+fn home_and_end_move_the_caret_in_the_search_field(cx: &mut TestAppContext) {
+    let mut h = twelve(cx);
+    h.keys("down down");
+    h.search("SELECT");
+    assert_eq!(h.shown().statements.len(), 12);
+    assert_eq!(h.shown().selected, Some(2));
+    assert_eq!(h.shown().caret, 6..6);
+    h.keys("home");
+    assert_eq!(h.shown().caret, 0..0);
+    assert_eq!(h.shown().selected, Some(2));
+    h.keys("end");
+    assert_eq!(h.shown().caret, 6..6);
+    assert_eq!(h.shown().selected, Some(2));
+    h.keys("down pagedown");
+    assert!(h.shown().selected.is_some_and(|s| s > 3));
+    assert_eq!(focus_on(&h), Some("search"));
+    stop_core_runtime_test(cx);
+}
+
+/// R-DF-12: ↵ keeps its meaning per control: on a focused button it presses that button (Copy
+/// SQL copies the entry ↓ selected; nothing is inserted and the dialog stays).
+#[cfg(unix)]
+#[gpui::test]
+fn enter_on_a_focused_button_presses_it(cx: &mut TestAppContext) {
+    let mut h = twelve(cx);
+    h.keys("tab tab tab tab tab tab");
+    assert_eq!(focus_on(&h), Some("copy"));
+    h.keys("down enter");
+    assert_eq!(
+        h.vcx
+            .cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("SELECT 2;")
+    );
+    assert!(!h.closed());
+    assert_eq!(h.text(), "", "↵ on Copy SQL inserted");
+    // ↵ on Insert inserts the selected entry.
+    h.keys("tab tab");
+    assert_eq!(focus_on(&h), Some("insert"));
+    h.keys("down enter");
+    assert!(h.closed());
+    assert_eq!(h.text(), "SELECT 3;");
+    stop_core_runtime_test(cx);
+}
