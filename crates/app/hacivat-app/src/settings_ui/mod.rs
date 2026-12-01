@@ -182,12 +182,16 @@ impl SettingsPage {
         // does; moving from the field to the select waits: choosing a unit then saves the
         // typed number in the unit it was typed in, first (fix round 1, m2).
         let field_focus = limit_input.focus_handle(cx);
+        // ## m4b-refresh-fix: focus listeners run while the window draws (a notify is
+        // dropped): what they change is drawn in the next frame, asked for here.
         let field_blur = cx.on_focus_out(&field_focus, window, |this, _, window, cx| {
-            this.settle_limit(window, cx)
+            this.settle_limit(window, cx);
+            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
         });
         let unit_focus = limit_unit.focus_handle(cx);
         let unit_blur = cx.on_focus_out(&unit_focus, window, |this, _, window, cx| {
-            this.settle_limit(window, cx)
+            this.settle_limit(window, cx);
+            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
         });
         // The menu closing without a choice (a press elsewhere) leaves the row too.
         let unit_closed = cx.observe_in(&limit_unit, window, |this, _, window, cx| {

@@ -457,7 +457,9 @@ impl ToolbarState {
         let events = cx.subscribe_in(&menu, window, Self::on_menu_event);
         let menu_focus = menu.focus_handle(cx);
         let blur = cx.on_focus_out(&menu_focus, window, |this, _, window, cx| {
-            this.close(false, window, cx)
+            this.close(false, window, cx);
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            crate::frame::request_next_frame(window, cx.entity_id());
         });
         self.menu = Some(menu);
         self.subscriptions = vec![events, blur];

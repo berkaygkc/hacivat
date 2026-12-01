@@ -13,8 +13,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, InteractiveElement as _, IntoElement, ParentElement, Pixels, ScrollDelta, ScrollEvent,
-    SharedString, Styled, TestAppContext, VisualTestContext, anchored, div, point, px, size,
+    AnyElement, App, Bounds, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    ScrollDelta, ScrollEvent, SharedString, Styled, TestAppContext, VisualTestContext, anchored,
+    div, point, px, size,
 };
 use hacivat_ui::button::Button;
 use hacivat_ui::capsule::{Capsule, CapsuleModel, EnvKind};
@@ -103,7 +104,10 @@ fn a_capsule_whose_natural_width_changed_is_refit_in_the_next_frame(cx: &mut Tes
     settle_frames(vcx, 8);
     let drawn = texts(vcx);
     for gone in [FAILED_LABEL, FAILED_RETRY] {
-        assert!(!drawn.contains(&gone.into()), "{gone} still drawn: {drawn:?}");
+        assert!(
+            !drawn.contains(&gone.into()),
+            "{gone} still drawn: {drawn:?}"
+        );
     }
     assert!(
         vcx.debug_bounds("capsule-state").is_some(),

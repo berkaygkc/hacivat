@@ -153,7 +153,7 @@ const SORT_GAP_PX: f32 = 6.0;
 const SORT_NUMBER_GAP_PX: f32 = 1.0;
 
 /// Generation and row-count changes (HV-GRID-05 lifecycle).
-fn sync_data(v: &mut GridView, frame: &dyn GridFrame, cx: &mut Context<GridView>) {
+fn sync_data(v: &mut GridView, frame: &dyn GridFrame, window: &Window, cx: &mut Context<GridView>) {
     let (generation, _version) = frame.generation();
     let count = frame.row_count();
     let first = v.data.generation.is_none() && !v.data.replaced;
@@ -194,7 +194,8 @@ fn sync_data(v: &mut GridView, frame: &dyn GridFrame, cx: &mut Context<GridView>
     // ## m3c-t35: a filter scrolls over its kept rows only.
     v.data.rows = v.scroll_rows();
     if v.shows_no_rows() != showed_no_rows {
-        cx.notify();
+        // ## m4b-refresh-fix: this runs in the prepaint, where a notify is dropped.
+        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
     }
 }
 
@@ -232,7 +233,7 @@ pub(crate) fn prepaint_frame(
     let frame = v.source.begin_frame(cx);
     // ## m3b-t01b-seams: Task 38's axis swap (identity until then).
     let frame = super::transpose::frame(v, frame);
-    sync_data(v, &*frame, cx);
+    sync_data(v, &*frame, window, cx);
 
     let row_h = v.scroll.row_height();
     let header_h = tokens.spacing.grid_header_height;

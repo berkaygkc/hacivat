@@ -467,10 +467,15 @@ pub fn text_shown(cx: &App) -> bool {
 /// The tile shows `grid` over `adapter` for console `console` (each frame): the Transposed and
 /// Text views follow the table (rebuilt when its rows, order or columns change); a Transposed
 /// view past its rows goes back to the table.
+///
+/// ## m4b-refresh-fix: called from the host's `render` (`window`), where a grid's notify is
+/// dropped and a cached grid is drawn from its last frame: a grid changed here asks for the
+/// next frame (`hacivat_ui::frame`).
 pub(crate) fn sync(
     console: ConsoleId,
     grid: &Entity<GridView>,
     adapter: &Rc<GridAdapter>,
+    window: &Window,
     cx: &mut App,
 ) {
     super::value_viewer::sync(console, adapter, cx);
@@ -482,6 +487,7 @@ pub(crate) fn sync(
     let hidden = mode != ViewMode::Table;
     if grid.read(cx).a11y_hidden() != hidden {
         grid.update(cx, |g, cx| g.set_a11y_hidden(hidden, cx));
+        hacivat_ui::frame::request_next_frame(window, grid.entity_id());
     }
     match mode {
         ViewMode::Table => {}
@@ -496,7 +502,9 @@ pub(crate) fn sync(
                 });
                 return;
             }
-            ensure_transposed(console, grid, adapter, false, cx);
+            if let Some(changed) = ensure_transposed(console, grid, adapter, false, cx) {
+                hacivat_ui::frame::request_next_frame(window, changed);
+            }
         }
         ViewMode::Text => {
             ensure_text(console, grid, adapter, false, cx);
@@ -570,7 +578,7 @@ fn ensure_transposed(
     adapter: &Rc<GridAdapter>,
     force: bool,
     cx: &mut App,
-) {
+) -> Option<EntityId> {
     // ## m3c-int (I1): a re-run retargets the adapter in place: the view is rebuilt at once,
     // also while the new result streams, so the old rows and column names never read the new
     // result's cells. Until the table grid paints the re-run, its map and columns are the old
@@ -601,8 +609,8 @@ fn ensure_transposed(
         })
     });
     match current {
-        Some((true, _, _)) => return,
-        Some((false, _, false)) if !force && streaming(adapter) => return,
+        Some((true, _, _)) => return None,
+        Some((false, _, false)) if !force && streaming(adapter) => return None,
         _ => {}
     }
     // ## m4b-demofix-3 (pre-merge m2): whether this is a re-run (a new adapter generation).
@@ -652,7 +660,9 @@ fn ensure_transposed(
             t.key = key;
             t.generation = generation;
         }
-        return;
+        // ## m4b-refresh-fix: the grid kept was changed in place (its notifies, made from the
+        // host's `render`, are dropped).
+        return Some(grid.entity_id());
     }
     let mut config = super::view::grid_config(number, adapter);
     config.row_height = TRANSPOSED_ROW_PX;
@@ -678,6 +688,7 @@ fn ensure_transposed(
         generation,
         _events: events,
     });
+    None
 }
 
 /// What the Transposed view's grid asks of the tile.

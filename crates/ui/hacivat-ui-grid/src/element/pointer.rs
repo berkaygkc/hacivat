@@ -549,7 +549,11 @@ impl GridView {
             return;
         }
         let focus = self.focus.clone();
-        let blur = cx.on_blur(&focus, window, |v, _, cx| v.cancel_drag(cx));
+        let blur = cx.on_blur(&focus, window, |v, window, cx| {
+            v.cancel_drag(cx);
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
+        });
         let active = cx.observe_window_activation(window, |v, window, cx| {
             if !window.is_window_active() {
                 v.cancel_drag(cx);

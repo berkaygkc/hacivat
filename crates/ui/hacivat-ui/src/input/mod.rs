@@ -384,13 +384,14 @@ impl TextInput {
     }
 
     fn install_focus_listeners(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = cx.on_focus(&self.focus_handle, window, |this, _, cx| {
+        let focus = cx.on_focus(&self.focus_handle, window, |this, window, cx| {
             let current = FocusedInput {
                 entity: Some(cx.entity_id()),
                 composing: this.ime.is_composing(),
             };
             *cx.default_global::<FocusedInput>() = current;
-            cx.notify();
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            crate::frame::request_next_frame(window, cx.entity_id());
         });
         // Focus loss mid-composition: a focus move inside the active window commits; an app
         // switch leaves the composition to the platform (`ImeState::blur`). No
@@ -406,7 +407,8 @@ impl TextInput {
             if global.entity == me {
                 *global = FocusedInput::default();
             }
-            cx.notify();
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            crate::frame::request_next_frame(window, cx.entity_id());
         });
         self.focus_subscriptions = vec![focus, blur];
     }

@@ -455,6 +455,29 @@ fn select_opens_and_closes_by_pointer(cx: &mut TestAppContext) {
     assert_eq!(events(vcx, &select), [SelectEvent::Changed(2)]);
 }
 
+// ## m4b-refresh-fix: the focus leaving the open menu closes it from a focus listener, which
+// runs while the window draws (a notify there is dropped): the next frame, asked for outside the
+// draw and delivered as the platform does, no longer draws the menu.
+#[gpui::test]
+fn a_select_menu_the_focus_leaves_is_gone_in_the_next_frame(cx: &mut TestAppContext) {
+    let (vcx, select, _) = mount_select(cx, RETENTION, 0);
+    focus_select(vcx, &select);
+    vcx.simulate_keystrokes("space");
+    assert!(vcx.debug_bounds("popup-menu").is_some(), "the menu opened");
+    let elsewhere = vcx.update(|_, cx| cx.focus_handle());
+    vcx.update(|window, cx| window.focus(&elsewhere, cx));
+    vcx.run_until_parked();
+    assert!(
+        !read(vcx, &select, Select::is_open),
+        "the focus out closed it"
+    );
+    assert!(support::next_frame(vcx) > 0, "nothing asked for a frame");
+    assert!(
+        vcx.debug_bounds("popup-menu").is_none(),
+        "the closed menu is still drawn"
+    );
+}
+
 // ---- disclosure -------------------------------------------------------------------------------
 
 const TLS_SUMMARY: &str = "Auto: verify when the server offers TLS";

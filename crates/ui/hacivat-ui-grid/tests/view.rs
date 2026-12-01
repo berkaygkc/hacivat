@@ -859,6 +859,36 @@ fn rows_say_nothing_about_no_rows(cx: &mut TestAppContext) {
     assert!(!drawn(vcx).iter().any(|t| t == "No rows"));
 }
 
+// ## m4b-refresh-fix: the frame that learns the result is empty (its prepaint syncs the count)
+// asks for the next one, outside the draw (a notify in the prepaint is dropped), and that one,
+// delivered as the platform does, says "No rows".
+#[gpui::test]
+fn a_result_that_turns_out_empty_says_no_rows_in_the_next_frame(cx: &mut TestAppContext) {
+    let source = Rc::new(numbered(3, 0, None, true));
+    let (_view, vcx, _) = open(cx, source.clone(), 400.0, 200.0);
+    record_texts(vcx);
+    while vcx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+        vcx.run_until_parked();
+    }
+    assert!(!drawn(vcx).iter().any(|t| t == "No rows"));
+    source.set_count(0, false, Some(0));
+    // The count's frame (the source's change, drawn as the app's notify draws it).
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(
+        !drawn(vcx).iter().any(|t| t == "No rows"),
+        "the count's frame is rendered before its prepaint learns it"
+    );
+    let asked = vcx.update(|window, cx| window.simulate_next_frame(cx));
+    vcx.run_until_parked();
+    assert!(asked > 0, "nothing asked for a frame");
+    assert!(
+        drawn(vcx).iter().any(|t| t == "No rows"),
+        "{:?}",
+        drawn(vcx)
+    );
+}
+
 // ## m3a-t30 fix round 1 (I4): a result that stopped before its first row (cancelled, closed)
 // has no exact total: nobody knows it is empty, so it is not called empty.
 #[gpui::test]

@@ -926,8 +926,10 @@ impl Workspace {
             return handle.clone();
         }
         let handle = cx.focus_handle();
-        let entered = cx.on_focus_in(&handle, window, move |this, _, cx| {
-            this.focus_entered_pane(pane, cx)
+        let entered = cx.on_focus_in(&handle, window, move |this, window, cx| {
+            this.focus_entered_pane(pane, cx);
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
         });
         self.pane_scopes.insert(pane, (handle.clone(), entered));
         handle
@@ -2766,6 +2768,9 @@ impl Workspace {
             .unwrap_or_else(|| self.focus.clone());
         window.focus(&target, cx);
         cx.notify();
+        // ## m4b-refresh-fix: reached from a focus-lost listener, which runs while the window
+        // draws (the notify is dropped there; outside a draw this costs no extra frame).
+        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
     }
 
     fn on_escape(ws: &Entity<Workspace>, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {

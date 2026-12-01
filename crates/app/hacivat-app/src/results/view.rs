@@ -1006,7 +1006,7 @@ impl ResultsHost {
                     super::goto::sync(console, &grid, &adapter, cx);
                     // ## m3c-t38: the Transposed and Text views follow the table; the value
                     // viewer closes when the result moves on.
-                    super::views::sync(console, &grid, &adapter, cx);
+                    super::views::sync(console, &grid, &adapter, window, cx);
                 }
                 self.guard_focus(Some(&grid), window, cx);
                 primary = super::views::shown_focus(&grid, cx);

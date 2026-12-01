@@ -133,14 +133,22 @@ fn primary_shift(key: &str) -> String {
 
 fn keys(vcx: &mut VisualTestContext, k: &str) {
     vcx.simulate_keystrokes(k);
+    frames(vcx);
+}
+
+// ## m4b-refresh-fix
+/// Settles, then delivers the frames the dialog asked for (a scroll that follows the focus, a
+/// reveal) as the platform does (`support::settle_frames`, never a forced refresh).
+fn frames(vcx: &VisualTestContext) {
     vcx.run_until_parked();
+    settle_frames(vcx, 8);
 }
 
 fn focus_field(vcx: &VisualTestContext, name: &str) {
     let input = read(vcx, |d, _| d.input(name)).unwrap_or_else(|| panic!("no field {name}"));
     let handle = vcx.cx.read(|cx| input.focus_handle(cx));
     in_window(vcx, |window, cx| window.focus(&handle, cx));
-    vcx.run_until_parked();
+    frames(vcx);
 }
 
 fn type_into(vcx: &mut VisualTestContext, name: &str, text: &str) {
@@ -258,7 +266,7 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &str) {
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("no element `{selector}` drawn"));
     vcx.simulate_click(bounds.center(), Modifiers::none());
-    vcx.run_until_parked();
+    frames(vcx);
 }
 
 // ## m4b-demofix-7 fix round 1 (I2): `support::scroll_form_body_to`, where a user scrolls.
@@ -448,6 +456,8 @@ fn wait(vcx: &VisualTestContext) {
             open_dialog(window, cx).is_some_and(|d| d.read(cx).is_saving())
         })
     });
+    // ## m4b-refresh-fix: and the frames it asked for (an issue revealed), as the platform does.
+    frames(vcx);
 }
 
 // ---- the brief's tests --------------------------------------------------------------------------

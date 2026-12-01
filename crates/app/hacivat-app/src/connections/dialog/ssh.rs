@@ -1443,7 +1443,9 @@ impl SshSection {
         let events = cx.subscribe_in(&menu, window, Self::on_menu_event);
         let focus = menu.focus_handle(cx);
         let blur = cx.on_focus_out(&focus, window, |this, _, window, cx| {
-            this.close_import(false, window, cx)
+            this.close_import(false, window, cx);
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
         });
         self.import = Some(ImportMenu {
             menu,

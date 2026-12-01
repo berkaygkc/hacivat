@@ -693,7 +693,9 @@ impl ConnectionDialog {
         // The URL row applies its text when it loses the focus with a change (mock `change`).
         let url_focus = inputs[&Field::Url].read(cx).focus_handle(cx);
         subscriptions.push(cx.on_blur(&url_focus, window, |this, window, cx| {
-            this.apply_url_row(window, cx)
+            this.apply_url_row(window, cx);
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            hacivat_ui::frame::request_next_frame(window, cx.entity_id());
         }));
 
         let mut dialog = ConnectionDialog {
