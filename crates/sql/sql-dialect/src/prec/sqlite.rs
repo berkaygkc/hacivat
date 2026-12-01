@@ -1,0 +1,14 @@
+//! The SQLite precedence table: `data/prec/sqlite.toml` (alg/11 PARSE-03; M5 Task 4b).
+
+use std::sync::OnceLock;
+
+use super::PrecTable;
+
+/// The data file.
+pub const SRC: &str = include_str!("../../data/prec/sqlite.toml");
+
+/// The table, or `None` when the data does not parse (fail closed).
+pub fn table() -> Option<&'static PrecTable> {
+    static TABLE: OnceLock<Option<PrecTable>> = OnceLock::new();
+    super::load(&TABLE, SRC)
+}

@@ -1,0 +1,206 @@
+# MySQL and MariaDB operator precedence for the Pratt expression parser (SQL-PARSE-03, M5 Task
+# 4b). Read by `sql_dialect::prec` with `include_str!`. The row format is `pg.toml`'s.
+#
+# Source: alg/11 PARSE-03 "Precedence tables", column MySQL / MariaDB (Inferred from the MySQL
+# 8.4 Reference Manual 14.4.1 "Operator Precedence" and the MariaDB "Operator Precedence" page);
+# each row needs one conformance query (backlog C-P1, Task 37).
+#
+# Session modes (`LexModes`): PIPES_AS_CONCAT makes `||` string concatenation "with a precedence
+# between ^ and the unary operators" (level 4.5) instead of OR; HIGH_NOT_PRECEDENCE gives NOT
+# the precedence of `!` (level 3).
+
+dialect = "mysql"
+
+[[row]]
+id = "my-01"
+level = 1
+ops = ["INTERVAL"]
+form = "interval"
+assoc = "right"
+note = "INTERVAL expr unit"
+
+[[row]]
+id = "my-02b"
+level = 2
+ops = ["BINARY"]
+form = "prefix"
+assoc = "right"
+
+[[row]]
+id = "my-02c"
+level = 2
+ops = ["COLLATE"]
+form = "collate"
+assoc = "left"
+
+[[row]]
+id = "my-03"
+level = 3
+ops = ["!"]
+form = "prefix"
+assoc = "right"
+
+[[row]]
+id = "my-03n"
+level = 3
+ops = ["NOT"]
+form = "prefix"
+assoc = "right"
+when = "high_not_precedence"
+note = "NOT at the precedence of ! under HIGH_NOT_PRECEDENCE"
+
+[[row]]
+id = "my-04"
+level = 4
+ops = ["-", "~", "+"]
+form = "prefix"
+assoc = "right"
+note = "unary minus, bit inversion, unary plus"
+
+[[row]]
+id = "my-04c"
+level = 4.5
+ops = ["||"]
+form = "binary"
+assoc = "left"
+when = "pipes_as_concat"
+note = "string concatenation under PIPES_AS_CONCAT"
+
+[[row]]
+id = "my-05"
+level = 5
+ops = ["^"]
+form = "binary"
+assoc = "left"
+note = "bitwise XOR"
+
+[[row]]
+id = "my-06"
+level = 6
+ops = ["*", "/", "DIV", "%", "MOD"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "my-07"
+level = 7
+ops = ["-", "+"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "my-08"
+level = 8
+ops = ["<<", ">>"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "my-09"
+level = 9
+ops = ["&"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "my-10"
+level = 10
+ops = ["|"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "my-11"
+level = 11
+ops = ["=", "<=>", ">=", ">", "<=", "<", "<>", "!=", "MEMBER OF", "SOUNDS LIKE"]
+form = "binary"
+assoc = "left"
+note = "comparison operators (a = b = c is (a = b) = c)"
+
+[[row]]
+id = "my-11s"
+level = 11
+ops = ["IS"]
+form = "is"
+assoc = "left"
+
+[[row]]
+id = "my-11l"
+level = 11
+ops = ["LIKE", "REGEXP", "RLIKE"]
+form = "like"
+assoc = "left"
+
+[[row]]
+id = "my-11i"
+level = 11
+ops = ["IN"]
+form = "in"
+assoc = "left"
+
+[[row]]
+id = "my-12"
+level = 12
+ops = ["BETWEEN"]
+form = "between"
+assoc = "left"
+note = "CASE, WHEN, THEN, ELSE share the level in the manual; CASE is a primary"
+
+[[row]]
+id = "my-13"
+level = 13
+ops = ["NOT"]
+form = "prefix"
+assoc = "right"
+unless = "high_not_precedence"
+
+[[row]]
+id = "my-14"
+level = 14
+ops = ["AND", "&&"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "my-15"
+level = 15
+ops = ["XOR"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "my-16"
+level = 16
+ops = ["OR"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "my-16p"
+level = 16
+ops = ["||"]
+form = "binary"
+assoc = "left"
+unless = "pipes_as_concat"
+note = "|| is OR unless PIPES_AS_CONCAT"
+
+[[row]]
+id = "my-17"
+level = 17
+ops = [":="]
+form = "binary"
+assoc = "right"
+note = "assignment; `=` assigns only in SET statements (Task 16), in expressions it compares"
+
+# Set operations (MySQL 8.0.31+ and MariaDB 10.3+): INTERSECT binds tighter than UNION and
+# EXCEPT.
+
+[[set_op]]
+id = "my-set-1"
+level = 1
+ops = ["INTERSECT"]
+
+[[set_op]]
+id = "my-set-2"
+level = 2
+ops = ["UNION", "EXCEPT"]

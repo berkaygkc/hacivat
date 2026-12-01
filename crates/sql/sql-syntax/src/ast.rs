@@ -150,3 +150,70 @@ impl SelectStmt {
         self.core()?.where_clause()
     }
 }
+
+// ## m5-t04b-chains (named exception, R-M5-53): the flat chains' readers. A run of one
+// precedence level's operators, a run of set operations of one level and a qualified name are
+// one node each (`a + b - c`, `a UNION b EXCEPT c`, `a.b.c`), so a reader walks its operands and
+// operators in source order instead of a nested `lhs`/`rhs` pair; the chain is
+// left-associative.
+
+impl BinExpr {
+    /// The operands in source order (at least two in a complete chain; a missing one is a
+    /// `MissingExpr`).
+    pub fn operands(&self) -> AstChildren<Expr> {
+        self.exprs()
+    }
+
+    /// The operators in source order: the i-th joins the first i + 1 operands (already
+    /// combined, left to right) and operand i + 1.
+    pub fn operators(&self) -> AstChildren<BinOp> {
+        self.bin_ops()
+    }
+}
+
+/// One operator of a set-operation chain: its keyword and its quantifier (`ALL`/`DISTINCT`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetOperator {
+    pub op: SyntaxToken,
+    pub quantifier: Option<SyntaxToken>,
+}
+
+impl SetOperation {
+    /// The operands in source order.
+    pub fn operands(&self) -> AstChildren<QueryBody> {
+        self.query_bodies()
+    }
+
+    /// The operators in source order, each with its quantifier.
+    pub fn operators(&self) -> Vec<SetOperator> {
+        let is = |t: &SyntaxToken, words: &[&str]| {
+            t.kind() == SyntaxKind::WORD && words.iter().any(|w| t.text().eq_ignore_ascii_case(w))
+        };
+        let mut out: Vec<SetOperator> = Vec::new();
+        for t in self
+            .syntax()
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+        {
+            if is(&t, &["UNION", "INTERSECT", "EXCEPT", "MINUS"]) {
+                out.push(SetOperator {
+                    op: t,
+                    quantifier: None,
+                });
+            } else if is(&t, &["ALL", "DISTINCT"])
+                && let Some(last) = out.last_mut()
+                && last.quantifier.is_none()
+            {
+                last.quantifier = Some(t);
+            }
+        }
+        out
+    }
+}
+
+impl QualifiedName {
+    /// The name's parts in source order (`a.b.c`: `a`, `b`, `c`).
+    pub fn parts(&self) -> AstChildren<NameRef> {
+        self.name_refs()
+    }
+}

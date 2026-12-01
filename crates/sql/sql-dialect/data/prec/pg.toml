@@ -1,0 +1,179 @@
+# PostgreSQL (and the PG-wire servers) operator precedence for the Pratt expression parser
+# (SQL-PARSE-03, M5 Task 4b). Read by `sql_dialect::prec` with `include_str!`.
+#
+# Source: alg/11 PARSE-03 "Precedence tables", column PostgreSQL (Inferred from the PostgreSQL
+# documentation, section 4.1.6 "Operator Precedence", table 4.2, and gram.y's %left/%right/
+# %nonassoc lines); checked differentially against libpg_query by Task 19.
+#
+# Row: `id` (one parser test per id, `sql-parser/tests/expr_prec.rs`), `level` (alg/11's row
+# number, highest precedence first; a half step sits between two rows), `ops` (punctuation as
+# the lexer spells it, keywords in upper case, "A B" for two words, "<other>" for any operator
+# token no other row names), `form` (how the parser reads it; `sql_dialect::prec::Form`),
+# `assoc` (left, right, nonassoc), optional `when`/`unless` (a session mode the row needs or
+# excludes), `note`.
+
+dialect = "pg"
+
+[[row]]
+id = "pg-01"
+level = 1
+ops = ["."]
+form = "field"
+assoc = "left"
+note = "table/column name parts are one QualifiedName; `(x).f` is a FieldExpr"
+
+[[row]]
+id = "pg-02"
+level = 2
+ops = ["::"]
+form = "cast"
+assoc = "left"
+note = "PostgreSQL-style typecast"
+
+[[row]]
+id = "pg-03"
+level = 3
+ops = ["["]
+form = "subscript"
+assoc = "left"
+note = "array element selection and slices"
+
+[[row]]
+id = "pg-04"
+level = 4
+ops = ["+", "-"]
+form = "prefix"
+assoc = "right"
+note = "unary plus, unary minus"
+
+[[row]]
+id = "pg-05"
+level = 5
+ops = ["COLLATE"]
+form = "collate"
+assoc = "left"
+
+[[row]]
+id = "pg-06"
+level = 6
+ops = ["AT"]
+form = "at_time_zone"
+assoc = "left"
+note = "AT TIME ZONE, AT LOCAL"
+
+[[row]]
+id = "pg-07"
+level = 7
+ops = ["^"]
+form = "binary"
+assoc = "left"
+note = "exponentiation"
+
+[[row]]
+id = "pg-08"
+level = 8
+ops = ["*", "/", "%"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "pg-09"
+level = 9
+ops = ["+", "-"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "pg-10"
+level = 10
+ops = ["<other>"]
+form = "binary"
+assoc = "left"
+note = "any other operator, native or user-defined (||, ->, @>, ...)"
+
+[[row]]
+id = "pg-10p"
+level = 10
+ops = ["<other>"]
+form = "prefix"
+assoc = "right"
+note = "a prefix operator other than + and - (gram.y: qual_Op a_expr %prec Op)"
+
+[[row]]
+id = "pg-11b"
+level = 11
+ops = ["BETWEEN"]
+form = "between"
+assoc = "nonassoc"
+
+[[row]]
+id = "pg-11i"
+level = 11
+ops = ["IN"]
+form = "in"
+assoc = "nonassoc"
+
+[[row]]
+id = "pg-11l"
+level = 11
+ops = ["LIKE", "ILIKE", "SIMILAR TO"]
+form = "like"
+assoc = "nonassoc"
+
+[[row]]
+id = "pg-12"
+level = 12
+ops = ["<", ">", "=", "<=", ">=", "<>", "!="]
+form = "binary"
+assoc = "nonassoc"
+note = "comparison operators; a < b < c is an error"
+
+[[row]]
+id = "pg-13"
+level = 13
+ops = ["IS"]
+form = "is"
+assoc = "nonassoc"
+note = "IS [NOT] NULL|TRUE|FALSE|UNKNOWN|DISTINCT FROM"
+
+[[row]]
+id = "pg-13n"
+level = 13
+ops = ["ISNULL", "NOTNULL"]
+form = "postfix_null"
+assoc = "nonassoc"
+
+[[row]]
+id = "pg-14"
+level = 14
+ops = ["NOT"]
+form = "prefix"
+assoc = "right"
+note = "logical negation"
+
+[[row]]
+id = "pg-15"
+level = 15
+ops = ["AND"]
+form = "binary"
+assoc = "left"
+
+[[row]]
+id = "pg-16"
+level = 16
+ops = ["OR"]
+form = "binary"
+assoc = "left"
+
+# Set operations (SQL-PARSE-02; PostgreSQL docs 7.4 "Combining Queries"): INTERSECT binds
+# tighter than UNION and EXCEPT, which are equal and left-associative.
+
+[[set_op]]
+id = "pg-set-1"
+level = 1
+ops = ["INTERSECT"]
+
+[[set_op]]
+id = "pg-set-2"
+level = 2
+ops = ["UNION", "EXCEPT"]

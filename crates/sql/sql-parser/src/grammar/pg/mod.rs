@@ -11,8 +11,8 @@ pub(crate) static STMT_TABLE: [StmtEntry; 72] = [
         second: None,
         kind: StmtKind::Select,
         kinds: &[StmtKind::Select],
-        parse: unknown_stmt,
-    }, // T13
+        parse: super::core::select_statement,
+    }, // T13 (## m5-t04b: the core grammar until T13)
     StmtEntry {
         first: "WITH",
         second: None,
@@ -45,29 +45,29 @@ pub(crate) static STMT_TABLE: [StmtEntry; 72] = [
         second: None,
         kind: StmtKind::Select,
         kinds: &[StmtKind::Select],
-        parse: unknown_stmt,
-    }, // T13
+        parse: super::core::select_statement,
+    }, // T13 (## m5-t04b: the core grammar until T13)
     StmtEntry {
         first: "INSERT",
         second: None,
         kind: StmtKind::Insert,
         kinds: &[StmtKind::Insert],
-        parse: unknown_stmt,
-    }, // T14a
+        parse: super::core::insert_statement,
+    }, // T14a (## m5-t04b: the core grammar until T14a)
     StmtEntry {
         first: "UPDATE",
         second: None,
         kind: StmtKind::Update,
         kinds: &[StmtKind::Update],
-        parse: unknown_stmt,
-    }, // T14a
+        parse: super::core::update_statement,
+    }, // T14a (## m5-t04b: the core grammar until T14a)
     StmtEntry {
         first: "DELETE",
         second: None,
         kind: StmtKind::Delete,
         kinds: &[StmtKind::Delete],
-        parse: unknown_stmt,
-    }, // T14a
+        parse: super::core::delete_statement,
+    }, // T14a (## m5-t04b: the core grammar until T14a)
     StmtEntry {
         first: "MERGE",
         second: None,

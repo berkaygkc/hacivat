@@ -1,0 +1,363 @@
+//! M5 Task 4b: depth and stack on the real core grammar (R-M5-25, R-M5-53, R-M5-54).
+//!
+//! - Long left-associative runs, set-operation runs and name/postfix chains are flat (R-M5-53):
+//!   100,000 `a +`, the space-free `a+a+…`, `a.a.a…`, `x::t::t…`, `x COLLATE c COLLATE c…`,
+//!   `x ISNULL ISNULL…`, and 10,000-term OR and UNION ALL chains parse with no limit hit and a
+//!   shallow tree (none reaches `MAX_TREE_DEPTH`).
+//! - Genuinely nested shapes count depth through `Parser::nest` (parentheses, subqueries,
+//!   `CASE`, calls, `CAST`, `IN` lists, prefix and right-associative operators, type modifiers,
+//!   subscripts, derived tables): 10,000 levels of each is `TooDeep` from the depth guard, never
+//!   the stack guard and never a crash.
+//! - `max_depth_fits_half_the_parser_stack` measures the stack by addresses (T1a carry N1) at
+//!   exactly `Limits::EDITOR.max_depth` for every recursion shape, debug and release.
+
+#[path = "support/core.rs"]
+mod core;
+
+use core::*;
+use sql_parser::limits::{MAX_TREE_DEPTH, STACK_BUDGET, last_parse_stack};
+use sql_parser::pool::{PARSER_STACK_BYTES, ParsePool};
+use sql_parser::{LimitKind, Limits, ParseMode, parse_statement, validate_strict};
+use sql_syntax::SyntaxKind as K;
+
+#[test]
+fn long_chain_is_iterative() {
+    let s = format!("SELECT {}1", "a + ".repeat(100_000));
+    let p = parse_statement(&s, &pg(), ParseMode::Tolerant, Limits::EDITOR);
+    assert!(p.limits_hit.is_none());
+    assert!(p.errors.is_empty());
+    assert_lossless(&p, &s);
+    // One flat BIN_EXPR: the tree is a few levels deep.
+    assert!(tree_depth(&p) < 16, "{}", tree_depth(&p));
+    let chain = target_expr(&p);
+    assert_eq!(chain.kind(), K::BIN_EXPR);
+    assert_eq!(expr_children(&chain).len(), 100_001);
+}
+
+/// The shape of `n` repetitions, parsed in `ctx` on a big stack: no limit, no error, flat.
+fn assert_flat(text: &str, ctx: sql_dialect::DialectCtx, what: &str) {
+    let p = tolerant(text, ctx);
+    assert_eq!(p.limits_hit, None, "{what}");
+    assert!(
+        p.errors.is_empty(),
+        "{what}: {:?}",
+        &p.errors[..p.errors.len().min(3)]
+    );
+    assert_lossless(&p, text);
+    let d = tree_depth(&p);
+    assert!(d < 16, "{what}: depth {d}");
+    // And Strict accepts it, unless it is past Strict's 200,000 tokens or 1 MiB (a limit of
+    // its own, not depth).
+    let s = strict(text, ctx);
+    match s.limits_hit {
+        Some(LimitKind::TooManyTokens | LimitKind::TooLarge) => {}
+        _ => assert!(
+            validate_strict(&s, &ctx).is_ok(),
+            "{what}: {:?}",
+            validate_strict(&s, &ctx)
+        ),
+    }
+}
+
+#[test]
+fn flat_chains_never_hit_the_tree_cap() {
+    let n = 100_000;
+    assert_flat(&format!("SELECT {}a", "a+".repeat(n)), pg(), "a+a+…");
+    assert_flat(
+        &format!("SELECT {}a FROM t", "a.".repeat(n)),
+        pg(),
+        "a.a.a…",
+    );
+    assert_flat(&format!("SELECT x{}", "::t".repeat(n)), pg(), "x::t::t…");
+    assert_flat(
+        &format!("SELECT x{}", " COLLATE c".repeat(n)),
+        pg(),
+        "x COLLATE c COLLATE c…",
+    );
+    assert_flat(
+        &format!("SELECT x{}", " ISNULL".repeat(n)),
+        pg(),
+        "x ISNULL ISNULL…",
+    );
+    assert_flat(&format!("SELECT x{}", "[1]".repeat(n)), pg(), "x[1][1]…");
+    for ctx in [pg(), mysql(), sqlite()] {
+        assert_flat(
+            &format!("SELECT * FROM t WHERE {}a = 1", "a = 1 OR ".repeat(10_000)),
+            ctx,
+            "10,000-term OR",
+        );
+        assert_flat(
+            &format!("SELECT * FROM t WHERE {}a", "a AND ".repeat(10_000)),
+            ctx,
+            "10,000-term AND",
+        );
+        assert_flat(
+            &format!("{}SELECT 1", "SELECT 1 UNION ALL ".repeat(10_000)),
+            ctx,
+            "10,000-term UNION ALL",
+        );
+        assert_flat(
+            &format!("SELECT * FROM t WHERE a IN ({}1)", "1, ".repeat(50_000)),
+            ctx,
+            "50,000-item IN list",
+        );
+        assert_flat(
+            &format!("SELECT {}a FROM t", "a, ".repeat(50_000)),
+            ctx,
+            "50,000 targets",
+        );
+        assert_flat(
+            &format!("INSERT INTO t VALUES {}(1)", "(1), ".repeat(50_000)),
+            ctx,
+            "50,000 VALUES rows",
+        );
+    }
+    // MySQL's `||` OR and `&&` AND runs, SQLite's `||` concatenation run.
+    assert_flat(
+        &format!("SELECT {}a", "a || ".repeat(10_000)),
+        mysql(),
+        "MySQL ||",
+    );
+    assert_flat(
+        &format!("SELECT {}a", "a && ".repeat(10_000)),
+        mysql(),
+        "MySQL &&",
+    );
+    assert_flat(
+        &format!("SELECT {}a", "a || ".repeat(10_000)),
+        sqlite(),
+        "SQLite ||",
+    );
+}
+
+#[test]
+fn ten_thousand_parens_is_too_deep_not_a_crash() {
+    let s = format!("SELECT {}1", "(".repeat(10_000));
+    let p = parse_statement(&s, &pg(), ParseMode::Tolerant, Limits::EDITOR);
+    assert_eq!(p.limits_hit, Some(LimitKind::TooDeep));
+    assert!(
+        validate_strict(
+            &parse_statement(&s, &pg(), ParseMode::Strict, Limits::STRICT),
+            &pg()
+        )
+        .is_err()
+    );
+}
+
+/// Every genuinely nested shape, 10,000 levels deep: `TooDeep` from the depth guard (the
+/// stack used stays far below the stack guard's budget), lossless, and Strict rejects it.
+#[test]
+fn nested_shapes_count_depth() {
+    let n = 10_000;
+    let shapes: Vec<(&str, sql_dialect::DialectCtx, String)> = vec![
+        ("parens", pg(), format!("SELECT {}1", "(".repeat(n))),
+        ("calls", pg(), format!("SELECT {}1", "f(".repeat(n))),
+        ("CASE", pg(), format!("SELECT {}1", "CASE WHEN ".repeat(n))),
+        (
+            "CASE operands",
+            pg(),
+            format!("SELECT {}1", "CASE ".repeat(n)),
+        ),
+        (
+            "subqueries",
+            pg(),
+            format!("SELECT {}1", "(SELECT ".repeat(n)),
+        ),
+        (
+            "EXISTS",
+            pg(),
+            format!("SELECT {}1", "EXISTS (SELECT ".repeat(n)),
+        ),
+        ("CAST", pg(), format!("SELECT {}1", "CAST(".repeat(n))),
+        ("IN lists", pg(), format!("SELECT {}1", "a IN (".repeat(n))),
+        ("unary minus", pg(), format!("SELECT {}1", "- ".repeat(n))),
+        ("NOT", pg(), format!("SELECT {}1", "NOT ".repeat(n))),
+        ("prefix @", pg(), format!("SELECT {}1", "@ ".repeat(n))),
+        ("MySQL !", mysql(), format!("SELECT {}1", "! ".repeat(n))),
+        (
+            "MySQL INTERVAL",
+            mysql(),
+            format!("SELECT {}1", "INTERVAL ".repeat(n)),
+        ),
+        (
+            "MySQL :=",
+            mysql(),
+            format!("SELECT {}1", "@a := ".repeat(n)),
+        ),
+        (
+            "type modifiers",
+            pg(),
+            format!("SELECT 1{}", "::numeric(1".repeat(n)),
+        ),
+        ("subscripts", pg(), format!("SELECT {}1", "a[".repeat(n))),
+        (
+            "derived tables",
+            pg(),
+            format!("SELECT * FROM {}t", "(".repeat(n)),
+        ),
+        (
+            "subquery tables",
+            pg(),
+            format!("SELECT * FROM {}t", "(SELECT * FROM ".repeat(n)),
+        ),
+        (
+            "parenthesised queries",
+            pg(),
+            format!("{}SELECT 1", "(".repeat(n)),
+        ),
+        (
+            "VALUES rows",
+            pg(),
+            format!("INSERT INTO t VALUES {}1", "(".repeat(n)),
+        ),
+        (
+            "quantified",
+            pg(),
+            format!("SELECT {}1", "a = ANY (".repeat(n)),
+        ),
+        (
+            "CASE in calls in subqueries",
+            pg(),
+            format!("SELECT {}1", "(SELECT f(CASE WHEN ".repeat(n)),
+        ),
+        (
+            "SQLite",
+            sqlite(),
+            format!("SELECT {}1", "(SELECT f(CASE WHEN ".repeat(n)),
+        ),
+        (
+            "MySQL",
+            mysql(),
+            format!("SELECT {}1", "(SELECT f(CASE WHEN ".repeat(n)),
+        ),
+    ];
+    for (what, ctx, text) in shapes {
+        let t = text.clone();
+        let (hit, used) = big(move || {
+            let p = parse_statement(&t, &ctx, ParseMode::Tolerant, Limits::EDITOR);
+            (p, last_parse_stack().bytes())
+        });
+        let p = hit;
+        assert_eq!(p.limits_hit, Some(LimitKind::TooDeep), "{what}");
+        assert_lossless(&p, &text);
+        // The depth guard stopped it, not the stack guard.
+        assert!(used < STACK_BUDGET / 2, "{what}: {used} bytes of stack");
+        assert!(tree_depth(&p) <= MAX_TREE_DEPTH, "{what}");
+        let s = parse_on(&text, ctx, ParseMode::Strict, Limits::STRICT);
+        assert!(validate_strict(&s, &ctx).is_err(), "{what}");
+    }
+}
+
+#[test]
+fn nesting_at_exactly_max_depth_is_not_a_limit() {
+    for (limits, depth) in [(Limits::EDITOR, 1000usize), (Limits::STRICT, 256)] {
+        let ok = format!("SELECT {}1{}", "(".repeat(depth), ")".repeat(depth));
+        let p = parse_on(&ok, pg(), ParseMode::Tolerant, limits);
+        assert_eq!(p.limits_hit, None, "depth {depth}");
+        assert!(p.errors.is_empty());
+        assert!(tree_depth(&p) < MAX_TREE_DEPTH);
+        let over = format!("SELECT {}1{}", "(".repeat(depth + 1), ")".repeat(depth + 1));
+        let p = parse_on(&over, pg(), ParseMode::Tolerant, limits);
+        assert_eq!(
+            p.limits_hit,
+            Some(LimitKind::TooDeep),
+            "depth {}",
+            depth + 1
+        );
+    }
+}
+
+/// The address of a local in the caller's frame (the stack grows down on every target).
+#[inline(always)]
+fn stack_here() -> usize {
+    let x = 0u8;
+    std::hint::black_box(&raw const x).addr()
+}
+
+/// The recursion shapes at `levels` nesting levels (`Parser::nest` counts), closed so the
+/// text is a valid statement.
+fn shape_at(name: &str, levels: usize) -> String {
+    match name {
+        "parens" => format!("SELECT {}1{}", "(".repeat(levels), ")".repeat(levels)),
+        // One level is three nests: the subquery, the call's arguments, the CASE.
+        "case-in-args-in-subqueries" => {
+            let units = levels / 3;
+            let rest = levels - units * 3;
+            format!(
+                "SELECT {}{}1{}{}",
+                "(SELECT f(CASE WHEN ".repeat(units),
+                "(".repeat(rest),
+                ")".repeat(rest),
+                " THEN 1 END))".repeat(units)
+            )
+        }
+        // Every precedence level between two nests: the most Pratt frames a level can hold.
+        "operator-ladder" => format!(
+            "SELECT {}1{}",
+            "(a OR b AND c = d || e + f * g ^ - ".repeat(levels),
+            ")".repeat(levels)
+        ),
+        _ => unreachable!(),
+    }
+}
+
+/// T1a carry N1, R-M5-25: on a pool job, the distance from a local at the job's entry to the
+/// deepest frame of a parse at exactly `Limits::EDITOR.max_depth` nesting levels is at most half
+/// the parser stack, for every recursion shape, so a caller that nests `run`/`run_blocking`
+/// inline keeps the other half (ADR 0010 `m5-t01a`). The parse must reach that depth without
+/// the stack guard (no abort: no root-level `ERROR`). Debug and release (CI runs both); the
+/// per-level frame size is printed as `HV-FACT m5-t04b` lines for ADR 0010 `m5-t04b`.
+#[test]
+fn max_depth_fits_half_the_parser_stack() {
+    let pool = ParsePool::new(1);
+    let max = Limits::EDITOR.max_depth as usize;
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    for name in ["parens", "case-in-args-in-subqueries", "operator-ladder"] {
+        let measure = |levels: usize| {
+            let text = shape_at(name, levels);
+            pool.run(move || {
+                let entry = stack_here();
+                let p = parse_statement(&text, &pg(), ParseMode::Tolerant, Limits::EDITOR);
+                let used = last_parse_stack();
+                assert!(used.entry <= entry);
+                let aborted = root(&p).children().any(|c| c.kind() == K::ERROR);
+                (
+                    p.errors.is_empty(),
+                    aborted,
+                    entry - used.deepest,
+                    used.bytes(),
+                )
+            })
+            .unwrap()
+        };
+        let (_clean, aborted, from_job, at_max) = measure(max);
+        assert!(!aborted, "{name}: the stack guard stopped the parse");
+        assert!(
+            from_job <= PARSER_STACK_BYTES / 2,
+            "{name}: a max-depth parse used {from_job} bytes of the {PARSER_STACK_BYTES}-byte stack"
+        );
+        let (_, _, _, at_100) = measure(100);
+        let per_level = (at_max - at_100) / (max - 100);
+        println!(
+            "HV-FACT m5-t04b {profile} {name} bytes_per_level={per_level} bytes_at_max_depth={at_max} from_job={from_job}"
+        );
+    }
+    // Nesting at exactly max_depth is not a depth limit (parens stay under the tree cap too).
+    let (clean, aborted, _, _) = pool
+        .run(move || {
+            let text = shape_at("parens", 1000);
+            let p = parse_statement(&text, &pg(), ParseMode::Tolerant, Limits::EDITOR);
+            (
+                p.limits_hit.is_none(),
+                root(&p).children().any(|c| c.kind() == K::ERROR),
+                0,
+                0,
+            )
+        })
+        .unwrap();
+    assert!(clean && !aborted);
+}

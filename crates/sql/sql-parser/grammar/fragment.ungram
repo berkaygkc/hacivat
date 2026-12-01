@@ -1,0 +1,12 @@
+// The fragment entry's nodes (M5 Task 4b; P-2, `sql_parser::parse_fragment`): what a fragment
+// parse holds under its `SOURCE_FILE` root instead of a statement. Only `parse_fragment` builds
+// them, and only `validate_fragment` accepts them (no statement rule allows them as a child,
+// so `validate_strict` rejects a tree that holds one).
+
+// `Fragment::Expr`: one expression (M6's WHERE filter text).
+ExprFragment =
+  Expr
+
+// `Fragment::SortList`: an ORDER BY item list without the keywords (M6's sort text).
+SortListFragment =
+  SortItem (',' SortItem)*

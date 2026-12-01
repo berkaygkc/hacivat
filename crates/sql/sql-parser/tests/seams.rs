@@ -31,16 +31,18 @@ fn sqlite() -> DialectCtx {
 
 #[test]
 fn stub_parse_is_lossless_unknown() {
-    let p = parse_statement("SELECT 1", &pg(), ParseMode::Tolerant, Limits::EDITOR);
+    // ## m5-t04b (named exception): `SELECT` runs Task 4b's core grammar now; PostgreSQL's
+    // `VALUES` row is still the stub until Task 13.
+    let p = parse_statement("VALUES (1)", &pg(), ParseMode::Tolerant, Limits::EDITOR);
     let root = SyntaxNode::new_root(p.green.clone());
-    assert_eq!(root.text().to_string(), "SELECT 1");
+    assert_eq!(root.text().to_string(), "VALUES (1)");
     // ## m5-t04a: the engine's root is the file; the one statement is still `UNKNOWN_STMT`
-    // (every dispatch row is the stub until Tasks 13-17).
+    // (every dispatch row but the core's is the stub until Tasks 13-17).
     assert_eq!(root.kind(), SyntaxKind::SOURCE_FILE);
     let stmts: Vec<_> = root.children().collect();
     assert_eq!(stmts.len(), 1);
     assert_eq!(stmts[0].kind(), SyntaxKind::UNKNOWN_STMT);
-    assert_eq!(stmts[0].text().to_string(), "SELECT 1");
+    assert_eq!(stmts[0].text().to_string(), "VALUES (1)");
     assert!(
         p.errors
             .iter()
@@ -78,8 +80,14 @@ fn stub_parse_is_lossless_for_hostile_input_in_every_dialect_and_mode() {
                 let p = parse_statement(text, &ctx, mode, Limits::EDITOR);
                 let root = SyntaxNode::new_root(p.green.clone());
                 assert_eq!(root.text().to_string(), *text, "{:?} {mode:?}", ctx.id);
-                assert!(validate_strict(&p, &ctx).is_err());
-                assert!(p.expected_at_marker.is_none());
+                // ## m5-t04b (named exception): the core grammar reads `SELECT 'PG_READ_FİLE'`
+                // cleanly; Strict rejects every parse that has an error or hit a limit.
+                if !p.errors.is_empty() || p.limits_hit.is_some() {
+                    assert!(validate_strict(&p, &ctx).is_err());
+                }
+                if !matches!(mode, ParseMode::Probe { .. }) {
+                    assert!(p.expected_at_marker.is_none());
+                }
             }
         }
     }
@@ -87,7 +95,8 @@ fn stub_parse_is_lossless_for_hostile_input_in_every_dialect_and_mode() {
 
 #[test]
 fn stub_strict_rejects() {
-    let p = parse_statement("SELECT 1", &pg(), ParseMode::Strict, Limits::STRICT);
+    // ## m5-t04b (named exception): a head still on the stub.
+    let p = parse_statement("VALUES (1)", &pg(), ParseMode::Strict, Limits::STRICT);
     assert_eq!(
         validate_strict(&p, &pg()),
         Err(StrictParseError::NotImplemented)
@@ -143,18 +152,29 @@ fn stub_statement_head_is_none() {
 
 #[test]
 fn stub_fragment_is_one_error_node_and_strict_rejects_it() {
+    // ## m5-t04b (named exception): the fragment entry is written (`tests/fragment.rs`); a
+    // fragment is never a statement to `validate_strict`, and only `validate_fragment` with
+    // its own kind accepts it.
     for frag in [Fragment::Expr, Fragment::SortList] {
         let p = parse_fragment("a = 1", frag, &pg(), ParseMode::Strict, Limits::STRICT);
         let root = SyntaxNode::new_root(p.green.clone());
-        assert_eq!(root.kind(), SyntaxKind::ERROR);
+        assert_eq!(root.kind(), SyntaxKind::SOURCE_FILE);
         assert_eq!(root.text().to_string(), "a = 1");
         assert!(
-            p.errors
+            !p.errors
                 .iter()
                 .any(|e| e.code == ParseErrorCode::NotImplemented)
         );
         assert!(validate_strict(&p, &pg()).is_err());
     }
+    let p = parse_fragment(
+        "a = 1",
+        Fragment::Expr,
+        &pg(),
+        ParseMode::Strict,
+        Limits::STRICT,
+    );
+    assert!(sql_parser::validate_fragment(&p, Fragment::Expr, &pg()).is_ok());
 }
 
 #[test]

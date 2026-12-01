@@ -863,6 +863,56 @@ pub fn parse_with(
     limits: Limits,
     stmt: StmtFn,
 ) -> Parse {
+    parse_entry(text, ctx, mode, limits, |p| p.statement_list(stmt))
+}
+
+// ## m5-t04b (named exception): the fragment entry and the events-per-token measure.
+
+/// A fragment rule (`parse_fragment`): reads the fragment's one node.
+pub(crate) type FragmentFn = fn(&mut Parser<'_>);
+
+/// Parses `text` as one fragment read by `rule` (Task 4b, P-2): no statement list and no `;`
+/// handling; whatever `rule` leaves, a `;` included, is one `ERROR` node with
+/// `UnexpectedToken`, so a fragment can never hold a second statement.
+pub(crate) fn parse_fragment_with(
+    text: &str,
+    ctx: &DialectCtx,
+    mode: ParseMode,
+    limits: Limits,
+    rule: FragmentFn,
+) -> Parse {
+    parse_entry(text, ctx, mode, limits, |p| {
+        rule(p);
+        if !p.at_eof() {
+            p.error(ParseErrorCode::UnexpectedToken);
+            let m = p.start();
+            while !p.at_eof() {
+                p.bump();
+            }
+            m.complete(p, SyntaxKind::ERROR);
+        }
+    })
+}
+
+thread_local! {
+    static LAST_EVENTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+/// The events and significant tokens of the last parse on this thread (the M-e corpus check
+/// that a grammar stays far below the engine's bound of 16 events a token). Hidden: a test
+/// hook, not an API.
+#[doc(hidden)]
+pub fn last_parse_events() -> (usize, usize) {
+    LAST_EVENTS.with(Cell::get)
+}
+
+fn parse_entry(
+    text: &str,
+    ctx: &DialectCtx,
+    mode: ParseMode,
+    limits: Limits,
+    run: impl FnOnce(&mut Parser<'_>),
+) -> Parse {
     let entry = stack_here();
     let too_large = u32::try_from(text.len()).map_or(true, |n| n > limits.max_bytes);
     if too_large {
@@ -881,7 +931,7 @@ pub fn parse_with(
         return crate::build::whole_text_error(text, Some(&input), LimitKind::TooManyTokens);
     }
     let mut p = Parser::new(&input, ctx, mode, limits, entry);
-    let run = catch_unwind(AssertUnwindSafe(|| p.statement_list(stmt)));
+    let run = catch_unwind(AssertUnwindSafe(|| run(&mut p)));
     if let Err(payload) = run
         && !payload.is::<HardStop>()
     {
@@ -889,6 +939,7 @@ pub fn parse_with(
     }
     let (out, events) = p.finish();
     record_last_parse(out.stack);
+    LAST_EVENTS.with(|c| c.set((events.len(), input.sig_len())));
     crate::build::build(&input, events, out)
 }
 

@@ -30,9 +30,15 @@ pub(crate) struct Probe {
 
 impl Probe {
     pub(crate) fn new(input: &Input<'_>, marker: TextSize) -> Probe {
-        let at = input
-            .sig
-            .partition_point(|&raw| input.raw_starts[raw as usize] < marker);
+        // ## m5-t04b (named exception): a marker past the end of the text is no position at
+        // all (the core grammar tests at EOF, which a marker at the very end does mean).
+        let at = if marker > input.len {
+            usize::MAX
+        } else {
+            input
+                .sig
+                .partition_point(|&raw| input.raw_starts[raw as usize] < marker)
+        };
         Probe {
             at,
             set: ExpectedSet::default(),

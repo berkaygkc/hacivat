@@ -19,12 +19,48 @@
 //! (fix round 2, M-d).
 
 use sql_dialect::DialectCtx;
-use sql_syntax::{NodeOrToken, StmtKind, SyntaxKind, SyntaxNode, meets_requirements};
+use sql_syntax::{
+    NodeOrToken, StmtKind, SyntaxKind, SyntaxNode, children_allowed_with, meets_requirements,
+};
 
 use crate::{Parse, ParseErrorCode, StrictParseError};
 
 pub(crate) fn validate(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictParseError> {
     let _ = ctx;
+    let root = checked_tree(p, None)?;
+    let mut statements = root.children();
+    let (Some(stmt), None) = (statements.next(), statements.next()) else {
+        return Err(StrictParseError::NotOneStatement);
+    };
+    // Every root child node is a statement (ERROR was rejected above), one kind per statement.
+    match p.stmt_kinds.as_slice() {
+        [kind] if kind.node_kind() == stmt.kind() && kind_from_tree(*kind, &stmt) == *kind => {
+            Ok(*kind)
+        }
+        _ => Err(StrictParseError::Unparsed {
+            range: stmt.text_range(),
+        }),
+    }
+}
+
+/// ## m5-t04b: Strict for a fragment parse (`parse_fragment`, P-2): the same two lines of
+/// defence over the fragment's node, whose kind must be `kind` (`EXPR_FRAGMENT`,
+/// `SORT_LIST_FRAGMENT`) and the root's only node; the root holds no token but trivia (no `;`).
+pub(crate) fn validate_fragment(p: &Parse, kind: SyntaxKind) -> Result<(), StrictParseError> {
+    let root = checked_tree(p, Some(kind))?;
+    let mut nodes = root.children();
+    match (nodes.next(), nodes.next()) {
+        (Some(n), None) if n.kind() == kind && p.stmt_kinds.is_empty() => Ok(()),
+        _ => Err(StrictParseError::Unparsed {
+            range: root.text_range(),
+        }),
+    }
+}
+
+/// The checks every Strict reading shares: the pre-checks, the first line over the whole tree,
+/// and the second line over every node. `fragment` is the fragment node's kind for a fragment
+/// parse (its root holds that node and trivia only), `None` for a statement parse.
+fn checked_tree(p: &Parse, fragment: Option<SyntaxKind>) -> Result<SyntaxNode, StrictParseError> {
     if p.errors
         .iter()
         .any(|e| e.code == ParseErrorCode::NotImplemented)
@@ -74,9 +110,11 @@ pub(crate) fn validate(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictPa
             NodeOrToken::Token(t) => {
                 let k = t.kind();
                 let at_root = t.parent().is_some_and(|p| p == root);
+                // A fragment's root holds no `;` (## m5-t04b): one fragment, never two.
+                let root_ok = k.is_trivia() || (k == SyntaxKind::SEMICOLON && fragment.is_none());
                 if !k.is_token()
                     || matches!(k, SyntaxKind::TOMBSTONE | SyntaxKind::EOF)
-                    || (at_root && !k.is_trivia() && k != SyntaxKind::SEMICOLON)
+                    || (at_root && !root_ok)
                 {
                     return Err(StrictParseError::Unparsed {
                         range: t.text_range(),
@@ -91,28 +129,46 @@ pub(crate) fn validate(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictPa
     if let Some(e) = p.errors.first() {
         return Err(StrictParseError::Unparsed { range: e.range });
     }
-    // The second line: every node meets its rule's requirements.
+    // The second line: every node meets its rule's requirements. A fragment's root is checked
+    // by its caller (it holds the fragment node, which no statement rule allows).
     for n in root.descendants() {
+        if n == root {
+            // The root's tokens were checked above (trivia, and `;` for statements). Its nodes
+            // are statements (or, for a fragment, checked by the caller).
+            if fragment.is_none()
+                && let Some(c) = root.children().find(|c| {
+                    !SyntaxKind::SOURCE_FILE
+                        .allowed_children()
+                        .is_some_and(|a| a.nodes.contains(&c.kind()))
+                })
+            {
+                return Err(StrictParseError::Unparsed {
+                    range: c.text_range(),
+                });
+            }
+            continue;
+        }
         if !meets_requirements(&n) {
             return Err(StrictParseError::MissingChild {
                 parent: n.kind(),
                 range: n.text_range(),
             });
         }
-    }
-    let mut statements = root.children();
-    let (Some(stmt), None) = (statements.next(), statements.next()) else {
-        return Err(StrictParseError::NotOneStatement);
-    };
-    // Every root child node is a statement (ERROR was rejected above), one kind per statement.
-    match p.stmt_kinds.as_slice() {
-        [kind] if kind.node_kind() == stmt.kind() && kind_from_tree(*kind, &stmt) == *kind => {
-            Ok(*kind)
+        // ## m5-t04b (carry M-c): and holds nothing its rule does not allow; a statement's own
+        // `;` is its last token.
+        let statement = n.parent().is_some_and(|p| p == root) && fragment.is_none();
+        let extra: &[SyntaxKind] = if statement {
+            &[SyntaxKind::SEMICOLON]
+        } else {
+            &[]
+        };
+        if !children_allowed_with(&n, extra) {
+            return Err(StrictParseError::Unparsed {
+                range: n.text_range(),
+            });
         }
-        _ => Err(StrictParseError::Unparsed {
-            range: stmt.text_range(),
-        }),
     }
+    Ok(root)
 }
 
 /// Whether `node` has a direct child token that is the word `kw` (ASCII case-insensitive).

@@ -13,22 +13,24 @@
 //! - [`split_check`]: the own Strict parser as the editor's boundary-refinement oracle
 //!   (Task 46).
 //!
-//! **Fail closed until Tasks 4b and 13-17 land (F31):** `parse_statement` runs the engine (Task
-//! 4a), but every row of the statement dispatch is still `grammar::unknown_stmt`, so each
+//! **Fail closed until Tasks 13-17 land (F31):** `parse_statement` runs the engine (Task 4a).
+//! The `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE` rows of every dialect run Task 4b's ANSI
+//! core grammar (`grammar::core`; whatever a dialect adds that the core does not read is an
+//! error, so Strict rejects it); every other row is still `grammar::unknown_stmt`, so its
 //! statement is an `UNKNOWN_STMT` (lossless) with `ParseErrorCode::NotImplemented` on its head,
-//! and `validate_strict` answers `Err(StrictParseError::NotImplemented)` for it;
-//! `parse_fragment` is one `ERROR` node with `NotImplemented`; `statement_head` is `None`.
+//! and `validate_strict` answers `Err(StrictParseError::NotImplemented)` for it.
+//! `parse_fragment` (Task 4b) reads one expression or one sort list, and [`validate_fragment`]
+//! is its Strict check; `statement_head` is `None`.
 //!
 //! Salsa-free, tokio-free, l10n-free (§5.1 rule 3). Every call that parses runs on a thread with
 //! [`pool::PARSER_STACK_BYTES`] (GC "Threading and stacks").
 
 use smallvec::SmallVec;
-use sql_dialect::{DialectCtx, KeywordId, lex_profile};
-use sql_lexer::{LexState, lex};
-use sql_syntax::{DiagArg, GreenNode, SqlLanguage, StmtKind, SyntaxKind};
+use sql_dialect::{DialectCtx, KeywordId};
+use sql_syntax::{DiagArg, GreenNode, StmtKind, SyntaxKind};
 use sql_text::{TextRange, TextSize};
 
-// The engine (Task 4a) and the expression parser (Task 4b; empty until then).
+// The engine (Task 4a) and the expression parser (Task 4b).
 mod build;
 mod event;
 mod expr;
@@ -39,7 +41,8 @@ pub mod parser;
 mod probe;
 mod strict;
 pub mod token_set;
-// The dispatch tables are read by Task 4a's `statement()`; until then only their tests do.
+// The dispatch tables (Task 4a) and the core grammar (Task 4b); some row fields and recovery
+// sets are read only by the dialect grammars of Tasks 13-17 and by tests.
 #[allow(dead_code)]
 mod grammar;
 pub mod head;
@@ -47,7 +50,9 @@ pub mod incremental;
 pub mod pool;
 pub mod split_check;
 
-pub use fragment::{Fragment, parse_fragment};
+pub use fragment::{Fragment, parse_fragment, validate_fragment};
+// ## m5-t04b: the recovery sets of the core grammar (alg/11 :128), for the dialect grammars.
+pub use grammar::core::recovery;
 pub use head::{HeadArg, ParamMode, StmtHead, statement_head};
 
 /// How a parse treats what it cannot read.
@@ -120,6 +125,8 @@ pub enum ParseErrorCode {
     TrailingComma,
     ReservedWordAsIdentifier,
     StringContinuationNeedsNewline,
+    /// ## m5-t04b: a second operator of a non-associative level (PostgreSQL `a < b < c`).
+    NonAssocChain,
     /// A lexer error token (its own code is the lexer's).
     LexError,
     /// A construct the dialect or server version does not have.
@@ -198,40 +205,4 @@ pub fn parse_statement(text: &str, ctx: &DialectCtx, mode: ParseMode, limits: Li
 /// written yet answers `Err(NotImplemented)`, so every caller that needs Strict denies (F31).
 pub fn validate_strict(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictParseError> {
     strict::validate(p, ctx)
-}
-
-/// A lossless tree of one `root` node over every lexer token of `text`, with one
-/// `NotImplemented` error over the whole text (the stubs' answer).
-pub(crate) fn unparsed(text: &str, ctx: &DialectCtx, root: SyntaxKind) -> Parse {
-    use rowan::Language;
-    let raw = SqlLanguage::kind_to_raw;
-    let mut b = rowan::GreenNodeBuilder::new();
-    b.start_node(raw(root));
-    match lex_profile(ctx) {
-        Ok(profile) => {
-            let l = lex(text, profile, ctx.modes, &LexState::Initial);
-            for i in 0..l.len() {
-                let r = l.range(i);
-                let kind = SyntaxKind::from_token(l.kind(i)).unwrap_or(SyntaxKind::UNKNOWN);
-                b.token(raw(kind), &text[r]);
-            }
-        }
-        // No lexer for the dialect: the whole text is one unknown token (still lossless).
-        Err(_) if !text.is_empty() => b.token(raw(SyntaxKind::UNKNOWN), text),
-        Err(_) => {}
-    }
-    b.finish_node();
-    let len = TextSize::try_from(text.len()).unwrap_or(TextSize::from(u32::MAX));
-    Parse {
-        green: b.finish(),
-        errors: vec![SyntaxError {
-            range: TextRange::up_to(len),
-            code: ParseErrorCode::NotImplemented,
-            args: SmallVec::new(),
-        }],
-        limits_hit: None,
-        expected_at_marker: None,
-        stmt_kinds: Vec::new(),
-        classifier_unsupported: Vec::new(),
-    }
 }

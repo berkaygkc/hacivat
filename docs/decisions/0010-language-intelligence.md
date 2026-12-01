@@ -1108,3 +1108,213 @@ tree).
   `no_pending_fmt_rows_at_the_gate` (`sql-fmt`) run in the full test set's
   `cargo test --release -p … -p sql-ide -p sql-lint -p sql-fmt -- --ignored` line (plan Global
   Constraints) and are listed for E3 and the formatter/lint exits.
+
+## m5-t04b — Pratt tables, the ANSI core grammar and the fragment entry
+
+(Task 4b: `sql-parser/src/{expr,fragment}.rs`, `src/grammar/core/{mod,atom,select,dml,recovery}.rs`,
+`sql-dialect/src/prec/{mod,pg,mysql,sqlite}.rs` and `data/prec/{pg,mysql,sqlite}.toml`; tests
+`sql-parser/tests/{recovery,expr_prec,core_grammar,fragment,stack_depth}.rs` and
+`tests/support/core.rs`. SQL-PARSE-02 core, SQL-PARSE-03, P-2.)
+
+### Precedence tables (SQL-PARSE-03)
+
+- One TOML file per table, read with `include_str!` into a `OnceLock`; a file that does not parse
+  or breaks a rule (unique ids, positive half-step levels in order, `<other>` alone in its row)
+  is `None`, and the parser then reads no operator (fail closed). Rows carry alg/11's level
+  (`level = 4.5` sits between two rows: MySQL's `PIPES_AS_CONCAT` `||` "between `^` and the
+  unary operators"), the spellings, a **form** (`binary`, `prefix`, `between`, `in`, `like`,
+  `is`, `postfix_null`, `collate`, `cast`, `subscript`, `at_time_zone`, `interval`, `escape`,
+  `field`), the associativity and optional `when`/`unless` session modes (`PIPES_AS_CONCAT`,
+  `HIGH_NOT_PRECEDENCE`). `[[set_op]]` rows rank `UNION`/`INTERSECT`/`EXCEPT` (PG and
+  MySQL/MariaDB: `INTERSECT` tighter; SQLite: one level). MariaDB reads MySQL's table, the
+  PG-wire servers PostgreSQL's.
+- PostgreSQL's "any other operator" is the `<other>` row (infix and prefix, level 10); it never
+  takes a spelling another row names (`=`, `<`, `*`, `::` keep their rows, as gram.y's token
+  classes do). SQLite's `ISNULL`/`NOTNULL` row (`sq-09n`) is an addition to alg/11's table,
+  from the same SQLite page.
+- **One test per row:** `expr_prec.rs` `every_precedence_row_has_a_test` holds one case per row
+  id (66 rows over three tables: 61 operator rows, 5 set-operation rows) and fails both ways (a
+  row without a case, a case without a row); `every_row_spelling_parses_in_its_position` reads
+  every binary spelling.
+
+### The Pratt parser and flat chains (R-M5-53)
+
+- `expr_bp(min_bp)`: a prefix row or a primary, then a loop over the table's infix and postfix
+  rows. **A run of one level's left-associative binary operators is one flat `BIN_EXPR`** (the
+  right operand is read at `bp + 1`, so the recursion goes only into tighter levels: at most one
+  frame per level, never one per operator). Set-operation runs are one flat `SET_OPERATION`,
+  names one flat `QUALIFIED_NAME`, and the postfix runs (`x::t::u`, `x COLLATE c COLLATE d`,
+  `x ISNULL ISNULL`, `a[1][2]`, `(x).a.b`) one node each.
+- **Non-associative levels** (PG comparisons, `BETWEEN`/`IN`/`LIKE`, `IS`): a second operator of
+  the level after one whose last part is an expression is `NonAssocChain` (new
+  `ParseErrorCode`, named exception in `lib.rs`); `a IN (1) IN (2)` and `a IS NULL IS NULL` are
+  not (the rule ends with a closed part, as in gram.y). MySQL and SQLite levels associate.
+- **Depth:** a prefix operand, a right-associative operand (MySQL `:=`) and every primary that
+  holds an expression go through `Parser::nest`: parentheses, row lists and subqueries, calls'
+  arguments, `CASE`, `CAST`, `EXISTS`, `IN` lists, quantified operands, type modifiers,
+  subscripts, `VALUES` rows, derived tables and parenthesised from-items and queries.
+  `stack_depth.rs` `nested_shapes_count_depth` runs 24 shapes 10,000 levels deep: each is
+  `TooDeep` from the depth guard with under half the stack guard's budget used, lossless, and
+  Strict rejects it.
+- **Lookahead** is bounded by constants and never backtracks (carry M6 of `m5-t04a-fr1`): a call
+  is told from a column over at most 32 name parts, a `t.*` star over 8, a derived table from a
+  parenthesised from-item over a run of 32 `(`; each scan covers tokens the construct then
+  consumes, so the work stays linear and no total step budget is needed. alg/11's "at most four
+  tokens" is exceeded only by these constant windows (deviation).
+
+### `core.ungram`: the controller-authorised shared-rule change (R-M5-53)
+
+Regenerated with `cargo xtask gen-syntax` (never hand-edited):
+- `QualifiedName = NameRef ('.' NameRef)*` (was left-recursive);
+- `SetOperation = QueryBody op quantifier? QueryBody (op quantifier? QueryBody)*` (labels
+  `lhs`/`op`/`quantifier`/`rhs` gone);
+- `BinExpr = Expr BinOp Expr (BinOp Expr)*` (labels gone);
+- `PostfixExpr`, `CastExpr`'s `::` form, `IndexExpr`, `FieldExpr`, `CollateExpr`: their postfix
+  part repeats.
+
+Readers (named exception, `sql-syntax/src/ast.rs` block `## m5-t04b-chains`):
+`BinExpr::{operands, operators}`, `SetOperation::{operands, operators}` (each operator with its
+quantifier, `ast::SetOperator`), `QualifiedName::parts`; the generated accessors are `exprs()`,
+`bin_ops()`, `query_bodies()`, `name_refs()`. A chain is left-associative: operator i joins the
+first i + 1 operands and operand i + 1. `sql-syntax/tests/ast.rs`'s BinExpr and SetOperation
+cases are rewritten for the flat shapes (named exception).
+
+**Still nested (fail closed past the tree cap):** only the shapes R-M5-53 names are flat. A
+long alternation of different postfix forms (`x::t COLLATE c::t COLLATE c…`), `IS`/`IN`/`LIKE`
+chains of one level, JOIN chains (left-deep `JOIN_EXPR`, one level a join), right-associative
+runs and every genuinely nested shape count toward `MAX_TREE_DEPTH` (1,024) and end in
+`TooDeep` past it; Strict then rejects.
+
+### The core grammar and the dispatch rows (named exception)
+
+- The `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE` rows of the PG, MySQL/MariaDB and SQLite
+  tables (SQLite has no `(` row) now run the core rules (`grammar::core::{select,insert,update,
+  delete}_statement`) until Tasks 13, 14a, 15 and 17 replace them (each row is marked
+  `## m5-t04b: the core grammar until T…`). Every other row is still the fail-closed stub.
+  Task 4a's `every_row_points_at_unknown_stmt_until_its_grammar_lands` checks the five core
+  rows answer their kind with no `NotImplemented` (named exception).
+- Scope: SELECT core (`ALL`/`DISTINCT`, targets with `AS`/bare aliases and `t.*`, `FROM` with
+  joins (`NATURAL`, `INNER`, `CROSS`, outer, MySQL `STRAIGHT_JOIN`; `ON`/`USING`; PG needs a
+  condition on every join but `CROSS`/`NATURAL`, MySQL on outer joins), derived tables with
+  column aliases, parenthesised from-items, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` with
+  `ASC`/`DESC` and `NULLS` (PG, SQLite), `LIMIT` (`ALL` on PG, `m, n` and `OFFSET` on
+  MySQL/SQLite), PG's `OFFSET` clause in either order, set operations); expressions (literals,
+  `$n`/`?`/`:name` parameters, MySQL variables, names and calls with `DISTINCT`/`ALL`/`*`,
+  `CASE`, `CAST`, `EXISTS`, subqueries, row lists, `IN`/`BETWEEN`/`LIKE` and kin/`IS`, quantified
+  comparisons on PG and MySQL, every operator of the three tables); `INSERT INTO t [(cols)]
+  VALUES|SELECT|DEFAULT VALUES` (no `DEFAULT VALUES` on MySQL), `UPDATE t [alias] SET … [WHERE]`
+  (`DEFAULT` allowed), `DELETE FROM t [alias] [WHERE]`.
+- **Not read by the core (left over, an error, Strict rejects):** `WITH`, `RETURNING`,
+  `ON CONFLICT`, `ON DUPLICATE KEY UPDATE`, `UPDATE … FROM`, `DELETE … USING`, multi-table DML,
+  `ORDER BY … LIMIT` in DML, `INTO` (PG `SELECT INTO` creates a table), locking clauses,
+  `FETCH`, `WINDOW`/`OVER`/`FILTER`, `DISTINCT ON`, `LATERAL`, typed literals, PG string
+  continuation, `ARRAY`/`ROW(`, special forms, multi-word type names. `core_grammar.rs`
+  `strict_rejects_what_the_core_does_not_read` pins the list, a second statement
+  (`NotOneStatement`, or the stub's `NotImplemented`) and MySQL executable comments (`/*! … */`
+  is a token the grammar never reads).
+- Recovery: a missing expression is a `MISSING_EXPR` slot with `ExpectedExpression` at the next
+  token (positional labels never shift, T3 carry); a missing `)` is `MissingRParen`, and unless
+  the parser stands on a clause end the tokens up to the matching `)` (never past `;`) are one
+  `ERROR`; a statement never ends early: leftovers up to `;` are one `ERROR` with
+  `UnexpectedToken`. **Deviation:** `SELECT a, FROM t` reports `TrailingComma` at the comma
+  *and* `ExpectedExpression` at `FROM` (the plan names both: `missing_expression_keeps_the_tree`
+  and `trailing_comma_before_from_is_trailing_comma`).
+- **Reserved words** (`ReservedWordAsIdentifier`, Tolerant remaps to `IDENT`): PostgreSQL's and
+  MySQL's keyword categories. MariaDB's and SQLite's keyword tables mark every keyword reserved
+  (their sources carry no flag; `sql-ident` quotes them all for the same reason), which would
+  make `id` or `key` errors, so MariaDB reads MySQL's categories and SQLite a list of the
+  keywords parse.y gives no identifier fallback (`grammar::core::SQLITE_RESERVED`, Inferred).
+  After `AS` any word is a label (PG `ColLabel`) except a clause keyword. Words in
+  `recovery::ALIAS_STOP` (join, clause and operator words) are never bare aliases.
+- Structural words are matched by spelling (`CAST`, `CASE`, `EXISTS`, `NULL`, `TRUE`, …):
+  MySQL's keyword table has no `CAST`, SQLite's no `TRUE`.
+- Recovery sets (alg/11 :128) are `sql_parser::recovery::{STATEMENT_*, CLAUSE_*, EXPR_*,
+  LIST_TOKENS, COLUMN_DEF_*, ALIAS_STOP}` (re-exported from `grammar::core::recovery`, named
+  line in `lib.rs`).
+
+### The fragment entry (P-2)
+
+- `parse_fragment` builds `SOURCE_FILE { EXPR_FRAGMENT { Expr } }` or `SOURCE_FILE {
+  SORT_LIST_FRAGMENT { SORT_ITEM (',' SORT_ITEM)* } }`. The two nodes are a new grammar file,
+  `grammar/fragment.ungram` (named exception: Task 1a's frozen core kind list admits new kinds
+  only from a fragment file; `sql-syntax/tests/seams.rs`'s
+  `node_kinds_equal_the_core_ungram_rules_plus_the_declared_ahead_statements` now reads every
+  `*.ungram`, named exception). The engine got a fragment entry
+  (`parser::parse_fragment_with`, named exception in `parser.rs`): no statement list and no `;`
+  handling; whatever the rule leaves, a `;` included, is one `ERROR` with `UnexpectedToken`.
+- **Deviation: `validate_fragment(&Parse, Fragment, &DialectCtx) -> Result<(), StrictParseError>`**
+  (new, `fragment.rs`) is the fragment's Strict check; `validate_strict` rejects a fragment
+  parse (it is not a statement; its `StmtKind` answer has no fragment value). It shares Strict's
+  two lines (`strict::checked_tree`, the refactored body of `validate`), requires the root's one
+  node to be the fragment's kind and the root to hold no `;`, and **rejects a line comment that
+  ends the text, or a block comment left open at its end** (SQLite's lexer accepts one): M6
+  splices the fragment into a statement (`WHERE <fragment> LIMIT 100`), and such a comment
+  would hide what follows. It checks syntax only: subqueries and calls are allowed, and the
+  caller classifies them. P-2's row in the plan says "+ `validate_strict`"; M6 calls
+  `validate_fragment` instead.
+
+### Carries closed
+
+- **M-c (closed set):** `gen-syntax` emits `SyntaxKind::allowed_children() ->
+  Option<AllowedChildren>` (every node kind a rule names, typed enums flattened, and one token
+  set over its token literals; `sql-syntax/src/required.rs` block `## m5-t04b`, named
+  exception: `AllowedChildren`, `children_allowed`, `children_allowed_with`). Strict's second
+  line now also requires every non-trivia child of every node to be allowed (a statement's own
+  `;` excepted; the root's nodes must be statements). Tests: xtask
+  `allowed_children_are_the_rules_closed_set`, `core_grammar.rs`
+  `strict_rejects_a_child_its_rule_does_not_allow` (a `WORD DROP`, a `DELETE_STMT`, a `;` and an
+  `IDENT` forged into a `SELECT_CORE` that meets its requirements).
+- **M-e (events per token):** `core_grammar.rs` `events_per_token_stay_at_most_eight` parses the
+  whole read corpus (`sql-testkit/corpus/read/*.sql`, 1,274 statements in their dialects):
+  the worst is **5.50 events a significant token** (`HV-FACT m5-t04b
+  worst_events_per_token=5.50`); 1,021 of them parse clean with the core alone. The count comes
+  from a hidden test hook, `parser::last_parse_events()` (named exception in `parser.rs`).
+- **Positional labels (T3 carry):** the core keeps a `MISSING_EXPR` wherever an operand is
+  missing (`missing_operands_keep_their_slots`); the core builds no `CreateTriggerStmt` (Task
+  14b/16/17 keep the carry).
+- **Probe (named exception, `probe.rs`):** a marker past the end of the text records nothing
+  (the core grammar tests at EOF, which a marker at the very end does mean); Task 4a's probe
+  test now uses a stub head (`VALUES`) for "a marker inside a token".
+
+### The measurement behind `max_depth` (R-M5-25, T1a carry N1)
+
+`stack_depth.rs` `max_depth_fits_half_the_parser_stack` parses each shape at exactly
+`Limits::EDITOR.max_depth` (1,000) nesting levels on a pool job, checks the stack guard never
+fired (no root-level `ERROR`), and measures by addresses from the job's entry (`HV-FACT
+m5-t04b` lines, macOS arm64):
+
+| shape | debug bytes/level | debug from job | release bytes/level | release from job |
+|---|---|---|---|---|
+| parentheses | 768 | 772,224 | 448 | 450,361 |
+| `CASE` in call arguments in subqueries (3 nests a unit) | 1,136 | 1,139,856 | 597 | 599,545 |
+| operator ladder (every precedence level between two parens) | 2,787 | 3,140,528 | 1,130 | 1,274,537 |
+
+All under `PARSER_STACK_BYTES / 2` (8 MiB) in debug and release: **`Limits::EDITOR.max_depth`
+stays 1,000.** The composite shapes reach the tree cap (`MAX_TREE_DEPTH` 1,024; about ten nodes
+a `CASE`-in-call-in-subquery unit) well before 1,000 nesting levels, so for them the cap, not
+`max_depth`, reports `TooDeep`; the stack measurement covers the parse phase all the way to
+`max_depth` either way.
+
+### Named exceptions (files outside Task 4b's list)
+
+`core.ungram` (R-M5-53) and the regenerated `sql-syntax/src/generated/**`; new
+`grammar/fragment.ungram`; `xtask/src/gen_syntax.rs` (M-c emission and its test);
+`sql-syntax/src/{ast.rs,required.rs,lib.rs}` (blocks marked `## m5-t04b`);
+`sql-syntax/tests/{ast.rs,seams.rs}`; `sql-parser/src/{lib.rs,parser.rs,strict.rs,probe.rs}`
+(marked lines; `lib.rs`'s dead `unparsed` stub helper removed with the fragment stub);
+`sql-parser/src/grammar/{mod.rs,pg/mod.rs,mysql/mod.rs,sqlite/mod.rs}` (the five core rows and
+the T4a row test); `sql-parser/tests/{engine,probe,seams,strict}.rs` (the stub cases moved to a
+head still on the stub: `VALUES` on PostgreSQL).
+
+### Carries for later tasks
+
+- **Tasks 13/15/17** replace the core rows with their dialect rules (keep the core's shapes and
+  its `MISSING_EXPR` slots). PG: `ColName`/`TypeFuncName` keyword positions (the core errors
+  only on `Reserved`), `((SELECT 1) UNION (SELECT 2))` as an expression (the core reads a
+  parenthesised subquery operand only), `LIKE ANY`, `:` in subscripts. MySQL/MariaDB (T15):
+  `FROM DUAL` (`DUAL` is reserved, so the core errors), `INSERT t VALUES` without `INTO`,
+  `->`/`->>`, MariaDB's own reserved words (the core reads MySQL's categories). SQLite (T17):
+  check `SQLITE_RESERVED` against the server (Task 20), `x NOT NULL` postfix, `IN ()`.
+- **Task 26:** Strict accepts a core `SELECT` with any function call (`pg_sleep`, `nextval`,
+  `set_config`, `lo_unlink`, …) as `Select`: the classifier's own walk decides its effects.
+- **M6:** use `validate_fragment`, not `validate_strict`, for `parse_fragment`'s result.

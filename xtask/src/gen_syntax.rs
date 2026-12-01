@@ -554,6 +554,10 @@ struct NodeModel {
     required: Vec<String>,
     /// Every reading of the rule as an ordered list of required elements (`None`: no rule).
     alternatives: Option<Vec<Vec<ReqG>>>,
+    /// ## m5-t04b (carry M-c): the closed set of direct children the rule allows (concrete
+    /// node kinds, typed enums flattened, and every token literal of the rule); `None`: no
+    /// rule.
+    allowed: Option<(BTreeSet<String>, Matcher)>,
 }
 
 /// One required element of an alternative: a node kind or category, or a token set.
@@ -841,6 +845,24 @@ impl Lowering<'_> {
             "{node}: more than {MAX_ALTERNATIVES} required-child alternatives"
         );
         Ok(dedup)
+    }
+
+    /// ## m5-t04b (carry M-c): every direct child a rule allows, wherever it appears in the
+    /// rule (under `?`, `*`, `|` or a label): the concrete node kinds of every node reference
+    /// (a typed enum's members, flattened) and one matcher over every token literal.
+    fn allowed(&self, r: &Rule, nodes: &mut BTreeSet<String>, tokens: &mut Matcher) -> Result<()> {
+        match r {
+            Rule::Labeled { rule, .. } => self.allowed(rule, nodes, tokens)?,
+            Rule::Node(n) => nodes.extend(self.kinds_of(&self.g[*n].name).iter().cloned()),
+            Rule::Token(t) => tokens.add(token_literal(&self.g[*t].name)?.0),
+            Rule::Seq(rs) | Rule::Alt(rs) => {
+                for r in rs {
+                    self.allowed(r, nodes, tokens)?;
+                }
+            }
+            Rule::Opt(r) | Rule::Rep(r) => self.allowed(r, nodes, tokens)?,
+        }
+        Ok(())
     }
 
     /// Refuses a label under `*`, a label used twice in one rule, and a label that is not a
@@ -1205,7 +1227,11 @@ fn model(files: &[GrammarFile]) -> Result<Model> {
         }
         lw.check_labels(&d.name, &g[n].rule)?;
         let (fields, ambiguous) = lw.fields(&d.name, &g[n].rule)?;
+        let mut allowed_nodes = BTreeSet::new();
+        let mut allowed_tokens = Matcher::default();
+        lw.allowed(&g[n].rule, &mut allowed_nodes, &mut allowed_tokens)?;
         let m = NodeModel {
+            allowed: Some((allowed_nodes, allowed_tokens)),
             name: d.name.clone(),
             kind: kind_name[&d.name].clone(),
             file: Some(files[d.file].name.clone()),
@@ -1235,6 +1261,7 @@ fn model(files: &[GrammarFile]) -> Result<Model> {
             ambiguous: Vec::new(),
             required: Vec::new(),
             alternatives: None,
+            allowed: None,
         }));
     }
     nodes.extend(fragment_nodes);
@@ -1355,7 +1382,7 @@ fn gen_kinds(m: &Model, digest: &str) -> String {
         let _ = writeln!(o, "    {},", e.category);
     }
     o.push_str(
-        "}\n\nuse crate::required::{Req, TokenReq};\nuse SyntaxKind::*;\n\nimpl SyntaxKind {\n",
+        "}\n\nuse crate::required::{AllowedChildren, Req, TokenReq};\nuse SyntaxKind::*;\n\nimpl SyntaxKind {\n",
     );
     o.push_str(
         "    /// The last token kind; every kind after it is a node kind or a category.\n    \
@@ -1477,6 +1504,29 @@ fn gen_kinds(m: &Model, digest: &str) -> String {
         }
     }
     o.push_str("            _ => &[],\n        }\n    }\n\n");
+    // ## m5-t04b (carry M-c): the closed sets.
+    o.push_str(
+        "    /// The closed set of direct children this node kind's rule allows (node kinds, \
+         typed\n    /// enums flattened, and one token set over every token literal of the \
+         rule): a node with\n    /// any other non-trivia child is not its rule's \
+         (`crate::children_allowed`). `None` for\n    /// tokens, `ERROR`, the categories and \
+         the statements declared ahead without a rule.\n    \
+         pub fn allowed_children(self) -> Option<AllowedChildren> {\n        \
+         match self {\n",
+    );
+    for n in &m.nodes {
+        if let Some((nodes, tokens)) = &n.allowed {
+            let nodes: Vec<&str> = nodes.iter().map(String::as_str).collect();
+            let _ = writeln!(
+                o,
+                "            {} => Some(AllowedChildren {{ nodes: &[{}], tokens: {} }}),",
+                n.kind,
+                nodes.join(", "),
+                tokens.literal()
+            );
+        }
+    }
+    o.push_str("            _ => None,\n        }\n    }\n\n");
     o.push_str(
         "    /// The node kinds a category covers (its typed enum's members, nested enums \
          flattened);\n    /// empty for any other kind.\n    \
@@ -2045,6 +2095,37 @@ mod tests {
                         Literal = 'number' | 'NULL'\n\
                         ParenExpr = '(' Expr ')'\n\
                         BinExpr = lhs:Expr op:('op' | 'AND') rhs:Expr\n";
+
+    /// ## m5-t04b (carry M-c): a rule's allowed children are every node kind it names (typed
+    /// enums flattened, wherever they appear) and every token literal; a kind without a rule
+    /// allows nothing.
+    #[test]
+    fn allowed_children_are_the_rules_closed_set() {
+        let m = model(&grammar(MINI, &[])).unwrap();
+        let node = |k: &str| m.nodes.iter().find(|n| n.kind == k).unwrap();
+        let (nodes, tokens) = node("SELECT_STMT").allowed.clone().unwrap();
+        assert_eq!(
+            nodes.into_iter().collect::<Vec<_>>(),
+            ["BIN_EXPR", "LITERAL", "PAREN_EXPR", "WHERE_CLAUSE"]
+        );
+        assert_eq!(tokens.kinds, ["COMMA"]);
+        assert_eq!(tokens.keywords, ["SELECT"]);
+        let (nodes, tokens) = node("BIN_EXPR").allowed.clone().unwrap();
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(
+            (tokens.kinds, tokens.keywords),
+            (vec!["OP"], vec!["AND".to_string()])
+        );
+        let (nodes, tokens) = node("SOURCE_FILE").allowed.clone().unwrap();
+        assert!(nodes.contains("SELECT_STMT") && nodes.contains("UNKNOWN_STMT"));
+        assert_eq!(tokens, Matcher::default());
+        assert!(node("COPY_STMT").allowed.is_none());
+        // The generated table says the same.
+        let out = generate(&grammar(MINI, &[])).unwrap();
+        let kinds = &out.iter().find(|(f, _)| *f == "kinds.rs").unwrap().1;
+        assert!(kinds.contains("pub fn allowed_children(self) -> Option<AllowedChildren>"));
+        assert!(kinds.contains("WHERE_CLAUSE => Some(AllowedChildren {"));
+    }
 
     /// The complete core grammar is valid ungrammar, and every rule it names is defined in it
     /// (the dialect fragments add new nodes only).

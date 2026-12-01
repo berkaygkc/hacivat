@@ -119,7 +119,8 @@ fn select_accessors_tolerate_missing_clauses() {
 
 #[test]
 fn labelled_children_are_read_by_position() {
-    // `a + 1`: BinExpr = lhs:Expr op:BinOp rhs:Expr.
+    // ## m5-t04b (named exception, R-M5-53): `a + 1 - b`: BinExpr = Expr BinOp Expr (BinOp
+    // Expr)*, a flat left-associative chain read with `operands()`/`operators()`.
     let bin = BinExpr::cast(build(&n(
         K::BIN_EXPR,
         vec![
@@ -128,12 +129,23 @@ fn labelled_children_are_read_by_position() {
             n(K::BIN_OP, vec![k(K::OP, "+")]),
             ws(),
             n(K::LITERAL, vec![k(K::NUMBER, "1")]),
+            ws(),
+            n(K::BIN_OP, vec![k(K::OP, "-")]),
+            ws(),
+            column("b"),
         ],
     )))
     .unwrap();
-    assert!(matches!(bin.lhs(), Some(Expr::ColumnRef(_))));
-    assert!(matches!(bin.rhs(), Some(Expr::Literal(_))));
-    assert_eq!(bin.op().unwrap().op_token().unwrap().text(), "+");
+    let operands: Vec<Expr> = bin.operands().collect();
+    assert_eq!(operands.len(), 3);
+    assert!(matches!(operands[0], Expr::ColumnRef(_)));
+    assert!(matches!(operands[1], Expr::Literal(_)));
+    assert!(matches!(operands[2], Expr::ColumnRef(_)));
+    let ops: Vec<String> = bin
+        .operators()
+        .map(|o| o.op_token().unwrap().text().to_string())
+        .collect();
+    assert_eq!(ops, ["+", "-"]);
 
     // `t JOIN u`: JoinExpr = lhs:FromItem JoinType rhs:FromItem JoinConstraint?.
     let join = JoinExpr::cast(build(&n(
@@ -175,10 +187,14 @@ fn labelled_children_are_read_by_position() {
         ],
     )))
     .unwrap();
-    assert_eq!(set.op().unwrap().text(), "UNION");
-    assert_eq!(set.quantifier().unwrap().text(), "all");
-    assert!(matches!(set.lhs(), Some(QueryBody::SelectCore(c)) if c.syntax().text() == "SELECT 1"));
-    assert!(matches!(set.rhs(), Some(QueryBody::SelectCore(c)) if c.syntax().text() == "SELECT 2"));
+    // ## m5-t04b (named exception, R-M5-53): a flat chain of operands and operators.
+    let ops = set.operators();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].op.text(), "UNION");
+    assert_eq!(ops[0].quantifier.as_ref().unwrap().text(), "all");
+    let bodies: Vec<QueryBody> = set.operands().collect();
+    assert!(matches!(&bodies[0], QueryBody::SelectCore(c) if c.syntax().text() == "SELECT 1"));
+    assert!(matches!(&bodies[1], QueryBody::SelectCore(c) if c.syntax().text() == "SELECT 2"));
 
     // `CREATE TRIGGER trg BEFORE INSERT ON t …`: `table:` is the second QualifiedName.
     let trg = CreateTriggerStmt::cast(build(&n(

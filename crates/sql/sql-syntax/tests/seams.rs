@@ -72,10 +72,23 @@ fn kinds_fit_the_token_set_width_and_round_trip() {
     assert!(!SyntaxKind::ERROR.is_token());
 }
 
-/// The node rules of `core.ungram`: every rule but those whose body is only an alternation of
-/// other rules (typed enums, no kind).
+/// The node rules of the grammar files (`core.ungram` and, ## m5-t04b named exception, every
+/// fragment `*.ungram` beside it, such as Task 4b's `fragment.ungram`): every rule but those
+/// whose body is only an alternation of other rules (typed enums, no kind).
 fn ungram_node_kinds() -> BTreeSet<String> {
-    let src = include_str!("../../sql-parser/grammar/core.ungram");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql-parser/grammar");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "ungram"))
+        .collect();
+    files.sort();
+    assert!(files.iter().any(|p| p.ends_with("core.ungram")));
+    let src: String = files
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
     let text: String = src
         .lines()
         .map(|l| l.split("//").next().unwrap_or(""))
