@@ -10,7 +10,9 @@ pub mod actor;
 pub mod cancel;
 // ## m3a-t01b-seams: console cursors (Task 18).
 pub mod cursor;
+// ## m5-t47a-explain-envelope (named exception, controller ruling I-1)
 pub mod env;
+pub mod envelope;
 pub mod liveness;
 pub mod pool;
 pub mod readonly;
@@ -75,6 +77,8 @@ pub use tx::TxOwner;
 pub use schema::context_probe_sql;
 // ## m3b-t01c-core-seams
 pub use verdict::{RoCheck, SafetyDenial, SessionEffects, StatementClassifier, UnitVerdict};
+// ## m5-t47a-explain-envelope (named exception)
+pub use envelope::{EnvelopeAccess, EnvelopeLimits, EnvelopeShape, ExplainEnvelope};
 // ## m3b-t18-safe06
 pub use verdict::{ClassifierContext, RoAnswer};
 
@@ -201,6 +205,10 @@ pub enum Request {
     /// A metadata read (`crate::meta`), checked and run in one actor step when it is taken.
     /// Only `crate::meta` builds one ([`MetaRead`]'s fields are private).
     MetaRead(MetaRead),
+    // ## m5-t47a-explain-envelope (named exception, controller ruling I-1; ADR 0006 `m5-t47a`)
+    /// An `EXPLAIN` in Hacivat's rolled-back envelope (`envelope`): checked and run in one
+    /// actor step when it is taken, its statements back to back; never retried.
+    Explain(ExplainEnvelope),
 }
 
 // ## m4-t05-meta (named exception, ruling R-W1-9)

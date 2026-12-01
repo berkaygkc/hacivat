@@ -37,13 +37,9 @@ fn run(c: &ClassifyCtx, sql: &str, mode: ExplainMode) -> Result<ExplainCommand, 
     )
 }
 
-/// The command's steps as one line (what the executor sends, in order).
+/// The command as shown (fix round 2, I-1: its text is not readable back; its envelope is).
 fn shown(c: &ExplainCommand) -> String {
-    c.steps()
-        .iter()
-        .map(ExplainStep::text)
-        .collect::<Vec<_>>()
-        .join("; ")
+    format!("{c:?}")
 }
 
 /// Every one of these must be refused under ANALYZE (they write, lock, change the session,

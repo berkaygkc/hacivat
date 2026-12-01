@@ -1,6 +1,7 @@
-//! M5 Task 47a (HV-EXEC-13; R-M5-37; fix round 1: C1, R-M5-39): explain plans on real servers.
-//! On every server line of the active set a console sends the checked `EXPLAIN`'s steps in
-//! order, as the executor must (the rolled-back read-only envelope around the `EXPLAIN`):
+//! M5 Task 47a (HV-EXEC-13; R-M5-37; fix round 1: C1, R-M5-39; fix round 2: I-1, R-M5-39a):
+//! explain plans on real servers. On every server line of the active set a console sends the
+//! checked `EXPLAIN` through `ExplainCommand::send` (one atomic session request: the
+//! rolled-back envelope around the `EXPLAIN`):
 //!
 //! - the plan of a join normalizes into a tree that names both tables; where the dialect has
 //!   `ANALYZE` (PostgreSQL, MySQL 8.0.18+) the analysed plan carries actuals; after the steps
@@ -24,7 +25,7 @@ use common::matrix::{Console, Record, Side, admin, assert_every_line_ran, docker
 use common::matrix::{server_lines, unique};
 use hacivat_exec::explain::{
     Actor, ExplainCommand, ExplainMode, ExplainOptions, ExplainRefusal, OpenTx, Plan, PlanFormat,
-    PlanTree, StepRole, explain_command,
+    PlanTree, explain_command,
 };
 use hacivat_exec::{ClassifyCtx, Expect};
 use hacivat_proto::DbmsKind;
@@ -48,18 +49,12 @@ fn names(t: &PlanTree) -> Vec<String> {
         .collect()
 }
 
-/// Sends `cmd`'s steps in order on the console, each as a statement of its own; the plan is
-/// the `Explain` step's answer.
-async fn send(console: &Console, cmd: &ExplainCommand) -> Plan {
-    let mut answer = None;
-    for step in cmd.steps() {
-        let value = console.internal(step.text()).await;
-        if step.role() == StepRole::Explain {
-            answer = value;
-        }
-    }
-    let raw = answer.unwrap_or_else(|| panic!("{}: no plan output", console.line.id));
-    cmd.plan(&["QUERY PLAN".into()], &[vec![Some(raw)]])
+/// Sends `cmd` on the console's session: one atomic `Request::Explain` (fix round 2, I-1).
+async fn send(console: &Console, cmd: ExplainCommand) -> Plan {
+    let id = &console.line.id;
+    cmd.send(&console.s)
+        .await
+        .unwrap_or_else(|e| panic!("{id}: the envelope failed: {e:?}"))
 }
 
 /// The envelope is closed: the lock timeout is `lock` again (PostgreSQL's `SET LOCAL` ended
@@ -180,7 +175,7 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
         let plan_cmd = explain_command(&join, ExplainMode::Plan, &ctx, &opts)
             .unwrap_or_else(|e| panic!("{id}: the plan of a read is refused: {e:?}"));
         assert!(plan_cmd.enveloped(), "{id}");
-        let plan = send(&console, &plan_cmd).await;
+        let plan = send(&console, plan_cmd).await;
         assert_envelope_closed(&console, &lock).await;
         let Plan::Tree(tree) = &plan else {
             panic!("{id}: the plan is not normalized: {plan:?}");
@@ -196,7 +191,7 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
         let analyzed = match explain_command(&join, ExplainMode::Analyze, &ctx, &opts) {
             Ok(cmd) => {
                 assert!(cmd.enveloped(), "{id}");
-                let plan = send(&console, &cmd).await;
+                let plan = send(&console, cmd).await;
                 assert_envelope_closed(&console, &lock).await;
                 let tree = plan
                     .tree()
@@ -269,7 +264,7 @@ async fn explain_plans_normalize_in_their_envelope_and_analyze_of_a_write_is_nev
                         "{id}: `{dml}` built outside R-M5-39's versions"
                     );
                     assert!(cmd.enveloped(), "{id}");
-                    let plan = send(&console, &cmd).await;
+                    let plan = send(&console, cmd).await;
                     assert_envelope_closed(&console, &lock).await;
                     assert!(plan.tree().is_some(), "{id}: `{dml}`: {plan:?}");
                     dml_plans += 1;

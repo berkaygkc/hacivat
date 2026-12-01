@@ -8,11 +8,12 @@
 //! text, shown verbatim. Server output is untrusted: the readers never panic, and their size,
 //! depth, values, details and node count are bounded ([`MAX_PLAN_BYTES`], [`MAX_PLAN_NODES`]).
 //!
-//! **Safety.** This module sends nothing. A caller sends only an [`ExplainCommand`]'s steps,
-//! in order, as one unit, and only [`explain_command`] makes one, after the classifier and the
-//! `ReadOnlyPlusExplain` policy allow it; `EXPLAIN ANALYZE` of anything but a read is never
-//! built, and `ANALYZE` (like the plain `EXPLAIN` of a write) always comes inside a read-only
-//! transaction that is rolled back ([`command`] module docs). The views are Task 47b's.
+//! **Safety.** Only [`explain_command`] makes an [`ExplainCommand`], after the classifier and
+//! the `ReadOnlyPlusExplain` policy allow it, and only [`ExplainCommand::send`] sends it: one
+//! atomic session request that runs it in Hacivat's rolled-back envelope. `EXPLAIN ANALYZE` of
+//! anything but a read is never built, and `ANALYZE` (like the plain `EXPLAIN` of a write)
+//! always runs inside Hacivat's own transaction, rolled back ([`command`] module docs). The
+//! views are Task 47b's; they cap a fetched cell before reading it (the 47b carry).
 
 pub mod command;
 mod json;
@@ -22,9 +23,10 @@ pub mod pg;
 pub mod sqlite;
 
 pub use command::{
-    DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_STATEMENT_TIMEOUT_MS, ExplainCommand, ExplainMode,
-    ExplainOptions, ExplainRefusal, ExplainStep, OpenTx, StepRole, explain_command,
+    DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_STATEMENT_TIMEOUT_MS, ExplainCommand, ExplainError,
+    ExplainMode, ExplainOptions, ExplainRefusal, OpenTx, explain_command,
 };
+pub use hacivat_session::session::{EnvelopeAccess, EnvelopeShape};
 pub use model::{
     Actual, CombineKind, Cost, ESTIMATE_OFF_RATIO, Key, MAX_NODE_MS, MAX_PLAN_BYTES,
     MAX_PLAN_NODES, NodeId, NodeTiming, ObjectName, Plan, PlanError, PlanFormat, PlanNode,

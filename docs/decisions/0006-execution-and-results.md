@@ -1545,34 +1545,63 @@ Task 18 wires Task 12's runner to the app (HV-SCRIPT-12; `scripts::run_as_script
 - **`ScriptRunSummary::cancelled_in_flight`** is set when Stop reached a unit after it was sent (R-T18-2). The app then says "Stopped during statement N".
 
 
-## m5-t47a — explain plans: the envelope (C1) and the plain EXPLAIN of DML (R-M5-39)
+## m5-t47a — explain plans: the envelope (C1, I-1) and the plain EXPLAIN of DML (R-M5-39, R-M5-39a)
 
 `hacivat_exec::explain` (HV-EXEC-13 model; R-M5-37) builds the `EXPLAIN` the explain views send
-(`explain_command`) and reads its output into one plan tree. Recorded from the Task 47a
-security review (fix round 1); the plan names ADR 0010 for M5, which Task 1a has not created yet,
-so the execution decision is recorded here beside D-062.
+(`explain_command`), sends it (`ExplainCommand::send`) and reads its output into one plan tree.
+Recorded from the Task 47a security reviews (fix rounds 1 and 2). The plan names ADR 0010 for M5,
+which Task 1a has not created yet, so this execution decision sits here beside D-062.
 
-- **C1: a mandatory rolled-back, read-only envelope.** `EXPLAIN ANALYZE` runs the statement, and
-  even a read can run code Hacivat cannot see into (a user operator such as `+++`, a cast, a
-  view's function). So the command is not a text but an ordered, typed sequence of steps
-  (`ExplainCommand::steps`: `Save`, `Limit`, `Open`, `Explain`, `Close`, `Restore`) that the
-  executor sends in order, as one unit, each step a statement of its own; no API answers the
-  `EXPLAIN` alone. PostgreSQL: `BEGIN READ ONLY`, `SET LOCAL statement_timeout` (default 5 min),
-  `SET LOCAL lock_timeout` (default 5 s), the `EXPLAIN`, `ROLLBACK`. MySQL and MariaDB: the
-  session's `lock_wait_timeout` saved and lowered, `START TRANSACTION READ ONLY`, the `EXPLAIN`,
-  `ROLLBACK`, `lock_wait_timeout` restored. SQLite: `BEGIN`, `EXPLAIN QUERY PLAN`, `ROLLBACK`.
-  Server functions may still run; the read-only transaction refuses their writes and the
-  rollback undoes the rest (the D-062 rolled-back wrap, read-only). What still escapes a
-  rollback (a remote `dblink` write, `COPY … PROGRAM`, advisory locks, sequence advances) is
-  refused by the classifier before anything is built: `ANALYZE` stays reads-only by every field
-  of the report (`reads_only`). The `EXPLAIN` step ends with a newline, so a trailing line
-  comment never reaches the next step.
-- **Inside an open user transaction** `ANALYZE` and the plain `EXPLAIN` of a write are refused
-  (`ExplainRefusal::InOpenTransaction`: "finish or roll back your transaction first"); v1 has no
-  savepoint path. The caller passes the session's state (`OpenTx`, no default). The plain
-  `EXPLAIN` of a read there is the bare `EXPLAIN` in the user's transaction.
+- **C1: a mandatory rolled-back envelope.** `EXPLAIN ANALYZE` runs the statement, and even a
+  read can run code Hacivat cannot see into (a user operator such as `+++`, a cast, a view's
+  function). So it always runs inside Hacivat's own transaction, rolled back. Server functions
+  may still run; the read-only transaction refuses their writes and the rollback undoes the
+  rest (the D-062 rolled-back wrap). `ANALYZE` also stays reads-only by every field of the
+  classifier's report (`reads_only`).
+- **I-1: enforced in code, one session request (named exception into `hacivat-session`).**
+  `ExplainCommand` has no public text. `ExplainCommand::send(self, &SessionHandle)` submits one
+  `Request::Explain(ExplainEnvelope)`, which the actor runs in one step: atomic, nothing else
+  interleaved, never retried after a reconnect (`hacivat_session::session::envelope`). The
+  caller gives only the `EXPLAIN` text and the envelope's shape (`Bare`, `Transaction`,
+  `Savepoint`), access mode and limits; the session writes every other statement. The contract:
+  1. The text's first keyword must be `EXPLAIN` (else `ReadOnlyDenied(Input)`); on a read-only
+     session the injected classifier sees it as it sees a user statement (step 0b).
+  2. Before anything is sent, the transaction state is read from the protocol (PostgreSQL's
+     `ReadyForQuery`, MySQL's `SERVER_STATUS_IN_TRANS`, SQLite's autocommit flag) and must be
+     the caller's (`OpenTx`) and the session's; no open cursor; a `Transaction` envelope on
+     MySQL/MariaDB also needs `autocommit` on and no `LOCK TABLES`. Otherwise nothing is sent
+     (`TxError`; `ExplainError::Transaction`).
+  3. `Save` reads the session's limits; `Limit` takes the minimum of the session's and the
+     caller's (never raises one; PostgreSQL ms clamped to `i32::MAX`, MySQL `lock_wait_timeout`
+     to its range).
+  4. The `EXPLAIN` is sent only when every earlier step succeeded.
+  5. `Close` is sent only when `Open` succeeded and the status shows the transaction;
+     `Restore` only when `Save` succeeded, with the literal values read back (never a user
+     variable).
+  6. Afterwards the session is where it was (idle, or the user's transaction): a failed
+     `Close`, or any other state, breaks the session (closed and recovered by the actor).
+- **The envelopes.**
+  - PostgreSQL, Timescale, Yugabyte (PostgreSQL planners, M6): `BEGIN ISOLATION LEVEL
+    REPEATABLE READ READ ONLY NOT DEFERRABLE`, the settings read, `SET LOCAL statement_timeout`,
+    `SET LOCAL lock_timeout`, the `EXPLAIN`, `ROLLBACK`.
+  - MySQL, MariaDB: the session's `lock_wait_timeout` (and MySQL's `max_execution_time`) read,
+    lowered (`max_execution_time` under `ANALYZE` only), `SET TRANSACTION ISOLATION LEVEL
+    REPEATABLE READ`, `START TRANSACTION READ ONLY` (reads, `ANALYZE`), the `EXPLAIN`,
+    `ROLLBACK AND NO CHAIN NO RELEASE` (I-3: never chained, never releasing the connection,
+    whatever `completion_type` says), the read values restored.
+  - SQLite: `BEGIN`, `EXPLAIN QUERY PLAN`, `ROLLBACK` (a read-only SQLite connection: the
+    `EXPLAIN` alone; its engine is read-only).
+  - Other PostgreSQL-wire servers and ClickHouse: only the plain `EXPLAIN` of a read, bare.
+  - The `EXPLAIN` text ends with a newline, so a trailing line comment ends with it.
+- **Inside an open user transaction** (Q4). `ANALYZE` and the plain `EXPLAIN` of a write are
+  refused (`InOpenTransaction`: "finish or roll back your transaction first"). The plain
+  `EXPLAIN` of a read on PostgreSQL runs in `SAVEPOINT hv_explain`, `SET LOCAL
+  transaction_read_only = on`, the timeouts, the `EXPLAIN`, `ROLLBACK TO SAVEPOINT hv_explain`,
+  `RELEASE SAVEPOINT hv_explain` (the same atomic request); on other engines it is the bare
+  `EXPLAIN` in the user's transaction, and never for an AI agent.
 - **Fail closed:** MySQL `ANALYZE` needs a known version ≥ 8.0.18; an AI agent never gets
-  `ANALYZE` without `ExplainOptions::agent_may_analyze`.
+  `ANALYZE` without `ExplainOptions::agent_may_analyze`; a refusal names the reasons against
+  the statement and against the `EXPLAIN` together (M5).
 - **R-M5-39 (controller ruling, with the reviewer's guards).** The policy counts a plain
   `EXPLAIN`'s inner statement as its own effects, so the plan of a write is denied under
   `ReadOnlyPlusExplain`. For `INSERT`, `UPDATE`, `DELETE`, `MERGE` (MySQL `REPLACE`) only the
@@ -1581,12 +1610,33 @@ so the execution decision is recorded here beside D-062.
   (an unknown function, `EffectsUnknown`, dynamic SQL / `EXECUTE`, a sequence, an advisory lock,
   external I/O, a schema change, session state, `PRAGMA`, CTAS / `SELECT INTO`, an unbounded
   write) still denies. Only on PostgreSQL, MySQL ≥ 8.0, MariaDB ≥ 10.6 and SQLite, each with a
-  known version; never on PostgreSQL-wire servers, ClickHouse or other dialects. It is always
-  enveloped (above), with the lock timeouts, and refused inside an open user transaction. The
-  Docker leg (`docker_explain`, CI) checks rows, a sequence's `last_value` and a trigger log
-  unchanged, and the locks released.
+  known version; never on other PostgreSQL-wire servers, ClickHouse or other dialects. Always
+  enveloped, with the lock timeouts; refused inside an open user transaction.
+- **R-M5-39a (fix round 2, I-2).** On MySQL/MariaDB a read-only transaction refuses to plan DML
+  (1792), so the plain `EXPLAIN` of DML runs in a read-write `START TRANSACTION`, rolled back
+  (`ROLLBACK AND NO CHAIN NO RELEASE`), with the lock limits. A plain `EXPLAIN` executes no DML
+  and fires no trigger; the optimize-time function risk is gated already, as only `WriteData`
+  may be lifted (`FnUnknown` and the rest still deny). The Docker leg (`docker_explain`, CI)
+  checks rows, a sequence's `last_value` (PostgreSQL) and a trigger log unchanged, the locks
+  released, and that no 1792 comes back.
+- **Residual risk accepted (Q3).** What the envelope does not contain, and the classifier is
+  relied on to refuse (or the server's own checks to stop):
+  - PostgreSQL: `dblink_exec` and other remote writes (committed remotely), session-level
+    advisory locks, untrusted procedural languages and C functions, `lo_export` and server-side
+    file functions, backend and administration functions (`pg_terminate_backend`,
+    `pg_reload_conf`, …), replication slots, and `pg_sleep` (bounded by the envelope's
+    `statement_timeout`). A sequence does **not** escape here: a read-only transaction refuses
+    `nextval`/`setval` (and the classifier denies them before that).
+  - MySQL/MariaDB: DML on non-transactional (MyISAM) or temporary tables, user variables,
+    `GET_LOCK`, UDFs, `SET GLOBAL` from inside routines, `SLEEP` (bounded by
+    `max_execution_time` under `ANALYZE` on MySQL only).
 - **Readers (I1–I4).** The JSON reader is iterative (reading and dropping), bounded in depth
   (512), values (8 per plan node) and size (50 MiB), and borrows plain strings and numbers; the
   MySQL v1 walk is iterative over one bottom-up structural pass; details total at most twice the
   output's size (`PlanWarning::DetailsTruncated`); timings are finite and ≥ 0; a `PlanTree` is
   made only by the readers (private fields), so its ids are its own and it has no cycle.
+- **Carry for Task 47b (M8).** The session caps the `EXPLAIN`'s rows (`MAX_PLAN_NODES` + 1),
+  not a cell's size: the driver keeps whole cells, and the normalizers' 50 MiB limit applies
+  only after the fetch. 47b caps the fetched cell (or asks a driver-level cap) before `plan`,
+  and wires `ExplainCommand::send` (not a statement of its own) with the session's real
+  `OpenTx`.

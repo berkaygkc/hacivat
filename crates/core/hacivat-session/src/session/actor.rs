@@ -706,6 +706,14 @@ impl Core {
             }
             return self.meta_read(read).await;
         }
+        // ## m5-t47a-explain-envelope (named exception): the explain envelope, likewise in
+        // one step when it is taken.
+        if let Request::Explain(envelope) = &request {
+            if self.live.is_none() {
+                return Err(not_connected());
+            }
+            return self.explain_envelope(envelope).await;
+        }
         // Fix round 2: a run classified under a context generation that has moved since
         // (another console's request changed it in between) is refused, nothing sent.
         if crate::session::run_context::run_moved(&request, self.context_generation)
@@ -802,6 +810,8 @@ impl Core {
             Request::ReadContext => Err(ExecError::of(ExecErrorKind::Internal)),
             // ## m4-t05-meta (named exception): `handle` answers it first.
             Request::MetaRead(_) => Err(ExecError::of(ExecErrorKind::Internal)),
+            // ## m5-t47a-explain-envelope (named exception): `handle` answers it first.
+            Request::Explain(_) => Err(ExecError::of(ExecErrorKind::Internal)),
         }
     }
 
@@ -1496,6 +1506,8 @@ fn is_activity(request: &Request) -> bool {
         Request::ReadContext => false,
         // ## m4-t05-meta (named exception): Hacivat's own read.
         Request::MetaRead(_) => false,
+        // ## m5-t47a-explain-envelope (named exception): the user asked for the plan.
+        Request::Explain(_) => true,
     }
 }
 
@@ -1514,6 +1526,8 @@ fn is_retryable(request: &Request) -> bool {
         Request::ReadContext => false,
         // ## m4-t05-meta (named exception): never replayed; the caller sees the loss.
         Request::MetaRead(_) => false,
+        // ## m5-t47a-explain-envelope (named exception): never replayed (I-1).
+        Request::Explain(_) => false,
     }
 }
 

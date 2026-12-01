@@ -1,11 +1,13 @@
 //! The `EXPLAIN` command for a statement (`alg/20` HV-EXEC-13 step 1, the per-DBMS matrix), the
 //! checks it passes before anyone may send it, and the envelope it is sent in (Task 47a;
-//! R-M5-37; fix round 1: C1, R-M5-39).
+//! R-M5-37; fix round 1: C1, R-M5-39; fix round 2: I-1, R-M5-39a).
 //!
 //! An [`ExplainCommand`] is made only by [`explain_command`], so a command that exists has
-//! passed every check below. It is an ordered, typed sequence of [`ExplainStep`]s that the
-//! executor sends as one unit on one session ([`ExplainCommand::steps`]); no API answers the
-//! `EXPLAIN` text on its own.
+//! passed every check below. It is sent only by [`ExplainCommand::send`], as one atomic,
+//! non-retryable session request (`hacivat_session`'s `Request::Explain`, the envelope's
+//! contract in `hacivat_session::session::envelope`): the session runs the envelope's
+//! statements back to back, checks the transaction state from the protocol first, and writes
+//! every statement but the `EXPLAIN` itself. No API answers the `EXPLAIN` text.
 //!
 //! **The checks.**
 //! 1. The dialect has a form for the mode ([`ExplainRefusal::Unsupported`]); `ANALYZE` needs a
@@ -20,40 +22,49 @@
 //! 4. The composed `EXPLAIN` is classified again, as sent: exactly one statement, of kind
 //!    `Explain { analyze }` with `analyze` exactly the mode asked for (the statement's text
 //!    cannot turn a plan into an `ANALYZE` or add a statement), and for `ANALYZE` an inner
-//!    class of `Read` ([`crate::explain_analyze_inner`]).
+//!    class of `Read` ([`crate::explain_analyze_inner`]). It ends with a newline, so a trailing
+//!    line comment ends with it.
 //! 5. The policy decides it under [`Profile::ReadOnlyPlusExplain`] for the caller's actor;
-//!    anything but `Allow` is [`ExplainRefusal::Denied`], with one exception (R-M5-39): the
-//!    plain `EXPLAIN` of an `INSERT`, `UPDATE`, `DELETE`, `MERGE` (MySQL `REPLACE`) is built
-//!    when the **only** reason against it, for the statement alone and for the `EXPLAIN`, is
-//!    `WriteData`, on PostgreSQL, MySQL 8.0+, MariaDB 10.6+ or SQLite with a known version.
-//!    Every other reason (an unknown function, dynamic SQL, a sequence, a lock, files or the
-//!    network, a schema change, session state, an unbounded write) still refuses it.
+//!    anything but `Allow` is [`ExplainRefusal::Denied`] (the reasons of the statement and of
+//!    the `EXPLAIN`, together), with one exception (R-M5-39): the plain `EXPLAIN` of an
+//!    `INSERT`, `UPDATE`, `DELETE`, `MERGE` (MySQL `REPLACE`) is built when the **only** reason
+//!    against it, for the statement alone and for the `EXPLAIN`, is `WriteData`, on PostgreSQL,
+//!    MySQL 8.0+, MariaDB 10.6+ or SQLite with a known version. Every other reason (an unknown
+//!    function, dynamic SQL, a sequence, a lock, files or the network, a schema change, session
+//!    state, an unbounded write) still refuses it.
 //!
-//! **The envelope (C1; the D-062 rolled-back wrap, read-only).** Server functions may still run
-//! during an `EXPLAIN ANALYZE` of a read (an operator, a cast, a view's function Hacivat cannot
-//! see into) and while planning; the read-only transaction refuses their writes and the
-//! rollback undoes what it does not refuse:
+//! **The envelope** (C1; the D-062 rolled-back wrap; [`EnvelopeShape`]). Server functions may
+//! still run during an `EXPLAIN ANALYZE` of a read (an operator, a cast, a view's function
+//! Hacivat cannot see into) and while planning; the read-only transaction refuses their writes
+//! and the rollback undoes what it does not refuse (ADR 0006 `## m5-t47a` lists what escapes).
 //!
-//! - PostgreSQL: `BEGIN READ ONLY`, `SET LOCAL statement_timeout`, `SET LOCAL lock_timeout`,
-//!   the `EXPLAIN`, `ROLLBACK`.
-//! - MySQL, MariaDB: the session's `lock_wait_timeout` saved and lowered,
-//!   `START TRANSACTION READ ONLY`, the `EXPLAIN`, `ROLLBACK`, `lock_wait_timeout` restored.
-//! - SQLite: `BEGIN`, the `EXPLAIN QUERY PLAN`, `ROLLBACK`.
+//! - Outside a user transaction, on PostgreSQL (and its planners Timescale and Yugabyte), MySQL,
+//!   MariaDB and SQLite: Hacivat's own transaction, rolled back (`Transaction`): read-only,
+//!   except MySQL/MariaDB's plain `EXPLAIN` of DML (R-M5-39a: `START TRANSACTION`, read-write,
+//!   because a read-only transaction refuses to plan it; the plan executes nothing). The
+//!   session lowers its lock and statement timeouts for it (never raises them).
+//! - Inside a user transaction, `ANALYZE` and the plain `EXPLAIN` of a write are refused
+//!   ([`ExplainRefusal::InOpenTransaction`]). The plain `EXPLAIN` of a read runs in a read-only
+//!   savepoint rolled back to on PostgreSQL (`Savepoint`); elsewhere it is the bare `EXPLAIN`
+//!   in the user's transaction, and never for an AI agent.
+//! - PostgreSQL-wire servers other than Timescale and Yugabyte, and ClickHouse, get only the
+//!   plain `EXPLAIN` of a read, bare.
 //!
-//! `ANALYZE` and the plain `EXPLAIN` of a write are **always** enveloped, so they are refused
-//! inside an open user transaction ([`ExplainRefusal::InOpenTransaction`]: the envelope would
-//! end it, and v1 has no savepoint path). The plain `EXPLAIN` of a read inside an open user
-//! transaction is the bare `EXPLAIN` (it runs in the user's transaction, as the read itself
-//! would); PostgreSQL-wire servers and ClickHouse, which only ever get the plain `EXPLAIN` of a
-//! read, get it bare.
+//! The answer's rows are capped at [`MAX_PLAN_NODES`] + 1 by the session; a cell's size is
+//! not (the driver keeps whole cells), so the normalizers' byte limit applies after the fetch
+//! (a carry for Task 47b: cap the fetched cell before `plan`).
 
-use sql_dialect::{DialectId, ServerVersion};
+use hacivat_session::session::{
+    EnvelopeAccess, EnvelopeLimits, EnvelopeShape, ExecError, ExecErrorKind, ExplainEnvelope,
+    Request, SessionHandle, TxError,
+};
+use sql_dialect::{DialectId, PgWireFlavor, ServerVersion};
 use sql_safety::{
     Actor, ClassifyCtx, Expect, GateClass, Profile, Reason, ReasonCode, SafetyReport, StmtKind,
     Verdict, classify, decide, gate_class,
 };
 
-use super::model::{Plan, PlanFormat};
+use super::model::{MAX_PLAN_NODES, Plan, PlanFormat};
 use super::normalize_rows;
 use crate::explain_wrap::explain_analyze_inner;
 use crate::gate::reads_only;
@@ -68,7 +79,7 @@ pub enum ExplainMode {
 }
 
 /// Whether the session has a transaction open. The caller reads it from the session (there is
-/// no default: guessing "none" would let the envelope end the user's transaction).
+/// no default); the session checks it again from the protocol before it sends anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpenTx {
     None,
@@ -82,10 +93,11 @@ pub struct ExplainOptions {
     pub open_tx: OpenTx,
     /// Whether an AI agent may run `EXPLAIN ANALYZE` (an explicit permission; off by default).
     pub agent_may_analyze: bool,
-    /// PostgreSQL `statement_timeout` inside the envelope.
+    /// PostgreSQL `statement_timeout`, MySQL `max_execution_time` under `ANALYZE`; the session
+    /// keeps its own when that is lower.
     pub statement_timeout_ms: u32,
-    /// PostgreSQL `lock_timeout`, MySQL/MariaDB `lock_wait_timeout` (rounded up to seconds),
-    /// inside the envelope.
+    /// PostgreSQL `lock_timeout`, MySQL/MariaDB `lock_wait_timeout` (rounded up to seconds);
+    /// the session keeps its own when that is lower.
     pub lock_timeout_ms: u32,
 }
 
@@ -108,7 +120,7 @@ impl ExplainOptions {
     }
 }
 
-/// Why no `EXPLAIN` is sent.
+/// Why no `EXPLAIN` is built.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ExplainRefusal {
     /// The dialect has no `EXPLAIN` form for the mode (`ANALYZE` on SQLite, MariaDB, MySQL
@@ -126,73 +138,70 @@ pub enum ExplainRefusal {
     AnalyzeNotRead(GateClass),
     /// An AI agent asked for `ANALYZE` without the permission.
     AgentAnalyzeNotPermitted,
-    /// The command needs its envelope, and the session has a transaction open: the user
-    /// finishes or rolls back the transaction first.
+    /// The command cannot run inside the user's open transaction: the user finishes or rolls
+    /// back the transaction first.
     InOpenTransaction,
     /// The composed command is not the `EXPLAIN` that was built.
     NotTheExplainBuilt,
     /// The policy does not allow the command (`ReadOnlyPlusExplain`), or the classifier could
-    /// not analyse the text.
+    /// not analyse the text: the reasons against the statement and the `EXPLAIN`.
     Denied(Vec<Reason>),
 }
 
-/// What a step of the sequence does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StepRole {
-    /// Saves session state the envelope changes (MySQL `lock_wait_timeout`).
-    Save,
-    /// Sets the envelope's limits.
-    Limit,
-    /// Opens the envelope's transaction.
-    Open,
-    /// The `EXPLAIN`: its answer is the plan ([`ExplainCommand::plan`]).
-    Explain,
-    /// Rolls the envelope's transaction back.
-    Close,
-    /// Restores what [`StepRole::Save`] saved.
-    Restore,
-}
-
-/// One statement of the sequence.
+/// Why a sent command has no plan.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ExplainStep {
-    role: StepRole,
-    text: String,
-}
-
-impl ExplainStep {
-    pub fn role(&self) -> StepRole {
-        self.role
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
-    }
+pub enum ExplainError {
+    /// The session's transaction state is not the one the command was built for (or a cursor,
+    /// `LOCK TABLES`, MySQL `autocommit` off): nothing was sent. Build it again.
+    Transaction(TxError),
+    /// The session or the server refused or failed a step (the session's error; a failed
+    /// rollback broke the session).
+    Failed(Box<ExecError>),
 }
 
 /// An `EXPLAIN` that passed every check, in its envelope (the module docs). Only
-/// [`explain_command`] makes one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// [`explain_command`] makes one; only [`Self::send`] sends it. Its `Debug` leaves the text
+/// out.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExplainCommand {
-    steps: Vec<ExplainStep>,
+    pub(crate) explain: String,
+    shape: EnvelopeShape,
+    access: EnvelopeAccess,
+    open_tx: OpenTx,
+    limits: EnvelopeLimits,
     format: PlanFormat,
     mode: ExplainMode,
     dialect: DialectId,
 }
 
+impl std::fmt::Debug for ExplainCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExplainCommand")
+            .field("explain_len", &self.explain.len())
+            .field("shape", &self.shape)
+            .field("access", &self.access)
+            .field("open_tx", &self.open_tx)
+            .field("format", &self.format)
+            .field("mode", &self.mode)
+            .field("dialect", &self.dialect)
+            .finish()
+    }
+}
+
 impl ExplainCommand {
-    /// The statements to send, in order, as one unit on one session, each as a statement of
-    /// its own (never joined into one text); the plan is the answer to the
-    /// [`StepRole::Explain`] step. Once a `Save` or `Open` step was sent, the `Close` and
-    /// `Restore` steps are sent whatever happened in between (a failed `EXPLAIN`, a cancel),
-    /// and no other statement runs on the session before them.
-    pub fn steps(&self) -> &[ExplainStep] {
-        &self.steps
+    /// The envelope it is sent in.
+    pub fn shape(&self) -> EnvelopeShape {
+        self.shape
     }
 
-    /// Whether the `EXPLAIN` runs inside the rolled-back envelope.
+    /// The envelope transaction's access mode.
+    pub fn access(&self) -> EnvelopeAccess {
+        self.access
+    }
+
+    /// Whether the `EXPLAIN` runs inside a rolled-back envelope (a transaction or savepoint).
     pub fn enveloped(&self) -> bool {
-        self.steps.iter().any(|s| s.role == StepRole::Open)
+        self.shape != EnvelopeShape::Bare
     }
 
     /// The output the server answers with, which [`Self::plan`] reads.
@@ -208,15 +217,55 @@ impl ExplainCommand {
         self.dialect
     }
 
-    /// The plan in the server's answer to the `Explain` step (`columns`, `rows`; `NULL` as
-    /// `None`): the normalized tree, or the text verbatim when it cannot be normalized.
+    /// The plan in an answer to this command (`columns`, `rows`; `NULL` as `None`): the
+    /// normalized tree, or the text verbatim when it cannot be normalized.
     pub fn plan(&self, columns: &[String], rows: &[Vec<Option<String>>]) -> Plan {
         normalize_rows(self.format, self.dialect, columns, rows)
     }
+
+    /// Sends the command on `session`, as one atomic, non-retryable request (the module
+    /// docs), and reads the plan from the answer.
+    pub async fn send(self, session: &SessionHandle) -> Result<Plan, ExplainError> {
+        let (format, dialect) = (self.format, self.dialect);
+        let envelope = ExplainEnvelope::new(
+            self.explain,
+            self.shape,
+            self.access,
+            self.mode == ExplainMode::Analyze,
+            self.open_tx == OpenTx::Open,
+            self.limits,
+        );
+        let Ok(reply) = session.submit(Request::Explain(envelope)).reply.await else {
+            return Err(ExplainError::Failed(Box::new(ExecError::of(
+                ExecErrorKind::NotConnected,
+            ))));
+        };
+        match reply {
+            Ok(answer) => Ok(normalize_rows(
+                format,
+                dialect,
+                &answer.columns,
+                &answer.rows,
+            )),
+            Err(ExecError {
+                kind: ExecErrorKind::Tx(t),
+                ..
+            }) => Err(ExplainError::Transaction(t)),
+            Err(e) => Err(ExplainError::Failed(Box::new(e))),
+        }
+    }
+}
+
+/// PostgreSQL and the servers that plan as it does (Timescale, Yugabyte).
+fn pg_planner(dialect: DialectId) -> bool {
+    matches!(
+        dialect,
+        DialectId::Postgres | DialectId::PgWire(PgWireFlavor::Timescale | PgWireFlavor::Yugabyte)
+    )
 }
 
 /// The `EXPLAIN` of `sql` (one statement) in `mode`, checked for `ctx`'s dialect and server
-/// version on behalf of `opts.actor`, in its envelope (the module docs), or why none is sent.
+/// version on behalf of `opts.actor`, in its envelope (the module docs), or why none is built.
 pub fn explain_command(
     sql: &str,
     mode: ExplainMode,
@@ -249,14 +298,13 @@ pub fn explain_command(
         )
         && dml_plan_supported(dialect, version);
 
-    // 3. ANALYZE runs the statement: reads only, and never in the user's transaction.
+    // 3. ANALYZE runs the statement: reads only.
     if analyze && !reads_only(&inner) {
         return Err(ExplainRefusal::AnalyzeNotRead(gate_class(stmt)));
     }
 
-    // 4. The command as sent.
-    // The newline ends a line comment the statement may end in, so nothing after this step's
-    // text can ever be read as part of it (and it is classified with it).
+    // 4. The command as sent. The newline ends a line comment the statement may end in (and
+    // it is classified with it).
     let text = format!("{prefix} {sql}\n");
     let report = classify(&text, &ctx);
     let cmd = one_statement(&report)?;
@@ -272,99 +320,58 @@ pub fn explain_command(
     }
 
     // 5. The policy; the plain EXPLAIN of a write only when `WriteData` is all it says.
+    let inner_reasons = match decide(&inner, Profile::ReadOnlyPlusExplain, opts.actor).verdict {
+        Verdict::Allow => Vec::new(),
+        Verdict::Deny(r) | Verdict::Confirm(r) => r,
+    };
     match decide(&report, Profile::ReadOnlyPlusExplain, opts.actor).verdict {
         Verdict::Allow => {}
         Verdict::Deny(reasons) | Verdict::Confirm(reasons) => {
             let lifted = dml
                 && only_write_data(&reasons)
-                && match decide(&inner, Profile::ReadOnlyPlusExplain, opts.actor).verdict {
-                    Verdict::Allow => true,
-                    Verdict::Deny(r) | Verdict::Confirm(r) => only_write_data(&r),
-                };
+                && (inner_reasons.is_empty() || only_write_data(&inner_reasons));
             if !lifted {
-                return Err(ExplainRefusal::Denied(reasons));
+                let mut all = inner_reasons;
+                for r in reasons {
+                    if !all.contains(&r) {
+                        all.push(r);
+                    }
+                }
+                return Err(ExplainRefusal::Denied(all));
             }
         }
     }
 
     // The envelope.
-    let needs_envelope = analyze || dml;
-    if needs_envelope && opts.open_tx == OpenTx::Open {
-        return Err(ExplainRefusal::InOpenTransaction);
-    }
-    let steps = if opts.open_tx == OpenTx::Open || format == PlanFormat::Raw {
-        // Plain EXPLAIN of a read: bare (the module docs).
-        vec![step(StepRole::Explain, text)]
+    let shape = match opts.open_tx {
+        OpenTx::None if format == PlanFormat::Raw => EnvelopeShape::Bare,
+        OpenTx::None => EnvelopeShape::Transaction,
+        OpenTx::Open if analyze || dml => return Err(ExplainRefusal::InOpenTransaction),
+        OpenTx::Open if pg_planner(dialect) => EnvelopeShape::Savepoint,
+        OpenTx::Open if opts.actor == Actor::AiAgent => {
+            return Err(ExplainRefusal::InOpenTransaction);
+        }
+        OpenTx::Open => EnvelopeShape::Bare,
+    };
+    let access = if dml && matches!(dialect, DialectId::MySql | DialectId::MariaDb) {
+        EnvelopeAccess::ReadWrite
     } else {
-        envelope(dialect, text, opts).ok_or(ExplainRefusal::Unsupported { dialect, mode })?
+        EnvelopeAccess::ReadOnly
     };
     Ok(ExplainCommand {
-        steps,
+        explain: text,
+        shape,
+        access,
+        open_tx: opts.open_tx,
+        limits: EnvelopeLimits {
+            statement_timeout_ms: opts.statement_timeout_ms,
+            lock_timeout_ms: opts.lock_timeout_ms,
+            max_rows: MAX_PLAN_NODES + 1,
+        },
         format,
         mode,
         dialect,
     })
-}
-
-fn step(role: StepRole, text: String) -> ExplainStep {
-    ExplainStep { role, text }
-}
-
-/// The rolled-back, read-only envelope around `explain` (the module docs).
-fn envelope(
-    dialect: DialectId,
-    explain: String,
-    opts: &ExplainOptions,
-) -> Option<Vec<ExplainStep>> {
-    use StepRole::*;
-    let steps = match dialect {
-        DialectId::Postgres => vec![
-            step(Open, "BEGIN READ ONLY".into()),
-            step(
-                Limit,
-                format!(
-                    "SET LOCAL statement_timeout = '{}ms'",
-                    opts.statement_timeout_ms.max(1)
-                ),
-            ),
-            step(
-                Limit,
-                format!(
-                    "SET LOCAL lock_timeout = '{}ms'",
-                    opts.lock_timeout_ms.max(1)
-                ),
-            ),
-            step(Explain, explain),
-            step(Close, "ROLLBACK".into()),
-        ],
-        DialectId::MySql | DialectId::MariaDb => vec![
-            step(
-                Save,
-                "SET @hv_explain_lock_wait_timeout = @@SESSION.lock_wait_timeout".into(),
-            ),
-            step(
-                Limit,
-                format!(
-                    "SET SESSION lock_wait_timeout = {}",
-                    opts.lock_timeout_ms.div_ceil(1000).max(1)
-                ),
-            ),
-            step(Open, "START TRANSACTION READ ONLY".into()),
-            step(Explain, explain),
-            step(Close, "ROLLBACK".into()),
-            step(
-                Restore,
-                "SET SESSION lock_wait_timeout = @hv_explain_lock_wait_timeout".into(),
-            ),
-        ],
-        DialectId::Sqlite => vec![
-            step(Open, "BEGIN".into()),
-            step(Explain, explain),
-            step(Close, "ROLLBACK".into()),
-        ],
-        _ => return None,
-    };
-    Some(steps)
 }
 
 /// Every reason is `WriteData` (and there is one).
@@ -407,7 +414,7 @@ fn prefix_for(
     let at_least = |v: ServerVersion| version.is_some_and(|have| have >= v);
     match (dialect, mode) {
         // `SETTINGS` is PostgreSQL 12+; without a known version it is left out.
-        (DialectId::Postgres, ExplainMode::Plan) => {
+        (d, ExplainMode::Plan) if pg_planner(d) => {
             Some(if at_least(ServerVersion::new(12, 0, 0)) {
                 (
                     "EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS)",
@@ -417,7 +424,7 @@ fn prefix_for(
                 ("EXPLAIN (FORMAT JSON, VERBOSE)", PlanFormat::PgJson)
             })
         }
-        (DialectId::Postgres, ExplainMode::Analyze) => Some((
+        (d, ExplainMode::Analyze) if pg_planner(d) => Some((
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, VERBOSE)",
             PlanFormat::PgJson,
         )),
@@ -431,7 +438,7 @@ fn prefix_for(
         (DialectId::Sqlite, ExplainMode::Plan) => {
             Some(("EXPLAIN QUERY PLAN", PlanFormat::SqliteEqp))
         }
-        // PostgreSQL-wire servers and ClickHouse: the plan, shown raw.
+        // Other PostgreSQL-wire servers and ClickHouse: the plan, shown raw.
         (DialectId::PgWire(_) | DialectId::ClickHouse, ExplainMode::Plan) => {
             Some(("EXPLAIN", PlanFormat::Raw))
         }

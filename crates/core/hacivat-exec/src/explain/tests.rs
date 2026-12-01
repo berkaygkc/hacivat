@@ -672,54 +672,28 @@ fn cmd(sql: &str, mode: ExplainMode, c: &ClassifyCtx) -> Result<ExplainCommand, 
     explain_command(sql, mode, c, &human())
 }
 
-/// The one `Explain` step's text.
+/// The `EXPLAIN` text (crate-private: no public API answers it).
 fn explain_text(c: &ExplainCommand) -> &str {
-    let explains: Vec<&ExplainStep> = c
-        .steps()
-        .iter()
-        .filter(|s| s.role() == StepRole::Explain)
-        .collect();
-    assert_eq!(explains.len(), 1, "{c:?}");
-    explains[0].text()
+    &c.explain
 }
 
-fn roles(c: &ExplainCommand) -> Vec<StepRole> {
-    c.steps().iter().map(ExplainStep::role).collect()
-}
-
-/// The envelope per dialect (C1): read-only, limited, rolled back, the `EXPLAIN` inside.
+/// Hacivat's rolled-back transaction (C1); its statements are the session's
+/// (`tests/explain_send.rs` checks them over a fake driver). Read-only, except MySQL/MariaDB's
+/// plain `EXPLAIN` of DML (R-M5-39a).
 fn assert_enveloped(c: &ExplainCommand) {
-    use StepRole::*;
-    let texts: Vec<&str> = c.steps().iter().map(ExplainStep::text).collect();
-    match c.dialect() {
-        DialectId::Postgres => {
-            assert_eq!(roles(c), [Open, Limit, Limit, Explain, Close], "{c:?}");
-            assert_eq!(texts[0], "BEGIN READ ONLY");
-            assert!(texts[1].starts_with("SET LOCAL statement_timeout = '"));
-            assert!(texts[2].starts_with("SET LOCAL lock_timeout = '"));
-            assert_eq!(texts[4], "ROLLBACK");
-        }
-        DialectId::MySql | DialectId::MariaDb => {
-            assert_eq!(
-                roles(c),
-                [Save, Limit, Open, Explain, Close, Restore],
-                "{c:?}"
-            );
-            assert!(texts[1].starts_with("SET SESSION lock_wait_timeout = "));
-            assert_eq!(texts[2], "START TRANSACTION READ ONLY");
-            assert_eq!(texts[4], "ROLLBACK");
-            assert_eq!(
-                texts[5],
-                "SET SESSION lock_wait_timeout = @hv_explain_lock_wait_timeout"
-            );
-        }
-        DialectId::Sqlite => {
-            assert_eq!(roles(c), [Open, Explain, Close], "{c:?}");
-            assert_eq!((texts[0], texts[2]), ("BEGIN", "ROLLBACK"));
-        }
-        other => panic!("no envelope expected on {other:?}"),
-    }
+    assert_eq!(c.shape(), EnvelopeShape::Transaction, "{c:?}");
     assert!(c.enveloped());
+    let dml_on_mysql = c.mode() == ExplainMode::Plan
+        && matches!(c.dialect(), DialectId::MySql | DialectId::MariaDb)
+        && ["INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE"]
+            .iter()
+            .any(|k| explain_text(c).contains(&format!("JSON {k} ")));
+    let want = if dml_on_mysql {
+        EnvelopeAccess::ReadWrite
+    } else {
+        EnvelopeAccess::ReadOnly
+    };
+    assert_eq!(c.access(), want, "{c:?}");
 }
 
 #[test]
@@ -1023,11 +997,33 @@ fn inside_an_open_transaction_only_the_plan_of_a_read_is_built_and_it_is_bare() 
             c.dialect.id
         );
     }
-    for c in [pg(), mysql(), sqlite_known()] {
+    // Q4: PostgreSQL (and its planners) plan a read in a read-only savepoint rolled back to;
+    // elsewhere the bare EXPLAIN, never for an AI agent.
+    for c in [
+        pg(),
+        ctx(
+            DialectId::PgWire(sql_dialect::PgWireFlavor::Timescale),
+            Some(ServerVersion::new(16, 0, 0)),
+        ),
+    ] {
         let got = explain_command("SELECT 1", ExplainMode::Plan, &c, &open).unwrap();
-        assert_eq!(roles(&got), [StepRole::Explain]);
-        assert!(!got.enveloped());
+        assert_eq!(got.shape(), EnvelopeShape::Savepoint);
+        assert!(got.enveloped());
     }
+    let agent_open = ExplainOptions::new(Actor::AiAgent, OpenTx::Open);
+    for c in [mysql(), sqlite_known()] {
+        let got = explain_command("SELECT 1", ExplainMode::Plan, &c, &open).unwrap();
+        assert_eq!(got.shape(), EnvelopeShape::Bare);
+        assert!(!got.enveloped());
+        assert_eq!(
+            explain_command("SELECT 1", ExplainMode::Plan, &c, &agent_open),
+            Err(ExplainRefusal::InOpenTransaction)
+        );
+    }
+    assert_eq!(
+        explain_command("SELECT 1", ExplainMode::Plan, &pg(), &agent_open).map(|c| c.shape()),
+        Ok(EnvelopeShape::Savepoint)
+    );
     // A write is refused for what it is, open transaction or not.
     assert_eq!(
         explain_command(
@@ -1074,17 +1070,61 @@ fn every_analyze_built_carries_the_rolled_back_read_only_envelope() {
         }
     }
     assert!(built >= 4, "the plain reads are built: {built}");
-    let opts = ExplainOptions {
-        statement_timeout_ms: 1_234,
-        lock_timeout_ms: 2_500,
-        ..human()
+    // M6: Timescale and Yugabyte plan as PostgreSQL: its form and its envelope.
+    for flavor in [
+        sql_dialect::PgWireFlavor::Timescale,
+        sql_dialect::PgWireFlavor::Yugabyte,
+    ] {
+        let c = ctx(
+            DialectId::PgWire(flavor),
+            Some(ServerVersion::new(15, 0, 0)),
+        );
+        for mode in [ExplainMode::Plan, ExplainMode::Analyze] {
+            let got = cmd("SELECT 1", mode, &c).unwrap_or_else(|e| panic!("{flavor:?}: {e:?}"));
+            assert_eq!(got.format(), PlanFormat::PgJson);
+            assert_enveloped(&got);
+        }
+    }
+}
+
+/// M5: a refusal names the reasons against the statement and against the `EXPLAIN`.
+#[test]
+fn a_refusal_names_the_reasons_of_the_statement_and_the_explain() {
+    use sql_safety::{Profile, Verdict, classify, decide};
+    let reasons_of = |text: &str, c: &ClassifyCtx| {
+        let mut c = c.clone();
+        c.expect = Expect::SingleStatement;
+        match decide(
+            &classify(text, &c),
+            Profile::ReadOnlyPlusExplain,
+            Actor::Human,
+        )
+        .verdict
+        {
+            Verdict::Allow => Vec::new(),
+            Verdict::Deny(r) | Verdict::Confirm(r) => r,
+        }
     };
-    let got = explain_command("SELECT 1", ExplainMode::Analyze, &pg(), &opts).unwrap();
-    let texts: Vec<&str> = got.steps().iter().map(ExplainStep::text).collect();
-    assert_eq!(texts[1], "SET LOCAL statement_timeout = '1234ms'");
-    assert_eq!(texts[2], "SET LOCAL lock_timeout = '2500ms'");
-    let got = explain_command("SELECT 1", ExplainMode::Analyze, &mysql(), &opts).unwrap();
-    assert_eq!(got.steps()[1].text(), "SET SESSION lock_wait_timeout = 3");
+    for sql in [
+        "SELECT f_write()",
+        "SELECT nextval('s')",
+        "UPDATE t SET a = f_write() WHERE id = 1",
+        "SELECT pg_advisory_lock(1)",
+    ] {
+        let Err(ExplainRefusal::Denied(got)) = cmd(sql, ExplainMode::Plan, &pg()) else {
+            panic!("`{sql}` not denied");
+        };
+        let composed = format!("EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) {sql}\n");
+        for r in reasons_of(sql, &pg())
+            .iter()
+            .chain(&reasons_of(&composed, &pg()))
+        {
+            assert!(got.contains(r), "`{sql}`: {r:?} missing from {got:?}");
+        }
+        for (i, r) in got.iter().enumerate() {
+            assert!(!got[..i].contains(r), "`{sql}`: {r:?} repeated");
+        }
+    }
 }
 
 #[test]
@@ -1203,17 +1243,12 @@ fn sqlite_explain_query_plan_runs_and_normalizes() {
     let sql = "SELECT t.b, u.c FROM t JOIN u ON u.a = t.a ORDER BY t.b";
     let command = cmd(sql, ExplainMode::Plan, &c).unwrap();
     assert_enveloped(&command);
-    // The steps in order, as one unit; the plan is the `Explain` step's answer.
-    let mut answer = None;
-    for s in command.steps() {
-        if s.role() == StepRole::Explain {
-            answer = Some(sqlite_rows(&db, s.text()));
-        } else {
-            db.execute_batch(s.text()).unwrap();
-        }
-    }
+    // The session's SQLite envelope (`BEGIN`, the EXPLAIN, `ROLLBACK`; `tests/explain_send.rs`
+    // runs it through the real session).
+    db.execute_batch("BEGIN").unwrap();
+    let (columns, rows) = sqlite_rows(&db, explain_text(&command));
+    db.execute_batch("ROLLBACK").unwrap();
     assert!(db.is_autocommit(), "the envelope is closed");
-    let (columns, rows) = answer.expect("the explain ran");
     let plan = command.plan(&columns, &rows);
     let t = plan.tree().unwrap_or_else(|| panic!("{plan:?}"));
     assert_eq!(t.format, PlanFormat::SqliteEqp);
@@ -1244,14 +1279,10 @@ fn sqlite_explain_query_plan_runs_and_normalizes() {
         .unwrap();
     let command = cmd("DELETE FROM t WHERE id = 1", ExplainMode::Plan, &c).unwrap();
     assert_enveloped(&command);
-    for s in command.steps() {
-        if s.role() == StepRole::Explain {
-            let (columns, rows) = sqlite_rows(&db, s.text());
-            assert!(command.plan(&columns, &rows).tree().is_some());
-        } else {
-            db.execute_batch(s.text()).unwrap();
-        }
-    }
+    db.execute_batch("BEGIN").unwrap();
+    let (columns, rows) = sqlite_rows(&db, explain_text(&command));
+    assert!(command.plan(&columns, &rows).tree().is_some());
+    db.execute_batch("ROLLBACK").unwrap();
     let count: i64 = db
         .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
         .unwrap();
