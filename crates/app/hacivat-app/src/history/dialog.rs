@@ -23,7 +23,8 @@
 //! - **Footer:** the key hints; Copy SQL, Insert and run (Default), Insert (Primary).
 //! - **Empty** ("No history yet…") and **no match** ("Nothing matches “q”.").
 //!
-//! **Keys.** The search field keeps the focus; ↑/↓ move the selection; ↵ inserts at the caret
+//! **Keys.** The search field keeps the focus; ↑/↓ move the selection (from any control in the
+//! dialog, with PageUp/PageDown and, outside the field, Home/End: R-DF-12); ↵ inserts at the caret
 //! (`exec_ui::insert_at_caret`: one undo group, refused while a composition is open);
 //! ⌘↵ / Ctrl+↵ inserts, selects what it inserted and runs it with the editor's own Run
 //! (`editor.run` → `ExecuteRequested` → the run orchestrator), so it passes the same gate as
@@ -465,17 +466,23 @@ impl HistoryDialog {
         cx.notify();
     }
 
-    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.hits.is_empty() {
+    /// Moves the selection by `by` entries (clamped to the list's ends) and scrolls it into view.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(last) = self.hits.len().checked_sub(1) else {
             return;
-        }
-        self.selected = if down {
-            (self.selected + 1).min(self.hits.len() - 1)
-        } else {
-            self.selected.saturating_sub(1)
         };
+        self.selected = self.selected.saturating_add_signed(by).min(last);
         self.reveal = true;
         cx.notify();
+    }
+
+    // ## m4b-demofix-12 (F31, R-DF-12)
+    /// The entries one PageUp / PageDown moves by: the rows the list shows at once, less one so
+    /// the row moved from stays in view (at least one).
+    fn page_rows(&self) -> isize {
+        let shown = f32::from(self.list.bounds().size.height);
+        let height = if shown > 0.0 { shown } else { LIST_MAX_PX };
+        ((height / rows::ROW_PX).floor() as isize - 1).max(1)
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -668,22 +675,57 @@ impl HistoryDialog {
         order
     }
 
-    /// Keys the search field must not see: ↑/↓ move the selection, ↵ inserts and ⌘↵ / Ctrl+↵
-    /// inserts and runs, while the field has the focus and is not composing.
+    /// The list's keys, taken before the focused control sees them.
+    ///
+    /// ## m4b-demofix-12 (F31, PO ruling R-DF-12): wherever the focus is in the dialog (the
+    /// search field, a scope segment, the closed outcome select, the ⋯ button, a preview or
+    /// footer button), ↑/↓ and PageUp/PageDown move the selection; Home/End move it to the
+    /// first/last entry everywhere but the search field (there they move the caret). An open
+    /// outcome menu owns its keys (the ⋯ menu is a workspace layer, outside the dialog). ↵
+    /// inserts and ⌘↵ / Ctrl+↵ inserts and runs only from the search field (a focused button's
+    /// ↵ presses it, [`Self::on_key`]). Nothing is taken while the field is composing.
     fn on_capture_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.outcome.read(cx).is_open() {
+            return;
+        }
         let input = self.input.read(cx);
-        if !input.focus_handle(cx).is_focused(window) || input.is_composing() {
+        let in_input = input.focus_handle(cx).is_focused(window);
+        if in_input && input.is_composing() {
             return;
         }
         let stroke = &event.keystroke;
         let m = &stroke.modifiers;
         match stroke.key.as_str() {
-            "up" | "down" if !m.modified() => self.step(stroke.key == "down", cx),
+            "up" | "down" if !m.modified() => {
+                self.step(if stroke.key == "down" { 1 } else { -1 }, cx)
+            }
+            "pageup" | "pagedown" if !m.modified() => {
+                let page = self.page_rows();
+                self.step(
+                    if stroke.key == "pagedown" {
+                        page
+                    } else {
+                        -page
+                    },
+                    cx,
+                );
+            }
+            "home" | "end" if !m.modified() && !in_input => {
+                self.step(
+                    if stroke.key == "end" {
+                        isize::MAX
+                    } else {
+                        isize::MIN
+                    },
+                    cx,
+                );
+            }
+            _ if !in_input => return,
             "enter" if event.is_held => {}
             "enter" if !m.modified() => self.insert(false, window, cx),
             "enter" if m.secondary(cx) && !m.shift && !m.alt => self.insert(true, window, cx),
@@ -1500,6 +1542,11 @@ pub struct Shown {
     pub query_outcome: Option<Outcome>,
     /// Searches superseded before they answered (their answers are never shown).
     pub stale: u64,
+    // ## m4b-demofix-12 (F31, R-DF-12)
+    /// The outcome select's menu is open.
+    pub outcome_open: bool,
+    /// The search field's selection in bytes (empty: the caret).
+    pub caret: std::ops::Range<usize>,
 }
 
 /// What the open history dialog shows; `None` when none is open.
@@ -1524,7 +1571,34 @@ pub fn shown(cx: &App) -> Option<Shown> {
         query_profile: d.query(cx).profile,
         query_outcome: d.query(cx).outcome,
         stale: d.stale,
+        outcome_open: d.outcome.read(cx).is_open(),
+        caret: d.input.read(cx).selection().0,
     })
+}
+
+// ## m4b-demofix-12 (F31, R-DF-12)
+/// The open dialog's control that has the focus: `search`, `scope-this`, `scope-all`,
+/// `outcome`, `more`, `pin`, `open-new`, `copy`, `insert-run` or `insert`; `None` when the focus
+/// is elsewhere (an open outcome menu, another layer) or no dialog is open.
+#[cfg(feature = "test-support")]
+pub fn focused_control(window: &Window, cx: &App) -> Option<&'static str> {
+    let view = cx.try_global::<Open>()?.0.as_ref()?.upgrade()?;
+    let d = view.read(cx);
+    [
+        ("search", d.input.read(cx).focus_handle(cx)),
+        ("scope-this", d.seg_this.clone()),
+        ("scope-all", d.seg_all.clone()),
+        ("outcome", d.outcome.read(cx).focus_handle(cx)),
+        ("more", d.more.clone()),
+        ("pin", d.pin.clone()),
+        ("open-new", d.open_new.clone()),
+        ("copy", d.copy.clone()),
+        ("insert-run", d.insert_run.clone()),
+        ("insert", d.insert.clone()),
+    ]
+    .into_iter()
+    .find(|(_, h)| h.is_focused(window))
+    .map(|(name, _)| name)
 }
 
 /// Picks outcome choice `index` (0 = any, 1 = succeeded, 2 = failed, 3 = cancelled) as the
