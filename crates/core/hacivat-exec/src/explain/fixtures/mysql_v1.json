@@ -1,0 +1,82 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "4.95"
+    },
+    "ordering_operation": {
+      "using_filesort": true,
+      "cost_info": {
+        "sort_cost": "9.00"
+      },
+      "nested_loop": [
+        {
+          "table": {
+            "table_name": "t1",
+            "access_type": "ALL",
+            "possible_keys": ["PRIMARY"],
+            "rows_examined_per_scan": 3,
+            "rows_produced_per_join": 3,
+            "filtered": "100.00",
+            "cost_info": {
+              "read_cost": "0.25",
+              "eval_cost": "0.30",
+              "prefix_cost": "0.55",
+              "data_read_per_join": "48"
+            },
+            "used_columns": ["a", "b"],
+            "attached_condition": "(`db`.`t1`.`a` is not null)"
+          }
+        },
+        {
+          "table": {
+            "table_name": "t2",
+            "access_type": "ref",
+            "possible_keys": ["idx_a"],
+            "key": "idx_a",
+            "used_key_parts": ["a"],
+            "key_length": "5",
+            "ref": ["db.t1.a"],
+            "rows_examined_per_scan": 3,
+            "rows_produced_per_join": 9,
+            "filtered": "100.00",
+            "cost_info": {
+              "read_cost": "2.25",
+              "eval_cost": "0.90",
+              "prefix_cost": "4.95",
+              "data_read_per_join": "144"
+            },
+            "used_columns": ["a", "c"]
+          }
+        }
+      ]
+    },
+    "attached_subqueries": [
+      {
+        "dependent": false,
+        "cacheable": true,
+        "query_block": {
+          "select_id": 2,
+          "cost_info": {
+            "query_cost": "0.35"
+          },
+          "table": {
+            "table_name": "t3",
+            "access_type": "index",
+            "key": "PRIMARY",
+            "rows_examined_per_scan": 1,
+            "rows_produced_per_join": 1,
+            "filtered": "100.00",
+            "using_index": true,
+            "cost_info": {
+              "read_cost": "0.25",
+              "eval_cost": "0.10",
+              "prefix_cost": "0.35",
+              "data_read_per_join": "8"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

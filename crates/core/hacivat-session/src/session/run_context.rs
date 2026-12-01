@@ -60,6 +60,9 @@ pub(crate) fn changes_run_context(request: &Request) -> bool {
         | Request::ReadContext => false,
         // ## m4-t05-meta (named exception): Hacivat's own read in its own transaction (I4-A).
         Request::MetaRead(_) => false,
+        // ## m5-t47a-explain-envelope (named exception): rolled back (to its savepoint), its
+        // session limits restored.
+        Request::Explain(_) => false,
     }
 }
 
