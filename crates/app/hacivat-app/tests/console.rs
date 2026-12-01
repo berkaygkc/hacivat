@@ -104,12 +104,12 @@ fn wait_session(vcx: &VisualTestContext, id: ConsoleId) -> SessionHandle {
 }
 
 /// Every text the last frame drew, joined.
+// ## m4-t33d (T33 flaky3 follow-up): a frame that renders every view (`full_frame` strips the
+// isolation marks).
 fn frame_text(vcx: &VisualTestContext) -> String {
-    in_window(vcx, |window, _| window.refresh());
-    vcx.run_until_parked();
-    registry_frame(vcx)
+    full_frame(vcx)
         .into_iter()
-        .map(|r| r.text.to_string().replace(['\u{2068}', '\u{2069}'], ""))
+        .map(|r| r.text.to_string())
         .collect::<Vec<_>>()
         .join(" | ")
 }
@@ -299,25 +299,166 @@ fn second_console_opens_its_own_session_and_waits_when_the_budget_is_full(cx: &m
         frame_text(vcx).contains("Waiting for a free connection to orders-dev (2 of 2 in use)")
     });
     assert!(session_of(vcx, third).is_none());
-    click(vcx, "button-console-waiting-cancel");
+    // ## m4-t33d-fr1 (ruling R-T33d-5): Cancel from the keyboard; the sentence and its Cancel
+    // go, and the focus lands on the pane's default (the console's editor), not on the
+    // undrawn Cancel.
+    let cancel = handle_of(vcx, "button-console-waiting-cancel");
+    press_key(vcx, "enter");
     wait_until(vcx, "the wait to be cancelled", |vcx| {
         !frame_text(vcx).contains("Waiting for a free connection")
     });
     assert!(session_of(vcx, third).is_none());
+    redraw_full(vcx);
+    let landed = focused(vcx).expect("the focus moved on");
+    assert_ne!(landed, cancel, "not the undrawn Cancel");
+    let pane_first = with_ws(vcx, |ws, _, _| ws.pane_default());
+    assert_eq!(Some(landed.clone()), pane_first, "the pane's default");
+    let editor = vcx.cx.read(|cx| {
+        Consoles::get(cx, third)
+            .and_then(|s| s.editor.clone())
+            .map(|e| gpui::Focusable::focus_handle(e.read(cx), cx))
+    });
+    assert_eq!(Some(landed), editor, "the waiting console's editor");
+    assert!(context_stack(vcx).0.contains(&"Editor"));
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-7 (F24, PO demo 2026-11-30)
+/// The history dialog's destination line over a profile's second console names it as its tab
+/// does ("pg17 (2)"), in English and Turkish: the console's title is rendered text (Fluent
+/// isolates its name and number), so it is never escaped as user data; before the fix it read
+/// `\u{2068}pg17\u{2069} (\u{2068}2\u{2069})`.
+#[gpui::test]
+fn the_history_target_names_a_second_console_without_escaped_marks(cx: &mut TestAppContext) {
+    history_target_over_a_second_console(
+        cx,
+        "pg17",
+        [
+            ("en", "Goes into the console pg17 (2);"),
+            ("tr", "pg17 (2) konsoluna eklenir;"),
+        ],
+    );
+}
+
+// ## m4b-demofix-7 fix round 1 (M9)
+/// A connection name holding a bidi override is still shown escaped (`visible`, user data) in
+/// a second console's title, while the title's own isolation marks are not: the name is made
+/// visible before the title is localized (`Facts::visible_title`).
+#[gpui::test]
+fn the_history_target_escapes_a_bidi_name_but_not_the_titles_marks(cx: &mut TestAppContext) {
+    history_target_over_a_second_console(
+        cx,
+        "pg\u{202E}17",
+        [
+            ("en", "Goes into the console pg\\u{202E}17 (2);"),
+            ("tr", "pg\\u{202E}17 (2) konsoluna eklenir;"),
+        ],
+    );
+}
+
+/// Opens the history dialog over the second console of profile `name` and checks its
+/// destination line in each language: it holds `words` and no escaped isolation mark.
+fn history_target_over_a_second_console(
+    cx: &mut TestAppContext,
+    name: &str,
+    expected: [(&str, &str); 2],
+) {
+    let vcx = shell_with_profile(cx, name, Some(EnvTag::Dev), 2);
+    connect_and_wait(vcx, name);
+    let first = wait_active_console(vcx);
+    activate(vcx);
+    vcx.simulate_keystrokes(&primary("t"));
+    let second = wait_active_console(vcx);
+    assert_ne!(second, first);
+    wait_session(vcx, second);
+    wait_until(vcx, "the history store", |vcx| {
+        vcx.cx.read(|cx| hacivat_app::history::store(cx).is_some())
+    });
+    let store = vcx
+        .cx
+        .read(hacivat_app::history::store)
+        .expect("the history store");
+    let profile = profile_id(vcx, name);
+    let record = hacivat_exec::HistoryRecord {
+        ts_start_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+        duration_ms: 12,
+        profile,
+        database: None,
+        schema: None,
+        console: 2,
+        origin: hacivat_exec::HistoryOrigin::Console,
+        statement_masked: std::sync::Arc::from("SELECT 1;"),
+        text_hash: [0; 32],
+        fingerprint: 0,
+        params_masked: None,
+        outcome: hacivat_exec::Outcome::Ok,
+        rows_affected: None,
+        rows_fetched: Some(1),
+        error_code: None,
+        error_message: None,
+        tx_mode: hacivat_session::session::TxMode::Auto,
+        run: None,
+        redacted: false,
+    };
+    store
+        .sink()
+        .try_send(std::sync::Arc::new(record))
+        .expect("room in the sink");
+    let rt = vcx
+        .cx
+        .read(|cx| cx.global::<ConnectionsModel>().core_runtime().handle());
+    wait_until(vcx, "the entry stored", |_| {
+        let search = store.search(hacivat_exec::HistoryQuery {
+            limit: 10,
+            ..hacivat_exec::HistoryQuery::default()
+        });
+        futures::executor::block_on(rt.spawn(search))
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|hits| {
+                hits.iter()
+                    .any(|h| h.record.statement_masked.as_ref() == "SELECT 1;")
+            })
+    });
+    assert!(run(vcx, "history.open"), "history.open runs");
+    wait_until(vcx, "the entry listed", |vcx| {
+        vcx.cx.read(|cx| {
+            hacivat_app::history::dialog::shown(cx)
+                .is_some_and(|s| s.statements.iter().any(|q| q == "SELECT 1;"))
+        })
+    });
+    for (lang, words) in expected {
+        switch_to(vcx, lang);
+        let line = text_of(vcx, "history-target").expect("the destination line");
+        assert!(!line.contains("\\u{2068}"), "{lang}: {line:?}");
+        assert!(!line.contains("\\u{2069}"), "{lang}: {line:?}");
+        assert!(line.contains(words), "{lang}: {line:?}");
+        assert_no_escaped_isolates(vcx);
+    }
     stop_core_runtime_test(cx);
 }
 
 // ---- production ------------------------------------------------------------------------------
 
+// ## m3b-t26-prod-unlock: was `production_console_shows_the_notice_and_the_hairline`. The
+// production read-only notice and its explanation are gone (R-M3-6 REVISED ends, R-M3-81); the
+// hairline and the environment stay, and a write is confirmed before anything is sent.
 #[gpui::test]
-fn production_console_shows_the_notice_and_the_hairline(cx: &mut TestAppContext) {
+fn production_console_shows_the_hairline_and_confirms_a_write(cx: &mut TestAppContext) {
     let vcx = shell_with_profile(cx, "orders-prod", Some(EnvTag::Production), 4);
     connect_and_wait(vcx, "orders-prod");
     let id = wait_active_console(vcx);
     let session = wait_session(vcx, id);
     assert!(
-        session.state().borrow().read_only,
-        "a production console's session is read-only (R-M3-6)"
+        !session.state().borrow().read_only,
+        "a production console's session is read-write since Task 26"
+    );
+    assert_eq!(
+        session.state().borrow().tx.mode,
+        hacivat_session::session::TxMode::Manual,
+        "D-036"
     );
     let tab = with_ws(vcx, |ws, _, _| ws.active_tab()).expect("a tab");
     let decor = vcx.cx.read(|cx| {
@@ -328,19 +469,43 @@ fn production_console_shows_the_notice_and_the_hairline(cx: &mut TestAppContext)
     assert_eq!(decor.env, Some(hacivat_ui::capsule::EnvKind::Production));
     let frame = frame_text(vcx);
     assert!(
-        frame.contains("Production is read-only in this version"),
-        "{frame}"
+        !frame.contains("Production is read-only in this version"),
+        "no production read-only notice: {frame}"
     );
-    // The notice opens its explanation.
-    click(vcx, "button-console-prod-notice");
-    let frame = frame_text(vcx);
-    assert!(frame.contains("Why this console is read-only"), "{frame}");
-    assert!(layer_ids(vcx).contains(&"console-prod-popover"));
+    assert!(vcx.debug_bounds("button-console-prod-notice").is_none());
+    assert!(vcx.debug_bounds("console-lock").is_none(), "no lock chip");
+    // A write asks first (DmlUnsafe on production: the typed name), and nothing is sent
+    // before the answer; Escape cancels it.
+    activate(vcx);
+    let editor = editor_of(vcx, id);
+    focus_editor(vcx, &editor);
+    vcx.simulate_input("DELETE FROM t;");
+    vcx.simulate_keystrokes(&primary("enter"));
+    wait_until(vcx, "the confirmation", |vcx| {
+        vcx.cx.read(hacivat_app::exec_ui::confirm::confirm_open)
+    });
+    let sent = format!("{:?}", fake(vcx).call_log());
+    assert!(
+        !sent.contains("DELETE"),
+        "nothing sent before the answer: {sent}"
+    );
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    wait_until(vcx, "the confirmation to close", |vcx| {
+        !vcx.cx.read(hacivat_app::exec_ui::confirm::confirm_open)
+    });
+    let sent = format!("{:?}", fake(vcx).call_log());
+    assert!(!sent.contains("DELETE"), "Cancel sent nothing: {sent}");
     stop_core_runtime_test(cx);
 }
 
+// ## m3b-t26-prod-unlock (R-M3-78): was `a_profile_tagged_production_while_its_console_is_open_
+// reconnects_read_only`. A retag to production reconnects nothing; the gate reads the live tag,
+// so the next Run asks before anything is sent. Marking the profile read-only still drops the
+// read-write session and reconnects read-only (the strength the old test had, on the path that
+// keeps it).
 #[gpui::test]
-fn a_profile_tagged_production_while_its_console_is_open_reconnects_read_only(
+fn a_profile_tagged_production_while_its_console_is_open_confirms_from_the_next_run(
     cx: &mut TestAppContext,
 ) {
     let vcx = shell_with_profile(cx, "orders", Some(EnvTag::Dev), 4);
@@ -354,11 +519,40 @@ fn a_profile_tagged_production_while_its_console_is_open_reconnects_read_only(
         .cx
         .read(|cx| (*cx.global::<ConnectionsModel>().get(pid).expect("saved")).clone());
     p.environment = Some(EnvTag::Production);
+    save_draft(vcx, hacivat_session::profile::ProfileDraft::edit(p.clone()));
+    // No forced reconnect: the console keeps its read-write session (and its mode).
+    assert_eq!(
+        session_of(vcx, id).map(|s| s.id()),
+        Some(rw.id()),
+        "the session survives the tag"
+    );
+    assert!(!rw.state().borrow().read_only);
+    // The next Run asks first: an unbounded DELETE on production needs the typed name.
+    activate(vcx);
+    let editor = editor_of(vcx, id);
+    focus_editor(vcx, &editor);
+    vcx.simulate_input("DELETE FROM t;");
+    vcx.simulate_keystrokes(&primary("enter"));
+    wait_until(vcx, "the confirmation", |vcx| {
+        vcx.cx.read(hacivat_app::exec_ui::confirm::confirm_open)
+    });
+    let sent = format!("{:?}", fake(vcx).call_log());
+    assert!(
+        !sent.contains("DELETE"),
+        "nothing sent before the answer: {sent}"
+    );
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    wait_until(vcx, "the confirmation to close", |vcx| {
+        !vcx.cx.read(hacivat_app::exec_ui::confirm::confirm_open)
+    });
+    // Marking it read-only still moves it at once: the read-write session is gone from the
+    // console, and a read-only one replaces it.
+    p.read_only = true;
     save_draft(vcx, hacivat_session::profile::ProfileDraft::edit(p));
-    // At once: the read-write session is gone from the console.
     assert!(
         session_of(vcx, id).is_none_or(|s| s.id() != rw.id()),
-        "the read-write session does not survive the tag"
+        "the read-write session does not survive the read-only mark"
     );
     wait_until(vcx, "a read-only session", |vcx| {
         session_of(vcx, id).is_some_and(|s| s.state().borrow().read_only)
@@ -413,9 +607,12 @@ fn answer_prompt(vcx: &VisualTestContext, button: Option<usize>) {
 const ROLL_BACK: usize = 1;
 
 /// A console never lets go of a session holding the user's open transaction (no silent
-/// rollback). Tagging its profile production asks first (Task 33's prompt); on Cancel the
+/// rollback). Marking its profile read-only asks first (Task 33's prompt); on Cancel the
 /// console stays pending read-only (C1): nothing claims read-only, Run sends nothing; once the
-/// transaction ends the profile reconnects read-only and the notice is true again.
+/// transaction ends the profile reconnects read-only and the lock chip is true again.
+/// ## m3b-t26-prod-unlock: the release used to come from a production tag; a tag no longer
+/// releases anything (R-M3-78), so the read-only mark (the path that keeps the reconnect)
+/// drives it, with the same assertions.
 #[gpui::test]
 fn a_user_transaction_is_never_rolled_back_by_a_release(cx: &mut TestAppContext) {
     let vcx = shell_with_fake(cx, "en", pg_fake());
@@ -431,7 +628,7 @@ fn a_user_transaction_is_never_rolled_back_by_a_release(cx: &mut TestAppContext)
     let mut p = vcx
         .cx
         .read(|cx| (*cx.global::<ConnectionsModel>().get(pid).expect("saved")).clone());
-    p.environment = Some(EnvTag::Production);
+    p.read_only = true;
     save_draft(vcx, hacivat_session::profile::ProfileDraft::edit(p));
     // The prompt asks; nothing is released before an answer.
     wait_until(vcx, "the prompt", |vcx| prompt(vcx).is_some());
@@ -449,13 +646,15 @@ fn a_user_transaction_is_never_rolled_back_by_a_release(cx: &mut TestAppContext)
     );
     let frame = frame_text(vcx);
     assert!(
-        !frame.contains("Production is read-only in this version"),
-        "no false read-only notice: {frame}"
+        vcx.debug_bounds("console-lock").is_none(),
+        "no false read-only lock chip: {frame}"
     );
+    // ## m3b-ci (controller): the chip falls back to its short form when the sentence does not
+    // fit; non-macOS fonts are wider, so either form is the pending chip.
     assert!(
         frame.contains(
             "orders turns read-only once its open transaction is committed or rolled back."
-        ),
+        ) || frame.contains("Read-only after this transaction"),
         "the pending chip: {frame}"
     );
     activate(vcx);
@@ -470,7 +669,7 @@ fn a_user_transaction_is_never_rolled_back_by_a_release(cx: &mut TestAppContext)
         !sent.contains("DELETE"),
         "Run sent nothing while pending: {sent}"
     );
-    // The user ends it: the profile reconnects read-only, and the notice is true again.
+    // The user ends it: the profile reconnects read-only, and the lock chip is true again.
     user_exec(&rw, "ROLLBACK");
     wait_until(vcx, "a read-only session", |vcx| {
         session_of(vcx, id).is_some_and(|s| s.state().borrow().read_only)
@@ -479,9 +678,10 @@ fn a_user_transaction_is_never_rolled_back_by_a_release(cx: &mut TestAppContext)
         !vcx.cx
             .read(|cx| hacivat_app::exec_ui::pending_read_only(id, cx))
     });
-    wait_until(vcx, "the production notice", |vcx| {
-        frame_text(vcx).contains("Production is read-only in this version")
+    wait_until(vcx, "the lock chip", |vcx| {
+        frame_text(vcx).contains("read-only (guarded)")
     });
+    assert!(vcx.debug_bounds("console-lock").is_some(), "the lock chip");
     stop_core_runtime_test(cx);
 }
 
@@ -944,6 +1144,32 @@ fn toolbar_run_ends_a_composition_and_keeps_the_editor_focused(cx: &mut TestAppC
     stop_core_runtime_test(cx);
 }
 
+// ## m4-t33d (R-T33-1, M3a NOTES surface 2): the toolbar's Run is a Tab stop like its notice
+// and ⋯ (a Button is one by default); Enter on it runs.
+#[gpui::test]
+fn the_toolbar_run_button_is_a_tab_stop(cx: &mut TestAppContext) {
+    let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
+    connect_and_wait(vcx, "orders-dev");
+    let id = wait_active_console(vcx);
+    activate(vcx);
+    let editor = editor_of(vcx, id);
+    focus_editor(vcx, &editor);
+    let runs = record_runs(vcx, &editor);
+    vcx.simulate_input("SELECT 1;");
+    vcx.run_until_parked();
+    let run = handle_of(vcx, "button-console-run");
+    assert!(runs.borrow().is_empty(), "learning the handle ran nothing");
+    assert!(tab_order(vcx).contains(&run), "Run is a Tab stop");
+    in_window(vcx, |window, cx| window.focus(&run, cx));
+    vcx.simulate_keystrokes("enter");
+    vcx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    vcx.run_until_parked();
+    assert_eq!(runs.borrow().len(), 1, "Enter on Run ran once");
+    stop_core_runtime_test(cx);
+}
+
 // ## m3a-f4-ime (E7 row B5, F15): the Run chord typed into marked text sends nothing; the
 // composition stays whole, and once committed the same chord runs the committed text.
 #[gpui::test]
@@ -1017,6 +1243,243 @@ fn focus_next_pane_focuses_that_panes_editor(cx: &mut TestAppContext) {
     vcx.simulate_input("x");
     assert_eq!(text(vcx, &left_editor), "x");
     assert_eq!(text(vcx, &right_editor), "");
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-tabdrag-1 (R-TD-8)
+/// A console tab dragged into a new split takes its whole console with it: the same editor
+/// with its text and undo history, the same session (no reconnect), and the keyboard focus in
+/// its new pane.
+#[gpui::test]
+fn a_dragged_console_tab_keeps_its_editor_and_session(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
+    connect_and_wait(vcx, "orders-dev");
+    let moved = wait_active_console(vcx);
+    activate(vcx);
+    let editor = editor_of(vcx, moved);
+    focus_editor(vcx, &editor);
+    vcx.simulate_input("SELECT 7");
+    let session = wait_session(vcx, moved).id();
+    // A second console in the same pane takes the focus.
+    assert!(run(vcx, "workspace.new_console_tab"));
+    wait_until(vcx, "the second console", |vcx| {
+        active_console(vcx).is_some_and(|c| c != moved)
+    });
+    let connects = fake(vcx).connect_calls();
+    let tab = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, moved).map(|s| s.tab))
+        .expect("the console's tab");
+    // Drag Console 1's tab onto the right edge of its pane's body.
+    let from = vcx
+        .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+        .expect("the tab")
+        .center();
+    let pane = vcx.debug_bounds("pane-0").expect("the pane");
+    let to = point(pane.right() - px(20.0), pane.center().y);
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        point(from.x, from.y + px(8.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    let (tree, _) = layout(vcx);
+    assert_eq!(tree.panes.len(), 2, "a new split holds the tab");
+    assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    assert_eq!(active_console(vcx), Some(moved), "the same console");
+    assert_eq!(editor_of(vcx, moved).entity_id(), editor.entity_id());
+    assert_eq!(text(vcx, &editor), "SELECT 7");
+    assert_eq!(wait_session(vcx, moved).id(), session, "the same session");
+    assert_eq!(fake(vcx).connect_calls(), connects, "no reconnect");
+    wait_until(vcx, "the moved editor to take the focus", |vcx| {
+        editor_focused(vcx, &editor)
+    });
+    vcx.simulate_input(";");
+    assert_eq!(text(vcx, &editor), "SELECT 7;");
+    // Its undo history came along: the typing from before the move undoes too.
+    for _ in 0..4 {
+        in_window(vcx, |window, cx| {
+            ActionRegistry::run("editor.undo", window, cx)
+        });
+        vcx.run_until_parked();
+    }
+    assert_eq!(text(vcx, &editor), "");
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-tabdrag-1 fix round 1 (I3)
+/// Drags `tab`'s tab (past the dead zone) to `to` and releases it there.
+fn drag_tab_to(
+    vcx: &mut VisualTestContext,
+    tab: hacivat_ui::panes::TabId,
+    to: gpui::Point<gpui::Pixels>,
+) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let from = vcx
+        .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+        .expect("the tab")
+        .center();
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        point(from.x, from.y + px(8.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+}
+
+fn tab_of_console(vcx: &VisualTestContext, id: ConsoleId) -> hacivat_ui::panes::TabId {
+    vcx.cx
+        .read(|cx| Consoles::get(cx, id).map(|s| s.tab))
+        .expect("the console's tab")
+}
+
+/// I3: a console tab dragged along the strip of the pane that has the focus becomes active
+/// there and its editor takes the keyboard focus (from the console that had it).
+#[gpui::test]
+fn a_tab_dropped_in_the_focused_pane_takes_the_keyboard_focus(cx: &mut TestAppContext) {
+    use gpui::px;
+    let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
+    connect_and_wait(vcx, "orders-dev");
+    let first = wait_active_console(vcx);
+    activate(vcx);
+    assert!(run(vcx, "workspace.new_console_tab"));
+    wait_until(vcx, "the second console", |vcx| {
+        active_console(vcx).is_some_and(|c| c != first)
+    });
+    let second = active_console(vcx).expect("console");
+    let second_editor = editor_of(vcx, second);
+    focus_editor(vcx, &second_editor);
+    wait_until(vcx, "the second editor's focus", |vcx| {
+        editor_focused(vcx, &second_editor)
+    });
+    // The first console's tab, dragged to the end of the same strip.
+    let tab = tab_of_console(vcx, first);
+    let last = vcx
+        .debug_bounds(Box::leak(
+            format!("tab-{}", tab_of_console(vcx, second).0).into_boxed_str(),
+        ))
+        .expect("the second tab");
+    drag_tab_to(
+        vcx,
+        tab,
+        gpui::point(last.right() + px(30.0), last.center().y),
+    );
+    assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    let first_editor = editor_of(vcx, first);
+    wait_until(vcx, "the moved console's editor to take the focus", |vcx| {
+        editor_focused(vcx, &first_editor)
+    });
+    vcx.simulate_input("x");
+    assert_eq!(text(vcx, &first_editor), "x");
+    assert_eq!(text(vcx, &second_editor), "");
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-tabdrag-1 fix round 2 (I-B)
+/// The keyboard follows a moved tab only right after the move, and only while the focus is
+/// where it was: a modal prompt that opens at once keeps the focus, and the moved tab clicked
+/// later never pulls it to its editor.
+#[gpui::test]
+fn a_moved_tab_takes_no_focus_from_a_prompt_or_later(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
+    connect_and_wait(vcx, "orders-dev");
+    let first = wait_active_console(vcx);
+    activate(vcx);
+    assert!(run(vcx, "workspace.new_console_tab"));
+    wait_until(vcx, "the second console", |vcx| {
+        active_console(vcx).is_some_and(|c| c != first)
+    });
+    let second = active_console(vcx).expect("console");
+    let tab = tab_of_console(vcx, first);
+    let last = vcx
+        .debug_bounds(Box::leak(
+            format!("tab-{}", tab_of_console(vcx, second).0).into_boxed_str(),
+        ))
+        .expect("the second tab");
+    let to = point(last.right() + px(30.0), last.center().y);
+    let from = vcx
+        .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+        .expect("the tab")
+        .center();
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        point(from.x, from.y + px(8.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    // The drop, and a prompt opening in the same turn.
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    open_dialog_ids(
+        vcx,
+        hacivat_l10n::ids::hv::CAPSULE_NO_CONNECTION.id,
+        hacivat_l10n::ids::hv::EXPLORER_EMPTY.id,
+    );
+    for _ in 0..3 {
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
+        vcx.run_until_parked();
+    }
+    assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    let first_editor = editor_of(vcx, first);
+    assert!(
+        !editor_focused(vcx, &first_editor),
+        "the prompt keeps the focus"
+    );
+    assert_eq!(layer_ids(vcx), ["dialog"]);
+    // The prompt goes; a click on the moved tab later pulls nothing to its editor.
+    press_key(vcx, "escape");
+    let moved = vcx
+        .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+        .expect("the moved tab")
+        .center();
+    vcx.simulate_click(moved, Modifiers::none());
+    for _ in 0..3 {
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
+        vcx.run_until_parked();
+    }
+    assert_eq!(with_ws(vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    assert!(!editor_focused(vcx, &first_editor), "no late focus jump");
+    stop_core_runtime_test(cx);
+}
+
+/// I3: a console moved into another pane by the centre of its body, its own pane closing
+/// (its last tab), keeps its editor and session and takes the keyboard focus there.
+#[gpui::test]
+fn a_console_moved_out_of_its_closing_pane_keeps_its_state(cx: &mut TestAppContext) {
+    let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
+    connect_and_wait(vcx, "orders-dev");
+    let left = wait_active_console(vcx);
+    activate(vcx);
+    assert!(run(vcx, "workspace.split_right"));
+    wait_until(vcx, "the right pane's console", |vcx| {
+        active_console(vcx).is_some_and(|c| c != left)
+    });
+    let right = active_console(vcx).expect("console");
+    let editor = editor_of(vcx, right);
+    focus_editor(vcx, &editor);
+    vcx.simulate_input("SELECT 9");
+    let session = wait_session(vcx, right).id();
+    let connects = fake(vcx).connect_calls();
+    let target = vcx.debug_bounds("pane-0").expect("the left pane").center();
+    drag_tab_to(vcx, tab_of_console(vcx, right), target);
+    let (tree, _) = layout(vcx);
+    assert_eq!(tree.panes.len(), 1, "the emptied pane closed");
+    assert_eq!(active_console(vcx), Some(right));
+    assert_eq!(editor_of(vcx, right).entity_id(), editor.entity_id());
+    assert_eq!(text(vcx, &editor), "SELECT 9");
+    assert_eq!(wait_session(vcx, right).id(), session, "the same session");
+    assert_eq!(fake(vcx).connect_calls(), connects, "no reconnect");
+    wait_until(vcx, "the moved editor to take the focus", |vcx| {
+        editor_focused(vcx, &editor)
+    });
     stop_core_runtime_test(cx);
 }
 
@@ -1218,8 +1681,13 @@ fn editor_commands_are_disabled_without_a_focused_editor(cx: &mut TestAppContext
     activate(vcx);
     let editor = editor_of(vcx, id);
     focus_editor(vcx, &editor);
+    // ## m3b-t01b-seams (fix round 2, I3; named exception): a stub row stays disabled until its
+    // task fills it; every other row is enabled while an editor has the focus.
     assert!(
-        registered(vcx).iter().all(|e| *e),
+        registered(vcx)
+            .iter()
+            .zip(hacivat_ui_editor::commands())
+            .all(|(enabled, c)| *enabled != c.stub),
         "an editor has the focus"
     );
     assert!(context_stack(vcx).0.contains(&"Editor"));
@@ -1486,6 +1954,34 @@ fn typing_notifies_the_status_segment_but_not_the_grid(cx: &mut TestAppContext) 
     stop_core_runtime_test(cx);
 }
 
+// ## m3c-t31-multi (named exception, NOTES surface 14): "3 carets" in the editor segment,
+// before the selected count; one caret shows nothing new.
+#[gpui::test]
+fn the_status_segment_counts_carets(cx: &mut TestAppContext) {
+    let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
+    connect_and_wait(vcx, "orders-dev");
+    let id = wait_active_console(vcx);
+    activate(vcx);
+    let editor = editor_of(vcx, id);
+    focus_editor(vcx, &editor);
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| e.set_text("ab\ncd\nef", cx));
+    });
+    vcx.run_until_parked();
+    assert!(!frame_text(vcx).contains("carets"));
+    in_window(vcx, |window, cx| {
+        editor.update(cx, |e, cx| {
+            assert!(e.run_command("editor.add_caret_below", window, cx));
+            assert!(e.run_command("editor.add_caret_below", window, cx));
+            assert!(e.run_command("editor.select_right", window, cx));
+        });
+    });
+    vcx.run_until_parked();
+    let frame = frame_text(vcx);
+    assert!(frame.contains("3 carets | 3 selected"), "{frame}");
+    stop_core_runtime_test(cx);
+}
+
 #[gpui::test]
 fn a_large_console_opens_in_reduced_mode_with_its_size_in_the_regional_format(
     cx: &mut TestAppContext,
@@ -1582,78 +2078,47 @@ fn toolbar_fixtures_show_running_waiting_and_the_lock(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
-// ## m3a-f5-demo (DEMO-1): connecting a profile from the Explorer (double-click or Connect, both
-// `connection.toggle_connect`) opens a console bound to it and focuses it when none is bound to
-// it; an existing one is focused instead; an unbound focused console still binds first.
+// ## xtb-t1-commands (named F31 flip of m3a-f5-demo DEMO-1, ruling R-EX-1): the spec's Intent
+// says "the first connect opens a query editor ... surprise[s] the PO", so a connect from the
+// Explorer (Connect, a double-click, Enter) opens no console any more. It still binds the
+// focused unbound console (R-M3-37), as every connect does. DEMO-1's "cancelled elsewhere
+// leaves no intent" test went with the intent machinery it pinned.
 
-/// The Explorer's connect of `name`: select its row, then what a double-click (or the menu's
-/// Connect) runs.
+/// The Explorer's Connect on `name` (`connection.connect` on its selected row).
 fn explorer_connect(vcx: &VisualTestContext, name: &str) {
     let id = profile_id(vcx, name);
     vcx.cx.update(|cx| ConnectionsModel::select(cx, Some(id)));
     vcx.run_until_parked();
-    assert!(run(vcx, "connection.toggle_connect"), "toggle_connect ran");
-}
-
-/// The profile the active tab's console is bound to.
-fn active_binding(vcx: &VisualTestContext) -> Option<ProfileId> {
-    match with_ws(vcx, |ws, _, _| ws.active_tab_kind()) {
-        Some(TabKind::Console { profile, .. }) => profile,
-        _ => None,
-    }
-}
-
-fn console_tabs(vcx: &VisualTestContext) -> usize {
-    tab_titles(vcx).len()
+    assert!(run(vcx, "connection.connect"), "connect ran");
 }
 
 #[gpui::test]
-fn an_explorer_connect_opens_and_focuses_a_console_for_that_profile(cx: &mut TestAppContext) {
+fn an_explorer_connect_opens_no_console(cx: &mut TestAppContext) {
     let vcx = shell_with_profile(cx, "orders-dev", Some(EnvTag::Dev), 4);
     add_profile(
         vcx,
         test_profile("orders-stg", Some(EnvTag::Staging), "10.0.0.8"),
     );
     activate(vcx);
-    let (dev, stg) = (profile_id(vcx, "orders-dev"), profile_id(vcx, "orders-stg"));
-
-    // The unbound focused console binds first (R-M3-37): no new tab.
+    // The unbound focused console binds to the first connect (R-M3-37): no new tab.
     explorer_connect(vcx, "orders-dev");
-    wait_until(vcx, "orders-dev's console", |vcx| {
-        active_binding(vcx) == Some(dev) && active_console(vcx).is_some()
+    wait_until(vcx, "orders-dev to connect", |vcx| {
+        matches!(live(vcx, "orders-dev"), LiveState::Connected(_))
     });
+    wait_active_console(vcx);
     assert_eq!(tab_titles(vcx), vec!["orders-dev".to_string()]);
-
-    // The focused console is bound to another profile: a new console opens for orders-stg,
-    // active and focused.
-    explorer_connect(vcx, "orders-stg");
-    wait_until(vcx, "orders-stg's console", |vcx| {
-        active_binding(vcx) == Some(stg) && active_console(vcx).is_some()
-    });
-    assert_eq!(
-        tab_titles(vcx),
-        vec!["orders-dev".to_string(), "orders-stg".to_string()]
-    );
-    let stg_console = active_console(vcx).expect("the console");
-    let stg_editor = editor_of(vcx, stg_console);
-    wait_until(vcx, "its editor to take the focus", |vcx| {
-        editor_focused(vcx, &stg_editor)
-    });
-
-    // Back on orders-dev; orders-stg disconnects and connects again from the Explorer: its
-    // console exists, so it is focused, and nothing new opens.
-    vcx.cx.update(|cx| ConnectionsModel::disconnect(cx, stg));
-    wait_until(vcx, "orders-stg to disconnect", |vcx| {
-        matches!(live(vcx, "orders-stg"), LiveState::Disconnected)
-    });
-    with_ws(vcx, |ws, window, cx| ws.activate_prev_tab(window, cx));
+    // Another profile connected from the Explorer opens nothing, and the focus stays where
+    // it was.
+    in_window(vcx, hacivat_app::connections::explorer::focus_list);
     vcx.run_until_parked();
-    assert_eq!(active_binding(vcx), Some(dev));
+    let before = focused(vcx);
     explorer_connect(vcx, "orders-stg");
-    wait_until(vcx, "orders-stg's console to be focused", |vcx| {
-        active_binding(vcx) == Some(stg) && editor_focused(vcx, &stg_editor)
+    wait_until(vcx, "orders-stg to connect", |vcx| {
+        matches!(live(vcx, "orders-stg"), LiveState::Connected(_))
     });
-    assert_eq!(console_tabs(vcx), 2);
+    vcx.run_until_parked();
+    assert_eq!(tab_titles(vcx), vec!["orders-dev".to_string()]);
+    assert_eq!(focused(vcx), before, "the focus stays in the explorer");
     stop_core_runtime_test(cx);
 }
 
@@ -1667,42 +2132,6 @@ fn another_connect_opens_no_console(cx: &mut TestAppContext) {
         test_profile("orders-stg", Some(EnvTag::Staging), "10.0.0.8"),
     );
     activate(vcx);
-    connect_and_wait(vcx, "orders-dev");
-    wait_active_console(vcx);
-    connect_and_wait(vcx, "orders-stg");
-    vcx.run_until_parked();
-    assert_eq!(tab_titles(vcx), vec!["orders-dev".to_string()]);
-    stop_core_runtime_test(cx);
-}
-
-/// Review m-8: an Explorer connect cancelled from elsewhere (the capsule's or the dialog's
-/// cancel) leaves no intent behind: a later connect of that profile from elsewhere opens no
-/// console.
-#[gpui::test]
-fn an_explorer_connect_cancelled_elsewhere_leaves_no_intent(cx: &mut TestAppContext) {
-    let vcx = shell_with_fake(cx, "en", pg_fake().gated());
-    add_profile(
-        vcx,
-        test_profile("orders-dev", Some(EnvTag::Dev), "10.0.0.7"),
-    );
-    add_profile(
-        vcx,
-        test_profile("orders-stg", Some(EnvTag::Staging), "10.0.0.8"),
-    );
-    activate(vcx);
-    let stg = profile_id(vcx, "orders-stg");
-    // Held at the driver: the Explorer's connect is under way, then cancelled elsewhere.
-    explorer_connect(vcx, "orders-stg");
-    wait_until(vcx, "orders-stg to be connecting", |vcx| {
-        matches!(live(vcx, "orders-stg"), LiveState::Connecting(_))
-    });
-    vcx.cx
-        .update(|cx| ConnectionsModel::cancel_connect(cx, stg));
-    wait_until(vcx, "orders-stg to stop", |vcx| {
-        !matches!(live(vcx, "orders-stg"), LiveState::Connecting(_))
-    });
-    fake(vcx).release();
-    // orders-dev binds the unbound console; orders-stg then connects from elsewhere.
     connect_and_wait(vcx, "orders-dev");
     wait_active_console(vcx);
     connect_and_wait(vcx, "orders-stg");

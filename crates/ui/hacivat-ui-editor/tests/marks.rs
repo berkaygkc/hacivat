@@ -3,7 +3,6 @@
 //! rule, the 1 Hz timer. Events are fake (`set_exec_state`), time is the fake clock.
 
 #![allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -80,7 +79,7 @@ fn draw(vcx: &mut VisualTestContext) {
     // A frame that draws no label leaves the registry as it was: start each one empty.
     vcx.update(|window, cx| {
         cx.global_mut::<TextRegistry>().frame.clear();
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }

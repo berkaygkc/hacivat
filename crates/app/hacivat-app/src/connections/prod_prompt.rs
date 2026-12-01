@@ -420,7 +420,9 @@ impl Render for ProdPrompt {
             ))
             .children(suggest)
             .child(self.choices.clone())
-            .children(after)
+            // ## m4b-demofix-7 (F23, R-DF-8): ↑/↓ in the choices swap this block; at the
+            // bottom of the window it scrolls instead of running past the card.
+            .children(after.map(|a| hacivat_ui::dialog::dialog_scroll("prod-after", a)))
             .child(
                 div()
                     .flex()

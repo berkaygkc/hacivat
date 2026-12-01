@@ -86,8 +86,9 @@ fn shell_two(cx: &mut TestAppContext) -> &'static mut VisualTestContext {
 }
 
 /// A console session of profile `id` over `fake` (as `test_session`, with a fake the test
-/// scripts). A production profile's session is read-only, as the product opens it
-/// (`effective_read_only` under the boot's production policy; fix round 1, I2).
+/// scripts), read-only as the product opens it (`effective_read_only`; fix round 1, I2).
+/// ## m3b-t26-prod-unlock: the profile's own flag (a production session is read-write); the
+/// production rows of this file now say "production · read-write".
 fn session_over(
     vcx: &VisualTestContext,
     id: ProfileId,
@@ -109,8 +110,7 @@ fn session_with(
         let profile = m.get(id).expect("a saved profile");
         (m.core_runtime().handle(), (*profile).clone())
     });
-    profile.read_only =
-        read_only.unwrap_or(profile.read_only || profile.environment == Some(EnvTag::Production));
+    profile.read_only = read_only.unwrap_or(profile.read_only);
     futures::executor::block_on(hacivat_session::testing::fake_session(rt, fake, profile))
 }
 
@@ -131,11 +131,12 @@ fn focus_console(vcx: &VisualTestContext, id: ConsoleId) {
             .and_then(|s| s.editor.clone())
             .expect("the console has an editor");
         let handle = editor.read(cx).focus_handle(cx);
+        // `Window::focus` outside a draw dirties the window: focus events go out in that frame.
         window.focus(&handle, cx);
-        // Focus events go out when the next frame is drawn.
-        window.refresh();
     });
-    vcx.run_until_parked();
+    // ## m4b-refresh-fix: the frames the focus listeners ask for, delivered as the platform
+    // does (never a forced refresh).
+    settle_frames(vcx, 16);
 }
 
 /// Activates `tab` in the focused pane as Ctrl+Tab does: the focus does not move.
@@ -162,12 +163,16 @@ fn tab_of(vcx: &VisualTestContext, id: ConsoleId) -> TabId {
 const UNBOUND_TAB: TabId = TabId(0);
 
 /// Takes the focus away from every editor.
+/// ## m4b-demofix-11 (F30): to the workspace root, not to nothing: a window left with no focus
+/// gives the keyboard back to the focused pane's editor.
 fn blur(vcx: &VisualTestContext) {
+    let ws = workspace(vcx);
     in_window(vcx, |window, cx| {
-        window.blur(cx);
-        window.refresh();
+        let root = ws.read(cx).focus_handle(cx);
+        window.focus(&root, cx);
     });
-    vcx.run_until_parked();
+    // ## m4b-refresh-fix: as `focus_console`.
+    settle_frames(vcx, 16);
 }
 
 /// Every text the status bar drew (the shared segments in `hacivat-ui`, the connection and
@@ -310,16 +315,19 @@ fn run_one(
     let run = RunId(1);
     h.run(RunSpec {
         run,
-        units: vec![RunUnit {
-            id: UnitId { run, ordinal: 0 },
-            sql: sql.into(),
-            protocol: Protocol::Extended,
+        units: vec![RunUnit::plain(
+            UnitId { run, ordinal: 0 },
+            sql.into(),
+            Protocol::Extended,
             suspendable,
-        }]
+        )]
         .into(),
         policy: ErrorPolicy::StopOnError,
         fetch: FetchPolicy::default(),
         observer: ObserverRef(Stores::new()),
+        // ## m3b-t01c-core-seams
+        confirm_deadline: hacivat_session::session::RunSpec::CONFIRM_DEADLINE,
+        context_generation: None,
     })
 }
 
@@ -407,7 +415,7 @@ fn focusing_a_production_or_staging_console_swaps_the_capsule(cx: &mut TestAppCo
     focus_console(vcx, prod);
     assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
     let s = status(vcx);
-    assert!(s.contains("production · read-only (guarded)"), "{s}");
+    assert!(s.contains("production · read-write"), "{s}");
     assert!(!s.contains("staging"), "{s}");
 
     focus_console(vcx, staging);
@@ -444,7 +452,7 @@ fn switching_result_tabs_swaps_the_env_segment(cx: &mut TestAppContext) {
 
     focus_console(vcx, prod);
     let s = status(vcx);
-    assert!(s.contains("production · read-only (guarded)"), "{s}");
+    assert!(s.contains("production · read-write"), "{s}");
     assert!(s.contains("3 rows · 131 ms"), "{s}");
 
     // Switching to the staging console's result swaps the environment and the rows together.
@@ -603,6 +611,59 @@ fn cursor_open_segment_closes_the_cursor(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## m4-t33d (R-T33-1, M3a NOTES surface 6 "Keyboard": Cursor open is a button, a Tab stop in
+// the status bar's focus group; Enter or Space closes the cursor).
+#[gpui::test]
+fn cursor_open_segment_is_a_tab_stop_and_enter_closes(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging_id = profile_id(vcx, STAGING);
+    let (h, _fake) = session_over(
+        vcx,
+        staging_id,
+        pg().tracks_transactions()
+            .queries(vec![select("SELECT", 1_000_000)]),
+    );
+    let console = register_test_console(vcx, staging_id, h.clone());
+    focus_console(vcx, console);
+    let _ticket = run_one(&h, "SELECT * FROM big", true);
+    poll_until("the cursor to open", || snapshot(&h).cursor.is_some());
+    wait_until(vcx, "the cursor segment", |vcx| {
+        status(vcx).contains("Cursor open")
+    });
+    let segment = handle_of(vcx, "button-status-cursor");
+    assert!(
+        snapshot(&h).cursor.is_some(),
+        "learning the handle clicked nothing"
+    );
+    assert!(
+        tab_order(vcx).contains(&segment),
+        "Cursor open is a Tab stop"
+    );
+    in_window(vcx, |window, cx| window.focus(&segment, cx));
+    vcx.simulate_keystrokes("enter");
+    vcx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    wait_until(vcx, "the cursor to close", |_| {
+        snapshot(&h).cursor.is_none()
+    });
+    // ## m4-t33d-fr1 (ruling R-T33d-5): the segment goes with the cursor; the focus lands on
+    // the active pane's default (the console's editor), not on the undrawn segment.
+    wait_until(vcx, "the segment to go", |vcx| {
+        !status(vcx).contains("Cursor open")
+    });
+    redraw_full(vcx);
+    let editor = vcx.cx.read(|cx| {
+        Consoles::get(cx, console)
+            .and_then(|s| s.editor.clone())
+            .expect("the console has an editor")
+            .read(cx)
+            .focus_handle(cx)
+    });
+    assert_focus_on(vcx, "the console's editor", &editor);
+    stop_core_runtime_test(cx);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The narrow window
 
@@ -642,9 +703,10 @@ fn at_960_in_turkish_the_trust_segments_keep_their_place(cx: &mut TestAppContext
     poll_until("the cursor to open", || snapshot(&h).cursor.is_some());
     focus_console(vcx, console);
     vcx.simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    // ## m3b-po-copy (named exception, PO M3b-28): "transaction" stays English in Turkish.
     wait_until(vcx, "the transaction and cursor segments", |vcx| {
         let s = status(vcx);
-        s.contains("İşlem açık") && s.contains("İmleç açık")
+        s.contains("Transaction açık") && s.contains("İmleç açık")
     });
     let bar = vcx.debug_bounds("status-bar").expect("the status bar");
     let env = vcx.debug_bounds("status-env").expect("the environment");
@@ -673,7 +735,7 @@ fn at_960_in_turkish_the_trust_segments_keep_their_place(cx: &mut TestAppContext
         );
         let s = status(vcx);
         assert!(
-            s.contains("İşlem açık") && s.contains("İmleç açık"),
+            s.contains("Transaction açık") && s.contains("İmleç açık"),
             "{width}: {s}"
         );
     }
@@ -813,7 +875,7 @@ fn a_tab_switch_without_focus_follows_the_active_console(cx: &mut TestAppContext
     activate_tab(vcx, tab_of(vcx, prod));
     assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
     let s = status(vcx);
-    assert!(s.contains("production · read-only (guarded)"), "{s}");
+    assert!(s.contains("production · read-write"), "{s}");
     assert!(!s.contains("staging"), "{s}");
 
     // And back, still without moving the focus.
@@ -833,11 +895,22 @@ fn a_tab_switch_without_focus_follows_the_active_console(cx: &mut TestAppContext
 
 #[gpui::test]
 fn the_console_session_access_wins_when_it_protects_less(cx: &mut TestAppContext) {
-    // I2: the profile's default connection reads read-only (the production policy), but this
-    // console's own session is read-write (opened before the profile changed, say). The bar
-    // and the capsule must never claim the protection the session does not enforce.
+    // I2: the profile's default connection reads read-only, but this console's own session is
+    // read-write (opened before the profile changed, say). The bar and the capsule must never
+    // claim the protection the session does not enforce.
+    // ## m3b-t26-prod-unlock: the production policy no longer makes the default connection
+    // read-only; the test sets that premise on the live state, as the next test does.
     let vcx = shell_two(cx);
     let prod_id = profile_id(vcx, PROD);
+    vcx.cx.update(|cx| {
+        let m = cx.global_mut::<ConnectionsModel>();
+        let LiveState::Connected(mut info) = m.live(prod_id) else {
+            panic!("production is connected");
+        };
+        std::sync::Arc::make_mut(&mut info).access = AccessLabel::ReadOnlyGuarded;
+        m.set_live(prod_id, LiveState::Connected(info));
+    });
+    vcx.run_until_parked();
     let (h, _) = session_with(vcx, prod_id, pg(), Some(false));
     assert!(!snapshot(&h).read_only);
     let console = register_test_console(vcx, prod_id, h);
@@ -887,7 +960,9 @@ fn a_guarded_session_is_never_explained_as_enforced(cx: &mut TestAppContext) {
         m.set_live(prod_id, LiveState::Connected(info));
     });
     vcx.run_until_parked();
-    let (h, _) = session_over(vcx, prod_id, pg());
+    // ## m3b-t26-prod-unlock: a guarded console session by its own flag (the production policy
+    // that made it so is gone).
+    let (h, _) = session_with(vcx, prod_id, pg(), Some(true));
     assert_eq!(snapshot(&h).access, AccessLabel::ReadOnlyGuarded);
     let console = register_test_console(vcx, prod_id, h);
     focus_console(vcx, console);
@@ -1050,7 +1125,7 @@ fn without_a_console_the_m2_behaviour_is_unchanged(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
     assert!(
-        status(vcx).contains("production · read-only (guarded)"),
+        status(vcx).contains("production · read-write"),
         "{}",
         status(vcx)
     );
@@ -1060,9 +1135,725 @@ fn without_a_console_the_m2_behaviour_is_unchanged(cx: &mut TestAppContext) {
     activate_tab(vcx, UNBOUND_TAB);
     assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
     assert!(
-        status(vcx).contains("production · read-only (guarded)"),
+        status(vcx).contains("production · read-write"),
         "{}",
         status(vcx)
     );
+    stop_core_runtime_test(cx);
+}
+
+// ---------------------------------------------------------------------------------------------
+// ## m3c-t41-chrome: the status bar's Reduced mode and order (F2 M8 = T34 M6; design/m3b-safe
+// M3c-35, surface 24), and the chrome carries (the palette, a closed console's key context,
+// "Nothing to run here", the results' regional display, the empty console's placeholder, a
+// click on the active tab).
+
+/// The status bar's debug bounds of `selector`, when drawn.
+fn bounds_of(
+    vcx: &mut VisualTestContext,
+    selector: &'static str,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    vcx.debug_bounds(selector)
+}
+
+/// Whether the window shows the label `#id`, visible and painted.
+/// ## m4-t33-flaky3: read from a frame that renders every view ([`full_frame`]): the last
+/// frame alone lacks the texts of a cached view it reused (the console's editor), so the
+/// placeholder could go missing for good after a late status update.
+fn drawn(vcx: &VisualTestContext, id: &str) -> bool {
+    let needle = format!("#{id}");
+    full_frame(vcx)
+        .iter()
+        .any(|r| r.path.ends_with(&needle) && r.visible && r.painted_px > 0.0)
+}
+
+/// A console over a 5 MB text: its editor opens in reduced mode (T1), with two lines selected.
+fn reduced_console(vcx: &VisualTestContext) -> ConsoleId {
+    let id = profile_id(vcx, STAGING);
+    let line = "SELECT 'İzmir', 1234567;\n";
+    let text = line.repeat((5 << 20) / line.len() + 1);
+    let tab = in_window(vcx, |window, cx| {
+        hacivat_app::console::view::fixtures::open(id, &text, window, cx)
+    })
+    .expect("a console tab");
+    wait_until(vcx, "the fixture console", |vcx| {
+        vcx.cx.read(|cx| Consoles::by_tab(cx, tab)).is_some()
+    });
+    let console = vcx
+        .cx
+        .read(|cx| Consoles::by_tab(cx, tab))
+        .expect("console");
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, console).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| e.select_range(0..40, cx))
+    });
+    focus_console(vcx, console);
+    console
+}
+
+#[gpui::test]
+fn reduced_mode_never_gives_way(cx: &mut TestAppContext) {
+    // NOTES surface 6 and 24: "Reduced mode" is a trust signal and never gives way; the
+    // selected count gives way before the path, Ln/Col after it.
+    let vcx = shell_two(cx);
+    // The long pseudo-locale makes the path give way at the narrowest window.
+    #[cfg(feature = "pseudo")]
+    switch_to(vcx, "tr-XT");
+    reduced_console(vcx);
+    wait_until(vcx, "the reduced cell", |vcx| {
+        drawn(vcx, "editor-segment-reduced")
+    });
+    let mut path_gone_with_lncol = false;
+    for width in (960..=1400).rev().step_by(7) {
+        vcx.simulate_resize(gpui::size(gpui::px(width as f32), gpui::px(600.0)));
+        vcx.run_until_parked();
+        assert!(
+            drawn(vcx, "editor-segment-reduced"),
+            "{width}: Reduced mode gave way"
+        );
+        let cut = chrome_cut(vcx);
+        assert!(cut.is_empty(), "{width}: chrome cut: {cut:?}");
+        let (path, lncol, selected) = (
+            drawn(vcx, "status-path"),
+            drawn(vcx, "editor-segment-lncol"),
+            drawn(vcx, "editor-segment-selected"),
+        );
+        assert!(
+            !selected || path,
+            "{width}: the selected count outlived the path"
+        );
+        assert!(!path || lncol, "{width}: Ln/Col gave way before the path");
+        path_gone_with_lncol |= !path && lncol;
+    }
+    #[cfg(feature = "pseudo")]
+    assert!(
+        path_gone_with_lncol,
+        "some width shows Ln/Col after the path gave way"
+    );
+    let _ = path_gone_with_lncol;
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn editor_segment_sits_before_the_version(cx: &mut TestAppContext) {
+    // M3c-35 (the M3a NOTES order): the editor segment and the version form the right group,
+    // right-aligned before the language segment; the segment comes first.
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    focus_console(vcx, staging);
+    vcx.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(800.0)));
+    vcx.run_until_parked();
+    let lncol = bounds_of(vcx, "status-cell-lncol").expect("the Ln/Col cell");
+    let version = bounds_of(vcx, "status-version").expect("the version");
+    let env = bounds_of(vcx, "status-env").expect("the environment");
+    let bar = bounds_of(vcx, "status-bar").expect("the status bar");
+    assert!(lncol.right() <= version.left(), "{lncol:?} {version:?}");
+    // Right-aligned: the room left over sits between the left group and the editor segment.
+    let mid = bar.left() + bar.size.width / 2.0;
+    assert!(
+        lncol.left() > mid,
+        "{lncol:?} is not in the right group of {bar:?}"
+    );
+    assert!(env.right() < mid, "{env:?}");
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn palette_runs_editor_commands_in_the_editor(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_text("SELECT 1", cx);
+            e.select_range(0..0, cx);
+        })
+    });
+    focus_console(vcx, staging);
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    in_window(vcx, |_, cx| {
+        palette.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::palette::PaletteEvent::Confirmed(
+                "editor.duplicate_line".into(),
+            ))
+        })
+    });
+    vcx.run_until_parked();
+    assert_eq!(editor_text(vcx, staging), "SELECT 1\nSELECT 1");
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18)
+/// The ids of the open palette's rows for the query typed into its field.
+fn palette_rows_for(vcx: &mut VisualTestContext, query: &str) -> Vec<String> {
+    vcx.simulate_input(query);
+    vcx.run_until_parked();
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    vcx.cx.read(|cx| {
+        palette
+            .read(cx)
+            .items()
+            .iter()
+            .map(|i| i.id.to_string())
+            .collect()
+    })
+}
+
+// ## m4b-demofix-4 (F18)
+/// PO demo F18: the palette's field takes the focus from the editor it opens over, and its
+/// rows are filtered as the user types. The editor commands are listed for that editor (Fold
+/// all has no chord: the palette is its only way in), and the row runs in it.
+#[gpui::test]
+fn the_palette_lists_editor_commands_for_the_editor_it_opened_over(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_text("/* one\n   two\n   three */\nSELECT 1;", cx);
+            e.select_range(0..0, cx);
+        })
+    });
+    focus_console(vcx, staging);
+    // The comment folds once the language service has read the text.
+    wait_until(vcx, "the comment to be foldable", |vcx| {
+        in_window(vcx, |_, cx| {
+            editor.update(cx, |e, cx| e.toggle_fold_at(0, cx))
+        })
+    });
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            assert!(e.toggle_fold_at(0, cx), "unfolded again")
+        })
+    });
+    let folded =
+        |vcx: &VisualTestContext| vcx.cx.read(|cx| editor.read(cx).folds().folded().to_vec());
+    assert!(folded(vcx).is_empty());
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    let rows = palette_rows_for(vcx, "fold all");
+    assert!(
+        rows.iter().any(|r| r == "editor.fold_all"),
+        "Fold all is listed: {rows:?}"
+    );
+    assert!(rows.iter().any(|r| r == "editor.unfold_all"), "{rows:?}");
+    let palette = vcx
+        .cx
+        .read(hacivat_app::commands::palette::open_palette_view)
+        .expect("the palette is open");
+    in_window(vcx, |_, cx| {
+        palette.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::palette::PaletteEvent::Confirmed(
+                "editor.fold_all".into(),
+            ))
+        })
+    });
+    vcx.run_until_parked();
+    assert!(!folded(vcx).is_empty(), "Fold all ran in the editor");
+    // The editor has its focus back.
+    assert!(in_window(vcx, |window, cx| {
+        editor.read(cx).focus_handle(cx).is_focused(window)
+    }));
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18)
+/// Without an editor under it, the palette lists no editor command.
+#[gpui::test]
+fn the_palette_lists_no_editor_command_without_an_editor(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    // `shell_two` leaves the Settings tab in front: no editor has the focus.
+    assert!(
+        vcx.cx
+            .read(hacivat_app::console::commands::focused_editor)
+            .is_none()
+    );
+    assert!(run(vcx, "workspace.command_palette"));
+    vcx.run_until_parked();
+    let rows = palette_rows_for(vcx, "fold all");
+    assert!(
+        !rows.iter().any(|r| r.starts_with("editor.")),
+        "no editor command without an editor: {rows:?}"
+    );
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18 fix round 1)
+/// A console whose editor holds a foldable comment, focused, its fold offer read.
+fn foldable_console(
+    vcx: &VisualTestContext,
+) -> (ConsoleId, gpui::Entity<hacivat_ui_editor::EditorView>) {
+    let staging = console_of(vcx, STAGING);
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_text("/* one\n   two\n   three */\nSELECT 1;", cx);
+            e.select_range(0..0, cx);
+        })
+    });
+    focus_console(vcx, staging);
+    wait_until(vcx, "the comment to be foldable", |vcx| {
+        in_window(vcx, |_, cx| {
+            editor.update(cx, |e, cx| e.toggle_fold_at(0, cx))
+        })
+    });
+    in_window(vcx, |_, cx| {
+        editor.update(cx, |e, cx| {
+            assert!(e.toggle_fold_at(0, cx), "unfolded again")
+        })
+    });
+    (staging, editor)
+}
+
+// ## m4b-demofix-4 (F18 fix round 1, I2)
+/// The Windows/Linux in-window menu takes the focus, and the focus it gives back lands only
+/// with the next frame: Edit > Fold all, chosen there, still folds the editor the menu opened
+/// over (it found no focused editor and did nothing before).
+#[gpui::test]
+fn the_in_window_menu_runs_editor_rows_in_the_editor_it_opened_over(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let (_, editor) = foldable_console(vcx);
+    let ws = workspace(vcx);
+    let menu = in_window(vcx, |window, cx| {
+        let items = hacivat_app::commands::in_window_menu_items(window, cx).expect("the menu");
+        let row = items
+            .iter()
+            .find(|i| i.action.as_ref() == "editor.fold_all")
+            .expect("Edit > Fold all");
+        assert!(!row.disabled, "enabled over the editor");
+        let anchor = hacivat_app::menus::in_window_menu_anchor(&items, window, cx);
+        ws.update(cx, |ws, cx| ws.open_popup_menu(anchor, items, window, cx))
+    });
+    vcx.run_until_parked();
+    assert!(
+        vcx.cx
+            .read(hacivat_app::console::commands::focused_editor)
+            .is_none(),
+        "the menu has the focus"
+    );
+    in_window(vcx, |_, cx| {
+        menu.update(cx, |_, cx| {
+            cx.emit(hacivat_ui::menu::PopupMenuEvent::Chosen(
+                "editor.fold_all".into(),
+            ))
+        })
+    });
+    vcx.run_until_parked();
+    assert!(
+        vcx.cx
+            .read(|cx| !editor.read(cx).folds().folded().is_empty()),
+        "Fold all ran in the editor"
+    );
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18 fix round 1, M6)
+/// A command target never outlives its scope, also when the scope unwinds.
+#[gpui::test]
+fn a_command_target_is_dropped_when_its_scope_panics(cx: &mut TestAppContext) {
+    use hacivat_app::console::commands::{CommandTarget, focused_editor, with_command_target};
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    // No editor has the focus (`shell_two` leaves Settings in front).
+    assert!(vcx.cx.read(focused_editor).is_none());
+    let target = CommandTarget {
+        editor: Some(editor.downgrade()),
+        find_bar: None,
+    };
+    vcx.cx.read(|cx| {
+        let inside = with_command_target(Some(&target), || focused_editor(cx));
+        assert_eq!(
+            inside.map(|e| e.entity_id()),
+            Some(editor.entity_id()),
+            "the target is the focused editor inside"
+        );
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_command_target(Some(&target), || panic!("a command panicked"))
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            focused_editor(cx).is_none(),
+            "the target went with its scope"
+        );
+    });
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-4 (F18 fix round 1, M1)
+/// Edit > Find and View > Focus connection filter share Cmd/Ctrl+F: the menu shows the key
+/// only on the item the key runs now (Find over an editor, the filter elsewhere).
+#[gpui::test]
+fn a_shared_chord_shows_only_on_the_item_it_runs(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let keys_of = |vcx: &VisualTestContext| {
+        vcx.cx.read(|cx| {
+            let items = hacivat_app::menus::popup_items(
+                &hacivat_app::menus::menu_model(cx.global::<hacivat_ui::actions::ActionRegistry>()),
+                cx,
+            );
+            let key = |id: &str| {
+                items
+                    .iter()
+                    .find(|i| i.action.as_ref() == id)
+                    .unwrap_or_else(|| panic!("{id} is in the menu"))
+                    .keys
+                    .as_ref()
+                    .map(|k| k(cx).to_string())
+            };
+            (key("editor.find"), key("explorer.focus_filter"))
+        })
+    };
+    let (find, filter) = keys_of(vcx);
+    assert_eq!(find, None, "no editor: Find shows no key");
+    assert!(filter.is_some(), "the filter keeps it");
+    let staging = console_of(vcx, STAGING);
+    focus_console(vcx, staging);
+    let (find, filter) = keys_of(vcx);
+    assert!(find.is_some(), "over an editor Find shows it");
+    assert_eq!(filter, None);
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn closing_a_console_unregisters_its_focus_context(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    focus_console(vcx, staging);
+    // The editor outlives its tab here (the test holds it), as a pending task may.
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    // With its handle focused, the editor's key context is on the stack while its console is
+    // open, and no longer once it closed (its handle still alive).
+    let ws = workspace(vcx);
+    let with_editor_focused = |vcx: &VisualTestContext| {
+        in_window(vcx, |window, cx| {
+            let handle = editor.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+            ws.read(cx).context_stack(window, cx)
+        })
+    };
+    assert!(
+        with_editor_focused(vcx)
+            .0
+            .contains(&hacivat_ui_editor::EDITOR_CONTEXT),
+        "registered while open"
+    );
+    focus_console(vcx, staging);
+    assert!(run(vcx, "workspace.close_tab"));
+    wait_until(vcx, "the console to be forgotten", |vcx| {
+        vcx.cx.read(|cx| Consoles::get(cx, staging).is_none())
+    });
+    let stack = with_editor_focused(vcx);
+    assert!(
+        !stack.0.contains(&hacivat_ui_editor::EDITOR_CONTEXT),
+        "the closed console's context stayed: {stack:?}"
+    );
+    drop(editor);
+    stop_core_runtime_test(cx);
+}
+
+/// A connected staging console whose editor knows its SQL context (the Run preview speaks).
+fn connected_console(vcx: &VisualTestContext) -> ConsoleId {
+    let staging = console_of(vcx, STAGING);
+    in_window(vcx, |_, cx| {
+        let state = Consoles::get(cx, staging).expect("the console").clone();
+        let editor = state.editor.expect("an editor");
+        let service = state.service.expect("its language service");
+        let doc = editor.read(cx).doc();
+        editor.update(cx, |v, cx| {
+            v.set_doc_context(
+                hacivat_ui_editor::DocContext {
+                    connected: true,
+                    tier: v.status().tier,
+                },
+                cx,
+            );
+        });
+        service.set_sql_context(
+            doc,
+            sql_dialect::DialectCtx::new(sql_dialect::DialectId::Postgres, None),
+            sql_dialect::ClientFlavor::Psql,
+            cx,
+        );
+    });
+    focus_console(vcx, staging);
+    staging
+}
+
+#[gpui::test]
+fn nothing_to_run_is_a_status_sentence(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging = connected_console(vcx);
+    vcx.simulate_keystrokes("- - space x enter enter");
+    settle_until(vcx, Duration::from_secs(10), || {
+        text_of(vcx, "status-message").as_deref() == Some("Nothing to run here")
+    });
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |window, cx| {
+        editor.update(cx, |e, cx| assert!(e.run_command("editor.run", window, cx)));
+    });
+    // ## fix round 1 (m3): no fixed sleep. Run's resolution runs on the test executor (the
+    // GPUI background executor), so once the executor is parked it has been decided and said.
+    vcx.run_until_parked();
+    assert!(
+        !toast_ids(vcx).iter().any(|t| t.contains("nothing-to-run")),
+        "{:?}",
+        toast_ids(vcx)
+    );
+    assert!(
+        !toast_texts(vcx)
+            .iter()
+            .any(|t| t.contains("Nothing to run")),
+        "{:?}",
+        toast_texts(vcx)
+    );
+    assert_eq!(
+        text_of(vcx, "status-message").as_deref(),
+        Some("Nothing to run here")
+    );
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn display_settings_follow_a_settings_change(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    focus_console(vcx, staging);
+    let results = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.results.clone()))
+        .expect("the console's results");
+    let locale = |vcx: &VisualTestContext| {
+        vcx.cx.read(|cx| {
+            results
+                .read(cx)
+                .display()
+                .settings()
+                .format_locale
+                .to_string()
+        })
+    };
+    wait_until(vcx, "the first display", |vcx| locale(vcx) != "und");
+    assert_ne!(locale(vcx), "tr-TR");
+    vcx.cx.update(|cx| {
+        let settings = hacivat_app::shell::update_settings(cx, |s| {
+            s.ui.regional_format = hacivat_settings::LanguagePref::Tag("tr-TR".to_string());
+        });
+        hacivat_app::l10n_global::switch_locale(cx, &settings).detach();
+    });
+    wait_until(vcx, "the results to take the new region", |vcx| {
+        locale(vcx) == "tr-TR"
+    });
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn empty_console_draws_its_placeholder(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let staging = console_of(vcx, STAGING);
+    focus_console(vcx, staging);
+    wait_until(vcx, "the placeholder", |vcx| {
+        drawn(vcx, "editor-placeholder")
+    });
+    // ## m4-t33-flaky3: a frame that renders the shell again but reuses the editor's cached
+    // view (a late session or status update draws one) still shows the placeholder.
+    with_ws(vcx, |_, _, cx| cx.notify());
+    vcx.run_until_parked();
+    assert!(drawn(vcx, "editor-placeholder"));
+    let text = full_frame(vcx)
+        .into_iter()
+        .find(|r| r.path.ends_with("#editor-placeholder"))
+        .map(|r| r.text.to_string())
+        .expect("the placeholder");
+    assert!(text.starts_with("Write SQL here."), "{text}");
+    // Narrow: it wraps inside the text area, never cut.
+    vcx.simulate_resize(gpui::size(gpui::px(700.0), gpui::px(600.0)));
+    // The placeholder sits where the last frame put the text area: one more frame after the
+    // resize places it (the editor asks for it). ## m4-t32-shots (named exception; T32 flake
+    // carry): under load that frame comes later, so wait for a frame that draws it whole.
+    wait_until(vcx, "the placeholder placed after the resize", |vcx| {
+        full_frame(vcx)
+            .into_iter()
+            .find(|r| r.path.ends_with("#editor-placeholder"))
+            .is_some_and(|r| !r.clipped && !r.truncated)
+    });
+    // Typing hides it.
+    vcx.simulate_keystrokes("s");
+    vcx.run_until_parked();
+    assert!(!drawn(vcx, "editor-placeholder"));
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-demofix-11 (F30, review M3)
+/// A window left with no focus gives the keyboard back to the focused pane's editor: the
+/// capsule and the status bar keep describing that console.
+#[gpui::test]
+fn a_blur_gives_the_keyboard_back_to_the_consoles_editor(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let prod = console_of(vcx, PROD);
+    focus_console(vcx, prod);
+    in_window(vcx, |window, cx| window.blur(cx));
+    // ## m4b-refresh-fix: the focus-lost listener hands the keyboard home and asks for the
+    // frame that shows it, delivered as the platform does.
+    settle_frames(vcx, 16);
+    let back = in_window(vcx, |window, cx| {
+        Consoles::get(cx, prod)
+            .and_then(|s| s.editor.clone())
+            .is_some_and(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx))
+    });
+    assert!(back, "the console's editor has the keyboard again");
+    assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
+    let s = status(vcx);
+    assert!(s.contains("production · read-write"), "{s}");
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn a_click_on_the_active_console_tab_follows_it_again(cx: &mut TestAppContext) {
+    // Ledger 331: after an explorer pick, a click on the console's tab that is already active
+    // brings the capsule and the status bar back to that console.
+    let vcx = shell_two(cx);
+    let prod = console_of(vcx, PROD);
+    focus_console(vcx, prod);
+    blur(vcx);
+    let staging_id = profile_id(vcx, STAGING);
+    vcx.cx
+        .update(|cx| ConnectionsModel::select(cx, Some(staging_id)));
+    vcx.run_until_parked();
+    assert_eq!(capsule_name(vcx), (STAGING.to_string(), EnvKind::Staging));
+    let tab = tab_of(vcx, prod);
+    let selector: &'static str = Box::leak(format!("tab-{}", tab.0).into_boxed_str());
+    let at = vcx
+        .debug_bounds(selector)
+        .expect("the console's tab")
+        .center();
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
+    stop_core_runtime_test(cx);
+}
+
+// ## m3c-t41-chrome (fix round 1, m8): a regional change made after the console's attach but
+// before its host's first frame still reaches its results.
+#[gpui::test]
+fn display_settings_changed_before_the_first_frame_are_followed(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let id = profile_id(vcx, STAGING);
+    let (session, _) = session_over(vcx, id, pg());
+    let staging = register_test_console_unseen(vcx, id, session);
+    let results = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, staging).and_then(|s| s.results.clone()))
+        .expect("the console's results");
+    let locale = |vcx: &VisualTestContext| {
+        vcx.cx.read(|cx| {
+            results
+                .read(cx)
+                .display()
+                .settings()
+                .format_locale
+                .to_string()
+        })
+    };
+    wait_until(vcx, "the attach's display", |vcx| locale(vcx) != "und");
+    assert_ne!(locale(vcx), "tr-TR");
+    vcx.cx.update(|cx| {
+        let settings = hacivat_app::shell::update_settings(cx, |s| {
+            s.ui.regional_format = hacivat_settings::LanguagePref::Tag("tr-TR".to_string());
+        });
+        hacivat_app::l10n_global::switch_locale(cx, &settings).detach();
+    });
+    vcx.run_until_parked();
+    // The console's tab was not drawn since its attach; now it is.
+    focus_console(vcx, staging);
+    wait_until(vcx, "the results to take the new region", |vcx| {
+        locale(vcx) == "tr-TR"
+    });
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-refresh-fix (review I-1)
+/// A settled shell (connected consoles, the explorer, the title bar's capsule) asks for no
+/// frame: every frame request made while drawing is answered, and none keeps asking. Ticks of
+/// the clock (a caret's blink draws) leave nothing asked for either.
+#[gpui::test]
+fn a_settled_shell_asks_for_no_frame(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let prod = console_of(vcx, PROD);
+    let _stg = console_of(vcx, STAGING);
+    focus_console(vcx, prod);
+    assert_eq!(capsule_name(vcx), (PROD.to_string(), EnvKind::Production));
+    assert!(
+        vcx.debug_bounds("capsule").is_some(),
+        "the title bar draws the capsule"
+    );
+    settle_frames(vcx, 16);
+    for tick in 0..20 {
+        vcx.executor().advance_clock(Duration::from_millis(100));
+        vcx.run_until_parked();
+        assert_eq!(
+            next_frame(vcx),
+            0,
+            "tick {tick}: a frame was asked for while the shell is idle"
+        );
+    }
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-refresh-fix (review m-5)
+/// The focused console is noted by its editor's focus listener, which runs while the window
+/// draws, after that frame's renders read it (the explorer's current database follows the
+/// focused console): the change asks for the next frame, which renders them on it.
+#[gpui::test]
+fn focusing_another_console_asks_for_the_frame_that_shows_it(cx: &mut TestAppContext) {
+    let vcx = shell_two(cx);
+    let prod = console_of(vcx, PROD);
+    let stg = console_of(vcx, STAGING);
+    focus_console(vcx, prod);
+    blur(vcx);
+    activate_tab(vcx, tab_of(vcx, stg));
+    settle_frames(vcx, 16);
+    assert_eq!(vcx.cx.read(Consoles::focused), Some(prod));
+    in_window(vcx, |window, cx| {
+        let editor = Consoles::get(cx, stg)
+            .and_then(|s| s.editor.clone())
+            .expect("the console has an editor");
+        let handle = editor.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(vcx.cx.read(Consoles::focused), Some(stg));
+    assert!(next_frame(vcx) > 0, "the focus move asked for no frame");
+    settle_frames(vcx, 16);
+    assert_eq!(capsule_name(vcx), (STAGING.to_string(), EnvKind::Staging));
     stop_core_runtime_test(cx);
 }

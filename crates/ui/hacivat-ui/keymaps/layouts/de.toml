@@ -1,3 +1,36 @@
-# Layout overlay: German (KBDGR). Base-layer characters that need Shift. The M1 defaults need
-# no alternative chord here.
+# Layout overlay: German (KBDGR). Base-layer characters that need Shift. The M1 defaults need no
+# alternative chord here.
 shift_level = "!\"$%&'()*/:;=>?_`§°"
+
+## m3b-t01b-seams
+# Toggle comment (Task 34): `/` needs Shift on this layout, so `ctrl-/` becomes `ctrl-shift-/` (the
+# M3a `cmd-shift-.` precedent; macOS needs no row, see below).
+
+# ## m4b-demofix-8 fix round 1 (m11): no macOS row here. On a Mac GPUI reports the symbol a Shift
+# chord types with the Shift taken off (⇧⌘7 arrives as `cmd-/`), so a macOS `cmd-shift-…` symbol row
+# never fired and its hint was untrue; the generic chord arrives and is shown.
+
+[[binding]]
+chord = "ctrl-shift-/"
+command = "editor.toggle_comment"
+context = "Editor"
+platforms = ["windows", "linux"]
+
+## m4b-demofix-8 (F27, R-DF-10)
+# Fold and unfold (`alt-cmd-[` / `alt-cmd-]`): on this Mac layout `[` and `]` are typed with Option
+# (⌥5 and ⌥6 on "German"), and GPUI names a Command chord by the character its key types under
+# Command, so `alt-cmd-[` can never be pressed. The alternative is the same physical key as on a US
+# keyboard (VS Code's dispatch by key code), named by what that key types here: `ü` and `+`, the two
+# keys right of P (⌥⌘Ü, ⌥⌘+).
+
+[[binding]]
+chord = "alt-cmd-ü"
+command = "editor.fold"
+context = "Editor"
+platforms = ["macos"]
+
+[[binding]]
+chord = "alt-cmd-+"
+command = "editor.unfold"
+context = "Editor"
+platforms = ["macos"]

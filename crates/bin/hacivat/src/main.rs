@@ -45,6 +45,8 @@ fn main() {
     };
     let outcome = hacivat_settings::load(&paths.settings_toml());
     let log_guard = logging::init(&paths.logs_dir());
+    // ## m4b-demofix-6 fix round 4 (m6): last of the panic hooks (none is set after this).
+    hacivat_app::install_panic_hooks();
     tracing::info!(
         diags = outcome.diags.len(),
         quarantined = outcome.quarantined.is_some(),
@@ -70,6 +72,9 @@ fn main() {
             async {}
         })
         .detach();
+        // ## m3c-t33-find (named exception, fix round 1 M10): the real app shares its find
+        // queries through the macOS find pasteboard; tests and shots never install it.
+        hacivat_app::console::find_bar::install_system_find_pasteboard(cx);
         match hacivat_app::start(cx, startup, demo) {
             Ok(window) => smoke::install(cx, window.into(), &flags, started),
             Err(err) => {

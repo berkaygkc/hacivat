@@ -9,6 +9,9 @@ description = "The editor element: view, paint, IME and clipboard, gutter marks,
 [features]
 # Paint-level checks (caret, selection, gutter, band geometry): `Window::rendered_scene`.
 scene-check = ["hacivat-ui-core/scene-check"]
+# ## m4b-demofix-6 fix round 3 (M9): the Run preview's band, driven directly by the
+# sql-editor truth properties (`preview::{answered, carry_band, holds_at, state}`).
+test-support = []
 
 [dependencies]
 hacivat-ui-core.workspace = true
@@ -23,6 +26,8 @@ twox-hash.workspace = true
 # F1: `#[gpui::test]` expands to `gpui::` paths; production code uses `gpui_surface` only.
 gpui = { workspace = true, features = ["test-support"] }
 hacivat-ui-core = { workspace = true, features = ["test-support"] }
+# ## m4b-refresh-fix: the tests force frames through `hacivat_ui::frame::force_frame`.
+hacivat-ui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

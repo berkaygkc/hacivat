@@ -5,7 +5,10 @@
 //! latest job, and a foreground task that awaits each published analysis, stores it and calls
 //! the editor's `on_update` notifier (from its own task, never inside another call of the
 //! trait). `change` records the change and replaces the job: an O(1) rope clone and a channel
-//! write, nothing lexed, no text copied on the UI thread. Closing a document drops both tasks.
+//! write. Closing a document drops both tasks. ## m4b-demofix-6 fix round 2 (R-DF-11, named
+//! exception to "nothing lexed on the UI thread"): a document under [`crate::FAST_PREVIEW_CAP`]
+//! also brings its same-frame copy up to the new version in `change` (`fast`: the incremental
+//! relex of the edit; p99 under 1 ms at the cap, measured), for the Run preview only.
 //!
 //! **Which analysis answers what.**
 //! - Highlighting and statements use the latest analysis, rebased to the editor's version.
@@ -13,6 +16,10 @@
 //!   analysis of exactly the editor's version made under the console's current SQL context
 //!   ([`SqlLanguageService::set_sql_context`]; until it is set a connected console has no
 //!   preview and Run analyses its own snapshot).
+//! - ## m4b-demofix-6 fix round 2 (R-DF-11): the Run preview of a document under
+//!   [`crate::FAST_PREVIEW_CAP`] also has the UI-thread copy `change` brings up to each version
+//!   in the commit path (`fast`), so it answers in the keystroke's own frame
+//!   (`LanguageService::preview_now`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -36,10 +43,14 @@ use sql_split::exec_range::CandidateKind;
 use tokio::sync::watch;
 
 use crate::highlight::HighlightSource;
-use crate::preview::{PreviewKey, off_thread, preview_of};
+use crate::preview::{PreviewKey, off_thread};
+// ## m3b-t24-exec-ui (named exception)
+use crate::preview::{RunPolicy, preview_with};
 use crate::statements;
 use crate::words::TokenWords;
 use crate::worker::{self, Analysis, Faults, Job, PreviewJob};
+// ## m4b-demofix-6 fix round 2 (R-DF-11)
+use crate::fast::{FAST_BUDGET, FastState, Under};
 
 /// The client flavor a document is analysed with: the dialect's own client whenever it has one
 /// (`alg/10` SPLIT-01: PostgreSQL and its wire-compatible servers → psql, MySQL/MariaDB →
@@ -77,6 +88,16 @@ pub(crate) struct DocShared {
     selection: RefCell<Option<(PreviewKey, ExecPreview)>>,
     /// The key last handed to the preview worker (asked once, not per frame).
     asked: RefCell<Option<PreviewKey>>,
+    // ## m3b-t24-exec-ui (named exception: CHOOSE-06)
+    /// The console's run policy ("Customize…"): the preview asks Run's question under it.
+    policy: Cell<RunPolicy>,
+    // ## m4b-demofix-3 fix round 1 (I2)
+    /// Bumped by every change of the SQL context, the remembered kind or the run policy
+    /// (`LanguageService::preview_epoch`).
+    epoch: Cell<u64>,
+    // ## m4b-demofix-6 fix round 2 (R-DF-11)
+    /// The same-frame preview's UI-thread copy (`fast`), under the cap.
+    fast: RefCell<FastState>,
 }
 
 struct StatementsCache {
@@ -100,6 +121,9 @@ impl DocShared {
             statements: RefCell::new(None),
             selection: RefCell::new(None),
             asked: RefCell::new(None),
+            policy: Cell::new(RunPolicy::default()),
+            epoch: Cell::new(0),
+            fast: RefCell::new(FastState::default()),
         }
     }
 
@@ -250,6 +274,16 @@ impl DocEntry {
         }
     }
 
+    // ## m4b-demofix-6 fix round 2 (R-DF-11)
+    /// What the same-frame copy is analysed under: the worker's context.
+    fn under(&self) -> Under {
+        Under {
+            generation: self.shared.generation.get(),
+            ctx: self.ctx,
+            flavor: self.flavor,
+        }
+    }
+
     fn job(&self, snap: &Snapshot) -> Job {
         Job {
             version: snap.version,
@@ -269,6 +303,11 @@ pub struct SqlLanguageService {
     closed: RefCell<HashSet<DocId>>,
     analyses: Arc<AtomicUsize>,
     faults: Arc<Faults>,
+    // ## m4b-demofix-6 fix round 2 (R-DF-11)
+    /// Panics contained in the same-frame copy (`fast`), apart from the workers'.
+    fast_faults: Faults,
+    /// The same-frame copy's time budget (`fast::FAST_BUDGET`; tests lower it).
+    fast_budget: Cell<Option<std::time::Duration>>,
 }
 
 impl fmt::Debug for SqlLanguageService {
@@ -310,9 +349,14 @@ impl SqlLanguageService {
         e.ctx = ctx;
         e.flavor = flavor;
         e.shared.sql_set.set(true);
+        // ## m4b-demofix-3 fix round 1 (I2)
+        e.shared.epoch.set(e.shared.epoch.get() + 1);
         let generation = e.shared.generation.get() + 1;
         e.shared.generation.set(generation);
         *e.shared.statements.borrow_mut() = None;
+        // ## m4b-demofix-6 fix round 2 (R-DF-11): the copy is built again, under the new
+        // context, on the next ask.
+        e.shared.fast.borrow_mut().recontext();
         if let Some(w) = &e.worker {
             w.jobs.send_modify(|job| {
                 if let Some(job) = job {
@@ -333,10 +377,31 @@ impl SqlLanguageService {
         }
         let mut docs = self.docs.borrow_mut();
         let e = docs.entry(doc).or_insert_with(DocEntry::new);
-        if e.shared.remembered.replace(kind) != kind
-            && let Some(notify) = e.shared.notifier()
-        {
-            cx.defer(move |cx| notify(cx));
+        if e.shared.remembered.replace(kind) != kind {
+            // ## m4b-demofix-3 fix round 1 (I2)
+            e.shared.epoch.set(e.shared.epoch.get() + 1);
+            if let Some(notify) = e.shared.notifier() {
+                cx.defer(move |cx| notify(cx));
+            }
+        }
+    }
+
+    // ## m3b-t24-exec-ui (named exception: CHOOSE-06)
+    /// The console's run policy (`RunPolicy`, "Customize…"): the preview resolves under it, as
+    /// Run does. May be called before `open`; ignored for a closed document. A change tells the
+    /// editor, deferred like [`Self::set_remembered_kind`]'s.
+    pub fn set_run_policy(&self, doc: DocId, policy: RunPolicy, cx: &mut App) {
+        if self.closed.borrow().contains(&doc) {
+            return;
+        }
+        let mut docs = self.docs.borrow_mut();
+        let e = docs.entry(doc).or_insert_with(DocEntry::new);
+        if e.shared.policy.replace(policy) != policy {
+            // ## m4b-demofix-3 fix round 1 (I2)
+            e.shared.epoch.set(e.shared.epoch.get() + 1);
+            if let Some(notify) = e.shared.notifier() {
+                cx.defer(move |cx| notify(cx));
+            }
         }
     }
 
@@ -357,6 +422,30 @@ impl SqlLanguageService {
     #[doc(hidden)]
     pub fn worker_panics(&self) -> usize {
         self.faults.panics.load(Ordering::Relaxed)
+    }
+
+    // ## m4b-demofix-6 fix round 2 (R-DF-11)
+    /// Test hook: the next update of a same-frame copy panics (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn inject_fast_panic(&self) {
+        self.fast_faults.inject.store(true, Ordering::Relaxed);
+    }
+
+    /// How many panics of the same-frame copy were contained (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn fast_panics(&self) -> usize {
+        self.fast_faults.panics.load(Ordering::Relaxed)
+    }
+
+    /// Test hook: the same-frame copy's time budget (default `FAST_BUDGET`; feature
+    /// `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn set_fast_budget(&self, budget: std::time::Duration) {
+        self.fast_budget.set(Some(budget));
+    }
+
+    fn budget(&self) -> std::time::Duration {
+        self.fast_budget.get().unwrap_or(FAST_BUDGET)
     }
 
     /// How many documents the service holds state for (tests: none after `close`).
@@ -413,6 +502,9 @@ impl LanguageService for SqlLanguageService {
         *sh.statements.borrow_mut() = None;
         *sh.selection.borrow_mut() = None;
         *sh.asked.borrow_mut() = None;
+        // ## m4b-demofix-6 fix round 2 (R-DF-11): built on the first ask, not here (fix round
+        // 3, M8: restoring tabs lexes nothing on the UI thread).
+        sh.fast.borrow_mut().open(snap.version, &snap.buffer);
         let (jobs, job_rx) = watch::channel(Some(e.job(snap)));
         let (out, results) = watch::channel(None);
         let analysis = cx.background_executor().spawn(worker::run(
@@ -472,6 +564,15 @@ impl LanguageService for SqlLanguageService {
             return;
         };
         e.shared.record(snap.version, changes);
+        // ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame copy, in the commit path.
+        e.shared.fast.borrow_mut().change(
+            snap.version,
+            &snap.buffer,
+            changes,
+            e.under(),
+            &self.fast_faults,
+            self.budget(),
+        );
         // The worker takes the newest job when it is free (latest wins).
         w.jobs.send_replace(Some(e.job(snap)));
     }
@@ -484,6 +585,7 @@ impl LanguageService for SqlLanguageService {
             *e.shared.latest.borrow_mut() = None;
             e.shared.pending.borrow_mut().clear();
             *e.shared.selection.borrow_mut() = None;
+            e.shared.fast.borrow_mut().close();
             drop(e);
         }
     }
@@ -518,29 +620,63 @@ impl LanguageService for SqlLanguageService {
         if version != sh.editor_version.get() {
             return None;
         }
-        let a = sh.latest().filter(|a| a.version == version)?;
+        // ## m4b-demofix-6 fix round 2 (R-DF-11): the worker's analysis of this version under
+        // the current context, else the same-frame copy (the same split, the same answer),
+        // else the worker's under another context (read only when disconnected, below).
+        // Built here on the first ask (fix round 3, M8).
+        let current = sh.generation.get();
+        let worker = sh.latest().filter(|a| a.version == version);
+        let fast = || {
+            sh.fast
+                .borrow_mut()
+                .ensure(version, e.under(), &self.fast_faults, self.budget())
+                .cloned()
+        };
+        let (doc, generation) = match worker {
+            Some(a) if a.generation == current => (a.doc.clone(), a.generation),
+            other => match (fast(), other) {
+                (Some(f), _) => (f, current),
+                (None, Some(a)) => (a.doc.clone(), a.generation),
+                (None, None) => return None,
+            },
+        };
         let connected = sh.doc_ctx.get().connected;
         // Connected, the split must be the console's dialect's: no preview until it is.
-        if connected && !(sh.sql_set.get() && a.generation == sh.generation.get()) {
+        if connected && !(sh.sql_set.get() && generation == current) {
             return None;
         }
         if !off_thread(at) {
-            return Some(preview_of(
-                &a.doc,
+            let started = std::time::Instant::now();
+            // ## m3b-t24-exec-ui (named exception): under the console's run policy.
+            let p = preview_with(
+                &doc,
                 at,
                 action,
                 connected,
                 sh.remembered.get(),
-            ));
+                &sh.policy.get(),
+            );
+            // ## m4b-demofix-6 fix round 4: a selection the band asks for in the same frame
+            // (a keyboard selection under the cap) lexes and splits its text: it counts
+            // against the same budget as the copy.
+            if matches!(at, ExecAt::Selections(_)) {
+                let mut f = sh.fast.borrow_mut();
+                if f.ready(version) {
+                    f.note_selection(started.elapsed(), self.budget());
+                }
+            }
+            return Some(p);
         }
         // A long selection is lexed and split by the preview worker, never here (review I1):
         // `None` (no band) until its answer for exactly this question lands.
         let key = PreviewKey {
-            version: a.version,
-            generation: a.generation,
+            version,
+            generation,
             at: at.clone(),
             action,
             remembered: sh.remembered.get(),
+            // ## m3b-t24-exec-ui (named exception)
+            policy: sh.policy.get(),
         };
         if let Some((k, p)) = sh.selection.borrow().as_ref()
             && *k == key
@@ -555,10 +691,7 @@ impl LanguageService for SqlLanguageService {
             && let Some(w) = &e.worker
         {
             *sh.asked.borrow_mut() = Some(key.clone());
-            w.previews.send_replace(Some(PreviewJob {
-                key,
-                doc: a.doc.clone(),
-            }));
+            w.previews.send_replace(Some(PreviewJob { key, doc }));
         }
         None
     }
@@ -568,6 +701,45 @@ impl LanguageService for SqlLanguageService {
             Some(e) => e.words.clone(),
             None => Rc::new(NoTokens),
         }
+    }
+
+    // ## m3c-t34-editor (named exception, fix round 1 M9): MySQL and MariaDB need the space
+    // after `--`; every other dialect reads SQL's `--` and `/* */`.
+    fn comment_tokens(&self, doc: DocId) -> hacivat_ui_editor::CommentTokens {
+        let mysql = self
+            .docs
+            .borrow()
+            .get(&doc)
+            .is_some_and(|e| matches!(e.ctx.id, DialectId::MySql | DialectId::MariaDb));
+        if mysql {
+            hacivat_ui_editor::CommentTokens::MYSQL
+        } else {
+            hacivat_ui_editor::CommentTokens::SQL
+        }
+    }
+
+    // ## m3c-t32-fold (named exception)
+    fn folding_ranges(&self, doc: DocId, version: u64) -> Arc<[hacivat_text::FoldRange]> {
+        match self.docs.borrow().get(&doc) {
+            Some(e) => crate::folds::at(&e.shared, version),
+            None => Arc::from([]),
+        }
+    }
+
+    // ## m4b-demofix-6 fix round 2 (R-DF-11)
+    fn preview_now(&self, doc: DocId) -> bool {
+        self.docs.borrow().get(&doc).is_some_and(|e| {
+            let sh = &e.shared;
+            sh.fast.borrow().ready(sh.editor_version.get())
+        })
+    }
+
+    // ## m4b-demofix-3 fix round 1 (I2)
+    fn preview_epoch(&self, doc: DocId) -> u64 {
+        self.docs
+            .borrow()
+            .get(&doc)
+            .map_or(0, |e| e.shared.epoch.get())
     }
 
     fn decoration_sources(&self, doc: DocId) -> SmallVec<[Rc<dyn DecorationSource>; 2]> {

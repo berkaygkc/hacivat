@@ -18,8 +18,9 @@ use hacivat_session::LiveState;
 use hacivat_session::profile::{Profile, copy_url};
 use hacivat_ui::actions::{ActionDef, ActionFn, ActionRegistry};
 use hacivat_ui::toast::{self, Toast, ToastKind, ToastQueue};
-use hacivat_ui_core::gpui_surface::{App, ClipboardItem, Window};
+use hacivat_ui_core::gpui_surface::{App, ClipboardItem, SharedString, Window};
 
+use crate::commands::reasons;
 use crate::connections::capsule;
 use crate::connections::delete;
 use crate::connections::dialog::{DialogMode, open_connection_dialog};
@@ -64,6 +65,11 @@ fn always(_: &App) -> bool {
 fn selected(cx: &App) -> Option<Arc<Profile>> {
     let m = cx.try_global::<ConnectionsModel>()?;
     let id = m.selected().filter(|id| explorer::is_visible(cx, *id))?;
+    // ## xtb-fr1 (m7): with an explorer, only the profile of the tree's cursor row (the
+    // cursor on a header acts on no connection).
+    if explorer::cursor_profile(cx).is_some_and(|owner| owner != Some(id)) {
+        return None;
+    }
     m.get(id)
 }
 
@@ -107,6 +113,36 @@ pub fn register(cx: &mut App) {
             on_selected(|p, _, cx| toggle_connect(p.id, cx)),
             has_selection,
         ),
+        // ## xtb-t1-commands: Connect and Disconnect apart (toolbar, menu, palette), the
+        // double-click and Enter rule, and the New ▾ menu.
+        (
+            "connection.connect",
+            "hv-cmd-connection-connect",
+            EXPLORER,
+            on_selected(|p, _, cx| connect(p.id, cx)),
+            can_connect,
+        ),
+        (
+            "connection.disconnect",
+            "hv-cmd-connection-disconnect",
+            EXPLORER,
+            on_selected(|p, _, cx| disconnect(p.id, cx)),
+            can_disconnect,
+        ),
+        (
+            "connection.open",
+            "hv-cmd-connection-open",
+            EXPLORER,
+            on_selected(|p, window, cx| open_profile(p.id, window, cx)),
+            has_selection,
+        ),
+        (
+            "connection.new_menu",
+            "hv-cmd-connection-new-menu",
+            WORKSPACE,
+            Rc::new(|window, cx| explorer::open_new_menu(None, window, cx)),
+            can_add,
+        ),
         (
             "connection.edit",
             ids::hv::CMD_CONNECTION_EDIT.id,
@@ -134,6 +170,14 @@ pub fn register(cx: &mut App) {
             EXPLORER,
             on_selected(|p, window, cx| delete::confirm(p.id, window, cx)),
             can_change_selection,
+        ),
+        // ## m4-t32-shots (named exception; PO R-W5-14 b)
+        (
+            "connection.clear_history",
+            "hv-cmd-connection-clear-history",
+            EXPLORER,
+            on_selected(|p, _, cx| crate::history::clear::ask(p.id, cx)),
+            |cx| crate::history::clear::can_clear(selected(cx).map(|p| p.id), cx),
         ),
         (
             "connection.context_menu",
@@ -168,6 +212,16 @@ pub fn register(cx: &mut App) {
             ids::hv::CMD_WORKSPACE_FOCUS_NOTIFICATION.id,
             WORKSPACE,
             Rc::new(|window, cx| {
+                // ## m3c-t33-find (named exception; NOTES M3c cross-cutting 7): an open find
+                // bar comes first (find bar → error bar → toasts → editor).
+                if crate::console::find_bar::focus_cycle(window, cx) {
+                    return;
+                }
+                // ## m3b-t23-escalation (named exception; design/m3b-safe M6): with an
+                // error-policy bar the first F6 enters the bar, the next the toasts.
+                if crate::exec_ui::error_bar::focus_cycle(window, cx) {
+                    return;
+                }
                 toast::focus_newest_sticky(window, cx);
             }),
             always,
@@ -183,6 +237,23 @@ pub fn register(cx: &mut App) {
             enabled,
         });
     }
+    // ## xtb-t1-commands
+    let reasons: [(&'static str, reasons::ReasonFn); 11] = [
+        ("connection.connect", connect_reason),
+        ("connection.disconnect", disconnect_reason),
+        ("connection.open", selection_reason),
+        ("connection.new_menu", read_only_reason),
+        ("connection.new", read_only_reason),
+        ("connection.paste_url", read_only_reason),
+        ("connection.import_pg_service", read_only_reason),
+        ("connection.edit", read_only_reason),
+        ("connection.duplicate", read_only_reason),
+        ("connection.delete", read_only_reason),
+        ("connection.copy_url", selection_reason),
+    ];
+    for (id, reason) in reasons {
+        reasons::register(id, reason, cx);
+    }
 }
 
 /// A new connection prefilled from the clipboard's text (`connection.paste_url`).
@@ -194,9 +265,34 @@ fn paste_url(window: &mut Window, cx: &mut App) {
     open_connection_dialog(DialogMode::NewFromText(text), window, cx);
 }
 
-/// Connects `id`, or disconnects (cancels) it when it is connected (or connecting).
+/// Connects `id`, or disconnects (cancels) it when it is connected (or connecting). Never
+/// opens a console (## xtb-t1-commands: DEMO-1 is retired, ruling R-EX-1).
 pub fn toggle_connect(id: ProfileId, cx: &mut App) {
     // The manager's state, not the mirror (which may lag by one change).
+    match cx.global::<ConnectionsModel>().manager().state(id) {
+        LiveState::Disconnected | LiveState::Failed(_) | LiveState::Lost { .. } => connect(id, cx),
+        LiveState::Connected(_) | LiveState::Connecting(_) | LiveState::Reconnecting { .. } => {
+            disconnect(id, cx)
+        }
+    }
+}
+
+// ## xtb-t1-commands
+/// Connects `id` when it is disconnected, failed or lost; any other state is left alone. Never
+/// opens a console (spec: Intent).
+pub fn connect(id: ProfileId, cx: &mut App) {
+    if matches!(
+        cx.global::<ConnectionsModel>().manager().state(id),
+        LiveState::Disconnected | LiveState::Failed(_) | LiveState::Lost { .. }
+    ) {
+        note_started(cx, id);
+        ConnectionsModel::connect(cx, id, None);
+    }
+}
+
+/// Disconnects `id` when it is connected or reconnecting, or cancels its connect when it is
+/// connecting (Review Focus 1); a disconnected profile is left alone.
+pub fn disconnect(id: ProfileId, cx: &mut App) {
     let state = cx.global::<ConnectionsModel>().manager().state(id);
     // ## m3a-t32-console (fix round 1, C2; named exception): a disconnect closes the
     // profile's sessions with a rollback, so a console holding the user's open transaction
@@ -204,33 +300,92 @@ pub fn toggle_connect(id: ProfileId, cx: &mut App) {
     if matches!(
         state,
         LiveState::Connected(_) | LiveState::Reconnecting { .. }
-    ) && crate::console::view::release_refused(cx, id, move |cx| toggle_connect(id, cx))
+    ) && crate::console::view::release_refused(cx, id, move |cx| disconnect(id, cx))
     {
         return;
     }
-    // ## m3a-f5-demo (DEMO-1): a connect from here ends at a console of the profile (opened
-    // and focused when none is bound to it); a disconnect or cancel drops that.
     match state {
-        LiveState::Connected(_) => {
-            crate::console::view::forget_explorer_connect(cx, id);
-            ConnectionsModel::disconnect(cx, id);
-        }
-        LiveState::Connecting(_) => {
-            crate::console::view::forget_explorer_connect(cx, id);
-            ConnectionsModel::cancel_connect(cx, id);
-        }
         // ## m2b-t01-interfaces: stopping a reconnect is a disconnect (Task 22 refines it).
-        LiveState::Reconnecting { .. } => {
-            crate::console::view::forget_explorer_connect(cx, id);
+        LiveState::Connected(_) | LiveState::Reconnecting { .. } => {
             ConnectionsModel::disconnect(cx, id);
         }
-        LiveState::Disconnected | LiveState::Failed(_) | LiveState::Lost { .. } => {
-            note_started(cx, id);
-            crate::console::view::note_explorer_connect(cx, id);
-            ConnectionsModel::connect(cx, id, None);
-        }
+        LiveState::Connecting(_) => ConnectionsModel::cancel_connect(cx, id),
+        LiveState::Disconnected | LiveState::Failed(_) | LiveState::Lost { .. } => {}
     }
 }
+
+/// The double-click and Enter rule on a profile row (spec): a disconnected (failed, lost)
+/// profile connects and its row expands; in any other state the row only toggles. Never
+/// disconnects, never cancels a connect, never opens a console.
+pub fn open_profile(id: ProfileId, _window: &mut Window, cx: &mut App) {
+    let state = cx.global::<ConnectionsModel>().manager().state(id);
+    let idle = matches!(
+        state,
+        LiveState::Disconnected | LiveState::Failed(_) | LiveState::Lost { .. }
+    );
+    if idle {
+        connect(id, cx);
+    }
+    let Some(tree) = explorer::tree(cx) else {
+        return;
+    };
+    let key = crate::explorer::adapter::profile_key(id);
+    tree.update(cx, |t, cx| {
+        let open = idle || !t.is_expanded(key);
+        t.set_expanded(key, open, cx);
+    });
+}
+
+/// The selected profile's state (the manager's), while its row is visible.
+fn selected_state(cx: &App) -> Option<LiveState> {
+    let p = selected(cx)?;
+    Some(cx.global::<ConnectionsModel>().manager().state(p.id))
+}
+
+fn can_connect(cx: &App) -> bool {
+    matches!(
+        selected_state(cx),
+        Some(LiveState::Disconnected | LiveState::Failed(_) | LiveState::Lost { .. })
+    )
+}
+
+fn can_disconnect(cx: &App) -> bool {
+    matches!(
+        selected_state(cx),
+        Some(LiveState::Connected(_) | LiveState::Connecting(_) | LiveState::Reconnecting { .. })
+    )
+}
+
+fn connect_reason(cx: &App) -> Option<SharedString> {
+    let id = match selected_state(cx) {
+        None => "hv-reason-select-connection",
+        Some(LiveState::Connecting(_) | LiveState::Reconnecting { .. }) => "hv-reason-connecting",
+        Some(LiveState::Connected(_)) => "hv-reason-already-connected",
+        Some(_) => return None,
+    };
+    Some(reasons::fixed(id, cx))
+}
+
+fn disconnect_reason(cx: &App) -> Option<SharedString> {
+    let id = match selected_state(cx) {
+        None => "hv-reason-select-connection",
+        Some(_) => "hv-reason-not-connected",
+    };
+    Some(reasons::fixed(id, cx))
+}
+
+/// The mutating commands: a read-only store first (Review Focus 2), else no selection.
+fn read_only_reason(cx: &App) -> Option<SharedString> {
+    if has_model(cx) && !writable(cx) {
+        return Some(reasons::fixed("hv-reason-store-read-only", cx));
+    }
+    selection_reason(cx)
+}
+
+fn selection_reason(cx: &App) -> Option<SharedString> {
+    (!has_selection(cx)).then(|| reasons::fixed("hv-reason-select-connection", cx))
+}
+// ## xtb-t1-commands
 
 /// Shows why a profile write failed (P29 and the T12 note): the read-only store explains
 /// itself; a deleted profile needs no word.

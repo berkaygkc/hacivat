@@ -673,6 +673,45 @@ impl ChangeDesc {
         }
     }
 
+    // ## m3c-t32-fold (named exception)
+    /// The bytes of the old text the change touched: from its first edit's start to its last
+    /// edit's end (a pure insertion is an empty range where it went). `None` for the identity.
+    pub(crate) fn changed_old_range(&self) -> Option<Range<usize>> {
+        let mut old = 0;
+        let mut first = None;
+        let mut last = 0;
+        for &(del, _, replaced) in &self.parts {
+            if replaced {
+                first.get_or_insert(old);
+                last = old + del;
+            }
+            old += del;
+        }
+        first.map(|f| f..last)
+    }
+
+    // ## m4b-demofix-6 fix round 1 (I1): what each edit inserted (the Run preview's carry reads
+    // it; `changed_range` spans the untouched text between several carets' edits).
+    /// The bytes of the new text each edit inserted, in order (a pure deletion is an empty
+    /// range where it was).
+    pub fn inserted_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.replaced().map(|(_, new)| new)
+    }
+
+    // ## m4b-demofix-6 fix round 2 (R-DF-11): the SQL service applies each edit to its
+    // UI-thread document (the same-frame Run preview).
+    /// Each edit, in order: the bytes of the old text it replaced and the bytes of the new text
+    /// it inserted there.
+    pub fn replaced(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        let (mut old, mut new) = (0, 0);
+        self.parts.iter().filter_map(move |&(del, ins, replaced)| {
+            let r = (old..old + del, new..new + ins);
+            old += del;
+            new += ins;
+            replaced.then_some(r)
+        })
+    }
+
     /// The bytes of the new text the change touched: one range from its first edit to the end
     /// of its last (a pure deletion is an empty range where it was). `None` for the identity.
     pub fn changed_range(&self) -> Option<Range<usize>> {

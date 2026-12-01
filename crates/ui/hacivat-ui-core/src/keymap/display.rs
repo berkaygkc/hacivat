@@ -24,9 +24,23 @@ fn named_label(n: NamedKey, mac: bool) -> String {
     if mac { glyph } else { word }.to_string()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a key cap, not human text: the Unicode case mapping of one layout letter (ğ → Ğ), \
+              checked to map back; `ı`/`İ` never reach here (normalized to `i`)"
+)]
 fn key_label(key: NormKey, mac: bool) -> String {
     match key {
-        NormKey::Char(c) => c.to_ascii_uppercase().to_string(),
+        // ## m4b-demofix-8 (F27, R-DF-10): a layout letter is shown as its key cap, upper case
+        // (`⌥⌘Ğ`, `⌥⌘Ü`), as macOS prints it in menus; a letter whose upper case is not one
+        // character that lowers back to it (`ß`, the micro sign `µ`) stays as it is.
+        NormKey::Char(c) => {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) if u.to_lowercase().eq(std::iter::once(c)) => u.to_string(),
+                _ => c.to_string(),
+            }
+        }
         NormKey::Named(n) => named_label(n, mac),
     }
 }

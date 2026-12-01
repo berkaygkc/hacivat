@@ -34,6 +34,8 @@ use hacivat_ui::text::TextFn;
 use hacivat_ui::toast::{Toast, ToastKind, ToastQueue};
 use hacivat_ui_core::gpui_surface::{App, Entity, Role, Window};
 
+// ## m4b-keytrace (F30)
+use crate::commands::key_trace::ktrace;
 use crate::console::{ConsoleId, Consoles};
 use crate::exec_ui::marks::message;
 use crate::exec_ui::orchestrator::console_name;
@@ -102,6 +104,18 @@ pub(crate) fn prompt_open(cx: &App) -> bool {
         .is_some_and(|e| e.prompt.is_some())
 }
 
+// ## m4b-t14-tabs (named exception, R-M4b-39): the unsaved-changes prompt holds the same
+// one-prompt slot (`dialog`: once it is open; a window close answers it with Cancel).
+pub(crate) fn hold_prompt(dialog: Option<Entity<Dialog>>, cx: &mut App) {
+    cx.default_global::<ExecUi>().prompt = Some(OpenPrompt { dialog });
+}
+
+/// Frees the one-prompt slot the unsaved-changes prompt held.
+pub(crate) fn release_prompt(cx: &mut App) {
+    cx.default_global::<ExecUi>().prompt = None;
+}
+// ## m4b-t14-tabs
+
 /// The open prompt's dialog (tests read its role).
 pub fn open_prompt_dialog(cx: &App) -> Option<Entity<Dialog>> {
     cx.try_global::<ExecUi>()?.prompt.as_ref()?.dialog.clone()
@@ -123,6 +137,11 @@ pub fn tab_close_guard(tab: TabId, window: &mut Window, cx: &mut App) -> CloseDe
             CloseDecision::Defer
         }
         None => {
+            // ## m4b-t14-tabs (named exception, R-M4b-39): a dirty script tab asks about its
+            // unsaved edits after the transaction (none open here).
+            if let Some(decision) = crate::scripts::unsaved_prompt::close_guard(tab, window, cx) {
+                return decision;
+            }
             release_console(console, cx);
             CloseDecision::Proceed
         }
@@ -132,20 +151,35 @@ pub fn tab_close_guard(tab: TabId, window: &mut Window, cx: &mut App) -> CloseDe
 /// The `quit_guard` hook: asked for a quit, a window close and a restart
 /// (`crate::commands::request_restart`, which says so through `take_restart_intent`).
 pub fn quit_guard(cx: &mut App) -> CloseDecision {
+    // ## m3b-t21-confirm (named exception): a quit or a window close answers every open
+    // confirmation with Cancel and every confirm-in-transaction prompt with Roll back (Undo)
+    // first; nothing is run or kept by a close (R-M3-55, D-014).
+    crate::exec_ui::confirm::answer_open_prompts_safely(cx);
     let restart = crate::commands::take_restart_intent(cx);
     if prompt_open(cx) {
         // Any close while the prompt is open answers Cancel (NOTES surface 13).
+        // ## m4b-keytrace (F30)
+        ktrace!("quit guard: Defer: a close prompt is held open (it is answered Cancel)");
         answer_cancel(cx);
         return CloseDecision::Defer;
     }
     let Some((console, tx)) = next_open_tx(cx) else {
+        // ## m4b-t14-tabs (named exception, R-M4b-39): every dirty script tab asks in turn,
+        // after the transactions.
+        if let Some(decision) = crate::scripts::unsaved_prompt::quit_guard(restart, cx) {
+            ktrace!("quit guard: {decision:?}: a script tab has unsaved edits (its prompt)");
+            return decision;
+        }
+        ktrace!("quit guard: Proceed: no open transaction, no unsaved script tab");
         return CloseDecision::Proceed;
     };
     if workspace_window(cx).is_none() {
         // Nobody to ask: the app stays rather than lose the transaction silently.
         tracing::warn!("quit refused: a console holds a transaction and no window can ask");
+        ktrace!("quit guard: Defer: an open transaction and no window to ask in");
         return CloseDecision::Defer;
     }
+    ktrace!("quit guard: Defer: an open transaction (its prompt opens)");
     let closing = if restart {
         Closing::Restart
     } else {
@@ -333,13 +367,9 @@ fn answered(console: ConsoleId, closing: Closing, answer: Answer, cx: &mut App) 
     };
     // A failed transaction is never committed (P16), whatever asked: say why nothing closed.
     if commit && user_tx(console, cx).is_some_and(|t| t.failed) {
-        ToastQueue::push(
-            cx,
-            Toast::new(
-                ToastKind::Error,
-                crate::l10n_global::text_fn_id("exec-error-tx-failed"),
-            ),
-        );
+        // ## m4b-demofix-10 (PO demo F29): with the failed transaction's Roll back.
+        let toast = crate::exec_ui::tx::tx_failed_toast(console, cx);
+        ToastQueue::push(cx, toast);
         let name = console_name(cx, console);
         let text: TextFn = Rc::new(move |cx: &App| {
             message(
@@ -358,6 +388,11 @@ fn answered(console: ConsoleId, closing: Closing, answer: Answer, cx: &mut App) 
         }
         cx.update(|cx| match closing {
             Closing::Tab(tab) => {
+                // ## m4b-t14-tabs (named exception, R-M4b-39): the unsaved-changes prompt
+                // follows the transaction prompt; it closes the tab itself.
+                if crate::scripts::unsaved_prompt::close_after_tx(tab, cx) {
+                    return;
+                }
                 release_console(console, cx);
                 crate::exec_ui::in_workspace_window(cx, move |ws, _, cx| {
                     ws.update(cx, |ws, cx| ws.force_close_tab(tab, cx));

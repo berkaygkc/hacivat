@@ -14,12 +14,19 @@
 //! not selectable; the mock's `.menu .mh`), and an item can draw its label in Fragment Mono
 //! 11.5 (`mono`: host aliases, paths).
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use hacivat_ui_core::gpui_surface::Entity;
 use hacivat_ui_core::gpui_surface::{
-    AnyElement, App, AppContext, Bounds, Context, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, Role, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, accesskit,
-    div, px,
+    AnyElement, App, AppContext, Bounds, Context, ElementId, EventEmitter, FocusHandle, Focusable,
+    Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
+    Point, Render, Role, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
+    accesskit, div, px,
+};
+// ## xtb-t3-submenu
+use hacivat_ui_core::gpui_surface::{
+    MouseDownEvent, Subscription, Task, anchored, deferred, point,
 };
 use hacivat_ui_core::theme::{Theme, popover_surface};
 
@@ -62,6 +69,21 @@ pub struct MenuItemSpec {
     pub mono: bool,
     /// Where the hint's text comes from: Fluent (default) or data (a resolved address).
     pub hint_source: TextSource,
+    // ## m3b-t26-prod-unlock (named exception: the T22 review m12 carry)
+    /// An informational note (the mock's `.mnote`: 12 px `text-2`), never selectable: not a
+    /// disabled command, so the Raised Ink Rule's `text-2` applies, never disabled `text-3`.
+    pub note: bool,
+    // ## m3b-t29-shots (named exception; T29 review I1)
+    /// An inert sentence that wraps inside the menu's width (the chooser's explanations,
+    /// NOTES M3b ruling 19: "on its own wrapping line"): the row grows to its lines.
+    pub wraps: bool,
+    // ## m4-t33b-carries (named exception; T25 carry: the toolbar overflow's check marks)
+    /// An on/off row (a toolbar checkbox moved into ⋯): its check shows its state, it is a
+    /// menu checkbox to assistive technology, and the highlight never starts on it.
+    pub toggle: bool,
+    // ## xtb-t3-submenu
+    /// The rows of the submenu this row opens (a "New ▸" row); `None` for a plain row.
+    pub submenu: Option<Rc<Vec<MenuItemSpec>>>,
 }
 
 impl MenuItemSpec {
@@ -78,6 +100,29 @@ impl MenuItemSpec {
             danger: false,
             mono: false,
             hint_source: TextSource::Fluent,
+            // ## m3b-t26-prod-unlock
+            note: false,
+            // ## m3b-t29-shots
+            wraps: false,
+            toggle: false,
+            submenu: None,
+        }
+    }
+
+    // ## xtb-t3-submenu
+    /// A row that opens `items` as a submenu beside it (→, Enter, Space, a click or the
+    /// pointer); it runs nothing itself, and it is disabled when no row of `items` can be
+    /// chosen.
+    pub fn submenu(label: TextFn, items: Vec<MenuItemSpec>) -> Self {
+        let disabled = !items.iter().any(MenuItemSpec::selectable);
+        // ## xtb-fr1 (m6): a disabled submenu row says why (its first row's reason).
+        let hint = disabled
+            .then(|| items.iter().find_map(|i| i.hint.clone()))
+            .flatten();
+        Self {
+            submenu: Some(Rc::new(items)),
+            hint,
+            ..Self::new(label, "").disabled(disabled)
         }
     }
 
@@ -94,6 +139,12 @@ impl MenuItemSpec {
             danger: false,
             mono: false,
             hint_source: TextSource::Fluent,
+            // ## m3b-t26-prod-unlock
+            note: false,
+            // ## m3b-t29-shots
+            wraps: false,
+            toggle: false,
+            submenu: None,
         }
     }
 
@@ -117,6 +168,14 @@ impl MenuItemSpec {
         self
     }
 
+    // ## m4-t33b-carries (named exception)
+    /// An on/off row, `on` or off ([`MenuItemSpec::toggle`]).
+    pub fn toggle(mut self, on: bool) -> Self {
+        self.checked = on;
+        self.toggle = true;
+        self
+    }
+
     pub fn hint(mut self, hint: TextFn) -> Self {
         self.hint = Some(hint);
         self
@@ -135,6 +194,24 @@ impl MenuItemSpec {
         self
     }
 
+    // ## m3b-t26-prod-unlock (named exception: the T22 review m12 carry)
+    /// Makes the row an informational note: 12 px `text-2` (the Raised Ink Rule), never
+    /// selectable, never chosen.
+    // ## m3b-t29-shots (named exception; T29 review I1)
+    /// A sentence that wraps inside the menu (never actionable, as a note).
+    pub fn wraps(mut self, wraps: bool) -> Self {
+        self.wraps = wraps;
+        self.disabled |= wraps;
+        self
+    }
+
+    pub fn note(mut self, note: bool) -> Self {
+        self.note = note;
+        // Never actionable: every path that skips a disabled row skips a note.
+        self.disabled |= note;
+        self
+    }
+
     // ## m2a-t21-shots
     /// Marks a destructive item (its label is `red` while enabled).
     pub fn danger(mut self, danger: bool) -> Self {
@@ -142,14 +219,18 @@ impl MenuItemSpec {
         self
     }
 
-    /// The label's ink: `text-3` when disabled, `red` for an enabled destructive item, else
+    /// The label's ink: `text-disabled` when disabled, `red` for an enabled destructive item, else
     /// `text`.
     pub fn label_ink(
         &self,
         c: &hacivat_ui_core::theme::Colors,
     ) -> hacivat_ui_core::gpui_surface::Hsla {
-        if self.disabled {
-            c.text_3
+        // ## m3b-t26-prod-unlock (named exception): a note is text, not a disabled command.
+        if self.note {
+            c.text_2
+        } else if self.disabled {
+            // ## m3c-t41 (M3c-38): the disabled ink, never remapped on the raised menu.
+            c.text_disabled
         } else if self.danger {
             c.red
         } else {
@@ -159,7 +240,8 @@ impl MenuItemSpec {
     }
 
     fn selectable(&self) -> bool {
-        !self.separator && !self.disabled
+        // ## m3b-t26-prod-unlock (named exception): a note is never selectable.
+        !self.separator && !self.disabled && !self.note
     }
 }
 
@@ -197,6 +279,37 @@ pub struct PopupMenu {
     first: usize,
     /// Wheel travel not yet turned into rows.
     wheel: f32,
+    // ## xtb-t3-submenu
+    /// The open submenu.
+    child: Option<ChildMenu>,
+    /// This menu is a submenu: ← closes it (as Escape does).
+    is_child: bool,
+    /// Where each drawn row was last painted (window coordinates), by item index.
+    row_bounds: RowBounds,
+    // ## xtb-fr1 (I4): the pointer's pending opening of a submenu row, and the pending close
+    // of an open submenu after the pointer left its row.
+    hover_open: Option<(usize, Task<()>)>,
+    close_later: Option<Task<()>>,
+}
+
+// ## xtb-t3-submenu
+/// Where each drawn row of a menu was last painted, by item index.
+type RowBounds = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
+
+/// An open submenu: the row it belongs to, the menu, where it was placed (its side is decided
+/// once, when it opens: the Still Focus Rule) and where it was last drawn.
+struct ChildMenu {
+    row: usize,
+    menu: Entity<PopupMenu>,
+    /// The row's bounds when it opened (the submenu sits beside it).
+    row_at: Bounds<Pixels>,
+    /// Its side, decided once from its measured width (`None` until its first frame, drawn
+    /// unseen).
+    left: Option<bool>,
+    /// It has the focus (opened by the keyboard or a click, not the pointer's rest).
+    focused: bool,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    _events: Subscription,
 }
 
 impl EventEmitter<PopupMenuEvent> for PopupMenu {}
@@ -233,14 +346,32 @@ impl PopupMenu {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<PopupMenu> {
+        Self::build_with(anchor, items, true, window, cx)
+    }
+
+    // ## xtb-fr1 (I4): a submenu opened by the pointer does not take the focus.
+    fn build_with(
+        anchor: Option<Point<Pixels>>,
+        items: Vec<MenuItemSpec>,
+        take_focus: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<PopupMenu> {
         cx.new(|cx| {
             let focus = cx.focus_handle();
-            window.focus(&focus, cx);
+            if take_focus {
+                window.focus(&focus, cx);
+            }
             // The highlight starts on the checked row (a Select's current option).
-            let selected = items
-                .iter()
-                .position(|i| i.checked && i.selectable())
-                .or_else(|| items.iter().position(MenuItemSpec::selectable));
+            // ## m4b-explorer-2 (item 3): only in a menu the keyboard opened
+            // (Shift+F10, a chord, Enter on a button). One the pointer opened (a right click,
+            // a click on a button, the pointer's rest on a submenu row) highlights nothing
+            // until the pointer moves over a row or an arrow key is pressed: the row under a
+            // right click's pointer is not a choice yet.
+            let selected = window
+                .last_input_was_keyboard()
+                .then(|| Self::start_row(&items))
+                .flatten();
             PopupMenu {
                 anchor,
                 min_width: px(MENU_MIN_WIDTH_PX),
@@ -251,12 +382,213 @@ impl PopupMenu {
                 label: None,
                 title: None,
                 access_keys: !cfg!(target_os = "macos"),
-                active_tint: false,
+                // ## m3c-t41 (M3c-36): every menu's active row takes the selection tint.
+                active_tint: true,
                 key_hints: Vec::new(),
                 first: 0,
                 wheel: 0.0,
+                child: None,
+                is_child: false,
+                row_bounds: Rc::default(),
+                hover_open: None,
+                close_later: None,
             }
         })
+    }
+
+    // ## m4b-explorer-2 (item 3)
+    /// The row a keyboard-opened menu highlights first: the checked row (a Select's current
+    /// option), else the first row that can be chosen.
+    fn start_row(items: &[MenuItemSpec]) -> Option<usize> {
+        items
+            .iter()
+            .position(|i| i.checked && !i.toggle && i.selectable())
+            .or_else(|| items.iter().position(MenuItemSpec::selectable))
+    }
+
+    // ## xtb-t3-submenu; ## xtb-fr1 (I4, m5)
+
+    /// The open submenu, if any (tests).
+    pub fn child_menu(&self) -> Option<Entity<PopupMenu>> {
+        self.child.as_ref().map(|c| c.menu.clone())
+    }
+
+    /// Whether the open submenu sits on this menu's left; `None` until its side is decided
+    /// (from its measured width, on its first frame; it never changes after).
+    pub fn child_on_left(&self) -> Option<bool> {
+        self.child.as_ref().and_then(|c| c.left)
+    }
+
+    /// The menu's rows (tests).
+    pub fn items(&self) -> &[MenuItemSpec] {
+        &self.items
+    }
+
+    /// Opens row `row`'s submenu beside the row (nothing for a row without one, a disabled
+    /// one, or a row not drawn yet). With `focus` the submenu takes the focus (→, Enter, Space,
+    /// a click); the pointer's opening leaves it with this menu. A submenu already open for the
+    /// row stays (and takes the focus when asked).
+    pub fn open_child(
+        &mut self,
+        row: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hover_open = None;
+        let Some(items) = self
+            .items
+            .get(row)
+            .filter(|i| i.selectable())
+            .and_then(|i| i.submenu.clone())
+        else {
+            return;
+        };
+        if let Some(child) = self.child.as_mut().filter(|c| c.row == row) {
+            self.close_later = None;
+            if focus && !child.focused {
+                child.focused = true;
+                // ## m4b-explorer-2 (item 3): → into a submenu the pointer opened highlights
+                // its first row, as a keyboard-opened one starts.
+                let keyboard = window.last_input_was_keyboard();
+                let handle = child.menu.update(cx, |m, cx| {
+                    if keyboard && m.selected.is_none() {
+                        m.selected = Self::start_row(&m.items);
+                        cx.notify();
+                    }
+                    m.focus.clone()
+                });
+                window.focus(&handle, cx);
+                cx.notify();
+            }
+            return;
+        }
+        // m5: never placed before its row is: the row's own bounds anchor it.
+        let Some(row_at) = self
+            .row_bounds
+            .borrow()
+            .iter()
+            .find(|(i, _)| *i == row)
+            .map(|(_, b)| *b)
+        else {
+            return;
+        };
+        self.close_child(false, window, cx);
+        self.selected = Some(row);
+        let menu = PopupMenu::build_with(None, (*items).clone(), focus, window, cx);
+        menu.update(cx, |m, _| m.is_child = true);
+        let events = cx.subscribe_in(
+            &menu,
+            window,
+            |this, _, event: &PopupMenuEvent, window, cx| match event {
+                PopupMenuEvent::Chosen(action) => {
+                    let action = action.clone();
+                    this.close_child(false, window, cx);
+                    cx.emit(PopupMenuEvent::Chosen(action));
+                }
+                PopupMenuEvent::Dismissed => this.close_child(true, window, cx),
+            },
+        );
+        self.child = Some(ChildMenu {
+            row,
+            menu,
+            row_at,
+            left: None,
+            focused: focus,
+            bounds: Rc::default(),
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Closes the open submenu; with `refocus` (or when it had the focus) the focus returns to
+    /// this menu, whose highlight stays on the submenu's row.
+    fn close_child(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_later = None;
+        let Some(child) = self.child.take() else {
+            return;
+        };
+        let had_focus = child.focused;
+        // Dropped once this update is done: the event in flight still reaches its subscribers.
+        cx.defer(move |_| drop(child));
+        if refocus || had_focus {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// How long the pointer rests on a submenu row before it opens.
+    pub const HOVER_OPEN: std::time::Duration = std::time::Duration::from_millis(150);
+    /// How long an open submenu waits, once the pointer left its row for another, before it
+    /// closes: a diagonal move into the submenu crosses the rows below in that time.
+    pub const HOVER_CLOSE: std::time::Duration = std::time::Duration::from_millis(300);
+
+    /// The pointer moved over row `row`: a submenu row opens its submenu after
+    /// [`Self::HOVER_OPEN`]; another row closes an open submenu after [`Self::HOVER_CLOSE`]
+    /// unless the pointer reaches it first.
+    fn hovered(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let opens = self.items.get(row).is_some_and(|i| i.submenu.is_some());
+        if self.child.as_ref().is_some_and(|c| c.row == row) {
+            self.close_later = None;
+            // ## xtb-fr2 (I1): back on the open submenu's row, a pending opening of another
+            // row (crossed on the way) is dropped.
+            self.hover_open = None;
+            return;
+        }
+        if opens {
+            if self.hover_open.as_ref().is_some_and(|(r, _)| *r == row) {
+                return;
+            }
+            let task = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(Self::HOVER_OPEN).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.hover_open = None;
+                    // ## xtb-fr2 (I1): only while the pointer still rests on the row, and not
+                    // on the open submenu (a diagonal move into it crossed this row).
+                    let pointer = window.mouse_position();
+                    let on_row = this
+                        .row_bounds
+                        .borrow()
+                        .iter()
+                        .any(|(i, b)| *i == row && b.contains(&pointer));
+                    let in_child = this
+                        .child
+                        .as_ref()
+                        .and_then(|c| c.bounds.get())
+                        .is_some_and(|b| b.contains(&pointer));
+                    if on_row && !in_child {
+                        this.open_child(row, false, window, cx);
+                    }
+                });
+            });
+            self.hover_open = Some((row, task));
+        } else {
+            self.hover_open = None;
+        }
+        if self.child.is_some() && self.close_later.is_none() {
+            let task = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(Self::HOVER_CLOSE).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.close_later = None;
+                    // The pointer reached the submenu (a diagonal move), or came back to its
+                    // row: it stays.
+                    let pointer = window.mouse_position();
+                    let stays = this.child.as_ref().is_some_and(|c| {
+                        this.selected == Some(c.row)
+                            || c.bounds.get().is_some_and(|b| b.contains(&pointer))
+                    });
+                    if stays {
+                        if let Some(row) = this.child.as_ref().map(|c| c.row) {
+                            this.selected = Some(row);
+                            cx.notify();
+                        }
+                    } else {
+                        this.close_child(false, window, cx);
+                    }
+                });
+            });
+            self.close_later = Some(task);
+        }
     }
 
     /// Widens the menu to at least `width` (never under [`MENU_MIN_WIDTH_PX`]).
@@ -317,9 +649,28 @@ impl PopupMenu {
         }
     }
 
+    // ## m3b-t24-exec-ui (named exception): the chooser's "Run as one" row is never
+    // preselected (R-M3-60, NOTES surface 9): Enter does nothing until ↓ highlights it.
+    /// Highlights no row: Enter chooses nothing until an arrow key or the pointer highlights
+    /// one.
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
     fn step(&mut self, forward: bool) {
         let n = self.items.len();
         if n == 0 {
+            return;
+        }
+        // ## m4b-explorer-2 (item 3): from no highlight (a menu the pointer opened), an arrow
+        // starts where the keyboard would have: on the checked row, if any.
+        if self.selected.is_none()
+            && let Some(checked) = self
+                .items
+                .iter()
+                .position(|i| i.checked && !i.toggle && i.selectable())
+        {
+            self.selected = Some(checked);
             return;
         }
         let start = self.selected.unwrap_or(if forward { n - 1 } else { 0 });
@@ -341,10 +692,16 @@ impl PopupMenu {
         self.selected = if last { rows.next_back() } else { rows.next() };
     }
 
-    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(item) = self.items.get(index).filter(|i| i.selectable()) {
-            cx.emit(PopupMenuEvent::Chosen(item.action.clone()));
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(index).filter(|i| i.selectable()) else {
+            return;
+        };
+        // ## xtb-t3-submenu: a submenu row opens its submenu instead.
+        if item.submenu.is_some() {
+            self.open_child(index, true, window, cx);
+            return;
         }
+        cx.emit(PopupMenuEvent::Chosen(item.action.clone()));
     }
 
     /// The access key of each row: explicit keys from the catalog, then the first free letter.
@@ -368,8 +725,23 @@ impl PopupMenu {
         AccessKeyAssigner::assign(&rows)
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // ## xtb-t3-submenu: while a submenu has the focus the keys are its own.
+        // ## xtb-fr1 (I4): one the pointer opened leaves them with this menu.
+        if self.child.as_ref().is_some_and(|c| c.focused) {
+            return;
+        }
         let stroke = &event.keystroke;
+        let on_submenu = self
+            .selected
+            .and_then(|i| self.items.get(i))
+            .is_some_and(|i| i.submenu.is_some());
+        let moves = matches!(stroke.key.as_str(), "down" | "up" | "home" | "end");
+        if moves {
+            // The highlight leaves the row: its submenu (opened by the pointer) closes.
+            self.hover_open = None;
+            self.close_child(false, window, cx);
+        }
         match stroke.key.as_str() {
             "down" => self.step(true),
             "up" => self.step(false),
@@ -377,9 +749,17 @@ impl PopupMenu {
             "end" => self.edge(true),
             "enter" => {
                 if let Some(i) = self.selected {
-                    self.choose(i, cx);
+                    self.choose(i, window, cx);
                 }
             }
+            // ## xtb-t3-submenu: → and Space open the highlighted row's submenu; ← in a
+            // submenu closes it (its parent's highlight stays on its row).
+            "right" | "space" if on_submenu => {
+                if let Some(i) = self.selected {
+                    self.open_child(i, true, window, cx);
+                }
+            }
+            "left" if self.is_child => cx.emit(PopupMenuEvent::Dismissed),
             "escape" => cx.emit(PopupMenuEvent::Dismissed),
             _ if self.access_keys && !stroke.modifiers.control && !stroke.modifiers.platform => {
                 let Some(typed) = stroke
@@ -405,7 +785,7 @@ impl PopupMenu {
                     })
                     .map(|(i, _)| i);
                 if let Some(i) = hit {
-                    self.choose(i, cx);
+                    self.choose(i, window, cx);
                 }
             }
             _ => return,
@@ -420,6 +800,10 @@ impl PopupMenu {
     fn entry_height(item: &MenuItemSpec, xs: f32) -> f32 {
         if item.separator {
             1.0 + 2.0 * xs
+        } else if item.wraps {
+            // ## m3b-t29-shots: a wrapping sentence is budgeted two lines (its height is known
+            // only once laid out; check (m) sees a menu that runs past its room).
+            2.0 * MENU_ROW_PX
         } else {
             MENU_ROW_PX
         }
@@ -494,13 +878,17 @@ pub struct MenuLayout {
     pub rows: Vec<(usize, Bounds<Pixels>)>,
     pub window_height: f32,
     pub statusbar_height: f32,
+    // ## m3b-ci (controller fix)
+    /// The window's width: a row must end inside it.
+    pub window_width: f32,
 }
 
 impl Global for MenuLayout {}
 
 impl MenuLayout {
     /// What is wrong with the last anchored menu: a row shown only in part (cut at its
-    /// column's edge), or one drawn over the status bar or past the window's bottom.
+    /// column's edge), or one drawn over the status bar or past the window's bottom, or
+    /// (## m3b-ci) past the window's left or right side.
     pub fn violations(cx: &App) -> Vec<String> {
         let Some(layout) = cx.try_global::<MenuLayout>() else {
             return Vec::new();
@@ -524,6 +912,15 @@ impl MenuLayout {
                      ({bottom} > {floor})"
                 ));
             }
+            // ## m3b-ci (controller fix): nothing clips a row at the window's sides but the
+            // window itself, so its hint would be cut there (CI run 44051024805, Linux).
+            let (left, right) = (f32::from(row.left()), f32::from(row.right()));
+            if layout.window_width > 0.0 && (left < -slack || right > layout.window_width + slack) {
+                out.push(format!(
+                    "menu row {i} runs past the window's side ({left}..{right} in {})",
+                    layout.window_width
+                ));
+            }
         }
         out
     }
@@ -545,7 +942,15 @@ fn note_menu_rows(
         rows,
         window_height: f32::from(window.viewport_size().height),
         statusbar_height: statusbar,
+        window_width: f32::from(window.viewport_size().width),
     });
+}
+
+// ## m3c-shotfix F1 (fix round 1)
+/// The widest an anchored menu may be in a window `width` wide: the window less `margin` on
+/// each side.
+pub fn window_room(width: Pixels, margin: f32) -> Pixels {
+    (width - px(2.0 * margin)).max(px(0.0))
 }
 
 impl Render for PopupMenu {
@@ -612,7 +1017,16 @@ impl Render for PopupMenu {
             Some(room) => self.rows_window(&entries, room),
             None => 0..self.items.len(),
         };
-        let check_column = self.items.iter().any(|i| i.checked && !i.separator);
+        // ## m4-t33b-carries: an on/off row keeps the column even while it is off.
+        let check_column = self
+            .items
+            .iter()
+            .any(|i| (i.checked || i.toggle) && !i.separator);
+        // A Select's options (a checked row that is not an on/off one) are radio items.
+        let radio = self
+            .items
+            .iter()
+            .any(|i| i.checked && !i.toggle && !i.separator);
 
         let rows: Vec<AnyElement> = self
             .items
@@ -629,8 +1043,38 @@ impl Render for PopupMenu {
                         .into_any_element();
                 }
                 let selected = self.selected == Some(i);
-                let ink = item.label_ink(c);
+                // ## m3c-t41 (M3c-36): the active row's label, hint and keys take `text` (a
+                // destructive row keeps its red: Hue Is Meaning).
+                let active = selected && self.active_tint && !item.disabled && !item.note;
+                let ink = if active && !item.danger {
+                    c.text.to_hsla()
+                } else {
+                    item.label_ink(c)
+                };
                 let text = (item.label)(cx);
+                // ## m3b-t29-shots (named exception; T29 review I1): a wrapping sentence takes the
+                // menu's width and as many lines as it needs, inside the card.
+                if item.wraps {
+                    let row = div()
+                        .id(("menu-item", i))
+                        .debug_selector(move || format!("menu-item-{i}"))
+                        .w_full()
+                        .min_h(px(MENU_ROW_PX))
+                        .py(px(t.spacing.xs))
+                        .px(px(t.spacing.lg))
+                        .child(
+                            crate::text::paragraph(
+                                text.clone(),
+                                TextSource::Fluent,
+                                t.type_ramp.body,
+                                ink,
+                            )
+                            .id("menu-item-text"),
+                        );
+                    return A11yNode::new(("menu-item-node", i), Role::MenuItem, text, false, row)
+                        .disabled(true)
+                        .into_any_element();
+                }
                 // The check column (12 px, `blue` check) sits before the label on every row of a
                 // menu that has one.
                 // ## m3a-t35-shots (named exception): the label never gives way to the hint.
@@ -658,16 +1102,21 @@ impl Render for PopupMenu {
                 // ## m2b-t24-shots: a mono label is data (a host alias, a path).
                 let (style, source) = if item.mono {
                     (t.type_ramp.mono_data, TextSource::Data)
+                } else if item.note {
+                    // ## m3b-t26-prod-unlock (named exception): the note's 12 px caption.
+                    (t.type_ramp.caption, TextSource::Fluent)
                 } else {
                     (t.type_ramp.body, TextSource::Fluent)
                 };
+                // ## m3b-t29-shots (named exception; T29 review I4): the row's label says it is a
+                // menu row (`#menu-item-label`), which no button outside a menu draws.
                 lead = lead.child(key_label_from(
                     &text,
                     source,
                     Some(keys[i]),
                     style,
                     ink,
-                    None,
+                    Some(&ElementId::from("menu-item-label")),
                 ));
                 let mut row = div()
                     .id(("menu-item", i))
@@ -694,7 +1143,7 @@ impl Render for PopupMenu {
                         .min_w(px(0.0));
                     if let Some(hint) = &item.hint {
                         // ## m3a-f2-visual: the active row's hint goes to `text` (chooser).
-                        let hint_ink = if self.active_tint && selected && !item.disabled {
+                        let hint_ink = if active {
                             c.text.to_hsla()
                         } else {
                             c.text_2.to_hsla()
@@ -705,31 +1154,68 @@ impl Render for PopupMenu {
                         // whole text in its tooltip; one that fits draws as before.
                         trail = trail.child(
                             Label::new(hint(cx), item.hint_source, t.type_ramp.caption, hint_ink)
-                                .truncate(true),
+                                .truncate(true)
+                                // ## m3b-t29-shots (named exception)
+                                .id("menu-item-hint"),
                         );
                     }
                     if let Some(shortcut) = &item.keys {
+                        // ## m3c-t41 (M3c-36, M3c-38): `text` on the active row, the disabled
+                        // ink on a disabled one.
+                        let key_ink = if active {
+                            c.text
+                        } else if item.disabled {
+                            c.text_disabled
+                        } else {
+                            c.text_2
+                        };
                         trail = trail.child(Label::new(
                             shortcut(cx),
                             TextSource::Shortcut,
                             t.type_ramp.mono_kbd,
                             // Raised Ink Rule: key hints on the raised menu use text-2.
-                            c.text_2.to_hsla(),
+                            key_ink.to_hsla(),
                         ));
                     }
                     row = row.child(trail);
+                }
+                // ## xtb-t3-submenu: a submenu row ends in a 12 px chevron (in the keys column).
+                if item.submenu.is_some() {
+                    let ink = if item.disabled {
+                        c.text_disabled
+                    } else if active {
+                        c.text
+                    } else {
+                        c.text_2
+                    };
+                    row = row.child(
+                        div()
+                            .debug_selector(move || format!("menu-item-submenu-{i}"))
+                            .flex_none()
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(IconSize::Chrome)
+                                    .color(ink.to_hsla()),
+                            ),
+                    );
                 }
                 if !item.disabled {
                     let action_index = i;
                     row = row
                         .cursor_pointer()
-                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        .on_mouse_move(cx.listener(move |this, _, window, cx| {
+                            // ## xtb-t3-submenu; ## xtb-fr1 (I4): hover intent: a submenu
+                            // row opens its submenu after a short rest (without the focus);
+                            // another row closes it after a delay a diagonal move outruns.
+                            this.hovered(action_index, window, cx);
                             if this.selected != Some(action_index) {
                                 this.selected = Some(action_index);
                                 cx.notify();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(action_index, cx)));
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose(action_index, window, cx)
+                        }));
                     if selected {
                         // ## m3a-f2-visual: `blue-tint-strong` where the row reads as a
                         // selection (the chooser), else the hover fill.
@@ -738,6 +1224,19 @@ impl Render for PopupMenu {
                         } else {
                             c.hover.to_hsla()
                         });
+                        // ## m3c-t41 (M3c-36): and a 1 px blue left edge, the non-text cue.
+                        if active {
+                            row = row.relative().child(
+                                div()
+                                    .debug_selector(move || format!("menu-item-edge-{i}"))
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(px(1.0))
+                                    .bg(c.blue.to_hsla()),
+                            );
+                        }
                     }
                 }
                 if item.disabled {
@@ -745,7 +1244,10 @@ impl Render for PopupMenu {
                         .disabled(true)
                         .into_any_element();
                 }
-                let role = if check_column {
+                // ## m4-t33b-carries: an on/off row is a menu checkbox.
+                let role = if item.toggle {
+                    Role::MenuItemCheckBox
+                } else if radio {
                     Role::MenuItemRadio
                 } else {
                     Role::MenuItem
@@ -754,8 +1256,15 @@ impl Render for PopupMenu {
                 if selected {
                     decl = decl.active_descendant();
                 }
+                if item.toggle {
+                    decl = decl.toggled(item.checked);
+                }
+                // ## xtb-t3-submenu: a submenu row says whether its submenu is open.
+                if item.submenu.is_some() {
+                    decl = decl.expanded(self.child.as_ref().is_some_and(|c| c.row == i));
+                }
                 let row = row.declare_full(decl);
-                if check_column {
+                if radio && !item.toggle {
                     row.aria_toggled(accesskit::Toggled::from(item.checked))
                         .into_any_element()
                 } else {
@@ -775,12 +1284,15 @@ impl Render for PopupMenu {
         let drawn_rows: std::rc::Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>> = Default::default();
         let has_title = self.title.is_some();
         let statusbar = t.spacing.statusbar_height;
+        // ## m3b-t29-shots (named exception; T29 review I1): the menu is a card: text that runs
+        // past its sides is recorded so (`RenderedText::outside_card`), as a dialog's is. Its
+        // scope's canvas is the surface's first child, so the rows' column comes one later.
         let surface = popover_surface(&theme);
         let surface = if self.anchor.is_some() {
             let drawn_rows = drawn_rows.clone();
             let first = shown.start;
-            surface.on_children_prepainted(move |bounds, window, cx| {
-                let column = bounds.get(usize::from(has_title)).copied();
+            crate::text::card_scope_then(surface, move |bounds, window, cx| {
+                let column = bounds.get(1 + usize::from(has_title)).copied();
                 let rows = drawn_rows
                     .borrow()
                     .iter()
@@ -790,29 +1302,52 @@ impl Render for PopupMenu {
                 note_menu_rows(cx, window, statusbar, column, rows);
             })
         } else {
-            surface
+            crate::text::card_scope(surface)
         };
-        let mut menu = surface
+        let menu = surface
             .id("popup-menu")
             .debug_selector(|| "popup-menu".to_string())
             .track_focus(&self.focus)
             .declare(Role::Menu, menu_name.clone(), None);
-        if let Some((left, top)) = position {
-            menu = menu.absolute().left(left).top(top);
-        }
+        // ## m3c-t41-chrome (fix round 1, m5): an anchored menu is placed by GPUI's `anchored`,
+        // which measures it before it paints: one wider than its minimum near the window's right
+        // edge moves inside the window on its first frame (below).
         let mut menu = menu.min_w(self.min_width);
         // ## m3a-t35-shots (named exception)
-        if let Some(max) = self.max_width {
-            menu = menu.max_w(max.max(self.min_width));
+        let mut max = self.max_width.map(|max| max.max(self.min_width));
+        // ## m3c-shotfix F1 (fix round 1, controller ruling): an anchored menu is never wider
+        // than the window less its 4 px margins; past that its hints ellipsize (they give way,
+        // `menu-item-hint`), the label never.
+        if self.anchor.is_some() {
+            let cap = window_room(window.viewport_size().width, t.spacing.xs);
+            max = Some(max.map_or(cap, |max| max.min(cap)));
         }
-        let menu = menu
-            .py(px(t.spacing.xs))
-            .px(px(t.spacing.xs))
-            .flex()
-            .flex_col()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PopupMenuEvent::Dismissed)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if let Some(max) = max {
+            menu = menu.max_w(max);
+        }
+        let menu =
+            menu.py(px(t.spacing.xs))
+                .px(px(t.spacing.xs))
+                .flex()
+                .flex_col()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    this.on_key(event, window, cx)
+                }))
+                // ## xtb-t3-submenu: a press in the open submenu is not outside this menu.
+                .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let in_child = this
+                        .child
+                        .as_ref()
+                        .and_then(|c| c.bounds.get())
+                        .is_some_and(|b| b.contains(&e.position));
+                    if !in_child {
+                        cx.emit(PopupMenuEvent::Dismissed);
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // ## m4b-demofix-9 (PO demo F28): what is under the menu does not see the pointer
+                // either (a pane under an embedded menu focuses on a press in the capture phase).
+                .occlude();
         // ## m2b-t24-shots: the title row (the mock's `.menu .mh`: padding 4/10, 12 px text-2;
         // Raised Ink Rule).
         let title = self.title.as_ref().map(|title| {
@@ -839,7 +1374,8 @@ impl Render for PopupMenu {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(5.0))
+                    // ## m3c-t41-chrome (F2 review M9)
+                    .gap(px(crate::metrics::MENU_FOOTER_GAP_PX))
                     .child(Label::new(
                         crate::palette::key_label(chord),
                         TextSource::Shortcut,
@@ -874,8 +1410,16 @@ impl Render for PopupMenu {
         // ## m3a-f5-demo (follow-up): the rows in their own column, which scrolls when the menu
         // has less room than its rows (`rows_window`, whole rows); an anchored menu records
         // where its rows drew for the frame checks ([`MenuLayout`]).
+        // ## xtb-t3-submenu: and every menu keeps its rows' bounds (a submenu opens beside one).
+        let row_bounds = self.row_bounds.clone();
+        let first_shown = shown.start;
         let column = div()
             .on_children_prepainted(move |bounds, _, _| {
+                *row_bounds.borrow_mut() = bounds
+                    .iter()
+                    .enumerate()
+                    .map(|(k, b)| (first_shown + k, *b))
+                    .collect();
                 *drawn_rows.borrow_mut() = bounds;
             })
             .id("popup-menu-rows")
@@ -889,7 +1433,78 @@ impl Render for PopupMenu {
             column
         };
         let column = column.children(rows);
-        menu.children(title).child(column).children(footer)
+        let menu = menu.children(title).child(column).children(footer);
+        // ## xtb-t3-submenu: the open submenu, beside its row, over everything; it records
+        // where it drew (a press there is not outside this menu).
+        // ## xtb-fr1 (m5): its side is decided once, from its width as measured on its first
+        // frame (drawn unseen, beside the row on the right): it flips to the left when the
+        // window lacks room; the pointer reaching it cancels a pending close (I4).
+        let viewport_w = window.viewport_size().width;
+        if let Some(child) = self.child.as_mut()
+            && child.left.is_none()
+            && let Some(b) = child.bounds.get()
+        {
+            let right_edge = child.row_at.right() + px(t.spacing.xs - 2.0) + b.size.width;
+            child.left = Some(right_edge > viewport_w - px(t.spacing.xs));
+        }
+        let menu = match &self.child {
+            Some(child) => {
+                let bounds = child.bounds.clone();
+                let decided = child.left.is_some();
+                let at = match child.left {
+                    Some(true) => point(
+                        (child.row_at.left() - px(t.spacing.xs) + px(2.0)
+                            - child
+                                .bounds
+                                .get()
+                                .map_or(px(MENU_MIN_WIDTH_PX), |b| b.size.width))
+                        .max(px(0.0)),
+                        child.row_at.top() - px(t.spacing.xs),
+                    ),
+                    _ => point(
+                        child.row_at.right() + px(t.spacing.xs - 2.0),
+                        child.row_at.top() - px(t.spacing.xs),
+                    ),
+                };
+                let me = cx.weak_entity();
+                let wrapper = div()
+                    .on_children_prepainted(move |b, window, _| {
+                        let first = bounds.get().is_none();
+                        bounds.set(b.first().copied());
+                        if first && !decided {
+                            // Its width is known now: the next frame decides its side.
+                            // ## m4b-explorer-2 (item 3): asked for from the next frame.
+                            // `window.refresh()` here, while the window draws, does nothing
+                            // (GPUI drops it), so in the app the submenu stayed unseen until
+                            // something else drew a frame (the pointer moving to another row).
+                            crate::frame::request_next_frame(window, me.clone());
+                        }
+                    })
+                    .opacity(if decided { 1.0 } else { 0.0 })
+                    .child(child.menu.clone());
+                menu.child(
+                    deferred(
+                        anchored()
+                            .position(at)
+                            .snap_to_window_with_margin(px(t.spacing.xs))
+                            .child(wrapper),
+                    )
+                    .with_priority(2),
+                )
+            }
+            None => menu,
+        };
+        // ## m3c-t41-chrome (fix round 1, m5)
+        // ## m3c-shotfix F1 (fix round 1, controller ruling): snapped inside the window with a
+        // 4 px margin on every side.
+        match position {
+            Some((left, top)) => hacivat_ui_core::gpui_surface::anchored()
+                .position(hacivat_ui_core::gpui_surface::point(left, top))
+                .snap_to_window_with_margin(px(t.spacing.xs))
+                .child(menu)
+                .into_any_element(),
+            None => menu.into_any_element(),
+        }
     }
 }
 
@@ -915,8 +1530,25 @@ mod tests {
             assert_eq!(item().danger(true).label_ink(c), c.red.to_hsla());
             assert_eq!(
                 item().danger(true).disabled(true).label_ink(c),
-                c.text_3.to_hsla()
+                c.text_disabled.to_hsla()
             );
+        }
+    }
+
+    // ## m3b-t26-prod-unlock (named exception: the T22 review m12 carry)
+    /// A note is `text-2` on the raised menu (the Raised Ink Rule), never disabled `text-3`,
+    /// and never selectable or chosen.
+    #[test]
+    fn a_note_is_text_2_and_never_selectable() {
+        for c in [&DARK.colors, &LIGHT.colors] {
+            let note = item().note(true);
+            assert_eq!(note.label_ink(c), c.text_2.to_hsla());
+            assert!(!note.selectable());
+            assert!(
+                note.disabled,
+                "every path that skips a disabled row skips it"
+            );
+            assert!(item().selectable() && !item().note);
         }
     }
 }

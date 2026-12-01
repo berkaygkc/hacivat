@@ -9,9 +9,20 @@
 //! the toast. A `wide` toast is 380 px instead of 320. Sticky toasts have their own two slots,
 //! so they never keep a transient toast from showing.
 //!
-//! Keyboard: the actions and the dismiss ✕ are buttons and tab stops; [`focus_newest_sticky`]
-//! moves the focus to the newest sticky toast (the host binds a key to it), Escape dismisses a
-//! focused toast, and dismissing it gives the focus back to where it was.
+//! Keyboard: the actions and the dismiss ✕ are buttons; [`focus_newest_sticky`] moves the
+//! focus to the newest sticky toast (the host binds a key to it), Escape dismisses a focused
+//! toast, and dismissing it gives the focus back to where it was. A toast never takes the focus
+//! unless asked (M3a NOTES surface 7 "Keyboard": F6), so its buttons are not in the window's
+//! Tab order; once the focus is in a toast, its buttons are Tab stops (Tab moves from an action
+//! to the next and to the ✕, then on out of the toast). ## m4-t33d (R-T33-1)
+//!
+//! ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1; fix round 2, I-A, I-B, M1): the stack grows
+//! upward from its bottom edge and its toasts keep their right edges, so while a toast holds the
+//! focus nothing changes under it: a new toast (an urgent one too: it is never held) is drawn
+//! above the focused one, and one under it whose time ran out stays until the focus leaves the
+//! toasts. A toast its host dismisses goes at once, even from under the focused one (it is no
+//! longer true, and its buttons must not act). The stack is never taller than the window's room:
+//! it leaves out transient toasts first, then notices, never an urgent toast or the focused one.
 //!
 //! [`ToastQueue`] is the model (a `Global`); [`ToastStack`] draws it and is placed by the host
 //! (Task 13's `Layers`). Debug selectors: `toast-<id>`, `toast-bullet-<id>-<i>`, the action
@@ -47,6 +58,16 @@ const WIDTH_PX: f32 = 320.0;
 const WIDE_WIDTH_PX: f32 = 380.0;
 /// The square bullet of a list line (NOTES: 3 px, `text-2`).
 const BULLET_PX: f32 = 3.0;
+// ## m4b-demofix-7 fix round 2 (M1)
+/// A toast's height before it was first drawn (one line and its padding), for the room check.
+const UNDRAWN_TOAST_PX: f32 = 48.0;
+
+// ## m4b-demofix-7 fix round 2 (M1)
+/// The height each visible toast was last drawn at (the stack's room check reads it).
+#[derive(Default)]
+struct ToastHeights(std::collections::HashMap<u64, f32>);
+
+impl Global for ToastHeights {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -82,6 +103,10 @@ pub struct Toast {
     /// both sticky slots taken, the oldest sticky toast that is not urgent waits again (first
     /// in line) and this one shows.
     pub urgent: bool,
+    // ## m4-t27-refresh-ui (named exception, NOTES M4 §9: Escape on the Ask answers Not now)
+    /// Runs when the user dismisses the toast (Escape or its ✕), never when an action runs, its
+    /// TTL ends or the host dismisses it.
+    pub on_dismiss: Option<ActionFn>,
 }
 
 /// A button on a toast (M2a, NOTES surface 4).
@@ -107,6 +132,8 @@ impl Toast {
             data: None,
             icon: None,
             urgent: false,
+            // ## m4-t27-refresh-ui (named exception)
+            on_dismiss: None,
         }
     }
 
@@ -192,6 +219,14 @@ pub struct ToastQueue {
     next_id: u64,
     visible: Vec<Entry>,
     waiting: VecDeque<Entry>,
+    // ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1)
+    /// The visible toast that holds the focus, as the stack last drew it. While one does, the
+    /// toasts under it stay put: a new toast is drawn above it (the stack grows upward, so
+    /// nothing under it moves), and one under it whose time ran out stays until the focus
+    /// leaves (its going would drop the focused toast down).
+    focused: Option<u64>,
+    /// The toasts under the focused one whose time ran out while it held the focus.
+    expired: Vec<u64>,
 }
 
 impl Global for ToastQueue {}
@@ -221,14 +256,21 @@ impl ToastQueue {
                 ..entry
             };
             let id = entry.id;
+            let urgent = entry.toast.sticky && entry.toast.urgent;
             // ## m2b-t22-live: an urgent sticky toast takes the slot of the oldest one that is
-            // not urgent, which waits first in line.
-            if entry.toast.sticky && entry.toast.urgent && !q.has_room(true) {
+            // not urgent, which waits first in line. ## m4b-demofix-7 fix round 1 (C1): never
+            // the focused toast nor one under it (its going would move the focused one); with
+            // no such toast to take, the urgent one shows anyway, past the slot count: it is
+            // never held.
+            if urgent && !q.has_room(true) {
+                let focused_at = q.focused_at();
                 let oldest = q
                     .visible
                     .iter()
                     .enumerate()
-                    .filter(|(_, e)| e.toast.sticky && !e.toast.urgent)
+                    .filter(|(i, e)| {
+                        e.toast.sticky && !e.toast.urgent && focused_at.is_none_or(|f| *i < f)
+                    })
                     .min_by_key(|(_, e)| e.id)
                     .map(|(i, _)| i);
                 if let Some(i) = oldest {
@@ -236,9 +278,9 @@ impl ToastQueue {
                     q.waiting.push_front(demoted);
                 }
             }
-            if q.has_room(entry.toast.sticky) {
+            if urgent || q.has_room(entry.toast.sticky) {
                 let started = (entry.id, entry.toast.lifetime());
-                q.visible.push(entry);
+                q.show(entry);
                 (id, Some(started))
             } else {
                 q.waiting.push_back(entry);
@@ -250,6 +292,22 @@ impl ToastQueue {
         }
         cx.refresh_windows();
         id
+    }
+
+    // ## m4b-demofix-7 fix round 1 (C1)
+    /// Where the toast that holds the focus is in the visible list.
+    fn focused_at(&self) -> Option<usize> {
+        let f = self.focused?;
+        self.visible.iter().position(|e| e.id == f)
+    }
+
+    /// Puts `entry` on screen: at the bottom of the stack, or just above the toast that holds
+    /// the focus (the stack grows upward, so nothing under it moves).
+    fn show(&mut self, entry: Entry) {
+        match self.focused_at() {
+            Some(at) => self.visible.insert(at, entry),
+            None => self.visible.push(entry),
+        }
     }
 
     /// Whether a toast of this kind can show now.
@@ -266,30 +324,107 @@ impl ToastQueue {
             < max
     }
 
-    /// Removes a toast (its TTL ran out, the user dismissed it or one of its actions ran) and
-    /// promotes the waiting toasts that now have room.
+    /// Removes a toast (its host replaced or withdrew it, or one of its actions ran) at once,
+    /// and promotes the waiting toasts that now have room. ## m4b-demofix-7 fix round 2 (I-A,
+    /// controller ruling): even from under the toast that holds the focus: a host's dismissal
+    /// says the toast is no longer true (an idle transaction that ended, an alert replaced),
+    /// and its buttons must not stay live; truth beats stillness (DESIGN.md, the Still Focus
+    /// Rule's exception). Only a toast whose time ran out is held ([`Self::expire`]).
     pub fn dismiss(cx: &mut App, id: u64) {
-        let promoted = {
+        Self::remove(cx, id);
+    }
+
+    // ## m4b-demofix-7 (F23, R-DF-8; fix round 2, I-A)
+    /// `id`'s time ran out: it goes, unless it is drawn under the toast that holds the focus
+    /// (its going would drop the focused toast down); then it goes when the focus leaves.
+    fn expire(cx: &mut App, id: u64) {
+        let hold = cx.try_global::<ToastQueue>().is_some_and(|q| {
+            let at = q.visible.iter().position(|e| e.id == id);
+            matches!((q.focused_at(), at), (Some(f), Some(i)) if i > f)
+        });
+        if hold {
+            let q = cx.default_global::<ToastQueue>();
+            if !q.expired.contains(&id) {
+                q.expired.push(id);
+            }
+            return;
+        }
+        Self::remove(cx, id);
+    }
+
+    /// Takes `id` off the screen (or out of the line) now.
+    fn remove(cx: &mut App, id: u64) {
+        let (promoted, released) = {
             let q = cx.default_global::<ToastQueue>();
             let before = q.visible.len() + q.waiting.len();
             q.visible.retain(|e| e.id != id);
             q.waiting.retain(|e| e.id != id);
+            q.expired.retain(|e| *e != id);
+            // The focused toast going releases what it held.
+            let released = if q.focused == Some(id) {
+                q.focused = None;
+                std::mem::take(&mut q.expired)
+            } else {
+                Vec::new()
+            };
             if q.visible.len() + q.waiting.len() == before {
                 return;
             }
-            let mut promoted = Vec::new();
-            while let Some(at) = q.waiting.iter().position(|e| q.has_room(e.toast.sticky)) {
-                if let Some(entry) = q.waiting.remove(at) {
-                    promoted.push((entry.id, entry.toast.lifetime()));
-                    q.visible.push(entry);
-                }
-            }
-            promoted
+            (q.promote(), released)
         };
-        for (id, ttl) in promoted {
+        Self::start_timers(cx, promoted);
+        for id in released {
+            Self::remove(cx, id);
+        }
+        cx.refresh_windows();
+    }
+
+    // ## m4b-demofix-7 (F23, R-DF-8; fix round 1, C1)
+    /// Moves the waiting toasts that have room onto the screen, urgent ones first, and returns
+    /// their lifetimes to start. While a toast holds the focus they are drawn above it.
+    fn promote(&mut self) -> Vec<(u64, Option<Duration>)> {
+        let mut promoted = Vec::new();
+        loop {
+            let next = self
+                .waiting
+                .iter()
+                .position(|e| e.toast.sticky && e.toast.urgent && self.has_room(true))
+                .or_else(|| {
+                    self.waiting
+                        .iter()
+                        .position(|e| self.has_room(e.toast.sticky))
+                });
+            let Some(entry) = next.and_then(|at| self.waiting.remove(at)) else {
+                break;
+            };
+            promoted.push((entry.id, entry.toast.lifetime()));
+            self.show(entry);
+        }
+        promoted
+    }
+
+    fn start_timers(cx: &mut App, started: Vec<(u64, Option<Duration>)>) {
+        for (id, ttl) in started {
             if let Some(ttl) = ttl {
                 Self::start_timer(cx, id, ttl);
             }
+        }
+    }
+
+    /// The stack drew `focused` holding the focus (`None`: no toast does). When the focus
+    /// leaves the toasts, the ones that went under it while it was there go now.
+    fn note_focus(cx: &mut App, focused: Option<u64>) {
+        let q = cx.default_global::<ToastQueue>();
+        if q.focused == focused {
+            return;
+        }
+        q.focused = focused;
+        if focused.is_some() {
+            return;
+        }
+        let expired = std::mem::take(&mut q.expired);
+        for id in expired {
+            Self::remove(cx, id);
         }
         cx.refresh_windows();
     }
@@ -303,16 +438,32 @@ impl ToastQueue {
                 .find(|e| e.id == id)
                 .and_then(|e| e.restore.clone())
         });
-        Self::dismiss(cx, id);
+        Self::remove(cx, id);
         if let Some(handle) = restore {
             window.focus(&handle, cx);
         }
     }
 
+    // ## m4-t27-refresh-ui (named exception)
+    /// The user dismissed `id` (Escape, ✕): its `on_dismiss` runs, then [`Self::dismiss_in`].
+    fn dismiss_by_user(window: &mut Window, cx: &mut App, id: u64) {
+        let hook = cx.try_global::<ToastQueue>().and_then(|q| {
+            q.visible
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.toast.on_dismiss.clone())
+        });
+        if let Some(hook) = hook {
+            hook(window, cx);
+        }
+        Self::dismiss_in(window, cx, id);
+    }
+
     fn start_timer(cx: &mut App, id: u64, ttl: Duration) {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(ttl).await;
-            cx.update(|cx| Self::dismiss(cx, id));
+            // ## m4b-demofix-7 (F23, R-DF-8): never from under a focused toast (`expire`).
+            cx.update(|cx| Self::expire(cx, id));
         })
         .detach();
     }
@@ -370,6 +521,8 @@ struct Shown {
     id: u64,
     kind: ToastKind,
     sticky: bool,
+    // ## m4b-demofix-7 fix round 2 (M1)
+    urgent: bool,
     wide: bool,
     title: Option<SharedString>,
     data: Option<SharedString>,
@@ -378,13 +531,15 @@ struct Shown {
     actions: Vec<(SharedString, ActionFn, FocusHandle)>,
     dismiss_focus: FocusHandle,
     icon: Option<IconName>,
+    // ## m4-t33d (R-T33-1): the focus is on one of its buttons (they are Tab stops then).
+    inside: bool,
 }
 
 impl IntoElement for ToastStack {
     type Element = AnyElement;
 
     fn into_element(self) -> AnyElement {
-        lazy(move |_, cx| {
+        lazy(move |window, cx| {
             let theme = *Theme::get(cx);
             let t = theme.tokens;
             let c = &t.colors;
@@ -399,6 +554,7 @@ impl IntoElement for ToastStack {
                             id: e.id,
                             kind: e.toast.kind,
                             sticky: e.toast.sticky,
+                            urgent: e.toast.sticky && e.toast.urgent,
                             wide: e.toast.wide,
                             title: e.toast.title.as_ref().map(|f| f(cx)),
                             data: e.toast.data.clone(),
@@ -413,10 +569,58 @@ impl IntoElement for ToastStack {
                                 .collect(),
                             dismiss_focus: e.dismiss_focus.clone(),
                             icon: e.toast.icon,
+                            inside: e.dismiss_focus.is_focused(window)
+                                || e.actions_focus.iter().any(|h| h.is_focused(window)),
                         })
                         .collect()
                 })
                 .unwrap_or_default();
+            // ## m4b-demofix-7 (F23, R-DF-8): the queue holds the toasts under a focused one.
+            // The active window reports (every window draws the one queue; the focus is in
+            // one of them).
+            let focused = entries.iter().find(|e| e.inside).map(|e| e.id);
+            if window.is_window_active()
+                && cx
+                    .try_global::<ToastQueue>()
+                    .is_some_and(|q| q.focused != focused)
+            {
+                cx.defer(move |cx| ToastQueue::note_focus(cx, focused));
+            }
+            // ## m4b-demofix-7 fix round 2 (M1): never taller than the room between the title
+            // bar and the status bar. What does not fit is left out of this frame (it stays in
+            // the queue, its time running): transient toasts first, then notices, oldest
+            // first; never an urgent toast or the one that holds the focus.
+            let gap = t.spacing.md;
+            let room = f32::from(window.viewport_size().height)
+                - self.status_bar_px
+                - 2.0 * EDGE_PX
+                - t.spacing.titlebar_height;
+            let heights: std::collections::HashMap<u64, f32> = cx
+                .try_global::<ToastHeights>()
+                .map(|h| h.0.clone())
+                .unwrap_or_default();
+            let height_of = |id: u64| heights.get(&id).copied().unwrap_or(UNDRAWN_TOAST_PX);
+            let total = |shown: &[Shown]| {
+                shown.iter().map(|e| height_of(e.id)).sum::<f32>()
+                    + gap * shown.len().saturating_sub(1) as f32
+            };
+            let queued: Vec<u64> = entries.iter().map(|e| e.id).collect();
+            let mut entries = entries;
+            while total(&entries) > room {
+                let drop = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| !e.urgent && !e.inside)
+                    .min_by_key(|(_, e)| (e.sticky, e.id))
+                    .map(|(i, _)| i);
+                match drop {
+                    Some(i) => {
+                        entries.remove(i);
+                    }
+                    None => break,
+                }
+            }
+            let drawn: Vec<u64> = entries.iter().map(|e| e.id).collect();
             div()
                 .debug_selector(|| "toast-stack".to_string())
                 .absolute()
@@ -424,9 +628,21 @@ impl IntoElement for ToastStack {
                 .bottom(px(self.status_bar_px + EDGE_PX))
                 .flex()
                 .flex_col()
-                .gap(px(t.spacing.md))
+                // ## m4b-demofix-7 fix round 2 (I-B): right edges aligned, so a wide toast
+                // added above a narrow focused one never moves it sideways.
+                .items_end()
+                .gap(px(gap))
+                .on_children_prepainted(move |bounds, _, cx| {
+                    // A toast left out keeps the height it was last drawn at.
+                    let heights = &mut cx.default_global::<ToastHeights>().0;
+                    heights.retain(|id, _| queued.contains(id));
+                    for (id, b) in drawn.iter().zip(bounds) {
+                        heights.insert(*id, f32::from(b.size.height));
+                    }
+                })
                 .children(entries.into_iter().map(|shown| {
                     let id = shown.id;
+                    let inside = shown.inside;
                     let (role, live) = if shown.sticky || shown.kind == ToastKind::Error {
                         (Role::Alert, accesskit::Live::Assertive)
                     } else {
@@ -531,6 +747,10 @@ impl IntoElement for ToastStack {
                             div()
                                 .flex()
                                 .flex_row()
+                                // ## m3b-t22-tx-ui (named exception): a row of actions too
+                                // wide for the card wraps (the idle-transaction toast's three
+                                // in the long pseudo-locales); a row that fits is unchanged.
+                                .flex_wrap()
                                 .gap(px(t.spacing.sm))
                                 .mt(px(t.spacing.md))
                                 .children(shown.actions.into_iter().enumerate().map(
@@ -549,6 +769,7 @@ impl IntoElement for ToastStack {
                                         )
                                         .kind(kind)
                                         .focus_handle(focus)
+                                        .tab_stop(inside)
                                         .inert(inert)
                                         .on_click(
                                             move |_, window, cx| {
@@ -581,7 +802,8 @@ impl IntoElement for ToastStack {
                             let stroke = &event.keystroke;
                             if stroke.key == "escape" && !stroke.modifiers.modified() {
                                 cx.stop_propagation();
-                                ToastQueue::dismiss_in(window, cx, id);
+                                // ## m4-t27-refresh-ui (named exception)
+                                ToastQueue::dismiss_by_user(window, cx, id);
                             }
                         });
                     }
@@ -601,8 +823,12 @@ impl IntoElement for ToastStack {
                             .kind(ButtonKind::Icon)
                             .icon(IconName::X)
                             .focus_handle(shown.dismiss_focus)
+                            .tab_stop(inside)
                             .inert(inert)
-                            .on_click(move |_, window, cx| ToastQueue::dismiss_in(window, cx, id)),
+                            .on_click(move |_, window, cx| {
+                                // ## m4-t27-refresh-ui (named exception)
+                                ToastQueue::dismiss_by_user(window, cx, id)
+                            }),
                         );
                     // Announced by screen readers: the node's value changes with a live region
                     // (macOS speaks only valued, live nodes).

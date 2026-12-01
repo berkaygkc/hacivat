@@ -512,3 +512,89 @@ fn an_existing_sqlite_file_inside_a_root_is_accepted() {
     assert_eq!(codes_with_roots(&p, &[root.path()]), []);
     assert!(codes_with_roots(&p, &[]).contains(&IssueCode::PathRefused));
 }
+
+// ---- m4b-demofix-4 (F17): `~` in a SQLite path -----------------------------------------------
+
+/// `sqlite_at` without creating the file.
+fn sqlite_existing(path: &Path) -> Profile {
+    let mut p = sqlite_at(path);
+    if let ProfileEndpoint::File {
+        create_if_missing, ..
+    } = &mut p.endpoint
+    {
+        *create_if_missing = false;
+    }
+    p
+}
+
+/// PO demo F17: `~/x.sqlite` is the home folder's file (checked and opened there), as the SSH
+/// key and TLS files read `~`; it was refused as "won't open this path".
+#[test]
+fn a_sqlite_path_under_tilde_is_the_home_folder() {
+    use hacivat_session::pipeline::{sqlite_open_path, sqlite_path_refusal};
+    let Some(home) = std::env::home_dir() else {
+        return;
+    };
+    let name = "hv-demofix4-probe-missing.sqlite";
+    let typed = Path::new("~").join(name);
+    assert_eq!(sqlite_open_path(&typed), home.join(name));
+    assert_eq!(sqlite_open_path(Path::new("~")), home);
+    assert_eq!(sqlite_path_refusal(&typed), None);
+    // A missing file: missing, not refused; to be created, nothing to say.
+    let missing = codes(&sqlite_existing(&typed));
+    assert!(missing.contains(&IssueCode::FileMissing), "{missing:?}");
+    assert!(!missing.contains(&IssueCode::PathRefused), "{missing:?}");
+    assert_eq!(codes(&sqlite_at(&typed)), []);
+    // `:memory:` stays as it is.
+    assert_eq!(
+        sqlite_open_path(Path::new(":memory:")),
+        PathBuf::from(":memory:")
+    );
+    assert_eq!(sqlite_path_refusal(Path::new(":memory:")), None);
+    // An imported profile's `~` file is checked against the roots once expanded: inside the
+    // home folder's root it passes, outside every root it is refused.
+    let root = tempdir();
+    assert!(
+        codes_with_roots(&imported(sqlite_at(&typed)), &[root.path()])
+            .contains(&IssueCode::PathRefused)
+    );
+    assert!(
+        !codes_with_roots(&imported(sqlite_at(&typed)), &[home.as_path()])
+            .contains(&IssueCode::PathRefused)
+    );
+}
+
+/// The refusals hold, each with its reason: a `file:` URL, a share (typed, or as `~` cannot
+/// make one), `~name` (another user's home is never guessed, as for SSH keys), a relative
+/// path, and a folder.
+#[test]
+fn sqlite_path_refusals_still_hold_and_say_why() {
+    use hacivat_session::pipeline::{SqlitePathRefusal as Why, sqlite_path_refusal};
+    let cases: [(&str, Why); 8] = [
+        ("file:~/a.sqlite", Why::FileUri),
+        ("FILE:/tmp/a.sqlite", Why::FileUri),
+        (r"\\server\share\a.sqlite", Why::Network),
+        ("//server/share/a.sqlite", Why::Network),
+        ("~bob/a.sqlite", Why::OtherUsersHome),
+        ("db/a.sqlite", Why::Relative),
+        ("a.sqlite", Why::Relative),
+        // ## m4b-demofix-4 (F17 fix round 1, M5): a lone `~name` is a relative file name.
+        ("~backup.sqlite", Why::Relative),
+    ];
+    for (typed, why) in cases {
+        let path = Path::new(typed);
+        assert_eq!(sqlite_path_refusal(path), Some(why), "{typed}");
+        for p in [sqlite_at(path), sqlite_existing(path)] {
+            assert!(codes(&p).contains(&IssueCode::PathRefused), "{typed}");
+        }
+    }
+    // A folder: refused once looked at, with its own code (its text says nothing; fix round 1,
+    // I1).
+    let dir = tempdir();
+    assert_eq!(sqlite_path_refusal(dir.path()), None);
+    assert!(codes(&sqlite_existing(dir.path())).contains(&IssueCode::PathIsFolder));
+    // The home folder itself (`~`) is a folder too.
+    if std::env::home_dir().is_some() {
+        assert!(codes(&sqlite_existing(Path::new("~"))).contains(&IssueCode::PathIsFolder));
+    }
+}

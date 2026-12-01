@@ -7,6 +7,8 @@ publish.workspace = true
 
 [features]
 scene-check = ["hacivat-ui-core/scene-check"]
+# ## m4b-refresh-fix: `frame::force_frame`, the one blessed `Window::refresh` (tests only).
+test-support = []
 
 [dependencies]
 hacivat-ui-core.workspace = true
@@ -20,6 +22,8 @@ toml.workspace = true
 [dev-dependencies]
 # F1: `#[gpui::test]` expands to `gpui::` paths; production code uses `gpui_surface` only.
 gpui = { workspace = true, features = ["test-support"] }
+# ## m4b-refresh-fix: the tests force frames through `frame::force_frame`.
+hacivat-ui = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 
 [lints]

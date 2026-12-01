@@ -6,6 +6,11 @@
 //! Keyboard (M2a, roving tab stop): the group is one tab stop, the pressed segment (the first when
 //! none is); ← and → move the focus to the neighbouring segment and press it, wrapping at the
 //! ends. Enter and Space press the focused segment.
+//!
+//! ## m3c-t42 (named exception, T42 review I1): a group built with
+//! [`Segmented::arrows_move_focus_only`] moves only the focus on ← and →; Enter, Space and a
+//! click press. Settings rows that turn a safety guard off use it, so a stray arrow key never
+//! flips one. Every other group keeps the roving press.
 
 use std::rc::Rc;
 
@@ -34,6 +39,10 @@ pub enum SegmentContent {
     // ## m2a-t17-dialog
     /// A rendered Fluent message after the environment's 7 px mark (NOTES cross-cutting #2).
     Marked(EnvKind, SharedString),
+    // ## xtb-t4-marks
+    /// A 12 px icon (an engine mark), then a name shown as is ([`TextSource::Data`]: a product
+    /// name, never translated).
+    Mark(IconName, SharedString),
 }
 
 pub struct SegmentItem {
@@ -53,6 +62,8 @@ pub struct Segmented {
     mono: bool,
     inert: bool,
     in_well: bool,
+    // ## m3c-t42
+    arrows_focus_only: bool,
 }
 
 impl Segmented {
@@ -63,6 +74,8 @@ impl Segmented {
             mono: false,
             inert: false,
             in_well: false,
+            // ## m3c-t42
+            arrows_focus_only: false,
         }
     }
 
@@ -91,6 +104,14 @@ impl Segmented {
         self.in_well = in_well;
         self
     }
+
+    // ## m3c-t42 (named exception, T42 review I1)
+    /// ← and → move the focus without pressing (Enter, Space and a click press): for a group
+    /// whose choice must never change by a stray key (a safety guard's On / Off).
+    pub fn arrows_move_focus_only(mut self, only: bool) -> Self {
+        self.arrows_focus_only = only;
+        self
+    }
 }
 
 impl IntoElement for Segmented {
@@ -116,7 +137,9 @@ impl IntoElement for Segmented {
                 .border_1()
                 .border_color(c.seam_strong.to_hsla())
                 .rounded(px(t.radii.sm))
-                .overflow_hidden();
+                .overflow_hidden()
+                // ## m4-t33b-carries (fix round 1, review 2): the frame checks know this box.
+                .child(crate::text::clip_box());
             if self.in_well {
                 let well = match theme.mode {
                     ThemeMode::Dark => c.panel,
@@ -151,6 +174,8 @@ impl IntoElement for Segmented {
             );
             let clicks: Rc<Vec<ClickHandler>> =
                 Rc::new(self.items.iter().map(|i| i.on_click.clone()).collect());
+            // ## m3c-t42
+            let arrows_press = !self.arrows_focus_only;
             for ((i, item), (id, (hover, handle))) in self
                 .items
                 .into_iter()
@@ -174,11 +199,12 @@ impl IntoElement for Segmented {
                     .unwrap_or_else(|| match &item.content {
                         SegmentContent::Label(label)
                         | SegmentContent::Verbatim(label)
-                        | SegmentContent::Marked(_, label) => label.clone(),
+                        | SegmentContent::Marked(_, label)
+                        | SegmentContent::Mark(_, label) => label.clone(),
                         SegmentContent::Icon(_) => item.tooltip.clone(),
                     });
                 let source = match item.content {
-                    SegmentContent::Verbatim(_) => TextSource::Data,
+                    SegmentContent::Verbatim(_) | SegmentContent::Mark(..) => TextSource::Data,
                     _ => TextSource::Fluent,
                 };
                 let content: AnyElement = match item.content {
@@ -207,6 +233,27 @@ impl IntoElement for Segmented {
                             .min_w(px(0.0))
                             .gap(px(t.spacing.sm))
                             .child(env_swatch(kind, &theme).flex_none())
+                            .child(Label::new(text, source, style, ink).truncate(shrink))
+                            .into_any_element()
+                    }
+                    // ## xtb-t4-marks: the engine mark, then its name.
+                    SegmentContent::Mark(icon, text) => {
+                        let mut style = t.type_ramp.body;
+                        if item.pressed && self.in_well {
+                            style.weight = 600;
+                        }
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .min_w(px(0.0))
+                            .gap(px(t.spacing.sm))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    // ## m4b-explorer-2 (R-EX-11): an engine mark at 14 px.
+                                    .child(Icon::new(icon).size(IconSize::Default).color(ink)),
+                            )
                             .child(Label::new(text, source, style, ink).truncate(shrink))
                             .into_any_element()
                     }
@@ -275,7 +322,10 @@ impl IntoElement for Segmented {
                         };
                         cx.stop_propagation();
                         window.focus(&handles[next], cx);
-                        clicks[next](&ClickEvent::default(), window, cx);
+                        // ## m3c-t42
+                        if arrows_press {
+                            clicks[next](&ClickEvent::default(), window, cx);
+                        }
                     })
                     .tooltip(move |_, cx| Tip::view(tooltip.clone(), cx));
                 group = group.child(segment);

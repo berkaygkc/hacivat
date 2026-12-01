@@ -210,11 +210,70 @@ mod tests {
         assert_eq!(lin("workspace.close_tab"), ["ctrl-w"]);
         assert_eq!(mac("workspace.next_tab"), ["ctrl-tab"]);
         assert_eq!(mac("workspace.prev_tab"), ["ctrl-shift-tab"]);
-        assert_eq!(mac("workspace.toggle_explorer"), ["cmd-1", "shift-cmd-1"]);
+        // ## m4b-demofix-8 fix round 1 (m11): no macOS French `cmd-shift-1` row (GPUI reports
+        // ⇧⌘& as `cmd-1`).
+        assert_eq!(mac("workspace.toggle_explorer"), ["cmd-1"]);
         assert_eq!(win("workspace.toggle_explorer"), ["alt-1", "alt-shift-1"]);
         assert_eq!(mac("app.quit"), ["cmd-q"]);
         assert!(win("app.quit").is_empty());
         assert_eq!(lin("app.quit"), ["ctrl-q"]);
+    }
+
+    // ## m4b-demofix-4 (R-DF-6, PO demo F16)
+    /// History recall is off the window managers' `ctrl-alt-up`/`-down`: `ctrl-cmd-up`/`-down`
+    /// on macOS, `alt-up`/`-down` on Windows and Linux, in the Editor context only, in every
+    /// preset; no other Editor row uses those chords, and a text field's own `alt-up`/`-down`
+    /// (macOS) still resolves to the field.
+    #[test]
+    fn history_recall_chords_are_off_the_window_managers() {
+        let us = layout("us");
+        let press = |s: &str| -> KeyPress { parse_chord(s).unwrap()[0] };
+        let editor = ContextStack(vec!["Workspace", "Editor"]);
+        for p in ALL {
+            let (older, newer) = match p {
+                KeymapPlatform::MacOs => ("ctrl-cmd-up", "ctrl-cmd-down"),
+                _ => ("alt-up", "alt-down"),
+            };
+            for preset in PRESETS {
+                let (km, _) = load(p, preset, None);
+                for (chord, command) in [
+                    (older, "editor.history_prev"),
+                    (newer, "editor.history_next"),
+                ] {
+                    assert_eq!(
+                        km.resolve(&editor, &[], &press(chord), &us, false),
+                        Resolution::Command(command.into()),
+                        "{p:?} {preset} {chord}"
+                    );
+                    let rows: Vec<&str> = km
+                        .bindings()
+                        .iter()
+                        .filter(|b| {
+                            b.context == "Editor"
+                                && hacivat_ui_core::keymap::chord_string(&b.chord)
+                                    == hacivat_ui_core::keymap::chord_string(
+                                        &parse_chord(chord).unwrap(),
+                                    )
+                        })
+                        .map(|b| b.command.as_str())
+                        .collect();
+                    assert_eq!(rows, [command], "{p:?} {preset} {chord}");
+                }
+                for old in ["ctrl-alt-up", "ctrl-alt-down"] {
+                    assert_ne!(
+                        km.resolve(&editor, &[], &press(old), &us, false),
+                        Resolution::Command("editor.history_prev".into()),
+                        "{p:?} {preset} {old}"
+                    );
+                }
+            }
+        }
+        let (mac, _) = load(KeymapPlatform::MacOs, "hacivat", None);
+        let field = ContextStack(vec!["Workspace", "TextInput"]);
+        assert_eq!(
+            mac.resolve(&field, &[], &press("alt-up"), &us, false),
+            Resolution::Command("input.move_line_start".into())
+        );
     }
 
     #[test]

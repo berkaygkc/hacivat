@@ -7,7 +7,6 @@
 //! markers and its own hit target.
 #![cfg_attr(not(feature = "scene-check"), allow(dead_code, unused_imports))]
 #![allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
-
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -97,7 +96,7 @@ fn open<'a>(
 }
 
 fn draw(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
 }
 
@@ -113,6 +112,8 @@ fn preview(
         ranges: ranges.iter().cloned().collect(),
         state,
         choices: 0,
+        as_one: 0,   // ## m3c-t34-editor (named exception)
+        reach: None, // ## m4b-demofix-6 (F13)
     });
     e.update(vcx, |v, cx| v.select_range(caret..caret, cx));
     vcx.executor().advance_clock(PREVIEW_DELAY);

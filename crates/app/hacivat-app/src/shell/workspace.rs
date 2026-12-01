@@ -3,6 +3,8 @@
 //! layer stack, and saves the layout to `workspace.json` (debounced, on the background
 //! executor) whenever it changes.
 
+// ## m4b-demofix-5 (F21): the frame's recorded split and pane bounds.
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -13,22 +15,28 @@ use hacivat_settings::{LanguagePref, ThemePref, fsio, workspace_state};
 use hacivat_ui::actions::ActionRegistry;
 use hacivat_ui::capsule::{Capsule, CapsuleModel, EnvKind};
 use hacivat_ui::dialog::{Dialog, DialogEvent, DialogSpec};
+use hacivat_ui::focus_home::{self, HomeSlot};
+use hacivat_ui::focus_scope::focus_scope;
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::menu::{MenuItemSpec, PopupMenu, PopupMenuEvent};
 use hacivat_ui::panes::{
     Axis, MAX_RATIO, MIN_RATIO, PaneId, PaneNode, PaneTree, TabId, TabSpec, TabStrip,
 };
+// ## m4b-demofix-5 (F21, F22, R-DF-4)
+use hacivat_ui::panes::{PANE_SEAM_PX, can_split};
+// ## m4b-tabdrag-1
+use hacivat_ui::panes::{DropEdge, StripGeometry, StripProbe};
 use hacivat_ui::segmented::{SegmentContent, SegmentItem, Segmented};
 use hacivat_ui::statusbar::{StatusBar, status_label};
 use hacivat_ui::text::{Label, TextSource};
 use hacivat_ui::titlebar::TitleBar;
-use hacivat_ui::toast::ToastStack;
+use hacivat_ui::toast::{Toast, ToastKind, ToastQueue, ToastStack};
 use hacivat_ui_core::gpui_surface::{
-    AnyElement, AnyView, App, AppContext as _, Context, Decorations, Div, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ResizeEdge,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowHandle,
-    anchored, div, point, px, relative,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Decorations, Div, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, HitboxBehavior, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, ResizeEdge, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, WindowHandle, anchored, canvas, div, point, px, relative, size,
 };
 use hacivat_ui_core::keymap::ContextStack;
 use hacivat_ui_core::theme::{Theme, ThemeMode, popover_surface};
@@ -36,10 +44,14 @@ use hacivat_ui_core::window::{
     ChromeKind, WorkspaceWindowSpec, chrome_kind, open_workspace_window,
 };
 use serde::{Deserialize, Serialize};
+// ## m4b-demofix-11 (F30)
+use hacivat_ui_core::gpui_surface::{Keystroke, WeakFocusHandle};
 // ## m3a-t34-status-follows (fix round 1)
 use hacivat_ui_core::gpui_surface::Global;
 
 use crate::PendingChord;
+// ## m4b-keytrace (F30)
+use crate::commands::key_trace::{self, ktrace};
 use crate::l10n_global::{L10nGlobal, WINDOW_TITLE, switch_locale, tr, ui_language};
 use crate::shell::hooks::{focused_contexts, hooks, key_capture};
 // ## m3a-t01b-seams
@@ -47,7 +59,10 @@ use crate::shell::hooks::{CloseDecision, TabDecor, tab_close_decision};
 use crate::shell::keymap_state::shortcut_label;
 use crate::shell::layers::{DIALOG_CONTEXT, Layer, Layers, MENU_CONTEXT};
 use crate::shell::persist::LatestWriter;
-use crate::shell::tab_content::{TabContentRegistry, TabKind};
+use crate::shell::tab_content::{DdlObjectId, TabContentRegistry, TabKind};
+// ## m4b-tabdrag-1
+// ## m4b-tabdrag-1 fix round 2 (m3): one `within` helper (also demofix-5's N-1, N-3).
+use crate::shell::tab_drag::{self, DropTarget, PreviewGeometry, TabDrag, within};
 use crate::shell::tabs::{CONSOLE_CONTEXT, context_of, title_of};
 use crate::shell::tiles::TileBounds;
 use crate::shell::tiles::{self, Seam, TileLayout};
@@ -57,7 +72,12 @@ use hacivat_proto::ProfileId;
 use hacivat_ui_core::gpui_surface::FluentBuilder as _;
 
 /// The `workspace.json` format version this build writes and reads.
-pub const WORKSPACE_STATE_VERSION: u32 = 1;
+// ## m4b-t01b-seams (named line, R-M4b-29): version 2 adds the script tab kind. A version-1
+// file loads unchanged (it has no script tabs); an older build sets a version-2 file aside
+// (`workspace_state::load`, `*.newer-<ts>`).
+pub const WORKSPACE_STATE_VERSION: u32 = 2;
+// ## m4b-t01b-seams (R-M4b-29): the first version that saves script tabs.
+const SCRIPT_TABS_SINCE: u64 = 2;
 /// How long a layout change waits before it is saved; a later change restarts the wait.
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// The workspace's own key context, the bottom of every context stack.
@@ -101,6 +121,38 @@ enum SavedKind {
     Registered {
         name: String,
     },
+    // ## m4b-t01b-seams (named lines, R-M4b-22, R-M4b-29): a script tab (version 2). The file
+    // holds the binding itself; `interned` is the restored tab's handle, set by `restore`
+    // (never saved).
+    // ## m4b-t14-tabs (named exception, T1b m1): every field is read leniently (a value of
+    // another type, or none, is `None`), so a bad entry closes its own tab, never the layout.
+    Script {
+        #[serde(default, deserialize_with = "crate::scripts::restore::lenient")]
+        library: Option<String>,
+        #[serde(default, deserialize_with = "crate::scripts::restore::lenient")]
+        rel_path: Option<String>,
+        #[serde(default, deserialize_with = "crate::scripts::restore::lenient")]
+        profile: Option<String>,
+        #[serde(default, deserialize_with = "crate::scripts::restore::lenient")]
+        database: Option<String>,
+        // ## m4b-t14-tabs fix round 1 (C2, R-T14-1): a SQLite tab's file, as it was at open
+        // (its canonical path and `dev:ino`, with `:secs.nanos` of its birth time on Linux since
+        // m4b-cifix-4); left out for every other tab.
+        #[serde(
+            default,
+            deserialize_with = "crate::scripts::restore::lenient",
+            skip_serializing_if = "Option::is_none"
+        )]
+        sqlite_path: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "crate::scripts::restore::lenient",
+            skip_serializing_if = "Option::is_none"
+        )]
+        sqlite_id: Option<String>,
+        #[serde(skip)]
+        interned: Option<crate::scripts::ScriptTabId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,6 +169,11 @@ struct SavedState {
     panes: PaneTree,
     tabs: Vec<SavedTab>,
 }
+
+// ## m4b-demofix-5 (F21; fix round 1, M-1)
+/// Each split's bounds and its first side's drawn length, by the split's path, as the last
+/// frame laid them out.
+type SplitGeometry = Rc<RefCell<HashMap<Vec<bool>, (Bounds<Pixels>, f32)>>>;
 
 /// The workspace window's root view.
 pub struct Workspace {
@@ -137,7 +194,62 @@ pub struct Workspace {
     results_view: Option<AnyView>,
     layers: Layers,
     focus: FocusHandle,
-    drag: Option<Seam>,
+    // ## m4-t33d-fr1 (ruling R-T33d-5, named exception): the focused pane's content is a focus
+    // home; its primary (the content's own home, else its first Tab stop) is the active pane's
+    // default, where a control outside every home hands the focus when it stops being drawn.
+    pane_home: HomeSlot,
+    // ## m4b-demofix-9 (PO demo F28): each pane's focus scope (`hacivat_ui::focus_scope`) and
+    // the subscription that makes the pane the focused one when the keyboard focus enters it.
+    pane_scopes: HashMap<PaneId, (FocusHandle, Subscription)>,
+    // ## m4b-demofix-9 fix round 1 (I1, I2): the keyboard follows the pane focus. `seen_focused`
+    // is the focused pane `layout_changed` last saw; `focus_by_user` says the change it is about
+    // to see came from a press in the pane or the keyboard focus entering it (which leave the
+    // focus where they put it); any other change (a command, the in-view check, a split, a
+    // closed pane) asks the keyboard to go to the newly focused pane's default
+    // (`keyboard_to`), which the next render takes (`keyboard_frame`, for that frame) and the
+    // focused pane applies once the frame recorded its home (`keyboard_wait` until then: the
+    // keyboard focus entering another pane meanwhile, as a closing palette hands it back, does
+    // not take the pane focus back).
+    seen_focused: PaneId,
+    focus_by_user: bool,
+    keyboard_to: Option<PaneId>,
+    keyboard_frame: Option<(PaneId, Option<FocusHandle>)>,
+    keyboard_wait: Rc<Cell<Option<PaneId>>>,
+    // ## m4b-demofix-9 fix round 2 (I-B): the open layers' focus scope (`layers_scope`): the
+    // keyboard is in a layer when it is inside it.
+    layers_scope: FocusHandle,
+    // ## m4b-demofix-5 (F21; fix round 1, I-1, M-3, M-4): the tile seam or pane divider being
+    // dragged, with the pointer's offset from it at the press.
+    drag: Option<Drag>,
+    // ## m4b-demofix-5 (F21): each split's bounds and its first side's drawn length, and each
+    // pane's bounds, as the last frame laid them out (the divider's drag, the keyboard's steps,
+    // the split refusal and the focus's visibility measure with them).
+    split_bounds: SplitGeometry,
+    pane_bounds: Rc<RefCell<HashMap<PaneId, Bounds<Pixels>>>>,
+    // ## m4b-demofix-5 fix round 2 (N-1, N-3): the editor tile's bounds as the last frame laid
+    // it out, and whether a focus move into view is already on its way.
+    tile_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    in_view_pending: Rc<Cell<bool>>,
+    // ## m4b-demofix-5 fix round 1 (I-4): the size a split just gave its new (focused) pane,
+    // until a frame measures it.
+    predicted: Option<(PaneId, f32, f32)>,
+    // ## m4b-demofix-5 pre-merge (M-1): where the drag's press was, until the pointer moves
+    // [`DRAG_DEAD_ZONE_PX`] from it (a shaky click moves nothing).
+    drag_press: Option<Point<Pixels>>,
+    // ## m4b-tabdrag-1: each pane's strip geometry as the last frame laid it out (a tab drag's
+    // hit test), and the preview a tab drag just left, fading out.
+    strips: HashMap<PaneId, StripProbe>,
+    drop_fade: Option<tab_drag::Preview>,
+    // ## m4b-tabdrag-1 fix round 1 (I3): a tab just moved; the keyboard focus goes to its
+    // content once a frame has drawn it (its pane's focus home).
+    // ## m4b-tabdrag-1 fix round 2 (I-B): with the focus when it moved; taken by the next
+    // render (`focus_frame` for that frame), applied or not.
+    focus_moved: Option<(TabId, Option<FocusHandle>)>,
+    focus_frame: Option<(TabId, Option<FocusHandle>)>,
+    // ## m4b-demofix-11 (F30): the focus rests on this handle (`None`: on nothing), which the
+    // last frame did not draw; if the next frame does not draw it either, the keyboard goes
+    // home (`on_keyboard_lost`, `keyboard_lost_check`).
+    keyboard_lost: Option<Option<WeakFocusHandle>>,
     state_path: Option<PathBuf>,
     /// Writes `workspace.json`; a pending state is flushed on quit and when the view goes.
     saver: LatestWriter<(PathBuf, serde_json::Value)>,
@@ -184,8 +296,18 @@ impl Workspace {
                 async {}
             }),
         ];
+        let mut subscriptions = subscriptions;
         // ... and before the window's view goes (the window closed).
         cx.on_release(|this, _| this.saver.flush()).detach();
+        // ## m4b-demofix-5 (F21): a seam or divider drag ends when the window stops being the
+        // active one (the release may land in another window, which this one never sees).
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.end_drags(cx);
+            }
+        }));
+        // ## m4b-demofix-5 fix round 2 (N-2): a resized window gives the panes their room in
+        // the tiles as drawn (`effective_tiles`), never in the saved ones.
         // ## m3a-t01b-seams (fix round 1): the platform's close asks the quit guard (D-014).
         window.on_window_should_close(cx, |window, cx| {
             crate::commands::request_window_close(window, cx) == CloseDecision::Proceed
@@ -214,7 +336,31 @@ impl Workspace {
             results_view,
             layers: Layers::default(),
             focus: cx.focus_handle(),
+            pane_home: HomeSlot::new(),
+            pane_scopes: HashMap::new(),
+            seen_focused: PaneId(0),
+            focus_by_user: false,
+            keyboard_to: None,
+            keyboard_frame: None,
+            keyboard_wait: Rc::default(),
+            layers_scope: cx.focus_handle(),
             drag: None,
+            // ## m4b-demofix-5 (F21)
+            split_bounds: Rc::default(),
+            pane_bounds: Rc::default(),
+            // ## m4b-demofix-5 fix round 2 (N-1, N-3)
+            tile_bounds: Rc::default(),
+            in_view_pending: Rc::default(),
+            predicted: None,
+            // ## m4b-demofix-5 pre-merge (M-1)
+            drag_press: None,
+            // ## m4b-tabdrag-1
+            strips: HashMap::new(),
+            drop_fade: None,
+            focus_moved: None,
+            focus_frame: None,
+            // ## m4b-demofix-11 (F30)
+            keyboard_lost: None,
             state_path,
             saver: LatestWriter::new(write_state),
             save_task: None,
@@ -227,7 +373,72 @@ impl Workspace {
             top: t.spacing.titlebar_height,
             bottom: t.spacing.statusbar_height,
         };
-        ws.restore(bounds, cx);
+        // ## m4-t24-live (named lines): the explorer's expanded rows (`explorer.expanded`).
+        if let Some(explorer) = ws.restore(bounds, cx) {
+            let map = crate::explorer::live::parse_saved(&explorer);
+            crate::explorer::live::set_restored(map, cx);
+        }
+        // ## m4b-demofix-9 fix round 1 (I2): the restored focus is no move.
+        ws.seen_focused = ws.panes.focused;
+        // ## m4-t33d-fr1 (ruling R-T33d-5, named exception): a focused control that stops being
+        // drawn hands the focus to its surface's primary, else to the active pane's default
+        // (none while a layer is open: the layer's own home serves it).
+        let recovery = focus_home::recover_lost_focus(ws.focus.clone(), window, cx, |ws, _, _| {
+            if ws.layers.is_empty() {
+                ws.pane_default()
+            } else {
+                None
+            }
+        });
+        ws._subscriptions.push(recovery);
+        // ## m4b-demofix-11 (PO demo F30): the keyboard never rests outside the workspace. A
+        // focus that no frame draws any more goes home once the focus-home recovery (above,
+        // registered first) left it lost; and a key that comes while it is lost still reaches
+        // the workspace's keymap, so Cmd+Q and every Workspace chord answer from anywhere.
+        ws._subscriptions
+            .push(cx.on_focus_lost(window, |ws, window, cx| {
+                ws.on_keyboard_lost(window, cx);
+            }));
+        let me = window.window_handle();
+        let weak = cx.weak_entity();
+        ws._subscriptions
+            .push(cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle() != me {
+                    // ## m4b-keytrace (F30)
+                    ktrace!(
+                        "intercept: {} in another window (not the workspace's)",
+                        key_trace::key(&event.keystroke)
+                    );
+                    return;
+                }
+                if let Some(ws) = weak.upgrade() {
+                    // ## m4b-keytrace (F30)
+                    if key_trace::on() && !event.keystroke.is_modifier_key() {
+                        let w = ws.read(cx);
+                        ktrace!(
+                            "intercept: {} focus={} focused ctx={:?} layers={:?}",
+                            key_trace::key(&event.keystroke),
+                            match window.focused(cx) {
+                                None => "none (lost)",
+                                Some(_) if w.focus.contains_focused(window, cx) =>
+                                    "in the workspace",
+                                Some(_) => "not drawn in the workspace (lost)",
+                            },
+                            w.context_stack(window, cx).0,
+                            w.layer_ids()
+                        );
+                    }
+                    Self::route_lost_key(&ws, &event.keystroke, window, cx);
+                }
+            }));
+        // The cached trees of app start, now that the expanded rows are known (R-M4-15).
+        crate::explorer::live::start(cx);
+        ws._subscriptions
+            .push(
+                cx.observe_global::<crate::explorer::live::ExpandedState>(|this, cx| {
+                    this.layout_changed(cx);
+                }),
+            );
         ws
     }
 
@@ -236,30 +447,52 @@ impl Workspace {
     /// Restores `workspace.json` when it is readable and consistent; otherwise keeps one
     /// `Console 1`. A file that parses as JSON but does not describe a valid workspace is set
     /// aside (`*.corrupt-<ts>`) before anything overwrites it.
-    fn restore(&mut self, bounds: TileBounds, cx: &App) {
-        let Some(path) = &self.state_path else {
-            return;
-        };
-        let Some(value) = workspace_state::load(path, WORKSPACE_STATE_VERSION) else {
-            return;
-        };
+    // ## m4-t24-live (named lines): answers the file's `explorer` part (the expanded rows),
+    // when the file was restored.
+    // ## m4b-t01b-seams (named exception, R-M4b-29): `cx` is mutable, so a restored script tab
+    // gets its handle (`scripts::tabs::intern`) before the state is checked.
+    fn restore(&mut self, bounds: TileBounds, cx: &mut App) -> Option<serde_json::Value> {
+        let path = self.state_path.as_ref()?;
+        let value = workspace_state::load(path, WORKSPACE_STATE_VERSION)?;
+        let explorer = value.get("explorer").cloned();
+        // ## m4b-t01b-seams (R-M4b-29): script tabs are read from version 2 on; a tab of that
+        // kind in an older file, or one whose binding does not parse, closes like a tab of a
+        // kind nobody registered.
+        let scripts = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|v| v >= SCRIPT_TABS_SINCE);
+        let saved = serde_json::from_value::<SavedState>(value).map(|mut saved| {
+            if scripts {
+                // ## m4b-t14-tabs (named exception, T1b m2): one tab per (file, connection).
+                let mut dedup = crate::scripts::restore::Dedup::default();
+                for tab in &mut saved.tabs {
+                    intern_script_tab(&mut tab.kind, cx);
+                    if let SavedKind::Script { interned, .. } = &mut tab.kind
+                        && let Some(id) = *interned
+                        && !dedup.first(id)
+                    {
+                        *interned = None;
+                    }
+                }
+            }
+            saved
+        });
         let registry = cx.try_global::<TabContentRegistry>();
-        let restored = serde_json::from_value::<SavedState>(value)
-            .map_err(|e| e.to_string())
-            .and_then(|saved| {
-                validate(
-                    saved,
-                    |name| registry.and_then(|r| r.kind_named(name)),
-                    bounds,
-                )
-                .map_err(str::to_string)
-            });
+        let restored = saved.map_err(|e| e.to_string()).and_then(|saved| {
+            validate(
+                saved,
+                |name| registry.and_then(|r| r.kind_named(name)),
+                bounds,
+            )
+            .map_err(str::to_string)
+        });
         let restored = match restored {
             Ok(restored) => restored,
             Err(reason) => {
                 tracing::warn!(path = %path.display(), %reason, "workspace: state set aside");
                 let _ = fsio::quarantine(path, "corrupt", SystemTime::now());
-                return;
+                return None;
             }
         };
         for kind in restored.tabs.values() {
@@ -269,26 +502,69 @@ impl Workspace {
         self.tiles = restored.tiles;
         self.panes = restored.panes;
         self.tabs = restored.tabs;
+        explorer
     }
 
-    fn saved_state(&self) -> SavedState {
+    // ## m4b-t01b-seams (named exception, R-M4b-29): `cx` reads a script tab's binding.
+    fn saved_state(&self, cx: &App) -> SavedState {
+        // ## m4-t01b-seams (ruling R-W0-1, named exception): DDL view tabs are not saved; the
+        // saved panes leave them out as if they were closed.
+        let mut panes = self.panes.clone();
+        for (id, kind) in &self.tabs {
+            // ## m4b-t01b-seams: a script tab whose handle names nothing (never in practice)
+            // is left out the same way, so the saved panes name only saved tabs.
+            let unsaved = match kind {
+                TabKind::DdlView { .. } => true,
+                TabKind::Script { script } => crate::scripts::tabs::spec(*script, cx).is_none(),
+                _ => false,
+            };
+            if unsaved {
+                let holders: Vec<PaneId> = panes
+                    .panes
+                    .iter()
+                    .filter(|(_, p)| p.tabs.contains(id))
+                    .map(|(pane, _)| *pane)
+                    .collect();
+                for pane in holders {
+                    panes.close_tab(pane, *id);
+                }
+            }
+        }
         SavedState {
             tiles: self.tiles,
-            panes: self.panes.clone(),
+            panes,
             tabs: self
                 .tabs
                 .iter()
-                .map(|(id, kind)| SavedTab {
-                    id: *id,
-                    kind: match kind {
-                        TabKind::Console { n, profile } => SavedKind::Console {
-                            n: *n,
-                            profile: profile.map(|p| p.to_string()),
+                .filter_map(|(id, kind)| {
+                    Some(SavedTab {
+                        id: *id,
+                        kind: match kind {
+                            TabKind::Console { n, profile } => SavedKind::Console {
+                                n: *n,
+                                profile: profile.map(|p| p.to_string()),
+                            },
+                            TabKind::Registered(name) => SavedKind::Registered {
+                                name: (*name).to_string(),
+                            },
+                            TabKind::DdlView { .. } => return None,
+                            // ## m4b-t01b-seams (R-M4b-22): the binding itself, never a handle.
+                            TabKind::Script { script } => {
+                                let tab = crate::scripts::tabs::spec(*script, cx)?;
+                                // ## m4b-t14-tabs fix round 1 (C2)
+                                let file = crate::scripts::tabs::sqlite_file(*script, cx);
+                                SavedKind::Script {
+                                    library: Some(tab.library.to_string()),
+                                    rel_path: Some(tab.rel.as_str().to_string()),
+                                    profile: tab.profile.map(|p| p.to_string()),
+                                    database: tab.database.map(|d| d.as_str().to_string()),
+                                    sqlite_id: file.as_ref().and_then(|f| f.id_text()),
+                                    sqlite_path: file.map(|f| f.path),
+                                    interned: None,
+                                }
+                            }
                         },
-                        TabKind::Registered(name) => SavedKind::Registered {
-                            name: (*name).to_string(),
-                        },
-                    },
+                    })
                 })
                 .collect(),
         }
@@ -305,15 +581,28 @@ impl Workspace {
 
     /// Repaints and saves the layout after `SAVE_DEBOUNCE`; a later change restarts the wait.
     fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        // ## m4b-demofix-9 fix round 1 (I2): one rule for every tab kind, in the workspace.
+        let focused = self.panes.focused;
+        if focused != self.seen_focused {
+            self.seen_focused = focused;
+            if !self.focus_by_user {
+                self.keyboard_to = Some(focused);
+            }
+        }
+        self.focus_by_user = false;
+        // ## m4b-tabdrag-1 fix round 1 (M6): a tab drag follows the layout under it.
+        self.sync_tab_drag();
         // ## m3a-t34-status-follows (fix round 1, C1)
         self.mirror_active_tab(cx);
         cx.notify();
         let Some(path) = self.state_path.clone() else {
             return;
         };
-        let Ok(value) = serde_json::to_value(self.saved_state()) else {
+        let Ok(mut value) = serde_json::to_value(self.saved_state(cx)) else {
             return;
         };
+        // ## m4-t24-live (named line): the explorer's expanded rows.
+        crate::explorer::live::add_saved(&mut value, cx);
         self.save_task = Some(self.saver.submit((path, value), Some(SAVE_DEBOUNCE), cx));
     }
 
@@ -326,6 +615,13 @@ impl Workspace {
 
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
+    }
+
+    // ## m4-t33d-fr1 (ruling R-T33d-5, named exception)
+    /// The active pane's default focus as the last frame found it: its content's home primary
+    /// (a console's editor, a DDL view's code area), else its first Tab stop.
+    pub fn pane_default(&self) -> Option<FocusHandle> {
+        self.pane_home.primary()
     }
 
     /// The focused pane's active tab.
@@ -366,7 +662,9 @@ impl Workspace {
             .values()
             .filter_map(|k| match k {
                 TabKind::Console { n, .. } => Some(*n),
-                TabKind::Registered(_) => None,
+                // ## m4-t01b-seams (ruling R-W0-1, named exception)
+                // ## m4b-t01b-seams (named exception): a script tab has no console number.
+                TabKind::Registered(_) | TabKind::DdlView { .. } | TabKind::Script { .. } => None,
             })
             .max()
             .map_or(1, |n| n.saturating_add(1))
@@ -485,6 +783,19 @@ impl Workspace {
     /// Splits the focused pane along `axis`; the new pane opens a new console and takes the
     /// focus.
     pub fn split_focused(&mut self, axis: Axis, _window: &mut Window, cx: &mut Context<Self>) {
+        // ## m4b-demofix-5 (F22, R-DF-4): refused where a half would be under 120 px.
+        // Fix round 1 (I-4): measured on the focused pane's size, or the size a split just
+        // gave it (a second split before a frame); `SplitRoom` without either.
+        let size = self.focused_size();
+        let allowed = match size {
+            Some((w, h)) => can_split(along(axis, w, h)),
+            None => split_allowed(axis, cx),
+        };
+        if !allowed {
+            // Fix round 1 (M-5): a refusal is told.
+            split_refused_notice(cx);
+            return;
+        }
         let n = self.next_console();
         // ## m3a-t01b-seams: bound like a new console tab (R-M3-37).
         let profile = hooks(cx).console_binding.and_then(|binding| binding(cx));
@@ -492,25 +803,889 @@ impl Workspace {
             return;
         };
         if self.panes.panes.contains_key(&self.panes.focused) {
-            self.panes.split(self.panes.focused, axis, tab);
+            let new = self.panes.split(self.panes.focused, axis, tab);
+            // ## m4b-demofix-5 fix round 1 (I-4): the new half's size, until a frame measures
+            // it (`PaneTree::split` starts even; the second side is the rest less the seam).
+            if let Some((w, h)) = size {
+                let half = |e: f32| e - PANE_SEAM_PX - 0.5 * e;
+                let (w, h) = match axis {
+                    Axis::Horizontal => (half(w), h),
+                    Axis::Vertical => (w, half(h)),
+                };
+                self.predicted = Some((new, w, h));
+                SplitRoom::update(cx, |room| {
+                    room.right = can_split(w);
+                    room.down = can_split(h);
+                });
+            }
         } else {
             self.panes = PaneTree::new(tab);
         }
         self.layout_changed(cx);
     }
 
+    // ## m4b-demofix-5 fix round 1 (I-4)
+    /// The focused pane's size: what a split just gave it, else as the last frame laid it out.
+    fn focused_size(&self) -> Option<(f32, f32)> {
+        let focused = self.panes.focused;
+        if let Some((id, w, h)) = self.predicted
+            && id == focused
+        {
+            return Some((w, h));
+        }
+        let bounds = self.pane_bounds.borrow().get(&focused).copied()?;
+        Some((f32::from(bounds.size.width), f32::from(bounds.size.height)))
+    }
+
     /// Moves the focus to the next pane in reading order, wrapping around.
+    // ## m4b-demofix-5 fix round 2 (N-1): past the panes the last frame drew outside the
+    // editor tile (a window too small for every pane at 120 px clips them), which could not
+    // keep the focus.
     pub fn focus_next_pane(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let leaves = self.panes.leaves();
         if let Some(at) = leaves.iter().position(|p| *p == self.panes.focused) {
-            self.panes.focused = leaves[(at + 1) % leaves.len()];
+            let n = leaves.len();
+            let next = (1..=n)
+                .map(|step| leaves[(at + step) % n])
+                .find(|pane| self.pane_in_view(*pane))
+                .unwrap_or(leaves[(at + 1) % n]);
+            self.panes.focused = next;
             self.layout_changed(cx);
         }
     }
 
+    // ## m4b-demofix-9 (PO demo F28)
+    /// Makes `pane` the focused pane (the pane-scoped commands and chords act on it), when it
+    /// is one and is not already.
+    /// The user's own move (a press in `pane`, the keyboard focus entering it): the keyboard
+    /// focus stays where it is.
+    /// Whether the focus moved.
+    fn focus_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) -> bool {
+        if self.panes.focused != pane && self.panes.panes.contains_key(&pane) {
+            self.panes.focused = pane;
+            self.focus_by_user = true;
+            // Fix round 2 (I-A): the user's move wins over a keyboard move still on its way.
+            self.keyboard_to = None;
+            self.keyboard_wait.set(None);
+            self.layout_changed(cx);
+            return true;
+        }
+        false
+    }
+
+    // ## m4b-demofix-9 fix round 1 (I2)
+    /// The keyboard focus entered `pane`: it becomes the focused pane, unless the keyboard is
+    /// on its way to another pane (a command just focused it; the palette closing hands the
+    /// focus back to where it was opened first).
+    /// Whether the focused pane changed.
+    fn focus_entered_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) -> bool {
+        let going = self.keyboard_to.or(self.keyboard_wait.get());
+        if going.is_some_and(|to| to != pane) {
+            return false;
+        }
+        self.focus_pane(pane, cx)
+    }
+
+    // ## m4b-demofix-9 fix round 1 (I1)
+    /// After a press that focused `pane` (the press's own listeners done): when it left the
+    /// keyboard focus outside the pane (a press on the tab strip, a scrollbar track, an empty body) and
+    /// opened no layer, the keyboard goes to the pane's default.
+    fn after_press(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard_in_layer(window, cx) || self.panes.focused != pane {
+            return;
+        }
+        let Some((scope, _)) = self.pane_scopes.get(&pane) else {
+            return;
+        };
+        if scope.contains_focused(window, cx) {
+            return;
+        }
+        self.keyboard_to = Some(pane);
+        cx.notify();
+    }
+
+    // ## m4b-demofix-9 fix round 2 (I-B)
+    /// Whether the keyboard is in a layer: a modal one is open, or the focus is inside an open
+    /// layer (a palette, a popover, a name field that has it).
+    fn keyboard_in_layer(&self, window: &Window, cx: &App) -> bool {
+        self.layers.has_modal()
+            || (!self.layers.is_empty() && self.layers_scope.contains_focused(window, cx))
+    }
+
+    // ## m4b-demofix-9 (PO demo F28)
+    /// `pane`'s focus scope, made on its first frame with the subscription that focuses the
+    /// pane when the keyboard focus enters it. Closed panes' scopes go.
+    fn pane_scope(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        let live = &self.panes.panes;
+        self.pane_scopes.retain(|id, _| live.contains_key(id));
+        if let Some((handle, _)) = self.pane_scopes.get(&pane) {
+            return handle.clone();
+        }
+        let handle = cx.focus_handle();
+        let entered = cx.on_focus_in(&handle, window, move |this, window, cx| {
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is
+            // dropped): a pane that became the focused one asks for the next frame.
+            if this.focus_entered_pane(pane, cx) {
+                hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
+            }
+        });
+        self.pane_scopes.insert(pane, (handle.clone(), entered));
+        handle
+    }
+
+    // ## m4b-demofix-5 fix round 2 (N-1, N-3)
+    /// Whether the last frame drew `pane` whole inside the editor tile (`true` before a frame
+    /// measured it).
+    fn pane_in_view(&self, pane: PaneId) -> bool {
+        match (self.tile_bounds.get(), self.pane_bounds.borrow().get(&pane)) {
+            (Some(tile), Some(at)) => within(tile, *at),
+            _ => true,
+        }
+    }
+
+    // ## m4b-demofix-5 (F22; fix round 2, N-2)
+    /// The tiles as this window draws them: the saved ones (what the user dragged), with the
+    /// panes' room where the window holds it (the explorer narrower, the editor tile taller).
+    /// Never saved: a window grown back draws the user's sizes again.
+    fn effective_tiles(&self, window: &Window, cx: &App) -> TileLayout {
+        let t = Theme::get(cx).tokens;
+        let (_, size) = content_size(window);
+        let mut l = self.tiles;
+        keep_pane_room(
+            &mut l,
+            &self.panes,
+            size,
+            t.spacing.titlebar_height,
+            t.spacing.statusbar_height,
+        );
+        l
+    }
+
+    // ## xtb-t2-toolbar
+    /// Sets the explorer's width (tests and shots: a narrow explorer), never under the 120 px
+    /// tile floor.
+    #[cfg(any(feature = "test-support", feature = "shots"))]
+    pub fn set_explorer_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        set_seam_size(
+            &mut self.tiles,
+            Seam::Explorer,
+            width.max(crate::shell::tiles::MIN_TILE_PX),
+        );
+        self.layout_changed(cx);
+    }
+
+    // ## demofix-1 fix round 1 (m5): the editor / results seam from the keyboard (palette
+    // commands "Results: larger" and "Results: smaller"), as a drag of the seam would move it.
+    /// Moves the editor / results seam by `delta` px (positive: the results get smaller).
+    pub fn move_results_seam(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let t = Theme::get(cx).tokens;
+        let inset = match chrome_kind(window) {
+            ChromeKind::LinuxClient => window.client_inset().map_or(0.0, f32::from),
+            _ => 0.0,
+        };
+        let size = window.viewport_size();
+        let window_px = (
+            f32::from(size.width) - 2.0 * inset,
+            f32::from(size.height) - 2.0 * inset,
+        );
+        let top = t.spacing.titlebar_height;
+        // ## m4b-demofix-5 fix round 2 (N-2): from the seam as drawn.
+        let drawn = self.effective_tiles(window, cx).editor_h;
+        let saved = self.tiles.editor_h;
+        let y = top + drawn + delta;
+        self.tiles.drag(
+            Seam::Editor,
+            point(px(0.0), px(y)),
+            window_px,
+            top,
+            t.spacing.statusbar_height,
+        );
+        // ## m4b-demofix-5 (F22)
+        keep_seam_room(
+            &mut self.tiles,
+            Seam::Editor,
+            &self.panes,
+            window_px,
+            top,
+            t.spacing.statusbar_height,
+        );
+        // ## m4b-demofix-5 pre-merge (M-2): a step the panes' room absorbs (the seam is drawn
+        // where it was) writes nothing.
+        if self.tiles.editor_h == drawn {
+            self.tiles.editor_h = saved;
+            return;
+        }
+        self.layout_changed(cx);
+    }
+
+    // ## m4b-demofix-5 (F21): the focused pane's split from the keyboard, as a drag of its
+    // divider would move it. Fix round 1 (I-5): one command per direction ("Pane: wider /
+    // narrower / taller / shorter"), each on the nearest split on its axis, so every divider
+    // is reached (the column divider of `(A over B) | (C over D)` too).
+    /// Grows the focused pane by `delta` px (negative: shrinks it) at the seam of its nearest
+    /// split on `axis` (growing: else the next one out), each side keeping 120 px. Nothing
+    /// without such a split.
+    pub fn resize_focused_pane(&mut self, axis: Axis, delta: f32, cx: &mut Context<Self>) {
+        // ## m4b-demofix-9 fix round 1 (M3): growing falls back to the next split out on the
+        // axis when the nearest one's other side is at the floor; the splits inside it keep the
+        // pane's neighbours as they are, so the pane takes the step. Shrinking moves the nearest
+        // divider only. Fix round 2 (M-3): what a split could not move (its other side reached
+        // the floor part way) is carried out to the next one, so a step is whole where the
+        // panes have the room.
+        let chain = self.panes.splits_on(self.panes.focused, axis);
+        // Each split's length on the axis and its first side's, as drawn; updated as it moves.
+        let mut sizes: Vec<Option<(f32, f32)>> = {
+            let bounds = self.split_bounds.borrow();
+            chain
+                .iter()
+                .map(|(path, _)| {
+                    bounds.get(path).map(|(b, first)| {
+                        (f32::from(along(axis, b.size.width, b.size.height)), *first)
+                    })
+                })
+                .collect()
+        };
+        let levels = if delta > 0.0 {
+            chain.len()
+        } else {
+            chain.len().min(1)
+        };
+        let mut trial = self.panes.clone();
+        let mut left = delta.abs();
+        let mut changed = false;
+        for i in 0..levels {
+            if left < 0.5 {
+                break;
+            }
+            let (path, second) = &chain[i];
+            let Some((extent, first)) = sizes[i] else {
+                break;
+            };
+            let step = left.copysign(delta);
+            // Fix round 1 (M-1): from the seam as it is drawn, so a step always moves it.
+            let at = if *second { first - step } else { first + step };
+            if !trial.drag_split(path, extent, at) {
+                continue;
+            }
+            let now = match trial.node_at(path) {
+                Some(PaneNode::Split { ratio, .. }) => ratio * extent,
+                _ => first,
+            };
+            let moved = (now - first).abs();
+            sizes[i] = Some((extent, now));
+            // The splits inside this one, between it and the pane, grow by what it moved and
+            // keep the pane's neighbours: the pane takes it all.
+            for k in 0..i {
+                let (inner, inner_second) = &chain[k];
+                let Some((e, f)) = sizes[k] else {
+                    continue;
+                };
+                let at = if *inner_second { f } else { f + moved };
+                trial.drag_split(inner, e + moved, at);
+                sizes[k] = Some((e + moved, at));
+            }
+            left -= moved;
+            changed = true;
+        }
+        if changed {
+            self.panes = trial;
+            self.layout_changed(cx);
+        }
+    }
+
+    /// Ends a seam or divider drag (the button was released, or the window went inactive).
+    fn end_drags(&mut self, cx: &mut Context<Self>) {
+        // ## m4b-demofix-5 pre-merge (M-1)
+        self.drag_press = None;
+        // ## m4b-tabdrag-1: a tab drag ended this way is cancelled (its tab stays put); its
+        // preview goes at once.
+        self.drop_fade = None;
+        match self.drag.take() {
+            // ## m4b-tabdrag-1 fix round 1 (M7): a tab press or a cancelled tab drag changes
+            // no layout (a drop saves through `drop_tab`).
+            Some(Drag::Tab(_)) => cx.notify(),
+            Some(_) => self.layout_changed(cx),
+            None => {}
+        }
+    }
+
+    // ## m4b-tabdrag-1 fix round 1 (M6)
+    /// The layout changed: a tab drag reads its tab's place again; a drag whose tab closed ends.
+    fn sync_tab_drag(&mut self) {
+        let Some(Drag::Tab(drag)) = self.drag.as_mut() else {
+            return;
+        };
+        let keep = if drag.live {
+            // ## m4b-tabdrag-1 fix round 2 (I-A): the plan is laid out again once a frame
+            // measured the new layout (`drag_watch`).
+            drag.basis.clear();
+            drag.sync(&self.panes)
+        } else {
+            match self.panes.find_tab(drag.tab) {
+                Some((from, at)) => {
+                    (drag.from, drag.from_index) = (from, at);
+                    true
+                }
+                None => false,
+            }
+        };
+        if !keep {
+            self.drag = None;
+            self.drag_press = None;
+            self.drop_fade = None;
+        }
+    }
+
+    // ## m4b-tabdrag-1 fix round 1 (M2)
+    /// A split just gave `pane` (focused) this size: the split commands measure with it until
+    /// a frame does, as after "Split right".
+    fn predict(&mut self, pane: PaneId, w: f32, h: f32, cx: &mut Context<Self>) {
+        self.predicted = Some((pane, w, h));
+        SplitRoom::update(cx, |room| {
+            room.right = can_split(w);
+            room.down = can_split(h);
+        });
+    }
+
+    // ## m4b-tabdrag-1 fix round 1 (I1); fix round 2 (m6)
+    /// The editor tile (window coordinates) this window would draw for `panes`: the tile the
+    /// last frame measured, moved and resized by what `panes` changes in the tiles (the
+    /// explorer giving way, the tile growing for stacked panes, [`keep_pane_room`]).
+    fn editor_area(&self, panes: &PaneTree, window: &Window, cx: &App) -> Bounds<Pixels> {
+        let then = self.derived_editor_area(panes, window, cx);
+        let Some(tile) = self.tile_bounds.get() else {
+            return then;
+        };
+        let now = self.derived_editor_area(&self.panes, window, cx);
+        let dx = then.origin.x - now.origin.x;
+        Bounds {
+            origin: point(tile.origin.x + dx, tile.origin.y),
+            size: size(
+                tile.size.width - dx,
+                tile.size.height + (then.size.height - now.size.height),
+            ),
+        }
+    }
+
+    /// The editor tile for `panes` as the tiles derive it (the window's inset, the title bar,
+    /// the explorer's width), before a frame measured it.
+    fn derived_editor_area(&self, panes: &PaneTree, window: &Window, cx: &App) -> Bounds<Pixels> {
+        let t = Theme::get(cx).tokens;
+        let (inset, content) = content_size(window);
+        let mut l = self.tiles;
+        keep_pane_room(
+            &mut l,
+            panes,
+            content,
+            t.spacing.titlebar_height,
+            t.spacing.statusbar_height,
+        );
+        let left = if l.explorer_visible {
+            l.explorer_w + PANE_SEAM_PX
+        } else {
+            0.0
+        };
+        Bounds {
+            origin: point(px(inset + left), px(inset + t.spacing.titlebar_height)),
+            size: size(px(content.0 - left), px(l.editor_h)),
+        }
+    }
+
+    /// What a drop of `tab` on `target` (a centre or an edge) would lay out: the pane tree with
+    /// the drop applied (a source pane left empty closes), laid out in the editor tile drawn for
+    /// it. An edge is refused (R-DF-4) where the target pane, once the tab left it or its own
+    /// pane closed, has no room for two halves of 120 px on the split's axis, or where the
+    /// split would not fit the tile. `None` for a strip, or a drop the tree refuses.
+    fn drop_plan(
+        &self,
+        tab: TabId,
+        target: DropTarget,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(DropTarget, PreviewGeometry)> {
+        let mut tree = self.panes.clone();
+        let new = match target {
+            DropTarget::Center { pane } => {
+                // ## m4b-tabdrag-1 fix round 2 (I-A): the tab's own pane is no centre target.
+                if tree.find_tab(tab).is_none_or(|(from, _)| from == pane)
+                    || !tree.move_tab(tab, pane, usize::MAX)
+                {
+                    return None;
+                }
+                None
+            }
+            DropTarget::Edge { pane, edge, .. } => Some(tree.split_with_tab(tab, pane, edge)?),
+            DropTarget::Strip { .. } => return None,
+        };
+        let area = self.editor_area(&tree, window, cx);
+        let rects = tree.layout_rects(f32::from(area.size.width), f32::from(area.size.height));
+        let rect = |p: PaneId| {
+            rects.get(&p).map(|&(x, y, w, h)| Bounds {
+                origin: area.origin + point(px(x), px(y)),
+                size: size(px(w), px(h)),
+            })
+        };
+        match (target, new) {
+            (DropTarget::Edge { pane, edge, .. }, Some(new)) => {
+                let (new, kept) = (rect(new)?, rect(pane)?);
+                // The room the target pane has once the tab left (its own pane closing, if
+                // that was its last tab): split, both halves must keep 120 px, as "Split
+                // right / down" asks of the focused pane (R-DF-4). The layout after the drop
+                // would otherwise hold the halves at the floor by squeezing other panes.
+                let mut left = self.panes.clone();
+                if let Some((from, _)) = left.find_tab(tab) {
+                    left.close_tab(from, tab);
+                }
+                let room = self.editor_area(&left, window, cx);
+                let room = left
+                    .layout_rects(f32::from(room.size.width), f32::from(room.size.height))
+                    .get(&pane)
+                    .map(|&(_, _, w, h)| along(edge.axis(), w, h));
+                let allowed = room.is_some_and(can_split)
+                    && [new, kept].into_iter().all(|b| tab_drag::within(area, b));
+                // ## m4b-tabdrag-1 fix round 3: a refused edge changes no layout, so it is drawn
+                // on the hovered half of the target pane as it is drawn now (a refused split's
+                // halves lie partly outside the tile, which clips the preview).
+                if !allowed {
+                    let drawn = self.pane_bounds.borrow().get(&pane).copied();
+                    if let (Some(b), Some(tile)) = (drawn, self.tile_bounds.get()) {
+                        let half = match edge {
+                            DropEdge::Left => Bounds {
+                                origin: b.origin,
+                                size: size(b.size.width / 2.0, b.size.height),
+                            },
+                            DropEdge::Right => Bounds {
+                                origin: point(b.origin.x + b.size.width / 2.0, b.origin.y),
+                                size: size(b.size.width / 2.0, b.size.height),
+                            },
+                            DropEdge::Top => Bounds {
+                                origin: b.origin,
+                                size: size(b.size.width, b.size.height / 2.0),
+                            },
+                            DropEdge::Bottom => Bounds {
+                                origin: point(b.origin.x, b.origin.y + b.size.height / 2.0),
+                                size: size(b.size.width, b.size.height / 2.0),
+                            },
+                        };
+                        return Some((
+                            DropTarget::Edge {
+                                pane,
+                                edge,
+                                allowed: false,
+                            },
+                            PreviewGeometry {
+                                area: tile,
+                                new: half,
+                                kept: None,
+                            },
+                        ));
+                    }
+                }
+                Some((
+                    DropTarget::Edge {
+                        pane,
+                        edge,
+                        allowed,
+                    },
+                    PreviewGeometry {
+                        area,
+                        new,
+                        kept: Some(kept),
+                    },
+                ))
+            }
+            _ => Some((
+                target,
+                PreviewGeometry {
+                    area,
+                    new: rect(target.pane())?,
+                    kept: None,
+                },
+            )),
+        }
+    }
+
+    // ## m4b-tabdrag-1 (R-TD-1..R-TD-7)
+
+    /// The button was released: a tab drag drops its tab on its target (none, or a refused
+    /// edge: it stays put); every drag ends.
+    /// ## m4b-tabdrag-1 fix round 2 (I-A): a centre or an edge is planned again on the layout
+    /// as it is now (never a stale refusal).
+    /// ## m4b-tabdrag-1 fix round 3: released while the plan is older than the layout drawn
+    /// (the replan after a layout change has not run yet), the drag is hit tested again at the
+    /// release, so it drops on what is under the pointer now.
+    fn release_drags(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let stale = self.live_tab_drag().is_some_and(|d| {
+            d.basis.is_empty()
+                || d.basis != layout_basis(&self.pane_bounds.borrow(), self.tile_bounds.get())
+        });
+        if stale {
+            self.tab_drag_move(at, window, cx);
+        }
+        let drop = self
+            .live_tab_drag()
+            .and_then(|drag| Some((drag.tab, drag.target?)));
+        if let Some((tab, target)) = drop {
+            let plan = match target {
+                DropTarget::Strip { .. } => Some((target, None)),
+                _ => self
+                    .drop_plan(tab, target, window, cx)
+                    .map(|(target, g)| (target, Some(g.new))),
+            };
+            if let Some((target, at)) = plan {
+                self.drop_tab(tab, target, at, window, cx);
+            }
+        }
+        self.end_drags(cx);
+    }
+
+    /// Drops `tab` on `target`: it lands there active and its pane gets the focus; a pane it
+    /// leaves empty closes. The tab keeps its view, so its editor, history, session,
+    /// transaction and results move with it (R-TD-8).
+    /// `at`: where the preview drew the pane the tab lands in (until a frame measures it).
+    fn drop_tab(
+        &mut self,
+        tab: TabId,
+        target: DropTarget,
+        at: Option<Bounds<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = match target {
+            DropTarget::Strip { pane, index } => self.panes.move_tab(tab, pane, index),
+            DropTarget::Center { pane } => self.panes.move_tab(tab, pane, usize::MAX),
+            DropTarget::Edge {
+                pane,
+                edge,
+                allowed: true,
+            } => self.panes.split_with_tab(tab, pane, edge).is_some(),
+            DropTarget::Edge { allowed: false, .. } => false,
+        };
+        if !moved {
+            return;
+        }
+        // ## m4b-tabdrag-1 fix round 1 (I3): the keyboard follows the moved tab.
+        self.focus_moved = Some((tab, window.focused(cx)));
+        // ## m4b-tabdrag-1 fix round 1 (M2): the split commands measure the focused pane as
+        // the drop lays it out, until a frame does.
+        if let Some(at) = at
+            && !matches!(target, DropTarget::Strip { .. })
+        {
+            let focused = self.panes.focused;
+            self.predict(
+                focused,
+                f32::from(at.size.width),
+                f32::from(at.size.height),
+                cx,
+            );
+        }
+        self.layout_changed(cx);
+    }
+
+    /// A left press on `tab` in `pane`'s strip at `at`: a drag starts once the pointer leaves
+    /// the dead zone (a click without moving still just activates the tab).
+    fn press_tab(&mut self, pane: PaneId, tab: TabId, at: Point<Pixels>) {
+        let Some(index) = self
+            .panes
+            .panes
+            .get(&pane)
+            .and_then(|p| p.tabs.iter().position(|t| *t == tab))
+        else {
+            return;
+        };
+        // Its width (the gaps') and the pointer's offset from its left edge, as last drawn.
+        let size = self
+            .strips
+            .get(&pane)
+            .and_then(|g| {
+                g.borrow()
+                    .tabs
+                    .iter()
+                    .find(|(t, _)| *t == tab)
+                    .map(|(_, b)| (f32::from(b.size.width), f32::from(at.x - b.left())))
+            })
+            .unwrap_or((120.0, 60.0));
+        self.drag_press = Some(at);
+        self.drag = Some(Drag::Tab(Box::new(TabDrag::new(
+            tab, pane, index, size, at,
+        ))));
+    }
+
+    /// The pointer moved while a tab is dragged: the drag follows it to its target.
+    fn tab_drag_move(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(Drag::Tab(mut drag)) = self.drag.take() else {
+            return;
+        };
+        if self.panes.find_tab(drag.tab).is_none() {
+            // The tab closed under the drag.
+            self.drop_fade = None;
+            cx.notify();
+            return;
+        }
+        if !drag.live {
+            drag.go_live();
+        }
+        drag.pointer = at;
+        let header = Theme::get(cx).tokens.spacing.panel_header_height;
+        let strips: HashMap<PaneId, StripGeometry> = self
+            .strips
+            .iter()
+            .map(|(p, g)| (*p, g.borrow().clone()))
+            .collect();
+        let tabs = |p: PaneId| self.panes.panes.get(&p).map_or(0, |p| p.tabs.len());
+        let target = {
+            let panes = self.pane_bounds.borrow();
+            let layout = tab_drag::Layout {
+                panes: &panes,
+                tile: self.tile_bounds.get(),
+                strips: &strips,
+                header,
+            };
+            tab_drag::hit_test(&drag, at, &layout, tabs)
+        };
+        // ## m4b-tabdrag-1 fix round 1 (I1): a centre or an edge is laid out with the drop
+        // applied (its preview, and an edge's 120 px refusal).
+        let plan = target.and_then(|t| self.drop_plan(drag.tab, t, window, cx));
+        let target = plan.map_or(target, |(t, _)| Some(t));
+        // ## m4b-tabdrag-1 fix round 2 (I-A): the layout this plan was made on.
+        drag.basis = layout_basis(&self.pane_bounds.borrow(), self.tile_bounds.get());
+        if let Some(old) = drag.retarget(target, plan.map(|(_, g)| g), tabs) {
+            self.drop_fade = Some(old);
+            let seq = old.seq;
+            let wait = tab_drag::preview_duration(Theme::get(cx));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |ws, cx| {
+                    if ws.drop_fade.is_some_and(|p| p.seq == seq) {
+                        ws.drop_fade = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.drag = Some(Drag::Tab(drag));
+        cx.notify();
+    }
+
+    /// Esc while a tab is dragged: the drag ends and the tab stays where it was (R-TD-7).
+    /// Whether a drag was cancelled.
+    fn cancel_tab_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.tab_drag_live() {
+            return false;
+        }
+        self.end_drags(cx);
+        true
+    }
+
+    /// The tab drag in progress (past its dead zone).
+    fn live_tab_drag(&self) -> Option<&TabDrag> {
+        match &self.drag {
+            Some(Drag::Tab(drag)) if drag.live => Some(drag),
+            _ => None,
+        }
+    }
+
+    /// Whether a tab is being dragged (test seam too).
+    pub fn tab_drag_live(&self) -> bool {
+        self.live_tab_drag().is_some()
+    }
+
+    /// Where the dragged tab would land if released now (test seam).
+    pub fn tab_drop_target(&self) -> Option<DropTarget> {
+        self.live_tab_drag().and_then(|d| d.target)
+    }
+
+    /// Shots fixture: `tab` dragged and held over `target` (an edge's `allowed` as the drop's
+    /// layout decides it), the pointer where that target is drawn. Whether `tab` is open (it
+    /// must be drawn once already).
+    #[cfg(any(feature = "shots", feature = "test-support"))]
+    pub fn show_tab_drag(
+        &mut self,
+        tab: TabId,
+        target: DropTarget,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((from, _)) = self.panes.find_tab(tab) else {
+            return false;
+        };
+        let bounds = self.pane_bounds.borrow().get(&target.pane()).copied();
+        let Some(bounds) = bounds else {
+            return false;
+        };
+        let header = Theme::get(cx).tokens.spacing.panel_header_height;
+        let (left, top) = (bounds.left(), bounds.top());
+        let (w, h) = (bounds.size.width, bounds.size.height);
+        let (target, at) = match target {
+            DropTarget::Strip { pane, index } => {
+                let x = self.strips.get(&pane).and_then(|g| {
+                    let g = g.borrow();
+                    let tabs: Vec<_> = g.tabs.iter().filter(|(t, _)| *t != tab).collect();
+                    tabs.get(index)
+                        .map(|(_, b)| b.left())
+                        .or_else(|| tabs.last().map(|(_, b)| b.right()))
+                });
+                (
+                    target,
+                    point(x.unwrap_or(left) + px(24.0), top + px(header / 2.0)),
+                )
+            }
+            DropTarget::Center { .. } => (target, bounds.center()),
+            DropTarget::Edge { pane, edge, .. } => {
+                let share = |f: f32, e: Pixels| e * f;
+                let body = h - px(header);
+                let mid = point(left + share(0.5, w), top + px(header) + share(0.5, body));
+                let at = match edge {
+                    DropEdge::Left => point(left + share(0.08, w), mid.y),
+                    DropEdge::Right => point(left + share(0.92, w), mid.y),
+                    DropEdge::Top => point(mid.x, top + px(header) + share(0.08, body)),
+                    DropEdge::Bottom => point(mid.x, top + px(header) + share(0.92, body)),
+                };
+                (
+                    DropTarget::Edge {
+                        pane,
+                        edge,
+                        allowed: true,
+                    },
+                    at,
+                )
+            }
+        };
+        let plan = self.drop_plan(tab, target, window, cx);
+        let target = plan.map_or(target, |(t, _)| t);
+        let start = self
+            .strips
+            .get(&from)
+            .and_then(|g| {
+                g.borrow()
+                    .tabs
+                    .iter()
+                    .find(|(t, _)| *t == tab)
+                    .map(|(_, b)| b.center())
+            })
+            .unwrap_or(at);
+        self.press_tab(from, tab, start);
+        self.drag_press = None;
+        let tabs = |p: PaneId| self.panes.panes.get(&p).map_or(0, |p| p.tabs.len());
+        let Some(Drag::Tab(drag)) = self.drag.as_mut() else {
+            return false;
+        };
+        drag.go_live();
+        drag.pointer = at;
+        drag.retarget(Some(target), plan.map(|(_, g)| g), tabs);
+        drag.basis = layout_basis(&self.pane_bounds.borrow(), self.tile_bounds.get());
+        cx.notify();
+        true
+    }
+
+    /// The title `tab` shows, and its source (the `tab_decor` hook's, else the kind's).
+    fn tab_label(&self, tab: TabId, cx: &App) -> (SharedString, TextSource) {
+        let decor = hooks(cx)
+            .tab_decor
+            .as_ref()
+            .map(|decor| decor(tab, cx))
+            .unwrap_or_default();
+        match decor.title {
+            Some(title) => (title, decor.title_source),
+            None => (self.tab_title(tab, cx), TextSource::Fluent),
+        }
+    }
+
+    /// "Move tab left / right": the focused pane's active tab one place along its strip.
+    pub fn move_active_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.panes.shift_active_tab(forward) {
+            self.layout_changed(cx);
+        }
+    }
+
+    /// "Move tab to next pane": the focused pane's active tab joins the next pane in reading
+    /// order (the panes in view, as "Focus next pane" goes), appended and active, with the
+    /// focus. A pane it leaves empty closes.
+    pub fn move_tab_to_next_pane(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let leaves = self.panes.leaves();
+        let Some(at) = leaves.iter().position(|p| *p == self.panes.focused) else {
+            return;
+        };
+        let n = leaves.len();
+        // ## m4b-tabdrag-1 fix round 1 (M1): a pane the editor tile clips is skipped.
+        let Some(next) = (1..n)
+            .map(|step| leaves[(at + step) % n])
+            .find(|pane| self.pane_in_view(*pane))
+        else {
+            return;
+        };
+        if self.panes.move_tab(tab, next, usize::MAX) {
+            // ## m4b-tabdrag-1 fix round 1 (I3)
+            self.focus_moved = Some((tab, window.focused(cx)));
+            self.layout_changed(cx);
+        }
+    }
+
+    /// "Move tab to new split right / down": the focused pane's active tab into a new split
+    /// of that pane, refused at the 120 px floor (a toast says so) and for its only tab.
+    pub fn move_tab_to_split(&mut self, axis: Axis, window: &Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let focused = self.panes.focused;
+        if self
+            .panes
+            .panes
+            .get(&focused)
+            .is_none_or(|p| p.tabs.len() < 2)
+        {
+            return;
+        }
+        let size = self.focused_size();
+        let allowed = match size {
+            Some((w, h)) => can_split(along(axis, w, h)),
+            None => split_allowed(axis, cx),
+        };
+        if !allowed {
+            split_refused_notice(cx);
+            return;
+        }
+        let edge = along(axis, DropEdge::Right, DropEdge::Bottom);
+        let Some(new) = self.panes.split_with_tab(tab, focused, edge) else {
+            return;
+        };
+        // ## m4b-tabdrag-1 fix round 1 (M2): the new half's size, as `split_focused` predicts.
+        if let Some((w, h)) = size {
+            let half = |e: f32| e - PANE_SEAM_PX - 0.5 * e;
+            let (w, h) = match axis {
+                Axis::Horizontal => (half(w), h),
+                Axis::Vertical => (w, half(h)),
+            };
+            self.predict(new, w, h, cx);
+        }
+        // ## m4b-tabdrag-1 fix round 1 (I3)
+        self.focus_moved = Some((tab, window.focused(cx)));
+        self.layout_changed(cx);
+    }
+
+    // ## m4b-demofix-5 fix round 2 (N-2): a shown explorer leaves the panes their room in the
+    // tiles as drawn (`effective_tiles`).
     pub fn toggle_explorer(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.tiles.explorer_visible = !self.tiles.explorer_visible;
         self.layout_changed(cx);
+    }
+
+    // ## m3c-t38 (named exception): the record inspector's visibility (`TileLayout`, saved).
+    /// Opens or closes the record inspector of the results tile (HV-GRID-12).
+    pub fn set_inspector_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.tiles.inspector_visible != visible {
+            self.tiles.inspector_visible = visible;
+            self.layout_changed(cx);
+        }
     }
 
     /// Activates the tab of registered `kind`, or opens one in the focused pane. A kind nobody
@@ -545,6 +1720,93 @@ impl Workspace {
         self.layout_changed(cx);
     }
 
+    // ## m4-t01b-seams (ruling R-W0-1, named exception)
+    /// Activates the DDL view tab of `object` of `profile`, or opens one in the focused pane:
+    /// one tab per object. Returns the tab (`None` only when the tab IDs are used up).
+    pub fn open_ddl_view_tab(
+        &mut self,
+        profile: ProfileId,
+        object: DdlObjectId,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let kind = TabKind::DdlView { profile, object };
+        let existing = self
+            .tabs
+            .iter()
+            .find(|(_, k)| **k == kind)
+            .map(|(id, _)| *id);
+        let tab = match existing {
+            Some(tab) => {
+                let found = self.panes.panes.iter().find_map(|(pane, p)| {
+                    p.tabs.iter().position(|t| *t == tab).map(|i| (*pane, i))
+                });
+                if let Some((pane, idx)) = found {
+                    self.panes.activate(pane, idx);
+                }
+                tab
+            }
+            None => {
+                let tab = self.fresh_tab(kind)?;
+                self.add_to_focused(tab);
+                tab
+            }
+        };
+        self.layout_changed(cx);
+        Some(tab)
+    }
+
+    // ## m4b-t01b-seams (named lines, R-M4b-4, R-M4b-29)
+    /// Activates the script tab of `script` (the same library, file, connection and database),
+    /// or opens one in the focused pane: one tab per (file, connection). Returns the tab
+    /// (`None` only when the tab IDs are used up). Task 14's `open_script` is its caller.
+    pub fn open_script_tab(
+        &mut self,
+        script: crate::scripts::ScriptTabId,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let kind = TabKind::Script { script };
+        let existing = self
+            .tabs
+            .iter()
+            .find(|(_, k)| **k == kind)
+            .map(|(id, _)| *id);
+        let tab = match existing {
+            Some(tab) => {
+                let found = self.panes.panes.iter().find_map(|(pane, p)| {
+                    p.tabs.iter().position(|t| *t == tab).map(|i| (*pane, i))
+                });
+                if let Some((pane, idx)) = found {
+                    self.panes.activate(pane, idx);
+                }
+                tab
+            }
+            None => {
+                let tab = self.fresh_tab(kind)?;
+                self.add_to_focused(tab);
+                tab
+            }
+        };
+        self.layout_changed(cx);
+        Some(tab)
+    }
+
+    /// The view of DDL view `tab` from `crate::ddl_view`, built once.
+    fn ddl_view_view(
+        &mut self,
+        tab: TabId,
+        profile: ProfileId,
+        object: DdlObjectId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyView> {
+        if let Some(view) = self.tab_views.get(&tab) {
+            return Some(view.clone());
+        }
+        let view = crate::ddl_view::tab_view(profile, object, window, cx)?;
+        self.tab_views.insert(tab, view.clone());
+        Some(view)
+    }
+
     /// Builds the view of a registered tab once.
     fn build_view(&mut self, tab: TabId, window: &mut Window, cx: &mut App) -> Option<AnyView> {
         if let Some(view) = self.tab_views.get(&tab) {
@@ -570,8 +1832,25 @@ impl Workspace {
             .get(&pane)
             .and_then(|p| p.tabs.iter().position(|t| *t == tab))
         {
+            // ## m3c-t41-chrome (named exception; ledger 331): a click on the tab that is
+            // already active says "this one" again: the status bar and the capsule follow its
+            // console again after an explorer pick (`ActiveTab` observers re-run).
+            let again = self.active_tab() == Some(tab);
+            let before = (
+                self.panes.focused,
+                self.panes.panes.get(&pane).map(|p| p.active),
+            );
             self.panes.activate(pane, idx);
-            self.layout_changed(cx);
+            // ## m4b-tabdrag-1 fix round 1 (M7): a click that changed nothing saves nothing.
+            if before == (self.panes.focused, Some(idx)) {
+                self.mirror_active_tab(cx);
+                cx.notify();
+            } else {
+                self.layout_changed(cx);
+            }
+            if again {
+                cx.set_global(ActiveTab(Some(tab)));
+            }
         }
     }
 
@@ -600,6 +1879,14 @@ impl Workspace {
         if layer.restore_focus.is_none() {
             layer.restore_focus = window.focused(cx);
         }
+        // ## m4b-tabdrag-1 fix round 1 (I2): nothing drops under a modal layer (P47): a drag in
+        // progress is cancelled. Fix round 2 (m1): any layer ends a tab drag (a palette, a
+        // popup menu).
+        match &self.drag {
+            Some(Drag::Tab(_)) => self.end_drags(cx),
+            Some(_) if layer.modal => self.end_drags(cx),
+            _ => {}
+        }
         let first_modal = layer.modal && !self.layers.has_modal();
         self.layers.push(layer, subscription);
         if first_modal {
@@ -621,8 +1908,20 @@ impl Workspace {
     /// Removes the layer showing `view` (wherever it is in the stack) and gives the focus back
     /// (`pub` since m2a-t17: a custom modal layer closes itself by its view).
     pub fn remove_layer(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(layer) = self.layers.remove_view(view) {
-            self.closed(layer, window, cx);
+        // ## m3b-t21-confirm (named exception): a layer removed from under another (a prompt
+        // that closed on its own timer or session event under another modal) leaves the focus
+        // on the top layer; only the top layer gives the focus back.
+        match self.layers.remove_view_in_stack(view) {
+            Some((layer, true)) => {
+                self.closed(layer, window, cx);
+            }
+            Some((layer, false)) => {
+                if layer.modal && !self.layers.has_modal() {
+                    rebuild_menus_later(cx);
+                }
+                cx.notify();
+            }
+            None => {}
         }
     }
 
@@ -691,6 +1990,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
         let restore = window.focused(cx);
+        // ## m4b-demofix-4 (F18 fix round 1, I2): the menu takes the focus, and the focus it
+        // gives back lands only with the next frame, after the chosen row ran: an editor (or
+        // find field) row runs for what had the focus when the menu opened.
+        let target = crate::console::commands::CommandTarget::capture(cx);
         let menu = PopupMenu::new(anchor, items, window, cx);
         let view = menu.entity_id();
         let subscription = cx.subscribe_in(
@@ -703,9 +2006,13 @@ impl Workspace {
                 cx.defer(move |_| drop(keep));
                 if let PopupMenuEvent::Chosen(action) = event {
                     let action = action.clone();
+                    // ## m4b-demofix-4 (F18 fix round 1, I2)
+                    let target = target.clone();
                     // Runs once this update is done, so an action may update the workspace.
                     window.defer(cx, move |window, cx| {
-                        ActionRegistry::run(&action, window, cx);
+                        crate::console::commands::with_command_target(Some(&target), || {
+                            ActionRegistry::run(&action, window, cx)
+                        });
                     });
                 }
             },
@@ -732,7 +2039,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let restore = window.focused(cx);
-        let host = cx.new(|_| AnchoredHost { anchor, view });
+        let host = cx.new(|_| AnchoredHost {
+            anchor,
+            view,
+            // ## m4b-demofix-7 (F23, R-DF-8)
+            hold: hacivat_ui::settle::AnchorHold::new(),
+        });
         let host_id = host.entity_id();
         let subscription = cx.subscribe_in(
             &host,
@@ -754,6 +2066,13 @@ impl Workspace {
         self.push_layer_with(layer, Some(subscription), window, cx);
     }
 
+    // ## m4b-demofix-7 fix round 1 (I1, R-DF-8)
+    /// Settles the top modal layer, as its first key does (the shots harness reaches a settled
+    /// dialog this way).
+    pub fn settle_top_layer(&self) {
+        self.layers.settle_top();
+    }
+
     /// The top layer's context while a modal layer is open: the only context whose bindings
     /// resolve then, besides `app.quit` (P47).
     pub fn modal_context(&self) -> Option<&'static str> {
@@ -764,10 +2083,18 @@ impl Workspace {
     /// layer's context from the bottom up, then each registered focus context whose handle is
     /// focused (`register_focus_context`).
     pub fn context_stack(&self, window: &Window, cx: &App) -> ContextStack {
+        let mut stack = self.root_context_stack();
+        stack.0.extend(focused_contexts(window, cx));
+        stack
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// The context stack without the focused contexts: a key the focus cannot route (the
+    /// focused handle, if any, is drawn nowhere) resolves against it.
+    fn root_context_stack(&self) -> ContextStack {
         let mut stack = vec![WORKSPACE_CONTEXT];
         stack.extend(self.active_tab_kind().and_then(|k| self.tab_context(k)));
         stack.extend(self.layers.contexts());
-        stack.extend(focused_contexts(window, cx));
         ContextStack(stack)
     }
 
@@ -775,6 +2102,10 @@ impl Workspace {
         match kind {
             TabKind::Console { .. } => Some(CONSOLE_CONTEXT),
             TabKind::Registered(name) => self.kind_contexts.get(name).copied(),
+            // ## m4-t01b-seams (ruling R-W0-1, named exception)
+            TabKind::DdlView { .. } => Some(crate::ddl_view::DDL_VIEW_CONTEXT),
+            // ## m4b-t01b-seams (named exception, R-M4b-37)
+            TabKind::Script { .. } => Some(crate::scripts::SCRIPT_TAB_CONTEXT),
         }
     }
 
@@ -826,23 +2157,295 @@ pub struct ActiveTab(pub Option<TabId>);
 
 impl Global for ActiveTab {}
 
+// ## m4b-demofix-5 (F21, F22, R-DF-4)
+/// What the focused pane allows, for the commands' enabled checks (which read only the app):
+/// `right` and `down` whether "Split right" and "Split down" leave both halves 120 px (as the
+/// last frame laid the pane out, or as a split just made it), `in_row` / `in_column` whether a
+/// split side by side / stacked holds it ("Pane: wider / narrower", "Pane: taller / shorter";
+/// fix round 1, I-5). Without a frame yet, the splits are allowed.
+// ## m4b-tabdrag-1: `tab_left` / `tab_right` whether the focused pane's active tab has a tab
+// on that side ("Move tab left / right"), `other_pane` whether another pane is there ("Move tab
+// to next pane"), `spare_tab` whether the focused pane has a tab besides its active one ("Move
+// tab to new split right / down", with `right` / `down`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitRoom {
+    pub right: bool,
+    pub down: bool,
+    pub in_row: bool,
+    pub in_column: bool,
+    pub tab_left: bool,
+    pub tab_right: bool,
+    pub other_pane: bool,
+    pub spare_tab: bool,
+}
+
+impl Default for SplitRoom {
+    fn default() -> Self {
+        Self {
+            right: true,
+            down: true,
+            in_row: false,
+            in_column: false,
+            tab_left: false,
+            tab_right: false,
+            other_pane: false,
+            spare_tab: false,
+        }
+    }
+}
+
+impl Global for SplitRoom {}
+
+impl SplitRoom {
+    /// The room now.
+    pub fn get(cx: &App) -> SplitRoom {
+        cx.try_global::<SplitRoom>().copied().unwrap_or_default()
+    }
+
+    /// Changes the room; the macOS menus, which grey the split commands, follow a change of
+    /// `right` or `down` once this update is done.
+    fn update(cx: &mut App, f: impl FnOnce(&mut SplitRoom)) {
+        let before = SplitRoom::get(cx);
+        let mut now = before;
+        f(&mut now);
+        if now == before {
+            return;
+        }
+        cx.set_global(now);
+        // ## m4b-tabdrag-1: the Window menu's tab moves follow too.
+        let menu = |r: &SplitRoom| {
+            (
+                r.right,
+                r.down,
+                r.tab_left,
+                r.tab_right,
+                r.other_pane,
+                r.spare_tab,
+            )
+        };
+        if menu(&now) != menu(&before) {
+            rebuild_menus_later(cx);
+        }
+    }
+}
+
+/// Whether "Split right" (`Horizontal`) or "Split down" (`Vertical`) may run now (R-DF-4).
+pub fn split_allowed(axis: Axis, cx: &App) -> bool {
+    let room = SplitRoom::get(cx);
+    match axis {
+        Axis::Horizontal => room.right,
+        Axis::Vertical => room.down,
+    }
+}
+
+// ## m4b-demofix-5 (F22; fix round 1, I-2, I-3): a free function, so the load repair uses it.
+/// After the tiles changed in a window `window` px large (the tiles `top` px down and `bottom`
+/// px above its bottom edge): the explorer leaves the centre column room for the panes side by
+/// side, and the editor tile keeps room for the panes stacked, where the window holds them
+/// (else the view clips what does not fit).
+fn keep_pane_room(
+    tiles: &mut TileLayout,
+    panes: &PaneTree,
+    window: (f32, f32),
+    top: f32,
+    bottom: f32,
+) {
+    let wide = panes.root.min_extent(Axis::Horizontal);
+    let tall = panes.root.min_extent(Axis::Vertical);
+    if tiles.explorer_visible {
+        let max = window.0 - PANE_SEAM_PX - wide;
+        if max >= tiles::MIN_TILE_PX && tiles.explorer_w > max {
+            tiles.explorer_w = max;
+        }
+    }
+    let max_tall = window.1 - top - bottom - tiles::MIN_TILE_PX;
+    if tall <= max_tall && tiles.editor_h < tall {
+        tiles.editor_h = tall;
+    }
+}
+
+// ## m4b-demofix-5 fix round 2 (N-2)
+/// [`keep_pane_room`] for a drag of `seam` alone: only the dragged size takes the panes' room
+/// (it is saved, as every drag is); the other sizes stay as the user left them.
+fn keep_seam_room(
+    tiles: &mut TileLayout,
+    seam: Seam,
+    panes: &PaneTree,
+    window: (f32, f32),
+    top: f32,
+    bottom: f32,
+) {
+    let mut room = *tiles;
+    keep_pane_room(&mut room, panes, window, top, bottom);
+    match seam {
+        Seam::Explorer => tiles.explorer_w = room.explorer_w,
+        Seam::Editor => tiles.editor_h = room.editor_h,
+        Seam::Connection => {}
+    }
+}
+
+/// The tiles of a restored layout as a window of `bounds` draws them ([`keep_pane_room`] on a
+/// copy; the saved sizes are kept).
+fn room_for_panes(tiles: TileLayout, panes: &PaneTree, bounds: TileBounds) -> TileLayout {
+    let mut l = tiles;
+    keep_pane_room(&mut l, panes, bounds.window, bounds.top, bounds.bottom);
+    l
+}
+
+// ## m4b-demofix-5 pre-merge (M-2)
+/// The size tile `seam` sets.
+fn seam_size(tiles: &TileLayout, seam: Seam) -> f32 {
+    match seam {
+        Seam::Explorer => tiles.explorer_w,
+        Seam::Connection => tiles.conn_panel_h,
+        Seam::Editor => tiles.editor_h,
+    }
+}
+
+fn set_seam_size(tiles: &mut TileLayout, seam: Seam, size: f32) {
+    match seam {
+        Seam::Explorer => tiles.explorer_w = size,
+        Seam::Connection => tiles.conn_panel_h = size,
+        Seam::Editor => tiles.editor_h = size,
+    }
+}
+
+// ## m4b-tabdrag-1 fix round 2 (I-A)
+/// The panes' and the editor tile's bounds as one value, to tell whether the layout moved.
+fn layout_basis(panes: &HashMap<PaneId, Bounds<Pixels>>, tile: Option<Bounds<Pixels>>) -> Vec<f32> {
+    let mut ids: Vec<&PaneId> = panes.keys().collect();
+    ids.sort();
+    let rect = |b: &Bounds<Pixels>| {
+        [
+            f32::from(b.origin.x),
+            f32::from(b.origin.y),
+            f32::from(b.size.width),
+            f32::from(b.size.height),
+        ]
+    };
+    let mut out: Vec<f32> = ids
+        .into_iter()
+        .flat_map(|id| std::iter::once(id.0 as f32).chain(rect(&panes[id])))
+        .collect();
+    if let Some(tile) = tile {
+        out.extend(rect(&tile));
+    }
+    out
+}
+
+// ## m4b-demofix-5 fix round 1 (I-1, I-3)
+/// The Linux client-decoration inset and the window's content size inside it (logical px).
+fn content_size(window: &Window) -> (f32, (f32, f32)) {
+    let inset = match chrome_kind(window) {
+        ChromeKind::LinuxClient => window.client_inset().map_or(0.0, f32::from),
+        _ => 0.0,
+    };
+    let size = window.viewport_size();
+    (
+        inset,
+        (
+            f32::from(size.width) - 2.0 * inset,
+            f32::from(size.height) - 2.0 * inset,
+        ),
+    )
+}
+
+// ## m4b-demofix-5 fix round 1 (M-5)
+/// Says a split was refused at the 120 px floor (a toast).
+pub fn split_refused_notice(cx: &mut App) {
+    ToastQueue::push(
+        cx,
+        Toast::new(
+            ToastKind::Info,
+            Rc::new(|cx: &App| tr(cx, ids::hv::PANE_SPLIT_NO_ROOM, NoArgs)),
+        ),
+    );
+}
+
+// ## m4b-demofix-5 fix round 1 (I-1, M-3, M-4)
+/// A seam or divider being dragged.
+#[derive(Debug, Clone, PartialEq)]
+enum Drag {
+    /// A tile seam; `grab` is the pointer's offset from the seam at the press, on its axis.
+    /// ## m4b-demofix-5 pre-merge (M-2): `saved` is the seam's saved size at the press and
+    /// `drawn` its drawn size then; a drag back to `drawn` keeps `saved` (nothing moved).
+    Tile {
+        seam: Seam,
+        grab: f32,
+        saved: f32,
+        drawn: f32,
+    },
+    /// The divider of the split at `path`, named by its first pane and axis (a drag whose split
+    /// is no longer there ends); `grab` as for a tile seam.
+    Pane {
+        path: Vec<bool>,
+        first: PaneId,
+        axis: Axis,
+        grab: f32,
+    },
+    // ## m4b-tabdrag-1: a tab pressed, and dragged once the pointer leaves the dead zone.
+    Tab(Box<TabDrag>),
+}
+
+// ## m4b-demofix-5 pre-merge (M-1)
+/// How far the pointer moves from a seam's or divider's press before the drag moves anything.
+const DRAG_DEAD_ZONE_PX: f32 = 3.0;
+
+/// `horizontal` for a split side by side, `vertical` for one stacked.
+fn along<T>(axis: Axis, horizontal: T, vertical: T) -> T {
+    match axis {
+        Axis::Horizontal => horizontal,
+        Axis::Vertical => vertical,
+    }
+}
+
+// ## m4b-demofix-5 fix round 1 (M-4)
+/// The pointer at `position` (window coordinates, `inset` inside the client decoration) on
+/// `seam`'s axis, as `TileLayout::drag` reads it.
+fn tile_axis_value(seam: Seam, position: Point<Pixels>, inset: f32) -> f32 {
+    match seam {
+        Seam::Explorer => f32::from(position.x) - inset,
+        Seam::Connection | Seam::Editor => f32::from(position.y) - inset,
+    }
+}
+
+/// The name of the split at `path` in debug selectors and hover groups: `pane-root`, else
+/// `pane-` and a `0` (first side) or `1` (second) per step from the root.
+pub fn split_seam_name(path: &[bool]) -> String {
+    if path.is_empty() {
+        return "pane-root".to_string();
+    }
+    let steps: String = path.iter().map(|&b| if b { '1' } else { '0' }).collect();
+    format!("pane-{steps}")
+}
+
 /// Places a popover view at its anchor and reports a press outside it (`open_anchored`).
 struct AnchoredHost {
     anchor: Point<Pixels>,
     view: AnyView,
+    // ## m4b-demofix-7 (F23, R-DF-8)
+    /// The place the window's snapping chose on the first frame, kept while it is open: content
+    /// that grows (a value viewer's next cell, a longer sentence) never moves the popover up;
+    /// it is cut at the window's bottom instead. A window resize places it again.
+    hold: hacivat_ui::settle::AnchorHold,
 }
 
 impl EventEmitter<AnchorDismissed> for AnchoredHost {}
 
 impl Render for AnchoredHost {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let surface = div()
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AnchorDismissed)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // ## m4b-demofix-9 fix round 1 (C1): nothing under the popover sees the pointer
+            // (a pane's press listener, the hover of what is under it).
+            .occlude()
+            .child(self.view.clone());
         div().size_full().child(
-            anchored().position(self.anchor).snap_to_window().child(
-                div()
-                    .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AnchorDismissed)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.view.clone()),
-            ),
+            anchored()
+                .position(self.hold.position(self.anchor, window))
+                .snap_to_window()
+                .child(self.hold.place(surface, window)),
         )
     }
 }
@@ -858,6 +2461,50 @@ fn write_state((path, value): &(PathBuf, serde_json::Value)) {
     if let Err(err) = workspace_state::save(path, WORKSPACE_STATE_VERSION, value) {
         tracing::warn!(path = %path.display(), %err, "workspace: saving the layout failed");
     }
+}
+
+// ## m4b-t01b-seams (R-M4b-22, R-M4b-29)
+/// Gives a saved script tab its handle when its binding parses: a library ID, a valid path in
+/// the library, and a profile that is a UUID (an unreadable profile restores the tab unbound,
+/// as for a console; it is never bound to another connection). Anything else leaves it without
+/// one, and it closes.
+fn intern_script_tab(kind: &mut SavedKind, cx: &mut App) {
+    let SavedKind::Script {
+        library,
+        rel_path,
+        profile,
+        database,
+        sqlite_path,
+        sqlite_id,
+        interned,
+    } = kind
+    else {
+        return;
+    };
+    // ## m4b-t14-tabs (named exception): the fields are optional (read leniently).
+    let (Some(library), Some(Ok(rel))) = (
+        library
+            .as_deref()
+            .and_then(crate::scripts::parse_library_id),
+        rel_path.as_deref().map(crate::scripts::RelPath::parse),
+    ) else {
+        return;
+    };
+    let tab = crate::scripts::ScriptTab {
+        library,
+        rel,
+        profile: profile.as_deref().and_then(|p| p.parse().ok()),
+        database: database.as_deref().map(crate::scripts::DatabaseName::new),
+    };
+    let id = crate::scripts::tabs::intern(tab, cx);
+    // ## m4b-t14-tabs fix round 2 (m-fr1-7): its first read waits for the library's listing.
+    crate::scripts::tabs::mark_restored(id, cx);
+    // ## m4b-t14-tabs fix round 1 (C2): the SQLite file it was opened on (Run compares it).
+    if let Some(path) = sqlite_path.as_deref() {
+        let file = crate::scripts::tabs::SqliteFile::parse(path, sqlite_id.as_deref());
+        crate::scripts::tabs::set_sqlite_file(id, file, cx);
+    }
+    *interned = Some(id);
 }
 
 /// A restored workspace, consistent and within the window.
@@ -900,6 +2547,8 @@ fn validate(
                 profile: profile.and_then(|p| p.parse().ok()),
             }),
             SavedKind::Registered { name } => registered(&name).map(TabKind::Registered),
+            // ## m4b-t01b-seams (R-M4b-29): its handle, when `restore` gave it one.
+            SavedKind::Script { interned, .. } => interned.map(|script| TabKind::Script { script }),
         };
         if described.insert(tab.id, kind).is_some() {
             return Err("a tab is listed twice");
@@ -934,6 +2583,21 @@ fn validate(
         pane.active = pane.active.min(pane.tabs.len().saturating_sub(1));
     }
     repair_ratios(&mut panes.root);
+    // ## m4b-demofix-5 (F22, R-DF-4): every pane at least 120 px where the editor area holds
+    // it: the area is the centre column (the window less the explorer and its seam) by the
+    // editor tile's height.
+    let tiles = tiles.sanitized(bounds);
+    // Fix round 1 (I-2): against the tiles as drawn, which leave the panes their room where
+    // the window holds it (an editor tile too short for stacked panes is drawn taller).
+    // Fix round 2 (N-2): the saved sizes themselves are kept (what the user dragged).
+    let drawn = room_for_panes(tiles, &panes, bounds);
+    let centre_w = bounds.window.0
+        - if drawn.explorer_visible {
+            drawn.explorer_w + PANE_SEAM_PX
+        } else {
+            0.0
+        };
+    panes.fit(centre_w, drawn.editor_h);
     if !panes.panes.contains_key(&panes.focused) {
         panes.focused = panes.leaves().first().copied().unwrap_or(PaneId(0));
     }
@@ -943,7 +2607,7 @@ fn validate(
         .filter(|(id, _)| panes.panes.values().any(|p| p.tabs.contains(id)))
         .collect();
     Ok(Restored {
-        tiles: tiles.sanitized(bounds),
+        tiles,
         panes,
         tabs,
         next_tab,
@@ -968,6 +2632,150 @@ fn repair_ratios(node: &mut PaneNode) {
 impl Workspace {
     /// Escape pops the topmost layer; with no layer open it goes to the `escape` hook. Runs
     /// without borrowing the workspace, so the hook may update it.
+    // ## m4b-demofix-11 (F30)
+    /// The root's capture-phase key listener, also run for a key the focus cannot route
+    /// (`lost`, [`Self::route_lost_key`]): Esc ends a tab drag, a key settles the top modal
+    /// layer, then the keymap (the key-capture hook) may take the key. Whether it took it.
+    fn capture_key(
+        ws: &Entity<Workspace>,
+        event: &KeyDownEvent,
+        lost: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        // ## m4b-tabdrag-1 (R-TD-7): Esc cancels a tab drag before anything else sees it.
+        if event.keystroke.key == "escape" && ws.update(cx, |ws, cx| ws.cancel_tab_drag(cx)) {
+            ktrace!("capture: escape ended a tab drag");
+            return true;
+        }
+        // ## m4b-demofix-7 fix round 1 (I1, R-DF-8): a key settles the top modal layer before
+        // the keymap may take it (and stop it before the layer sees it).
+        ws.read(cx).layers.settle_top();
+        let Some(hook) = key_capture(cx) else {
+            ktrace!("capture: no key-capture hook installed: the keymap never sees the key");
+            return false;
+        };
+        let stack = if lost {
+            ws.read(cx).root_context_stack()
+        } else {
+            ws.read(cx).context_stack(window, cx)
+        };
+        hook(event, &stack, window, cx)
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// A key down in this window while the keyboard focus is on nothing the last frame drew
+    /// inside the workspace: no focus at all, or a handle no frame draws any more (a closed or
+    /// hidden tab's editor). GPUI then sends the key to the window's root node only, above the
+    /// workspace's own listeners, so every Workspace chord (Cmd+Q, Cmd+K, Cmd+W ...) and Tab
+    /// would be lost. The workspace runs its root listeners for it here instead, before GPUI
+    /// dispatches it (a keystroke interceptor): the capture (the keymap), then Esc and Tab.
+    fn route_lost_key(
+        ws: &Entity<Workspace>,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if keystroke.is_modifier_key() || ws.read(cx).focus.contains_focused(window, cx) {
+            return;
+        }
+        // Review M4: GPUI's debug inspector (debug builds) draws its own root, outside the
+        // workspace; its keys are its own.
+        if cfg!(debug_assertions) && window.is_inspector_picking(cx) {
+            return;
+        }
+        let event = KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        if Self::capture_key(ws, &event, true, window, cx) {
+            ktrace!("intercept: lost focus: the keymap took the key; propagation stopped here");
+            cx.stop_propagation();
+            return;
+        }
+        ktrace!("intercept: lost focus: the keymap left the key (Esc and Tab handlers next)");
+        Self::on_escape(ws, &event, window, cx);
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// GPUI's focus lost: the frame just drawn shows nothing focused (the focused element is no
+    /// longer drawn, or nothing has the focus). After the focus-home recovery had its turn,
+    /// while no layer is open and the keyboard is still outside the workspace, it goes to the
+    /// focused pane's default, else to the workspace root ([`Self::keyboard_home`]). A handle
+    /// still alive (a program may have focused it before drawing it) gets one more frame
+    /// (`keyboard_lost`, taken by the next render).
+    fn on_keyboard_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.layers.is_empty() || self.focus.contains_focused(window, cx) {
+            return;
+        }
+        match window.focused(cx) {
+            None => self.keyboard_home(window, cx),
+            Some(handle) => {
+                self.keyboard_lost = Some(Some(handle.downgrade()));
+                // A view notified while the frame is being drawn asks for no frame: the next
+                // one is asked for once this draw is over.
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+        }
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// The second look at a lost focus (`keyboard_lost`, taken here): right after this frame,
+    /// if the focus is still on that handle (or on nothing), this frame did not draw it inside
+    /// the workspace either and no layer is open, the keyboard goes home. A program that
+    /// focused a handle it draws in this frame keeps it; one that no frame draws is taken home
+    /// (ADR 0001, m4b-demofix-11).
+    fn keyboard_lost_check(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lost = self.keyboard_lost.take()?;
+        let ws = cx.entity().downgrade();
+        let check = canvas(
+            move |_, window, cx| {
+                let handle = window.window_handle();
+                let (ws, lost) = (ws.clone(), lost.clone());
+                cx.spawn(async move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let Some(ws) = ws.upgrade() else {
+                            return;
+                        };
+                        // Still there, or gone with its view (a closed tab's editor).
+                        let still = window.focused(cx).is_none_or(|f| {
+                            lost.as_ref().and_then(WeakFocusHandle::upgrade).as_ref() == Some(&f)
+                        });
+                        let home = ws.read(cx);
+                        if !still
+                            || !home.layers.is_empty()
+                            || home.focus.contains_focused(window, cx)
+                        {
+                            return;
+                        }
+                        ws.update(cx, |ws, cx| ws.keyboard_home(window, cx));
+                    });
+                })
+                .detach();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
+        Some(check.into_any_element())
+    }
+
+    // ## m4b-demofix-11 (F30)
+    /// Gives the keyboard to the focused pane's default when the last frame drew it, else to
+    /// the workspace root (Role::Group, in the Workspace context).
+    fn keyboard_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .pane_default()
+            .filter(|p| *p != self.focus && self.focus.contains(p, window))
+            .unwrap_or_else(|| self.focus.clone());
+        window.focus(&target, cx);
+        cx.notify();
+        // ## m4b-refresh-fix: reached from a focus-lost listener, which runs while the window
+        // draws (the notify is dropped there; outside a draw this costs no extra frame).
+        hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
+    }
+
     fn on_escape(ws: &Entity<Workspace>, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         if Self::on_tab(ws, event, window, cx) {
             return;
@@ -1020,40 +2828,339 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(seam) = self.drag else {
+        // ## m4b-demofix-5 fix round 1 (I-1): window-level (`drag_listeners`), so a move over a
+        // hitbox that blocks the pointer (an editor's scrollbar track) still moves the seam.
+        let Some(drag) = self.drag.clone() else {
             return;
         };
         if event.pressed_button != Some(MouseButton::Left) {
-            self.drag = None;
-            self.layout_changed(cx);
+            self.end_drags(cx);
             return;
         }
+        // ## m4b-demofix-5 pre-merge (M-1): a shaky click is not a drag.
+        if let Some(press) = self.drag_press {
+            let d = event.position - press;
+            let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+            if dx.hypot(dy) < DRAG_DEAD_ZONE_PX {
+                return;
+            }
+            self.drag_press = None;
+        }
+        match drag {
+            // ## m4b-tabdrag-1: a tab.
+            Drag::Tab(_) => self.tab_drag_move(event.position, window, cx),
+            // ## m4b-demofix-5 (F21): a pane split's divider.
+            Drag::Pane {
+                path,
+                first,
+                axis,
+                grab,
+            } => {
+                // Fix round 1 (M-3): the split it started on, or the drag ends.
+                let same = matches!(
+                    self.panes.node_at(&path),
+                    Some(node @ PaneNode::Split { axis: on, .. })
+                        if *on == axis && node.first_leaf() == first
+                );
+                if !same {
+                    self.end_drags(cx);
+                    return;
+                }
+                let Some((bounds, _)) = self.split_bounds.borrow().get(&path).copied() else {
+                    return;
+                };
+                // Window coordinates, as the bounds are (no inset to take off).
+                let extent = along(axis, bounds.size.width, bounds.size.height);
+                let at = along(
+                    axis,
+                    event.position.x - bounds.origin.x,
+                    event.position.y - bounds.origin.y,
+                );
+                if self
+                    .panes
+                    .drag_split(&path, f32::from(extent), f32::from(at) - grab)
+                {
+                    cx.notify();
+                }
+            }
+            Drag::Tile {
+                seam,
+                grab,
+                saved,
+                drawn,
+            } => {
+                let t = Theme::get(cx).tokens;
+                // Under Linux client decorations the content sits inside the resize inset.
+                let (inset, window_px) = content_size(window);
+                // Fix round 1 (M-4): the seam keeps its offset from the pointer at the press.
+                let on = tile_axis_value(seam, event.position, inset) - grab;
+                self.tiles.drag(
+                    seam,
+                    point(px(on), px(on)),
+                    window_px,
+                    t.spacing.titlebar_height,
+                    t.spacing.statusbar_height,
+                );
+                // ## m4b-demofix-5 (F22; fix round 2, N-2: the dragged size alone)
+                keep_seam_room(
+                    &mut self.tiles,
+                    seam,
+                    &self.panes,
+                    window_px,
+                    t.spacing.titlebar_height,
+                    t.spacing.statusbar_height,
+                );
+                // ## m4b-demofix-5 pre-merge (M-2): back where it was drawn at the press, the
+                // seam keeps its saved size (the room it is drawn with is not saved).
+                if seam_size(&self.tiles, seam) == drawn {
+                    set_seam_size(&mut self.tiles, seam, saved);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    // ## m4b-demofix-5 fix round 1 (I-1, M-4)
+    /// Starts dragging tile `seam` from a press at `position` (window coordinates).
+    fn start_tile_drag(
+        &mut self,
+        seam: Seam,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let t = Theme::get(cx).tokens;
-        // Under Linux client decorations the content sits inside the resize inset.
-        let inset = match chrome_kind(window) {
-            ChromeKind::LinuxClient => window.client_inset().map_or(0.0, f32::from),
-            _ => 0.0,
+        let (inset, (_, height)) = content_size(window);
+        // ## m4b-demofix-5 fix round 2 (N-2): where the seam is drawn.
+        let l = &self.effective_tiles(window, cx);
+        // Where the seam is, as `TileLayout::drag` reads the pointer.
+        let at = match seam {
+            Seam::Explorer => l.explorer_w,
+            Seam::Connection => height - t.spacing.statusbar_height - l.conn_panel_h,
+            Seam::Editor => t.spacing.titlebar_height + l.editor_h,
         };
-        let size = window.viewport_size();
-        let window_px = (
-            f32::from(size.width) - 2.0 * inset,
-            f32::from(size.height) - 2.0 * inset,
-        );
-        let position = point(event.position.x - px(inset), event.position.y - px(inset));
-        self.tiles.drag(
+        let grab = tile_axis_value(seam, position, inset) - at;
+        // ## m4b-demofix-5 pre-merge (M-1, M-2)
+        let (saved, drawn) = (seam_size(&self.tiles, seam), seam_size(l, seam));
+        self.drag_press = Some(position);
+        self.drag = Some(Drag::Tile {
             seam,
-            position,
-            window_px,
-            t.spacing.titlebar_height,
-            t.spacing.statusbar_height,
-        );
+            grab,
+            saved,
+            drawn,
+        });
+        // demofix-1 (F7): the dragged seam is drawn highlighted.
         cx.notify();
     }
 
-    fn on_drag_end(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
-            self.layout_changed(cx);
+    // ## m4b-demofix-5 fix round 1 (I-1, M-3, M-4)
+    /// Starts dragging the divider of the split at `path` from a press at `position`.
+    fn start_pane_drag(
+        &mut self,
+        path: Vec<bool>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node @ PaneNode::Split { axis, .. }) = self.panes.node_at(&path) else {
+            return;
+        };
+        let (axis, first) = (*axis, node.first_leaf());
+        let grab = match self.split_bounds.borrow().get(&path) {
+            Some((bounds, drawn)) => {
+                let start = along(axis, bounds.origin.x, bounds.origin.y);
+                f32::from(along(axis, position.x, position.y) - start) - drawn
+            }
+            None => 0.0,
+        };
+        // ## m4b-demofix-5 pre-merge (M-1)
+        self.drag_press = Some(position);
+        self.drag = Some(Drag::Pane {
+            path,
+            first,
+            axis,
+            grab,
+        });
+        // The dragged divider is drawn highlighted.
+        cx.notify();
+    }
+
+    /// The tile seam being dragged, if one is.
+    fn tile_drag(&self) -> Option<Seam> {
+        match &self.drag {
+            Some(Drag::Tile { seam, .. }) => Some(*seam),
+            _ => None,
         }
+    }
+
+    // ## m4b-demofix-5 fix round 1 (I-1): the drag follows the pointer anywhere in the window.
+    /// Window-level move and release listeners, registered as this frame paints: they reach
+    /// the drag whatever hitbox is under the pointer (the root's own listeners fire only while
+    /// its hitbox is hovered, and an editor's scrollbar track blocks it), as the editor's thumb
+    /// drag does.
+    fn drag_listeners(cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let on_move = weak.clone();
+                // ## m4b-demofix-5 fix round 2 (N-4): in the capture phase, before any element
+                // could stop the event.
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let Some(ws) = on_move.upgrade() else {
+                        return;
+                    };
+                    if ws.read(cx).drag.is_some() {
+                        ws.update(cx, |ws, cx| ws.on_drag_move(ev, window, cx));
+                    }
+                });
+                let on_up = weak.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if !phase.capture() || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    let Some(ws) = on_up.upgrade() else {
+                        return;
+                    };
+                    // ## m4b-tabdrag-1: a tab drag drops its tab.
+                    if ws.read(cx).drag.is_some() {
+                        ws.update(cx, |ws, cx| ws.release_drags(ev.position, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .w(px(0.0))
+        .h(px(0.0))
+    }
+
+    // ## m4b-demofix-5 fix round 1 (I-3)
+    /// The focused pane no longer fits the editor tile (a window too small for every pane at
+    /// 120 px clips the ones past its edge): the focus moves to the nearest pane in view, and
+    /// a toast says so. ## m4b-demofix-5 fix round 2 (N-3): decided on the bounds as they are
+    /// when the task runs; nothing when the focused pane is in view by then.
+    fn focus_pane_in_view(&mut self, cx: &mut Context<Self>) {
+        self.in_view_pending.set(false);
+        let Some(tile) = self.tile_bounds.get() else {
+            return;
+        };
+        let focused = self.panes.focused;
+        let target = {
+            let panes = self.pane_bounds.borrow();
+            let Some(at) = panes.get(&focused).copied() else {
+                return;
+            };
+            if within(tile, at) {
+                return;
+            }
+            let centre = at.center();
+            let distance = |b: &Bounds<Pixels>| {
+                let d = b.center() - centre;
+                f32::from(d.x).powi(2) + f32::from(d.y).powi(2)
+            };
+            panes
+                .iter()
+                .filter(|(id, b)| self.panes.panes.contains_key(*id) && within(tile, **b))
+                .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+                .map(|(id, _)| *id)
+        };
+        let Some(target) = target else {
+            return;
+        };
+        self.panes.focused = target;
+        ToastQueue::push(
+            cx,
+            Toast::new(
+                ToastKind::Info,
+                Rc::new(|cx: &App| tr(cx, ids::hv::PANE_FOCUS_MOVED, NoArgs)),
+            ),
+        );
+        self.layout_changed(cx);
+    }
+
+    // ## m4b-tabdrag-1 fix round 2 (I-A)
+    /// While a tab is dragged: after the panes are laid out, a layout that moved since the
+    /// drag's plan (a window resize, the explorer toggled, a pane closed) has the drag hit
+    /// tested and planned again at the pointer, so its preview and its refusal are never stale.
+    fn drag_watch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let drag = self.live_tab_drag()?;
+        let basis = drag.basis.clone();
+        let (panes, tile) = (self.pane_bounds.clone(), self.tile_bounds.clone());
+        let weak = cx.entity().downgrade();
+        Some(
+            canvas(
+                move |_, window, cx| {
+                    if layout_basis(&panes.borrow(), tile.get()) == basis {
+                        return;
+                    }
+                    let handle = window.window_handle();
+                    let weak = weak.clone();
+                    cx.spawn(async move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ = weak.update(cx, |ws, cx| ws.replan_tab_drag(window, cx));
+                        });
+                    })
+                    .detach();
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+            .into_any_element(),
+        )
+    }
+
+    /// The drag's hit test and plan again, at the pointer where it is.
+    fn replan_tab_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(at) = self.live_tab_drag().map(|d| d.pointer) else {
+            return;
+        };
+        self.tab_drag_move(at, window, cx);
+    }
+
+    // ## m4b-tabdrag-1 (R-TD-4; fix round 1, I1)
+    /// The skeleton previews of a tab drag, at the panes the drop would lay out (relative to
+    /// the root, which sits inside the Linux client inset): the current one fading in, the one
+    /// it replaced fading out.
+    fn drop_previews(&self, window: &Window, theme: &Theme, cx: &App) -> Vec<AnyElement> {
+        let Some(drag) = self.live_tab_drag() else {
+            return Vec::new();
+        };
+        let (title, source) = self.tab_label(drag.tab, cx);
+        let (inset, _) = content_size(window);
+        let root = |b: Bounds<Pixels>| Bounds {
+            origin: b.origin - point(px(inset), px(inset)),
+            size: b.size,
+        };
+        [
+            self.drop_fade.map(|p| (p, true)),
+            // ## m4b-tabdrag-1 fix round 3: none while the plan waits for a frame of the new
+            // layout (it would be drawn at the old one).
+            drag.preview
+                .filter(|_| !drag.basis.is_empty())
+                .map(|p| (p, false)),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(p, fading)| {
+            let geometry = PreviewGeometry {
+                area: root(p.geometry.area),
+                new: root(p.geometry.new),
+                kept: p.geometry.kept.map(root),
+            };
+            tab_drag::preview(
+                p.target,
+                geometry,
+                title.clone(),
+                source,
+                p.seq,
+                fading,
+                theme,
+            )
+        })
+        .collect()
     }
 
     fn title_bar(&self, theme: &Theme, window: &Window, cx: &App) -> TitleBar {
@@ -1073,17 +3180,29 @@ impl Workspace {
             });
         }
         let modal = self.layers.has_modal();
+        // ## m4-m3carry (U-6 c, P2-04): the collapsed field's tooltip and name, its words and
+        // keys as the narrow Run button joins them (`hv-console-button-keys`).
+        let placeholder = tr(cx, ids::hv::TITLEBAR_PALETTE, NoArgs);
+        let palette_tip = if keys.is_empty() {
+            placeholder.clone()
+        } else {
+            tr(
+                cx,
+                ids::hv::CONSOLE_BUTTON_KEYS,
+                ids::hv::HvConsoleButtonKeys {
+                    label: Text(placeholder.to_string()),
+                    keys: Text(keys.to_string()),
+                },
+            )
+        };
         let mut bar = TitleBar::new(chrome)
             .inert(modal)
             .brand(tr(cx, ids::cm::BRAND_HACIVAT_CAPS, NoArgs))
             .capsule(capsule)
-            .palette_field(
-                tr(cx, ids::hv::TITLEBAR_PALETTE, NoArgs),
-                keys,
-                |_, window, cx| {
-                    ActionRegistry::run(PALETTE_ACTION, window, cx);
-                },
-            )
+            .palette_field(placeholder, keys, |_, window, cx| {
+                ActionRegistry::run(PALETTE_ACTION, window, cx);
+            })
+            .palette_tip(palette_tip)
             .right(vec![
                 language_switch(cx, modal),
                 theme_switch(theme, cx, modal),
@@ -1136,7 +3255,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = &theme.tokens.colors;
-        let l = self.tiles;
+        // ## m4b-demofix-5 fix round 2 (N-2): the tiles as drawn (the panes' room), never saved.
+        let l = self.effective_tiles(window, cx);
         let explorer = match &self.explorer_view {
             Some(view) => view.clone().into_any_element(),
             None => tiles::explorer(theme, cx).into_any_element(),
@@ -1170,7 +3290,49 @@ impl Workspace {
                 )
         });
         let root = self.panes.root.clone();
-        let editor = self.pane_node(&root, theme, window, cx);
+        // ## m4b-demofix-5 (F21): each split's and pane's bounds are recorded anew as this frame
+        // lays out.
+        self.split_bounds.borrow_mut().clear();
+        self.pane_bounds.borrow_mut().clear();
+        self.predicted = None;
+        // ## m4b-tabdrag-1: a closed pane's strip geometry goes.
+        let live = &self.panes.panes;
+        self.strips.retain(|p, _| live.contains_key(p));
+        let editor = self.pane_node(&root, &mut Vec::new(), theme, window, cx);
+        // ## m4b-demofix-5 fix round 1 (I-3): after the panes are laid out, a focused pane the
+        // editor tile clips hands the focus to the nearest pane in view (R-T22-2: the focus is
+        // never out of sight).
+        let in_view = {
+            let panes = self.pane_bounds.clone();
+            let tile_bounds = self.tile_bounds.clone();
+            let pending = self.in_view_pending.clone();
+            let focused = self.panes.focused;
+            let weak = cx.entity().downgrade();
+            canvas(
+                move |tile, _, cx| {
+                    tile_bounds.set(Some(tile));
+                    let out = panes
+                        .borrow()
+                        .get(&focused)
+                        .is_some_and(|at| !within(tile, *at));
+                    // Fix round 2 (N-3): one task at a time; it decides on the bounds then.
+                    if out && !pending.replace(true) {
+                        let weak = weak.clone();
+                        // A task, not `defer`: a frame drawn outside an update flushes no
+                        // deferred effects until the next event.
+                        cx.spawn(async move |cx| {
+                            let _ = weak.update(cx, |ws, cx| ws.focus_pane_in_view(cx));
+                        })
+                        .detach();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        };
         let centre = div()
             .flex()
             .flex_col()
@@ -1181,10 +3343,14 @@ impl Workspace {
             .bg(c.seam.to_hsla())
             .child(
                 div()
+                    // ## m4b-demofix-5 fix round 1 (I-3)
+                    .debug_selector(|| "editor-tile".to_string())
+                    .relative()
                     .h(px(l.editor_h))
                     .flex_none()
                     .overflow_hidden()
-                    .child(editor),
+                    .child(editor)
+                    .child(in_view),
             )
             .child(
                 div()
@@ -1197,13 +3363,15 @@ impl Workspace {
                         None => tiles::results(theme, cx).into_any_element(),
                     }),
             );
-        let grabs: Vec<Div> = tiles::seam_grabs(&l)
+        // ## demofix-1 (PO demo F7): visible grips, the dragged seam highlighted.
+        let grabs: Vec<Div> = tiles::seam_grabs(&l, self.tile_drag(), theme)
             .into_iter()
             .map(|(seam, grab)| {
                 grab.on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.drag = Some(seam);
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        // ## m4b-demofix-5 fix round 1 (M-4): with the press's offset.
+                        this.start_tile_drag(seam, ev.position, window, cx);
                         cx.stop_propagation();
                     }),
                 )
@@ -1224,9 +3392,12 @@ impl Workspace {
             .into_any_element()
     }
 
+    // ## m4b-demofix-5 (F21, F22): `path` is the node's path from the root (each split's
+    // divider is addressed by it).
     fn pane_node(
         &mut self,
         node: &PaneNode,
+        path: &mut Vec<bool>,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1234,30 +3405,145 @@ impl Workspace {
         match node {
             PaneNode::Leaf(pane) => self.pane(*pane, theme, window, cx),
             PaneNode::Split { axis, ratio, a, b } => {
-                let first = self.pane_node(a, theme, window, cx);
-                let second = self.pane_node(b, theme, window, cx);
-                let (container, sized) = match axis {
-                    Axis::Horizontal => {
-                        (div().flex().flex_row(), div().h_full().w(relative(*ratio)))
+                path.push(false);
+                let first = self.pane_node(a, path, theme, window, cx);
+                path.pop();
+                path.push(true);
+                let second = self.pane_node(b, path, theme, window, cx);
+                path.pop();
+                // ## m4b-demofix-5 (F22, R-DF-4): each side is laid out at least as large as
+                // the panes it holds need (120 px each); the first side gives way to the
+                // second's floor, and what a too small area cannot hold is clipped. A ratio
+                // that leaves both sides their floors lays out exactly as before.
+                let (min_a, min_b) = (a.min_extent(*axis), b.min_extent(*axis));
+                let axis_of = *axis;
+                let sides = |basis: Div, rest: Div| -> (Div, Div) {
+                    let basis = basis
+                        .flex_basis(relative(*ratio))
+                        .flex_grow_0()
+                        .flex_shrink_1();
+                    let rest = rest.flex_1();
+                    match axis {
+                        Axis::Horizontal => (
+                            basis.h_full().min_w(px(min_a)),
+                            rest.h_full().min_w(px(min_b)),
+                        ),
+                        Axis::Vertical => (
+                            basis.w_full().min_h(px(min_a)),
+                            rest.w_full().min_h(px(min_b)),
+                        ),
                     }
-                    Axis::Vertical => (div().flex().flex_col(), div().w_full().h(relative(*ratio))),
                 };
-                container
-                    .size_full()
-                    .gap(px(1.0))
-                    .bg(theme.tokens.colors.seam.to_hsla())
-                    .child(sized.flex_none().overflow_hidden().child(first))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .min_h(px(0.0))
-                            .overflow_hidden()
-                            .child(second),
+                let flex = |d: Div| match axis {
+                    Axis::Horizontal => d.flex().flex_row(),
+                    Axis::Vertical => d.flex().flex_col(),
+                };
+                let (sized, rest) = sides(div(), div());
+                let divider = self.split_divider(*axis, path.clone(), theme, cx);
+                // The divider's overlay repeats the two sides' layout (same sizes, same floors)
+                // with the 1 px seam between them, so its band sits on the seam the sides
+                // leave; it is drawn after both, so the band is above either pane, and only
+                // the band takes the pointer.
+                let (spacer, filler) = sides(div(), div());
+                // Fix round 1 (I-1, M-1): the first side's drawn length (where the seam is).
+                let drawn = self.split_bounds.clone();
+                let drawn_key = path.clone();
+                let spacer = spacer.relative().child(
+                    canvas(
+                        move |bounds, _, _| {
+                            let length =
+                                f32::from(along(axis_of, bounds.size.width, bounds.size.height));
+                            if let Some(entry) = drawn.borrow_mut().get_mut(&drawn_key) {
+                                entry.1 = length;
+                            }
+                        },
+                        |_, _, _, _| {},
                     )
+                    .absolute()
+                    .size_full(),
+                );
+                let record = self.split_bounds.clone();
+                let key = path.clone();
+                let overlay = flex(div())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                record.borrow_mut().insert(key, (bounds, 0.0));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(spacer)
+                    .child(divider)
+                    .child(filler);
+                let name = split_seam_name(path);
+                flex(div())
+                    .debug_selector(move || format!("pane-split-{name}"))
+                    .relative()
+                    .size_full()
+                    .gap(px(PANE_SEAM_PX))
+                    .bg(theme.tokens.colors.seam.to_hsla())
+                    .child(sized.overflow_hidden().child(first))
+                    .child(rest.overflow_hidden().child(second))
+                    .child(overlay)
                     .into_any_element()
             }
         }
+    }
+
+    // ## m4b-demofix-5 (F21): a pane split's divider, as the tile seams have (demofix-1 F7).
+    /// The 1 px seam of the split at `path` with its grab band: [`tiles::SEAM_GRAB_PX`] wide,
+    /// centred on the seam, the grip on its middle, the `blue` line while hovered or dragged,
+    /// the resize cursor across the split's axis. A press starts the drag (it never moves the
+    /// focus: the press goes no further).
+    fn split_divider(
+        &self,
+        axis: Axis,
+        path: Vec<bool>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let half = tiles::SEAM_GRAB_PX / 2.0;
+        let start = PANE_SEAM_PX / 2.0 - half;
+        let hot = matches!(&self.drag, Some(Drag::Pane { path: p, .. }) if *p == path);
+        let band = div().absolute();
+        let band = match axis {
+            // Side by side: the seam runs top to bottom.
+            Axis::Horizontal => band
+                .top_0()
+                .bottom_0()
+                .left(px(start))
+                .w(px(tiles::SEAM_GRAB_PX))
+                .cursor_col_resize(),
+            Axis::Vertical => band
+                .left_0()
+                .right_0()
+                .top(px(start))
+                .h(px(tiles::SEAM_GRAB_PX))
+                .cursor_row_resize(),
+        };
+        let name: SharedString = split_seam_name(&path).into();
+        let band = tiles::seam_band(band, name, axis == Axis::Horizontal, hot, theme)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    // ## m4b-demofix-5 fix round 1 (M-4): with the press's offset.
+                    this.start_pane_drag(path.clone(), ev.position, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        let holder = div().relative().flex_none();
+        let holder = match axis {
+            Axis::Horizontal => holder.w(px(PANE_SEAM_PX)).h_full(),
+            Axis::Vertical => holder.h(px(PANE_SEAM_PX)).w_full(),
+        };
+        holder.child(band)
     }
 
     fn pane(
@@ -1288,6 +3574,7 @@ impl Workspace {
                     title,
                     title_source,
                     env,
+                    title_parts,
                     ..
                 } = decor(*tab, cx);
                 let (title, title_source) = match title {
@@ -1298,8 +3585,11 @@ impl Workspace {
                     id: *tab,
                     title,
                     title_source,
-                    dirty: false,
+                    // ## m4b-t14-tabs (named exception): a script tab's unsaved edits.
+                    dirty: crate::scripts::tabs::tab_dirty(*tab, cx),
                     env,
+                    // ## m4b-t21-shots (named line; ruling (d))
+                    parts: title_parts,
                 }
             })
             .collect();
@@ -1309,8 +3599,21 @@ impl Workspace {
             .is_some_and(|tab| decor(*tab, cx).hairline);
         let weak = cx.entity().downgrade();
         let on_close = weak.clone();
+        // ## m4b-tabdrag-1: a press may start a tab drag; the drag in progress, as this strip
+        // draws it; the strip's geometry for the drag's hit test.
+        let on_press = weak.clone();
+        let strip_drag = self.live_tab_drag().map(|d| {
+            let (title, source) = self.tab_label(d.tab, cx);
+            d.strip_drag(id, title, source)
+        });
+        let probe = self.strips.entry(id).or_default().clone();
         let strip = TabStrip::new(id, specs)
             .active(pane.active)
+            .drag(strip_drag)
+            .probe(probe)
+            .on_press(move |pane, tab, at, _, cx| {
+                let _ = on_press.update(cx, |w, _| w.press_tab(pane, tab, at));
+            })
             .on_activate(move |pane, tab, _, cx| {
                 let _ = weak.update(cx, |w, cx| w.activate_tab(pane, tab, cx));
             })
@@ -1324,20 +3627,179 @@ impl Workspace {
             Some(tab) => self.tab_content(*tab, theme, window, cx),
             None => editor_empty(theme, cx),
         };
-        div()
+        // ## m4-t33d-fr1 (ruling R-T33d-5, named exception): the active pane's default.
+        let focused = id == self.panes.focused;
+        let content = if focused {
+            focus_home::first_stop_home(&self.pane_home, content).into_any_element()
+        } else {
+            content
+        };
+        // ## m4b-demofix-5 (F22, R-DF-4): the focused pane's size as this frame lays it out
+        // decides whether it can be split (both halves 120 px or more).
+        // Fix round 1 (I-3, I-4): every pane's bounds are recorded.
+        let record = self.pane_bounds.clone();
+        let room = canvas(
+            move |bounds, _, cx| {
+                record.borrow_mut().insert(id, bounds);
+                if focused {
+                    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    SplitRoom::update(cx, |room| {
+                        room.right = can_split(w);
+                        room.down = can_split(h);
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        // ## m4b-demofix-9 (PO demo F28): a press anywhere in the pane focuses it (fix for the
+        // pane commands acting on the pane opened last after a click into another pane's
+        // editor). Also a press its content takes and stops (the editor's text, gutter and
+        // scrollbar thumb stop theirs), so in the capture phase, before the content's
+        // listeners; and one on an editor's scrollbar track, which blocks the pointer to what is
+        // under it except for the wheel, so the pane's own hitbox is tested as the wheel's
+        // would be. A layer over the pane, and a divider or tile seam band over its edge,
+        // occlude it: a press there moves no pane focus.
+        let ws = cx.entity().downgrade();
+        let press = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let ws = ws.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if !phase.capture()
+                        || !matches!(ev.button, MouseButton::Left | MouseButton::Right)
+                        || !hitbox.should_handle_scroll(window)
+                    {
+                        return;
+                    }
+                    // Fix round 1 (C1, M1): not under a modal layer, and not while a seam,
+                    // divider or tab is being dragged. Fix round 2 (I-B): a non-modal layer's
+                    // surface (the palette, a popover, a popup menu, the chooser, a name field)
+                    // occludes what is under it, so a press on it never gets here; a press
+                    // beside it (another pane's scrollbar track) still focuses that pane.
+                    let idle = ws.upgrade().is_some_and(|ws| {
+                        let ws = ws.read(cx);
+                        !ws.layers.has_modal() && ws.drag.is_none()
+                    });
+                    if !idle {
+                        return;
+                    }
+                    let moved = ws.update(cx, |ws, cx| ws.focus_pane(id, cx));
+                    // Fix round 1 (I1): only a press into another pane; one in the focused
+                    // pane leaves the keyboard where it is (a click on a tab leaves it on the
+                    // workspace, m4b-tabdrag-1 I3).
+                    if !matches!(moved, Ok(true)) {
+                        return;
+                    }
+                    let ws = ws.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = ws.update(cx, |ws, cx| ws.after_press(id, window, cx));
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        // ## m4b-tabdrag-1 fix round 1 (I3): a tab just moved here, active in the focused pane:
+        // once this frame recorded its content's focus home, the keyboard goes there (a click on
+        // a tab leaves it on the workspace).
+        // ## m4b-tabdrag-1 fix round 2 (I-B): only in the frame right after the move (the render
+        // took it), and only while the focus is still where it was at the move.
+        let moved = self
+            .focus_frame
+            .clone()
+            .filter(|(tab, _)| focused && pane.tabs.get(pane.active) == Some(tab));
+        let focus_moved = moved.map(|(_, before)| {
+            let slot = self.pane_home.clone();
+            canvas(
+                move |_, window, cx| {
+                    let handle = window.window_handle();
+                    let (slot, before) = (slot.clone(), before.clone());
+                    cx.spawn(async move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if window.focused(cx) != before {
+                                return;
+                            }
+                            if let Some(primary) = slot.primary() {
+                                window.focus(&primary, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        });
+        // ## m4b-demofix-9 fix round 1 (I2): the pane just focused by a command, the in-view
+        // check or a press that left the keyboard elsewhere: once this frame recorded its
+        // content's focus home, the keyboard goes there (to the workspace when the pane has no
+        // focusable content, so no pane keeps it), unless it moved meanwhile or is in the pane.
+        let keyboard = self
+            .keyboard_frame
+            .clone()
+            .filter(|(to, _)| focused && *to == id)
+            .map(|(_, before)| {
+                let slot = self.pane_home.clone();
+                let wait = self.keyboard_wait.clone();
+                let root = self.focus.clone();
+                let scope = self.pane_scope(id, window, cx);
+                let ws = cx.entity().downgrade();
+                // Fix round 2 (I-A): the wait is set only where its task is made, which always
+                // ends it.
+                wait.set(Some(id));
+                canvas(
+                    move |_, window, cx| {
+                        let handle = window.window_handle();
+                        let (slot, wait, root, scope, before, ws) = (
+                            slot.clone(),
+                            wait.clone(),
+                            root.clone(),
+                            scope.clone(),
+                            before.clone(),
+                            ws.clone(),
+                        );
+                        cx.spawn(async move |cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                // Fix round 2 (M-1): superseded (the user's move cleared the
+                                // wait, a newer move replaced it) or the pane is no longer the
+                                // focused one: nothing.
+                                if wait.get() != Some(id) {
+                                    return;
+                                }
+                                wait.set(None);
+                                let focused = ws
+                                    .upgrade()
+                                    .is_some_and(|ws| ws.read(cx).panes.focused == id);
+                                if !focused
+                                    || window.focused(cx) != before
+                                    || scope.contains_focused(window, cx)
+                                {
+                                    return;
+                                }
+                                let target = slot.primary().unwrap_or(root);
+                                window.focus(&target, cx);
+                            });
+                        })
+                        .detach();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0()
+            });
+        let pane = div()
+            // ## m4b-demofix-5 fix round 1 (I-3)
+            .debug_selector(move || format!("pane-{}", id.0))
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(c.panel.to_hsla())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if this.panes.focused != id {
-                        this.panes.focused = id;
-                        this.layout_changed(cx);
-                    }
-                }),
-            )
+            .child(room)
+            .child(press)
             .child(
                 div()
                     .flex()
@@ -1356,6 +3818,9 @@ impl Workspace {
                     .min_h(px(0.0))
                     .child(content),
             )
+            // ## m4b-tabdrag-1 fix round 1 (I3): after the content, whose homes it reads.
+            .children(focus_moved)
+            .children(keyboard)
             // ## m3a-t01b-seams: the 1 px production hairline over the pane's top edge.
             .when(hairline, |pane| {
                 pane.relative().child(
@@ -1367,8 +3832,11 @@ impl Workspace {
                         .h(px(1.0))
                         .bg(c.red.to_hsla()),
                 )
-            })
-            .into_any_element()
+            });
+        // ## m4b-demofix-9 (PO demo F28): the keyboard focus entering the pane (Tab, a layer
+        // handing the focus back, a command) focuses it too.
+        let scope = self.pane_scope(id, window, cx);
+        focus_scope(&scope, pane).into_any_element()
     }
 
     fn tab_content(
@@ -1389,6 +3857,25 @@ impl Workspace {
                 match self.console_view(tab, n, profile, window, cx) {
                     Some(view) => view.into_any_element(),
                     None => editor_empty(theme, cx),
+                }
+            }
+            // ## m4-t01b-seams (ruling R-W0-1, named exception): the view `crate::ddl_view`
+            // builds for the tab, once.
+            Some(TabKind::DdlView { profile, object }) => {
+                match self.ddl_view_view(tab, profile, object, window, cx) {
+                    Some(view) => div().size_full().child(view).into_any_element(),
+                    None => editor_empty(theme, cx),
+                }
+            }
+            // ## m4b-t01b-seams (named exception, R-M4b-29), ## m4b-t14-tabs (named exception):
+            // the script tab's console view, built once.
+            Some(TabKind::Script { script }) => {
+                if let Some(view) = self.tab_views.get(&tab) {
+                    view.clone().into_any_element()
+                } else {
+                    let view = crate::console::view::build_script(tab, script, window, cx);
+                    self.tab_views.insert(tab, view.clone());
+                    view.into_any_element()
                 }
             }
             None => editor_empty(theme, cx),
@@ -1420,6 +3907,38 @@ impl Render for Workspace {
         // ## m3a-t34-status-follows (fix round 1, C1): every path to a new active tab (a
         // restored layout included) is mirrored before the status bar and capsule are built.
         self.mirror_active_tab(cx);
+        // ## m4b-demofix-5 (F21, F22): whether the focused pane is in a split; with no pane
+        // (every tab closed) a split starts the tree over, so it is allowed.
+        // Fix round 1 (I-5): on each axis.
+        let focused = self.panes.focused;
+        let in_row = self.panes.split_on(focused, Axis::Horizontal).is_some();
+        let in_column = self.panes.split_on(focused, Axis::Vertical).is_some();
+        let alone = !self.panes.panes.contains_key(&focused);
+        // ## m4b-tabdrag-1: what the tab moves may do.
+        let (tabs, active) = self
+            .panes
+            .panes
+            .get(&focused)
+            .map_or((0, 0), |p| (p.tabs.len(), p.active));
+        // ## m4b-tabdrag-1 fix round 1 (M1): another pane in view.
+        let other_pane = self
+            .panes
+            .leaves()
+            .into_iter()
+            .any(|p| p != focused && self.pane_in_view(p));
+        SplitRoom::update(cx, |room| {
+            room.in_row = in_row;
+            room.in_column = in_column;
+            room.tab_left = active > 0 && tabs > 1;
+            room.tab_right = active + 1 < tabs;
+            room.other_pane = other_pane;
+            room.spare_tab = tabs > 1;
+            if alone {
+                (room.right, room.down) = (true, true);
+            }
+        });
+        // ## m4b-t22-pre (named line, T21 r2): a closed pane's tab-strip width goes.
+        hacivat_ui::panes::keep_strip_widths(window, self.panes.panes.keys().copied(), cx);
         let theme = *Theme::get(cx);
         let t = theme.tokens;
         let c = &t.colors;
@@ -1427,17 +3946,14 @@ impl Render for Workspace {
         let weak = cx.entity().downgrade();
         let weak_escape = weak.clone();
         let capture = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-            let Some(hook) = key_capture(cx) else {
-                return;
-            };
-            let Some(stack) = weak
-                .upgrade()
-                .map(|ws| ws.read(cx).context_stack(window, cx))
-            else {
-                return;
-            };
-            if hook(event, &stack, window, cx) {
+            if let Some(ws) = weak.upgrade()
+                && Self::capture_key(&ws, event, false, window, cx)
+            {
+                // ## m4b-keytrace (F30)
+                ktrace!("capture: the workspace root's capture listener stopped propagation");
                 cx.stop_propagation();
+            } else {
+                ktrace!("capture: the keymap left the key to the focused element");
             }
         };
         let escape = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
@@ -1446,11 +3962,48 @@ impl Render for Workspace {
             }
         };
         let title_bar = self.title_bar(&theme, window, cx);
+        // ## m4b-tabdrag-1 fix round 2 (I-B): a moved tab's focus is this frame's to give (not
+        // under a layer), then gone.
+        let moved = self.focus_moved.take();
+        self.focus_frame = moved.filter(|_| self.layers.is_empty());
+        // ## m4b-demofix-9 fix round 1 (I2): the keyboard's way to the focused pane, likewise.
+        // Fix round 2 (I-B): dropped only while the keyboard is in a layer (that layer gives
+        // the focus back when it closes); (I-A) and only for the pane still focused.
+        let to = self
+            .keyboard_to
+            .take()
+            .filter(|to| *to == self.panes.focused && self.panes.panes.contains_key(to))
+            .filter(|_| !self.keyboard_in_layer(window, cx));
+        self.keyboard_frame = to.map(|pane| (pane, window.focused(cx)));
+        // Fix round 2 (I-A, M-2): a wait no canvas can end any more (its pane closed or no
+        // longer focused) goes. Otherwise a wait lasts from the render that made its canvas
+        // until that canvas's task runs right after the frame: the focus events of that one
+        // frame (a palette handing the focus back) cannot take the pane focus back, and
+        // nothing else is held.
+        // ## m4b-demofix-11 (F30, review M2): GPUI reports a focus lost only when the focus
+        // leaves the drawn tree, not when it moves from one undrawn handle to another (a layer
+        // handing it back to a closed tab's editor while another is focused nowhere). Every
+        // render (a focus move re-renders) looks again: a focus the last frame did not draw
+        // inside the workspace, with no layer open, gets the second look after this frame.
+        if self.layers.is_empty() && !self.focus.contains_focused(window, cx) {
+            self.keyboard_lost = Some(window.focused(cx).map(|f| f.downgrade()));
+        }
+        if let Some(waiting) = self.keyboard_wait.get()
+            && (waiting != self.panes.focused || !self.panes.panes.contains_key(&waiting))
+        {
+            self.keyboard_wait.set(None);
+        }
         let tiles = self.tiles_row(&theme, window, cx);
+        self.focus_frame = None;
+        self.keyboard_frame = None;
         let status_bar = self.status_bar(&theme, cx);
         let root = div()
             .id("workspace")
             .track_focus(&self.focus)
+            // ## m4b-demofix-9 fix round 2 (M-4): the keyboard lands here when a pane it follows
+            // has nothing to focus; named for assistive technology.
+            .role(Role::Group)
+            .aria_label(SharedString::from(WINDOW_TITLE))
             .relative()
             .flex()
             .flex_col()
@@ -1460,12 +4013,35 @@ impl Render for Workspace {
             .text_color(c.text.to_hsla())
             .capture_key_down(capture)
             .on_key_down(escape)
-            .on_mouse_move(cx.listener(Self::on_drag_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_drag_end))
+            // ## m4b-demofix-5 fix round 1 (I-1): the drags' window-level listeners.
+            .child(Self::drag_listeners(cx))
+            // ## m4b-demofix-11 (F30)
+            .children(self.keyboard_lost_check(cx))
+            // ## m4-t33d-fr1 (ruling R-T33d-5, named exception)
+            .child(focus_home::frame_start())
             .child(title_bar)
             .child(tiles)
             .child(status_bar)
-            .children(self.layers.elements(&theme))
+            // ## m4b-tabdrag-1 (R-TD-4; fix round 1, I1; fix round 2, m1): what a drop would
+            // do, over the whole window (the drop may move every pane), below the layers; the
+            // chip at the pointer; and the watch that plans again when the layout moved.
+            .children(self.drop_previews(window, &theme, cx))
+            .children(self.live_tab_drag().map(|d| {
+                let (title, source) = self.tab_label(d.tab, cx);
+                tab_drag::chip(d.pointer, title, source, &theme)
+            }))
+            .children(self.drag_watch(cx))
+            // ## m4b-demofix-9 fix round 2 (I-B): the layers in one focus scope (no layout box
+            // of its own: an absolute, full-size, non-interactive wrapper).
+            .child(focus_scope(
+                &self.layers_scope,
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .children(self.layers.elements(&theme, window)),
+            ))
             .child(
                 ToastStack::new()
                     .above(t.spacing.statusbar_height)
@@ -1876,6 +4452,8 @@ mod validate_tests {
             editor_h: -5.0,
             inspector_w: f32::INFINITY,
             explorer_visible: true,
+            // ## m3c-t38 (named exception): the new field.
+            inspector_visible: false,
         };
         let t = validate(saved, none, bounds()).unwrap().tiles;
         assert_eq!(t.explorer_w, 276.0);
@@ -1934,6 +4512,103 @@ mod validate_tests {
             validate(exhausted, none, bounds()).unwrap().next_tab,
             u32::MAX
         );
+    }
+
+    // ## m4b-demofix-5 (F22, R-DF-4)
+    /// The panes' sides as the view lays a split `extent` px long out at `ratio`.
+    fn sides(extent: f32, ratio: f32) -> (f32, f32) {
+        (ratio * extent, extent - PANE_SEAM_PX - ratio * extent)
+    }
+
+    fn ratio_at(panes: &PaneTree, path: &[bool]) -> f32 {
+        match panes.node_at(path) {
+            Some(PaneNode::Split { ratio, .. }) => *ratio,
+            other => panic!("no split at {path:?}: {other:?}"),
+        }
+    }
+
+    /// A saved layout with panes under 120 px (an older build split them that far, F22) is
+    /// repaired at load to the floor in the restored window, nested splits included; the
+    /// centre column is the window less the explorer and its seam.
+    #[test]
+    fn an_over_narrow_saved_layout_is_repaired_to_120_px_panes() {
+        use hacivat_ui::panes::MIN_PANE_PX;
+        // pane 0 | (pane 1 | (pane 2 over pane 3)).
+        let mut panes = PaneTree::new(TabId(0));
+        let right = panes.split(PaneId(0), Axis::Horizontal, TabId(1));
+        let inner = panes.split(right, Axis::Horizontal, TabId(2));
+        panes.split(inner, Axis::Vertical, TabId(3));
+        panes.set_ratio(&[], 0.9);
+        panes.set_ratio(&[true], 0.9);
+        panes.set_ratio(&[true, true], 0.1);
+        let saved = SavedState {
+            tiles: TileLayout::default(),
+            panes,
+            tabs: vec![console(0, 1), console(1, 2), console(2, 3), console(3, 4)],
+        };
+        let r = validate(saved, none, bounds()).unwrap();
+        let centre = 1440.0 - 276.0 - 1.0;
+        let (left, rest) = sides(centre, ratio_at(&r.panes, &[]));
+        assert!(left >= MIN_PANE_PX, "{left}");
+        assert!((rest - (2.0 * MIN_PANE_PX + 1.0)).abs() < 1e-2, "{rest}");
+        let (mid, last) = sides(rest, ratio_at(&r.panes, &[true]));
+        assert!((mid - MIN_PANE_PX).abs() < 1e-2, "{mid}");
+        assert!((last - MIN_PANE_PX).abs() < 1e-2, "{last}");
+        let (top, bottom) = sides(322.0, ratio_at(&r.panes, &[true, true]));
+        assert!((top - MIN_PANE_PX).abs() < 1e-2, "{top}");
+        assert!(bottom >= MIN_PANE_PX, "{bottom}");
+        // A layout that fits is kept exactly, and (fix round 1, I-2) so is one the window
+        // cannot hold at the floors, as the user left it (the view clips what does not fit).
+        let mut fits = two_panes();
+        fits.panes.set_ratio(&[], 0.37);
+        let r = validate(fits.clone(), none, bounds()).unwrap();
+        assert_eq!(r.panes, fits.panes);
+        let mut tight = two_panes();
+        tight.panes.set_ratio(&[], 0.3);
+        tight.tiles.explorer_w = 560.0;
+        let small = TileBounds {
+            window: (300.0, 900.0),
+            top: 40.0,
+            bottom: 24.0,
+        };
+        let r = validate(tight, none, small).unwrap();
+        assert_eq!(ratio_at(&r.panes, &[]), 0.3);
+    }
+
+    // ## m4b-demofix-5 fix round 1 (I-2)
+    /// Four panes stacked in the default 322 px editor tile (an older build split them down to
+    /// about 80 px, F22): at load the editor tile grows to hold them at the floor, and every
+    /// pane is at least 120 px tall.
+    #[test]
+    fn stacked_panes_too_tall_for_the_editor_tile_are_repaired_at_load() {
+        use hacivat_ui::panes::MIN_PANE_PX;
+        let mut panes = PaneTree::new(TabId(0));
+        let mut last = PaneId(0);
+        for tab in 1..4 {
+            last = panes.split(last, Axis::Vertical, TabId(tab));
+        }
+        let saved = SavedState {
+            tiles: TileLayout::default(),
+            panes,
+            tabs: vec![console(0, 1), console(1, 2), console(2, 3), console(3, 4)],
+        };
+        assert_eq!(saved.tiles.editor_h, 322.0);
+        let r = validate(saved, none, bounds()).unwrap();
+        let floor = 4.0 * MIN_PANE_PX + 3.0 * PANE_SEAM_PX;
+        // ## m4b-demofix-5 fix round 2 (N-2): drawn taller; the saved size is the user's.
+        assert_eq!(r.tiles.editor_h, 322.0, "the saved size is kept");
+        let drawn = room_for_panes(r.tiles, &r.panes, bounds());
+        assert!(drawn.editor_h >= floor, "{}", drawn.editor_h);
+        // Each pane down the chain: the first side of each split, then the last side.
+        let mut extent = drawn.editor_h;
+        let mut path = Vec::new();
+        for _ in 0..3 {
+            let (top, rest) = sides(extent, ratio_at(&r.panes, &path));
+            assert!(top >= MIN_PANE_PX - 1e-2, "{path:?}: {top}");
+            extent = rest;
+            path.push(true);
+        }
+        assert!(extent >= MIN_PANE_PX - 1e-2, "the last pane: {extent}");
     }
 
     #[test]

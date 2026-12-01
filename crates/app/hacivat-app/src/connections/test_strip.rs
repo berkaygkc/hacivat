@@ -649,13 +649,19 @@ mod shots {
 
     /// A failed test: the password was rejected.
     pub fn failed_fixture(window: &mut Window, cx: &mut App) {
+        open(TestStripState::Done(failed_report().into()), window, cx);
+    }
+
+    // ## m4b-demofix-7 fix round 1 (I2)
+    /// The report of a test whose password was rejected (`28P01`).
+    pub fn failed_report() -> TestReport {
         let error = sample_error(
             ErrClass::AuthInvalid,
             TrailStep::SignIn,
             Some("28P01"),
             "password authentication failed for user \"deploy\"",
         );
-        let report = TestReport {
+        TestReport {
             ok: false,
             trail: error.trail.clone(),
             total: Duration::from_millis(214),
@@ -669,10 +675,9 @@ mod shots {
             error: Some(error),
             // ## m2b-t19-tls
             profile_changes: Vec::new(),
-        };
-        open(TestStripState::Done(report.into()), window, cx);
+        }
     }
 }
 
 #[cfg(feature = "shots")]
-pub use shots::{failed_fixture, ok_fixture, ok_pinned_fixture, running_fixture};
+pub use shots::{failed_fixture, failed_report, ok_fixture, ok_pinned_fixture, running_fixture};

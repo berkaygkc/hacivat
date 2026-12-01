@@ -4,10 +4,11 @@
 //! Rows carry no outer spacing: the form body stacks them with its own gap.
 
 use hacivat_ui_core::gpui_surface::{
-    Div, IntoElement, ParentElement, SharedString, Styled, div, px,
+    Div, Hsla, IntoElement, ParentElement, SharedString, Styled, div, px,
 };
 use hacivat_ui_core::theme::{Theme, ThemeMode};
 
+use crate::icon::{Icon, IconName, IconSize};
 use crate::text::{Label, TextSource};
 
 /// The label column of a form row.
@@ -68,6 +69,34 @@ pub fn hint_row(theme: &Theme, content: impl IntoElement) -> Div {
                 .min_w_0()
                 .child(content),
         )
+}
+
+// ## m4b-demofix-13 (PO demo F32)
+/// The content of a [`hint_row`] whose sentence may run long (an issue under a field, a note
+/// under a control): an optional 12 px glyph level with the sentence's first line, then `text`,
+/// a wrapping [`crate::text::paragraph`] the caller builds (so its recorded path names the
+/// caller). The sentence wraps inside the control column: a single-line label there ran past
+/// the card's right edge in a long locale (F32, the Turkish "-new" refusal).
+pub fn hint_line(theme: &Theme, icon: Option<(IconName, Hsla)>, text: impl IntoElement) -> Div {
+    let t = theme.tokens;
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(t.spacing.sm))
+        .flex_1()
+        .w_full()
+        .min_w_0()
+        .children(icon.map(|(icon, ink)| {
+            // Level with the first line.
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(t.type_ramp.caption.line_height))
+                .child(Icon::new(icon).size(IconSize::Chrome).color(ink))
+        }))
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 /// The well behind a field: `panel` (dark) or `ground` (light) with the field radius, so text-3

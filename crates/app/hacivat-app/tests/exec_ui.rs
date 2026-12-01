@@ -456,7 +456,7 @@ fn ambiguous_resolution_sends_nothing(cx: &mut TestAppContext) {
     assert!(c.chooser_open(), "the chooser shows its uncertain state");
     assert_eq!(c.chooser_selected(), None, "with no run item at all");
     enable_registry(c.vcx);
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     let drawn: Vec<String> = registry_frame(c.vcx)
         .into_iter()
@@ -495,7 +495,7 @@ fn read_only_denial_marks_the_gutter_failed_with_its_reason(cx: &mut TestAppCont
         c.queries()
     );
     enable_registry(c.vcx);
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     let drawn: Vec<String> = registry_frame(c.vcx)
         .into_iter()
@@ -505,43 +505,65 @@ fn read_only_denial_marks_the_gutter_failed_with_its_reason(cx: &mut TestAppCont
         drawn.iter().any(|t| t == "not sent: read-only"),
         "{drawn:?}"
     );
-    assert!(
-        c.log_ids()
-            .iter()
-            .any(|id| id.starts_with("exec-deny-read-only"))
-    );
+    // ## m3b-t24-exec-ui (named exception): the gate denies it before the session guard would
+    // (R-M3-55), naming the class.
+    assert!(c.log_ids().contains(&"exec-gate-read-only"));
     stop_core_runtime_test(cx);
 }
 
 #[gpui::test]
 fn cancel_reaches_the_session_and_stop_fetching_keeps_rows(cx: &mut TestAppContext) {
+    // ## m3c-t45 (flake 544): `FOR UPDATE` is a Lock, not a Read, so the unit never suspends
+    // (`hacivat_exec::units::suspendable_for`): the run streams its whole result. It used to be
+    // 1,000,000 rows at 20 ms a chunk, about 5 s in all, and the test needed it still streaming
+    // when it read `before` after Escape. On a slow CI runner (debug, `turkey-test`) the
+    // stream could end first (a `run_until_parked` that handles a chunk more slowly than the
+    // next one comes keeps running until it does), so every row was in and none could follow.
+    // Now the result has no end the test can reach (rows are generated as they are sent) and
+    // the chunks come at 200 ms, far slower than the UI handles one, so the run is streaming
+    // whenever the test looks: Escape, "more rows" and the chord no longer race its end.
+    const TOTAL: u64 = 1_000_000_000;
     let slow = FakeQuery {
         prefix: "SELECT n",
-        sets: vec![rows(1_000_000)],
-        chunk_delay: std::time::Duration::from_millis(20),
+        sets: vec![rows(TOTAL)],
+        chunk_delay: std::time::Duration::from_millis(200),
         ..Default::default()
     };
-    let mut c = pg_console(cx, pg().tracks_transactions().queries(vec![slow]));
-    c.set_text("SELECT n FROM generate_series(1, 1000000) n FOR UPDATE");
+    let (mut c, side) = console_with_side(
+        cx,
+        profile("orders-dev", DbmsKind::Postgres),
+        pg().tracks_transactions().queries(vec![slow]),
+        FakeDriver::new(DbmsKind::Postgres),
+    );
+    c.set_text("SELECT n FROM generate_series(1, 1000000000) n FOR UPDATE");
     c.run_at(0);
     c.wait_queries(1);
-    let result_rows = |c: &Console| {
+    let result = |c: &Console| {
         c.vcx.cx.read(|cx| {
             Consoles::get(cx, c.id)
                 .and_then(|s| s.results.clone())
                 .and_then(|r| {
-                    r.read(cx)
-                        .tabs()
-                        .first()
-                        .map(|t| t.source().snapshot().row_count())
+                    r.read(cx).tabs().first().map(|t| {
+                        let snap = t.source().snapshot();
+                        (snap.row_count(), *snap.completeness())
+                    })
                 })
-                .unwrap_or(0)
         })
     };
+    let result_rows = |c: &Console| result(c).map_or(0, |(rows, _)| rows);
     wait_until(c.vcx, "rows to stream in", |_| result_rows(&c) > 0);
     // Escape never cancels (R-M3-38): the run keeps streaming.
     c.focus_editor();
     c.keys("escape");
+    // ## m3c-t45 (flake 544): nothing asked for a cancel: no "cancelling" mark, no cancel on
+    // the session's connection or a side one, and the result is still streaming.
+    assert!(
+        matches!(c.mark_states().as_slice(), [ExecMarkState::Running { .. }]),
+        "{:?}",
+        c.mark_states()
+    );
+    assert_eq!(c.fake.cancel_calls(), 0, "Escape sent no cancel");
+    assert_eq!(side.cancel_calls(), 0, "nor on a side connection");
     let before = result_rows(&c);
     wait_until(c.vcx, "more rows after Escape", |_| {
         result_rows(&c) > before
@@ -550,6 +572,15 @@ fn cancel_reaches_the_session_and_stop_fetching_keeps_rows(cx: &mut TestAppConte
         c.mark_states().as_slice(),
         [ExecMarkState::Running { .. }]
     ));
+    assert!(
+        matches!(
+            result(&c),
+            Some((_, hacivat_results::Completeness::Streaming))
+        ),
+        "{:?}",
+        result(&c)
+    );
+    assert_eq!(c.fake.cancel_calls() + side.cancel_calls(), 0);
     // The chord, through the keymap and the Console context (Fix round 1, Minor 15).
     c.keys(CANCEL_CHORD);
     wait_until(c.vcx, "the run to end", |_| {
@@ -562,9 +593,25 @@ fn cancel_reaches_the_session_and_stop_fetching_keeps_rows(cx: &mut TestAppConte
                     | ExecMarkState::Queued
             )
     });
+    // ## m3c-t45 (flake 544): the stop reached the session: it ended the result as cancelled
+    // (not complete: the result has no end the test could reach).
+    assert!(
+        matches!(
+            result(&c),
+            Some((_, hacivat_results::Completeness::Cancelled))
+        ),
+        "{:?}",
+        result(&c)
+    );
     let kept = result_rows(&c);
     assert!(kept > 0, "stopping keeps the rows fetched");
-    assert!(kept < 1_000_000, "and stops fetching");
+    assert!(kept < TOTAL, "and stops fetching");
+    // ## m3c-t45 (flake 544): and no chunk comes after the stop: the session answers a later
+    // request only once the run is over, and the rows and the driver's chunks stay put.
+    let chunks = c.fake.chunks_sent();
+    c.barrier();
+    assert_eq!(result_rows(&c), kept, "no row after the stop");
+    assert_eq!(c.fake.chunks_sent(), chunks, "no chunk after the stop");
     stop_core_runtime_test(cx);
 }
 
@@ -955,7 +1002,9 @@ fn a_stop_that_fails_the_users_transaction_says_so(cx: &mut TestAppContext) {
     wait_until(c.vcx, "the user's transaction", |_| {
         c.tx().owner == TxOwner::User && c.tx().status == TxStatus::InTx
     });
-    c.set_text("UPDATE t SET a = a + 1 RETURNING a");
+    // ## m3b-t24-exec-ui (named exception): with a WHERE, so the unsafe-WHERE confirmation
+    // (R-M3-55, off production) does not ask before this stop test runs.
+    c.set_text("UPDATE t SET a = a + 1 WHERE id > 0 RETURNING a");
     c.run_at(0);
     c.wait_marks("the update to run", |m| {
         matches!(m, [ExecMarkState::Running { .. }])
@@ -973,15 +1022,30 @@ fn a_stop_that_fails_the_users_transaction_says_so(cx: &mut TestAppContext) {
         c.tx().status == TxStatus::Failed
     });
     wait_until(c.vcx, "the toast", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         toast_texts(vcx).iter().any(|t| {
             t == "Stopping the statement failed the transaction on orders-dev. Only a rollback can end it now."
         })
     });
     // Commit is not offered on a failed transaction.
     assert!(!run(c.vcx, "tx.commit"));
-    assert!(run(c.vcx, "tx.rollback"));
+    // ## m4b-demofix-10 (PO demo F29): "only a rollback can end it now", so the toast offers
+    // the badge's Roll back, which ends it.
+    let action = c
+        .vcx
+        .cx
+        .read(hacivat_ui::toast::ToastQueue::visible_ids)
+        .into_iter()
+        .map(|id| &*Box::leak(format!("button-toast-action-{id}-0").into_boxed_str()))
+        .find(|sel| c.vcx.debug_bounds(sel).is_some())
+        .expect("the toast's Roll back");
+    let label = action.replacen("button-", "button-label-", 1);
+    assert_eq!(text_of(c.vcx, &label).as_deref(), Some("Roll back"));
+    click(c.vcx, action);
     wait_until(c.vcx, "the rollback", |_| c.tx().status == TxStatus::Idle);
+    wait_until(c.vcx, "the log line", |_| {
+        c.log_ids().contains(&"exec-tx-rolled-back")
+    });
     stop_core_runtime_test(cx);
 }
 
@@ -1017,7 +1081,8 @@ fn a_stop_that_fails_the_transaction_says_so_after_the_session_settles(cx: &mut 
     wait_until(c.vcx, "the user's transaction", |_| {
         c.tx().owner == TxOwner::User && c.tx().status == TxStatus::InTx
     });
-    c.set_text("UPDATE t SET a = a + 1 RETURNING a");
+    // ## m3b-t24-exec-ui (named exception): with a WHERE (see above).
+    c.set_text("UPDATE t SET a = a + 1 WHERE id > 0 RETURNING a");
     c.run_at(0);
     c.wait_marks("the update to run", |m| {
         matches!(m, [ExecMarkState::Running { .. }])
@@ -1048,7 +1113,7 @@ fn a_stop_that_fails_the_transaction_says_so_after_the_session_settles(cx: &mut 
         c.tx().status == TxStatus::Failed
     });
     wait_until(c.vcx, "the toast", |vcx| {
-        in_window(vcx, |window, _| window.refresh());
+        in_window(vcx, |window, _| hacivat_ui::frame::force_frame(window));
         toast_texts(vcx).iter().any(|t| {
             t == "Stopping the statement failed the transaction on orders-dev. Only a rollback can end it now."
         })
@@ -1676,7 +1741,7 @@ fn a_probe_without_a_value_leaves_the_context_unknown(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
-/// Task 32 contract: while a production-tagged console waits for its open transaction to end
+/// Task 32 contract: while a console marked read-only waits for its open transaction to end
 /// before reconnecting read-only (`pending_read_only`), Run sends nothing and says why; Commit
 /// and Roll back stay available; once the flag clears, Run runs again.
 #[gpui::test]
@@ -1698,7 +1763,7 @@ fn run_refuses_while_the_console_waits_to_become_read_only(cx: &mut TestAppConte
     );
     assert!(!c.chooser_open());
     enable_registry(c.vcx);
-    in_window(c.vcx, |window, _| window.refresh());
+    in_window(c.vcx, |window, _| hacivat_ui::frame::force_frame(window));
     c.vcx.run_until_parked();
     assert!(
         toast_texts(c.vcx).iter().any(|t| t
@@ -1755,7 +1820,7 @@ fn confirm_release_lets_a_disconnect_continue_after_the_rollback(cx: &mut TestAp
 }
 
 // ## m3a-f1-followups
-/// Follow-up F1-c: a read-only (production) console on a server the read-only guard cannot
+/// Follow-up F1-c: a read-only console on a server the read-only guard cannot
 /// verify (its canary answers nothing). Binding the console probes its SQL context at once;
 /// the probe keeps the session (it was guarded and broke it, so every connect of such a
 /// server ended `Lost { Internal }`). The guard stays fail-closed for the user's statements.
@@ -1792,8 +1857,11 @@ fn a_read_only_console_the_guard_cannot_verify_keeps_its_session(cx: &mut TestAp
 
 // ## m3a-f5-demo (DEMO-9): a MySQL `CALL` that answers three result sets shows the first in a
 // result tab, says the others were not shown (strip and Output), on the PO's exact text.
+// ## m3b-t24-exec-ui (named exception): since Run goes through the M3b path, a unit keeps up to
+// 100 result sets, each in its own tab (R-M3-66, Task 16): the three sets are three tabs and
+// nothing is "not shown". (Task 25 owns how the tabs look.)
 #[gpui::test]
-fn a_call_with_three_result_sets_shows_the_first_and_notes_the_rest(cx: &mut TestAppContext) {
+fn a_call_with_three_result_sets_keeps_each_in_its_own_tab(cx: &mut TestAppContext) {
     let set = |n: i64| FakeResultSet {
         columns: vec![(
             "n",
@@ -1819,26 +1887,182 @@ fn a_call_with_three_result_sets_shows_the_first_and_notes_the_rest(cx: &mut Tes
     c.wait_marks("the CALL to succeed", |m| matches!(m, [s] if succeeded(s)));
     assert_eq!(c.queries(), ["CALL hv_test.hv_t14_three()"]);
     let ids = c.log_ids();
-    assert!(ids.contains(&"exec-more-result-sets"), "{ids:?}");
-    let tabs = c.vcx.cx.read(|cx| {
-        Consoles::get(cx, c.id)
-            .and_then(|s| s.results.clone())
-            .map(|r| r.read(cx).tabs().len())
-    });
-    assert_eq!(tabs, Some(1), "one result tab");
-    enable_registry(c.vcx);
-    in_window(c.vcx, |window, _| window.refresh());
-    c.vcx.run_until_parked();
-    let drawn: Vec<String> = registry_frame(c.vcx)
-        .into_iter()
-        .map(|r| r.text.to_string())
-        .collect();
-    assert!(
-        drawn
+    assert!(!ids.contains(&"exec-more-result-sets"), "{ids:?}");
+    let tabs = || {
+        c.vcx.cx.read(|cx| {
+            Consoles::get(cx, c.id)
+                .and_then(|s| s.results.clone())
+                .map_or(0, |r| r.read(cx).tabs().len())
+        })
+    };
+    wait_until(c.vcx, "a tab per result set", |_| tabs() == 3);
+    stop_core_runtime_test(cx);
+}
+
+// ## m3c-t31-multi (named exception, controller ruling 2): with carets in several statements,
+// the preview band and Run follow the main caret (the last one added): only its statement runs.
+#[gpui::test]
+fn several_carets_run_only_the_main_carets_statement(cx: &mut TestAppContext) {
+    let mut c = pg_console(cx, pg());
+    c.set_text("SELECT 1;\nSELECT 2;\n");
+    c.select(3..3);
+    c.command("editor.add_caret_below");
+    let carets = c.vcx.cx.read(|cx| {
+        c.editor
+            .read(cx)
+            .snapshot()
+            .selection
+            .ranges()
             .iter()
-            .any(|t| t.contains("2 more result sets not shown")),
-        "{drawn:?}"
+            .map(|r| r.head)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(carets, [3, 13], "two carets, the main one in statement 2");
+    c.command("editor.run");
+    assert!(c.chooser_open(), "the main caret's statement or the script");
+    assert_eq!(c.band().expect("a band").units.to_vec(), vec![10..18_usize]);
+    c.keys("enter");
+    c.wait_queries(1);
+    c.barrier();
+    assert_eq!(
+        c.queries(),
+        ["SELECT 2"],
+        "the other caret's statement is not sent"
     );
-    assert!(drawn.iter().any(|t| t == "Result 1"), "{drawn:?}");
+    stop_core_runtime_test(cx);
+}
+
+// ## m4b-tabdrag-1 fix round 1 (I3, R-TD-8) -----------------------------------------------------
+
+impl Console {
+    /// Splits right (a new console in a new pane, focused) and drags this console's tab into
+    /// the centre of that pane's body.
+    fn drag_into_new_pane(&mut self) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        assert!(run(self.vcx, "workspace.split_right"));
+        self.vcx.run_until_parked();
+        let tab = self
+            .vcx
+            .cx
+            .read(|cx| Consoles::get(cx, self.id).map(|s| s.tab))
+            .expect("the console's tab");
+        let from = self
+            .vcx
+            .debug_bounds(Box::leak(format!("tab-{}", tab.0).into_boxed_str()))
+            .expect("the tab")
+            .center();
+        let to = self
+            .vcx
+            .debug_bounds("pane-1")
+            .expect("the new pane")
+            .center();
+        self.vcx
+            .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        self.vcx.simulate_mouse_move(
+            point(from.x, from.y + px(8.0)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        self.vcx
+            .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        self.vcx
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        self.vcx.run_until_parked();
+        let (tree, _) = layout(self.vcx);
+        assert_eq!(
+            tree.find_tab(tab).map(|(pane, _)| pane),
+            Some(hacivat_ui::panes::PaneId(1)),
+            "the tab moved"
+        );
+        assert_eq!(with_ws(self.vcx, |ws, _, _| ws.active_tab()), Some(tab));
+    }
+}
+
+/// A console whose query is still streaming moves to another pane: the run goes on (no
+/// cancel), and its rows keep landing in the moved tab's result.
+#[gpui::test]
+fn a_running_query_keeps_running_when_its_tab_moves(cx: &mut TestAppContext) {
+    let slow = FakeQuery {
+        prefix: "SELECT n",
+        sets: vec![rows(1_000_000_000)],
+        chunk_delay: std::time::Duration::from_millis(200),
+        ..Default::default()
+    };
+    let (mut c, side) = console_with_side(
+        cx,
+        profile("orders-dev", DbmsKind::Postgres),
+        pg().tracks_transactions().queries(vec![slow]),
+        FakeDriver::new(DbmsKind::Postgres),
+    );
+    c.set_text("SELECT n FROM generate_series(1, 1000000000) n FOR UPDATE");
+    c.run_at(0);
+    c.wait_queries(1);
+    let results = |c: &Console| {
+        c.vcx.cx.read(|cx| {
+            Consoles::get(cx, c.id)
+                .and_then(|s| s.results.clone())
+                .map(|r| {
+                    let r = r.read(cx);
+                    let rows = r
+                        .tabs()
+                        .first()
+                        .map_or(0, |t| t.source().snapshot().row_count());
+                    (r.tabs().len(), rows)
+                })
+                .unwrap_or((0, 0))
+        })
+    };
+    wait_until(c.vcx, "rows to stream in", |_| results(&c).1 > 0);
+    c.drag_into_new_pane();
+    assert!(
+        matches!(c.mark_states().as_slice(), [ExecMarkState::Running { .. }]),
+        "{:?}",
+        c.mark_states()
+    );
+    let before = results(&c).1;
+    wait_until(c.vcx, "more rows in the moved tab", |_| {
+        results(&c).1 > before
+    });
+    assert_eq!(
+        c.fake.cancel_calls() + side.cancel_calls(),
+        0,
+        "nothing cancelled"
+    );
+    assert_eq!(results(&c).0, 1, "the same one result");
+    stop_core_runtime_test(cx);
+}
+
+/// A console with the user's open transaction moves to another pane: the transaction stays
+/// open, the status bar follows the moved tab (it is the focused pane's active tab), and
+/// closing it still asks.
+#[gpui::test]
+fn an_open_transaction_stays_open_when_its_tab_moves(cx: &mut TestAppContext) {
+    let mut c = console_in_transaction(cx, false);
+    enable_registry(c.vcx);
+    c.drag_into_new_pane();
+    let tx = c.tx();
+    assert_eq!((tx.status, tx.owner), (TxStatus::InTx, TxOwner::User));
+    let status = |vcx: &VisualTestContext| {
+        redraw_full(vcx);
+        registry_frame(vcx)
+            .into_iter()
+            .filter(|r| {
+                r.path.contains("hacivat-ui/src/statusbar.rs:")
+                    || r.path.contains("hacivat-app/src/connections/status.rs:")
+            })
+            .map(|r| r.text.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    wait_until(c.vcx, "the status bar to follow the moved tab", |vcx| {
+        status(vcx).contains("Transaction open · 1 statement")
+    });
+    let tabs = tab_count(c.vcx);
+    close_console_tab(&c);
+    assert!(
+        layer_ids(c.vcx).contains(&"dialog"),
+        "closing it still asks"
+    );
+    assert_eq!(tab_count(c.vcx), tabs);
     stop_core_runtime_test(cx);
 }

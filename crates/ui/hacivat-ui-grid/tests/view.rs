@@ -130,7 +130,7 @@ fn keyboard_moves_and_select_all(cx: &mut TestAppContext) {
         })
     });
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let changed = events
         .borrow()
@@ -196,7 +196,7 @@ fn copy_requests_the_region_or_says_why_not(cx: &mut TestAppContext) {
 fn grid_declares_role_and_label(cx: &mut TestAppContext) {
     let (view, vcx, _) = open(cx, Rc::new(numbered(2, 3, Some(3), false)), 400.0, 200.0);
     // Without assistive technology the frames never read the label.
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(view.read_with(vcx, |v, _| v.a11y_label_reads()), 0);
     let declared = vcx.update(|_, cx| view.update(cx, |v, cx| v.a11y_declaration(cx)));
@@ -323,7 +323,7 @@ fn a_rerun_clears_the_selection_and_keeps_the_focus_until_rows_arrive(cx: &mut T
     // A re-run with no rows yet: nothing selected, the focus pending, the view at the top.
     events.borrow_mut().clear();
     source.rerun(0, true, None);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let (empty, pending, top) = view.read_with(vcx, |v, _| {
         (
@@ -337,7 +337,7 @@ fn a_rerun_clears_the_selection_and_keeps_the_focus_until_rows_arrive(cx: &mut T
     assert_eq!(top, 0);
     // The first rows arrive: the focus is placed, clamped, and announced.
     source.set_count(50, true, None);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(focus(&view, vcx), Some((49, 1)));
     let placed = ModelCell {
@@ -353,13 +353,13 @@ fn a_rerun_clears_the_selection_and_keeps_the_focus_until_rows_arrive(cx: &mut T
     );
     // A re-run whose rows are already there starts at the top too, the focus clamped at once.
     source.set_count(400, false, Some(400));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     vcx.update(|_, cx| view.update(cx, |v, cx| v.scroll_px(21.0 * 300.0, 0.0, cx)));
     vcx.run_until_parked();
     assert!(view.read_with(vcx, |v, _| v.scroll_state().top_row) >= 250);
     source.rerun(30, false, Some(30));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let (top, f) = view.read_with(vcx, |v, _| {
         (
@@ -372,7 +372,7 @@ fn a_rerun_clears_the_selection_and_keeps_the_focus_until_rows_arrive(cx: &mut T
     vcx.update(|_, cx| view.update(cx, |v, cx| v.scroll_px(21.0 * 300.0, 0.0, cx)));
     vcx.run_until_parked();
     source.rerun(400, false, Some(400));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(view.read_with(vcx, |v, _| v.scroll_state().top_row), 0);
 }
@@ -385,7 +385,7 @@ fn appends_keep_the_selection_and_follow_the_tail(cx: &mut TestAppContext) {
     run(&view, vcx, GridCommand::LastRow { extend: false });
     assert_eq!(focus(&view, vcx), Some((99, 0)));
     source.set_count(300, true, None);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let (top, max_top, tail, f) = view.read_with(vcx, |v, _| {
         let s = v.scroll_state();
@@ -401,7 +401,7 @@ fn appends_keep_the_selection_and_follow_the_tail(cx: &mut TestAppContext) {
     assert_eq!(f, Some(99), "an append keeps the focus");
     // The stream does not trip fast-scroll on a still view.
     source.set_count(5_000, true, None);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(!view.read_with(vcx, |v, _| v.frame_stats()).fast);
 }
@@ -640,7 +640,7 @@ fn auto_size_measures_the_samples_over_several_frames_and_settles(cx: &mut TestA
     );
     assert!(w.iter().all(|x| x.fract() == 0.0), "whole pixels: {w:?}");
     vcx.update(|_, cx| view.update(cx, |v, _| v.set_paint_recording(true)));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     view.read_with(vcx, |v, _| {
         let cut: Vec<_> = v
@@ -654,7 +654,7 @@ fn auto_size_measures_the_samples_over_several_frames_and_settles(cx: &mut TestA
     // Nothing resizes after the layout settled: an append measures nothing.
     vcx.update(|_, cx| view.update(cx, |v, _| v.reset_frame_log()));
     source.set_count(400, false, Some(400));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(widths(&view, vcx, 9), w);
     assert_eq!(
@@ -663,7 +663,7 @@ fn auto_size_measures_the_samples_over_several_frames_and_settles(cx: &mut TestA
     );
     // A re-run with the same column names keeps the widths and is not measured again.
     source.rerun(100, false, Some(100));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert_eq!(widths(&view, vcx, 9), w);
     assert_eq!(
@@ -685,7 +685,7 @@ fn auto_size_waits_for_the_first_rows_and_keeps_a_user_width(cx: &mut TestAppCon
     );
     vcx.update(|_, cx| view.update(cx, |v, cx| v.set_column_width(ColId(1), 300.0, cx)));
     source.set_count(30, true, None);
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     assert!(!view.read_with(vcx, |v, _| v.auto_size_pending()));
     let w = widths(&view, vcx, 9);
@@ -713,7 +713,7 @@ fn few_columns_fill_the_viewport_with_their_text_columns(cx: &mut TestAppContext
     source.set_count(0, true, None);
     let (view, vcx) = open_auto(cx, Rc::new(source.clone()), 900.0, 300.0);
     source.set_count(40, false, Some(40));
-    vcx.update(|window, _| window.refresh());
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
     vcx.run_until_parked();
     let (w, body) = view.read_with(vcx, |v, _| {
         (
@@ -742,7 +742,7 @@ fn an_ellipsized_header_name_shows_whole_in_a_tooltip(cx: &mut TestAppContext) {
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
     let (tips, header) = view.read_with(vcx, |v, _| {
@@ -801,7 +801,7 @@ fn record_texts(vcx: &mut VisualTestContext) {
             enabled: true,
             frame: Vec::new(),
         });
-        window.refresh();
+        hacivat_ui::frame::force_frame(window);
     });
     vcx.run_until_parked();
 }
@@ -828,7 +828,8 @@ fn grid_node_is_the_focused_element(cx: &mut TestAppContext) {
     });
     assert_eq!(role, Some(Role::Grid));
     assert_eq!(node.label(), Some("Result 1"));
-    assert_eq!(node.row_count(), Some(7));
+    // ## m3c-t40 (named exception): the header row counts too (it is row 0).
+    assert_eq!(node.row_count(), Some(8));
     assert_eq!(node.column_count(), Some(4));
     // Without assistive technology nothing is declared and the label is never read.
     let reads = view.read_with(vcx, |v, _| v.a11y_label_reads());
@@ -856,6 +857,42 @@ fn rows_say_nothing_about_no_rows(cx: &mut TestAppContext) {
     let (_view, vcx, _) = open(cx, Rc::new(numbered(3, 2, Some(2), false)), 400.0, 200.0);
     record_texts(vcx);
     assert!(!drawn(vcx).iter().any(|t| t == "No rows"));
+}
+
+// ## m4b-refresh-fix: the frame that learns the result is empty (its prepaint syncs the count)
+// asks for the next one, outside the draw (a notify in the prepaint is dropped), and that one,
+// delivered as the platform does, says "No rows".
+#[gpui::test]
+fn a_result_that_turns_out_empty_says_no_rows_in_the_next_frame(cx: &mut TestAppContext) {
+    let source = Rc::new(numbered(3, 0, None, true));
+    let (_view, vcx, _) = open(cx, source.clone(), 400.0, 200.0);
+    record_texts(vcx);
+    let mut settled = false;
+    for _ in 0..8 {
+        if vcx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            settled = true;
+            break;
+        }
+        vcx.run_until_parked();
+    }
+    assert!(settled, "the grid does not settle");
+    assert!(!drawn(vcx).iter().any(|t| t == "No rows"));
+    source.set_count(0, false, Some(0));
+    // The count's frame (the source's change, drawn as the app's notify draws it).
+    vcx.update(|window, _| hacivat_ui::frame::force_frame(window));
+    vcx.run_until_parked();
+    assert!(
+        !drawn(vcx).iter().any(|t| t == "No rows"),
+        "the count's frame is rendered before its prepaint learns it"
+    );
+    let asked = vcx.update(|window, cx| window.simulate_next_frame(cx));
+    vcx.run_until_parked();
+    assert!(asked > 0, "nothing asked for a frame");
+    assert!(
+        drawn(vcx).iter().any(|t| t == "No rows"),
+        "{:?}",
+        drawn(vcx)
+    );
 }
 
 // ## m3a-t30 fix round 1 (I4): a result that stopped before its first row (cancelled, closed)

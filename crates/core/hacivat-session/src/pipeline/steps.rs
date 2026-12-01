@@ -928,7 +928,8 @@ fn request(
             },
             _,
         ) => Endpoint::File {
-            path: path.clone(),
+            // ## m4b-demofix-4 (F17): `~` is the home folder, as Validate checked it.
+            path: super::validate::sqlite_open_path(path),
             create_if_missing: *create_if_missing,
             // Fix round 1 (I1): the profile OR the session (`ConnectRequest::read_only`).
             read_only: st.read_only,

@@ -6,6 +6,14 @@ license.workspace = true
 publish.workspace = true
 description = "The SQL language service of the console editor: off-thread analysis, lexical highlighting, the Run preview, token words"
 
+[features]
+# ## m3c-t44 (named exception: feature-only, M3a T36 precedent): the worker's relex and
+# analysis timer read by the real-app B3 bench (R-M3-9); only `hacivat-app/bench` enables it.
+bench = []
+# ## m4b-demofix-6 fix round 4 (m7): the same-frame copy's test hooks (`set_fast_budget`,
+# `inject_fast_panic`, `fast_panics`); only this crate's tests enable it.
+test-support = []
+
 # App layer: it joins the editor (Ui) and the SQL text crates (Core). The worker runs on the
 # GPUI background executor and hands results back over a `tokio::sync::watch` (P6).
 [dependencies]
@@ -25,6 +33,10 @@ futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 ropey.workspace = true
+# ## m4b-demofix-6 fix round 3 (M9): the band's test-only entry points.
+hacivat-ui-editor = { workspace = true, features = ["test-support"] }
+# ## m4b-demofix-6 fix round 4 (m7): this crate's own test hooks.
+hacivat-sql-editor = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true

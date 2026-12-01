@@ -1,3 +1,5 @@
+mod support;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -235,4 +237,120 @@ fn clicking_a_button_presses_it(cx: &mut TestAppContext) {
     let cancel = vcx.debug_bounds("button-dialog-button-0").unwrap();
     vcx.simulate_click(cancel.center(), gpui::Modifiers::none());
     assert_eq!(events.take(), vec![DialogEvent::Pressed(0)]);
+}
+
+// ---- ## m4b-demofix-7 fix round 1 (I2): a dialog's scrolling part follows and reveals ---------
+
+/// A 200 px tall card whose `dialog_scroll` holds 20 buttons, then a disclosure with a tall
+/// content.
+struct ScrollProbe {
+    buttons: Vec<gpui::FocusHandle>,
+    open: Rc<std::cell::Cell<bool>>,
+}
+
+impl Render for ScrollProbe {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::{InteractiveElement as _, Styled as _, px};
+        let open = self.open.clone();
+        let me = cx.entity().downgrade();
+        let content = gpui::div()
+            .flex()
+            .flex_col()
+            .children(self.buttons.iter().enumerate().map(|(i, h)| {
+                hacivat_ui::button::Button::new(
+                    ("probe-b", i),
+                    gpui::SharedString::from(format!("Button {i}")),
+                )
+                .focus_handle(h.clone())
+            }))
+            .child(
+                hacivat_ui::disclosure::Disclosure::new("probe-section", "Section".into())
+                    .open(open.get())
+                    .on_toggle(move |now, _, cx| {
+                        open.set(now);
+                        let _ = me.update(cx, |_, cx| cx.notify());
+                    })
+                    .content(
+                        gpui::div()
+                            .debug_selector(|| "probe-section-content".to_string())
+                            .h(px(120.0))
+                            .into_any_element(),
+                    ),
+            );
+        gpui::div()
+            .w(px(320.0))
+            .h(px(200.0))
+            .flex()
+            .flex_col()
+            .child(hacivat_ui::dialog::dialog_scroll("probe-scroll", content))
+    }
+}
+
+fn open_scroll_probe(cx: &mut TestAppContext) -> (Entity<ScrollProbe>, &mut VisualTestContext) {
+    cx.update(|cx| Theme::install(cx, ThemeMode::Dark));
+    let (view, vcx) = cx.add_window_view(|_, cx| ScrollProbe {
+        buttons: (0..20).map(|_| cx.focus_handle()).collect(),
+        open: Rc::default(),
+    });
+    vcx.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+    vcx.run_until_parked();
+    (view, vcx)
+}
+
+fn shows(outer: gpui::Bounds<gpui::Pixels>, inner: gpui::Bounds<gpui::Pixels>) -> bool {
+    inner.top() >= outer.top() - gpui::px(0.5) && inner.bottom() <= outer.bottom() + gpui::px(0.5)
+}
+
+/// A control the focus moves to below the fold of a `dialog_scroll` is scrolled into view.
+#[gpui::test]
+fn a_dialog_scroll_follows_the_focus(cx: &mut TestAppContext) {
+    let (view, vcx) = open_scroll_probe(cx);
+    let target = view.read_with(vcx, |v, _| v.buttons[15].clone());
+    vcx.update(|window, cx| window.focus(&target, cx));
+    vcx.run_until_parked();
+    // ## m4b-refresh-fix: the scroll's frame, delivered as the platform does (never forced).
+    assert!(
+        support::next_frame(vcx) > 0,
+        "the scroll asked for no frame"
+    );
+    let scroll = vcx.debug_bounds("probe-scroll").expect("the scroll part");
+    let button = vcx.debug_bounds("button-probe-b-15").expect("the button");
+    assert!(shows(scroll, button), "{button:?} in {scroll:?}");
+}
+
+/// A section opened inside a `dialog_scroll` is brought into view by the least scroll.
+#[gpui::test]
+fn a_dialog_scroll_shows_a_section_just_opened(cx: &mut TestAppContext) {
+    let (_, vcx) = open_scroll_probe(cx);
+    // Scroll until the section's row shows, as a user would, then open it.
+    let scroll = vcx.debug_bounds("probe-scroll").expect("the scroll part");
+    for _ in 0..40 {
+        let row = vcx
+            .debug_bounds("disclosure-probe-section")
+            .expect("the row");
+        if shows(scroll, row) {
+            break;
+        }
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: scroll.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-40.0))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+    }
+    let row = vcx
+        .debug_bounds("disclosure-probe-section")
+        .expect("the row");
+    assert!(shows(scroll, row));
+    vcx.simulate_click(row.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    // ## m4b-refresh-fix: the reveal's frame, delivered as the platform does (never forced).
+    assert!(
+        support::next_frame(vcx) > 0,
+        "the reveal asked for no frame"
+    );
+    let content = vcx
+        .debug_bounds("probe-section-content")
+        .expect("the section's content");
+    assert!(shows(scroll, content), "{content:?} in {scroll:?}");
 }

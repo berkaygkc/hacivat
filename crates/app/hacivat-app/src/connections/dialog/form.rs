@@ -14,18 +14,18 @@ use std::rc::Rc;
 use hacivat_driver::EngineCatalog;
 use hacivat_driver::url::FieldId;
 use hacivat_l10n::{Count, MsgRef, NoArgs, Text, ids};
-use hacivat_net::ssh::SshAuth;
+use hacivat_net::ssh::{HopSpec, SshAuth};
 use hacivat_net::{ClientCertPaths, TlsMode};
 use hacivat_proto::{DbmsKind, EnvTag, Origin};
 use hacivat_secrets::{AuthProviderId, Retention};
-use hacivat_session::pipeline::{IssueCode, ValidationIssue};
+use hacivat_session::pipeline::{IssueCode, PathVerdict, ValidationIssue};
 use hacivat_session::profile::{Profile, ProfileEndpoint, TransportSpec, suggest_name};
 use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::capsule::{EnvKind, env_swatch_on_raised};
 use hacivat_ui::checkbox::Checkbox;
 use hacivat_ui::dialog::{DialogSize, form_dialog_following};
 use hacivat_ui::disclosure::Disclosure;
-use hacivat_ui::form::{FORM_LABEL_PX, form_row, hint_row};
+use hacivat_ui::form::{FORM_LABEL_PX, form_row, hint_line, hint_row};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::input::TextInput;
 use hacivat_ui::l10n::ui_text;
@@ -33,7 +33,7 @@ use hacivat_ui::notice::{InlineNotice, NoticeIcon};
 use hacivat_ui::popover::A11yNode;
 use hacivat_ui::segmented::{SegmentContent, SegmentItem, Segmented, natural_width};
 use hacivat_ui::select::SelectOption;
-use hacivat_ui::text::{Label, TextFn, TextSource};
+use hacivat_ui::text::{Label, TextFn, TextSource, paragraph};
 use hacivat_ui_core::gpui_surface::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement as _,
@@ -42,6 +42,7 @@ use hacivat_ui_core::gpui_surface::{
 use hacivat_ui_core::theme::{Theme, ThemeMode};
 use secrecy::ExposeSecret;
 
+use super::paste::PasteTarget;
 use super::{
     ConnectionDialog, ENGINES, KEEPALIVES, SaveProblem, TLS_MODES, is_mysql_family, on_dialog_key,
 };
@@ -247,10 +248,12 @@ pub(crate) fn new_input(
         input.set_placeholder_source(source);
         input.set_masked(field.masked());
         if !field.masked() {
-            input.set_paste_filter(Some(super::paste::paste_filter(
-                field == Field::Url,
-                dialog,
-            )));
+            // ## m4b-demofix-13 (M1): the field is the paste's target.
+            let target = match field {
+                Field::Url => super::paste::PasteTarget::Url,
+                field => super::paste::PasteTarget::Field(field),
+            };
+            input.set_paste_filter(Some(super::paste::paste_filter(target, dialog)));
         }
         input
     });
@@ -499,21 +502,95 @@ pub(crate) fn field_of_issue(issue: &ValidationIssue) -> Option<Field> {
     }
 }
 
-/// Whether Validate refuses `path` of `p` (DRV-05, B26): a share or a device for every origin,
-/// and, for a profile from an untrusted origin, a path outside every approved root. No file
-/// system call (the dialog draws with it); Validate itself compares canonical forms.
-fn path_refused(p: &Profile, path: &std::path::Path, roots: &[PathBuf]) -> bool {
-    if path.as_os_str().is_empty() {
+// ## m4b-demofix-8 (F25 fix round 1, m1, m2; fix round 2, m-1)
+/// Whether `path` of an untrusted profile `p` lies outside the approved roots: Validate's own
+/// canonical verdict when the dialog's last save checked this path (`v`, the dialog's own),
+/// else the path with `~` expanded (as Validate and the readers read it) compared with the
+/// roots. No file system call.
+fn outside_roots(p: &Profile, v: &[PathVerdict], path: &std::path::Path, cx: &App) -> bool {
+    if matches!(p.origin, Origin::UserTyped) {
         return false;
     }
-    let untrusted = !matches!(p.origin, Origin::UserTyped);
-    hacivat_net::paths::local_path(path).is_none()
-        || (untrusted && !roots.iter().any(|root| path.starts_with(root)))
+    if let Some(verdict) = v.iter().find(|x| x.path == path) {
+        return verdict.outside;
+    }
+    match hacivat_net::paths::local_path(path) {
+        // ## m4b-demofix-13 (review M3): `..` taken out by the text alone, so `~/../x` is not
+        // read as inside the home folder (nor `/tmp/../Users/me/x` as outside it).
+        Some(full) => {
+            let full = lexically_normal(&full);
+            !approved_roots(cx).iter().any(|root| full.starts_with(root))
+        }
+        None => true,
+    }
+}
+
+// ## m4b-demofix-13 (review M3)
+/// `path` with its `.` and `..` parts resolved by the text alone (no file system call; a `..`
+/// above the root stays at the root). Validate's canonical verdict still decides links.
+fn lexically_normal(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(
+                    out.components().next_back(),
+                    None | Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Whether Validate refuses `path` of `p` (DRV-05, B26): a share or a device for every origin,
+/// and, for a profile from an untrusted origin, a path outside every approved root
+/// ([`outside_roots`]). No file system call (the dialog draws with it).
+fn path_refused(p: &Profile, v: &[PathVerdict], path: &std::path::Path, cx: &App) -> bool {
+    !path.as_os_str().is_empty()
+        && (hacivat_net::paths::local_path(path).is_none() || outside_roots(p, v, path, cx))
+}
+
+// ## m4b-demofix-8 (F25)
+/// Why the dialog's check refuses a path, as far as the sentence under its field can say
+/// (PO demo F25: "won't open this path" named neither the cause nor the way out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// A share or a device, for every origin: no approval opens it.
+    Share,
+    /// A file of a pasted or imported profile outside every approved root (B26): a file the
+    /// user picks with Choose… joins the roots and opens.
+    Untrusted,
+}
+
+// ## m4b-demofix-8 (F25)
+/// Why `path` of `p` is refused, when the sentence can say (no file system call): `None` for a
+/// path the dialog does not refuse, `~` without a home folder, or an untrusted origin that is
+/// no paste or import (a deep link, a managed profile), whose sentence stays the general one.
+pub(crate) fn refusal(
+    p: &Profile,
+    v: &[PathVerdict],
+    path: &std::path::Path,
+    cx: &App,
+) -> Option<Refusal> {
+    if !path_refused(p, v, path, cx) {
+        return None;
+    }
+    match hacivat_net::paths::local_path(path) {
+        None if path.starts_with("~") => None,
+        None => Some(Refusal::Share),
+        Some(_) => matches!(p.origin, Origin::Imported { .. }).then_some(Refusal::Untrusted),
+    }
 }
 
 /// The TLS file a path-refused issue is about: the first of the CA, the certificate and the
 /// key that Validate refuses, if any.
-fn refused_tls_field(p: &Profile, roots: &[PathBuf]) -> Option<Field> {
+fn refused_tls_field(p: &Profile, v: &[PathVerdict], cx: &App) -> Option<Field> {
     let cert = p.tls.client_cert.as_ref();
     [
         (Field::Ca, p.tls.ca_file.clone()),
@@ -521,26 +598,70 @@ fn refused_tls_field(p: &Profile, roots: &[PathBuf]) -> Option<Field> {
         (Field::Key, cert.map(|c| c.key.clone())),
     ]
     .into_iter()
-    .find_map(|(field, path)| path_refused(p, path.as_deref()?, roots).then_some(field))
+    .find_map(|(field, path)| path_refused(p, v, path.as_deref()?, cx).then_some(field))
 }
 
 // ## m2b-t19-tls (carry-in from Task 20)
 /// Whether a path-refused issue is (also) about an SSH key: a hop's key file or an imported
 /// `IdentityFile` that Validate refuses. The SSH section shows it, never a TLS field.
-pub(crate) fn ssh_path_refused(p: &Profile, cx: &App) -> bool {
+pub(crate) fn ssh_path_refused(p: &Profile, v: &[PathVerdict], cx: &App) -> bool {
     let TransportSpec::SshTunnel(spec) = &p.transport else {
         return false;
     };
-    let roots = approved_roots(cx);
-    spec.hops.iter().any(|hop| {
-        let key = match &hop.auth {
-            SshAuth::KeyFile { path } => Some(path),
-            _ => None,
-        };
-        key.into_iter()
-            .chain(hop.identity_files.iter())
-            .any(|path| path_refused(p, path, &roots))
-    })
+    spec.hops
+        .iter()
+        .any(|hop| hop_paths(hop).any(|path| path_refused(p, v, path, cx)))
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, I-A)
+/// The first refused path among `paths`, with why when the sentence can say (`None` reason:
+/// refused, but the general sentence).
+pub(crate) fn first_refused<'a>(
+    p: &Profile,
+    v: &[PathVerdict],
+    mut paths: impl Iterator<Item = &'a std::path::Path>,
+    cx: &App,
+) -> Option<(&'a std::path::Path, Option<Refusal>)> {
+    paths
+        .find(|path| path_refused(p, v, path, cx))
+        .map(|path| (path, refusal(p, v, path, cx)))
+}
+
+/// The key file and the imported `IdentityFile`s of `hop`.
+pub(crate) fn hop_paths(hop: &HopSpec) -> impl Iterator<Item = &std::path::Path> {
+    hop_key(hop)
+        .into_iter()
+        .chain(hop.identity_files.iter().map(PathBuf::as_path))
+}
+
+/// `hop`'s key file, when it signs in with one.
+pub(crate) fn hop_key(hop: &HopSpec) -> Option<&std::path::Path> {
+    match &hop.auth {
+        SshAuth::KeyFile { path } => Some(path.as_path()),
+        _ => None,
+    }
+}
+
+// ## m4b-demofix-8 (F25 fix round 2, I-A)
+/// The sentence of a refused SSH path that has no Choose… beside it (a jump host's key, an
+/// imported `IdentityFile`): an untrusted one names the file and the way out that works (point
+/// the SSH config at a file in the home folder and import again: the file itself cannot be
+/// edited here); a share names the share; else the general sentence.
+pub(crate) fn elsewhere_text(
+    cx: &App,
+    refused: Option<(&std::path::Path, Option<Refusal>)>,
+) -> SharedString {
+    match refused {
+        Some((path, Some(Refusal::Untrusted))) => tr(
+            cx,
+            ids::hv::CONN_ISSUE_PATH_UNTRUSTED_ELSEWHERE,
+            ids::hv::HvConnIssuePathUntrustedElsewhere {
+                file: Text(path.to_string_lossy().into_owned()),
+            },
+        ),
+        Some((_, why)) => tr(cx, refused_msg(why), NoArgs),
+        None => tr(cx, ids::hv::CONN_ISSUE_PATH_REFUSED, NoArgs),
+    }
 }
 
 /// The approved roots the dialog's checks compare with (none without a `DialogEnv`).
@@ -575,6 +696,21 @@ pub(crate) fn set_sqlite_mode_ro(p: &mut Profile, on: bool) {
 // ## m2a-t21-shots: where the password field's "from the pasted URL" tail may start (a share of
 // the field), so the dots before it stay visible.
 const TAIL_LEFT: f32 = 0.35;
+// ## m4b-demofix-13 (R-DF-13a, review M2)
+/// The fields with a paste notice slot under their row (a masked field takes no paste).
+const NOTICE_SLOTS: [Field; 11] = [
+    Field::Name,
+    Field::Host,
+    Field::Port,
+    Field::Database,
+    Field::User,
+    Field::File,
+    Field::Ca,
+    Field::Cert,
+    Field::Key,
+    Field::Timeout,
+    Field::AppName,
+];
 /// The Environment Select's width (the TLS mode Select's).
 const ENV_SELECT_PX: f32 = 200.0;
 
@@ -606,9 +742,9 @@ impl ConnectionDialog {
             // ## m2b-t19-tls: a refused TLS file shows under its field; a refused SSH key in
             // the SSH section (Task 20 carry-in); neither told apart, under the CA.
             (None, IssueCode::PathRefused) if p.engine != DbmsKind::Sqlite => {
-                match refused_tls_field(p, &approved_roots(cx)) {
+                match refused_tls_field(p, &self.verdicts, cx) {
                     Some(field) => Some(field),
-                    None if ssh_path_refused(p, cx) => None,
+                    None if ssh_path_refused(p, &self.verdicts, cx) => None,
                     None => Some(Field::Ca),
                 }
             }
@@ -650,6 +786,8 @@ fn issue_text(cx: &App, issue: &ValidationIssue) -> SharedString {
         IssueCode::PortInvalid => ids::hv::CONN_ISSUE_PORT_INVALID,
         IssueCode::FileMissing => ids::hv::CONN_ISSUE_FILE_MISSING,
         IssueCode::PathRefused => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        // ## m4b-demofix-4 (F17 fix round 1, I1)
+        IssueCode::PathIsFolder => ids::hv::CONN_ISSUE_PATH_FOLDER,
         IssueCode::CreateAndReadOnly => ids::hv::CONN_ISSUE_CREATE_AND_READ_ONLY,
         IssueCode::TransportUnavailable => ids::hv::CONN_ISSUE_TRANSPORT_UNAVAILABLE,
         IssueCode::TlsCaUnreadable => ids::hv::CONN_ISSUE_TLS_CA_UNREADABLE,
@@ -688,6 +826,109 @@ fn issue_text(cx: &App, issue: &ValidationIssue) -> SharedString {
     tr(cx, msg, NoArgs)
 }
 
+// ## m4b-demofix-4 (F17)
+/// The sentence of a refused SQLite file under the File field: why, when the path's text tells
+/// (a `file:` URL, a share, `~name`, a relative path), else the general one (a file outside
+/// the approved roots of an imported profile, a device, `~` without a home folder). A folder
+/// has its own issue (`IssueCode::PathIsFolder`).
+///
+/// ## m4b-demofix-4 (F17 fix round 1, I1): render never touches the file system. Only
+/// Validate, off the UI thread, looks at the file; a stat here froze the UI on every frame on
+/// a hung share or automounter path.
+///
+/// ## m4b-demofix-8 (F25): a pasted or imported profile's file outside the approved roots says
+/// so and names the way out (Choose…, which the form tints: [`ConnectionDialog::choose_hinted`]).
+fn file_refused_text(cx: &App, p: &Profile, v: &[PathVerdict]) -> SharedString {
+    use hacivat_session::pipeline::SqlitePathRefusal as Why;
+    let ProfileEndpoint::File {
+        path,
+        create_if_missing,
+    } = &p.endpoint
+    else {
+        return tr(cx, ids::hv::CONN_ISSUE_PATH_REFUSED, NoArgs);
+    };
+    // ## m4b-demofix-8 (F25 fix round 2, m-4): a new database is one Validate found missing;
+    // a path edited since the save falls back to the create option.
+    let new_file = v
+        .iter()
+        .find(|x| x.path == *path)
+        .map_or(*create_if_missing, |x| x.missing);
+    let msg = match hacivat_session::pipeline::sqlite_path_refusal(path) {
+        Some(Why::FileUri) => ids::hv::CONN_ISSUE_PATH_FILE_URI,
+        Some(Why::Network) => ids::hv::CONN_ISSUE_PATH_NETWORK,
+        Some(Why::OtherUsersHome) => ids::hv::CONN_ISSUE_PATH_OTHER_HOME,
+        Some(Why::Relative) => ids::hv::CONN_ISSUE_PATH_RELATIVE,
+        Some(Why::NoHome) => ids::hv::CONN_ISSUE_PATH_REFUSED,
+        None => match refusal(p, v, path, cx) {
+            // ## m4b-demofix-8 (F25 fix round 1, m4): Choose… opens a file, so a new database
+            // outside the roots is told to go in the home folder (or to pick one that exists).
+            Some(Refusal::Untrusted) if new_file => ids::hv::CONN_ISSUE_PATH_UNTRUSTED_NEW,
+            why => refused_msg(why),
+        },
+    };
+    tr(cx, msg, NoArgs)
+}
+
+// ## m4b-demofix-8 (F25)
+/// The sentence of a refused path beside a Choose… button for `why`: a share names the share;
+/// an untrusted path names its cause and the way out; else the general sentence. A path with
+/// no Choose… beside it takes [`elsewhere_text`].
+pub(crate) fn refused_msg(why: Option<Refusal>) -> MsgRef<NoArgs> {
+    match why {
+        Some(Refusal::Share) => ids::hv::CONN_ISSUE_PATH_NETWORK,
+        Some(Refusal::Untrusted) => ids::hv::CONN_ISSUE_PATH_UNTRUSTED,
+        None => ids::hv::CONN_ISSUE_PATH_REFUSED,
+    }
+}
+
+// ## m4b-demofix-8 (F25)
+/// The file of a field with a Choose… button (the SQLite file, the TLS CA, certificate and
+/// key), as the profile holds it.
+fn field_path(p: &Profile, field: Field) -> Option<&std::path::Path> {
+    let cert = p.tls.client_cert.as_ref();
+    match field {
+        Field::File => match &p.endpoint {
+            ProfileEndpoint::File { path, .. } => Some(path.as_path()),
+            _ => None,
+        },
+        Field::Ca => p.tls.ca_file.as_deref(),
+        Field::Cert => cert.map(|c| c.cert.as_path()),
+        Field::Key => cert.map(|c| c.key.as_path()),
+        _ => None,
+    }
+}
+
+// ## m4b-demofix-8 (F25)
+/// Why the file of `field` is refused, for its sentence and its Choose… tint. The SQLite file
+/// first takes the reasons its text tells (`sqlite_path_refusal`), whose own sentences say
+/// what to do.
+fn field_refusal(p: &Profile, v: &[PathVerdict], field: Field, cx: &App) -> Option<Refusal> {
+    let path = field_path(p, field)?;
+    if field == Field::File && hacivat_session::pipeline::sqlite_path_refusal(path).is_some() {
+        return None;
+    }
+    refusal(p, v, path, cx)
+}
+
+// ## m4-t20-scope (fix round 1, M-3; named lines): one place maps a save problem to its
+// sentence (the form's top notice, and tests).
+/// The sentence of save problem `problem`.
+pub(crate) fn problem_text(problem: SaveProblem, cx: &App) -> SharedString {
+    let msg = match problem {
+        SaveProblem::StoreReadOnly => ids::hv::CONN_DLG_STORE_READ_ONLY,
+        SaveProblem::Failed => ids::hv::CONN_DLG_SAVE_FAILED,
+        SaveProblem::Gone => ids::hv::CONN_DLG_SAVE_GONE,
+        SaveProblem::SecretNotStored => ids::hv::CONN_DLG_SAVE_SECRET,
+        // ## m2b-t21-prompts (fix round 1, I1)
+        SaveProblem::Unchanged => ids::hv::CONN_SAVE_UNCHANGED,
+        // ## m4-t20-scope (fix round 1, M-3)
+        SaveProblem::CacheNotDeleted => ids::hv::SCOPE_SAVE_CACHE_FAILED,
+        SaveProblem::DataUnreadable => ids::hv::SCOPE_SAVE_DATA_UNREADABLE,
+        SaveProblem::DataNotWritten => ids::hv::SCOPE_SAVE_DATA_FAILED,
+    };
+    tr(cx, msg, NoArgs)
+}
+
 // ---- rendering ------------------------------------------------------------------------------
 
 /// How a body element is spaced from the one before it (the mock's sibling margins).
@@ -701,18 +942,25 @@ enum Kind {
 
 /// The form body: elements with the mock's spacing between them.
 struct Rows {
-    items: Vec<(Kind, AnyElement)>,
+    items: Vec<(Kind, AnyElement, Option<AnyElement>)>,
 }
 
 impl Rows {
     fn push(&mut self, kind: Kind, el: impl IntoElement) {
-        self.items.push((kind, el.into_any_element()));
+        self.items.push((kind, el.into_any_element(), None));
+    }
+
+    // ## m4b-demofix-13 (R-DF-13b, I3)
+    /// [`Self::push`] with a probe over the row (`follow::reveal_probe`: the body scrolls to
+    /// show the row while the probe's request is set).
+    fn push_probed(&mut self, kind: Kind, el: impl IntoElement, probe: Option<AnyElement>) {
+        self.items.push((kind, el.into_any_element(), probe));
     }
 
     fn into_column(self) -> Div {
         let mut column = div().flex().flex_col().w_full();
         let mut previous: Option<Kind> = None;
-        for (kind, el) in self.items {
+        for (kind, el, probe) in self.items {
             let top = match (previous, kind) {
                 (None, _) => 0.0,
                 (_, Kind::Section) => 14.0,
@@ -722,7 +970,14 @@ impl Rows {
                 (_, Kind::Hint) => 4.0,
                 _ => 8.0,
             };
-            column = column.child(div().w_full().mt(px(top)).child(el));
+            column = column.child(
+                div()
+                    .w_full()
+                    .mt(px(top))
+                    .relative()
+                    .child(el)
+                    .children(probe),
+            );
             previous = Some(kind);
         }
         column
@@ -898,6 +1153,9 @@ impl ConnectionDialog {
         // ## m2a-dialog-retries: the destination's attempts are used up; the Password field's
         // hint says why (P8). Save alone stays.
         let used_up = self.attempts_used_up();
+        // ## m4-t20-scope (named lines): a scope pattern that does not parse, or an open
+        // all-databases question, disables Save and Save and connect (mock 7).
+        let scope_blocks = super::schemas::blocks_save(cx.entity_id(), cx);
         let mut test = if running {
             Button::new("conn-test", tr(cx, ids::hv::CONN_DLG_TEST_STOP, NoArgs))
                 .icon(IconName::Square)
@@ -919,7 +1177,7 @@ impl ConnectionDialog {
         let mut save = Button::new("conn-save", tr(cx, ids::hv::CONN_DLG_SAVE, NoArgs))
             .focus_handle(self.focus.save.clone())
             .on_raised(true)
-            .disabled(read_only)
+            .disabled(read_only || scope_blocks)
             .on_click(cx.listener(|this, _, window, cx| this.save(false, window, cx)));
         if let Some(h) = hint(cx, "connection_dialog.save") {
             save = save.key_hint(h);
@@ -931,7 +1189,7 @@ impl ConnectionDialog {
         .kind(ButtonKind::Primary)
         .focus_handle(self.focus.save_connect.clone())
         .on_raised(true)
-        .disabled(read_only || used_up)
+        .disabled(read_only || used_up || scope_blocks)
         .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx)));
         if let Some(h) = hint(cx, "connection_dialog.save_and_connect") {
             save_connect = save_connect.key_hint(h);
@@ -1022,68 +1280,178 @@ impl ConnectionDialog {
     }
 
     /// The issues of `field` as hint rows (an alert glyph and the sentence, in ink: no new hue).
+    ///
+    /// ## m4b-demofix-13 (PO demo F32, R-DF-13): plus, before Validate says so, the refusal of
+    /// a pasted or imported file outside the approved roots ([`Self::live_untrusted`]); and
+    /// every sentence wraps within the control column (a long one ran past the card's edge).
     fn issue_rows(&self, rows: &mut Rows, field: Field, theme: &Theme, cx: &App) {
         let t = theme.tokens;
         let c = &t.colors;
+        let live = self.live_untrusted(field, cx).then_some(ValidationIssue {
+            field: None,
+            code: IssueCode::PathRefused,
+        });
         for issue in self
             .issues
             .iter()
             .filter(|i| self.issue_field(i, cx) == Some(field))
+            .chain(live.as_ref())
         {
+            let text = match (field, &issue.code) {
+                // ## m4b-demofix-4 (F17): a refused SQLite file says why.
+                // ## m4b-demofix-8 (F25): and a refused TLS file.
+                (Field::File, IssueCode::PathRefused) => {
+                    file_refused_text(cx, &self.draft.profile, &self.verdicts)
+                }
+                (Field::Ca | Field::Cert | Field::Key, IssueCode::PathRefused) => {
+                    let why = field_refusal(&self.draft.profile, &self.verdicts, field, cx);
+                    tr(cx, refused_msg(why), NoArgs)
+                }
+                _ => issue_text(cx, issue),
+            };
             let id = format!("issue-{}", field.name());
-            rows.push(
+            let selector = id.clone();
+            rows.push_probed(
                 Kind::Hint,
                 hint_row(
                     theme,
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(t.spacing.sm))
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(IconSize::Chrome)
-                                .color(c.text.to_hsla()),
+                    hint_line(
+                        theme,
+                        Some((IconName::TriangleAlert, c.text.to_hsla())),
+                        paragraph(
+                            text,
+                            TextSource::Fluent,
+                            t.type_ramp.caption,
+                            c.text.to_hsla(),
                         )
-                        .child(
-                            Label::new(
-                                issue_text(cx, issue),
-                                TextSource::Fluent,
-                                t.type_ramp.caption,
-                                c.text.to_hsla(),
-                            )
-                            .id(SharedString::from(id)),
-                        ),
+                        .id(id),
+                    )
+                    .debug_selector(move || selector),
                 ),
+                self.issue_probe(),
             );
         }
     }
 
-    /// A hint under a row: an optional 12 px icon and a 12 px `text-2` line.
+    // ## m4b-demofix-13 (PO demo F32 follow-up, rulings R-DF-13a, R-DF-13b; review M2)
+    /// Where the paste notice shows: where the paste went, while that slot is drawn (a field
+    /// with a notice slot whose engine, sign-in and section still show it; the open SSH
+    /// section's host row; the open extra options); else under the URL row (a paste into the
+    /// URL row, or one that took its field off the form).
+    pub(crate) fn notice_place(&self, cx: &Context<Self>) -> PasteTarget {
+        let p = &self.draft.profile;
+        let sqlite = p.engine == DbmsKind::Sqlite;
+        let drawn = match self.notice_at {
+            PasteTarget::Url => true,
+            PasteTarget::Field(field) => {
+                NOTICE_SLOTS.contains(&field)
+                    && self.field_visible(field)
+                    && match field {
+                        Field::Ca => self.open_tls,
+                        Field::Timeout | Field::AppName => self.open_adv,
+                        _ => true,
+                    }
+            }
+            PasteTarget::Ssh => {
+                !sqlite
+                    && matches!(p.transport, TransportSpec::SshTunnel(_))
+                    && super::ssh::section_open(cx.entity_id(), cx)
+            }
+            PasteTarget::Extras => !sqlite && self.open_adv,
+        };
+        if drawn {
+            self.notice_at
+        } else {
+            PasteTarget::Url
+        }
+    }
+
+    // ## m4b-demofix-13 (R-DF-13a, R-DF-13b)
+    /// The paste notice for the slot `at` when it shows there, with the probe that brings it
+    /// into view once after the paste (it is never left out of view).
+    fn paste_notice_at(
+        &self,
+        at: PasteTarget,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.notice_place(cx) != at {
+            return None;
+        }
+        let notice = self.render_notice(theme, cx)?;
+        Some(
+            div()
+                .w_full()
+                .relative()
+                .child(notice)
+                .child(hacivat_ui::follow::reveal_probe(self.reveal_notice.clone()))
+                .into_any_element(),
+        )
+    }
+
+    // ## m4b-demofix-13 (R-DF-13a)
+    /// The paste notice, under the row of `fields` (and its issues) when the paste went into
+    /// one of them.
+    fn paste_notice_rows(
+        &self,
+        rows: &mut Rows,
+        fields: &[Field],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) {
+        for field in fields {
+            if let Some(notice) = self.paste_notice_at(PasteTarget::Field(*field), theme, cx) {
+                rows.push(Kind::Row, notice);
+            }
+        }
+    }
+
+    // ## m4b-demofix-13 (R-DF-13b, I3)
+    /// The probe that brings the first issue (or the save problem) into view once after it
+    /// was reported, for the first issue row drawn this frame.
+    fn issue_probe(&self) -> Option<AnyElement> {
+        if !self.reveal_issue.get() || self.issue_probe_drawn.get() {
+            return None;
+        }
+        self.issue_probe_drawn.set(true);
+        Some(hacivat_ui::follow::reveal_probe(self.reveal_issue.clone()).into_any_element())
+    }
+
+    // ## m4b-demofix-13 (PO demo F32, R-DF-13)
+    /// Whether the untrusted-path sentence shows under `field` (a field with a Choose… button)
+    /// before Validate refused it: the file of a pasted or imported profile lies outside the
+    /// approved roots by the dialog's own check (`~` expanded, then a prefix compare; no file
+    /// system call), so the sentence is there as soon as the path is in the field. Validate's
+    /// verdict of the last save, for a path it checked, wins where the two disagree
+    /// ([`outside_roots`]), and its own issue, once shown, takes the place of this one.
+    fn live_untrusted(&self, field: Field, cx: &App) -> bool {
+        self.field_visible(field)
+            && field_refusal(&self.draft.profile, &self.verdicts, field, cx)
+                == Some(Refusal::Untrusted)
+            && !self
+                .issues
+                .iter()
+                .any(|i| i.code == IssueCode::PathRefused && self.issue_field(i, cx) == Some(field))
+    }
+
+    /// A hint under a row: an optional 12 px icon and a 12 px `text-2` sentence.
+    /// ## m4b-demofix-13 (F32): the sentence wraps within the control column.
     fn hint(theme: &Theme, icon: Option<IconName>, text: SharedString, id: &'static str) -> Div {
         let t = theme.tokens;
         let c = &t.colors;
         hint_row(
             theme,
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(t.spacing.sm))
-                .children(icon.map(|i| {
-                    Icon::new(i)
-                        .size(IconSize::Chrome)
-                        .color(c.text_2.to_hsla())
-                }))
-                .child(
-                    Label::new(
-                        text,
-                        TextSource::Fluent,
-                        t.type_ramp.caption,
-                        c.text_2.to_hsla(),
-                    )
-                    .id(id),
-                ),
+            hint_line(
+                theme,
+                icon.map(|i| (i, c.text_2.to_hsla())),
+                paragraph(
+                    text,
+                    TextSource::Fluent,
+                    t.type_ramp.caption,
+                    c.text_2.to_hsla(),
+                )
+                .id(id),
+            ),
         )
     }
 
@@ -1106,7 +1474,48 @@ impl ConnectionDialog {
             .child(div().flex_1().h(px(1.0)).bg(c.seam.to_hsla()))
     }
 
+    // ## m4b-demofix-8 (F25)
+    /// Whether `field`'s Choose… button is the way out of the refusal under it: a pasted or
+    /// imported file outside the approved roots, its issue shown under the field.
+    /// ## m4b-demofix-13 (F32, R-DF-13): as soon as the sentence shows, before Validate.
+    pub(crate) fn choose_hinted(&self, field: Field, cx: &App) -> bool {
+        (self.live_untrusted(field, cx)
+            || self.issues.iter().any(|i| {
+                i.code == IssueCode::PathRefused && self.issue_field(i, cx) == Some(field)
+            }))
+            && field_refusal(&self.draft.profile, &self.verdicts, field, cx)
+                == Some(Refusal::Untrusted)
+    }
+
+    /// A field's Choose… button. ## m4b-demofix-8 (F25): when it is the way out of the
+    /// refusal under the field ([`Self::choose_hinted`]) it is marked, so the sentence's
+    /// "Choose…" is found at a glance.
+    /// ## m4b-demofix-13 (F32): with the accent treatment (`Button::accent_hint`:
+    /// blue-tint-strong, a 1 px blue outline): the F25 `blue-tint` fill behind the button did
+    /// not read in the app.
     fn choose_button(
+        &self,
+        id: &'static str,
+        field: Field,
+        icon: Option<IconName>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hinted = self.choose_hinted(field, cx);
+        let button = self
+            .choose_button_plain(id, field, icon, cx)
+            .accent_hint(hinted);
+        if !hinted {
+            return button.into_any_element();
+        }
+        let name = field.name();
+        div()
+            .debug_selector(move || format!("conn-choose-hint-{name}"))
+            .flex_none()
+            .child(button)
+            .into_any_element()
+    }
+
+    fn choose_button_plain(
         &self,
         id: &'static str,
         field: Field,
@@ -1133,28 +1542,35 @@ impl ConnectionDialog {
     fn render_body(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.draft.profile.clone();
         let mut rows = Rows { items: Vec::new() };
+        // ## m4b-demofix-13 (R-DF-13b, I3): a new save problem is brought into view once.
+        self.issue_probe_drawn.set(false);
+        if self.problem.is_some()
+            && !self.problem_stale
+            && self.problem != self.problem_revealed.get()
+        {
+            self.reveal_issue.set(true);
+        }
+        self.problem_revealed.set(self.problem);
 
         if let Some(problem) = self.problem {
-            let msg = match problem {
-                SaveProblem::StoreReadOnly => ids::hv::CONN_DLG_STORE_READ_ONLY,
-                SaveProblem::Failed => ids::hv::CONN_DLG_SAVE_FAILED,
-                SaveProblem::Gone => ids::hv::CONN_DLG_SAVE_GONE,
-                SaveProblem::SecretNotStored => ids::hv::CONN_DLG_SAVE_SECRET,
-                // ## m2b-t21-prompts (fix round 1, I1)
-                SaveProblem::Unchanged => ids::hv::CONN_SAVE_UNCHANGED,
+            // ## m4b-demofix-7 fix round 1 (M4): after an edit, the same words dimmed (a past
+            // result; the same lines, so nothing under it moves).
+            let notice = if self.problem_stale {
+                InlineNotice::new(NoticeIcon::Info).secondary(problem_text(problem, cx))
+            } else {
+                InlineNotice::new(NoticeIcon::Info).line(problem_text(problem, cx))
             };
-            rows.push(
-                Kind::Row,
-                InlineNotice::new(NoticeIcon::Info).line(tr(cx, msg, NoArgs)),
-            );
+            rows.push_probed(Kind::Row, notice, self.issue_probe());
         }
         // ## m2b-t01-interfaces: the SSH section draws its own issues (Task 20, Q9).
         for issue in self.issues.iter().filter(|i| {
-            self.issue_field(i, cx).is_none() && !super::ssh::owns_issue(&self.draft.profile, i, cx)
+            self.issue_field(i, cx).is_none()
+                && !super::ssh::owns_issue(&self.draft.profile, &self.verdicts, i, cx)
         }) {
-            rows.push(
+            rows.push_probed(
                 Kind::Row,
                 InlineNotice::new(NoticeIcon::Info).line(issue_text(cx, issue)),
+                self.issue_probe(),
             );
         }
 
@@ -1192,7 +1608,8 @@ impl ConnectionDialog {
             Kind::Row,
             form_row(theme, tr(cx, ids::hv::CONN_DLG_URL, NoArgs), url),
         );
-        if let Some(notice) = self.render_notice(theme, cx) {
+        // ## m4b-demofix-13 (R-DF-13a): unless the paste went into a field drawn below.
+        if let Some(notice) = self.paste_notice_at(PasteTarget::Url, theme, cx) {
             rows.push(Kind::Row, notice);
         }
 
@@ -1203,7 +1620,11 @@ impl ConnectionDialog {
                 .inert(self.read_only),
             |seg, &kind| {
                 seg.item(SegmentItem {
-                    content: SegmentContent::Verbatim(kind.display_name().into()),
+                    // ## xtb-t4-marks (named exception): each engine with its own mark.
+                    content: SegmentContent::Mark(
+                        crate::connections::capsule::engine_icon(kind),
+                        kind.display_name().into(),
+                    ),
                     pressed: p.engine == kind,
                     tooltip: kind.display_name().into(),
                     a11y_name: None,
@@ -1237,6 +1658,7 @@ impl ConnectionDialog {
             ),
         );
         self.issue_rows(&mut rows, Field::Name, theme, cx);
+        self.paste_notice_rows(&mut rows, &[Field::Name], theme, cx);
 
         // Environment, with its marks.
         let envs = EnvTag::ALL.iter().fold(
@@ -1292,28 +1714,34 @@ impl ConnectionDialog {
         );
         let has_host = !host_text(&p).trim().is_empty();
         let local = hacivat_session::profile::is_local_endpoint(&p.endpoint);
-        if !self.env_touched && p.engine != DbmsKind::Sqlite && has_host {
-            if local {
-                rows.push(
-                    Kind::Hint,
-                    Self::hint(
-                        theme,
-                        None,
-                        tr(cx, ids::hv::CONN_DLG_ENV_LOCAL, NoArgs),
-                        "env-hint",
-                    ),
-                );
-            } else {
-                rows.push(
-                    Kind::Hint,
-                    Self::hint(
-                        theme,
-                        Some(IconName::Info),
-                        tr(cx, ids::hv::CONN_DLG_ENV_ASK, NoArgs),
-                        "env-hint",
-                    ),
-                );
-            }
+        // ## m4b-demofix-7 (F23, R-DF-8; fix round 1, M3): the hint's line keeps one height
+        // whatever it says: while Host is empty (the hint shows up with the first letter of a
+        // host, above the Host field the caret is in), and as a host typed turns from local to
+        // remote and back (the two hints, one with an icon, one without). A hint is one line
+        // (`Label`), so the line is the taller of the label's line and the icon.
+        let env_room = px(theme
+            .tokens
+            .type_ramp
+            .caption
+            .line_height
+            .max(IconSize::Chrome.px()));
+        if !self.env_touched && p.engine != DbmsKind::Sqlite {
+            let hint = match (has_host, local) {
+                (true, true) => Self::hint(
+                    theme,
+                    None,
+                    tr(cx, ids::hv::CONN_DLG_ENV_LOCAL, NoArgs),
+                    "env-hint",
+                ),
+                (true, false) => Self::hint(
+                    theme,
+                    Some(IconName::Info),
+                    tr(cx, ids::hv::CONN_DLG_ENV_ASK, NoArgs),
+                    "env-hint",
+                ),
+                (false, _) => hint_row(theme, div().debug_selector(|| "env-hint-room".to_string())),
+            };
+            rows.push(Kind::Hint, hint.h(env_room));
         }
         let me = cx.weak_entity();
         rows.push(
@@ -1340,6 +1768,12 @@ impl ConnectionDialog {
         );
         if p.engine == DbmsKind::Sqlite {
             self.render_sqlite(&mut rows, &p, theme, window, cx);
+            // ## m4-t20-scope (named lines): the Schemas section and "Encrypt cached
+            // metadata" (mock 7), after the file rows.
+            rows.push(
+                Kind::Disclosure,
+                super::schemas::section(&self.draft, window, cx),
+            );
         } else {
             self.render_server(&mut rows, theme, window, cx);
             self.render_auth(&mut rows, &p, theme, window, cx);
@@ -1353,11 +1787,24 @@ impl ConnectionDialog {
                 super::ssh::section(
                     &self.draft,
                     self.follow.scroll_handle().bounds(),
+                    // ## m4b-demofix-13 (R-DF-13b, I2)
+                    self.paste_notice_at(PasteTarget::Ssh, theme, cx),
                     window,
                     cx,
                 ),
             );
+            // ## m4-t20-scope (named lines): the Schemas section and "Encrypt cached
+            // metadata", between SSH and Advanced (mock 7).
+            rows.push(
+                Kind::Disclosure,
+                super::schemas::section(&self.draft, window, cx),
+            );
             self.render_advanced(&mut rows, &p, theme, window, cx);
+        }
+        // ## m4b-demofix-13 (I3): no issue row drawn (only the SSH section's own): nothing to
+        // show.
+        if !self.issue_probe_drawn.get() {
+            self.reveal_issue.set(false);
         }
         rows.into_column()
     }
@@ -1394,6 +1841,7 @@ impl ConnectionDialog {
             form_row(theme, tr(cx, ids::hv::CONN_DLG_FILE, NoArgs), file),
         );
         self.issue_rows(rows, Field::File, theme, cx);
+        self.paste_notice_rows(rows, &[Field::File], theme, cx);
         let create = matches!(
             p.endpoint,
             ProfileEndpoint::File {
@@ -1489,6 +1937,7 @@ impl ConnectionDialog {
         );
         self.issue_rows(rows, Field::Host, theme, cx);
         self.issue_rows(rows, Field::Port, theme, cx);
+        self.paste_notice_rows(rows, &[Field::Host, Field::Port], theme, cx);
         rows.push(
             Kind::Row,
             form_row(
@@ -1498,6 +1947,7 @@ impl ConnectionDialog {
             ),
         );
         self.issue_rows(rows, Field::Database, theme, cx);
+        self.paste_notice_rows(rows, &[Field::Database], theme, cx);
         rows.push(
             Kind::Row,
             form_row(
@@ -1507,6 +1957,7 @@ impl ConnectionDialog {
             ),
         );
         self.issue_rows(rows, Field::User, theme, cx);
+        self.paste_notice_rows(rows, &[Field::User], theme, cx);
     }
 
     /// A masked secret field, its "Remember" label and the retention select.
@@ -1669,39 +2120,49 @@ impl ConnectionDialog {
                             "••••".to_string(),
                         ]
                         .join(":");
+                        // ## m4b-demofix-13 (review M8): the sentence wraps in the column and
+                        // the entry goes under it when it does not fit (cut with "…").
                         hint_row(
                             theme,
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(t.spacing.sm))
-                                .child(
-                                    Icon::new(IconName::Check)
-                                        .size(IconSize::Chrome)
-                                        .color(c.text_2.to_hsla()),
-                                )
-                                .child(
-                                    Label::new(
-                                        tr(
-                                            cx,
-                                            ids::hv::CONN_PGPASS_MATCH,
-                                            ids::hv::HvConnPgpassMatch {
-                                                n: Count(u64::from(n)),
-                                            },
+                            hint_line(
+                                theme,
+                                Some((IconName::Check, c.text_2.to_hsla())),
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_x(px(t.spacing.sm))
+                                    .min_w_0()
+                                    .child(
+                                        div().min_w_0().child(
+                                            paragraph(
+                                                tr(
+                                                    cx,
+                                                    ids::hv::CONN_PGPASS_MATCH,
+                                                    ids::hv::HvConnPgpassMatch {
+                                                        n: Count(u64::from(n)),
+                                                    },
+                                                ),
+                                                TextSource::Fluent,
+                                                t.type_ramp.caption,
+                                                c.text_2.to_hsla(),
+                                            )
+                                            .id("pgpass-line"),
                                         ),
-                                        TextSource::Fluent,
-                                        t.type_ramp.caption,
-                                        c.text_2.to_hsla(),
                                     )
-                                    .id("pgpass-line"),
-                                )
-                                .child(Label::new(
-                                    entry,
-                                    TextSource::Data,
-                                    t.type_ramp.mono_data,
-                                    c.text.to_hsla(),
-                                )),
+                                    .child(
+                                        div().min_w_0().child(
+                                            Label::new(
+                                                entry,
+                                                TextSource::Data,
+                                                t.type_ramp.mono_data,
+                                                c.text.to_hsla(),
+                                            )
+                                            .truncate(true),
+                                        ),
+                                    ),
+                            ),
                         )
                     }
                     None => Self::hint(
@@ -1742,6 +2203,7 @@ impl ConnectionDialog {
                         .child(self.choose_button(id, field, None, cx));
                     rows.push(Kind::Row, form_row(theme, tr(cx, label, NoArgs), row));
                     self.issue_rows(rows, field, theme, cx);
+                    self.paste_notice_rows(rows, &[field], theme, cx);
                 }
                 // ## m2b-t19-tls: the key's passphrase, masked, kept as the profile remembers
                 // its secrets (B25). A pasted `sslpassword` fills it too.
@@ -1779,6 +2241,20 @@ impl ConnectionDialog {
         let summary = match p.tls.mode {
             TlsMode::Auto => tr(cx, ids::hv::CONN_TLS_SUM_AUTO, NoArgs),
             mode => tr(cx, tls_label(mode), NoArgs),
+        };
+        // ## m4b-demofix-13 (review M4): a folded section whose CA file is refused says so in
+        // its summary (opening it would move the rows under the focus).
+        let refused = !self.open_tls && self.choose_hinted(Field::Ca, cx);
+        let summary = if refused {
+            tr(
+                cx,
+                ids::hv::CONN_TLS_SUM_REFUSED,
+                ids::hv::HvConnTlsSumRefused {
+                    mode: Text(summary.to_string()),
+                },
+            )
+        } else {
+            summary
         };
         let mut content = Rows { items: Vec::new() };
         let mode = div()
@@ -1832,6 +2308,7 @@ impl ConnectionDialog {
             form_row(theme, tr(cx, ids::hv::CONN_TLS_CA, NoArgs), ca),
         );
         self.issue_rows(&mut content, Field::Ca, theme, cx);
+        self.paste_notice_rows(&mut content, &[Field::Ca], theme, cx);
         // ## m2b-t19-tls: the pinned certificate of this endpoint (NOTES M2a surface 1).
         let pin_row = self.render_pin(theme, cx);
         content.push(
@@ -1855,6 +2332,7 @@ impl ConnectionDialog {
         let me = cx.weak_entity();
         let disclosure = Disclosure::new("conn-tls", tr(cx, ids::hv::CONN_SECTION_TLS, NoArgs))
             .summary(summary)
+            .summary_icon(refused.then_some(IconName::TriangleAlert))
             .open(self.open_tls)
             .on_toggle(move |open, _, cx| {
                 let _ = me.update(cx, |d, cx| {
@@ -1968,6 +2446,7 @@ impl ConnectionDialog {
             Kind::Row,
             form_row(theme, tr(cx, ids::hv::CONN_ADV_TIMEOUT, NoArgs), timeout),
         );
+        self.paste_notice_rows(&mut content, &[Field::Timeout], theme, cx);
         content.push(
             Kind::Row,
             form_row(
@@ -1984,23 +2463,33 @@ impl ConnectionDialog {
                 self.field_box(Field::AppName, theme, window, cx),
             ),
         );
+        self.paste_notice_rows(&mut content, &[Field::AppName], theme, cx);
+        // ## m3b-t22-tx-ui (named exception, NOTES surface 12, ruling 25): one session for every
+        // console says so in the Connections row; the "Sessions" row below holds the setting
+        // (written through `ConnectionsModel` when the dialog saves, as every field).
+        let budget = if p.single_session {
+            tr(cx, ids::hv::CONN_BUDGET_SINGLE, NoArgs)
+        } else {
+            tr(
+                cx,
+                ids::hv::CONN_ADV_BUDGET_V,
+                ids::hv::HvConnAdvBudgetV {
+                    max: Count(u64::from(p.max_connections)),
+                },
+            )
+        };
         content.push(
             Kind::Row,
             form_row(
                 theme,
                 tr(cx, ids::hv::CONN_ADV_BUDGET, NoArgs),
                 Label::new(
-                    tr(
-                        cx,
-                        ids::hv::CONN_ADV_BUDGET_V,
-                        ids::hv::HvConnAdvBudgetV {
-                            max: Count(u64::from(p.max_connections)),
-                        },
-                    ),
+                    budget,
                     TextSource::Fluent,
                     t.type_ramp.body,
                     c.text_2.to_hsla(),
-                ),
+                )
+                .id("conn-adv-budget"),
             ),
         );
         let well = match theme.mode {
@@ -2083,6 +2572,37 @@ impl ConnectionDialog {
             form_row(theme, tr(cx, ids::hv::CONN_ADV_EXTRA, NoArgs), extras),
         );
         self.issue_rows(&mut content, Field::AppName, theme, cx);
+        // ## m4b-demofix-13 (R-DF-13b, I2): a paste into an extra option row.
+        if let Some(notice) = self.paste_notice_at(PasteTarget::Extras, theme, cx) {
+            content.push(Kind::Row, notice);
+        }
+        // ## m3b-t22-tx-ui (named exception): the "Sessions" row, last in Advanced, so the rows
+        // above keep their place (the Connections row above says what it changes).
+        let me_single = cx.weak_entity();
+        // SQLite always gives its consoles one connection (the pool's rule): no choice to show.
+        if p.engine != DbmsKind::Sqlite {
+            content.push(
+                Kind::Row,
+                form_row(
+                    theme,
+                    tr(cx, ids::hv::CONN_SESSIONS, NoArgs),
+                    Checkbox::new(
+                        "conn-single-session",
+                        tr(cx, ids::hv::CONN_SINGLE_SESSION, NoArgs),
+                    )
+                    .sub_label(tr(cx, ids::hv::CONN_SINGLE_SESSION_SUB, NoArgs))
+                    .checked(p.single_session)
+                    .disabled(self.read_only)
+                    .focus_handle(self.focus.single_session.clone())
+                    .on_toggle(move |on, window, cx| {
+                        let _ = me_single.update(cx, |d, cx| {
+                            d.draft.profile.single_session = on;
+                            d.after_edit(window, cx);
+                        });
+                    }),
+                ),
+            );
+        }
         let me = cx.weak_entity();
         let disclosure = Disclosure::new(
             "conn-advanced",
@@ -2112,4 +2632,20 @@ fn escape_label(cx: &App) -> Option<SharedString> {
     let active = cx.try_global::<crate::shell::ActiveKeymap>()?;
     let chord = hacivat_ui_core::keymap::parse_chord("escape").ok()?;
     Some(hacivat_ui_core::keymap::display_chord(&chord, active.platform).into())
+}
+
+// ## m4b-demofix-13 (review M3)
+#[cfg(all(test, unix))]
+mod tests {
+    use super::lexically_normal;
+    use std::path::Path;
+
+    #[test]
+    fn dot_dot_is_taken_out_by_the_text() {
+        let n = |p: &str| lexically_normal(Path::new(p));
+        assert_eq!(n("/Users/me/../../tmp/x.db"), Path::new("/tmp/x.db"));
+        assert_eq!(n("/tmp/../Users/me/./x.db"), Path::new("/Users/me/x.db"));
+        assert_eq!(n("/../../x.db"), Path::new("/x.db"));
+        assert_eq!(n("/a/b"), Path::new("/a/b"));
+    }
 }

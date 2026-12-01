@@ -14,10 +14,14 @@ pub const FONT_FAILURE_EXIT: i32 = 3;
 
 /// How text is rasterized (L12). `Crisp` turns macOS font smoothing off for this app;
 /// `Standard` leaves the user's system preference in place. Applies on restart only (R11).
+///
+/// ## m4b-demofix-4 (R-DF-5): `Standard` is the default (PO decision 2026-11-28, demo F19 and
+/// F20: with Crisp the menu bar drew unlike other apps' and thin light-on-dark text was
+/// rough); `Crisp`, the M0 mock's thin text, is the opt-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TextRendering {
-    #[default]
     Crisp,
+    #[default]
     Standard,
 }
 
@@ -94,7 +98,8 @@ mod tests {
     }
 
     #[test]
-    fn boot_default_is_crisp() {
-        assert_eq!(Boot::default().text_rendering, TextRendering::Crisp);
+    // ## m4b-demofix-4 (R-DF-5; named exception)
+    fn boot_default_is_standard() {
+        assert_eq!(Boot::default().text_rendering, TextRendering::Standard);
     }
 }

@@ -5,17 +5,32 @@
 pub mod bench;
 pub mod commands;
 pub mod connections;
+// ## m4-t01b-seams: the M4 explorer tree and the DDL view tab.
+pub mod ddl_view;
+pub mod explorer;
 // ## m3a-t01b-seams
 pub mod console;
 pub mod exec_ui;
+// ## m3b-t01b-seams: the history dialog (Task 27).
+pub mod history;
 pub mod l10n_global;
 pub mod menus;
 pub mod results;
+// ## m4b-t01b-seams: the script workspace (M4b, L14).
+pub mod scripts;
 pub mod settings_ui;
 pub mod shell;
 pub mod theme_pref;
 
 pub use shell::{AppState, SessionOverrides, Startup, start};
+
+// ## m4b-demofix-6 fix round 4 (m6)
+/// Installs the app's panic hooks; `main` calls it after every other hook is set (a later
+/// hook would replace them): a panic the SQL analysis contains is reported by its place only,
+/// never with the user's SQL (`hacivat_sql_editor::install_quiet_panic_hook`).
+pub fn install_panic_hooks() {
+    hacivat_sql_editor::install_quiet_panic_hook();
+}
 
 use hacivat_ui_core::gpui_surface::{App, Global, SharedString};
 
@@ -40,6 +55,13 @@ pub fn init(cx: &mut App) {
     console::install(cx);
     results::install(cx);
     exec_ui::install(cx);
+    // ## m3b-t01b-seams
+    history::install(cx);
+    // ## m4-t01b-seams
+    explorer::install(cx);
+    ddl_view::install(cx);
+    // ## m4b-t01b-seams
+    scripts::install(cx);
 }
 
 #[cfg(test)]

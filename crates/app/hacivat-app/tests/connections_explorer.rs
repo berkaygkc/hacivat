@@ -82,21 +82,53 @@ fn explorer_texts(vcx: &VisualTestContext) -> Vec<String> {
         .collect()
 }
 
+// ## m4-t14-explorer (named exception): the list became the explorer tree (R-M4-18); its rows
+// are the tree's, read through `explorer::shown_rows` (the M2a `explorer-row-*` IDs are gone).
+/// The tree's root rows, top down.
+fn root_rows(vcx: &VisualTestContext) -> Vec<explorer::ShownRow> {
+    vcx.run_until_parked();
+    vcx.cx
+        .read(explorer::shown_rows)
+        .into_iter()
+        .filter(|r| r.depth == 0)
+        .collect()
+}
+
+/// Gives profile `name` a loaded catalog (`app.public` with one table), so the filter has
+/// searched everything it holds (fix round 1, I2).
+fn loaded_catalog(vcx: &VisualTestContext, name: &str) {
+    use support::catalogs::{catalog, schema, table};
+    let id = profile_id(vcx, name);
+    let cat = catalog(
+        hacivat_proto::DbmsKind::Postgres,
+        vec![schema(
+            hacivat_proto::DbmsKind::Postgres,
+            &["app", "public"],
+            false,
+            vec![table("items", Some(16_400), &[("id", "integer")])],
+        )],
+    );
+    vcx.cx.update(|cx| {
+        hacivat_app::explorer::adapter::set_catalog(id, Some(cat), None, cx);
+    });
+    vcx.run_until_parked();
+}
+
 /// The group headers with their counts (`PRODUCTION 1`), top down.
 fn group_headers(vcx: &VisualTestContext) -> Vec<String> {
-    (0..)
-        .map_while(|g| {
-            let title = text_of(vcx, &format!("explorer-group-{g}"))?;
-            let count = text_of(vcx, &format!("explorer-group-count-{g}"))?;
-            Some(format!("{title} {count}"))
-        })
+    root_rows(vcx)
+        .into_iter()
+        .filter(|r| r.data.group_header)
+        .map(|r| format!("{} {}", r.data.label, r.data.meta.unwrap_or_default()))
         .collect()
 }
 
 /// The visible rows' names, top down.
 fn row_names(vcx: &VisualTestContext) -> Vec<String> {
-    (0..)
-        .map_while(|i| text_of(vcx, &format!("explorer-row-name-{i}")))
+    root_rows(vcx)
+        .into_iter()
+        .filter(|r| !r.data.group_header)
+        .map(|r| r.data.label.to_string())
         .collect()
 }
 
@@ -149,7 +181,13 @@ fn menu_items(vcx: &mut VisualTestContext) -> Vec<String> {
             if spec.separator {
                 "—".to_string()
             } else {
-                vcx.cx.read(|cx| (spec.label)(cx).to_string())
+                // ## xtb-t3-submenu: a submenu row reads "Label ▸".
+                let label = vcx.cx.read(|cx| (spec.label)(cx).to_string());
+                if spec.submenu.is_some() {
+                    format!("{label} ▸")
+                } else {
+                    label
+                }
             }
         })
         .collect()
@@ -343,6 +381,9 @@ fn keyboard_paths(cx: &mut TestAppContext) {
 #[gpui::test]
 fn backspace_in_filter_does_not_delete(cx: &mut TestAppContext) {
     let vcx = with_profiles(cx, [("a", Some(EnvTag::Dev))]);
+    // ## m4-t14-explorer (fix round 1, I2; named exception): a loaded catalog, so "ab"
+    // really matches nothing.
+    loaded_catalog(vcx, "a");
     focus_filter(vcx);
     vcx.simulate_input("ab");
     assert!(row_names(vcx).is_empty());
@@ -374,11 +415,21 @@ fn context_menu_items(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("shift-f10");
     assert_eq!(
         menu_items(vcx),
+        // ## xtb-t3-submenu (named update; spec "Connection row menu", modelled on DataGrip)
         [
+            "New ▸",
+            "—",
             "Connect",
+            "Disconnect",
+            "Query console",
+            "Refresh",
+            "—",
             "Edit…",
             "Duplicate",
             "Copy as URL",
+            "—",
+            // ## m4-t32-shots (named exception; PO R-W5-14 b)
+            "Clear query history…",
             "—",
             "Delete…"
         ]
@@ -472,13 +523,19 @@ fn only_connection_new_is_in_the_menu_bar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tab_moves_between_the_filter_and_the_list(cx: &mut TestAppContext) {
     let vcx = with_profiles(cx, [("a", Some(EnvTag::Dev))]);
+    // ## m4-t14-explorer (fix round 1, I2): a loaded catalog, so "zz" matches nothing.
+    loaded_catalog(vcx, "a");
     focus_filter(vcx);
+    assert!(!context_stack(vcx).0.contains(&"Explorer"));
+    // ## m4-t14-explorer (named exception): the filter's Turkish-tolerant toggle is a Tab stop
+    // inside the field (design/m4-explorer surface 4), between the field and the tree.
+    vcx.simulate_keystrokes("tab");
     assert!(!context_stack(vcx).0.contains(&"Explorer"));
     vcx.simulate_keystrokes("tab");
     assert_eq!(context_stack(vcx).0.last(), Some(&"Explorer"));
     // Focusing the list selected its first row.
     assert_eq!(selected_id(vcx), Some(profile_id(vcx, "a")));
-    vcx.simulate_keystrokes("shift-tab");
+    vcx.simulate_keystrokes("shift-tab shift-tab");
     assert!(!context_stack(vcx).0.contains(&"Explorer"));
     vcx.simulate_input("zz");
     assert!(row_names(vcx).is_empty(), "the filter has the focus again");
@@ -546,6 +603,11 @@ fn explorer_commands_never_act_on_a_hidden_row(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("enter");
     assert_eq!(connect_calls(vcx), ["orders-dev"]);
     // Nothing visible: nothing selected, and the explorer commands are disabled.
+    // ## m4-t14-explorer (fix round 1, I2; named exception): a profile whose catalog was not
+    // searched is never filtered away as "no match", so both profiles get a loaded catalog.
+    for name in ["orders-prod", "orders-dev"] {
+        loaded_catalog(vcx, name);
+    }
     focus_filter(vcx);
     vcx.simulate_input("zzz");
     assert!(row_names(vcx).is_empty());
@@ -601,8 +663,18 @@ fn a_read_only_store_disables_the_mutating_commands(cx: &mut TestAppContext) {
             .map(|i| i.disabled)
             .collect()
     });
-    // Connect, Edit…, Duplicate, Copy as URL, Delete…
-    assert_eq!(disabled, [false, true, true, false, true]);
+    // Connect, Edit…, Duplicate, Copy as URL, Clear query history… (## m4-t32-shots, named
+    // exception: not a profile write, and it opens the history file itself, fix round 1 M-2),
+    // Delete…
+    // ## xtb-t3-submenu (named exception): New ▸ (its Query console runs), Connect, Disconnect
+    // (not connected), Query console, Refresh (nothing open), Edit…, Duplicate, Copy as URL,
+    // Clear query history…, Delete….
+    assert_eq!(
+        disabled,
+        [
+            false, false, true, false, true, true, true, false, false, true
+        ]
+    );
 }
 
 /// Review minor: the home entry points are real buttons (tab stops) that run their command.
@@ -630,6 +702,64 @@ fn home_entry_points_are_buttons(cx: &mut TestAppContext) {
     assert_eq!(connect_calls(vcx), ["a"]);
 }
 
+// ## m4-t33d (R-T33-1): the home entries are Tab stops in their visual order (the comment at
+// `connections/home.rs` said so; before T33d a Button's own handle was no stop).
+#[gpui::test]
+fn home_entry_points_are_tab_stops_in_order(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, [("a", Some(EnvTag::Dev))]);
+    let new = handle_of(vcx, "button-home-new");
+    let paste = handle_of(vcx, "button-home-paste");
+    let palette = handle_of(vcx, "button-home-palette");
+    // Nothing selected: Connect is disabled, so Tab skips it.
+    let order = tab_order(vcx);
+    assert_consecutive(
+        &order,
+        &[
+            ("New connection", &new),
+            ("Paste", &paste),
+            ("Palette", &palette),
+        ],
+    );
+    focus_list(vcx); // selects a: Connect is enabled
+    let connect = handle_of(vcx, "button-home-connect");
+    assert!(
+        layer_ids(vcx).is_empty(),
+        "learning the handles opened nothing"
+    );
+    assert!(connect_calls(vcx).is_empty(), "nor connected");
+    let order = tab_order(vcx);
+    assert_consecutive(
+        &order,
+        &[
+            ("New connection", &new),
+            ("Paste", &paste),
+            ("Connect", &connect),
+            ("Palette", &palette),
+        ],
+    );
+}
+
+// ## m4-t33d-fr1 (ruling R-T33d-5): a focused Connect that turns disabled (the selection
+// cleared) is no longer tracked; the focus lands on the active pane's default, the home's
+// first entry, and Tab goes on from there.
+#[gpui::test]
+fn a_focused_connect_that_turns_disabled_hands_the_focus_to_the_first_entry(
+    cx: &mut TestAppContext,
+) {
+    let vcx = with_profiles(cx, [("a", Some(EnvTag::Dev))]);
+    let new = handle_of(vcx, "button-home-new");
+    let paste = handle_of(vcx, "button-home-paste");
+    focus_list(vcx); // selects a: Connect is enabled
+    let connect = handle_of(vcx, "button-home-connect");
+    assert_focus_on(vcx, "Connect", &connect);
+    vcx.update(|_, cx| ConnectionsModel::select(cx, None));
+    redraw_full(vcx);
+    assert_ne!(focused(vcx), Some(connect), "Connect is disabled");
+    assert_focus_on(vcx, "New connection (the pane's first stop)", &new);
+    in_window(vcx, |window, cx| window.focus_next(cx));
+    assert_focus_on(vcx, "Paste (Tab goes on)", &paste);
+}
+
 // ## m2a-t21-shots
 
 #[gpui::test]
@@ -645,11 +775,18 @@ fn only_delete_is_red_in_the_connection_menu(cx: &mut TestAppContext) {
     });
     assert_eq!(
         danger,
+        // ## xtb-t3-submenu (named update): the DataGrip-style rows; still only Delete… is red.
         [
+            ("New".to_string(), false),
             ("Connect".to_string(), false),
+            ("Disconnect".to_string(), false),
+            ("Query console".to_string(), false),
+            ("Refresh".to_string(), false),
             ("Edit…".to_string(), false),
             ("Duplicate".to_string(), false),
             ("Copy as URL".to_string(), false),
+            // ## m4-t32-shots (named exception; PO R-W5-14 b)
+            ("Clear query history…".to_string(), false),
             ("Delete…".to_string(), true),
         ]
     );
@@ -688,22 +825,84 @@ fn drawn(vcx: &VisualTestContext, id: &str) -> hacivat_ui::text::RenderedText {
         .unwrap_or_else(|| panic!("{id} drawn"))
 }
 
+// ## m4-t14-explorer (named exception): the root row is the tree's (`hv-tree-label`,
+// `hv-tree-meta`); a connected root's meta is its latency (mock M4 surface 1: no engine), and
+// the tree's give-way order (Task 8) lets the meta go first.
+/// The meta the root row drew, if it drew one.
+fn drawn_meta(vcx: &VisualTestContext) -> Option<hacivat_ui::text::RenderedText> {
+    registry_frame(vcx)
+        .into_iter()
+        .find(|r| r.path.ends_with("#hv-tree-meta"))
+}
+
+/// Fix round 1 (m5): read-only production rows whose names grow one letter at a time, each with
+/// its engine as meta. Where a row first gets crowded its meta gives way while the name stays
+/// whole, and no row ever cuts its name before its meta.
 #[gpui::test]
 fn a_crowded_row_ellipsizes_its_meta_before_its_name(cx: &mut TestAppContext) {
-    let vcx = connected_row(cx, "orders-prod");
-    let name = drawn(vcx, "explorer-row-name-0");
-    assert!(!name.truncated && !name.clipped, "{name:?}");
-    let engine = drawn(vcx, "explorer-row-engine-0");
-    // The row is crowded (a lock, a latency and a versioned engine at 276 px): the engine
-    // gives way while the name stays whole.
-    assert!(engine.truncated && !engine.clipped, "{engine:?}");
+    let vcx = with_profiles(cx, []);
+    for n in 1..=24 {
+        let mut p = test_profile(
+            &format!("orders-{}", "x".repeat(n)),
+            Some(EnvTag::Production),
+            "10.0.4.12",
+        );
+        p.read_only = true;
+        add_profile(vcx, p);
+    }
+    // ## xtb-t4-marks (named exception): a disconnected row has no meta now (its engine word
+    // went to the engine mark), so the rows connect: their meta is the latency.
+    let names: Vec<String> = (1..=24)
+        .map(|n| format!("orders-{}", "x".repeat(n)))
+        .collect();
+    for name in &names {
+        connect(vcx, name);
+    }
+    wait_until(vcx, "every row connected", |vcx| {
+        names
+            .iter()
+            .all(|n| matches!(live(vcx, n), hacivat_session::LiveState::Connected(_)))
+    });
+    enable_registry(vcx);
+    // The drawn rows, top down: each name, then its meta if it drew one.
+    let mut rows: Vec<(
+        hacivat_ui::text::RenderedText,
+        Option<hacivat_ui::text::RenderedText>,
+    )> = Vec::new();
+    for r in registry_frame(vcx) {
+        if r.path.ends_with("#hv-tree-label") {
+            rows.push((r, None));
+        } else if r.path.ends_with("#hv-tree-meta")
+            && let Some(last) = rows.last_mut()
+        {
+            last.1 = Some(r);
+        }
+    }
+    assert!(rows.len() > 10, "{}", rows.len());
+    let (first, first_meta) = &rows[0];
+    assert!(!first.truncated && first_meta.as_ref().is_some_and(|m| !m.truncated));
+    assert!(
+        rows.iter().any(|(name, meta)| !name.truncated
+            && !name.clipped
+            && meta.as_ref().is_none_or(|m| m.truncated)),
+        "a crowded row gives way at its meta first"
+    );
+    for (name, meta) in &rows {
+        if name.truncated {
+            assert!(
+                meta.as_ref().is_none_or(|m| m.truncated),
+                "{name:?} {meta:?}"
+            );
+        }
+        assert!(!name.clipped, "{name:?}");
+    }
 }
 
 #[gpui::test]
 fn a_long_name_keeps_about_six_characters(cx: &mut TestAppContext) {
     let name = "orders-production-replica-eu-west-1-standby";
     let vcx = connected_row(cx, name);
-    let drawn_name = drawn(vcx, "explorer-row-name-0");
+    let drawn_name = drawn(vcx, "hv-tree-label");
     assert!(
         drawn_name.truncated && !drawn_name.clipped,
         "{drawn_name:?}"
@@ -729,8 +928,8 @@ fn a_long_name_keeps_about_six_characters(cx: &mut TestAppContext) {
         "{} < {six:?}",
         drawn_name.painted_px
     );
-    // The meta gave way first: the engine is ellipsized too.
-    assert!(drawn(vcx, "explorer-row-engine-0").truncated);
+    // The meta gave way first: it is ellipsized, or gone.
+    assert!(drawn_meta(vcx).is_none_or(|m| m.truncated));
 }
 
 // ## m2a-finalfix
@@ -781,10 +980,15 @@ fn an_imported_sslmode_is_what_the_form_shows(cx: &mut TestAppContext) {
 fn double_click_on_a_row_connects_without_reentering_the_view(cx: &mut TestAppContext) {
     let vcx = with_profiles(cx, [("orders-local", None)]);
     vcx.run_until_parked();
+    // ## m4-t14-explorer (named exception): the root row's bounds come from the tree.
     let row = vcx
-        .debug_bounds("explorer-row-0")
+        .cx
+        .read(explorer::profile_rows)
+        .first()
+        .and_then(|(_, b)| *b)
         .expect("the row is drawn");
-    let at = row.center();
+    // On the name (not the chevron, which toggles).
+    let at = gpui::point(row.origin.x + gpui::px(60.0), row.center().y);
     for click_count in [1, 2] {
         vcx.simulate_event(gpui::MouseDownEvent {
             button: gpui::MouseButton::Left,
@@ -803,4 +1007,39 @@ fn double_click_on_a_row_connects_without_reentering_the_view(cx: &mut TestAppCo
     wait_until(vcx, "the double-click connect", |vcx| {
         connect_calls(vcx) == ["orders-local"]
     });
+    // ## xtb-t1-commands (named extension): the connect expanded the row; once connected, a
+    // second double-click only collapses it, never disconnects (spec).
+    let key = hacivat_app::explorer::adapter::profile_key(profile_id(vcx, "orders-local"));
+    let expanded = |vcx: &VisualTestContext| {
+        vcx.cx
+            .read(|cx| explorer::tree(cx).is_some_and(|t| t.read(cx).is_expanded(key)))
+    };
+    assert!(expanded(vcx), "the connect expands the row");
+    wait_until(vcx, "connected", |vcx| {
+        matches!(
+            live(vcx, "orders-local"),
+            hacivat_session::LiveState::Connected(_)
+        )
+    });
+    for click_count in [1, 2] {
+        vcx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+        });
+    }
+    vcx.run_until_parked();
+    assert!(matches!(
+        live(vcx, "orders-local"),
+        hacivat_session::LiveState::Connected(_)
+    ));
+    assert!(!expanded(vcx), "a connected row only toggles");
 }

@@ -23,8 +23,9 @@ fn hooks(vcx: &gpui::VisualTestContext) -> ShellHooks {
 
 /// Redraws the shell's window and waits until it is drawn.
 fn redraw(vcx: &gpui::VisualTestContext) {
-    in_window(vcx, |window, _| window.refresh());
-    vcx.run_until_parked();
+    // ## m4-t33d (T33 flaky3 follow-up): the last frame renders every view (a frame after
+    // `run_until_parked` may reuse a cached view, which records no texts).
+    redraw_full(vcx);
 }
 
 #[gpui::test]
@@ -196,6 +197,18 @@ fn edit_menu_appears_only_with_editor_commands(cx: &mut TestAppContext) {
         "editor.copy",
         "editor.paste",
         "editor.select_all",
+        // ## m4b-demofix-4 (F18; named exception): find, comment, folding and history recall.
+        "editor.find",
+        "editor.find_next",
+        "editor.find_prev",
+        "editor.use_selection_for_find",
+        "editor.toggle_comment",
+        "editor.fold",
+        "editor.unfold",
+        "editor.fold_all",
+        "editor.unfold_all",
+        "editor.history_prev",
+        "editor.history_next",
     ];
     if cfg!(target_os = "macos") {
         want.push("app.character_palette");

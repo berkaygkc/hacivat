@@ -15,6 +15,8 @@ pub mod driver;
 pub mod errors;
 #[cfg(feature = "fake")]
 pub mod fake;
+// ## m4b-demofix-10 fix round 2 (R2)
+pub mod keywords;
 pub mod registry;
 pub mod sanitize;
 pub mod server;
@@ -40,3 +42,9 @@ pub use url::carries_secret; // ## m2b-t01-interfaces: the secret-scan invariant
 pub use typed::{
     CloseHow, Closed, NoticeSeverity, QueryDone, QueryEvent, QuerySpec, ResultEnd, TypedCaps,
 };
+// ## m3b-t01c-core-seams
+pub use typed::Notice;
+// ## m3b-t13-drivers
+pub use typed::CloseReport;
+// ## m3b-t18-safe06 (named exception)
+pub use driver::SessionSettings;

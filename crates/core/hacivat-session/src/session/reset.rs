@@ -17,7 +17,7 @@ use hacivat_proto::{DbmsKind, ErrClass};
 
 use crate::session::actor::Core;
 use crate::session::schema::{Family, family};
-use crate::session::{ExecError, ExecErrorKind, Reply, TxMode, TxState};
+use crate::session::{ExecError, ExecErrorKind, Reply, TxMode};
 
 /// The verify probe of `kind`, if it has one.
 pub(crate) fn verify_sql(kind: DbmsKind) -> Option<&'static str> {
@@ -39,11 +39,12 @@ impl Core {
         self.last_class = None;
         match self.reset_steps().await {
             Ok(()) => {
-                self.tx = TxState {
-                    mode: self.initial_mode,
-                    isolation: self.initial_isolation,
-                    ..TxState::default()
-                };
+                // ## m4b-demofix-10 fix round 2 (R1)
+                self.tx = self.tx.successor(
+                    self.initial_mode,
+                    self.initial_isolation,
+                    self.tx.status == TxStatus::Failed,
+                );
                 self.observe(false);
                 Ok(self.summary())
             }
@@ -71,9 +72,11 @@ impl Core {
                 return Err(ExecError::of(ExecErrorKind::Internal));
             }
         }
-        for statement in self.env_plan().statements() {
-            self.control(&statement).await?;
-        }
+        // ## m3b-t12-session-carries (named exception; fix round 1, review I3): the plan
+        // through `send_env`: a failing script is `config.invalid`, one that leaves a
+        // transaction open is refused, and the schema is probed again after it.
+        let plan = self.env_plan();
+        self.send_env(&plan, |_| true).await?;
         if self.initial_mode == TxMode::Manual && family(self.kind) == Family::MySql {
             self.control("SET autocommit = 0").await?;
         }

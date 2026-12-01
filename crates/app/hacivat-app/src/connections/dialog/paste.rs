@@ -37,7 +37,7 @@ use hacivat_ui::icon::IconName;
 use hacivat_ui::input::PasteFilter;
 use hacivat_ui::notice::{InlineNotice, NoticeIcon};
 use hacivat_ui_core::gpui_surface::{
-    AnyElement, App, Context, IntoElement, SharedString, Task, WeakEntity, Window,
+    AnyElement, App, Context, Focusable as _, IntoElement, SharedString, Task, WeakEntity, Window,
 };
 use hacivat_ui_core::theme::Theme;
 use secrecy::{ExposeSecret, SecretString};
@@ -54,9 +54,28 @@ pub(crate) const TINT_HOLD: Duration = Duration::from_millis(1600);
 /// How long the tint takes to fade.
 pub(crate) const TINT_FADE: Duration = Duration::from_millis(240);
 
-/// The paste filter of a field (P16): `parse_all` (the URL row) takes every paste; any other
-/// field takes only text that looks like a connection.
-pub(crate) fn paste_filter(parse_all: bool, dialog: WeakEntity<ConnectionDialog>) -> PasteFilter {
+// ## m4b-demofix-13 (PO demo F32 follow-up, rulings R-DF-13a, R-DF-13b; review M1)
+/// Where a paste went, bound to the field's own paste filter (never read from the focus): its
+/// notice shows there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PasteTarget {
+    /// The URL row (and text the dialog opened with): the notice under the row.
+    Url,
+    /// A form field: the notice under its row.
+    Field(Field),
+    /// A field of the SSH section: the notice under the SSH host row.
+    Ssh,
+    /// An extra option row: the notice under the extra options.
+    Extras,
+}
+
+/// The paste filter of a field (P16): the URL row takes every paste; any other field takes
+/// only text that looks like a connection. ## m4b-demofix-13 (M1): `target` is the field.
+pub(crate) fn paste_filter(
+    target: PasteTarget,
+    dialog: WeakEntity<ConnectionDialog>,
+) -> PasteFilter {
+    let parse_all = target == PasteTarget::Url;
     Rc::new(move |text: &str, window: &mut Window, cx: &mut App| {
         if !parse_all && !looks_like_connection(text) {
             return false;
@@ -66,7 +85,9 @@ pub(crate) fn paste_filter(parse_all: bool, dialog: WeakEntity<ConnectionDialog>
         let text = SecretString::from(text.to_string());
         let dialog = dialog.clone();
         window.defer(cx, move |window, cx| {
-            let _ = dialog.update(cx, |d, cx| d.apply_text(text.expose_secret(), window, cx));
+            let _ = dialog.update(cx, |d, cx| {
+                d.apply_text(text.expose_secret(), target, window, cx)
+            });
         });
         true
     })
@@ -153,13 +174,34 @@ impl ConnectionDialog {
 
     /// Applies pasted (or typed) connection text: fills the form, asks before switching the
     /// engine of a form with input, or says the text is not a connection.
-    pub(crate) fn apply_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_text(
+        &mut self,
+        text: &str,
+        target: PasteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // ## m4b-demofix-13 (F32 follow-up, R-DF-13a, R-DF-13b): the notice shows under the
+        // field the text was pasted into, and is brought into view.
+        self.notice_at = target;
+        self.reveal_notice.set(true);
         match parse(text, Some(self.draft.profile.engine)) {
             ParseResult::Unrecognised(_) => {
                 self.notice = Some(Notice::Unrecognised);
                 cx.notify();
             }
             ParseResult::Recognised(outcome) => self.apply_outcome(outcome, true, window, cx),
+        }
+        // ## m4b-demofix-13 (R-DF-13b, I2): filling the form rebuilds the extra option rows,
+        // so the row the text went into is gone: the focus goes to "Add option" beside the
+        // notice, not back to the URL row at the top (which would scroll the notice away).
+        if target == PasteTarget::Extras
+            && !self.extras.iter().any(|r| {
+                r.key.read(cx).focus_handle(cx).is_focused(window)
+                    || r.value.read(cx).focus_handle(cx).is_focused(window)
+            })
+        {
+            window.focus(&self.focus.add_extra, cx);
         }
     }
 
@@ -172,6 +214,8 @@ impl ConnectionDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // ## m4b-demofix-13 (R-DF-13a): the URL row's own text: under the row.
+        self.notice_at = PasteTarget::Url;
         match parse(text, Some(self.draft.profile.engine)) {
             ParseResult::Unrecognised(_) => {
                 self.notice = Some(Notice::Unrecognised);

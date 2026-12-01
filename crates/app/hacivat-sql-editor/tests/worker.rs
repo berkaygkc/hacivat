@@ -294,7 +294,8 @@ fn closed_documents_leave_no_entry(cx: &mut TestAppContext) {
 }
 
 /// A panic inside an analysis is contained (review M1): nothing is published for that
-/// version (no preview, no `doc_snapshot`), the worker lives on, and the next edit is analysed.
+/// version (no `doc_snapshot`; no preview but the same-frame copy's), the worker lives on,
+/// and the next edit is analysed.
 #[gpui::test]
 fn a_worker_panic_publishes_nothing_and_the_worker_lives_on(cx: &mut TestAppContext) {
     let mut d = Doc::analysed(cx, "SELECT 1;", pg());
@@ -303,7 +304,9 @@ fn a_worker_panic_publishes_nothing_and_the_worker_lives_on(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(d.svc.worker_panics(), 1);
     assert!(d.svc.doc_snapshot(DOC, d.version()).is_none());
-    assert!(d.preview(&caret(3), ExecAction::Execute1).is_none());
+    // ## m4b-demofix-6 fix round 2 (R-DF-11): the preview of that version comes from the
+    // same-frame copy (under its cap), which the worker's panic does not touch.
+    assert!(d.preview(&caret(3), ExecAction::Execute1).is_some());
     // Highlighting keeps the previous analysis, rebased.
     assert!(!d.all_marks().is_empty());
     d.edit(cx, 0..0, " ");
@@ -312,6 +315,36 @@ fn a_worker_panic_publishes_nothing_and_the_worker_lives_on(cx: &mut TestAppCont
         d.svc.doc_snapshot(DOC, d.version()).unwrap().text(),
         "  SELECT 1;"
     );
+}
+
+// ## m4b-demofix-6 fix round 2 (R-DF-11); fix round 3 (M5)
+/// A panic in the same-frame copy is contained too: no same-frame answer for that version,
+/// the worker's analysis answers when it lands, and the copy stays off (no rebuild, no panic
+/// per keystroke) until the document's SQL context changes or it is opened again.
+#[gpui::test]
+fn a_same_frame_panic_disables_the_copy_and_the_worker_answers(cx: &mut TestAppContext) {
+    let mut d = Doc::analysed(cx, "SELECT 1;", pg());
+    assert!(d.svc.preview_now(DOC));
+    d.svc.inject_fast_panic();
+    d.edit(cx, 0..0, " ");
+    // Built on the first ask (lazily), which panics.
+    assert!(d.preview(&caret(3), ExecAction::Execute1).is_none());
+    assert_eq!(d.svc.fast_panics(), 1);
+    assert!(!d.svc.preview_now(DOC), "no copy");
+    cx.run_until_parked();
+    assert_eq!(d.svc.worker_panics(), 0);
+    assert!(
+        d.preview(&caret(3), ExecAction::Execute1).is_some(),
+        "the worker's answer"
+    );
+    d.edit(cx, 0..0, " ");
+    assert!(!d.svc.preview_now(DOC), "still off");
+    assert!(d.preview(&caret(4), ExecAction::Execute1).is_none());
+    assert_eq!(d.svc.fast_panics(), 1, "no panic per keystroke");
+    let (ctx, flavor) = mysql();
+    cx.update(|cx| d.svc.set_sql_context(DOC, ctx, flavor, cx));
+    assert!(d.svc.preview_now(DOC), "tried again under the new context");
+    assert!(d.preview(&caret(4), ExecAction::Execute1).is_some());
 }
 
 /// Two documents have their own workers and answers.
@@ -386,4 +419,61 @@ fn an_editor_view_gets_its_analysis_off_thread(cx: &mut TestAppContext) {
         .expect("the analysis landed");
     assert_eq!(s.editor_split().statements().count(), 2);
     assert!(svc.analyses() > before);
+}
+
+// ## m3c-t34-editor (named exception, fix round 1 M9)
+/// The comment tokens follow the console's dialect: MySQL needs the space after `--`.
+#[gpui::test]
+fn comment_tokens_follow_the_dialect(cx: &mut TestAppContext) {
+    let d = Doc::open(cx, "SELECT 1;", None);
+    assert_eq!(
+        d.svc.comment_tokens(DOC),
+        hacivat_ui_editor::CommentTokens::SQL
+    );
+    let (my, my_flavor) = mysql();
+    cx.update(|cx| d.svc.set_sql_context(DOC, my, my_flavor, cx));
+    assert_eq!(
+        d.svc.comment_tokens(DOC),
+        hacivat_ui_editor::CommentTokens::MYSQL
+    );
+    let (p, f) = pg();
+    cx.update(|cx| d.svc.set_sql_context(DOC, p, f, cx));
+    assert_eq!(
+        d.svc.comment_tokens(DOC),
+        hacivat_ui_editor::CommentTokens::SQL
+    );
+}
+
+// ## m4b-demofix-3 fix round 1 (I2)
+/// The preview epoch moves with every change of what Run would execute without a text change:
+/// the SQL context (dialect), the remembered chooser kind and the run policy; setting the same
+/// value again moves nothing.
+#[gpui::test]
+fn the_preview_epoch_follows_the_context_the_kind_and_the_policy(cx: &mut TestAppContext) {
+    let d = Doc::open(cx, "SELECT 1;", None);
+    let epoch = |d: &Doc| d.svc.preview_epoch(DOC);
+    let (p, f) = pg();
+    cx.update(|cx| d.svc.set_sql_context(DOC, p, f, cx));
+    let e0 = epoch(&d);
+    cx.update(|cx| d.svc.set_sql_context(DOC, p, f, cx));
+    assert_eq!(epoch(&d), e0, "the same context");
+    let (my, my_flavor) = mysql();
+    cx.update(|cx| d.svc.set_sql_context(DOC, my, my_flavor, cx));
+    let e1 = epoch(&d);
+    assert_ne!(e1, e0, "a new dialect");
+    let kind = Some(sql_split::exec_range::CandidateKind::Statement);
+    cx.update(|cx| d.svc.set_remembered_kind(DOC, kind, cx));
+    let e2 = epoch(&d);
+    assert_ne!(e2, e1, "a new remembered kind");
+    cx.update(|cx| d.svc.set_remembered_kind(DOC, kind, cx));
+    assert_eq!(epoch(&d), e2);
+    let policy = hacivat_sql_editor::RunPolicy {
+        selection_as_one: true,
+        ..Default::default()
+    };
+    cx.update(|cx| d.svc.set_run_policy(DOC, policy, cx));
+    let e3 = epoch(&d);
+    assert_ne!(e3, e2, "a new run policy");
+    cx.update(|cx| d.svc.set_run_policy(DOC, policy, cx));
+    assert_eq!(epoch(&d), e3);
 }

@@ -50,6 +50,13 @@ pub const POPOVER_LAYER: &str = "popover";
 /// The Tab": the capsule describes the editor's connection), with its saved profile whatever
 /// its live state; `status::followed_console` says which console that is.
 pub fn current_profile(cx: &App) -> Option<Arc<Profile>> {
+    // ## m4b-t14-tabs (named exception, R-M4b-30): a followed script tab that runs nowhere
+    // (unbound, or its connection deleted) shows no connection, never another one.
+    if crate::connections::status::followed_console(cx)
+        .is_some_and(|id| crate::scripts::tabs::runs_nowhere(id, cx))
+    {
+        return None;
+    }
     // ## m3a-t34-status-follows
     if let Some((_, p)) = crate::connections::status::followed_bound_console(cx) {
         return Some(p);
@@ -109,6 +116,67 @@ pub fn engine_label(p: &Profile, info: Option<&LiveInfo>) -> SharedString {
             None => info.server.product.clone().into(),
         },
         None => p.engine.display_name().into(),
+    }
+}
+
+// ## xtb-t4-marks
+/// The engine logo of `kind` (## xtb-logos, PO ruling R-EX-10: the official logos,
+/// `icons/engines/NOTICE.md`): the PostgreSQL family's, MySQL's (and TiDB's), MariaDB's,
+/// SQLite's; any other engine keeps the neutral database glyph. This table is the one place an
+/// engine gets its logo: mapping it to `IconName::Database` puts it back on the glyph.
+pub fn engine_icon(kind: DbmsKind) -> hacivat_ui::icon::IconName {
+    use hacivat_ui::icon::IconName;
+    // A logo names its own product only: the PostgreSQL and MySQL families' other products
+    // (Redshift, CockroachDB, YugabyteDB, TimescaleDB, TiDB) keep the neutral glyph.
+    match kind {
+        DbmsKind::Postgres => IconName::EnginePostgres,
+        DbmsKind::MySql => IconName::EngineMySql,
+        DbmsKind::MariaDb => IconName::EngineMariaDb,
+        DbmsKind::Sqlite => IconName::EngineSqlite,
+        _ => IconName::Database,
+    }
+}
+
+// ## xtb-fr2 (I3)
+/// The engine a connection row's logo and its tooltip name: the connected server's own kind
+/// when it said one (a TimescaleDB behind a PostgreSQL profile is TimescaleDB, so the row
+/// keeps the neutral glyph; a MariaDB behind a MySQL profile is MariaDB), else the profile's.
+pub fn shown_engine(p: &Profile, info: Option<&LiveInfo>) -> DbmsKind {
+    info.map(|i| i.server.kind)
+        .filter(|k| *k != DbmsKind::Unknown)
+        .unwrap_or(p.engine)
+}
+
+/// The engine mark's tooltip: the engine's name, and its server version while connected
+/// (`raw_version`'s first token, else major.minor).
+pub fn engine_tip(cx: &App, p: &Profile, info: Option<&LiveInfo>) -> SharedString {
+    use hacivat_l10n::ArgValue;
+    // ## xtb-fr1 (m10): connected, the engine the server says it is (a MariaDB behind a
+    // MySQL profile is MariaDB), and its version up to the first `-` (`10.11.6-MariaDB-1`).
+    let kind = shown_engine(p, info);
+    let engine = ArgValue::Text(kind.display_name().to_string());
+    let version = info.and_then(|i| {
+        i.server
+            .raw_version
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.split('-').next())
+            .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
+            .map(str::to_string)
+            .or_else(|| {
+                i.server
+                    .version
+                    .as_ref()
+                    .map(|v| format!("{}.{}", v.major, v.minor))
+            })
+    });
+    match version {
+        Some(v) => crate::explorer::live::text(
+            cx,
+            "hv-explorer-engine-tip-version",
+            vec![("engine", engine), ("version", ArgValue::Text(v))],
+        ),
+        None => crate::explorer::live::text(cx, "hv-explorer-engine-tip", vec![("engine", engine)]),
     }
 }
 
@@ -185,12 +253,24 @@ pub fn encryption_key(p: &Profile, info: &LiveInfo) -> &'static str {
 /// A latency in whole milliseconds (`12 ms`).
 pub fn latency_label(cx: &App, info: &LiveInfo) -> SharedString {
     let ms = u64::try_from(info.latency.as_millis()).unwrap_or(u64::MAX);
+    // ## m4-t32-shots (named exception; m3carry review m3): the shots pin the measured latency,
+    // the one real-time text of a connected fixture, so a PNG never changes with the machine.
+    #[cfg(feature = "shots")]
+    let ms = cx.try_global::<PinnedLatency>().map_or(ms, |p| p.0);
     tr(
         cx,
         ids::hv::CAPSULE_LATENCY,
         ids::hv::HvCapsuleLatency { ms: Count(ms) },
     )
 }
+
+// ## m4-t32-shots (named exception; m3carry review m3)
+/// The latency every label shows, in milliseconds (the shots harness sets it).
+#[cfg(feature = "shots")]
+pub struct PinnedLatency(pub u64);
+
+#[cfg(feature = "shots")]
+impl hacivat_ui_core::gpui_surface::Global for PinnedLatency {}
 
 /// Whether the live connection is read-only (guarded or enforced, R10).
 pub fn is_read_only(info: &LiveInfo) -> bool {
@@ -281,7 +361,9 @@ pub fn model(cx: &App) -> Option<CapsuleModel> {
     let env = env_kind(p.environment);
     let env_label = capsule_env_label(cx, p.environment);
     let name: SharedString = p.name.clone().into();
-    match m.live(p.id) {
+    // ## m3b-t22-tx-ui (named exception): kept for the failed form's action.
+    let live = m.live(p.id);
+    match live.clone() {
         // ## m2b-t22-live: an idle disconnect keeps the profile in the capsule.
         LiveState::Disconnected if session_toasts::is_idle(cx, p.id) => Some(CapsuleModel::Idle {
             env,
@@ -333,9 +415,25 @@ pub fn model(cx: &App) -> Option<CapsuleModel> {
         LiveState::Failed(_) | LiveState::Lost { .. } => Some(CapsuleModel::Failed {
             env,
             env_label,
-            label: tr(cx, ids::hv::CAPSULE_FAILED, NoArgs),
+            // ## m3b-t22-tx-ui (named exception, review I4): a time zone the server refused
+            // is said; the profile's sessions no longer send it, so Retry connects.
+            label: match refused_zone(cx, p.id).filter(|_| is_config_loss(&live)) {
+                Some(zone) => tr(
+                    cx,
+                    ids::hv::CONN_ZONE_REFUSED,
+                    ids::hv::HvConnZoneRefused { zone: Text(zone) },
+                ),
+                None => tr(cx, ids::hv::CAPSULE_FAILED, NoArgs),
+            },
             name,
-            retry: tr(cx, ids::hv::CAPSULE_RETRY, NoArgs),
+            // ## m3b-t22-tx-ui (named exception, T12 concern 4, review I4): a connection its
+            // startup script broke offers "Edit connection", never Retry (retrying fails the
+            // same way); every other loss keeps Retry.
+            retry: if edits_instead(cx, p.id, &live) {
+                tr(cx, ids::hv::CONN_FIX_EDIT, NoArgs)
+            } else {
+                tr(cx, ids::hv::CAPSULE_RETRY, NoArgs)
+            },
         }),
         // ## m2b-t22-live: the attempt, and between attempts the countdown to the next.
         LiveState::Reconnecting { attempt, next_in } => Some(CapsuleModel::Reconnecting {
@@ -370,6 +468,8 @@ pub fn on_segment(
 ) {
     match segment {
         CapsuleSegment::Body => open_failure(window, cx),
+        // ## m3b-t22-tx-ui (named exception, T12 concern 4)
+        CapsuleSegment::Retry if config_loss(cx).is_some() => edit_config_loss(window, cx),
         CapsuleSegment::Retry => retry(cx),
         CapsuleSegment::Unencrypted => explain_unencrypted(anchor, window, cx),
         // ## m2b-t22-live: the read-only explanation under the segment.
@@ -385,6 +485,11 @@ fn open_failure(window: &mut Window, cx: &mut App) {
     };
     match cx.global::<ConnectionsModel>().live(p.id) {
         LiveState::Failed(error) => open_error_dialog(p.id, error, window, cx),
+        // ## m3b-t22-tx-ui (named exception, T12 concern 4, review I4): a startup-script loss
+        // is edited, never retried.
+        live @ LiveState::Lost { .. } if edits_instead(cx, p.id, &live) => {
+            edit_config_loss(window, cx);
+        }
         // A lost connection has no connect error to show: the body retries, like Retry.
         LiveState::Lost { .. } => retry(cx),
         // ## m2b-t22-live
@@ -399,11 +504,55 @@ fn open_failure(window: &mut Window, cx: &mut App) {
 /// Whether the current profile's last connect failed or its connection was lost.
 pub fn can_retry(cx: &App) -> bool {
     current_profile(cx).is_some_and(|p| {
-        matches!(
-            cx.global::<ConnectionsModel>().live(p.id),
-            LiveState::Failed(_) | LiveState::Lost { .. }
-        )
+        let live = cx.global::<ConnectionsModel>().live(p.id);
+        // ## m3b-t22-tx-ui (named exception, T12 concern 4, review I4): never a
+        // startup-script loss.
+        matches!(live, LiveState::Failed(_) | LiveState::Lost { .. })
+            && !edits_instead(cx, p.id, &live)
     })
+}
+
+// ## m3b-t22-tx-ui (named exception, T12 concern 4)
+/// A connection lost to the profile's own configuration (`config.invalid`: its startup script,
+/// or a time zone the server refused; [`edits_instead`] tells them apart).
+pub fn is_config_loss(live: &LiveState) -> bool {
+    matches!(
+        live,
+        LiveState::Lost {
+            class: hacivat_proto::ErrClass::ConfigInvalid
+        }
+    )
+}
+
+/// The time zone a server of `profile` refused (review I4), if one did.
+pub fn refused_zone(cx: &App, profile: ProfileId) -> Option<String> {
+    cx.try_global::<ConnectionsModel>()?
+        .manager()
+        .refused_time_zone(profile)
+}
+
+/// Whether `profile`'s loss `live` is edited instead of retried: a configuration loss that
+/// is not a refused time zone (its startup script, review I4).
+pub fn edits_instead(cx: &App, profile: ProfileId, live: &LiveState) -> bool {
+    is_config_loss(live) && refused_zone(cx, profile).is_none()
+}
+
+/// The current profile, when its connection was lost to its startup script.
+fn config_loss(cx: &App) -> Option<ProfileId> {
+    let p = current_profile(cx)?;
+    let live = cx.try_global::<ConnectionsModel>()?.live(p.id);
+    edits_instead(cx, p.id, &live).then_some(p.id)
+}
+
+/// Opens the connection dialog of the profile lost to its configuration.
+fn edit_config_loss(window: &mut Window, cx: &mut App) {
+    if let Some(id) = config_loss(cx) {
+        crate::connections::dialog::open_connection_dialog(
+            crate::connections::dialog::DialogMode::Edit(id),
+            window,
+            cx,
+        );
+    }
 }
 
 /// Connects the current profile again after a failure (capsule Retry, `connection.retry`).

@@ -1,3 +1,26 @@
-# Layout overlay: Turkish F (KBDTUF). Base-layer characters that need Shift. The M1 defaults
-# need no alternative chord here.
+# Layout overlay: Turkish F (KBDTUF). Base-layer characters that need Shift. The M1 defaults need no
+# alternative chord here.
 shift_level = "!\"$%&'()*:;=>?^_"
+
+## m4b-demofix-8 (F27, R-DF-10, R-DF-10a)
+# Fold and unfold (`alt-cmd-[` / `alt-cmd-]`): on this Mac layout `[` and `]` are typed with Option
+# (⌥8 and ⌥9 on "Turkish F"), and GPUI names a Command chord by the character its key types under
+# Command, so `alt-cmd-[` can never be pressed. R-DF-10's physical keys right of P are Q and W here:
+# ⌥⌘Q and ⌥⌘W would sit one Option away from ⌘Q (quit) and ⌘W (close tab). Controller ruling
+# R-DF-10a: then macOS's own key-equivalent localization of the layout decides (AppKit, as GPUI's
+# `gpui_macos/src/keyboard.rs` table mirrors it: `[` → `ğ`, `]` → `ı`). `ğ` is kept. `ı` is not:
+# chords fold `ı` onto `i` (Turkish Q's dotless i), so ⌥⌘ı would also fire from the `i` key. Unfold
+# takes `ü` instead, Turkish Q's key, a base-level letter here too, so both Turkish layouts read ⌥⌘Ğ
+# / ⌥⌘Ü. Both letters are on the base level of "Turkish F – Legacy" as well.
+
+[[binding]]
+chord = "alt-cmd-ğ"
+command = "editor.fold"
+context = "Editor"
+platforms = ["macos"]
+
+[[binding]]
+chord = "alt-cmd-ü"
+command = "editor.unfold"
+context = "Editor"
+platforms = ["macos"]

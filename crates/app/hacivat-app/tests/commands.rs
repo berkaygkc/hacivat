@@ -94,6 +94,9 @@ fn enabled_action_count(vcx: &VisualTestContext) -> usize {
             .all()
             .iter()
             .filter(|d| (d.enabled)(cx))
+            // ## m3c-t40 fix round 1 (m6, named exception): Tab's grid commands keep their
+            // keys but are no palette rows.
+            .filter(|d| !hacivat_ui_grid::commands::hidden_in_palette(d.id))
             .count()
     })
 }
@@ -412,21 +415,31 @@ fn every_action_title_exists_in_en() {
 /// `connections::install` registration). The M2a pending list was emptied at the gate (T22);
 /// the M3a pending list (the editor, grid and console rows Task 1b bound before their
 /// commands existed) was emptied by Tasks 30, 32 and 33 and deleted at the M3a gate (Task 37).
-/// Commands the app registers on macOS only (`console::commands`, F4 row 6b).
-const MACOS_ONLY_COMMANDS: &[&str] = &["app.character_palette"];
-
 #[gpui::test]
 fn keymap_commands_are_registered(cx: &mut TestAppContext) {
     let reg = cx.update(|cx| {
         hacivat_app::init(cx);
         cx.global::<ActionRegistry>().clone()
     });
+    // ## m3b-ci (controller): a command `init` registers only on its own host (Edit > Emoji &
+    // Symbols is macOS-only, F4 6b) is checked against that platform's keymap only when the
+    // test runs on that host. CI's Linux and Windows runners load the macOS keymap too.
+    const HOST_ONLY: [(&str, KeymapPlatform); 1] =
+        [("app.character_palette", KeymapPlatform::MacOs)];
+    let host = if cfg!(target_os = "macos") {
+        KeymapPlatform::MacOs
+    } else if cfg!(target_os = "windows") {
+        KeymapPlatform::Windows
+    } else {
+        KeymapPlatform::Linux
+    };
     for p in ALL_PLATFORMS {
         for preset in PRESETS {
             for b in load(p, preset, None).0.bindings() {
-                // ## m3a-f4-ime: `app.character_palette` is registered on macOS only (its row
-                // lives in the macOS keymap); off macOS the registry has no such command.
-                if !cfg!(target_os = "macos") && MACOS_ONLY_COMMANDS.contains(&b.command.as_str()) {
+                let host_only = HOST_ONLY
+                    .iter()
+                    .any(|(id, only)| b.command == *id && *only == p && *only != host);
+                if host_only {
                     continue;
                 }
                 assert!(reg.get(&b.command).is_some(), "{}", b.command);
@@ -480,9 +493,25 @@ fn about_dialog_is_localized(cx: &mut TestAppContext) {
     let vcx = shell(cx, "en");
     run(vcx, "app.about");
     assert_eq!(dialog_title(vcx), "About Hacivat");
+    // ## xtb-logos (R-EX-10): the database logos' trademark notices.
+    let body = dialog_body(vcx);
+    for line in [
+        "Trademarks",
+        "These logos are trademarks of their respective owners and are used only to identify \
+         the database each connection points to.",
+        "PostgreSQL Community Association of Canada",
+        "Hipp, Wyrick & Company, Inc.",
+        "Oracle and/or its affiliates",
+        "MariaDB plc",
+    ] {
+        assert!(body.contains(line), "{line}: {body}");
+    }
+    // ## xtb-fr2: no claim of a permission not granted.
+    assert!(!body.contains("permission"), "{body}");
     switch_to(vcx, "tr");
     vcx.run_until_parked();
     assert_eq!(dialog_title(vcx), "Hacivat Hakkında");
+    assert!(dialog_body(vcx).contains("Ticari markalar"));
 }
 
 #[gpui::test]
@@ -493,6 +522,10 @@ fn reload_translations_shows_info_toast(cx: &mut TestAppContext) {
     assert_eq!(toast_texts(vcx), ["Translations reloaded"]);
 }
 
+// ## m4b-ci-fix-2: the prefix is a key no default binding of any platform starts with. It was
+// Ctrl+J, which Linux and Windows bind alone to `console.toggle_results_focus` since demofix-14
+// (macOS: ⌘J); a complete match in the same context wins over a longer chord, so the press ran
+// that command there and nothing was pending.
 #[gpui::test]
 fn pending_chord_shows_in_status_bar(cx: &mut TestAppContext) {
     let vcx = shell_with_keymap(
@@ -500,14 +533,27 @@ fn pending_chord_shows_in_status_bar(cx: &mut TestAppContext) {
         current_platform(),
         "us",
         Some(
-            "[[binding]]\nchord=\"ctrl-j ctrl-s\"\ncommand=\"workspace.toggle_theme\"\ncontext=\"Workspace\"",
+            "[[binding]]\nchord=\"ctrl-o ctrl-s\"\ncommand=\"workspace.toggle_theme\"\ncontext=\"Workspace\"",
         ),
     );
-    vcx.simulate_keystrokes("ctrl-j");
+    let prefix = hacivat_ui_core::keymap::parse_chord("ctrl-o").expect("a chord")[0];
+    let starting: Vec<String> = active_keymap(vcx)
+        .keymap
+        .bindings()
+        .iter()
+        .filter(|b| b.chord[0] == prefix)
+        .map(|b| b.command.clone())
+        .collect();
+    assert_eq!(
+        starting,
+        ["workspace.toggle_theme"],
+        "only the test's chord starts with Ctrl+O"
+    );
+    vcx.simulate_keystrokes("ctrl-o");
     let want = if cfg!(target_os = "macos") {
-        "⌃J"
+        "⌃O"
     } else {
-        "Ctrl+J"
+        "Ctrl+O"
     };
     assert_eq!(
         vcx.read(|cx| cx.global::<PendingChord>().0.clone())
@@ -711,13 +757,11 @@ fn show_menu_opens_the_in_window_menu_inside_the_window(cx: &mut TestAppContext)
 /// than its 200 px minimum) inside the window, right-aligned under the title bar.
 #[gpui::test]
 fn the_in_window_menu_anchor_keeps_the_menu_inside_the_window(cx: &mut TestAppContext) {
-    use hacivat_app::menus::in_window_menu_anchor;
     let vcx = shell(cx, "tr");
-    with_ws(vcx, |w, window, cx| {
-        let items = popup_items(&menu_model(cx.global::<ActionRegistry>()), cx);
-        let anchor = in_window_menu_anchor(&items, window, cx);
-        w.open_popup_menu(anchor, items, window, cx);
-    });
+    // ## m4b-tabdrag-1 fix round 2 (named exception, m4): `app.show_menu`'s own body (macOS
+    // registers no such command), so the menu is held as wide as its widest row as it is.
+    in_window(vcx, hacivat_app::commands::registry::show_in_window_menu);
+    vcx.run_until_parked();
     assert_eq!(layer_ids(vcx), ["menu"]);
     let (bounds, viewport) = popup_bounds(vcx);
     assert_inside(bounds, viewport);
@@ -788,11 +832,11 @@ fn restart_asks_the_platform_to_restart(cx: &mut TestAppContext) {
 fn restart_flushes_pending_writes_before_restarting(cx: &mut TestAppContext) {
     use hacivat_app::shell::update_settings;
     use hacivat_settings::ThemePref;
-    let root = tempfile::tempdir().unwrap();
-    let vcx = shell_at(cx, root.path(), "en");
+    let root = temp_root();
+    let vcx = shell_at(cx, root.as_path(), "en");
     let mut restarted = vcx.cx.expect_restart();
-    let settings = root.path().join("config/settings.toml");
-    let layout_file = root.path().join("data/workspace.json");
+    let settings = root.as_path().join("config/settings.toml");
+    let layout_file = root.as_path().join("data/workspace.json");
     assert!(!layout_file.exists());
     let ws = workspace(vcx);
     let written_at_restart = in_window(vcx, |window, cx| {
@@ -874,7 +918,11 @@ fn a_popup_menu_caller_receives_the_chosen_item(cx: &mut TestAppContext) {
         .detach();
     });
     vcx.run_until_parked();
+    // ## m4b-explorer-2 (item 3): opened with no key pressed, it highlights nothing: Enter
+    // chooses nothing until ↓ highlights the row.
     vcx.simulate_keystrokes("enter");
+    assert!(events.borrow().is_empty());
+    vcx.simulate_keystrokes("down enter");
     assert_eq!(events.take(), [PopupMenuEvent::Chosen("test.item".into())]);
     assert!(layer_ids(vcx).is_empty());
 }
@@ -925,7 +973,21 @@ fn show_menu_is_the_only_platform_gated_action() {
             "workspace.split_right",
             "workspace.split_down",
             "workspace.focus_next_pane",
+            // ## m4b-tabdrag-1 (named exception): a tab's drag from the keyboard.
+            "workspace.move_tab_left",
+            "workspace.move_tab_right",
+            "workspace.move_tab_to_next_pane",
+            "workspace.move_tab_to_split_right",
+            "workspace.move_tab_to_split_down",
             "workspace.toggle_explorer",
+            // ## demofix-1 fix round 1 (named exception, review m5): the editor / results seam.
+            "workspace.results_larger",
+            "workspace.results_smaller",
+            // ## m4b-demofix-5 (named exception, F21): the focused pane's divider.
+            "workspace.pane_wider",
+            "workspace.pane_narrower",
+            "workspace.pane_taller",
+            "workspace.pane_shorter",
             "workspace.toggle_theme",
             "workspace.next_language",
             "workspace.reload_translations",
@@ -1086,5 +1148,36 @@ fn file_menu_appears_once_connection_new_is_registered() {
             "hv-menu-window",
             "hv-menu-help"
         ]
+    );
+}
+
+// ## m4b-demofix-5 (F22, R-DF-4)
+/// A split refused at the 120 px floor is left out of the palette (the palette lists only the
+/// commands that can run); the other direction, with room, stays. "Pane: larger / smaller" are
+/// listed only while the focused pane is in a split.
+#[gpui::test]
+fn a_refused_split_is_left_out_of_the_palette(cx: &mut TestAppContext) {
+    let vcx = shell(cx, "en");
+    let listed = |vcx: &mut VisualTestContext, id: &str| {
+        open_palette(vcx);
+        let found = palette_items(vcx).iter().any(|i| i.id == id);
+        vcx.simulate_keystrokes("escape");
+        found
+    };
+    assert!(listed(vcx, "workspace.split_right"));
+    assert!(!listed(vcx, "workspace.pane_wider"), "one pane");
+    for _ in 0..3 {
+        assert!(run(vcx, "workspace.split_right"));
+    }
+    assert!(
+        !listed(vcx, "workspace.split_right"),
+        "refused at the floor"
+    );
+    assert!(listed(vcx, "workspace.split_down"));
+    assert!(listed(vcx, "workspace.pane_wider"));
+    assert!(listed(vcx, "workspace.pane_narrower"));
+    assert!(
+        !listed(vcx, "workspace.pane_taller"),
+        "no stacked split holds it"
     );
 }

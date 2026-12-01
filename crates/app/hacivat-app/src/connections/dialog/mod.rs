@@ -34,10 +34,13 @@
 
 pub mod form;
 pub mod paste;
+// ## m4-t01b-seams: the Schemas section (M4 Task 20).
+pub mod schemas;
 // ## m2b-t01-interfaces: the SSH section (Task 20).
 pub mod ssh;
 pub mod url_row;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -50,7 +53,7 @@ use hacivat_net::TlsMode;
 use hacivat_proto::{DbmsKind, EnvTag, ProfileId};
 use hacivat_secrets::{AuthProviderId, Retention};
 use hacivat_session::pipeline::{
-    ApprovedRoots, IssueCode, ProfileChange, ValidationIssue, validate_with_passphrase,
+    ApprovedRoots, IssueCode, PathVerdict, ProfileChange, ValidationIssue, validate_with_verdicts,
 };
 use hacivat_session::profile::{
     Profile, ProfileDraft, ProfileEndpoint, fold_typed_options, is_local_endpoint,
@@ -143,6 +146,19 @@ pub(crate) enum SaveProblem {
     SecretNotStored,
     // ## m2b-t21-prompts (fix round 1, I1): nothing was saved; the stored secrets could not move.
     Unchanged,
+    // ## m4-t20-scope (fix round 1, M-3; named lines): the Schemas section's Save steps.
+    CacheNotDeleted,
+    DataUnreadable,
+    DataNotWritten,
+}
+
+// ## m4-t20-scope (fix round 1; named lines)
+impl ConnectionDialog {
+    /// Why the last save did not land, as the top of the form shows it (`None`: it did not
+    /// fail). Tests read it.
+    pub fn save_problem_text(&self, cx: &App) -> Option<SharedString> {
+        self.problem.map(|p| form::problem_text(p, cx))
+    }
 }
 
 /// The focus targets of the dialog that are not text fields (tests name them, P16 keyboard
@@ -171,6 +187,8 @@ pub(crate) struct Focus {
     pub(crate) cancel: FocusHandle,
     pub(crate) save: FocusHandle,
     pub(crate) save_connect: FocusHandle,
+    // ## m3b-t22-tx-ui (named exception): the single-session checkbox (Advanced).
+    pub(crate) single_session: FocusHandle,
 }
 
 impl Focus {
@@ -201,6 +219,8 @@ impl Focus {
             cancel: stop(cx),
             save: stop(cx),
             save_connect: stop(cx),
+            // ## m3b-t22-tx-ui (named exception)
+            single_session: stop(cx),
         }
     }
 }
@@ -239,10 +259,34 @@ pub struct ConnectionDialog {
     pub(crate) open_tls: bool,
     pub(crate) open_adv: bool,
     pub(crate) notice: Option<Notice>,
+    // ## m4b-demofix-13 (PO demo F32 follow-up, rulings R-DF-13a, R-DF-13b)
+    /// Where the paste behind `notice` went: the notice shows under that field (or the SSH host
+    /// row, or the extra options), so it is seen at once and nothing above the focused field
+    /// moves; under the URL row when it went there or its slot is not drawn.
+    pub(crate) notice_at: paste::PasteTarget,
+    /// The paste notice asks the body to show it (once; cleared when shown).
+    pub(crate) reveal_notice: Rc<Cell<bool>>,
+    // ## m4b-demofix-13 (R-DF-13b, I3)
+    /// The first issue (or the save problem) asks the body to show it: set when Validate
+    /// reports issues or a save problem is set; cleared when shown.
+    pub(crate) reveal_issue: Rc<Cell<bool>>,
+    /// The save problem last asked to be shown, so a new one is shown once.
+    pub(crate) problem_revealed: Cell<Option<SaveProblem>>,
+    /// Whether this frame drew the issue reveal's probe (the first issue row only).
+    pub(crate) issue_probe_drawn: Cell<bool>,
     pub(crate) undo: Option<paste::Snapshot>,
     pub(crate) tint: Option<Tint>,
     pub(crate) issues: Vec<ValidationIssue>,
+    // ## m4b-demofix-8 (F25 fix round 2, m-1, m-2)
+    /// Validate's verdict per path at this dialog's last save (its own approved-roots walk):
+    /// which file a refusal is about, and whether a database is new. This dialog's only: a new
+    /// dialog starts with none.
+    pub(crate) verdicts: Vec<PathVerdict>,
     pub(crate) problem: Option<SaveProblem>,
+    // ## m4b-demofix-7 fix round 1 (M4)
+    /// The fields were edited since `problem` was set: it is drawn dimmed, as a past result
+    /// (the next Test or Save replaces it).
+    pub(crate) problem_stale: bool,
     pub(crate) keyring_available: bool,
     pub(crate) pgpass: Option<PgPassState>,
     pub(crate) saving: bool,
@@ -421,7 +465,8 @@ pub fn open_connection_dialog(mode: DialogMode, window: &mut Window, cx: &mut Ap
     dialog.update(cx, |d, cx| {
         d.probe_keyring(cx);
         if let Some(text) = text {
-            d.apply_text(&text, window, cx);
+            // ## m4b-demofix-13 (M1): the text opens the dialog as if pasted into the URL row.
+            d.apply_text(&text, paste::PasteTarget::Url, window, cx);
         }
     });
 }
@@ -648,7 +693,9 @@ impl ConnectionDialog {
         // The URL row applies its text when it loses the focus with a change (mock `change`).
         let url_focus = inputs[&Field::Url].read(cx).focus_handle(cx);
         subscriptions.push(cx.on_blur(&url_focus, window, |this, window, cx| {
-            this.apply_url_row(window, cx)
+            this.apply_url_row(window, cx);
+            // ## m4b-refresh-fix: a focus listener runs while the window draws (a notify is dropped).
+            hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
         }));
 
         let mut dialog = ConnectionDialog {
@@ -669,10 +716,17 @@ impl ConnectionDialog {
             open_tls: false,
             open_adv: false,
             notice: None,
+            notice_at: paste::PasteTarget::Url,
+            reveal_notice: Rc::new(Cell::new(false)),
+            reveal_issue: Rc::new(Cell::new(false)),
+            problem_revealed: Cell::new(None),
+            issue_probe_drawn: Cell::new(false),
             undo: None,
             tint: None,
             issues: Vec::new(),
+            verdicts: Vec::new(),
             problem: read_only.then_some(SaveProblem::StoreReadOnly),
+            problem_stale: false,
             keyring_available: true,
             pgpass: None,
             read_only,
@@ -770,6 +824,27 @@ impl ConnectionDialog {
         &self.issues
     }
 
+    // ## m4b-demofix-4 (F17 fix round 1, I1)
+    /// Shows `issues` as if Validate had found them (tests: what the form draws for an issue
+    /// it did not look up itself).
+    #[cfg(feature = "test-support")]
+    pub fn show_issues_for_test(&mut self, issues: Vec<ValidationIssue>, cx: &mut Context<Self>) {
+        self.issues = issues;
+        cx.notify();
+    }
+
+    // ## m4b-demofix-8 (F25 fix round 2, m-1, m-5)
+    /// Validate's verdicts of this dialog's last save (tests).
+    pub fn path_verdicts(&self) -> &[PathVerdict] {
+        &self.verdicts
+    }
+
+    /// Sets the verdicts as a save would (tests).
+    pub fn set_verdicts_for_test(&mut self, verdicts: Vec<PathVerdict>, cx: &mut Context<Self>) {
+        self.verdicts = verdicts;
+        cx.notify();
+    }
+
     /// The Remember select.
     pub fn remember_select(&self) -> Entity<Select> {
         self.remember.clone()
@@ -835,6 +910,8 @@ impl ConnectionDialog {
             ("cancel", &f.cancel),
             ("save", &f.save),
             ("save-connect", &f.save_connect),
+            // ## m3b-t22-tx-ui (named exception)
+            ("single-session", &f.single_session),
         ];
         if let Some((name, _)) = selects.iter().find(|(_, h)| h.is_focused(window)) {
             return Some(name);
@@ -846,6 +923,10 @@ impl ConnectionDialog {
         // its elements).
         if ssh::contains_focus(window, cx) {
             return Some("ssh");
+        }
+        // ## m4-t20-scope (named lines): the Schemas section.
+        if schemas::contains_focus(window, cx) {
+            return Some("scope");
         }
         let groups = [
             ("engine", &f.engine),
@@ -997,11 +1078,22 @@ impl ConnectionDialog {
             self.consent_endpoint = None;
         }
         self.apply_env_rule();
+        // ## m4-t20-scope (named line; fix round 1, R-W3-1): an environment change that flips
+        // a saved profile's derived "Encrypt cached metadata" asks first.
+        schemas::environment_changed(self, cx.entity_id(), window, cx);
         self.sync_env_select(cx);
         self.sync_url(window, cx);
         self.refresh_pgpass(cx);
-        if !matches!(self.strip.read(cx).state(), TestStripState::Running(_)) {
-            self.problem = None;
+        // ## m4b-demofix-7 (F23, R-DF-8): the save problem at the top of the body stays while
+        // the fields are edited (it went on the first key, and every field under it moved up
+        // under the caret); the next Test or Save replaces it. Fix round 1 (M4): it is drawn
+        // dimmed from now on, a past result rather than a live error. A store that cannot be
+        // written stays a live error: no edit fixes it.
+        if self
+            .problem
+            .is_some_and(|p| p != SaveProblem::StoreReadOnly)
+        {
+            self.problem_stale = true;
         }
         cx.notify();
     }
@@ -1177,7 +1269,7 @@ impl ConnectionDialog {
         let read_only = self.read_only;
         let me = cx.weak_entity();
         let make = |placeholder: TextFn, text: &str, cx: &mut Context<Self>| {
-            let filter = paste::paste_filter(false, me.clone());
+            let filter = paste::paste_filter(paste::PasteTarget::Extras, me.clone());
             let input = cx.new(|cx| {
                 let mut i = TextInput::new(cx, placeholder);
                 i.set_value(text.to_string());
@@ -1498,6 +1590,9 @@ impl ConnectionDialog {
         self.commit_extra_rows(window, cx);
         let draft = self.draft_of(self.profile_to_save());
         let prior = self.rejections();
+        // ## m4b-demofix-7 (F23): a Test replaces the last save problem (an edit keeps it).
+        self.problem = None;
+        self.problem_stale = false;
         self.testing = Some(Destination::of(&draft.profile));
         self.strip
             .update(cx, |strip, cx| strip.run_continuing(draft, prior, cx));
@@ -1795,9 +1890,17 @@ impl ConnectionDialog {
         if self.saving {
             return;
         }
+        // ## m4b-demofix-7 fix round 1 (M4): what this save finds replaces a stale problem.
+        self.problem_stale = false;
         // ## m2a-dialog-retries: Save and connect sends no password once the destination's
         // attempts are used up; Save alone still saves.
         if connect && self.attempts_used_up() {
+            cx.notify();
+            return;
+        }
+        // ## m4-t20-scope (named lines): a scope pattern that does not parse, or an open
+        // all-databases question, is never saved (Save is disabled; this stops the command too).
+        if schemas::blocks_save(cx.entity_id(), cx) {
             cx.notify();
             return;
         }
@@ -1842,7 +1945,9 @@ impl ConnectionDialog {
         let (tx, rx) = oneshot::channel();
         // `validate` reads the TLS files and stats the SQLite path: never on the UI thread.
         runtime.spawn_blocking(move || {
-            let _ = tx.send(validate_with_passphrase(
+            // ## m4b-demofix-8 (F25 fix round 2, m-2): with Validate's verdict per path, from
+            // its own walk, so the sentence and the Choose… tint name the field it refused.
+            let _ = tx.send(validate_with_verdicts(
                 &checked,
                 EngineCatalog::embedded(),
                 &roots,
@@ -1853,7 +1958,10 @@ impl ConnectionDialog {
         cx.spawn_in(window, async move |this, cx| {
             let checked = rx.await;
             let _ = this.update_in(cx, |d, window, cx| match checked {
-                Ok(issues) => d.validated(profile, issues, connect, window, cx),
+                Ok((issues, verdicts)) => {
+                    d.verdicts = verdicts;
+                    d.validated(profile, issues, connect, window, cx)
+                }
                 // Validation never answered (it panicked, or the runtime is gone): that is a
                 // failed save, never "no issues".
                 Err(_) => d.validation_lost(cx),
@@ -1892,6 +2000,8 @@ impl ConnectionDialog {
         if !issues.is_empty() {
             self.saving = false;
             self.issues = issues;
+            // ## m4b-demofix-13 (R-DF-13b, I3): the first issue is brought into view.
+            self.reveal_issue.set(true);
             let fields: Vec<_> = self
                 .issues
                 .iter()
@@ -1950,9 +2060,28 @@ impl ConnectionDialog {
         let draft = self.draft_of(profile);
         let password = draft.password.clone();
         let name = draft.profile.name.clone();
-        let saved = ConnectionsModel::save(cx, draft);
+        // ## m4-t20-scope (named line): the cache files first when "Encrypt cached metadata"
+        // changed, then the scope pattern, then the profile through `ConnectionsModel`.
+        let saved = schemas::save_profile(draft, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = saved.await;
+            // ## m4-t20-scope (fix round 1, M-3): the section's steps say what failed.
+            let result = match saved.await {
+                Ok(id) => Ok(id),
+                Err(schemas::ScopeSaveError::Profile(e)) => Err(e),
+                Err(e) => {
+                    let problem = match e {
+                        schemas::ScopeSaveError::CacheNotDeleted => SaveProblem::CacheNotDeleted,
+                        schemas::ScopeSaveError::DataUnreadable => SaveProblem::DataUnreadable,
+                        _ => SaveProblem::DataNotWritten,
+                    };
+                    let _ = this.update_in(cx, |d, _window, cx| {
+                        d.saving = false;
+                        d.problem = Some(problem);
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
             let _ = this.update_in(cx, |d, _window, cx| {
                 d.saving = false;
                 match result {
@@ -2104,6 +2233,74 @@ pub fn pasted_fixture(window: &mut Window, cx: &mut App) {
     );
 }
 
+// ## m4b-demofix-7 fix round 1 (I2)
+/// Shots fixture: a settled new-connection dialog (as after its first key) with a failed test
+/// and the failure's technical details open: the strip scrolls and the footer stays in the
+/// window (960 x 600). Everything is set before the first frame (the harness draws the state
+/// it is given), so the card is measured with the strip in it, then held.
+#[cfg(feature = "shots")]
+pub fn failed_test_settled_fixture(window: &mut Window, cx: &mut App) {
+    ensure_connections(cx);
+    open_connection_dialog(DialogMode::New, window, cx);
+    if let Some(ws) = window.root::<Workspace>().flatten() {
+        ws.read(cx).settle_top_layer();
+    }
+    let Some(dialog) = open_dialog(window, cx) else {
+        return;
+    };
+    let strip = dialog.read(cx).strip();
+    strip.update(cx, |s, cx| {
+        s.show(
+            TestStripState::Done(crate::connections::test_strip::failed_report().into()),
+            cx,
+        );
+    });
+    if let Some(view) = strip.read(cx).error_view().cloned() {
+        view.update(cx, |v, cx| v.set_tech_open(true, cx));
+    }
+}
+
+// ## m4b-demofix-13 (PO demo F32, R-DF-13)
+/// Shots fixture: a settled new SQLite connection right after `file:///srv/shop/orders.sqlite`
+/// was pasted into its File field (an import): the untrusted-path sentence under the field
+/// before any Save, wrapped in the field column, and the marked Choose…; with `create` ("Create
+/// the file if missing" on) the longer "-new" sentence (the Turkish one the PO saw clipped).
+#[cfg(feature = "shots")]
+pub fn file_refused_fixture(create: bool, window: &mut Window, cx: &mut App) {
+    ensure_connections(cx);
+    open_connection_dialog(DialogMode::New, window, cx);
+    if let Some(ws) = window.root::<Workspace>().flatten() {
+        ws.read(cx).settle_top_layer();
+    }
+    let Some(dialog) = open_dialog(window, cx) else {
+        return;
+    };
+    dialog.update(cx, |d, cx| {
+        d.set_engine(DbmsKind::Sqlite, window, cx);
+        d.inputs[&Field::Name].update(cx, |i, cx| {
+            i.set_value("orders");
+            cx.notify();
+        });
+        d.edit_field(Field::Name, "orders".to_string(), window, cx);
+        // The paste goes into the File field (R-DF-13a: its notice shows under it).
+        let file = d.inputs[&Field::File].read(cx).focus_handle(cx);
+        window.focus(&file, cx);
+        d.apply_text(
+            "file:///srv/shop/orders.sqlite",
+            paste::PasteTarget::Field(Field::File),
+            window,
+            cx,
+        );
+        if let ProfileEndpoint::File {
+            create_if_missing, ..
+        } = &mut d.draft.profile.endpoint
+        {
+            *create_if_missing = create;
+        }
+        d.after_edit(window, cx);
+    });
+}
+
 /// Shots fixture: a MySQL URL pasted into a PostgreSQL form that already has a host.
 #[cfg(feature = "shots")]
 pub fn engine_switch_fixture(window: &mut Window, cx: &mut App) {
@@ -2116,7 +2313,12 @@ pub fn engine_switch_fixture(window: &mut Window, cx: &mut App) {
                 cx.notify();
             });
             d.edit_field(Field::Host, "db-stg.acme.io".to_string(), window, cx);
-            d.apply_text("mysql://root@db-stg.acme.io:3306/shop", window, cx);
+            d.apply_text(
+                "mysql://root@db-stg.acme.io:3306/shop",
+                paste::PasteTarget::Url,
+                window,
+                cx,
+            );
         });
     }
 }

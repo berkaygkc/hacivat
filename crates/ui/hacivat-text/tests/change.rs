@@ -267,6 +267,22 @@ fn changed_range_covers_every_edit_in_the_new_text() {
     assert_eq!(cs(3, &[(3..3, "!")]).desc().changed_range(), Some(3..4));
 }
 
+// ## m4b-demofix-6 fix round 1 (I1)
+#[test]
+fn inserted_ranges_name_each_edit_in_the_new_text() {
+    let d = cs(10, &[(1..2, "xyz"), (6..9, ""), (10..10, "!")]).desc();
+    assert_eq!(
+        d.inserted_ranges().collect::<Vec<_>>(),
+        vec![1..4, 8..8, 9..10]
+    );
+    assert_eq!(ChangeSet::identity(10).desc().inserted_ranges().count(), 0);
+    // ## m4b-demofix-6 fix round 2: and what each replaced in the old text.
+    assert_eq!(
+        d.replaced().collect::<Vec<_>>(),
+        vec![(1..2, 1..4), (6..9, 8..8), (10..10, 9..10)]
+    );
+}
+
 #[test]
 fn anchors_map_in_one_pass_and_drop_tracked_deletions() {
     let mut a = AnchorSet::default();

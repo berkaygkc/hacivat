@@ -205,24 +205,11 @@ pub fn needs_schema_reprobe(sql: &str) -> bool {
 /// comments (not nested; an unterminated comment leaves no keyword). Empty when `sql` does not
 /// start with a word.
 pub(crate) fn first_keyword(sql: &str) -> String {
-    let mut rest = sql;
-    loop {
-        rest = rest.trim_start();
-        if let Some(r) = rest.strip_prefix("--").or_else(|| rest.strip_prefix('#')) {
-            rest = r.find('\n').map_or("", |i| &r[i + 1..]);
-        } else if let Some(r) = rest.strip_prefix("/*") {
-            match r.find("*/") {
-                Some(i) => rest = &r[i + 2..],
-                None => return String::new(),
-            }
-        } else {
-            break;
-        }
-    }
-    rest.chars()
-        .take_while(char::is_ascii_alphabetic)
-        .collect::<String>()
-        .to_ascii_uppercase()
+    // ## m4b-demofix-10 fix round 2 (R2): one reader of leading keywords (block comments do
+    // not nest here, as before).
+    hacivat_driver::keywords::leading_words(sql, 1, false)
+        .pop()
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

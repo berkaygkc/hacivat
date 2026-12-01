@@ -120,6 +120,9 @@ pub struct ErrorView {
     /// Server rejections of a password in this gesture (P8).
     rejections: u8,
     tech_open: bool,
+    // ## m4b-demofix-7 fix round 1 (I2)
+    /// Technical details were just opened: the scroll container around them shows them.
+    tech_reveal: std::rc::Rc<std::cell::Cell<bool>>,
     reenter: Option<Entity<TextInput>>,
     /// A connect started from here is running.
     pending: bool,
@@ -161,6 +164,7 @@ impl ErrorView {
             error,
             mode,
             tech_open: false,
+            tech_reveal: std::rc::Rc::default(),
             reenter: None,
             pending: false,
             notice: None,
@@ -782,8 +786,8 @@ impl ErrorView {
                 .rounded(px(t.radii.xs))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.tech_open = !this.tech_open;
-                    cx.notify();
+                    let open = !this.tech_open;
+                    this.set_tech_open(open, cx);
                 }))
                 .child(
                     Icon::new(if open {
@@ -868,15 +872,26 @@ impl ErrorView {
                     .items_start()
                     .gap(px(t.spacing.lg))
                     .child(
-                        div().w(px(TECH_LABEL_PX)).flex_none().child(
-                            Label::new(
-                                label,
-                                TextSource::Fluent,
-                                t.type_ramp.body_sm,
-                                c.text_2.to_hsla(),
-                            )
-                            .id(SharedString::from(format!("tech-{key}-label"))),
-                        ),
+                        // ## m4b-demofix-7 fix round 1 (the I2 shot): the label wraps in its
+                        // column (a long locale's "Server message" ran past it).
+                        div().w(px(TECH_LABEL_PX)).flex_none().child(paragraph(
+                            label.into(),
+                            TextSource::Fluent,
+                            t.type_ramp.body_sm,
+                            c.text_2.to_hsla(),
+                            Some(match key {
+                                "code" => "tech-code-label",
+                                "server" => "tech-server-label",
+                                "class" => "tech-class-label",
+                                "elapsed" => "tech-elapsed-label",
+                                "stage" => "tech-stage-label",
+                                "property" => "tech-property-label",
+                                "path" => "tech-path-label",
+                                "problem" => "tech-problem-label",
+                                _ => "tech-row-label",
+                            }),
+                            cx,
+                        )),
                     )
                     .child(div().flex_1().min_w_0().child(value_el)),
             );
@@ -901,7 +916,22 @@ impl ErrorView {
                 .child(rows)
                 .child(div().flex().flex_row().child(copy)),
         );
+        // ## m4b-demofix-7 fix round 1 (I2): just opened, the details are brought into view
+        // (the dialog's body or the test strip scrolls by the least that shows them).
+        if self.tech_reveal.get() {
+            tech = tech
+                .relative()
+                .child(hacivat_ui::follow::reveal_probe(self.tech_reveal.clone()));
+        }
         tech
+    }
+
+    // ## m4b-demofix-7 fix round 1 (I2)
+    /// Opens or closes "Technical details"; opened, they ask to be shown.
+    pub fn set_tech_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.tech_open = open;
+        self.tech_reveal.set(open);
+        cx.notify();
     }
 
     /// The dialog's header: the title and, under it, the environment mark and the address.
@@ -987,7 +1017,9 @@ impl Render for ErrorView {
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.header(cx))
-            .child(block)
+            // ## m4b-demofix-7 (F23, R-DF-8): Technical details open (Space) and the password
+            // field grow the card downward; at the window's bottom the block scrolls.
+            .child(hacivat_ui::dialog::dialog_scroll("error-body", block))
             .child(
                 div()
                     .flex()
@@ -1080,6 +1112,7 @@ pub(crate) fn record_text(
             // ## m2b-t24-shots
             visible: true,
             outside_card: false,
+            folded: false,
         }
     });
 }

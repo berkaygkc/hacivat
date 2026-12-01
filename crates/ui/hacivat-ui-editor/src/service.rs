@@ -7,11 +7,42 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use hacivat_text::display::{Decoration, RangeSet};
-use hacivat_text::{ChangeDesc, ChangeLog, Snapshot, TokenOracle};
+use hacivat_text::{ChangeDesc, ChangeLog, FoldRange, Snapshot, TokenOracle};
 use hacivat_ui_core::gpui_surface::App;
 use smallvec::{SmallVec, smallvec};
 
 use crate::config::{DocContext, DocId};
+
+// ## m3c-t34-editor
+/// A dialect's comment tokens (`editor.toggle_comment`): the line comment and the block
+/// comment's opening and closing tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CommentTokens {
+    /// The line comment (`None`: the dialect has none, and lines are wrapped in the block
+    /// comment instead; ## m3c-t34-editor fix round 1, M12).
+    pub line: Option<&'static str>,
+    pub block: (&'static str, &'static str),
+    /// The line comment needs white space (or the line's end) after it to be one: MySQL's
+    /// `-- ` (`--1` is an expression there; fix round 1, M9).
+    pub line_needs_space: bool,
+}
+
+impl CommentTokens {
+    /// Standard SQL's, which every supported dialect reads: `--` and `/* */` (MySQL needs a
+    /// space after `--`, and the command always writes one).
+    pub const SQL: CommentTokens = CommentTokens {
+        line: Some("--"),
+        block: ("/*", "*/"),
+        line_needs_space: false,
+    };
+
+    /// MySQL's and MariaDB's: `-- ` with its space (`#` also comments there, but `--` is what
+    /// the command writes).
+    pub const MYSQL: CommentTokens = CommentTokens {
+        line_needs_space: true,
+        ..CommentTokens::SQL
+    };
+}
 
 /// Whether a statement's boundaries are certain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,6 +80,49 @@ pub struct ExecPreview {
     // ## m3a-t33-exec-ui (named exception, T28 ruling 2): the "N choices" hint.
     /// With `AskPreselected`, the candidates Run's chooser offers; 0 otherwise.
     pub choices: u32,
+    // ## m3c-t34-editor (named exception; the T24/T29 carry, NOTES surface 9): "as one · 2
+    // statements".
+    /// Run sends the selection as one unit holding this many statements; 0 otherwise.
+    pub as_one: u32,
+    // ## m4b-demofix-6 (F13): where an answer at a caret holds, by the language's own caret
+    // rule, so the band never leaves a caret Run would send the same units from.
+    /// For an answer at one caret, the statement Run means at that caret
+    /// ([`CaretReach`]); the band carries the answer to the other carets that mean it.
+    /// `None`: the service does not say (a selection, nothing at the caret, a caret whose answer
+    /// depends on more than its statement, such as a subquery oracle's; a language that does
+    /// not name statements). The answer then holds where it was asked and, carried, inside its
+    /// units' span (`preview` module docs).
+    pub reach: Option<CaretReach>,
+}
+
+// ## m4b-demofix-6 fix round 1 (I1, I2)
+/// The statement Run means at a caret (for SQL, `sql_split::exec_range::caret_statement`).
+/// Run means it, so answers the same, at every caret its smart range holds, ends included
+/// (but its start right after another statement's end: that one is meant), and at every
+/// caret after its end with only spaces or tabs between and only white space after the caret
+/// on its line.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CaretReach {
+    /// Its smart range: leading comments, terminator, a comment after it.
+    pub smart: Range<usize>,
+    /// What text typed right at its end is.
+    pub end: ReachEnd,
+    /// The client delimiter at its end (`None`: `;`).
+    pub delimiter: Option<Arc<str>>,
+}
+
+// ## m4b-demofix-6 fix round 1 (I1, I2)
+/// What text typed right at the end of a [`CaretReach`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReachEnd {
+    /// Not in the statement (its terminator ends it; anything the service is unsure of).
+    Closed,
+    /// It continues the statement (no terminator yet): words typed there, up to a terminator
+    /// or a line break. `quote`: the statement ends inside an unterminated quoted token
+    /// opened by this character, running to the end of the text.
+    Open { quote: Option<char> },
+    /// It is in the line comment the statement ends with, up to a line break.
+    LineComment,
 }
 
 /// Which Run (Run, Run 2, Run 3).
@@ -121,6 +195,35 @@ pub trait LanguageService: 'static {
     ) -> Option<ExecPreview>;
     fn token_oracle(&self, doc: DocId) -> Rc<dyn TokenOracle>;
     fn decoration_sources(&self, doc: DocId) -> SmallVec<[Rc<dyn DecorationSource>; 2]>;
+    // ## m3b-t01b-seams
+    /// The ranges of `doc` that can fold at `version` (Task 32; the app's adapter fills it).
+    /// Default: none, so nothing folds.
+    fn folding_ranges(&self, _doc: DocId, _version: u64) -> Arc<[FoldRange]> {
+        Arc::from([])
+    }
+    // ## m3c-t34-editor
+    /// The dialect's comment tokens (Task 34's toggle comment). Default: [`CommentTokens::SQL`].
+    fn comment_tokens(&self, _doc: DocId) -> CommentTokens {
+        CommentTokens::SQL
+    }
+    // ## m4b-demofix-3 fix round 1 (I2, named exception)
+    /// A number that changes whenever what Run would execute in `doc` may change without a
+    /// text change (a new SQL context or dialect, the remembered chooser kind, the run policy).
+    /// The Run preview drops an answer asked under another epoch, so a band carried through
+    /// edits never stands for the old context (`preview::on_update`). Default: never changes.
+    fn preview_epoch(&self, _doc: DocId) -> u64 {
+        0
+    }
+    // ## m4b-demofix-6 fix round 2 (R-DF-11, named exception)
+    /// The service can answer `exec_preview` for `doc`'s current version at once, on the UI
+    /// thread (for SQL: a document under its same-frame cap, not demoted by its time budget;
+    /// `hacivat_sql_editor::FAST_PREVIEW_CAP`). After a text change or a caret move the band
+    /// then asks in the commit itself instead of after its 50 ms timer, so that frame paints
+    /// the truth (`preview::on_update`); when the answer is `None` after all, the timer and the
+    /// carried band take over. Default: no.
+    fn preview_now(&self, _doc: DocId) -> bool {
+        false
+    }
 }
 
 /// A token oracle that knows no words (the class fallback applies).
@@ -177,6 +280,8 @@ impl LanguageService for FailClosedService {
             ranges: smallvec![],
             state: PreviewState::Uncertain,
             choices: 0,
+            as_one: 0,
+            reach: None,
         })
     }
 

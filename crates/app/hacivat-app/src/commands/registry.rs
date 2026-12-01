@@ -30,6 +30,20 @@ const WORKSPACE: &str = "Workspace";
 /// `Proceed`; on `Defer` the guard calls `cx.quit()` itself after its prompt.
 pub fn request_quit(cx: &mut App) -> CloseDecision {
     let decision = crate::shell::hooks::quit_decision(cx);
+    // ## m4b-keytrace (F30)
+    crate::commands::key_trace::ktrace!(
+        "request_quit: quit guard {} -> {decision:?}{}",
+        if crate::shell::hooks::hooks(cx).quit_guard.is_some() {
+            "asked"
+        } else {
+            "absent"
+        },
+        if decision == CloseDecision::Proceed {
+            ": cx.quit() now (macOS terminates on its next main-queue turn)"
+        } else {
+            ": the guard quits later itself (its prompt), or never"
+        }
+    );
     if decision == CloseDecision::Proceed {
         #[cfg(feature = "test-support")]
         {
@@ -112,6 +126,13 @@ pub fn quit_requests(cx: &App) -> u32 {
 const SETTINGS_TAB: &str = "settings";
 
 /// Runs `f` on the window's workspace (nothing when the root view is not one).
+// ## demofix-1 fix round 1 (m5)
+/// How far "Results: larger" / "Results: smaller" move the editor / results seam.
+pub const RESULTS_STEP_PX: f32 = 40.0;
+// ## m4b-demofix-5 (F21)
+/// How far "Pane: wider / narrower / taller / shorter" move the focused pane's divider.
+pub const PANE_STEP_PX: f32 = 40.0;
+
 fn on_workspace(
     f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
 ) -> ActionFn {
@@ -124,6 +145,49 @@ fn on_workspace(
 
 fn always(_: &App) -> bool {
     true
+}
+
+// ## m4b-demofix-5 (F22, R-DF-4): "Split right" and "Split down" are refused (left out of
+// the palette, greyed in the menus) where a half of the focused pane would be under 120 px.
+fn can_split_right(cx: &App) -> bool {
+    crate::shell::workspace::split_allowed(Axis::Horizontal, cx)
+}
+
+fn can_split_down(cx: &App) -> bool {
+    crate::shell::workspace::split_allowed(Axis::Vertical, cx)
+}
+
+// ## m4b-demofix-5 (F21; fix round 1, I-5): "Pane: wider / narrower" exist while a split side
+// by side holds the focused pane, "Pane: taller / shorter" while a stacked one does.
+fn in_row(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).in_row
+}
+
+fn in_column(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).in_column
+}
+
+// ## m4b-tabdrag-1: the tab moves from the keyboard exist where they can move the tab.
+fn tab_has_left(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).tab_left
+}
+
+fn tab_has_right(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).tab_right
+}
+
+fn has_other_pane(cx: &App) -> bool {
+    crate::shell::workspace::SplitRoom::get(cx).other_pane
+}
+
+fn can_move_tab_right_split(cx: &App) -> bool {
+    let room = crate::shell::workspace::SplitRoom::get(cx);
+    room.spare_tab && room.right
+}
+
+fn can_move_tab_down_split(cx: &App) -> bool {
+    let room = crate::shell::workspace::SplitRoom::get(cx);
+    room.spare_tab && room.down
 }
 
 /// `app.show_menu` exists where the title bar draws the app-menu button (F14); macOS has the
@@ -184,13 +248,15 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
             "workspace.split_right",
             ids::hv::CMD_WORKSPACE_SPLIT_RIGHT.id,
             on_workspace(|ws, window, cx| ws.split_focused(Axis::Horizontal, window, cx)),
-            always,
+            // ## m4b-demofix-5 (F22, R-DF-4)
+            can_split_right,
         ),
         (
             "workspace.split_down",
             ids::hv::CMD_WORKSPACE_SPLIT_DOWN.id,
             on_workspace(|ws, window, cx| ws.split_focused(Axis::Vertical, window, cx)),
-            always,
+            // ## m4b-demofix-5 (F22, R-DF-4)
+            can_split_down,
         ),
         (
             "workspace.focus_next_pane",
@@ -198,12 +264,83 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
             on_workspace(Workspace::focus_next_pane),
             always,
         ),
+        // ## m4b-tabdrag-1: a tab's drag, from the keyboard.
+        (
+            "workspace.move_tab_left",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_LEFT.id,
+            on_workspace(|ws, _, cx| ws.move_active_tab(false, cx)),
+            tab_has_left,
+        ),
+        (
+            "workspace.move_tab_right",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_RIGHT.id,
+            on_workspace(|ws, _, cx| ws.move_active_tab(true, cx)),
+            tab_has_right,
+        ),
+        (
+            "workspace.move_tab_to_next_pane",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_NEXT_PANE.id,
+            on_workspace(|ws, window, cx| ws.move_tab_to_next_pane(window, cx)),
+            has_other_pane,
+        ),
+        (
+            "workspace.move_tab_to_split_right",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_SPLIT_RIGHT.id,
+            on_workspace(|ws, window, cx| ws.move_tab_to_split(Axis::Horizontal, window, cx)),
+            can_move_tab_right_split,
+        ),
+        (
+            "workspace.move_tab_to_split_down",
+            ids::hv::CMD_WORKSPACE_MOVE_TAB_TO_SPLIT_DOWN.id,
+            on_workspace(|ws, window, cx| ws.move_tab_to_split(Axis::Vertical, window, cx)),
+            can_move_tab_down_split,
+        ),
         (
             "workspace.toggle_explorer",
             ids::hv::CMD_WORKSPACE_TOGGLE_EXPLORER.id,
             on_workspace(Workspace::toggle_explorer),
             always,
         ),
+        // ## demofix-1 fix round 1 (m5): the editor / results seam from the keyboard.
+        (
+            "workspace.results_larger",
+            ids::hv::CMD_WORKSPACE_RESULTS_LARGER.id,
+            on_workspace(|ws, window, cx| ws.move_results_seam(-RESULTS_STEP_PX, window, cx)),
+            always,
+        ),
+        (
+            "workspace.results_smaller",
+            ids::hv::CMD_WORKSPACE_RESULTS_SMALLER.id,
+            on_workspace(|ws, window, cx| ws.move_results_seam(RESULTS_STEP_PX, window, cx)),
+            always,
+        ),
+        // ## m4b-demofix-5 (F21; fix round 1, I-5): the focused pane's dividers from the
+        // keyboard, one command per direction.
+        (
+            "workspace.pane_wider",
+            ids::hv::CMD_WORKSPACE_PANE_WIDER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Horizontal, PANE_STEP_PX, cx)),
+            in_row,
+        ),
+        (
+            "workspace.pane_narrower",
+            ids::hv::CMD_WORKSPACE_PANE_NARROWER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Horizontal, -PANE_STEP_PX, cx)),
+            in_row,
+        ),
+        (
+            "workspace.pane_taller",
+            ids::hv::CMD_WORKSPACE_PANE_TALLER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Vertical, PANE_STEP_PX, cx)),
+            in_column,
+        ),
+        (
+            "workspace.pane_shorter",
+            ids::hv::CMD_WORKSPACE_PANE_SHORTER.id,
+            on_workspace(|ws, _, cx| ws.resize_focused_pane(Axis::Vertical, -PANE_STEP_PX, cx)),
+            in_column,
+        ),
+        // ## demofix-1
         (
             "workspace.toggle_theme",
             ids::hv::CMD_WORKSPACE_TOGGLE_THEME.id,
@@ -231,7 +368,7 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
         (
             "app.show_menu",
             ids::hv::CMD_APP_SHOW_MENU.id,
-            Rc::new(show_menu),
+            Rc::new(show_in_window_menu),
             has_in_window_menu,
         ),
         (
@@ -271,6 +408,30 @@ pub fn register_workspace_actions(reg: &mut ActionRegistry) {
         });
     }
 }
+
+// ## inputnav-1
+/// A text-field command is never run from the registry: the focused field resolves its own
+/// keys (`hacivat_ui::input::keys`).
+fn field_only(_: &App) -> bool {
+    false
+}
+
+/// Registers the text-field commands (context `TextInput`) so the keymap's rows name known
+/// commands and a keymap view can title them. They are never enabled: the palette and the
+/// menus never list them, and the dispatcher never runs them (it never sees the context).
+pub fn register_input_commands(reg: &mut ActionRegistry) {
+    use hacivat_ui::input::keys::{INPUT_COMMANDS, TEXT_INPUT_CONTEXT};
+    for (id, title_id, _) in INPUT_COMMANDS {
+        let _ = reg.register(ActionDef {
+            id,
+            title_id,
+            context: TEXT_INPUT_CONTEXT,
+            run: Rc::new(|_, _| {}),
+            enabled: field_only,
+        });
+    }
+}
+// ## inputnav-1
 
 /// Switches between the dark and the light theme and saves the choice.
 fn toggle_theme(cx: &mut App) {
@@ -356,13 +517,20 @@ fn open_about(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
     let spec = DialogSpec {
         title: text_fn(ids::hv::ABOUT_TITLE),
         body: Rc::new(move |cx: &App| {
-            tr(
+            let version = tr(
                 cx,
                 ids::hv::ABOUT_VERSION,
                 ids::hv::HvAboutVersion {
                     version: Text(version.to_string()),
                 },
+            );
+            // ## xtb-logos (R-EX-10): the database logos' trademark notices.
+            format!(
+                "{version}\n\n{}\n{}",
+                tr(cx, ids::hv::ABOUT_TRADEMARKS_TITLE, hacivat_l10n::NoArgs),
+                tr(cx, ids::hv::ABOUT_TRADEMARKS, hacivat_l10n::NoArgs),
             )
+            .into()
         }),
         buttons: vec![DialogButton {
             label: text_fn_id("hui-dialog-close"),
@@ -400,7 +568,11 @@ pub fn in_window_menu_items(
     Some(items)
 }
 
-fn show_menu(window: &mut Window, cx: &mut App) {
+// ## m4b-tabdrag-1 fix round 2 (m4): public, so the tests and shots open the menu exactly as
+// `app.show_menu` does (macOS registers no such command: it has the menu bar).
+/// `app.show_menu`: the in-window app menu, under the title bar at its right end, as wide as
+/// its widest row.
+pub fn show_in_window_menu(window: &mut Window, cx: &mut App) {
     let Some(ws) = window.root::<Workspace>().flatten() else {
         return;
     };
@@ -408,8 +580,13 @@ fn show_menu(window: &mut Window, cx: &mut App) {
         return;
     };
     let anchor = menus::in_window_menu_anchor(&items, window, cx);
+    // ## m4b-tabdrag-1 fix round 1: as wide as its widest row, scrolled or not.
+    let width = menus::in_window_menu_width(&items, window, cx);
     let menu = ws.update(cx, |ws, cx| ws.open_popup_menu(anchor, items, window, cx));
-    menu.update(cx, |m, _| m.label(text_fn_id("hui-menu-app")));
+    menu.update(cx, |m, _| {
+        m.label(text_fn_id("hui-menu-app"));
+        m.set_min_width(width);
+    });
 }
 
 /// Shows the explorer when it is hidden, so its connection filter is on screen, and focuses

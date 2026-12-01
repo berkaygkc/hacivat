@@ -111,16 +111,15 @@ async fn manual_to_auto_in_transaction_is_refused() {
     );
 }
 
+// ## m3b-t19-confirm-tx (named exception): Smart answered `NeedsClassifier` until Task 19; it
+// is accepted now (C2; `tests/smart.rs`).
 #[tokio::test]
-async fn smart_mode_needs_classifier() {
+async fn smart_mode_is_accepted() {
     let (h, _) = session(fake_pg()).await;
-    assert_eq!(
-        tx_cmd(&h, TxCommand::SetMode(TxMode::Smart))
-            .await
-            .unwrap_err()
-            .kind,
-        ExecErrorKind::Tx(TxError::NeedsClassifier)
-    );
+    tx_cmd(&h, TxCommand::SetMode(TxMode::Smart))
+        .await
+        .expect("Smart is accepted since Task 19");
+    assert_eq!(snap(&h).tx.mode, TxMode::Smart);
 }
 
 #[tokio::test]
@@ -315,4 +314,280 @@ async fn internal_statements_never_open_a_manual_transaction() {
     .unwrap()
     .unwrap();
     assert_eq!(f.executed(), ["select 1"]);
+}
+
+// ---- m4b-demofix-10 fix round 1 (I1-I3): transaction serials and the keyed rollback ---------
+
+/// The failed transaction each unit of a run ended in, as `RunEvent::UnitEnded` names it.
+fn failed_txs(o: &common::runs::Recorder) -> Vec<Option<u64>> {
+    o.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            hacivat_session::session::RunEvent::UnitEnded { failed_tx, .. } => Some(failed_tx),
+            _ => None,
+        })
+        .collect()
+}
+
+fn serial_of(h: &hacivat_session::session::SessionHandle) -> u64 {
+    snap(h).tx.serial
+}
+
+/// I1: a serial per transaction. It is the same while the transaction runs, fails and recovers
+/// (`ROLLBACK TO SAVEPOINT`, noise words too); `ROLLBACK AND CHAIN` and `COMMIT AND CHAIN`
+/// leave a transaction open but it is a new one; a plain end is a new serial too.
+#[tokio::test]
+async fn each_transaction_has_its_serial_and_a_chain_is_a_new_one() {
+    let (h, _) = session(fake_pg().tracks_transactions().exec(vec![
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+    ]))
+    .await;
+    let idle = serial_of(&h);
+    run(&h, "BEGIN").await.unwrap();
+    let a = serial_of(&h);
+    assert!(a > idle, "an open is a new serial");
+    run(&h, "SAVEPOINT s").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    assert_eq!((snap(&h).tx.status, serial_of(&h)), (TxStatus::Failed, a));
+    run(&h, "ROLLBACK TO SAVEPOINT s").await.unwrap();
+    assert_eq!(
+        (snap(&h).tx.status, serial_of(&h)),
+        (TxStatus::InTx, a),
+        "recovered: the same transaction"
+    );
+    run(&h, "rollback work to s").await.unwrap();
+    assert_eq!(serial_of(&h), a, "noise words: still a savepoint");
+    let _ = run(&h, "SELECT 1/0").await;
+    run(&h, "ROLLBACK AND CHAIN").await.unwrap();
+    let b = serial_of(&h);
+    assert_eq!(snap(&h).tx.status, TxStatus::InTx);
+    assert!(b > a, "a chain is a new transaction");
+    run(&h, "COMMIT AND CHAIN").await.unwrap();
+    let c = serial_of(&h);
+    assert_eq!(snap(&h).tx.status, TxStatus::InTx);
+    assert!(c > b);
+    run(&h, "COMMIT").await.unwrap();
+    assert_eq!(snap(&h).tx.status, TxStatus::Idle);
+    assert!(serial_of(&h) > c, "an end is a new serial");
+}
+
+/// I3: `RollbackFailed` rolls back only the failed transaction it names, checked when the
+/// request is taken: another serial, a later transaction, a recovered one, or one a queued
+/// plain `ROLLBACK` ended first is refused with `AlreadyEnded`, and nothing is sent.
+#[tokio::test]
+async fn a_keyed_rollback_ends_only_its_own_failed_transaction() {
+    let (h, f) = session(fake_pg().tracks_transactions().exec(vec![
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+    ]))
+    .await;
+    let rollbacks = |f: &FakeDriver| {
+        f.executed()
+            .iter()
+            .filter(|s| s.starts_with("ROLLBACK"))
+            .count()
+    };
+    let already = Err(ExecErrorKind::Tx(TxError::AlreadyEnded));
+    let keyed = |serial| TxCommand::RollbackFailed { serial };
+    run(&h, "BEGIN").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let a = serial_of(&h);
+    // Another serial: refused, nothing sent.
+    assert_eq!(
+        tx_cmd(&h, keyed(a + 1_000_000))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.kind),
+        already
+    );
+    assert_eq!(rollbacks(&f), 0);
+    assert_eq!(snap(&h).tx.status, TxStatus::Failed);
+    // Its own: rolled back.
+    tx_cmd(&h, keyed(a)).await.expect("its own transaction");
+    assert_eq!(snap(&h).tx.status, TxStatus::Idle);
+    assert_eq!(rollbacks(&f), 1);
+    // Again: that transaction has ended.
+    assert_eq!(
+        tx_cmd(&h, keyed(a)).await.map(|_| ()).map_err(|e| e.kind),
+        already
+    );
+    // A later failed transaction is never ended by the old key.
+    run(&h, "BEGIN").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let b = serial_of(&h);
+    assert!(b > a);
+    assert_eq!(
+        tx_cmd(&h, keyed(a)).await.map(|_| ()).map_err(|e| e.kind),
+        already
+    );
+    assert_eq!(snap(&h).tx.status, TxStatus::Failed);
+    assert_eq!(rollbacks(&f), 1);
+    // Queued behind a plain ROLLBACK that ends it first: refused when taken.
+    let plain = h.submit(Request::Exec {
+        sql: "ROLLBACK".into(),
+        opts: Default::default(),
+        origin: ExecOrigin::User,
+    });
+    let late = h.submit(Request::Tx(keyed(b)));
+    plain.reply.await.unwrap().expect("the ROLLBACK");
+    assert_eq!(
+        late.reply.await.unwrap().map(|_| ()).map_err(|e| e.kind),
+        already
+    );
+    assert_eq!(rollbacks(&f), 2, "only the plain one");
+    // A recovered (open, not failed) transaction is refused too.
+    run(&h, "BEGIN").await.unwrap();
+    run(&h, "SAVEPOINT s").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let c = serial_of(&h);
+    run(&h, "ROLLBACK TO SAVEPOINT s").await.unwrap();
+    assert_eq!(
+        tx_cmd(&h, keyed(c)).await.map(|_| ()).map_err(|e| e.kind),
+        already
+    );
+    assert_eq!(snap(&h).tx.status, TxStatus::InTx);
+}
+
+/// I2: a run's unit that was not sent in the user's failed transaction names that transaction
+/// on its `UnitEnded`; a unit outside one names none.
+#[tokio::test]
+async fn a_units_end_names_the_failed_transaction_it_ended_in() {
+    use common::runs::{Recorder, run_spec, select, spec_of};
+    let (h, _) = session(
+        fake_pg()
+            .tracks_transactions()
+            .exec(vec![tx_err("SELECT 1/0", "22012", TxStatus::Failed)])
+            .queries(vec![select("SELECT 3", 1)]),
+    )
+    .await;
+    run(&h, "BEGIN").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let a = serial_of(&h);
+    let o = Recorder::new();
+    let _ = run_spec(&h, spec_of(&o, &["SELECT 2"])).await;
+    assert_eq!(failed_txs(&o), vec![Some(a)], "refused in transaction {a}");
+    run(&h, "ROLLBACK").await.unwrap();
+    let o = Recorder::new();
+    run_spec(&h, spec_of(&o, &["SELECT 3"])).await.unwrap();
+    assert_eq!(failed_txs(&o), vec![None]);
+}
+
+// ---- m4b-demofix-10 fix round 2 (R1, R2): rolled back or not; comments around the keywords ---
+
+/// R1: only a transaction that ended while failed is known rolled back. Failed, recovered by
+/// `ROLLBACK TO SAVEPOINT`, then committed (or chained by `COMMIT AND CHAIN`) is not; failed
+/// then ended (`ROLLBACK`, `ROLLBACK AND CHAIN`) is.
+#[tokio::test]
+async fn only_a_transaction_that_ended_failed_is_known_rolled_back() {
+    let (h, _) = session(fake_pg().tracks_transactions().exec(vec![
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+        tx_err("SELECT 1/0", "22012", TxStatus::Failed),
+    ]))
+    .await;
+    let rolled_back =
+        |h: &hacivat_session::session::SessionHandle, serial| snap(h).tx.ended_while_failed(serial);
+    // Failed, recovered, committed.
+    run(&h, "BEGIN").await.unwrap();
+    run(&h, "SAVEPOINT s").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let a = serial_of(&h);
+    run(&h, "ROLLBACK TO SAVEPOINT s").await.unwrap();
+    run(&h, "COMMIT").await.unwrap();
+    assert!(serial_of(&h) > a);
+    assert!(!rolled_back(&h, a), "committed after its recovery");
+    // Failed, recovered, chained by COMMIT AND CHAIN.
+    run(&h, "BEGIN").await.unwrap();
+    run(&h, "SAVEPOINT s").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let b = serial_of(&h);
+    run(&h, "ROLLBACK TO SAVEPOINT s").await.unwrap();
+    run(&h, "COMMIT AND CHAIN").await.unwrap();
+    assert!(serial_of(&h) > b);
+    assert!(!rolled_back(&h, b));
+    // Failed, then ROLLBACK AND CHAIN: rolled back.
+    let _ = run(&h, "SELECT 1/0").await;
+    let c = serial_of(&h);
+    run(&h, "ROLLBACK AND CHAIN").await.unwrap();
+    assert!(rolled_back(&h, c));
+    // Failed, then ROLLBACK: rolled back.
+    let _ = run(&h, "SELECT 1/0").await;
+    let d = serial_of(&h);
+    run(&h, "ROLLBACK").await.unwrap();
+    assert!(rolled_back(&h, d));
+    assert!(!rolled_back(&h, a) && !rolled_back(&h, b));
+}
+
+/// R2: comments before and between the keywords never change what a statement does to the
+/// transaction: a commented savepoint rollback keeps it, a commented chain ends it, in any
+/// case; the fake server reads them the same way.
+#[tokio::test]
+async fn comments_around_the_keywords_never_change_the_transaction() {
+    let (h, _) = session(fake_pg().tracks_transactions()).await;
+    run(&h, "BEGIN").await.unwrap();
+    run(&h, "SAVEPOINT s").await.unwrap();
+    let a = serial_of(&h);
+    for sql in [
+        "-- undo\nROLLBACK TO SAVEPOINT s",
+        "ROLLBACK/*x*/TO s",
+        "rollback /* a /* nested */ comment */ to savepoint s",
+        "  /* lead */ rollback work -- the rest\n to s",
+    ] {
+        run(&h, sql).await.unwrap();
+        assert_eq!(
+            (snap(&h).tx.status, serial_of(&h)),
+            (TxStatus::InTx, a),
+            "{sql:?} is a savepoint's"
+        );
+    }
+    for sql in [
+        "-- back to start\nROLLBACK AND CHAIN",
+        "ROLLBACK -- c\nAND CHAIN",
+        "commit /* to */ and chain",
+    ] {
+        let before = serial_of(&h);
+        run(&h, sql).await.unwrap();
+        assert_eq!(snap(&h).tx.status, TxStatus::InTx, "{sql:?} chains");
+        assert!(serial_of(&h) > before, "{sql:?} ends a transaction");
+    }
+    run(&h, "/* done */ COMMIT").await.unwrap();
+    assert_eq!(snap(&h).tx.status, TxStatus::Idle);
+}
+
+/// Fix round 2 (R3): the run path's hook. A `ROLLBACK AND CHAIN` unit in a failed transaction
+/// leaves a new, open transaction under a new serial, and the failed one is known rolled back.
+#[tokio::test]
+async fn a_run_units_rollback_and_chain_starts_a_new_transaction() {
+    use common::runs::{Recorder, run_spec, spec_of};
+    // The fake's typed path follows no statement: the server's answer is scripted (the chain
+    // leaves a transaction open).
+    let chain = hacivat_driver::fake::FakeQuery {
+        prefix: "ROLLBACK AND CHAIN",
+        tx_after: Some(TxStatus::InTx),
+        ..Default::default()
+    };
+    let (h, _) = session(
+        fake_pg()
+            .tracks_transactions()
+            .exec(vec![tx_err("SELECT 1/0", "22012", TxStatus::Failed)])
+            .queries(vec![chain]),
+    )
+    .await;
+    run(&h, "BEGIN").await.unwrap();
+    let _ = run(&h, "SELECT 1/0").await;
+    let a = serial_of(&h);
+    let o = Recorder::new();
+    run_spec(&h, spec_of(&o, &["ROLLBACK AND CHAIN"]))
+        .await
+        .expect("the chain runs in a failed transaction");
+    assert_eq!(snap(&h).tx.status, TxStatus::InTx);
+    assert!(serial_of(&h) > a, "a new transaction");
+    assert!(
+        snap(&h).tx.ended_while_failed(a),
+        "the failed one was rolled back"
+    );
+    assert_eq!(failed_txs(&o), vec![None], "nothing is failed after it");
 }
