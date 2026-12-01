@@ -888,6 +888,7 @@ impl ResultsHost {
             cx,
         );
         let measured = strip_width.clone();
+        let host = cx.entity_id();
         let strip_tabs = div()
             .relative()
             .w_full()
@@ -899,7 +900,9 @@ impl ResultsHost {
                         let w = f32::from(b.size.width);
                         if measured.get() != Some(w) {
                             measured.set(Some(w));
-                            window.refresh();
+                            // ## m4b-refresh-fix: asked for outside the draw
+                            // (`hacivat_ui::frame`).
+                            hacivat_ui::frame::request_next_frame(window, host);
                         }
                     },
                     |_, _, _, _| {},

@@ -1477,7 +1477,7 @@ impl Render for PopupMenu {
                             // `window.refresh()` here, while the window draws, does nothing
                             // (GPUI drops it), so in the app the submenu stayed unseen until
                             // something else drew a frame (the pointer moving to another row).
-                            window.on_next_frame(move |_, cx| cx.notify(me));
+                            crate::frame::request_next_frame(window, me);
                         }
                     })
                     .opacity(if decided { 1.0 } else { 0.0 })

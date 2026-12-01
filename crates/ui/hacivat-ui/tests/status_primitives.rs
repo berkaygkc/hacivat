@@ -1047,11 +1047,9 @@ fn mount_bar(cx: &mut TestAppContext, model: CapsuleModel, width: f32) -> &mut V
             .into_any_element()
     });
     vcx.simulate_resize(gpui::size(px(width), px(300.0)));
-    // The room and the fit are measured in one frame and used in the next.
-    for _ in 0..8 {
-        vcx.update(|window, _| window.refresh());
-        vcx.run_until_parked();
-    }
+    // The room and the fit are measured in one frame and used in the next, which the bar asks
+    // for. ## m4b-refresh-fix: delivered as the platform does, never forced.
+    support::settle_frames(vcx, 8);
     vcx
 }
 
@@ -1902,10 +1900,10 @@ fn mount_tr_bar(cx: &mut TestAppContext, width: f32) -> &mut VisualTestContext {
     vcx
 }
 
-/// Draws one more frame.
+/// Delivers the next frame the bar asked for (## m4b-refresh-fix: as the platform does, never
+/// a forced refresh).
 fn next_frame(vcx: &mut VisualTestContext) {
-    vcx.update(|window, _| window.refresh());
-    vcx.run_until_parked();
+    support::next_frame(vcx);
 }
 
 fn resize_and_settle(vcx: &mut VisualTestContext, width: f32) {
@@ -2254,7 +2252,9 @@ fn the_palette_field_collapses_to_its_icon_before_a_trust_word_goes(cx: &mut Tes
         clicks.clone(),
     );
     a11y_record();
-    next_frame(vcx);
+    // A frame drawn to record what it declares (a read: the bar has settled and asks for none).
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
     let decls = a11y_take();
     assert!(
         decls

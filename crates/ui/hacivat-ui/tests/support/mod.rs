@@ -31,6 +31,25 @@ pub fn host(
     vcx
 }
 
+// ## m4b-refresh-fix
+/// Delivers the next frame as the platform's frame source does: runs the callbacks queued with
+/// `Window::on_next_frame` (`hacivat_ui::frame::request_next_frame`), and the update around
+/// them draws the window when they dirtied it. Returns how many callbacks ran (0: nothing asked
+/// for a frame). Never a forced `window.refresh()`, which draws a frame the app would not and
+/// hides a request GPUI dropped (one made while the window draws).
+pub fn next_frame(vcx: &mut VisualTestContext) -> usize {
+    let ran = vcx.update(|window, cx| window.simulate_next_frame(cx));
+    vcx.run_until_parked();
+    ran
+}
+
+/// Delivers frames as the platform does until none is asked for (at most `limit`); returns how
+/// many were delivered.
+pub fn settle_frames(vcx: &mut VisualTestContext, limit: usize) -> usize {
+    vcx.run_until_parked();
+    (0..limit).take_while(|_| next_frame(vcx) > 0).count()
+}
+
 // ## m3a-t01b-seams
 
 /// The drawn runs that spell `label` (P15): the one run with exactly that text, else the

@@ -141,8 +141,7 @@ impl Element for GridElement {
         if degraded {
             // A fast-scroll frame painted below full quality: the next frame repaints, at full
             // quality once the velocity is back under the threshold.
-            let view = self.view.clone();
-            window.on_next_frame(move |_, cx| view.update(cx, |_, cx| cx.notify()));
+            hacivat_ui::frame::request_next_frame(window, self.view.entity_id());
         }
     }
 }
@@ -248,8 +247,7 @@ pub(crate) fn prepaint_frame(
     let autosize = super::autosize::step(v, &*frame, body_w, window, cx);
     let autosize_measures = autosize.measured;
     if (v.autosize.pending() || v.autosize.fits_pending()) && autosize_measures > 0 {
-        let view = cx.entity();
-        window.on_next_frame(move |_, cx| view.update(cx, |_, cx| cx.notify()));
+        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
     }
     // ## m3c-t35: an auto-fit's width is the user's; the host keeps it like a dragged one.
     for (col, width) in autosize.fitted {
@@ -435,8 +433,7 @@ pub(crate) fn paint_frame(
 
     if v.paint.header_tips != v.paint.header_tips_before {
         // The view's tooltip areas were built from the frame before: render again.
-        let view = cx.entity();
-        window.on_next_frame(move |_, cx| view.update(cx, |_, cx| cx.notify()));
+        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
     }
     stats.shapes = budget.shapes;
     stats.header_shapes = header_budget.shapes;

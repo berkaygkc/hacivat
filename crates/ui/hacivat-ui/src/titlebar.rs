@@ -414,7 +414,8 @@ impl TitleBar {
                 if r.capsule_trust.differs(&rooms) {
                     r.capsule_trust = rooms;
                     trust_at.set(r);
-                    window.refresh();
+                    // ## m4b-refresh-fix: asked for outside the draw (`crate::frame`).
+                    crate::frame::request_next_frame_here(window);
                 }
             }));
             // Fix round 2 (R1-I1): the capsule never shrinks with the bar (the palette field
@@ -432,7 +433,8 @@ impl TitleBar {
                         if r.capsule_left != left {
                             r.capsule_left = left;
                             at.set(r);
-                            window.refresh();
+                            // ## m4b-refresh-fix: asked for outside the draw (`crate::frame`).
+                            crate::frame::request_next_frame_here(window);
                         }
                     })),
                 inert,
@@ -615,7 +617,8 @@ impl TitleBar {
             if r.trailing != w {
                 r.trailing = w;
                 at.set(r);
-                window.refresh();
+                // ## m4b-refresh-fix: asked for outside the draw (`crate::frame`).
+                crate::frame::request_next_frame_here(window);
             }
         }));
         bar = bar.child(trailing);

@@ -17,6 +17,8 @@ pub mod focus_scope;
 // ## m2b-t24-shots (fix round 1, I2): scroll containers that follow the focus.
 pub mod follow;
 pub mod form;
+// ## m4b-refresh-fix: the next frame asked for from inside a frame.
+pub mod frame;
 // ## m3a-f2-visual: a row of cells that gives way whole (the status bar, NOTES rule 7).
 pub mod give_way;
 pub mod icon;

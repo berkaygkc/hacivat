@@ -1,3 +1,5 @@
+mod support;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -306,8 +308,8 @@ fn a_dialog_scroll_follows_the_focus(cx: &mut TestAppContext) {
     let target = view.read_with(vcx, |v, _| v.buttons[15].clone());
     vcx.update(|window, cx| window.focus(&target, cx));
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
-    vcx.run_until_parked();
+    // ## m4b-refresh-fix: the scroll's frame, delivered as the platform does (never forced).
+    assert!(support::next_frame(vcx) > 0, "the scroll asked for no frame");
     let scroll = vcx.debug_bounds("probe-scroll").expect("the scroll part");
     let button = vcx.debug_bounds("button-probe-b-15").expect("the button");
     assert!(shows(scroll, button), "{button:?} in {scroll:?}");
@@ -339,8 +341,8 @@ fn a_dialog_scroll_shows_a_section_just_opened(cx: &mut TestAppContext) {
     assert!(shows(scroll, row));
     vcx.simulate_click(row.center(), gpui::Modifiers::none());
     vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
-    vcx.run_until_parked();
+    // ## m4b-refresh-fix: the reveal's frame, delivered as the platform does (never forced).
+    assert!(support::next_frame(vcx) > 0, "the reveal asked for no frame");
     let content = vcx
         .debug_bounds("probe-section-content")
         .expect("the section's content");

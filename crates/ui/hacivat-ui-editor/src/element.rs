@@ -1059,7 +1059,7 @@ pub(crate) fn prepaint_frame(
     let narrow_now =
         crate::large_file::shows_banner(&v.tier) && crate::large_file::narrow(bounds.size.width);
     if narrow_now != v.banner_narrow_seen {
-        cx.on_next_frame(window, |_, _, cx| cx.notify());
+        hacivat_ui::frame::request_next_frame(window, cx.entity_id());
     }
 
     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
