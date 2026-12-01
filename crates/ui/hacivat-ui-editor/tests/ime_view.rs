@@ -1013,3 +1013,231 @@ fn app_paths_that_end_a_composition_discard_it(cx: &mut TestAppContext) {
     assert_eq!(discards(&o), 2, "nothing to end");
     assert_eq!(platform_discards(&o), 2);
 }
+
+// ---------------------------------------------------------------------------------------------
+// ## m5-t11 (UI-EDIT-12, M0 gap 2): a focus move while the window is inactive. GPUI runs no blur
+// listener there (it masks both focus paths of an inactive window), but the frame that draws the
+// move no longer registers the editor's input handler, so the platform hears `FocusLost` and
+// drops its composition. The editor ends the composition itself when it sees the move.
+
+/// Focuses the editor.
+fn focus_editor(o: &mut Opened<'_>) {
+    o.editor.update_in(o.vcx, |v, window, cx| {
+        let f = v.focus_handle(cx);
+        window.focus(&f, cx);
+    });
+}
+
+/// Moves the focus to the stop beside the editor.
+fn focus_other(o: &mut Opened<'_>) {
+    let other = o.other.clone();
+    o.vcx.update(|window, cx| window.focus(&other, cx));
+}
+
+/// The focus leaves the editor while the window is inactive: the composition ends in the frame
+/// that shows the move (the window still inactive), its text kept once. It stays ended when the
+/// focus comes back before the window does: no underline, no binding blocked, and the next
+/// keystroke goes after the text instead of replacing it.
+#[gpui::test]
+fn focus_move_in_an_inactive_window_ends_the_composition(cx: &mut TestAppContext) {
+    let mut o = open(cx, "SELECT ", 7);
+    let me = o.editor.entity_id();
+    mark(&mut o, "かんじ");
+    draw(o.vcx);
+    o.vcx.deactivate_window();
+    draw(o.vcx);
+    assert!(
+        composing(&o),
+        "an app switch alone leaves it to the platform"
+    );
+    focus_other(&mut o);
+    draw(o.vcx);
+    assert!(
+        !composing(&o),
+        "ended when the move is seen, the window still inactive"
+    );
+    assert_eq!(text(&o), "SELECT かんじ");
+    // Back to the editor, then to the window.
+    focus_editor(&mut o);
+    draw(o.vcx);
+    o.vcx.update(|window, _| window.activate_window());
+    draw(o.vcx);
+    assert!(!composing(&o));
+    assert_eq!(
+        o.vcx.read(|cx| *cx.global::<FocusedInput>()),
+        FocusedInput {
+            entity: Some(me),
+            composing: false
+        }
+    );
+    assert_eq!(composition_events(&o), [true, false]);
+    commit(&mut o, "x");
+    assert_eq!(text(&o), "SELECT かんじx");
+    run(&mut o, "editor.undo");
+    assert_eq!(text(&o), "SELECT かんじ", "the keystroke is its own group");
+    run(&mut o, "editor.undo");
+    assert_eq!(text(&o), "SELECT ", "the composition is one group");
+}
+
+/// An inactive window's input context may keep its copy of a composition through the focus
+/// loss: when the editor is the focused input again in an active window (on return, or when the
+/// focus comes back later), it tells the platform to drop that copy, once, so the input method
+/// never inserts the text a second time. A plain app switch leaves the composition with the
+/// platform, which commits it once on return; nothing is discarded then.
+#[gpui::test]
+fn no_text_is_doubled_when_the_window_reactivates(cx: &mut TestAppContext) {
+    let mut o = open(cx, "SELECT ", 7);
+    // A plain app switch: the platform resumes the composition and commits it once.
+    mark(&mut o, "感じ");
+    draw(o.vcx);
+    o.vcx.deactivate_window();
+    draw(o.vcx);
+    o.vcx.update(|window, _| window.activate_window());
+    draw(o.vcx);
+    assert!(composing(&o), "the platform resumes it");
+    commit(&mut o, "感じ");
+    draw(o.vcx);
+    assert_eq!(text(&o), "SELECT 感じ");
+    assert_eq!((discards(&o), platform_discards(&o)), (0, 0));
+    // The focus leaves and comes back while the window is inactive.
+    mark(&mut o, "かな");
+    draw(o.vcx);
+    o.vcx.deactivate_window();
+    draw(o.vcx);
+    focus_other(&mut o);
+    draw(o.vcx);
+    focus_editor(&mut o);
+    draw(o.vcx);
+    assert_eq!(
+        (discards(&o), platform_discards(&o)),
+        (0, 0),
+        "nothing is sent to an inactive window"
+    );
+    o.vcx.update(|window, _| window.activate_window());
+    o.vcx.run_until_parked();
+    assert_eq!((discards(&o), platform_discards(&o)), (1, 1), "on return");
+    draw(o.vcx);
+    commit(&mut o, "x");
+    draw(o.vcx);
+    assert_eq!(text(&o), "SELECT 感じかなx");
+    assert_eq!((discards(&o), platform_discards(&o)), (1, 1), "once");
+    // The focus leaves while the window is inactive and comes back only after the window did:
+    // the discard waits until the editor is the focused input again.
+    mark(&mut o, "ş");
+    draw(o.vcx);
+    o.vcx.deactivate_window();
+    draw(o.vcx);
+    focus_other(&mut o);
+    draw(o.vcx);
+    o.vcx.update(|window, _| window.activate_window());
+    draw(o.vcx);
+    assert!(!composing(&o));
+    assert_eq!((discards(&o), platform_discards(&o)), (1, 1));
+    focus_editor(&mut o);
+    draw(o.vcx);
+    assert_eq!((discards(&o), platform_discards(&o)), (2, 2));
+    commit(&mut o, "y");
+    draw(o.vcx);
+    assert_eq!(text(&o), "SELECT 感じかなxşy");
+    assert_eq!((discards(&o), platform_discards(&o)), (2, 2));
+}
+
+/// An editor that a flag takes out of the tree, and a focusable stop beside it.
+struct HidingHost {
+    editor: Entity<EditorView>,
+    other: FocusHandle,
+    shown: bool,
+}
+
+impl Render for HidingHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div();
+        if self.shown {
+            root = root.child(div().w(px(800.0)).h(px(600.0)).child(self.editor.clone()));
+        }
+        root.child(
+            div()
+                .id("other")
+                .track_focus(&self.other)
+                .w(px(10.0))
+                .h(px(10.0)),
+        )
+    }
+}
+
+/// The focus leaves the editor while the window is inactive and the editor leaves the tree in
+/// the same frame, so no frame of the editor shows the move: the return to the window ends the
+/// composition, and when the editor is drawn and focused again it does not take back a
+/// composition the platform dropped (the platform is told to drop it, the next keystroke goes
+/// after the text).
+#[gpui::test]
+fn a_move_no_editor_frame_showed_ends_the_composition_on_return(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::install(cx, ThemeMode::Dark));
+    let (host, vcx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| {
+            EditorView::new(
+                DocId(27),
+                "SELECT ",
+                EditorConfig::default(),
+                Rc::new(FailClosedService),
+                Rc::new(|_: &gpui::App| "Console 1".into()),
+                window,
+                cx,
+            )
+        });
+        HidingHost {
+            editor,
+            other: cx.focus_handle(),
+            shown: true,
+        }
+    });
+    let editor = vcx.read(|cx| host.read(cx).editor.clone());
+    let composing = |vcx: &VisualTestContext| vcx.read(|cx| editor.read(cx).status().composing);
+    let discards = |vcx: &VisualTestContext| {
+        let window = gpui::VisualContext::window_handle(vcx);
+        let platform = vcx.cx.marked_text_discards(window);
+        (
+            vcx.read(|cx| editor.read(cx).marked_text_discards()),
+            platform,
+        )
+    };
+    vcx.update(|window, _| window.activate_window());
+    editor.update_in(vcx, |v, window, cx| {
+        let f = v.focus_handle(cx);
+        window.focus(&f, cx);
+        v.select_range(7..7, cx);
+    });
+    draw(vcx);
+    editor.update_in(vcx, |v, window, cx| {
+        v.replace_and_mark_text_in_range(None, "ş", None, window, cx);
+    });
+    draw(vcx);
+    vcx.deactivate_window();
+    draw(vcx);
+    host.update_in(vcx, |h, window, cx| {
+        h.shown = false;
+        window.focus(&h.other, cx);
+        cx.notify();
+    });
+    draw(vcx);
+    assert!(composing(vcx), "no frame of the editor saw the move");
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    assert!(!composing(vcx), "ended on return");
+    host.update_in(vcx, |h, window, cx| {
+        h.shown = true;
+        let f = h.editor.focus_handle(cx);
+        window.focus(&f, cx);
+        cx.notify();
+    });
+    draw(vcx);
+    assert!(!composing(vcx));
+    assert_eq!(discards(vcx), (1, 1));
+    editor.update_in(vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "x", window, cx);
+    });
+    assert_eq!(
+        vcx.read(|cx| editor.read(cx).snapshot().buffer.to_string()),
+        "SELECT şx"
+    );
+}

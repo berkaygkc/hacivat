@@ -32,7 +32,12 @@
 //!   (the platform drops its copy on the focus loss); an app switch leaves it with the
 //!   platform, which resumes it on return (`ImeCore::blur`). A composition the platform
 //!   dropped without a blur (the focus moved while the window was inactive, or the editor
-//!   turned read-only) is ended locally by the next frame.
+//!   turned read-only) is ended locally by the next frame. ## m5-t11 (UI-EDIT-12, M0 gap 2):
+//!   for an inactive window, the frame that shows the move ends it (the window still
+//!   inactive), the activation ends one no frame showed, and once the editor is the focused
+//!   input of an active window again the platform is told to drop its copy
+//!   ([`send_dropped_discard`]). The limit: a move away and back while the window is inactive,
+//!   with the editor not drawn in between, goes unseen.
 //! - **Several carets** (## m3c-t31-multi, R-M3-64): typing goes to every caret and a
 //!   composition is mirrored to every caret by `ImeCore`, but only when the language service
 //!   puts no caret inside a string or a comment; otherwise the other carets collapse before the
@@ -55,7 +60,7 @@ use hacivat_text::{
 use hacivat_ui::input::FocusedInput;
 use hacivat_ui_core::gpui_surface::{
     Autocapitalize, Bounds, ClipboardItem, Context, EntityInputHandler, Pixels, Point,
-    TextInputConfiguration, UTF16Selection, Window, point, px, size,
+    Subscription, TextInputConfiguration, UTF16Selection, Window, point, px, size,
 };
 
 use crate::clipboard::{self, Pasted};
@@ -90,6 +95,18 @@ pub struct InputState {
     /// The carets the IME fallback collapsed, with the version they are for: a composition
     /// cancelled without text gives them back.
     collapsed: Option<(u64, SelectionSet)>,
+    // ## m5-t11 (UI-EDIT-12, M0 gap 2)
+    /// The window went inactive while the editor was the platform's input with a composition
+    /// open (an app switch): the platform holds it for the editor until the window returns, or
+    /// until a frame of the inactive window draws the focus elsewhere. Cleared on return (no
+    /// composition can open while the window is inactive).
+    parked: bool,
+    /// A composition was ended locally because the focus left the editor while the window was
+    /// inactive: the platform is told to drop its copy once the editor is its focused input in
+    /// an active window again (an inactive window's input context may have kept it).
+    dropped_inactive: bool,
+    /// The window-activation observer, registered by the first frame.
+    activation: Option<Subscription>,
 }
 
 /// An app edit that must wait for a composition to end.
@@ -233,8 +250,12 @@ pub(crate) fn hold(v: &mut EditorView, edit: AppEdit) {
 
 /// The editor took the focus: it is the focused input, composing or not.
 pub(crate) fn on_focus(v: &mut EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
-    let _ = window;
     publish_focused(v, cx);
+    // ## m5-t11: a focus listener runs after the draw registered the editor's input handler,
+    // so a discard owed since an inactive window reaches the platform now.
+    if window.is_window_active() {
+        send_dropped_discard(v, window);
+    }
 }
 
 /// The editor lost the focus: the blur rule (a focus move inside the active window commits the
@@ -242,6 +263,10 @@ pub(crate) fn on_focus(v: &mut EditorView, window: &mut Window, cx: &mut Context
 pub(crate) fn on_blur(v: &mut EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
     // The platform drops its copy on this focus loss: nothing is owed.
     let committed = ime_call(v, |v| v.ime.blur(&mut v.model, window.is_window_active()));
+    // ## m5-t11: an app switch parks the composition with the platform.
+    if !window.is_window_active() && v.ime.is_composing() {
+        v.input.parked = true;
+    }
     if committed {
         ime_call(v, |v| v.composition_changed(false, cx));
     }
@@ -342,8 +367,50 @@ pub(crate) fn on_frame(v: &mut EditorView, window: &mut Window, cx: &mut Context
     if !v.input.deferred.is_empty() && !v.ime.is_composing() {
         schedule_flush(v, cx);
     }
-    if v.ime.is_composing() && (v.config.read_only || (!focused && window.is_window_active())) {
+    // ## m5-t11: the focus left the editor with no blur listener run (the window is, or was,
+    // inactive): this frame does not register the editor's input handler, so the platform hears
+    // `FocusLost` and drops its composition. Seen in an inactive window (the composition parked
+    // there by the app switch), the platform is also told again on return.
+    let active = window.is_window_active();
+    if v.ime.is_composing() && (v.config.read_only || (!focused && (active || v.input.parked))) {
+        if !focused && !active {
+            v.input.dropped_inactive = true;
+        }
         schedule_end_dropped(v, cx);
+    }
+    if v.input.activation.is_none() {
+        let sub = cx.observe_window_activation(window, on_activation);
+        v.input.activation = Some(sub);
+    }
+}
+
+// ## m5-t11 (UI-EDIT-12, M0 gap 2)
+/// The window turned active (or inactive). Back in an active window, before its first frame, a
+/// composition the focus left while the window was inactive ends even when no frame of the
+/// editor showed the move (it was not drawn then); otherwise a later frame that draws it focused
+/// again would keep a composition the platform no longer has. A plain app switch (the focus
+/// never left) is left alone: the platform resumes the composition (the blur rule).
+fn on_activation(v: &mut EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
+    if !window.is_window_active() {
+        return;
+    }
+    let parked = std::mem::take(&mut v.input.parked);
+    if parked && v.ime.is_composing() && !v.focus.is_focused(window) {
+        v.input.dropped_inactive = true;
+        end_dropped(v, cx);
+    }
+}
+
+/// Tells the platform to drop a composition the editor ended because the focus left it while
+/// the window was inactive, once the editor is focused in an active window (from its focus
+/// listener, which runs on return to the window and on a later focus), so the input method
+/// never inserts it a second time. `Window::discard_marked_text` reaches the platform only for
+/// its focused input, which the draw running the listener has just registered.
+fn send_dropped_discard(v: &mut EditorView, window: &mut Window) {
+    if v.input.dropped_inactive && window.is_window_active() && v.focus.is_focused(window) {
+        v.input.dropped_inactive = false;
+        window.discard_marked_text(&v.focus);
+        v.input.discards += 1;
     }
 }
 
@@ -421,7 +488,8 @@ fn flush(v: &mut EditorView, cx: &mut Context<EditorView>) {
 /// Ends, as the platform's own, a composition the platform has already dropped (review M4):
 /// the editor turned read-only (it accepts no text, so the platform lost its input), or the
 /// focus moved elsewhere while the window was inactive (GPUI sent `FocusLost`, but no blur
-/// listener ran). Nothing is owed: the platform's copy is gone.
+/// listener ran). Nothing is owed: the platform's copy is gone (## m5-t11: but see
+/// [`send_dropped_discard`] for an inactive window).
 fn schedule_end_dropped(v: &mut EditorView, cx: &mut Context<EditorView>) {
     if v.input.end_scheduled {
         return;
@@ -431,14 +499,19 @@ fn schedule_end_dropped(v: &mut EditorView, cx: &mut Context<EditorView>) {
     cx.defer(move |cx| {
         let _ = weak.update(cx, |v, cx| {
             v.input.end_scheduled = false;
-            if v.ime.is_composing() {
-                ime_call(v, |v| {
-                    v.ime.unmark(&mut v.model);
-                    v.composition_changed(false, cx);
-                });
-            }
+            end_dropped(v, cx);
         });
     });
+}
+
+/// Ends a composition the platform dropped, now, as the platform's own (nothing owed).
+fn end_dropped(v: &mut EditorView, cx: &mut Context<EditorView>) {
+    if v.ime.is_composing() {
+        ime_call(v, |v| {
+            v.ime.unmark(&mut v.model);
+            v.composition_changed(false, cx);
+        });
+    }
 }
 
 // ## m3c-t31-multi

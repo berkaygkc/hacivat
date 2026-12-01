@@ -2049,3 +2049,60 @@ PF-16's DDL reading order and per-profile question). Tests: `m5_preflight_ui.rs`
   only bindings that exist), which takes the redraw out of every unchanged rebuild. The loop
   itself needs the windows' rooms to stop disagreeing, which is M9's. Tests open one shell per
   rig.
+
+## m5-t11 — inactive-window IME blur (UI-EDIT-12, M0 gap 2)
+
+M5 Task 11. Tests: `hacivat-ui-editor/tests/ime_view.rs` (block `## m5-t11`):
+`focus_move_in_an_inactive_window_ends_the_composition`,
+`no_text_is_doubled_when_the_window_reactivates` (the plan's two) and
+`a_move_no_editor_frame_showed_ends_the_composition_on_return` (an extra case, below). Code:
+`hacivat-ui-editor/src/ime.rs` only.
+
+- **The local fallback, not a fork patch.** Read at `e9dd32a` (`crates/gpui/src/window.rs`,
+  `Window::draw`): GPUI masks both focus paths of an inactive window (`:3786-3796`), so no blur
+  or focus listener runs for a move there. But `Window::handle_input` registers a handler on
+  focus alone (`:5665`), so the frame that draws the move does not register the editor's, the
+  window's `focused_text_input` changes, and the platform hears `FocusLost` (or `FocusLost`
+  then `FocusGained` for a move to another text input, the fork's `a1eaa20`), which the macOS
+  carry turns into `discardMarkedText`. So the platform side already works; only the editor's
+  blur is missing, and the editor can make up for it. No GPUI rev bump, no manifest change. M0
+  checklist and `patches/README.md` corrected (they said GPUI would also need to send
+  `FocusLost`).
+- **What the editor does** (the M3a T27 review M4 precedent, "a composition the platform
+  dropped is ended locally", extended to inactive windows):
+  0. `ime::on_blur` in an inactive window (the app switch's blur, the only one GPUI runs
+     there) marks a composition it leaves open as `parked`: the platform holds it for the
+     editor. Only a parked composition counts as dropped by a move in an inactive window, so an
+     editor that composes without ever having had the focus (the lib tests drive the handler
+     directly in inactive test windows) is not touched; six lib tests caught the first draft,
+     which lacked this.
+  1. `ime::on_frame`: a composing editor drawn without the focus ends the composition at once
+     (deferred past the draw, as the platform's own: kept text, nothing owed) in an active
+     window, as before, and now also in an inactive one when the composition is parked.
+     Before, it waited for an active window, so a move away and back while the window was
+     inactive left the composition open on return: the platform no longer had it, the
+     underline stayed and the next keystroke replaced the composed text.
+  2. A window-activation observer (registered by the editor's first frame, held in
+     `InputState`) ends, on return to the window, a parked composition the focus left while
+     the editor was out of the tree (no frame of the editor saw the move), and clears `parked`.
+  3. An inactive window's input context may keep its copy through the `FocusLost` discard (an
+     unknown of AppKit; the platform cannot be scripted here). A composition ended in 1 or 2
+     marks `dropped_inactive`, and the editor's focus listener, once it runs in an active window
+     (on return, or at a later focus), calls `Window::discard_marked_text` (counted in
+     `marked_text_discards`), once. The listener runs inside the draw after the editor's handler
+     is registered, so the call reaches the platform (the test window's counter agrees).
+  - A plain app switch is unchanged (`blur_rule_active_and_inactive_window`): the focus never
+    left, so the platform keeps and resumes the composition and nothing is discarded.
+  - The discard is sent only from the focus listener, not also from the activation observer:
+    in the test platform both run on return and only the listener's could be pinned (a
+    mutation that removed the observer's call still passed), so the observer only ends.
+- **Limit (recorded, as the plan allows).** A move away and back while the window is inactive,
+  with the editor not drawn in between (out of the tree), is unseen: the editor is focused on
+  return, so it keeps the composition. Seeing it would need GPUI to tell the editor that its
+  handler was not registered in some frame (a fork change); it needs a programmatic move away
+  and back during an app switch and is left.
+- **Evidence (R-PO-IME-1).** No manual row: the scripted traces in CI are the evidence. The M0
+  checklist's gap 2 is marked closed, with a macOS row that says so. Each new branch is pinned:
+  removing the `parked` mark, the inactive-frame end, the `dropped_inactive` mark, the
+  activation end or the focus listener's discard fails at least one of the three tests (checked
+  by hand-made mutations).

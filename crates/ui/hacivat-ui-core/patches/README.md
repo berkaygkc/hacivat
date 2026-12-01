@@ -54,6 +54,14 @@ the Hacivat zed fork (ruling R1).
 - **Still open:**
   - Gap 2, a focus move while the window is inactive, stays open. It needs a change in
     `gpui` itself, on the same fork branch, and is assigned to M5 (editor IME, UI-EDIT-12).
+  - ## m5-t11: gap 2 is **closed in the editor, with no new patch** (ADR 0007 `## m5-t11`). At
+    `e9dd32a` GPUI already sends `FocusLost` for an inactive window: the frame that draws the
+    move registers no input handler for the editor (`Window::handle_input` needs focus, not an
+    active window), and `focused_text_input` changes. Only the blur listener is missing,
+    because GPUI masks an inactive window's focus paths. The editor ends the composition
+    itself and tells the platform again, through `Window::discard_marked_text`, once it is
+    the focused input of an active window. The claim under "Which M0 gaps it closes", that
+    GPUI would also need to send `FocusLost` for an inactive window, does not hold at this pin.
   - The manual IME check of this patch needs the palette and settings inputs from Wave 4,
     so it runs in Task 19, Step 3.
 
