@@ -255,10 +255,15 @@ fn history_recall_at_the_last_line(cx: &mut TestAppContext) {
     command(vcx, &editor, "editor.history_prev");
     assert_eq!(editor_text(vcx, id), "SELECT 1 FROM newest WHERE x");
     // ## m4b-demofix-4 (F16): refused for the text, it says why in the status line.
-    assert_eq!(
-        said(vcx, &editor),
-        "History recall works in an empty console."
-    );
+    // ## m5-ci-3: off macOS the sentence also names the move-line chord (M5 Task 0a, PF-4); the
+    // last recall key was the older direction, so the move-line-up chord, looked up not typed.
+    let expected = if cfg!(target_os = "macos") {
+        "History recall works in an empty console.".to_owned()
+    } else {
+        let chord = chord_of(vcx, "editor.move_line_up").expect("move line up has a chord here");
+        format!("History recall works in an empty console. To move the line, press {chord}.")
+    };
+    assert_eq!(said(vcx, &editor), expected);
     stop_core_runtime_test(cx);
 }
 

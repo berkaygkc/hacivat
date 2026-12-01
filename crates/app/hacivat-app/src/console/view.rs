@@ -564,6 +564,14 @@ impl ConsoleHost {
         // Its keys reach the editor's commands like a console of ours.
         let focus = editor.focus_handle(cx);
         register_focus_context(cx, focus, EDITOR_CONTEXT);
+        // ## m5-t07-completion fix round 1 (named lines): and its completion popup's contexts
+        // follow it on the focus, as for our own editor (`on_editor_event`).
+        self._subscriptions
+            .push(cx.subscribe(&editor, |_, editor, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::KeyContextsChanged) {
+                    sync_completion_contexts(&editor, cx);
+                }
+            }));
         self.set_segment(&editor, cx);
         self.mode = Mode::Ready {
             console,
@@ -953,6 +961,12 @@ impl ConsoleHost {
                 })),
                 cx,
             );
+            // ## m5-t07-completion (named exception): the completion popup never covers the
+            // status bar (trust signals are never hidden).
+            let status_bar = Theme::get(cx).tokens.spacing.statusbar_height;
+            e.set_popup_bottom(Some(std::rc::Rc::new(move |window: &Window| {
+                window.viewport_size().height - px(status_bar)
+            })));
         });
         // ## m3c-t33-find (named exception): the console's find bar.
         crate::console::find_bar::attach(console, &editor, window, cx);
@@ -1041,6 +1055,9 @@ impl ConsoleHost {
                     crate::scripts::run_as_script::open_pasted(console, text, window, cx);
                 }
             }
+            // ## m5-t07-completion (named exception): the completion popup's key contexts
+            // follow it on the editor's focus.
+            EditorEvent::KeyContextsChanged => sync_completion_contexts(editor, cx),
             _ => {}
         }
     }
@@ -1803,6 +1820,25 @@ fn editor_config(cx: &App) -> EditorConfig {
         // 20-100 MB paste question (`run_as_script::ask_paste`).
         confirm_large_paste: true,
         ..EditorConfig::default()
+    }
+}
+
+// ## m5-t07-completion (named item)
+/// Pushes the completion popup's key contexts (`CompletionOpen`, `CompletionSelected`) on the
+/// editor's focus as the editor reports them, in that order, after its `Editor` context
+/// (ADR 0007 `## m5-t01b`: inner to `Editor`).
+pub(crate) fn sync_completion_contexts(editor: &Entity<EditorView>, cx: &mut App) {
+    use crate::shell::hooks::{add_focus_context, remove_focus_context};
+    let handle = editor.read(cx).focus_handle(cx);
+    let now = editor.read(cx).key_contexts();
+    for c in [
+        hacivat_ui_editor::COMPLETION_SELECTED_CONTEXT,
+        hacivat_ui_editor::COMPLETION_OPEN_CONTEXT,
+    ] {
+        remove_focus_context(cx, &handle, c);
+    }
+    for c in now {
+        add_focus_context(cx, handle.clone(), c);
     }
 }
 

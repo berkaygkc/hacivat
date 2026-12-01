@@ -29,6 +29,8 @@ use crate::splitter::{Analysis, SplitStart, analyze, carried_reason, lexer_for, 
 /// inside a token: longer than any opener (`/*M!`) or string prefix (`U&'`).
 const RELEX_WINDOW: usize = 16;
 
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+
 /// Whether a selection edge inside a token of `kind` cuts it: every token but white space and
 /// plain comments, whose text is trivia in every reading.
 fn cuts(kind: TokenKind) -> bool {
@@ -499,11 +501,21 @@ impl DocSnapshot {
                     .lexed
                     .token_at(at)
                     .map_or(at, |i| self.lexed.range(i).start());
-                state_after(
-                    &self.text[usize::from(from)..usize::from(at)],
-                    lp,
-                    &self.ctx,
-                )
+                if from > TextSize::from(0)
+                    && self.text.as_bytes()[usize::from(from)..].starts_with(BOM)
+                {
+                    // A byte-order mark past the text's start begins a word (or, in SQLite,
+                    // white space): `Initial` inside it. Lexed from here it would be a
+                    // lexing's leading white space, and `$$` after it a dollar quote
+                    // (m5-t09-fu).
+                    LexState::Initial
+                } else {
+                    state_after(
+                        &self.text[usize::from(from)..usize::from(at)],
+                        lp,
+                        &self.ctx,
+                    )
+                }
             }
             Some((p, state)) => {
                 let piece = &self.text[usize::from(p)..usize::from(at)];

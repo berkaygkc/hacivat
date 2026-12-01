@@ -2049,3 +2049,329 @@ PF-16's DDL reading order and per-profile question). Tests: `m5_preflight_ui.rs`
   only bindings that exist), which takes the redraw out of every unchanged rebuild. The loop
   itself needs the windows' rooms to stop disagreeing, which is M9's. Tests open one shell per
   rig.
+
+## m5-t11 — inactive-window IME blur (UI-EDIT-12, M0 gap 2)
+
+M5 Task 11. Tests: `hacivat-ui-editor/tests/ime_view.rs` (block `## m5-t11`):
+`focus_move_in_an_inactive_window_ends_the_composition`,
+`no_text_is_doubled_when_the_window_reactivates` (the plan's two) and
+`a_move_no_editor_frame_showed_ends_the_composition_on_return` (an extra case, below). Code:
+`hacivat-ui-editor/src/ime.rs` only.
+
+- **The local fallback, not a fork patch.** Read at `e9dd32a` (`crates/gpui/src/window.rs`,
+  `Window::draw`): GPUI masks both focus paths of an inactive window (`:3786-3796`), so no blur
+  or focus listener runs for a move there. But `Window::handle_input` registers a handler on
+  focus alone (`:5665`), so the frame that draws the move does not register the editor's, the
+  window's `focused_text_input` changes, and the platform hears `FocusLost` (or `FocusLost`
+  then `FocusGained` for a move to another text input, the fork's `a1eaa20`), which the macOS
+  carry turns into `discardMarkedText`. So the platform side already works; only the editor's
+  blur is missing, and the editor can make up for it. No GPUI rev bump, no manifest change. M0
+  checklist and `patches/README.md` corrected (they said GPUI would also need to send
+  `FocusLost`).
+- **What the editor does** (the M3a T27 review M4 precedent, "a composition the platform
+  dropped is ended locally", extended to inactive windows):
+  0. `ime::on_blur` in an inactive window (the app switch's blur, the only one GPUI runs
+     there) marks a composition it leaves open as `parked`: the platform holds it for the
+     editor. Only a parked composition counts as dropped by a move in an inactive window, so an
+     editor that composes without ever having had the focus (the lib tests drive the handler
+     directly in inactive test windows) is not touched; six lib tests caught the first draft,
+     which lacked this.
+  1. `ime::on_frame`: a composing editor drawn without the focus ends the composition at once
+     (deferred past the draw, as the platform's own: kept text, nothing owed) in an active
+     window, as before, and now also in an inactive one when the composition is parked.
+     Before, it waited for an active window, so a move away and back while the window was
+     inactive left the composition open on return: the platform no longer had it, the
+     underline stayed and the next keystroke replaced the composed text.
+  2. A window-activation observer (registered by the editor's first frame, held in
+     `InputState`) ends, on return to the window, a parked composition the focus left while
+     the editor was out of the tree (no frame of the editor saw the move), and clears `parked`.
+  3. An inactive window's input context may keep its copy through the `FocusLost` discard (an
+     unknown of AppKit; the platform cannot be scripted here). A composition ended in 1 or 2
+     marks `dropped_inactive`, and the editor's focus listener, once it runs in an active window
+     (on return, or at a later focus), calls `Window::discard_marked_text` (counted in
+     `marked_text_discards`), once. The listener runs inside the draw after the editor's handler
+     is registered, so the call reaches the platform (the test window's counter agrees).
+  - A plain app switch is unchanged (`blur_rule_active_and_inactive_window`): the focus never
+    left, so the platform keeps and resumes the composition and nothing is discarded.
+  - The discard is sent only from the focus listener, not also from the activation observer:
+    in the test platform both run on return and only the listener's could be pinned (a
+    mutation that removed the observer's call still passed), so the observer only ends.
+- **Limit (recorded, as the plan allows).** A move away and back while the window is inactive,
+  with the editor not drawn in between (out of the tree), is unseen: the editor is focused on
+  return, so it keeps the composition. Seeing it would need GPUI to tell the editor that its
+  handler was not registered in some frame (a fork change); it needs a programmatic move away
+  and back during an app switch and is left.
+- **Evidence (R-PO-IME-1).** No manual row: the scripted traces in CI are the evidence. The M0
+  checklist's gap 2 is marked closed, with a macOS row that says so. Each new branch is pinned:
+  removing the `parked` mark, the inactive-frame end, the `dropped_inactive` mark, the
+  activation end or the focus listener's discard fails at least one of the three tests (checked
+  by hand-made mutations).
+- **Fix round 1 (review of `d32cc46d`).**
+  - **I1: the owed discard belongs to the window.** The focus that leaves the editor while the
+    window is inactive usually lands on another text input (a second editor, the palette's
+    query), and that input is the one focused on return, so a debt kept by editor A was paid
+    late or never. Now `hacivat_ui::input::{owe_ime_discard, ime_discard_owed,
+    pay_ime_discard}` (named exception in `hacivat-ui`) keep an `OwedImeDiscards` global keyed
+    by `AnyWindowHandle`. The editor owes it (the inactive-frame end and the activation end);
+    the first text input focused in the window once it is active pays it from its focus
+    listener, once: `EditorView` (unless read-only: the platform would ignore it, so the debt
+    waits for the next input) and `hacivat_ui::input::TextInput`. `InputState::dropped_inactive`
+    and `send_dropped_discard` are gone; the duplicate active-window guard went with them.
+  - **Tests added:** `the_editor_focused_on_return_pays_the_discard_another_editor_owed` (B pays:
+    counts A 0, B 1, window 1; A's text once; B's keystroke in B),
+    `the_text_input_focused_on_return_pays_the_discard_the_editor_owed` (a `TextInput` pays),
+    `a_read_only_end_in_the_active_window_owes_no_discard` (pins the `!focused && !active` guard:
+    only a move seen in an inactive window owes). The plan's
+    `no_text_is_doubled_when_the_window_reactivates` is renamed
+    `a_return_to_the_window_discards_the_platforms_copy_once`: the test platform cannot replay a
+    composition it kept, so the test checks the discard and the editor's text, not the
+    platform's behaviour.
+  - **Not asserted: `FocusLost`/`FocusGained`.** `TestWindow::text_input_state_changes` exists,
+    but neither `Window::platform_window` nor `TestAppContext::test_window` is public at
+    `e9dd32a`, so a Hacivat test cannot read it. Asserting it would need a one-line
+    test-support accessor in the fork (as `marked_text_discards` was added); not done (the
+    ruling keeps T11 app-local). The sequence rests on the code reading above and on the fork's
+    own `input::tests::focus_move_between_text_inputs_reports_loss_then_gain`.
+  - **The return before the first frame.** The discard is sent from the first active frame's
+    focus listener, after GPUI registers the focused input. If the macOS input method
+    re-delivers a kept composition as soon as the window is key, before that frame, the
+    discard comes too late: until that frame the installed handler is the one the last
+    inactive frame registered (the input focused then), and GPUI's
+    `PlatformInputHandler::query_accepts_focused_text_input` (`platform.rs:2313`) accepts for it
+    whenever the focus is still there, so such a delivery would land in that input. Whether
+    `gpui_macos` consults it there, and in what order AppKit reactivates the input context, is
+    outside the clean room and unverified.
+  - **A stale debt is harmless.** A debt paid late, or by an input that never had the
+    composition, sends a discard with nothing marked, which input methods ignore.
+  - **Windows and Linux.** GPUI's `discard_marked_text` and `text_input_state_changed` are
+    no-ops there by default, so the debt does nothing. A backend or input method that commits
+    a composition on focus loss could insert the text again beside the editor's locally ended
+    copy. Recorded as "not run / assumption" rows in the M0 checklist until those hosts exist.
+  - Stale gap-2 notes updated: `docs/benchmarks/m3a-ime-checklist.md` (Known gaps),
+    `docs/benchmarks/m1.md` (O-IME1), `patches/README.md` (the contradicting bullets edited in
+    place).
+
+## m5-t07 — the completion popup's lifecycle, filtering and placement
+
+M5 Task 7 (UI-EDIT-16; plan v3 "Task 7" and GC "Frames, layers and focus"). Code:
+`hacivat-ui-editor/src/completion/{state,matcher,popup}.rs`. Tests: `completion_popup.rs` (21,
+against a fake `LanguageService`), plus unit tests in `matcher.rs` and `popup.rs`.
+
+- **States.** `Idle → Armed{timer} → Requested{version, ticket} → Open → Idle` (`state.rs`).
+  - Every request carries a ticket. A reply whose ticket is not the live one is dropped.
+  - The reply is deferred (`App::defer`). A service that answered inside its own call could
+    otherwise update the editor inside the editor's own update.
+- **Activation (step 2).**
+  - `editor.complete` asks at once, even with an empty prefix.
+  - A typed word character (`CharClass::Ident`, or one of the service's quote openers) arms
+    100 ms; every keystroke re-arms.
+  - A service trigger character typed after a word or a closing quote (`.`) asks at once.
+  - A space after one of the service's words arms 100 ms.
+  - **Named items on the seam:** `LanguageService::completion_triggers` and
+    `completes_in_literal`.
+    - `CompletionTriggers` holds `chars`, `after_words` and `word_openers`.
+    - Both methods default to nothing. That fails closed: no trigger, and never inside a string
+      or comment.
+    - SQL's values (`.`; `FROM`, `JOIN`, `INTO`, `UPDATE`, `TABLE`; `"`, `` ` ``, `[`) are Task
+      38's to return. The editor names no language concept (ADR 0001 §4).
+  - `EditorConfig.completion` (`CompletionConfig { auto_popup, after_words }`, both on): Task 42
+    maps `completion.auto_popup` and `completion.after_relation_keyword` there.
+  - Never activated:
+    - while an IME composes (an IME commit never arms);
+    - inside a string or comment (the token oracle's `in_string_or_comment`), unless the service
+      says so;
+    - with several carets whose prefixes differ;
+    - in a read-only editor.
+  - The connection's read-only or production state is not the editor's concern: an editable
+    console on a read-only connection completes (CL-17).
+- **Stale replies (step 6).**
+  - A reply at the current version is applied.
+  - A reply at the asked version is applied when every change since is a pure insertion of
+    word characters at the end of the word, and the caret is at its end. The changes are read
+    from the model's `ChangeLog`.
+  - Otherwise it is dropped, and asked again once.
+  - A non-word character typed while waiting closes the request, so its reply is dropped.
+- **Refilter (step 5).**
+  - Typing inside the word refilters the cached items; no request goes out.
+  - Two cases ask again, in the background:
+    - a prefix that no longer extends the one the items were asked for (Backspace, the caret
+      moved back) asks at once;
+    - an incomplete list asks 30 ms after the last keystroke.
+  - Meanwhile the popup shows what still matches (no blink, R-DF-8).
+  - A refresh asks with the trigger that opened the list. The list closes when nothing
+    matches.
+- **Matcher.**
+  - Tiers: Exact > Prefix > WordPrefix > Substring > Fuzzy, then Tolerant. Ties go by
+    `sort_score`, then the service's order.
+  - WordPrefix needs at least two word pieces (one word is Prefix). Fuzzy is a subsequence, so
+    `use` keeps `usage`, in the fuzzy tier.
+  - The exact tiers fold case per character with simple folding.
+    - A character folds to its lower case when that is one character, else to itself.
+    - So `I` is `i`, and `İ` and `ı` stay themselves; no Turkic rule.
+    - `char::to_lowercase` is used under `#[expect(clippy::disallowed_methods)]`, for this
+      matching only (never displayed or stored).
+  - The tolerant tier (`tolerant_fold`):
+    - It maps `ı İ I i` to `i`, and the Latin-1 and Latin Extended-A accents to their base
+      letter (the grid's Go to column table). It drops combining accents.
+    - It matches when the folded key contains the folded prefix.
+    - It only takes items no exact-script tier took, so it never outranks one.
+    - The function is public, so the service can build `tolerant_key` with it.
+- **Preselection (step 4).**
+  - The first match is selected only when the service marks it `preselect` **and** its local
+    tier is Prefix or better.
+  - A fuzzy-only first match is never preselected, whatever the service says (the review probe
+    "Enter stolen by a fuzzy-only match").
+  - A selection the user moved sticks to its item while refiltering.
+- **Accept (step 8).**
+  - Enter replaces the reply's range, its end rebased through the change log and grown to the
+    caret. Tab replaces up to the end of the word right of the caret.
+  - Every other caret whose word prefix equals the main one gets the same text. Its caret lands
+    at `ItemEdit::caret` in it.
+  - `ItemEdit::additional` is rebased from the reply's version. When one cannot be (deleted, or
+    older than the log), the accept is cancelled: no partial edit.
+  - One transaction, `UserEvent::Command("input.complete")`, so one undo group (commands never
+    join a typing group).
+  - An inserted text ending in `.` asks again at once (step 9).
+- **The 75 ms accept guard (step 7), interpreted.**
+  - Accept keys are ignored for 75 ms after the list's content changes **while it is on
+    screen**: a refilter that changed the rows, or a background answer.
+  - The first answer opening the list is not such a change: Enter right after it opens accepts.
+  - Before the list's first visible frame, `complete_accept` and `_accept_replace` are off. The
+    user has not seen the list, so Enter and Tab keep their editor meaning (the dispatcher's
+    fall-through).
+- **Placement (R-DF-8), computed by the editor.**
+  - The side is decided in the first frame after the list opens. The element's prepaint calls
+    `state::after_layout` once `layout` holds the current version.
+  - That frame draws nothing and asks for the next one through `frame::request_next_frame`.
+    No `Window::refresh` is used: `popup_requests_a_visible_frame_after_measuring` asserts an
+    idle window afterwards.
+  - The rule: below the line, unless fewer than 6 rows fit below and more fit above.
+    - "Below" ends at the host's bottom (`EditorView::set_popup_bottom`; the console passes the
+      status bar's top).
+    - "Above" ends at the code area's top. So the title bar's capsule and the production
+      hairline are never covered.
+  - The visible rows are capped to the room on the chosen side, so `anchored().snap_to_window()`
+    never has to move the popup.
+  - The edge that touches the line is the anchor: `TopLeft` below, `BottomLeft` above. So
+    refiltering shrinks the popup away from the line.
+  - The side is kept until a window resize. A scroll moves the anchor and keeps the side.
+  - Why not `settle::AnchorHold`: it holds the place the window's snapping chose on a first
+    drawn frame. Here the side rule counts rows (UI-EDIT-16 step 7) and must respect the host's
+    bottom and the code area's top, which the snapping does not know.
+  - The width is fixed: 302 px, or 538 px with the detail pane. The footer's text never sets
+    it.
+  - The detail pane is as tall as the list, so it grows the popup to the right only. It shows
+    only when it fits the window to the right and the editor is at least 560 px wide (NOTES).
+  - x is the word's start − 31 px, so the names line up with the typed word; clamped to the
+    window.
+- **Layers and focus.**
+  - The editor draws the popup (`deferred(anchored(..))`, priority 1).
+  - It `occlude()`s and stops left and right presses, so the pane under it hears nothing.
+  - It never takes the focus.
+  - It closes on:
+    - Escape;
+    - the caret leaving the word, or a non-word character;
+    - any edit that is not typing (an undo, a paste, a program edit);
+    - an IME composition starting;
+    - the editor's blur (its pane losing the focus);
+    - the window deactivating (a new `observe_window_activation` subscription in
+      `EditorView::new`);
+    - `set_config` making the editor read-only.
+- **Key contexts.**
+  - `EditorView::key_contexts()` is `[]`, `[CompletionOpen]` or `[CompletionOpen,
+    CompletionSelected]`. A change emits `EditorEvent::KeyContextsChanged` (named item).
+  - The console host pushes them again on the editor's focus, after `Editor`
+    (`console::view::sync_completion_contexts`, `add_focus_context`).
+  - The app's `enabled` reads `EditorView::command_enabled(id)` for the six completion rows
+    (`console::commands::completion_enabled`):
+    - `editor.complete` is on in an editable editor;
+    - dismiss and select are on while the popup is open;
+    - accept is on with a drawn selection.
+  - So the M1 guard of `## m5-t01b` falls through whenever the popup's state says no.
+  - The six rows are commands now. The stub-pinning tests were updated as named exceptions:
+    `seams_m5.rs` (editor and app), `m3b_seams.rs`, `m3b_routing.rs` and `console.rs`.
+- **Accessibility.**
+  - The popup is a `ListBox` of `ListBoxOption`s; the selected one carries
+    `aria_active_descendant`. `popup::option_nodes` is what the overlay declares.
+  - Opening, a moved selection and a changed list each say "n suggestions, x selected" or "n
+    suggestions, none selected", politely (`hv-compl-announce`, `-none`).
+  - The popup is a deferred child of the editor's focused column. Tests cannot observe whether
+    AccessKit honours the active descendant through the deferred draw (no assistive technology
+    attaches there). Task 44's VoiceOver pass checks it.
+- **`uniform_list`, Hacivat's first.** `gpui_surface` now re-exports `uniform_list`,
+  `UniformListScrollHandle` and `ScrollStrategy` (`hacivat-ui-core`, a named item). A moved
+  selection scrolls its row in by the least amount (`ScrollStrategy::Nearest`).
+- **Deviations from the mocks (NOTES surface 1), for Task 44's shots review.**
+  - The typed prefix is drawn in blue ink (`Label::highlight`, as the palette does), not
+    underlined in blue. The row thus stays a `Label` in the text registry.
+  - The "Similar spellings" caption is a 23 px row, not 20 px: `uniform_list` rows share one
+    height.
+  - The kind glyphs come from the bundled icons:
+    - keyword `type`, namespace `folder-tree`, record `table-2`, field `columns-3`;
+    - function `square-function`, variable `list-tree`, snippet `link`, text `align-left`.
+    - `case-upper`, `tag` and `brackets` are not bundled; Task 38 or 44 may add them.
+  - The detail pane shows the label and the item's `detail` line. NOTES' definition list and
+    source line need the service's richer detail (Task 38).
+- **Left to Task 38.**
+  - "Loading suggestions…" (200 ms after an explicit invoke) and "No suggestions" (1.5 s);
+  - reduced mode;
+  - the SQL triggers and the settings mapping;
+  - usage recording;
+  - the kind words and row estimates in the type column.
+- **Fluent.** The block `## m5-t07-completion` in `hacivat-ui.ftl` (EN with plural forms; TR
+  for the PO's review) holds NOTES' ids: `hv-compl-count`, `-key-insert`, `-key-replace`,
+  `-key-close`, `-key-choose`, `-key-newline`, `-tier-tolerant`, `-announce`,
+  `-announce-none`.
+- **The post-insert hook.** `ime.rs`'s `replace_text_in_range` calls `state::after_typed` after
+  a plain-typing commit (UI-EDIT-12 step 6). A composition's commit never calls it, so an IME
+  never activates completion (a named line in `ime.rs`).
+- **Fix round 1** (review of fc9ca72d: Enter stealing and flicker). Where it differs from the
+  bullets above, this wins.
+  - **R-M5-61 (controller): the accept guard disables, it never swallows.** This supersedes
+    "The 75 ms accept guard, interpreted" above.
+    - For 75 ms after the guard starts, `complete_accept` and `_accept_replace` are off.
+      `EditorView::command_enabled` now takes `cx` for the clock. Enter and Tab fall through
+      to the editor (newline, indent), as CodeMirror's `interactionDelay` does.
+    - The guard starts when the popup is first **drawn**: in the prepaint of the frame that
+      rendered it, not in the measuring layout before it. So Enter pressed right as it appears
+      is a newline.
+    - It starts again when the selected item's identity or its row changes under the key (a
+      refilter, a background answer).
+    - It does not start for an identical answer, a refilter that keeps the selected row in
+      place, or the user's own ↓/↑.
+  - **I-1: the detail pane stays once shown.** Only its first appearance waits for the 75 ms
+    rest. From then on it stays on screen while the popup is open. Its content follows the
+    selection at once (blank with nothing selected), so ↓/↑, pressed or held, never change
+    the width. `PopupView` gained `pane`; `detail` is the selected row's match index while the
+    pane shows.
+  - **I-2: item identity.**
+    - Within one answer, items are told apart by index.
+    - Across answers, by `(label, kind, detail, insert.text)`. Two `id` columns of different
+      tables stay distinct: the user's selection follows its item through a reordered
+      background answer, and so does the pane.
+  - **I-4.** The service's `preselect` counts only when something was typed, or the user asked
+    (`Invoked`). An auto-open after `FROM ` selects nothing, so Enter stays a newline.
+  - **m-1.** The popup closes when its word is off the painted rows, placed or not. Dismiss and
+    select are on only while it is drawn.
+  - **m-2.** When the kept side holds no row, `place` gives no place and the popup closes. It
+    never crosses the status bar or the code area's top.
+  - **m-3.** An accept that cannot be applied whole writes nothing, closes the popup and says
+    "The suggestion wasn't inserted: the text changed." (`hv-compl-not-inserted`, polite).
+  - **m-4.** `ValidFor::Version` now asks again in the background when the prefix changes, as
+    an incomplete list does; the cached items show meanwhile.
+  - **m-5.** The word-prefix search memoizes failed states `(characters left, first word)`, so
+    a key like `a_a_a…` is decided at once.
+  - **m-6.** Announcements are made only when the count or the selected item changed. The
+    listbox's name is the stable "Suggestions" (`hv-compl-list`), not the announcement.
+  - **m-7: tests.**
+    - The overlay declares through `hacivat_ui::popover::Declare`, so a test reads the drawn
+      roles (`a11y_record`/`a11y_take`).
+    - `EditorView::set_language_service` (named item) hands the document to another service.
+      The app's tests use it to drive the popup through a fake service in a real console:
+      Dispatcher, `sync_completion_contexts` and `completion_enabled`.
+  - **m-8.** A capital after a digit starts a word (`col1Name`). The matcher's folding is
+    described as what it is: Unicode's simple **lowercase mapping**, one character to one, which
+    is close to simple case folding but not the same.
+  - **Carried to Task 38 / 44.** The tolerant rows' dotted underline. A middle ellipsis with a
+    full-label tooltip for long labels (today: an end ellipsis with `Label`'s tooltip). The
+    blue underline of the typed prefix (today: blue ink).

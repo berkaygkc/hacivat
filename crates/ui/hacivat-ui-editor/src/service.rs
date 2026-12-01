@@ -387,6 +387,23 @@ pub trait LanguageService: 'static {
         let _ = (doc, id);
     }
 
+    // ## m5-t07-completion (named items)
+    /// How completion activates while typing in `doc` (UI-EDIT-16 step 2): the language's
+    /// trigger characters, the words a space after which opens the list, the characters that
+    /// open a quoted name. Default: none (a typed word character still arms the timer; the
+    /// request is then the service's to decline).
+    fn completion_triggers(&self, doc: DocId) -> crate::completion::CompletionTriggers {
+        let _ = doc;
+        crate::completion::CompletionTriggers::default()
+    }
+
+    /// Whether typing at `offset`, inside a string or a comment, may open the list (an enum
+    /// literal the service completes). Default: no (UI-EDIT-16 step 2).
+    fn completes_in_literal(&self, doc: DocId, offset: usize) -> bool {
+        let _ = (doc, offset);
+        false
+    }
+
     /// Asks what the text at `offset` is (the hover card, `editor.show_info`). Default:
     /// declined, `reply` never called.
     fn hover(
