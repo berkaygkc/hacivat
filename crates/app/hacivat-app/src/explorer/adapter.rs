@@ -916,6 +916,20 @@ impl ExplorerModel {
         Some(self.inner.inputs.profiles[p].profile.id)
     }
 
+    // ## xtb-fr1 (I2)
+    /// `key`'s children when this generation already worked them out (nothing is computed).
+    pub fn children_cached(&self, key: TreeKey) -> Option<ChildState> {
+        self.inner.kids.borrow().get(&key).cloned()
+    }
+
+    /// Whether `key` is a catalog object's row (its children are the costly ones to list).
+    pub fn is_object_row(&self, key: TreeKey) -> bool {
+        matches!(
+            self.inner.nodes.borrow().get(&key),
+            Some(Node::Object { .. })
+        )
+    }
+
     /// The profile whose root row `key` is.
     pub fn profile_root(&self, key: TreeKey) -> Option<ProfileId> {
         match self.inner.nodes.borrow().get(&key)? {

@@ -5533,3 +5533,7 @@ hv-explorer-engine-tip = { $engine }
 #   $engine (String) - the engine's product name, e.g. PostgreSQL.
 #   $version (String) - the server's version, e.g. 16.4.
 hv-explorer-engine-tip-version = { $engine } { $version }
+
+## xtb-fr1
+# Why Expand all is unavailable: every row whose contents are loaded is open already (nothing new is read).
+hv-reason-all-loaded-open = Everything loaded is open

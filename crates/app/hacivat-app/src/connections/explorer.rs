@@ -55,7 +55,7 @@ use hacivat_ui_core::fonts::font_for;
 use hacivat_ui_core::gpui_surface::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable,
     Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point,
-    Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div, px,
+    Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div, point, px,
 };
 use hacivat_ui_core::gpui_surface::{Role, RunCommand};
 use hacivat_ui_core::theme::{Theme, TypeStyle};
@@ -145,6 +145,8 @@ pub struct ExplorerView {
     load_owners: HashMap<TreeKey, Rc<dyn ExplorerContributor>>,
     // ## xtb-t1-commands: where the toolbar's `+▾` was drawn (the New menu opens under it).
     new_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    // ## xtb-fr1 (m13): where the explorer's header was drawn (the New menu's fallback anchor).
+    header_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -193,6 +195,19 @@ pub fn clear_filter_for(_window: &mut Window, cx: &mut App) {
             v.query_changed(cx);
         });
     }
+}
+
+// ## xtb-fr1 (m9)
+/// Whether a filter job runs off the UI thread now (its result is not applied yet).
+pub fn filter_pending(cx: &App) -> bool {
+    explorer(cx).is_some_and(|v| v.read(cx).filter_task.is_some())
+}
+
+// ## xtb-fr1 (m7)
+/// The profile that owns the tree's cursor row (`Some(None)`: the cursor is on a header or on
+/// no row); `None` without an explorer view. The explorer's commands act on it only.
+pub fn cursor_profile(cx: &App) -> Option<Option<ProfileId>> {
+    Some(explorer(cx)?.read(cx).cursor_owner(cx).0)
 }
 
 /// The filter field's text (tests).
@@ -447,14 +462,39 @@ pub fn new_menu_items(cx: &App) -> Vec<MenuItemSpec> {
 }
 
 /// Opens the New menu at `anchor`, or under the toolbar's `+▾` button (`connection.new_menu`).
+// ## xtb-fr1 (m13): from the palette too: under this window's `+▾` when its explorer shows,
+// else under the explorer's title, else below the title bar; never at the window's corner.
 pub fn open_new_menu(anchor: Option<Point<Pixels>>, window: &mut Window, cx: &mut App) {
-    let anchor = anchor
-        .or_else(|| new_button_bounds(cx).map(|b| b.bottom_left()))
-        .unwrap_or_default();
-    let items = new_menu_items(cx);
     let Some(ws) = window.root::<Workspace>().flatten() else {
         return;
     };
+    let shown = ws.read(cx).layout().1.explorer_visible;
+    let t = Theme::get(cx).tokens;
+    let anchor = anchor
+        .or_else(|| {
+            shown
+                .then(|| new_button_bounds(cx).map(|b| b.bottom_left()))
+                .flatten()
+        })
+        .or_else(|| {
+            shown
+                .then(|| {
+                    explorer(cx)?.read(cx).header_bounds.get().map(|b| {
+                        point(
+                            b.left() + px(t.spacing.md),
+                            b.top() + px(t.spacing.panel_header_height),
+                        )
+                    })
+                })
+                .flatten()
+        })
+        .unwrap_or_else(|| {
+            point(
+                px(t.spacing.md),
+                px(t.spacing.titlebar_height + t.spacing.xs),
+            )
+        });
+    let items = new_menu_items(cx);
     ws.update(cx, |ws, cx| {
         ws.open_popup_menu(anchor, items, window, cx);
     });
@@ -856,7 +896,11 @@ impl ExplorerView {
                 &filter,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Changed => this.query_changed(cx),
+                    // ## xtb-fr1 (I1): a filter edit ends a waiting Locate.
+                    InputEvent::Changed => {
+                        this.query_changed(cx);
+                        crate::explorer::actions::cancel_locate(cx);
+                    }
                     // ## fix round 1 (m8, mock surface 4): Escape clears the field; on an empty
                     // field it is the shell's Escape (P16: cancel a connect) and the focus
                     // returns to the tree.
@@ -954,6 +998,7 @@ impl ExplorerView {
             load_owners: HashMap::new(),
             // ## xtb-t1-commands
             new_bounds: Rc::default(),
+            header_bounds: Rc::default(),
             _subscriptions: subscriptions,
         };
         view.refresh(cx);
@@ -1462,6 +1507,8 @@ impl ExplorerView {
             };
             let _ = this.update(cx, |this, cx| {
                 if this.filter_seq == seq {
+                    // ## xtb-fr1 (m9): no job is pending any more.
+                    this.filter_task = None;
                     this.apply_filter(result, cx);
                 }
             });
@@ -1934,11 +1981,21 @@ impl Render for ExplorerView {
             crate::explorer::live::offline_note(cx).map(|text| self.offline_line(&theme, text));
         // ## xtb-t2-toolbar: the toolbar row between the title and the filter; the header
         // (the three together) sits on `side`, light theme included.
+        let header_bounds = self.header_bounds.clone();
         let header = div()
             .debug_selector(|| "explorer-header".to_string())
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
+            // ## xtb-fr1 (m13): where the header is (the New menu's fallback anchor).
+            .child(
+                canvas(move |b, _, _| header_bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .child(panel_header(&theme).child(panel_title(
                 &theme,
                 tr(cx, ids::hv::PANEL_EXPLORER, NoArgs),

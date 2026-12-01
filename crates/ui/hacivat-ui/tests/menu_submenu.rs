@@ -111,14 +111,136 @@ fn escape_in_the_submenu_closes_only_the_submenu(cx: &mut TestAppContext) {
 fn submenu_flips_left_at_the_window_edge_and_keeps_its_side(cx: &mut TestAppContext) {
     let (menu, vcx, _) = open_at(cx, 10.0, xy());
     vcx.simulate_keystrokes("down right");
+    frames(vcx);
     assert_eq!(menu.read_with(vcx, |m, _| m.child_on_left()), Some(false));
-    // Near the right edge it opens on the left, and stays there across frames.
+    // Near the right edge it opens on the left (decided from its measured width, xtb-fr1
+    // m5), and stays there across frames.
     let (menu, vcx, _) = open_at(cx, 560.0, xy());
     vcx.simulate_keystrokes("down right");
+    frames(vcx);
     assert_eq!(menu.read_with(vcx, |m, _| m.child_on_left()), Some(true));
-    vcx.update(|window, _| window.refresh());
+    frames(vcx);
+    assert_eq!(menu.read_with(vcx, |m, _| m.child_on_left()), Some(true));
+}
+
+/// Draws a few frames (a submenu's side is decided on its first one).
+fn frames(vcx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+}
+
+fn parent_focused(menu: &Entity<PopupMenu>, vcx: &mut VisualTestContext) -> bool {
+    vcx.update(|window, cx| menu.focus_handle(cx).is_focused(window))
+}
+
+/// Rests the pointer on row 1 (New ▸) until its submenu opens.
+fn hover_open(menu: &Entity<PopupMenu>, vcx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    let row = vcx.debug_bounds("menu-item-1").expect("the New row");
+    vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     vcx.run_until_parked();
-    assert_eq!(menu.read_with(vcx, |m, _| m.child_on_left()), Some(true));
+    assert!(child(menu, vcx).is_none(), "not before the pointer rests");
+    vcx.executor()
+        .advance_clock(PopupMenu::HOVER_OPEN + std::time::Duration::from_millis(10));
+    vcx.run_until_parked();
+    frames(vcx);
+    assert!(child(menu, vcx).is_some(), "open after the rest");
+    row
+}
+
+// ## xtb-fr1 (I4): hover intent.
+
+#[gpui::test]
+fn hover_opens_the_submenu_without_taking_the_focus(cx: &mut TestAppContext) {
+    let (menu, vcx, _) = open_at(cx, 10.0, xy());
+    hover_open(&menu, vcx);
+    assert!(parent_focused(&menu, vcx), "the focus stays in the menu");
+    // ↓ moves the menu's own highlight; the pointer's submenu closes.
+    vcx.simulate_keystrokes("down");
+    assert_eq!(menu.read_with(vcx, |m, _| m.selected()), Some(2));
+    assert!(child(&menu, vcx).is_none());
+    assert!(parent_focused(&menu, vcx));
+}
+
+#[gpui::test]
+fn right_after_a_hover_open_moves_the_focus_into_it(cx: &mut TestAppContext) {
+    let (menu, vcx, events) = open_at(cx, 10.0, xy());
+    hover_open(&menu, vcx);
+    vcx.simulate_keystrokes("right");
+    let sub = child(&menu, vcx).expect("still open");
+    assert!(vcx.update(|window, cx| sub.focus_handle(cx).is_focused(window)));
+    vcx.simulate_keystrokes("down enter");
+    assert_eq!(events.take(), [PopupMenuEvent::Chosen("y".into())]);
+}
+
+#[gpui::test]
+fn a_diagonal_move_into_the_submenu_keeps_it_open(cx: &mut TestAppContext) {
+    let (menu, vcx, _) = open_at(cx, 10.0, xy());
+    let row = hover_open(&menu, vcx);
+    // Across row B (below New) on the way to the submenu, then into it.
+    let b = vcx.debug_bounds("menu-item-2").expect("row B");
+    vcx.simulate_mouse_move(
+        gpui::point(b.right() - px(4.0), b.top() + px(2.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    vcx.simulate_mouse_move(
+        gpui::point(row.right() + px(40.0), row.center().y + px(4.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    vcx.executor().advance_clock(PopupMenu::HOVER_CLOSE * 2);
+    vcx.run_until_parked();
+    assert!(child(&menu, vcx).is_some(), "it stays open");
+    assert_eq!(
+        menu.read_with(vcx, |m, _| m.selected()),
+        Some(1),
+        "back on New"
+    );
+}
+
+#[gpui::test]
+fn resting_on_another_row_closes_the_submenu(cx: &mut TestAppContext) {
+    let (menu, vcx, _) = open_at(cx, 10.0, xy());
+    hover_open(&menu, vcx);
+    let b = vcx.debug_bounds("menu-item-2").expect("row B");
+    vcx.simulate_mouse_move(b.center(), None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.executor().advance_clock(PopupMenu::HOVER_CLOSE * 2);
+    vcx.run_until_parked();
+    assert!(child(&menu, vcx).is_none());
+}
+
+#[gpui::test]
+fn a_click_outside_closes_both_menus(cx: &mut TestAppContext) {
+    let (menu, vcx, events) = open_at(cx, 10.0, xy());
+    vcx.simulate_keystrokes("down right");
+    frames(vcx);
+    assert!(child(&menu, vcx).is_some());
+    vcx.simulate_click(gpui::point(px(700.0), px(500.0)), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(child(&menu, vcx).is_none());
+    assert_eq!(events.take(), [PopupMenuEvent::Dismissed]);
+}
+
+#[gpui::test]
+fn a_disabled_submenu_row_says_why(cx: &mut TestAppContext) {
+    let row = MenuItemSpec::submenu(
+        label("New"),
+        vec![
+            MenuItemSpec::new(label("X"), "x")
+                .disabled(true)
+                .hint(label("Not now")),
+        ],
+    );
+    assert!(row.disabled);
+    let hint = cx.update(|cx| row.hint.as_ref().map(|h| h(cx)));
+    assert_eq!(hint.as_deref(), Some("Not now"));
 }
 
 #[gpui::test]

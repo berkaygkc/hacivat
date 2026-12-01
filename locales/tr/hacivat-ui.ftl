@@ -5428,3 +5428,7 @@ hv-conn-menu-refresh = Yenile
 hv-explorer-engine-tip = { $engine }
 # Review: PO
 hv-explorer-engine-tip-version = { $engine } { $version }
+
+## xtb-fr1
+# Review: PO
+hv-reason-all-loaded-open = Yüklenenlerin tümü açık

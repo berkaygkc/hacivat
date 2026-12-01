@@ -176,7 +176,7 @@ mod xtb {
     use crate::console::registry::Consoles;
     use crate::explorer::ExplorerModel;
     use crate::explorer::adapter;
-    use crate::explorer::live::{self, RevealOutcome};
+    use crate::explorer::live;
     use crate::shell::TabKind;
     use crate::shell::workspace::ActiveTab;
 
@@ -243,27 +243,104 @@ mod xtb {
         tree.update(cx, |t, cx| t.set_expanded_keys(keys, cx));
     }
 
-    /// Whether Expand all would open a row.
-    pub fn can_expand_all(cx: &App) -> bool {
-        tree(cx).is_some_and(|tree| {
-            let t = tree.read(cx);
-            expand_all_keys(t.model(), t.expanded(), cx).len() > t.expanded().len()
+    // ## xtb-fr1 (I2): the enabled check stops at the first row Expand all would open, reads
+    // an object's children only when they were already worked out (it never lists a table's
+    // columns to answer it), walks at most `EXPAND_ALL_CAP` rows, and is remembered per model
+    // generation and expansion, so the button, its tooltip and the ⋯ row share one walk.
+
+    thread_local! {
+        /// The last answer: `(model generation, expansion fingerprint, can expand)`.
+        static EXPAND_MEMO: std::cell::Cell<Option<(u64, u64, bool)>> =
+            const { std::cell::Cell::new(None) };
+        /// Rows the enabled check looked at (tests).
+        static EXPAND_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// How many rows the Expand all checks looked at so far (tests).
+    pub fn expand_check_visits() -> usize {
+        EXPAND_VISITS.with(std::cell::Cell::get)
+    }
+
+    /// A fingerprint of the expanded rows (order-free).
+    fn fingerprint(expanded: &KeySet) -> u64 {
+        expanded.iter().fold(expanded.len() as u64, |acc, k| {
+            acc ^ (k.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((k.0 >> 64) as u64)
         })
     }
 
-    /// What Refresh refreshes: the cursor row while its profile's catalog is open, else the
-    /// root of every connected profile whose catalog is open.
+    /// Whether Expand all would open a row: a shown row that is not open, whose children are
+    /// loaded and not empty (a profile root only when opening it reads nothing). Every row
+    /// Expand all opens is under such a row, or is one.
+    pub fn can_expand_all(cx: &App) -> bool {
+        let Some(tree) = tree(cx) else {
+            return false;
+        };
+        let t = tree.read(cx);
+        let model = t.model();
+        let key = (
+            model.generation(),
+            fingerprint(t.expanded()) ^ tree.entity_id().as_u64().rotate_left(17),
+        );
+        if let Some((g, f, answer)) = EXPAND_MEMO.with(std::cell::Cell::get)
+            && (g, f) == key
+        {
+            return answer;
+        }
+        let mut answer = false;
+        for row in t.flat().rows().iter().take(EXPAND_ALL_CAP) {
+            if row.kind != hacivat_ui::tree::flat::RowKind::Node || t.is_expanded(row.key) {
+                continue;
+            }
+            EXPAND_VISITS.with(|v| v.set(v.get() + 1));
+            let kids = if model.is_object_row(row.key) {
+                model.children_cached(row.key)
+            } else {
+                Some(model.children(row.key))
+            };
+            let openable = matches!(kids, Some(ChildState::Loaded(ref k)) if !k.is_empty())
+                && model
+                    .profile_root(row.key)
+                    .is_none_or(|id| live::opens_without_reading(id, cx));
+            if openable {
+                answer = true;
+                break;
+            }
+        }
+        EXPAND_MEMO.with(|m| m.set(Some((key.0, key.1, answer))));
+        answer
+    }
+
+    /// Why Expand all cannot run (m12): everything loaded is open already, or nothing is
+    /// loaded.
+    pub fn expand_all_reason(cx: &App) -> Option<SharedString> {
+        let open = tree(cx).is_some_and(|t| !t.read(cx).expanded().is_empty());
+        Some(reasons::fixed(
+            if open {
+                "hv-reason-all-loaded-open"
+            } else {
+                "hv-reason-nothing-loaded"
+            },
+            cx,
+        ))
+    }
+
+    /// What Refresh refreshes: the cursor row while its profile's catalog is open (nothing
+    /// while it is closed: "Connect to refresh"); only when the cursor is on no profile's row
+    /// (a header, or no row), the root of every connected profile whose catalog is open
+    /// (## xtb-fr1, I3).
     pub fn refresh_targets(cx: &App) -> Vec<TreeKey> {
         let Some(tree) = tree(cx) else {
             return Vec::new();
         };
         let t = tree.read(cx);
         if let Some(key) = t.cursor().filter(|k| t.flat().index_of(*k).is_some())
-            && t.model()
-                .profile_of(key)
-                .is_some_and(|p| live::is_open(p, cx))
+            && let Some(p) = t.model().profile_of(key)
         {
-            return vec![key];
+            return if live::is_open(p, cx) {
+                vec![key]
+            } else {
+                Vec::new()
+            };
         }
         let connected = |id: ProfileId| {
             cx.try_global::<crate::connections::ConnectionsModel>()
@@ -376,14 +453,41 @@ mod xtb {
         ))
     }
 
+    // ## xtb-fr1 (I1, m8, m9): a waiting Locate, and what ends it.
+    //
+    // A Locate that has not reached its target waits for the rows on the way to load and
+    // tries again on each new tree model. It ends (nothing more is opened, selected or
+    // scrolled) when:
+    // - the target is reached, or will not come (its parent is loaded without it and the
+    //   profile's catalog is idle: `WalkState::Never`);
+    // - the user moves the cursor, collapses a row Locate opened (← or a chevron, Collapse
+    //   all), or edits the filter;
+    // - the active tab changes;
+    // - the profile leaves Connected or Connecting (a disconnect, a failed connect);
+    // - it has tried `MAX_TRIES` times.
+    // A retry opens only rows it has not opened before (a collapsed one ended the Locate) and
+    // selects and scrolls only when it reached a deeper row.
+
+    /// How many retries a Locate makes at most.
+    const MAX_TRIES: u32 = 64;
+
     /// A Locate waiting for its target to load.
     struct Pending {
         target: LocateTarget,
+        profile: ProfileId,
         /// The row Locate selected last: a cursor elsewhere means the user moved it.
         selected: Option<TreeKey>,
+        /// How deep the selected row is in the walk (a retry scrolls only deeper).
+        depth: usize,
+        /// The rows Locate opened: one collapsed means the user closed the way.
+        opened: Vec<TreeKey>,
         /// The model generation of the last attempt (a retry waits for a newer one).
         generation: u64,
-        _watch: Subscription,
+        tab: Option<hacivat_ui::panes::TabId>,
+        /// The profile was connected or connecting when the Locate started.
+        live: bool,
+        tries: u32,
+        _watch: Vec<Subscription>,
     }
 
     #[derive(Default)]
@@ -396,8 +500,20 @@ mod xtb {
         cx.try_global::<Locating>().is_some_and(|l| l.0.is_some())
     }
 
-    /// The first key of `target` the filter hides, when a filter is on.
+    /// Ends a waiting Locate (a filter edit, and the cases below).
+    pub fn cancel_locate(cx: &mut App) {
+        if locate_pending(cx) {
+            let pending = cx.default_global::<Locating>().0.take();
+            // Dropped once this update is done: an observer may be running.
+            cx.defer(move |_| drop(pending));
+        }
+    }
+
+    /// Whether the target is hidden by the filter, or a filter job may still hide it (m9).
     fn hidden_by_filter(target: &LocateTarget, cx: &App) -> bool {
+        if crate::connections::explorer::filter_pending(cx) {
+            return true;
+        }
         let Some(tree) = tree(cx) else {
             return false;
         };
@@ -413,49 +529,157 @@ mod xtb {
             || last.is_some_and(|k| !filter.keep.contains(&k))
     }
 
-    /// One attempt at `target`: answers whether it was reached, and the row selected.
-    fn attempt(target: &LocateTarget, cx: &mut App) -> (bool, Option<TreeKey>) {
-        let Some(tree) = tree(cx) else {
-            return (true, None);
-        };
+    fn target_profile(target: &LocateTarget) -> ProfileId {
         match target {
-            LocateTarget::Context(ctx) => {
-                let outcome = live::reveal_context(ctx, cx);
-                let cursor = tree.read(cx).cursor();
-                (!matches!(outcome, RevealOutcome::Pending), cursor)
-            }
-            LocateTarget::Script { chain, .. } => {
-                let Some(&file) = chain.last() else {
-                    return (true, None);
-                };
-                tree.update(cx, |t, cx| {
-                    let mut all: Vec<TreeKey> = t.expanded().iter().copied().collect();
-                    for k in &chain[..chain.len() - 1] {
-                        if !all.contains(k) {
-                            all.push(*k);
+            LocateTarget::Script { profile, .. } => *profile,
+            LocateTarget::Context(ctx) => ctx.profile,
+        }
+    }
+
+    /// The walk toward `target` over the tree as it is now.
+    fn walk(target: &LocateTarget, cx: &App) -> Option<live::Walk> {
+        match target {
+            LocateTarget::Context(ctx) => live::context_walk(ctx, cx),
+            LocateTarget::Script { profile, chain } => {
+                let tree = tree(cx)?;
+                let t = tree.read(cx);
+                let model = t.model();
+                let root = *chain.first()?;
+                model.info(root)?;
+                let blocked =
+                    !live::is_live(*profile, cx) && !live::opens_without_reading(*profile, cx);
+                // The chain's rows that are shown, down from the root, as far as they go.
+                let mut reached: Vec<TreeKey> = vec![root];
+                if !blocked {
+                    for k in &chain[1..] {
+                        let parent = *reached.last().expect("the root");
+                        // A key not under the deepest row reached is skipped: the library's
+                        // own node (a Scripts node with one library shows none), or a row not
+                        // loaded yet (the next ones are not under it either).
+                        if matches!(model.children(parent), ChildState::Loaded(ref kids) if kids.contains(k))
+                        {
+                            reached.push(*k);
                         }
                     }
-                    t.set_expanded_keys(all, cx);
-                });
-                // The file's row, else the deepest row of the chain shown now.
-                let at = {
-                    let t = tree.read(cx);
-                    chain
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|k| t.flat().index_of(*k).is_some())
-                };
-                let reached = at == Some(file);
-                if let Some(at) = at {
-                    tree.update(cx, |t, cx| {
-                        t.select(at, cx);
-                        t.scroll_to(at, cx);
-                    });
                 }
-                (reached, tree.read(cx).cursor())
+                let at = *reached.last().expect("the root");
+                let contributed_unloaded =
+                    matches!(model.info(at), Some(adapter::NodeInfo::Contributed { .. }))
+                        && matches!(
+                            model.children(at),
+                            ChildState::NotLoaded | ChildState::Loading { .. }
+                        );
+                let state = if !blocked && at == *chain.last().expect("a file") {
+                    live::WalkState::Done
+                } else if !blocked && contributed_unloaded {
+                    // A Scripts node or folder lists its children when opened (no server).
+                    live::WalkState::Waiting
+                } else {
+                    live::walk_state_at(model, *profile, at, cx)
+                };
+                Some(live::Walk {
+                    chain: reached,
+                    state,
+                })
             }
         }
+    }
+
+    /// One step of a Locate: opens the rows of the walk it has not opened before, and selects
+    /// (and scrolls to) the deepest row when it is deeper than `depth`. Answers the walk, the
+    /// rows it opened and the row selected.
+    fn attempt(
+        target: &LocateTarget,
+        depth: usize,
+        opened_before: &[TreeKey],
+        cx: &mut App,
+    ) -> Option<(live::Walk, Vec<TreeKey>, Option<TreeKey>)> {
+        let tree = tree(cx)?;
+        let walk = walk(target, cx)?;
+        let open: Vec<TreeKey> = walk
+            .to_open()
+            .iter()
+            .copied()
+            .filter(|k| !opened_before.contains(k))
+            .collect();
+        let deepest = *walk.chain.last()?;
+        let deeper = walk.chain.len() > depth;
+        let mut opened: Vec<TreeKey> = opened_before.to_vec();
+        tree.update(cx, |t, cx| {
+            let fresh: Vec<TreeKey> = open
+                .iter()
+                .copied()
+                .filter(|k| !t.is_expanded(*k))
+                .collect();
+            if !fresh.is_empty() {
+                let mut all: Vec<TreeKey> = t.expanded().iter().copied().collect();
+                all.extend(fresh.iter().copied());
+                t.set_expanded_keys(all, cx);
+            }
+            if deeper {
+                t.select(deepest, cx);
+                t.scroll_to(deepest, cx);
+            }
+        });
+        for k in walk.to_open() {
+            if !opened.contains(k) {
+                opened.push(*k);
+            }
+        }
+        let selected = tree.read(cx).cursor();
+        Some((walk, opened, selected))
+    }
+
+    /// Whether the waiting Locate must end now (the causes above).
+    fn must_end(p: &Pending, cx: &App) -> bool {
+        let Some(tree) = tree(cx) else {
+            return true;
+        };
+        let t = tree.read(cx);
+        t.cursor() != p.selected
+            || p.opened.iter().any(|k| !t.is_expanded(*k))
+            || cx.try_global::<ActiveTab>().and_then(|a| a.0) != p.tab
+            || (p.live && !live::is_live(p.profile, cx))
+            || p.tries >= MAX_TRIES
+    }
+
+    /// Checks the waiting Locate after a change: ends it, or tries again on a new model.
+    fn on_change(cx: &mut App) {
+        let Some(p) = cx.try_global::<Locating>().and_then(|l| l.0.as_ref()) else {
+            return;
+        };
+        if must_end(p, cx) {
+            cancel_locate(cx);
+            return;
+        }
+        let Some(generation) = tree(cx).map(|t| t.read(cx).model().generation()) else {
+            return;
+        };
+        if generation == p.generation {
+            return;
+        }
+        cx.defer(|cx| {
+            let Some(p) = cx.try_global::<Locating>().and_then(|l| l.0.as_ref()) else {
+                return;
+            };
+            let (target, depth, opened) = (p.target.clone(), p.depth, p.opened.clone());
+            let Some((walk, opened, selected)) = attempt(&target, depth, &opened, cx) else {
+                cancel_locate(cx);
+                return;
+            };
+            let generation = tree(cx).map_or(0, |t| t.read(cx).model().generation());
+            if walk.state != live::WalkState::Waiting {
+                cancel_locate(cx);
+                return;
+            }
+            if let Some(p) = cx.default_global::<Locating>().0.as_mut() {
+                p.depth = p.depth.max(walk.chain.len());
+                p.selected = selected;
+                p.opened = opened;
+                p.generation = generation;
+                p.tries += 1;
+            }
+        });
     }
 
     /// `explorer.locate_active`: selects the active tab's counterpart in the explorer.
@@ -463,51 +687,36 @@ mod xtb {
         let Some(target) = locate_target(cx) else {
             return;
         };
-        cx.default_global::<Locating>().0 = None;
+        cancel_locate(cx);
         if hidden_by_filter(&target, cx) {
             crate::connections::explorer::clear_filter_for(window, cx);
         }
-        let (reached, selected) = attempt(&target, cx);
-        if reached {
+        let Some((walk, opened, selected)) = attempt(&target, 0, &[], cx) else {
+            return;
+        };
+        if walk.state != live::WalkState::Waiting {
             return;
         }
         let Some(tree) = tree(cx) else {
             return;
         };
+        let profile = target_profile(&target);
         let generation = tree.read(cx).model().generation();
-        let watch = cx.observe(&tree, |tree, cx| {
-            let (generation, cursor) = {
-                let t = tree.read(cx);
-                (t.model().generation(), t.cursor())
-            };
-            let Some(p) = cx.try_global::<Locating>().and_then(|l| l.0.as_ref()) else {
-                return;
-            };
-            if cursor != p.selected {
-                // The user moved the cursor: the Locate is over.
-                cx.defer(|cx| cx.default_global::<Locating>().0 = None);
-                return;
-            }
-            if generation == p.generation {
-                return;
-            }
-            let target = p.target.clone();
-            cx.defer(move |cx| {
-                let (reached, selected) = attempt(&target, cx);
-                let generation = tree.read(cx).model().generation();
-                let l = cx.default_global::<Locating>();
-                if reached {
-                    l.0 = None;
-                } else if let Some(p) = l.0.as_mut() {
-                    p.selected = selected;
-                    p.generation = generation;
-                }
-            });
-        });
+        let watch = vec![
+            cx.observe(&tree, |_, cx| on_change(cx)),
+            cx.observe_global::<ActiveTab>(on_change),
+            cx.observe_global::<crate::connections::ConnectionsModel>(on_change),
+        ];
         cx.default_global::<Locating>().0 = Some(Pending {
             target,
+            profile,
             selected,
+            depth: walk.chain.len(),
+            opened,
             generation,
+            tab: cx.try_global::<ActiveTab>().and_then(|a| a.0),
+            live: live::is_live(profile, cx),
+            tries: 0,
             _watch: watch,
         });
     }

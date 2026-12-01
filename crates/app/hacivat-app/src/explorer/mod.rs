@@ -207,11 +207,8 @@ pub fn install(cx: &mut App) {
         cx,
     );
     reasons::register("explorer.locate_active", actions::locate_reason, cx);
-    reasons::register(
-        "explorer.expand_all",
-        |cx| Some(fixed("hv-reason-nothing-loaded", cx)),
-        cx,
-    );
+    // ## xtb-fr1 (m12)
+    reasons::register("explorer.expand_all", actions::expand_all_reason, cx);
     reasons::register(
         "explorer.collapse_all",
         |cx| Some(fixed("hv-reason-nothing-expanded", cx)),

@@ -2236,16 +2236,122 @@ pub fn reveal_context(
     let Some(tree) = tree_of(cx) else {
         return RevealOutcome::Unavailable;
     };
+    let Some(walk) = context_walk(ctx, cx) else {
+        return RevealOutcome::Unavailable;
+    };
+    let deepest = *walk.chain.last().expect("the walk starts at the root");
+    let open = walk.to_open().to_vec();
+    tree.update(cx, |t, cx| {
+        let mut all: Vec<TreeKey> = t.expanded().iter().copied().collect();
+        for k in open {
+            if !all.contains(&k) {
+                all.push(k);
+            }
+        }
+        t.set_expanded_keys(all, cx);
+        t.select(deepest, cx);
+        t.scroll_to(deepest, cx);
+    });
+    match walk.state {
+        WalkState::Done => RevealOutcome::Revealed,
+        WalkState::Waiting => RevealOutcome::Pending,
+        WalkState::Never => RevealOutcome::Missing,
+    }
+}
+
+// ## xtb-fr1 (I1, m8)
+
+/// Where a walk down to a Locate target stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkState {
+    /// The target's row is reached.
+    Done,
+    /// A row on the way is loading (or will load once opened): try again when it does.
+    Waiting,
+    /// The target will not come: its parent is loaded without it and the profile's catalog
+    /// is idle, or the profile cannot be opened without a read (an encrypted cache of a
+    /// disconnected profile: no keyring prompt, ruling R-EX-9).
+    Never,
+}
+
+/// A walk from a profile's root toward a Locate target: the rows reached (the root first,
+/// the deepest last) and what the walk is waiting for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walk {
+    pub chain: Vec<TreeKey>,
+    pub state: WalkState,
+}
+
+impl Walk {
+    /// The rows to open: the way down, without the target, and without the deepest row when
+    /// nothing will load below it (or the root of a profile that must not be opened).
+    pub fn to_open(&self) -> &[TreeKey] {
+        match self.state {
+            WalkState::Waiting => &self.chain,
+            WalkState::Done | WalkState::Never => &self.chain[..self.chain.len() - 1],
+        }
+    }
+}
+
+/// Whether `id`'s catalog is still at work (a connect, the first read, a pass in progress).
+pub fn catalog_busy(id: ProfileId, cx: &App) -> bool {
+    let connecting = cx.try_global::<ConnectionsModel>().is_some_and(|m| {
+        matches!(
+            m.manager().state(id),
+            LiveState::Connecting(_) | LiveState::Reconnecting { .. }
+        )
+    });
+    connecting
+        || !settled(id, cx)
+        || (is_connected(id, cx) && !engine_connected(id, cx))
+        || row(id, cx).is_some_and(|r| !r.progress.tasks.is_empty())
+}
+
+/// Whether `id` is connected or on its way there.
+pub fn is_live(id: ProfileId, cx: &App) -> bool {
+    cx.try_global::<ConnectionsModel>().is_some_and(|m| {
+        matches!(
+            m.manager().state(id),
+            LiveState::Connected(_) | LiveState::Connecting(_) | LiveState::Reconnecting { .. }
+        )
+    })
+}
+
+/// What the walk is waiting for at `at` (the deepest row reached, the target not under it).
+pub fn walk_state_at(
+    model: &super::ExplorerModel,
+    profile: ProfileId,
+    at: TreeKey,
+    cx: &App,
+) -> WalkState {
+    let root = adapter::profile_key(profile);
+    // A disconnected profile whose root would ask the keyring (or read) stops at its root.
+    if at == root && !is_live(profile, cx) && !opens_without_reading(profile, cx) {
+        return WalkState::Never;
+    }
+    match model.children(at) {
+        ChildState::NotLoaded | ChildState::Loading { .. } if is_live(profile, cx) => {
+            WalkState::Waiting
+        }
+        _ if catalog_busy(profile, cx) && is_live(profile, cx) => WalkState::Waiting,
+        _ => WalkState::Never,
+    }
+}
+
+/// The walk toward console context `ctx` over the tree as it is now (`None` without a tree or
+/// the profile's root).
+pub fn context_walk(ctx: &crate::console::context::ConsoleContext, cx: &App) -> Option<Walk> {
+    let tree = tree_of(cx)?;
     let root = adapter::profile_key(ctx.profile);
     let model = tree.read(cx).model().clone();
-    if model.info(root).is_none() {
-        return RevealOutcome::Unavailable;
-    }
+    model.info(root)?;
     let steps = context_steps(ctx, cx);
     let mut chain: Vec<TreeKey> = vec![root];
     let mut at = root;
     let mut reached = 0usize;
-    'walk: while reached < steps.len() {
+    // m8: a profile that must not be opened is never walked into.
+    let blocked = !is_live(ctx.profile, cx) && !opens_without_reading(ctx.profile, cx);
+    'walk: while reached < steps.len() && !blocked {
         let step = &steps[reached];
         let ChildState::Loaded(kids) = model.children(at) else {
             break;
@@ -2270,30 +2376,12 @@ pub fn reveal_context(
         }
         break;
     }
-    let done = reached == steps.len();
-    let deepest = *chain.last().unwrap_or(&root);
-    // The rows on the way open; the target itself keeps its state.
-    let open: Vec<TreeKey> = if done {
-        chain[..chain.len() - 1].to_vec()
+    let state = if reached == steps.len() && !blocked {
+        WalkState::Done
     } else {
-        chain.clone()
+        walk_state_at(&model, ctx.profile, at, cx)
     };
-    tree.update(cx, |t, cx| {
-        let mut all: Vec<TreeKey> = t.expanded().iter().copied().collect();
-        for k in open {
-            if !all.contains(&k) {
-                all.push(k);
-            }
-        }
-        t.set_expanded_keys(all, cx);
-        t.select(deepest, cx);
-        t.scroll_to(deepest, cx);
-    });
-    if done {
-        RevealOutcome::Revealed
-    } else {
-        RevealOutcome::Pending
-    }
+    Some(Walk { chain, state })
 }
 // ## xtb-t1-commands
 

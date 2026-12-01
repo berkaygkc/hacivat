@@ -65,6 +65,11 @@ fn always(_: &App) -> bool {
 fn selected(cx: &App) -> Option<Arc<Profile>> {
     let m = cx.try_global::<ConnectionsModel>()?;
     let id = m.selected().filter(|id| explorer::is_visible(cx, *id))?;
+    // ## xtb-fr1 (m7): with an explorer, only the profile of the tree's cursor row (the
+    // cursor on a header acts on no connection).
+    if explorer::cursor_profile(cx).is_some_and(|owner| owner != Some(id)) {
+        return None;
+    }
     m.get(id)
 }
 

@@ -112,13 +112,12 @@ pub fn context_of_node(info: &NodeInfo, cx: &App) -> Option<ConsoleContext> {
 pub fn context_of_selection(cx: &App) -> Option<ConsoleContext> {
     if let Some(tree) = crate::connections::explorer::tree(cx) {
         let t = tree.read(cx);
-        if let Some(info) = t
-            .cursor()
-            .filter(|k| t.flat().index_of(*k).is_some())
-            .and_then(|k| t.model().info(k))
-            && let Some(ctx) = context_of_node(&info, cx)
-        {
-            return Some(ctx);
+        // ## xtb-fr1 (m7): a shown cursor row decides alone (a header: no connection).
+        if let Some(key) = t.cursor().filter(|k| t.flat().index_of(*k).is_some()) {
+            return t
+                .model()
+                .info(key)
+                .and_then(|info| context_of_node(&info, cx));
         }
     }
     let m = cx.try_global::<ConnectionsModel>()?;
@@ -215,7 +214,7 @@ pub fn open_in_context(ctx: ConsoleContext, window: &mut Window, cx: &mut App) -
     let tab = ws.update(cx, |ws, cx| ws.open_console_tab(Some(profile), window, cx))?;
     crate::connections::commands::connect(profile, cx);
     if let Some(target) = switch_target(&ctx, cx) {
-        queue_schema(tab, target, cx);
+        queue_schema(tab, profile, target, cx);
     }
     Some(tab)
 }
@@ -225,6 +224,7 @@ pub fn open_in_context(ctx: ConsoleContext, window: &mut Window, cx: &mut App) -
 /// One console waiting to switch its schema (or database).
 struct Pending {
     tab: TabId,
+    profile: ProfileId,
     name: String,
     /// The console was seen built (a later absence means its tab closed).
     seen: bool,
@@ -238,12 +238,15 @@ struct Switches {
 
 impl Global for Switches {}
 
-/// Queues one `SwitchSchema(name)` for console `tab`, sent once its session is idle; dropped
-/// when the tab closes or the session breaks first.
-pub(crate) fn queue_schema(tab: TabId, name: String, cx: &mut App) {
+/// Queues one `SwitchSchema(name)` for console `tab` of `profile`, sent once its session is
+/// idle. ## xtb-fr1 (m15): a stale one is dropped: its tab closed (before or after its console
+/// was built), its session broke, or its profile is neither connected nor connecting (the
+/// connect failed or was cancelled; a later connect never switches a console by surprise).
+pub(crate) fn queue_schema(tab: TabId, profile: ProfileId, name: String, cx: &mut App) {
     let s = cx.default_global::<Switches>();
     s.pending.push(Pending {
         tab,
+        profile,
         name,
         seen: false,
     });
@@ -253,6 +256,8 @@ pub(crate) fn queue_schema(tab: TabId, name: String, cx: &mut App) {
         cx.observe_global::<crate::exec_ui::ExecUi>(try_switches)
             .detach();
         cx.observe_global::<ConnectionsModel>(try_switches).detach();
+        cx.observe_global::<crate::shell::workspace::ActiveTab>(try_switches)
+            .detach();
     }
     try_switches(cx);
 }
@@ -260,6 +265,24 @@ pub(crate) fn queue_schema(tab: TabId, name: String, cx: &mut App) {
 /// The switches still waiting (tests).
 pub fn queued_switches(cx: &App) -> usize {
     cx.try_global::<Switches>().map_or(0, |s| s.pending.len())
+}
+
+/// Whether `tab` is open in a workspace window (`None` while none can be read).
+fn tab_open(tab: TabId, cx: &App) -> Option<bool> {
+    let mut read_any = false;
+    for w in cx.windows() {
+        let Some(ws) = w.downcast::<Workspace>() else {
+            continue;
+        };
+        let Ok(ws) = ws.read(cx) else {
+            continue;
+        };
+        read_any = true;
+        if ws.tab_kind(tab).is_some() {
+            return Some(true);
+        }
+    }
+    read_any.then_some(false)
 }
 
 fn try_switches(cx: &mut App) {
@@ -272,6 +295,9 @@ fn try_switches(cx: &mut App) {
     let pending = std::mem::take(&mut cx.global_mut::<Switches>().pending);
     let mut keep = Vec::new();
     for mut p in pending {
+        if !crate::explorer::live::is_live(p.profile, cx) || tab_open(p.tab, cx) == Some(false) {
+            continue;
+        }
         let Some(state) = Consoles::by_tab(cx, p.tab).and_then(|id| Consoles::get(cx, id)) else {
             if !p.seen {
                 keep.push(p);

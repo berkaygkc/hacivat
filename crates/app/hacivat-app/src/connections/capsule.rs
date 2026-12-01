@@ -142,12 +142,19 @@ pub fn engine_icon(kind: DbmsKind) -> hacivat_ui::icon::IconName {
 /// (`raw_version`'s first token, else major.minor).
 pub fn engine_tip(cx: &App, p: &Profile, info: Option<&LiveInfo>) -> SharedString {
     use hacivat_l10n::ArgValue;
-    let engine = ArgValue::Text(p.engine.display_name().to_string());
+    // ## xtb-fr1 (m10): connected, the engine the server says it is (a MariaDB behind a
+    // MySQL profile is MariaDB), and its version up to the first `-` (`10.11.6-MariaDB-1`).
+    let kind = info
+        .map(|i| i.server.kind)
+        .filter(|k| *k != DbmsKind::Unknown)
+        .unwrap_or(p.engine);
+    let engine = ArgValue::Text(kind.display_name().to_string());
     let version = info.and_then(|i| {
         i.server
             .raw_version
             .split_whitespace()
             .next()
+            .and_then(|v| v.split('-').next())
             .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
             .map(str::to_string)
             .or_else(|| {

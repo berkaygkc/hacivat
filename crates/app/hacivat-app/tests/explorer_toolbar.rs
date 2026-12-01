@@ -522,7 +522,8 @@ fn expand_all_opens_only_loaded_rows_and_reads_nothing(cx: &mut TestAppContext) 
     // Nothing more to open.
     assert_eq!(
         reason(vcx, "explorer.expand_all").as_deref(),
-        Some("Nothing loaded to expand")
+        Some("Everything loaded is open"),
+        "m12: open rows, nothing more to open"
     );
 }
 
@@ -577,39 +578,130 @@ fn locate_clears_a_filter_that_hides_the_target(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
-/// Review Focus 3: a schema not listed yet: the deepest row reached is selected, then the
-/// schema once it arrives.
+/// Review Focus 3, ruling R-EX-9: a profile still connecting: the deepest row reached (its
+/// root) is selected and opened; once connected, its first catalog read runs and the schema
+/// is selected.
 #[gpui::test]
 fn locate_selects_the_deepest_loaded_ancestor_then_the_schema_when_it_loads(
     cx: &mut TestAppContext,
 ) {
-    let (vcx, src, id) = connected_loaded(cx, &[]);
-    console_in(vcx, id, "audit");
-    assert!(run(vcx, "explorer.locate_active"));
-    vcx.run_until_parked();
-    assert_eq!(cursor(vcx), Some(database_key(id, "app")));
-    assert!(vcx.cx.read(actions::locate_pending));
-    // The server gains the schema; the database is read again.
-    src.intro.put_ns(audit(), fake_tables(&["log"]));
-    vcx.cx
-        .update(|cx| hlive::refresh_key(database_key(id, "app"), cx));
-    wait_until(vcx, "audit", |vcx| {
-        cursor(vcx) == Some(namespace_key(id, &audit()))
+    let (vcx, id) = waiting_locate(cx);
+    assert_eq!(
+        cursor(vcx),
+        Some(profile_key(id)),
+        "the deepest row reached"
+    );
+    fake(vcx).release();
+    wait_until(vcx, "public", |vcx| {
+        cursor(vcx) == Some(namespace_key(id, &public()))
     });
     assert!(!vcx.cx.read(actions::locate_pending));
     stop_core_runtime_test(cx);
 }
 
-/// A cursor the user moves ends a waiting Locate.
+/// A target that never comes (its database is loaded without it, the catalog idle): Locate
+/// selects the deepest row and gives up at once.
 #[gpui::test]
-fn a_cursor_move_ends_a_waiting_locate(cx: &mut TestAppContext) {
+fn locate_gives_up_when_the_target_never_arrives(cx: &mut TestAppContext) {
     let (vcx, _src, id) = connected_loaded(cx, &[]);
-    console_in(vcx, id, "audit");
+    settle(vcx, ms(30));
+    console_in(vcx, id, "nope");
     assert!(run(vcx, "explorer.locate_active"));
     vcx.run_until_parked();
-    assert!(vcx.cx.read(actions::locate_pending));
-    put_cursor(vcx, profile_key(id));
+    assert_eq!(cursor(vcx), Some(database_key(id, "app")));
     assert!(!vcx.cx.read(actions::locate_pending));
+    stop_core_runtime_test(cx);
+}
+
+/// A profile held connecting (the driver gated) whose console is in `app.public`: a Locate
+/// waits at the root. Answers the shell and the profile.
+fn waiting_locate(cx: &mut TestAppContext) -> (&'static mut VisualTestContext, ProfileId) {
+    let vcx = shell_with_fake_prepared(
+        cx,
+        "en",
+        answers_probe(FakeDriver::new(DbmsKind::Postgres)).gated(),
+        |_: &LocalPaths| {},
+    );
+    let intro = FakeIntrospector::new(DbmsKind::Postgres);
+    intro.put_ns(public(), fake_tables(&["users"]));
+    let src = Arc::new(FakeSource::new(
+        runtime(vcx),
+        intro,
+        temp_dir(vcx).join("fake-cache"),
+    ));
+    let as_source: Arc<dyn CatalogSource> = src;
+    vcx.cx.update(|cx| hlive::set_source(as_source, cx));
+    let id = add_profile(vcx, pg_profile("app-dev"));
+    add_profile(vcx, pg_profile("other"));
+    connect(vcx, "app-dev");
+    assert!(matches!(live(vcx, "app-dev"), LiveState::Connecting(_)));
+    console_in(vcx, id, "public");
+    assert!(run(vcx, "explorer.locate_active"));
+    vcx.run_until_parked();
+    assert!(vcx.cx.read(actions::locate_pending), "it waits at the root");
+    assert!(is_expanded(vcx, profile_key(id)));
+    (vcx, id)
+}
+
+/// ## xtb-fr1 (I1): each cause that ends a waiting Locate.
+#[gpui::test]
+fn a_cursor_move_ends_a_waiting_locate(cx: &mut TestAppContext) {
+    let (vcx, _) = waiting_locate(cx);
+    put_cursor(vcx, profile_key(profile_id(vcx, "other")));
+    assert!(!vcx.cx.read(actions::locate_pending));
+    fake(vcx).release();
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn collapsing_the_way_ends_a_waiting_locate(cx: &mut TestAppContext) {
+    let (vcx, id) = waiting_locate(cx);
+    set_expanded(vcx, profile_key(id), false);
+    assert!(!vcx.cx.read(actions::locate_pending), "← or the chevron");
+    fake(vcx).release();
+    wait_until(vcx, "connected", |vcx| connected(vcx, "app-dev"));
+    assert!(!is_expanded(vcx, profile_key(id)), "never opened again");
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn collapse_all_ends_a_waiting_locate(cx: &mut TestAppContext) {
+    let (vcx, _) = waiting_locate(cx);
+    assert!(run(vcx, "explorer.collapse_all"));
+    vcx.run_until_parked();
+    assert!(!vcx.cx.read(actions::locate_pending));
+    fake(vcx).release();
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn a_filter_edit_ends_a_waiting_locate(cx: &mut TestAppContext) {
+    let (vcx, _) = waiting_locate(cx);
+    in_window(vcx, explorer::focus_filter);
+    vcx.simulate_input("ap");
+    vcx.run_until_parked();
+    assert!(!vcx.cx.read(actions::locate_pending));
+    fake(vcx).release();
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn another_active_tab_ends_a_waiting_locate(cx: &mut TestAppContext) {
+    let (vcx, _) = waiting_locate(cx);
+    run(vcx, "workspace.open_settings");
+    vcx.run_until_parked();
+    assert!(!vcx.cx.read(actions::locate_pending));
+    fake(vcx).release();
+    stop_core_runtime_test(cx);
+}
+
+#[gpui::test]
+fn a_cancelled_connect_ends_a_waiting_locate(cx: &mut TestAppContext) {
+    let (vcx, id) = waiting_locate(cx);
+    vcx.cx.update(|cx| ConnectionsModel::cancel_connect(cx, id));
+    vcx.run_until_parked();
+    assert!(!vcx.cx.read(actions::locate_pending));
+    fake(vcx).release();
     stop_core_runtime_test(cx);
 }
 
@@ -1186,4 +1278,253 @@ fn engine_tip_adds_the_server_version_when_connected(cx: &mut TestAppContext) {
     let tip = strip(row.icon_tip.as_deref().expect("a tip"));
     assert_eq!(tip, "PostgreSQL 16.4", "the version's first token");
     assert!(row.meta.is_some(), "the latency stays");
+}
+
+// ## xtb-fr1 -------------------------------------------------------------------------------------
+
+/// m10: the tooltip names the engine the server says it is, its version up to the first `-`.
+#[gpui::test]
+fn engine_tip_uses_the_detected_engine_and_trims_the_version(cx: &mut TestAppContext) {
+    let server = hacivat_driver::ServerInfo {
+        kind: DbmsKind::Timescale,
+        product: "TimescaleDB".to_string(),
+        version: hacivat_driver::SemVerLoose::parse("2.14.1"),
+        raw_version: "2.14.1-dev (Debian)".to_string(),
+        is_replica: Some(false),
+    };
+    let vcx = shell_with_fake(
+        cx,
+        "en",
+        answers_probe(FakeDriver::new(DbmsKind::Postgres).server(server)),
+    );
+    add_profile(vcx, test_profile("a", Some(EnvTag::Dev), "127.0.0.1"));
+    connect(vcx, "a");
+    wait_until(vcx, "connected", |vcx| connected(vcx, "a"));
+    let tip = strip(root_row(vcx, "a").icon_tip.as_deref().expect("a tip"));
+    assert_eq!(tip, "TimescaleDB 2.14.1");
+}
+
+/// I3: Refresh on a closed profile's row (or one of its rows) is disabled ("Connect to
+/// refresh"), even while another profile is connected; on a connected one's row, that row.
+#[gpui::test]
+fn refresh_on_a_closed_profiles_row_is_disabled(cx: &mut TestAppContext) {
+    let (vcx, _src, a) = connected_loaded(cx, &[]);
+    let cold = add_profile(vcx, pg_profile("cold"));
+    put_cursor(vcx, profile_key(cold));
+    assert!(vcx.cx.read(actions::refresh_targets).is_empty());
+    assert!(!enabled(vcx, "explorer.refresh"));
+    assert_eq!(
+        reason(vcx, "explorer.refresh").as_deref(),
+        Some("Connect to refresh")
+    );
+    put_cursor(vcx, database_key(a, "app"));
+    assert_eq!(
+        vcx.cx.read(actions::refresh_targets),
+        [database_key(a, "app")]
+    );
+}
+
+/// m7: the commands act on the tree cursor's profile only. An environment header never takes
+/// the cursor (it is a label), so the cursor stays on a profile's row and acts on it.
+#[gpui::test]
+fn the_toolbar_acts_on_the_cursors_profile(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a", "b"]);
+    focus_list(vcx);
+    select(vcx, "b");
+    put_cursor(vcx, env_key(Some(EnvTag::Dev)));
+    let b = profile_id(vcx, "b");
+    assert_eq!(
+        cursor(vcx),
+        Some(profile_key(b)),
+        "a header takes no cursor"
+    );
+    assert_eq!(vcx.cx.read(explorer::cursor_profile), Some(Some(b)));
+    assert!(enabled(vcx, "connection.connect"));
+    assert!(run(vcx, "connection.connect"));
+    vcx.run_until_parked();
+    assert_eq!(live(vcx, "a"), LiveState::Disconnected, "only the cursor's");
+    assert_ne!(live(vcx, "b"), LiveState::Disconnected);
+}
+
+/// I2: the Expand all check stops at the first row it would open, never lists a table's
+/// columns to answer, and is remembered until the tree changes.
+#[gpui::test]
+fn the_expand_all_check_stops_early_and_is_remembered(cx: &mut TestAppContext) {
+    use support::catalogs::{catalog, schema, table};
+    let vcx = with_profiles(cx, &[]);
+    let id = add_profile(vcx, pg_profile("big"));
+    let tables: Vec<_> = (0..3_000)
+        .map(|i| table(&format!("t{i:04}"), Some(20_000 + i), &[("id", "bigint")]))
+        .collect();
+    let cat = catalog(
+        DbmsKind::Postgres,
+        vec![schema(
+            DbmsKind::Postgres,
+            &["app", "public"],
+            false,
+            tables,
+        )],
+    );
+    vcx.cx
+        .update(|cx| adapter::set_catalog(id, Some(cat), None, cx));
+    for k in [
+        profile_key(id),
+        database_key(id, "app"),
+        namespace_key(id, &public()),
+    ] {
+        set_expanded(vcx, k, true);
+    }
+    redraw_full(vcx);
+    // The collapsed TABLES group (3,000 loaded rows) is the first row it would open.
+    let before = actions::expand_check_visits();
+    assert!(enabled(vcx, "explorer.expand_all"));
+    let walked = actions::expand_check_visits() - before;
+    assert!(walked <= 10, "{walked} rows looked at");
+    // Asked again (the button, its tooltip, the ⋯ row): no walk at all.
+    let before = actions::expand_check_visits();
+    assert!(enabled(vcx, "explorer.expand_all"));
+    assert!(reason(vcx, "explorer.expand_all").is_none());
+    assert_eq!(actions::expand_check_visits(), before, "remembered");
+}
+
+/// m11: the real SQLite path: Query console on its `main` opens a console on the file with no
+/// switch, and Locate on that console selects `main`.
+#[gpui::test]
+fn sqlite_query_console_and_locate_on_main(cx: &mut TestAppContext) {
+    use support::catalogs::{catalog, schema, table};
+    let dir = temp_root();
+    let file = dir.join("orders.db");
+    std::fs::write(&file, b"").unwrap();
+    let path: &'static str = Box::leak(file.to_string_lossy().into_owned().into_boxed_str());
+    let pragma = FakeExec {
+        prefix: "PRAGMA database_list",
+        result: Ok(hacivat_driver::ExecSummary {
+            rows: vec![vec![
+                Some("0".to_string()),
+                Some("main".to_string()),
+                Some(path.to_string()),
+            ]],
+            row_count: 1,
+            ..hacivat_driver::ExecSummary::default()
+        }),
+        delay: Duration::ZERO,
+        tx_after: None,
+        panics: false,
+    };
+    let (vcx, fakes) = shell_with_routes(
+        cx,
+        "en",
+        vec![(
+            DbmsKind::Sqlite,
+            ".db",
+            FakeDriver::new(DbmsKind::Sqlite).exec(vec![pragma; 32]),
+        )],
+    );
+    let mut p = test_profile("lite", Some(EnvTag::Local), "127.0.0.1");
+    p.engine = DbmsKind::Sqlite;
+    p.endpoint = hacivat_session::profile::ProfileEndpoint::File {
+        path: file.clone(),
+        create_if_missing: false,
+    };
+    let id = add_profile(vcx, p);
+    let cat = catalog(
+        DbmsKind::Sqlite,
+        vec![schema(
+            DbmsKind::Sqlite,
+            &["main"],
+            false,
+            vec![table("t", None, &[("id", "integer")])],
+        )],
+    );
+    vcx.cx
+        .update(|cx| adapter::set_catalog(id, Some(cat), None, cx));
+    set_expanded(vcx, profile_key(id), true);
+    let main = namespace_key(id, &NsKey::schema(["main"]));
+    put_cursor(vcx, main);
+    let tabs = tab_count_now(vcx);
+    assert!(run(vcx, "console.new_for_selection"));
+    wait_until(vcx, "connected", |vcx| connected(vcx, "lite"));
+    assert_eq!(tab_count_now(vcx), tabs + 1);
+    settle(vcx, ms(50));
+    assert_eq!(
+        vcx.cx.read(hacivat_app::console::context::queued_switches),
+        0
+    );
+    assert!(
+        !fakes[0]
+            .executed()
+            .iter()
+            .any(|q| q.starts_with("USE") || q.starts_with("SET search_path")),
+        "{:?}",
+        fakes[0].executed()
+    );
+    put_cursor(vcx, profile_key(id));
+    assert!(run(vcx, "explorer.locate_active"));
+    wait_until(vcx, "main", |vcx| cursor(vcx) == Some(main));
+    stop_core_runtime_test(cx);
+}
+
+/// m13: the New menu from the palette opens under the `+▾` when the explorer shows, else
+/// below the title bar; never at the window's corner.
+#[gpui::test]
+fn the_new_menu_from_the_palette_never_opens_at_the_corner(cx: &mut TestAppContext) {
+    let vcx = with_profiles(cx, &["a"]);
+    redraw_full(vcx);
+    let new = vcx
+        .debug_bounds("button-explorer-tb-new")
+        .expect("New is drawn");
+    assert!(run(vcx, "connection.new_menu"));
+    redraw_full(vcx);
+    let menu = vcx.debug_bounds("popup-menu").expect("the menu");
+    assert!(menu.top() >= new.bottom(), "{menu:?} under {new:?}");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(run(vcx, "workspace.toggle_explorer"));
+    redraw_full(vcx);
+    assert!(run(vcx, "connection.new_menu"));
+    redraw_full(vcx);
+    let menu = vcx.debug_bounds("popup-menu").expect("the menu");
+    assert!(menu.top() > gpui::px(20.0), "{menu:?}");
+}
+
+/// m15: a queued schema switch whose connect is cancelled is dropped (a later connect never
+/// switches that console by surprise).
+#[gpui::test]
+fn a_cancelled_connect_drops_the_queued_switch(cx: &mut TestAppContext) {
+    use support::catalogs::{catalog, schema, table};
+    let vcx = shell_with_fake(
+        cx,
+        "en",
+        answers_probe(FakeDriver::new(DbmsKind::Postgres)).gated(),
+    );
+    let id = add_profile(vcx, pg_profile("a"));
+    let cat = catalog(
+        DbmsKind::Postgres,
+        vec![schema(
+            DbmsKind::Postgres,
+            &["app", "audit"],
+            false,
+            vec![table("log", Some(16_400), &[("id", "bigint")])],
+        )],
+    );
+    vcx.cx
+        .update(|cx| adapter::set_catalog(id, Some(cat), None, cx));
+    set_expanded(vcx, profile_key(id), true);
+    set_expanded(vcx, database_key(id, "app"), true);
+    put_cursor(vcx, namespace_key(id, &audit()));
+    assert!(run(vcx, "console.new_for_selection"));
+    vcx.run_until_parked();
+    assert!(matches!(live(vcx, "a"), LiveState::Connecting(_)));
+    assert_eq!(
+        vcx.cx.read(hacivat_app::console::context::queued_switches),
+        1
+    );
+    vcx.cx.update(|cx| ConnectionsModel::cancel_connect(cx, id));
+    vcx.run_until_parked();
+    assert_eq!(
+        vcx.cx.read(hacivat_app::console::context::queued_switches),
+        0
+    );
+    fake(vcx).release();
+    stop_core_runtime_test(cx);
 }
