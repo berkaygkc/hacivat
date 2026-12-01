@@ -461,6 +461,37 @@ pub fn rebuild(cx: &mut App) {
     };
     let model = menu_model(reg);
     let bindings = menu_key_bindings(&model, cx);
+    // ## m4b-keytrace (F30): the Quit item's key equivalent, and the layout it was read for.
+    if crate::commands::key_trace::on() {
+        let installed = bindings.iter().any(|b| {
+            b.action()
+                .as_any()
+                .downcast_ref::<RunCommand>()
+                .is_some_and(|r| r.id == QUIT_ACTION)
+        });
+        let (os_layout, os_name) = (
+            cx.keyboard_layout().id().to_string(),
+            cx.keyboard_layout().name().to_string(),
+        );
+        let (keymap_layout, quit_chord) = cx.try_global::<ActiveKeymap>().map_or_else(
+            || (None, None),
+            |a| {
+                let chord = a
+                    .keymap
+                    .bindings_for(QUIT_ACTION, &a.layout)
+                    .first()
+                    .map(|b| chord_string(&b.chord));
+                (Some(a.layout.0.clone()), chord)
+            },
+        );
+        crate::commands::key_trace::ktrace!(
+            "menus rebuilt: OS layout {os_layout:?} ({os_name:?}), keymap layout \
+             {keymap_layout:?}, app.quit chord {quit_chord:?}, Quit item key equivalent \
+             installed={installed}, modal={}, {} menu key equivalents",
+            modal_open(cx),
+            bindings.len()
+        );
+    }
     let menus = build_menus(&model, cx);
     cx.bind_keys(bindings);
     cx.set_menus(menus);
