@@ -4,10 +4,11 @@
 //! (Task 34). It is data with no editor UI in v1; nothing in it leaves the machine (D-057).
 //!
 //! Read and written only through [`crate::profile_data::ProfileDataDoc`], the file's single
-//! writer: a save replaces this section and leaves every other byte of the file (M4's
-//! `[metadata]` included) as it was. Keys a newer build wrote, in the section or in a rule, are
-//! kept as read and written back unchanged, so no build drops another's data (M4's write-back
-//! rule, R-W5-12).
+//! writer: [`update`] (or [`save`]) changes this section and leaves every other byte of the file
+//! (M4's `[metadata]` included) as it was; inside the section, keys whose data did not change
+//! keep their bytes and comments. Keys a newer build wrote, in the section or in a rule, are kept
+//! as read and written back unchanged, so no build drops another's data (M4's write-back rule,
+//! R-W5-12).
 //!
 //! ```toml
 //! [completion]

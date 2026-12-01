@@ -248,14 +248,47 @@ fn rapid_setting_changes_persist_the_last_value(cx: &mut TestAppContext) {
     use hacivat_settings::LanguagePref;
     let root = temp_root();
     let vcx = shell_at(cx, root.as_path(), "en");
+    // ## m5-t01c fix round 2 (R-M5-46 revised, named exception): the shell starts in "en" (set
+    // in memory by the harness, so the writer's base is "en"); ending on "en" would change
+    // nothing against that base and write nothing, so the changes end on "tr".
     vcx.cx.update(|cx| {
-        for tag in ["tr", "en", "tr", "en", "tr", "en"] {
+        for tag in ["tr", "en", "tr", "en", "en", "tr"] {
             update_settings(cx, |s| s.ui.language = LanguagePref::Tag(tag.to_string()));
         }
     });
     vcx.run_until_parked();
     let file = settings_file(root.as_path());
-    assert!(file.contains("language = \"en\""), "{file}");
+    assert!(file.contains("language = \"tr\""), "{file}");
+}
+
+// ## m5-t01c fix round 2 (R-M5-46 revised): the writer's base advances after each write, and a
+// key the user did not change is never written.
+#[gpui::test]
+fn the_settings_writer_writes_changes_back_and_keeps_hand_edits(cx: &mut TestAppContext) {
+    use hacivat_app::shell::update_settings;
+    use hacivat_settings::{KeymapPreset, LanguagePref};
+    let root = temp_root();
+    let vcx = shell_at(cx, root.as_path(), "en");
+    // A → B, written; then B → A, written back (the base moved to B).
+    for tag in ["tr", "en"] {
+        vcx.cx.update(|cx| {
+            update_settings(cx, |s| s.ui.language = LanguagePref::Tag(tag.to_string()));
+        });
+        vcx.run_until_parked();
+        let file = settings_file(root.as_path());
+        assert!(file.contains(&format!("language = \"{tag}\"")), "{file}");
+    }
+    // A hand edit while the app runs survives a save of another setting.
+    let path = root.join("config/settings.toml");
+    let edited = settings_file(root.as_path()).replace("[ui]", "[ui]\ntheme = \"light\" # by hand");
+    std::fs::write(&path, &edited).unwrap();
+    vcx.cx.update(|cx| {
+        update_settings(cx, |s| s.keymap.preset = KeymapPreset::Datagrip);
+    });
+    vcx.run_until_parked();
+    let file = settings_file(root.as_path());
+    assert!(file.contains("theme = \"light\" # by hand"), "{file}");
+    assert!(file.contains("preset = \"datagrip\""), "{file}");
 }
 
 #[gpui::test]

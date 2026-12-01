@@ -41,10 +41,11 @@ hv-theme-light = Light
 # Variables:
 #   $file (String) - the name the unreadable file was saved under, e.g. "settings.toml.corrupt-1731400000".
 hv-settings-file-quarantined = Your settings file could not be read. It was saved as { $file } and defaults are in use.
-# Warning toast at startup when some settings had invalid values.
+# Warning toast at startup when some settings had invalid values (## m5-t01c fix round 2: the
+# file keeps each value as written until the user changes that setting, R-M5-46).
 # Variables:
 #   $keys (List) - the settings keys that fell back to their defaults, e.g. "ui.theme".
-hv-settings-invalid-value = Some settings could not be read and use their defaults: { $keys }
+hv-settings-invalid-value = Some settings could not be read and use their defaults until you fix them; the file keeps them as written: { $keys }
 # Warning toast at startup when settings.toml was written by a newer version.
 hv-settings-newer-version = Your settings file is from a newer Hacivat. Settings this version does not know are kept.
 

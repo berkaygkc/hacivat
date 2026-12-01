@@ -982,7 +982,8 @@ fn written_keys() -> Vec<String> {
     s.grid.raw_display = true;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.toml");
-    hacivat_settings::save_changes(&path, &s).unwrap();
+    // ## m5-t01c fix round 2: the base is a new file's (the defaults).
+    hacivat_settings::save_changes(&path, &Settings::default(), &s).unwrap();
     let mut table = String::new();
     let mut keys = Vec::new();
     for line in read(path).lines() {

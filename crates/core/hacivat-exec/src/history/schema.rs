@@ -640,28 +640,48 @@ mod tests {
     // ## m5-t01c fix round 1 (M8)
     #[test]
     fn a_migration_another_connection_made_after_the_first_read_is_seen_under_the_lock() {
+        // ## fix round 2 (M-f): the other connection holds the write lock and migrates while
+        // this one waits for it on the busy timeout.
         let (_dir, path) = tmp();
         v1_file(&path);
-        // This open has read version 1 (`try_open`'s first read) ...
-        let late = Connection::open(&path).unwrap();
-        late.busy_timeout(BUSY_TIMEOUT).unwrap();
-        assert_eq!(user_version(&late).unwrap(), 1);
-        // ... when another window's open migrates the file and a use is recorded.
-        drop(open_ok(&path));
+        // Another window's open has taken the lock and is migrating (not committed yet).
         let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        other.execute_batch(DDL_V2).unwrap();
         other
             .execute(
                 "INSERT INTO completion_usage VALUES ('p', 'table', 'public.orders', 1.0, 7)",
                 [],
             )
             .unwrap();
+        other.execute_batch("PRAGMA user_version = 2").unwrap();
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let late_path = path.clone();
+        let late = std::thread::spawn(move || {
+            let late = Connection::open(&late_path).unwrap();
+            late.busy_timeout(BUSY_TIMEOUT).unwrap();
+            // `try_open`'s first read: the committed file is still version 1.
+            let first = user_version(&late).unwrap();
+            read_tx.send(first).unwrap();
+            let mut ran = Vec::new();
+            let started = std::time::Instant::now();
+            let r = migrate(&late, MIGRATIONS, SCHEMA_VERSION, &mut |to| ran.push(to));
+            (r.is_ok(), ran, started.elapsed(), late.is_autocommit())
+        });
+        assert_eq!(read_rx.recv().unwrap(), 1, "read before the other commit");
+        // Long enough for `late` to be waiting in BEGIN IMMEDIATE.
+        std::thread::sleep(Duration::from_millis(300));
+        other.execute_batch("COMMIT").unwrap();
         drop(other);
-        // Under the lock it reads version 2 again: no step runs twice, nothing is lost.
-        let mut ran = Vec::new();
-        assert!(migrate(&late, MIGRATIONS, SCHEMA_VERSION, &mut |to| ran.push(to)).is_ok());
+        let (ok, ran, waited, idle) = late.join().unwrap();
+        assert!(ok);
+        // Under the lock it read version 2 again: step 2 did not run a second time.
         assert!(ran.is_empty(), "steps ran again: {ran:?}");
-        assert!(late.is_autocommit());
-        drop(late);
+        assert!(
+            waited >= Duration::from_millis(100),
+            "it waited: {waited:?}"
+        );
+        assert!(idle, "no transaction left open");
         let s = seen(&path);
         assert_eq!((s.version, s.usage_rows, s.rows.len()), (2, Some(1), 3));
     }

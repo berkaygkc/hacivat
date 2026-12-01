@@ -29,7 +29,7 @@ hv-results-empty = Sonuçları burada görmek için bir sorgu çalıştırın
 # Review: PO
 hv-status-pending-chord = Sonraki tuş bekleniyor: { $chord }
 # Review: PO
-hv-settings-invalid-value = Bazı ayarlar okunamadı, varsayılanları kullanılıyor: { $keys }
+hv-settings-invalid-value = Bazı ayarlar okunamadı; siz düzeltene kadar varsayılanları kullanılıyor, dosyadaki değerler olduğu gibi korunuyor: { $keys }
 # Review: PO
 hv-settings-newer-version = Ayarlar dosyanız Hacivat'ın daha yeni bir sürümünden. Bu sürümün tanımadığı ayarlar korunur.
 # Review: PO

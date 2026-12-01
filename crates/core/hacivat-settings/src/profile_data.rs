@@ -11,6 +11,12 @@
 //!   atomically with mode `0600` (`fsio::atomic_write`; parents `0700`). Every other byte, the
 //!   formatting and comments of unknown sections included, stays as it was. Two owners that
 //!   loaded the file before either saved therefore never lose each other's section.
+//! - ## m5-t01c fix rounds 1–2: [`ProfileDataDoc::update_section`] is the read-modify-write
+//!   form (the section is read under the same lock, an unreadable one is refused, and a change
+//!   that leaves the data as it was writes nothing); it and
+//!   [`ProfileDataDoc::save_section_keeping_layout`] keep the bytes of every key inside the
+//!   section whose data did not change. [`ProfileDataDoc::save_section`] (M4's `[metadata]`)
+//!   still replaces the table whole.
 //! - A file that is not TOML is never overwritten ([`ProfileDataError::Corrupt`]): other
 //!   owners' data may be in it.
 //! - The profile id must be a canonical UUID (`8-4-4-4-12` ASCII hex digits), so no id can
@@ -100,7 +106,7 @@ impl ProfileDataDoc {
         value: &T,
     ) -> Result<(), ProfileDataError> {
         let section = table_of(value)?;
-        self.write_section(name, Keep::Nothing, |_| Ok((section, ())))
+        self.write_section(name, Keep::Nothing, |_| Ok((Some(section), ())))
     }
 
     // ## m5-t01c fix round 1 (M5; named item)
@@ -113,7 +119,7 @@ impl ProfileDataDoc {
         value: &T,
     ) -> Result<(), ProfileDataError> {
         let section = table_of(value)?;
-        self.write_section(name, Keep::UnchangedKeys, |_| Ok((section, ())))
+        self.write_section(name, Keep::UnchangedKeys, |_| Ok((Some(section), ())))
     }
 
     // ## m5-t01c fix round 1 (M5; named item)
@@ -133,8 +139,12 @@ impl ProfileDataDoc {
     {
         self.write_section(name, Keep::UnchangedKeys, |doc| {
             let mut value: T = section_of(doc, name)?.unwrap_or_default();
+            let before = table_of(&value)?;
             let out = change(&mut value);
-            Ok((table_of(&value)?, out))
+            let after = table_of(&value)?;
+            // ## m5-t01c fix round 2 (M-c): nothing changed, nothing is written.
+            let same = same_data(&Item::Table(before), &Item::Table(after.clone()));
+            Ok(((!same).then_some(after), out))
         })
     }
 
@@ -143,7 +153,7 @@ impl ProfileDataDoc {
         &mut self,
         name: &str,
         keep: Keep,
-        make: impl FnOnce(&DocumentMut) -> Result<(Table, R), ProfileDataError>,
+        make: impl FnOnce(&DocumentMut) -> Result<(Option<Table>, R), ProfileDataError>,
     ) -> Result<R, ProfileDataError> {
         // ## m4b-t22-pre (T21 m12): how long the save waited for the lock, and wrote (debug
         // builds only, fix round 1 m5).
@@ -156,7 +166,11 @@ impl ProfileDataDoc {
         if layout.mixed {
             return Err(ProfileDataError::MixedLineEndings);
         }
-        let (mut section, result) = make(&doc)?;
+        let (section, result) = make(&doc)?;
+        let Some(mut section) = section else {
+            self.doc = doc;
+            return Ok(result);
+        };
         if let Some(Item::Table(old)) = doc.get_mut(name) {
             if keep == Keep::UnchangedKeys {
                 merge_into(old, section);

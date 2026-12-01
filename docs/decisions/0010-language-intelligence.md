@@ -105,10 +105,23 @@ D-056, D-060, D-071, R-M5-15 and R-M5-24. The `[completion]` section of `profile
 (`vfk_rules`, R-M5-11) is `hacivat_settings::completion_data`, changed with
 `completion_data::update` (a read-modify-write under the profile file's writer lock).
 
-- **Saves write only what changed (R-M5-46, controller).** `save_changes` writes a key only
-  when its value differs from what was loaded; a value this build cannot read (a newer build's)
-  loads as the default and stays as written unless the user changes that very setting. This
-  holds for every key through the one writer (`write_at`), M1–M4's included.
+- **Saves write only what the user changed (R-M5-46, revised in fix round 2: a three-way
+  compare).** The app's `SettingsWriter` keeps `base`: the settings as loaded, advanced to a
+  state only after that state was written. `save_changes(path, base, new)` writes key k only
+  when `new.k != base.k` (an option set back to the preset's is removed likewise); a changed key
+  the file already means is left as it is. Keys the user did not change are never written, so a
+  newer build's values and hand edits made while the app runs survive unrelated saves. This
+  holds for every key, M1–M4's included; `results.max_value_bytes` reads clamped from the file
+  on both load and save, so it needs no exception.
+- **Invalid values stay (accepted trade-off, fix round 2 I-3).** A value this build cannot read
+  is used as the default and stays in the file as written until the user changes that setting;
+  the startup warning (`hv-settings-invalid-value`) says so.
+- **A value is never replaced by a table (fix round 2, M-a).** When `lint`, `lint.rules`,
+  `completion.qualify`, `editor.resolve_mode` or any other table on a key's path holds a plain
+  value, the value stays and that key is not written (`settings-not-saved`, logged by the app;
+  the file still loads with `settings-invalid-value` for it). Where TOML allows another
+  spelling, it is used: a rule whose `lint.rules` group holds a value becomes the quoted key
+  `"group.name"`. A table emptied by a removal goes, unless a comment sits above its header.
 - **The 16 formatter options (ruling, fix round 1 M6).** The plan's "~30 options" (R-M5-19)
   are not listed anywhere; `alg/13` SQL-FMT-01's `FormatOptions` names 14, and `literal_case`
   and `final_newline` make 16. Each is an `Option` (`None`: the preset's value) and only a

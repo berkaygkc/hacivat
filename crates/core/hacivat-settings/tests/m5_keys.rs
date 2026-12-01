@@ -33,6 +33,13 @@ fn read(p: &Path) -> String {
     std::fs::read_to_string(p).expect("read")
 }
 
+/// Saves `s` against the settings `p` holds now (one change through the app's writer, whose
+/// base was loaded from this file).
+fn save(p: &Path, s: &Settings) {
+    let base = load(p).settings;
+    assert_eq!(save_changes(p, &base, s).expect("save"), vec![]);
+}
+
 fn invalid(key: &str) -> SettingsDiag {
     SettingsDiag {
         code: "settings-invalid-value",
@@ -68,7 +75,7 @@ fn m4b_settings_file_loads_with_m5_defaults_and_no_diagnostic() {
     assert_eq!(s.editor.tab_size.get(), 2);
     assert!(!s.history.enabled);
     // Saving what was loaded leaves an M4b file byte for byte as it was.
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(read(&t.path), M4B_SETTINGS_TEXT);
 }
 
@@ -160,7 +167,7 @@ fn unknown_lint_rule_id_is_a_settings_diagnostic_not_an_error() {
     s.lint
         .rules
         .insert("destructive.join-without-on".into(), LintLevel::Info);
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     let saved = read(&t.path);
     assert!(
         saved.contains("correctness.no-such-rule = \"warning\""),
@@ -178,7 +185,7 @@ fn unknown_lint_rule_id_is_a_settings_diagnostic_not_an_error() {
 fn lint_rules_write_where_the_user_wrote_them_and_nothing_at_default() {
     let t = file("[ui]\ntheme = \"light\"\n");
     let mut s = load(&t.path).settings;
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert!(!read(&t.path).contains("lint"), "{}", read(&t.path));
     s.lint
         .rules
@@ -186,7 +193,7 @@ fn lint_rules_write_where_the_user_wrote_them_and_nothing_at_default() {
     s.lint
         .rules
         .insert("destructive.delete-without-where".into(), LintLevel::Off);
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     let text = read(&t.path);
     assert!(text.contains("[lint.rules]"), "{text}");
     assert!(
@@ -207,7 +214,7 @@ fn lint_rules_write_where_the_user_wrote_them_and_nothing_at_default() {
     s.lint
         .rules
         .insert("correctness.null-comparison".into(), LintLevel::Error);
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(
         read(&t.path),
         "version = 1\n[lint.rules]\n\"correctness.null-comparison\" = \"error\" # mine\n"
@@ -218,7 +225,7 @@ fn lint_rules_write_where_the_user_wrote_them_and_nothing_at_default() {
 fn every_new_key_round_trips_and_defaults_write_nothing() {
     let t = file("[ui]\ntheme = \"light\"\n");
     let mut s = load(&t.path).settings;
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(read(&t.path), "version = 1\n[ui]\ntheme = \"light\"\n");
 
     s.editor.soft_wrap = true;
@@ -254,7 +261,7 @@ fn every_new_key_round_trips_and_defaults_write_nothing() {
     f.blank_lines_between_statements = BlankLines::new(2);
     f.semicolon_newline = Some(true);
     f.final_newline = Some(false);
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     let text = read(&t.path);
     for line in [
         "soft_wrap = true",
@@ -305,7 +312,7 @@ fn every_new_key_round_trips_and_defaults_write_nothing() {
     // A format option set back to "the preset's" goes from the file; the others stay.
     s.format.line_width = None;
     s.format.indent = FormatIndent::spaces(2);
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     let text = read(&t.path);
     assert!(!text.contains("line_width"), "{text}");
     assert!(text.contains("indent = 2"), "{text}");
@@ -318,7 +325,7 @@ fn a_nested_key_alone_writes_only_its_own_table() {
     let mut s = load(&t.path).settings;
     s.editor.resolve_mode.file = ResolveModeSetting::Playground;
     s.completion.qualify.schema = QualifyPolicy::Always;
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(
         read(&t.path),
         "version = 1\n\n[editor.resolve_mode]\nfile = \"playground\"\n\n\
@@ -330,7 +337,7 @@ fn a_nested_key_alone_writes_only_its_own_table() {
     let mut s = load(&t.path).settings;
     assert_eq!(s.editor.resolve_mode.console, ResolveModeSetting::Script);
     s.editor.resolve_mode.console = ResolveModeSetting::Playground;
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(
         read(&t.path),
         "version = 1\n[editor]\nresolve_mode = { console = \"playground\" } # mine\n"
@@ -574,7 +581,7 @@ fn a_newer_build_value_survives_an_unrelated_save() {
     assert_eq!(o.diags.len(), 10, "{:?}", o.diags);
     let mut s = o.settings;
     s.keymap.preset = hacivat_settings::KeymapPreset::Datagrip;
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(
         read(&t.path),
         format!("{NEWER_BUILD_TEXT}\n[keymap]\npreset = \"datagrip\"\n")
@@ -585,7 +592,7 @@ fn a_newer_build_value_survives_an_unrelated_save() {
     s.lint
         .rules
         .insert("correctness.null-comparison".into(), LintLevel::Error);
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     let text = read(&t.path);
     assert!(
         text.contains("caret_blink = \"off\" # a newer build's"),
@@ -617,7 +624,7 @@ fn a_lint_group_that_is_a_value_is_never_replaced() {
     s.lint
         .rules
         .insert("correctness.null-comparison".into(), LintLevel::Off);
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(
         read(&t.path),
         "version = 1\n[lint.rules]\ncorrectness = \"off\"\n\"correctness.null-comparison\" = \"off\"\n"
@@ -642,12 +649,12 @@ fn duplicate_spellings_stay_unless_their_rule_changes_then_the_last_read_one_is_
         LintLevel::Warning
     );
     s.ui.theme = hacivat_settings::ThemePref::Light;
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert!(read(&t.path).contains(text), "{}", read(&t.path));
     s.lint
         .rules
         .insert("correctness.null-comparison".into(), LintLevel::Error);
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     let after = read(&t.path);
     assert!(
         after.contains("\"correctness.null-comparison\" = \"off\""),
@@ -672,13 +679,13 @@ fn a_removed_format_option_hands_its_comment_on_and_leaves_no_empty_table() {
     let t = file("[format]\n# wide screens\nline_width = 120\n# tabs please\nindent = \"tab\"\n");
     let mut s = load(&t.path).settings;
     s.format.line_width = None;
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(
         read(&t.path),
         "version = 1\n[format]\n# wide screens\n# tabs please\nindent = \"tab\"\n"
     );
     s.format.indent = None;
-    save_changes(&t.path, &s).expect("save");
+    save(&t.path, &s);
     assert_eq!(read(&t.path), "version = 1\n");
     assert_eq!(load(&t.path).settings.format, s.format);
 }
@@ -749,4 +756,160 @@ fn completion_update_keeps_the_layout_and_refuses_an_unreadable_section() {
         "{r:?}"
     );
     assert_eq!(profile_text(&paths), bad);
+}
+
+// ---------------------------------------------------------------------------------------------
+// ## m5-t01c fix round 2: the three-way save (R-M5-46 revised)
+
+#[test]
+fn an_unrelated_save_keeps_a_clamped_value_and_choosing_the_default_writes_it() {
+    let t = file("[results]\nmax_value_bytes = 1\n");
+    let base = load(&t.path).settings;
+    assert_eq!(
+        base.results.max_value_bytes.get(),
+        64 << 10,
+        "loads clamped"
+    );
+    let mut s = base.clone();
+    s.ui.theme = hacivat_settings::ThemePref::Light;
+    assert!(save_changes(&t.path, &base, &s).unwrap().is_empty());
+    assert!(
+        read(&t.path).contains("max_value_bytes = 1\n"),
+        "{}",
+        read(&t.path)
+    );
+    // The user picks the default: it lands, although the file's value loads as something else.
+    let base = s.clone();
+    s.results.max_value_bytes = hacivat_settings::ValueLimit::default();
+    save_changes(&t.path, &base, &s).unwrap();
+    assert!(
+        read(&t.path).contains("max_value_bytes = 1048576"),
+        "{}",
+        read(&t.path)
+    );
+}
+
+#[test]
+fn a_then_b_then_a_ends_with_a() {
+    use hacivat_settings::ThemePref::{Dark, Light};
+    let text = "[ui]\ntheme = \"light\"\n";
+    // Coalesced (the writer keeps only the latest state): nothing changed, nothing written.
+    let t = file(text);
+    let base = load(&t.path).settings;
+    let mut s = base.clone();
+    s.ui.theme = Dark;
+    s.ui.theme = Light;
+    save_changes(&t.path, &base, &s).unwrap();
+    assert_eq!(read(&t.path), format!("version = 1\n{text}"));
+    // Saved one by one, the base advancing after each write.
+    let mut base = load(&t.path).settings;
+    for theme in [Dark, Light] {
+        let mut s = base.clone();
+        s.ui.theme = theme;
+        save_changes(&t.path, &base, &s).unwrap();
+        assert_eq!(load(&t.path).settings.ui.theme, theme);
+        base = s;
+    }
+    assert!(read(&t.path).contains("theme = \"light\""));
+}
+
+#[test]
+fn a_hand_edit_made_while_the_app_runs_survives_an_unrelated_save() {
+    let t = file("[ui]\ntheme = \"light\"\n");
+    let base = load(&t.path).settings;
+    // The user edits the file by hand.
+    std::fs::write(&t.path, "[ui]\ntheme = \"system\" # by hand\n").unwrap();
+    let mut s = base.clone();
+    s.keymap.preset = hacivat_settings::KeymapPreset::Datagrip;
+    save_changes(&t.path, &base, &s).unwrap();
+    let text = read(&t.path);
+    assert!(text.contains("theme = \"system\" # by hand"), "{text}");
+    assert!(text.contains("preset = \"datagrip\""), "{text}");
+}
+
+#[test]
+fn a_value_in_the_way_of_a_table_is_never_replaced() {
+    // M-a: `lint`, `completion.qualify` and `editor.resolve_mode` hold values.
+    let text = "lint = 3\n[editor]\nresolve_mode = \"y\"\n[completion]\nqualify = \"x\"\n";
+    let t = file(text);
+    let base = load(&t.path).settings;
+    let mut s = base.clone();
+    s.editor.resolve_mode.file = ResolveModeSetting::Playground;
+    s.completion.qualify.table = QualifyPolicy::Always;
+    s.lint
+        .rules
+        .insert("correctness.null-comparison".into(), LintLevel::Off);
+    let skipped = save_changes(&t.path, &base, &s).unwrap();
+    let keys: Vec<&str> = skipped.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "editor.resolve_mode.file",
+            "completion.qualify.table",
+            "lint.rules.correctness.null-comparison"
+        ]
+    );
+    assert!(skipped.iter().all(|d| d.code == "settings-not-saved"));
+    assert_eq!(
+        read(&t.path),
+        text.replacen("lint = 3\n", "lint = 3\nversion = 1\n", 1)
+    );
+    // `[lint] rules = 3` too.
+    let text = "[lint]\nrules = 3\n";
+    let t = file(text);
+    let base = load(&t.path).settings;
+    let mut s = base.clone();
+    s.lint
+        .rules
+        .insert("suspicious.unused-cte".into(), LintLevel::Error);
+    let skipped = save_changes(&t.path, &base, &s).unwrap();
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(read(&t.path), format!("version = 1\n{text}"));
+}
+
+#[test]
+fn a_table_header_with_a_comment_stays_and_a_comment_moves_to_a_sub_table() {
+    // M-b.
+    let t = file("# my formatting\n[format]\nline_width = 120\n");
+    let base = load(&t.path).settings;
+    let mut s = base.clone();
+    s.format.line_width = None;
+    save_changes(&t.path, &base, &s).unwrap();
+    assert_eq!(read(&t.path), "version = 1\n# my formatting\n[format]\n");
+    let t = file("[format]\n# wide\nline_width = 120\n\n[format.future]\nx = 1\n");
+    let base = load(&t.path).settings;
+    let mut s = base.clone();
+    s.format.line_width = None;
+    save_changes(&t.path, &base, &s).unwrap();
+    let text = read(&t.path);
+    assert!(!text.contains("line_width"), "{text}");
+    let (comment, sub) = (
+        text.find("# wide").expect("kept"),
+        text.find("[format.future]").expect("kept"),
+    );
+    assert!(comment < sub, "{text}");
+    assert!(text[comment..sub].trim_end().ends_with("# wide"), "{text}");
+    assert!(load(&t.path).diags.is_empty());
+}
+
+#[test]
+fn an_update_that_changes_nothing_writes_nothing() {
+    // M-c: not even the layout of a hand-written section is touched.
+    let (paths, _dir) = paths();
+    let path = paths.profile_toml(UUID);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = "[completion]\nvfk_rules = [ { column = \"a\" ,target=\"b\" } ]\n";
+    std::fs::write(&path, text).unwrap();
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let n = completion_data::update(&paths, UUID, |c| c.vfk_rules.len()).expect("update");
+    assert_eq!(n, 1);
+    assert_eq!(profile_text(&paths), text);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        before
+    );
+    // And none is added for a profile that has no section.
+    let other = "6f9619ff-8b86-d011-b42d-00c04fc964fe";
+    completion_data::update(&paths, other, |_| ()).expect("update");
+    assert!(!paths.profile_toml(other).exists());
 }

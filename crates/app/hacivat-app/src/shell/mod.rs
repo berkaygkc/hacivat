@@ -16,6 +16,8 @@ pub mod workspace;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+// ## m5-t01c fix round 2: the settings writer's base.
+use std::sync::{Mutex, PoisonError};
 
 use hacivat_l10n::{Catalogs, L10n, NoArgs, OsLocale, Text, ids};
 use hacivat_settings::{LanguagePref, LoadOutcome, LocalPaths, Settings, SettingsDiag, ThemePref};
@@ -124,29 +126,55 @@ impl Startup {
 }
 
 /// Saves settings changes in order (only the latest state lands) and flushes on quit.
+///
+/// ## m5-t01c fix round 2 (R-M5-46 revised, named exception): `base` is the settings as the file
+/// held them when loaded, advanced to each state only after that state was written. A save
+/// writes only the keys that differ from `base`, so keys the user did not change (a newer
+/// build's values, hand edits made while the app runs) are never overwritten.
 struct SettingsWriter {
-    writer: LatestWriter<(PathBuf, Settings)>,
+    writer: LatestWriter<SettingsWrite>,
     enabled: bool,
+    base: Arc<Mutex<Settings>>,
 }
 
 impl Global for SettingsWriter {}
 
-fn write_settings((path, settings): &(PathBuf, Settings)) {
-    if let Err(err) = hacivat_settings::save_changes(path, settings) {
-        // The file stays as it was; the change stays applied for this session.
-        tracing::warn!(path = %path.display(), %err, "settings: saving failed");
+/// One pending save: the file, the writer's base (shared, advanced by the write) and the new
+/// state.
+type SettingsWrite = (PathBuf, Arc<Mutex<Settings>>, Settings);
+
+fn write_settings((path, base, settings): &SettingsWrite) {
+    // Writes are serialized by the writer, so the base is the state the last write left.
+    let mut base = base.lock().unwrap_or_else(PoisonError::into_inner);
+    match hacivat_settings::save_changes(path, &base, settings) {
+        Ok(skipped) => {
+            for d in skipped {
+                // A value that is not a table sits where this key's table goes; it is kept.
+                tracing::warn!(path = %path.display(), key = %d.key, "settings: not saved");
+            }
+            *base = settings.clone();
+        }
+        // The file stays as it was; the change stays applied for this session (and is
+        // written by the next save, as `base` did not move).
+        Err(err) => tracing::warn!(path = %path.display(), %err, "settings: saving failed"),
     }
 }
 
-fn install_settings_writer(cx: &mut App, enabled: bool) {
+fn install_settings_writer(cx: &mut App, enabled: bool, loaded: &Settings) {
+    let base = Arc::new(Mutex::new(loaded.clone()));
     if let Some(w) = cx.try_global::<SettingsWriter>() {
         let writer = w.writer.clone();
-        cx.set_global(SettingsWriter { writer, enabled });
+        cx.set_global(SettingsWriter {
+            writer,
+            enabled,
+            base,
+        });
         return;
     }
     cx.set_global(SettingsWriter {
         writer: LatestWriter::new(write_settings),
         enabled,
+        base,
     });
     cx.on_app_quit(|cx| {
         if let Some(w) = cx.try_global::<SettingsWriter>() {
@@ -186,7 +214,7 @@ pub fn start(
     demo: Option<DemoCapsule>,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
     let theme = startup.settings.ui.theme;
-    install_settings_writer(cx, startup.persist_settings);
+    install_settings_writer(cx, startup.persist_settings, &startup.settings);
     cx.set_global(AppState {
         paths: startup.paths,
         settings: startup.settings,
@@ -231,7 +259,10 @@ pub fn update_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Sett
     change(&mut settings);
     cx.global_mut::<AppState>().settings = settings.clone();
     if let Some(w) = cx.try_global::<SettingsWriter>().filter(|w| w.enabled) {
-        w.writer.submit((path, settings.clone()), None, cx).detach();
+        let base = w.base.clone();
+        w.writer
+            .submit((path, base, settings.clone()), None, cx)
+            .detach();
     }
     settings
 }
