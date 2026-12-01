@@ -1,0 +1,579 @@
+# ## m5-t10-corpus
+# The COMPL family (completion contexts) of `docs/research/datagrip/13-behavioral-test-corpus.md`
+# §3.11, as Hacivat goldens (M5 Task 10). Fields and checks: `sql-testkit/src/golden/ide.rs`.
+#
+# Clean room (ALG-TEST-01, R-M5-9): the scenarios are that Hacivat-authored document's; every
+# expectation comes from Hacivat's specs, named in `sources`, never from its "Expected hint"
+# column (its "Observed" column is empty). Rows wait as `status = "pending"` until the task in
+# `flip` turns them `active` (the plan's named exceptions: T33a, T33b, T34).
+#
+# Context: PostgreSQL 16 (§3.1.1), Playground mode (the console default, D-055), Task 5's seed
+# catalog `corpus/catalog/seed.json` (FX-SEED-PG of §3.1.2 plus the names the corpus creates:
+# `shipments`, `şehir`, `MixedCase`, `select`, `in_stock`, `Order Details`, `şube_kayıtları`),
+# the explicit invoke (Ctrl+Space basic, §3.11 steps), Task 1c's default settings.
+#
+# How the orders below are derived (one reading of `alg/12`, applied to every row):
+# - A1. Scores are SQL-COMPL-05 step 3 as written: an empty prefix matches every candidate in
+#   the Prefix tier (800, step 2); the position's primary role (SQL-COMPL-01 step 5: the first
+#   role listed for it) +100; a keyword -20 without a typed prefix; a column of the current
+#   level +60, of an outer level +30; a not-yet-mentioned column in a SELECT list +5; a NOT NULL
+#   column in WHERE +5; a CTE +40 in relation positions. No type-compatibility score (SEM-03 is
+#   v1.x, R-M5-9's COMPL-07) and no usage score (a fresh profile).
+# - A2. Ties sort by `label.len()` (UTF-8 bytes, as written), then the folded label by code
+#   point (step 4).
+# - A3. Only the first item is preselected, and only at a tier ≥ Prefix with a lead ≥ 50 over
+#   the second (step 5); a lone match is preselected. `preselect = ""`: nothing is.
+# - A4. The seed's search path is [pg_catalog, public]: a `public` object gets +9 (the second
+#   schema: 10 − index 1) and +2 (`public`), the same for every relation. `pg_catalog` is not
+#   loaded, so PostgreSQL built-in functions, types and settings are Unknown and offer nothing.
+# - A5. In JOIN position the relation bonus is "+10 for a not-yet-mentioned relation" instead of
+#   "+20 for a mentioned one" (the parenthetical of step 3).
+# - A6. Auto-alias is Plain (R-M5-24): completing a relation in FROM/JOIN inserts `name alias`
+#   (SQL-COMPL-03).
+# - A7. A column's label is its name, a relation's its name, a JOIN item's its whole clause;
+#   the inserted text follows SQL-COMPL-04 (qualified only on a collision by default).
+# - A8 (controller reading, fix round 1). An alias position (after a relation, before any
+#   keyword: SQL-COMPL-01 step 5's AliasDef) offers alias-name suggestions (SQL-COMPL-03's
+#   output, up to 3) and no other item kind; keywords only once a prefix is typed.
+# - A9 (R-M5-59). JOIN items sort by SQL-COMPL-05's final key (score, then label length,
+#   then lexical); SQL-COMPL-02 step 3's distance enters the score as −10 × distance rank.
+# `top` holds the first labels these fix (up to three, ALG-TEST-01's edge case); a row with
+# fewer says why in `note`.
+
+[[case]]
+id = "COMPL-01"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT ┃ FROM customers c"
+expect.top = ["id", "city", "email"]
+expect.preselect = ""
+expect.inserts = "SELECT id┃ FROM customers c"
+sources = ["alg/12 SQL-COMPL-01 test case 1 (columns of the FROM relation first)", "alg/12 SQL-COMPL-05 step 3 (A1: every customers column scores 965), step 4 (A2), step 5 (A3: a tie preselects nothing)", "alg/12 SQL-COMPL-04 step 1 (OnCollisions: one relation, no qualifier)"]
+
+[[case]]
+id = "COMPL-02"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT c.┃ FROM customers c"
+expect.exactly = ["id", "email", "full_name", "city", "referred_by", "created_at", "is_active", "external_ref"]
+expect.top = ["id", "city", "email"]
+expect.inserts = "SELECT c.id┃ FROM customers c"
+sources = ["alg/12 SQL-COMPL-01 step 3 and test case 4 (a qualifier: that relation's columns only)", "alg/12 SQL-COMPL-05 step 1 (a qualifier keeps only its members), steps 3-4 (A1, A2)"]
+
+[[case]]
+id = "COMPL-03"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM ┃"
+expect.top = ["orders", "select", "visits"]
+expect.preselect = ""
+expect.includes = ["customers", "MixedCase", "şehir"]
+expect.inserts = "SELECT * FROM orders o┃"
+sources = ["alg/12 SQL-COMPL-01 test case 2 (RelationRef + SchemaName)", "alg/12 SQL-COMPL-05 steps 3-4 (A1, A2, A4: every public relation scores 911; the 6-byte names first)", "R-M5-24 (A6)", "alg/12 SQL-COMPL-03 step 3 (orders → o)"]
+note = "The schema item `public` scores 802 (SchemaName is not the primary role there) and sorts below every relation."
+
+[[case]]
+id = "COMPL-04"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM cus┃"
+expect.top = ["customers"]
+expect.preselect = "customers"
+expect.inserts = "SELECT * FROM customers c┃"
+sources = ["alg/12 SQL-COMPL-05 step 2 (only customers matches `cus`), step 5 (a lone Prefix match is preselected)", "R-M5-24 (auto-alias Plain: `customers c`)", "alg/12 SQL-COMPL-03 test cases"]
+
+[[case]]
+id = "COMPL-05"
+kind = "completion"
+status = "pending"
+flip = "T34"
+input = "SELECT * FROM orders o JOIN ┃"
+expect.top = ["customers c ON o.customer_id = c.id", "order_items oi ON o.id = oi.order_id"]
+expect.preselect = ""
+expect.inserts = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id┃"
+sources = ["plan Task 10 fixed value (COMPL-05/JOIN-01: first item `customers c ON o.customer_id = c.id`, existing first, D-056)", "alg/12 SQL-COMPL-02 step 1a (tier 1: FKs in both directions), 1f (existing.col = new.col)", "R-M5-59 (A9: COMPL-05 step 4 governs the order)", "alg/12 SQL-COMPL-05 step 3 (tier 1 +150, A5: both +10), step 4 (35 bytes before 36)"]
+note = "The third item is a tier-4 name-heuristic join (shipments, \"Order Details\", same-name `id` keys); their order among themselves is not fixed by alg/12."
+
+[[case]]
+id = "COMPL-06"
+kind = "completion"
+status = "pending"
+flip = "T34"
+input = "SELECT * FROM orders o JOIN customers c ON ┃"
+expect.top = ["o.customer_id = c.id"]
+expect.includes = ["o.id = c.id"]
+expect.order = [["o.customer_id = c.id", "o.id = c.id"]]
+expect.inserts = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id┃"
+sources = ["alg/12 SQL-COMPL-02 step 2 (tier 1 FK condition, tier 4 same-name columns) and its test case (`u.id = p.user_id` first, the name join lower)", "D-056 (existing first: o is left of the just-joined c)", "alg/12 SQL-COMPL-01 test case 5 (join conditions + aliases + columns)"]
+note = "Only the first item is fixed: how the aliases and the columns of both sides interleave after the conditions is not."
+
+[[case]]
+id = "COMPL-07"
+kind = "completion"
+status = "divergent"
+input = "SELECT * FROM customers WHERE city = ┃"
+sources = ["datagrip/13 §3.11 COMPL-07", "divergences.toml COMPL-07"]
+
+[[case]]
+id = "COMPL-08"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "INSERT INTO orders (┃)"
+expect.exactly = ["customer_id", "status", "ordered_at", "note"]
+expect.top = ["note", "status", "ordered_at"]
+expect.preselect = ""
+expect.excludes = ["id"]
+expect.inserts = "INSERT INTO orders (note┃)"
+sources = ["alg/12 SQL-COMPL-01 step 5 and test case 6 (INSERT INTO t ( → t's columns without GENERATED ALWAYS identity: orders.id is `identity = always` in the seed)", "alg/12 SQL-COMPL-05 steps 3-4 (A1, A2)"]
+
+[[case]]
+id = "COMPL-09"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "INSERT INTO orders (customer_id, ┃)"
+expect.exactly = ["status", "ordered_at", "note"]
+expect.top = ["note", "status", "ordered_at"]
+expect.inserts = "INSERT INTO orders (customer_id, note┃)"
+sources = ["alg/12 SQL-COMPL-01 test case 6 (`customer_id` excluded once listed)", "alg/12 SQL-COMPL-05 steps 3-4 (A1, A2)"]
+
+[[case]]
+id = "COMPL-10"
+kind = "completion"
+status = "divergent"
+input = "INSERT INTO products VALUES (┃)"
+sources = ["datagrip/13 §3.11 COMPL-10", "divergences.toml COMPL-10"]
+
+[[case]]
+id = "COMPL-11"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "UPDATE customers SET ┃"
+expect.top = ["id", "city", "email"]
+expect.preselect = ""
+expect.inserts = "UPDATE customers SET id┃"
+sources = ["alg/12 SQL-COMPL-01 test case 7 (UPDATE t SET → columns)", "alg/12 SQL-COMPL-05 steps 3-4 (A1, A2: id is identity BY DEFAULT, so it is settable)"]
+
+[[case]]
+id = "COMPL-12"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT full_name AS n FROM customers ORDER BY ┃"
+expect.top = ["n", "id", "city"]
+expect.inserts = "SELECT full_name AS n FROM customers ORDER BY n┃"
+sources = ["alg/12 SQL-RES-01 step 1e and dialect table (a select alias is visible in ORDER BY as a bare name)", "alg/12 SQL-COMPL-05 steps 3-4 (A1: the output column `n` is a column of the current level like the customers columns, 960; A2: one byte first)"]
+
+[[case]]
+id = "COMPL-13"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT city, count(*) FROM customers GROUP BY ┃"
+expect.top = ["id", "city", "email"]
+expect.inserts = "SELECT city, count(*) FROM customers GROUP BY id┃"
+sources = ["alg/12 SQL-COMPL-05 steps 3-4 (A1, A2: GROUP BY has no bonus for select-list columns, so `city` ranks by length)"]
+note = "No \"complete list of fields\" item: alg/12 has none. The hint's `city` first is not Hacivat's order."
+
+[[case]]
+id = "COMPL-14"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "WITH r AS (SELECT 1 x) SELECT * FROM ┃"
+expect.top = ["r", "orders", "select"]
+expect.preselect = ""
+expect.inserts = "WITH r AS (SELECT 1 x) SELECT * FROM r┃"
+sources = ["alg/12 SQL-COMPL-05 step 3 (CTE +40: r 940, relations 911, A4), step 5 (a lead of 29 preselects nothing)", "alg/12 SQL-COMPL-03 step 6 (the alias `r` equals the name: no alias)"]
+
+[[case]]
+id = "COMPL-15"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = ┃)"
+expect.top = ["id", "status", "ordered_at"]
+expect.items = [{ label = "id", insert = "o.id", outer = false }, { label = "id", insert = "c.id", outer = true }]
+expect.inserts = "SELECT * FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = o.id┃)"
+sources = ["alg/12 SQL-COMPL-01 test case 15 (outer `c.id` present and marked outer)", "alg/12 SQL-COMPL-05 step 3 (current level +60, outer +30, NOT NULL in WHERE +5: orders' NOT NULL columns 965, note 960, customers' 930-935)", "alg/12 SQL-COMPL-04 step 1 (OnCollisions counts outer levels: both `id`s are qualified)"]
+
+[[case]]
+id = "COMPL-16"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM customers c, LATERAL (SELECT * FROM orders o WHERE o.customer_id = c.┃) x"
+expect.exactly = ["id", "email", "full_name", "city", "referred_by", "created_at", "is_active", "external_ref"]
+expect.top = ["id", "email", "full_name"]
+expect.inserts = "SELECT * FROM customers c, LATERAL (SELECT * FROM orders o WHERE o.customer_id = c.id┃) x"
+sources = ["alg/12 SQL-RES-01 step 1c (a LATERAL item sees the items left of it)", "alg/12 SQL-COMPL-05 step 1 (the qualifier c keeps customers' columns), step 3 (outer level +30, NOT NULL in WHERE +5), step 4 (A2)"]
+
+[[case]]
+id = "COMPL-17"
+kind = "completion"
+status = "divergent"
+input = "SELECT coalesce(┃"
+sources = ["datagrip/13 §3.11 COMPL-17", "divergences.toml COMPL-17"]
+
+[[case]]
+id = "COMPL-18"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT CAST(1 AS ┃)"
+expect.top = ["order_status"]
+expect.inserts = "SELECT CAST(1 AS order_status┃)"
+sources = ["alg/12 SQL-COMPL-01 step 5 and test case 7 (CAST(… AS → TypeName + SchemaName)", "alg/12 SQL-COMPL-05 step 3 (A1, A4: the seed's one loaded type, public.order_status, 911; keyword type names 780, the schema 802)"]
+note = "Only `order_status` is fixed: the seed does not load pg_catalog (A4), so the built-in types arrive with a snapshot that has them."
+
+[[case]]
+id = "COMPL-19"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT 1::┃"
+expect.top = ["order_status"]
+expect.inserts = "SELECT 1::order_status┃"
+sources = ["alg/12 SQL-COMPL-01 test case 7 (`x::` → TypeName)", "alg/12 SQL-COMPL-05 step 3 (A1, A4)"]
+note = "As COMPL-18."
+
+[[case]]
+id = "COMPL-20"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM customers WHERE ┃"
+expect.top = ["id", "email", "full_name"]
+expect.preselect = ""
+expect.includes = ["EXISTS"]
+expect.order = [["external_ref", "EXISTS"]]
+expect.inserts = "SELECT * FROM customers WHERE id┃"
+sources = ["alg/12 SQL-COMPL-05 test case (empty prefix after WHERE: columns, then functions, then keywords)", "alg/12 SQL-COMPL-05 step 3 (NOT NULL in WHERE +5: id, email, full_name, created_at, is_active 965; keywords 780)", "alg/12 SQL-COMPL-01 step 7 (noisy keywords such as NOT dropped without a prefix)"]
+
+[[case]]
+id = "COMPL-21"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM customers ┃"
+expect.top = ["c"]
+expect.absent_kinds = ["keyword", "column"]
+expect.excludes = ["WHERE", "JOIN", "AS", "id", "full_name"]
+expect.inserts = "SELECT * FROM customers c┃"
+sources = ["A8 (fix round 1: an alias position offers alias names only)", "alg/12 SQL-COMPL-01 step 5 (AliasDef: no item completion; keywords only if a prefix was typed)", "alg/12 SQL-COMPL-03 steps 3, 6 (customers → c)"]
+note = "SQL-COMPL-01 test case 14 (DBeaver's legacy `SELECT * FROM T |` → WHERE among keywords) gives way to step 5 under A8: with no prefix typed the position is an alias definition. Typing `W` would offer WHERE."
+
+[[case]]
+id = "COMPL-22"
+kind = "completion"
+status = "divergent"
+input = "SEL┃"
+sources = ["datagrip/13 §3.11 COMPL-22", "divergences.toml COMPL-22"]
+
+[[case]]
+id = "COMPL-23"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM public.┃"
+expect.exactly = ["customers", "products", "orders", "order_items", "audit_log", "warehouses", "visits", "numbers", "shipments", "şehir", "MixedCase", "select", "in_stock", "Order Details", "şube_kayıtları"]
+expect.top = ["orders", "select", "visits"]
+expect.inserts = "SELECT * FROM public.orders o┃"
+sources = ["alg/12 SQL-COMPL-01 test case 3 (`public.` → relations in public only)", "alg/12 SQL-COMPL-05 step 1 (a qualifier keeps only its members), steps 3-4 (A2)", "R-M5-24 (A6)"]
+
+[[case]]
+id = "COMPL-24"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM \"Cust┃"
+expect.top = ["customers"]
+expect.preselect = "customers"
+expect.inserts = "SELECT * FROM \"customers\" c┃"
+sources = ["alg/12 SQL-COMPL-01 step 2 and test case 9 (the quote is kept; the replace range starts at it)", "alg/12 SQL-COMPL-04 step 3 (exact catalog spelling) and step 8 (closing quote added), edge case (`\"cust` → exact case)", "R-M5-24 (A6)"]
+
+[[case]]
+id = "COMPL-25"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM mixed┃"
+expect.top = ["MixedCase"]
+expect.preselect = "MixedCase"
+expect.inserts = "SELECT * FROM \"MixedCase\" mc┃"
+sources = ["plan Task 10 fixed value (COMPL-25 → \"MixedCase\")", "alg/12 SQL-COMPL-04 test case (`CREATE TABLE \"MixedCase\"` then `mixed|` → \"MixedCase\")", "alg/12 SQL-COMPL-03 steps 2-3 (camel words Mixed, Case → mc)", "R-M5-24 (A6)"]
+note = "The seed holds the table the corpus creates first (Task 5)."
+
+[[case]]
+id = "COMPL-26"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT row_number() ┃"
+expect.includes = ["OVER", "FROM"]
+sources = ["alg/12 SQL-COMPL-01 step 7 (the expected keywords at the marker: OVER after a call, FROM after a select item)"]
+note = "No item order is fixed: only keywords are expected there."
+
+[[case]]
+id = "COMPL-27"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT row_num┃"
+expect.top = ["row_number"]
+expect.preselect = "row_number"
+expect.inserts = "SELECT row_number() OVER (┃)"
+sources = ["plan Task 10 fixed value (COMPL-27 → `row_number() OVER (┃)`)", "alg/12 SQL-COMPL-04 step 6 (window-only functions add OVER () with the caret inside) and test case"]
+note = "Needs row_number known as window-only: Task 34's curated window-only flag; the seed does not load pg_catalog (A4)."
+
+[[case]]
+id = "COMPL-28"
+kind = "completion"
+status = "pending"
+flip = "T34"
+input = "SELECT * FROM oi┃"
+expect.top = ["order_items"]
+expect.preselect = ""
+expect.inserts = "SELECT * FROM order_items oi┃"
+sources = ["plan Task 10 fixed value (COMPL-28 → order_items first)", "alg/12 SQL-COMPL-05 step 2 and test case (`oi` → order_items, WordPrefix), step 5 (WordPrefix is below Prefix: no preselect)", "R-M5-24 (A6)"]
+
+[[case]]
+id = "COMPL-29"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM customers WHERE full_name LIKE 'Ad┃'"
+expect.empty = true
+control = "COMPL-20"
+sources = ["alg/12 SQL-COMPL-01 step 1 (inside a string only enum labels or paths; full_name is text)", "plan Task 33a test `no_completion_inside_a_plain_string_or_comment`"]
+
+[[case]]
+id = "COMPL-30"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SET search_path TO ┃"
+expect.top = ["public"]
+expect.inserts = "SET search_path TO public┃"
+sources = ["alg/12 SQL-COMPL-01 test case 10 (`SET search_path TO |` → schemas)", "alg/12 SQL-COMPL-05 step 3 (public +2 → 902, pg_catalog a system schema −40 → 860)"]
+note = "Preselection is not fixed: pg_catalog's lead gap is 42 if it is listed, while hide_system may drop it."
+
+[[case]]
+id = "COMPL-31"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SHOW ┃"
+expect.includes = ["ALL"]
+sources = ["alg/12 SQL-COMPL-01 step 5 (SHOW → SettingName), step 7 (expected keywords: SHOW ALL)"]
+note = "The settings themselves come from the catalog's settings list, which the seed does not carry (A4)."
+
+[[case]]
+id = "COMPL-32"
+kind = "completion"
+status = "pending"
+flip = "T34"
+mode = "script"
+input = "CREATE TABLE şehir(ad text);\nSELECT şeh┃"
+expect.excludes = ["şehir"]
+control = "COMPL-28"
+sources = ["R-M5-58 (the spec wins: a FROM-less SELECT list is a column position)", "alg/12 SQL-COMPL-01 step 5 (COLUMN_REF in an expression → ColumnRef + FunctionName + Keyword + ParamName: no relation item)"]
+note = "No FROM, so no column is in scope and no relation is offered. The Turkish prefix match (`şeh` → şehir, Prefix tier, SQL-COMPL-05 test case) is pinned in Task 34's `rank` unit test instead (carry). Control: COMPL-28, also flipped by T34."
+
+[[case]]
+id = "COMPL-33"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "select * from CUSTOMERS┃"
+expect.top = ["customers"]
+expect.preselect = "customers"
+expect.inserts = "select * from customers c┃"
+sources = ["alg/12 SQL-COMPL-05 step 2 (folded labels: Exact)", "alg/12 SQL-COMPL-04 step 3 (the exact catalog spelling is inserted, not the typed case)", "R-M5-24 (A6)"]
+
+[[case]]
+id = "COMPL-34"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT * FROM customers JOIN orders USING (┃)"
+expect.exactly = ["id"]
+expect.preselect = "id"
+expect.inserts = "SELECT * FROM customers JOIN orders USING (id┃)"
+sources = ["alg/12 SQL-COMPL-01 step 5 (`USING (` → columns common to both sides: only `id`)", "alg/12 SQL-COMPL-02 step 2 (`USING (` offers common names)"]
+
+[[case]]
+id = "COMPL-35"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "DELETE FROM ┃"
+expect.top = ["orders", "select", "visits"]
+expect.inserts = "DELETE FROM orders o┃"
+sources = ["alg/12 SQL-COMPL-01 step 5 (DELETE FROM → RelationRef)", "alg/12 SQL-COMPL-05 steps 3-4 (A2, A4)", "alg/12 SQL-COMPL-03 step 7 (PostgreSQL allows a DELETE alias)", "R-M5-24 (A6)"]
+
+[[case]]
+id = "COMPL-36"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "ALTER TABLE customers ┃"
+expect.includes = ["ADD", "ALTER", "DROP", "RENAME", "OWNER", "SET"]
+expect.excludes = ["id", "full_name"]
+sources = ["alg/12 SQL-COMPL-01 step 7 (expected keywords)", "plan Task 14b scope (ALTER TABLE ADD/DROP/ALTER COLUMN, ADD/DROP CONSTRAINT, RENAME, SET SCHEMA, OWNER)"]
+note = "The keywords' order is not fixed (the expected set)."
+
+[[case]]
+id = "COMPL-37"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "ALTER TABLE customers DROP COLUMN ┃"
+expect.top = ["id", "city", "email"]
+expect.includes = ["IF"]
+expect.inserts = "ALTER TABLE customers DROP COLUMN id┃"
+sources = ["alg/12 SQL-COMPL-01 step 5 (a column of the ALTER TABLE target)", "alg/12 SQL-COMPL-05 steps 3-4 (A1, A2; IF EXISTS keyword 780)"]
+
+[[case]]
+id = "COMPL-38"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "CREATE INDEX ON customers (┃)"
+expect.top = ["id", "city", "email"]
+expect.inserts = "CREATE INDEX ON customers (id┃)"
+sources = ["alg/12 SQL-COMPL-01 step 5 (the indexed relation's columns)", "alg/12 SQL-COMPL-05 steps 3-4 (A1, A2)"]
+
+[[case]]
+id = "COMPL-39"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM customers c1 JOIN customers ┃"
+expect.top = ["c"]
+expect.inserts = "SELECT * FROM customers c1 JOIN customers c┃"
+sources = ["R-M5-56 (COMPL-39 → c; the plan's fixed value is amended)", "alg/12 SQL-COMPL-03 steps 3, 5, 6 (customers → c, which collides with neither c1 nor customers)", "A8 (an alias position offers alias names)"]
+
+[[case]]
+id = "COMPL-40"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+input = "SELECT ┃"
+expect.includes = ["DISTINCT"]
+expect.excludes = ["id", "full_name", "customers"]
+sources = ["R-M5-58 (a FROM-less SELECT list is a column position: no relation item)", "alg/12 SQL-COMPL-01 step 5 (no FROM: no relation in scope, so no column), step 7 (expected keywords)", "alg/12 SQL-COMPL-01 edge case (no connection: keywords + file DDL + CTEs)"]
+note = "The order of keywords and functions is not fixed (A4: the functions are Unknown in the seed)."
+
+[[case]]
+id = "COMPL-41"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+dialect = "mysql"
+version = "8.4.0"
+catalog = "seed-mysql"
+input = "SELECT * FROM ┃"
+expect.top = ["orders", "visits", "numbers"]
+expect.inserts = "SELECT * FROM orders o┃"
+sources = ["alg/12 SQL-COMPL-01 test case 2", "alg/12 SQL-COMPL-04 per-dialect matrix (MySQL: the current database)", "alg/12 SQL-COMPL-05 steps 3-4 (A2)", "R-M5-24 (A6)"]
+note = "Needs `corpus/catalog/seed-mysql.json`: database `hv` with the eight tables of FX-SEED-PG's MySQL equivalent (§3.1.2). Task 5's fixture is PostgreSQL only; the top three assume those eight tables."
+
+[[case]]
+id = "COMPL-42"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+dialect = "mysql"
+version = "8.4.0"
+catalog = "seed-mysql"
+input = "SELECT @@┃"
+expect.includes = ["autocommit", "sql_mode"]
+sources = ["alg/12 SQL-COMPL-01 per-dialect matrix (MySQL `@@` system variables)", "MySQL 8.4 Reference Manual, Server System Variables (autocommit, sql_mode)"]
+note = "Needs the system variables in `seed-mysql.json` (the server's SHOW VARIABLES names); their order is not fixed."
+
+[[case]]
+id = "COMPL-43"
+kind = "completion"
+status = "skipped"
+skip = "dialect:mssql"
+dialect = "mssql"
+input = "SELECT TOP (┃"
+sources = ["R-M5-9 (skips: COMPL-43, -44 dialect:mssql)"]
+
+[[case]]
+id = "COMPL-44"
+kind = "completion"
+status = "skipped"
+skip = "dialect:mssql"
+dialect = "mssql"
+input = "EXEC sp_┃"
+sources = ["R-M5-9 (skips: COMPL-43, -44 dialect:mssql)"]
+
+[[case]]
+id = "COMPL-45"
+kind = "completion"
+status = "skipped"
+skip = "dialect:oracle"
+dialect = "oracle"
+input = "SELECT * FROM dual WHERE ROWNUM ┃"
+sources = ["R-M5-9 (skips: COMPL-45 dialect:oracle)"]
+
+[[case]]
+id = "COMPL-46"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+dialect = "sqlite"
+catalog = "none"
+input = "PRAGMA ┃"
+expect.includes = ["foreign_keys", "journal_mode", "table_info"]
+sources = ["alg/12 SQL-COMPL-01 per-dialect matrix (SQLite PRAGMA names)", "SQLite documentation, PRAGMA Statements (foreign_keys, journal_mode, table_info)"]
+note = "The names' order is not fixed."
+
+[[case]]
+id = "COMPL-47"
+kind = "completion"
+status = "pending"
+flip = "T34"
+input = "SELECT * FROM visits v JOIN ┃"
+settings = { "completion.name_heuristics" = true }
+expect.top = ["customers c ON v.customer_id = c.id"]
+expect.inserts = "SELECT * FROM visits v JOIN customers c ON v.customer_id = c.id┃"
+sources = ["plan Task 10 fixed value (JOIN-09 → `customers c ON v.customer_id = c.id`; COMPL-47 is the same scenario)", "alg/12 SQL-COMPL-02 step 1d (tier 4: customer_id ↔ customers, PK id) and test case (corpus JOIN-09)", "R-M5-11 (name heuristics on by default)"]
+
+[[case]]
+id = "COMPL-48"
+kind = "completion"
+status = "divergent"
+input = "SELECT * FROM products WHERE attrs->>'┃'"
+sources = ["datagrip/13 §3.11 COMPL-48", "divergences.toml COMPL-48"]
+
+[[case]]
+id = "COMPL-49"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+mode = "script"
+input = "CREATE TABLE tmp_x(a int);\nSELECT ┃ FROM tmp_x;"
+expect.top = ["a"]
+expect.preselect = "a"
+expect.inserts = "CREATE TABLE tmp_x(a int);\nSELECT a┃ FROM tmp_x;"
+sources = ["alg/12 SQL-RES-04 (Script mode applies the file's DDL to the overlay)", "alg/12 SQL-COMPL-05 step 5 (a 965 column leads every other candidate by ≥ 50)"]
+
+[[case]]
+id = "COMPL-50"
+kind = "completion"
+status = "pending"
+flip = "T33a"
+mode = "playground"
+input = "CREATE TABLE tmp_x(a int);\nSELECT ┃ FROM tmp_x;"
+expect.excludes = ["a"]
+control = "COMPL-49"
+sources = ["alg/12 SQL-RES-04 (Playground mode ignores the file's DDL: tmp_x is not in the catalog)", "plan Task 10 fixed value (COMPL-49 offers a, COMPL-50 does not)"]

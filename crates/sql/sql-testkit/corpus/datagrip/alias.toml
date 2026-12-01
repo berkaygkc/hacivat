@@ -1,0 +1,91 @@
+# ## m5-t10-corpus
+# The ALIAS family (alias generation) of `docs/research/datagrip/13-behavioral-test-corpus.md`
+# §3.12, as Hacivat goldens (M5 Task 10). Fields: `sql-testkit/src/golden/ide.rs`; context and
+# the ranking reading A1-A7: the header of `compl.toml`. Clean room: see `compl.toml`.
+#
+# Auto-alias is on (R-M5-24, Plain): accepting a relation inserts `name alias`, the alias from
+# `alg/12` SQL-COMPL-03. The tables the corpus creates are in Task 5's seed.
+
+[[case]]
+id = "ALIAS-01"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM order_items┃"
+expect.top = ["order_items"]
+expect.preselect = "order_items"
+expect.inserts = "SELECT * FROM order_items oi┃"
+sources = ["plan Task 10 fixed value (ALIAS-01 → oi)", "alg/12 SQL-COMPL-03 steps 2-3 (initials of the snake_case words)", "R-M5-24"]
+
+[[case]]
+id = "ALIAS-02"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM customers┃"
+expect.top = ["customers"]
+expect.preselect = "customers"
+expect.inserts = "SELECT * FROM customers c┃"
+sources = ["plan Task 10 fixed value (ALIAS-02 → c)", "alg/12 SQL-COMPL-03 step 3 (a single word → its first letter)", "R-M5-24"]
+
+[[case]]
+id = "ALIAS-03"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM customers c JOIN customers┃"
+expect.top = ["customers"]
+expect.inserts = "SELECT * FROM customers c JOIN customers c2┃"
+sources = ["plan Task 10 fixed value (COMPL-39/ALIAS-03 → c2)", "alg/12 SQL-COMPL-03 step 5 (`c` collides with the alias in scope → c2) and test cases (second actor → a2)", "alg/12 SQL-COMPL-05 step 2 (the typed name is an Exact match, above the Prefix-tier join items)"]
+
+[[case]]
+id = "ALIAS-04"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM in_stock┃"
+expect.top = ["in_stock"]
+expect.preselect = "in_stock"
+expect.inserts = "SELECT * FROM in_stock is2┃"
+sources = ["plan Task 10 fixed value (ALIAS-04 → is2)", "alg/12 SQL-COMPL-03 step 5 (`is` is a keyword → numeric suffix) and test case (in_stock → is2)"]
+
+[[case]]
+id = "ALIAS-05"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM customers┃"
+settings = { "completion.custom_aliases" = { customers = "cu" } }
+expect.top = ["customers"]
+expect.preselect = "customers"
+expect.inserts = "SELECT * FROM customers cu┃"
+sources = ["plan Task 10 fixed value (ALIAS-05 → cu)", "alg/12 SQL-COMPL-03 step 1 (custom alias table first) and test case (customers → cu)"]
+
+[[case]]
+id = "ALIAS-06"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM \"Order D┃"
+expect.top = ["Order Details"]
+expect.preselect = "Order Details"
+expect.inserts = "SELECT * FROM \"Order Details\" od┃"
+sources = ["plan Task 10 fixed value (ALIAS-06 → od)", "alg/12 SQL-COMPL-03 step 2 (spaces in quoted names split words) and test case (\"Order Details\" → od)", "alg/12 SQL-COMPL-01 step 2 (the opened quote is in the replace range)"]
+note = "Typed as a quoted prefix so only this table matches (an unquoted `order` prefix also matches orders and order_items)."
+
+[[case]]
+id = "ALIAS-07"
+kind = "completion"
+status = "pending"
+flip = "T33b"
+input = "SELECT * FROM şube┃"
+expect.top = ["şube_kayıtları"]
+expect.preselect = "şube_kayıtları"
+expect.inserts = "SELECT * FROM şube_kayıtları şk┃"
+sources = ["plan Task 10 fixed value (ALIAS-07 → şk)", "alg/12 SQL-COMPL-03 i18n notes and test case (şube_kayıtları (PG) → şk)"]
+
+[[case]]
+id = "ALIAS-08"
+kind = "completion"
+status = "divergent"
+sources = ["datagrip/13 §3.12 ALIAS-08", "divergences.toml ALIAS-08"]

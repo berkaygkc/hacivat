@@ -221,6 +221,22 @@ fn window(
     }) {
         return None;
     }
+    // The same for a restart the old pass made at a byte-order mark inside the window: the
+    // change may take away what made it (a client command), and the text that stays reads
+    // differently from there.
+    let (lo, hi) = (
+        a.restarts.partition_point(|(p, _)| usize::from(*p) < start),
+        {
+            a.restarts
+                .partition_point(|(p, _)| usize::from(*p) < end.max(start))
+        },
+    );
+    if a.restarts[lo..hi]
+        .iter()
+        .any(|(p, _)| old.text.as_bytes()[usize::from(*p)..].starts_with(BOM))
+    {
+        return None;
+    }
     let cp = client_profile(old.flavor);
     if split_profile(&old.ctx).family == BlockFamily::MySql
         && w.items.iter().any(|it| stray_end(piece, it))
