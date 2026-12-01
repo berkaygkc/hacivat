@@ -2,6 +2,11 @@
 //! header, corner, column resize, the scrollbar), re-runs and appends, follow-tail, events and
 //! the accessibility declaration. The target builds only with `--features test-support`.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;

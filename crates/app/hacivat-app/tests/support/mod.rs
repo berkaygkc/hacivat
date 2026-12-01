@@ -5,6 +5,10 @@
 //! open several shells in one app. Every getter takes `&VisualTestContext`. Every text getter
 //! strips the Unicode isolation marks U+2068/U+2069.
 #![allow(dead_code)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 
 use std::cell::RefCell;
 use std::path::Path;

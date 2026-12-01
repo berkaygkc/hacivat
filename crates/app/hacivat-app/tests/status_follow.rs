@@ -11,6 +11,11 @@
 //! Consoles are Task 1b's `register_test_console` (a real editor over a FakeDriver session on
 //! the shell's core runtime, P12). Every wait is on a condition (`wait_until`).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -8,6 +8,11 @@
 //! swatch (the hairline and the capsule are drawn outside it); a production profile that is
 //! read-only by its own flag also shows the lock chip, swept here like the staging one.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::cell::Cell;

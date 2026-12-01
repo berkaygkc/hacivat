@@ -2,6 +2,11 @@
 //! content, the key-capture hook, layout restore and startup diagnostics. Line 4 of the full test
 //! set runs it with `scene-check` and `pseudo`.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::time::Duration;

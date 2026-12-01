@@ -9,6 +9,11 @@
 //! catalog ([`FakeCatalog`], the plan's "fake `IntroHandle`"); the engine's own path runs on
 //! Task 15's fakes where it can (elevation, the real stubs).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::cell::{Cell, RefCell};

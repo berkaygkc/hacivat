@@ -5,6 +5,11 @@
 //! rows in under 2 ms at the 95th percentile, with and without assistive technology. The whole
 //! test-platform frame is reported only (its text system is cheaper than a real window's).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

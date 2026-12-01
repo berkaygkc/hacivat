@@ -1318,6 +1318,10 @@ impl Render for EditorView {
 // ## m3a-t19-editor-view: tests of the view's crate-private paths (an edit with a mapped
 // selection, the IME core's state).
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 mod t19_tests {
     use std::cell::RefCell;
 

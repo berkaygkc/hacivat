@@ -8,6 +8,11 @@
 //! pure [`a11y::declaration`] the editor hands to `a11y_synthetic_children`, and the frames
 //! are checked for what they do not do.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;

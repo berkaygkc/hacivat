@@ -1,6 +1,11 @@
 //! The M2a form primitives (NOTES.md "NEW primitives"): dialog sizes, checkbox, select,
 //! disclosure, choice list, roving segmented, masked input, paste filter and inline notice.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::borrow::Cow;

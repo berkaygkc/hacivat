@@ -8,6 +8,11 @@
 //! Esc, or a release outside every target, puts the tab back. Every gesture here is real
 //! pointer and key events through the window (`simulate_mouse_*`, `simulate_keystrokes`).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::time::Duration;

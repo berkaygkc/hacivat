@@ -19,6 +19,11 @@
 //! only), so that one test waits for it with a longer bound; the session crate pins the 10 s
 //! with a paused clock (`cancel.rs`).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::sync::Arc;

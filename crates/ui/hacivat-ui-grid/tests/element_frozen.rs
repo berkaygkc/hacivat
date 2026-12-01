@@ -3,6 +3,10 @@
 //! shrink from the on-screen columns, auto-fit, and edge autoscroll while the pointer is still.
 //! Needs `--features test-support` (the fixture sources); without it the file is empty.
 #![cfg(feature = "test-support")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 
 use std::cell::RefCell;
 use std::rc::Rc;

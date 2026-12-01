@@ -1,6 +1,11 @@
 //! The Overflow Rule toolbar (Task 21): the pure fit, the measured-equals-painted width, the
 //! collapse order at 960 in long locales, and the overflow menu from the keyboard.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::cell::Cell;

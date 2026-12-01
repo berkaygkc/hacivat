@@ -93,6 +93,12 @@
 //!
 //! Windows has no headless renderer at the pin: the test prints `shots: no headless renderer
 //! (R8)` and passes.
+
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 // ## m3a-t01b-seams: the shared app test helpers (`stop_core_runtime`, P20).
 #[path = "support/mod.rs"]
 mod support;

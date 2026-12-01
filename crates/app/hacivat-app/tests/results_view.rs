@@ -7,6 +7,10 @@
 //! fixtures (R-M3-15): the tile needs a console's results and log, not a live session.
 
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 
 mod support;
 

@@ -4,6 +4,11 @@
 //! the Edit menu. Every console here is the real host's (FakeDriver connections through the
 //! real pipeline); every wait is on a condition.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::cell::RefCell;

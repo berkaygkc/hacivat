@@ -7,6 +7,10 @@
 //! 6 px below the top, the caret is 2 × 16 px `blue` 1 px below its row's top, the selection
 //! `blue_tint_strong` when focused and `seam_strong` when not.
 #![cfg_attr(not(feature = "scene-check"), allow(dead_code, unused_imports))]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 
 use std::cell::RefCell;
 use std::ops::Range;

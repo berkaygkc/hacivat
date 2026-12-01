@@ -5,6 +5,11 @@
 //! console in the selection's context, Refresh's "else every connected profile", Expand all
 //! (reads nothing), Collapse all, Locate, and the disabled reasons every surface shares.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::sync::Arc;
@@ -1369,7 +1374,6 @@ fn the_row_logo_follows_the_detected_engine() {
     assert_eq!(icon(Some(DbmsKind::MariaDb)), Some(IconName::EngineMariaDb));
     assert_eq!(icon(Some(DbmsKind::TiDb)), Some(IconName::Database));
 }
-
 
 /// I3: Refresh on a closed profile's row (or one of its rows) is disabled ("Connect to
 /// refresh"), even while another profile is connected; on a connected one's row, that row.

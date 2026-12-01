@@ -5,6 +5,11 @@
 //! Core work (validation, the keyring probe, profile writes) runs on the core runtime, so tests
 //! that save wait for it with `wait_until`/`wait_task` (P22).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::sync::Arc;

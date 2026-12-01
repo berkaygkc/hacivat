@@ -6,6 +6,10 @@
 //! needs the IME core, which the public input handler reaches only with Task 27.
 
 #![allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;

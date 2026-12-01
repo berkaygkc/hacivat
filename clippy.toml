@@ -28,6 +28,13 @@ disallowed-methods = [
     # `Default::default` cannot be named here (clippy: "does not refer to a reachable function"),
     # so the type itself is banned below (`disallowed-types`, re-review n1).
     { path = "trash::TrashContext::new", reason = "T1a m3: the default context runs osascript on macOS; use hacivat_scripts::service::OsTrash", allow-invalid = true },
+    # ## m4b-refresh-fix: GPUI drops a `Window::refresh` asked for while the window draws (a
+    # prepaint, a paint, a canvas, a `render`, a focus listener), so the frame never comes. Ask
+    # for it with `hacivat_ui::frame::request_next_frame` (crates/ui/hacivat-ui/src/frame.rs).
+    # Tests may force a frame (a read, a change frame) with
+    # `#[allow(clippy::disallowed_methods, reason = "...")]`.
+    { path = "gpui::Window::refresh", reason = "dropped while the window draws: use hacivat_ui::frame::request_next_frame (crates/ui/hacivat-ui/src/frame.rs)", allow-invalid = true },
+    { path = "hacivat_ui_core::gpui_surface::Window::refresh", reason = "dropped while the window draws: use hacivat_ui::frame::request_next_frame (crates/ui/hacivat-ui/src/frame.rs)", allow-invalid = true },
 ]
 
 # ## m4b-t01a-seams (R-T0-2): the debouncer caches that walk through directory links.

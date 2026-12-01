@@ -2,6 +2,11 @@
 //! sends exactly the units the user sees, the D-011 chooser, the gutter marks, cancel, the SQL
 //! context, the transaction commands and the close and quit prompts.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::sync::Arc;

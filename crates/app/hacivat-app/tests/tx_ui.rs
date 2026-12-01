@@ -13,6 +13,11 @@
 //! Consoles are `register_test_console` (a real editor over a FakeDriver session on the shell's
 //! core runtime). Every wait is on a condition.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::time::Duration;

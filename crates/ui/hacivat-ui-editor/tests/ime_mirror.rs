@@ -5,6 +5,11 @@
 //! The tests call the `EntityInputHandler` methods on the entity, as the platform does, and
 //! wait on conditions (`run_until_parked`).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;

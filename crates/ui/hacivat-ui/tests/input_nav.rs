@@ -5,6 +5,11 @@
 //! spelled in the test: the field resolves them against the `InputKeymap` the test installs,
 //! so the macOS, Windows and Linux sets all run on any host.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;

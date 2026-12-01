@@ -21,6 +21,11 @@
 //! - **Part B** (## m3c-t43b): a production console in a 120 px pane connects and runs with its
 //!   environment mark and mode chip whole inside the pane (Tasks 41, 24).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::sync::Arc;

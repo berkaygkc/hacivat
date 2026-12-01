@@ -7,6 +7,10 @@
 //! markers and its own hit target.
 #![cfg_attr(not(feature = "scene-check"), allow(dead_code, unused_imports))]
 #![allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 
 use std::cell::RefCell;
 use std::ops::Range;

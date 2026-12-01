@@ -1078,6 +1078,10 @@ fn run_in(args: &Args, work: &BenchRoot) -> i32 {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 mod tests {
     use super::*;
 

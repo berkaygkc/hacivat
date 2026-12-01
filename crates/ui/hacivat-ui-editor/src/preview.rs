@@ -1371,6 +1371,10 @@ pub fn paint_band(
 
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;

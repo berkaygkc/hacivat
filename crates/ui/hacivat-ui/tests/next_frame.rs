@@ -7,6 +7,11 @@
 //! refresh) and checks the frame that follows is planned on the new measure. With the old
 //! `window.refresh()` no frame follows, and the stale frame stays on screen.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::cell::{Cell, RefCell};

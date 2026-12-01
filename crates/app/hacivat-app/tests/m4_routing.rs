@@ -4,6 +4,11 @@
 //! explorer contributor and no action provider, and the explorer model stub is empty. The DDL
 //! view is a real tab kind, one tab per object (ruling R-W0-1).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::rc::Rc;

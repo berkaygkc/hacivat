@@ -2,6 +2,11 @@
 //! keyboard, pointer, group headers (R-M4-49), type-ahead folds (R-M4-50), accessibility and
 //! geometry. `--features scene-check` adds the paint checks.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod tree_fixture;
 
 use std::cell::RefCell;

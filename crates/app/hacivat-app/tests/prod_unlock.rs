@@ -18,6 +18,11 @@
 //! - The production policy's flag is gone from every crate, and no app path sends a unit
 //!   without a gate decision (the user's `Request::Exec`, a plan-less run).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::sync::Arc;

@@ -3,6 +3,10 @@
 //! rule, the 1 Hz timer. Events are fake (`set_exec_state`), time is the fake clock.
 
 #![allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

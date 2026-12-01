@@ -5,6 +5,10 @@
 //! transposed (`GridView::set_transposed`): its name column stays frozen and it shows no sort
 //! indicator (sorting by a row is not offered, alg/22). Needs `--features test-support`.
 #![cfg(feature = "test-support")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
 
 use std::rc::Rc;
 use std::sync::Arc;

@@ -3,6 +3,11 @@
 //! hits, the paint-level rules. The target builds only with `--features test-support`
 //! (`SyntheticSource`, P6).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 use std::rc::Rc;
 use std::time::Duration;
 

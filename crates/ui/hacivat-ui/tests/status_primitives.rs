@@ -2,6 +2,11 @@
 //! trail, the dev and test marks, the live capsule segments, the status-bar environment segment,
 //! sticky toasts with actions, the explanation popover and the inert title bar.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::borrow::Cow;

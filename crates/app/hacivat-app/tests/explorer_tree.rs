@@ -1,6 +1,11 @@
 //! M4 Task 14: the explorer tree over catalog snapshots (design/m4-explorer surfaces 1–5, 12;
 //! R-M4-18, R-M4-19, R-M4-49, R-M4-50, D-074).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::rc::Rc;

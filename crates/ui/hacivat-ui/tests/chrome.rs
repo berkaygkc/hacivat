@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests force a frame (a change frame or a read) with `Window::refresh`; the app asks through `hacivat_ui::frame` (m4b-refresh-fix)"
+)]
+
 mod support;
 
 use std::cell::Cell;
@@ -650,6 +655,10 @@ fn a_menu_can_tint_its_active_row_and_list_its_keys(cx: &mut TestAppContext) {
         });
         MenuHost(menu)
     });
+    // ## m4b-refresh-fix: the tinted row is the active one, which a menu opened with no key
+    // pressed does not have (m4b-explorer-2 item 3): ↓ makes the first row active, as the
+    // keyboard would.
+    vcx.simulate_keystrokes("down");
     vcx.update(|window, _| window.refresh());
     vcx.run_until_parked();
     let menu = vcx.debug_bounds("popup-menu").expect("the menu");
