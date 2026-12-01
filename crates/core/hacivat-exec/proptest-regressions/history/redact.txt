@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc d461f421fc7ed397521911f81be49d8396038352a865419f666b725ac31f7385 # shrinks to s = "'app.secret''s3cretpassword=REPLACE"
+cc 35fb60e1df230742d2504c32f121f2b8fa75f4a53a640d26ccb7a29df391edf6 # shrinks to s = "--password=password=$$"
+cc 031c2829da9348ceee791ebbd179fcbda99b76752a2524a26589b538d6ec283c # shrinks to s = "$$pwd=şpwd=\"PASSWORD"

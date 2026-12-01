@@ -10,14 +10,14 @@
 use super::*;
 
 /// A fixture secret, built from parts (R-C0-4).
-fn fx(tag: &str) -> String {
+pub(super) fn fx(tag: &str) -> String {
     ["Hv", tag, "q", "z"].concat()
 }
 
 /// `sql` is masked: the secret is gone from the history text, it is one of the record's
 /// secrets, and the error scrub removes a server's echo of it.
 #[track_caller]
-fn hidden(sql: &str, secret: &str) {
+pub(super) fn hidden(sql: &str, secret: &str) {
     let r = redact(sql);
     assert!(r.changed, "{sql:?}");
     assert!(!r.text.contains(secret), "{sql:?} → {:?}", r.text);
@@ -33,7 +33,7 @@ fn hidden(sql: &str, secret: &str) {
 }
 
 /// The spans that would arm the save warning (`Value`, `ConnectionValue`), as text.
-fn warned(t: &str) -> Vec<String> {
+pub(super) fn warned(t: &str) -> Vec<String> {
     secret_spans(t)
         .into_iter()
         .filter(|(_, k)| *k != SecretSpanKind::Armed)
@@ -42,7 +42,7 @@ fn warned(t: &str) -> Vec<String> {
 }
 
 /// Every range `redact` masks lies inside one `secret_spans` range.
-fn covered(text: &str) -> Result<(), String> {
+pub(super) fn covered(text: &str) -> Result<(), String> {
     let mut masks = Vec::new();
     let mut secrets = Vec::new();
     scan_into(text, 0, 0, Readings::Full, &mut masks, &mut secrets);

@@ -1933,12 +1933,12 @@ PO queue item 20, approved 2026-12-01. The M4b T6 review (n5) found three M3 gap
 - **Cost.** Measured in release on this machine with `scan_of_2mb_under_20ms` (`HACIVAT_PERF=1`): `secret_spans` takes 143 ms, against 69 ms at the M5 base. That is the two extra readings. Without skipping the shared nested reads it was 238 ms. Hostile shapes of about 1 MiB stay linear: a `DO` body with dynamic SQL three deep takes 87 ms, a single string that mentions `EXECUTE` and holds 160,000 doubled quotes 200 ms, and 1.6 MiB of commented statements 172 ms (`redact`; `secret_spans` is the same). Both the history writer and the scripts' scan run off the UI thread.
 - **Shots.** The spans of the M4b secret-mark fixture (`shots/m4b.rs` `t17::text`) are identical before and after (`(63..75, Value), (177..187, ConnectionValue), (351..356, Value)`), so `m4b-script-secret-gutter`/`-save` were not re-rendered.
 - **Residuals (the dynamic SQL shapes the lexer cannot see; module docs, "What redaction does not catch").**
-  - A body split over a concatenation: each piece is read alone, so `'… IDENTIFIED BY ' || 'x'` is not caught.
-  - A body kept in a variable that names no secret and run later: `SET @s = CONCAT(…); PREPARE s FROM @s`. A `SET @s = '…'` whose words give it away is caught.
-  - A function that runs SQL without one of the words above: `format(…)`, `query_to_xml('…')`, `dblink_exec('…')`. These are caught only if the conninfo rules catch them.
-  - Inside a connection string, `password=\u{a0}x`: the string is masked, but no value is recorded, so an echo of `x` stays in the error text.
+  - A body split over a concatenation: each piece is read alone. Since fix round 1 a piece that ends on a secret word with no value (`'… IDENTIFIED BY ' || 'x'`, `format('… PASSWORD %L', …)`) arms the statement, so the pieces after it are masked; they are history masks, not values, so the save warning stays quiet.
+  - A body kept in a variable that names no secret and run later: `SET @s = CONCAT(…); PREPARE s FROM @s` is caught only through the rule above. A `SET @s = '…'` whose words give it away is caught.
+  - A function that runs SQL without one of the words above: `query_to_xml('…')`, `dblink_exec('…')`. These are caught only if the conninfo rules catch them.
+  - Inside a connection string, `password=\u{a0}x`: masked, and the M5 readings of the string's code record `x`, but the save warning stays quiet (the value is read as prose).
   - Glued token and key names (`apikey`, `authtoken`) stay m3's residual.
-  - The depth stays 3: a `DO` body is one level, so a string inside dynamic SQL inside dynamic SQL inside a `DO` body is not read.
+  - The depth stays 3: a `DO` body is one level. Since fix round 1 a body past it fails closed (masked whole), but no value in it is read, so a server echo of it stays in the error text.
   - M3's other limits are unchanged.
 - **Named exceptions.**
   - `redact/m3_base.rs` is untouched.
@@ -1946,3 +1946,34 @@ PO queue item 20, approved 2026-12-01. The M4b T6 review (n5) found three M3 gap
   - `replace_whole` now finds its occurrences with the new `whole_occurrences`, with the same rules.
   - `proptest-regressions/history/redact.txt` keeps the scrub case. `scrub_hides_a_secret_that_a_new_mask_cuts` pins it and the control-byte case.
 - **Drift.** The plan's lines moved: `redact` is at `redact.rs:150` (`:119` in the plan), `redact_at` at `:213` (`:144`), the glued-name rule at `:1467` (`:1155-1160`), `SecretSpanKind` at `:2363` (`:1911`) and `secret_spans` at `:2384` (`:1932`). `secret_marks.rs:184-192` is unchanged.
+
+
+### Fix round 1 (hostile review: I1–I3 and the minors)
+
+The review found no Critical and no M3 regression, and its 60,000-case fuzz upheld the union claim. Its corpus of 92 statements is now `redact/m5_t48_hostile.rs`: 6 residuals kept (down from 30), each named below.
+
+- **I1, a quadratic word scan.** In the M5 readings a word was scanned to its end with M3's rule and then searched for a Unicode space, so `a\u{a0}a\u{a0}…` cost O(n²). The word now ends at its first Unicode space in one pass (`word_end_m5`).
+- **I2, quadratic value scans.**
+  - `bearer_values_m5`: a bare value now ends at a control byte, a Unicode space or a word joiner too (`value_at_m5`), and the search goes on after the value.
+  - The M3 readers `named_pairs` and `key_values` skip a pair whose bare value would start inside a value already taken; such a value is a suffix of the one taken. A quoted inner value is still read. `named_pairs` reads a name back no further than the previous `=`.
+  - This changes M3's secret list on chains: `password=password=x` no longer records `x` next to `password=x`. So `same_as_m3` now compares the text and `changed` exactly, and the secrets as "every M3 secret is inside one of ours, no new one". The scrubs are compared exactly whenever the secrets are M3's. This is a named exception.
+- **Linearity is tested by counting, not timing.** `tick` (a no-op outside tests) counts the bytes the scan's loops examine. `hostile_shapes_scan_in_linear_time` checks 16 shapes: from 16 KiB to 64 KiB the count may grow at most 6 times, where quadratic work grows 16 times.
+  - Release timings at 512 KiB (`redact` / `secret_spans`): `bearer\u{1}` chain 40/43 ms, `a_password=` chain 43/60 ms, `password=` meta chain 14/25 ms, NBSP words 24/25 ms, CJK in a comment 13 ms, Turkish NBSP words 13 ms, open `/*` run 144/143 ms (the M3 nesting scan), `EXECUTE` strings 46/61 ms.
+  - The 2 MiB `scan_of_2mb_under_20ms` measurement is unchanged: `secret_spans` takes 141 ms and finds the same 8,963 findings.
+- **I3, `INSERT` column lists.** In the M5 readings, `INSERT` (also `MERGE … THEN INSERT`) or a leading `REPLACE` starts tracking the column list. A column that names a value (`password`, `api_key`, `dbpassword`, quoted or not) arms the statement and marks its position. The value in that position of each `VALUES` row, or of the `SELECT` list, is a `Value`: masked, recorded and warned. The other columns' values are only masked.
+- **The minors.**
+  - **A body that ends pending.** `scan_into` reports whether a reading ended with its statement armed and no value after it. A re-read body (dynamic SQL, or a connection string read as code) that ends that way arms the statement around it, and the strings that arms are recorded as secrets. This catches `EXECUTE '… PASSWORD ' || quote_literal('…')`, `format('… %L', '…')` and `CONCAT('… IDENTIFIED BY ', QUOTE('…'))`.
+  - **Fail closed at the depth limit.** A string that would be read again past `MAX_DEPTH` is masked whole.
+  - **Routine bodies.** `CREATE FUNCTION`/`PROCEDURE … AS '…'` and every `DO` body are code.
+  - **Value positions.** These now count: `[password] =`, `[dbpassword] =`, `PRAGMA [key]`, `PRAGMA "key"`, `PRAGMA main."rekey"`, `` @`pw` ``, `f(dbpassword => '…')`, and `dbpassword = CONCAT('…')` (the call's string is the value; M3's readings still mask the name).
+  - **Word comparison.** `kw_fold` drops default-ignorable characters and reads fullwidth ASCII as ASCII, so `PASS\u{200d}WORD` and `ＩＤＥＮＴＩＦＩＥＤ` arm. A zero-width space inside a secret word or `IDENTIFIED` joins its halves; between other words it still separates.
+  - **More credential prefixes.** `Authorization: Basic` (only after `Authorization:`, so "the basic plan" is kept) and a word joiner after `Bearer`.
+  - **Unescaped values.** A quoted body's pairs are read unescaped as well (`AS '… api_key = ''…'' …'`), and an `E'…\'…'` value is recorded unescaped too.
+  - **The scrub.** With the M5 readings, `whole_occurrences` treats a Unicode space as a non-word character.
+- **The direct union property.** `m4b_masks_are_inside_full_masks` covers 60,000 generated texts and found no failure. On each, every range M3's readings mask lies inside a production mask, and no secret M3's readings hid comes back.
+- **Residuals added by this round.**
+  - Kept in history: `sp_addlogin 'l', '…'`; `COPY … PROGRAM 'curl -u u:…'`; an unnamed key pair in `VALUES`; JSON `"pass"` or an escaped `"password"` name; a URI password with an unencoded `/`. These need a parser, or a shape no lexer rule tells from data.
+  - Hidden but quiet (no warning): a body built at run time (`format`, concatenation, `CONCAT`), a body past the depth limit, psql `\password`/`\setenv` lines, and `password=\u{a0}x` inside a connection string.
+  - Hidden but echoed: the bare secret stays in an error message when the recorded value is longer than the echo (`E'…\'x'`, a URI user part with `:` or `%`), or when the body was masked whole at the depth limit.
+  - The reviewer's parser-only gaps stay listed. `PRAGMA "key"` and `` SET @`pw` `` were trivial and are fixed.
+- **Slot.** All `ext-*` slots were taken, so this round built in the internal fallback `slot-core-1` (a core task; 15–16 GiB free). The app tests ran there too.
