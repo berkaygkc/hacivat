@@ -26,6 +26,9 @@ pub mod head;
 pub mod item;
 pub mod key;
 pub mod recover;
+// ## m5-t01a-seams: editor boundary refinement (SPLIT-03 steps 4-5, R-M5-30; Task 46). A
+// sibling of `recover` (one file); editor mode only, execution never reads it.
+pub mod refine;
 pub mod splitter;
 
 pub use document::{DocDelta, DocSnapshot, SqlDocument};

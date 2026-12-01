@@ -25,6 +25,13 @@ toml.workspace = true
 serde.workspace = true
 # `SafetyReport.classified_hash`: XXH3-64 of the bytes classified (P-M3b-2).
 twox-hash.workspace = true
+# ## m5-t01a-manifests: the own strict backend (Task 23), the own-tree `VisitExhaustive`
+# (R-M5-32), SAFE-07's semantic parts over the resolver and the catalog (Task 27). The direction
+# is `sql-safety -> sql-resolve`, never the reverse (`ResolveBelowSafety`).
+sql-syntax.workspace = true
+sql-parser.workspace = true
+sql-resolve.workspace = true
+sql-catalog.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

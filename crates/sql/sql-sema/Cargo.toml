@@ -1,0 +1,38 @@
+[package]
+name = "sql-sema"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "The salsa query graph over sql-resolve and sql-parser: inputs, tracked queries and cancellable Analysis snapshots (SQL-SEM-01)"
+
+# Core layer, `crates/sql`; one of the two crates that may hold `salsa` (ADR 0005 `m5-t01a`, by
+# name). No core crate depends on it (`SemaOutsideApp`; Karagöz links without it, D-10). No
+# `salsa` type in its public API: 0.x, so it is wrapped (R-M5-5).
+[dependencies]
+salsa.workspace = true
+# Held at salsa's own release (`=0.28.7`, Task 1d (i)): salsa asks for them with a caret, and a
+# skewed `salsa-macro-rules` does not compile with its `salsa-macros`.
+salsa-macros.workspace = true
+salsa-macro-rules.workspace = true
+sql-syntax.workspace = true
+sql-parser.workspace = true
+sql-resolve.workspace = true
+sql-catalog.workspace = true
+sql-ident.workspace = true
+sql-lint.workspace = true
+sql-safety.workspace = true
+sql-split.workspace = true
+sql-lexer.workspace = true
+sql-dialect.workspace = true
+sql-text.workspace = true
+rowan.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sql-testkit.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "sql-syntax"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "SQL syntax trees: the SyntaxKind superset, the rowan language, the typed AST and the own-tree visitors (SQL-PARSE-02 data; R-M5-32)"
+
+# Core layer, `crates/sql`: salsa-free, tokio-free, l10n-free (§5.1 rule 3). The one crate whose
+# public API names `rowan` types (through its own aliases); Karagöz links it.
+[dependencies]
+rowan.workspace = true
+sql-lexer.workspace = true
+sql-dialect.workspace = true
+sql-text.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

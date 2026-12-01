@@ -1,0 +1,31 @@
+[package]
+name = "sql-fmt"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "The SQL formatter: Doc IR, printer, safety verification and the keyword-case normaliser (SQL-FMT-01..03), salsa-free"
+
+# Core layer, `crates/sql`: salsa-free, tokio-free, l10n-free (R-M5-3). The PG fingerprint check
+# of `verify` goes through `sql-oracle-pg` (Task 29, `OraclePriority::Format`).
+[dependencies]
+sql-syntax.workspace = true
+sql-parser.workspace = true
+sql-lexer.workspace = true
+sql-split.workspace = true
+sql-dialect.workspace = true
+sql-ident.workspace = true
+sql-text.workspace = true
+sql-oracle-pg.workspace = true
+rowan.workspace = true
+unicode-width.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+sql-sema.workspace = true
+proptest.workspace = true
+sql-testkit.workspace = true
+
+[lints]
+workspace = true

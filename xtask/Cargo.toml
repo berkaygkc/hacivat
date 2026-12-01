@@ -32,6 +32,8 @@ serde.workspace = true
 zstd.workspace = true
 # ## m4b-demofix-4 (F19 fix round 1, M4): `bundle-macos` builds its iconset in a temporary folder.
 tempfile.workspace = true
+# ## m5-t01a-manifests: `gen-syntax` reads `crates/sql/sql-parser/grammar/*.ungram` (Task 3).
+ungrammar.workspace = true
 
 [lints]
 workspace = true

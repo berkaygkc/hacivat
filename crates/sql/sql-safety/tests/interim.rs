@@ -1023,7 +1023,8 @@ fn data_modifying_ctes_and_nested_writes_are_writes() {
 #[test]
 fn no_sqlparser_type_in_the_interim_public_api() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for file in ["backend/interim.rs", "backend/prescan.rs"] {
+    // ## m5-t01a-seams (named exception): the own backend's file joins the check.
+    for file in ["backend/interim.rs", "backend/prescan.rs", "backend/own.rs"] {
         let text = std::fs::read_to_string(src.join(file)).unwrap();
         let public: Vec<&str> = text
             .lines()
@@ -1038,6 +1039,11 @@ fn no_sqlparser_type_in_the_interim_public_api() {
                 public,
                 ["pub fn classify_interim(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {"]
             );
+        } else if file == "backend/own.rs" {
+            assert_eq!(
+                public,
+                ["pub fn classify_own(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {"]
+            );
         } else {
             assert!(public.is_empty(), "{file}: {public:?}");
         }
@@ -1049,6 +1055,8 @@ fn no_sqlparser_type_in_the_interim_public_api() {
     assert_eq!(
         reexports,
         [
+            // ## m5-t01a-seams (named exception): the own backend's hidden harness entry.
+            "pub use backend::own::classify_own as own_backend_classify;",
             "pub use backend::interim::classify_interim;",
             "pub use backend::pg::hooks as pg_backend_hooks;"
         ]

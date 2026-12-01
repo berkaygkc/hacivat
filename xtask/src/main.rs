@@ -19,6 +19,9 @@ mod gen_pg_visitor;
 mod minicat;
 // ## m4b-demofix-4 (F19): the dev `.app` around a built binary.
 mod bundle_macos;
+// ## m5-t01a-seams: exit-2 stubs until their tasks (Task 3 `gen-syntax`, Task 43 `bench-ide`).
+mod bench_ide;
+mod gen_syntax;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -60,6 +63,9 @@ fn main() -> ExitCode {
         Some("minicat") => minicat::run(),
         // ## m4b-demofix-4 (F19)
         Some("bundle-macos") => bundle_macos::run(),
+        // ## m5-t01a-seams
+        Some("gen-syntax") => gen_syntax::run(),
+        Some("bench-ide") => bench_ide::run(),
         other => {
             eprintln!(
                 "unknown xtask command: {other:?}\navailable: bench-report, check-deps, check-update-key, docker, gen-sql, l10n, shot-diff, tokens, vf"
@@ -74,6 +80,8 @@ fn main() -> ExitCode {
             eprintln!("also available: minicat");
             // ## m4b-demofix-4 (F19)
             eprintln!("also available: bundle-macos");
+            // ## m5-t01a-seams
+            eprintln!("also available: bench-ide, gen-syntax");
             ExitCode::from(2)
         }
     }

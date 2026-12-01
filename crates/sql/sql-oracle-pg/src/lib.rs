@@ -18,6 +18,10 @@ pub mod stack;
 
 pub use split::split_with_parser;
 pub use stack::{MAX_ORACLE_NESTING, on_parser_stack};
+// ## m5-t01a-seams: job priorities (R-M5-28; Task 29) and the editor refinement oracle
+// (Task 46; fail-closed stub).
+pub use stack::OraclePriority;
+pub mod split_check;
 
 // ## m3a-t09-oracle-pg: Task 1a's items, moved into their modules.
 pub use error::PgError;

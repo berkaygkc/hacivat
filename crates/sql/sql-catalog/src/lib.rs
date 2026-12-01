@@ -15,4 +15,17 @@ pub use types::{
     ArgMode, ColumnInfo, FkEdge, FnArg, FnKind, FnSig, GeneratedKind, IdentityKind, Name, RelInfo,
     RelKind, RelRef, SchemaInfo, SettingInfo, TypeInfo, TypeKind, Volatility,
 };
-pub use view::CatalogView;
+pub use view::{CatalogView, SearchPathEntry};
+
+// ## m5-t01a-seams (named exception in M4's crate): M5's overlays, `DdlDelta` (X-5), the
+// built-ins fallback layer and the seed fixture (Task 5 and Task 34 fill them; fail-closed
+// stubs until then).
+pub mod builtin;
+pub mod delta;
+pub mod fixture;
+pub mod overlay;
+
+pub use builtin::BuiltinLayer;
+pub use delta::{CatOp, DdlDelta, ObjDef, ObjKind, ObjRef};
+pub use fixture::FixtureError;
+pub use overlay::{MemCatalog, OverlayView};
