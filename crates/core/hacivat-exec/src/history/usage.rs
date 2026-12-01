@@ -105,6 +105,11 @@ pub fn top(
 
 /// Deletes the usage counts of `profile`, or of every profile with `None` (Settings, "Clear
 /// completion history", Task 42); answers how many rows went. Stub: deletes nothing.
+///
+/// ## m5-t01c fix round 1 (R-M5-47): it also runs with `Some(profile)` when the user clears
+/// that connection's query history ([`HistoryStore::clear`]) and when the profile is deleted.
+/// Carry: Task 36 makes the body delete the rows and has [`HistoryStore::clear`] delete them in
+/// the same transaction; Task 42 calls it from profile deletion.
 pub fn clear(
     store: &HistoryStore,
     profile: Option<ProfileId>,

@@ -545,20 +545,88 @@ pub enum FormatPreset {
     Aligned,
 }
 
-/// `format.indent`: a TOML integer `2` or `4` (spaces), or the string `"tab"`.
+/// `format.indent`: a TOML integer `2` or `4` (spaces), or the string `"tab"`. A width outside
+/// those cannot be built ([`FormatIndent::spaces`]; m5-t01c fix round 1, M4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FormatIndent {
-    Spaces(u8),
+    Spaces(IndentSpaces),
     Tab,
 }
 
+impl FormatIndent {
+    /// `n` spaces, when `n` is one of [`IndentSpaces::ALLOWED`].
+    pub fn spaces(n: u8) -> Option<Self> {
+        IndentSpaces::new(n).map(Self::Spaces)
+    }
+}
+
+/// A space indent of an allowed width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IndentSpaces(u8);
+
+impl IndentSpaces {
+    pub const ALLOWED: [u8; 2] = [2, 4];
+
+    /// `n` when it is one of [`IndentSpaces::ALLOWED`].
+    pub fn new(n: u8) -> Option<Self> {
+        Self::ALLOWED.contains(&n).then_some(Self(n))
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// `format.line_width`: [`LineWidth::MIN`] to [`LineWidth::MAX`] columns (m5-t01c fix round 1,
+/// M4: a width outside cannot be built).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LineWidth(u16);
+
+impl LineWidth {
+    pub const MIN: u16 = 20;
+    pub const MAX: u16 = 1000;
+
+    /// `w` when it is in range.
+    pub fn new(w: u16) -> Option<Self> {
+        (Self::MIN..=Self::MAX).contains(&w).then_some(Self(w))
+    }
+
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// `format.blank_lines_between_statements`: 1 or 2 (m5-t01c fix round 1, M4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BlankLines(u8);
+
+impl BlankLines {
+    pub const MIN: u8 = 1;
+    pub const MAX: u8 = 2;
+
+    /// `n` when it is in range.
+    pub fn new(n: u8) -> Option<Self> {
+        (Self::MIN..=Self::MAX).contains(&n).then_some(Self(n))
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
 /// A letter-case option of the formatter: `"upper"`, `"lower"` or `"preserve"` (ASCII only,
-/// SQL-LEX-04). Identifiers are never re-cased in v1, so `format.identifier_case` accepts
-/// `"preserve"` alone.
+/// SQL-LEX-04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaseStyle {
     Upper,
     Lower,
+    Preserve,
+}
+
+/// `format.identifier_case`: identifiers are never re-cased in v1, so `"preserve"` is the only
+/// value (a later build that re-cases adds variants).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdentifierCase {
     Preserve,
 }
 
@@ -579,6 +647,10 @@ pub enum LogicalOperatorStyle {
 
 /// The `[format]` table (SQL-FMT-01's `FormatOptions`, `alg/13` :617). `None` is "the preset's
 /// value": an option is in the file only when the user chose it.
+///
+/// The options are append-only (ADR 0010 `## m5-t01c`): Task 30 adds the ones its builders need
+/// as new `Option` fields with their `read_format`/`write_m5_keys` lines, without a named
+/// exception; an option is never renamed or removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct FormatSettings {
     /// `format.preset`.
@@ -586,9 +658,8 @@ pub struct FormatSettings {
     /// `format.on_save`: a file document is formatted when it is saved (D-060; default
     /// `false`).
     pub on_save: bool,
-    /// `format.line_width`: a TOML integer, [`FormatSettings::LINE_WIDTH_MIN`] to
-    /// [`FormatSettings::LINE_WIDTH_MAX`].
-    pub line_width: Option<u16>,
+    /// `format.line_width`: a TOML integer, [`LineWidth::MIN`] to [`LineWidth::MAX`].
+    pub line_width: Option<LineWidth>,
     /// `format.indent`.
     pub indent: Option<FormatIndent>,
     /// `format.keyword_case`.
@@ -600,7 +671,7 @@ pub struct FormatSettings {
     /// `format.literal_case`: `NULL`, `TRUE`, `FALSE`.
     pub literal_case: Option<CaseStyle>,
     /// `format.identifier_case`: `"preserve"` only (v1).
-    pub identifier_case: Option<CaseStyle>,
+    pub identifier_case: Option<IdentifierCase>,
     /// `format.comma`.
     pub comma: Option<CommaStyle>,
     /// `format.logical_operator`.
@@ -615,16 +686,11 @@ pub struct FormatSettings {
     /// rows).
     pub values_matrix: Option<bool>,
     /// `format.blank_lines_between_statements`: a TOML integer, 1 or 2.
-    pub blank_lines_between_statements: Option<u8>,
+    pub blank_lines_between_statements: Option<BlankLines>,
     /// `format.semicolon_newline`: the `;` on a line of its own.
     pub semicolon_newline: Option<bool>,
     /// `format.final_newline`: a formatted file ends with a newline.
     pub final_newline: Option<bool>,
-}
-
-impl FormatSettings {
-    pub const LINE_WIDTH_MIN: u16 = 20;
-    pub const LINE_WIDTH_MAX: u16 = 1000;
 }
 
 /// `lint.rules.<rule id>`: `"default"` (the rule's own severity), `"off"`, `"error"`,

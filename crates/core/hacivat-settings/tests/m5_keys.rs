@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use hacivat_settings::completion_data::{self, CompletionData, VfkRule};
 use hacivat_settings::profile_data::ProfileDataDoc;
 use hacivat_settings::{
-    AliasMode, CaseStyle, CommaStyle, CompletionKeywordCase, FormatIndent, FormatPreset,
-    JoinOperandOrder, LINT_RULE_IDS, LintLevel, LocalPaths, LogicalOperatorStyle, QualifyPolicy,
-    ResolveModeSetting, Settings, SettingsDiag, load, save_changes,
+    AliasMode, BlankLines, CaseStyle, CommaStyle, CompletionKeywordCase, FormatIndent,
+    FormatPreset, IdentifierCase, IndentSpaces, JoinOperandOrder, LINT_RULE_IDS, LineWidth,
+    LintLevel, LocalPaths, LogicalOperatorStyle, QualifyPolicy, ResolveModeSetting, Settings,
+    SettingsDiag, load, save_changes,
 };
 use serde::{Deserialize, Serialize};
 
@@ -153,8 +154,8 @@ fn unknown_lint_rule_id_is_a_settings_diagnostic_not_an_error() {
     // Everything else still loads and the file is kept.
     assert!(o.quarantined.is_none());
     assert_eq!(o.settings.ui.theme, hacivat_settings::ThemePref::Light);
-    // A save keeps the unknown row as written; a known row it could not read takes the value
-    // the settings hold (as every other key does).
+    // A save keeps the unknown row and the row it could not read as written (R-M5-46: only a
+    // changed setting is written).
     let mut s = o.settings;
     s.lint
         .rules
@@ -166,7 +167,7 @@ fn unknown_lint_rule_id_is_a_settings_diagnostic_not_an_error() {
         "{saved}"
     );
     assert!(
-        saved.contains("suspicious.unused-cte = \"default\""),
+        saved.contains("suspicious.unused-cte = \"loud\""),
         "{saved}"
     );
     let back = load(&t.path);
@@ -237,20 +238,20 @@ fn every_new_key_round_trips_and_defaults_write_nothing() {
     let f = &mut s.format;
     f.preset = FormatPreset::Aligned;
     f.on_save = true;
-    f.line_width = Some(120);
+    f.line_width = LineWidth::new(120);
     f.indent = Some(FormatIndent::Tab);
     f.keyword_case = Some(CaseStyle::Lower);
     f.type_case = Some(CaseStyle::Upper);
     f.function_case = Some(CaseStyle::Preserve);
     f.literal_case = Some(CaseStyle::Upper);
-    f.identifier_case = Some(CaseStyle::Preserve);
+    f.identifier_case = Some(IdentifierCase::Preserve);
     f.comma = Some(CommaStyle::Leading);
     f.logical_operator = Some(LogicalOperatorStyle::After);
     f.align_aliases = Some(true);
     f.align_column_defs = Some(false);
     f.align_assignments = Some(true);
     f.values_matrix = Some(false);
-    f.blank_lines_between_statements = Some(2);
+    f.blank_lines_between_statements = BlankLines::new(2);
     f.semicolon_newline = Some(true);
     f.final_newline = Some(false);
     save_changes(&t.path, &s).expect("save");
@@ -303,7 +304,7 @@ fn every_new_key_round_trips_and_defaults_write_nothing() {
 
     // A format option set back to "the preset's" goes from the file; the others stay.
     s.format.line_width = None;
-    s.format.indent = Some(FormatIndent::Spaces(2));
+    s.format.indent = FormatIndent::spaces(2);
     save_changes(&t.path, &s).expect("save");
     let text = read(&t.path);
     assert!(!text.contains("line_width"), "{text}");
@@ -551,4 +552,201 @@ fn completion_section_save_keeps_metadata_section_byte_for_byte() {
             .expect("section"),
         Some(metadata("public"))
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// ## m5-t01c fix round 1
+
+/// Values a newer build may write that this one cannot read, under keys of every age.
+const NEWER_BUILD_TEXT: &str = "version = 1\n\
+[ui]\ntheme = \"sepia\"\n\
+[editor]\ncaret_blink = \"slow\" # a newer build's\nresolve_mode = { file = \"mixed\" }\n\
+[metadata]\nvalidate_interval_min = 15\n\
+[completion]\naliases = \"smart\"\nqualify = { table = \"sometimes\" }\n\
+[format]\npreset = \"fancy\"\nindent = 8\nline_width = 5\n\
+[lint.rules]\ncorrectness.null-comparison = \"hint\"\n";
+
+#[test]
+fn a_newer_build_value_survives_an_unrelated_save() {
+    // R-M5-46: a save writes only what changed against what was loaded.
+    let t = file(NEWER_BUILD_TEXT);
+    let o = load(&t.path);
+    assert_eq!(o.diags.len(), 10, "{:?}", o.diags);
+    let mut s = o.settings;
+    s.keymap.preset = hacivat_settings::KeymapPreset::Datagrip;
+    save_changes(&t.path, &s).expect("save");
+    assert_eq!(
+        read(&t.path),
+        format!("{NEWER_BUILD_TEXT}\n[keymap]\npreset = \"datagrip\"\n")
+    );
+    // Changing that very setting writes it (in place, with its comment).
+    s.editor.caret_blink = hacivat_settings::CaretBlinkPref::Off;
+    s.completion.aliases = AliasMode::WithAs;
+    s.lint
+        .rules
+        .insert("correctness.null-comparison".into(), LintLevel::Error);
+    save_changes(&t.path, &s).expect("save");
+    let text = read(&t.path);
+    assert!(
+        text.contains("caret_blink = \"off\" # a newer build's"),
+        "{text}"
+    );
+    assert!(text.contains("aliases = \"with_as\""), "{text}");
+    assert!(
+        text.contains("correctness.null-comparison = \"error\""),
+        "{text}"
+    );
+    for kept in [
+        "theme = \"sepia\"",
+        "resolve_mode = { file = \"mixed\" }",
+        "validate_interval_min = 15",
+        "qualify = { table = \"sometimes\" }",
+        "preset = \"fancy\"",
+        "indent = 8",
+        "line_width = 5",
+    ] {
+        assert!(text.contains(kept), "{kept} in:\n{text}");
+    }
+}
+
+#[test]
+fn a_lint_group_that_is_a_value_is_never_replaced() {
+    // I1: `correctness` already holds a value, so the row is the quoted key beside it.
+    let t = file("[lint.rules]\ncorrectness = \"off\"\n");
+    let mut s = load(&t.path).settings;
+    s.lint
+        .rules
+        .insert("correctness.null-comparison".into(), LintLevel::Off);
+    save_changes(&t.path, &s).expect("save");
+    assert_eq!(
+        read(&t.path),
+        "version = 1\n[lint.rules]\ncorrectness = \"off\"\n\"correctness.null-comparison\" = \"off\"\n"
+    );
+    let back = load(&t.path);
+    assert_eq!(
+        back.settings.lint.level("correctness.null-comparison"),
+        LintLevel::Off
+    );
+    assert_eq!(back.diags, vec![invalid("lint.rules.correctness")]);
+}
+
+#[test]
+fn duplicate_spellings_stay_unless_their_rule_changes_then_the_last_read_one_is_written() {
+    // M3: both spellings of one rule; the dotted one is read last, so it decides.
+    let text = "[lint.rules]\n\"correctness.null-comparison\" = \"off\"\n\
+                correctness.null-comparison = \"warning\"\n";
+    let t = file(text);
+    let mut s = load(&t.path).settings;
+    assert_eq!(
+        s.lint.level("correctness.null-comparison"),
+        LintLevel::Warning
+    );
+    s.ui.theme = hacivat_settings::ThemePref::Light;
+    save_changes(&t.path, &s).expect("save");
+    assert!(read(&t.path).contains(text), "{}", read(&t.path));
+    s.lint
+        .rules
+        .insert("correctness.null-comparison".into(), LintLevel::Error);
+    save_changes(&t.path, &s).expect("save");
+    let after = read(&t.path);
+    assert!(
+        after.contains("\"correctness.null-comparison\" = \"off\""),
+        "{after}"
+    );
+    assert!(
+        after.contains("correctness.null-comparison = \"error\""),
+        "{after}"
+    );
+    assert_eq!(
+        load(&t.path)
+            .settings
+            .lint
+            .level("correctness.null-comparison"),
+        LintLevel::Error
+    );
+}
+
+#[test]
+fn a_removed_format_option_hands_its_comment_on_and_leaves_no_empty_table() {
+    // M2.
+    let t = file("[format]\n# wide screens\nline_width = 120\n# tabs please\nindent = \"tab\"\n");
+    let mut s = load(&t.path).settings;
+    s.format.line_width = None;
+    save_changes(&t.path, &s).expect("save");
+    assert_eq!(
+        read(&t.path),
+        "version = 1\n[format]\n# wide screens\n# tabs please\nindent = \"tab\"\n"
+    );
+    s.format.indent = None;
+    save_changes(&t.path, &s).expect("save");
+    assert_eq!(read(&t.path), "version = 1\n");
+    assert_eq!(load(&t.path).settings.format, s.format);
+}
+
+#[test]
+fn format_limits_are_checked_by_their_constructors() {
+    // M4: an out-of-range value cannot be built, so it can never be saved.
+    assert_eq!(FormatIndent::spaces(3), None);
+    assert_eq!(FormatIndent::spaces(0), None);
+    assert_eq!(
+        FormatIndent::spaces(4),
+        IndentSpaces::new(4).map(FormatIndent::Spaces)
+    );
+    assert_eq!(IndentSpaces::new(4).map(IndentSpaces::get), Some(4));
+    assert_eq!(LineWidth::new(LineWidth::MIN - 1), None);
+    assert_eq!(LineWidth::new(LineWidth::MAX + 1), None);
+    assert_eq!(LineWidth::new(100).map(LineWidth::get), Some(100));
+    assert_eq!(BlankLines::new(0), None);
+    assert_eq!(BlankLines::new(3), None);
+    assert_eq!(BlankLines::new(2).map(BlankLines::get), Some(2));
+}
+
+#[test]
+fn completion_update_is_a_read_modify_write_that_keeps_a_concurrent_save() {
+    // M5: a doc loaded before another save; `update` re-reads under the lock.
+    let (paths, _dir) = paths();
+    // Loaded while the file has no rules; another owner then saves two.
+    let mut stale = ProfileDataDoc::load(&paths, UUID).expect("load");
+    completion_data::save(&paths, UUID, &rules()).expect("save");
+    let added = stale
+        .update_section(completion_data::SECTION, |c: &mut CompletionData| {
+            c.vfk_rules.push(VfkRule::new("x_no", "xs.no"));
+            c.vfk_rules.len()
+        })
+        .expect("update");
+    assert_eq!(added, 3, "the change saw the rules saved since the load");
+    completion_data::update(&paths, UUID, |c| {
+        c.vfk_rules.push(VfkRule::new("y_no", "ys.no"))
+    })
+    .expect("update");
+    let got = completion_data::load(&paths, UUID).expect("load");
+    let columns: Vec<&str> = got.vfk_rules.iter().map(|r| r.column.as_str()).collect();
+    assert_eq!(columns, ["(.*)_id", "şehir_kodu", "x_no", "y_no"]);
+}
+
+#[test]
+fn completion_update_keeps_the_layout_and_refuses_an_unreadable_section() {
+    let (paths, _dir) = paths();
+    let path = paths.profile_toml(UUID);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = "[metadata]\nscope = \"x\"\n\n# hand-written\n[completion]\nfuture   =   \"kept\"  # mine\n\n[[completion.vfk_rules]]\ncolumn = \"a\"\ntarget = \"b\"\n";
+    std::fs::write(&path, text).unwrap();
+    completion_data::update(&paths, UUID, |c| c.vfk_rules[0].target = "c".into()).expect("update");
+    let after = profile_text(&paths);
+    assert!(
+        after.starts_with(
+            "[metadata]\nscope = \"x\"\n\n# hand-written\n[completion]\nfuture   =   \"kept\"  # mine\n"
+        ),
+        "{after}"
+    );
+    assert!(after.contains("target = \"c\""), "{after}");
+    // A section of the wrong shape (a newer build's?) is refused and left as it was.
+    let bad = "[completion]\nvfk_rules = \"all of them\"\n";
+    std::fs::write(&path, bad).unwrap();
+    let r = completion_data::update(&paths, UUID, |c| c.vfk_rules.clear());
+    assert!(
+        matches!(r, Err(hacivat_settings::profile_data::ProfileDataError::InvalidSection(ref n)) if n == "completion"),
+        "{r:?}"
+    );
+    assert_eq!(profile_text(&paths), bad);
 }

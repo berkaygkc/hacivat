@@ -94,3 +94,43 @@ fit a 256-wide `TokenSet`): an upper-case quoted word is a `WORD` token checked 
 rule that is only an alternation of other rules is a typed enum without a kind. `SyntaxKind` is
 hand-written from the rule names, plus the dialect statement nodes declared ahead for Tasks 13-17
 (`SyntaxKind::DECLARED_AHEAD`); Task 3's generator must produce the same names.
+
+## m5-t01c — core seams: settings, the history migration, completion usage
+
+### Settings keys (`hacivat-settings`)
+
+`[completion]` (with `completion.qualify.*`), `[format]`, `[lint]` (`lint.rules.<rule id>`) and
+the `[editor]` keys `soft_wrap` and `resolve_mode.{console,file}`, with the defaults of D-055,
+D-056, D-060, D-071, R-M5-15 and R-M5-24. The `[completion]` section of `profiles/<uuid>.toml`
+(`vfk_rules`, R-M5-11) is `hacivat_settings::completion_data`, changed with
+`completion_data::update` (a read-modify-write under the profile file's writer lock).
+
+- **Saves write only what changed (R-M5-46, controller).** `save_changes` writes a key only
+  when its value differs from what was loaded; a value this build cannot read (a newer build's)
+  loads as the default and stays as written unless the user changes that very setting. This
+  holds for every key through the one writer (`write_at`), M1–M4's included.
+- **The 16 formatter options (ruling, fix round 1 M6).** The plan's "~30 options" (R-M5-19)
+  are not listed anywhere; `alg/13` SQL-FMT-01's `FormatOptions` names 14, and `literal_case`
+  and `final_newline` make 16. Each is an `Option` (`None`: the preset's value) and only a
+  chosen one is in the file. The option list is append-only: Task 30 adds the options its
+  builders need as new fields with their read and write lines, with no named exception; no
+  option is renamed or removed. Limits are types (`IndentSpaces` 2 or 4, `LineWidth` 20–1000,
+  `BlankLines` 1–2, `IdentifierCase::Preserve` alone in v1), so a save cannot carry a value
+  out of range.
+
+### The history file's migrations (`hacivat-exec/src/history/schema.rs`)
+
+Schema 1 → 2 adds `completion_usage` (names and kinds per profile, never values). Steps run in
+one `BEGIN IMMEDIATE` transaction with the version read again under the lock; step 1 is frozen
+by a pinned hash and every step is `IF NOT EXISTS`. A crash or a failed step leaves the v1 file
+readable; a newer file is refused untouched. **Downgrade:** an M3b–M4b build refuses a v2 file
+("newer than this build") and leaves it as it is, so history is unavailable in that build and
+nothing is lost; `PRAGMA user_version = 1` by hand gives the file back to it, and this build
+keeps the table's rows when it opens the file again.
+
+### Completion usage is cleared with the history (R-M5-47, controller)
+
+"Clear query history" for a connection (`HistoryStore::clear`) and deleting a profile also
+delete that profile's `completion_usage` rows (`history::usage::clear(store, Some(profile))`).
+Task 1c ships the stub API only. **Carry:** Task 36 writes the body and deletes the rows in
+`HistoryStore::clear`'s transaction; Task 42 calls it from profile deletion.

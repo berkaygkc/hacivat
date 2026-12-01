@@ -637,6 +637,35 @@ mod tests {
         assert_eq!(s.rows, before.rows);
     }
 
+    // ## m5-t01c fix round 1 (M8)
+    #[test]
+    fn a_migration_another_connection_made_after_the_first_read_is_seen_under_the_lock() {
+        let (_dir, path) = tmp();
+        v1_file(&path);
+        // This open has read version 1 (`try_open`'s first read) ...
+        let late = Connection::open(&path).unwrap();
+        late.busy_timeout(BUSY_TIMEOUT).unwrap();
+        assert_eq!(user_version(&late).unwrap(), 1);
+        // ... when another window's open migrates the file and a use is recorded.
+        drop(open_ok(&path));
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute(
+                "INSERT INTO completion_usage VALUES ('p', 'table', 'public.orders', 1.0, 7)",
+                [],
+            )
+            .unwrap();
+        drop(other);
+        // Under the lock it reads version 2 again: no step runs twice, nothing is lost.
+        let mut ran = Vec::new();
+        assert!(migrate(&late, MIGRATIONS, SCHEMA_VERSION, &mut |to| ran.push(to)).is_ok());
+        assert!(ran.is_empty(), "steps ran again: {ran:?}");
+        assert!(late.is_autocommit());
+        drop(late);
+        let s = seen(&path);
+        assert_eq!((s.version, s.usage_rows, s.rows.len()), (2, Some(1), 3));
+    }
+
     #[test]
     fn a_newer_file_is_refused_inside_the_lock_too() {
         // Read as v1, then taken to v3 by another build before this one took the lock.

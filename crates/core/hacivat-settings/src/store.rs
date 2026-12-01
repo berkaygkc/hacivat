@@ -22,6 +22,8 @@ use crate::schema::{
     FormatPreset, FormatSettings, JoinOperandOrder, LINT_RULE_IDS, LintLevel, LintSettings,
     LogicalOperatorStyle, QualifyPolicy, ResolveModeSetting,
 };
+// ## m5-t01c fix round 1 (M4)
+use crate::schema::{BlankLines, IdentifierCase, LineWidth};
 
 /// A problem found while loading; Task 13 shows each code as a toast.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,21 +214,20 @@ fn read_format(fm: &dyn TableLike, f: &mut FormatSettings, d: &mut Vec<SettingsD
     const SEC: &str = "format";
     f.preset = read_key(fm, SEC, "preset", d);
     f.on_save = read_key(fm, SEC, "on_save", d);
-    f.line_width = read_opt::<LineWidth>(fm, SEC, "line_width", d).map(|w| w.0);
+    f.line_width = read_opt(fm, SEC, "line_width", d);
     f.indent = read_opt(fm, SEC, "indent", d);
     f.keyword_case = read_opt(fm, SEC, "keyword_case", d);
     f.type_case = read_opt(fm, SEC, "type_case", d);
     f.function_case = read_opt(fm, SEC, "function_case", d);
     f.literal_case = read_opt(fm, SEC, "literal_case", d);
-    f.identifier_case = read_opt::<IdentifierCase>(fm, SEC, "identifier_case", d).map(|c| c.0);
+    f.identifier_case = read_opt(fm, SEC, "identifier_case", d);
     f.comma = read_opt(fm, SEC, "comma", d);
     f.logical_operator = read_opt(fm, SEC, "logical_operator", d);
     f.align_aliases = read_opt(fm, SEC, "align_aliases", d);
     f.align_column_defs = read_opt(fm, SEC, "align_column_defs", d);
     f.align_assignments = read_opt(fm, SEC, "align_assignments", d);
     f.values_matrix = read_opt(fm, SEC, "values_matrix", d);
-    f.blank_lines_between_statements =
-        read_opt::<BlankLines>(fm, SEC, "blank_lines_between_statements", d).map(|b| b.0);
+    f.blank_lines_between_statements = read_opt(fm, SEC, "blank_lines_between_statements", d);
     f.semicolon_newline = read_opt(fm, SEC, "semicolon_newline", d);
     f.final_newline = read_opt(fm, SEC, "final_newline", d);
 }
@@ -502,20 +503,13 @@ fn write_m5_keys(doc: &mut DocumentMut, new: &Settings) {
         Some(&FormatPreset::default()),
     );
     write_at(doc, &fm, "on_save", &f.on_save, Some(&false));
-    write_opt(doc, &fm, "line_width", f.line_width.map(LineWidth));
+    write_opt(doc, &fm, "line_width", f.line_width);
     write_opt(doc, &fm, "indent", f.indent);
     write_opt(doc, &fm, "keyword_case", f.keyword_case);
     write_opt(doc, &fm, "type_case", f.type_case);
     write_opt(doc, &fm, "function_case", f.function_case);
     write_opt(doc, &fm, "literal_case", f.literal_case);
-    // v1 reads `"preserve"` alone, so nothing else is ever written.
-    let identifier_case = f.identifier_case.filter(|c| *c == CaseStyle::Preserve);
-    write_opt(
-        doc,
-        &fm,
-        "identifier_case",
-        identifier_case.map(IdentifierCase),
-    );
+    write_opt(doc, &fm, "identifier_case", f.identifier_case);
     write_opt(doc, &fm, "comma", f.comma);
     write_opt(doc, &fm, "logical_operator", f.logical_operator);
     write_opt(doc, &fm, "align_aliases", f.align_aliases);
@@ -526,7 +520,7 @@ fn write_m5_keys(doc: &mut DocumentMut, new: &Settings) {
         doc,
         &fm,
         "blank_lines_between_statements",
-        f.blank_lines_between_statements.map(BlankLines),
+        f.blank_lines_between_statements,
     );
     write_opt(doc, &fm, "semicolon_newline", f.semicolon_newline);
     write_opt(doc, &fm, "final_newline", f.final_newline);
@@ -562,8 +556,15 @@ fn table_mut<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> &'a mut dyn TableLi
     table
 }
 
-/// [`write_key_or`] for a key under nested tables; with no `default`, a missing key is always
-/// written.
+/// [`write_key_or`] for a key under nested tables. `default` is what the key loads as when it is
+/// missing or holds a value this build cannot read (`None`: an option that is then absent).
+///
+/// ## m5-t01c fix round 1 (R-M5-46, forward compatibility): a key is written only when its
+/// value changed against what was loaded. A value this build cannot read (a newer build's) loaded
+/// as `default`, so it stays as written unless the user changed that very setting. This holds for
+/// every key that goes through this writer, the M1–M4 ones included (`write_key`/`write_key_or`
+/// call it); `results.max_value_bytes` keeps its own rule: an out-of-range integer loads clamped,
+/// and saving writes the clamped value.
 fn write_at<T: Pref>(
     doc: &mut DocumentMut,
     path: &[&str],
@@ -572,11 +573,14 @@ fn write_at<T: Pref>(
     default: Option<&T>,
 ) {
     let existing = item_at(doc, path, key);
-    match existing {
-        // Unchanged: the file already means this value (even if spelled differently).
-        Some(item) if T::from_item(item).as_ref() == Some(new) => return,
-        None if default == Some(new) => return,
-        _ => {}
+    let unchanged = match existing.map(T::from_item) {
+        // The file already means this value (even if spelled differently).
+        Some(Some(loaded)) => loaded == *new,
+        // Missing, or unreadable here: it loaded as the default.
+        Some(None) | None => default == Some(new),
+    };
+    if unchanged {
+        return;
     }
     let mut v = new.to_value();
     if let Some(old) = existing.and_then(Item::as_value) {
@@ -586,50 +590,147 @@ fn write_at<T: Pref>(
 }
 
 /// An option that is in the file only when set: `None` removes a key that holds a value (a key
-/// this build cannot read stays as written).
+/// this build cannot read loaded as `None`, so it stays as written).
 fn write_opt<T: Pref>(doc: &mut DocumentMut, path: &[&str], key: &str, new: Option<T>) {
     match new {
         Some(v) => write_at(doc, path, key, &v, None),
         None => {
             if item_at(doc, path, key).and_then(T::from_item).is_some() {
-                table_mut(doc, path).remove(key);
+                remove_key(doc, path, key);
             }
         }
     }
 }
 
-/// Each known rule's row, where the file already has it (a quoted `"group.name"` key or the
-/// dotted `group.name`), else as a dotted key under `[lint.rules]`. A rule at
-/// [`LintLevel::Default`] that the file does not mention adds nothing; rows for rules this build
-/// does not know stay as written.
+// ## m5-t01c fix round 1 (M2)
+/// Removes `key` from the table at `path`. The comment lines above it move to the key after it;
+/// when it was the table's last item, the table goes too (no empty header is left), and so do
+/// the comments above the key and above the table's header (toml_edit has no item left to carry
+/// them).
+fn remove_key(doc: &mut DocumentMut, path: &[&str], key: &str) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let Some(table) = existing_table_mut(doc, path) else {
+        return;
+    };
+    let comment = table
+        .key(key)
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .filter(|p| p.contains('#'))
+        .map(str::to_owned);
+    let names: Vec<String> = table.iter().map(|(k, _)| k.to_owned()).collect();
+    let next = names
+        .iter()
+        .position(|k| k == key)
+        .and_then(|i| names.get(i + 1))
+        .cloned();
+    table.remove(key);
+    if let (Some(comment), Some(next)) = (comment, next)
+        && let Some(mut k) = table.key_mut(&next)
+    {
+        let own = k
+            .leaf_decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let own = own.trim_start_matches([' ', '\t']);
+        k.leaf_decor_mut().set_prefix(format!("{comment}{own}"));
+    }
+    if table.is_empty()
+        && let Some(parent) = existing_table_mut(doc, parents)
+        && parent.get(last).is_some_and(Item::is_table)
+    {
+        parent.remove(last);
+    }
+}
+
+/// The table at `path`, when every table on the way exists (nothing is made).
+fn existing_table_mut<'a>(
+    doc: &'a mut DocumentMut,
+    path: &[&str],
+) -> Option<&'a mut dyn TableLike> {
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
+    for name in path {
+        table = table.get_mut(name)?.as_table_like_mut()?;
+    }
+    Some(table)
+}
+
+/// Every place `[lint.rules]` spells rule `id`, in the order [`read_lint_rules`] reads them (the
+/// last one read wins): each a path of keys under `rules`.
+fn lint_spellings(doc: &DocumentMut, id: &str) -> Vec<Vec<String>> {
+    fn walk(table: &dyn TableLike, prefix: &mut Vec<String>, id: &str, out: &mut Vec<Vec<String>>) {
+        for (key, item) in table.iter() {
+            prefix.push(key.to_owned());
+            match item.as_table_like() {
+                Some(nested) => walk(nested, prefix, id, out),
+                None if prefix.join(".") == id => out.push(prefix.clone()),
+                None => {}
+            }
+            prefix.pop();
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(rules) = doc
+        .get("lint")
+        .and_then(Item::as_table_like)
+        .and_then(|l| l.get("rules"))
+        .and_then(Item::as_table_like)
+    {
+        walk(rules, &mut Vec::new(), id, &mut out);
+    }
+    out
+}
+
+/// Each known rule's row, written only when its level changed against what was loaded
+/// (R-M5-46): rows this build cannot read, rows for rules it does not know and every spelling of
+/// an unchanged rule stay as written.
+///
+/// ## m5-t01c fix round 1 (I1, M3): a changed rule is written where the file already spells it;
+/// with two spellings (`"group.name"` and `group.name`), at the one read last (the one that
+/// decides what loads), and the other stays. A new row is a dotted key under `[lint.rules]`,
+/// unless `group` there already holds a value that is not a table: that value is never replaced,
+/// and the row is the quoted key.
 fn write_lint_rules(doc: &mut DocumentMut, lint: &LintSettings) {
     for id in LINT_RULE_IDS {
         let Some((group, name)) = id.split_once('.') else {
             continue;
         };
         let new = lint.level(id);
-        let quoted = (["lint", "rules"].as_slice(), *id);
-        let dotted_path = ["lint", "rules", group];
-        let dotted = (dotted_path.as_slice(), name);
-        let spellings: Vec<(&[&str], &str)> = [quoted, dotted]
-            .into_iter()
-            .filter(|(path, key)| item_at(doc, path, key).is_some())
-            .collect();
-        if spellings.is_empty() {
-            if new == LintLevel::Default {
-                continue;
-            }
-            let rules = table_mut(doc, &["lint", "rules"]);
-            if !rules.get(group).is_some_and(Item::is_table_like) {
+        let spellings = lint_spellings(doc, id);
+        let loaded = spellings.iter().fold(LintLevel::Default, |acc, keys| {
+            let mut path = vec!["lint", "rules"];
+            path.extend(keys[..keys.len() - 1].iter().map(String::as_str));
+            item_at(doc, &path, &keys[keys.len() - 1])
+                .and_then(LintLevel::from_item)
+                .unwrap_or(acc)
+        });
+        if new == loaded {
+            continue;
+        }
+        if let Some(keys) = spellings.last() {
+            let mut path = vec!["lint", "rules"];
+            path.extend(keys[..keys.len() - 1].iter().map(String::as_str));
+            write_at(doc, &path, &keys[keys.len() - 1], &new, None);
+            continue;
+        }
+        let rules = table_mut(doc, &["lint", "rules"]);
+        let group_is_a_value = match rules.get(group) {
+            Some(item) => !item.is_table_like(),
+            None => {
                 let mut t = Table::new();
                 t.set_dotted(true);
                 rules.insert(group, Item::Table(t));
+                false
             }
-            write_at(doc, &dotted_path, name, &new, None);
-            continue;
-        }
-        for (path, key) in spellings {
-            write_at(doc, path, key, &new, None);
+        };
+        if group_is_a_value {
+            write_at(doc, &["lint", "rules"], id, &new, None);
+        } else {
+            write_at(doc, &["lint", "rules", group], name, &new, None);
         }
     }
 }
@@ -1019,98 +1120,61 @@ impl Pref for FormatIndent {
     }
     fn as_text(&self) -> String {
         match self {
-            Self::Spaces(n) => n.to_string(),
+            Self::Spaces(n) => n.get().to_string(),
             Self::Tab => "tab".to_owned(),
         }
     }
     fn from_item(item: &Item) -> Option<Self> {
         match item.as_integer() {
-            Some(n @ (2 | 4)) => u8::try_from(n).ok().map(Self::Spaces),
-            Some(_) => None,
+            Some(n) => u8::try_from(n).ok().and_then(FormatIndent::spaces),
             None => item.as_str().and_then(Self::parse),
         }
     }
     fn to_value(&self) -> Value {
         match self {
-            Self::Spaces(n) => Value::from(i64::from(*n)),
+            Self::Spaces(n) => Value::from(i64::from(n.get())),
             Self::Tab => Value::from("tab"),
         }
     }
 }
 
-/// `format.line_width`: a TOML integer in [`FormatSettings`]' range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LineWidth(u16);
-
+/// `format.line_width`: a TOML integer in [`LineWidth`]'s range.
 impl Pref for LineWidth {
     fn parse(text: &str) -> Option<Self> {
-        text.parse::<u16>()
-            .ok()
-            .filter(|w| Self::fits(*w))
-            .map(Self)
+        text.parse::<u16>().ok().and_then(LineWidth::new)
     }
     fn as_text(&self) -> String {
-        self.0.to_string()
+        self.get().to_string()
     }
     fn from_item(item: &Item) -> Option<Self> {
         item.as_integer()
             .and_then(|v| u16::try_from(v).ok())
-            .filter(|w| Self::fits(*w))
-            .map(Self)
+            .and_then(LineWidth::new)
     }
     fn to_value(&self) -> Value {
-        Value::from(i64::from(self.0))
-    }
-}
-
-impl LineWidth {
-    fn fits(w: u16) -> bool {
-        (FormatSettings::LINE_WIDTH_MIN..=FormatSettings::LINE_WIDTH_MAX).contains(&w)
+        Value::from(i64::from(self.get()))
     }
 }
 
 /// `format.blank_lines_between_statements`: a TOML integer, 1 or 2.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BlankLines(u8);
-
 impl Pref for BlankLines {
     fn parse(text: &str) -> Option<Self> {
-        match text {
-            "1" => Some(Self(1)),
-            "2" => Some(Self(2)),
-            _ => None,
-        }
+        text.parse::<u8>().ok().and_then(BlankLines::new)
     }
     fn as_text(&self) -> String {
-        self.0.to_string()
+        self.get().to_string()
     }
     fn from_item(item: &Item) -> Option<Self> {
-        match item.as_integer() {
-            Some(1) => Some(Self(1)),
-            Some(2) => Some(Self(2)),
-            _ => None,
-        }
+        item.as_integer()
+            .and_then(|v| u8::try_from(v).ok())
+            .and_then(BlankLines::new)
     }
     fn to_value(&self) -> Value {
-        Value::from(i64::from(self.0))
+        Value::from(i64::from(self.get()))
     }
 }
 
-/// `format.identifier_case`: `"preserve"` is the only value v1 reads (identifiers are never
-/// re-cased).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct IdentifierCase(CaseStyle);
-
-impl Pref for IdentifierCase {
-    fn parse(text: &str) -> Option<Self> {
-        CaseStyle::parse(text)
-            .filter(|c| *c == CaseStyle::Preserve)
-            .map(Self)
-    }
-    fn as_text(&self) -> String {
-        self.0.as_text()
-    }
-}
+text_pref!(IdentifierCase { Preserve => "preserve" });
 
 #[cfg(test)]
 mod tests {

@@ -291,6 +291,8 @@ impl HistoryStore {
     // ## m4-t32-shots (named exception; PO R-W5-14 b): "Clear query history…".
     /// Deletes every entry of `profile`, pinned ones included, after writing what was sent
     /// before the call; answers how many entries were deleted. Other connections keep theirs.
+    /// ## m5-t01c fix round 1 (R-M5-47): the profile's completion usage counts go with it
+    /// ([`usage::clear`]; carry to Task 36, which writes that body).
     pub fn clear(&self, profile: ProfileId) -> BoxFuture<'static, Result<u64, HistoryError>> {
         let cmd = self.cmd.clone();
         Box::pin(Self::ask(cmd, move |reply| Cmd::Clear { profile, reply }))

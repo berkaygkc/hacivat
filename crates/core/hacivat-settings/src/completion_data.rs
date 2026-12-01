@@ -65,8 +65,28 @@ pub fn load(paths: &LocalPaths, uuid: &str) -> Result<CompletionData, ProfileDat
     Ok(doc.section(SECTION)?.unwrap_or_default())
 }
 
-/// Replaces the section in `uuid`'s file (the file's other sections are untouched).
+// ## m5-t01c fix round 1 (M5)
+/// Read-modify-write of the section under the profile file's writer lock (the way to change
+/// it): `change` sees the section as the file holds it now, so a save made since this process
+/// last read the file is never lost. A section this build cannot read is
+/// [`ProfileDataError::InvalidSection`] and the file is left alone. Unchanged keys keep their
+/// formatting and comments.
+pub fn update<R>(
+    paths: &LocalPaths,
+    uuid: &str,
+    change: impl FnOnce(&mut CompletionData) -> R,
+) -> Result<R, ProfileDataError> {
+    let mut doc = ProfileDataDoc::load(paths, uuid)?;
+    doc.update_section(SECTION, change)
+}
+
+/// Replaces the section in `uuid`'s file with `data` (the file's other sections are untouched;
+/// inside the section, unchanged keys keep their formatting). Prefer [`update`].
+///
+/// **Never save a default after a failed load:** when [`load`] answered
+/// [`ProfileDataError::InvalidSection`] (or any error), the section on disk may be a newer
+/// build's or the user's hand edit; saving `CompletionData::default()` in its place destroys it.
 pub fn save(paths: &LocalPaths, uuid: &str, data: &CompletionData) -> Result<(), ProfileDataError> {
     let mut doc = ProfileDataDoc::load(paths, uuid)?;
-    doc.save_section(SECTION, data)
+    doc.save_section_keeping_layout(SECTION, data)
 }
