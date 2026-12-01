@@ -151,6 +151,12 @@ icon_names! {
     // ## xtb-t2-toolbar: the explorer toolbar's Locate and Collapse all (new SVGs).
     LocateFixed => "icons/lucide/locate-fixed.svg",
     ChevronsDownUp => "icons/lucide/chevrons-down-up.svg",
+    // ## xtb-t4-marks: our own engine marks (`icons/hacivat/NOTICE.md`): a connection row's
+    // kind icon and the connection dialog's engine selector.
+    EnginePostgres => "icons/hacivat/engine-postgresql.svg",
+    EngineMySql => "icons/hacivat/engine-mysql.svg",
+    EngineMariaDb => "icons/hacivat/engine-mariadb.svg",
+    EngineSqlite => "icons/hacivat/engine-sqlite.svg",
     /// The Hacivat mark (`icons/hacivat/hv-mark.svg`).
     HvMark => "icons/hacivat/hv-mark.svg",
 }
@@ -388,6 +394,7 @@ mod tests {
         // ## m4-t01b-seams (named exception): the fifteen M4 icons.
         // ## m4b-t01b-seams (named exception): the four M4b icons.
         // ## xtb-t2-toolbar (named exception): the explorer toolbar's two.
-        assert_eq!(IconName::ALL.len(), 94);
+        // ## xtb-t4-marks (named exception): the four engine marks.
+        assert_eq!(IconName::ALL.len(), 98);
     }
 }

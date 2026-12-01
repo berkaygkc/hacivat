@@ -5522,3 +5522,14 @@ hv-conn-menu-new-connection = Connection…
 hv-conn-menu-new-from-url = Connection from URL…
 # The connection menu: reads the connection's catalog again.
 hv-conn-menu-refresh = Refresh
+
+## xtb-t4-marks
+# The tooltip of a connection row's engine mark while the connection is not connected: the engine's name.
+# Variables:
+#   $engine (String) - the engine's product name, e.g. PostgreSQL.
+hv-explorer-engine-tip = { $engine }
+# The tooltip of a connected connection row's engine mark: the engine's name and the server's version.
+# Variables:
+#   $engine (String) - the engine's product name, e.g. PostgreSQL.
+#   $version (String) - the server's version, e.g. 16.4.
+hv-explorer-engine-tip-version = { $engine } { $version }

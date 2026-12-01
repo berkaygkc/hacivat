@@ -5422,3 +5422,9 @@ hv-conn-menu-new-connection = Bağlantı…
 hv-conn-menu-new-from-url = URL'den bağlantı…
 # Review: PO
 hv-conn-menu-refresh = Yenile
+
+## xtb-t4-marks
+# Review: PO
+hv-explorer-engine-tip = { $engine }
+# Review: PO
+hv-explorer-engine-tip-version = { $engine } { $version }

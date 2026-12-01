@@ -850,6 +850,19 @@ fn a_crowded_row_ellipsizes_its_meta_before_its_name(cx: &mut TestAppContext) {
         p.read_only = true;
         add_profile(vcx, p);
     }
+    // ## xtb-t4-marks (named exception): a disconnected row has no meta now (its engine word
+    // went to the engine mark), so the rows connect: their meta is the latency.
+    let names: Vec<String> = (1..=24)
+        .map(|n| format!("orders-{}", "x".repeat(n)))
+        .collect();
+    for name in &names {
+        connect(vcx, name);
+    }
+    wait_until(vcx, "every row connected", |vcx| {
+        names
+            .iter()
+            .all(|n| matches!(live(vcx, n), hacivat_session::LiveState::Connected(_)))
+    });
     enable_registry(vcx);
     // The drawn rows, top down: each name, then its meta if it drew one.
     let mut rows: Vec<(

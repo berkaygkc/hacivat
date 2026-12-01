@@ -139,18 +139,34 @@ const ICONS: &[(&str, &[u8])] = lucide![
     "locate-fixed",
     "chevrons-down-up",
 ];
-const HV_MARK: &[u8] = include_bytes!("../assets/icons/hacivat/hv-mark.svg");
+// ## xtb-t4-marks: Hacivat's own icons (`assets/icons/hacivat/NOTICE.md`): the mark and the
+// four engine marks, drawn for Hacivat.
+macro_rules! hacivat {
+    ($($n:literal),* $(,)?) => {
+        &[$((
+            concat!("icons/hacivat/", $n, ".svg"),
+            include_bytes!(concat!("../assets/icons/hacivat/", $n, ".svg")) as &[u8],
+        )),*]
+    };
+}
 
-/// Serves the bundled icons under `icons/lucide/<name>.svg` and `icons/hacivat/hv-mark.svg`.
+/// Hacivat's own icons.
+const HACIVAT_ICONS: &[(&str, &[u8])] = hacivat![
+    "hv-mark",
+    "engine-postgresql",
+    "engine-mysql",
+    "engine-mariadb",
+    "engine-sqlite",
+];
+
+/// Serves the bundled icons under `icons/lucide/<name>.svg` and `icons/hacivat/<name>.svg`.
 pub struct BundledAssets;
 
 impl AssetSource for BundledAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "icons/hacivat/hv-mark.svg" {
-            return Ok(Some(Cow::Borrowed(HV_MARK)));
-        }
         Ok(ICONS
             .iter()
+            .chain(HACIVAT_ICONS.iter())
             .find(|(p, _)| *p == path)
             .map(|(_, b)| Cow::Borrowed(*b)))
     }
@@ -158,6 +174,7 @@ impl AssetSource for BundledAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(ICONS
             .iter()
+            .chain(HACIVAT_ICONS.iter())
             .filter(|(p, _)| p.starts_with(path))
             .map(|(p, _)| SharedString::from(*p))
             .collect())
@@ -205,5 +222,34 @@ mod tests {
             assert!(text.contains("stroke-width=\"1.6\""), "{n}");
             assert!(!text.contains("class="), "{n}");
         }
+    }
+
+    // ## xtb-t4-marks
+    /// Our engine marks are bundled, listed, single-colour strokes (`currentColor`, no fill
+    /// colour, no embedded image) on the 16×16 grid.
+    #[test]
+    fn bundled_icons_include_the_engine_marks() {
+        let listed = BundledAssets.list("icons/hacivat/").unwrap();
+        for n in ["postgresql", "mysql", "mariadb", "sqlite"] {
+            let path = format!("icons/hacivat/engine-{n}.svg");
+            assert!(listed.iter().any(|p| p.as_ref() == path), "{n} listed");
+            let svg = BundledAssets
+                .load(&path)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{n} is bundled"));
+            let text = std::str::from_utf8(&svg).unwrap();
+            assert!(text.starts_with("<svg"), "{n}");
+            assert!(text.contains("viewBox=\"0 0 16 16\""), "{n}");
+            assert!(text.contains("stroke=\"currentColor\""), "{n}");
+            assert!(text.contains("fill=\"none\""), "{n}");
+            assert!(!text.contains("<image"), "{n}");
+            assert!(!text.contains('#'), "{n}: no colour literal");
+        }
+        assert!(
+            BundledAssets
+                .load("icons/hacivat/hv-mark.svg")
+                .unwrap()
+                .is_some()
+        );
     }
 }

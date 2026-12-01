@@ -210,6 +210,10 @@ pub struct TreeRowData {
     /// What assistive technology reads besides the name, written by the host from Fluent (the
     /// environment, read-only, the badge): the widget's marks carry no words of their own.
     pub a11y_description: Option<SharedString>,
+    // ## xtb-t4-marks
+    /// A tooltip on the kind icon alone (a connection's engine mark: the engine, and its
+    /// server version while connected).
+    pub icon_tip: Option<SharedString>,
 }
 
 impl TreeRowData {
@@ -234,6 +238,7 @@ impl TreeRowData {
             row_action: None,
             filter_glyph: None,
             a11y_description: None,
+            icon_tip: None,
         }
     }
 }

@@ -1090,3 +1090,98 @@ fn new_query_console_from_a_table_row_opens_in_its_schema(cx: &mut TestAppContex
         })
     );
 }
+
+// ## xtb-t4-marks ---------------------------------------------------------------------------------
+
+/// The root row of profile `name`.
+fn root_row(vcx: &VisualTestContext, name: &str) -> hacivat_ui::tree::TreeRowData {
+    let key = profile_key(profile_id(vcx, name));
+    rows(vcx)
+        .into_iter()
+        .find(|r| r.key == key)
+        .unwrap_or_else(|| panic!("{name}'s row"))
+        .data
+}
+
+#[gpui::test]
+fn profile_rows_show_their_engine_mark_and_no_engine_word(cx: &mut TestAppContext) {
+    use hacivat_ui::icon::IconName;
+    let vcx = with_profiles(cx, &[]);
+    for (name, engine) in [
+        ("pg", DbmsKind::Postgres),
+        ("my", DbmsKind::MySql),
+        ("maria", DbmsKind::MariaDb),
+        ("lite", DbmsKind::Sqlite),
+    ] {
+        let mut p = test_profile(name, Some(EnvTag::Dev), "127.0.0.1");
+        p.engine = engine;
+        if engine == DbmsKind::Sqlite {
+            p.endpoint = hacivat_session::profile::ProfileEndpoint::File {
+                path: "/tmp/hv-xtb-marks.db".into(),
+                create_if_missing: false,
+            };
+        }
+        add_profile(vcx, p);
+    }
+    let icons: Vec<Option<IconName>> = ["pg", "my", "maria", "lite"]
+        .iter()
+        .map(|n| root_row(vcx, n).icon)
+        .collect();
+    assert_eq!(
+        icons,
+        [
+            Some(IconName::EnginePostgres),
+            Some(IconName::EngineMySql),
+            Some(IconName::EngineMariaDb),
+            Some(IconName::EngineSqlite)
+        ]
+    );
+    for (n, word) in [
+        ("pg", "PostgreSQL"),
+        ("my", "MySQL"),
+        ("maria", "MariaDB"),
+        ("lite", "SQLite"),
+    ] {
+        let row = root_row(vcx, n);
+        assert!(
+            row.meta.as_deref().is_none_or(|m| !m.contains(word)),
+            "{n}: no engine word on the right: {:?}",
+            row.meta
+        );
+        assert!(
+            row.a11y_description
+                .as_deref()
+                .is_some_and(|d| strip(d).contains(word)),
+            "{n}: the engine is in the description: {:?}",
+            row.a11y_description
+        );
+        assert_eq!(row.icon_tip.as_deref().map(strip).as_deref(), Some(word));
+    }
+}
+
+#[gpui::test]
+fn engine_tip_adds_the_server_version_when_connected(cx: &mut TestAppContext) {
+    let server = hacivat_driver::ServerInfo {
+        kind: DbmsKind::Postgres,
+        product: "PostgreSQL".to_string(),
+        version: hacivat_driver::SemVerLoose::parse("16.4"),
+        raw_version: "16.4 (Debian 16.4-1.pgdg120+1)".to_string(),
+        is_replica: Some(false),
+    };
+    let vcx = shell_with_fake(
+        cx,
+        "en",
+        answers_probe(FakeDriver::new(DbmsKind::Postgres).server(server)),
+    );
+    add_profile(vcx, test_profile("a", Some(EnvTag::Dev), "127.0.0.1"));
+    assert_eq!(
+        root_row(vcx, "a").icon_tip.as_deref().map(strip).as_deref(),
+        Some("PostgreSQL")
+    );
+    connect(vcx, "a");
+    wait_until(vcx, "connected", |vcx| connected(vcx, "a"));
+    let row = root_row(vcx, "a");
+    let tip = strip(row.icon_tip.as_deref().expect("a tip"));
+    assert_eq!(tip, "PostgreSQL 16.4", "the version's first token");
+    assert!(row.meta.is_some(), "the latency stays");
+}

@@ -81,6 +81,8 @@ fn rows(vcx: &VisualTestContext) -> Vec<ShownRow> {
 }
 
 /// The shown rows as `indent label [meta] (type) «badge»`, isolation marks stripped.
+/// ## xtb-t4-marks (named exception): a disconnected profile root shows no meta now (its
+/// engine word moved to the engine mark's tooltip), so its line is its name alone.
 fn lines(vcx: &VisualTestContext) -> Vec<String> {
     rows(vcx)
         .into_iter()
@@ -210,7 +212,7 @@ fn pg_tree_shape_database_schema_groups_objects(cx: &mut TestAppContext) {
         lines(vcx),
         [
             "DEV [1]",
-            "shop [PostgreSQL]",
+            "shop",
             "  app",
             "    public",
             "      TABLES [2]",
@@ -247,14 +249,14 @@ fn no_catalog_and_generation_zero_show_not_loaded(cx: &mut TestAppContext) {
     let vcx = shell_with(cx, "en", vec![pg("shop", "app")]);
     let id = profile_id(vcx, "shop");
     open(vcx, &["shop"]);
-    assert_eq!(lines(vcx), ["DEV [1]", "shop [PostgreSQL]", "  Not loaded"]);
+    assert_eq!(lines(vcx), ["DEV [1]", "shop", "  Not loaded"]);
     // Generation 0 (a catalog with nothing read, T1c m-B5): "Not loaded", never empty.
     show(
         vcx,
         id,
         Some(catalog_gen(DbmsKind::Postgres, 0, Vec::new(), Vec::new())),
     );
-    assert_eq!(lines(vcx), ["DEV [1]", "shop [PostgreSQL]", "  Not loaded"]);
+    assert_eq!(lines(vcx), ["DEV [1]", "shop", "  Not loaded"]);
     // A database listed with nothing read: its row says so too.
     show(
         vcx,
@@ -262,10 +264,7 @@ fn no_catalog_and_generation_zero_show_not_loaded(cx: &mut TestAppContext) {
         Some(catalog_gen(DbmsKind::Postgres, 3, Vec::new(), Vec::new())),
     );
     open(vcx, &["app"]);
-    assert_eq!(
-        lines(vcx),
-        ["DEV [1]", "shop [PostgreSQL]", "  app", "    Not loaded"]
-    );
+    assert_eq!(lines(vcx), ["DEV [1]", "shop", "  app", "    Not loaded"]);
     // A namespace whose read failed shows the failure with Retry; one read at Names shows a
     // table's columns as not loaded, never as none.
     let failed = LoadState::Failed {
@@ -333,7 +332,7 @@ fn mysql_schemas_are_labelled_databases(cx: &mut TestAppContext) {
         lines(vcx),
         [
             "DEV [1]",
-            "billing [MySQL]",
+            "billing",
             "  crm",
             "    Loads when you open it",
             "  shop",
@@ -373,7 +372,7 @@ fn sqlite_shows_main_temp_and_attached(cx: &mut TestAppContext) {
     open(vcx, &["app.db"]);
     assert_eq!(
         lines(vcx),
-        ["LOCAL [1]", "app.db [SQLite]", "  main", "  temp", "  aux"]
+        ["LOCAL [1]", "app.db", "  main", "  temp", "  aux"]
     );
     // SQLite never uses a snapshot: no Built-in group (R-M4-6).
     assert!(!lines(vcx).iter().any(|l| l.contains("Built-in")));
@@ -628,7 +627,7 @@ fn built_in_group_is_collapsed_and_last(cx: &mut TestAppContext) {
         lines(vcx),
         [
             "DEV [1]",
-            "shop [PostgreSQL]",
+            "shop",
             "  app",
             "    public",
             "    zeta",
@@ -853,13 +852,7 @@ fn contributor_nodes_sit_above_schemas(cx: &mut TestAppContext) {
     open(vcx, &["shop", "app"]);
     assert_eq!(
         lines(vcx),
-        [
-            "DEV [1]",
-            "shop [PostgreSQL]",
-            "  app",
-            "    Scripts",
-            "    public"
-        ]
+        ["DEV [1]", "shop", "  app", "    Scripts", "    public"]
     );
     assert_eq!(
         model(vcx).info(scripts_key(1)),
@@ -879,7 +872,7 @@ fn contributed_node_with_lazy_children_expands_and_filters(cx: &mut TestAppConte
         lines(vcx),
         [
             "DEV [1]",
-            "shop [PostgreSQL]",
+            "shop",
             "  app",
             "    Scripts",
             "      report.sql",
@@ -896,7 +889,7 @@ fn contributed_node_with_lazy_children_expands_and_filters(cx: &mut TestAppConte
         lines(vcx),
         [
             "DEV [1]",
-            "shop [PostgreSQL]",
+            "shop",
             "  app",
             "    Scripts",
             "      report.sql"
@@ -917,7 +910,7 @@ fn filter_reveals_ancestors_of_matches(cx: &mut TestAppContext) {
         lines(vcx),
         [
             "DEV [1]",
-            "shop [PostgreSQL]",
+            "shop",
             "  app",
             "    public",
             "      TABLES [1 of 2]",
@@ -935,10 +928,7 @@ fn filter_reveals_ancestors_of_matches(cx: &mut TestAppContext) {
     );
     // Clearing the filter restores the expansion it replaced (nothing was open).
     clear_filter(vcx, "total");
-    assert_eq!(
-        lines(vcx),
-        ["DEV [2]", "shop [PostgreSQL]", "other [PostgreSQL]"]
-    );
+    assert_eq!(lines(vcx), ["DEV [2]", "shop", "other"]);
 }
 
 #[gpui::test]
@@ -957,7 +947,7 @@ fn filter_no_match_shows_the_empty_state(cx: &mut TestAppContext) {
     );
     click(vcx, "button-explorer-filter-clear");
     assert_eq!(text_of(vcx, "explorer-filter-none"), None);
-    assert_eq!(lines(vcx), ["DEV [1]", "shop [PostgreSQL]"]);
+    assert_eq!(lines(vcx), ["DEV [1]", "shop"]);
 }
 
 // ## m4-t33d (R-T33-1, M4 NOTES surface 4 "No match"): Clear filter is a Tab stop, and Enter
@@ -984,7 +974,7 @@ fn the_no_match_clear_filter_is_a_tab_stop(cx: &mut TestAppContext) {
     });
     vcx.run_until_parked();
     assert_eq!(text_of(vcx, "explorer-filter-none"), None);
-    assert_eq!(lines(vcx), ["DEV [1]", "shop [PostgreSQL]"]);
+    assert_eq!(lines(vcx), ["DEV [1]", "shop"]);
 }
 
 /// A catalog with `İSTANBUL_ŞUBE`.
@@ -1113,7 +1103,8 @@ fn profile_rows_keep_their_m2a_content_and_bindings(cx: &mut TestAppContext) {
     let vcx = connected_prod(cx, "orders-prod");
     let id = profile_id(vcx, "orders-prod");
     let row = row_of(vcx, "orders-prod");
-    assert_eq!(row.icon, Some(IconName::Database));
+    // ## xtb-t4-marks (named exception): the engine's own mark.
+    assert_eq!(row.icon, Some(IconName::EnginePostgres));
     assert_eq!(row.label_source, TextSource::Data);
     assert!(row.strong, "a connected root's name is strong");
     // The M2a flags: the environment mark, the lock (red on production), and lock-open while
@@ -1137,7 +1128,8 @@ fn profile_rows_keep_their_m2a_content_and_bindings(cx: &mut TestAppContext) {
     );
     assert_eq!(
         row.a11y_description.as_deref(),
-        Some("production, read-only, unencrypted")
+        // ## xtb-t4-marks (named exception): the engine leads (its word left the row).
+        Some("PostgreSQL, production, read-only, unencrypted")
     );
     // Bindings: on the root, the M2a commands act (Enter disconnects).
     show(vcx, id, Some(pg_shop()));
@@ -1400,7 +1392,9 @@ fn assert_not_no_match(vcx: &mut VisualTestContext, query: &str, hint: &str) {
     let line = drawn_text(vcx, hint).unwrap_or_else(|| panic!("{hint} is drawn"));
     assert!(line.starts_with("Searches loaded names only."), "{line}");
     assert!(
-        lines(vcx).iter().any(|l| l.starts_with("shop ")),
+        lines(vcx)
+            .iter()
+            .any(|l| l == "shop" || l.starts_with("shop ")),
         "the root stays: {:#?}",
         lines(vcx)
     );
@@ -1481,7 +1475,7 @@ fn a_renamed_profile_is_filtered_again(cx: &mut TestAppContext) {
         show(vcx, profile_id(vcx, name), Some(pg_shop()));
     }
     filter(vcx, "alpha");
-    assert_eq!(lines(vcx), ["DEV [1]", "alpha [PostgreSQL]"]);
+    assert_eq!(lines(vcx), ["DEV [1]", "alpha"]);
     let gamma = vcx
         .cx
         .read(|cx| {
@@ -1493,10 +1487,7 @@ fn a_renamed_profile_is_filtered_again(cx: &mut TestAppContext) {
     renamed.name = "alpha-2".to_string();
     save_draft(vcx, hacivat_session::profile::ProfileDraft::edit(renamed));
     vcx.run_until_parked();
-    assert_eq!(
-        lines(vcx),
-        ["DEV [2]", "alpha [PostgreSQL]", "alpha-2 [PostgreSQL]"]
-    );
+    assert_eq!(lines(vcx), ["DEV [2]", "alpha", "alpha-2"]);
 }
 
 /// m3: a dim row says why; database rows say what they are.
@@ -1614,11 +1605,7 @@ fn escape_clears_the_filter_and_down_enters_the_tree(cx: &mut TestAppContext) {
     assert!(lines(vcx).len() > 2);
     vcx.simulate_keystrokes("escape");
     vcx.run_until_parked();
-    assert_eq!(
-        lines(vcx),
-        ["DEV [1]", "shop [PostgreSQL]"],
-        "the filter is cleared"
-    );
+    assert_eq!(lines(vcx), ["DEV [1]", "shop"], "the filter is cleared");
     assert!(!tree_focused(vcx), "the field keeps the focus");
     vcx.simulate_keystrokes("escape");
     vcx.run_until_parked();

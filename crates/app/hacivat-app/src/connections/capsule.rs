@@ -119,6 +119,54 @@ pub fn engine_label(p: &Profile, info: Option<&LiveInfo>) -> SharedString {
     }
 }
 
+// ## xtb-t4-marks
+/// The engine mark of `kind` (our own drawings, `icons/hacivat/NOTICE.md`): the PostgreSQL
+/// family's, MySQL's (and TiDB's), MariaDB's, SQLite's; any other engine keeps the plain
+/// database glyph.
+pub fn engine_icon(kind: DbmsKind) -> hacivat_ui::icon::IconName {
+    use hacivat_ui::icon::IconName;
+    match kind {
+        DbmsKind::Postgres
+        | DbmsKind::Redshift
+        | DbmsKind::Cockroach
+        | DbmsKind::Yugabyte
+        | DbmsKind::Timescale => IconName::EnginePostgres,
+        DbmsKind::MySql | DbmsKind::TiDb => IconName::EngineMySql,
+        DbmsKind::MariaDb => IconName::EngineMariaDb,
+        DbmsKind::Sqlite => IconName::EngineSqlite,
+        _ => IconName::Database,
+    }
+}
+
+/// The engine mark's tooltip: the engine's name, and its server version while connected
+/// (`raw_version`'s first token, else major.minor).
+pub fn engine_tip(cx: &App, p: &Profile, info: Option<&LiveInfo>) -> SharedString {
+    use hacivat_l10n::ArgValue;
+    let engine = ArgValue::Text(p.engine.display_name().to_string());
+    let version = info.and_then(|i| {
+        i.server
+            .raw_version
+            .split_whitespace()
+            .next()
+            .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
+            .map(str::to_string)
+            .or_else(|| {
+                i.server
+                    .version
+                    .as_ref()
+                    .map(|v| format!("{}.{}", v.major, v.minor))
+            })
+    });
+    match version {
+        Some(v) => crate::explorer::live::text(
+            cx,
+            "hv-explorer-engine-tip-version",
+            vec![("engine", engine), ("version", ArgValue::Text(v))],
+        ),
+        None => crate::explorer::live::text(cx, "hv-explorer-engine-tip", vec![("engine", engine)]),
+    }
+}
+
 /// Whether a live connection crosses a network without encryption (the "unencrypted" fact):
 /// not a SQLite file, not a Unix socket (NOTES §5).
 pub fn is_unencrypted(p: &Profile, info: &LiveInfo) -> bool {

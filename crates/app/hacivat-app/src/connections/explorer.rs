@@ -693,23 +693,26 @@ fn profile_input(p: &Arc<Profile>, cx: &App) -> ProfileInput {
             text,
         });
     }
-    let engine = || Some(engine_label(p, None));
+    // ## xtb-t4-marks (named exception): the engine word on the right is gone (the row's
+    // engine mark says it; its tooltip names the engine and, connected, its version); the
+    // engine joins the accessible description instead.
+    words.insert(0, engine_label(p, None));
     let mut tooltip = None;
     let (mark, meta) = match &live {
         LiveState::Connected(info) => (Some(MetaMark::Ok), Some(latency_label(cx, info))),
         // ## m2b-t01-interfaces: a reconnect runs like a connect.
         LiveState::Connecting(_) | LiveState::Reconnecting { .. } => {
-            (Some(MetaMark::Running), engine())
+            (Some(MetaMark::Running), None)
         }
         LiveState::Failed(_) | LiveState::Lost { .. } => {
-            (Some(MetaMark::Glyph(IconName::TriangleAlert)), engine())
+            (Some(MetaMark::Glyph(IconName::TriangleAlert)), None)
         }
         // ## m2b-t22-live: disconnected while idle (B18).
         LiveState::Disconnected if session_toasts::is_idle(cx, p.id) => {
             tooltip = Some(tr_id(cx, "hv-conn-idle-cap"));
-            (Some(MetaMark::Glyph(IconName::Unplug)), engine())
+            (Some(MetaMark::Glyph(IconName::Unplug)), None)
         }
-        LiveState::Disconnected => (None, engine()),
+        LiveState::Disconnected => (None, None),
     };
     // ## m4-t24-live (named exception): offline with a cached tree, "cached" (history glyph,
     // the date in the tooltip); an encrypted cache not opened yet, the key glyph (mock 3).
@@ -743,6 +746,12 @@ fn profile_input(p: &Arc<Profile>, cx: &App) -> ProfileInput {
         userdata: crate::explorer::userdata::get(p.id, cx),
         // ## m4-t24-live (named exception)
         live: live_row,
+        // ## xtb-t4-marks
+        icon_tip: Some(crate::connections::capsule::engine_tip(
+            cx,
+            p,
+            info.as_deref(),
+        )),
     }
 }
 

@@ -1453,7 +1453,11 @@ impl ConnectionDialog {
                 .inert(self.read_only),
             |seg, &kind| {
                 seg.item(SegmentItem {
-                    content: SegmentContent::Verbatim(kind.display_name().into()),
+                    // ## xtb-t4-marks (named exception): each engine with its own mark.
+                    content: SegmentContent::Mark(
+                        crate::connections::capsule::engine_icon(kind),
+                        kind.display_name().into(),
+                    ),
                     pressed: p.engine == kind,
                     tooltip: kind.display_name().into(),
                     a11y_name: None,
