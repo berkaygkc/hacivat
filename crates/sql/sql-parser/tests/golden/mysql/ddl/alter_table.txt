@@ -1,0 +1,128 @@
+-- construct: ALTER TABLE subcommands
+-- kind: AlterTable
+ALTER TABLE db.t ADD COLUMN b INT NOT NULL AFTER a, DROP COLUMN c, MODIFY d BIGINT FIRST, CHANGE e f VARCHAR(10), ADD INDEX i (b), DROP FOREIGN KEY fk, ALTER COLUMN g SET DEFAULT 1, RENAME COLUMN h TO k, ENGINE = InnoDB, ALGORITHM = INPLACE
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    ADD_COLUMN
+      WORD "ADD"
+      WORD "COLUMN"
+      COLUMN_DEF
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+        COLUMN_CONSTRAINT
+          NOT_NULL_CONSTRAINT
+            WORD "NOT"
+            WORD "NULL"
+      COLUMN_POSITION
+        WORD "AFTER"
+        NAME_REF
+          IDENT "a"
+    COMMA ","
+    DROP_COLUMN
+      WORD "DROP"
+      WORD "COLUMN"
+      NAME_REF
+        IDENT "c"
+    COMMA ","
+    MODIFY_COLUMN
+      WORD "MODIFY"
+      COLUMN_DEF
+        NAME
+          IDENT "d"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "BIGINT"
+      COLUMN_POSITION
+        WORD "FIRST"
+    COMMA ","
+    CHANGE_COLUMN
+      WORD "CHANGE"
+      NAME_REF
+        IDENT "e"
+      COLUMN_DEF
+        NAME
+          IDENT "f"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "VARCHAR"
+          TYPE_MODIFIERS
+            L_PAREN "("
+            LITERAL
+              NUMBER "10"
+            R_PAREN ")"
+    COMMA ","
+    ADD_CONSTRAINT
+      WORD "ADD"
+      TABLE_CONSTRAINT
+        TABLE_INDEX
+          WORD "INDEX"
+          NAME
+            IDENT "i"
+          INDEX_COLUMN_LIST
+            L_PAREN "("
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+            R_PAREN ")"
+    COMMA ","
+    DROP_CONSTRAINT
+      WORD "DROP"
+      WORD "FOREIGN"
+      WORD "KEY"
+      NAME_REF
+        IDENT "fk"
+    COMMA ","
+    ALTER_COLUMN
+      WORD "ALTER"
+      WORD "COLUMN"
+      NAME_REF
+        IDENT "g"
+      ALTER_COLUMN_ACTION
+        WORD "SET"
+        WORD "DEFAULT"
+        LITERAL
+          NUMBER "1"
+    COMMA ","
+    RENAME_COLUMN
+      WORD "RENAME"
+      WORD "COLUMN"
+      NAME_REF
+        IDENT "h"
+      WORD "TO"
+      NAME
+        IDENT "k"
+    COMMA ","
+    TABLE_OPTION
+      NAME
+        IDENT "ENGINE"
+      OP "="
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "InnoDB"
+    COMMA ","
+    TABLE_OPTION
+      NAME
+        IDENT "ALGORITHM"
+      OP "="
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "INPLACE"

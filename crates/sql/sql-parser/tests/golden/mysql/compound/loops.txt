@@ -1,0 +1,156 @@
+-- construct: labelled LOOP, WHILE, REPEAT, LEAVE, ITERATE
+-- kind: CreateProcedure
+CREATE PROCEDURE p() BEGIN DECLARE i INT DEFAULT 0; l: LOOP SET i = i + 1; IF i > 5 THEN LEAVE l; END IF; END LOOP l; w: WHILE i > 0 DO SET i = i - 1; ITERATE w; END WHILE w; REPEAT SET i = i + 1; UNTIL i >= 3 END REPEAT; END
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      R_PAREN ")"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        DECLARE_STMT
+          WORD "DECLARE"
+          NAME
+            IDENT "i"
+          TYPE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "INT"
+          WORD "DEFAULT"
+          LITERAL
+            NUMBER "0"
+        SEMICOLON ";"
+        LOOP_STMT
+          BLOCK_LABEL
+            NAME
+              IDENT "l"
+            OP ":"
+          WORD "LOOP"
+          SET_STMT
+            WORD "SET"
+            SET_ASSIGNMENT
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "i"
+              OP "="
+              SET_VALUE
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "i"
+                  BIN_OP
+                    OP "+"
+                  LITERAL
+                    NUMBER "1"
+          SEMICOLON ";"
+          IF_STMT
+            WORD "IF"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "i"
+              BIN_OP
+                OP ">"
+              LITERAL
+                NUMBER "5"
+            WORD "THEN"
+            LEAVE_STMT
+              WORD "LEAVE"
+              NAME_REF
+                IDENT "l"
+            SEMICOLON ";"
+            WORD "END"
+            WORD "IF"
+          SEMICOLON ";"
+          WORD "END"
+          WORD "LOOP"
+          NAME_REF
+            IDENT "l"
+        SEMICOLON ";"
+        WHILE_STMT
+          BLOCK_LABEL
+            NAME
+              IDENT "w"
+            OP ":"
+          WORD "WHILE"
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "i"
+            BIN_OP
+              OP ">"
+            LITERAL
+              NUMBER "0"
+          WORD "DO"
+          SET_STMT
+            WORD "SET"
+            SET_ASSIGNMENT
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "i"
+              OP "="
+              SET_VALUE
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "i"
+                  BIN_OP
+                    OP "-"
+                  LITERAL
+                    NUMBER "1"
+          SEMICOLON ";"
+          ITERATE_STMT
+            WORD "ITERATE"
+            NAME_REF
+              IDENT "w"
+          SEMICOLON ";"
+          WORD "END"
+          WORD "WHILE"
+          NAME_REF
+            IDENT "w"
+        SEMICOLON ";"
+        REPEAT_STMT
+          WORD "REPEAT"
+          SET_STMT
+            WORD "SET"
+            SET_ASSIGNMENT
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "i"
+              OP "="
+              SET_VALUE
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "i"
+                  BIN_OP
+                    OP "+"
+                  LITERAL
+                    NUMBER "1"
+          SEMICOLON ";"
+          WORD "UNTIL"
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "i"
+            BIN_OP
+              OP ">="
+            LITERAL
+              NUMBER "3"
+          WORD "END"
+          WORD "REPEAT"
+        SEMICOLON ";"
+        WORD "END"

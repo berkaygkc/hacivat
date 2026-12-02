@@ -1,0 +1,58 @@
+-- construct: PARTITION BY as one opaque clause
+-- kind: CreateTable
+CREATE TABLE t (a INT, d DATE) PARTITION BY RANGE (YEAR(d)) (PARTITION p0 VALUES LESS THAN (2020), PARTITION p1 VALUES LESS THAN MAXVALUE)
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "d"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "DATE"
+      R_PAREN ")"
+    TABLE_OPTIONS
+      TABLE_OPTION
+        PARTITION_OPTIONS
+          WORD "PARTITION"
+          WORD "BY"
+          IDENT "RANGE"
+          L_PAREN "("
+          IDENT "YEAR"
+          L_PAREN "("
+          IDENT "d"
+          R_PAREN ")"
+          R_PAREN ")"
+          L_PAREN "("
+          IDENT "PARTITION"
+          IDENT "p0"
+          IDENT "VALUES"
+          IDENT "LESS"
+          IDENT "THAN"
+          L_PAREN "("
+          NUMBER "2020"
+          R_PAREN ")"
+          COMMA ","
+          IDENT "PARTITION"
+          IDENT "p1"
+          IDENT "VALUES"
+          IDENT "LESS"
+          IDENT "THAN"
+          IDENT "MAXVALUE"
+          R_PAREN ")"

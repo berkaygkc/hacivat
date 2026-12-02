@@ -96,6 +96,12 @@ pub use completion::{
 pub use config::{COMPLETION_OPEN_CONTEXT, COMPLETION_SELECTED_CONTEXT};
 pub use diagnostics::{DiagSource, EditorDiagnostic, FixId, Severity};
 pub use hover::{HoverAction, HoverContent, HoverPart, HoverReply, HoverRow, HoverTarget};
+// ## m5-t08-diagnostics
+pub use diagnostics::{
+    DiagId, DiagnosticsField, DiagnosticsPush, DiagnosticsSummary, MAX_DRAWN, MAX_RUNS_PER_LINE,
+    TrackMark,
+};
+pub use hover::HoverCardView;
 // ## m5-t12a
 pub use replace::{ReplaceNote, ReplaceRefused, ReplaceStatus, Replacer};
 pub use service::{

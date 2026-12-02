@@ -132,7 +132,8 @@ fn m3b_editor_commands_are_in_the_table() {
     // after the M3 rows.
     // ## m5-t07-completion (named exception): less Task 7's six completion rows.
     // ## m5-t12a (named exception): and Task 12a's two (`replace`).
-    assert_eq!(commands().iter().filter(|c| c.stub).count(), 8);
+    // ## m5-t08-diagnostics (named exception): and Task 8's four (problems, the hover card).
+    assert_eq!(commands().iter().filter(|c| c.stub).count(), 4);
     assert!(commands().iter().take(69).all(|c| !c.stub));
     // M3a's commands are not stubs.
     for c in commands().iter().take(45) {

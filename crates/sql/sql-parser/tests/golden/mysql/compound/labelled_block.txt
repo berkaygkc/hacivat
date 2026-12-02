@@ -1,0 +1,37 @@
+-- construct: labelled BEGIN … END label
+-- kind: CreateProcedure
+CREATE PROCEDURE p() blk: BEGIN IF 1 THEN LEAVE blk; END IF; END blk
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      R_PAREN ")"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        BLOCK_LABEL
+          NAME
+            IDENT "blk"
+          OP ":"
+        WORD "BEGIN"
+        IF_STMT
+          WORD "IF"
+          LITERAL
+            NUMBER "1"
+          WORD "THEN"
+          LEAVE_STMT
+            WORD "LEAVE"
+            NAME_REF
+              IDENT "blk"
+          SEMICOLON ";"
+          WORD "END"
+          WORD "IF"
+        SEMICOLON ";"
+        WORD "END"
+        NAME_REF
+          IDENT "blk"

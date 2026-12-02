@@ -30,6 +30,8 @@ pub mod views;
 pub mod focus;
 // ## m5-t01b-seams (R-M5-38): the Problems tab (Task 39; a stub that is never shown).
 pub mod problems;
+// ## m5-t47b (HV-EXEC-13 views): the Plan tab.
+pub mod explain_view;
 
 use std::rc::Rc;
 

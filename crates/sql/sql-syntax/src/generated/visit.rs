@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:9c07a25383e21478
+// grammar-digest: fnv1a-64:bb82e73c69f9e421
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1497,6 +1497,216 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_user_name(&mut self, node: &ast::UserName) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_secret_value(&mut self, node: &ast::SecretValue) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_auth_option(&mut self, node: &ast::AuthOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_user_spec(&mut self, node: &ast::UserSpec) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_user_option(&mut self, node: &ast::UserOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_tls_option(&mut self, node: &ast::TlsOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_resource_option(&mut self, node: &ast::ResourceOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_set_password(&mut self, node: &ast::SetPassword) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_priv_level(&mut self, node: &ast::PrivLevel) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_partition_options(&mut self, node: &ast::PartitionOptions) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_show_from(&mut self, node: &ast::ShowFrom) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_event_schedule(&mut self, node: &ast::EventSchedule) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_event_option(&mut self, node: &ast::EventOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_xa_id(&mut self, node: &ast::XaId) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_load_ignore_rows(&mut self, node: &ast::LoadIgnoreRows) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_load_column_list(&mut self, node: &ast::LoadColumnList) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_load_set_list(&mut self, node: &ast::LoadSetList) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_handler_read(&mut self, node: &ast::HandlerRead) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_block_label(&mut self, node: &ast::BlockLabel) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_if_stmt(&mut self, node: &ast::IfStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_else_if_branch(&mut self, node: &ast::ElseIfBranch) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_else_branch(&mut self, node: &ast::ElseBranch) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_case_stmt(&mut self, node: &ast::CaseStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_case_stmt_when(&mut self, node: &ast::CaseStmtWhen) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_loop_stmt(&mut self, node: &ast::LoopStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_while_stmt(&mut self, node: &ast::WhileStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_repeat_stmt(&mut self, node: &ast::RepeatStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_leave_stmt(&mut self, node: &ast::LeaveStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_iterate_stmt(&mut self, node: &ast::IterateStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_return_stmt(&mut self, node: &ast::ReturnStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_declare_stmt(&mut self, node: &ast::DeclareStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_declare_handler_stmt(&mut self, node: &ast::DeclareHandlerStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_condition_value(&mut self, node: &ast::ConditionValue) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_open_stmt(&mut self, node: &ast::OpenStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_fetch_cursor_stmt(&mut self, node: &ast::FetchCursorStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_close_cursor_stmt(&mut self, node: &ast::CloseCursorStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_signal_stmt(&mut self, node: &ast::SignalStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_signal_item(&mut self, node: &ast::SignalItem) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_get_diagnostics_stmt(&mut self, node: &ast::GetDiagnosticsStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_diagnostics_item(&mut self, node: &ast::DiagnosticsItem) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_rename_pair(&mut self, node: &ast::RenamePair) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_lock_tables_item(&mut self, node: &ast::LockTablesItem) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk {
         let _ = node;
         Walk::Children
@@ -2464,6 +2674,132 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::SEARCH_MODIFIER => v.visit_search_modifier(&ast::SearchModifier {
             syntax: node.clone(),
         }),
+        K::USER_NAME => v.visit_user_name(&ast::UserName {
+            syntax: node.clone(),
+        }),
+        K::SECRET_VALUE => v.visit_secret_value(&ast::SecretValue {
+            syntax: node.clone(),
+        }),
+        K::AUTH_OPTION => v.visit_auth_option(&ast::AuthOption {
+            syntax: node.clone(),
+        }),
+        K::USER_SPEC => v.visit_user_spec(&ast::UserSpec {
+            syntax: node.clone(),
+        }),
+        K::USER_OPTION => v.visit_user_option(&ast::UserOption {
+            syntax: node.clone(),
+        }),
+        K::TLS_OPTION => v.visit_tls_option(&ast::TlsOption {
+            syntax: node.clone(),
+        }),
+        K::RESOURCE_OPTION => v.visit_resource_option(&ast::ResourceOption {
+            syntax: node.clone(),
+        }),
+        K::SET_PASSWORD => v.visit_set_password(&ast::SetPassword {
+            syntax: node.clone(),
+        }),
+        K::PRIV_LEVEL => v.visit_priv_level(&ast::PrivLevel {
+            syntax: node.clone(),
+        }),
+        K::PARTITION_OPTIONS => v.visit_partition_options(&ast::PartitionOptions {
+            syntax: node.clone(),
+        }),
+        K::SHOW_FROM => v.visit_show_from(&ast::ShowFrom {
+            syntax: node.clone(),
+        }),
+        K::EVENT_SCHEDULE => v.visit_event_schedule(&ast::EventSchedule {
+            syntax: node.clone(),
+        }),
+        K::EVENT_OPTION => v.visit_event_option(&ast::EventOption {
+            syntax: node.clone(),
+        }),
+        K::XA_ID => v.visit_xa_id(&ast::XaId {
+            syntax: node.clone(),
+        }),
+        K::LOAD_IGNORE_ROWS => v.visit_load_ignore_rows(&ast::LoadIgnoreRows {
+            syntax: node.clone(),
+        }),
+        K::LOAD_COLUMN_LIST => v.visit_load_column_list(&ast::LoadColumnList {
+            syntax: node.clone(),
+        }),
+        K::LOAD_SET_LIST => v.visit_load_set_list(&ast::LoadSetList {
+            syntax: node.clone(),
+        }),
+        K::HANDLER_READ => v.visit_handler_read(&ast::HandlerRead {
+            syntax: node.clone(),
+        }),
+        K::BLOCK_LABEL => v.visit_block_label(&ast::BlockLabel {
+            syntax: node.clone(),
+        }),
+        K::IF_STMT => v.visit_if_stmt(&ast::IfStmt {
+            syntax: node.clone(),
+        }),
+        K::ELSE_IF_BRANCH => v.visit_else_if_branch(&ast::ElseIfBranch {
+            syntax: node.clone(),
+        }),
+        K::ELSE_BRANCH => v.visit_else_branch(&ast::ElseBranch {
+            syntax: node.clone(),
+        }),
+        K::CASE_STMT => v.visit_case_stmt(&ast::CaseStmt {
+            syntax: node.clone(),
+        }),
+        K::CASE_STMT_WHEN => v.visit_case_stmt_when(&ast::CaseStmtWhen {
+            syntax: node.clone(),
+        }),
+        K::LOOP_STMT => v.visit_loop_stmt(&ast::LoopStmt {
+            syntax: node.clone(),
+        }),
+        K::WHILE_STMT => v.visit_while_stmt(&ast::WhileStmt {
+            syntax: node.clone(),
+        }),
+        K::REPEAT_STMT => v.visit_repeat_stmt(&ast::RepeatStmt {
+            syntax: node.clone(),
+        }),
+        K::LEAVE_STMT => v.visit_leave_stmt(&ast::LeaveStmt {
+            syntax: node.clone(),
+        }),
+        K::ITERATE_STMT => v.visit_iterate_stmt(&ast::IterateStmt {
+            syntax: node.clone(),
+        }),
+        K::RETURN_STMT => v.visit_return_stmt(&ast::ReturnStmt {
+            syntax: node.clone(),
+        }),
+        K::DECLARE_STMT => v.visit_declare_stmt(&ast::DeclareStmt {
+            syntax: node.clone(),
+        }),
+        K::DECLARE_HANDLER_STMT => v.visit_declare_handler_stmt(&ast::DeclareHandlerStmt {
+            syntax: node.clone(),
+        }),
+        K::CONDITION_VALUE => v.visit_condition_value(&ast::ConditionValue {
+            syntax: node.clone(),
+        }),
+        K::OPEN_STMT => v.visit_open_stmt(&ast::OpenStmt {
+            syntax: node.clone(),
+        }),
+        K::FETCH_CURSOR_STMT => v.visit_fetch_cursor_stmt(&ast::FetchCursorStmt {
+            syntax: node.clone(),
+        }),
+        K::CLOSE_CURSOR_STMT => v.visit_close_cursor_stmt(&ast::CloseCursorStmt {
+            syntax: node.clone(),
+        }),
+        K::SIGNAL_STMT => v.visit_signal_stmt(&ast::SignalStmt {
+            syntax: node.clone(),
+        }),
+        K::SIGNAL_ITEM => v.visit_signal_item(&ast::SignalItem {
+            syntax: node.clone(),
+        }),
+        K::GET_DIAGNOSTICS_STMT => v.visit_get_diagnostics_stmt(&ast::GetDiagnosticsStmt {
+            syntax: node.clone(),
+        }),
+        K::DIAGNOSTICS_ITEM => v.visit_diagnostics_item(&ast::DiagnosticsItem {
+            syntax: node.clone(),
+        }),
+        K::RENAME_PAIR => v.visit_rename_pair(&ast::RenamePair {
+            syntax: node.clone(),
+        }),
+        K::LOCK_TABLES_ITEM => v.visit_lock_tables_item(&ast::LockTablesItem {
+            syntax: node.clone(),
+        }),
         K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {
             syntax: node.clone(),
         }),
@@ -3126,6 +3462,90 @@ pub trait VisitExhaustive {
     fn visit_dual_table(&mut self, node: &ast::DualTable) -> Walk;
 
     fn visit_search_modifier(&mut self, node: &ast::SearchModifier) -> Walk;
+
+    fn visit_user_name(&mut self, node: &ast::UserName) -> Walk;
+
+    fn visit_secret_value(&mut self, node: &ast::SecretValue) -> Walk;
+
+    fn visit_auth_option(&mut self, node: &ast::AuthOption) -> Walk;
+
+    fn visit_user_spec(&mut self, node: &ast::UserSpec) -> Walk;
+
+    fn visit_user_option(&mut self, node: &ast::UserOption) -> Walk;
+
+    fn visit_tls_option(&mut self, node: &ast::TlsOption) -> Walk;
+
+    fn visit_resource_option(&mut self, node: &ast::ResourceOption) -> Walk;
+
+    fn visit_set_password(&mut self, node: &ast::SetPassword) -> Walk;
+
+    fn visit_priv_level(&mut self, node: &ast::PrivLevel) -> Walk;
+
+    fn visit_partition_options(&mut self, node: &ast::PartitionOptions) -> Walk;
+
+    fn visit_show_from(&mut self, node: &ast::ShowFrom) -> Walk;
+
+    fn visit_event_schedule(&mut self, node: &ast::EventSchedule) -> Walk;
+
+    fn visit_event_option(&mut self, node: &ast::EventOption) -> Walk;
+
+    fn visit_xa_id(&mut self, node: &ast::XaId) -> Walk;
+
+    fn visit_load_ignore_rows(&mut self, node: &ast::LoadIgnoreRows) -> Walk;
+
+    fn visit_load_column_list(&mut self, node: &ast::LoadColumnList) -> Walk;
+
+    fn visit_load_set_list(&mut self, node: &ast::LoadSetList) -> Walk;
+
+    fn visit_handler_read(&mut self, node: &ast::HandlerRead) -> Walk;
+
+    fn visit_block_label(&mut self, node: &ast::BlockLabel) -> Walk;
+
+    fn visit_if_stmt(&mut self, node: &ast::IfStmt) -> Walk;
+
+    fn visit_else_if_branch(&mut self, node: &ast::ElseIfBranch) -> Walk;
+
+    fn visit_else_branch(&mut self, node: &ast::ElseBranch) -> Walk;
+
+    fn visit_case_stmt(&mut self, node: &ast::CaseStmt) -> Walk;
+
+    fn visit_case_stmt_when(&mut self, node: &ast::CaseStmtWhen) -> Walk;
+
+    fn visit_loop_stmt(&mut self, node: &ast::LoopStmt) -> Walk;
+
+    fn visit_while_stmt(&mut self, node: &ast::WhileStmt) -> Walk;
+
+    fn visit_repeat_stmt(&mut self, node: &ast::RepeatStmt) -> Walk;
+
+    fn visit_leave_stmt(&mut self, node: &ast::LeaveStmt) -> Walk;
+
+    fn visit_iterate_stmt(&mut self, node: &ast::IterateStmt) -> Walk;
+
+    fn visit_return_stmt(&mut self, node: &ast::ReturnStmt) -> Walk;
+
+    fn visit_declare_stmt(&mut self, node: &ast::DeclareStmt) -> Walk;
+
+    fn visit_declare_handler_stmt(&mut self, node: &ast::DeclareHandlerStmt) -> Walk;
+
+    fn visit_condition_value(&mut self, node: &ast::ConditionValue) -> Walk;
+
+    fn visit_open_stmt(&mut self, node: &ast::OpenStmt) -> Walk;
+
+    fn visit_fetch_cursor_stmt(&mut self, node: &ast::FetchCursorStmt) -> Walk;
+
+    fn visit_close_cursor_stmt(&mut self, node: &ast::CloseCursorStmt) -> Walk;
+
+    fn visit_signal_stmt(&mut self, node: &ast::SignalStmt) -> Walk;
+
+    fn visit_signal_item(&mut self, node: &ast::SignalItem) -> Walk;
+
+    fn visit_get_diagnostics_stmt(&mut self, node: &ast::GetDiagnosticsStmt) -> Walk;
+
+    fn visit_diagnostics_item(&mut self, node: &ast::DiagnosticsItem) -> Walk;
+
+    fn visit_rename_pair(&mut self, node: &ast::RenamePair) -> Walk;
+
+    fn visit_lock_tables_item(&mut self, node: &ast::LockTablesItem) -> Walk;
 
     fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk;
 
@@ -4038,6 +4458,132 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::SEARCH_MODIFIER => v.visit_search_modifier(&ast::SearchModifier {
+            syntax: node.clone(),
+        }),
+        K::USER_NAME => v.visit_user_name(&ast::UserName {
+            syntax: node.clone(),
+        }),
+        K::SECRET_VALUE => v.visit_secret_value(&ast::SecretValue {
+            syntax: node.clone(),
+        }),
+        K::AUTH_OPTION => v.visit_auth_option(&ast::AuthOption {
+            syntax: node.clone(),
+        }),
+        K::USER_SPEC => v.visit_user_spec(&ast::UserSpec {
+            syntax: node.clone(),
+        }),
+        K::USER_OPTION => v.visit_user_option(&ast::UserOption {
+            syntax: node.clone(),
+        }),
+        K::TLS_OPTION => v.visit_tls_option(&ast::TlsOption {
+            syntax: node.clone(),
+        }),
+        K::RESOURCE_OPTION => v.visit_resource_option(&ast::ResourceOption {
+            syntax: node.clone(),
+        }),
+        K::SET_PASSWORD => v.visit_set_password(&ast::SetPassword {
+            syntax: node.clone(),
+        }),
+        K::PRIV_LEVEL => v.visit_priv_level(&ast::PrivLevel {
+            syntax: node.clone(),
+        }),
+        K::PARTITION_OPTIONS => v.visit_partition_options(&ast::PartitionOptions {
+            syntax: node.clone(),
+        }),
+        K::SHOW_FROM => v.visit_show_from(&ast::ShowFrom {
+            syntax: node.clone(),
+        }),
+        K::EVENT_SCHEDULE => v.visit_event_schedule(&ast::EventSchedule {
+            syntax: node.clone(),
+        }),
+        K::EVENT_OPTION => v.visit_event_option(&ast::EventOption {
+            syntax: node.clone(),
+        }),
+        K::XA_ID => v.visit_xa_id(&ast::XaId {
+            syntax: node.clone(),
+        }),
+        K::LOAD_IGNORE_ROWS => v.visit_load_ignore_rows(&ast::LoadIgnoreRows {
+            syntax: node.clone(),
+        }),
+        K::LOAD_COLUMN_LIST => v.visit_load_column_list(&ast::LoadColumnList {
+            syntax: node.clone(),
+        }),
+        K::LOAD_SET_LIST => v.visit_load_set_list(&ast::LoadSetList {
+            syntax: node.clone(),
+        }),
+        K::HANDLER_READ => v.visit_handler_read(&ast::HandlerRead {
+            syntax: node.clone(),
+        }),
+        K::BLOCK_LABEL => v.visit_block_label(&ast::BlockLabel {
+            syntax: node.clone(),
+        }),
+        K::IF_STMT => v.visit_if_stmt(&ast::IfStmt {
+            syntax: node.clone(),
+        }),
+        K::ELSE_IF_BRANCH => v.visit_else_if_branch(&ast::ElseIfBranch {
+            syntax: node.clone(),
+        }),
+        K::ELSE_BRANCH => v.visit_else_branch(&ast::ElseBranch {
+            syntax: node.clone(),
+        }),
+        K::CASE_STMT => v.visit_case_stmt(&ast::CaseStmt {
+            syntax: node.clone(),
+        }),
+        K::CASE_STMT_WHEN => v.visit_case_stmt_when(&ast::CaseStmtWhen {
+            syntax: node.clone(),
+        }),
+        K::LOOP_STMT => v.visit_loop_stmt(&ast::LoopStmt {
+            syntax: node.clone(),
+        }),
+        K::WHILE_STMT => v.visit_while_stmt(&ast::WhileStmt {
+            syntax: node.clone(),
+        }),
+        K::REPEAT_STMT => v.visit_repeat_stmt(&ast::RepeatStmt {
+            syntax: node.clone(),
+        }),
+        K::LEAVE_STMT => v.visit_leave_stmt(&ast::LeaveStmt {
+            syntax: node.clone(),
+        }),
+        K::ITERATE_STMT => v.visit_iterate_stmt(&ast::IterateStmt {
+            syntax: node.clone(),
+        }),
+        K::RETURN_STMT => v.visit_return_stmt(&ast::ReturnStmt {
+            syntax: node.clone(),
+        }),
+        K::DECLARE_STMT => v.visit_declare_stmt(&ast::DeclareStmt {
+            syntax: node.clone(),
+        }),
+        K::DECLARE_HANDLER_STMT => v.visit_declare_handler_stmt(&ast::DeclareHandlerStmt {
+            syntax: node.clone(),
+        }),
+        K::CONDITION_VALUE => v.visit_condition_value(&ast::ConditionValue {
+            syntax: node.clone(),
+        }),
+        K::OPEN_STMT => v.visit_open_stmt(&ast::OpenStmt {
+            syntax: node.clone(),
+        }),
+        K::FETCH_CURSOR_STMT => v.visit_fetch_cursor_stmt(&ast::FetchCursorStmt {
+            syntax: node.clone(),
+        }),
+        K::CLOSE_CURSOR_STMT => v.visit_close_cursor_stmt(&ast::CloseCursorStmt {
+            syntax: node.clone(),
+        }),
+        K::SIGNAL_STMT => v.visit_signal_stmt(&ast::SignalStmt {
+            syntax: node.clone(),
+        }),
+        K::SIGNAL_ITEM => v.visit_signal_item(&ast::SignalItem {
+            syntax: node.clone(),
+        }),
+        K::GET_DIAGNOSTICS_STMT => v.visit_get_diagnostics_stmt(&ast::GetDiagnosticsStmt {
+            syntax: node.clone(),
+        }),
+        K::DIAGNOSTICS_ITEM => v.visit_diagnostics_item(&ast::DiagnosticsItem {
+            syntax: node.clone(),
+        }),
+        K::RENAME_PAIR => v.visit_rename_pair(&ast::RenamePair {
+            syntax: node.clone(),
+        }),
+        K::LOCK_TABLES_ITEM => v.visit_lock_tables_item(&ast::LockTablesItem {
             syntax: node.clone(),
         }),
         K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {

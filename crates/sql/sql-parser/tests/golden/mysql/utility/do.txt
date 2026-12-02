@@ -1,0 +1,28 @@
+-- construct: DO
+-- kind: Do
+DO SLEEP(1), RELEASE_LOCK('k')
+----
+SOURCE_FILE
+  DO_STMT
+    WORD "DO"
+    CALL_EXPR
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "SLEEP"
+      ARG_LIST
+        L_PAREN "("
+        ARG
+          LITERAL
+            NUMBER "1"
+        R_PAREN ")"
+    COMMA ","
+    CALL_EXPR
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "RELEASE_LOCK"
+      ARG_LIST
+        L_PAREN "("
+        ARG
+          LITERAL
+            STRING "'k'"
+        R_PAREN ")"

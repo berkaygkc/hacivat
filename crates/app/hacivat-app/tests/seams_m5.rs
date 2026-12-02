@@ -345,8 +345,17 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
     // `enabled` follows the popup (checked below with the popup closed, and in
     // `hacivat-ui-editor/tests/completion_popup.rs` while it is open).
     // ## m5-t12a (named exception): Task 12a filled `editor.replace` and `editor.replace_all`.
-    const FILLED: [&str; 2] = ["editor.replace", "editor.replace_all"];
-    assert_eq!(stubs.len(), 10);
+    // ## m5-t08-diagnostics (named exception): Task 8 filled the problem rows and the hover
+    // card's (`hacivat-ui-editor/tests/{diagnostics_view,hover_card}.rs`).
+    const FILLED: [&str; 6] = [
+        "editor.replace",
+        "editor.replace_all",
+        "editor.next_problem",
+        "editor.prev_problem",
+        "editor.show_info",
+        "editor.show_problem",
+    ];
+    assert_eq!(stubs.len(), 6);
     for r in M5_ROWS {
         let filled = r.id.starts_with("editor.complete") || FILLED.contains(&r.id);
         assert_eq!(stubs.contains(&r.id), !filled, "{} is a stub", r.id);
@@ -686,7 +695,7 @@ fn new_slots_render_nothing_so_m3_shots_hold(cx: &mut TestAppContext) {
 
     let (vcx, _, editor) = console_with(cx, "SELECT 1");
     enable_registry(vcx);
-    // F8 (a stub) passes through and edits nothing.
+    // F8 (## m5-t08-diagnostics: Next problem, with no problem to go to) edits nothing.
     press_key(vcx, "f8");
     assert_eq!(text_of(vcx, &editor), "SELECT 1");
     // The strip draws no Problems tab.
@@ -951,7 +960,8 @@ fn a_stale_popup_context_never_swallows_editor_keys(cx: &mut TestAppContext) {
 }
 
 /// M1's guard is scoped to the popup's contexts: with none on the stack, a key whose command is
-/// off (F8, `editor.next_problem`, a stub) is not resolved again, so a Workspace row on the same
+/// off (F8, `editor.next_problem`, a stub until Task 8; ## m5-t08-diagnostics: now a command that
+/// finds no problem here and moves nothing) is not resolved again, so a Workspace row on the same
 /// key never runs in its place. A Workspace row on another key runs from the editor (the
 /// control: such rows are live there).
 #[cfg(unix)]

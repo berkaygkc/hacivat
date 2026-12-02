@@ -1,0 +1,62 @@
+-- construct: nested BEGIN … END
+-- kind: CreateProcedure
+CREATE PROCEDURE p() BEGIN DECLARE a INT; BEGIN DECLARE b INT; SET b = 1; END; SET a = 2; END
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      R_PAREN ")"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        DECLARE_STMT
+          WORD "DECLARE"
+          NAME
+            IDENT "a"
+          TYPE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "INT"
+        SEMICOLON ";"
+        COMPOUND_STMT
+          WORD "BEGIN"
+          DECLARE_STMT
+            WORD "DECLARE"
+            NAME
+              IDENT "b"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "INT"
+          SEMICOLON ";"
+          SET_STMT
+            WORD "SET"
+            SET_ASSIGNMENT
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+              OP "="
+              SET_VALUE
+                LITERAL
+                  NUMBER "1"
+          SEMICOLON ";"
+          WORD "END"
+        SEMICOLON ";"
+        SET_STMT
+          WORD "SET"
+          SET_ASSIGNMENT
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+            OP "="
+            SET_VALUE
+              LITERAL
+                NUMBER "2"
+        SEMICOLON ";"
+        WORD "END"

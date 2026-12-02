@@ -1,0 +1,280 @@
+// MySQL's and MariaDB's own DDL, utility and compound-statement nodes (M5 Task 16; SQL-PARSE-02
+// MySQL, P3). Grammar facts from the MySQL 8.0/8.4 Reference Manual and the MariaDB Knowledge
+// Base (Inferred, alg/11 :193); Task 20's differential checks them against the servers.
+//
+// The statements Task 1a declared ahead for MySQL (`CREATE_EVENT_STMT`, `CREATE_USER_STMT`, …,
+// `COMPOUND_STMT`) are defined here, and so are the statements only a stored program holds
+// (`IF`, `CASE`, `LOOP`, `WHILE`, `REPEAT`, `LEAVE`, `ITERATE`, `RETURN`, `DECLARE`, the cursor
+// statements, `SIGNAL`/`RESIGNAL`, `GET DIAGNOSTICS`). The shared `Stmt` enum names every one of
+// them (## m5-t16, a controller-serialised shared-rule change), so a routine's, a trigger's and
+// an event's body is a statement node whose every inner statement is a child statement node:
+// the classifier sees what a body does. Every other MySQL DDL and utility construct has its
+// node in `core.ungram` (`CreateTableStmt`, `ColumnDef`, `AlterTableStmt`, `SetStmt`, …).
+
+// ---------------------------------------------------------------- accounts and secrets
+
+// An account or role: `user`, `'user'@'host'`, `` `user`@`host` ``, `user@host` (the lexer reads
+// `@host` as a user variable token), `CURRENT_USER[()]`.
+UserName =
+  ('ident' | 'string') ('op' ('ident' | 'string') | 'var')?
+| 'CURRENT_USER' ('(' ')')?
+
+// A secret literal (a password, an authentication string or hash): the string token(s) of every
+// `SECRET_VALUE` node are what history redaction must mask (`sql_parser::mysql_readers::
+// secret_literals`).
+SecretValue =
+  'string'
+| ('PASSWORD' | 'OLD_PASSWORD') '(' 'string' ')'
+
+// `IDENTIFIED BY 'pw' | BY RANDOM PASSWORD | BY PASSWORD 'hash'` (MariaDB), `IDENTIFIED WITH|VIA
+// plugin [BY 'pw' | AS 'hash' | USING 'auth' | BY RANDOM PASSWORD]`, then `REPLACE 'current'` and
+// `RETAIN CURRENT PASSWORD` (MySQL `ALTER USER`); `DISCARD OLD PASSWORD`.
+AuthOption =
+  'IDENTIFIED' ('WITH' | 'VIA')? Name? ('BY' | 'AS' | 'USING')? 'PASSWORD'? SecretValue?
+  ('RANDOM' 'PASSWORD')? ('REPLACE' SecretValue)? ('RETAIN' 'CURRENT' 'PASSWORD')?
+| 'DISCARD' 'OLD' 'PASSWORD'
+
+// One account of `CREATE USER` / `ALTER USER` / a MariaDB `GRANT … TO`: the name and how it
+// authenticates.
+UserSpec =
+  UserName AuthOption?
+
+// The account options after the accounts (`DEFAULT ROLE`, `REQUIRE`, `WITH` resource limits,
+// password and lock options, `COMMENT`/`ATTRIBUTE`).
+UserOption =
+  'DEFAULT' 'ROLE' UserName (',' UserName)*
+| 'REQUIRE' ('NONE' | TlsOption ('AND'? TlsOption)*)
+| 'WITH' ResourceOption ResourceOption*
+| 'PASSWORD' 'EXPIRE' ('DEFAULT' | 'NEVER' | 'INTERVAL' 'number' 'DAY')?
+| 'PASSWORD' 'HISTORY' ('DEFAULT' | 'number')
+| 'PASSWORD' 'REUSE' 'INTERVAL' ('DEFAULT' | 'number' 'DAY')
+| 'PASSWORD' 'REQUIRE' 'CURRENT' ('DEFAULT' | 'OPTIONAL')?
+| 'FAILED_LOGIN_ATTEMPTS' 'number'
+| 'PASSWORD_LOCK_TIME' ('number' | 'UNBOUNDED')
+| 'ACCOUNT' ('LOCK' | 'UNLOCK')
+| ('COMMENT' | 'ATTRIBUTE') 'string'
+
+TlsOption =
+  'SSL'
+| 'X509'
+| ('ISSUER' | 'SUBJECT' | 'CIPHER') 'string'
+
+ResourceOption =
+  ('MAX_QUERIES_PER_HOUR' | 'MAX_UPDATES_PER_HOUR' | 'MAX_CONNECTIONS_PER_HOUR'
+   | 'MAX_USER_CONNECTIONS' | 'MAX_STATEMENT_TIME') 'number'
+
+// `CREATE [OR REPLACE] USER [IF NOT EXISTS] account [auth], … [options]`.
+CreateUserStmt =
+  'CREATE' OrReplace? 'USER' IfNotExists? UserSpec (',' UserSpec)* UserOption*
+
+// `CREATE [OR REPLACE] ROLE [IF NOT EXISTS] role, … [WITH ADMIN account]` (MariaDB's `WITH
+// ADMIN`).
+CreateRoleStmt =
+  'CREATE' OrReplace? 'ROLE' IfNotExists? UserName (',' UserName)* ('WITH' 'ADMIN' UserName)?
+
+// `SET PASSWORD [FOR account] = 'pw' | PASSWORD('pw') | TO RANDOM [REPLACE 'current'] [RETAIN
+// CURRENT PASSWORD]` (the shared `SetAssignment` names it).
+SetPassword =
+  'PASSWORD' ('FOR' UserName)? ('op' SecretValue | 'TO' 'RANDOM') ('REPLACE' SecretValue)?
+  ('RETAIN' 'CURRENT' 'PASSWORD')?
+
+// `GRANT … ON *`, `*.*`, `db.*` (a table or routine is a `QualifiedName`; the shared `GrantStmt`
+// and `RevokeStmt` name it).
+PrivLevel =
+  'op' ('.' 'op')?
+| NameRef '.' 'op'
+
+// ---------------------------------------------------------------- DDL parts
+
+// `PARTITION BY …` of `CREATE|ALTER TABLE`, one opaque clause (the plan's scope): its words are
+// `IDENT`s, its brackets balanced; nothing in it is a statement or an expression to the tree.
+PartitionOptions =
+  'PARTITION' 'BY'
+  ('ident' | 'string' | 'number' | 'op' | ',' | '.' | '(' | ')')*
+
+// `SHOW … {FROM | IN} db_or_table | 'log' | position` (`SHOW COLUMNS FROM t FROM db`, `SHOW
+// BINLOG EVENTS IN 'log' FROM 4`).
+ShowFrom =
+  ('FROM' | 'IN') (QualifiedName | 'string' | 'number')
+
+// `CREATE [OR REPLACE] [DEFINER = account] EVENT [IF NOT EXISTS] name ON SCHEDULE schedule
+// [ON COMPLETION [NOT] PRESERVE] [ENABLE | DISABLE [ON SLAVE|REPLICA]] [COMMENT 'c'] DO body`:
+// the body is a statement node (a compound statement or one statement).
+CreateEventStmt =
+  'CREATE' OrReplace? DefinerClause? 'EVENT' IfNotExists? QualifiedName
+  'ON' 'SCHEDULE' EventSchedule EventOption* 'DO' Stmt
+
+// `AT timestamp`, `EVERY n unit [STARTS timestamp] [ENDS timestamp]`.
+EventSchedule =
+  'AT' Expr
+| 'EVERY' Expr IntervalUnit ('STARTS' Expr)? ('ENDS' Expr)?
+
+EventOption =
+  'ON' 'COMPLETION' 'NOT'? 'PRESERVE'
+| 'ENABLE'
+| 'DISABLE' ('ON' ('SLAVE' | 'REPLICA'))?
+| 'COMMENT' 'string'
+
+// ---------------------------------------------------------------- utility statements
+
+// `USE db`.
+UseStmt =
+  'USE' Name
+
+// `XA START|BEGIN xid [JOIN|RESUME]`, `XA END xid [SUSPEND [FOR MIGRATE]]`, `XA PREPARE xid`,
+// `XA COMMIT xid [ONE PHASE]`, `XA ROLLBACK xid`, `XA RECOVER [CONVERT XID]`.
+XaStmt =
+  'XA' ('START' | 'BEGIN' | 'END' | 'PREPARE' | 'COMMIT' | 'ROLLBACK' | 'RECOVER') XaId?
+  ('JOIN' | 'RESUME' | 'SUSPEND' ('FOR' 'MIGRATE')? | 'ONE' 'PHASE' | 'CONVERT' 'XID')?
+
+// `gtrid [, bqual [, formatID]]`.
+XaId =
+  ('string' | 'number') (',' ('string' | 'number') (',' 'number')?)?
+
+// `LOAD DATA [LOW_PRIORITY | CONCURRENT] [LOCAL] INFILE 'file' [REPLACE | IGNORE] INTO TABLE t
+// [PARTITION (…)] [CHARACTER SET cs] [FIELDS …] [LINES …] [IGNORE n LINES|ROWS] [(col | @var,
+// …)] [SET col = expr, …]`: reads a file (the server's, or the client's with `LOCAL`).
+LoadDataStmt =
+  'LOAD' 'DATA' ('LOW_PRIORITY' | 'CONCURRENT')? 'LOCAL'? 'INFILE' 'string'
+  ('REPLACE' | 'IGNORE')? 'INTO' 'TABLE' QualifiedName PartitionList?
+  CharacterSetClause? ExportOptions? LoadIgnoreRows? LoadColumnList? LoadSetList?
+
+LoadIgnoreRows =
+  'IGNORE' 'number' ('LINES' | 'ROWS')
+
+LoadColumnList =
+  '(' ((NameRef | 'var') (',' (NameRef | 'var'))*)? ')'
+
+LoadSetList =
+  'SET' SetItem (',' SetItem)*
+
+// `UNLOCK TABLES` (MySQL also `UNLOCK INSTANCE`).
+UnlockStmt =
+  'UNLOCK' ('TABLES' | 'TABLE' | 'INSTANCE')
+
+// `HANDLER t OPEN [[AS] alias]`, `HANDLER t READ [index] FIRST|NEXT|PREV|LAST [WHERE …] [LIMIT
+// …]`, `HANDLER t READ index = (v, …) …`, `HANDLER t CLOSE`.
+HandlerStmt =
+  'HANDLER' QualifiedName ('OPEN' Alias? | 'CLOSE' | 'READ' HandlerRead WhereClause? LimitClause?)
+
+HandlerRead =
+  NameRef? ('FIRST' | 'NEXT' | 'PREV' | 'LAST')
+| NameRef 'op' '(' Expr (',' Expr)* ')'
+
+// `KILL`, `FLUSH`, `RESET`, `PURGE`, `INSTALL`, `UNINSTALL`: parsed for their kind only (the
+// plan's scope), their arguments one opaque run of tokens (words are `IDENT`s).
+AdminStmt =
+  ('KILL' | 'FLUSH' | 'RESET' | 'PURGE' | 'INSTALL' | 'UNINSTALL')
+  ('ident' | 'string' | 'number' | 'op' | 'var' | ',' | '.' | '(' | ')')*
+
+// ---------------------------------------------------------------- compound statements
+
+// `[label:] BEGIN [NOT ATOMIC] [stmt; …] END [label]`: a stored program's block (MariaDB's
+// `BEGIN NOT ATOMIC` also at the top level). Every statement is a child statement node with its
+// `;` after it.
+CompoundStmt =
+  BlockLabel? 'BEGIN' ('NOT' 'ATOMIC')? (Stmt ';')* 'END' NameRef?
+
+// `label:` before `BEGIN`, `LOOP`, `WHILE`, `REPEAT`.
+BlockLabel =
+  Name 'op'
+
+// `IF cond THEN stmt; … [ELSEIF cond THEN stmt; …]* [ELSE stmt; …] END IF`.
+IfStmt =
+  'IF' Expr 'THEN' (Stmt ';') (Stmt ';')* ElseIfBranch* ElseBranch? 'END' 'IF'
+
+ElseIfBranch =
+  'ELSEIF' Expr 'THEN' (Stmt ';') (Stmt ';')*
+
+ElseBranch =
+  'ELSE' (Stmt ';') (Stmt ';')*
+
+// `CASE [value] WHEN v THEN stmt; … [ELSE stmt; …] END CASE` (the statement, not the
+// expression).
+CaseStmt =
+  'CASE' Expr? CaseStmtWhen CaseStmtWhen* ElseBranch? 'END' 'CASE'
+
+CaseStmtWhen =
+  'WHEN' Expr 'THEN' (Stmt ';') (Stmt ';')*
+
+// `[label:] LOOP stmt; … END LOOP [label]`.
+LoopStmt =
+  BlockLabel? 'LOOP' (Stmt ';') (Stmt ';')* 'END' 'LOOP' NameRef?
+
+// `[label:] WHILE cond DO stmt; … END WHILE [label]`.
+WhileStmt =
+  BlockLabel? 'WHILE' Expr 'DO' (Stmt ';') (Stmt ';')* 'END' 'WHILE' NameRef?
+
+// `[label:] REPEAT stmt; … UNTIL cond END REPEAT [label]`.
+RepeatStmt =
+  BlockLabel? 'REPEAT' (Stmt ';') (Stmt ';')* 'UNTIL' Expr 'END' 'REPEAT' NameRef?
+
+LeaveStmt =
+  'LEAVE' NameRef
+
+IterateStmt =
+  'ITERATE' NameRef
+
+// A stored function's `RETURN expr`.
+ReturnStmt =
+  'RETURN' Expr
+
+// `DECLARE var, … type [DEFAULT expr]`, `DECLARE name CONDITION FOR SQLSTATE [VALUE] 's' |
+// error_code`, `DECLARE name CURSOR FOR select`.
+DeclareStmt =
+  'DECLARE' Name (',' Name)* TypeRef CollateConstraint? ('DEFAULT' Expr)?
+| 'DECLARE' Name 'CONDITION' 'FOR' ConditionValue
+| 'DECLARE' Name 'CURSOR' 'FOR' SelectStmt
+
+// `DECLARE CONTINUE|EXIT HANDLER FOR condition, … stmt`: the handler's action is a statement
+// node.
+DeclareHandlerStmt =
+  'DECLARE' ('CONTINUE' | 'EXIT' | 'UNDO') 'HANDLER' 'FOR' ConditionValue (',' ConditionValue)*
+  Stmt
+
+// `SQLSTATE [VALUE] 's'`, a MySQL error code, a condition name, `SQLWARNING`, `NOT FOUND`,
+// `SQLEXCEPTION`.
+ConditionValue =
+  'SQLSTATE' 'VALUE'? 'string'
+| 'number'
+| NameRef
+| 'SQLWARNING'
+| 'NOT' 'FOUND'
+| 'SQLEXCEPTION'
+
+OpenStmt =
+  'OPEN' NameRef
+
+// `FETCH [[NEXT] FROM] cursor INTO var, …`.
+FetchCursorStmt =
+  'FETCH' ('NEXT'? 'FROM')? NameRef 'INTO' NameRef (',' NameRef)*
+
+CloseCursorStmt =
+  'CLOSE' NameRef
+
+// `SIGNAL condition [SET item = value, …]`, `RESIGNAL [condition] [SET …]`.
+SignalStmt =
+  ('SIGNAL' | 'RESIGNAL') ConditionValue? ('SET' SignalItem (',' SignalItem)*)?
+
+SignalItem =
+  Name 'op' Expr
+
+// `GET [CURRENT | STACKED] DIAGNOSTICS [CONDITION n] target = item, …`.
+GetDiagnosticsStmt =
+  'GET' ('CURRENT' | 'STACKED')? 'DIAGNOSTICS' ('CONDITION' Expr)?
+  DiagnosticsItem (',' DiagnosticsItem)*
+
+DiagnosticsItem =
+  (NameRef | 'var') 'op' Name
+
+// ---------------------------------------------------------------- parts of shared statements
+
+// `RENAME TABLE a TO b` / `RENAME USER a TO b`: one pair (the shared `RenameStmt` names it).
+RenamePair =
+  QualifiedName 'TO' QualifiedName
+| UserName 'TO' UserName
+
+// `LOCK TABLES t [[AS] a] READ [LOCAL] | [LOW_PRIORITY] WRITE`: one table and its lock (the
+// shared `LockStmt` names it).
+LockTablesItem =
+  TableRef ('READ' 'LOCAL'? | 'LOW_PRIORITY'? 'WRITE')

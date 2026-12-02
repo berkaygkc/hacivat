@@ -1,0 +1,11 @@
+-- construct: PURGE (kind only)
+-- kind: Admin
+PURGE BINARY LOGS BEFORE '2024-01-01 00:00:00'
+----
+SOURCE_FILE
+  ADMIN_STMT
+    WORD "PURGE"
+    IDENT "BINARY"
+    IDENT "LOGS"
+    IDENT "BEFORE"
+    STRING "'2024-01-01 00:00:00'"

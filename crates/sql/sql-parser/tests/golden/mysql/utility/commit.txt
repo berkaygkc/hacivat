@@ -1,0 +1,13 @@
+-- construct: COMMIT AND CHAIN
+-- kind: Commit
+COMMIT WORK AND NO CHAIN NO RELEASE
+----
+SOURCE_FILE
+  COMMIT_STMT
+    WORD "COMMIT"
+    WORD "WORK"
+    WORD "AND"
+    WORD "NO"
+    WORD "CHAIN"
+    WORD "NO"
+    WORD "RELEASE"

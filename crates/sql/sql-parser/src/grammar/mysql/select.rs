@@ -492,7 +492,8 @@ fn select_alias(p: &mut Parser<'_>) {
 
 /// A table alias: `ALIAS { 'AS'? NAME COLUMN_ALIAS_LIST? }` (an identifier only; the column
 /// list on a derived table, `with_columns`).
-fn table_alias(p: &mut Parser<'_>, with_columns: bool) {
+// ## m5-t16: `pub(crate)` (`LOCK TABLES`).
+pub(crate) fn table_alias(p: &mut Parser<'_>, with_columns: bool) {
     let has_as = p.at_kw(kw::AS);
     if !has_as && !nth_name_ok(p, 0) {
         return;
@@ -1084,7 +1085,8 @@ fn lock_wait(p: &mut Parser<'_>) {
 /// 'file' [CHARACTER SET cs] [FIELDS …] [LINES …]` writes a file on the server, `DUMPFILE
 /// 'file'` writes one row to a file, `@a, @b` sets user variables. `ok`: the statement's own
 /// query (elsewhere an error: "Misplaced INTO clause"). A plain name (a stored program's local
-/// variable) is not read here (fail closed; Task 16's compound statements).
+/// variable) is not read here (fail closed; Task 16's compound statements). ## m5-t16: inside a
+/// stored program's body a name is a local variable (`INTO_VARS { ('var' | NAME_REF) … }`).
 fn into_clause(p: &mut Parser<'_>, ok: bool) {
     let m = p.start();
     if !ok {
@@ -1105,10 +1107,15 @@ fn into_clause(p: &mut Parser<'_>, ok: bool) {
         p.bump();
         p.expect(K::STRING, E::UnexpectedToken);
         t.complete(p, K::INTO_DUMPFILE);
-    } else if p.at(K::USER_VAR) {
+    } else if p.at(K::USER_VAR) || (p.stored_program().is_some() && nth_name_ok(p, 0)) {
         let t = p.start();
+        let locals = p.stored_program().is_some();
         loop {
-            p.expect(K::USER_VAR, E::UnexpectedToken);
+            if locals && !p.at(K::USER_VAR) && nth_name_ok(p, 0) {
+                name(p, K::NAME_REF);
+            } else {
+                p.expect(K::USER_VAR, E::UnexpectedToken);
+            }
             if !p.eat(K::COMMA) {
                 break;
             }
@@ -1141,7 +1148,8 @@ pub(crate) fn charset_clause(p: &mut Parser<'_>) {
 /// `EXPORT_OPTIONS { EXPORT_OPTION* }`: `{FIELDS | COLUMNS} [TERMINATED BY s] [[OPTIONALLY]
 /// ENCLOSED BY c] [ESCAPED BY c]` then `LINES [STARTING BY s] [TERMINATED BY s]`, each group one
 /// `EXPORT_OPTION` (its keywords and strings in order).
-fn export_options(p: &mut Parser<'_>) {
+// ## m5-t16: `pub(crate)` (`LOAD DATA`).
+pub(crate) fn export_options(p: &mut Parser<'_>) {
     if !(p.at_kw(kw::FIELDS) || p.at_kw(kw::COLUMNS) || p.at_kw(kw::LINES)) {
         return;
     }

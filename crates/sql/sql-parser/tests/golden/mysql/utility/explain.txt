@@ -1,0 +1,37 @@
+-- construct: EXPLAIN FORMAT … statement
+-- kind: Explain
+EXPLAIN FORMAT = JSON SELECT * FROM t WHERE a = 1
+----
+SOURCE_FILE
+  EXPLAIN_STMT
+    WORD "EXPLAIN"
+    EXPLAIN_OPTIONS
+      EXPLAIN_FLAG
+        WORD "FORMAT"
+        OP "="
+        NAME
+          IDENT "JSON"
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            STAR
+              OP "*"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+        WHERE_CLAUSE
+          WORD "WHERE"
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "="
+            LITERAL
+              NUMBER "1"

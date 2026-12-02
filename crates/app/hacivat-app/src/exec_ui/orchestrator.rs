@@ -322,7 +322,8 @@ pub fn resolve_for_run_with(
 /// Whether two resolutions of the same place send (or offer) exactly the same text: the same
 /// units, or the same chooser over the same ranges with the same preselected row, or both
 /// nothing to run. Anything that sends nothing never matches a runnable answer.
-fn same_runnable(a: &Resolution, b: &Resolution) -> bool {
+// ## m5-t47b (named exception): Explain resolves its statement as Run does.
+pub(crate) fn same_runnable(a: &Resolution, b: &Resolution) -> bool {
     let units = |u: &[ExecUnit]| -> Vec<(std::ops::Range<usize>, std::sync::Arc<str>)> {
         u.iter()
             .map(|u| (u.doc_range.clone(), u.text.clone()))
@@ -406,6 +407,10 @@ fn on_execute(console: ConsoleId, req: ExecRequest, cx: &mut App) {
     };
     // One run at a time per console; Stop first (the toolbar's Run is Stop meanwhile).
     if exec.run.as_ref().is_some_and(|r| !r.ended) {
+        return;
+    }
+    // ## m5-t47b (named exception): nor while an explain is on its way (Stop stops it).
+    if crate::results::explain_view::running(console, cx) {
         return;
     }
     // ## m3b-t24-exec-ui: nor while the previous Run is still being prepared (a parameter
@@ -642,7 +647,8 @@ pub fn display_applied(console: ConsoleId, cx: &App) -> Option<(String, String)>
 
 /// Run on a console without a connection: the profile's connect starts, nothing runs
 /// (R-M3-45).
-fn connect_first(profile: &Profile, cx: &mut App) {
+// ## m5-t47b (named exception): Explain connects first as Run does.
+pub(crate) fn connect_first(profile: &Profile, cx: &mut App) {
     let id = profile.id;
     let connecting = cx
         .try_global::<crate::connections::ConnectionsModel>()
@@ -1189,7 +1195,8 @@ const NOT_SENT: &str = "hv-editor-mark-not-sent";
 const RERUN_NOT_READ: &str = "hv-vv-rerun-not-read";
 /// How long Run waits for the session's context before it classifies without it (fail-closed:
 /// unknown modes, and an unqualified builtin is then `Unknown`).
-const CONTEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+// ## m5-t47b (named exception)
+pub(crate) const CONTEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long after a run that had a confirm-in-transaction question its loss listener still
 /// waits for the session's report of a lost connection (fix round 1, I3).
 // ## m4b-t18-run-as-script fix round 1 (named exception): the script port's loss listener too.
@@ -1250,6 +1257,8 @@ pub fn run_busy(console: ConsoleId, cx: &App) -> bool {
         // ## m4b-t18-run-as-script fix round 1 (named exception; I1): or a streamed run on this
         // console or on the session it shares.
         || crate::scripts::run_as_script::blocks_run(console, cx)
+        // ## m5-t47b (named exception): or an explain on its way.
+        || crate::results::explain_view::running(console, cx)
 }
 
 // ## m4b-t18-run-as-script fix round 1 (named exception; I1, NOTES ruling 8)
@@ -1257,7 +1266,8 @@ pub fn run_busy(console: ConsoleId, cx: &App) -> bool {
 /// refused): a T2 preview never runs plain Run (its gutter ▶, its keys, the chooser, Re-run,
 /// Retry: only Run as script streams it), and nothing else runs on a session a streamed run
 /// holds, so two runs never interleave on one session.
-fn refuse_plain_run(console: ConsoleId, cx: &mut App) -> bool {
+// ## m5-t47b (named exception): Explain is refused there too.
+pub(crate) fn refuse_plain_run(console: ConsoleId, cx: &mut App) -> bool {
     if crate::scripts::run_as_script::blocks_run(console, cx) {
         say(console, "hv-scripts-run-session-busy", cx);
         return true;
@@ -1270,7 +1280,22 @@ fn refuse_plain_run(console: ConsoleId, cx: &mut App) -> bool {
 }
 // ## m4b-t18-run-as-script fix round 1
 
-fn preparing(console: ConsoleId, cx: &App) -> bool {
+// ## m5-t47b (named exception): the console's "don't ask again" pairs, for the gate of an
+// explain (`exec_ui::explain`), and the keys its confirmation added.
+pub(crate) fn suppressed_set(cx: &mut App) -> SuppressSet {
+    cx.default_global::<RunPrep>().suppressed.clone()
+}
+
+// ## m5-t47b (named exception)
+pub(crate) fn remember_suppressed(console: ConsoleId, keys: Vec<u64>, cx: &mut App) {
+    let prep = cx.default_global::<RunPrep>();
+    for key in keys {
+        prep.suppressed.insert(console.0, key);
+    }
+}
+
+// ## m5-t47b (named exception): Explain waits while a Run is being prepared.
+pub(crate) fn preparing(console: ConsoleId, cx: &App) -> bool {
     cx.try_global::<RunPrep>()
         .is_some_and(|p| p.busy.contains(&console))
 }
@@ -1509,7 +1534,8 @@ pub fn classify_ctx_in(
 /// session's read-only flag, transaction state and mode.
 /// ## m3b-t26-prod-unlock: production is no longer gated as read-only (R-M3-6 REVISED ends):
 /// every unit that is not a read meets the gate's production rows (R-M3-55).
-fn conn_safety(profile: &Profile, session: &SessionHandle, cx: &App) -> ConnSafety {
+// ## m5-t47b (named exception): an explain is gated on the same view of the connection.
+pub(crate) fn conn_safety(profile: &Profile, session: &SessionHandle, cx: &App) -> ConnSafety {
     let snap = session.state().borrow().clone();
     ConnSafety {
         engine: profile.engine,
@@ -2273,7 +2299,8 @@ struct RunTerms {
 /// The session's classification context (`SessionHandle::classifier_context`), or an unknown
 /// one when `timer` ends first (fail-closed; fix round 1, I1).
 /// With the context's generation (fix round 2; `None` when unknown).
-async fn context_within(
+// ## m5-t47b (named exception)
+pub(crate) async fn context_within(
     session: &SessionHandle,
     timer: impl std::future::Future<Output = ()>,
 ) -> (hacivat_session::session::ClassifierContext, Option<u64>) {

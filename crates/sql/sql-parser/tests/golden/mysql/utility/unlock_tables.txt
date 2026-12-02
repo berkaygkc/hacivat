@@ -1,0 +1,8 @@
+-- construct: UNLOCK TABLES
+-- kind: Unlock
+UNLOCK TABLES
+----
+SOURCE_FILE
+  UNLOCK_STMT
+    WORD "UNLOCK"
+    WORD "TABLES"

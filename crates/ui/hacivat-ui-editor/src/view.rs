@@ -171,6 +171,10 @@ pub enum EditorEvent {
     /// The completion popup's key contexts changed ([`EditorView::key_contexts`]): the host
     /// pushes them on the editor's focus (`CompletionOpen`, `CompletionSelected`).
     KeyContextsChanged,
+    // ## m5-t08-hover (named item)
+    /// The hover card's service action ran (`HoverTarget::Service`, "Reveal in explorer"): the
+    /// host acts on it. The card has closed and the focus is back in the editor.
+    HoverAction(u64),
     // ## m5-t12a (named exception)
     /// `editor.replace` (`all: false`): the host opens its find bar with the replace row,
     /// seeded as `FindRequested` is. `editor.replace_all` (`all: true`, `seed: None`): the host
@@ -282,6 +286,9 @@ pub struct EditorView {
     selected_cache: std::cell::Cell<Option<(u64, u64)>>,
     // ## m5-t07-completion (named item): the completion popup's state (`completion::state`).
     pub(crate) completion: crate::completion::CompletionState,
+    // ## m5-t08-diagnostics (named items): the diagnostics field and the hover card.
+    pub(crate) diagnostics: crate::diagnostics::DiagnosticsField,
+    pub(crate) hover: crate::hover::HoverState,
 }
 
 impl std::fmt::Debug for EditorView {
@@ -382,6 +389,8 @@ impl EditorView {
             cx.observe_window_activation(window, |v, window, cx| {
                 if !window.is_window_active() {
                     crate::completion::state::close(v, cx);
+                    // ## m5-t08-hover (named line): the hover card closes too.
+                    crate::hover::close_in(v, window, cx);
                 }
             }),
         ];
@@ -443,6 +452,9 @@ impl EditorView {
             selected_cache: std::cell::Cell::new(None),
             // ## m5-t07-completion
             completion: crate::completion::CompletionState::default(),
+            // ## m5-t08-diagnostics
+            diagnostics: crate::diagnostics::DiagnosticsField::default(),
+            hover: crate::hover::HoverState::default(),
         };
         commands::lines_opened(&mut view);
         view
@@ -475,6 +487,11 @@ impl EditorView {
         crate::mouse::end_drag(self);
         // ## m5-t07-completion (named line): the popup closes with the focus (demofix-9).
         crate::completion::state::close(self, cx);
+        // ## m5-t08-hover (named line): so does the hover card, unless the focus went into it
+        // (the second `editor.show_info`).
+        if !crate::hover::focus_inside(self, window) {
+            crate::hover::close(self, cx);
+        }
         ime::on_blur(self, window, cx);
     }
 
@@ -602,6 +619,8 @@ impl EditorView {
         // (UI-EDIT-16 step 10, UI-EDIT-12 step 16).
         if composing {
             crate::completion::state::close(self, cx);
+            // ## m5-t08-hover (named line)
+            crate::hover::close(self, cx);
         }
         preview::on_composition(&mut self.band, composing);
         // ## m3a-t27-ime-clipboard (named exception): `FocusedInput`, the platform's notify
@@ -723,6 +742,8 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         crate::completion::state::close(self, cx);
+        // ## m5-t08-hover (named line)
+        crate::hover::close(self, cx);
         self.service.close(self.doc);
         let snap = self.model.snapshot();
         service.open(self.doc, &snap, self.ctx, cx);
@@ -741,6 +762,45 @@ impl EditorView {
     /// window's bottom. The popup never covers what lies below it.
     pub fn set_popup_bottom(&mut self, bottom: Option<crate::completion::PopupBottom>) {
         self.completion.bottom = bottom;
+    }
+
+    // ## m5-t08-diagnostics (named items; ADR 0007 `## m5-t08`)
+    /// Replaces `push.source`'s diagnostics in `push.scope` (the whole document when `None`)
+    /// with `push.items`, computed at `push.version` and rebased to the current text. Semantic
+    /// and lint pushes wait 150 ms; a parse error in the caret's statement waits for the caret
+    /// to leave it or a second of idle (R-M5-13).
+    pub fn push_diagnostics(
+        &mut self,
+        push: crate::diagnostics::DiagnosticsPush,
+        cx: &mut Context<Self>,
+    ) {
+        crate::diagnostics::push(self, push, cx);
+    }
+
+    /// The diagnostics drawn now (at most 1,000), at the current text, in text order.
+    pub fn drawn_diagnostics(&self) -> Vec<crate::diagnostics::EditorDiagnostic> {
+        crate::diagnostics::drawn_diagnostics(self)
+    }
+
+    /// How many diagnostics the field holds, draws and holds back.
+    pub fn diagnostics_summary(&self) -> crate::diagnostics::DiagnosticsSummary {
+        crate::diagnostics::summary(self)
+    }
+
+    /// The rows the last frame drew a diagnostics glyph on (the gutter's column).
+    pub fn diagnostic_rows(&self) -> &[u32] {
+        &self.diagnostics.rows
+    }
+
+    // ## m5-t08-hover (named items)
+    /// What the open hover card shows (`None` while closed).
+    pub fn hover_card(&self) -> Option<crate::hover::HoverCardView> {
+        crate::hover::view(self)
+    }
+
+    /// The keyboard focus is in the hover card (its button, or the card).
+    pub fn hover_focused(&self, window: &Window) -> bool {
+        crate::hover::focus_inside(self, window)
     }
 
     /// Runs the editor command `id`; `false` when there is no such command.
@@ -1316,6 +1376,11 @@ impl EditorView {
         // ## m5-t07-completion (named line): the popup refilters, follows or closes (after the
         // service heard of the change, so a request it makes is for a version it knows).
         crate::completion::state::on_commit(self, &committed, event, text_changed, cx);
+        // ## m5-t08-diagnostics (named lines): the diagnostics follow the text (an execution
+        // error's statement edited goes stale; a held parse error shows once the caret left its
+        // statement); typing closes the hover card.
+        crate::diagnostics::on_commit(self, &committed, text_changed, cx);
+        crate::hover::on_commit(self, text_changed, cx);
         let why = if text_changed {
             Refresh::Changed
         } else {
@@ -1415,6 +1480,8 @@ impl Render for EditorView {
         let overlay = commands::overlay(self, window, cx);
         // ## m5-t07-completion (named line): the completion popup, an editor-owned overlay.
         let completion = crate::completion::popup::overlay(self, window, cx);
+        // ## m5-t08-hover (named line): the hover card, an editor-owned overlay.
+        let hover = crate::hover::overlay(self, window, cx);
         // ## m3c-t41
         let placeholder = self.placeholder_element(window, cx);
         let text = EditorElement::new(
@@ -1438,6 +1505,8 @@ impl Render for EditorView {
             .children(overlay)
             // ## m5-t07-completion
             .children(completion)
+            // ## m5-t08-hover
+            .children(hover)
             // ## m3c-t41
             .children(placeholder)
     }

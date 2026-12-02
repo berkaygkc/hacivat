@@ -36,6 +36,8 @@ pub mod fixtures;
 pub mod marks;
 pub mod orchestrator;
 pub mod tx;
+// ## m5-t47b (HV-EXEC-13): Explain plan and Explain analyze.
+pub mod explain;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -67,6 +69,8 @@ pub fn install(cx: &mut App) {
     cx.default_global::<ExecUi>();
     cancel::register(cx);
     tx::register(cx);
+    // ## m5-t47b
+    explain::register(cx);
 }
 
 // ## m3a-t33-exec-ui

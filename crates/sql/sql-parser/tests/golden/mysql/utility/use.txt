@@ -1,0 +1,9 @@
+-- construct: USE
+-- kind: Use
+USE `my db`
+----
+SOURCE_FILE
+  USE_STMT
+    WORD "USE"
+    NAME
+      QUOTED_IDENT "`my db`"

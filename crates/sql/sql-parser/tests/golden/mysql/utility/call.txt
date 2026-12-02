@@ -1,0 +1,28 @@
+-- construct: CALL
+-- kind: Call
+CALL db.p(1, @out, 'x')
+----
+SOURCE_FILE
+  CALL_STMT
+    WORD "CALL"
+    CALL_EXPR
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "db"
+        DOT "."
+        NAME_REF
+          IDENT "p"
+      ARG_LIST
+        L_PAREN "("
+        ARG
+          LITERAL
+            NUMBER "1"
+        COMMA ","
+        ARG
+          VAR_EXPR
+            USER_VAR "@out"
+        COMMA ","
+        ARG
+          LITERAL
+            STRING "'x'"
+        R_PAREN ")"

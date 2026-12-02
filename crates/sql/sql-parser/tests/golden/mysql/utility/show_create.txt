@@ -1,0 +1,15 @@
+-- construct: SHOW CREATE TABLE
+-- kind: Show
+SHOW CREATE TABLE db.t
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    IDENT "CREATE"
+    IDENT "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"

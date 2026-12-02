@@ -1,0 +1,16 @@
+-- construct: XA COMMIT … ONE PHASE
+-- kind: Xa
+XA COMMIT 'gtrid', 'bqual', 1 ONE PHASE
+----
+SOURCE_FILE
+  XA_STMT
+    WORD "XA"
+    WORD "COMMIT"
+    XA_ID
+      STRING "'gtrid'"
+      COMMA ","
+      STRING "'bqual'"
+      COMMA ","
+      NUMBER "1"
+    WORD "ONE"
+    WORD "PHASE"

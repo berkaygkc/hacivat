@@ -1,0 +1,14 @@
+-- construct: FLUSH (kind only)
+-- kind: Admin
+FLUSH TABLES t1, t2 WITH READ LOCK
+----
+SOURCE_FILE
+  ADMIN_STMT
+    WORD "FLUSH"
+    IDENT "TABLES"
+    IDENT "t1"
+    COMMA ","
+    IDENT "t2"
+    IDENT "WITH"
+    IDENT "READ"
+    IDENT "LOCK"

@@ -1,0 +1,8 @@
+-- construct: BEGIN WORK
+-- kind: Begin
+BEGIN WORK
+----
+SOURCE_FILE
+  BEGIN_STMT
+    WORD "BEGIN"
+    WORD "WORK"

@@ -1,0 +1,13 @@
+-- construct: SHOW GRANTS FOR
+-- kind: Show
+SHOW GRANTS FOR 'u'@'%'
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    IDENT "GRANTS"
+    IDENT "FOR"
+    USER_NAME
+      STRING "'u'"
+      OP "@"
+      STRING "'%'"

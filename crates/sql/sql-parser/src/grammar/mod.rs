@@ -206,6 +206,17 @@ mod tests {
                     );
                     continue;
                 }
+                // ## m5-t16 (named exception): every other MySQL/MariaDB row runs Task 16's
+                // grammar (none answers `NotImplemented`).
+                if mysql {
+                    assert!(
+                        !p.errors
+                            .iter()
+                            .any(|e| e.code == ParseErrorCode::NotImplemented),
+                        "{d:?} {e:?}"
+                    );
+                    continue;
+                }
                 assert_eq!(p.stmt_kinds, [StmtKind::Unknown], "{d:?} {e:?}");
                 let root = SyntaxNode::new_root(p.green);
                 assert_eq!(
@@ -383,6 +394,11 @@ mod tests {
             (MY, "VALUES ROW(1) ORDER BY 1", S::Select),
             (MY, "TABLE t UNION TABLE u", S::Select),
             (MY, "BEGIN NOT ATOMIC SELECT 1; END", S::Compound),
+            // ## m5-t16 (named exception): MariaDB's temporary sequence, MySQL's role grants
+            // and `DROP PREPARE`.
+            (MY, "CREATE TEMPORARY SEQUENCE s", S::CreateSequence),
+            (MY, "GRANT r TO u", S::GrantRole),
+            (MY, "DROP PREPARE s", S::Deallocate),
             (MY, "EXPLAIN t", S::Describe),
             (MY, "DESCRIBE SELECT 1", S::Explain),
             (MY, "DESC SELECT 1", S::Explain),

@@ -1,0 +1,43 @@
+-- construct: CREATE USER with auth, TLS, limits, password options
+-- kind: CreateUser
+CREATE USER IF NOT EXISTS 'app'@'%' IDENTIFIED WITH caching_sha2_password BY 'secret' REQUIRE SSL WITH MAX_QUERIES_PER_HOUR 100 PASSWORD EXPIRE INTERVAL 90 DAY ACCOUNT LOCK
+----
+SOURCE_FILE
+  CREATE_USER_STMT
+    WORD "CREATE"
+    WORD "USER"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    USER_SPEC
+      USER_NAME
+        STRING "'app'"
+        OP "@"
+        STRING "'%'"
+      AUTH_OPTION
+        WORD "IDENTIFIED"
+        WORD "WITH"
+        NAME
+          IDENT "caching_sha2_password"
+        WORD "BY"
+        SECRET_VALUE
+          STRING "'secret'"
+    USER_OPTION
+      WORD "REQUIRE"
+      TLS_OPTION
+        WORD "SSL"
+    USER_OPTION
+      WORD "WITH"
+      RESOURCE_OPTION
+        WORD "MAX_QUERIES_PER_HOUR"
+        NUMBER "100"
+    USER_OPTION
+      WORD "PASSWORD"
+      WORD "EXPIRE"
+      WORD "INTERVAL"
+      NUMBER "90"
+      WORD "DAY"
+    USER_OPTION
+      WORD "ACCOUNT"
+      WORD "LOCK"

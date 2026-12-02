@@ -1,0 +1,62 @@
+-- construct: CREATE INDEX with prefix, functional key part, options
+-- kind: CreateIndex
+CREATE UNIQUE INDEX i USING BTREE ON db.t (a(10), (b + 1) DESC) COMMENT 'c' ALGORITHM = INPLACE LOCK = NONE
+----
+SOURCE_FILE
+  CREATE_INDEX_STMT
+    WORD "CREATE"
+    WORD "UNIQUE"
+    WORD "INDEX"
+    NAME
+      IDENT "i"
+    WORD "USING"
+    NAME
+      IDENT "BTREE"
+    WORD "ON"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    INDEX_COLUMN_LIST
+      L_PAREN "("
+      INDEX_COLUMN
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        TYPE_MODIFIERS
+          L_PAREN "("
+          LITERAL
+            NUMBER "10"
+          R_PAREN ")"
+      COMMA ","
+      INDEX_COLUMN
+        PAREN_EXPR
+          L_PAREN "("
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+            BIN_OP
+              OP "+"
+            LITERAL
+              NUMBER "1"
+          R_PAREN ")"
+        WORD "DESC"
+      R_PAREN ")"
+    INDEX_OPTION
+      WORD "COMMENT"
+      STRING "'c'"
+    INDEX_OPTION
+      WORD "ALGORITHM"
+      OP "="
+      NAME
+        IDENT "INPLACE"
+    INDEX_OPTION
+      WORD "LOCK"
+      OP "="
+      NAME
+        IDENT "NONE"

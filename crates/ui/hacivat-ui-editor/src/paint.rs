@@ -49,7 +49,8 @@ pub(crate) fn background(bounds: Bounds<Pixels>, theme: &EditorTheme, window: &m
 }
 
 /// The window x of content x `x` (from a line's start).
-fn wx(layout: &FrameLayout, x: f32) -> f32 {
+// ## m5-t08-diagnostics (named exception): crate-visible for the squiggles.
+pub(crate) fn wx(layout: &FrameLayout, x: f32) -> f32 {
     (layout.origin_x + f64::from(x)) as f32
 }
 
@@ -196,7 +197,8 @@ fn text(layout: &FrameLayout, theme: &EditorTheme, window: &mut Window, cx: &mut
 }
 
 /// The baseline of `row`, from its first shaped piece (GPUI centres a line in its row).
-fn baseline(row: &RowLayout, lh: Pixels) -> Pixels {
+// ## m5-t08-diagnostics (named exception): crate-visible for the squiggles.
+pub(crate) fn baseline(row: &RowLayout, lh: Pixels) -> Pixels {
     row.pieces
         .iter()
         .find_map(|p| match &p.kind {

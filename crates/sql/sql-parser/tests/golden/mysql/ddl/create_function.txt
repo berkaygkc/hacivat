@@ -1,0 +1,54 @@
+-- construct: CREATE FUNCTION with RETURNS and RETURN body
+-- kind: CreateFunction
+CREATE FUNCTION f(a INT, b INT) RETURNS INT DETERMINISTIC NO SQL RETURN a + b
+----
+SOURCE_FILE
+  CREATE_FUNCTION_STMT
+    WORD "CREATE"
+    WORD "FUNCTION"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "f"
+    PARAM_LIST
+      L_PAREN "("
+      PARAM
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      COMMA ","
+      PARAM
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      R_PAREN ")"
+    RETURNS_CLAUSE
+      WORD "RETURNS"
+      TYPE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "INT"
+    ROUTINE_OPTION
+      WORD "DETERMINISTIC"
+    ROUTINE_OPTION
+      WORD "NO"
+      WORD "SQL"
+    ROUTINE_BODY
+      RETURN_STMT
+        WORD "RETURN"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          BIN_OP
+            OP "+"
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"

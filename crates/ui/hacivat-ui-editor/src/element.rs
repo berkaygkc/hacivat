@@ -409,7 +409,10 @@ impl FrameLayout {
 const DECORATION_GAP: usize = 64 << 10;
 
 /// The gutter's base width (three digits) and the scrollbar track's width.
-const GUTTER_BASE: f32 = 58.0;
+// ## m5-t08-diagnostics (named exception; D-M5-T2-4): 58 → 72 px, the always-reserved 14 px
+// diagnostics column between the mark column and the numbers (the code never shifts when the
+// first diagnostic appears).
+const GUTTER_BASE: f32 = 72.0;
 const TRACK_WIDTH: f32 = 8.0;
 /// The text starts this far right of the gutter.
 pub(crate) const TEXT_INSET: f32 = 8.0;
@@ -437,6 +440,8 @@ pub struct FramePrepaint {
     pub(crate) buttons: gutter::ButtonFrame,
     // ## m4b-t17-secrets-ui (named item): the host's line-mark glyphs.
     pub(crate) line_marks: crate::line_marks::LineMarkFrame,
+    // ## m5-t08-diagnostics (named item): the diagnostics column's glyphs.
+    pub(crate) diag_glyphs: crate::diagnostics::GlyphFrame,
     /// The whole element (wheel scrolling).
     pub(crate) hitbox: Hitbox,
     /// The text area (the I-beam, clicks and drags).
@@ -925,8 +930,14 @@ pub(crate) fn prepaint_frame(
 
     v.scroll.clamp(&map, view_h);
     let reveal = std::mem::take(&mut v.scroll.reveal);
+    // ## m5-t08-diagnostics (named lines): `editor.next_problem` centres a line out of view.
+    let center = std::mem::take(&mut v.scroll.center);
     if reveal {
-        v.scroll.reveal_line(&map, caret_line, view_h);
+        if center {
+            v.scroll.center_line(&map, caret_line, view_h);
+        } else {
+            v.scroll.reveal_line(&map, caret_line, view_h);
+        }
     }
 
     let sources = v.sources.clone();
@@ -1053,6 +1064,8 @@ pub(crate) fn prepaint_frame(
     });
     // ## m5-t07-completion (named line): the popup's first frame places it (its side, once).
     crate::completion::state::after_layout(v, window, cx);
+    // ## m5-t08-hover (named line): so is the hover card's.
+    crate::hover::after_layout(v, window, cx);
     // ## m3c-narrow: the banner's form follows the width this frame gave the editor; a frame
     // whose width crossed the narrow line draws once more with the other form.
     // ## m3c-narrow (fix round 1, M5): only while a banner shows.
@@ -1107,6 +1120,8 @@ pub(crate) fn prepaint_frame(
         buttons,
         // ## m4b-t17-secrets-ui (named item)
         line_marks: crate::line_marks::LineMarkFrame::default(),
+        // ## m5-t08-diagnostics (named item)
+        diag_glyphs: crate::diagnostics::GlyphFrame::default(),
         hitbox,
         text_hitbox,
         focused,
@@ -1129,6 +1144,10 @@ pub(crate) fn prepaint_frame(
         crate::line_marks::prepaint(&v.line_marks, &frame.gutter(), &taken, window, cx);
     // ## m4b-t17-secrets-ui fix round 1 (named line): the host reads them back.
     v.line_marks.painted.clone_from(&frame.line_marks.rows);
+    // ## m5-t08-diagnostics (named lines): the diagnostics column (x 22–34, beside the mark
+    // column and the numbers, never over them).
+    frame.diag_glyphs = crate::diagnostics::prepaint_gutter(v, &frame.gutter(), window, cx);
+    v.diagnostics.rows.clone_from(&frame.diag_glyphs.rows);
     frame
 }
 
@@ -1167,6 +1186,8 @@ pub(crate) fn paint_frame(
         );
         // ## m3c-t33-find (named exception): the other find matches' outlines.
         crate::find::paint(v, layout, window, cx);
+        // ## m5-t08-diagnostics (named line): the squiggles, over the text.
+        crate::diagnostics::paint_squiggles(v, layout, window, cx);
         // ## m3c-t34-editor (named exception): the ▶ buttons first (the tab order runs down the
         // ▶ column, then the fold column).
         gutter::paint_buttons(&frame.buttons, window, cx);
@@ -1175,6 +1196,8 @@ pub(crate) fn paint_frame(
         marks::paint(&v.marks, &g, layout, &frame.mark_hits, window, cx);
         // ## m4b-t17-secrets-ui (named line)
         crate::line_marks::paint(&frame.line_marks, window, cx);
+        // ## m5-t08-diagnostics (named line)
+        crate::diagnostics::paint_gutter(&frame.diag_glyphs, window, cx);
         if frame.focused && v.blink.visible() {
             paint::carets(layout, &frame.snapshot, &theme, window);
         }
@@ -1191,6 +1214,13 @@ pub(crate) fn paint_frame(
     // Fix round 1 (M9): bucketed by pixel row, cached per count generation.
     let ticks = crate::find::tick_rows(v, frame.track, &map);
     let current = crate::find::current_tick(v, frame.track, &map);
+    // ## m5-t08-diagnostics (named line): the diagnostics' marks.
+    // Fix round 1: built only when the track draws marks (the text is taller than the view).
+    let diag_marks = if map.visible_rows() > frame.visible_lines {
+        crate::diagnostics::track_marks(v, cx)
+    } else {
+        Vec::new()
+    };
     let map = &map;
     scrollbar::paint(
         &ScrollbarCtx {
@@ -1203,6 +1233,8 @@ pub(crate) fn paint_frame(
             map,
             find_ticks: &ticks,
             find_current: current,
+            // ## m5-t08-diagnostics (named line)
+            diagnostics: &diag_marks,
         },
         &v.marks,
         window,
@@ -1220,6 +1252,8 @@ pub(crate) fn paint_frame(
     scrollbar::listen_thumb(view, frame, window);
     // ## m3c-t32-fold (named exception)
     crate::fold_gutter::listen(view, frame, window);
+    // ## m5-t08-hover (named line): the pointer's rest opens the hover card.
+    crate::hover::listen(view, frame, window);
     if let Some(probe) = v.probe.clone() {
         probe.painted(cx);
     }

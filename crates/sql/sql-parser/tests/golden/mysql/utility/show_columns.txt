@@ -1,0 +1,22 @@
+-- construct: SHOW FULL COLUMNS FROM … LIKE
+-- kind: Show
+SHOW FULL COLUMNS FROM t FROM db LIKE 'a%'
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    IDENT "FULL"
+    IDENT "COLUMNS"
+    SHOW_FROM
+      WORD "FROM"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    SHOW_FROM
+      WORD "FROM"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "db"
+    WORD "LIKE"
+    LITERAL
+      STRING "'a%'"

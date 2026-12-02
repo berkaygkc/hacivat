@@ -5688,3 +5688,186 @@ hv-replace-gave-up = Nothing was replaced: the text kept changing. Try Replace a
 # Variables:
 #   $name (String) - the schema name the file was attached as, verbatim, e.g. "arşiv".
 hv-explorer-attached-tip = { $name } is a database file attached to this connection. It stays here until it is detached or the connection closes.
+
+## m5-t08-diagnostics
+# The diagnostics in the SQL editor (design/m5-language NOTES surfaces 2 and 3): the gutter glyph's name, the editor's description and the announcement of Next problem.
+# Variables:
+#   $severity (String) - error, warning, info or hint.
+#   $message (String) - the diagnostic's message as the language service wrote it, e.g. Comparing with = NULL is never true.
+hv-diag-a11y = { $severity ->
+        [error] Error: { $message }
+        [warning] Warning: { $message }
+        [info] Info: { $message }
+       *[hint] Hint: { $message }
+    }
+# Said politely when Next problem or Previous problem moves the caret to a problem.
+# Variables:
+#   $text (String) - the problem as hv-diag-a11y says it, e.g. Warning: Comparing with = NULL is never true.
+#   $line (Number) - the problem's line, from 1.
+hv-diag-at-line = { $text }, line { $line }
+# A line of the hover card of a server error whose statement was edited after it ran.
+hv-diag-stale = Edited since it ran: this may no longer apply.
+# The tooltip and accessible name of the error badge after a folded header's "⋯ n lines".
+# Variables:
+#   $n (Number) - how many errors the folded lines hold, e.g. 2.
+hv-diag-fold-badge = { $n ->
+        [one] { $n } error inside the fold
+       *[other] { $n } errors inside the fold
+    }
+# The last line of a gutter diagnostic glyph's tooltip when the line has more problems than it lists.
+# Variables:
+#   $n (Number) - how many more problems the line has, e.g. 2.
+hv-diag-tip-more = { $n } more on this line
+
+## m5-t08-hover
+# The hover card's button that applies a verified, safe fix to the SQL text.
+hv-hover-apply = Apply fix
+# The hover card's footer while the keyboard is in the editor: pressing the Show info key again moves into the card.
+# Variables:
+#   $key (String) - the Show info key as the keymap writes it, e.g. ⌃J.
+hv-hover-focus-hint = { $key } again moves into this card
+# The hover card's footer while the keyboard is in the card.
+# Variables:
+#   $esc (String) - the Escape key as the keymap writes it, e.g. esc.
+hv-hover-back-hint = { $esc } back to the editor
+# Said politely when a fix chosen in the hover card could not be applied (the text changed, or the fix could not be verified); nothing changed.
+hv-hover-fix-not-applied = The fix wasn't applied: the text changed or it could not be verified.
+
+## m5-t47b
+# The palette row that shows the planner's plan for the statement at the caret (or the selected statement) in the results' Plan tab. The statement does not run.
+hv-cmd-console-explain = Explain plan
+# The palette row that runs the statement at the caret with EXPLAIN ANALYZE inside a read-only transaction that is then rolled back, and shows the plan with what each step took. Only for statements that only read.
+hv-cmd-console-explain-analyze = Explain analyze
+# The results strip's tab that shows this console's last plan (EXPLAIN).
+hv-plan-tab = Plan
+# The accessible name of the plan's view switch (Tree, Table, Raw text).
+hv-plan-view-label = Plan view
+# The plan view switch: the plan as an indented tree.
+hv-plan-view-tree = Tree
+# The plan view switch: the plan as a table, one row per step.
+hv-plan-view-table = Table
+# The plan view switch: the server's own plan text.
+hv-plan-view-raw = Raw text
+# Tooltip of the Tree and Table views when Hacivat couldn't read the plan: only its text can be shown.
+hv-plan-view-off = Hacivat couldn't read this plan, so only its text can be shown.
+# The plan table's column header: the step's operation (Seq Scan, Hash Join…), indented under its parent.
+hv-plan-col-op = Operation
+# The plan table's column header: the table or index the step reads.
+hv-plan-col-obj = Object
+# The plan table's column header: the planner's estimate of the rows the step returns.
+hv-plan-col-rows = Est. rows
+# The plan table's column header: the planner's cost estimate, in the database's own units.
+hv-plan-col-cost = Cost
+# The plan table's column header: the rows the step returned when the statement ran (ANALYZE).
+hv-plan-col-actual = Rows
+# The plan table's column header: how long the step took when the statement ran (ANALYZE).
+hv-plan-col-time = Time
+# The plan table's column header: how many times the step ran (ANALYZE).
+hv-plan-col-loops = Loops
+# The plan toolbar's note when the statement did not run (a plain EXPLAIN).
+hv-plan-estimated = Estimated plan · the statement did not run
+# The plan toolbar's note after EXPLAIN ANALYZE: the statement ran in a read-only transaction that was rolled back, and how long it took.
+# Variables:
+#   $ms (Decimal) - the statement's run time in milliseconds, e.g. 41.9.
+hv-plan-analyzed = Ran with ANALYZE in a read-only transaction, then rolled back · { $ms } ms
+# Shown over the server's text when Hacivat couldn't read the plan's format.
+hv-plan-raw-note = Hacivat couldn't read this plan's format, so it shows the server's text as it came.
+# Shown over the server's text when the plan was too large to read.
+# Variables:
+#   $mb (Number) - the largest plan Hacivat reads, in megabytes, e.g. 50.
+hv-plan-raw-large = This plan is larger than { $mb } MB, so Hacivat shows its text without reading it.
+# Shown when the server answered more plan rows than Hacivat reads; the plan is not shown.
+# Variables:
+#   $max (Number) - the most plan rows Hacivat reads, e.g. 200000.
+hv-plan-raw-rows = The server answered more than { $max } rows for this plan, so Hacivat didn't read it.
+# Shown in place of the plan's text when the server sent none (or none was kept).
+hv-plan-raw-empty = There is no plan text to show.
+# Why Explain analyze is not offered for this statement (the menu's reason and the refusal).
+hv-plan-analyze-off = Only for statements that only read: ANALYZE runs the statement.
+# A plan step's estimated rows in the plan tree.
+# Variables:
+#   $n (Decimal) - the planner's row estimate, e.g. 1200.
+hv-plan-meta-rows = rows { $n }
+# A plan step's estimated cost in the plan tree, in the database's own cost units.
+# Variables:
+#   $n (Decimal) - the cost, e.g. 35.5.
+hv-plan-meta-cost = cost { $n }
+# A time in milliseconds (the plan tree and table).
+# Variables:
+#   $ms (Decimal) - the time, e.g. 0.09.
+hv-plan-ms = { $ms } ms
+# A number in the plan table, in the format locale.
+# Variables:
+#   $n (Decimal) - the number, e.g. 1200.
+hv-plan-num = { $n }
+# Tooltip of the neutral bar beside a step's time: the step's share of the whole statement's time.
+# Variables:
+#   $pct (Number) - the share in percent, e.g. 42.
+hv-plan-share = Share of the time: { $pct }%
+# A plan step that never ran during EXPLAIN ANALYZE (shown dimmed).
+hv-plan-never = never executed
+# The Plan tab's body while the EXPLAIN is on its way.
+hv-plan-running = Explaining the statement…
+# The Plan tab's body while EXPLAIN ANALYZE runs the statement.
+hv-plan-analyzing = Running the statement with ANALYZE…
+# The Plan tab's body after the user stopped the EXPLAIN.
+hv-plan-stopped = Stopped: there is no plan.
+# The Plan tab's body when the server refused the EXPLAIN; its message follows verbatim.
+hv-plan-failed = The server refused the EXPLAIN.
+# The caption over the server's own message, shown as it came (never translated).
+hv-plan-server-message = The server's message, as it came
+# The Plan tab's body when the connection dropped before the plan arrived.
+hv-plan-failed-lost = The connection was lost before the plan arrived.
+# The Plan tab's body when the session could not run the EXPLAIN for another reason.
+hv-plan-failed-other = The plan couldn't be fetched: the session couldn't run the EXPLAIN.
+# The Plan tab's body when the transaction state changed before the EXPLAIN was sent.
+hv-plan-failed-tx = The transaction state changed before the explain was sent, so nothing ran. Try again.
+# The Plan tab's body when the connection's settings changed before the EXPLAIN was sent.
+hv-plan-failed-context = The connection's settings changed before the explain was sent, so nothing ran. Try again.
+# Said when Explain is asked for something other than exactly one statement.
+hv-plan-refused-one = Explain works on one statement: put the caret in it, or select exactly one.
+# Said when the statement has parameters (:name, ?) Explain cannot fill in.
+hv-plan-refused-params = Explain can't fill in parameters: write the values into the statement first.
+# Said when the connection's database has no EXPLAIN Hacivat can send.
+hv-plan-refused-unsupported = Hacivat can't explain statements on this database.
+# Said when the database has no EXPLAIN ANALYZE Hacivat can run (SQLite and MariaDB have none here; MySQL needs 8.0.18 or later).
+hv-plan-refused-analyze-unsupported = This database has no EXPLAIN ANALYZE that Hacivat can run.
+# Said when the statement is already an EXPLAIN.
+hv-plan-refused-already = This statement is already an EXPLAIN: run it instead.
+# Said when the explain cannot run inside the user's open transaction.
+hv-plan-refused-in-tx = Finish or roll back your transaction first: this explain can't run inside it.
+# Said when Hacivat cannot explain the statement safely; nothing is sent.
+hv-plan-refused-denied = Hacivat can't explain this statement safely, so nothing was sent.
+# Said when the connection's settings could not be confirmed before the explain; nothing is sent.
+hv-plan-refused-context = Hacivat couldn't confirm the connection's settings, so nothing was sent. Try again.
+# Said when Explain is asked while the console is running or preparing something else.
+hv-plan-refused-busy = Wait for the running statement to finish, or stop it, before you explain one.
+# Said when the user cancelled the confirmation before the explain; nothing was sent.
+hv-plan-cancelled = Explain cancelled; nothing was sent.
+# The plan toolbar's Copy button (tooltip and accessible name): copies the server's plan text.
+hv-plan-copy = Copy the plan's text
+# The accessible name of the plan tree and of the plan table.
+hv-plan-steps = Plan steps
+# The accessible name of the plan's text.
+hv-plan-raw-label = The plan's text
+# A missing number in the plan table: the database gave none for this step (SQLite plans have no numbers).
+hv-plan-none = —
+# Shown over the Raw view when only the first lines of a long plan are drawn.
+# Variables:
+#   $n (Number) - how many lines are drawn, e.g. 1000.
+hv-plan-raw-cut = Showing the first { $n } lines. Copy copies the whole plan.
+
+## m5-t47b-fr1
+# Said when the console's connection changed (another session or profile, a read-only switch) while the explain was being prepared; nothing was sent.
+hv-plan-refused-connection = Not sent: the connection changed while the explain was being prepared. Explain it again.
+# The title of the question asked before a plain EXPLAIN that Run would ask about (a production write's plan, for instance).
+hv-plan-confirm-title = Show the plan of this statement?
+# The body of that question: what is sent, and that nothing runs. The EXPLAIN follows on its own line, with secrets masked.
+# Variables:
+#   $sql (String) - the EXPLAIN statement Hacivat sends, e.g. EXPLAIN FORMAT=JSON UPDATE t SET a = now() WHERE id = 1.
+hv-plan-confirm-body = Hacivat asks the server only for the statement's plan, inside a transaction that is always rolled back. The statement is not executed and nothing is committed.
+    { $sql }
+# The question's button that sends nothing.
+hv-plan-confirm-cancel = Cancel
+# The question's button that sends the EXPLAIN and shows the plan.
+hv-plan-confirm-ok = Show plan
