@@ -7755,3 +7755,22 @@ parts of `sql-ide/tests/{diagnostics,hover}.rs`.)
   3.33 are gated). This is safe because Hacivat ships the bundled SQLite 3.54.1 (`rusqlite`
   `bundled`), so the server version is always new enough. **Carry:** if a non-bundled (system)
   SQLite is ever supported, gate the newer constructs by version (SQLite's release history).
+
+## m5-ci-9 — the stale-on-publish race of `plan_refresh` (Windows CI)
+
+- **Symptom.** `a_namespace_loading_when_marked_is_published_stale` (M4 T21 fix round 1, m5)
+  failed on Windows CI: the namespace read back `Loaded { stale: false }`. Reproduced on macOS
+  with 32 copies of a 500-iteration loop run at once (about 1 failure in 500 per copy).
+- **Root cause (test).** `RefreshCoordinator` sends `CoordEvent::Stale` when it hands the
+  marks to the engine (`IntroHandle::mark_stale`, a command), not when the engine applies them.
+  The engine's loop answers a finished task before a command (`biased` select), so when the
+  gate was released before the engine had read the command, the pass published fresh first
+  (generation 2) and the mark a step later (generation 3, stale). The end state is stale, so a
+  user sees a fresh namespace for one engine step at most; the test read that step. The test
+  now waits for the catalog to show the namespace stale (the mark applied) before releasing
+  the gate; `…_every_time` runs it 500 times (0 failures in 96 × 500 under the same load).
+  `CoordEvent::Stale`'s docs say what it means.
+- **Production fix (lasting).** A merge the mass-deletion guard held (read before the DDL) was
+  not recorded for stale-on-publish when the namespace was marked while the question was open,
+  so "Remove from cache" published it `stale: false`. `mark_stale` now records held merges
+  too (`scheduler.rs`, `## m5-ci-9`); test `a_held_merge_confirmed_after_a_mark_is_published_stale`.

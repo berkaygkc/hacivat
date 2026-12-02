@@ -221,6 +221,10 @@ pub enum CoordEvent {
     /// These namespaces were marked stale instead of refreshed (`never`, or `ask` until the
     /// answer). `scope`: the namespace list changed too (a schema or database created, dropped
     /// or renamed); every loaded schema list was marked stale (fix round 1 I4).
+    // ## m5-ci-9
+    /// Sent when the marks are handed to the engine: the engine publishes them on a step of
+    /// its own, which may come after a pass that ended meanwhile (the end state is stale
+    /// either way). A listener that needs the marks applied watches the catalog.
     Stale { namespaces: Vec<NsKey>, scope: bool },
     /// Messages were dropped by a full inbox (`total` so far); the sessions concerned were
     /// refreshed widely instead.
