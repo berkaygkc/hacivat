@@ -27,12 +27,16 @@ mod shape;
 // ## m5-t01a fix round 1 (R-M5-43): the subquery oracle (Task 28; fail-closed stub).
 pub mod subquery;
 mod touched;
+// ## m5-t33a (named exception): what a position sees, for completion (SQL-COMPL-01 step 9).
+pub mod visible;
 
 pub use context::{PinnedSession, ResolveMode, StmtContext};
 pub use effects::{
     SessionOp, StmtEffects, TxnOp, client_command_effects, fold_effects, overlay_view,
     stmt_effects, stmt_effects_in,
 };
+// ## m5-t25 (named exception): the Script fold one statement at a time (`sql-sema`).
+pub use effects::ScriptFold;
 pub use facade::{TouchedError, touched_objects_for_text};
 pub use lookup::{CatalogLookup, FnHit, NoCatalog, RelHit, RelationLookup};
 pub use resolve::{NameKind, NamePart, Resolution, Resolved, SourceLayer, resolve_name};

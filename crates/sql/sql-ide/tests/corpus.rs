@@ -7,10 +7,17 @@
 //! [`config`]). Until then an active row fails (F31): the seam's empty list fails every row
 //! (`sql-testkit`'s `fail_closed_answers_fail_every_runnable_row`).
 
+use std::sync::Arc;
+
+use sql_catalog::MemCatalog;
+use sql_dialect::ClientFlavor;
+use sql_ide::completion::joins::OperandOrder;
 use sql_ide::{CompletionConfig, CompletionItem, ItemKind, Trigger, completions};
-use sql_sema::{FileId, SqlDb};
+use sql_resolve::ResolveMode;
+use sql_sema::{ConnId, FileConfig, FileId, SqlDb};
 use sql_testkit::golden::ide::{
-    CaseKind, CompletionOut, IdeCase, ItemOut, Prepared, check_completion, pending, run_active,
+    self, CaseKind, CompletionOut, IdeCase, ItemOut, Prepared, check_completion, pending,
+    run_active,
 };
 use sql_text::TextSize;
 
@@ -18,12 +25,31 @@ const FAMILIES: [&str; 4] = ["compl", "join", "alias", "qual"];
 
 /// The completion settings of a row. A setting the seam cannot take yet fails the row.
 fn config(p: &Prepared) -> Result<CompletionConfig, String> {
-    if let Some(key) = p.settings.keys().next() {
-        return Err(format!(
-            "setting {key} is not wired into CompletionConfig yet"
-        ));
+    let mut cfg = CompletionConfig::default();
+    for (key, value) in &p.settings {
+        // ## m5-t34: the JOIN settings (Task 1c's keys).
+        let v = value.to_string();
+        match (key.as_str(), v.trim_matches('"')) {
+            ("completion.name_heuristics", "true") => cfg.joins.name_heuristics = true,
+            ("completion.name_heuristics", "false") => cfg.joins.name_heuristics = false,
+            ("completion.join_operand_order", "existing_first") => {
+                cfg.joins.operand_order = OperandOrder::ExistingFirst;
+            }
+            ("completion.join_operand_order", "new_first") => {
+                cfg.joins.operand_order = OperandOrder::NewFirst;
+            }
+            // `completion.aliases`: the JOIN items follow it (Task 33b wires the relation
+            // items' alias mode).
+            ("completion.aliases", "none" | "off") => cfg.joins.use_aliases = false,
+            ("completion.aliases", "plain" | "with_as") => cfg.joins.use_aliases = true,
+            _ => {
+                return Err(format!(
+                    "setting {key} = {v} is not wired into CompletionConfig yet"
+                ));
+            }
+        }
     }
-    Ok(CompletionConfig::default())
+    Ok(cfg)
 }
 
 fn kind_name(k: ItemKind) -> String {
@@ -42,6 +68,9 @@ fn kind_name(k: ItemKind) -> String {
         ItemKind::Join => "join",
         ItemKind::Parameter => "parameter",
         ItemKind::Variable => "variable",
+        // ## m5-t33a
+        ItemKind::Setting => "setting",
+        ItemKind::Value => "value",
         _ => "other",
     };
     name.to_owned()
@@ -53,8 +82,11 @@ fn item(i: &CompletionItem) -> ItemOut {
         kind: kind_name(i.kind),
         insert: i.insert.text.to_string(),
         caret: i.insert.caret.map(usize::from),
-        // Task 33a names the "outer level" detail code (COMPL-15).
-        outer: i.detail.as_ref().is_some_and(|m| m.code.contains("outer")),
+        // ## m5-t33a: a column of an outer level is `compl.detail.outer-column` (COMPL-15).
+        outer: i
+            .detail
+            .as_ref()
+            .is_some_and(|m| &*m.code == "compl.detail.outer-column"),
         preselect: i.preselect,
     }
 }
@@ -64,9 +96,32 @@ fn complete(_case: &IdeCase, p: &Prepared) -> Result<CompletionOut, String> {
     let cfg = config(p)?;
     let caret = p.caret.ok_or("a completion row has a caret")?;
     let at = TextSize::try_from(caret).map_err(|e| e.to_string())?;
-    // Task 25's analysis host takes the text, the catalog (`p.catalog`) and the mode
-    // (`p.mode`); the seam has no input yet, so this asks an empty analysis.
-    let db = SqlDb::new();
+    // ## m5-t33a: the row's text, catalog fixture and resolve mode through Task 25's database.
+    let mut db = SqlDb::new();
+    let connection = match &p.catalog {
+        Some(path) => {
+            let json = std::fs::read_to_string(path).map_err(|e| format!("{path:?}: {e}"))?;
+            let cat = MemCatalog::from_json(&json).map_err(|e| format!("{path:?}: {e:?}"))?;
+            db.set_catalog(ConnId(0), Arc::new(cat));
+            Some(ConnId(0))
+        }
+        None => None,
+    };
+    let config = FileConfig {
+        connection,
+        mode: match p.mode {
+            ide::ResolveMode::Playground => ResolveMode::Playground,
+            ide::ResolveMode::Script => ResolveMode::Script,
+        },
+        ..FileConfig::default()
+    };
+    db.open(
+        FileId(0),
+        Arc::from(p.text.as_str()),
+        p.ctx,
+        ClientFlavor::None,
+        &config,
+    );
     let list = completions(&db.analysis(), FileId(0), at, Trigger::Invoked, &cfg)
         .map_err(|e| format!("cancelled: {e:?}"))?;
     Ok(CompletionOut {

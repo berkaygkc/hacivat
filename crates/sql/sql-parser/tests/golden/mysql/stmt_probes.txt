@@ -294,7 +294,16 @@ err	both	SHOW TABLES FROM db1 FROM db2
 err	both	SHOW COLUMNS
 err	both	SHOW CREATE TABLE
 err	both	SHOW TABLES; DROP TABLE t
-gap	both	SHOW COUNT(*) WARNINGS
+ok	both	SHOW COUNT(*) WARNINGS
+ok	both	SHOW COUNT(*) ERRORS
+err	both	SHOW COUNT (*) WARNINGS
+err	both	SHOW COUNT(*) WARNINGS LIMIT 1
+ok	mariadb	SHOW AUTHORS
+ok	mariadb	SHOW CONTRIBUTORS
+ok	mariadb	SHOW LOCALES
+err	mysql	SHOW AUTHORS
+err	mysql	SHOW CONTRIBUTORS
+err	mysql	SHOW LOCALES
 gap	both	SHOW PROFILE CPU FOR QUERY 1
 gap	mariadb	SHOW EXPLAIN FOR 1
 ok	both	USE db

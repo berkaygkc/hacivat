@@ -1,0 +1,9 @@
+-- construct: MariaDB SHOW LOCALES (the LOCALES plugin)
+-- kind: Show
+-- dialect: mariadb
+SHOW LOCALES
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    IDENT "LOCALES"

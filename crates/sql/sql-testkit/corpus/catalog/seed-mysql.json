@@ -1,0 +1,141 @@
+{
+  "about": "Hacivat's MySQL seed catalog (M5 Task 33a, R-M5-55 carry): the retail mini-schema of docs/research/datagrip/13 §3.1.2 (FX-SEED-PG) in its MySQL form as that section describes it (ENUM column type instead of a type, JSON instead of arrays, BINARY(16) for the uuid, BLOB, AUTO_INCREMENT, the generated column STORED), as database `hv` of a MySQL 8.4 server with lower_case_table_names = 0, plus system variable names from the MySQL 8.4 Reference Manual (Server System Variables) for `@@` completion (COMPL-42); M5 Task 34 added the routines as M4's snapshots read them (R-M4-33): built-in names without arguments or schema (builtin: true), which the curated rows of `sql-catalog/data/functions/mysql.toml` fill, and one stored function with its signature. Written by Hacivat from the corpus text; loaded by sql_catalog::MemCatalog::from_json.",
+  "dialect": "mysql",
+  "lower_case_table_names": 0,
+  "generation": 1,
+  "databases": ["hv"],
+  "settings": [
+    "autocommit",
+    "character_set_client",
+    "character_set_server",
+    "collation_server",
+    "foreign_key_checks",
+    "innodb_buffer_pool_size",
+    "lower_case_table_names",
+    "max_allowed_packet",
+    "max_connections",
+    "sql_mode",
+    "sql_safe_updates",
+    "time_zone",
+    "transaction_isolation",
+    "unique_checks",
+    "version",
+    "wait_timeout"
+  ],
+  "search_path": ["hv"],
+  "schemas": [
+    { "name": "information_schema", "system": true, "loaded": false },
+    { "name": "mysql", "system": true, "loaded": false },
+    { "name": "performance_schema", "system": true, "loaded": false },
+    { "name": "sys", "system": true, "loaded": false },
+    {
+      "name": "hv",
+      "relations": [
+        {
+          "name": "customers",
+          "row_estimate": 4,
+          "columns": [
+            { "name": "id", "type": "bigint", "nullable": false, "identity": "auto_increment", "pk": true },
+            { "name": "email", "type": "varchar(255)", "nullable": false },
+            { "name": "full_name", "type": "varchar(255)", "nullable": false },
+            { "name": "city", "type": "varchar(255)" },
+            { "name": "referred_by", "type": "bigint" },
+            { "name": "created_at", "type": "timestamp", "nullable": false, "default": "CURRENT_TIMESTAMP" },
+            { "name": "is_active", "type": "tinyint(1)", "nullable": false, "default": "1" },
+            { "name": "external_ref", "type": "binary(16)", "default": "uuid_to_bin(uuid())" }
+          ],
+          "foreign_keys": [
+            { "name": "customers_ibfk_1", "columns": ["referred_by"], "references": { "schema": "hv", "table": "customers", "columns": ["id"] } }
+          ]
+        },
+        {
+          "name": "products",
+          "row_estimate": 3,
+          "columns": [
+            { "name": "sku", "type": "varchar(64)", "nullable": false, "pk": true },
+            { "name": "title", "type": "varchar(255)", "nullable": false },
+            { "name": "price", "type": "decimal(12,2)", "nullable": false },
+            { "name": "weight_g", "type": "int" },
+            { "name": "tags", "type": "json" },
+            { "name": "attrs", "type": "json" },
+            { "name": "photo", "type": "blob" }
+          ]
+        },
+        {
+          "name": "orders",
+          "row_estimate": 3,
+          "columns": [
+            { "name": "id", "type": "bigint", "nullable": false, "identity": "auto_increment", "pk": true },
+            { "name": "customer_id", "type": "bigint", "nullable": false },
+            { "name": "status", "type": "enum('new','paid','shipped','cancelled')", "nullable": false, "default": "'new'" },
+            { "name": "ordered_at", "type": "timestamp", "nullable": false, "default": "CURRENT_TIMESTAMP" },
+            { "name": "note", "type": "text" }
+          ],
+          "foreign_keys": [
+            { "name": "orders_ibfk_1", "columns": ["customer_id"], "references": { "schema": "hv", "table": "customers", "columns": ["id"] } }
+          ]
+        },
+        {
+          "name": "order_items",
+          "row_estimate": 3,
+          "columns": [
+            { "name": "order_id", "type": "bigint", "pk": true },
+            { "name": "line_no", "type": "int", "pk": true },
+            { "name": "sku", "type": "varchar(64)", "nullable": false },
+            { "name": "qty", "type": "int", "nullable": false },
+            { "name": "unit_price", "type": "decimal(12,2)", "nullable": false },
+            { "name": "line_total", "type": "decimal(14,2)", "generated": "stored" }
+          ],
+          "foreign_keys": [
+            { "name": "order_items_ibfk_1", "columns": ["order_id"], "references": { "schema": "hv", "table": "orders", "columns": ["id"] } },
+            { "name": "order_items_ibfk_2", "columns": ["sku"], "references": { "schema": "hv", "table": "products", "columns": ["sku"] } }
+          ]
+        },
+        {
+          "name": "audit_log",
+          "row_estimate": 2,
+          "columns": [
+            { "name": "happened_at", "type": "timestamp", "default": "CURRENT_TIMESTAMP" },
+            { "name": "actor", "type": "varchar(255)" },
+            { "name": "message", "type": "text" }
+          ]
+        },
+        {
+          "name": "warehouses",
+          "row_estimate": 2,
+          "columns": [
+            { "name": "code", "type": "varchar(16)", "nullable": false },
+            { "name": "name", "type": "varchar(255)" }
+          ]
+        },
+        {
+          "name": "visits",
+          "row_estimate": 3,
+          "columns": [
+            { "name": "visit_id", "type": "bigint", "nullable": false, "pk": true },
+            { "name": "customer_id", "type": "bigint" },
+            { "name": "page", "type": "varchar(255)" }
+          ]
+        },
+        {
+          "name": "numbers",
+          "row_estimate": 1234,
+          "columns": [
+            { "name": "n", "type": "int", "nullable": false, "pk": true },
+            { "name": "h", "type": "char(32)" }
+          ]
+        }
+      ],
+      "functions": [
+        { "name": "NOW", "kind": "function", "builtin": true },
+        { "name": "DATE_FORMAT", "kind": "function", "builtin": true },
+        { "name": "CONCAT", "kind": "function", "builtin": true },
+        { "name": "COUNT", "kind": "aggregate", "builtin": true },
+        { "name": "GROUP_CONCAT", "kind": "aggregate", "builtin": true },
+        { "name": "ROW_NUMBER", "kind": "window", "builtin": true },
+        { "name": "order_total", "kind": "function",
+          "args": [ { "name": "p_order_id", "type": "bigint" } ], "returns": "decimal(12,2)" }
+      ]
+    }
+  ]
+}

@@ -54,10 +54,9 @@
 
 use std::cell::Cell;
 
-use sql_dialect::{ClientFlavor, DialectCtx, DialectId};
+use sql_dialect::{DialectCtx, DialectId};
 use sql_lexer::TokenKind;
 use sql_parser::{Limits, Parse, ParseMode, StrictParseError, parse_statement, validate_strict};
-use sql_split::{Confidence, SplitMode, SplitStart, split_from};
 use sql_syntax::{NodeOrToken, SyntaxNode};
 use sql_text::{TextEdit, TextRange, TextSize};
 
@@ -66,7 +65,7 @@ use crate::edits::verified_edits;
 use crate::options::FormatOptions;
 use crate::print::{Eol, PrintOptions, dominant_eol, print};
 use crate::verify::{
-    AllowedChanges, VerifyError, comments_equal, idempotent, lex_for, token_equivalent,
+    AllowedChanges, SplitShape, VerifyError, comments_equal, idempotent, lex_for, token_equivalent,
 };
 
 pub(crate) mod core;
@@ -176,8 +175,8 @@ pub fn format_range(
     // ## m5-t30-fr1 (C1): the edits may not change how the text splits into statements, for
     // Run or for the editor. A statement whose edits (or whose gaps') do is refused, and the
     // rest are checked again.
-    let client = crate::verify::client_for(ctx.id);
-    let before = Shape::of(text, ctx, client);
+    // ## m5-t31: the shape is `verify::SplitShape`, shared with the lint fixes (R-M5-80).
+    let before = SplitShape::of(text, ctx);
     let no_gap_after = copy_statements(stmts, &before);
     for _ in 0..MAX_SPLIT_ROUNDS {
         let (edits, raw) = assemble(
@@ -200,7 +199,7 @@ pub fn format_range(
         let blamed = if out.is_empty() && !text.is_empty() {
             vec![TextRange::new(TextSize::from(0), size(text.len()))]
         } else {
-            before.differences(&Shape::of(&out, ctx, client), &raw)
+            before.differences(&SplitShape::of(&out, ctx), &raw)
         };
         if blamed.is_empty() {
             skipped.sort_by_key(|(r, _)| r.start());
@@ -283,140 +282,9 @@ fn assemble(
     (coalesced(text, edits.clone()), edits)
 }
 
-/// `o` (an offset of the original text) in the text `raw` (sorted, unmerged edits) makes.
-fn mapped(o: TextSize, raw: &[TextEdit]) -> TextSize {
-    let mut at = i64::from(u32::from(o));
-    for e in raw {
-        if e.delete.end() > o || (e.delete.is_empty() && e.delete.start() == o) {
-            continue;
-        }
-        at += i64::try_from(e.insert.len()).unwrap_or(i64::MAX / 4)
-            - i64::from(u32::from(e.delete.len()));
-    }
-    TextSize::from(u32::try_from(at.max(0)).unwrap_or(u32::MAX))
-}
-
-/// The split facts formatting must keep (C1): per mode (Run's `Execution`, the editor's
-/// `Editor`), each statement's range and its code tokens (lexed, ASCII lower case: comments and
-/// white space are `verify`'s business, ## m5-t30-fu), whether it is terminated, its
-/// confidence and its `COPY` data, and the client commands.
-#[derive(Debug, PartialEq, Eq)]
-struct Shape {
-    modes: Vec<ModeShape>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ModeShape {
-    stmts: Vec<(TextRange, StmtShape)>,
-    commands: Vec<String>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct StmtShape {
-    code: String,
-    terminated: bool,
-    exact: bool,
-    copy_rows: Option<String>,
-}
-
-/// The code tokens of `text[r]` (no white space, no comments; hints and executable comments
-/// are code), ASCII lower case, one per line; the squeezed text when it does not lex.
-fn code_of(text: &str, r: TextRange, ctx: &DialectCtx) -> String {
-    let slice = text
-        .get(usize::from(r.start())..usize::from(r.end()))
-        .unwrap_or_default();
-    let Ok(lexed) = lex_for(slice, ctx) else {
-        return slice.chars().filter(|c| !c.is_whitespace()).collect();
-    };
-    let mut out = String::with_capacity(slice.len());
-    for i in 0..lexed.len() {
-        if crate::verify::is_trivia(&lexed, i) {
-            continue;
-        }
-        let t = lexed.range(i);
-        out.push_str(&slice[usize::from(t.start())..usize::from(t.end())].to_ascii_lowercase());
-        out.push('\n');
-    }
-    out
-}
-
-impl Shape {
-    fn of(text: &str, ctx: &DialectCtx, client: ClientFlavor) -> Shape {
-        let modes = [SplitMode::Execution, SplitMode::Editor]
-            .into_iter()
-            .map(|mode| {
-                let split = split_from(text, ctx, client, mode, &SplitStart::default());
-                let stmts = split
-                    .statements()
-                    .map(|s| {
-                        let shape = StmtShape {
-                            code: code_of(text, s.strict, ctx),
-                            terminated: s.terminator.is_some(),
-                            exact: s.confidence == Confidence::Exact,
-                            copy_rows: s.copy_data.map(|c| {
-                                text.get(usize::from(c.rows.start())..usize::from(c.rows.end()))
-                                    .unwrap_or_default()
-                                    .to_owned()
-                            }),
-                        };
-                        (s.strict, shape)
-                    })
-                    .collect();
-                let commands = split
-                    .client
-                    .iter()
-                    .map(|c| format!("{:?}{}", c.kind, code_of(text, c.range, ctx)))
-                    .collect();
-                ModeShape { stmts, commands }
-            })
-            .collect();
-        Shape { modes }
-    }
-
-    /// The ranges (in this shape's text) of every statement whose image in `after` (the text
-    /// `raw` makes) is no statement with the same facts, each with the statement before it (a
-    /// gap edit after that one may be the cause); the whole text when a client command differs.
-    /// Empty when the splits agree.
-    fn differences(&self, after: &Shape, raw: &[TextEdit]) -> Vec<TextRange> {
-        let mut out = Vec::new();
-        for (a, b) in self.modes.iter().zip(&after.modes) {
-            if a.commands != b.commands {
-                let end = a.stmts.last().map_or(TextSize::from(0), |(r, _)| r.end());
-                return vec![TextRange::new(
-                    TextSize::from(0),
-                    end.max(TextSize::from(1)),
-                )];
-            }
-            let images: std::collections::HashMap<TextRange, &StmtShape> =
-                b.stmts.iter().map(|(r, sh)| (*r, sh)).collect();
-            for (i, (r, sh)) in a.stmts.iter().enumerate() {
-                let image = TextRange::new(mapped(r.start(), raw), mapped(r.end(), raw));
-                if images.get(&image) == Some(&sh) {
-                    continue;
-                }
-                let lo = if i > 0 {
-                    a.stmts[i - 1].0.start()
-                } else {
-                    r.start()
-                };
-                out.push(TextRange::new(lo, r.end().max(lo)));
-            }
-            if b.stmts.len() != a.stmts.len() && out.is_empty() {
-                // A statement appeared between two that kept their images: blame all.
-                let end = a.stmts.last().map_or(TextSize::from(0), |(r, _)| r.end());
-                return vec![TextRange::new(
-                    TextSize::from(0),
-                    end.max(TextSize::from(1)),
-                )];
-            }
-        }
-        out
-    }
-}
-
 /// Per statement, whether it streams `COPY` data (`COPY … FROM STDIN`): the gap after it is
 /// never edited (its data begins on the next line, C1).
-fn copy_statements(stmts: &[ParsedStmt<'_>], shape: &Shape) -> Vec<bool> {
+fn copy_statements(stmts: &[ParsedStmt<'_>], shape: &SplitShape) -> Vec<bool> {
     let copies: Vec<TextRange> = shape
         .modes
         .iter()
