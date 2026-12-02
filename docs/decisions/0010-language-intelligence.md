@@ -3783,3 +3783,162 @@ test hooks".
 - **Task 43:** a pass makes two O(n) copies: `DocSyntax::clone` of the published syntax inside
   the job, and the key map plus the new item vector. It also compares each kept statement's
   bytes. Measure them with the 50,000-statement document.
+
+## m5-t20 — the MySQL, MariaDB and SQLite parse differential against the servers
+
+(Task 20, R-M5-20 as amended by Task 1d, R-M5-40, E7, C-P4. Files:
+`hacivat-exec/tests/docker_m5_parse_oracle.rs`; its block `## m5-t20-parse-oracle` in
+`hacivat-exec/tests/common/mod.rs`; `sql-testkit/corpus/parse/{mysql,mariadb,sqlite}/*.sql`;
+named additions in the same directories: the pinned listings `<line>-*.tsv` and SQLite's
+`closed-list.tsv`; `ci.yml` `# ## m5-t20` block.)
+
+### What is compared
+
+Every statement of the corpus gets three verdicts: ours (Strict, `validate_strict`, at the
+server's own version and `sql_mode` lexing modes, on parse-pool threads), the server's, and
+sqlparser's (C-P4, through `sql_safety::second_opinion::opinion` only). Task 19's arithmetic is
+reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test with `#[path]`
+(the `docker_mutation_fuzz.rs` precedent; a core crate gets no manifest edge to `sql-testkit`).
+
+- **Scope.** Supported = our statement rule answered a kind (`Parse::stmt_kinds[0] !=
+  Unknown`); a statement we accept always counts as supported; `UNKNOWN_STMT` is unsupported.
+  The servers name no node, so Task 19's kind column does not exist here (`kinds_agree: None`).
+- **Not comparable** reasons map onto Task 19's enum for counting (`statement-count` →
+  `StatementCount`, every other → `OracleLimit`); the listings carry the real reason and our
+  verdict (`[we accept]` first for review).
+- **Corpus** (equal texts compared once, under their first source): the statement goldens and
+  probes of Tasks 15–17, Task 20's own statements for the Inferred, gap and over-acceptance lists
+  of `m5-t15`, `m5-t15-fr1`, `m5-t16`, `m5-t16-fr1`, `m5-t17`, `m5-t17-fr1` (written per item;
+  the expected verdicts are not written: the servers give them), Task 1d (ii)'s 85 statements,
+  the M3 read corpus, SAFE-06 (placeholders as run A fills them) and the `known_gaps.toml` rows,
+  plus the generated 60,000-deep `COLLATE` chain (`m5-t15-fr1` carry). MySQL family: 2,019
+  statements, each on every MySQL and MariaDB line; SQLite: 812.
+
+### MySQL and MariaDB (method T of Task 1d (iii))
+
+- `PREPARE hv_m5_p FROM '<literal>'` (backslashes and quotes doubled; every run asserts
+  `NO_BACKSLASH_ESCAPES` off) on a direct connection as **`hv_ro`** (SELECT/SHOW VIEW on the
+  fixture databases only) with the profile **read-only**: the driver never asks for
+  `CLIENT_MULTI_STATEMENTS`, so a broken literal could never smuggle a second statement, and
+  `SET SESSION TRANSACTION READ ONLY` runs at connect. Default database `hv_test` (MySQL's
+  routine-name actions answer 1046 mid-parse without one). Nothing is executed; a successful
+  prepare is deallocated at once.
+- **`1064` = rejects.** **Deviation (stricter than R-M5-20's "any other answer accepts"):** every
+  other server answer is checked with the statement's **broken twin** (`text + "\n= ="`, a syntax
+  error after the last token, on its own line so a `--` comment cannot swallow it). Twin `1064`
+  ⇒ the server read the whole text before it answered ⇒ accepts (a 1295, a missing table, a
+  privilege refusal). Twin anything else ⇒ the server answered before its parse ended (an error
+  raised in a grammar action: `LEAVE` of an unknown label, a result set in a function, an
+  undeclared condition, …) ⇒ **not comparable** (`early-<code>-twin-<code>`). Task 1d proved
+  the twin for 1295 on 8.4.13; the same reasoning holds for any code, and applying it to all of
+  them can only move a statement from "accepts" to a listed "not comparable", never hide a
+  rejection.
+- **1295** counts as accepts where its twin answers 1064 (R-M5-20 amended), otherwise not
+  comparable; both are listed per line (`<line>-unsupported-ps.tsv`).
+- **Nothing left behind**: after every `PREPARE` (statement and twin) a second `DEALLOCATE
+  PREPARE hv_m5_p` must answer 1243; the global `Prepared_stmt_count` is equal before and after.
+- **Nothing executed** (side channels before and after the corpus, per line): the session's
+  `Com_%` counters move only for `PREPARE`/`DEALLOCATE`/the harness's reads (and
+  `Com_prepare_sql` moved at least once per successful prepare, so the counters are this
+  session's); the session row (`sql_mode`, `DATABASE()`, autocommit, time zone, character sets,
+  `foreign_key_checks`, `unique_checks`, `sql_select_limit`, `max_join_size`); every user
+  variable the corpus names (`@name`); object counts of the fixture databases and the rows of
+  `hv_probe`/`hv_probe_log`.
+- A NUL byte is not comparable (`nul-byte`); a client error is `client-<kind>`.
+
+### SQLite (Task 1d (ii)'s discriminator, R-M5-40)
+
+- D-combo on `sqlite3_prepare_v3(body + "\n;)")` with `pzTail`, `sqlite3_error_offset` and the
+  authorizer's call count, in the test module `sqlite_oracle` (`#[allow(unsafe_code)]` with its
+  reason: R-M5-40's test-only exception; every block has a SAFETY comment).
+  `sqlite_discriminator_reproduces_the_spike_table` reproduces the spike's 85-row D-combo column
+  exactly.
+- **Two fresh in-memory databases per statement**, one empty and one seeded (Task 17's test
+  schema plus the `datagrip/13` §3.1 seed): the statement is accepted when either reads it to the
+  end. A syntax error is one on every schema; an early check that depends on names ("table
+  already exists" on the seeded one, a missing trigger target on the empty one) is not. Fresh
+  databases also keep a pragma's prepare-time action off every other statement.
+- **Process-wide pragmas are denied** in the authorizer (`temp_store_directory`,
+  `data_store_directory`, `soft_heap_limit`, `hard_heap_limit`, `threads`): their prepare would
+  act on the test process; the denial is raised after the parse, so they still read as parsed.
+- Only trivia, or a second statement after the first: `statement-count` (not comparable, as
+  Task 19's).
+- **The closed list** (`closed-list.tsv`, hand-checked against the server's messages by a human,
+  never by the test): items 1 and 2 read as post-parse though the server refuses them on its
+  final reduction, item 3 reads as a syntax error though it is an early semantic check. The 8
+  rows are not comparable; the test fails when a row stops reading as its item says or leaves
+  the corpus. **E7's SQLite wording: "vs the server's prepare (parse-position discriminator;
+  not-comparable constructs listed)".**
+- `sqlite-accepted-on-name-error.tsv` pins every statement both accept whose prepare failed after
+  the parse (a name or semantic error): reviewed; none is an item 1 or 2 construct, so no
+  server-side syntax refusal hides among the agree-accepts.
+
+### Results
+
+| line | statements | supported (denominator) | agree | dangerous | we-reject (supported) | not comparable | rate_supported | rate_all |
+|---|---|---|---|---|---|---|---|---|
+| SQLite 3.54.1 (local) | 812 | 796 | 750 | **0** | 46 | 9 (1 NUL, 8 closed list) | **942 ‰** | 932 ‰ |
+| mysql80, mysql84, mariadb106, mariadb1011, mariadb114 | 2,019 each | pending the first `docker-full` dispatch (`HV-FACT m5-t20` lines, listings in the `m5-t20-parse-listings` artifact) | | | | | | |
+
+- **SQLite's dangerous bucket is empty.** Before the closed list it held 4 rows, all item 3
+  (`CREATE TRIGGER … ON missing`, `DEFAULT (b + 1)`, a duplicate column, `INTEGER PRIMARY KEY
+  DESC AUTOINCREMENT`).
+- **SQLite's 98 % gate is not met (942 ‰; `sqlite_parse_agrees_with_prepare` fails,
+  unweakened).** Every supported we-reject is one of `m5-t17`'s known gaps (the corpus holds them
+  on purpose): string names and aliases (8), `x IN table` (4), `ORDER BY` inside aggregates (3),
+  schema-qualified index names (3), `DEFAULT name` (2), `BEGIN|COMMIT TRANSACTION name` (3),
+  `REFERENCES … ON INSERT` (2), conflict clauses on `NULL` and table `CHECK` (4), `MATCH other`,
+  `AUTOINCREMENT` in a table `PRIMARY KEY`, keyword bare aliases (5), `WITH` in a trigger's
+  `SELECT` (2), `FROM a, b ON|USING` (2), the 3.5x `ALTER TABLE` forms (4: **SQLite 3.54.1
+  accepts `ADD CONSTRAINT … CHECK`, `ALTER COLUMN … SET|DROP NOT NULL` and `DROP CONSTRAINT`**),
+  `COLLATE 'name'`, and SAFE-06 X4 (parentheses past our depth limit; fail closed). 45 of the 46
+  are deliberate gap entries (Task 17's 13 `gap` probes, this task's 32): without them the rate
+  would be 998 ‰, so the number measures how many gaps the corpus names.
+- **MySQL/MariaDB, expected from our side alone** (our Strict verdicts on the corpus at 8.0.40,
+  8.4.3, 10.6.20, 11.4.4; the server facts come from CI): we accept the `m5-t15` over-acceptance
+  rows (`COUNT (*)` with a space, `x'4'`/`X'ABC'`, `ROW_NUMBER()`/`RANK()` without `OVER`,
+  `SELECT INTERVAL 1 DAY`, `REGEXP … ESCAPE`), several `ADMIN_STMT` forms on MySQL whose
+  arguments are opaque (`KILL USER|HARD|SOFT`, `INSTALL|UNINSTALL SONAME`, `FLUSH
+  USER_STATISTICS`), `IDENTIFIED BY PASSWORD '<hash>'` on MySQL and `PARTITION BY SYSTEM_TIME` on
+  MySQL. Each is a likely dangerous row on some line; the first dispatch names them.
+
+### Listings, CI and the `pr` set
+
+- Pinned per line under `corpus/parse/<engine>/`: `<line>-we-reject.tsv` (every we-reject, the
+  scope in brackets), `<line>-not-comparable.tsv`, `<line>-unsupported-ps.tsv` (MySQL family),
+  `sqlite-accepted-on-name-error.tsv`, and later `<line>-sqlparser-gaps.tsv`. Exact sets: a
+  statement moving fails, named. `HACIVAT_DIFFERENTIAL_WRITE=1` rewrites them after a reviewed
+  change. **The MySQL-family listings are not pinned yet** (no server here): every run writes its
+  listings to `$HACIVAT_DOCKER_ARTIFACTS/m5-t20/`, and `docker-full` uploads them as
+  `m5-t20-parse-listings` (`if: always()`); the first dispatch therefore fails on "not pinned",
+  and the reviewed files are committed from the artifact.
+- Tests: the plan's seven, plus `the_dangerous_bucket_is_empty_on_every_server` and
+  `disagreement_listings_are_pinned` (Task 19's split, so the security half and the pins keep
+  running if the rate tests are ruled out of the nightly as R-M5-71 did), and unit tests without
+  a server (the spike table, the oracle's edges, the bucket arithmetic, the literal, version
+  strings, user variables, the corpus inputs).
+- **Deviation: the differential is skipped under the `pr` Docker set** (`docker-pr` runs on every
+  pull request; an unpinned or failing gate there would turn every PR red). It runs on the full
+  set (`docker-full`: schedule and dispatch) and in a run without a set (local; SQLite needs no
+  server). The SQLite tests are `#[ignore = "docker"]` as the plan writes them, though they need
+  no server: `cargo test -p hacivat-exec --test docker_m5_parse_oracle -- --ignored sqlite`.
+- **sqlparser (C-P4):** `second_opinion::opinion` is still Task 1a's fail-closed stub, so
+  `sqlparser_gaps_are_listed` asserts the stub denies (parsed = false, every effect) and prints
+  `sqlparser_column=pending`; once Task 23's opinion is real, the same test lists the gaps (the
+  server accepts, sqlparser does not) per line and pins them. A mix of stub and real opinions
+  fails.
+
+### Carries
+
+- **Controller:** the 98 % gate on SQLite (942 ‰, the `m5-t17` gaps above) and, after the first
+  dispatch, on each MySQL-family line: a ruling as R-M5-71 (keep the gate, ignore the rate tests
+  in the nightly until the grammar owners close the gaps) or grammar work. The dangerous bucket
+  must reach zero on every line before Task 26: each row is a grammar fix (a version gate, a
+  lexer refusal of an odd-length hex string, `OVER` required, the `ADMIN_STMT` argument forms)
+  in a fix round with the CI evidence.
+- **SQLite grammar owner (Task 17):** the we-reject listing is the worklist; the 3.5x `ALTER
+  TABLE` forms are real server syntax at 3.54.1.
+- **Task 23:** the sqlparser column turns on by itself; pin `<line>-sqlparser-gaps.tsv` from the
+  first run.
+- **Task 26:** these corpora feed `interim_verdicts.tsv`: `mysql_family_corpus()` and
+  `sqlite_corpus()` name every input file.

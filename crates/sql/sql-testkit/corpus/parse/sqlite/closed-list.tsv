@@ -1,0 +1,22 @@
+# m5-t20: Task 1d (ii)'s closed exception list (SQLite 3.54.1, R-M5-40, E7): the checks the
+# parse-position discriminator cannot see. Each statement below was checked by a human against
+# the server's message (the bundled prepare; never by the test). The test counts each one not
+# comparable (`closed-list-<item>`) and fails when one stops reading as its item says or leaves
+# the corpus.
+#
+# - item 1: compound ORDER BY/LIMIT placement under a head other than SELECT/VALUES (a
+#   rejection raised on the final reduction: reads as post-parse);
+# - item 2: an unknown table option in the trailing option list (reads as post-parse);
+# - item 3: an early semantic check raised at a prefix or column-definition reduction (an
+#   existing name, a missing trigger target, a non-constant DEFAULT, a duplicate column,
+#   AUTOINCREMENT off an INTEGER PRIMARY KEY: reads as a syntax error).
+#
+# item<TAB>statement (`\n`, `\t`, `\\` escaped)
+1	INSERT INTO audit_log SELECT 1, 2, 3 LIMIT 1 UNION SELECT 1, 2, 3
+1	CREATE VIEW v3 AS SELECT 1 LIMIT 1 UNION SELECT 2
+1	WITH x AS (SELECT 1) SELECT * FROM x LIMIT 1 UNION SELECT 2
+2	CREATE TABLE t6 (a INTEGER) STRICTX
+3	CREATE TRIGGER trg2 AFTER INSERT ON missing BEGIN SELECT 1; END
+3	CREATE TABLE t3 (a INTEGER DEFAULT (b + 1))
+3	CREATE TABLE t5 (a INTEGER, a TEXT)
+3	CREATE TABLE hv_t20_m (a INTEGER PRIMARY KEY DESC AUTOINCREMENT)

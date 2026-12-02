@@ -3661,3 +3661,130 @@ pub mod t12 {
         }
     }
 }
+
+// ## m5-t20-parse-oracle
+// Task 20's parse oracle connection (R-M5-20, method T of Task 1d (iii)): a direct connection
+// to a MySQL or MariaDB line as the read-only fixture account `hv_ro` (SELECT and SHOW VIEW on
+// the fixture databases only), with the profile read-only, so the driver never asks for
+// `CLIENT_MULTI_STATEMENTS` and runs `SET SESSION TRANSACTION READ ONLY` at connect. The
+// differential only ever sends `PREPARE hv_m5_p FROM '<literal>'`, `DEALLOCATE PREPARE hv_m5_p`
+// and its own side-channel reads; nothing it prepares is executed. Never a console, never a
+// classifier: the text goes to the server as written.
+pub mod t20 {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use hacivat_driver::{ExecOpts, Protocol};
+    use hacivat_proto::Department;
+    use hacivat_secrets::SecretString;
+    use hacivat_session::pipeline::{
+        ConnectRequest, Interaction, LiveConnection, Progress, Purpose, connect,
+    };
+    use tokio::sync::watch;
+    use tokio_util::sync::CancellationToken;
+
+    use super::matrix::{Line, code_of, deps, profile_of};
+
+    /// The oracle's read-only connection to one server line.
+    pub struct Oracle {
+        pub id: String,
+        live: Option<LiveConnection>,
+    }
+
+    impl Oracle {
+        /// Connects `line` as `user` (the line's throwaway password, which `hv_ro` shares),
+        /// read-only, on the line's own database (MySQL's grammar actions need a default
+        /// database for a routine's name: without one a `CREATE PROCEDURE` answers 1046 before
+        /// its body is parsed).
+        pub async fn open(line: &Line, user: &str) -> Oracle {
+            let mut p = profile_of(line);
+            p.read_only = true;
+            p.allow_unsupported_server = true;
+            p.user = Some(user.to_string());
+            let request = ConnectRequest {
+                read_only: true,
+                profile: Arc::new(p),
+                draft_password: line
+                    .target
+                    .as_ref()
+                    .map(|t| SecretString::from(t.password.clone())),
+                purpose: Purpose::Main,
+                department: Department::Console,
+                prior_rejections: 0,
+                draft_ssh: Vec::new(),
+                overlay_secrets: None,
+                plaintext_consent: false,
+            };
+            let progress = watch::Sender::new(Progress {
+                trail: Vec::new(),
+                current: None,
+                started: Instant::now(),
+            });
+            let live = connect(
+                &deps(),
+                request,
+                Interaction::Headless,
+                CancellationToken::new(),
+                progress,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{} oracle ({user}): {:?}", line.id, e.class));
+            Oracle {
+                id: line.id.clone(),
+                live: Some(live),
+            }
+        }
+
+        fn live(&mut self) -> &mut LiveConnection {
+            self.live.as_mut().expect("open")
+        }
+
+        /// Sends `sql` as one `COM_QUERY` (every result dropped): `Ok`, the server's code
+        /// (`"1064"`), or `kind:<the error kind>` when no server message came back.
+        pub async fn send(&mut self, sql: &str) -> Result<(), String> {
+            self.live().raw().batch(sql).await.map_err(|e| {
+                code_of(e.server.as_ref()).unwrap_or_else(|| format!("kind:{:?}", e.kind))
+            })
+        }
+
+        /// Every row of `sql` (simple protocol; NULL as `None`). Panics with the line and the
+        /// code when it fails: only the differential's own reads come here.
+        pub async fn rows(&mut self, sql: &str) -> Vec<Vec<Option<String>>> {
+            let id = self.id.clone();
+            self.live()
+                .raw()
+                .execute(
+                    sql,
+                    ExecOpts {
+                        max_rows: 10_000,
+                        protocol: Protocol::Simple,
+                    },
+                )
+                .await
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "{id}: `{sql}`: {:?} {:?}",
+                        e.kind,
+                        code_of(e.server.as_ref())
+                    )
+                })
+                .rows
+        }
+
+        /// The first value of the first row of `sql` (`""` for NULL or no row).
+        pub async fn value(&mut self, sql: &str) -> String {
+            self.rows(sql)
+                .await
+                .into_iter()
+                .next()
+                .and_then(|r| r.into_iter().next().flatten())
+                .unwrap_or_default()
+        }
+
+        pub async fn close(mut self) {
+            if let Some(live) = self.live.take() {
+                live.close().await;
+            }
+        }
+    }
+}
