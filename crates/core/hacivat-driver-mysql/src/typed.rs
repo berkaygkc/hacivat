@@ -138,6 +138,10 @@ pub(crate) struct TypedState {
     /// The current database (`DATABASE()`) read at connect in the same round trip (the
     /// classifier's `search_path[0]` on MySQL and MariaDB, the T20 carry); `None` when none.
     pub database: Option<Arc<str>>,
+    // ## m5-sec1
+    /// Text the driver cannot vouch for went out since the client character set was last
+    /// pinned or read (`crate::charset`): the next send checks it first.
+    pub charset_unverified: bool,
 }
 
 impl TypedState {
@@ -155,6 +159,8 @@ impl TypedState {
             // ## m3b-t18-safe06
             sql_mode: None,
             database: None,
+            // ## m5-sec1: `setup` pinned it at connect.
+            charset_unverified: false,
         }
     }
 
@@ -889,6 +895,17 @@ pub(crate) async fn query(cx: Ctx<'_>, spec: QuerySpec<'_>) -> Result<(), RawErr
     } else {
         extended_route(spec.sql, cx.read_only)
     };
+    // ## m5-sec1: the server must lex the text as Hacivat did (`crate::charset`); text sent
+    // over `COM_QUERY` may change that for the next send.
+    let may_change = crate::charset::may_change(spec.sql);
+    if route != ExtendedRoute::Refused
+        && let Err(e) = crate::charset::ensure(conn, &mut cx.state.charset_unverified).await
+    {
+        return Err(fail(cx, Fail::My(e)).await);
+    }
+    if route == ExtendedRoute::Text {
+        cx.state.charset_unverified |= may_change;
+    }
     let started = match start(conn, spec.sql, route, spec.binds).await {
         // Only a refused prepare is retried: nothing ran.
         Err(StartFail::Prepare(e)) if is_unsupported_ps(&e) => {
@@ -897,6 +914,8 @@ pub(crate) async fn query(cx: Ctx<'_>, spec: QuerySpec<'_>) -> Result<(), RawErr
                 // have to be spliced into it).
                 return Err(unsupported());
             }
+            // ## m5-sec1
+            cx.state.charset_unverified |= may_change;
             start(conn, spec.sql, ExtendedRoute::Text, &[]).await
         }
         other => other,

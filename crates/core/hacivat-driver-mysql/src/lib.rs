@@ -18,6 +18,9 @@
     reason = "RawError is a fixed interface; one per failed call"
 )]
 
+// ## m5-sec1: the client character set the server lexes in.
+#[doc(hidden)]
+pub mod charset;
 mod connect;
 // ## m2b-t01-interfaces: Task 13 fills it.
 mod exec;

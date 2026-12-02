@@ -1,0 +1,303 @@
+//! ## m5-sec1: the client character set the server lexes in (`hacivat_driver_mysql::charset`,
+//! ADR 0005 `## m5-sec1`), against the scripted in-process server (`support`). No Docker; the
+//! Docker half is `hacivat-exec`'s `docker_sec1_client_encoding`.
+//!
+//! - Every connection's setup pins `SET NAMES utf8mb4`, and so does `COM_RESET_CONNECTION`'s
+//!   replay.
+//! - Text sent over `COM_QUERY` (a `SET`, Run as one, the 1295 fallback, a `batch`) that may
+//!   change the character set (`charset::may_change`: a byte outside ASCII or a word such a
+//!   change needs) leaves the connection unverified; the next `execute`, `batch` or typed
+//!   `query` reads `@@SESSION.character_set_client` first and pins it again unless it lexes as
+//!   UTF-8, before anything of its own is sent. Other text, and every prepared statement, leave
+//!   it verified (no read: it would reset `ROW_COUNT()` and the diagnostics, and take a one-shot
+//!   `SET TRANSACTION`). A failed read refuses the send.
+
+#![allow(
+    clippy::result_large_err,
+    reason = "RawError is a fixed interface; one per failed call"
+)]
+
+mod support;
+
+use hacivat_driver::{ExecOpts, Protocol, QueryEvent, RawConn, RawErrorKind};
+use hacivat_driver_mysql::MySqlConn;
+use hacivat_driver_mysql::charset::{PIN_SQL, PROBE_SQL};
+use support::*;
+
+/// The probe's answer: one text row.
+fn charset_row(name: &str) -> Vec<Step> {
+    let mut steps = header(&[text_col("@@SESSION.character_set_client")]);
+    steps.push(Step::Packet(text_row(&[Some(name.as_bytes())])));
+    steps.push(Step::Packet(terminator(AUTOCOMMIT, 0)));
+    steps
+}
+
+/// A server whose session reads `charset` (or refuses the read, `None`); every prepared
+/// statement is a column-less one that answers OK.
+async fn server(charset: Option<&'static str>) -> (MySqlConn, Server, usize) {
+    scripted(false, move |cmd| match cmd.code {
+        COM_QUERY if cmd.text() == PROBE_SQL => Some(match charset {
+            Some(name) => charset_row(name),
+            None => packets(vec![err_packet(1227, "42000", "Access denied")]),
+        }),
+        // `EXECUTE` cannot be prepared: `ER_UNSUPPORTED_PS`, then text.
+        COM_STMT_PREPARE if cmd.text().starts_with("EXECUTE") => {
+            Some(packets(vec![err_packet(1295, "HY000", "not supported")]))
+        }
+        COM_STMT_PREPARE => Some(prepare_ok(&[], 0)),
+        COM_STMT_EXECUTE => Some(packets(vec![ok_packet(0, AUTOCOMMIT, 0)])),
+        _ => None,
+    })
+    .await
+}
+
+fn extended() -> ExecOpts {
+    ExecOpts {
+        max_rows: 10,
+        protocol: Protocol::Extended,
+    }
+}
+
+fn simple() -> ExecOpts {
+    ExecOpts {
+        max_rows: 10,
+        protocol: Protocol::Simple,
+    }
+}
+
+/// What the server received from `from` on: `Q:<text>` for a `COM_QUERY`, `P:<text>` for a
+/// prepare, `X` for an execute, `R` for a reset (closes and pings left out).
+fn sent(server: &Server, from: usize) -> Vec<String> {
+    server.commands()[from..]
+        .iter()
+        .filter_map(|c| match c.code {
+            COM_QUERY => Some(format!("Q:{}", c.text())),
+            COM_STMT_PREPARE => Some(format!("P:{}", c.text())),
+            COM_STMT_EXECUTE => Some("X".to_string()),
+            COM_RESET_CONNECTION => Some("R".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn q(sql: &str) -> String {
+    format!("Q:{sql}")
+}
+
+fn p(sql: &str) -> String {
+    format!("P:{sql}")
+}
+
+/// Runs a typed query to its end.
+async fn query_to_end(c: &mut MySqlConn, sql: &str) {
+    c.query(spec(sql, false, 10)).await.unwrap();
+    loop {
+        match c.next_event().await {
+            Ok(QueryEvent::Done(_)) => break,
+            Ok(_) => {}
+            Err(e) => panic!("next_event: {:?}", e.kind),
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_connection_and_every_reset_pins_utf8mb4() {
+    let (mut c, server, setup) = server(Some("utf8mb4")).await;
+    assert!(
+        sent(&server, 0).contains(&q(PIN_SQL)),
+        "{:?}",
+        sent(&server, 0)
+    );
+    let at = server.count();
+    c.reset().await.unwrap();
+    assert_eq!(sent(&server, at), ["R".to_string(), q(PIN_SQL)]);
+    // Nothing unverified: a statement goes out alone.
+    let at = server.count();
+    c.execute("SELECT 1", extended()).await.unwrap();
+    assert_eq!(sent(&server, at), [p("SELECT 1"), "X".to_string()]);
+    assert!(setup > 0);
+}
+
+/// The reviewer's path: a `SET` (sent as text) may have changed the character set; the next
+/// statement is preceded by the read, and by the pin when the session reads `gbk`.
+#[tokio::test]
+async fn after_a_set_the_next_send_reads_and_pins_again() {
+    let (mut c, server, setup) = server(Some("gbk")).await;
+    c.execute("SET NAMES gbk", extended()).await.unwrap();
+    assert_eq!(sent(&server, setup), [q("SET NAMES gbk")], "no read before");
+    let at = server.count();
+    c.execute("SELECT 1", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), q(PIN_SQL), p("SELECT 1"), "X".to_string()]
+    );
+    // Prepared statements leave it verified.
+    let at = server.count();
+    c.execute("SELECT 2", extended()).await.unwrap();
+    assert_eq!(sent(&server, at), [p("SELECT 2"), "X".to_string()]);
+}
+
+#[tokio::test]
+async fn a_utf8_session_is_read_but_not_pinned() {
+    for name in ["utf8mb4", "utf8mb3", "utf8", "UTF8MB4"] {
+        let (mut c, server, _) = server(Some(name)).await;
+        c.execute("SET @a = 'ş'", extended()).await.unwrap();
+        let at = server.count();
+        c.execute("SELECT 1", extended()).await.unwrap();
+        assert_eq!(
+            sent(&server, at),
+            [q(PROBE_SQL), p("SELECT 1"), "X".to_string()],
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_other_answer_is_pinned() {
+    for name in [
+        "gbk", "big5", "sjis", "cp932", "gb18030", "latin1", "swe7", "",
+    ] {
+        let (mut c, server, _) = server(Some(name)).await;
+        c.execute("SELECT '丁'; SELECT 2", simple()).await.unwrap();
+        let at = server.count();
+        c.execute("SELECT 1", extended()).await.unwrap();
+        assert_eq!(
+            sent(&server, at),
+            [q(PROBE_SQL), q(PIN_SQL), p("SELECT 1"), "X".to_string()],
+            "{name:?}"
+        );
+    }
+}
+
+/// Run as one (`Protocol::Simple`) and the typed path mark and check too; so does a typed
+/// query after an `execute`.
+#[tokio::test]
+async fn the_typed_path_marks_and_checks() {
+    let (mut c, server, setup) = server(Some("big5")).await;
+    query_to_end(&mut c, "SET CHARACTER SET big5").await;
+    assert_eq!(sent(&server, setup), [q("SET CHARACTER SET big5")]);
+    let at = server.count();
+    query_to_end(&mut c, "SELECT 1").await;
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), q(PIN_SQL), p("SELECT 1"), "X".to_string()]
+    );
+    // A typed Run as one marks; the `execute` after it checks.
+    let mut one = spec("SELECT 'ş'; SELECT 2", false, 10);
+    one.protocol = Protocol::Simple;
+    c.query(one).await.unwrap();
+    loop {
+        if matches!(c.next_event().await, Ok(QueryEvent::Done(_)) | Err(_)) {
+            break;
+        }
+    }
+    let at = server.count();
+    c.execute("SELECT 3", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), q(PIN_SQL), p("SELECT 3"), "X".to_string()]
+    );
+}
+
+/// `batch` checks first and marks like any text.
+#[tokio::test]
+async fn batch_checks_and_marks() {
+    let (mut c, server, setup) = server(Some("sjis")).await;
+    c.batch("ROLLBACK").await.unwrap();
+    c.batch("SET SESSION collation_connection = sjis_bin")
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&server, setup),
+        [
+            q("ROLLBACK"),
+            q("SET SESSION collation_connection = sjis_bin")
+        ]
+    );
+    let at = server.count();
+    c.batch("ROLLBACK").await.unwrap();
+    c.batch("COMMIT").await.unwrap();
+    c.execute("SELECT 1", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [
+            q(PROBE_SQL),
+            q(PIN_SQL),
+            q("ROLLBACK"),
+            q("COMMIT"),
+            p("SELECT 1"),
+            "X".to_string()
+        ]
+    );
+}
+
+/// A read the server refuses refuses the send: the statement never goes out, and the next
+/// send reads again.
+#[tokio::test]
+async fn a_failed_read_refuses_the_send() {
+    let (mut c, server, _) = server(None).await;
+    c.execute("SET NAMES gbk", extended()).await.unwrap();
+    let at = server.count();
+    let e = c.execute("SELECT 1", extended()).await.unwrap_err();
+    assert_eq!(e.kind, RawErrorKind::Db);
+    assert_eq!(vendor(&e), Some(1227));
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL)],
+        "the SELECT never went out"
+    );
+    let at = server.count();
+    assert_eq!(
+        c.query(spec("SELECT 1", false, 10)).await.unwrap_err().kind,
+        RawErrorKind::Db
+    );
+    assert_eq!(sent(&server, at), [q(PROBE_SQL)]);
+    let at = server.count();
+    assert!(c.batch("COMMIT").await.is_err());
+    assert_eq!(sent(&server, at), [q(PROBE_SQL)]);
+}
+
+/// `EXECUTE` (a prepared `SET NAMES`, say) cannot be prepared: its text fallback marks.
+#[tokio::test]
+async fn the_1295_fallback_marks() {
+    let (mut c, server, setup) = server(Some("gbk")).await;
+    c.execute("EXECUTE s", extended()).await.unwrap();
+    assert_eq!(sent(&server, setup), [p("EXECUTE s"), q("EXECUTE s")]);
+    let at = server.count();
+    query_to_end(&mut c, "SELECT 1").await;
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), q(PIN_SQL), p("SELECT 1"), "X".to_string()]
+    );
+    // The typed path's fallback too.
+    query_to_end(&mut c, "EXECUTE s").await;
+    let at = server.count();
+    c.execute("SELECT 2", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), q(PIN_SQL), p("SELECT 2"), "X".to_string()]
+    );
+}
+
+/// Text that cannot change the character set never pays for the read: a user variable, a
+/// one-shot `SET TRANSACTION` (an autocommit read in between would take its characteristics),
+/// ASCII Run as one, Hacivat's transaction statements.
+#[tokio::test]
+async fn other_text_never_reads() {
+    let (mut c, server, setup) = server(Some("gbk")).await;
+    c.execute("SET @a = 1", extended()).await.unwrap();
+    c.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", extended())
+        .await
+        .unwrap();
+    c.batch("START TRANSACTION").await.unwrap();
+    c.execute("SELECT 1; SELECT 2", simple()).await.unwrap();
+    c.batch("SET time_zone = '+00:00'").await.unwrap();
+    query_to_end(&mut c, "SET @b = 2").await;
+    c.batch("COMMIT").await.unwrap();
+    c.execute("SELECT 3", extended()).await.unwrap();
+    assert!(
+        !sent(&server, setup).contains(&q(PROBE_SQL)),
+        "{:?}",
+        sent(&server, setup)
+    );
+}

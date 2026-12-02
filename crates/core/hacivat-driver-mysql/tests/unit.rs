@@ -113,13 +113,38 @@ fn disable_sends_no_ssl_request() {
 
 #[test]
 fn read_only_sets_the_session_transaction_mode() {
+    // ## m5-sec1: every connection pins the client character set first (`charset::PIN_SQL`).
     let mut req = req_any();
-    assert!(opts_for(&req).setup().is_empty());
+    assert_eq!(opts_for(&req).setup(), ["SET NAMES utf8mb4"]);
     req.read_only = true;
     assert_eq!(
         opts_for(&req).setup(),
-        ["SET SESSION TRANSACTION READ ONLY"]
+        ["SET NAMES utf8mb4", "SET SESSION TRANSACTION READ ONLY"]
     );
+}
+
+// ## m5-sec1
+/// Every connection, direct or forwarded, read-only or not, lexes as UTF-8 from its first
+/// statement: `mysql_async` runs `setup` after the handshake and after `COM_RESET_CONNECTION`,
+/// so a server that ignores the handshake's character set (`character_set_client_handshake =
+/// OFF`, an `init_connect`) cannot leave a `gbk` session behind.
+#[test]
+fn every_connection_pins_the_client_character_set_first() {
+    for read_only in [false, true] {
+        let mut req = req_any();
+        req.read_only = read_only;
+        for opts in [
+            opts_for(&req),
+            hacivat_driver_mysql::opts_for_forwarded(&req, 40_000),
+        ] {
+            assert_eq!(
+                opts.setup().first().map(String::as_str),
+                Some(hacivat_driver_mysql::charset::PIN_SQL),
+                "read_only={read_only}"
+            );
+        }
+    }
+    assert_eq!(hacivat_driver_mysql::charset::PIN_SQL, "SET NAMES utf8mb4");
 }
 
 #[test]

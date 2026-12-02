@@ -813,7 +813,11 @@ pub(crate) fn set_statement(t: &Toks<'_>, acc: &mut Acc) {
         } else {
             acc.effects |= EffectSet::SESSION_STATE;
         }
-        if LEX_MODE_VARS.iter().any(|v| name.eq_ignore_ascii_case(v)) {
+        // ## m5-sec1 (named exception; ADR 0005 `## m5-sec1`): a system variable named with a
+        // letter outside ASCII may still be a lexing variable (the server's variable lookup
+        // folds case and accents: `charácter_set_client`); no real variable has such a name.
+        let foreign = !name.starts_with('@') && !name.is_ascii();
+        if foreign || LEX_MODE_VARS.iter().any(|v| name.eq_ignore_ascii_case(v)) {
             acc.flags |= RiskFlags::LEX_MODE_CHANGE;
             acc.reason(
                 ReasonCode::LexModeChange,

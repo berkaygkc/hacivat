@@ -361,37 +361,55 @@ async fn settle<T>(
     ran
 }
 
-/// Runs one user statement (HV-EXEC-05).
+/// Runs one user statement (HV-EXEC-05). ## m5-sec1: `unverified` is the connection's
+/// client-character-set flag (`crate::charset`): checked before anything is sent, set before
+/// text that may change it goes out over `COM_QUERY`.
 pub(crate) async fn execute(
     conn: &mut Conn,
     read_only: bool,
     tx: &mut TxStatus,
+    unverified: &mut bool,
     sql: &str,
     opts: ExecOpts,
 ) -> Result<ExecSummary, RawError> {
-    let ran = match opts.protocol {
-        Protocol::Simple => text(conn, sql, Keep::Text(opts.max_rows)).await,
+    let route = match opts.protocol {
+        Protocol::Simple => ExtendedRoute::Text,
+        Protocol::Extended => extended_route(sql, read_only),
+    };
+    if route != ExtendedRoute::Refused {
+        let checked = crate::charset::ensure(conn, unverified).await;
+        settle(conn, tx, checked).await.map_err(|e| raw_error(&e))?;
+    }
+    let ran = match (opts.protocol, route) {
+        (Protocol::Simple, _) => {
+            *unverified |= crate::charset::may_change(sql);
+            text(conn, sql, Keep::Text(opts.max_rows)).await
+        }
         // ## m2b-fix-f2: a `SET` is never prepared (see `extended_route`).
-        Protocol::Extended => match extended_route(sql, read_only) {
-            ExtendedRoute::Text => text(conn, sql, Keep::Count).await,
-            // Nothing was sent, so the status stays as it was.
-            ExtendedRoute::Refused => {
+        (Protocol::Extended, ExtendedRoute::Text) => {
+            *unverified |= crate::charset::may_change(sql);
+            text(conn, sql, Keep::Count).await
+        }
+        // Nothing was sent, so the status stays as it was.
+        (Protocol::Extended, ExtendedRoute::Refused) => {
+            return Err(RawError {
+                kind: RawErrorKind::Unsupported,
+                server: None,
+            });
+        }
+        (Protocol::Extended, ExtendedRoute::Prepared) => match prepared(conn, sql).await {
+            // The refused prepare changed nothing, so the status stays as it was.
+            Err(e) if is_unsupported_ps(&e) && read_only => {
                 return Err(RawError {
                     kind: RawErrorKind::Unsupported,
                     server: None,
                 });
             }
-            ExtendedRoute::Prepared => match prepared(conn, sql).await {
-                // The refused prepare changed nothing, so the status stays as it was.
-                Err(e) if is_unsupported_ps(&e) && read_only => {
-                    return Err(RawError {
-                        kind: RawErrorKind::Unsupported,
-                        server: None,
-                    });
-                }
-                Err(e) if is_unsupported_ps(&e) => text(conn, sql, Keep::Count).await,
-                other => other,
-            },
+            Err(e) if is_unsupported_ps(&e) => {
+                *unverified |= crate::charset::may_change(sql);
+                text(conn, sql, Keep::Count).await
+            }
+            other => other,
         },
     };
     let mut summary = settle(conn, tx, ran).await.map_err(|e| raw_error(&e))?;
@@ -401,8 +419,18 @@ pub(crate) async fn execute(
     Ok(summary)
 }
 
-/// Runs trusted control text with `COM_QUERY`, every result dropped.
-pub(crate) async fn batch(conn: &mut Conn, tx: &mut TxStatus, sql: &str) -> Result<(), RawError> {
+/// Runs trusted control text with `COM_QUERY`, every result dropped. ## m5-sec1: the client
+/// character set is checked first; text that may change it leaves it unverified
+/// (`crate::charset`).
+pub(crate) async fn batch(
+    conn: &mut Conn,
+    tx: &mut TxStatus,
+    unverified: &mut bool,
+    sql: &str,
+) -> Result<(), RawError> {
+    let checked = crate::charset::ensure(conn, unverified).await;
+    settle(conn, tx, checked).await.map_err(|e| raw_error(&e))?;
+    *unverified |= crate::charset::may_change(sql);
     let ran = conn.query_drop(sql).await;
     settle(conn, tx, ran).await.map_err(|e| raw_error(&e))
 }
