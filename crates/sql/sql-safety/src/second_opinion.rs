@@ -1,15 +1,19 @@
 //! sqlparser-rs as the second opinion for MySQL, MariaDB and SQLite (R-M5-7, controller ruling
-//! C2; Task 23 moves the interim walk here). The only way other crates reach `sqlparser`: the
-//! MySQL/SQLite differential (Task 20) calls [`opinion`], never `sqlparser` itself. No
-//! `sqlparser` type crosses this module.
+//! C2). The only way other crates reach `sqlparser`: the MySQL/SQLite differential (Task 20)
+//! calls [`opinion`], never `sqlparser` itself. No `sqlparser` type crosses this module.
 //!
-//! **Stub (Task 1a):** fails closed: `parsed = false`, `kind = None`, every effect and risk flag,
-//! a `NotImplemented` reason and `token_agreement = Err(NotImplemented)`. A caller that reads it
-//! denies.
+//! Task 23 moved the interim backend's `sqlparser` reading (its `Walk`, `agreement()`,
+//! `mysql_dml_as_parsed`, the statement tables and `kind_named`) into the private
+//! `backend::second_opinion` (only the backends name `sqlparser`, R-M3-54); [`opinion`] is that
+//! reading of one view. It fails closed: a view `sqlparser` does not parse is `parsed = false`,
+//! `kind = None`, `UNKNOWN` with `ParseError` (`TooComplex` at its recursion limit); a dialect
+//! it does not serve is `UnsupportedDialect`; a view our lexer could not read is `LexError`.
 
-use smallvec::{SmallVec, smallvec};
-use sql_dialect::DialectCtx;
+use smallvec::SmallVec;
+use sql_dialect::{ClientFlavor, DialectCtx};
 use sql_lexer::Lexed;
+
+use crate::classify::{ClassifyCtx, Expect};
 
 use crate::effects::{EffectSet, RiskFlags};
 use crate::reason::{Reason, ReasonCode};
@@ -34,15 +38,10 @@ pub struct SecondOpinion {
     pub token_agreement: Result<(), ReasonCode>,
 }
 
-/// sqlparser's opinion of `view` (already lexed as `lexed`) under `d`.
+/// sqlparser's opinion of `view` (already lexed as `lexed`, from `LexState::Initial` with
+/// `d`'s profile and modes) under `d`: what its parse and the moved walk read, in the default
+/// classification context (no function allowlist, no catalog, no search path).
 pub fn opinion(d: &DialectCtx, view: &str, lexed: &Lexed) -> SecondOpinion {
-    let _ = (d, view, lexed);
-    SecondOpinion {
-        parsed: false,
-        kind: None,
-        effects: EffectSet::all(),
-        flags: RiskFlags::all(),
-        reasons: smallvec![Reason::new(ReasonCode::NotImplemented)],
-        token_agreement: Err(ReasonCode::NotImplemented),
-    }
+    let ctx = ClassifyCtx::new(*d, ClientFlavor::None, Expect::SingleStatement);
+    crate::backend::second_opinion::read(view, lexed, &ctx).opinion
 }
