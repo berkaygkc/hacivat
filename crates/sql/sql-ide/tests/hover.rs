@@ -472,7 +472,7 @@ fn hover_problems_agree_with_the_diagnostics() {
     let (h, here) = hover_and_diags(text, None);
     let h = h.expect("a card");
     assert_eq!(h.problems, here);
-    assert!(h.problems.iter().any(|d| &*d.code == "parse.not-checked"));
+    assert!(h.problems.iter().any(|d| &*d.code == "parse.not-modelled"));
     // Rejects: libpg_query's error is the card's problem, ours are gone.
     let text = "SELECT * ┃FRM t";
     let (h, here) = hover_and_diags(
@@ -584,4 +584,39 @@ fn fitting_overloads_first_and_comment_lines_clipped() {
     );
     assert!(first.ends_with('…'));
     assert!(c.ends_with("\ny"));
+}
+
+// ## m5-t35-fr2 ---------------------------------------------------------------------------------
+
+/// Minors: a `FROM` subquery alias shadowing a CTE of the same query is the derived table; a
+/// name libpg_query's rejected statement holds is not claimed missing.
+#[test]
+fn shadowing_aliases_and_misses_in_rejected_statements() {
+    let h = seed("WITH d AS (SELECT 1 AS k) SELECT ┃d.k FROM (SELECT 2 AS k) d");
+    assert_eq!(h.kind, HoverKind::DerivedTable);
+    let h = seed("WITH d AS (SELECT 1 AS k) SELECT ┃d.k FROM d");
+    assert_eq!(h.kind, HoverKind::Cte);
+
+    use sql_ide::diagnostics::PgVerdict;
+    let text = "SELECT no┃pe FROM customers";
+    let (h, _) = hover_and_diags(text, None);
+    assert_eq!(
+        h.expect("a card").kind,
+        HoverKind::Missing(NameKind::Column)
+    );
+    let (h, _) = hover_and_diags(text, Some(PgVerdict::Accepts));
+    assert_eq!(
+        h.expect("a card").kind,
+        HoverKind::Missing(NameKind::Column)
+    );
+    let (h, here) = hover_and_diags(
+        text,
+        Some(PgVerdict::Rejects {
+            message: Arc::from("syntax error"),
+            at: None,
+        }),
+    );
+    let h = h.expect("a card");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Column));
+    assert!(here.iter().all(|d| !d.code.starts_with("resolve.missing")));
 }

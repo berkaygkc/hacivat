@@ -426,11 +426,16 @@ fn dml_target(p: &mut Parser<'_>) {
     let m = p.start();
     let from = p.pos();
     let only = p.eat_kw(kw::ONLY);
-    if only && p.at(K::L_PAREN) {
-        // `ONLY (t)` has no place in the tree (as in `FROM`, Task 13).
-        p.error(E::NotModelled);
+    // `ONLY (t)` has no place in the tree (as in `FROM`, Task 13). ## m5-t35-fr2: not read, its
+    // brackets taken (one note, no follow-on error).
+    let paren = only && p.at(K::L_PAREN);
+    if paren {
+        p.err_and_bump(E::NotModelled);
     }
     relation_name(p);
+    if paren {
+        p.eat(K::R_PAREN);
+    }
     if !only && at_op(p, "*") {
         p.bump();
     }

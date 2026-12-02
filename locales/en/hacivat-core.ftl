@@ -2049,7 +2049,7 @@ sql-parse-not-checked = Hacivat doesn't check { $word } statements.
 #   $product (String) - the database product, e.g. PostgreSQL.
 #   $version (String) - the first version that has the construct, e.g. 15.
 sql-parse-version-gate = This needs { $product } { $version } or later.
-# A part of a statement Hacivat's checker doesn't read (shown as sql-parse-not-checked on its word); kept for any caller that meets it.
+# A note on a part of a statement (not its first word) that Hacivat's checker doesn't read; on the first word the note is sql-parse-not-checked.
 sql-parse-not-modelled = Hacivat doesn't check this part of the statement.
 # A note when PostgreSQL's own parser accepts the statement but Hacivat's checker couldn't read all of it, so some of its checks (such as the warning for DELETE without WHERE) didn't run.
 sql-parse-not-fully-checked = Hacivat couldn't read all of this statement, so not every check ran on it.

@@ -35,7 +35,9 @@ use sql_ident::key::{FoldRule, NameClass};
 use sql_lint::FixSafety;
 use sql_resolve::{NameKind, Resolution, Resolved, SourceLayer};
 use sql_sema::{Analysis, Cancelled, FileId, NameAt};
-use sql_syntax::{Diag, DiagArg, Fix, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use sql_syntax::{
+    Diag, DiagArg, DiagSource, Fix, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken,
+};
 use sql_text::{TextRange, TextSize};
 
 use crate::Msg;
@@ -340,6 +342,14 @@ pub fn hover_with(
     let base = parse.range.start();
     let root = parse.root();
     let names = a.names(file, idx)?;
+    // fr1 I4: the diagnostics of the statement at `at`, aggregated as the squiggles are.
+    let items =
+        crate::diagnostics::diagnostics_with(a, file, TextRange::empty(at), pg)?.into_items();
+    // ## m5-t35-fr2: libpg_query rejected the statement: its certain misses are dropped there,
+    // so no card claims one.
+    let rejected = items
+        .iter()
+        .any(|d| d.source == DiagSource::PgOracle && parse.range.contains_range(d.range));
     let cx = Cx {
         a,
         file,
@@ -347,6 +357,7 @@ pub fn hover_with(
         d,
         base,
         root: &root,
+        rejected,
     };
     let card = match names
         .iter()
@@ -356,7 +367,7 @@ pub fn hover_with(
         Some(name) => cx.name_card(name, at)?,
         None => cx.definition_card(&names, at)?,
     };
-    let problems = problems_at(a, file, at, pg)?;
+    let problems = problems_at(items, at);
     let fixes: Vec<Fix> = problems
         .iter()
         .flat_map(|p| p.fixes.iter().cloned())
@@ -387,13 +398,7 @@ pub fn hover_with(
 
 /// The aggregated diagnostics whose range holds `at` (ends included), most severe first, with
 /// only their `Safe` fixes.
-fn problems_at(
-    a: &Analysis,
-    file: FileId,
-    at: TextSize,
-    pg: Option<&dyn crate::diagnostics::PgFirstError>,
-) -> Result<Vec<Diag>, Cancelled> {
-    let all = crate::diagnostics::diagnostics_with(a, file, TextRange::empty(at), pg)?.into_items();
+fn problems_at(all: Vec<Diag>, at: TextSize) -> Vec<Diag> {
     let mut out: Vec<Diag> = all
         .into_iter()
         .filter(|d| d.range.contains_inclusive(at))
@@ -405,7 +410,7 @@ fn problems_at(
         })
         .collect();
     out.sort_by_key(|d| std::cmp::Reverse(d.severity));
-    Ok(out)
+    out
 }
 
 /// Whether lint rule `code`'s fixes are `Safe` (R-M5-12: only those are applied in one click).
@@ -428,6 +433,8 @@ struct Cx<'a> {
     /// The statement's start in the document.
     base: TextSize,
     root: &'a SyntaxNode,
+    /// libpg_query rejected the statement (its `resolve.missing-*` are not shown).
+    rejected: bool,
 }
 
 /// A written name's parts (document ranges and texts).
@@ -454,6 +461,17 @@ impl Cx<'_> {
             comment: None,
             problems: Vec::new(),
             fixes: Vec::new(),
+        }
+    }
+
+    // ## m5-t35-fr2 (minor)
+    /// A certain miss's card; where libpg_query rejected the statement its diagnostic is
+    /// dropped, so the card says only that the name could not be resolved (no reason row).
+    fn missing_card(&self, range: TextRange, kind: NameKind, name: String) -> HoverInfo {
+        if self.rejected {
+            self.card(range, HoverKind::Unknown(kind), name)
+        } else {
+            self.card(range, HoverKind::Missing(kind), name)
         }
     }
 
@@ -503,11 +521,7 @@ impl Cx<'_> {
                 };
                 self.found_card(range, &w, res)
             }
-            Lookup::Missing(_) => Ok(Some(self.card(
-                name.range,
-                HoverKind::Missing(name.kind),
-                text,
-            ))),
+            Lookup::Missing(_) => Ok(Some(self.missing_card(name.range, name.kind, text))),
             Lookup::Unknown(reason) => {
                 if name.kind == NameKind::Function
                     && w.parts.len() == 1
@@ -613,22 +627,51 @@ impl Cx<'_> {
         Ok(Some(card))
     }
 
-    /// Whether a CTE spelled `q` is in scope at `at` (document offsets): one of a `WITH` clause
-    /// whose query holds `at` (fr1 minor: never a CTE of another query; ASCII-caseless,
-    /// display only).
+    /// Whether the range variable spelled `q` seen at `at` (document offsets) is a CTE rather
+    /// than a derived table: the query blocks around `at` are read innermost first, and in each a
+    /// `FROM` subquery aliased `q` (a derived table) is found before its `WITH` clause's CTE
+    /// `q` (## m5-t35-fr2: a `FROM` alias shadowing a CTE in the same query wins; fr1: never a
+    /// CTE of another query). ASCII-caseless, display only.
     fn is_cte_name(&self, q: &str, at: TextRange) -> bool {
         let at = at - self.base;
-        self.root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::COMMON_TABLE_EXPR)
-            .filter(|n| {
-                n.parent()
-                    .filter(|w| w.kind() == SyntaxKind::WITH_CLAUSE)
-                    .and_then(|w| w.parent())
-                    .is_some_and(|query| query.text_range().contains_range(at))
-            })
-            .filter_map(|n| n.children().find(|c| c.kind() == SyntaxKind::NAME))
-            .any(|n| unquoted(&written_text(&n)).eq_ignore_ascii_case(q))
+        let named = |n: &SyntaxNode| unquoted(&written_text(n)).eq_ignore_ascii_case(q);
+        let start = match self.root.covering_element(at) {
+            NodeOrToken::Node(n) => n,
+            NodeOrToken::Token(t) => match t.parent() {
+                Some(n) => n,
+                None => return false,
+            },
+        };
+        for n in start.ancestors() {
+            for from in n.children().filter(|c| c.kind() == SyntaxKind::FROM_CLAUSE) {
+                let derived = from
+                    .descendants()
+                    .filter(|d| d.kind() == SyntaxKind::SUBQUERY_REF)
+                    // Its own FROM clause, never a nested query's.
+                    .filter(|d| {
+                        d.ancestors()
+                            .find(|a| a.kind() == SyntaxKind::FROM_CLAUSE)
+                            .is_some_and(|f| f == from)
+                    })
+                    .filter_map(|d| d.children().find(|c| c.kind() == SyntaxKind::ALIAS))
+                    .filter_map(|a| a.children().find(|c| c.kind() == SyntaxKind::NAME))
+                    .any(|name| named(&name));
+                if derived {
+                    return false;
+                }
+            }
+            for with in n.children().filter(|c| c.kind() == SyntaxKind::WITH_CLAUSE) {
+                let cte = with
+                    .children()
+                    .filter(|c| c.kind() == SyntaxKind::COMMON_TABLE_EXPR)
+                    .filter_map(|c| c.children().find(|x| x.kind() == SyntaxKind::NAME))
+                    .any(|name| named(&name));
+                if cte {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// A relation's card: its kind, columns and row estimate, comment.
@@ -817,11 +860,7 @@ impl Cx<'_> {
             }) => ("hover.row.cte", n.clone()),
             Lookup::Found(_) => return Ok(None),
             Lookup::Missing(_) => {
-                return Ok(Some(self.card(
-                    range,
-                    HoverKind::Missing(NameKind::Relation),
-                    written,
-                )));
+                return Ok(Some(self.missing_card(range, NameKind::Relation, written)));
             }
             Lookup::Unknown(_) => {
                 // The table reference's own card (never an object), over the alias.

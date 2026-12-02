@@ -50,7 +50,7 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 use sql_dialect::{DialectCtx, DialectId};
 use sql_sema::{Analysis, Cancelled, FileId};
-use sql_syntax::{Diag, DiagArg, DiagSource, Severity, SyntaxKind, SyntaxNode};
+use sql_syntax::{Diag, DiagArg, DiagSource, Severity, SyntaxKind, SyntaxNode, SyntaxToken};
 use sql_text::{TextRange, TextSize};
 
 /// The most items one call returns (UI-EDIT-18 step 7: the editor draws at most 1,000).
@@ -158,11 +158,11 @@ pub const CODES: [&str; 32] = [
     // ## m5-t35-r87 (R-M5-87).
     UNKNOWN_STATEMENT_CODE,
     NOT_CHECKED_CODE,
-    // ## m5-t35-fr1 (R-M5-88): sema's `parse.not-modelled` is shown as `parse.not-checked`; it
-    // keeps a message for any caller that meets it raw.
+    // ## m5-t35-fr1 (R-M5-88); ## m5-t35-fr2 (I5): `parse.not-modelled` is shown as
+    // `parse.not-checked` on a statement's first word, as itself elsewhere.
     VERSION_GATE_CODE,
     NOT_FULLY_CHECKED_CODE,
-    "parse.not-modelled",
+    NOT_MODELLED_CODE,
 ];
 
 // ## m5-t35-fr1 ----------------------------------------------------------------------------------
@@ -174,6 +174,9 @@ pub const VERSION_GATE_CODE: &str = "parse.version-gate";
 /// reading of it stopped somewhere, so its own checks (the lint's destructive rules among them)
 /// did not all run (`Info`, at the first place ours stopped).
 pub const NOT_FULLY_CHECKED_CODE: &str = "parse.not-fully-checked";
+/// `parse.not-modelled` (R-M5-88; ## m5-t35-fr2 I5): a part of a statement this grammar does not
+/// read, not its first word (`Info`, no arguments).
+pub const NOT_MODELLED_CODE: &str = "parse.not-modelled";
 
 /// The Fluent variable names of a code's message, in the order of the diagnostic's arguments
 /// (the app passes argument `i` as variable `i`); `None` for a code this module does not emit
@@ -280,18 +283,7 @@ pub fn diagnostics_with(
     own.extend(a.lint(file, span)?);
     let mut buckets: Vec<Vec<Diag>> = vec![Vec::new(); picked.len()];
     let doc = a.text(file)?;
-    for mut d in own {
-        // ## m5-t35-fr1 (R-M5-88): what the grammar does not read is a note on its token, the
-        // same one R-M5-87 gives an unread statement head (one item per token).
-        if &*d.code == "parse.not-modelled" {
-            let word = doc
-                .as_deref()
-                .and_then(|t| t.get(usize::from(d.range.start())..usize::from(d.range.end())))
-                .unwrap_or("");
-            d.code = Arc::from(NOT_CHECKED_CODE);
-            d.severity = Severity::Info;
-            d.args = SmallVec::from_iter([DiagArg::Sql(Arc::from(word))]);
-        }
+    for d in own {
         let i = picked
             .iter()
             .position(|&s| ranges[s].contains_range(d.range))
@@ -309,7 +301,7 @@ pub fn diagnostics_with(
         _ => None,
     };
     let text = match ask {
-        Some(_) => doc,
+        Some(_) => doc.clone(),
         None => None,
     };
     let mut stmts = Vec::with_capacity(picked.len());
@@ -320,13 +312,23 @@ pub fn diagnostics_with(
             _ => Oracle::NotAsked,
         };
         let mut own = std::mem::take(&mut buckets[k]);
-        // ## m5-t35-r87 (R-M5-87): statements whose head Hacivat does not read.
+        // ## m5-t35-r87 (R-M5-87): statements whose head Hacivat does not read; ## m5-t35-fr2
+        // (I5): then what the grammar does not read inside them (R-M5-88).
+        let mut covered = Vec::new();
+        let mut lead: Vec<(TextRange, String)> = Vec::new();
         if let Some(d) = dialect
-            && has_statement_table(d.id)
             && let Some(p) = a.parse(file, i as u32)?
         {
-            unread_heads(&p.root(), &d, p.range.start(), &mut own);
+            let root = p.root();
+            if has_statement_table(d.id) {
+                covered = unread_heads(&root, &d, p.range.start(), &mut own);
+            }
+            lead = significant(&root, 2)
+                .into_iter()
+                .map(|t| (t.text_range() + p.range.start(), t.text().to_owned()))
+                .collect();
         }
+        resolve_not_modelled(&mut own, &lead, &covered, dialect.as_ref());
         stmts.push(StmtFindings {
             index: i as u32,
             range: r,
@@ -372,8 +374,18 @@ fn has_statement_table(d: DialectId) -> bool {
 /// Never for a mysql `DELIMITER` line read as SQL, a psql or sqlite3 command line (`\…`,
 /// `.…`), or a statement behind a MySQL/MariaDB executable comment (`/*! … */`). PostgreSQL's
 /// oracle overrides both (they are syntax items, `DiagSource::Parse`).
-fn unread_heads(root: &SyntaxNode, d: &DialectCtx, base: TextSize, out: &mut Vec<Diag>) {
+///
+/// ## m5-t35-fr2: answers the document ranges of the `UNKNOWN_STMT`s that got an item (a
+/// `parse.not-modelled` inside one is dropped: the head's item already says it). MySQL/MariaDB
+/// `SHOW <word>` with a word that is no keyword is `parse.unknown-statement` on that word.
+fn unread_heads(
+    root: &SyntaxNode,
+    d: &DialectCtx,
+    base: TextSize,
+    out: &mut Vec<Diag>,
+) -> Vec<TextRange> {
     let mysql = matches!(d.id, DialectId::MySql | DialectId::MariaDb);
+    let mut covered = Vec::new();
     for node in root
         .children()
         .filter(|n| n.kind() == SyntaxKind::UNKNOWN_STMT)
@@ -400,13 +412,18 @@ fn unread_heads(root: &SyntaxNode, d: &DialectCtx, base: TextSize, out: &mut Vec
         // fr1 minor: a MySQL/MariaDB compound statement's label (`lbl: BEGIN NOT ATOMIC …`,
         // `lbl: LOOP …`) and the `END …` tail the editor's split may leave of a labelled block
         // are no statement heads (MariaDB runs compound statements at top level).
+        // ## m5-t35-fr2: only `label: BEGIN|LOOP|REPEAT|WHILE|FOR`, never `SELEC: 1`.
+        let after: Vec<SyntaxToken> = std::iter::successors(word.next_token(), |t| t.next_token())
+            .filter(|t| !t.kind().is_trivia())
+            .take(2)
+            .collect();
         let labelled = mysql
-            && word
-                .next_token()
-                .into_iter()
-                .flat_map(|t| std::iter::successors(Some(t), |t| t.next_token()))
-                .find(|t| !t.kind().is_trivia())
-                .is_some_and(|t| t.text() == ":");
+            && after.first().is_some_and(|t| t.text() == ":")
+            && after.get(1).is_some_and(|t| {
+                ["BEGIN", "LOOP", "REPEAT", "WHILE", "FOR"]
+                    .iter()
+                    .any(|w| t.text().eq_ignore_ascii_case(w))
+            });
         if executable
             || labelled
             || text.starts_with('\\')
@@ -416,20 +433,93 @@ fn unread_heads(root: &SyntaxNode, d: &DialectCtx, base: TextSize, out: &mut Vec
         {
             continue;
         }
-        let keyword = sql_dialect::keywords::keyword_lookup_at(d.id, d.version, text).is_some();
-        let (code, severity) = if keyword {
-            (NOT_CHECKED_CODE, Severity::Info)
-        } else {
-            (UNKNOWN_STATEMENT_CODE, Severity::Warning)
+        let keyword = is_keyword(d, text);
+        // ## m5-t35-fr2: `SHOW <not a keyword>` names no SHOW form of the server.
+        let (at, word_text, code, severity) = match after.first() {
+            Some(second)
+                if mysql
+                    && text.eq_ignore_ascii_case("SHOW")
+                    && !second.text().is_empty()
+                    && !is_keyword(d, second.text()) =>
+            {
+                (
+                    second.text_range(),
+                    second.text(),
+                    UNKNOWN_STATEMENT_CODE,
+                    Severity::Warning,
+                )
+            }
+            _ if keyword => (word.text_range(), text, NOT_CHECKED_CODE, Severity::Info),
+            _ => (
+                word.text_range(),
+                text,
+                UNKNOWN_STATEMENT_CODE,
+                Severity::Warning,
+            ),
         };
         out.push(Diag {
-            range: word.text_range() + base,
+            range: at + base,
             severity,
             source: DiagSource::Parse,
             code: Arc::from(code),
-            args: SmallVec::from_iter([DiagArg::Sql(Arc::from(text))]),
+            args: SmallVec::from_iter([DiagArg::Sql(Arc::from(word_text))]),
             fixes: SmallVec::new(),
         });
+        covered.push(range + base);
+    }
+    covered
+}
+
+fn is_keyword(d: &DialectCtx, word: &str) -> bool {
+    sql_dialect::keywords::keyword_lookup_at(d.id, d.version, word).is_some()
+}
+
+/// The first `n` significant tokens of a statement's tree.
+fn significant(root: &SyntaxNode, n: usize) -> Vec<SyntaxToken> {
+    root.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !t.kind().is_trivia())
+        .take(n)
+        .collect()
+}
+
+/// ## m5-t35-fr2 (I5): sema's `parse.not-modelled` items of one statement (R-M5-88), all
+/// `Info`: dropped inside an `UNKNOWN_STMT` whose head already has an item (`covered`); on the
+/// statement's first word, R-M5-87's `parse.not-checked` with that word; on the word after
+/// MySQL/MariaDB `SHOW` when it is no keyword, `parse.unknown-statement` (`Warning`);
+/// anywhere else `parse.not-modelled` without arguments ("this part of the statement"). Never
+/// an empty `word` (an item at the end of the text is `parse.not-modelled`).
+fn resolve_not_modelled(
+    own: &mut Vec<Diag>,
+    lead: &[(TextRange, String)],
+    covered: &[TextRange],
+    dialect: Option<&DialectCtx>,
+) {
+    let mysql = dialect.is_some_and(|d| matches!(d.id, DialectId::MySql | DialectId::MariaDb));
+    own.retain(|d| {
+        &*d.code != NOT_MODELLED_CODE || !covered.iter().any(|c| c.contains_range(d.range))
+    });
+    for d in own.iter_mut().filter(|d| &*d.code == NOT_MODELLED_CODE) {
+        d.severity = Severity::Info;
+        let at = |i: usize| lead.get(i).filter(|(r, w)| *r == d.range && !w.is_empty());
+        if let Some((_, w)) = at(0) {
+            d.code = Arc::from(NOT_CHECKED_CODE);
+            d.args = SmallVec::from_iter([DiagArg::Sql(Arc::from(w.as_str()))]);
+        } else if let (true, Some((_, w)), Some(dctx)) = (
+            mysql
+                && lead
+                    .first()
+                    .is_some_and(|(_, w)| w.eq_ignore_ascii_case("SHOW")),
+            at(1),
+            dialect,
+        ) && !is_keyword(dctx, w)
+        {
+            d.code = Arc::from(UNKNOWN_STATEMENT_CODE);
+            d.severity = Severity::Warning;
+            d.args = SmallVec::from_iter([DiagArg::Sql(Arc::from(w.as_str()))]);
+        } else {
+            d.args = SmallVec::new();
+        }
     }
 }
 

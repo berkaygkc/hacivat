@@ -777,10 +777,13 @@ fn vendor_statements_we_do_not_read_are_notes_never_errors() {
             ds.iter().all(|x| x.severity <= Severity::Info),
             "{d:?} {text}: {ds:?}"
         );
+        // ## m5-t35-fr2 (I5): a statement's head note, or the note on a part of it.
         assert!(
-            ds.iter().any(|x| &*x.code == "parse.not-checked"),
+            ds.iter()
+                .any(|x| matches!(&*x.code, "parse.not-checked" | "parse.not-modelled")),
             "{d:?} {text}: {ds:?}"
         );
+        assert_eq!(ds.len(), 1, "{d:?} {text}: one note: {ds:?}");
         // One item per token.
         let mut ranges: Vec<TextRange> = ds.iter().map(|x| x.range).collect();
         let n = ranges.len();
@@ -896,7 +899,10 @@ fn accepted_but_not_fully_read_statements_carry_one_note() {
     // Without an answer: our note on what we do not read, never an error.
     let ds = diags(None, pg(), text);
     assert!(ds.iter().all(|x| x.severity <= Severity::Info), "{ds:?}");
-    assert!(ds.iter().any(|x| &*x.code == "parse.not-checked"), "{ds:?}");
+    assert!(
+        ds.iter().any(|x| &*x.code == "parse.not-modelled"),
+        "{ds:?}"
+    );
     // A statement we read fully: the lint runs, no note.
     let text = "DELETE FROM customers";
     let (out, _) = with_oracle(
@@ -949,5 +955,64 @@ fn every_sql_message_is_a_code() {
             }
         }
         assert_eq!(seen, known.len(), "{lang}");
+    }
+}
+
+// ## m5-t35-fr2 ---------------------------------------------------------------------------------
+
+/// I5: what the grammar does not read is `parse.not-checked` on a statement's first word (its
+/// word as the argument) and `parse.not-modelled` (no argument) anywhere else; a part inside a
+/// statement whose head already has a note adds nothing; never an empty word.
+#[test]
+fn not_modelled_parts_and_heads_get_one_note_each() {
+    let part = |d: DialectCtx, text: &str, at: &str| {
+        let ds = diags(None, d, text);
+        assert_eq!(codes(&ds), ["parse.not-modelled"], "{text}: {ds:?}");
+        assert_eq!(ds[0].severity, Severity::Info);
+        assert!(ds[0].args.is_empty());
+        let s = text.find(at).unwrap();
+        assert_eq!(usize::from(ds[0].range.start()), s, "{text}");
+    };
+    part(pg(), "SELECT 1::int ARRAY", "ARRAY");
+    part(pg(), "SELECT * FROM ONLY (t)", "(");
+    part(mysql(), "SET NAMES utf8mb4 COLLATE DEFAULT", "DEFAULT");
+    // A head we do not read: one note, on the head, whatever is inside.
+    for d in [mysql(), mariadb()] {
+        let ds = diags(None, d, "SET ROLE r");
+        assert_eq!(ds.len(), 1, "{d:?}: {ds:?}");
+        assert_eq!(ds[0].severity, Severity::Info);
+    }
+    let ds = diags(None, mysql(), "START REPLICA");
+    assert_eq!(codes(&ds), ["parse.not-checked"]);
+    assert_eq!(sql_args(&ds[0]), ["START"]);
+    // At the end of the text there is no word: the part note, never an empty argument.
+    let ds = diags(None, mysql(), "CREATE FUNCTION f");
+    assert!(
+        ds.iter().any(|x| &*x.code == "parse.not-modelled"),
+        "{ds:?}"
+    );
+    for x in &ds {
+        for a in &x.args {
+            assert!(!matches!(a, DiagArg::Sql(s) if s.is_empty()), "{ds:?}");
+        }
+    }
+}
+
+/// Minors: MySQL/MariaDB `SHOW <not a keyword>` is a warning like an unknown head; a label is
+/// only `name:` before a compound statement's keyword.
+#[test]
+fn show_forms_and_labels() {
+    for d in [mysql(), mariadb()] {
+        let ds = diags(None, d, "SHOW frobs");
+        assert_eq!(codes(&ds), ["parse.unknown-statement"], "{d:?}: {ds:?}");
+        assert_eq!(ds[0].severity, Severity::Warning);
+        assert_eq!(sql_args(&ds[0]), ["frobs"]);
+        assert!(diags(None, d, "SHOW TABLES").is_empty(), "{d:?}");
+        // `SELEC: 1` is no label.
+        let ds = diags(None, d, "SELEC: 1");
+        assert!(
+            ds.iter().any(|x| &*x.code == "parse.unknown-statement"),
+            "{d:?}: {ds:?}"
+        );
     }
 }

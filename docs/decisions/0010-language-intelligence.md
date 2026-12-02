@@ -7717,3 +7717,41 @@ SQLite. `sql-ide/src/diagnostics.rs` `unread_heads`; test
 - **Controller (splitter):** a labelled MariaDB block at top level is cut at its first `;` by the
   editor-mode split (`lbl: LOOP SELECT 1; END LOOP lbl`); diagnostics no longer flag the pieces,
   but completion and folds see two statements.
+
+## m5-t35-fr2 — re-review follow-ups (supersedes the m5-t35-fr1 points named below)
+
+(Re-review of `f8ecdcdb`: Strict acceptance unchanged, I1-I4 fixed. Tests: the `## m5-t35-fr2`
+parts of `sql-ide/tests/{diagnostics,hover}.rs`.)
+
+- **I5: two notes for what the grammar does not read** (supersedes fr1's "`parse.not-modelled`
+  is shown as `parse.not-checked`").
+  - On the statement's **first word**: R-M5-87's `parse.not-checked` ("Hacivat doesn't check
+    {$word} statements"), the word as written.
+  - **Anywhere else**: `parse.not-modelled` ("Hacivat doesn't check this part of the
+    statement."), `Info`, no argument (`diagnostics::NOT_MODELLED_CODE`).
+  - Inside an `UNKNOWN_STMT` whose head already has an R-M5-87 item, a not-modelled item adds
+    nothing (`unread_heads` answers the covered statements): MySQL/MariaDB `SET ROLE r` is one
+    note.
+  - Never an empty `word`: an item at the end of the text (MySQL `CREATE FUNCTION f`) is
+    `parse.not-modelled`.
+  - PostgreSQL `ONLY (t)` (FROM and the UPDATE/DELETE target) now takes its brackets (named
+    exception in `sql-parser/src/grammar/pg/{select,dml}.rs`), so it is one note with no
+    follow-on `expected-identifier`/`unexpected-token`; Strict still refuses it.
+  - Tests: `1::int ARRAY`, PG `ONLY (t)`, MySQL `COLLATE DEFAULT`, `SET ROLE r`, `START REPLICA`,
+    MySQL `CREATE FUNCTION f`.
+- **Minors.**
+  - MySQL/MariaDB `SHOW <word>` whose word is no keyword is `parse.unknown-statement`
+    (`Warning`) on that word, as an unknown head is; `SHOW TABLES` stays silent.
+  - The label exclusion (fr1) applies only to `name:` followed by `BEGIN`, `LOOP`, `REPEAT`,
+    `WHILE` or `FOR`; `SELEC: 1` is warned.
+  - CTE or derived table: the query blocks around the qualifier are read innermost first, and a
+    `FROM` subquery alias of the same query wins over its `WITH` clause's CTE of that name.
+  - Under libpg_query's `Rejects` (where the statement's `resolve.missing-*` are dropped), the
+    hover card of a certain miss says only that the name could not be resolved
+    (`HoverKind::Unknown`, no reason row), never "missing"; the card's statement diagnostics come
+    from the same `diagnostics_with` call as its problems.
+- **Note (SQLite versions).** SQLite's Strict parse accepts features newer than SQLite 3.20
+  without a version gate where the grammar has none (only `RETURNING` 3.35 and `UPDATE … FROM`
+  3.33 are gated). This is safe because Hacivat ships the bundled SQLite 3.54.1 (`rusqlite`
+  `bundled`), so the server version is always new enough. **Carry:** if a non-bundled (system)
+  SQLite is ever supported, gate the newer constructs by version (SQLite's release history).
