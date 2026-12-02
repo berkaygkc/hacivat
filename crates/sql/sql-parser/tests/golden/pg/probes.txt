@@ -1857,3 +1857,302 @@ accept	DROP AGGREGATE a(IN int ORDER BY IN text)
 reject	ALTER AGGREGATE a(INOUT int) RENAME TO b
 reject	COMMENT ON AGGREGATE a(ORDER BY OUT int) IS 'x'
 reject	CREATE TABLE p PARTITION OF t () FOR VALUES IN (1)
+# ## m5-t14c-fr1: the hostile review's reproducers (def_arg values, look-ahead tokens, NONE, IS JSON WITH, type names, whole-row names, ALL, the aggregate scan) and their neighbours
+reject	REVOKE ADMIN OPTION FOR a FROM NONE CASCADE
+reject	SELECT * FROM JSON_TABLE ( jsonb '[]' , '$[*]' AS p PASSING ( SELECT 1 ) AS x COLUMNS ( id FOR ORDINALITY , a int PATH '$.a' DEFAULT ( SELECT 1 ) ON EMPTY ERROR ON ERROR , FORMAT JSON PATH '$.b' WITH WRAPPER OMIT QUOTES , c boolean EXISTS PATH '$.c' FALSE ON ERROR , NESTED PATH '$.n[*]' AS q COLUMNS ( d int PATH '$.d' , NESTED '$.m' COLUMNS ( e int ) ) ) ERROR ON ERROR ) AS jt
+reject	GRANT USAGE ON FOREIGN DATA WRAPPER w TO NONE
+reject	ALTER FUNCTION f ( FORMAT JSON ) RENAME TO g
+reject	UPDATE WITHOUT TIME SET ( a [ 1 ] , b . c ) = ( SELECT 1 , 2 )
+reject	SELECT count ( table . * ) FROM t
+reject	SELECT count ( ARRAY . * ) FROM t
+reject	SELECT ( timestamp with time zone ARRAY[1] '2000-11-27' , interval '1 day' ) OVERLAPS ( now ( ) , now ( ) )
+reject	select FORMAT JSON from ( t1 join t2 using ( a ) as foo ) as bar , t3
+reject	DROP AGGREGATE IF EXISTS a ( FORMAT JSON ) , b ( int ORDER BY text )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int . t . c ORDER BY text )
+reject	COMMENT ON AGGREGATE a ( int ] ) IS 'x'
+reject	ALTER AGGREGATE a ( int ORDER BY ] ) RENAME TO b
+reject	ALTER AGGREGATE a ( 1 ] . b int int ORDER BY text ) RENAME TO b
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( TABLE t TO u ] int ORDER BY text ) , c ( ORDER BY int )
+reject	DROP AGGREGATE a ( VARIADIC int ORDER BY 1 ] , b
+reject	DROP AGGREGATE a ( IN int ORDER BY ] = 3 IN text )
+reject	DROP AGGREGATE a ( IN int ORDER BY IN text 5 ] . q2 DELETE )
+reject	DROP AGGREGATE IF EXISTS a ( FORMAT JSON ORDER BY text ) , b ( * ) , c ( VARIADIC int ORDER BY VARIADIC int ) CASCADE
+reject	GRANT ALL ON ALL TABLES IN SCHEMA s TO NONE
+reject	CREATE FUNCTION f ( NULLS FIRST ) RETURNS int LANGUAGE 'sql' AS 'select 1'
+reject	SELECT JSON_ARRAY ( SELECT i FROM FORMAT JSON WHERE i > ( SELECT 1 ) RETURNING jsonb )
+reject	GRANT a TO b WITH ADMIN TRUE , INHERIT FALSE GRANTED BY NONE
+reject	GRANT a TO NONE WITH ADMIN TRUE , INHERIT FALSE GRANTED BY c
+reject	SELECT JSON_ARRAY ( SELECT WITHOUT TIME FROM ( VALUES ( 1 ) , ( 2 ) ) foo ( i ) RETURNING jsonb )
+reject	SELECT FORMAT JSON
+reject	update WITHOUT TIME set f1 [ 5 ] . q2 = 43
+reject	SELECT count ( UNIQUE . * ) FROM t
+reject	select * from ( t1 join t2 using ( a ) as foo ) as bar , WITHOUT TIME
+reject	SELECT JSON_ARRAY ( SELECT FORMAT JSON UNION SELECT 2 )
+reject	SELECT WITHOUT TIME FROM f ( ) AS ( a int COLLATE "C" , b text [ ] )
+reject	DROP AGGREGATE IF EXISTS a ( WITHOUT TIME ) , b ( int ORDER BY text )
+reject	DROP AGGREGATE IF EXISTS a ( int ORDER BY text ) , b ( * ) , c ( ] VARIADIC int ORDER BY VARIADIC int ) CASCADE
+reject	ALTER AGGREGATE a ( ] = '1' where id int ORDER BY test_json [ text ) RENAME TO IMMEDIATE b
+reject	ALTER AGGREGATE a ( b ] = 1 int ORDER BY text ) RENAME TO b
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ) , c ( ORDER BY int ] ) VALUES )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ) , c ( ] . c FROM t ORDER BY int )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER ] text ) , c ( ORDER BY int )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ) , c ( ORDER BY int ]
+reject	DROP AGGREGATE a ( , VARIADIC 20 ] "any" ORDER BY
+reject	DROP AGGREGATE a ( VARIADIC "any" * ORDER VARIADIC BY "any" 1 ] = 1 , f1 )
+reject	DROP AGGREGATE a ( VARIADIC int ORDER BY VARIADIC ] INT )
+reject	DROP AGGREGATE a ( x VARIADIC int CONTENT BY ] int )
+reject	DROP AGGREGATE a ( x VARIADIC int ORDER BY ] int )
+reject	DROP AGGREGATE a ( IN int ORDER BY ] EXISTS ) BY IN text )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( ] ) ) as z ( int ORDER BY text )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY ] [ : 2 ] text )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int int ] BY text ) ORDER BY text )
+reject	CREATE TABLE p PARTITION OF t ( a NOT NULL , b WITH OPTIONS DEFAULT 1 , CONSTRAINT c CHECK ( a > 0 ) ) FOR VALUES IN ( 1 ) USING heap WITH ( fillfactor = BETWEEN ) TABLESPACE ts
+reject	DROP FUNCTION f ( int , OUT WITHOUT TIME ) , g ( IN a int , VARIADIC b int [ ] )
+reject	COMMENT ON AGGREGATE a ( NULLS FIRST ) IS 'x'
+reject	ALTER AGGREGATE a ( FORMAT JSON ) RENAME TO b
+reject	GRANT USAGE ON FOREIGN SERVER s TO u WITH GRANT OPTION GRANTED BY NONE
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ) , c ( ORDER BY int . c )
+reject	SELECT FORMAT JSON FROM rows from ( f ( ) ) AS ( a int )
+reject	select * from ( t1 join FORMAT JSON using ( a ) as foo ) as bar , t3
+reject	SELECT JSON_TABLE FROM WITHOUT TIME
+reject	SELECT FORMAT JSON FROM t WHERE ( a , b ) OVERLAPS ( c , d ) = true
+reject	SELECT * FROM WITHOUT TIME JOIN b LEFT JOIN c ON true ON true
+reject	SELECT * FROM WITHOUT TIME JOIN b JOIN c USING ( x ) USING ( y )
+reject	UPDATE FORMAT JSON SET a [ 1 : b ] = 1
+reject	DROP AGGREGATE IF EXISTS a ( int ORDER BY text PASSING ) , b ( * ) , c ( VARIADIC int ORDER BY VARIADIC int ] ) CASCADE
+reject	ALTER AGGREGATE a ( ] int ORDER BY text ) RENAME TO b
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ) , c ( ORDER BY ] [ : 2 ] int )
+reject	DROP AGGREGATE a ( VARIADIC "any" ORDER BY VARIADIC ] )
+reject	DROP AGGREGATE a ( VARIADIC "any" ORDER BY VARIADIC "any" 1 ] [ 1 : )
+reject	DROP AGGREGATE a ( VARIADIC ] ) "any" BY VARIADIC "any" )
+reject	DROP AGGREGATE a ( VARIADIC int ORDER BY ] INT )
+reject	DROP AGGREGATE a ( 1 ] VARIADIC
+reject	DROP AGGREGATE a ( x VARIADIC int 1 ] ) VALUES ORDER BY VARIADIC int )
+reject	DROP AGGREGATE a ( x ] ) VARIADIC int ORDER BY VARIADIC int )
+reject	DROP AGGREGATE a ( x VARIADIC int ORDER 'a' ] BY int VARIADIC ) int VARIADIC )
+reject	DROP AGGREGATE a ( IN ] . b = 1 int ORDER BY IN text )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ] ) values ( , 2 , f1 [ - 2147483648 )
+reject	DROP AGGREGATE IF EXISTS a ( * , 2 ) , b ( int ORDER BY DETACH ] . b , c ) )
+reject	CREATE UNLOGGED TABLE IF NOT EXISTS t ( a ) USING heap WITH ( fillfactor = 70 ) AS SELECT 1 IS NOT JSON VALUE WITH NO DATA
+reject	ALTER AGGREGATE a ( int . f1 ) RENAME TO b
+reject	GRANT a TO NONE WITH foo TRUE
+reject	REVOKE ALL ON FUNCTION f ( ) FROM NONE
+reject	ALTER AGGREGATE a ( int ORDER BY WITHOUT TIME ) RENAME TO b
+reject	CREATE FUNCTION f ( WITHOUT TIME ) RETURNS int LANGUAGE 'sql' AS 'select 1'
+reject	CREATE TABLE t ( a int . NOT DEFERRABLE INITIALLY DEFERRED )
+reject	select WITHOUT TIME from rows from ( rngfunct ( 1 ) , rngfunct ( 2 ) AS ( a int ) ) with ordinality as z ( a , b , c , d , ord )
+reject	select FORMAT JSON from ( ( select 1 ) union ( select 2 ) ) x
+reject	select * from ( ( select FORMAT JSON ) ) x
+reject	SELECT treat ( x AS int [ 2147483648 ] )
+reject	SELECT a [ 1 ] . b [ 2 ] . c FROM FORMAT JSON
+reject	MERGE INTO t USING FORMAT JSON ON true WHEN MATCHED THEN UPDATE SET a [ 1 ] . b = 1
+reject	INSERT INTO t SELECT RETURNING FORMAT JSON
+reject	DROP AGGREGATE a ( IN int . b ORDER BY IN text )
+reject	DROP AGGREGATE a ( IN int ORDER BY IN WITHOUT TIME )
+reject	GRANT EXECUTE ON FUNCTION f ( int . text ) TO u WITH GRANT OPTION GRANTED BY CURRENT_USER
+reject	GRANT EXECUTE ON FUNCTION f ( NULLS FIRST , text ) TO u WITH GRANT OPTION GRANTED BY CURRENT_USER
+reject	ALTER AGGREGATE a ( int 'a' ] = '1' where ) RENAME TO b
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ] , c ( ORDER BY int ) )
+reject	DROP AGGREGATE IF EXISTS a ( ] returning pk , * ) , b ( int ORDER BY text ) , FORMAT ( ORDER BY int )
+reject	DROP AGGREGATE a ( ] VARIADIC "any" ORDER BY VARIADIC "any" )
+reject	DROP AGGREGATE a ( VARIADIC "any" ORDER BY VARIADIC ] , b . c "any" )
+reject	DROP AGGREGATE a ( VARIADIC int ORDER ] , BY VARIADIC INT )
+reject	DROP AGGREGATE a ( VARIADIC ] ORDER BY VARIADIC INT )
+reject	DROP AGGREGATE a ( IN int MODULUS ORDER ] = DEFAULT BY IN text )
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ] , f1 [ )
+reject	CREATE TABLE t ( a int , EXCLUDE USING gist ( a WITH = , b WITH OPERATOR ( pg_catalog . && ) ) INCLUDE ( c ) WITH ( fillfactor = INOUT ) USING INDEX TABLESPACE ts WHERE ( a > ( SELECT 1 ) ) DEFERRABLE )
+reject	CREATE TABLE t WITH ( autovacuum_enabled = SETOF ) AS EXECUTE p ( 1 , ( SELECT 2 ) )
+reject	GRANT c , ALL ON LARGE OBJECT 1 , 2 TO u
+reject	SELECT JSON_VALUE ( js , '$.a' PASSING 1 AS x RETURNING int DEFAULT ( SELECT FORMAT JSON ) ON EMPTY ERROR ON ERROR )
+reject	SELECT t . * :: text , i . * != excluded . FORMAT JSON FROM t , i
+reject	GRANT a TO b WITH ORDINALITY TRUE
+reject	CREATE TABLE t ( a int . b NOT NULL DEFERRABLE )
+reject	CREATE INDEX i ON t USING gist ( a tsvector_ops ( siglen = SETOF ) , b ) NULLS NOT DISTINCT WITH ( fastupdate = on )
+reject	CREATE FUNCTION f ( FORMAT JSON ) RETURNS int LANGUAGE 'sql' AS 'select 1'
+reject	SELECT * FROM JSON_TABLE ( jsonb 'null' , 'lax $[*]' AS p PASSING 1 + 2 AS a , json '"foo"' AS "b c" COLUMNS ( id FOR ORDINALITY , "int" int PATH '$' , FORMAT JSON PATH '$' WITH WRAPPER OMIT QUOTES NULL ON EMPTY , e bool EXISTS PATH '$.a' ERROR ON ERROR , NESTED PATH '$[*]' AS n COLUMNS ( z text ) ) ) jt
+reject	update FORMAT JSON set f1 [ 5 ] . q2 = 43
+reject	SELECT t . * IS NULL FROM FORMAT JSON
+reject	SELECT count ( FROM . * ) FROM t
+reject	SELECT * FROM f ( 1 ) AS ( a int , b int . autovacuum_enabled )
+reject	SELECT FORMAT JSON FROM int t
+reject	SELECT FORMAT JSON FROM a LEFT JOIN b NATURAL JOIN c ON true
+reject	DROP AGGREGATE IF EXISTS a ( int ORDER 1 ] BY text ) , b ( * ) , c ( VARIADIC int int ORDER BY VARIADIC int ) CASCADE
+reject	DROP AGGREGATE IF EXISTS a ( int ORDER BY text ) , b ( ] ) , c ( VARIADIC int ORDER BY VARIADIC int ) CASCADE
+reject	COMMENT ON AGGREGATE a ( int 2 ] = ) IS 'x'
+reject	ALTER AGGREGATE a ( int ] , d1 [ ) RENAME TO b
+reject	ALTER AGGREGATE a ( int ORDER 3 ] returning pk , BY text ) RENAME TO b
+reject	DROP AGGREGATE IF EXISTS a ( * ) , b ( , 20 ] ) int ORDER BY text ) , c ( ORDER BY int )
+reject	DROP AGGREGATE IF EXISTS ( a * t CASCADE ) , b ( int ORDER BY text ) , c ( ORDER BY int ] )
+reject	DROP AGGREGATE a ( VARIADIC "any" ORDER BY VARIADIC "any" ] )
+reject	DROP AGGREGATE a ( VARIADIC "any" ORDER BY VARIADIC ] "any" )
+reject	DROP AGGREGATE a ( VARIADIC int ] , ORDER BY VARIADIC INT )
+reject	DROP AGGREGATE a ( 1 ] ] . b VARIADIC int ORDER BY VARIADIC VARIADIC INT )
+reject	DROP AGGREGATE a ( ] = 1 x VARIADIC int ORDER BY VARIADIC int )
+reject	DROP AGGREGATE a ( x VARIADIC ] int ORDER BY VARIADIC int )
+reject	DROP AGGREGATE a ( 2 ] [ 1 x VARIADIC int ORDER BY VARIADIC int )
+reject	DROP AGGREGATE a ( DEFAULT VARIADIC ORDER int BY VARIADIC int 2147483647 ] ) values )
+reject	DROP AGGREGATE a ( IN ] ) VALUES ( int ORDER BY IN text )
+reject	DROP AGGREGATE a ( IN int ] = ORDER BY IN text )
+reject	DROP AGGREGATE a ( IN int ] BY IN text )
+reject	ALTER TABLE t SET ( fillfactor = 70 , toast . autovacuum_enabled = BETWEEN ) , RESET ( a )
+reject	CREATE UNLOGGED TABLE IF ( a ) USING heap WITH ( fillfactor = XMLNAMESPACES ) AS SELECT 1 WITH NO DATA
+reject	COMMENT ON OPERATOR + ( int . a , int ) IS NULL
+reject	ALTER TABLE t ALTER COLUMN a SET ( n_distinct = ROW ) , ALTER a RESET ( n_distinct )
+reject	ALTER VIEW v SET ( security_barrier = SETOF ) , OWNER TO u
+reject	COMMENT ON OPERATOR + ( int . b [ 1 ] , int ) IS 'x'
+reject	CREATE TABLE t ( a int PRIMARY KEY WITH ( fillfactor = INOUT ) USING INDEX TABLESPACE x )
+reject	CREATE TABLE t ( a int PRIMARY KEY WITH ( fillfactor = XMLNAMESPACES ) USING INDEX TABLESPACE x )
+reject	CREATE TABLE t ( a int PRIMARY KEY WITH ( fillfactor = VALUES ) USING INDEX TABLESPACE x )
+reject	CREATE INDEX i ON t USING gist ( a tsvector_ops ( siglen = INOUT ) , b ) NULLS NOT DISTINCT WITH ( fastupdate = on )
+reject	SELECT * FROM JSON_TABLE ( '[]' , 'strict $.a' COLUMNS ( js2 int . b PATH '$' ) DEFAULT 1 ON ERROR )
+reject	UPDATE t SET ( a [ 1 ] , b . c ) = ( SELECT WITHOUT TIME , 2 )
+reject	select * from ( ( select f1 / 2 as x from FORMAT JSON ) ss1 join int4_tbl i4 on x = f1 ) j
+reject	SELECT t ( FALSE . * ) FROM t
+reject	SELECT set ( 1 ) , FORMAT JSON
+reject	ALTER TABLE t ENABLE ALWAYS TRIGGER g , REPLICA IDENTITY USING INDEX i , SET ( fillfactor = VALUES , toast . x = off ) , INHERIT p , VALIDATE CONSTRAINT c , ALTER CONSTRAINT d DEFERRABLE INITIALLY DEFERRED
+reject	DROP AGGREGATE IF EXISTS a ( int ORDER BY text ) , b ( * ) , c ( ] int ORDER BY VARIADIC int ) CASCADE
+reject	COMMENT ON AGGREGATE a ( ] a ( int ) IS 'x'
+reject	COMMENT ON AGGREGATE a ( ] int ) IS TABLE t ALTER CONSTRAINT d INHERIT 'x' d INHERIT 'x'
+reject	DROP AGGREGATE a ( VARIADIC "any" ORDER BY OPTION ] "any" )
+reject	DROP AGGREGATE a ( VARIADIC 'a' ] = '1' where id "any" ORDER BY VARIADIC )
+reject	DROP AGGREGATE a ( VARIADIC int ORDER BY VARIADIC ] )
+reject	DROP AGGREGATE a ( VARIADIC int ] ) SELECT ORDER BY VARIADIC INT )
+reject	DROP AGGREGATE a ( VARIADIC int ORDER BY VARIADIC INT ] . b = )
+reject	GRANT SELECT ON t TO NONE
+reject	GRANT a TO NONE
+reject	GRANT a TO b GRANTED BY NONE
+reject	GRANT SELECT ON t TO u GRANTED BY NONE
+reject	REVOKE a FROM NONE
+reject	GRANT a TO b WITH ADMIN TRUE GRANTED BY NONE
+reject	REVOKE ADMIN OPTION FOR a FROM NONE
+reject	SELECT treat(x AS int[2147483648])
+reject	SELECT CAST(x AS int[2147483648])
+reject	SELECT x::int[2147483648]
+reject	CREATE TABLE t AS SELECT 1 IS NOT JSON VALUE WITH NO DATA
+reject	CREATE TABLE t AS SELECT 1 IS JSON WITH DATA
+reject	CREATE TABLE t AS SELECT 1 IS JSON WITH NO DATA
+reject	CREATE MATERIALIZED VIEW v AS SELECT 1 IS JSON OBJECT WITH NO DATA
+reject	CREATE VIEW v AS SELECT 1 IS JSON WITH CHECK OPTION
+reject	CREATE VIEW v AS SELECT 1 IS JSON WITH LOCAL CHECK OPTION
+reject	SELECT count(ARRAY.*) FROM t
+reject	SELECT count(UNIQUE.*) FROM t
+reject	SELECT f(select.*) FROM t
+accept	SELECT * FROM JSON_TABLE('[]', '$' COLUMNS (a int) DEFAULT 1 ON ERROR) jt
+accept	SELECT * FROM JSON_TABLE('[]', '$' COLUMNS (a int) UNKNOWN ON ERROR) jt
+accept	ALTER TABLE t ALTER CONSTRAINT c INHERIT
+accept	ALTER TABLE t ALTER CONSTRAINT c NO INHERIT
+reject	ALTER TABLE t ALTER CONSTRAINT c NOT VALID
+accept	ALTER TABLE t ALTER CONSTRAINT c ENFORCED DEFERRABLE
+reject	ALTER TABLE t ALTER CONSTRAINT c INHERIT DEFERRABLE
+accept	GRANT a TO b WITH ADMIN TRUE, ADMIN FALSE
+reject	GRANT a TO b WITH ADMIN 1
+reject	GRANT a TO b WITH ADMIN 'yes'
+reject	GRANT a TO b WITH ADMIN ON
+reject	GRANT a TO b WITH ADMIN
+reject	GRANT a TO b WITH x y
+accept	GRANT a TO b WITH ADMIN OPTION, INHERIT TRUE
+accept	GRANT a TO b WITH FORMAT TRUE
+accept	GRANT a TO b WITH NULLS TRUE
+accept	GRANT a TO b WITH WITHOUT TRUE
+accept	GRANT a TO b WITH NOT TRUE
+accept	GRANT a TO b WITH SELECT TRUE
+accept	GRANT a TO b WITH INT TRUE
+accept	GRANT a TO b WITH BETWEEN TRUE
+accept	GRANT a TO b WITH json TRUE
+reject	CREATE TABLE t (a int) WITH (fillfactor = ROW)
+reject	CREATE TABLE t (a int) WITH (fillfactor = VALUES)
+accept	CREATE TABLE t (a int) WITH (fillfactor = boolean)
+accept	CREATE TABLE t (a int) WITH (fillfactor = character)
+accept	CREATE TABLE t (a int) WITH (fillfactor = interval)
+accept	CREATE TABLE t (a int) WITH (fillfactor = timestamp)
+reject	CREATE TABLE t (a int) WITH (fillfactor = coalesce)
+accept	CREATE TABLE t (a int) WITH (fillfactor = json)
+accept	CREATE TABLE t (a int) WITH (fillfactor = left)
+accept	CREATE TABLE t (a int) WITH (fillfactor = authorization)
+reject	CREATE TABLE t (a int) WITH (fillfactor = 'x' 'y')
+accept	CREATE TABLE t (a int) WITH (fillfactor = 1.5)
+accept	CREATE TABLE t (a int) WITH (fillfactor = +1)
+accept	CREATE TABLE t (a int) WITH (fillfactor = - 1)
+reject	CREATE TABLE t (a int) WITH (fillfactor = = 1)
+accept	CREATE TABLE t (a int) WITH (fillfactor = E'x')
+reject	CREATE TABLE t (a int) WITH (fillfactor = B'1')
+accept	CREATE TABLE t (a int) WITH (fillfactor = "quoted")
+known-reject	CREATE TABLE t (a int) WITH (fillfactor = OPERATOR(+))
+accept	CREATE TABLE t (a int) WITH (fillfactor = ==)
+reject	CREATE TABLE t (a int) WITH (fillfactor = x OPTIONS)
+accept	CREATE TABLE t (a int) WITH (fillfactor)
+reject	CREATE TABLE t (a int) WITH (fillfactor =)
+known-reject	CREATE TABLE p PARTITION OF t FOR VALUES IN ((WITH x AS (DELETE FROM t RETURNING 1) SELECT 1))
+known-reject	SELECT JSON_VALUE(js, '$' PASSING (WITH x AS (DELETE FROM t RETURNING 1) SELECT 1) AS v)
+known-reject	SELECT * FROM JSON_TABLE(js, '$' PASSING (WITH x AS (UPDATE t SET a = 1 RETURNING 1) SELECT 1) AS v COLUMNS (a int)) jt
+known-reject	SELECT * FROM XMLTABLE('/a' PASSING (WITH x AS (INSERT INTO t VALUES (1) RETURNING 1) SELECT 1) COLUMNS a int) xt
+known-reject	CREATE TABLE t AS EXECUTE p ((WITH x AS (DELETE FROM t RETURNING 1) SELECT 1))
+known-reject	ALTER TABLE t ALTER COLUMN a SET EXPRESSION AS ((WITH x AS (DELETE FROM t RETURNING 1) SELECT 1))
+known-reject	SELECT * FROM ROWS FROM (f((WITH x AS (DELETE FROM t RETURNING 1) SELECT 1)))
+known-reject	UPDATE t SET a[(WITH x AS (DELETE FROM t RETURNING 1) SELECT 1)] = 1
+accept	SELECT * FROM JSON_TABLE(f(js), '$' AS p PASSING g() AS x COLUMNS (a int PATH '$.a' DEFAULT h() ON EMPTY DEFAULT (SELECT 1) ON ERROR, NESTED PATH '$.n' COLUMNS (b int DEFAULT k() ON EMPTY))) jt
+accept	SELECT * FROM XMLTABLE(XMLNAMESPACES(f() AS x), g() PASSING BY REF (SELECT x FROM d) COLUMNS a int PATH m() DEFAULT n()) xt
+accept	SELECT JSON_ARRAY(SELECT f(i) FROM t)
+accept	CREATE TABLE t AS EXECUTE p (f(1), (SELECT 2))
+accept	ALTER TABLE t ALTER COLUMN a SET EXPRESSION AS (f(b))
+accept	WITH ordinality AS (SELECT 1) SELECT * FROM ordinality
+accept	WITH time AS (SELECT 1) SELECT 1
+accept	WITH "ordinality" AS (SELECT 1) SELECT 1
+accept	SELECT format FROM t
+reject	SELECT format json FROM t
+accept	SELECT "format" json FROM t
+known-reject	SELECT nulls FROM t
+reject	SELECT nulls first FROM t
+accept	SELECT without FROM t
+reject	SELECT without time FROM t
+reject	CREATE TABLE t (format json)
+accept	CREATE TABLE t (nulls int)
+reject	CREATE TABLE t (nulls first)
+reject	CREATE TABLE t (without time)
+reject	GRANT a TO b WITH ordinality TRUE
+reject	GRANT a TO b WITH time TRUE
+accept	GRANT a TO b WITH format TRUE
+reject	GRANT SELECT ON t TO "none"
+accept	GRANT SELECT ON t TO "NONE"
+accept	GRANT SELECT ON t TO public GRANTED BY "public"
+reject	ALTER TABLE t OWNER TO none
+accept	ALTER TABLE t OWNER TO public
+accept	CREATE TABLE t (a int) WITH (x = NONE)
+reject	CREATE TABLE t (a int) WITH (x = setof)
+accept	CREATE TABLE t (a int) WITH (x = int)
+accept	CREATE TABLE t (a int) WITH (x = double)
+accept	CREATE TABLE t (a int) WITH (x = select)
+accept	CREATE TABLE t (a int) WITH (x = on)
+accept	CREATE TABLE t (a int) WITH (x = $$v$$)
+reject	CREATE TABLE t (a int) WITH (x = N'v')
+reject	CREATE TABLE t (a int) WITH (x = X'1F')
+accept	CREATE TABLE t (a int) WITH (x = <>)
+reject	CREATE TABLE t (a int) WITH (x = ::)
+accept	CREATE TABLE t (a int) WITH (x = *)
+accept	CREATE TABLE t (a int) WITH (x = 1e10)
+accept	CREATE TABLE t (a int) WITH (x = -1.5)
+accept	CREATE TABLE t (a int) WITH (x = nulls)
+reject	CREATE TABLE t (a int, PRIMARY KEY (a) WITH (x = values))
+reject	CREATE INDEX i ON t (a opc (k = coalesce))
+accept	CREATE INDEX i ON t (a opc (k = left))
+reject	ALTER TABLE t SET (x = row), RESET (y)
+reject	ALTER VIEW v SET (x = between)
+accept	SELECT x::int[2147483647]
+reject	SELECT x::varchar(2147483648)
+accept	SELECT x::numeric(99999999999)
+reject	SELECT x::int.b
+accept	SELECT x::s.t
+accept	SELECT x::"int".b
+accept	SELECT x::left.b
+reject	SELECT CAST(x AS integer.b)
+accept	SELECT 1 IS JSON WITH UNIQUE KEYS
+accept	CREATE VIEW v AS SELECT 1 IS JSON WITHOUT UNIQUE WITH LOCAL CHECK OPTION
+reject	CREATE TABLE t AS SELECT 1 IS JSON SCALAR WITHOUT DATA
+accept	SELECT count("from".*) FROM t
+accept	SELECT count(s.t.*) FROM t
+reject	SELECT f(left.*) FROM t
+accept	GRANT ALL (a) ON t TO u
+reject	GRANT ALL PRIVILEGES, SELECT ON t TO u
+reject	GRANT SELECT, ALL ON t TO u
+reject	DROP AGGREGATE a(int ] ORDER BY text)
+reject	DROP AGGREGATE a(]

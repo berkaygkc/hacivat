@@ -519,7 +519,7 @@ fn target(p: &mut Parser<'_>) {
 }
 
 /// `STAR { (QUALIFIED_NAME '.')? '*' }` (`t.*`: the name a `ColId`).
-fn star(p: &mut Parser<'_>) {
+pub(crate) fn star(p: &mut Parser<'_>) {
     let m = p.start();
     if !at_op(p, "*") {
         names::qualified_name(p, Pos::ColId);
@@ -846,7 +846,8 @@ fn paren_join_after_group(p: &Parser<'_>) -> bool {
             K::EOF | K::SEMICOLON => return false,
             K::L_PAREN => level += 1,
             K::R_PAREN => {
-                level -= 1;
+                // ## m5-t14c-fr1: never below zero (an unmatched closer ends the look ahead).
+                level = level.saturating_sub(1);
                 if level == 0 {
                     let after = n + 1;
                     return p.nth_at_kw(after, kw::AS)
@@ -1168,7 +1169,17 @@ pub(crate) fn order_by(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // ORDER
     if p.expect_kw(kw::BY) {
-        sort_items(p);
+        // ## m5-t14c-fr1 (review I3): the sort items read here, two frames fewer a level for an
+        // `ORDER BY` inside a call or a window (the expression is the only recursion).
+        loop {
+            let s = p.start();
+            expr_or_missing(p);
+            sort_item_tail(p);
+            s.complete(p, K::SORT_ITEM);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
     }
     m.complete(p, K::ORDER_BY_CLAUSE);
 }
@@ -1188,6 +1199,13 @@ pub(crate) fn sort_items(p: &mut Parser<'_>) {
 fn sort_item(p: &mut Parser<'_>) {
     let m = p.start();
     expr_or_missing(p);
+    sort_item_tail(p);
+    m.complete(p, K::SORT_ITEM);
+}
+
+/// A sort item's ordering after its expression: `ASC|DESC|USING op`, `NULLS FIRST|LAST`.
+#[inline(never)]
+fn sort_item_tail(p: &mut Parser<'_>) {
     if p.at_kw(kw::ASC) || p.at_kw(kw::DESC) {
         p.bump();
     } else if p.at_kw(kw::USING) {
@@ -1206,7 +1224,6 @@ fn sort_item(p: &mut Parser<'_>) {
             p.expect_kw(kw::LAST);
         }
     }
-    m.complete(p, K::SORT_ITEM);
 }
 
 // ---------------------------------------------------------------- LIMIT, OFFSET, FETCH, FOR
@@ -1360,6 +1377,8 @@ fn locking_clauses(p: &mut Parser<'_>) -> bool {
 /// `WITH_CLAUSE { 'WITH' 'RECURSIVE'? COMMON_TABLE_EXPR (',' COMMON_TABLE_EXPR)* }`, at `WITH`.
 fn with_clause(p: &mut Parser<'_>) {
     let m = p.start();
+    // ## m5-t14c-fr1: `WITH time|ordinality AS …` is the lexer's `WITH_LA`, which the server's
+    // grammar takes as a WITH clause too (`with_clause: … | WITH_LA cte_list`).
     p.bump(); // WITH
     p.eat_kw(kw::RECURSIVE);
     loop {

@@ -337,7 +337,8 @@ fn row_of_two_at(p: &Parser<'_>, n: usize) -> bool {
             K::EOF | K::SEMICOLON => return false,
             K::L_PAREN | K::L_BRACK => level += 1,
             K::R_PAREN | K::R_BRACK => {
-                level -= 1;
+                // ## m5-t14c-fr1: never below zero (an unmatched closer ends the look ahead).
+                level = level.saturating_sub(1);
                 if level == 0 {
                     return commas == 1;
                 }
@@ -396,6 +397,11 @@ fn paren_no_overlaps(p: &mut Parser<'_>) -> CompletedMarker {
 /// `TYPED_LITERAL { TYPE_REF 'string' }` at a type name.
 fn typed_literal(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
+    // ## m5-t14c-fr1: a typed literal's type has no array bounds (`ConstTypename Sconst`,
+    // `func_name Sconst`): `timestamp ARRAY[1] 'x'` is a syntax error.
+    if typed_literal_has_bounds(p) {
+        p.error(E::UnexpectedToken);
+    }
     types::type_ref(p);
     if p.at(K::STRING) || p.at(K::DOLLAR_STRING) {
         national_string_refused(p);
@@ -404,6 +410,23 @@ fn typed_literal(p: &mut Parser<'_>) -> CompletedMarker {
         p.error(E::ExpectedExpression);
     }
     m.complete(p, K::TYPED_LITERAL)
+}
+
+/// ## m5-t14c-fr1: whether the type name ahead, up to its string (a bounded look ahead of 64
+/// tokens), holds array bounds (`[` or `ARRAY` outside its modifiers).
+fn typed_literal_has_bounds(p: &Parser<'_>) -> bool {
+    let mut level = 0u32;
+    for n in 0..64 {
+        match p.nth(n) {
+            K::STRING | K::DOLLAR_STRING | K::EOF | K::SEMICOLON => return false,
+            K::L_PAREN => level += 1,
+            K::R_PAREN => level = level.saturating_sub(1),
+            K::L_BRACK if level == 0 => return true,
+            K::WORD if level == 0 && p.nth_at_kw(n, kw::ARRAY) => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `INTERVAL_EXPR { 'INTERVAL' LITERAL INTERVAL_UNIT? }`: `INTERVAL '1 day'`, `INTERVAL '1'
@@ -682,7 +705,9 @@ fn arg_head(p: &mut Parser<'_>, info: &mut ArgInfo) -> bool {
         if at_op(p, "*") {
             p.error(E::UnexpectedToken);
         }
-        atom::star(p);
+        // ## m5-t14c-fr1: `t.*`'s name is a `ColId` (`count(ARRAY.*)`, `f(select.*)` are
+        // syntax errors), as in a target list.
+        super::select::star(p);
         return false;
     }
     let named = nth_is_name(p, 0) && p.nth(1) == K::OP && matches!(p.nth_text(1), "=>" | ":=");

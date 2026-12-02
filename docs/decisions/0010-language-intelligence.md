@@ -4499,3 +4499,110 @@ query levels cost 2 units (R-M5-65).
   identity-option words are `IDENT` tokens; `OBJECT_SIGNATURE` names operators, casts, aggregates.
 - **Controller:** the remaining supported we-rejects (above); `BEGIN ATOMIC` routine bodies are
   the largest family left (14 / 13).
+
+## m5-t14c-fr1 — review fix round 1 (supersedes the m5-t14c points named below)
+
+(The opus hostile review of `711a2397`: the headline reproduced; about 1.2 million mutations found
+no kind mismatch and no multi-statement accept, every evaluated expression is a node, the other
+dialects unaffected, the `ReplicaIdentityStmt` exception sound, the version gates hold; 5
+Critical, 3 Important, 3 Minor. `m5` (Task 23's own backend, Task 21's resolver) merged first.
+Every reproducer of the review is a probe now (`# ## m5-t14c-fr1` block, 298 rows, each with
+libpg_query's verdict; `probes.txt` has 2,128 rows: 1,135 accept, 868 reject, 125 known-reject).)
+
+- **C1: a storage parameter's value is the server's `def_arg`** (every `WITH (…)`, `SET|RESET
+  (…)`, operator class option and constraint `definition`): one token — a constant (`Sconst`, a
+  dollar string, a signed number, `TRUE`/`FALSE`; never a national `N'…'` or a bit/hex string), a
+  reserved keyword, a `type_function_name` (an identifier, an unreserved or a type/function-name
+  keyword), a quoted name, `NONE`, a column-name keyword only when it is a whole type name by itself
+  (`int`, `boolean`, `interval`, …: `coalesce`, `values`, `row`, `between`, `inout`, `setof`,
+  `xmlnamespaces` are not), or an operator (`qual_all_Op`'s `Op`). Type names of several tokens and
+  `OPERATOR(…)` are not read (harmless we-rejects).
+- **C2, I2: the lexer's look-ahead tokens** (`parser.c` `base_yylex`: `FORMAT` before `JSON`,
+  `NOT` before `BETWEEN|IN|LIKE|ILIKE|SIMILAR`, `NULLS` before `FIRST|LAST`, `WITH` before
+  `TIME|ORDINALITY`, `WITHOUT` before `TIME`) are no name in any position (`names::
+  nth_lookahead_token`, read by `nth_name_ok` and `non_reserved_word`): `SELECT format json`,
+  `CREATE FUNCTION f(nulls first)`, `update without time set …` are errors; a role grant's `WITH
+  ordinality|time …` is `WITH_LA`, no option list. A WITH clause takes `WITH_LA` (`with_clause: …
+  | WITH_LA cte_list`): `WITH ordinality AS (…) SELECT …` stays accepted (a probe found it; the
+  review's suggestion to refuse it would have been a new we-reject).
+- **C3: `none` is no role** (`RoleSpec`: "role name \"none\" is reserved", quoted or not; a
+  Unicode-quoted name is not decoded: refused) in `TO`/`FROM`, `GRANTED BY`, `OWNER TO`.
+- **C4: after `IS [NOT] JSON …` without a uniqueness clause a `WITH`/`WITHOUT` is an error**
+  (the server's grammar shifts it into `json_key_uniqueness_constraint_opt`): `CREATE TABLE … AS
+  SELECT x IS JSON WITH NO DATA`, `CREATE VIEW … AS SELECT x IS JSON WITH CHECK OPTION`.
+- **C5: type names** (all positions): a qualified type name starts with a `type_function_name`
+  (`int.b`, `integer.b` are no `GenericType`; `"int".b`, `left.b`, `s.t` are); an `Iconst` type
+  modifier and every array bound must fit an `int4` (`int[2147483648]`, `varchar(2147483648)` are
+  syntax errors); a typed literal's type has no array bounds (`timestamp ARRAY[1] '…'`, found by
+  the probes after the review's reproducer inside `OVERLAPS`).
+- **I1: the aggregate argument scan** stopped only at `,`/`)`: a `]` at the parameter's level
+  underflowed its `u32` depth (a panic in debug builds: the review's 73 `P` reproducers). It stops
+  at a `]` too and never goes below zero; every look-ahead depth counter of Task 14c (`balanced_len`,
+  `paren_join_after_group`, `row_of_two_at`, `normalize_has_form`) saturates. Test
+  `aggregate_argument_scan_never_underflows` (18 of them) and the probes.
+- **I2 (older dangerous inputs in this area):** `t.*`'s name in a call argument is a `ColId` (the
+  argument path used the core grammar's unchecked name: `count(ARRAY.*)`, `count(FROM.*)`,
+  `f(select.*)`, `t(FALSE.*)`), and `ALL [PRIVILEGES]` stands alone in a privilege list (`GRANT
+  c, ALL ON …`).
+- **I3: stack.** The review's "`ORDER BY` inside a call or a window" shapes are in
+  `stack_depth.rs` (`json-arrayagg-over-order-pg`, `json-objectagg-over-partition-order-pg`,
+  `json-arrayagg-order-pg`, `json-object-value-pg`, `call-over-order-pg`, `xmlagg-order-pg`). They
+  were the binding shapes (6,799,264 bytes at max depth in debug here, 540,768 under the guard; the
+  review measured 540,144 with a frame clause); `order_by` now reads its sort items itself (two
+  frames fewer a level, the ordering after the expression in an `#[inline(never)]` tail), which
+  brought them to 6,688,672. **Correction of the `m5-t14c` stack table:** its worst shape was not
+  the worst; measured now (macOS arm64, bytes at max depth from the parse's entry):
+
+  | shape | units | debug | debug at max | release | release at max |
+  |---|---|---|---|---|---|
+  | `json-object-value-pg` (the binding shape) | 1 | 8,784 | 6,750,160 | 4,272 | 3,282,577 |
+  | `json-value-default-ladder-pg` | 1 | 8,768 | 6,737,872 | 4,272 | 3,282,577 |
+  | `json-arrayagg-over-order-pg` / `json-objectagg-over-partition-order-pg` | 1 | 8,704 | 6,688,672 | 4,224 | 3,245,713 |
+  | `call-over-order-pg` / `xmlagg-order-pg` | 1 | 8,688 | 6,676,384 | 4,144 / 4,128 | 3,184,273 / 3,171,985 |
+  | `json-arrayagg-order-pg` | 1 | 8,672 | 6,664,096 | 4,240 | 3,258,001 |
+  | `xmlelement-ladder-pg` | 1 | 8,688 | 6,676,384 | 4,112 | 3,159,697 |
+  | `explain-named-arg-ladder` (Task 14b's) | 1 | 8,640 | 6,639,792 | 3,872 | — |
+
+  The smallest margin is `json-object-value-pg`'s, 589,872 bytes under the 7 MiB guard in debug
+  (≥ 512 KiB + 16 KiB); the release numbers are this merge's (they include `m5`'s changes since
+  `711a2397`).
+
+- **M1:** `ALTER CONSTRAINT … INHERIT` is gated to PG 18 like `NO INHERIT`. **M2 (ruling: document,
+  not gate):** syntax new in PostgreSQL 14-17 that this task reads (`DETACH PARTITION …
+  CONCURRENTLY|FINALIZE` (14), `SET ACCESS METHOD` (15), `NULLS [NOT] DISTINCT` (15), `SET
+  EXPRESSION AS` (17), `SET STATISTICS DEFAULT` (17), the role-grant `SET` option (16) …) is accepted
+  ungated on a known older server: the server refuses it with a syntax error, so no statement runs
+  with another effect than its tree shows; only the 16/18 gates above (role-grant options, the PG 18
+  constraint forms) and Task 14a's/13's gates are enforced. **M3: harmless we-rejects** (we refuse,
+  libpg_query accepts; never a safety gap): multi-token `def_arg` values (`= double precision`,
+  `= numeric(10)`, `= OPERATOR(+)`), `t.* AS x` and `INSERT (a.*)`, `DEFAULT` in a multi-column SET
+  row, `SELECT nulls FROM t` (Task 4b's recovery treats `NULLS` as a clause word), `DROP
+  AGGREGATE a(x VARIADIC int ORDER BY VARIADIC int)` (types compared by spelling with the names),
+  `DROP INDEX CONCURRENTLY a, b`, and the families listed in `m5-t14c`.
+
+### Task 23 and Task 21 (merged from `m5`)
+
+- **Own backend (`sql-safety/src/backend/own.rs`):** the 29 new node kinds have their
+  `VisitExhaustive` arms: every DDL node (`OF_TYPE`, `CONSTRAINT_ATTRIBUTE`, `TABLE_NOT_NULL`,
+  `EXCLUDE_ELEM`, `ALTER_TABLE_CMD`, `ALTER_COLUMN_CMD`, `IDENTITY_ALTER_OPTION`, `GENERIC_OPTIONS`,
+  `REL_OPTIONS`, `OBJECT_SIGNATURE`) and every SQL/JSON, XML and query part (`JSON_*`, `XML_*`,
+  `OVERLAPS_EXPR`, `COLUMN_TARGET`, `ROWS_FROM`, `ROWS_FROM_ITEM`) is `Structure` (its statement's
+  kind carries the effect; its expressions and queries are children the walk reads); `PG_FUNC_CALL`
+  is `Call` (no qualified name the deny lists could judge: a `FnUnknown` doubt, fail closed until
+  Task 26 reads these functions). The PG cross-check reads kinds only (ADR 0005 `m5-t23`), so no
+  verdict changes.
+- **Resolver (`sql-resolve`):** `JSON_TABLE`/`XMLTABLE` are table-function items (their
+  expressions see the items to their left, implicit LATERAL; their columns unknown; named by their
+  alias only); a subscripted or field `SET`/`INSERT` target resolves its first part as the column
+  and reads its subscripts as expressions. The Task 21 carries hold by construction and are now
+  tested (`scope.rs` `t14c_ddl_words_are_not_column_references`): a range bound's
+  `MINVALUE`/`MAXVALUE` are keyword tokens, storage-parameter and option words `IDENT` tokens, an
+  `OBJECT_SIGNATURE`'s names type names — none under a `COLUMN_REF`, and a column lookup at them is
+  `Unknown`.
+
+### Result
+
+Unchanged: **997 ‰ on REL_17_2 and on REL_18_6**, the dangerous bucket 0 on both tags and
+SAFE-06, kind agreement 41,671/41,671 and 46,591/46,591 (SAFE-06 134/134); the listings did not
+move (`disagreement_listings_are_pinned` passes with them as `711a2397` wrote them): no corpus
+statement used a form this round refuses.

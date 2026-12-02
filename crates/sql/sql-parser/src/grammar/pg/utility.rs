@@ -566,7 +566,12 @@ pub(crate) fn utility_options(p: &mut Parser<'_>) {
         p.bump(); // (
         loop {
             let o = p.start();
-            if p.at_kw(kw::ANALYZE) || p.at_kw(kw::ANALYSE) || non_reserved_word(p, 0) {
+            if p.at_kw(kw::FORMAT) && names::nth_lookahead_token(p, 0) {
+                // ## m5-t14c-fr1: `utility_option_name: … | FORMAT_LA` (`FORMAT json`).
+                let n = p.start();
+                p.bump_remap(K::IDENT);
+                n.complete(p, K::NAME);
+            } else if p.at_kw(kw::ANALYZE) || p.at_kw(kw::ANALYSE) || non_reserved_word(p, 0) {
                 names::name_node(p, K::NAME, Pos::ColLabel);
             } else {
                 p.error(E::ExpectedIdentifier);

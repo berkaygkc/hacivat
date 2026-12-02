@@ -777,6 +777,50 @@ fn shapes() -> Vec<Shape> {
             close: " AS x COLUMNS (a int)))",
             nests: 3,
         },
+        // ## m5-t14c-fr1 (review I3): an `ORDER BY` inside a call or a window spends the sort
+        // item's frames on top of the ladder (the review's tightest shapes).
+        Shape {
+            name: "json-arrayagg-over-order-pg",
+            ctx: pg(),
+            open: "JSON_ARRAYAGG(x) OVER (ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "json-objectagg-over-partition-order-pg",
+            ctx: pg(),
+            open: "JSON_OBJECTAGG(k : v) OVER (PARTITION BY z ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "json-arrayagg-order-pg",
+            ctx: pg(),
+            open: "JSON_ARRAYAGG(x ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "json-object-value-pg",
+            ctx: pg(),
+            open: "JSON_OBJECT('k' : a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: " FORMAT JSON)",
+            nests: 1,
+        },
+        Shape {
+            name: "call-over-order-pg",
+            ctx: pg(),
+            open: "f(x) OVER (ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "xmlagg-order-pg",
+            ctx: pg(),
+            open: "xmlagg(x ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
         Shape {
             name: "overlaps-rows-pg",
             ctx: pg(),

@@ -72,6 +72,14 @@ pub(crate) fn role_spec(p: &mut Parser<'_>) -> bool {
     let special = ["CURRENT_ROLE", "CURRENT_USER", "SESSION_USER"]
         .iter()
         .any(|w| nth_word(p, 0, w));
+    // ## m5-t14c-fr1: the server's `RoleSpec` refuses `none` ("role name \"none\" is reserved"),
+    // quoted or not (a Unicode-quoted name is not decoded: fail closed).
+    let none = names::folded_name(p.current_text()).is_none_or(|n| n == "none");
+    if !special && nth_is_name(p, 0) && none {
+        p.error(E::ReservedWordAsIdentifier);
+        ident_token(p);
+        return false;
+    }
     if special || (nth_is_name(p, 0) && non_reserved_word(p, 0)) {
         let m = p.start();
         ident_token(p);
@@ -88,6 +96,8 @@ pub(crate) fn role_spec(p: &mut Parser<'_>) -> bool {
 pub(crate) fn non_reserved_word(p: &Parser<'_>, n: usize) -> bool {
     match p.nth(n) {
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => true,
+        // ## m5-t14c-fr1: a word the server's lexer turns into a look-ahead token is no word.
+        K::WORD if names::nth_lookahead_token(p, n) => false,
         K::WORD => !matches!(
             names::nth_category(p, n),
             Some(sql_dialect::KwCategory::Reserved)
@@ -607,14 +617,61 @@ fn rel_options(p: &mut Parser<'_>, dots: bool) {
     rel_options_list(p, true, dots);
 }
 
-/// ## m5-t14c: a storage parameter's value (the server's `def_arg` as reloptions use it): a
-/// constant (a string, a signed number, `TRUE`/`FALSE`) as an expression, or one word (`off`,
-/// `on`, a quoted name: an `IDENT` token, never a column).
+/// ## m5-t14c (fr1): a storage parameter's, an operator class option's or a constraint
+/// `definition`'s value: the server's `def_arg` (`func_type | reserved_keyword | qual_all_Op |
+/// NumericOnly | Sconst | NONE`), one token of it (a type name of several tokens is not read):
+/// a constant (`Sconst`, a signed number, `TRUE`/`FALSE`) as an expression; a word as an `IDENT`
+/// token (never a column): any reserved keyword, a `type_function_name`, a quoted name, `NONE`,
+/// or a column-name keyword that is a whole type name by itself (`int`, `boolean`, `interval`,
+/// …; `coalesce`, `values`, `setof` are not); an operator as its `'op'` token.
 fn option_value(p: &mut Parser<'_>) {
-    let word =
-        (p.at(K::WORD) && !p.at_kw(kw::TRUE) && !p.at_kw(kw::FALSE)) || p.at(K::QUOTED_IDENT);
-    if word && !matches!(p.nth(1), K::DOT | K::L_PAREN | K::L_BRACK) {
+    /// The column-name keywords that are a complete type name alone (`SimpleTypename`), and
+    /// `NONE`.
+    const KEYWORD_TYPES: &[&str] = &[
+        "BIGINT",
+        "BIT",
+        "BOOLEAN",
+        "CHAR",
+        "CHARACTER",
+        "DEC",
+        "DECIMAL",
+        "FLOAT",
+        "INT",
+        "INTEGER",
+        "INTERVAL",
+        "JSON",
+        "NCHAR",
+        "NUMERIC",
+        "REAL",
+        "SMALLINT",
+        "TIME",
+        "TIMESTAMP",
+        "VARCHAR",
+        "NONE",
+    ];
+    let one_token = !matches!(p.nth(1), K::DOT | K::L_PAREN | K::L_BRACK);
+    if p.at_kw(kw::TRUE) || p.at_kw(kw::FALSE) {
+        option_constant(p);
+    } else if p.at(K::WORD) && one_token {
+        let ok = !names::nth_lookahead_token(p, 0)
+            && match names::nth_category(p, 0) {
+                Some(sql_dialect::KwCategory::ColName) => {
+                    KEYWORD_TYPES.iter().any(|w| nth_word(p, 0, w))
+                }
+                _ => true,
+            };
+        if !ok {
+            p.error(E::UnexpectedToken);
+        }
         ident_token(p);
+    } else if matches!(p.current(), K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT) && one_token {
+        ident_token(p);
+    } else if p.at(K::OP)
+        && !matches!(p.current_text(), "::" | ":" | ":=" | "=>")
+        && !((at_op(p, "+") || at_op(p, "-")) && p.nth(1) == K::NUMBER)
+    {
+        // `qual_all_Op`: an operator (`==`, `<>`).
+        p.bump();
     } else {
         option_constant(p);
     }
@@ -623,7 +680,11 @@ fn option_value(p: &mut Parser<'_>) {
 /// A constant option value as an expression: a string, a number (signed), `TRUE`/`FALSE`; else
 /// an error.
 fn option_constant(p: &mut Parser<'_>) {
-    if p.at(K::STRING) || p.at(K::NUMBER) || p.at_kw(kw::TRUE) || p.at_kw(kw::FALSE) {
+    // ## m5-t14c-fr1: `Sconst` (a dollar string too; never a national `N'…'`, which the server
+    // reads as the type `NCHAR` and a string).
+    let national = p.at(K::STRING) && p.current_text().starts_with(['N', 'n']);
+    let sconst = (p.at(K::STRING) && !national) || p.at(K::DOLLAR_STRING);
+    if sconst || p.at(K::NUMBER) || p.at_kw(kw::TRUE) || p.at_kw(kw::FALSE) {
         let m = p.start();
         p.bump();
         m.complete(p, K::LITERAL);
@@ -3449,6 +3510,8 @@ fn alter_table_cmd(p: &mut Parser<'_>) -> bool {
         p.bump();
         name_at(p, K::NAME_REF, Pos::ColId);
         if p.at_kw(kw::INHERIT) {
+            // ## m5-t14c-fr1: PG 18's, as `NO INHERIT` is.
+            since(p, PG18);
             p.bump();
         } else {
             constraint_attributes(p, CasFor::AlterConstraint);
@@ -3820,14 +3883,16 @@ fn aggregate_params(p: &mut Parser<'_>) -> Vec<Vec<String>> {
         while n < 256 {
             match p.nth(n) {
                 K::EOF | K::SEMICOLON => break,
-                K::COMMA | K::R_PAREN if depth == 0 => break,
+                // ## m5-t14c-fr1: a `]` at the parameter's level ends the scan too (it was a
+                // `u32` underflow: a panic in debug builds).
+                K::COMMA | K::R_PAREN | K::R_BRACK if depth == 0 => break,
                 K::WORD
                     if depth == 0 && p.nth_at_kw(n, kw::ORDER) && p.nth_at_kw(n + 1, kw::BY) =>
                 {
                     break;
                 }
                 K::L_PAREN | K::L_BRACK => depth += 1,
-                K::R_PAREN | K::R_BRACK => depth -= 1,
+                K::R_PAREN | K::R_BRACK => depth = depth.saturating_sub(1),
                 _ => {}
             }
             let t = p.nth_text(n);
@@ -3950,7 +4015,7 @@ fn balanced_len(p: &Parser<'_>, n: usize) -> Option<usize> {
             K::EOF | K::SEMICOLON => return None,
             K::L_PAREN => depth += 1,
             K::R_PAREN => {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 if depth == 0 {
                     return Some(i + 1 - n);
                 }
@@ -4090,7 +4155,10 @@ fn grant(p: &mut Parser<'_>) -> StmtKind {
     if p.expect_kw(kw::TO) {
         grantees(p);
     }
-    if p.at_kw(kw::WITH) {
+    // ## m5-t14c-fr1: `WITH TIME|ORDINALITY` is the lexer's `WITH_LA`, never an option list.
+    if p.at_kw(kw::WITH) && names::nth_lookahead_token(p, 0) {
+        p.error(E::UnexpectedToken);
+    } else if p.at_kw(kw::WITH) {
         if on {
             // ## m5-t14b-fr1: `WITH GRANT OPTION` for privileges.
             if p.nth_at_kw(1, kw::GRANT) && p.nth_at_kw(2, kw::OPTION) {
@@ -4160,7 +4228,10 @@ pub(crate) fn revoke_statement(p: &mut Parser<'_>) -> StmtKind {
 fn privileges(p: &mut Parser<'_>) -> (bool, bool) {
     let m = p.start();
     let mut roles = true;
+    let (mut items, mut all) = (0usize, false);
     loop {
+        items += 1;
+        all |= p.at_kw(kw::ALL);
         let item = p.start();
         let plain = !(p.at_kw(kw::ALL)
             || p.at_kw(kw::SELECT)
@@ -4195,6 +4266,10 @@ fn privileges(p: &mut Parser<'_>) -> (bool, bool) {
         if !p.eat(K::COMMA) {
             break;
         }
+    }
+    if all && items > 1 {
+        // ## m5-t14c-fr1: `ALL [PRIVILEGES]` stands alone (`privileges: ALL … | privilege_list`).
+        p.error(E::UnexpectedToken);
     }
     m.complete(p, K::PRIVILEGE_LIST);
     (p.at_kw(kw::ON), roles)
@@ -4299,7 +4374,7 @@ fn granted_by(p: &mut Parser<'_>) {
 fn role_grant_options(p: &mut Parser<'_>) {
     p.bump(); // WITH
     loop {
-        if !nth_is_name(p, 0) {
+        if !nth_is_name(p, 0) || names::nth_lookahead_token(p, 0) {
             p.error(E::ExpectedIdentifier);
             return;
         }

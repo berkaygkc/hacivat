@@ -201,8 +201,9 @@ fn type_name(p: &mut Parser<'_>) -> Class {
             class
         }
         None => {
-            // `GenericType`: a type_function_name, or a ColId with attributes.
-            qualified_name(p, if single { Pos::TypeFunc } else { Pos::ColId });
+            // `GenericType`: a `type_function_name`, then attributes (## m5-t14c-fr1: the first
+            // part is a `type_function_name` too: `int.b` is no type name).
+            qualified_name(p, Pos::TypeFunc);
             GENERIC
         }
     }
@@ -220,7 +221,8 @@ fn modifiers(p: &mut Parser<'_>, mods: Mods) {
         if p.at(K::R_PAREN) {
             p.error(E::ExpectedExpression);
         } else if mods == Mods::OneInt {
-            if p.at(K::NUMBER) && is_integer(p.current_text()) {
+            // ## m5-t14c-fr1: an `Iconst` (an `int4`; a larger number is a numeric constant).
+            if p.at(K::NUMBER) && super::ddl::fits_int4(p.current_text()) {
                 let l = p.start();
                 p.bump();
                 l.complete(p, K::LITERAL);
@@ -254,7 +256,8 @@ fn array_bounds(p: &mut Parser<'_>) {
             p.bump(); // ARRAY
         }
         p.bump(); // [
-        if p.at(K::NUMBER) && is_integer(p.current_text()) {
+        // ## m5-t14c-fr1: a bound is an `Iconst` (`int[2147483648]` is a syntax error).
+        if p.at(K::NUMBER) && super::ddl::fits_int4(p.current_text()) {
             p.bump();
         } else if keyword || !p.at(K::R_BRACK) {
             p.error(E::UnexpectedToken);

@@ -367,3 +367,156 @@ fn every_t14c_construct_has_a_golden() {
         ],
     );
 }
+
+// ---------------------------------------------------------------- ## m5-t14c-fr1
+
+/// Review I1: the aggregate argument scan stopped at a `,`/`)` only, so a `]` at the parameter's
+/// level underflowed its `u32` depth (a panic in debug builds). The review's reproducers parse
+/// without a panic, losslessly, and Strict rejects them (libpg_query rejects them too).
+#[test]
+fn aggregate_argument_scan_never_underflows() {
+    for text in [
+        "ALTER AGGREGATE a ( ] int ORDER BY text ) RENAME TO b",
+        "ALTER AGGREGATE a ( int ] , d1 [ ) RENAME TO b",
+        "ALTER AGGREGATE a ( int ORDER BY ] ) RENAME TO b",
+        "ALTER AGGREGATE a ( b ] = 1 int ORDER BY text ) RENAME TO b",
+        "COMMENT ON AGGREGATE a ( ] a ( int ) IS 'x'",
+        "COMMENT ON AGGREGATE a ( int ] ) IS 'x'",
+        "COMMENT ON AGGREGATE a ( int 2 ] = ) IS 'x'",
+        "DROP AGGREGATE a ( ] VARIADIC \"any\" ORDER BY VARIADIC \"any\" )",
+        "DROP AGGREGATE a ( 1 ] VARIADIC",
+        "DROP AGGREGATE a ( IN int ] BY IN text )",
+        "DROP AGGREGATE a ( IN int ORDER BY ] = 3 IN text )",
+        "DROP AGGREGATE a ( VARIADIC \"any\" ORDER BY VARIADIC \"any\" ] )",
+        "DROP AGGREGATE a ( VARIADIC int ORDER BY VARIADIC ] INT )",
+        "DROP AGGREGATE a ( x VARIADIC ] int ORDER BY VARIADIC int )",
+        "DROP AGGREGATE a ( x VARIADIC int ORDER BY ] int )",
+        "DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY ] [ : 2 ] text )",
+        "DROP AGGREGATE IF EXISTS a ( * ) , b ( int ORDER BY text ) , c ( ORDER BY int ]",
+        "DROP AGGREGATE a(]",
+    ] {
+        rejects(text);
+    }
+}
+
+/// Review C1: a storage parameter's (operator class option's, constraint `definition`'s) value
+/// is the server's `def_arg`: a column-name keyword only when it is a type name by itself, no
+/// national string, no bit string, a single token.
+#[test]
+fn option_values_are_def_args() {
+    for text in [
+        "CREATE TABLE t (a int) WITH (x = NONE, y = int, z = boolean, w = interval)",
+        "CREATE TABLE t (a int) WITH (x = select, y = on, z = left, v = \"quoted\", u = double)",
+        "CREATE TABLE t (a int) WITH (x = $$v$$, y = -1.5, z = 1e10, w = <>, u = *)",
+        "CREATE INDEX i ON t (a opc (k = left))",
+    ] {
+        accepts_any(text);
+    }
+    for text in [
+        "CREATE TABLE t (a int) WITH (fillfactor = ROW)",
+        "CREATE TABLE t (a int) WITH (fillfactor = VALUES)",
+        "CREATE TABLE t (a int) WITH (fillfactor = coalesce)",
+        "CREATE TABLE t (a int) WITH (x = setof)",
+        "CREATE TABLE t (a int) WITH (x = N'v')",
+        "CREATE TABLE t (a int) WITH (x = X'1F')",
+        "CREATE TABLE t (a int) WITH (fillfactor = B'1')",
+        "CREATE TABLE t (a int) WITH (fillfactor = 'x' 'y')",
+        "CREATE TABLE t (a int) WITH (fillfactor = = 1)",
+        "CREATE TABLE t (a int) WITH (fillfactor = x OPTIONS)",
+        "CREATE TABLE t (a int) WITH (x = ::)",
+        "CREATE TABLE t WITH ( autovacuum_enabled = SETOF ) AS EXECUTE p ( 1 )",
+        "CREATE INDEX i ON t USING gist ( a tsvector_ops ( siglen = INOUT ) )",
+        "CREATE TABLE t (a int PRIMARY KEY WITH (fillfactor = XMLNAMESPACES))",
+        "ALTER TABLE t SET (fillfactor = 70, toast.autovacuum_enabled = BETWEEN)",
+        "ALTER VIEW v SET (security_barrier = SETOF)",
+    ] {
+        rejects(text);
+    }
+}
+
+/// Review C2, I2: a word the server's lexer turns into a look-ahead token (`FORMAT` before
+/// `JSON`, `NULLS` before `FIRST|LAST`, `WITH` and `WITHOUT` before `TIME`, `WITH` before
+/// `ORDINALITY`) is no name and no role option (a WITH clause takes `WITH_LA`).
+#[test]
+fn lexer_look_ahead_tokens_are_no_names() {
+    for text in [
+        "SELECT FORMAT JSON",
+        "SELECT format json FROM t",
+        "SELECT nulls first FROM t",
+        "SELECT without time FROM t",
+        "CREATE TABLE t (format json)",
+        "CREATE TABLE t (nulls first)",
+        "CREATE FUNCTION f ( FORMAT JSON ) RETURNS int LANGUAGE 'sql' AS 'select 1'",
+        "CREATE FUNCTION f ( NULLS FIRST ) RETURNS int LANGUAGE 'sql' AS 'select 1'",
+        "DROP AGGREGATE IF EXISTS a ( WITHOUT TIME ) , b ( int ORDER BY text )",
+        "update FORMAT JSON set f1 [ 5 ] . q2 = 43",
+        "SELECT JSON_TABLE FROM WITHOUT TIME",
+        "GRANT a TO b WITH ORDINALITY TRUE",
+        "GRANT a TO b WITH time TRUE",
+    ] {
+        rejects(text);
+    }
+    for text in [
+        "SELECT format FROM t",
+        "SELECT without FROM t",
+        "SELECT \"format\" json FROM t",
+        // `with_clause: … | WITH_LA cte_list`: the look-ahead token starts a WITH clause too.
+        "WITH ordinality AS (SELECT 1) SELECT * FROM ordinality",
+        "WITH time AS (SELECT 1) SELECT 1",
+    ] {
+        accepts(text, StmtKind::Select);
+    }
+    accepts("GRANT a TO b WITH format TRUE", StmtKind::GrantRole);
+}
+
+/// Review C3, C4, C5, I2: `none` is no role; `WITH` after `IS JSON` is the uniqueness clause;
+/// a qualified type name starts with a `type_function_name` and its bounds and modifiers are
+/// `int4` integers; `t.*`'s name is a `ColId`; `ALL` stands alone in a privilege list.
+#[test]
+fn review_fr1_grammar_checks() {
+    for text in [
+        "GRANT SELECT ON t TO NONE",
+        "GRANT SELECT ON t TO \"none\"",
+        "GRANT a TO b GRANTED BY NONE",
+        "REVOKE a FROM NONE",
+        "ALTER TABLE t OWNER TO none",
+        "CREATE TABLE t AS SELECT 1 IS NOT JSON VALUE WITH NO DATA",
+        "CREATE TABLE t AS SELECT 1 IS JSON WITH DATA",
+        "CREATE MATERIALIZED VIEW v AS SELECT 1 IS JSON OBJECT WITH NO DATA",
+        "CREATE VIEW v AS SELECT 1 IS JSON WITH CHECK OPTION",
+        "SELECT treat(x AS int[2147483648])",
+        "SELECT CAST(x AS int[2147483648])",
+        "SELECT x::varchar(2147483648)",
+        "SELECT x::int.b",
+        "CREATE TABLE t ( a int . b NOT NULL DEFERRABLE )",
+        "ALTER AGGREGATE a ( int . f1 ) RENAME TO b",
+        "SELECT count(ARRAY.*) FROM t",
+        "SELECT count(UNIQUE.*) FROM t",
+        "SELECT f(select.*) FROM t",
+        "SELECT count ( FROM . * ) FROM t",
+        "GRANT c , ALL ON LARGE OBJECT 1 , 2 TO u",
+        "GRANT SELECT, ALL ON t TO u",
+    ] {
+        rejects(text);
+    }
+    accepts("SELECT x::int[2147483647], x::s.t", StmtKind::Select);
+    accepts("SELECT count(t.*), count(s.t.*) FROM t", StmtKind::Select);
+    accepts(
+        "CREATE TABLE t AS SELECT 1 IS JSON WITH UNIQUE WITH NO DATA",
+        StmtKind::CreateTableAs,
+    );
+    accepts("GRANT ALL (a) ON t TO u GRANTED BY public", StmtKind::Grant);
+    accepts("ALTER TABLE t OWNER TO public", StmtKind::AlterTable);
+    // Review M1: `ALTER CONSTRAINT … INHERIT` is PostgreSQL 18's.
+    rejects_in("ALTER TABLE t ALTER CONSTRAINT c INHERIT", pg_at(17));
+}
+
+/// Strict accepts `text` (any kind).
+fn accepts_any(text: &str) {
+    let s = strict(text, pg());
+    assert!(
+        sql_parser::validate_strict(&s, &pg()).is_ok(),
+        "{text}: Strict rejected\n{}",
+        dump(&root(&s))
+    );
+}

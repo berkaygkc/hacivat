@@ -96,7 +96,8 @@ fn normalize_has_form(p: &Parser<'_>) -> bool {
             K::EOF | K::SEMICOLON => return false,
             K::L_PAREN => level += 1,
             K::R_PAREN => {
-                level -= 1;
+                // ## m5-t14c-fr1: never below zero (an unmatched closer ends the look ahead).
+                level = level.saturating_sub(1);
                 if level == 0 {
                     return n >= 4 && p.nth(n - 2) == K::COMMA && word_in(p, n - 1, NORMAL_FORMS);
                 }
@@ -268,12 +269,16 @@ fn returning(p: &mut Parser<'_>) {
     m.complete(p, K::JSON_RETURNING);
 }
 
-/// `WITH|WITHOUT UNIQUE [KEYS]` when it is here (tokens of the caller's node).
-fn unique_keys(p: &mut Parser<'_>) {
+/// `WITH|WITHOUT UNIQUE [KEYS]` when it is here (tokens of the caller's node); answers whether
+/// it was.
+fn unique_keys(p: &mut Parser<'_>) -> bool {
     if (p.at_kw(kw::WITH) || p.at_kw(kw::WITHOUT)) && p.nth_at_kw(1, kw::UNIQUE) {
         p.bump();
         p.bump();
         p.eat_kw(kw::KEYS);
+        true
+    } else {
+        false
     }
 }
 
@@ -732,7 +737,17 @@ pub(crate) fn is_tail(p: &mut Parser<'_>) -> bool {
         if p.at_kw(kw::VALUE) || p.at_kw(kw::ARRAY) || p.at_kw(kw::OBJECT) || p.at_kw(kw::SCALAR) {
             p.bump();
         }
-        unique_keys(p);
+        // ## m5-t14c-fr1: the server's grammar shifts a `WITH`/`WITHOUT` after `IS JSON …` into
+        // the uniqueness clause (`json_key_uniqueness_constraint_opt`): one not followed by
+        // `UNIQUE` is a syntax error (`… IS JSON WITH NO DATA`, `… IS JSON WITH CHECK OPTION`),
+        // never the enclosing statement's clause. The lexer's `WITH_LA`/`WITHOUT_LA` are other
+        // tokens.
+        if !unique_keys(p)
+            && (p.at_kw(kw::WITH) || p.at_kw(kw::WITHOUT))
+            && !super::names::nth_lookahead_token(p, 0)
+        {
+            p.error(E::UnexpectedToken);
+        }
         return true;
     }
     if p.at_kw(kw::DOCUMENT) || p.at_kw(kw::NORMALIZED) {
