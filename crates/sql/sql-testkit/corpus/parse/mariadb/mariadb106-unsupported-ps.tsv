@@ -1,0 +1,14 @@
+# m5-t20 mariadb106 (10.6.28-MariaDB-ubu2204) ER_UNSUPPORTED_PS (1295) and its twin
+# source	answer	statement
+golden:sql-parser/tests/golden/mysql/utility/deallocate.txt	1295 twin=1064 (accepts)	DROP PREPARE s
+golden:sql-parser/tests/golden/mysql/utility/execute.txt	1295 twin=1064 (accepts)	EXECUTE s USING @a, @b
+golden:sql-parser/tests/golden/mysql/utility/prepare.txt	1295 twin=1064 (accepts)	PREPARE s FROM 'SELECT * FROM t WHERE a = ?'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	DEALLOCATE PREPARE s
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	EXECUTE IMMEDIATE 'SELECT 1'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	EXECUTE s
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	PREPARE s FROM 'SELECT ?'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	PREPARE s FROM @sql
+safe06:mysql.toml#M6	1295 twin=1064 (accepts)	PREPARE hv_t23_s FROM 'DELETE FROM hv_t23_bypass'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	EXECUTE IMMEDIATE CONCAT('SELECT ', 1)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	PREPARE s FROM 'SELECT 1'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	PREPARE s FROM @q

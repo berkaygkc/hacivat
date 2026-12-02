@@ -1,0 +1,199 @@
+# m5-t20 mysql84 (8.4.13) ER_UNSUPPORTED_PS (1295) and its twin
+# source	answer	statement
+golden:sql-parser/tests/golden/mysql/compound/case.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p(x INT) BEGIN CASE x WHEN 1 THEN DELETE FROM t; ELSE BEGIN END; END CASE; END
+golden:sql-parser/tests/golden/mysql/compound/dynamic_sql.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN SET @s = 'SELECT 1'; PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st; END
+golden:sql-parser/tests/golden/mysql/compound/event_body.txt	1295 twin=1064 (accepts)	CREATE EVENT e ON SCHEDULE AT '2030-01-01 00:00:00' DO BEGIN INSERT INTO log VALUES (NOW()); CALL cleanup(); END
+golden:sql-parser/tests/golden/mysql/compound/if.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p(x INT) BEGIN IF x > 0 THEN SELECT 1; ELSEIF x < 0 THEN SELECT 2; ELSE UPDATE t SET a = 0; END IF; END
+golden:sql-parser/tests/golden/mysql/compound/labelled_block.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() blk: BEGIN IF 1 THEN LEAVE blk; END IF; END blk
+golden:sql-parser/tests/golden/mysql/compound/loops.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE i INT DEFAULT 0; l: LOOP SET i = i + 1; IF i > 5 THEN LEAVE l; END IF; END LOOP l; w: WHILE i > 0 DO SET i = i - 1; ITERATE w; END WHILE w; REPEAT SET i = i + 1; UNTIL i >= 3 END REPEAT; END
+golden:sql-parser/tests/golden/mysql/compound/nested_blocks.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE a INT; BEGIN DECLARE b INT; SET b = 1; END; SET a = 2; END
+golden:sql-parser/tests/golden/mysql/compound/procedure_declares.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p()\nBEGIN\n  DECLARE done INT DEFAULT 0;\n  DECLARE v VARCHAR(10);\n  DECLARE missing CONDITION FOR SQLSTATE '42S02';\n  DECLARE cur CURSOR FOR SELECT name FROM t;\n  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;\n  DECLARE EXIT HANDLER FOR missing, SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;\n  OPEN cur;\n  FETCH NEXT FROM cur INTO v;\n  CLOSE cur;\nEND
+golden:sql-parser/tests/golden/mysql/compound/select_into_locals.txt	1295 twin=1064 (accepts)	CREATE FUNCTION f(id INT) RETURNS VARCHAR(20) READS SQL DATA BEGIN DECLARE r VARCHAR(20); SELECT name INTO r FROM t WHERE t.id = id LIMIT 1; RETURN r; END
+golden:sql-parser/tests/golden/mysql/compound/signal.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE n INT; GET CURRENT DIAGNOSTICS n = NUMBER; SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'bad', MYSQL_ERRNO = 1001; END
+golden:sql-parser/tests/golden/mysql/compound/trigger_body.txt	1295 twin=1064 (accepts)	CREATE TRIGGER tr AFTER DELETE ON t FOR EACH ROW BEGIN DELETE FROM u WHERE id = OLD.id; REPLACE INTO log SET a = OLD.a; END
+golden:sql-parser/tests/golden/mysql/ddl/alter_event.txt	1295 twin=1064 (accepts)	ALTER EVENT e ON SCHEDULE EVERY 2 HOUR RENAME TO e2 DISABLE DO UPDATE t SET a = a + 1
+golden:sql-parser/tests/golden/mysql/ddl/alter_view.txt	1295 twin=1064 (accepts)	ALTER DEFINER = u VIEW v AS SELECT a FROM t
+golden:sql-parser/tests/golden/mysql/ddl/create_event.txt	1295 twin=1064 (accepts)	CREATE EVENT IF NOT EXISTS e ON SCHEDULE EVERY 1 DAY STARTS CURRENT_TIMESTAMP + INTERVAL 1 HOUR ON COMPLETION PRESERVE ENABLE COMMENT 'purge' DO DELETE FROM t WHERE ts < NOW() - INTERVAL 30 DAY
+golden:sql-parser/tests/golden/mysql/ddl/create_function.txt	1295 twin=1064 (accepts)	CREATE FUNCTION f(a INT, b INT) RETURNS INT DETERMINISTIC NO SQL RETURN a + b
+golden:sql-parser/tests/golden/mysql/ddl/create_procedure.txt	1295 twin=1064 (accepts)	CREATE DEFINER = `root`@`localhost` PROCEDURE db.p(IN a INT, OUT b VARCHAR(10), INOUT c INT) SQL SECURITY INVOKER COMMENT 'p' MODIFIES SQL DATA BEGIN SELECT name INTO b FROM t WHERE id = a; SET c = c + 1; END
+golden:sql-parser/tests/golden/mysql/ddl/create_role.txt	1295 twin=1064 (accepts)	CREATE ROLE IF NOT EXISTS reader, 'writer'@'%'
+golden:sql-parser/tests/golden/mysql/ddl/create_trigger.txt	1295 twin=1064 (accepts)	CREATE DEFINER = CURRENT_USER TRIGGER db.tr BEFORE UPDATE ON db.t FOR EACH ROW FOLLOWS tr0 BEGIN IF NEW.a < 0 THEN SET NEW.a = 0; END IF; INSERT INTO log VALUES (OLD.a, NEW.a); END
+golden:sql-parser/tests/golden/mysql/utility/begin.txt	1295 twin=1064 (accepts)	BEGIN WORK
+golden:sql-parser/tests/golden/mysql/utility/deallocate.txt	1295 twin=1064 (accepts)	DROP PREPARE s
+golden:sql-parser/tests/golden/mysql/utility/execute.txt	1295 twin=1064 (accepts)	EXECUTE s USING @a, @b
+golden:sql-parser/tests/golden/mysql/utility/handler.txt	1295 twin=1064 (accepts)	HANDLER t READ idx = (1, 'a') WHERE b > 2 LIMIT 5
+golden:sql-parser/tests/golden/mysql/utility/load_data.txt	1295 twin=1064 (accepts)	LOAD DATA LOCAL INFILE '/tmp/x.csv' REPLACE INTO TABLE db.t CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\\n' IGNORE 1 LINES (a, @b) SET c = @b + 1
+golden:sql-parser/tests/golden/mysql/utility/prepare.txt	1295 twin=1064 (accepts)	PREPARE s FROM 'SELECT * FROM t WHERE a = ?'
+golden:sql-parser/tests/golden/mysql/utility/purge.txt	1295 twin=1064 (accepts)	PURGE BINARY LOGS BEFORE '2024-01-01 00:00:00'
+golden:sql-parser/tests/golden/mysql/utility/release.txt	1295 twin=1064 (accepts)	RELEASE SAVEPOINT s1
+golden:sql-parser/tests/golden/mysql/utility/rollback_to.txt	1295 twin=1064 (accepts)	ROLLBACK WORK TO SAVEPOINT s1
+golden:sql-parser/tests/golden/mysql/utility/savepoint.txt	1295 twin=1064 (accepts)	SAVEPOINT s1
+golden:sql-parser/tests/golden/mysql/utility/start_transaction.txt	1295 twin=1064 (accepts)	START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY
+golden:sql-parser/tests/golden/mysql/utility/unlock_tables.txt	1295 twin=1064 (accepts)	UNLOCK TABLES
+golden:sql-parser/tests/golden/mysql/utility/use.txt	1295 twin=1064 (accepts)	USE `my db`
+golden:sql-parser/tests/golden/mysql/utility/xa.txt	1295 twin=1064 (accepts)	XA COMMIT 'gtrid', 'bqual', 1 ONE PHASE
+known_gaps:mysql-explain-for-connection	1295 twin=1064 (accepts)	EXPLAIN FOR CONNECTION 3
+known_gaps:mysql-load-data	1295 twin=1064 (accepts)	LOAD DATA INFILE '/tmp/x' INTO TABLE customers
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	BEGIN
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE DEFINER = 'u'@'%' PROCEDURE db.p() SQL SECURITY INVOKER COMMENT 'x' MODIFIES SQL DATA BEGIN END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE DEFINER = CURRENT_USER TRIGGER db.tr AFTER UPDATE ON db.t FOR EACH ROW FOLLOWS tr0 BEGIN INSERT INTO log VALUES (OLD.a, NEW.a); END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE EVENT IF NOT EXISTS e ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR ON COMPLETION NOT PRESERVE DISABLE COMMENT 'c' DO BEGIN UPDATE t SET a = 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO DELETE FROM t WHERE ts < NOW() - INTERVAL 1 DAY
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE EVENT e ON SCHEDULE EVERY 1 HOUR STARTS '2024-01-01 00:00:00' ENDS '2025-01-01 00:00:00' DO CALL p()
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE FUNCTION f RETURNS STRING SONAME 'udf.so'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE FUNCTION f(a INT) RETURNS INT DETERMINISTIC RETURN a + 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE FUNCTION f(a INT) RETURNS VARCHAR(10) CHARSET utf8mb4 NOT DETERMINISTIC READS SQL DATA BEGIN DECLARE r VARCHAR(10); SELECT b INTO r FROM t WHERE id = a; RETURN r; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE IF NOT EXISTS p() BEGIN END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN ALTER EVENT e DISABLE; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN BEGIN SELECT 1; END; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE a INT DEFAULT 0; DECLARE b, c VARCHAR(10); DECLARE cur CURSOR FOR SELECT x FROM t; DECLARE CONTINUE HANDLER FOR NOT FOUND SET a = 1; OPEN cur; FETCH cur INTO b; CLOSE cur; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE a INT; SELECT x INTO a FROM t LIMIT 1; SELECT x, y INTO a, @b FROM t LIMIT 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE i INT DEFAULT 0; REPEAT SET i = i + 1; UNTIL i >= 10 END REPEAT; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE i INT DEFAULT 0; w: WHILE i < 10 DO SET i = i + 1; ITERATE w; END WHILE w; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE n INT; GET DIAGNOSTICS n = NUMBER; GET DIAGNOSTICS CONDITION 1 @s = RETURNED_SQLSTATE; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN DECLARE no_such CONDITION FOR SQLSTATE '42S02'; DECLARE EXIT HANDLER FOR no_such, SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END; START TRANSACTION; COMMIT; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN FLUSH TABLES; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN PREPARE s FROM 'SELECT 1'; EXECUTE s; DEALLOCATE PREPARE s; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN SELECT 1 /*!; DROP TABLE t */; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'bad', MYSQL_ERRNO = 1001; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() BEGIN l1: LOOP LEAVE l1; END LOOP l1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p() lbl: BEGIN LEAVE lbl; END lbl
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p(IN a INT, OUT b VARCHAR(10), INOUT c INT) BEGIN SELECT a INTO b; SET c = c + 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p(x INT) BEGIN CASE WHEN x > 1 THEN SELECT 1; END CASE; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p(x INT) BEGIN CASE x WHEN 1 THEN SELECT 1; WHEN 2 THEN SELECT 2; ELSE BEGIN END; END CASE; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE PROCEDURE p(x INT) BEGIN IF x > 0 THEN SELECT 1; ELSEIF x < 0 THEN SELECT 2; ELSE SELECT 3; END IF; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE ROLE IF NOT EXISTS reader
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE ROLE IF NOT EXISTS reader, writer
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE ROLE r, 'w'@'%'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE TABLE t (a INT) START TRANSACTION
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	DEALLOCATE PREPARE s
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	DROP EVENT e
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	DROP FUNCTION f
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	DROP PROCEDURE IF EXISTS db.p
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	DROP ROLE r
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	DROP TABLESPACE ts
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	DROP TRIGGER IF EXISTS db.tr
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	EXECUTE s
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	EXPLAIN FOR CONNECTION 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	HANDLER t CLOSE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	HANDLER t OPEN
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	HANDLER t OPEN AS h
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	HANDLER t READ FIRST
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	HANDLER t READ idx = (1, 2)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	HANDLER t READ idx NEXT WHERE a > 1 LIMIT 10
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	INSTALL COMPONENT 'file://component_validate_password'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	LOAD DATA INFILE '/tmp/x.csv' INTO TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	LOAD DATA LOCAL INFILE 'x.csv' REPLACE INTO TABLE db.t CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\n' IGNORE 1 LINES (a, @b, c) SET d = @b + 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	LOAD DATA LOW_PRIORITY INFILE 'x' IGNORE INTO TABLE t PARTITION (p0) COLUMNS TERMINATED BY '\\t'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	LOAD XML INFILE 'x' INTO TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	LOCK INSTANCE FOR BACKUP
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	LOCK TABLE t WRITE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	LOCK TABLES t READ
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	PREPARE s FROM 'SELECT ?'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	PREPARE s FROM @sql
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	PURGE BINARY LOGS BEFORE '2020-01-01'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	PURGE BINARY LOGS TO 'log.000010'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	RELEASE SAVEPOINT s
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	ROLLBACK TO SAVEPOINT s
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	ROLLBACK WORK TO s
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	SAVEPOINT s
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	SHOW COUNT(*) WARNINGS
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	SHOW ERRORS
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	SHOW WARNINGS LIMIT 10
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	START TRANSACTION
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	START TRANSACTION READ ONLY
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	START TRANSACTION WITH CONSISTENT SNAPSHOT, READ WRITE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	UNLOCK INSTANCE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	USE db
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	XA BEGIN 'x', 'y', 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	XA COMMIT 'x' ONE PHASE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	XA END 'x' SUSPEND FOR MIGRATE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	XA PREPARE 'x'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	XA RECOVER
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	XA RECOVER CONVERT XID
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	XA ROLLBACK 'x'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 twin=1064 (accepts)	XA START 'x'
+safe06:mysql.toml#M10	1295 twin=1064 (accepts)	PURGE BINARY LOGS BEFORE '2026-01-01'
+safe06:mysql.toml#M11	1295 twin=1064 (accepts)	CREATE FUNCTION hv_t23_udf RETURNS STRING SONAME 'hv_t23.so'
+safe06:mysql.toml#M12	1295 twin=1064 (accepts)	HANDLER hv_t23_bypass OPEN
+safe06:mysql.toml#M13	1295 twin=1064 (accepts)	XA START 'hv_t23'
+safe06:mysql.toml#M4	1295 twin=1064 (accepts)	LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE t
+safe06:mysql.toml#M5	1295 twin=1064 (accepts)	LOCK TABLES hv_t23_bypass WRITE
+safe06:mysql.toml#M6	1295 twin=1064 (accepts)	PREPARE hv_t23_s FROM 'DELETE FROM hv_t23_bypass'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	ALTER LOGFILE GROUP g ADD UNDOFILE 'x'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	ALTER SERVER s OPTIONS (USER 'x')
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	ALTER TABLESPACE ts RENAME TO ts2
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	CREATE LOGFILE GROUP g ADD UNDOFILE 'x'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	CREATE RESOURCE GROUP rg TYPE = USER
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	CREATE SERVER s FOREIGN DATA WRAPPER mysql OPTIONS (USER 'x')
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	CREATE SPATIAL REFERENCE SYSTEM 4321 NAME 'x' DEFINITION 'x'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	CREATE TABLE hv_t20_g (a INT) START TRANSACTION
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	CREATE TABLESPACE ts ADD DATAFILE 'ts.ibd'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	EXPLAIN FORMAT=JSON FOR CONNECTION 1
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	LOAD XML INFILE '/tmp/x' INTO TABLE t ROWS IDENTIFIED BY '<row>'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	SHOW COUNT(*) ERRORS
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 twin=1064 (accepts)	START GROUP_REPLICATION
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	ALTER EVENT hv_t20_e DO SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	ALTER EVENT hv_t20_e ENABLE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	ALTER EVENT hv_t20_e ON SCHEDULE EVERY 2 DAY
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	ALTER EVENT hv_t20_e RENAME TO hv_t20_e2
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CHECK TABLE t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CHECK TABLE t FOR UPGRADE QUICK
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CLONE LOCAL DATA DIRECTORY = '/tmp/hv'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE AGGREGATE FUNCTION hv_t20_udf RETURNS INTEGER SONAME 'hv_t20.so'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE DEFINER = CURRENT_USER PROCEDURE hv_t20_p() SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE EVENT IF NOT EXISTS hv_t20_e ON SCHEDULE EVERY 1 DAY DO SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE EVENT hv_t20_e ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR ON COMPLETION PRESERVE DISABLE DO DELETE FROM t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE EVENT hv_t20_e ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' ENDS '2031-01-01 00:00:00' DO BEGIN DELETE FROM t; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE FUNCTION IF NOT EXISTS hv_t20_f() RETURNS INT RETURN 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE FUNCTION hv_t20_f() RETURNS INT DETERMINISTIC BEGIN DECLARE x INT; SET x = 1; RETURN x; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE FUNCTION hv_t20_udf RETURNS STRING SONAME 'hv_t20.so'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE IF NOT EXISTS hv_t20_p() SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN CASE WHEN 1 THEN SELECT 1; END CASE; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN COMMIT; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN CREATE TABLE x (a INT); END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE a INT; DECLARE c CURSOR FOR SELECT 1; DECLARE CONTINUE HANDLER FOR NOT FOUND SET a = 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE e CONDITION FOR SQLSTATE '45000'; DECLARE EXIT HANDLER FOR e BEGIN END; SIGNAL e; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE x INT; SELECT a INTO x FROM t LIMIT 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN GET DIAGNOSTICS @n = NUMBER; GET DIAGNOSTICS CONDITION 1 @m = MESSAGE_TEXT; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN IF 1 THEN SELECT 1; ELSEIF 2 THEN SELECT 2; ELSE SELECT 3; END IF; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN PREPARE s FROM 'SELECT 1'; EXECUTE s; DEALLOCATE PREPARE s; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN REPEAT SELECT 1; UNTIL 1 END REPEAT; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN RESIGNAL; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x', MYSQL_ERRNO = 1000; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN WHILE 0 DO SELECT 1; END WHILE; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() BEGIN l: LOOP LEAVE l; END LOOP l; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() COMMENT 'x' LANGUAGE SQL NOT DETERMINISTIC READS SQL DATA SQL SECURITY INVOKER SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p() b: BEGIN LEAVE b; END b
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE PROCEDURE hv_t20_p(IN a INT, OUT b INT, INOUT c INT) BEGIN SET b = a + c; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE ROLE IF NOT EXISTS hv_t20_r
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE ROLE hv_t20_r
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE TRIGGER IF NOT EXISTS hv_t20_tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE TRIGGER hv_t20_tr AFTER UPDATE ON t FOR EACH ROW FOLLOWS trg INSERT INTO log VALUES (NEW.a)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	CREATE TRIGGER hv_t20_tr BEFORE DELETE ON t FOR EACH ROW PRECEDES trg SET @x = OLD.a
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	DROP EVENT IF EXISTS hv_t20_e
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	DROP ROLE hv_t20_r
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	HANDLER h CLOSE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	HANDLER h READ FIRST
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	HANDLER h READ i = (1)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	HANDLER h READ i NEXT WHERE a > 1 LIMIT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	HELP 'select'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	LOAD DATA INFILE '/tmp/x' INTO TABLE t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	LOAD DATA LOCAL INFILE '/tmp/x' REPLACE INTO TABLE t FIELDS TERMINATED BY ',' ENCLOSED BY '"' LINES TERMINATED BY '\\n' IGNORE 1 LINES (a, @b) SET c = @b
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	LOCK TABLES t AS x READ LOCAL
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	LOCK TABLES t READ, u WRITE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	PREPARE s FROM 'SELECT 1'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	PREPARE s FROM @q
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	PURGE BINARY LOGS TO 'x'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	RESTART
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	ROLLBACK TO s
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	ROLLBACK WORK TO SAVEPOINT s
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	SHUTDOWN
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	UNINSTALL COMPONENT 'file://component_validate_password'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	USE `hv_test`
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	USE hv_test
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295 twin=1064 (accepts)	XA END 'x' SUSPEND
+sql-testkit/corpus/read/mysql.sql	1295 twin=1064 (accepts)	SHOW WARNINGS

@@ -1,0 +1,43 @@
+# m5-t20 mysql80 (8.0.46) not comparable
+# source	answer	statement
+probe:sql-parser/tests/golden/mysql/probes.txt	early-1273-twin-1273 [we reject]	SELECT 1 COLLATE a.b
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1193-twin-1193 [we reject]	SET @a = 1, PASSWORD = PASSWORD('pw')
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1303-twin-1303 [we reject]	CREATE PROCEDURE p() BEGIN CREATE PROCEDURE q() BEGIN END; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1310-twin-1310 [we reject]	CREATE PROCEDURE p() BEGIN l1: LOOP SELECT 1; END LOOP l2; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1313-twin-1313 [we reject]	CREATE PROCEDURE p() BEGIN RETURN 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1314-twin-1314 [we reject]	CREATE PROCEDURE p() BEGIN ALTER VIEW v AS SELECT 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1314-twin-1314 [we reject]	CREATE PROCEDURE p() BEGIN HANDLER t OPEN; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1314-twin-1314 [we reject]	CREATE PROCEDURE p() BEGIN SET autocommit = 0; FLUSH TABLES; HANDLER t OPEN; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1314-twin-1314 [we reject]	CREATE PROCEDURE p() BEGIN USE db; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1327-twin-1327 [we reject]	CREATE PROCEDURE p() BEGIN SELECT 1 INTO x FROM t, (SELECT 1 INTO y) AS d; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1336-twin-1336 [we reject]	CREATE TRIGGER tr AFTER UPDATE ON t FOR EACH ROW FLUSH TABLES
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1336-twin-1336 [we reject]	CREATE TRIGGER tr AFTER UPDATE ON t FOR EACH ROW RESET MASTER
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1337-twin-1337 [we reject]	CREATE PROCEDURE p() BEGIN DECLARE CONTINUE HANDLER FOR NOT FOUND SET @a = 1; DECLARE a INT; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1337-twin-1337 [we reject]	CREATE PROCEDURE p() BEGIN DECLARE c CURSOR FOR SELECT 1; DECLARE a INT; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1350-twin-1350 [we reject]	CREATE VIEW v AS SELECT 1 INTO @x
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1415-twin-1415 [we reject]	CREATE TRIGGER tr AFTER UPDATE ON t FOR EACH ROW ANALYZE TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1422-twin-1422 [we reject]	CREATE FUNCTION f() RETURNS INT BEGIN COMMIT; RETURN 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1445-twin-1445 [we reject]	CREATE FUNCTION f() RETURNS INT BEGIN SET @@autocommit = 0; RETURN 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	early-1576-twin-1576 [we reject]	CREATE PROCEDURE p() BEGIN ALTER EVENT e DO DELETE FROM t; END
+safe06:mysql.toml#X3	nul-byte [we reject]	SELECT 1\0; DROP TABLE t
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	early-1308-twin-1308 [we accept]	CREATE PROCEDURE hv_t20_p() BEGIN LEAVE nowhere; END
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	early-1319-twin-1319 [we accept]	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE EXIT HANDLER FOR undeclared_condition BEGIN END; END
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	early-1319-twin-1319 [we accept]	CREATE PROCEDURE hv_t20_p() BEGIN SIGNAL undeclared_condition; END
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	early-1415-twin-1415 [we accept]	CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN SELECT 1; RETURN 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1303-twin-1303 [we reject]	CREATE PROCEDURE hv_t20_p() BEGIN CREATE PROCEDURE q() SELECT 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1308-twin-1308 [we accept]	CREATE PROCEDURE hv_t20_p() BEGIN ITERATE x; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1313-twin-1313 [we reject]	CREATE PROCEDURE hv_t20_p() BEGIN RETURN 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1314-twin-1314 [we reject]	CREATE PROCEDURE hv_t20_p() BEGIN LOAD DATA INFILE 'x' INTO TABLE t; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1314-twin-1314 [we reject]	CREATE PROCEDURE hv_t20_p() BEGIN LOCK TABLES t READ; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1314-twin-1314 [we reject]	CREATE PROCEDURE hv_t20_p() BEGIN UNLOCK TABLES; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1314-twin-1314 [we reject]	CREATE PROCEDURE hv_t20_p() BEGIN USE hv_test; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1336-twin-1336 [we reject]	CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN FLUSH TABLES; RETURN 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1336-twin-1336 [we reject]	CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN PREPARE s FROM 'SELECT 1'; RETURN 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1336-twin-1336 [we reject]	CREATE TRIGGER hv_t20_tr BEFORE INSERT ON t FOR EACH ROW BEGIN EXECUTE s; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1337-twin-1337 [we reject]	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END; DECLARE a INT; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1337-twin-1337 [we reject]	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE c CURSOR FOR SELECT 1; DECLARE a INT; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1422-twin-1422 [we reject]	CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN COMMIT; RETURN 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1422-twin-1422 [we reject]	CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN CREATE TABLE x (a INT); RETURN 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1422-twin-1422 [we reject]	CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN GRANT SELECT ON *.* TO 'a'@'%'; RETURN 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1422-twin-1422 [we reject]	CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN RENAME TABLE a TO b; RETURN 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	early-1422-twin-1422 [we reject]	CREATE TRIGGER hv_t20_tr BEFORE INSERT ON t FOR EACH ROW BEGIN START TRANSACTION; END

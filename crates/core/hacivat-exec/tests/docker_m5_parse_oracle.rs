@@ -218,6 +218,26 @@ fn probes(f: &Path) -> Vec<Entry> {
         .collect()
 }
 
+/// ## m5-t20-fr3: every probe of Task 16b's `<verdict>\t<servers>\t<kind>\t<statement>` file
+/// (`t16b_probes.txt`); a `gap` verdict marks a deliberate gap (R-M5-73).
+fn probes4(f: &Path) -> Vec<Entry> {
+    read(f)
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let cols: Vec<&str> = l.splitn(4, '\t').collect();
+            let [verdict, _, _, sql] = cols[..] else {
+                panic!("{}: {l}", f.display())
+            };
+            Entry {
+                source: format!("probe:{}", rel(f)),
+                sql: sql.replace("\\n", "\n"),
+                gap: verdict == "gap",
+            }
+        })
+        .collect()
+}
+
 /// The section marker that opens a block of deliberate gaps in a corpus file (R-M5-73); any
 /// other `-- section:` line closes it.
 const GAPS_SECTION: &str = "-- section: gaps";
@@ -327,6 +347,7 @@ fn mysql_family_corpus() -> Vec<Entry> {
     let mut all = goldens("mysql");
     all.extend(probes(&golden.join("probes.txt")));
     all.extend(probes(&golden.join("stmt_probes.txt")));
+    all.extend(probes4(&golden.join("t16b_probes.txt")));
     all.extend(own("mysql"));
     all.extend(own("mariadb"));
     all.extend(entries(&read_dir.join("mysql.sql")));
@@ -2383,6 +2404,12 @@ fn corpora_hold_every_input() {
             &my,
             "probe:sql-parser/tests/golden/mysql/stmt_probes.txt",
             380,
+        ),
+        (
+            "mysql",
+            &my,
+            "probe:sql-parser/tests/golden/mysql/t16b_probes.txt",
+            30,
         ),
         ("mysql", &my, "sql-testkit/corpus/parse/mysql/", 100),
         ("mysql", &my, "sql-testkit/corpus/parse/mariadb/", 20),

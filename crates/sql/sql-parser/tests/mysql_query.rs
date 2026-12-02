@@ -1306,7 +1306,10 @@ fn mysql_queries_parse() {
         "SELECT * FROM t USE INDEX () IGNORE INDEX FOR ORDER BY (i1, i2) FORCE KEY FOR JOIN (PRIMARY)",
         "SELECT * FROM t AS x USE INDEX FOR GROUP BY (i) WHERE x.a = 1",
         "SELECT * FROM t PARTITION (p0, p1) AS x WHERE a = 1",
-        "SELECT a FROM t WHERE b = 1 GROUP BY a WITH ROLLUP HAVING COUNT(*) > 1 ORDER BY a DESC LIMIT 5, 10",
+        // ## m5-t20-fr3 (named exception; server evidence, Task 20's differential): MariaDB
+        // refuses `WITH ROLLUP` with an `ORDER BY` of the query (1221), so the row on both
+        // products has none; the `ORDER BY` form is MySQL's (below).
+        "SELECT a FROM t WHERE b = 1 GROUP BY a WITH ROLLUP HAVING COUNT(*) > 1 LIMIT 5, 10",
         "SELECT a FROM t LIMIT ? OFFSET ?",
         "SELECT a FROM t FOR UPDATE NOWAIT",
         "SELECT a FROM t FOR UPDATE SKIP LOCKED",
@@ -1335,6 +1338,10 @@ fn mysql_queries_parse() {
         accepts_in(text, mysql(), StmtKind::Select);
         rejects_in(text, maria_at(11, 4, 0));
     }
+    // ## m5-t20-fr3: see above.
+    let rollup = "SELECT a FROM t WHERE b = 1 GROUP BY a WITH ROLLUP HAVING COUNT(*) > 1 ORDER BY a DESC LIMIT 5, 10";
+    accepts_in(rollup, mysql(), StmtKind::Select);
+    rejects_in(rollup, mariadb());
     for text in [
         "SELECT id FROM t ORDER BY id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY",
         "SELECT id FROM t ORDER BY id FETCH FIRST 2 ROWS WITH TIES",

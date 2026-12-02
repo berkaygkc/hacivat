@@ -370,3 +370,14 @@ ok	mysql	SELECT * FROM (SELECT 1) AS d (a)
 err	mariadb	SELECT * FROM (SELECT 1) AS d (a)
 err	mariadb	SELECT * FROM (SELECT 1)
 ok	both	SELECT * FROM (SELECT 1, 2) AS d
+# CI run 46892724060: `array` as a column name parses on MySQL 8.0.46 and 8.4.13 and on
+# MariaDB (1146 after the twin's 1064: not reserved in a select list).
+ok	mysql8.0	SELECT array FROM t
+ok	mysql8.4	SELECT array FROM t
+ok	mariadb	SELECT array FROM t
+# CI run 46892724060: ER_WRONG_USAGE (1221) on MariaDB 10.6, 10.11 and 11.4 after a twin 1064
+# (a refusal the twin cannot see).
+err	mariadb	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
+ok	mysql	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
+err	mariadb	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
+ok	mariadb	SELECT SQL_NO_CACHE a FROM t

@@ -400,6 +400,9 @@ fn at_select_modifier(p: &Parser<'_>) -> bool {
 /// others as runs in `SELECT_MODIFIERS` (`SQL_CACHE` is MariaDB's; MySQL 8 removed it).
 fn select_options(p: &mut Parser<'_>) {
     let mut distinct = false;
+    // ## m5-t20-fr3: `SQL_CACHE` with `SQL_NO_CACHE` is ER_WRONG_USAGE (1221) on MariaDB 10.6,
+    // 10.11 and 11.4 (Task 20's differential, CI run 46892724060; a refusal its twin cannot see).
+    let (mut cache, mut no_cache) = (false, false);
     loop {
         if p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL) || p.at_kw(kw::DISTINCTROW) {
             if distinct {
@@ -414,6 +417,11 @@ fn select_options(p: &mut Parser<'_>) {
             while at_select_modifier(p) {
                 if at_word(p, "SQL_CACHE") && !is_mariadb(p) {
                     p.error(E::UnsupportedFeature);
+                }
+                cache |= at_word(p, "SQL_CACHE");
+                no_cache |= p.at_kw(kw::SQL_NO_CACHE);
+                if cache && no_cache {
+                    p.error(E::UnexpectedToken);
                 }
                 p.bump();
             }
@@ -1060,11 +1068,44 @@ fn group_by(p: &mut Parser<'_>) {
             }
         }
         if p.at_kw(kw::WITH) && p.nth_at_kw(1, kw::ROLLUP) {
+            // ## m5-t20-fr3: MariaDB refuses `WITH ROLLUP` with an `ORDER BY` of the same
+            // query (ER_WRONG_USAGE, 1221, on 10.6, 10.11 and 11.4 in Task 20's differential, CI
+            // run 46892724060; a refusal its twin cannot see). MySQL 8.0.12+ reads it.
+            if is_mariadb(p) && order_by_follows(p, 2) {
+                p.error(E::UnsupportedFeature);
+            }
             p.bump();
             p.bump();
         }
     }
     m.complete(p, K::GROUP_BY_CLAUSE);
+}
+
+/// ## m5-t20-fr3: whether an `ORDER BY` of the same query level follows from token `from` on (a
+/// bounded look ahead that stops at the level's end, a set operator or the statement's end).
+fn order_by_follows(p: &Parser<'_>, from: usize) -> bool {
+    let mut depth = 0u32;
+    for n in from..from + 256 {
+        match p.nth(n) {
+            K::EOF | K::SEMICOLON => return false,
+            K::L_PAREN => depth += 1,
+            K::R_PAREN if depth == 0 => return false,
+            K::R_PAREN => depth -= 1,
+            K::WORD if depth == 0 => {
+                if [kw::UNION, kw::EXCEPT, kw::INTERSECT]
+                    .iter()
+                    .any(|k| p.nth_at_kw(n, *k))
+                {
+                    return false;
+                }
+                if p.nth_at_kw(n, kw::ORDER) && p.nth_at_kw(n + 1, kw::BY) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `WINDOW_CLAUSE { 'WINDOW' NAMED_WINDOW (',' NAMED_WINDOW)* }`, each `NAMED_WINDOW { NAME

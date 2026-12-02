@@ -6607,3 +6607,39 @@ table-level behaviour, no wrappers or quotes, and no `AS name` on a nested path.
 - **Touched objects** (`touched.rs`): `range_items` takes `JSON_TABLE` and `XML_TABLE`. Both are
   alias-named range items that name no table, so they shadow outer names on PostgreSQL too. The
   m5-t16b-fr1 incomplete-target rules read `JSON_TABLE` (`visit_json_table`).
+
+## m5-t20-fr3 — the listings pinned from the second CI run
+
+(CI run 46892724060, `docker-full` on `ea800423`: dangerous 0 and unexplained 0 on all five
+MySQL-family lines and SQLite; `prepare_is_never_executed` and
+`no_prepared_statement_is_left_in_the_session` passed. Rates under R-M5-73: MySQL 8.0 954 ‰, 8.4
+954 ‰, MariaDB 10.6/10.11 956 ‰, 11.4 957 ‰ (R-M5-81: the M5 gate's).)
+
+- **Pinned, reviewed:** every line's `we-reject`, `not-comparable`, `unsupported-ps`,
+  `accepted-on-error` and `sqlparser-gaps` listing under `corpus/parse/{mysql,mariadb}/`, as the
+  run wrote them. The SQLite listings it wrote equal the committed ones. No new early answer:
+  every not-comparable statement we accept was already on `early-answers.tsv`.
+- **The `accepted-on-error` review** (the twin is proved for 1295 only): the codes are names,
+  privileges, variables, sequences, handlers, locking-clause tables, stack depth, a missing
+  derived-table alias (MySQL 1248) and a result set from a trigger (1415): checks after the
+  grammar's rules. Two are not: MariaDB's ER_WRONG_USAGE (1221) for `WITH ROLLUP` with the
+  query's `ORDER BY` and for `SQL_CACHE` with `SQL_NO_CACHE`, refusals the twin cannot see.
+  Both are now grammar refusals on MariaDB (`select.rs`, `## m5-t20-fr3`, with probe rows), so
+  the next run lists them as we-reject (the server's answer is 1221 after a 1064 twin).
+- **`array`** as a column name parses on MySQL 8.0.46 and 8.4.13 and on MariaDB (1146 after
+  the twin's 1064; Task 16b's note that it may be reserved since 8.0.17 does not hold in a
+  select list): probe rows for `mysql8.0`, `mysql8.4` and `mariadb`.
+- **Task 16b's probes** (`t16b_probes.txt`, four columns) join the MySQL-family corpus; its
+  `gap` rows are deliberate gaps (R-M5-73).
+- **Expected movement in the confirming run** (exact sets, so `disagreement_listings_are_pinned`
+  and `unsupported_ps_kinds_…` name each row): the statements Task 16b's grammar now reads
+  (`JSON_TABLE`, `SHOW COUNT(*)`, MariaDB's `SHOW AUTHORS|CONTRIBUTORS|LOCALES`) leave the
+  we-reject listings; Task 16b's goldens and probes and the new probe rows above enter the
+  corpus with server answers no run has seen yet; the two 1221 rows move to we-reject. That
+  delta is pinned from the confirming run's artifact after review; the dangerous and
+  unexplained checks are hard gates either way.
+- **Named exceptions after the m5 merge:** `sql-fmt/tests/mysql.rs` (`count (*)` became a Strict
+  syntax error in fix round 2; the spacing case now uses `count (a)`), `sql-parser/tests/
+  mysql_query.rs` (the both-products `WITH ROLLUP … ORDER BY` row is split by product). The
+  `sql-sema` failures of `backdating`, `graph` and `review_fr1` are `m5`'s own (they fail the same
+  on `332de35e`; no MySQL grammar involved).

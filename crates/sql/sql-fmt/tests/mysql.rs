@@ -19,14 +19,17 @@ fn minus_minus_never_becomes_a_comment() {
 
 #[test]
 fn call_and_dot_spacing_stay_as_written() {
-    // `count (*)` names a stored function, `count(*)` the built-in; `t. c` is no `t.c`.
+    // `count (a)` names a stored function, `count(*)` the built-in; `t. c` is no `t.c`.
+    // ## m5-t20-fr3 (named exception): `count (*)` is a syntax error on every MySQL and MariaDB
+    // line of Task 20's differential (a stored function takes no `*`), so Strict refuses it now;
+    // `count (a)` keeps the spacing case.
     assert_eq!(
         formats(
-            "select count (*), count(*), t.c, t. c, @@session.sql_mode from t",
+            "select count (a), count(*), t.c, t. c, @@session.sql_mode from t",
             mysql(),
             &width(100)
         ),
-        "SELECT count (*), count(*), t.c, t. c, @@session.sql_mode FROM t"
+        "SELECT count (a), count(*), t.c, t. c, @@session.sql_mode FROM t"
     );
     // `VALUES(` glued as written: no matrix (its first row cannot start a line).
     assert_eq!(
