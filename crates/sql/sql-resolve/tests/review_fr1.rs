@@ -188,11 +188,11 @@ fn i1_locking_clauses_cover_their_level() {
     );
 }
 
-/// I2 (R-M5-74): after a statement that may run stored code (a write, a view or unknown
-/// relation read, a call), later unqualified names are unresolved and incomplete; qualified
-/// names stay resolved.
+/// I2 (R-M5-74, amended in fix round 2): after a statement that may run stored code (a write, a
+/// view or unknown relation read, a call), later names are unresolved and incomplete, qualified
+/// ones included.
 #[test]
-fn i2_stored_code_unpins_unqualified_names() {
+fn i2_stored_code_unpins_later_names() {
     for text in [
         "INSERT INTO actor VALUES (1); SELECT * FROM users, auth.users",
         "SELECT * FROM nope; SELECT * FROM users, auth.users",
@@ -205,8 +205,9 @@ fn i2_stored_code_unpins_unqualified_names() {
             matches!(resolved[0], Lookup::Unknown(_)),
             "{text}: {resolved:?}"
         );
+        // fix round 2 (R-M5-74 amended): qualified names do not resolve either.
         assert!(
-            matches!(resolved[1], Lookup::Found(_)),
+            matches!(resolved[1], Lookup::Unknown(_)),
             "{text}: {resolved:?}"
         );
         assert!(
@@ -222,7 +223,10 @@ fn i2_stored_code_unpins_unqualified_names() {
 /// I3: a type that is not a listed built-in is an object (`Use`) and must resolve.
 #[test]
 fn i3_types_are_objects() {
-    let t = touched_cat("SELECT CAST(1 AS public.mytype), 'x'::text, 1::int4", pg());
+    let t = touched_cat(
+        "SELECT CAST(1 AS public.mytype), 'x'::varchar, 1::integer",
+        pg(),
+    );
     let types: Vec<_> = t
         .objects
         .iter()
@@ -237,10 +241,7 @@ fn i3_types_are_objects() {
     );
     let t = touched_cat("CREATE TABLE z (a mytype, b int)", pg());
     assert!(whys(&t).contains(&IncompleteWhy::UnresolvedType), "{t:?}");
-    let t = touched_cat(
-        "SELECT 1::bigint, 'x'::varchar(3), now()::timestamptz",
-        pg(),
-    );
+    let t = touched_cat("SELECT 1::bigint, 'x'::varchar(3), now()::timestamp", pg());
     assert!(
         t.objects.iter().all(|o| o.access != TouchedAccess::Use),
         "{t:?}"

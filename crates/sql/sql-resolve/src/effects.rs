@@ -458,7 +458,6 @@ impl Reader<'_> {
             | K::GRANT_STMT
             | K::REVOKE_STMT
             | K::DECLARE_CURSOR_STMT
-            | K::FETCH_STMT
             | K::CLOSE_STMT
             | K::DEALLOCATE_STMT
             | K::PREPARE_STMT
@@ -549,6 +548,12 @@ impl Reader<'_> {
         // ## m5-t22-fr1 (C2): `set_config` may set any setting, `client_encoding` included: the
         // rest of the text may lex differently, so its effects are unknown.
         if self.pg() && syn::calls_named(n, "set_config") {
+            self.unknown();
+        }
+        // ## m5-t22-fr2 (R1): a call whose name cannot be read (`U&"set_c\006fnfig"`) may be
+        // `set_config`. (R2): a write to `pg_settings` sets a setting, `client_encoding` and
+        // `search_path` included.
+        if syn::has_unreadable_call(n) || (self.pg() && syn::writes_pg_settings(n)) {
             self.unknown();
         }
         if self.pg() && syn::calls_named(n, "pg_reload_conf") {
@@ -2252,6 +2257,51 @@ pub(crate) mod syn {
             }
             NodeOrToken::Token(t) => matches!(t.kind(), K::UNKNOWN | K::EXECUTABLE_COMMENT),
         })
+    }
+
+    /// Whether `n` calls a function whose name cannot be read (PostgreSQL's `U&"…"`): it may be
+    /// any function, `set_config` included.
+    pub(crate) fn has_unreadable_call(n: &SyntaxNode) -> bool {
+        n.descendants_with_tokens()
+            .filter_map(NodeOrToken::into_node)
+            .filter(|x| matches!(x.kind(), K::CALL_EXPR | K::CALL_STMT))
+            .filter_map(|c| child(&c, K::QUALIFIED_NAME))
+            .any(|q| {
+                children(&q, K::NAME_REF).any(|p| {
+                    tokens(&p).any(|t| {
+                        !matches!(t.kind(), K::IDENT | K::WORD | K::QUOTED_IDENT)
+                            || t.text().len() > 1
+                                && t.text().as_bytes()[..2].eq_ignore_ascii_case(b"u&")
+                    })
+                })
+            })
+    }
+
+    /// Whether `n` writes (INSERT, UPDATE, DELETE, MERGE, COPY, TRUNCATE) and names
+    /// `pg_settings` (any qualification, ASCII-caselessly).
+    pub(crate) fn writes_pg_settings(n: &SyntaxNode) -> bool {
+        let writes = n.descendants().any(|x| {
+            matches!(
+                x.kind(),
+                K::INSERT_STMT
+                    | K::UPDATE_STMT
+                    | K::DELETE_STMT
+                    | K::MERGE_STMT
+                    | K::COPY_STMT
+                    | K::TRUNCATE_STMT
+            )
+        });
+        writes
+            && n.descendants()
+                .filter(|x| x.kind() == K::QUALIFIED_NAME)
+                .filter_map(|q| children(&q, K::NAME_REF).last())
+                .any(|p| {
+                    tokens(&p).any(|t| {
+                        t.text()
+                            .trim_matches('"')
+                            .eq_ignore_ascii_case("pg_settings")
+                    })
+                })
     }
 
     /// Whether `n` calls a function whose last name part is `name` (ASCII-caselessly, any

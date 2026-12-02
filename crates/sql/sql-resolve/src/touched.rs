@@ -36,8 +36,8 @@
 //!
 //! **Fix round 1 (ADR 0010 `## m5-t22-fr1`):** a name nobody can read is never skipped; MySQL
 //! multi-table `DELETE` targets resolve through their references; MySQL privilege levels;
-//! locking clauses cover their whole level; PostgreSQL types are `Use` objects (built-ins of a
-//! closed list exempt); sequence functions touch their sequence; account and role statements and
+//! locking clauses cover their whole level; PostgreSQL types are `Use` objects (fix round 2:
+//! only the grammar's keyword types and `pg_catalog.` names exempt); sequence functions touch their sequence; account and role statements and
 //! `NOTIFY`/`LISTEN`/`UNLISTEN` are incomplete.
 
 use std::sync::Arc;
@@ -178,7 +178,7 @@ pub enum IncompleteWhy {
     // ## m5-t22-fr1
     /// A MySQL multi-table `DELETE` target that names none of the statement's references.
     UnresolvedTarget,
-    /// A type that does not resolve to a catalog type (and is not a listed built-in).
+    /// A type that does not resolve to a catalog type (and is not a keyword type or `pg_catalog.`-qualified).
     UnresolvedType,
     /// A sequence function whose sequence is not a literal (`nextval(expr)`, `lastval()`).
     UnknownSequence,
@@ -302,10 +302,6 @@ pub fn touched_objects(
 pub(crate) enum Pinning {
     /// Every name resolves through the pinned session.
     Pinned,
-    /// An earlier statement may have run stored code (a write, a view or unknown relation
-    /// read, a call), which may `SET` the search path: unqualified names do not resolve and
-    /// make the list incomplete; qualified ones still resolve.
-    UnqualifiedUnknown,
     /// An earlier statement changed the session or the catalog: nothing resolves.
     Nothing,
 }
@@ -326,8 +322,6 @@ pub(crate) fn touched_in(
         } else {
             cat
         },
-        unqualified_unknown: pinning == Pinning::UnqualifiedUnknown,
-        saw_unqualified: std::cell::Cell::new(false),
         out: TouchedObjects {
             objects: Vec::new(),
             columns: Vec::new(),
@@ -358,10 +352,6 @@ struct Walker<'a> {
     d: &'a DialectCtx,
     pinned: &'a PinnedSession,
     cat: Option<&'a dyn CatalogView>,
-    /// R-M5-74: unqualified names do not resolve (`Pinning::UnqualifiedUnknown`).
-    unqualified_unknown: bool,
-    /// An unqualified name was met under `unqualified_unknown`.
-    saw_unqualified: std::cell::Cell<bool>,
     out: TouchedObjects,
 }
 
@@ -394,9 +384,6 @@ impl Walker<'_> {
     }
 
     fn finish(mut self) -> TouchedObjects {
-        if self.saw_unqualified.get() {
-            self.incomplete(IncompleteWhy::ContextChanged, None);
-        }
         self.out.reads_other_tables_in_write = self.reads_other();
         // Text order (a node's own names are recorded before its children's).
         self.out.objects.sort_by_key(|o| o.range.start());
@@ -835,16 +822,19 @@ impl Walker<'_> {
         }
     }
 
-    /// ## m5-t22-fr1 (I3): a PostgreSQL type used: a listed built-in is exempt; any other type
+    /// ## m5-t22-fr1 (I3): a PostgreSQL type used: a keyword type or a `pg_catalog.` name is exempt; any other type
     /// is an object resolved through the catalog, and incomplete when it does not resolve.
     fn type_use(&mut self, parts: Vec<Ident>, range: TextRange) {
         let folded: Vec<Arc<str>> = parts
             .iter()
             .map(|p| sql_ident::fold(self.dialect(), &p.text, p.quoted))
             .collect();
-        let builtin = match folded.as_slice() {
-            [t] => is_pg_builtin_type(t),
-            [s, t] => &**s == "pg_catalog" && is_pg_builtin_type(t),
+        // ## m5-t22-fr2 (I-a): exempt only the grammar's keyword types (always `pg_catalog`,
+        // unquoted) and names qualified with `pg_catalog`; a plain name (`text`, `date`, `bool`)
+        // resolves through the path, where an earlier schema or `pg_temp` can shadow it.
+        let builtin = match (parts.as_slice(), folded.as_slice()) {
+            ([one], [t]) => !one.quoted && is_pg_keyword_type(t),
+            (_, [s, _]) => &**s == "pg_catalog",
             _ => false,
         };
         if builtin {
@@ -870,10 +860,6 @@ impl Walker<'_> {
         let Some(cat) = self.cat else {
             return Self::unknown();
         };
-        if parts.len() == 1 && self.unqualified_unknown {
-            self.saw_unqualified.set(true);
-            return Self::unknown();
-        }
         let ctx = cat.ident_ctx();
         let d = self.dialect();
         let in_schema = |s: &sql_ident::key::IdentKey, t: &Ident| -> Lookup<RelRef> {
@@ -1074,11 +1060,6 @@ impl Walker<'_> {
             return Self::unknown();
         };
         match parts {
-            [n] if self.unqualified_unknown => {
-                let _ = n;
-                self.saw_unqualified.set(true);
-                Self::unknown()
-            }
             [n] => self.unqualified_relation(cat, n),
             [s, n] => probe_relation(cat, s, n),
             [db, s, n] if pg_rule(self.dialect()) => {
@@ -1132,10 +1113,6 @@ impl Walker<'_> {
         let Some(cat) = self.cat else {
             return Self::unknown();
         };
-        if parts.len() == 1 && self.unqualified_unknown {
-            self.saw_unqualified.set(true);
-            return Self::unknown();
-        }
         let ctx = cat.ident_ctx();
         let d = self.dialect();
         let key = |i: &Ident, c| match_key(d, ctx, &i.text, i.quoted, c).ok();
@@ -2016,122 +1993,31 @@ fn column_role(cr: &SyntaxNode) -> ColumnRole {
     ColumnRole::Other
 }
 
-/// ## m5-t22-fr1 (I3): PostgreSQL's built-in type names (folded), exempt from the type check:
-/// a closed list of `pg_catalog`'s types a statement names in practice (their I/O and casts are
-/// the server's own). Any other type is an object that must resolve.
-fn is_pg_builtin_type(t: &str) -> bool {
-    const BUILTIN: &[&str] = &[
+/// ## m5-t22-fr2 (I-a): the type names PostgreSQL's grammar reads as keywords and maps to
+/// `pg_catalog` itself (`SystemTypeName`: `Numeric`, `Bit`, `Character`, `ConstDatetime`), never
+/// through the search path. Multi-word forms (`double precision`, `character varying`,
+/// `interval`) hold no qualified name and never reach the check.
+fn is_pg_keyword_type(t: &str) -> bool {
+    const KEYWORD_TYPES: &[&str] = &[
+        "int",
+        "integer",
+        "smallint",
         "bigint",
-        "bigserial",
-        "bit",
-        "bool",
+        "real",
+        "float",
+        "decimal",
+        "dec",
+        "numeric",
         "boolean",
-        "box",
-        "bpchar",
-        "bytea",
+        "bit",
         "char",
         "character",
-        "cid",
-        "cidr",
-        "circle",
-        "cstring",
-        "date",
-        "datemultirange",
-        "daterange",
-        "dec",
-        "decimal",
-        "double",
-        "float",
-        "float4",
-        "float8",
-        "inet",
-        "int",
-        "int2",
-        "int2vector",
-        "int4",
-        "int4multirange",
-        "int4range",
-        "int8",
-        "int8multirange",
-        "int8range",
-        "integer",
-        "interval",
-        "json",
-        "jsonb",
-        "jsonpath",
-        "line",
-        "lseg",
-        "macaddr",
-        "macaddr8",
-        "money",
-        "name",
+        "varchar",
         "nchar",
-        "numeric",
-        "nummultirange",
-        "numrange",
-        "oid",
-        "oidvector",
-        "path",
-        "pg_lsn",
-        "pg_snapshot",
-        "point",
-        "polygon",
-        "real",
-        "record",
-        "refcursor",
-        "regclass",
-        "regcollation",
-        "regconfig",
-        "regdictionary",
-        "regnamespace",
-        "regoper",
-        "regoperator",
-        "regproc",
-        "regprocedure",
-        "regrole",
-        "regtype",
-        "serial",
-        "serial2",
-        "serial4",
-        "serial8",
-        "smallint",
-        "smallserial",
-        "text",
-        "tid",
         "time",
         "timestamp",
-        "timestamptz",
-        "timetz",
-        "tsmultirange",
-        "tsquery",
-        "tsrange",
-        "tstzmultirange",
-        "tstzrange",
-        "tsvector",
-        "txid_snapshot",
-        "uuid",
-        "varbit",
-        "varchar",
-        "void",
-        "xid",
-        "xid8",
-        "xml",
-        "trigger",
-        "event_trigger",
-        "anyelement",
-        "anyarray",
-        "anynonarray",
-        "anyenum",
-        "anyrange",
-        "anymultirange",
-        "anycompatible",
-        "anycompatiblearray",
-        "anycompatiblenonarray",
-        "anycompatiblerange",
-        "anycompatiblemultirange",
-        "unknown",
     ];
-    BUILTIN.contains(&t)
+    KEYWORD_TYPES.contains(&t)
 }
 
 /// The one-part relation references of `stmt` that the walk reads as CTE references (in scope
@@ -2144,8 +2030,6 @@ pub fn cte_references(stmt: &Stmt, d: &DialectCtx) -> Vec<Ident> {
         d,
         pinned: &pinned,
         cat: None,
-        unqualified_unknown: false,
-        saw_unqualified: std::cell::Cell::new(false),
         out: TouchedObjects::unknown(),
     };
     w.cte_refs(stmt.syntax())

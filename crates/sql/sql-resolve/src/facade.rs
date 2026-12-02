@@ -9,10 +9,11 @@
 //! [`StmtEffects::leaves_context_unchanged`], a client-encoding change included, or it was not
 //! read), every later statement is unresolved and incomplete ([`IncompleteWhy::ContextChanged`]):
 //! the text's own `SET search_path`, `USE`, `SET ROLE`, `SET NAMES` or DDL never steers
-//! resolution. **R-M5-74:** once a statement may run stored code (a write, whose triggers run; a
-//! read of a view, a foreign table or a relation of unknown kind; a call; a type used; anything
-//! incomplete), a body that may `SET search_path` can move unqualified names: later unqualified
-//! names are unresolved and incomplete, qualified ones still resolve.
+//! resolution. **R-M5-74 (amended):** the same holds once a statement is incomplete or may run
+//! stored code (a write, whose triggers run; a read of a view, a foreign table or a relation of
+//! unknown kind; a call; a non-exempt type used): a body may `SET search_path` or
+//! `client_encoding`, so every later statement is unresolved and incomplete, qualified names
+//! included.
 //!
 //! The text is read with `d.modes` as given (`sql_mode`, `standard_conforming_strings`): a
 //! caller whose session modes are not known must not rely on the answer.
@@ -80,7 +81,6 @@ fn read_text(
     // is text the server runs: nothing in the text is certain then.
     let loose_exec_comment = mysql_like(d.id) && has_loose_exec_comment(text, d, &split.items);
     let mut changed = false;
-    let mut stored_code = false;
     let mut out = Vec::new();
     for item in &split.items {
         let Item::Statement(s) = item else { continue };
@@ -131,19 +131,18 @@ fn read_text(
         };
         let pinning = if changed {
             Pinning::Nothing
-        } else if stored_code {
-            Pinning::UnqualifiedUnknown
         } else {
             Pinning::Pinned
         };
         let touched = touched_in(stmt.syntax(), d, pinned, cat, pinning).shifted(r.start());
         let effects: StmtEffects = stmt_effects_in(&stmt, d, &ident);
-        if !effects.leaves_context_unchanged() {
+        // R-M5-74 (amended, fix round 2): a statement that changes the session or the catalog,
+        // that is incomplete, or that may run stored code (a trigger on a write, a view's or a
+        // foreign table's read, a function, a type's I/O) may have changed `search_path` or
+        // `client_encoding` from inside a body: nothing later resolves through the pinning.
+        if !effects.leaves_context_unchanged() || may_run_stored_code(&touched) {
             changed = true;
         }
-        // R-M5-74: stored code (a trigger on a write, a view's or a foreign table's read, a
-        // function) may `SET search_path`: later unqualified names do not resolve.
-        stored_code |= may_run_stored_code(&touched);
         out.push(touched);
     }
     out

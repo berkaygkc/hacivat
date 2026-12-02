@@ -4477,3 +4477,40 @@ critical test failed before its fix.)
   the facade answers it unknown; the editor's tolerant tree reads it (effects and touched
   objects as m5-t22 says). m5-t22's list of what the facade reads is corrected accordingly; no
   grammar change.
+
+## m5-t22-fr2 — review fix round 2 (supersedes the m5-t22-fr1 points named below)
+
+(Re-review of `0f1a0d1e`: two critical findings left through the facade rule. Tests:
+`sql-resolve/tests/review_fr2.rs`; R1, R2 and I-a failed before their fixes.)
+
+- **R-M5-74, amended (controller).** In the facade, after any statement that is **incomplete**
+  or **may run stored code** (a write, whose triggers and rules run; a read of a view, a foreign
+  table or a relation whose kind is not known; any call; a type used that is not exempt), every
+  later statement is unresolved and incomplete (`ContextChanged`), **qualified names
+  included**: stored code can change `client_encoding` (the rest of the text then lexes
+  differently, C-M5-6), not only `search_path`. This supersedes fr1's "later unqualified names
+  only"; the `UnqualifiedUnknown` pinning is gone. A plain table read (a table, a partitioned
+  table, a materialized view) still leaves the next statement pinned.
+- **R1.** A call whose name cannot be read (`U&"set_c\006fnfig"(…)`) may be `set_config`: its
+  effects are unknown, and an incomplete statement ends the pinning (above). `FETCH`/`MOVE` run
+  a cursor's query nobody can see here: unknown effects (they were "no effect").
+- **R2.** A write to `pg_settings` (any qualification) sets a setting, `client_encoding` and
+  `search_path` included: unknown effects. Calls end the pinning (R-M5-74 above), so `SELECT
+  public.fmt(null); <attack>` and MySQL `SELECT app.f(); <attack>` leave the attack text
+  incomplete.
+- **I-a: the type exemption** (supersedes fr1's closed list of built-ins). Exempt are only the
+  grammar's keyword types, unquoted (`int`, `integer`, `smallint`, `bigint`, `real`, `float`,
+  `decimal`, `dec`, `numeric`, `boolean`, `bit`, `char`, `character`, `varchar`, `nchar`,
+  `time`, `timestamp`; PostgreSQL maps them to `pg_catalog` itself, and the multi-word forms
+  `double precision`, `character varying`, `interval` hold no name), and names qualified with
+  `pg_catalog`. A plain name (`text`, `json`, `bool`, `date`, `regclass`, a quoted `"int"`)
+  resolves through the pinned path like any type (an earlier schema or `pg_temp` can shadow
+  it: with the path `public, pg_catalog` and a domain `public.text`, `'x'::text` is
+  `public.text`); unresolved, it makes the list incomplete. Over the seed's unloaded
+  `pg_catalog` plain built-in names are therefore unknown: the cross-check now reads 435
+  statements, 399 complete.
+- **Minor.** PostgreSQL `SET NAMES` and MySQL `SET CHARACTER SET DEFAULT` are refused by Strict
+  today (so the facade already answers unknown, and the editor's tolerant tree reads them as
+  unknown effects); `encoding_forms_strict_refuses_stay_context_changes` pins that they stay
+  context changes whatever the grammar later reads.
+- `lib.rs`'s crate doc no longer describes Task 22 as a stub (stale after the T21 merge).
