@@ -97,6 +97,12 @@ PartitionOptions =
 ShowFrom =
   ('FROM' | 'IN') (QualifiedName | 'string' | 'number')
 
+// ## m5-t16b: the `COUNT(*)` of `SHOW COUNT(*) WARNINGS | ERRORS` (both servers; `COUNT` touches
+// its `(`, the `*` an `OP`): its own node, so no other `SHOW` form may hold a bracket or an
+// operator.
+ShowCount =
+  'COUNT' '(' 'op' ')'
+
 // `CREATE [OR REPLACE] [DEFINER = account] EVENT [IF NOT EXISTS] name ON SCHEDULE schedule
 // [ON COMPLETION [NOT] PRESERVE] [ENABLE | DISABLE [ON SLAVE|REPLICA]] [COMMENT 'c'] DO body`:
 // the body is a statement node (a compound statement or one statement).

@@ -217,7 +217,10 @@ err	mariadb	SELECT dual FROM t
 err	mariadb	SELECT returning FROM t
 err	mariadb	SELECT * FROM a NATURAL INNER JOIN b
 err	mariadb	INSERT INTO t TABLE u
-gap	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+err	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
+ok	mysql	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
+err	mariadb	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
 gap	both	SELECT a COLLATE 'utf8mb4_bin' FROM t
 gap	both	SELECT * FROM (a, b) JOIN c ON a.x = c.x
 gap	both	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
