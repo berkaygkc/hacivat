@@ -882,7 +882,8 @@ fn table_elements(p: &mut Parser<'_>, mode: ElementMode) -> Elements {
         p.bump(); // (
         if p.at(K::R_PAREN) {
             els.empty = true;
-            if mode == ElementMode::Returns {
+            // ## m5-t14c: a typed element list is never empty (`TypedTableElementList`).
+            if matches!(mode, ElementMode::Returns | ElementMode::Typed) {
                 p.error(E::ExpectedIdentifier);
             }
         } else {

@@ -1,0 +1,40 @@
+-- construct: GRANT on routines
+-- kind: Grant
+GRANT EXECUTE ON FUNCTION f(int, text) TO u WITH GRANT OPTION GRANTED BY CURRENT_USER
+----
+SOURCE_FILE
+  GRANT_STMT
+    WORD "GRANT"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "EXECUTE"
+    WORD "ON"
+    IDENT "FUNCTION"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "f"
+    PARAM_LIST
+      L_PAREN "("
+      PARAM
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+      COMMA ","
+      PARAM
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "text"
+      R_PAREN ")"
+    WORD "TO"
+    GRANTEE
+      NAME
+        IDENT "u"
+    WORD "WITH"
+    WORD "GRANT"
+    WORD "OPTION"
+    WORD "GRANTED"
+    WORD "BY"
+    NAME
+      IDENT "CURRENT_USER"

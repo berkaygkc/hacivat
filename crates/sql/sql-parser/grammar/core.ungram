@@ -955,7 +955,9 @@ TableOptions =
 TableOption =
   'WITH' '(' (Name ('.' Name)? 'op'? (Expr | 'ident')? (',' Name ('.' Name)? 'op'? (Expr | 'ident')?)*)?
   ')'
-| 'WITHOUT' ('ROWID' | 'OIDS')
+| 'WITHOUT' 'ROWID'
+// ## m5-t14c (shared-rule change): PostgreSQL's `WITHOUT OIDS` (accepted and ignored by the server).
+| 'WITHOUT' 'OIDS'
 | 'STRICT'
 | Name 'op'? Expr
 | 'DEFAULT'? ('CHARACTER' 'SET' | 'CHARSET' | 'COLLATE') 'op'? Name

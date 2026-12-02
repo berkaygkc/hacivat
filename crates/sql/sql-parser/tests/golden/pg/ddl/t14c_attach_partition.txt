@@ -1,0 +1,28 @@
+-- construct: ATTACH PARTITION
+-- kind: AlterTable
+ALTER TABLE t ATTACH PARTITION p FOR VALUES IN (1, 2)
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    ALTER_TABLE_CMD
+      WORD "ATTACH"
+      WORD "PARTITION"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "p"
+      PARTITION_BOUND
+        WORD "FOR"
+        WORD "VALUES"
+        WORD "IN"
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        COMMA ","
+        LITERAL
+          NUMBER "2"
+        R_PAREN ")"
