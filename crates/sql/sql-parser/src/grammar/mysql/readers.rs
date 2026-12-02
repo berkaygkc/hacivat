@@ -41,6 +41,21 @@ pub fn show_kind(node: &SyntaxNode) -> Option<ShowKind> {
     if node.kind() != K::SHOW_STMT {
         return None;
     }
+    // ## m5-t16b: `SHOW COUNT(*) WARNINGS | ERRORS`: the word after the `SHOW_COUNT` node.
+    if node.children().any(|c| c.kind() == K::SHOW_COUNT) {
+        let last = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind() == K::IDENT)
+            .last()?;
+        return if last.text().eq_ignore_ascii_case("WARNINGS") {
+            Some(ShowKind::WarningCount)
+        } else if last.text().eq_ignore_ascii_case("ERRORS") {
+            Some(ShowKind::ErrorCount)
+        } else {
+            None
+        };
+    }
     let words: Vec<String> = node
         .children_with_tokens()
         .filter_map(|e| e.into_token())

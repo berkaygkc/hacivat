@@ -1,0 +1,105 @@
+-- construct: JSON_TABLE over a column and a subquery (both expressions)
+-- kind: Select
+SELECT * FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (v INT PATH '$')) AS a JOIN JSON_TABLE((SELECT doc FROM u LIMIT 1), '$' COLUMNS (w JSON PATH '$')) AS b ON TRUE
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+        COMMA ","
+        JOIN_EXPR
+          JSON_TABLE_REF
+            WORD "JSON_TABLE"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "t"
+                DOT "."
+                NAME_REF
+                  IDENT "doc"
+            COMMA ","
+            LITERAL
+              STRING "'$[*]'"
+            JSON_TABLE_COLUMNS
+              WORD "COLUMNS"
+              L_PAREN "("
+              JSON_TABLE_COLUMN
+                NAME
+                  IDENT "v"
+                TYPE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "INT"
+                WORD "PATH"
+                LITERAL
+                  STRING "'$'"
+              R_PAREN ")"
+            R_PAREN ")"
+            ALIAS
+              WORD "AS"
+              NAME
+                IDENT "a"
+          JOIN_TYPE
+            WORD "JOIN"
+          JSON_TABLE_REF
+            WORD "JSON_TABLE"
+            L_PAREN "("
+            SUBQUERY_EXPR
+              L_PAREN "("
+              SELECT_STMT
+                SELECT_CORE
+                  WORD "SELECT"
+                  TARGET_LIST
+                    TARGET
+                      COLUMN_REF
+                        QUALIFIED_NAME
+                          NAME_REF
+                            IDENT "doc"
+                  FROM_CLAUSE
+                    WORD "FROM"
+                    TABLE_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "u"
+                LIMIT_CLAUSE
+                  WORD "LIMIT"
+                  LITERAL
+                    NUMBER "1"
+              R_PAREN ")"
+            COMMA ","
+            LITERAL
+              STRING "'$'"
+            JSON_TABLE_COLUMNS
+              WORD "COLUMNS"
+              L_PAREN "("
+              JSON_TABLE_COLUMN
+                NAME
+                  IDENT "w"
+                TYPE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "JSON"
+                WORD "PATH"
+                LITERAL
+                  STRING "'$'"
+              R_PAREN ")"
+            R_PAREN ")"
+            ALIAS
+              WORD "AS"
+              NAME
+                IDENT "b"
+          ON_CONSTRAINT
+            WORD "ON"
+            LITERAL
+              WORD "TRUE"

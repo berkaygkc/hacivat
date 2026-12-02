@@ -777,6 +777,10 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "PrivLevel",
     "PartitionOptions",
     "ShowFrom",
+    // ## m5-t16b (named exception): `JSON_TABLE` (`mysql_query.ungram`), `SHOW COUNT(*)`
+    // (`mysql_stmt.ungram`).
+    "JsonTableRef",
+    "ShowCount",
 ];
 
 #[test]

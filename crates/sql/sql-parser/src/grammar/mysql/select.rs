@@ -28,8 +28,8 @@ use sql_dialect::prec::prec_table;
 use sql_syntax::{StmtKind, SyntaxKind as K};
 
 use super::{
-    Gate, at_word, expect_name, expect_qualified_name, is_mariadb, mariadb_since, name,
-    name_list_in_parens, nth_name_ok, nth_word, oracle_mode_unsupported, qualified_name,
+    Gate, at_word, expect_name, expect_qualified_name, is_mariadb, mariadb_since, mysql_since,
+    name, name_list_in_parens, nth_name_ok, nth_word, oracle_mode_unsupported, qualified_name,
 };
 use crate::ParseErrorCode as E;
 use crate::grammar::core::recovery::{CLAUSE_KWS, LIST_TOKENS};
@@ -678,13 +678,8 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         return Some(m.complete(p, K::PAREN_FROM_ITEM));
     }
     if p.at_kw(kw::JSON_TABLE) && p.nth(1) == K::L_PAREN {
-        // A table function with its own column grammar (MySQL 8.0.4+, MariaDB 10.6+): not read
-        // yet (fail closed). Its arguments become a call so the rest of the query still parses.
-        p.error(E::UnsupportedFeature);
-        let m = p.start();
-        super::expr::primary(p);
-        table_alias(p, false);
-        return Some(m.complete(p, K::FUNCTION_REF));
+        // ## m5-t16b: the table function with its own column grammar (Task 15's gap).
+        return Some(json_table(p));
     }
     if nth_is_name(p, 0) && !stops_name(p) {
         return Some(table_ref(p));
@@ -709,6 +704,203 @@ fn table_ref(p: &mut Parser<'_>) -> CompletedMarker {
         index_hint(p);
     }
     m.complete(p, K::TABLE_REF)
+}
+
+// ---------------------------------------------------------------- ## m5-t16b: JSON_TABLE
+
+/// `JSON_TABLE_REF { 'JSON_TABLE' '(' Expr ',' Expr JSON_TABLE_COLUMNS ')' ALIAS }`, at
+/// `JSON_TABLE (` (R-M5-75; MySQL 8.0.4+ and MariaDB 10.6+, the manuals' "JSON Table
+/// Functions" / "JSON_TABLE"; Inferred). A known older server is `UnsupportedFeature` at the
+/// word (the word is no keyword there: a syntax error); an unknown version reads it (a read
+/// either way, nothing for the classifier to know). The document is any expression (a subquery
+/// stays a `SUBQUERY_EXPR`, a call a `CALL_EXPR`); the path is one string literal
+/// ([`json_string`]); the alias is required ("The alias is required"; MariaDB's
+/// `ER_JSON_TABLE_ALIAS_REQUIRED`) and takes no column list. No `LATERAL`, partition list or
+/// index hint follows a table function (`from_item` leaves them to the caller: an error).
+fn json_table(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    let gate = if is_mariadb(p) {
+        mariadb_since(p, 10, 6, 0)
+    } else {
+        mysql_since(p, 8, 0, 4)
+    };
+    if gate == Gate::No {
+        p.error(E::UnsupportedFeature);
+    }
+    p.bump(); // JSON_TABLE
+    let _ = p.nest(|p| {
+        p.bump(); // (
+        expr_or_missing(p);
+        p.expect(K::COMMA, E::UnexpectedToken);
+        json_string(p);
+        json_table_columns(p);
+        expect_r_paren(p);
+    });
+    if p.at_kw(kw::AS) || nth_name_ok(p, 0) {
+        table_alias(p, false);
+    } else {
+        p.error(E::ExpectedIdentifier);
+    }
+    m.complete(p, K::JSON_TABLE_REF)
+}
+
+/// `JSON_TABLE_COLUMNS { 'COLUMNS' '(' JSON_TABLE_COLUMN (',' JSON_TABLE_COLUMN)* ')' }`, one
+/// nesting level (`Parser::nest`, R-M5-65): a `NESTED` column holds the next level, so a deep
+/// `NESTED … COLUMNS (NESTED …` chain is bounded by the depth guard. The list is never empty.
+fn json_table_columns(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.expect_kw(kw::COLUMNS) {
+        if p.at(K::L_PAREN) {
+            let _ = p.nest(|p| {
+                p.bump(); // (
+                loop {
+                    json_table_column(p);
+                    if !p.eat(K::COMMA) {
+                        break;
+                    }
+                }
+                expect_r_paren(p);
+            });
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    }
+    m.complete(p, K::JSON_TABLE_COLUMNS);
+}
+
+/// One `JSON_TABLE_COLUMN`: `name FOR ORDINALITY`; `name type [EXISTS] PATH 'path'
+/// [response ON EMPTY] [response ON ERROR]` (no response after `EXISTS PATH`: neither manual
+/// has one there); `NESTED [PATH] 'path' COLUMNS (…)` (`PATH` optional on MySQL, required on
+/// MariaDB). `NESTED` always starts a nested column (a column named `nested` on MySQL, where the
+/// word is not reserved, is a gap: fail closed).
+fn json_table_column(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.at_kw(kw::NESTED) {
+        p.bump();
+        if p.at_kw(kw::PATH) {
+            p.bump();
+        } else if is_mariadb(p) {
+            p.error(E::UnexpectedToken);
+        }
+        json_string(p);
+        json_table_columns(p);
+    } else if expect_name(p, K::NAME) {
+        if p.at_kw(kw::FOR) {
+            p.bump();
+            p.expect_kw(kw::ORDINALITY);
+        } else {
+            json_column_type(p);
+            let exists = p.eat_kw(kw::EXISTS);
+            if p.expect_kw(kw::PATH) {
+                json_string(p);
+            }
+            json_responses(p, exists);
+        }
+    }
+    m.complete(p, K::JSON_TABLE_COLUMN);
+}
+
+/// The type names a `JSON_TABLE` column does not take here (`UnsupportedFeature`, fail closed):
+/// the manuals give the column a scalar type; MySQL's grammar may still take `ENUM`/`SET` (a
+/// gap); the spatial types and MariaDB's plugin types are not in MariaDB's JSON_TABLE type list.
+const JSON_COLUMN_TYPES_NOT_READ: &[&str] = &[
+    "ENUM",
+    "SET",
+    "GEOMETRY",
+    "POINT",
+    "LINESTRING",
+    "POLYGON",
+    "MULTIPOINT",
+    "MULTILINESTRING",
+    "MULTIPOLYGON",
+    "GEOMETRYCOLLECTION",
+    "GEOMCOLLECTION",
+    "INET4",
+    "INET6",
+    "UUID",
+    "VECTOR",
+];
+
+/// A `JSON_TABLE` column's type: Task 16's data-type rule (`TYPE_REF`; an unknown name is
+/// `UnsupportedFeature` there), without the types [`JSON_COLUMN_TYPES_NOT_READ`] lists. A
+/// `COLLATE` or `BINARY` after the type is not read (MySQL's grammar may take them: a gap).
+fn json_column_type(p: &mut Parser<'_>) {
+    if p.at(K::WORD)
+        && JSON_COLUMN_TYPES_NOT_READ
+            .iter()
+            .any(|t| p.current_text().eq_ignore_ascii_case(t))
+    {
+        p.error(E::UnsupportedFeature);
+    }
+    super::ddl::data_type(p);
+}
+
+/// The responses of a `PATH` column: `JSON_TABLE_RESPONSE { ('NULL' | 'ERROR' | 'DEFAULT'
+/// Expr) 'ON' ('EMPTY' | 'ERROR') }`, `ON EMPTY` before `ON ERROR`, each at most once (the
+/// manuals' order; MySQL still takes `ON ERROR … ON EMPTY` with a deprecation warning since
+/// 8.0.20: a gap, `UnsupportedFeature`). A response after `EXISTS PATH` is an error; it is read
+/// anyway so a `DEFAULT (subquery)` stays a node in the tree.
+fn json_responses(p: &mut Parser<'_>, exists: bool) {
+    let (mut empty, mut error) = (false, false);
+    while p.at_kw(kw::NULL) || p.at_kw(kw::ERROR) || p.at_kw(kw::DEFAULT) {
+        if exists {
+            p.error(E::UnexpectedToken);
+        }
+        let r = p.start();
+        if p.eat_kw(kw::DEFAULT) {
+            json_string(p);
+        } else {
+            p.bump(); // NULL | ERROR
+        }
+        if p.expect_kw(kw::ON) {
+            if p.at_kw(kw::EMPTY) {
+                if empty {
+                    p.error(E::UnexpectedToken);
+                } else if error {
+                    p.error(E::UnsupportedFeature);
+                }
+                empty = true;
+                p.bump();
+            } else if p.at_kw(kw::ERROR) {
+                if error {
+                    p.error(E::UnexpectedToken);
+                }
+                error = true;
+                p.bump();
+            } else {
+                p.error(E::ExpectedKeyword);
+            }
+        }
+        r.complete(p, K::JSON_TABLE_RESPONSE);
+    }
+}
+
+/// One string literal where both servers take one (a `JSON_TABLE` path, a `DEFAULT` value):
+/// read as an expression at `bit_expr` level, so whatever stands there is its node (a subquery
+/// a `SUBQUERY_EXPR` with its query, a call a `CALL_EXPR`), and anything but one plain `'…'` or
+/// `"…"` string (`LITERAL { STRING }`) is `UnsupportedFeature`: a placeholder, a variable, an
+/// expression, an introducer or `N'…'` string, adjacent strings, a `COLLATE`. The servers reject
+/// most of these; the rest (MySQL's `text_literal` forms, its `DEFAULT <number>`) is a gap, fail
+/// closed. With `ANSI_QUOTES` a `"…"` is an identifier (the lexer's): an error, as on the server.
+fn json_string(p: &mut Parser<'_>) {
+    let plain =
+        p.at(K::STRING) && matches!(p.current_text().as_bytes().first(), Some(b'\'' | b'"'));
+    let ends = matches!(p.current(), K::R_PAREN | K::COMMA | K::SEMICOLON | K::EOF)
+        || p.at_kw(kw::COLUMNS)
+        || p.at_kw(kw::ON);
+    if !plain && !ends {
+        p.error(E::UnsupportedFeature);
+    }
+    let start = p.pos();
+    match crate::expr::expr_at(p, super::expr::bit_expr_bp()) {
+        None => {
+            crate::grammar::core::missing_expr(p);
+        }
+        Some(c) if plain && (c.kind() != K::LITERAL || p.pos() != start + 1) => {
+            p.error(E::UnsupportedFeature);
+        }
+        Some(_) => {}
+    }
 }
 
 /// `PARTITION_LIST { 'PARTITION' '(' NAME (',' NAME)* ')' }`, at `PARTITION (`.

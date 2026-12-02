@@ -3898,3 +3898,160 @@ sequences pass the truth test; one Important, six minors. `m5` merged at `3eaef5
 - Tests: `a_run_holding_a_client_command_is_never_refined`; `named_params_are_normalised_before_
   libpg_query` (slices kept, `select arr[1:n] from t`↵↵`select 1` confirmed);
   `a_long_run_is_judged_whole_only` (one whole-only check, merged when it parses).
+
+## m5-t16b — MySQL/MariaDB grammar gaps before Task 26 (R-M5-75)
+
+(Task 16b: the grammar gaps that would be false denials of reads once our parser is the
+classifier's backend: `JSON_TABLE … COLUMNS` (Task 15's gap), `SHOW COUNT(*) WARNINGS | ERRORS`
+(Task 16's), MariaDB `SHOW AUTHORS | CONTRIBUTORS | LOCALES`. Code `src/grammar/mysql/{select,
+utility,readers}.rs`; fragments `grammar/{mysql_query,mysql_stmt}.ungram`; tests
+`sql-parser/tests/mysql_t16b.rs`, probes `tests/golden/mysql/t16b_probes.txt` (97 rows: 38 `ok`,
+53 `err`, 6 `gap`; 602 server checks, each with its documented verdict per version and the kind
+Strict must answer), goldens `tests/golden/mysql/query/json_table*.txt` (4) and
+`utility/show_{count_warnings,count_errors,authors_mariadb,contributors_mariadb,
+locales_mariadb}.txt` (5); `probes.txt` and `stmt_probes.txt` gained rows and their two `gap`
+rows for these constructs are `ok`.)
+
+### Sources and what is Inferred
+
+MySQL 8.0/8.4 Reference Manual ("JSON Table Functions", "SHOW WARNINGS", "SHOW ERRORS") and the
+MariaDB Knowledge Base ("JSON_TABLE", "SHOW AUTHORS", "SHOW CONTRIBUTORS", "SHOW LOCALES"); vendor
+documentation, data. No server ran locally (no Docker): every verdict is Inferred until Task 20.
+
+### Shapes
+
+- **`JSON_TABLE_REF { 'JSON_TABLE' '(' doc:Expr ',' path:Expr JSON_TABLE_COLUMNS ')' ALIAS }`**,
+  a `FromItem` wherever a table factor stands (FROM, joins, derived tables, CTE bodies,
+  subqueries, `INSERT … SELECT`, multi-table UPDATE/DELETE sources); `JSON_TABLE_COLUMNS {
+  'COLUMNS' '(' JSON_TABLE_COLUMN (',' JSON_TABLE_COLUMN)* ')' }`; `JSON_TABLE_COLUMN { NAME 'FOR'
+  'ORDINALITY' | NAME TYPE_REF 'EXISTS'? 'PATH' Expr JSON_TABLE_RESPONSE* | 'NESTED' 'PATH'? Expr
+  JSON_TABLE_COLUMNS }`; `JSON_TABLE_RESPONSE { ('NULL' | 'ERROR' | 'DEFAULT' Expr) 'ON' ('EMPTY'
+  | 'ERROR') }`.
+  - The **document** is any expression (`expr_or_missing`): a column, a call, `?`, `@v := …`, a
+    subquery (`SUBQUERY_EXPR` with its `SELECT_STMT`): every query and call in it is a node.
+  - The **path** and a **`DEFAULT` value** are read as an expression at `bit_expr` level, so
+    whatever stands there is its node (a subquery stays a `SUBQUERY_EXPR`, a call a
+    `CALL_EXPR`), and anything but one plain `'…'`/`"…"` string (`LITERAL { STRING }`, one
+    token) is `UnsupportedFeature`: placeholders, variables, expressions, `COLLATE`, introducer
+    and `N'…'` strings, adjacent strings. With `ANSI_QUOTES` a `"…"` is an identifier (the
+    lexer's), an error as on the server.
+  - **Columns**: `name FOR ORDINALITY`; `name type [EXISTS] PATH 'p'` with Task 16's data-type
+    rule (`ddl::data_type`), minus `ENUM`, `SET`, the spatial types and MariaDB's
+    `INET4|INET6|UUID|VECTOR` (`UnsupportedFeature`); responses `ON EMPTY` before `ON ERROR`,
+    each once; none after `EXISTS PATH` (an error, still read so a `DEFAULT (subquery)` stays a
+    node); `NESTED [PATH] 'p' COLUMNS (…)`: `PATH` optional on MySQL (the manual: "or simply
+    `NESTED`"), required on MariaDB (the KB's only form). `NESTED` always starts a nested column.
+    The list is never empty.
+  - The **alias** is required (MySQL "The alias is required"; MariaDB
+    `ER_JSON_TABLE_ALIAS_REQUIRED`) and takes no column list; no partition list, index hint or
+    `LATERAL` goes with a table function.
+  - **Versions**: MySQL 8.0.4+, MariaDB 10.6+. A known older server is `UnsupportedFeature` at
+    the word (the word is no keyword there: a syntax error); an unknown version reads it, with no
+    classifier flag (a read either way: Task 15's ungated rule).
+  - **Depth**: the call's parentheses are one `Parser::nest` level, each `COLUMNS (…)` another,
+    so `NESTED … COLUMNS (NESTED …` chains are bounded by the depth guard; a subquery in the
+    document is Task 15's `nest_query` (2 units).
+- **`SHOW_STMT { 'SHOW' SHOW_COUNT { 'COUNT' '(' '*' ')' } IDENT }`** for `SHOW COUNT(*)
+  WARNINGS | ERRORS` (both servers; the manual's syntax block has no `LIMIT` and no filter).
+  `COUNT` must touch its `(` (`Parser::is_joint`): the server reads `COUNT` as the function word
+  only then (`COUNT (*)`, `COUNT/**/(*)` are syntax errors with `IGNORE_SPACE` off; with it on the
+  space is accepted, and `IGNORE_SPACE` is not modelled: a gap, fail closed). Its own node keeps
+  `(`, `)` and an operator out of every other `SHOW` form's token set (`children_allowed`).
+- **MariaDB `SHOW AUTHORS | CONTRIBUTORS | LOCALES`**: three bare forms in `SHOW_FORMS` (no
+  filter, no object), `UnsupportedFeature` on MySQL (`MARIADB_ONLY_SHOW_FORMS`; MySQL removed the
+  first two in 5.6.8 and never had the third). `SHOW LOCALES` needs MariaDB's LOCALES plugin (the
+  KB); without it the server answers a syntax error, which has no effect, so reading it is the
+  verdict of a server with the plugin. `SHOW LOCALES LIKE …|WHERE …` (MariaDB's plugin `SHOW`
+  path may take a filter) is a gap.
+- **`show_kind`** answers `WarningCount`, `ErrorCount`, `Authors`, `Contributors`, `Locales`
+  (`ShowKind` is `#[non_exhaustive]`: new variants only).
+- MariaDB `sql_mode=ORACLE`: these forms stay `UNKNOWN_STMT` (`UnsupportedFeature`), as every
+  T15/T16 row.
+
+### Shared-rule changes (controller-serialised named exceptions, marked `## m5-t16b`)
+
+`core.ungram` (regenerated with `cargo xtask gen-syntax`): `FromItem` gains `JsonTableRef`;
+`ShowStmt` gains `| 'SHOW' ShowCount 'ident'`. `JsonTableRef` and `ShowCount` joined both
+`FRAGMENT_RULES_NAMED_BY_CORE` lists (`xtask/src/gen_syntax.rs`, `sql-parser/tests/seams.rs`).
+No file outside the MySQL grammar changed besides those two lists and the regenerated
+`sql-syntax/src/generated/*`. Existing tests changed: `mysql_query.rs` (the JSON_TABLE rejection
+row is now the alias-less form; `read_corpus_queries_are_accepted` now requires every MySQL and
+MariaDB query of the read corpus: 271/271 and 278/278), `mysql_utility.rs` (`SHOW COUNT(*)
+WARNINGS` left the fail-closed list). `fuzz/dictionaries/parse_mysql.dict`: 14 tokens.
+
+### Tests
+
+`mysql_t16b.rs`: `t16b_probes_keep_their_verdicts` (every row, on every server named — MySQL
+5.7.44, 8.0.3, 8.0.40, 8.4.0, unknown; MariaDB 10.5.0, 10.6.0, 10.11.0, 11.4.0, unknown — keeps
+its verdict, and on every row whatever Strict accepts is the row's kind);
+`r_m5_75_read_corpus_rows_are_accepted` (the eight R-M5-75 rows are read-corpus statements and
+Strict accepts each as `Select`/`Show`); `json_table_is_a_table_factor_with_its_parts` (tree
+shape, `FromItem::JsonTableRef`, the typed accessors); `json_table_document_is_an_expression_node`;
+`json_table_path_and_default_are_string_literals_and_stay_visible`;
+`json_table_double_quoted_path_follows_ansi_quotes`; `json_table_version_gate`;
+`json_table_alias_is_required`; `fuzzed_json_tables_keep_strict_honest` (a model check: every
+piece is tagged with its documented verdict, and Strict accepts a text exactly when every piece
+is valid; whatever it accepts is one `Select` with no executable comment, every `SELECT` word in
+a `SELECT_CORE`, every `JSON_TABLE` word in a `JSON_TABLE_REF`; `T16B_SEED`/`T16B_ITERS`);
+`new_show_forms_have_kinds`; `new_show_forms_under_oracle_mode_are_unsupported`; the stack tests
+below.
+
+### Stack (R-M5-25, R-M5-64, R-M5-65)
+
+`json_table_shapes_fit_half_the_parser_stack` (pool job, `max_depth` 768 units, at most half the
+parser stack, at least 512 KiB under the guard, two units more `TooDeep` from the depth guard)
+and `deep_json_table_shapes_are_too_deep_not_a_crash` (10,000 units). Measured (macOS arm64;
+bytes a unit, bytes at max depth):
+
+| shape | units | debug | debug at 768 | release | release at 768 |
+|---|---|---|---|---|---|
+| `NESTED PATH … COLUMNS (` chain | 1 | 255 | 201,008 | 271 | 210,337 |
+| JSON_TABLE in a subquery in its document | 3 | 2,528 | 652,176 | 1,311 | 337,713 |
+| Task 15's ladder (without `LIKE`) in that document | 3 | 7,887 | 2,129,712 | 3,323 | 897,169 |
+
+No hook in `pratt`/`expr.rs`; Task 13's named-argument ladder stays the binding shape. (Task
+15's ladder shape has `LIKE h | i`, a syntax error in MySQL, whose `LIKE` takes a
+`simple_expr`; its tests do not require a clean parse, ours do, so the ladder here leaves `LIKE`
+out.)
+
+### Facts
+
+`HV-FACT m5-t16b fuzzed_json_tables=3000 strict_accepted=795` (debug, default seed).
+
+### Gaps (the server accepts, Strict rejects; fail closed): the `gap` probes and kin
+
+MySQL's `ON ERROR … ON EMPTY` order (deprecated since 8.0.20, still accepted); MySQL `DEFAULT
+<number>` (the manual says `json_string`; its grammar may take a signed literal); adjacent
+strings, `N'…'` and introducer strings as a path or a default; `ENUM`/`SET` columns;
+`COLLATE`/`BINARY` after a column type; a column named `nested` on MySQL (unreserved there);
+MariaDB 13.1.1+'s `FORMAT JSON PATH`; `SHOW COUNT (*) …` under `IGNORE_SPACE`; `SHOW LOCALES
+LIKE|WHERE …`.
+
+### For Task 20: constructs whose acceptance is Inferred
+
+All goldens and `t16b_probes.txt`; most worth the server check: `NESTED` without `PATH` (MySQL
+only); responses after `EXISTS PATH` rejected; the type exclusions; `"…"` paths without
+`ANSI_QUOTES`; `JSON_TABLE (` with a space (a plain keyword on both servers); `SHOW COUNT( * )`
+with spaces inside; `SHOW AUTHORS|CONTRIBUTORS` on MariaDB 10.6–11.4 and rejected on MySQL 8;
+`SHOW LOCALES` with and without the plugin. **The T20 corpus** (`crates/sql/sql-testkit/corpus/
+parse/mysql/*`) is not on `m5` (1fe849f1): no rows were added there; Task 20 should take
+`t16b_probes.txt`'s rows.
+
+### Carries
+
+- **Controller (after T23 and this branch merge):** remove from `sql-safety/tests/
+  own_backend.rs` `OWN_READ_GAPS` the eight rows this closes: mysql `SELECT * FROM
+  JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt`; mysql `SHOW COUNT(*)
+  WARNINGS`; mariadb the same JSON_TABLE row; mariadb `SELECT jt.v FROM JSON_TABLE('[{"v": 1}]',
+  '$[*]' COLUMNS (v INT PATH '$.v')) AS jt`; mariadb `SHOW COUNT(*) WARNINGS`; mariadb `SHOW
+  AUTHORS`, `SHOW CONTRIBUTORS`, `SHOW LOCALES`. `sql-safety/data/mysql/known_gaps.toml` has no
+  row for any of them on `m5` (the interim `sqlparser` path reads them): nothing changed there.
+- **Task 26:** a `JSON_TABLE_REF` reads no table of its own; its document expression is what it
+  reads (walk it: subqueries, calls — `JSON_TABLE(GET_LOCK('a', 1), …)` is not a pure read —,
+  `@v := …`); a path or `DEFAULT` value is one string literal whenever Strict accepts. `SHOW
+  COUNT(*) …` reads two session variables; `SHOW AUTHORS|CONTRIBUTORS|LOCALES` read static
+  server data. `UpdateStmt::target_items()` may hold a `JSON_TABLE_REF` (`UPDATE t, JSON_TABLE(…)
+  jt SET t.a = jt.v`): it names no writable table (the server refuses to update it).
+- **Task 21:** a `JSON_TABLE_REF` is a relation named by its alias whose columns are every
+  `JSON_TABLE_COLUMN`'s `NAME`, nested ones included; its document may name the tables before it
+  in the same `FROM` (an implicit lateral reference).

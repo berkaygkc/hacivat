@@ -2195,6 +2195,9 @@ mod tests {
             "PrivLevel",
             "PartitionOptions",
             "ShowFrom",
+            // ## m5-t16b: `JSON_TABLE` (`mysql_query.ungram`), `SHOW COUNT(*)` (`mysql_stmt.ungram`).
+            "JsonTableRef",
+            "ShowCount",
         ];
         let dir = crate::workspace_root().join(GRAMMAR_DIR);
         let files = grammar_files(&dir).unwrap();

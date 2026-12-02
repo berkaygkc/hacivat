@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:bb82e73c69f9e421
+// grammar-digest: fnv1a-64:b268f8104b29cb2a
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1492,6 +1492,26 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_json_table_ref(&mut self, node: &ast::JsonTableRef) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_table_columns(&mut self, node: &ast::JsonTableColumns) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_table_column(&mut self, node: &ast::JsonTableColumn) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_table_response(&mut self, node: &ast::JsonTableResponse) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_search_modifier(&mut self, node: &ast::SearchModifier) -> Walk {
         let _ = node;
         Walk::Children
@@ -1548,6 +1568,11 @@ pub trait Visit {
     }
 
     fn visit_show_from(&mut self, node: &ast::ShowFrom) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_show_count(&mut self, node: &ast::ShowCount) -> Walk {
         let _ = node;
         Walk::Children
     }
@@ -2671,6 +2696,18 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::DUAL_TABLE => v.visit_dual_table(&ast::DualTable {
             syntax: node.clone(),
         }),
+        K::JSON_TABLE_REF => v.visit_json_table_ref(&ast::JsonTableRef {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_COLUMNS => v.visit_json_table_columns(&ast::JsonTableColumns {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_COLUMN => v.visit_json_table_column(&ast::JsonTableColumn {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_RESPONSE => v.visit_json_table_response(&ast::JsonTableResponse {
+            syntax: node.clone(),
+        }),
         K::SEARCH_MODIFIER => v.visit_search_modifier(&ast::SearchModifier {
             syntax: node.clone(),
         }),
@@ -2705,6 +2742,9 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
             syntax: node.clone(),
         }),
         K::SHOW_FROM => v.visit_show_from(&ast::ShowFrom {
+            syntax: node.clone(),
+        }),
+        K::SHOW_COUNT => v.visit_show_count(&ast::ShowCount {
             syntax: node.clone(),
         }),
         K::EVENT_SCHEDULE => v.visit_event_schedule(&ast::EventSchedule {
@@ -3461,6 +3501,14 @@ pub trait VisitExhaustive {
 
     fn visit_dual_table(&mut self, node: &ast::DualTable) -> Walk;
 
+    fn visit_json_table_ref(&mut self, node: &ast::JsonTableRef) -> Walk;
+
+    fn visit_json_table_columns(&mut self, node: &ast::JsonTableColumns) -> Walk;
+
+    fn visit_json_table_column(&mut self, node: &ast::JsonTableColumn) -> Walk;
+
+    fn visit_json_table_response(&mut self, node: &ast::JsonTableResponse) -> Walk;
+
     fn visit_search_modifier(&mut self, node: &ast::SearchModifier) -> Walk;
 
     fn visit_user_name(&mut self, node: &ast::UserName) -> Walk;
@@ -3484,6 +3532,8 @@ pub trait VisitExhaustive {
     fn visit_partition_options(&mut self, node: &ast::PartitionOptions) -> Walk;
 
     fn visit_show_from(&mut self, node: &ast::ShowFrom) -> Walk;
+
+    fn visit_show_count(&mut self, node: &ast::ShowCount) -> Walk;
 
     fn visit_event_schedule(&mut self, node: &ast::EventSchedule) -> Walk;
 
@@ -4457,6 +4507,18 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
         K::DUAL_TABLE => v.visit_dual_table(&ast::DualTable {
             syntax: node.clone(),
         }),
+        K::JSON_TABLE_REF => v.visit_json_table_ref(&ast::JsonTableRef {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_COLUMNS => v.visit_json_table_columns(&ast::JsonTableColumns {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_COLUMN => v.visit_json_table_column(&ast::JsonTableColumn {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_RESPONSE => v.visit_json_table_response(&ast::JsonTableResponse {
+            syntax: node.clone(),
+        }),
         K::SEARCH_MODIFIER => v.visit_search_modifier(&ast::SearchModifier {
             syntax: node.clone(),
         }),
@@ -4491,6 +4553,9 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::SHOW_FROM => v.visit_show_from(&ast::ShowFrom {
+            syntax: node.clone(),
+        }),
+        K::SHOW_COUNT => v.visit_show_count(&ast::ShowCount {
             syntax: node.clone(),
         }),
         K::EVENT_SCHEDULE => v.visit_event_schedule(&ast::EventSchedule {

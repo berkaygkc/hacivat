@@ -1,0 +1,61 @@
+-- construct: JSON_TABLE NESTED without PATH (MySQL)
+-- kind: Select
+SELECT * FROM JSON_TABLE('[]', '$[*]' COLUMNS (NESTED '$.n[*]' COLUMNS (NESTED PATH '$.m[*]' COLUMNS (x INT PATH '$' ERROR ON EMPTY)))) jt
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        JSON_TABLE_REF
+          WORD "JSON_TABLE"
+          L_PAREN "("
+          LITERAL
+            STRING "'[]'"
+          COMMA ","
+          LITERAL
+            STRING "'$[*]'"
+          JSON_TABLE_COLUMNS
+            WORD "COLUMNS"
+            L_PAREN "("
+            JSON_TABLE_COLUMN
+              WORD "NESTED"
+              LITERAL
+                STRING "'$.n[*]'"
+              JSON_TABLE_COLUMNS
+                WORD "COLUMNS"
+                L_PAREN "("
+                JSON_TABLE_COLUMN
+                  WORD "NESTED"
+                  WORD "PATH"
+                  LITERAL
+                    STRING "'$.m[*]'"
+                  JSON_TABLE_COLUMNS
+                    WORD "COLUMNS"
+                    L_PAREN "("
+                    JSON_TABLE_COLUMN
+                      NAME
+                        IDENT "x"
+                      TYPE_REF
+                        QUALIFIED_NAME
+                          NAME_REF
+                            IDENT "INT"
+                      WORD "PATH"
+                      LITERAL
+                        STRING "'$'"
+                      JSON_TABLE_RESPONSE
+                        WORD "ERROR"
+                        WORD "ON"
+                        WORD "EMPTY"
+                    R_PAREN ")"
+                R_PAREN ")"
+            R_PAREN ")"
+          R_PAREN ")"
+          ALIAS
+            NAME
+              IDENT "jt"
