@@ -1,0 +1,83 @@
+# owner: M5 Task 23 (the own strict backend's statement table; MySQL, R-M5-7).
+#
+# One row per `sql_syntax::StmtKind` our MySQL grammar answers: the statement's kind as this
+# crate reads it (`report::StmtKind`) and its base effects, in the vocabulary of
+# `statements.toml` (the same loader reads both: `variant` names the own parser's kind here).
+# Each `kind` is the one the sqlparser second opinion's table gives the same statement
+# (`statements.toml`), so the two readings compare kind to kind (R-M5-7: kinds that differ are
+# `ParserDisagreement`); where sqlparser has no reading of a form, the kind is the closest
+# `statements.toml` gives a sibling. The walk (`backend/own.rs`) adds what the tree shows
+# (nested statements, calls, locking clauses, INTO, `:=`, hints, temp tables, CTAS queries,
+# EXPLAIN ANALYZE, account changes, server-scoped SETs, INSTALL/UNINSTALL); the pre-scan and the
+# second opinion add theirs. A kind without a row is `UNKNOWN` with `EffectsUnknown` (fail
+# closed). `UNKNOWN` in a row's effects makes its reasons doubts.
+version = 1
+rows = [
+  # Reads. `VALUES ROW(…)` and `TABLE t` are sqlparser's `Query` (`Select`).
+  { variant = "Select", kind = "Select", effects = ["READ"] },
+  { variant = "Values", kind = "Select", effects = ["READ"] },
+  { variant = "Table", kind = "Select", effects = ["READ"] },
+  { variant = "Show", kind = "Show", effects = ["READ"] },
+  { variant = "Explain", kind = "Explain", effects = ["READ"] },
+  # `DESCRIBE t` (a table) is sqlparser's `ExplainTable`.
+  { variant = "Describe", kind = "Show", effects = ["READ"] },
+  # Data changes. `REPLACE` is sqlparser's `Insert`.
+  { variant = "Insert", kind = "Insert", effects = ["WRITE_DATA"] },
+  { variant = "Replace", kind = "Insert", effects = ["WRITE_DATA"] },
+  { variant = "Update", kind = "Update", effects = ["WRITE_DATA"] },
+  { variant = "Delete", kind = "Delete", effects = ["WRITE_DATA"] },
+  { variant = "LoadData", kind = "Insert", effects = ["WRITE_DATA", "EXTERNAL_IO"], reasons = ["ExternalFile"] },
+  # Schema changes. `TRUNCATE` writes data and is DDL (implicit commit). A temporary table and a
+  # CTAS query are the walk's.
+  { variant = "Truncate", kind = "Truncate", effects = ["WRITE_DATA", "DDL"] },
+  { variant = "CreateTable", kind = "CreateTable", effects = ["DDL"] },
+  { variant = "CreateTableAs", kind = "CreateTable", effects = ["DDL", "WRITE_DATA"] },
+  { variant = "CreateView", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "CreateIndex", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "CreateSchema", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "CreateFunction", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "CreateProcedure", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "CreateTrigger", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "CreateEvent", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "AlterTable", kind = "Alter", effects = ["DDL"] },
+  # `ALTER USER|ROLE` is refined by the walk to `Grant` (sqlparser's `AlterUser`).
+  { variant = "AlterOther", kind = "Alter", effects = ["DDL"] },
+  { variant = "Rename", kind = "Alter", effects = ["DDL"] },
+  { variant = "Drop", kind = "Drop", effects = ["DDL"] },
+  # `ANALYZE TABLE` rewrites statistics (`alg/13`: DDL), as sqlparser's `Analyze`.
+  { variant = "Analyze", kind = "Other", effects = ["DDL"], reasons = ["SchemaChange"] },
+  # Privileges and accounts.
+  { variant = "Grant", kind = "Grant", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
+  { variant = "Revoke", kind = "Revoke", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
+  { variant = "CreateUser", kind = "Grant", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
+  { variant = "CreateRole", kind = "Grant", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
+  # Session state. The `SET` targets come from the lexer's `SET` grammar (`prescan`).
+  { variant = "Set", kind = "Set", effects = ["SESSION_STATE"] },
+  { variant = "Use", kind = "Use", effects = ["SESSION_STATE"] },
+  # `HANDLER … READ` reads a table through a session handle.
+  { variant = "Handler", kind = "Other", effects = ["SESSION_STATE", "READ"], reasons = ["SessionState"] },
+  # Transaction control. `RELEASE SAVEPOINT` is sqlparser's `ReleaseSavepoint` (`Savepoint`).
+  { variant = "Begin", kind = "Begin", effects = ["TXN_CONTROL"] },
+  { variant = "Commit", kind = "Commit", effects = ["TXN_CONTROL"] },
+  { variant = "Rollback", kind = "Rollback", effects = ["TXN_CONTROL"] },
+  { variant = "Savepoint", kind = "Savepoint", effects = ["TXN_CONTROL"] },
+  { variant = "Release", kind = "Savepoint", effects = ["TXN_CONTROL"] },
+  # Two-phase commit by XID can end other sessions' prepared work: opaque (as the pre-scan).
+  { variant = "Xa", kind = "Other", effects = ["TXN_CONTROL", "UNKNOWN"], reasons = ["EffectsUnknown"] },
+  # Table locks (implicit commit on MySQL).
+  { variant = "Lock", kind = "Lock", effects = ["LOCK_TABLE"] },
+  { variant = "Unlock", kind = "Lock", effects = ["LOCK_TABLE"] },
+  # Routines and dynamic SQL: the body is opaque. `DO e` evaluates expressions (its calls are
+  # the walk's).
+  { variant = "Call", kind = "Call", effects = ["ROUTINE_CALL"] },
+  { variant = "Do", kind = "Do", effects = ["READ"] },
+  { variant = "Prepare", kind = "Prepare", effects = ["PREPARE"], reasons = ["DynamicSql"], flags = ["DYNAMIC_SQL"] },
+  { variant = "Execute", kind = "Execute", effects = ["UNKNOWN"], reasons = ["DynamicSql"], flags = ["DYNAMIC_SQL"] },
+  { variant = "Deallocate", kind = "Prepare", effects = ["PREPARE"] },
+  # Server administration (`KILL`, `FLUSH`, `RESET`, `PURGE`, `INSTALL`, `UNINSTALL`): the
+  # arguments are opaque; `Admin` whatever they are (T16 carry). `INSTALL|UNINSTALL` also load
+  # or unload a library (the walk adds `PROCESS_EXEC`).
+  { variant = "Admin", kind = "Other", effects = ["ADMIN"], reasons = ["AdminControl"] },
+  # Procedural code outside a routine body (MariaDB's `BEGIN NOT ATOMIC`): opaque.
+  { variant = "Compound", kind = "Other", effects = ["UNKNOWN"], reasons = ["ProceduralCode"] },
+]

@@ -2864,3 +2864,240 @@ truth rule held, the stillness did not).
   (`preview_truth`): letters and prefixes (`x`, `E`, `N`, `B`, `X`, `U&`, `_utf8mb4`, two letters)
   typed before every quote of hostile PostgreSQL, MySQL and SQLite texts, with the context known
   and unknown; wherever the carried band draws, Run answers the same at every caret.
+
+## m5-t24 — L2 syntactic highlighting and parser folds (UI-EDIT-11 L2, UI-EDIT-10 candidates)
+
+M5 Task 24 (plan v3 "Task 24"; carries of ADR 0010 `## m5-t18` and `## m5-t18-fr1`; GC
+"Threading and stacks", "Frames, layers and focus", the band truth rule). Code:
+`hacivat-sql-editor/src/{highlight,folds}.rs` (named items), `sql-ide/src/{syntax_roles,folding}.rs`
+(ADR 0010 `## m5-t24`), and the named lines below. Tests: `hacivat-sql-editor/tests/highlight.rs`
+and `tests/folds.rs` (blocks `## m5-t24`), `sql-ide/tests/{syntax_roles,folding}.rs`.
+
+- **Where L2 is computed (R-M5-25).** In the worker's parse pass, on the parse pool, right after
+  `reparse_document`: `highlight::syntax_l2` reads each parsed statement's tree once into a
+  `StmtL2` (its roles as editor classes and its parser fold candidates, offsets relative to the
+  statement's start; it holds no tree, so it drops anywhere). A tree the previous pass had (kept,
+  or shared through the green cache) reuses its `StmtL2`, found by the tree's address while the
+  previous `DocSyntax` keeps it alive (the job drops `old` only after the L2 is read). The
+  version's `SyntaxL2` (one entry per `DocSyntax` item, and the version's fold candidates) is
+  published with the syntax (`Syntax.l2`). **The UI thread walks no tree**: it shifts the
+  visible statements' spans (O(visible roles)). So the plan's "synchronous when ≤ 2 ms for the
+  visible statements, else next frame" (UI-EDIT-11 step 2) becomes: **never synchronous** (no
+  parse on the UI thread, R-M5-25); L2 lands with the syntax, one `PASS_POLL` (2 ms) plus the
+  statement's parse after the analysis, and the previous roles are shown, mapped, until then.
+- **Roles → classes** (the editor's vocabulary has no type, alias or CTE class; the class table
+  `HighlightClass` is unchanged):
+
+  | Role (`sql_ide::SyntaxRole`) | Class | Why |
+  |---|---|---|
+  | `KeywordAsIdentifier` (`SELECT name, type, value`) | `Ident` | UI-EDIT-11 test 2 |
+  | `Name` (any other unquoted name; `INSERT INTO t(a)`) | `Ident` | corrects L1's "word before `(`" guess |
+  | `Function` (a call's name; the last part of `s.f(…)`) | `Function` | |
+  | `Type` (`CAST(x AS text)`, `x::jsonb`, a column's type) | `Keyword` | built-in types are keywords; every type looks alike |
+  | `Alias`, `Cte`, `Label` (where defined) | `Ident` | no alias class yet (carry) |
+  | `Error` (a token inside an `ERROR` node) | `ErrorToken` | identifier ink, `text_3` underline: subtle, never red (Hue Is Meaning) |
+
+  A quoted name keeps `QuotedIdent`; the executable-comment well keeps its class; keywords take
+  no role (L1 stays).
+- **No flash between L1 and L2 (the PO's flicker rule): the previous roles stay, mapped.**
+  Decided: keep the previous L2 mapped through edits until the new syntax lands (not "only add
+  roles"). The newest landed syntax's roles are rebased through the editor's change log on their
+  own (`RangeKind::Content`, the same `rebased` helper the analysis's marks now use) and painted
+  over the rebased L1 marks (`overlay`: a mark of the same range takes the role's class; a role
+  over text no mark covers is added). The analysis and the syntax are never paired by version
+  (ADR 0010 `m5-t18-fr1`: they land in either order), so an untouched token keeps its L2 colour
+  in the keystroke's frame, while either lands, and while passes are held. A token an edit
+  touched has no older role: it shows L1 (the lexer's answer for the new text) until its tree
+  lands, and a newer tree's role paints even before the analysis of that version lands.
+  `l2_never_flashes_back_to_l1_in_any_frame` types a clause key by key and checks every state the
+  source can paint (the keystroke's frame, then 1 ms clock steps until the syntax settles, then
+  with the passes held); mutation-checked (without L2 it fails).
+- **The error style waits in the caret's statement** (beyond the plan, R-M5-13's rule for parse
+  errors, ADR 0007 `m5-t08`): the `Error` role is not painted in the statement holding the main
+  caret, so the statement being typed never blinks with it (`ORDE` → `ORDER` → `ORDER BY`); it
+  shows once the caret leaves (`the_error_style_waits_while_the_caret_is_in_its_statement`). The
+  highlight cache key gains the main caret.
+- **A new SQL context** keeps the older context's roles painted until the new syntax lands (one
+  connect does not blink); the folds take the analysis's candidates until then (below).
+- **The repaint (named exception in `hacivat-ui-editor`: `LanguageService::on_repaint`,
+  default no-op, `service.rs`; `view.rs` registers `syntax_landed` at both `on_update` sites).**
+  A landed syntax calls the editor's own hook: `fold_gutter::on_analysis` (the foldable ranges
+  are asked again at the same version) and `cx.notify()`. It never calls the analysis notifier,
+  so the Run preview is not asked: a tree never moves the band (R-DF-11, band truth rule;
+  `preview_truth` 40/40 incl. the three frame-by-frame band tests). The service calls it only
+  when what is painted may change: a new version or context generation, other fold candidates
+  (the pass keeps the old `Arc` when they are equal), or other L2 among the statements touching
+  the editor's viewport (`a_landed_syntax_repaints_through_its_own_hook_only_for_what_is_in_view`:
+  the second, every-statement pass of a version repaints nothing). ADR 0010 `m5-t18`'s
+  "landing a syntax repaints nothing" holds for `on_update`
+  (`a_reduced_tier_document_parses_only_the_viewport` still counts it).
+- **Parser folds** (`folds::merge`, `folds::stmt_folds`).
+  - A statement with a tree takes its blocks from the tree (`sql_ide::folding_ranges_in`):
+    parenthesised groups (`(` to before `)`), `CASE … END`, `BEGIN … END` (MySQL/MariaDB stored
+    programs, also under a client `DELIMITER`; SQLite trigger bodies; PG `BEGIN ATOMIC`),
+    `IF`/`LOOP`/`WHILE`/`REPEAT` (from the opening keyword to before `END`), and **`INSERT …
+    VALUES` rows** (first row to the end of the last). The token rules' blocks that start inside
+    it are dropped, except inside a dollar-quoted string (the tree does not read PL/pgSQL bodies,
+    R-M5-8): those, and its comments, regions and statement fold, stay the token rules'. A
+    statement without a tree (not parsed yet, out of a viewport-only document's view) keeps the
+    token rules' blocks (`statement_without_tree_keeps_token_folds`).
+  - Every parser candidate is `FoldKind::Block` and passes the same `tall` rule
+    (`MIN_FOLD_LINES` = 2, R-DF-9; a block whose `)` or `END` starts its second line is no
+    range): `parser_folds_keep_two_line_folds`.
+  - **Deviation (rows):** a `VALUES` list folds from **two** rows (UI-EDIT-10 step 1 says three).
+    R-DF-9 measures folds in lines (any range that hides a line folds), so two rows on two lines
+    fold like any other two-line block.
+  - `folds::at` serves the newest syntax's candidates (made under the current context, the
+    changes since known), mapped through the edits since (`map_fold`), even when a newer
+    analysis landed: a parsed statement's blocks do not fall back to the token rules' on every
+    keystroke. To keep those changes known, `DocShared::land` keeps the pending changes since the
+    older of the analysis and the syntax (named lines in `service.rs`; still capped at
+    `CHANGE_LOG_LEN`). **Cost:** the editor asks once per version and again at each landing, so
+    a keystroke now maps the candidates twice (its own frame, as before, and the analysis
+    landing's frame) instead of once; at 1.2 MB a mapping is about 2 ms in release, most of
+    the budget test's frame. Task 43 can cache the mapped list per version if larger files
+    need it.
+  - **Still Focus (R-DF-8).** Candidates only say what can fold; the folded set is the editor's
+    `FoldSet`, mapped and pruned through every edit as before. A candidate list that lands late
+    folds, unfolds and restores nothing, so it never moves the caret or the view
+    (`late_parser_answer_never_restores_a_dropped_fold`: the landed tree's rows fold appears
+    without an edit, the band is unchanged by the landing, a fold the user's edit dropped while
+    the passes were held stays dropped when they land, and the caret and its bounds do not move).
+- **Reduced tier.** UI-EDIT-11 step 8 says L1 only in reduced mode; with R-M5-16 the viewport's
+  statements are parsed there, so L2 and parser folds apply to them (a statement without a tree
+  keeps L1 and the token folds).
+- **Budget.** `l2_never_blocks_typing` (1.2 MB, the trees landed; per keystroke the service's
+  `change`, the viewport's decorations with the rebased roles, its statements and the fold
+  candidates): ≤ 16 ms. **Deviations:** `#[ignore = "perf"]` and `HACIVAT_PERF=1`, and the bound
+  is on the p95 (the max is printed), like the other budget tests of `tests/budget.rs`: on this
+  machine, shared with other builds, the scheduler's spikes are not the frame's. Measured in
+  release (400 keystrokes, the syntax settled every 20): p95 2.1 ms, max 2.5 ms at a load
+  average of about 30 (the fold mapping about 2 ms of it, the decorations about 0.09 ms); p95
+  4.4 ms, max 39 ms at a load average near 40; one run at a load average of 62 gave p95 25.5
+  ms.
+- **Named exceptions** (files outside Task 24's list):
+  - `hacivat-sql-editor/src/worker.rs`: `Syntax.l2`; `Passes::run` takes the L2 and the
+    version's token folds and reads the L2 in the pass job (`old` kept until then); the worker
+    loop keeps both; a contained panic resets the L2 with the trees. The `expect(dead_code)`
+    reasons of `Syntax.{complete, syntax}` now name Task 28.
+  - `hacivat-sql-editor/src/service.rs`: `DocShared.repaint`, `DocShared::syntax()`,
+    `land_syntax` (returns the repaint), `visible_l2_differs`, the pending-changes floor in
+    `land`/`land_syntax`, `next_syntax` and the landing task, `on_repaint`, clearing on `close`.
+  - `hacivat-ui-editor/src/{service,view}.rs`: `on_repaint` and `syntax_landed` (above).
+  - `hacivat-sql-editor/tests/support/mod.rs` (block): `step`, `settle_syntax`, `Doc::caret_to`.
+- **Carries.**
+  - **An alias class** (`syn_alias`: DESIGN.md "alias (slightly brighter than text in dark;
+    weight 500 in light)") needs a `HighlightClass` variant and a weight in `ClassInk`
+    (`hacivat-ui-editor`); until then aliases, CTE names and labels paint as identifiers. L3
+    (semantic tokens) is the natural owner.
+  - **Task 43:** measure `syntax_l2` on the 50,000-statement document (the address map and the
+    fold merge are O(n) per pass; a statement's tree is read once).
+  - **Task 28** reads `Syntax.syntax` (the trees); the L2 needs nothing more from it.
+  - **The shots harness's thread check (found here, not caused here).** The `fold-folded` and
+    `fold-run-caret` shots (the R-DF-10 Run-band check, m4b-ci-fix `36bfef27`) pass in batches
+    of eight (`-- --ignored fold-folded-dark`, `…-light`, `fold-run-caret-dark`, `…-light`).
+    Filtered by the whole name (sixteen shots), the run stops at the tenth with "43 live threads
+    after 10 shots, 8 after the first", exactly as on `m5` at `968bea7d` without this task: each
+    shot's `SqlLanguageService` starts its parse pool (`min(4, cores / 2)` threads, ADR 0010
+    `m5-t18-fr1`) and the shot's app never drops it. Task 36 (the app's one pool) removes it;
+    until then the shot runs need batches or a larger `THREAD_SLACK`.
+
+## m5-t24-fr1 — review fix round 1 (supersedes the m5-t24 points named below)
+
+(The review of `75be5e65` found the roles and fold candidates sound, no L2 → L1 flicker in eight
+typing sweeps, folds that never move the view or the caret, and the band untouched; it asked for
+the error style's timing to follow R-M5-13 exactly, plus four minors. Merged `m5` at
+`4945b6bb` first.)
+
+- **The error style is an underline over the token's own ink (controller ruling; supersedes
+  `m5-t24`'s `Error` → `ErrorToken` row).** A token inside an `ERROR` node keeps its L1 class
+  and ink (a keyword stays lilac) and takes only the error token's `text_3` underline: no colour
+  ever changes for it, which removes the colour-blink class. Named exception in
+  `hacivat-ui-editor`: `decor::ERROR_UNDERLINE` (`StyleId(16)`, no `HighlightClass`, re-exported)
+  and, in `element.rs`, `resolve_classes` sets the `UNDERLINED` bit (0x80) of the covered bytes'
+  class and `TextPiece::push_run` draws the class's ink with the error token's underline
+  (`the_error_underline_keeps_the_ink_and_adds_the_underline`). The service emits one
+  `ERROR_UNDERLINE` mark per drawn error span beside the class marks.
+- **I1 + I2: the hold follows R-M5-13 as ADR 0007 `m5-t08` "Timing" defines it (supersedes
+  `m5-t24`'s "The error style waits in the caret's statement").** `highlight::ErrorHold` keeps
+  which error spans were drawn and which wait, mapped through every edit (`RangeKind::Content`:
+  a span an edit touched is a new one when its tree lands; a gap forgets them):
+  - a span not drawn before that touches the statement holding the main caret waits; the region
+    is the smart span from `statements` (ends included; `statements::uncached`, named lines, so
+    the gutter's one-entry cache is never thrashed), else the caret's line;
+  - it shows when the caret leaves that statement, or when `PARSE_IDLE` (1,000 ms, the
+    diagnostics' constant) passes after the last edit: `change` re-arms an idle timer on the
+    document (`DocShared::arm_idle`), which repaints through `on_repaint` when something waits;
+  - no edit since the document opened counts as idle: an opened file's errors show at once;
+  - a span already drawn stays drawn, also when the caret moves into its statement.
+  The highlight cache key adds the idle state. Tests: `the_error_style_follows_r_m5_13` (open
+  file, wait, caret leaves, caret back in and still drawn, half a second still waiting, five
+  idle seconds shown; mutation-checked twice: no hold, and a drawn span held again with the
+  caret back in), and the reviewer's sweeps `typing_a_broken_statement_never_flips_a_token`
+  (`SELECT a FORM t WHERE b = 2` and `SELECT a FROM t t1 t2 WHERE x` typed key by key at the
+  document's end, every settled frame: once complete, `t`, `t1`, `t2` and `WHERE` never change
+  class or underline). The sweeps also pass with the hold disabled (the tokens' `ERROR`
+  membership is stable once complete there); they guard the no-flip rule as a whole.
+- **Minors.**
+  - **A new SQL context keeps the older context's fold candidates until its syntax lands**
+    (supersedes "made under the current context" in `m5-t24`'s `folds::at` point): a connect
+    keeps the `VALUES` rows and `DELIMITER` bodies
+    (`a_new_context_keeps_the_parser_folds_until_its_syntax_lands`).
+  - **A cancelled pass is never published** (worker, named lines): its trees are kept for the
+    next pass, but its unparsed statements would have dropped their roles until the next syntax
+    landed; a newer job is waiting then, and its passes publish.
+  - `l2_spans_in` binary-searches each statement's roles to the asked range: the cost follows
+    what is in view, not the statement's size.
+  - **Task 43:** `folds::merge` runs once per pass over the whole document (the analysis's
+    candidates, the parsed statements and their dollar strings): O(candidates + statements ·
+    log) plus a sort. Measure it with the 50,000-statement document beside `syntax_l2`.
+- **Named exceptions added:** `hacivat-ui-editor/src/{decor,element,lib}.rs` (above);
+  `hacivat-sql-editor/src/statements.rs` (`uncached`, `compute` split out of `at`);
+  `service.rs` (`DocShared.{edited, idle, any_held, idle_task}`, `errors_free`, `note_held`,
+  `arm_idle`, reset on `open`, dropped on `close`; `change` now uses its `cx`); the test
+  `support` block (`underlined`, `underlined_at`, `classes_at`).
+- **Budgets after this round** (release, load average about 29): `l2_never_blocks_typing` p95
+  2.09 ms, max 2.25 ms; `change()` p95 0.0014 ms with the idle timer re-armed per edit;
+  viewport decorations p95 0.016 ms exact, 0.030 ms rebased (hold decision included).
+
+## m5-t24-fr2 — review fix round 2 (supersedes the m5-t24-fr1 points named below)
+
+(The re-review of `5decf9fe` found I1/I2 fixed, no blink across 13 typing sweeps, the idle
+timer clean and the underline layering correct; one Important finding, N1. Merged `m5` at
+`00c73266` first.)
+
+- **N1: the error hold costs what is in view, never history** (supersedes `m5-t24-fr1`'s
+  `ErrorHold` lists). The review's hostile document, 25,000 × `SELECT a FORM t WHERE b = 2 AND c
+  = 3 OR d = 4;` (1.2 MB), scrolled top to bottom, cost about 40 ms a frame and rising, and a
+  keystroke after the scroll 4–8 ms: `shown`/`held` were `Vec`s of every span ever painted,
+  searched linearly, and every edit rebased them all.
+  - `shown` and `held` are sorted sets of `(start, end)`; a frame reads and changes only the
+    spans touching the range it paints (range queries; the error spans in view are
+    binary-searched).
+  - Spans farther than `hold_window` from the painted range (four times the range, at least
+    16 KiB: a few viewports) are forgotten before a rebase, so an edit maps only the spans near
+    the view, and whenever more than `HOLD_CAP` (4,096) are kept, so a long scroll keeps a
+    bounded set.
+  - Forgetting a far drawn span is within R-M5-13: it was not on screen, and it can only wait
+    once, if it comes back as new in the caret's statement. A frame whose rows are split by a
+    fold larger than the window is the one case where a drawn span in view can be forgotten
+    (it then waits once if it is in the caret's statement).
+  - Tests: `the_hold_keeps_only_the_spans_near_the_view` (unit: 20,000 views, at most
+    `HOLD_CAP` spans, all near the view, a drawn span in view stays drawn) and the release perf
+    test `the_error_hold_costs_what_is_in_view_not_history` on the review's document: scroll
+    frames p95 ≤ 2 ms, the last quarter's mean at most twice the first quarter's (+0.25 ms), a
+    keystroke's frame after the scroll p95 ≤ 4 ms and at most three times the one before the
+    scroll (+0.5 ms). Measured in release at a load average of about 35: scroll p95 0.17 ms
+    (first quarter mean 0.23 ms, last 0.09 ms), keystroke p95 2.66 ms before the scroll and
+    1.12 ms after it. The same test against `5decf9fe`'s hold: scroll p95 140 ms (10.8 ms
+    rising to 91.9 ms), keystroke after the scroll 59 ms: it fails.
+- **Recorded, no code (minors).**
+  - Enter inside a multi-line statement can release the hold (the review saw it): the caret's
+    region is the editor split's statement at the editor's version, and the new line can leave
+    the caret outside the span the held error is in. The diagnostics field does the same
+    (`m5-t08`'s `caret_statement` reads the same `statements`), so the two stay alike; it is
+    kept.
+  - **Carry for Task 39:** on the same bytes the L2 error style (`text_3` underline over the
+    token's ink) and Task 8's parse-error squiggle (red wavy) can both draw. Task 39, which
+    feeds the parse errors to the diagnostics field, decides which one wins there (or whether
+    the underline steps aside where a squiggle is drawn).

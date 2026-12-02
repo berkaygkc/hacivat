@@ -19,6 +19,10 @@
 //! Run read. The viewport's statements go first; then the rest, unless the document is large (R-M5-16: viewport only). A newer job
 //! cancels the parsing between two statements. Trees are dropped on big stacks only
 //! (`DropOnPool`, R-M5-54).
+//!
+//! ## m5-t24 (named lines): each pass also reads the version's L2 from its trees, on the pool
+//! (`highlight::syntax_l2`: the roles and parser folds of each statement, reused for a tree the
+//! previous pass had), and publishes it with the syntax; the UI thread walks no tree.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -47,6 +51,9 @@ use crate::chunks::RopeChunks;
 // ## m3b-t24-exec-ui (named exception): under the console's run policy (CHOOSE-06).
 use crate::preview::{PreviewKey, preview_alike};
 use crate::{highlight, statements};
+// ## m5-t24
+use crate::highlight::SyntaxL2;
+use hacivat_text::FoldRange;
 
 /// What to analyse: one editor version under one SQL context.
 #[derive(Debug, Clone)]
@@ -371,6 +378,9 @@ pub(crate) async fn run(
     passes: Passes,
 ) {
     let mut syntax = Arc::new(DropOnPool::new(DocSyntax::default(), passes.pool.clone()));
+    // ## m5-t24: the L2 of `syntax`, and the fold candidates of the last published analysis.
+    let mut l2 = Arc::new(SyntaxL2::default());
+    let mut folds: Arc<[FoldRange]> = Arc::from([]);
     // The version and context generation of the last published analysis.
     let mut analysed: Option<(u64, u64)> = None;
     // ## m3b-t05-incremental: the document kept between jobs (dropped after a panic: the next
@@ -395,6 +405,8 @@ pub(crate) async fn run(
                             kept = Some(doc);
                             count.fetch_add(1, Ordering::Relaxed);
                             let snap = analysis.doc.clone();
+                            // ## m5-t24
+                            folds = analysis.folds.clone();
                             if out.send(Some(Arc::new(analysis))).is_err() {
                                 return;
                             }
@@ -412,7 +424,10 @@ pub(crate) async fn run(
             // ## m5-t18: the syntax, after the analysis. ## m5-t18-fr1 (I1): waited for beside
             // the next job, never blocking this executor thread.
             if let Some(doc) = doc {
-                match passes.run(&mut jobs, &mut syntax, &doc, &job).await {
+                match passes
+                    .run(&mut jobs, (&mut syntax, &mut l2), &doc, &job, &folds)
+                    .await
+                {
                     PassEnd::Done => {}
                     PassEnd::NewJob => woke = true,
                     PassEnd::Closed => return,
@@ -456,15 +471,21 @@ pub(crate) struct Syntax {
     /// ## m5-t18-fr1: the version's last planned pass ran to its end (not cancelled).
     #[cfg_attr(
         not(feature = "test-support"),
-        expect(dead_code, reason = "Task 24 reads it; until then only the tests do")
+        expect(dead_code, reason = "only the tests read it before Task 28")
     )]
     pub complete: bool,
     /// The trees (dropped on the pool, R-M5-54).
     #[cfg_attr(
         not(feature = "test-support"),
-        expect(dead_code, reason = "Task 24 reads it; until then only the tests do")
+        expect(
+            dead_code,
+            reason = "Task 24 reads their L2 (`l2`); the trees are Task 28's"
+        )
     )]
     pub syntax: Arc<DropOnPool<DocSyntax>>,
+    // ## m5-t24
+    /// The trees' L2 (roles and parser folds), read on the pool; it holds no tree.
+    pub l2: Arc<SyntaxL2>,
 }
 
 impl Syntax {
@@ -611,8 +632,8 @@ pub(crate) type Wait = Box<dyn Fn(Duration) -> Task<()> + Send + Sync>;
 pub(crate) const PASS_POLL: Duration = Duration::from_millis(2);
 
 /// What a pass job sends back: the new syntax (dropped on the pool wherever its last holder
-/// lets go) and what the pass did; `None` after a contained panic.
-type PassResult = Option<(Arc<DropOnPool<DocSyntax>>, ReparseStats)>;
+/// lets go), ## m5-t24: its L2, and what the pass did; `None` after a contained panic.
+type PassResult = Option<(Arc<DropOnPool<DocSyntax>>, Arc<SyntaxL2>, ReparseStats)>;
 
 impl Passes {
     /// Brings `syntax` up to `doc` (the analysis of `job`) in up to two passes, each published:
@@ -623,12 +644,16 @@ impl Passes {
     /// thread never waits on a parse: a newer job ends the wait at once ([`PassEnd::NewJob`]) and its analysis starts; the pass,
     /// which asks the jobs channel before each parse, stops at its next statement, and its
     /// result is dropped on the pool.
+    ///
+    /// ## m5-t24: `l2` follows `syntax`; `folds` are the analysis's of this version (the token
+    /// rules' candidates the parser's replace statement by statement).
     async fn run(
         &self,
         jobs: &mut watch::Receiver<Option<Job>>,
-        syntax: &mut Arc<DropOnPool<DocSyntax>>,
+        (syntax, l2): (&mut Arc<DropOnPool<DocSyntax>>, &mut Arc<SyntaxL2>),
         doc: &DocSnapshot,
         job: &Job,
+        folds: &Arc<[FoldRange]>,
     ) -> PassEnd {
         let len = doc.text().len();
         let viewport = job.viewport.as_ref().map(|r| {
@@ -661,6 +686,8 @@ impl Passes {
             let (tx, rx) = oneshot::channel::<PassResult>();
             let cancel = jobs.clone();
             let old = syntax.clone();
+            // ## m5-t24
+            let (old_l2, folds) = (l2.clone(), folds.clone());
             let (doc, cache) = (doc.clone(), self.green.clone());
             let (parsing, pool) = (self.parsing.clone(), self.pool.clone());
             #[cfg(feature = "test-support")]
@@ -674,11 +701,20 @@ impl Passes {
                     return;
                 }
                 let mut next = DocSyntax::clone(&old);
-                drop(old);
-                let stats = contained(&parsing.faults, || {
+                // ## m5-t24: `old` (its trees alive) until the L2 is read: a kept tree keeps its
+                // L2 by the tree's address.
+                let done = contained(&parsing.faults, || {
                     let cancelled = || cancel.has_changed().unwrap_or(true);
-                    reparse_document(&mut next, &doc, &cache, scope, &cancelled)
+                    let stats = reparse_document(&mut next, &doc, &cache, scope, &cancelled);
+                    let l2 = highlight::syntax_l2(&doc, &next, &old, &old_l2, &folds);
+                    (stats, l2)
                 });
+                drop(old);
+                drop(old_l2);
+                let (stats, new_l2) = match done {
+                    Some((stats, l2)) => (Some(stats), Some(l2)),
+                    None => (None, None),
+                };
                 #[cfg(feature = "test-support")]
                 if let Some(stats) = stats {
                     parsing.note(SyntaxEvent::Pass {
@@ -688,7 +724,9 @@ impl Passes {
                         stats,
                     });
                 }
-                let result = stats.map(|stats| (Arc::new(DropOnPool::new(next, pool)), stats));
+                let result = stats.zip(new_l2).map(|(stats, l2)| {
+                    (Arc::new(DropOnPool::new(next, pool)), Arc::new(l2), stats)
+                });
                 // With the worker gone on, the result comes back here and is dropped on this
                 // (big) stack.
                 drop(tx.send(result));
@@ -715,18 +753,28 @@ impl Passes {
                     Err(oneshot::Canceled) => break Err(oneshot::Canceled),
                 }
             };
-            let (next, stats) = match reply {
+            let (next, next_l2, stats) = match reply {
                 Ok(Some(done)) => done,
                 // A contained panic: nothing is published, and the next pass starts from no
                 // trees.
                 Ok(None) => {
                     *syntax = Arc::new(DropOnPool::new(DocSyntax::default(), self.pool.clone()));
+                    // ## m5-t24
+                    *l2 = Arc::new(SyntaxL2::default());
                     return PassEnd::Done;
                 }
                 // The job saw a newer job before it started: the worker takes it next.
                 Err(oneshot::Canceled) => return PassEnd::Done,
             };
             *syntax = next;
+            // ## m5-t24
+            *l2 = next_l2;
+            // ## m5-t24-fr1: a cancelled pass is kept for the next one, never published: its
+            // unparsed statements would drop their roles until the next syntax lands (a newer
+            // job is waiting, whose passes publish).
+            if stats.cancelled {
+                break;
+            }
             let published = Syntax {
                 version: job.version,
                 generation: job.generation,
@@ -734,6 +782,8 @@ impl Passes {
                 viewport: viewport.clone(),
                 complete: i == last && !stats.cancelled,
                 syntax: syntax.clone(),
+                // ## m5-t24
+                l2: l2.clone(),
             };
             if self.out.send(Some(Arc::new(published))).is_err() {
                 return PassEnd::Closed;

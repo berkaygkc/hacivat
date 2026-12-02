@@ -44,6 +44,14 @@ pub struct StmtContext {
     pub deltas: Vec<Arc<DdlDelta>>,
     /// A statement before this one had effects nobody could read: lookups answer `Unknown`.
     pub effects_unknown: bool,
+    // ## m5-t22: placement of the file's deltas (`effects::overlay_view`).
+    /// For each of `deltas`, the search path in force when it was made (`None`: the base
+    /// view's), so an unqualified create lands where the server put it.
+    pub delta_paths: Vec<Option<Lookup<Arc<[SearchPathEntry]>>>>,
+    /// The file changed the search path (`SET search_path`, `USE`, `ATTACH`, an unknown
+    /// effect): `session.search_path` is the file's answer, `Unknown` included, never to be
+    /// replaced by the catalog view's.
+    pub path_from_file: bool,
 }
 
 impl StmtContext {
@@ -53,6 +61,8 @@ impl StmtContext {
             session,
             deltas: Vec::new(),
             effects_unknown: false,
+            delta_paths: Vec::new(),
+            path_from_file: false,
         }
     }
 
@@ -62,6 +72,8 @@ impl StmtContext {
             session: PinnedSession::unknown(),
             deltas: Vec::new(),
             effects_unknown: true,
+            delta_paths: Vec::new(),
+            path_from_file: true,
         }
     }
 }
