@@ -1,0 +1,60 @@
+-- construct: multi-table DELETE
+-- kind: Delete
+DELETE t, u FROM t JOIN u ON t.a = u.a WHERE u.b = 1
+----
+SOURCE_FILE
+  DELETE_STMT
+    WORD "DELETE"
+    DELETE_TARGETS
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      COMMA ","
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "u"
+    WORD "FROM"
+    JOIN_EXPR
+      TABLE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "t"
+      JOIN_TYPE
+        WORD "JOIN"
+      TABLE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "u"
+      ON_CONSTRAINT
+        WORD "ON"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+              DOT "."
+              NAME_REF
+                IDENT "a"
+          BIN_OP
+            OP "="
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+              DOT "."
+              NAME_REF
+                IDENT "a"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "u"
+            DOT "."
+            NAME_REF
+              IDENT "b"
+        BIN_OP
+          OP "="
+        LITERAL
+          NUMBER "1"

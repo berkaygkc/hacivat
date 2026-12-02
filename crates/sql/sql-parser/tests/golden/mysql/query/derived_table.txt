@@ -1,0 +1,37 @@
+-- construct: derived table
+-- kind: Select
+SELECT d.a FROM (SELECT 1 AS a) AS d
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "d"
+              DOT "."
+              NAME_REF
+                IDENT "a"
+      FROM_CLAUSE
+        WORD "FROM"
+        SUBQUERY_REF
+          L_PAREN "("
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  LITERAL
+                    NUMBER "1"
+                  ALIAS
+                    WORD "AS"
+                    NAME
+                      IDENT "a"
+          R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "d"

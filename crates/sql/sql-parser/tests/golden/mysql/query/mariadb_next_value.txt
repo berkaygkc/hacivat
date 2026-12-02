@@ -1,0 +1,30 @@
+-- construct: NEXT VALUE FOR
+-- kind: Select
+-- dialect: mariadb
+SELECT NEXT VALUE FOR db.s, PREVIOUS VALUE FOR s
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          NEXT_VALUE_EXPR
+            WORD "NEXT"
+            WORD "VALUE"
+            WORD "FOR"
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "db"
+              DOT "."
+              NAME_REF
+                IDENT "s"
+        COMMA ","
+        TARGET
+          NEXT_VALUE_EXPR
+            WORD "PREVIOUS"
+            WORD "VALUE"
+            WORD "FOR"
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "s"

@@ -1,0 +1,31 @@
+-- construct: MariaDB DELETE RETURNING
+-- kind: Delete
+-- dialect: mariadb
+-- version: 10.6.0
+DELETE FROM t WHERE a = 1 RETURNING *
+----
+SOURCE_FILE
+  DELETE_STMT
+    WORD "DELETE"
+    WORD "FROM"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        BIN_OP
+          OP "="
+        LITERAL
+          NUMBER "1"
+    RETURNING_CLAUSE
+      WORD "RETURNING"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"

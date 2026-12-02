@@ -1,0 +1,36 @@
+-- construct: assignment :=
+-- kind: Select
+SELECT @a := 1, 1 + @b := 2 OR 0
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          BIN_EXPR
+            VAR_EXPR
+              USER_VAR "@a"
+            BIN_OP
+              OP ":="
+            LITERAL
+              NUMBER "1"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            LITERAL
+              NUMBER "1"
+            BIN_OP
+              OP "+"
+            BIN_EXPR
+              VAR_EXPR
+                USER_VAR "@b"
+              BIN_OP
+                OP ":="
+              BIN_EXPR
+                LITERAL
+                  NUMBER "2"
+                BIN_OP
+                  WORD "OR"
+                LITERAL
+                  NUMBER "0"

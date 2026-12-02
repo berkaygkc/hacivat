@@ -1,0 +1,43 @@
+-- construct: INTO OUTFILE
+-- kind: Select
+SELECT * FROM t INTO OUTFILE '/tmp/t.csv' CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\n'
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+    INTO_CLAUSE
+      WORD "INTO"
+      INTO_OUTFILE
+        WORD "OUTFILE"
+        STRING "'/tmp/t.csv'"
+        CHARACTER_SET_CLAUSE
+          WORD "CHARACTER"
+          WORD "SET"
+          NAME
+            IDENT "utf8mb4"
+        EXPORT_OPTIONS
+          EXPORT_OPTION
+            WORD "FIELDS"
+            WORD "TERMINATED"
+            WORD "BY"
+            STRING "','"
+            WORD "OPTIONALLY"
+            WORD "ENCLOSED"
+            WORD "BY"
+            STRING "'\"'"
+          EXPORT_OPTION
+            WORD "LINES"
+            WORD "TERMINATED"
+            WORD "BY"
+            STRING "'\\n'"

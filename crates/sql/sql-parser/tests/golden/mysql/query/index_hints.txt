@@ -1,0 +1,60 @@
+-- construct: index hints
+-- kind: Select
+SELECT * FROM t AS x USE INDEX () FORCE INDEX FOR JOIN (PRIMARY, i2) IGNORE KEY FOR ORDER BY (i3) WHERE a = 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "x"
+          INDEX_HINT
+            WORD "USE"
+            WORD "INDEX"
+            L_PAREN "("
+            R_PAREN ")"
+          INDEX_HINT
+            WORD "FORCE"
+            WORD "INDEX"
+            WORD "FOR"
+            WORD "JOIN"
+            L_PAREN "("
+            NAME
+              IDENT "PRIMARY"
+            COMMA ","
+            NAME
+              IDENT "i2"
+            R_PAREN ")"
+          INDEX_HINT
+            WORD "IGNORE"
+            WORD "KEY"
+            WORD "FOR"
+            WORD "ORDER"
+            WORD "BY"
+            L_PAREN "("
+            NAME
+              IDENT "i3"
+            R_PAREN ")"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          BIN_OP
+            OP "="
+          LITERAL
+            NUMBER "1"

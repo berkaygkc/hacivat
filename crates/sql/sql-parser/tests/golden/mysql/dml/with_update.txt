@@ -1,0 +1,51 @@
+-- construct: WITH before UPDATE
+-- kind: Update
+WITH x AS (SELECT 1 AS a) UPDATE t, x SET t.a = x.a
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "x"
+        WORD "AS"
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                LITERAL
+                  NUMBER "1"
+                ALIAS
+                  WORD "AS"
+                  NAME
+                    IDENT "a"
+        R_PAREN ")"
+    WORD "UPDATE"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    COMMA ","
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "x"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+        DOT "."
+        NAME_REF
+          IDENT "a"
+      OP "="
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "x"
+          DOT "."
+          NAME_REF
+            IDENT "a"

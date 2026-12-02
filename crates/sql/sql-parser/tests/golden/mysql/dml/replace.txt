@@ -1,0 +1,24 @@
+-- construct: REPLACE
+-- kind: Replace
+REPLACE /*+ SET_VAR(unique_checks = OFF) */ INTO t (a) VALUES (1)
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "REPLACE"
+    HINT_COMMENT "/*+ SET_VAR(unique_checks = OFF) */"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "a"
+      R_PAREN ")"
+    VALUES_STMT
+      WORD "VALUES"
+      VALUES_ROW
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        R_PAREN ")"

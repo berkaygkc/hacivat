@@ -28,6 +28,10 @@ pub(crate) fn select_stmt_node(p: &mut Parser<'_>) -> CompletedMarker {
     if is_pg(p) {
         return crate::grammar::pg::select::select_stmt_node(p);
     }
+    // ## m5-t15: every MySQL/MariaDB query is MySQL's grammar.
+    if is_mysql(p) {
+        return crate::grammar::mysql::select::select_stmt_node(p);
+    }
     let m = p.start();
     select_stmt_children(p);
     m.complete(p, K::SELECT_STMT)

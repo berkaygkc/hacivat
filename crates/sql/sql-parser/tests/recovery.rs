@@ -209,7 +209,8 @@ const SEEDS: &[&str] = &[
     "SELECT DISTINCT a AS x FROM s.t y JOIN u ON y.a = u.a WHERE b IN (1, 2) ORDER BY 1 DESC",
     "SELECT count(*) FROM t GROUP BY a HAVING count(*) > 1 LIMIT 5",
     "SELECT CASE WHEN a THEN 1 ELSE 2 END FROM t",
-    "SELECT CAST(a AS varchar(10)) FROM t WHERE b BETWEEN 1 AND 2",
+    // ## m5-t15 (named exception): `char`, not `varchar` (MySQL casts to CHAR only).
+    "SELECT CAST(a AS char(10)) FROM t WHERE b BETWEEN 1 AND 2",
     "SELECT 1 UNION ALL SELECT 2",
     "SELECT * FROM (SELECT a FROM t) AS x WHERE EXISTS (SELECT 1 FROM u)",
     "SELECT a FROM t LEFT JOIN u USING (a) WHERE c LIKE 'x%' AND d IS NOT NULL",

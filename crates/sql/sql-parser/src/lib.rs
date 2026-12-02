@@ -17,7 +17,8 @@
 //! The `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE` rows of every dialect run Task 4b's ANSI
 //! core grammar (`grammar::core`; whatever a dialect adds that the core does not read is an
 //! error, so Strict rejects it); PostgreSQL's `SELECT`, `WITH`, `VALUES`, `TABLE` and `(` rows
-//! run Task 13's query grammar (`grammar::pg`, ## m5-t13); every other row is still
+//! run Task 13's query grammar (`grammar::pg`, ## m5-t13); MySQL's/MariaDB's query and DML rows
+//! run Task 15's (`grammar::mysql`, ## m5-t15); every other row is still
 //! `grammar::unknown_stmt`, so its
 //! statement is an `UNKNOWN_STMT` (lossless) with `ParseErrorCode::NotImplemented` on its head,
 //! and `validate_strict` answers `Err(StrictParseError::NotImplemented)` for it.
@@ -56,6 +57,8 @@ pub use fragment::{Fragment, parse_fragment, validate_fragment};
 // ## m5-t04b: the recovery sets of the core grammar (alg/11 :128), for the dialect grammars.
 pub use grammar::core::recovery;
 pub use head::{HeadArg, ParamMode, StmtHead, statement_head};
+// ## m5-t15: MySQL/MariaDB optimizer hints read from a tree (Task 26 reads `SET_VAR`).
+pub use grammar::mysql::hints as mysql_hints;
 
 /// How a parse treats what it cannot read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -1,0 +1,43 @@
+-- construct: MariaDB OFFSET FETCH
+-- kind: Select
+-- dialect: mariadb
+-- version: 10.6.0
+SELECT id FROM t ORDER BY id OFFSET 1 ROWS FETCH NEXT 2 ROWS WITH TIES
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "id"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+    ORDER_BY_CLAUSE
+      WORD "ORDER"
+      WORD "BY"
+      SORT_ITEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "id"
+    OFFSET_CLAUSE
+      WORD "OFFSET"
+      LITERAL
+        NUMBER "1"
+      WORD "ROWS"
+    FETCH_CLAUSE
+      WORD "FETCH"
+      WORD "NEXT"
+      LITERAL
+        NUMBER "2"
+      WORD "ROWS"
+      WORD "WITH"
+      WORD "TIES"

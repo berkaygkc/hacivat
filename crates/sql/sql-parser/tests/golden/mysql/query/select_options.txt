@@ -1,0 +1,27 @@
+-- construct: SELECT options
+-- kind: Select
+SELECT SQL_NO_CACHE DISTINCT HIGH_PRIORITY SQL_CALC_FOUND_ROWS a FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      SELECT_MODIFIERS
+        WORD "SQL_NO_CACHE"
+      DISTINCT_CLAUSE
+        WORD "DISTINCT"
+      SELECT_MODIFIERS
+        WORD "HIGH_PRIORITY"
+        WORD "SQL_CALC_FOUND_ROWS"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

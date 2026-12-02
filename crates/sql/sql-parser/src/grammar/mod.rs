@@ -116,6 +116,9 @@ mod tests {
     /// exception): and PostgreSQL's `MERGE` row (Task 14a's grammar; its `INSERT`, `UPDATE`
     /// and `DELETE` rows run Task 14a's rules, checked as the core rows are). ## m5-t17 (named
     /// exception): every SQLite row runs Task 17's grammar (none answers `NotImplemented`).
+    /// ## m5-t15 (named exception): so do MySQL's/MariaDB's `WITH`, `VALUES`, `TABLE` and
+    /// `REPLACE` rows (Task 15's grammar; its `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE`
+    /// rows are checked as the core rows are).
     #[test]
     fn every_row_points_at_unknown_stmt_until_its_grammar_lands() {
         let core: [(&str, StmtKind); 5] = [
@@ -130,6 +133,14 @@ mod tests {
             ("VALUES", StmtKind::Values),
             ("TABLE", StmtKind::Table),
             ("MERGE", StmtKind::Merge),
+        ];
+        // ## m5-t15: Task 15's rows (`WITH x` reads a WITH clause then expects a query; `VALUES
+        // x` and `TABLE x` answer their own kinds, with errors on MariaDB where it has none).
+        let my_rows: [(&str, StmtKind); 4] = [
+            ("WITH", StmtKind::Select),
+            ("VALUES", StmtKind::Values),
+            ("TABLE", StmtKind::Table),
+            ("REPLACE", StmtKind::Replace),
         ];
         for d in DIALECTS {
             assert!(!stmt_table(d).is_empty(), "{d:?}");
@@ -169,9 +180,11 @@ mod tests {
                     );
                     continue;
                 }
+                let mysql = matches!(d, DialectId::MySql | DialectId::MariaDb);
                 let pg_row = pg_rows
                     .iter()
                     .filter(|_| pg)
+                    .chain(my_rows.iter().filter(|_| mysql))
                     .find(|(h, _)| e.second.is_none() && *h == e.first);
                 if let Some((_, kind)) = core
                     .iter()
@@ -366,6 +379,9 @@ mod tests {
                 "CREATE DEFINER = u EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1",
                 S::CreateEvent,
             ),
+            // ## m5-t15 (named exception): a query continues the MySQL `VALUES` and `TABLE` rows.
+            (MY, "VALUES ROW(1) ORDER BY 1", S::Select),
+            (MY, "TABLE t UNION TABLE u", S::Select),
             (MY, "BEGIN NOT ATOMIC SELECT 1; END", S::Compound),
             (MY, "EXPLAIN t", S::Describe),
             (MY, "DESCRIBE SELECT 1", S::Explain),

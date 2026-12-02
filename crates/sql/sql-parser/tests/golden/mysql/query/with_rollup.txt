@@ -1,0 +1,58 @@
+-- construct: WITH ROLLUP
+-- kind: Select
+SELECT city, COUNT(*) FROM customers GROUP BY city WITH ROLLUP HAVING COUNT(*) > 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "city"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "COUNT"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                STAR
+                  OP "*"
+              R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "customers"
+      GROUP_BY_CLAUSE
+        WORD "GROUP"
+        WORD "BY"
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "city"
+        WORD "WITH"
+        WORD "ROLLUP"
+      HAVING_CLAUSE
+        WORD "HAVING"
+        BIN_EXPR
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "COUNT"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                STAR
+                  OP "*"
+              R_PAREN ")"
+          BIN_OP
+            OP ">"
+          LITERAL
+            NUMBER "1"

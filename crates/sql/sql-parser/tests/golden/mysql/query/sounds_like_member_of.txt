@@ -1,0 +1,41 @@
+-- construct: SOUNDS LIKE and MEMBER OF
+-- kind: Select
+SELECT a SOUNDS LIKE b, 2 MEMBER OF ('[1, 2]') FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              WORD "SOUNDS"
+              WORD "LIKE"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            LITERAL
+              NUMBER "2"
+            BIN_OP
+              WORD "MEMBER"
+              WORD "OF"
+            PAREN_EXPR
+              L_PAREN "("
+              LITERAL
+                STRING "'[1, 2]'"
+              R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

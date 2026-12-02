@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:d68b80cbfa2eb290
+// grammar-digest: fnv1a-64:9c07a25383e21478
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1482,6 +1482,21 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_match_expr(&mut self, node: &ast::MatchExpr) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_dual_table(&mut self, node: &ast::DualTable) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_search_modifier(&mut self, node: &ast::SearchModifier) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk {
         let _ = node;
         Walk::Children
@@ -2440,6 +2455,15 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
             syntax: node.clone(),
         }),
+        K::MATCH_EXPR => v.visit_match_expr(&ast::MatchExpr {
+            syntax: node.clone(),
+        }),
+        K::DUAL_TABLE => v.visit_dual_table(&ast::DualTable {
+            syntax: node.clone(),
+        }),
+        K::SEARCH_MODIFIER => v.visit_search_modifier(&ast::SearchModifier {
+            syntax: node.clone(),
+        }),
         K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {
             syntax: node.clone(),
         }),
@@ -3096,6 +3120,12 @@ pub trait VisitExhaustive {
     fn visit_expr_fragment(&mut self, node: &ast::ExprFragment) -> Walk;
 
     fn visit_sort_list_fragment(&mut self, node: &ast::SortListFragment) -> Walk;
+
+    fn visit_match_expr(&mut self, node: &ast::MatchExpr) -> Walk;
+
+    fn visit_dual_table(&mut self, node: &ast::DualTable) -> Walk;
+
+    fn visit_search_modifier(&mut self, node: &ast::SearchModifier) -> Walk;
 
     fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk;
 
@@ -3999,6 +4029,15 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
+            syntax: node.clone(),
+        }),
+        K::MATCH_EXPR => v.visit_match_expr(&ast::MatchExpr {
+            syntax: node.clone(),
+        }),
+        K::DUAL_TABLE => v.visit_dual_table(&ast::DualTable {
+            syntax: node.clone(),
+        }),
+        K::SEARCH_MODIFIER => v.visit_search_modifier(&ast::SearchModifier {
             syntax: node.clone(),
         }),
         K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {

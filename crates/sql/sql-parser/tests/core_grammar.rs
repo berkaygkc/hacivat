@@ -81,7 +81,8 @@ fn select_core_clauses_parse_in_every_dialect() {
         "SELECT a FROM t CROSS JOIN u NATURAL JOIN v INNER JOIN x USING (id)",
         "SELECT a FROM (t JOIN u ON t.a = u.a)",
         "SELECT CASE a WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'many' END FROM t",
-        "SELECT CAST(a AS varchar(20)), CAST(b AS decimal(10, 2)) FROM t",
+        // ## m5-t15 (named exception): `char`, not `varchar` (MySQL casts to CHAR only).
+        "SELECT CAST(a AS char(20)), CAST(b AS decimal(10, 2)) FROM t",
         "SELECT a FROM t WHERE b BETWEEN 1 AND 10 AND c NOT LIKE 'x%' AND d IS NULL",
         "SELECT count(DISTINCT a), max(b), f() FROM t",
         "SELECT (a, b) FROM t WHERE (a + b) * 2 > 3",
@@ -210,6 +211,15 @@ const PG_DML_READS: [&str; 4] = [
     "DELETE FROM t RETURNING *",
 ];
 
+/// ## m5-t15: the dialect clauses below that MySQL's/MariaDB's DML grammar reads.
+const MYSQL_DML_READS: [&str; 5] = [
+    "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1",
+    "DELETE FROM t USING u WHERE t.a = u.a",
+    "UPDATE t SET a = 1 WHERE b ORDER BY c LIMIT 1",
+    "DELETE t FROM t JOIN u ON t.a = u.a",
+    "UPDATE t JOIN u ON t.a = u.a SET t.b = 1",
+];
+
 /// The core reads only the core: a dialect clause, a second statement or an executable comment
 /// is an error Tolerant repairs and Strict rejects (the classifier's input fails closed).
 #[test]
@@ -254,6 +264,15 @@ fn strict_rejects_what_the_core_does_not_read() {
             if ctx.id == sql_dialect::DialectId::Postgres && PG_DML_READS.contains(&text) {
                 continue;
             }
+            // ## m5-t15 (named exception): MySQL's/MariaDB's grammar (Task 15) reads these
+            // (`tests/mysql_query.rs`); the other dialects' grammars do not.
+            if matches!(
+                ctx.id,
+                sql_dialect::DialectId::MySql | sql_dialect::DialectId::MariaDb
+            ) && MYSQL_DML_READS.contains(&text)
+            {
+                continue;
+            }
             let s = strict(text, *ctx);
             assert!(
                 validate_strict(&s, ctx).is_err(),
@@ -266,6 +285,8 @@ fn strict_rejects_what_the_core_does_not_read() {
     // ## m5-t13 (named exception): PostgreSQL's query grammar reads these; the core still does
     // not, in the other dialects (Tasks 15 and 17; ## m5-t17: SQLite's grammar reads the CTE
     // subquery and `OVER`, never `FOR UPDATE`).
+    // ## m5-t15 (named exception): MySQL's/MariaDB's query grammar reads all three
+    // (`tests/mysql_query.rs`).
     for (text, sqlite_reads) in [
         ("SELECT * FROM t FOR UPDATE", false),
         (
@@ -274,11 +295,7 @@ fn strict_rejects_what_the_core_does_not_read() {
         ),
         ("SELECT count(*) OVER () FROM t", true),
     ] {
-        let ctxs = if sqlite_reads {
-            vec![mysql(), mariadb()]
-        } else {
-            vec![mysql(), mariadb(), sqlite()]
-        };
+        let ctxs = if sqlite_reads { vec![] } else { vec![sqlite()] };
         for ctx in ctxs {
             let s = strict(text, ctx);
             assert!(

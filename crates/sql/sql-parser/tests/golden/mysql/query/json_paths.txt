@@ -1,0 +1,39 @@
+-- construct: JSON path operators
+-- kind: Select
+SELECT attrs->>'$.color', t.attrs->'$.roast' FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "attrs"
+            BIN_OP
+              OP "->>"
+            LITERAL
+              STRING "'$.color'"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "t"
+                DOT "."
+                NAME_REF
+                  IDENT "attrs"
+            BIN_OP
+              OP "->"
+            LITERAL
+              STRING "'$.roast'"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

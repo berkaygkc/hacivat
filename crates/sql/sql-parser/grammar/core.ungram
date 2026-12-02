@@ -116,8 +116,10 @@ NameRef =
 QualifiedName =
   NameRef ('.' NameRef)*
 
+// ## m5-t15 (shared-rule change): MySQL/MariaDB select aliases may be strings (`SELECT a AS 'x'`,
+// `SELECT a "x"` without ANSI_QUOTES).
 Alias =
-  'AS'? Name ColumnAliasList?
+  'AS'? (Name | 'string') ColumnAliasList?
 
 ColumnAliasList =
   '(' (Name (',' Name)*)? ')'
@@ -241,6 +243,9 @@ FromItem =
 | FunctionRef
 | JoinExpr
 | ParenFromItem
+// ## m5-t15 (shared-rule change): MySQL/MariaDB `FROM DUAL`, the dummy table that names no
+// relation (`mysql_query.ungram`).
+| DualTable
 
 ParenFromItem =
   '(' FromItem ')'
@@ -406,9 +411,10 @@ SearchClause =
 CycleClause =
   'CYCLE' NameRef (',' NameRef)* 'SET' Name ('TO' Expr 'DEFAULT' Expr)? 'USING' Name
 
-// `VALUES (…), (…)`; MySQL 8 `VALUES ROW(…), ROW(…)`.
+// `VALUES (…), (…)`; MySQL 8 `VALUES ROW(…), ROW(…)`. ## m5-t15 (shared-rule change):
+// MySQL/MariaDB `INSERT … VALUE (…)` (a synonym inside INSERT and REPLACE).
 ValuesStmt =
-  'VALUES' ValuesRow (',' ValuesRow)*
+  ('VALUES' | 'VALUE') ValuesRow (',' ValuesRow)*
 
 ValuesRow =
   'ROW'? '(' (Expr (',' Expr)*)? ')'
@@ -593,6 +599,8 @@ Expr =
 | NextValueExpr
 // ## m5-t17 (shared-rule change): SQLite `RAISE(…)` (`sqlite_stmt.ungram`).
 | RaiseExpr
+// ## m5-t15 (shared-rule change): MySQL/MariaDB `MATCH (…) AGAINST (…)` (`mysql_query.ungram`).
+| MatchExpr
 | MissingExpr
 
 // The empty slot recovery leaves where an expression was expected (`SELECT a, FROM t`).
@@ -632,9 +640,10 @@ ColumnRef =
 ParamExpr =
   'param'
 
-// MySQL `@v`, `@@session.v`; MySQL `@v := expr` is a BinExpr.
+// MySQL `@v`, `@@session.v`; MySQL `@v := expr` is a BinExpr. ## m5-t15 (shared-rule change):
+// the lexer reads `@@session.v` as `@@session`, `.`, `v` (the scope and the variable).
 VarExpr =
-  'var'
+  'var' ('.' NameRef)?
 
 // A run of one precedence level's operators, flat (R-M5-53, ## m5-t04b): `a + b - c` is one
 // node with three operands and two operators in source order (left-associative: `(a + b) - c`);
@@ -712,11 +721,15 @@ SpecialFormCall =
 
 // ## m5-t13 (shared-rule change): PG `SUBSTRING(a SIMILAR b ESCAPE c)`, `TRIM(BOTH FROM x)` (a
 // trim side with no characters) and `EXTRACT(year FROM x)` (the field is a name, never a column).
+// ## m5-t15 (shared-rule change): MySQL `CONVERT(x USING cs)` / `CHAR(… USING cs)` (the
+// character set is a name, never a column) and `CONVERT(x, type)` (a type, never an expression).
 SpecialFormArg =
   ('FROM' | 'FOR' | 'IN' | 'PLACING' | 'USING' | 'BOTH' | 'LEADING' | 'TRAILING' | 'SIMILAR'
    | 'ESCAPE' | ',')? Expr
 | ('BOTH' | 'LEADING' | 'TRAILING')
 | Name
+| 'USING' Name
+| ',' TypeRef
 
 // `CAST(x AS t)`, PG `x::t`, MySQL `CAST(x AS CHAR CHARACTER SET cs)`.
 CastExpr =
