@@ -11,8 +11,9 @@
 //! ```
 //!
 //! R-M5-71 (controller): the two ≥ 980 ‰ gate tests (`pg_accept_reject_matches_libpg_query`,
-//! `pg18_corpus_too`) are `#[ignore]`d until Task 14c (PG grammar completeness) closes the gap
-//! the listings name; the M5 gate runs them with `-- --ignored`. The gate value is unchanged.
+//! `pg18_corpus_too`) were `#[ignore]`d until Task 14c (PG grammar completeness) closed the gap
+//! the listings named; ## m5-t14c: they run again in every nightly (997 ‰ on both tags). The gate
+//! value is unchanged.
 //!
 //! It runs with the `differential` feature in the nightly `sql-differential` job and at the
 //! gate. libpg_query runs in child processes of this test binary (C-M5-4: its
@@ -156,7 +157,6 @@ mod differential {
     }
 
     #[test]
-    #[ignore = "M5 gate: re-enabled by T14c (R-M5-71)"]
     fn pg_accept_reject_matches_libpg_query() {
         let r = run(TAG_17);
         assert!(r.rate_supported_permille() >= 980, "{}", r.summary());
@@ -165,7 +165,6 @@ mod differential {
     }
 
     #[test]
-    #[ignore = "M5 gate: re-enabled by T14c (R-M5-71)"]
     fn pg18_corpus_too() {
         let r = run(TAG_18);
         assert!(r.rate_supported_permille() >= 980, "{}", r.summary());
@@ -173,8 +172,9 @@ mod differential {
         assert!(r.tally.supported >= 30_000, "{}", r.summary());
     }
 
-    /// R-M5-71: while the two rate gates above are ignored, the safety half runs in every
-    /// nightly: no statement of either corpus that Strict accepts and libpg_query refuses.
+    /// R-M5-71: the safety half on its own (it ran every night while the two rate gates above
+    /// were ignored; ## m5-t14c: kept): no statement of either corpus that Strict accepts and
+    /// libpg_query refuses.
     #[test]
     fn the_dangerous_bucket_is_empty_on_both_tags() {
         for r in [run(TAG_17), run(TAG_18)] {

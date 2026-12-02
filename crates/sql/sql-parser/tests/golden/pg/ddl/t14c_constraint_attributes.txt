@@ -1,0 +1,95 @@
+-- construct: constraint attributes
+-- kind: CreateTable
+CREATE TABLE t (a int UNIQUE DEFERRABLE INITIALLY DEFERRED NOT NULL NO INHERIT, NOT NULL a NO INHERIT, CONSTRAINT k CHECK (a > 0) NO INHERIT NOT VALID, PRIMARY KEY (a, b WITHOUT OVERLAPS))
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+        COLUMN_CONSTRAINT
+          UNIQUE_CONSTRAINT
+            WORD "UNIQUE"
+        COLUMN_CONSTRAINT
+          CONSTRAINT_ATTRIBUTE
+            WORD "DEFERRABLE"
+        COLUMN_CONSTRAINT
+          CONSTRAINT_ATTRIBUTE
+            WORD "INITIALLY"
+            WORD "DEFERRED"
+        COLUMN_CONSTRAINT
+          NOT_NULL_CONSTRAINT
+            WORD "NOT"
+            WORD "NULL"
+        COLUMN_CONSTRAINT
+          CONSTRAINT_ATTRIBUTE
+            WORD "NO"
+            WORD "INHERIT"
+      COMMA ","
+      TABLE_CONSTRAINT
+        TABLE_NOT_NULL
+          WORD "NOT"
+          WORD "NULL"
+          NAME_REF
+            IDENT "a"
+        CONSTRAINT_ATTRIBUTE
+          WORD "NO"
+          WORD "INHERIT"
+      COMMA ","
+      TABLE_CONSTRAINT
+        WORD "CONSTRAINT"
+        NAME
+          IDENT "k"
+        TABLE_CHECK
+          CHECK_CONSTRAINT
+            WORD "CHECK"
+            L_PAREN "("
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              BIN_OP
+                OP ">"
+              LITERAL
+                NUMBER "0"
+            R_PAREN ")"
+        CONSTRAINT_ATTRIBUTE
+          WORD "NO"
+          WORD "INHERIT"
+        CONSTRAINT_ATTRIBUTE
+          WORD "NOT"
+          WORD "VALID"
+      COMMA ","
+      TABLE_CONSTRAINT
+        TABLE_PRIMARY_KEY
+          WORD "PRIMARY"
+          WORD "KEY"
+          INDEX_COLUMN_LIST
+            L_PAREN "("
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            COMMA ","
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+            WORD "WITHOUT"
+            WORD "OVERLAPS"
+            R_PAREN ")"
+      R_PAREN ")"
