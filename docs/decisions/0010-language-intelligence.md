@@ -4818,3 +4818,19 @@ list: the grammar now refuses them.
   we-reject listings are the worklist: `JSON_TABLE`, ALTER TABLE forms, account and SHOW forms the
   grammar does not read). The fixes above move rows from the dangerous bucket to agree-reject;
   they do not close gaps.
+
+### R-M5-81 (controller ruling): the MySQL-family rate gate
+
+The ≥ 980 ‰ rate gate on every MySQL and MariaDB line stays, unweakened (as R-M5-71 for
+PostgreSQL); Task 16c (MySQL/MariaDB grammar completeness) closes the gap after Task 16b merges,
+with the we-reject listings as its worklist. Until then `mysql_parse_agrees_with_the_server` and
+`mariadb_parse_agrees_with_the_server` are `#[ignore = "M5 gate: re-enabled by T16c (R-M5-81)"]`
+and run only with `HACIVAT_M5_GATE=1`: `xtask docker test` runs every ignored test with
+`--ignored`, so the ignore alone would not take them out of `docker-full`. **Gate tests** (Task 45
+/ the M5 gate): `HACIVAT_M5_GATE=1 cargo xtask docker test --set full -p hacivat-exec --test
+docker_m5_parse_oracle`. Their security half stays a hard gate in every Docker run:
+`the_dangerous_bucket_is_empty_on_every_server` (the dangerous bucket, every not-comparable
+statement we accept that no hand-checked list explains, every client error) and
+`disagreement_listings_are_pinned` (the exact sets) assert it on all five lines and SQLite; the
+two gate tests add only the rate. SQLite's gate (`sqlite_parse_agrees_with_prepare`, 997 ‰) is not
+affected.
