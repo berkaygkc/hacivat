@@ -159,13 +159,17 @@ pub fn query_shape(stmt: &Stmt, scopes: &ScopeTree, cat: Option<&dyn CatalogView
         } else {
             match t.expr() {
                 Some(Expr::ColumnRef(c)) => match c.qualified_name().and_then(|q| path(&q)) {
-                    Some(p) => match column_in(scopes, select_scope as u32, &p) {
-                        (Lookup::Found(r), Stop::At(l)) if l == level && r.ambiguous.is_empty() => {
-                            column_of(&r.target, lv, &index)
-                                .map_or(SelectItemKind::Expression, SelectItemKind::ColumnRef)
+                    Some(p) => {
+                        match column_in(scopes, select_scope as u32, &p, c.syntax().text_range()) {
+                            (Lookup::Found(r), Stop::At(l))
+                                if l == level && r.ambiguous.is_empty() =>
+                            {
+                                column_of(&r.target, lv, &index)
+                                    .map_or(SelectItemKind::Expression, SelectItemKind::ColumnRef)
+                            }
+                            _ => SelectItemKind::Expression,
                         }
-                        _ => SelectItemKind::Expression,
-                    },
+                    }
                     None => SelectItemKind::Expression,
                 },
                 Some(Expr::Call(call)) if is_aggregate(scopes, d, &call, cat, &path) => {
@@ -243,6 +247,7 @@ fn column_of(
                     column: match &c.target {
                         ColTarget::Catalog { column, .. } => column.clone(),
                         ColTarget::Local { column, .. } => column.clone()?,
+                        ColTarget::Merged { .. } => return None,
                     },
                 });
             }
@@ -261,12 +266,9 @@ fn expand(
 ) -> Lookup<Vec<ColumnRef>> {
     let lv = &scopes.levels[level.0 as usize];
     let unknown = Lookup::Unknown(UnknownReason::NotLoaded);
-    if lv.unknown_items
-        || lv
-            .merged
-            .iter()
-            .any(|m| m.items.iter().all(|i| items.contains(i)))
-    {
+    let mut sorted = items.to_vec();
+    sorted.sort_unstable();
+    if lv.unknown_items || lv.merged.iter().any(|m| m.within(&sorted)) {
         return unknown;
     }
     let mut out = Vec::new();
@@ -290,7 +292,7 @@ fn expand(
                     column: Some(column),
                     ..
                 } => column.clone(),
-                ColTarget::Local { column: None, .. } => return unknown,
+                ColTarget::Local { column: None, .. } | ColTarget::Merged { .. } => return unknown,
             };
             out.push(ColumnRef {
                 range_var: rv,

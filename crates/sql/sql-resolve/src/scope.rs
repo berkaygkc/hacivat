@@ -57,7 +57,9 @@ pub struct ScopeTree {
     pub(crate) rels: Vec<(Vec<Ident>, Lookup<RelHit>)>,
     pub(crate) fns: Vec<(Vec<Ident>, Lookup<FnHit>)>,
     pub(crate) refs: Vec<RefRecord>,
-    pub(crate) cte_uses: Vec<(TextRange, u32)>,
+    /// Relation references that named a CTE (`None`: a comparison the server's rule leaves
+    /// open, so self-containment is unknown).
+    pub(crate) cte_uses: Vec<(TextRange, Option<u32>)>,
     /// The lookup said every miss is `Unknown` (SEM-02).
     pub(crate) misses_unknown: bool,
     /// The depth guard cut the tree: nothing is self-contained.
@@ -84,7 +86,14 @@ pub(crate) struct Level {
     pub items: Vec<Item>,
     pub merged: Vec<Merged>,
     pub outputs: Outputs,
-    /// An item of this level could not be read (an error node in FROM): unqualified and
+    /// The select list's explicit aliases (stored form) with their target's text, in order;
+    /// `None` for an alias that cannot be read. SQLite's output names are these only;
+    /// MySQL's select-list subqueries read the earlier ones.
+    pub aliases: Vec<(Option<Name>, TextRange)>,
+    /// The bare column names of the level's GROUP BY (MySQL HAVING prefers them); `None` for
+    /// one that cannot be read.
+    pub group_names: Vec<Option<Ident>>,
+    /// An item of this level could not be read (an error node in its text): unqualified and
     /// qualified misses here are `Unknown`.
     pub unknown_items: bool,
 }
@@ -154,14 +163,34 @@ pub(crate) enum ColTarget {
         level: LevelId,
         column: Option<Name>,
     },
+    /// A merged column, through PostgreSQL's `JOIN … USING (…) AS j`.
+    Merged {
+        level: LevelId,
+        column: Name,
+    },
 }
 
-/// A `USING`/`NATURAL` merged column.
+/// A `USING`/`NATURAL` merged column of the join over items `lo..hi`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Merged {
     /// `None`: a NATURAL join over unknown columns (any name may be merged).
     pub name: Option<Name>,
-    pub items: Vec<u32>,
+    pub lo: u32,
+    pub hi: u32,
+}
+
+impl Merged {
+    /// Whether every item of the join is in `items` (sorted).
+    pub(crate) fn within(&self, items: &[u32]) -> bool {
+        let a = items.partition_point(|&i| i < self.lo);
+        let b = items.partition_point(|&i| i < self.hi);
+        (b - a) as u32 == self.hi - self.lo
+    }
+
+    /// Whether item `i` takes part in the join.
+    pub(crate) fn has(&self, i: u32) -> bool {
+        (self.lo..self.hi).contains(&i)
+    }
 }
 
 /// The clause a scope serves (select-alias visibility differs per clause and dialect).
@@ -182,6 +211,9 @@ pub(crate) enum Clause {
     Dml,
     /// MySQL multi-table DELETE targets: relation names resolve against the items.
     DeleteTargets,
+    /// A name the builder cannot place (MySQL's DELETE target named like a visible CTE):
+    /// relation lookups are `Unknown`.
+    Opaque,
     Other,
 }
 
@@ -189,7 +221,10 @@ pub(crate) enum Clause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub level: LevelId,
+    /// The items it sees, sorted.
     pub items: Vec<u32>,
+    /// The level's merged columns it sees (indices into `Level::merged`), computed once.
+    pub merged: Vec<u32>,
     pub parent: Option<u32>,
     pub clause: Clause,
     pub env: Option<u32>,
@@ -210,8 +245,6 @@ pub(crate) struct Cte {
     pub range: TextRange,
     pub body: Option<LevelId>,
     pub cols: Cols,
-    /// Its body is being or has been built (a later sibling of a RECURSIVE list is not).
-    pub started: bool,
 }
 
 /// CTEs visible at a point: the innermost node first.
@@ -219,6 +252,10 @@ pub(crate) struct Cte {
 pub(crate) struct CteEnv {
     pub ctes: Vec<u32>,
     pub parent: Option<u32>,
+    /// A whole WITH list visible in every body: PostgreSQL/MySQL `RECURSIVE` (a reference to a
+    /// later sibling is `Unknown`) or SQLite (every sibling is visible, `forward`).
+    pub list: bool,
+    pub forward: bool,
 }
 
 /// A column reference of the statement and where its resolution stopped (self-containment).
@@ -325,13 +362,23 @@ pub fn is_self_contained(level: LevelId, scopes: &ScopeTree) -> SelfContained {
     if unknown {
         return SelfContained::Unknown;
     }
-    for (at, cte) in &scopes.cte_uses {
-        let defined = scopes.ctes[*cte as usize].range;
-        if range.contains_range(*at) && !range.contains_range(defined) {
-            return SelfContained::NeedsCte;
+    let mut needs = false;
+    for (_, cte) in scopes
+        .cte_uses
+        .iter()
+        .filter(|(at, _)| range.contains_range(*at))
+    {
+        match cte {
+            Some(c) if !range.contains_range(scopes.ctes[*c as usize].range) => needs = true,
+            Some(_) => {}
+            None => return SelfContained::Unknown,
         }
     }
-    SelfContained::Yes
+    if needs {
+        SelfContained::NeedsCte
+    } else {
+        SelfContained::Yes
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -383,7 +430,7 @@ impl<'a> Builder<'a> {
         let pending = std::mem::take(&mut self.pending);
         for p in pending {
             let stop = match p.path {
-                Some(path) => resolve::column_in(&self.t, p.scope, &path).1,
+                Some(path) => resolve::column_in(&self.t, p.scope, &path, p.range).1,
                 None => Stop::Unknown,
             };
             self.t.refs.push(RefRecord {
@@ -421,6 +468,8 @@ impl<'a> Builder<'a> {
             items: Vec::new(),
             merged: Vec::new(),
             outputs: Outputs::default(),
+            aliases: Vec::new(),
+            group_names: Vec::new(),
             unknown_items: kind == LevelKind::Unknown,
         });
         LevelId(self.t.levels.len() as u32 - 1)
@@ -448,9 +497,20 @@ impl<'a> Builder<'a> {
         clause: Clause,
         env: Option<u32>,
     ) -> u32 {
+        let mut items = items;
+        items.sort_unstable();
+        items.dedup();
+        let merged = self.t.levels[level.0 as usize]
+            .merged
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.within(&items))
+            .map(|(i, _)| i as u32)
+            .collect();
         self.t.scopes.push(Scope {
             level,
             items,
+            merged,
             parent,
             clause,
             env,
@@ -492,6 +552,10 @@ impl<'a> Builder<'a> {
 
     fn lookup_function(&mut self, q: &ast::QualifiedName) {
         let Some(path) = self.path(q) else { return };
+        self.lookup_function_path(path);
+    }
+
+    fn lookup_function_path(&mut self, path: Vec<Ident>) {
         if self.t.fns.iter().any(|(p, _)| *p == path) {
             return;
         }
@@ -632,6 +696,11 @@ impl<'a> Builder<'a> {
             Some(body) => self.body(&body, outer, env),
             None => self.new_level(range, LevelKind::Unknown),
         };
+        // An error node in the statement's own text (PostgreSQL's `(a JOIN b) AS j` leaves the
+        // alias as one) may hide an item.
+        if has_error(s.syntax()) {
+            self.level(level).unknown_items = true;
+        }
         self.order_by(s.order_by_clause(), level, outer, env);
         let rest: Vec<SyntaxNode> = [
             s.limit_clause().map(|c| c.syntax().clone()),
@@ -686,7 +755,9 @@ impl<'a> Builder<'a> {
         env: Option<u32>,
     ) -> Option<u32> {
         let Some(w) = w else { return env };
-        let recursive = w.recursive_kw().is_some();
+        // SQLite: every CTE of the list is visible in every body (`RECURSIVE` is optional).
+        let forward = self.d == DialectId::Sqlite;
+        let recursive = w.recursive_kw().is_some() || forward;
         let list: Vec<ast::CommonTableExpr> = w.common_table_exprs().collect();
         let mut ids = Vec::new();
         for cte in &list {
@@ -700,7 +771,6 @@ impl<'a> Builder<'a> {
                 range: cte.syntax().text_range(),
                 body: None,
                 cols: cols.unwrap_or(Cols::Unknown),
-                started: false,
             });
             ids.push(self.t.ctes.len() as u32 - 1);
         }
@@ -709,11 +779,12 @@ impl<'a> Builder<'a> {
             self.t.envs.push(CteEnv {
                 ctes: ids.clone(),
                 parent: env,
+                list: true,
+                forward,
             });
             cur = Some(self.t.envs.len() as u32 - 1);
         }
         for (cte, &id) in list.iter().zip(&ids) {
-            self.t.ctes[id as usize].started = true;
             let body_env = cur;
             let level = cte.body().and_then(|b| self.statement(&b, outer, body_env));
             self.t.ctes[id as usize].body = level;
@@ -729,6 +800,8 @@ impl<'a> Builder<'a> {
                 self.t.envs.push(CteEnv {
                     ctes: vec![id],
                     parent: cur,
+                    list: false,
+                    forward: false,
                 });
                 cur = Some(self.t.envs.len() as u32 - 1);
             }
@@ -789,6 +862,9 @@ impl<'a> Builder<'a> {
         env: Option<u32>,
     ) -> LevelId {
         let l = self.new_level(range, LevelKind::Core);
+        if has_error(c.syntax()) {
+            self.level(l).unknown_items = true;
+        }
         if let Some(from) = c.from_clause() {
             self.add_from_clause(&from, l, outer, env);
         }
@@ -823,7 +899,16 @@ impl<'a> Builder<'a> {
             self.region(g.syntax().text_range(), sc);
             for e in g.grouping_elements() {
                 match e {
-                    ast::GroupingElement::Expr(e) => self.bare_or_expr(&e, bare, sc),
+                    ast::GroupingElement::Expr(e) => {
+                        if let Expr::ColumnRef(c) = &e
+                            && let Some(q) = c.qualified_name()
+                            && q.parts().count() == 1
+                        {
+                            let name = self.path(&q).and_then(|p| p.into_iter().next());
+                            self.level(l).group_names.push(name);
+                        }
+                        self.bare_or_expr(&e, bare, sc)
+                    }
                     other => self.scan(other.syntax(), sc),
                 }
             }
@@ -843,7 +928,21 @@ impl<'a> Builder<'a> {
                 complete: true,
             },
         };
-        self.level(l).outputs = outputs;
+        let aliases: Vec<(Option<Name>, TextRange)> = c
+            .target_list()
+            .iter()
+            .flat_map(|t| t.targets())
+            .filter_map(|t| {
+                let a = t.alias()?;
+                Some((
+                    self.alias_ident(&a).map(|id| stored(self.d, &id)),
+                    t.syntax().text_range(),
+                ))
+            })
+            .collect();
+        let lv = self.level(l);
+        lv.outputs = outputs;
+        lv.aliases = aliases;
         l
     }
 
@@ -1007,22 +1106,55 @@ impl<'a> Builder<'a> {
                         .column_list()
                         .map(|c| c.name_refs().map(|n| self.name_ref(&n)).collect())
                         .unwrap_or(None);
-                    let items: Vec<u32> = (lo..hi).collect();
-                    match names {
+                    let d = self.d;
+                    let merged_names: Option<Vec<Name>> =
+                        names.map(|ns| ns.iter().map(|n| stored(d, n)).collect());
+                    match &merged_names {
                         Some(names) => {
-                            let d = self.d;
                             for n in names {
                                 self.level(l).merged.push(Merged {
-                                    name: Some(stored(d, &n)),
-                                    items: items.clone(),
+                                    name: Some(n.clone()),
+                                    lo,
+                                    hi,
                                 });
                             }
                         }
-                        None => self.level(l).merged.push(Merged { name: None, items }),
+                        None => self.level(l).merged.push(Merged { name: None, lo, hi }),
                     }
                     // Hover on a USING column: both sides.
                     let sc = self.scope(l, (lo..hi).collect(), outer, Clause::On, env);
                     self.region(u.syntax().text_range(), sc);
+                    // PostgreSQL 14's `USING (…) AS j`: `j` names the merged columns, and only
+                    // qualified.
+                    if u.as_kw().is_some() {
+                        let alias = u.name().and_then(|n| self.name(&n));
+                        let item = Item {
+                            uncertain: alias.is_none(),
+                            refname: alias,
+                            aliased: true,
+                            written: Vec::new(),
+                            source: Source::Pseudo,
+                            cols: match merged_names {
+                                Some(names) => Cols::Known(
+                                    names
+                                        .into_iter()
+                                        .map(|n| Col {
+                                            name: Some(n.clone()),
+                                            target: ColTarget::Merged {
+                                                level: l,
+                                                column: n,
+                                            },
+                                        })
+                                        .collect(),
+                                ),
+                                None => Cols::Unknown,
+                            },
+                            name_only: true,
+                            keyword: false,
+                            layer: SourceLayer::Local,
+                        };
+                        self.push_item(l, item);
+                    }
                 }
                 None if natural => self.natural(l, lo, rhs_lo, hi),
                 None => {}
@@ -1048,7 +1180,6 @@ impl<'a> Builder<'a> {
             }
             Some(out)
         };
-        let items: Vec<u32> = (lo..hi).collect();
         let merged = match (side(lo, mid), side(mid, hi)) {
             (Some(left), Some(right)) => {
                 let mut out = Vec::new();
@@ -1069,17 +1200,18 @@ impl<'a> Builder<'a> {
                     if hit {
                         out.push(Merged {
                             name: Some(n.clone()),
-                            items: items.clone(),
+                            lo,
+                            hi,
                         });
                     }
                 }
                 if unsure {
-                    vec![Merged { name: None, items }]
+                    vec![Merged { name: None, lo, hi }]
                 } else {
                     out
                 }
             }
-            _ => vec![Merged { name: None, items }],
+            _ => vec![Merged { name: None, lo, hi }],
         };
         self.level(l).merged.extend(merged);
     }
@@ -1174,9 +1306,9 @@ impl<'a> Builder<'a> {
         range: TextRange,
     ) -> Item {
         if let [name] = path.as_slice() {
-            match self.find_cte(env, name) {
+            match self.find_cte(env, name, range) {
                 CteHit::Found(id) => {
-                    self.t.cte_uses.push((range, id));
+                    self.t.cte_uses.push((range, Some(id)));
                     let cte = &self.t.ctes[id as usize];
                     let mut item = Item {
                         refname: Some(name.clone()),
@@ -1193,9 +1325,7 @@ impl<'a> Builder<'a> {
                     return item;
                 }
                 CteHit::Uncertain(id) => {
-                    if let Some(id) = id {
-                        self.t.cte_uses.push((range, id));
-                    }
+                    self.t.cte_uses.push((range, id));
                     let mut item = Item {
                         refname: Some(name.clone()),
                         aliased: false,
@@ -1216,8 +1346,8 @@ impl<'a> Builder<'a> {
         self.relation_item(path, alias)
     }
 
-    pub(crate) fn find_cte(&self, env: Option<u32>, name: &Ident) -> CteHit {
-        find_cte(&self.t, &self.ctx, env, name)
+    pub(crate) fn find_cte(&self, env: Option<u32>, name: &Ident, at: TextRange) -> CteHit {
+        find_cte(&self.t, &self.ctx, env, name, at)
     }
 
     // --- outputs -----------------------------------------------------------------------------
@@ -1267,11 +1397,9 @@ impl<'a> Builder<'a> {
             names: Vec::new(),
             complete: !lv.unknown_items,
         };
-        if lv
-            .merged
-            .iter()
-            .any(|m| m.items.iter().all(|i| items.contains(i)))
-        {
+        let mut sorted = items.to_vec();
+        sorted.sort_unstable();
+        if lv.merged.iter().any(|m| m.within(&sorted)) {
             out.complete = false;
             return out;
         }
@@ -1305,6 +1433,14 @@ impl<'a> Builder<'a> {
                     let path = ast::ColumnRef::cast(n.clone())
                         .and_then(|c| c.qualified_name())
                         .and_then(|q| self.path(&q));
+                    // PostgreSQL's attribute notation: `rel.f` may be the call `f(rel)`.
+                    if has_pg_rule(self.d)
+                        && let Some(p) = &path
+                        && p.len() >= 2
+                        && let Some(last) = p.last()
+                    {
+                        self.lookup_function_path(vec![last.clone()]);
+                    }
                     self.pending.push(Pending {
                         range: n.text_range(),
                         scope,
@@ -1382,17 +1518,45 @@ impl<'a> Builder<'a> {
             let mut names: Vec<(String, bool, bool)> = Vec::new();
             match self.t.pg_major {
                 Some(m) if m >= 18 => {
-                    names.push(("old".into(), false, true));
-                    names.push(("new".into(), false, true));
+                    // `RETURNING WITH (OLD AS o)` renames the row: `old` is no longer it.
+                    let mut renamed = (false, false);
                     if let Some(w) = r.returning_with() {
-                        for n in w.names() {
-                            match self.name(&n) {
-                                Some(id) => {
-                                    names.push((stored(self.d, &id).to_string(), false, false));
+                        let mut which: Option<bool> = None;
+                        for e in w.syntax().children_with_tokens() {
+                            match e {
+                                rowan::NodeOrToken::Token(t) if t.kind() == SyntaxKind::WORD => {
+                                    if t.text().eq_ignore_ascii_case("OLD") {
+                                        which = Some(true);
+                                    } else if t.text().eq_ignore_ascii_case("NEW") {
+                                        which = Some(false);
+                                    }
                                 }
-                                None => self.level(l).unknown_items = true,
+                                rowan::NodeOrToken::Node(n) => {
+                                    if let Some(n) = ast::Name::cast(n) {
+                                        match which {
+                                            Some(true) => renamed.0 = true,
+                                            Some(false) => renamed.1 = true,
+                                            None => {}
+                                        }
+                                        match self.name(&n) {
+                                            Some(id) => names.push((
+                                                stored(self.d, &id).to_string(),
+                                                false,
+                                                false,
+                                            )),
+                                            None => self.level(l).unknown_items = true,
+                                        }
+                                    }
+                                }
+                                rowan::NodeOrToken::Token(_) => {}
                             }
                         }
+                    }
+                    if !renamed.0 {
+                        names.push(("old".into(), false, true));
+                    }
+                    if !renamed.1 {
+                        names.push(("new".into(), false, true));
                     }
                 }
                 Some(_) => {}
@@ -1461,6 +1625,9 @@ impl<'a> Builder<'a> {
         let env = self.with_clause(i.with_clause(), outer, env);
         let range = i.syntax().text_range();
         let l = self.new_level(range, LevelKind::Dml);
+        if has_error(i.syntax()) {
+            self.level(l).unknown_items = true;
+        }
         let Some(path) = i.qualified_name().and_then(|q| self.path(&q)) else {
             self.level(l).unknown_items = true;
             return l;
@@ -1558,6 +1725,9 @@ impl<'a> Builder<'a> {
         let env = self.with_clause(u.with_clause(), outer, env);
         let range = u.syntax().text_range();
         let l = self.new_level(range, LevelKind::Dml);
+        if has_error(u.syntax()) {
+            self.level(l).unknown_items = true;
+        }
         // MySQL's multi-table UPDATE may read a CTE among its tables; PostgreSQL's and
         // SQLite's one target is always a catalog table.
         let (lo, hi) = match u.targets() {
@@ -1611,6 +1781,9 @@ impl<'a> Builder<'a> {
         let env = self.with_clause(dl.with_clause(), outer, env);
         let range = dl.syntax().text_range();
         let l = self.new_level(range, LevelKind::Dml);
+        if has_error(dl.syntax()) {
+            self.level(l).unknown_items = true;
+        }
         // MySQL's multi-table forms name their targets by the statement's references.
         let mut target_names: Vec<SyntaxNode> = Vec::new();
         let mut target = None;
@@ -1627,10 +1800,37 @@ impl<'a> Builder<'a> {
                 }
             }
         } else {
-            // The target is a catalog table, never a CTE.
+            // The target is a catalog table, never a CTE. MySQL with a visible CTE of the
+            // target's name: which one the server takes is not pinned.
             let mut first = true;
             for it in dl.from_items() {
                 let range = it.syntax().text_range();
+                if mysql_like(self.d)
+                    && let FromItem::TableRef(t) = &it
+                    && let Some(path) = t.qualified_name().and_then(|q| self.path(&q))
+                    && let [name] = path.as_slice()
+                    && !matches!(self.find_cte(env, name, range), CteHit::None)
+                {
+                    let item = Item {
+                        refname: Some(name.clone()),
+                        aliased: false,
+                        written: path.clone(),
+                        source: Source::Unknown,
+                        cols: Cols::Unknown,
+                        name_only: false,
+                        uncertain: true,
+                        keyword: false,
+                        layer: SourceLayer::Snapshot,
+                    };
+                    let i = self.push_item(l, item);
+                    let sc = self.scope(l, vec![i], None, Clause::Opaque, None);
+                    self.region(range, sc);
+                    if first {
+                        target = Some(i);
+                    }
+                    first = false;
+                    continue;
+                }
                 let (lo, hi) = self.add_from_item(it, l, outer, None);
                 self.target_region(range, l, (lo..hi).collect());
                 if first && hi > lo {
@@ -1673,6 +1873,9 @@ impl<'a> Builder<'a> {
         let env = self.with_clause(m.with_clause(), outer, env);
         let range = m.syntax().text_range();
         let l = self.new_level(range, LevelKind::Dml);
+        if has_error(m.syntax()) {
+            self.level(l).unknown_items = true;
+        }
         let Some(path) = m.qualified_name().and_then(|q| self.path(&q)) else {
             self.level(l).unknown_items = true;
             return l;
@@ -1860,14 +2063,22 @@ pub(crate) enum CteHit {
     None,
 }
 
-pub(crate) fn find_cte(t: &ScopeTree, ctx: &IdentCtx, env: Option<u32>, name: &Ident) -> CteHit {
+pub(crate) fn find_cte(
+    t: &ScopeTree,
+    ctx: &IdentCtx,
+    env: Option<u32>,
+    name: &Ident,
+    at: TextRange,
+) -> CteHit {
     let mut e = env;
     while let Some(id) = e {
         let node = &t.envs[id as usize];
         for &c in node.ctes.iter().rev() {
             let cte = &t.ctes[c as usize];
+            // A reference before the CTE's own text is a forward reference.
+            let forward = node.list && at.start() < cte.range.start();
             match idents_match(ctx, NameClass::Table, &cte.name, name) {
-                Tri::Yes if cte.started => return CteHit::Found(c),
+                Tri::Yes if !forward || node.forward => return CteHit::Found(c),
                 Tri::Yes => return CteHit::Uncertain(Some(c)),
                 Tri::Maybe => return CteHit::Uncertain(None),
                 Tri::No => {}
@@ -1959,6 +2170,24 @@ pub(crate) fn alias_of(d: DialectId, a: &ast::Alias) -> Option<Ident> {
         return first_token(n.syntax()).and_then(|t| ident_of_token(d, &t));
     }
     a.string_token().and_then(|t| unquote_string(t.text()))
+}
+
+/// Whether `n`'s own text (not a nested query's, which is its own level) holds an error node.
+fn has_error(n: &SyntaxNode) -> bool {
+    let mut walk = n.preorder();
+    while let Some(ev) = walk.next() {
+        let WalkEvent::Enter(c) = ev else { continue };
+        if c == *n {
+            continue;
+        }
+        match c.kind() {
+            SyntaxKind::ERROR => return true,
+            SyntaxKind::SELECT_STMT => walk.skip_subtree(),
+            k if Stmt::can_cast(k) => walk.skip_subtree(),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The first non-trivia token of `n`.

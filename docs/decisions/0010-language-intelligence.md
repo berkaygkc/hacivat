@@ -3942,3 +3942,101 @@ SQLite catalogs).
 - **Task 37 (C-R1):** the select-alias matrix above is what the Docker rows check.
 - **M4 / Task 41:** `ColumnInfo` needs MySQL/MariaDB's `INVISIBLE` flag before `*` can expand
   there.
+
+## m5-t21-fr1 — review fix round 1 (supersedes the m5-t21 points named below)
+
+(Review of `f51e04ee`; the reviewer verified the server facts below. Tests in
+`sql-resolve/tests/dialect_deltas.rs` unless named; `first_on_sees_only_its_join_subtree` now writes
+the `xx.x1` it asserts on, so the function lookup C1 needs exists.)
+
+- **C1 (fail closed): PostgreSQL attribute notation.** `rel.f` where `rel` has no column `f` is
+  the call `f(rel)` (computed fields). A qualified miss on a matched item is therefore `Unknown`
+  on PostgreSQL's own rule, and `Missing` only when the unqualified function lookup of `f` is a
+  certain miss (the builder looks `f` up for every qualified column reference). With
+  `pg_catalog` unloaded (the seed) it stays `Unknown`; a function of that name makes it
+  `Unknown` too. Other dialects have no such notation. Test
+  `pg_attribute_notation_keeps_a_qualified_miss_unknown`. **Carry (Tasks 22, 26):** a qualified
+  "column" on PostgreSQL may run a function; touched objects and the classifier must treat
+  `rel.f` as a possible call when `f` is not a column.
+- **I1: SQLite's WITH lists.** Every CTE of a SQLite WITH list is visible in every body (forward
+  references; `RECURSIVE` is optional, and a non-compound self-reference is the server's
+  "circular reference" error): SQLite is treated as `RECURSIVE`, with forward references found.
+  On PostgreSQL/MySQL `RECURSIVE` a forward reference stays `Unknown`. A forward reference is now
+  told by position (the reference before the CTE's own text), so `resolve_name` and the builder
+  agree (the `started` flag is gone). Test `sqlite_ctes_see_every_sibling`.
+- **I2: select-alias visibility, as verified** (supersedes `m5-t21`'s "Select-alias visibility"
+  paragraph):
+  - PostgreSQL: unchanged (a bare ORDER BY name output first; a bare GROUP BY name input first;
+    never in WHERE, HAVING, the select list or inside an expression).
+  - (a) MySQL/MariaDB and SQLite ORDER BY: a **bare** name is output first; **inside an
+    expression** the input columns come first.
+  - (b) SQLite's output names are its explicit aliases only (a plain column in the select list
+    is no output name).
+  - (c) SQLite's ORDER BY and GROUP BY never read an outer query: a miss there is `Missing`
+    (`Unknown` when the walk came from a subquery inside them).
+  - (d) MySQL/MariaDB HAVING: output first, unless the name is a bare GROUP BY name (then input
+    first); a GROUP BY name the rule cannot compare makes the order unpinned.
+  - (e) A MySQL/MariaDB select-list subquery may read the **earlier** aliases of the outer select
+    list (the select list itself never reads its own aliases).
+  - Where the order is not pinned ((d) uncertain, (e)), a name that is both an alias and an input
+    column is `Unknown`.
+  - MySQL GROUP BY and SQLite WHERE/GROUP BY/HAVING: input first, unchanged.
+  Tests `order_by_expressions_prefer_input_columns`,
+  `sqlite_order_and_group_by_read_aliases_and_their_own_level_only`,
+  `mysql_having_prefers_the_alias_unless_grouped`,
+  `mysql_select_list_subqueries_read_earlier_aliases`.
+- **I3: `JOIN … USING (…) AS j`** (PostgreSQL 14+): `j` is a name-only item holding the merged
+  columns (`j.id` is the merged column; `j.a` of a side's other column is a miss). Test
+  `pg_using_alias_names_the_merged_columns`.
+- **Minors.**
+  - A merged column is ambiguous with another item of the scope holding the same name (`t1 JOIN
+    t2 USING (id), t3`); an item with unknown columns there makes it `Unknown`
+    (`merged_column_is_ambiguous_with_a_third_table`).
+  - A level whose own text holds an error node (any depth, nested queries aside) is
+    `unknown_items`: PostgreSQL's `(a JOIN b) AS j`, which the grammar leaves as a trailing
+    `ERROR`, no longer gives a certain miss (`a_level_with_an_error_node_is_uncertain`).
+  - PostgreSQL 18 `RETURNING WITH (OLD AS o)` hides `old` (likewise `NEW AS n` hides `new`)
+    (`pg_returning_with_hides_the_renamed_row`).
+  - MySQL's single-table DELETE whose target is named like a visible CTE: which one the server
+    takes is not pinned: the target and every column of it are `Unknown`
+    (`mysql_delete_target_named_like_a_cte_is_unknown`).
+  - Merged-column visibility is computed once per scope (`Scope::merged`; merged columns are
+    item ranges `lo..hi`): 300 USING joins × 300 references now resolve in milliseconds in debug
+    (`many_using_joins_resolve`).
+  - A CTE comparison the server's rule leaves open (`CteHit::Uncertain(None)`) is recorded, and
+    `is_self_contained` answers `Unknown` for a level holding it
+    (`an_uncertain_cte_reference_is_not_self_contained`).
+  - **Depth (recorded):** expression walks are iterative and joins' left-deep chains unrolled; a
+    nested query block costs one builder recursion (`select` → `core`/`body` → `scan`, a few
+    hundred bytes in release); past `stack_room() < 1 MiB` (48 levels off a big stack) the block
+    is an unknown level. The parser's own limits (`Limits::EDITOR`) cap nesting before that on a
+    16 MiB stack: the 400-deep scalar-subquery test resolves without reaching the guard.
+
+### Task 37 C-R1 rows (select-alias visibility; what the resolver answers, for the Docker rows to confirm: the five reviewer-verified facts above, the rest Inferred)
+
+| Statement (table `t(a, b)`) | PostgreSQL | MySQL/MariaDB | SQLite |
+|---|---|---|---|
+| `SELECT b AS a FROM t ORDER BY a` | output `a` | output `a` | output `a` |
+| `SELECT b AS a FROM t ORDER BY a + 0` | input `t.a` | input `t.a` | input `t.a` |
+| `SELECT b AS x FROM t ORDER BY x + 0` | error | output `x` | output `x` |
+| `SELECT b AS a FROM t GROUP BY a` | input `t.a` | input `t.a` | input `t.a` |
+| `SELECT count(*) AS a FROM t GROUP BY b HAVING a > 1` | input `t.a` (error: not grouped) | output `a` | input `t.a` |
+| `SELECT b AS a FROM t GROUP BY a HAVING a > 1` | input | input `t.a` | input |
+| `SELECT b AS x FROM t WHERE x > 0` | error | error | output `x` |
+| `SELECT b FROM t ORDER BY b` (no alias) | output/input (same) | same | input (no output name) |
+| `SELECT (SELECT 1 FROM u ORDER BY a) FROM t` (`u` without `a`) | outer `t.a` | outer `t.a` | error |
+| `SELECT b AS x, (SELECT x) FROM t` | error | output `x` | error |
+| `SELECT (SELECT x), b AS x FROM t` | error | error | error |
+
+### Carries added
+
+- **Task 34:** MySQL/MariaDB loadable UDFs (`CREATE FUNCTION … SONAME`) shadow nothing in the
+  built-ins layer but answer unqualified calls: until the catalog lists them, an unqualified
+  function miss on MySQL/MariaDB must stay `Unknown` (today it is, because the built-ins layer is
+  `Unknown`; keep it so when the curated rows land).
+- **Tasks 22 / M6:** a session's temporary tables are not in the snapshot (PostgreSQL `pg_temp`
+  of another session, MySQL temporary tables): a relation miss is certain only when the session's
+  tracked temporary objects are known (M3-1); feed them to the lookup (or keep misses `Unknown`).
+- **SQLite triggers:** a non-TEMP trigger's body resolves unqualified names in the trigger's own
+  schema, not the connection's `temp, main, …` order; the builder uses the search order (a carry
+  for the trigger-aware lookup).

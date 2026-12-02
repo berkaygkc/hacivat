@@ -29,12 +29,13 @@ use sql_catalog::types::{FnSig, Name, RelRef};
 use sql_dialect::DialectId;
 use sql_ident::Ident;
 use sql_ident::key::{IdentCtx, NameClass};
-use sql_syntax::SyntaxNodePtr;
+use sql_syntax::{SyntaxNodePtr, TextRange, TextSize};
 
 use crate::context::StmtContext;
 use crate::lookup::{Probe, Tri, has_pg_rule, idents_match, name_matches};
 use crate::scope::{
-    Clause, ColTarget, Cols, CteHit, Item, LevelId, LevelKind, ScopeTree, Source, find_cte,
+    Clause, ColTarget, Cols, CteHit, Item, Level, LevelId, LevelKind, Scope, ScopeTree, Source,
+    find_cte,
 };
 
 /// One part of a written name, with its quoting.
@@ -164,8 +165,8 @@ pub fn resolve_name(
         return unknown();
     };
     let r = match kind {
-        NameKind::Column => column_in(scopes, scope, path).0,
-        NameKind::Relation => relation_in(scopes, scope, path),
+        NameKind::Column => column_in(scopes, scope, path, at.text_range()).0,
+        NameKind::Relation => relation_in(scopes, scope, path, at.text_range()),
         NameKind::Function => function_in(scopes, path),
         _ => unknown(),
     };
@@ -178,14 +179,16 @@ pub fn resolve_name(
 // ---------------------------------------------------------------------------------------------
 // Relations and functions.
 
-fn relation_in(t: &ScopeTree, scope: u32, path: &[Ident]) -> Lookup<Resolution> {
+fn relation_in(t: &ScopeTree, scope: u32, path: &[Ident], at: TextRange) -> Lookup<Resolution> {
     let ctx = t.ctx.as_ref().expect("a built tree");
     let sc = &t.scopes[scope as usize];
-    if sc.clause == Clause::DeleteTargets {
-        return delete_target(t, scope, path);
+    match sc.clause {
+        Clause::DeleteTargets => return delete_target(t, scope, path),
+        Clause::Opaque => return unknown(),
+        _ => {}
     }
     if let [name] = path {
-        match find_cte(t, ctx, sc.env, name) {
+        match find_cte(t, ctx, sc.env, name, at) {
             CteHit::Found(id) => {
                 let cte = &t.ctes[id as usize];
                 return match cte.body {
@@ -337,34 +340,68 @@ pub(crate) fn item_matches(ctx: &IdentCtx, item: &Item, qual: &[Ident]) -> Tri {
     }
 }
 
-/// When a clause sees the level's output names.
+/// When (and whether) a clause sees the level's output names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OutputPref {
     Never,
-    /// Before the input columns (ORDER BY).
+    /// Before the input columns (a bare ORDER BY name).
     First,
-    /// After the level's own input columns, before outer levels (GROUP BY; SQLite WHERE).
+    /// After the level's own input columns, before outer levels.
     AfterLocal,
+    /// The server's order is not pinned: a name that is both is `Unknown`.
+    Either,
 }
 
-/// The select-alias visibility matrix (alg/12 SQL-RES-01) with each dialect's preference.
-fn output_pref(d: DialectId, clause: Clause) -> OutputPref {
-    match clause {
-        _ if has_pg_rule(d) => match clause {
-            // A bare name only, never inside an expression.
+/// The select-alias visibility matrix (alg/12 SQL-RES-01) with each server's order, as the
+/// review of Task 21 verified it:
+/// - PostgreSQL: a bare ORDER BY name is an output name first; a bare GROUP BY name an input
+///   column first; never in WHERE, HAVING or inside an expression.
+/// - MySQL/MariaDB: a bare ORDER BY name output first, inside an expression input first; GROUP
+///   BY input first; HAVING output first unless the name is in GROUP BY (then input first).
+/// - SQLite: a bare ORDER BY name output first, inside an expression input first; WHERE, GROUP
+///   BY and HAVING input first; its output names are the explicit aliases only.
+fn output_pref(t: &ScopeTree, d: DialectId, sc: &Scope, c: &Probe<'_>) -> OutputPref {
+    let clause = sc.clause;
+    if has_pg_rule(d) {
+        return match clause {
             Clause::OrderBy { bare: true } => OutputPref::First,
             Clause::GroupBy { bare: true } => OutputPref::AfterLocal,
             _ => OutputPref::Never,
-        },
-        Clause::OrderBy { .. } => match d {
-            DialectId::MySql | DialectId::MariaDb | DialectId::Sqlite => OutputPref::First,
-            _ => OutputPref::Never,
-        },
-        Clause::GroupBy { .. } | Clause::Having => match d {
-            DialectId::MySql | DialectId::MariaDb | DialectId::Sqlite => OutputPref::AfterLocal,
-            _ => OutputPref::Never,
-        },
-        Clause::Where if d == DialectId::Sqlite => OutputPref::AfterLocal,
+        };
+    }
+    let mysql = matches!(d, DialectId::MySql | DialectId::MariaDb);
+    let sqlite = d == DialectId::Sqlite;
+    if !mysql && !sqlite {
+        return OutputPref::Never;
+    }
+    match clause {
+        Clause::OrderBy { bare: true } => OutputPref::First,
+        Clause::OrderBy { bare: false } | Clause::GroupBy { .. } => OutputPref::AfterLocal,
+        Clause::Having if sqlite => OutputPref::AfterLocal,
+        Clause::Having => {
+            let lv = &t.levels[sc.level.0 as usize];
+            let mut grouped = Tri::No;
+            for g in &lv.group_names {
+                let m = match g {
+                    Some(g) => c.test(&crate::lookup::stored(d, g)),
+                    None => Tri::Maybe,
+                };
+                match m {
+                    Tri::Yes => {
+                        grouped = Tri::Yes;
+                        break;
+                    }
+                    Tri::Maybe => grouped = Tri::Maybe,
+                    Tri::No => {}
+                }
+            }
+            match grouped {
+                Tri::Yes => OutputPref::AfterLocal,
+                Tri::No => OutputPref::First,
+                Tri::Maybe => OutputPref::Either,
+            }
+        }
+        Clause::Where if sqlite => OutputPref::AfterLocal,
         _ => OutputPref::Never,
     }
 }
@@ -411,6 +448,10 @@ fn col_target(target: &ColTarget, name: &Name) -> Option<Resolved> {
             column: column.clone().unwrap_or_else(|| name.clone()),
         }),
         ColTarget::Local { .. } => None,
+        ColTarget::Merged { level, column } => Some(Resolved::MergedColumn {
+            level: *level,
+            column: column.clone(),
+        }),
     }
 }
 
@@ -450,48 +491,64 @@ fn in_item(ctx: &IdentCtx, item: &Item, c: &Probe<'_>) -> Step {
     }
 }
 
+/// `c` among the items of `sc` for which `take` holds (name-only rows never), each match a
+/// resolution.
+fn in_items(
+    ctx: &IdentCtx,
+    lv: &Level,
+    sc: &Scope,
+    c: &Probe<'_>,
+    take: impl Fn(u32) -> bool,
+) -> Result<Vec<Resolution>, ()> {
+    let mut hits = Vec::new();
+    for &i in &sc.items {
+        let item = &lv.items[i as usize];
+        if item.name_only || !take(i) {
+            continue;
+        }
+        match in_item(ctx, item, c) {
+            Step::Found(r) => hits.push(r),
+            Step::Maybe => return Err(()),
+            Step::No => {}
+        }
+    }
+    Ok(hits)
+}
+
 /// `c` among the input columns a scope sees at its own level (merged first).
 fn local(t: &ScopeTree, ctx: &IdentCtx, scope: u32, c: &Probe<'_>) -> Step {
     let sc = &t.scopes[scope as usize];
     let lv = &t.levels[sc.level.0 as usize];
-    for m in lv.merged.iter().rev() {
-        if !m.items.iter().all(|i| sc.items.contains(i)) {
-            continue;
-        }
+    let uncertain = lv.unknown_items || sc.extra_unknown;
+    for &mi in sc.merged.iter().rev() {
+        let m = &lv.merged[mi as usize];
         let Some(name) = &m.name else {
             return Step::Maybe;
         };
         match c.test(name) {
             Tri::Yes => {
+                // Another item of the scope with the same name makes it ambiguous.
+                let others = match in_items(ctx, lv, sc, c, |i| !m.has(i)) {
+                    Ok(others) if !uncertain => others,
+                    _ => return Step::Maybe,
+                };
                 return found(
                     Resolved::MergedColumn {
                         level: sc.level,
                         column: name.clone(),
                     },
                     SourceLayer::Local,
-                    Vec::new(),
+                    others.into_iter().map(|r| r.target).collect(),
                 );
             }
             Tri::Maybe => return Step::Maybe,
             Tri::No => {}
         }
     }
-    let mut hits: Vec<Resolution> = Vec::new();
-    let mut maybe = lv.unknown_items || sc.extra_unknown;
-    for &i in &sc.items {
-        let item = &lv.items[i as usize];
-        if item.name_only {
-            continue;
-        }
-        match in_item(ctx, item, c) {
-            Step::Found(r) => hits.push(r),
-            Step::Maybe => maybe = true,
-            Step::No => {}
-        }
-    }
-    if maybe {
-        return Step::Maybe;
-    }
+    let hits = match in_items(ctx, lv, sc, c, |_| true) {
+        Ok(hits) if !uncertain => hits,
+        _ => return Step::Maybe,
+    };
     let mut hits = hits.into_iter();
     match hits.next() {
         Some(mut first) => {
@@ -505,12 +562,24 @@ fn local(t: &ScopeTree, ctx: &IdentCtx, scope: u32, c: &Probe<'_>) -> Step {
     }
 }
 
-/// `c` among a level's output names.
-fn outputs(t: &ScopeTree, level: LevelId, c: &Probe<'_>) -> Step {
-    let out = &t.levels[level.0 as usize].outputs;
+/// `c` among a level's output names (SQLite: its explicit aliases only); `before`: only the
+/// aliases of select-list entries ending before it (MySQL's select-list subqueries).
+fn outputs(t: &ScopeTree, level: LevelId, c: &Probe<'_>, before: Option<TextSize>) -> Step {
+    let lv = &t.levels[level.0 as usize];
+    let d = t.ctx.as_ref().map(|x| x.dialect);
+    let names: Vec<Option<&Name>> = if d == Some(DialectId::Sqlite) || before.is_some() {
+        lv.aliases
+            .iter()
+            .filter(|(_, r)| before.is_none_or(|b| r.end() <= b))
+            .map(|(n, _)| n.as_ref())
+            .collect()
+    } else {
+        lv.outputs.names.iter().map(Option::as_ref).collect()
+    };
+    let complete = d == Some(DialectId::Sqlite) || before.is_some() || lv.outputs.complete;
     let mut hits = Vec::new();
-    let mut maybe = !out.complete;
-    for n in &out.names {
+    let mut maybe = !complete;
+    for n in names {
         match n {
             None => maybe = true,
             Some(n) => match c.test(n) {
@@ -533,51 +602,89 @@ fn outputs(t: &ScopeTree, level: LevelId, c: &Probe<'_>) -> Step {
     }
 }
 
-/// Resolves the column `path` in `scope` (RES-03 step 2), with where the walk stopped.
-pub(crate) fn column_in(t: &ScopeTree, scope: u32, path: &[Ident]) -> (Lookup<Resolution>, Stop) {
+/// Resolves the column `path` in `scope` (RES-03 step 2), written at `at`, with where the
+/// walk stopped.
+pub(crate) fn column_in(
+    t: &ScopeTree,
+    scope: u32,
+    path: &[Ident],
+    at: TextRange,
+) -> (Lookup<Resolution>, Stop) {
     let Some(ctx) = t.ctx.as_ref() else {
         return (unknown(), Stop::Unknown);
     };
     match path {
         [] => (unknown(), Stop::Unknown),
-        [c] => unqualified(t, ctx, scope, c),
+        [c] => unqualified(t, ctx, scope, c, at),
         [qual @ .., c] if qual.len() <= 3 => qualified(t, ctx, scope, qual, c),
         _ => (unknown(), Stop::Unknown),
     }
 }
 
-fn unqualified(t: &ScopeTree, ctx: &IdentCtx, scope: u32, c: &Ident) -> (Lookup<Resolution>, Stop) {
+/// SQLite's ORDER BY and GROUP BY read their own level only (never an outer query).
+fn closed(d: DialectId, clause: Clause) -> bool {
+    d == DialectId::Sqlite && matches!(clause, Clause::OrderBy { .. } | Clause::GroupBy { .. })
+}
+
+fn unqualified(
+    t: &ScopeTree,
+    ctx: &IdentCtx,
+    scope: u32,
+    c: &Ident,
+    at: TextRange,
+) -> (Lookup<Resolution>, Stop) {
     let d = ctx.dialect;
+    let mysql = matches!(d, DialectId::MySql | DialectId::MariaDb);
     let probe = Probe::new(ctx, NameClass::Column, c);
     let mut cur = Some(scope);
+    let mut first = true;
     while let Some(sid) = cur {
         let sc = &t.scopes[sid as usize];
         let level = sc.level;
         let pref = if t.levels[level.0 as usize].kind == LevelKind::Unknown {
             OutputPref::Never
+        } else if first {
+            output_pref(t, d, sc, &probe)
+        } else if mysql && sc.clause == Clause::Select {
+            // A MySQL select-list subquery reads the earlier aliases of the outer select list;
+            // which wins over an input column is not pinned.
+            OutputPref::Either
         } else {
-            output_pref(d, sc.clause)
+            OutputPref::Never
         };
-        let mut steps = Vec::with_capacity(2);
-        if pref == OutputPref::First {
-            steps.push(true);
+        let before = (!first && pref == OutputPref::Either).then_some(at.start());
+        let step = match pref {
+            OutputPref::First => match outputs(t, level, &probe, None) {
+                Step::No => local(t, ctx, sid, &probe),
+                other => other,
+            },
+            OutputPref::AfterLocal => match local(t, ctx, sid, &probe) {
+                Step::No => outputs(t, level, &probe, None),
+                other => other,
+            },
+            OutputPref::Either => match (
+                local(t, ctx, sid, &probe),
+                outputs(t, level, &probe, before),
+            ) {
+                (Step::Found(r), Step::No) | (Step::No, Step::Found(r)) => Step::Found(r),
+                (Step::No, Step::No) => Step::No,
+                _ => Step::Maybe,
+            },
+            OutputPref::Never => local(t, ctx, sid, &probe),
+        };
+        match step {
+            Step::Found(r) => return (Lookup::Found(r), Stop::At(level)),
+            Step::Maybe => return (unknown(), Stop::UnknownAt(level)),
+            Step::No => {}
         }
-        steps.push(false);
-        if pref == OutputPref::AfterLocal {
-            steps.push(true);
-        }
-        for is_output in steps {
-            let step = if is_output {
-                outputs(t, level, &probe)
+        if closed(d, sc.clause) {
+            return if first {
+                (missing(), Stop::Missing)
             } else {
-                local(t, ctx, sid, &probe)
+                (unknown(), Stop::UnknownAt(level))
             };
-            match step {
-                Step::Found(r) => return (Lookup::Found(r), Stop::At(level)),
-                Step::Maybe => return (unknown(), Stop::UnknownAt(level)),
-                Step::No => {}
-            }
         }
+        first = false;
         cur = sc.parent;
     }
     // PostgreSQL: a name that is no column may be a whole-row reference to an item.
@@ -609,10 +716,25 @@ fn unqualified(t: &ScopeTree, ctx: &IdentCtx, scope: u32, c: &Ident) -> (Lookup<
                     Tri::No => {}
                 }
             }
+            if closed(d, sc.clause) {
+                break;
+            }
             cur = sc.parent;
         }
     }
     (missing(), Stop::Missing)
+}
+
+/// PostgreSQL's attribute notation: `rel.f` with no column `f` is the call `f(rel)`, so a
+/// qualified miss is certain only when the function lookup is.
+fn attribute_call_missing(t: &ScopeTree, ctx: &IdentCtx, c: &Ident) -> bool {
+    if !has_pg_rule(ctx.dialect) {
+        return true;
+    }
+    matches!(
+        t.fns.iter().find(|(p, _)| p.len() == 1 && p[0] == *c),
+        Some((_, Lookup::Missing(_)))
+    )
 }
 
 fn qualified(
@@ -623,7 +745,9 @@ fn qualified(
     c: &Ident,
 ) -> (Lookup<Resolution>, Stop) {
     let probe = Probe::new(ctx, NameClass::Column, c);
+    let d = ctx.dialect;
     let mut cur = Some(scope);
+    let mut first = true;
     while let Some(sid) = cur {
         let sc = &t.scopes[sid as usize];
         let lv = &t.levels[sc.level.0 as usize];
@@ -637,6 +761,14 @@ fn qualified(
             }
         }
         if hits.is_empty() && !maybe {
+            if closed(d, sc.clause) {
+                return if first {
+                    (missing(), Stop::Missing)
+                } else {
+                    (unknown(), Stop::UnknownAt(sc.level))
+                };
+            }
+            first = false;
             cur = sc.parent;
             continue;
         }
@@ -667,13 +799,17 @@ fn qualified(
         }
         return match results.pop() {
             Some(r) => (Lookup::Found(r), stop),
-            None => (missing(), stop),
+            None if attribute_call_missing(t, ctx, c) => (missing(), stop),
+            None => (unknown(), stop),
         };
     }
     // PostgreSQL reads `a.b` as a field of the composite column `a` when no item is `a`.
-    if has_pg_rule(ctx.dialect)
+    if has_pg_rule(d)
         && let [q] = qual
-        && !matches!(unqualified(t, ctx, scope, q).0, Lookup::Missing(_))
+        && !matches!(
+            unqualified(t, ctx, scope, q, TextRange::default()).0,
+            Lookup::Missing(_)
+        )
     {
         return (unknown(), Stop::Unknown);
     }

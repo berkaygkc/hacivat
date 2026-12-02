@@ -290,7 +290,7 @@ fn first_on_sees_only_its_join_subtree() {
         );
         // The DBeaver case: the first ON sees x and y only, never `xx`.
         let text = "select * from (x left join y on (x1 = y1)) left join x xx(xx1, xx2) \
-                    on (xx.xx1 = x2)";
+                    on (xx.xx1 = x2 or xx.x1 = 0)";
         let fx = Fx::new(pg(), text, &cat);
         assert_eq!(
             fx.col("xx.xx1", "x1 = y1"),
