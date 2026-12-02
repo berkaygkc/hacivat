@@ -400,6 +400,8 @@ const CASES: &[(&str, &str, &str)] = &[
     ("editor.complete_dismiss", "a«b┃", "a«b┃"),
     ("editor.complete_select_next", "a\n┃b", "a\n┃b"),
     ("editor.complete_select_prev", "a\n┃b", "a\n┃b"),
+    // ## m5-t08-diagnostics (named exception): commands now; with no diagnostics they move
+    // nothing and the card has nothing to show (`tests/diagnostics_view.rs`, `hover_card.rs`).
     ("editor.next_problem", "SELEC┃T 1;\nx", "SELEC┃T 1;\nx"),
     ("editor.prev_problem", "x;\nSELEC┃T 1", "x;\nSELEC┃T 1"),
     ("editor.show_info", "SELECT a┃b", "SELECT a┃b"),

@@ -543,6 +543,8 @@ pub(crate) fn prepaint(
         let keyed = view.clone();
         let mut el = div()
             .id(("hv-fold-chevron", u64::from(line)))
+            // ## m5-t08-diagnostics (named line): the column tests find the chevron by its box.
+            .debug_selector(move || format!("fold-chevron-{line}"))
             .w(px(CHEVRON_W))
             .h(lh)
             .flex()
@@ -657,7 +659,26 @@ pub(crate) fn prepaint(
         out.inlay_bounds
             .push((Bounds::new(at, size(w, px(INLAY_H))), line));
         out.inlays.borrow_mut().push(el);
-        widths.push((line, INLAY_GAP + f32::from(w)));
+        // ## m5-t08-diagnostics (named lines; NOTES surface 3): the error badge after the
+        // inlay, 6 px on: `circle-x` and the count of the errors the fold hides.
+        let mut taken = INLAY_GAP + f32::from(w);
+        if let Some(mut badge) = crate::diagnostics::fold_badge(v, line, last, cx) {
+            let bw = badge
+                .layout_as_root(
+                    size(
+                        AvailableSpace::MinContent,
+                        AvailableSpace::Definite(px(INLAY_H)),
+                    ),
+                    window,
+                    cx,
+                )
+                .width;
+            let bx = at.x + w + px(crate::diagnostics::BADGE_GAP);
+            badge.prepaint_at(point(bx, at.y), window, cx);
+            out.inlays.borrow_mut().push(badge);
+            taken += crate::diagnostics::BADGE_GAP + f32::from(bw);
+        }
+        widths.push((line, taken));
         out.underlines.push(Bounds::new(
             point(text_area.left(), top + lh - px(1.0)),
             size(text_area.size.width, px(1.0)),

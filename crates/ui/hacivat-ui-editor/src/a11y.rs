@@ -665,6 +665,12 @@ pub fn declaration(
 pub fn declaration_of(v: &mut EditorView, focused: bool, cx: &App) -> Declaration {
     let frame = v.a11y_frame(focused, cx);
     let description = large_file::description(&v.tier, cx);
+    // ## m5-t08-diagnostics (named lines): the diagnostic under the main caret is part of the
+    // description ("Warning: Comparing with = NULL is never true").
+    let description = match (description, crate::diagnostics::caret_description(v, cx)) {
+        (Some(a), Some(b)) => Some(SharedString::from(format!("{a}. {b}"))),
+        (a, b) => a.or(b),
+    };
     let now = cx.background_executor().now();
     declaration(&v.a11y, &frame, v.model.changelog(), description, now)
 }

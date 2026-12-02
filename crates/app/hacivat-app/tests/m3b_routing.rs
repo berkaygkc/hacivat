@@ -696,7 +696,8 @@ fn stub_commands_are_disabled_and_not_in_the_palette(cx: &mut TestAppContext) {
     // `seams_m5.rs`); none of M3's is.
     // ## m5-t07-completion (named exception): less Task 7's six completion rows.
     // ## m5-t12a (named exception): and Task 12a's two replace rows.
-    assert_eq!(stubs.len(), 8);
+    // ## m5-t08-diagnostics (named exception): and Task 8's four problem and hover-card rows.
+    assert_eq!(stubs.len(), 4);
     assert!(stubs.iter().all(|id| {
         hacivat_ui_editor::commands()
             .iter()
