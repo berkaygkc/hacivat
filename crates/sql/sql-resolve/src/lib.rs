@@ -33,6 +33,8 @@ pub use effects::{
     SessionOp, StmtEffects, TxnOp, client_command_effects, fold_effects, overlay_view,
     stmt_effects, stmt_effects_in,
 };
+// ## m5-t25 (named exception): the Script fold one statement at a time (`sql-sema`).
+pub use effects::ScriptFold;
 pub use facade::{TouchedError, touched_objects_for_text};
 pub use lookup::{CatalogLookup, FnHit, NoCatalog, RelHit, RelationLookup};
 pub use resolve::{NameKind, NamePart, Resolution, Resolved, SourceLayer, resolve_name};

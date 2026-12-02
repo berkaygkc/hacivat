@@ -4520,3 +4520,179 @@ critical test failed before its fix.)
 - **Row-level security (carry C-M5-8 → Task 25, M8, catalog introspection):** R-M5-74 keeps a plain table read pinned, which assumes the read runs no session-changing stored code. In PostgreSQL a read of a table with row-level security enabled (reader not the owner, no BYPASSRLS) runs the policy's USING expression, which may call a function that runs `set_config('client_encoding' | 'search_path', …, false)`. `RelInfo` does not record `relrowsecurity`/`relforcerowsecurity` today, so an RLS table can't be told from a plain one. Required: record both flags in `RelInfo`; treat a read of a table with RLS enabled, or with RLS status unknown, as stored code (R-M5-74's `Pinning::Nothing` for later statements). Until then the facade assumes no session-changing policy functions on plain reads.
 - **Operator shadowing (with SAFE-03):** if the pinned path puts a user schema before `pg_catalog`, a user operator (`=`, `~`, …) can run on a plain read; the same rule applies once operators are resolved.
 - User base types' output functions run when a column of that type is read (C only in practice); foreign-table partitions or inheritance children run FDW code (postgres_fdw restores the GUCs it changes). Both are noted, not acted on in M5.
+
+## m5-t25 — the salsa query graph
+
+(Task 25: `crates/sql/sql-sema/**` (`src/{lib,db,queries,shape}.rs`; tests
+`{graph,backdating,cancel,memory}.rs` with `tests/support/mod.rs`, `tests/seams.rs` extended).
+Named exception: `sql-resolve/src/effects.rs` + one `lib.rs` export line, `ScriptFold` (below).
+SQL-SEM-01, R-M5-3, R-M5-5, R-M5-16, R-M5-25.)
+
+### What is built
+
+- **Writer (`SqlDb`, the analysis host's).** `new()` / `with_green_cache(Arc<DropOnPool<GreenCache>>)`
+  (the service's `SharedGreen`, so the worker and salsa share entries, `## m5-t18` carry);
+  `set_catalog(ConnId, Arc<dyn CatalogView>)`, `set_session(ConnId, PinnedSession)`;
+  `open(FileId, text, DialectCtx, ClientFlavor, &FileConfig)`, `set_text`, `set_dialect`,
+  `set_config`, `close`; `sweep()`; `analysis()`; `revision()` (input writes). `FileConfig {
+  connection, mode: ResolveMode, lint: Arc<LintConfig>, reduced_tier }`, `Default` = no
+  connection, Playground.
+- **Inputs and durability** (alg/11 :259-266): `SourceFile { id, text (LOW), dialect, flavor,
+  settings (MEDIUM) }`; `CatalogSnapshot { view }` (HIGH); `SessionState { session:
+  PinnedSession }` (MEDIUM); `FileSettings { connection, mode, lint, reduced_tier }` (MEDIUM).
+  Interned: `StmtText { ctx: DialectCtx, text }` (the whole `DialectCtx`: dialect, server version,
+  lex modes, as `GreenKey`), `StmtSlot { file, idx }` (one interned key for every per-place query).
+- **Queries.** Context-free, keyed by `StmtText`: `parse` (LRU 512; the shared green cache first
+  with the worker's key `GreenKey::new(ctx, Tolerant, Limits::EDITOR, strict text)`, then a
+  parse that is inserted), `stmt_effects(s, Option<IdentCtx>)` (`stmt_effects_in` with the
+  catalog's `IdentCtx`, `## m5-t22` carry), `safety` (advisory: `classify` with no catalog,
+  `ClientFlavor::None`, unknown lexing modes; never wired into Run). Per file: `split` (the
+  worker's editor-mode split through `SqlDocument`, statements and client `Command` segments),
+  `split_shape` (ranges stripped), `is_large`, `script_effects`, `start_context`, `contexts`.
+  Per place (`StmtSlot`): `stmt_at`, `ast_shape` (LRU 512), `effects_unknown_at`, `scopes`
+  (LRU 512), `resolve` (LRU 512), `diagnostics`, `lint`. No `types`/`child_docs` (v1.x).
+- **Readers (`Analysis`).** `Send`, not `Sync`, not `Clone` (the T1a seam tests hold).
+  `revision`, `cancel_handle() -> CancelHandle` (salsa's `CancellationToken`, wrapped: `Err(Local)`),
+  `text`, `is_large`, `statement_count`, `statement_ranges`, `statement_at`, `parse(file, idx) ->
+  StmtParse { range, parse: Arc<Parse> }`, `context_before` (full, deltas included),
+  `view_before` (the `OverlayView`), `scopes` (current-tree ranges), `names(file, idx) ->
+  Vec<NameAt { range, kind, resolution }>` (document offsets), `diagnostics(file, range)`,
+  `lint(file, range)` (statements touching the range; document offsets), `safety(file, idx)`.
+  Every call maps salsa's `Cancelled::{PendingWrite, Local, PropagatedPanic}` to
+  `Err(sql_sema::Cancelled)`; any other panic is re-raised (the pool job catches it,
+  `PoolError::JobPanicked`), and the readers that waited on it get `PropagatedPanic`. No salsa type
+  is public (`seams.rs` now also checks that `db.rs`, `queries.rs`, `shape.rs` declare no `pub`
+  item).
+- **Diagnostic codes** (machine ids, rendered by Fluent in the app, Task 35): `parse.<id>` for
+  every `ParseErrorCode` (`parse.expected-expression`, `parse.not-implemented`, …, `parse.unknown`
+  for a code added later), `Severity::Error`, `DiagSource::Parse`; `resolve.missing-relation|
+  -column|-function|-schema|-database|-type` for a certain `Missing` only (`Unknown` never makes a
+  diagnostic), `Severity::Error`, `DiagSource::Resolve`, one `DiagArg::Sql` (the name as written,
+  trivia left out). `diagnostics` is statement-relative; `Analysis` shifts it.
+
+### Decisions
+
+- **Explicit contexts, no context keyed by text** (the review probe). Context-dependent queries
+  are keyed by the statement's place (`StmtSlot`) and read the context through `contexts`. alg/11
+  keys `scopes`/`resolve` by `(StmtText, Arc<StmtContext>)`; that key changes with a comment (a
+  new `StmtText`), so `comment_edit_does_not_rerun_resolve` could not hold, and interning a
+  context per statement costs a hash of its deltas. Sharing across files stays where it is
+  context-free: `parse`, `stmt_effects`, `safety`. Test `same_text_two_dialects_never_share_context`
+  (two dialects, two parses; the same PostgreSQL text against two connections, two answers).
+- **The canonical tree (`ast_shape`).** Every trivia token's text replaced by one canonical text
+  per kind (whitespace `" "`, line break `"\n"`, `--`, `/**/`); `HINT_COMMENT` kept (Task 26 reads
+  `SET_VAR`); nodes, tokens and trivia positions kept (the readers' `compact_text` gaps, PG string
+  continuation). Subtrees already canonical are the parse's own nodes. **salsa stores the new value
+  of a backdated query** (only `changed_at` is backdated, `function/backdate.rs`), so a value
+  compared "equal" must be interchangeable: equal canonical trees are identical (text and ranges),
+  and scopes built over the old one are valid for the new one. A first version compared trees
+  "without trivia" and kept the parse's tree; it would have paired old-tree scope ranges with
+  new-tree name positions after an LRU eviction of `resolve` (found before commit, not shipped).
+  Equality is an iterative walk (R-M5-54), after a pointer check.
+- **`resolve` has no ranges.** One entry per name position (a `COLUMN_REF`, `TABLE_REF` or
+  `CALL_EXPR` with a `QUALIFIED_NAME`, Task 21's enumeration) in preorder; readers pair them with
+  their own tree's positions (`names`, `diagnostics`). It reads `ast_shape`, `scopes` and
+  `effects_unknown_at` only: `resolve_name` reads `StmtContext::effects_unknown` and nothing else
+  (the lookups are in the scopes). Test `resolve_reads_only_its_projection` builds scopes from the
+  full context and `overlay_view` and compares every name over a script that moves the context in
+  every way the fold reads.
+- **`scopes` is over the canonical tree**, whose ranges are the current tree's unless trivia was
+  canonicalised; `Analysis::scopes` and `lint` then build the current tree's (not memoized: a
+  second scopes memo per statement cost more memory than the rebuild).
+- **Contexts in one pass (`contexts`, `ScriptFold`).** A tracked `context_before(file, idx)` that
+  folds the whole prefix with `fold_effects` is `O(n·k)` in time and memory (`StmtContext` copies
+  its delta list): the dense 2 MB script held **37 GB** and took 200 s. `contexts` folds the
+  effects that change anything once (`ScriptFold`, below), records each distinct context without
+  its deltas (`light`) plus how many of the file's deltas it holds, and builds the overlay views
+  incrementally (`OverlayView::apply` shares structure), exactly as `overlay_view` places each
+  delta. `CatalogLookup::overlay(view, light)` reads the context's path, database and
+  `effects_unknown` only. `script_effects` leaves out units whose effects are empty (no delta,
+  session op, transaction op or unknown: folding them changes nothing, `Fold::apply` checked).
+  `contexts` is `no_eq`; `scopes` backdates. Test `contexts_equal_the_whole_prefix_fold`
+  compares every statement's context with `fold_effects` of its prefix.
+- **Named exception, `sql_resolve::ScriptFold`** (Task 22's file, appended block `## m5-t25`):
+  `new(start)`, `apply(&StmtEffects)`, `context_light()`, `deltas_len()`, `deltas()`,
+  `delta_paths()`. The fold only appends to its delta list (`push_delta`, `roll_back_ddl`), so a
+  prefix's deltas are a prefix of the list; `context_light` is `Fold::finish` without the copy.
+- **`CREATE TABLE IF NOT EXISTS` with the catalog** (`## m5-t22` carry). For a non-temporary
+  table without `ON COMMIT` whose catalog-free reading is the table's `Drop` + `UnknownScope`,
+  `script_effects` keeps the table as written and the effects of the same tree without the
+  `IF_NOT_EXISTS` child (green edit). `contexts` asks the overlay in force: certainly `Missing` →
+  the create; `Found` and schema-qualified → no effect; anything else (an unqualified `Found` may
+  stand in a later schema of the path; `Unknown`, e.g. after a rollback's `UnknownScope`) → the
+  unknown reading stands. Test `create_table_if_not_exists_is_read_with_the_catalog`.
+- **Large files (R-M5-16)**: `is_large` = `viewport_only(bytes, statements, reduced_tier)`.
+  Script contexts then read no earlier statement: statement 0 sees the start, every later one the
+  start with one `StmtEffects::unknown()` folded (every lookup that could depend on an earlier
+  statement is `Unknown`, never `Missing`). Readers ask for the viewport's and the caret's
+  statements (Task 35/36); the API is range-based. Test `large_files_read_no_earlier_statement`.
+- **Catalog revisions.** `set_catalog` with the current view's generation and `IdentCtx` (or the
+  same `Arc`) writes nothing: no revision, no cancellation. A new generation is a HIGH write; what
+  it does not change backdates at `scopes`. A connection's session set before its catalog is kept
+  until the catalog arrives; a file configured with an unknown connection resolves against no
+  catalog until then (test `a_file_waits_for_its_connections_catalog`).
+- **Close** empties the file's inputs (text `""`, no connection) and forgets the id. salsa cannot
+  delete an input; the statements' memos go with their interned keys (salsa's interned-value
+  collection) or the LRU.
+- **Cancellation.** Every statement of a reader pass is a query boundary; `script_effects`,
+  `contexts` and `resolve` check every 256 units, names or effects. One statement's parse is not
+  interruptible (no hook in the parser); `Limits::EDITOR` bounds it.
+- **Stacks.** `parse`, `stmt_effects`, `scopes`, `resolve`, `diagnostics` and `lint` assert a big
+  stack in debug builds; every test runs on `spawn_big_stack` or a `ParsePool`.
+- **Test hooks without `test-support`** (manifests are frozen): `trace_queries`,
+  `take_query_trace -> Vec<QueryEvent>` (salsa's `WillExecute`/`DidValidateMemoizedValue`/
+  `DidSetCancellationFlag` by query name, and the bodies that ran with their key, at most 200,000
+  events), `parse_counts`; `#[doc(hidden)]`, no effect unless turned on.
+- **C-M5-8 (RLS) and R-M5-74** are the facade's (`touched_objects_for_text`, M8): the editor's
+  resolution does not pin sessions, so nothing in this task changes; the carry stays with M8 and
+  catalog introspection.
+
+### Memory (alg/25 §2.1: ≤ 64 MB for a 2 MB file)
+
+Counting allocator in `tests/memory.rs` (a test-only `unsafe impl GlobalAlloc` forwarding to
+`System`, as R-M5-51 accepted for Task 5); release build, Script mode, the seed catalog, every
+statement's diagnostics and lint, then `sweep()`:
+
+| Document | Lines | Statements | Held | Peak (before the LRU applies) | Analysis |
+|---|---|---|---|---|---|
+| alg/25's reference (50k lines, 2 MB, formatted statements; asserted) | 49,511 | 9,521 | 37.2 MB | 103.8 MB | 0.43 s |
+| dense (one-line statements; recorded, not bounded) | 44,334 | 29,556 | 73.1 MB | 229.9 MB | 0.8–1.1 s |
+
+The held memory is salsa's per-statement bookkeeping (about 2.4 KB a statement: a memo and an
+edge list for every query, evicted memos included, and the interned keys), the split's texts and
+the 2,048-entry green cache; trees beyond 512 statements go at the next revision. **Deviation /
+for the controller:** the plan's test asserts the reference document (alg/25 defines the budget
+for "a 50k-line, ~2 MB" file); the dense 2 MB file is over the budget (73 MB) and is recorded as
+`HV-FACT T25 memory_2mb_dense`. The peak of a first whole-file pass holds every tree until the
+next revision: Task 36 should `sweep()` after a whole-file pass (or ask only the viewport, as
+R-M5-16 does above 4 MB).
+
+### Tests
+
+`graph.rs` 9 (`same_text_two_dialects_never_share_context`, `parse_reuses_the_workers_green_node`,
+`contexts_equal_the_whole_prefix_fold`, `resolve_reads_only_its_projection`,
+`script_and_playground_fold_as_d055_says`, `create_table_if_not_exists_is_read_with_the_catalog`,
+`large_files_read_no_earlier_statement`, `closing_a_file_drops_its_inputs`,
+`a_file_waits_for_its_connections_catalog`), `backdating.rs` 4 (the plan's), `cancel.rs` 3
+(`catalog_write_cancels_readers` — no diagnostics body starts after the cancellation flag in the
+trace; `analysis_snapshot_moves_to_another_thread` — with a local cancel;
+`query_panic_does_not_poison_other_readers` — a catalog that panics inside a lookup), `memory.rs`
+1 (`#[ignore = "perf"]`), `seams.rs` 2, `salsa_pin.rs` 1. Mutations checked: no canonical tree,
+stale scopes reused after a comment edit, `resolve` reading the full context — each fails a test.
+
+### Carries
+
+- **Task 33a/33b/34/35:** `Analysis` is the entry: `parse`, `scopes` (current ranges),
+  `context_before`, `view_before`, `names`, `diagnostics`. Completion rebuilds scopes over its
+  marker text with `view_before` and the context. Task 35 renders `parse.*`/`resolve.missing-*`
+  (no FTL is added here) and decides whether `parse.not-implemented` is shown.
+- **Task 31:** `LintCtx::context` is the context **without its deltas** (`deltas` empty); the
+  file's deltas are in `LintCtx::catalog` (the overlay).
+- **Task 36:** own one `SqlDb` on the 16 MiB host thread with the service's green cache; open
+  files with their connection; call `sweep()` after a whole-file pass; run readers on the parse
+  pool, each with its own `Analysis`, dropped at the end of the job; never hold one on the host
+  thread while writing; give reader results that hold trees (`StmtParse`) a `DropOnPool`; map
+  `Err(PropagatedPanic)` to an empty result logged once.
+- **Task 43:** measure a keystroke in a 50,000-statement Script file (`split` and
+  `script_effects` run per keystroke and are `O(n)`; the documented fallback is to hand the
+  worker's split to salsa as inputs), and the dense memory case above.
