@@ -186,14 +186,34 @@ fn count_paren_offers_star_first() {
         );
         assert_eq!(&*l.items[0].insert.text, "*");
     }
-    // Only in `count(`'s first argument.
+    // Only in `count(`'s first argument, never after `DISTINCT`/`ALL` (## m5-t34-fr1 I5).
     for text in [
         "SELECT max(┃) FROM orders o",
         "SELECT count(o.id, ┃) FROM orders o",
+        "SELECT count(DISTINCT ┃) FROM orders o",
+        "SELECT count(ALL ┃) FROM orders o",
     ] {
         let l = complete(SEED, text);
         assert!(!labels(&l).contains(&"*"), "{text}: {:?}", labels(&l));
     }
+}
+
+/// ## m5-t34-fr1: above 10,000 candidates the first-character prefilter skips the separators
+/// before a label's first word, so `_tmp_report` stays a WordPrefix match of `tr`.
+#[test]
+fn large_prefilter_keeps_word_prefix_after_a_leading_separator() {
+    let mut s = String::from(
+        r#"{"dialect":"postgres","encoding":"UTF8","databases":["postgres"],"search_path":["public"],"schemas":[{"name":"public","relations":[{"name":"_tmp_report","columns":[{"name":"a","type":"int"}]}"#,
+    );
+    for t in 0..10_500 {
+        s.push_str(&format!(
+            r#",{{"name":"x{t}","columns":[{{"name":"a","type":"int"}}]}}"#
+        ));
+    }
+    s.push_str("]}]}");
+    let cat: &'static str = Box::leak(s.into_boxed_str());
+    let l = complete(cat, "SELECT * FROM tr┃");
+    assert_eq!(tier_of(&l, "_tmp_report"), MatchTier::WordPrefix);
 }
 
 #[test]
@@ -249,11 +269,20 @@ fn wide_catalog(tables: usize, cols: usize) -> &'static str {
             s.push(',');
         }
         s.push_str(&format!(r#"{{"name":"t{t}","columns":["#));
+        // ## m5-t34-fr1: `id` is the key and `t<next>_id` refers to the next table by name (the
+        // name heuristics' worst case: every table has `id`).
         for c in 0..cols {
             if c > 0 {
                 s.push(',');
             }
-            s.push_str(&format!(r#"{{"name":"c{c}_of_{t}","type":"int"}}"#));
+            match c {
+                0 => s.push_str(r#"{"name":"id","type":"int","pk":true}"#),
+                1 => s.push_str(&format!(
+                    r#"{{"name":"t{}_id","type":"int"}}"#,
+                    (t + 1) % tables
+                )),
+                _ => s.push_str(&format!(r#"{{"name":"c{c}_of_{t}","type":"int"}}"#)),
+            }
         }
         s.push_str("]}");
     }
@@ -304,16 +333,57 @@ fn huge_catalog_prefilters() {
             "{:?}",
             l.items.len()
         );
-        best
+        // ## m5-t34-fr1 (I8): the JOIN position, heuristics on (the reverse scan reads up to
+        // 5,000 relations), empty and typed prefixes.
+        drop(a);
+        let mut join_best = Duration::ZERO;
+        for text in [
+            "SELECT * FROM t1 a JOIN ",
+            "SELECT * FROM t1 a JOIN t1",
+            "SELECT * FROM t1 a JOIN t1x",
+        ] {
+            db.set_text(FileId(0), Arc::from(text));
+            let a = db.analysis();
+            let at = TextSize::of(text);
+            let first = completions(&a, FileId(0), at, Trigger::Invoked, &cfg).unwrap();
+            let mut one = Duration::MAX;
+            for _ in 0..3 {
+                let t = Instant::now();
+                let l = completions(&a, FileId(0), at, Trigger::Invoked, &cfg).unwrap();
+                one = one.min(t.elapsed());
+                assert_eq!(l, first, "deterministic");
+            }
+            join_best = join_best.max(one);
+            if text.ends_with("JOIN ") {
+                // `t1.t2_id` → t2 and `t0.t1_id` → t1 (the key patterns) survive the cap of the
+                // equal-`id` joins; join items lead the list.
+                assert_eq!(first.items[0].kind, ItemKind::Join, "{text}");
+                let labels: Vec<&str> = first.items.iter().map(|i| &*i.label).collect();
+                assert!(
+                    labels.iter().any(|x| x.contains("a.t2_id = ")),
+                    "{labels:?}"
+                );
+                assert!(labels.iter().any(|x| x.ends_with(".t1_id")), "{labels:?}");
+                assert!(first.is_incomplete);
+            }
+            drop(a);
+        }
+        (best, join_best)
     })
     .unwrap()
     .join()
     .unwrap();
+    let (took, join) = took;
     println!(
         "HV-FACT T34 completion_160k_columns_ms={:.2}",
         took.as_secs_f64() * 1e3
     );
+    println!(
+        "HV-FACT T34 completion_160k_join_ms={:.2}",
+        join.as_secs_f64() * 1e3
+    );
     if !cfg!(debug_assertions) {
         assert!(took < Duration::from_millis(5), "{took:?}");
+        assert!(join < Duration::from_millis(20), "{join:?}");
     }
 }

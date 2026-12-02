@@ -73,26 +73,46 @@ pub(crate) fn pg_curated_sigs(d: DialectId) -> Vec<FnSig> {
     out
 }
 
+/// Whether the built-in `name` exists on the session's server: a curated row newer than a known
+/// server version is not offered (SQLite's `concat`, 3.44); an unknown version offers it.
+pub(crate) fn available(d: &sql_dialect::DialectCtx, name: &str) -> bool {
+    match (curated(d.id, name).and_then(|r| r.since), d.version) {
+        (Some(since), Some(v)) => v >= since,
+        _ => true,
+    }
+}
+
 /// The curated row of a function, when there is one.
 pub(crate) fn curated(d: DialectId, name: &str) -> Option<&'static CuratedFn> {
     curated_fn(d, name)
 }
 
-/// The text a function item inserts (module docs): `rendered` is its name as written.
-pub(crate) fn function_insert(d: DialectId, sigs: &[&FnSig], rendered: &str) -> InsertText {
+/// The text a function item inserts (module docs): `rendered` is its name as written;
+/// `builtin`: the routine is the dialect's built-in (only then do the curated rows apply, never
+/// to a user routine of the same name, ## m5-t34-fr1).
+pub(crate) fn function_insert(
+    d: DialectId,
+    sigs: &[&FnSig],
+    rendered: &str,
+    builtin: bool,
+) -> InsertText {
     let name = sigs.first().map_or(rendered, |s| &*s.name);
-    let row = curated(d, name);
-    let window_only =
-        sigs.iter().any(|s| s.kind == FnKind::Window) || row.is_some_and(|r| r.window_only);
-    // Takes no argument: every known overload takes none (a name-only one is not known).
-    let no_args = !sigs.is_empty()
-        && sigs.iter().all(|s| {
-            s.args
-                .as_ref()
-                .is_some_and(|a| a.iter().all(|x| x.has_default))
-        });
+    let row = if builtin { curated(d, name) } else { None };
+    // Window-only: the curated flag for a built-in (PostgreSQL's `rank` is also a `WITHIN GROUP`
+    // aggregate), else every overload a window function.
+    let window_only = match row {
+        Some(r) => r.window_only,
+        None => !sigs.is_empty() && sigs.iter().all(|s| s.kind == FnKind::Window),
+    };
+    // No required argument known: every overload's arguments are optional or not known (I6:
+    // PostgreSQL's `current_timestamp` while `pg_catalog` is not loaded).
+    let no_required = sigs.iter().all(|s| {
+        s.args
+            .as_ref()
+            .is_none_or(|a| a.iter().all(|x| x.has_default))
+    });
     let parens = row.map_or(Parens::Required, |r| r.parens);
-    if parens == Parens::Prohibited || (parens == Parens::Optional && no_args && !window_only) {
+    if parens == Parens::Prohibited || (parens == Parens::Optional && no_required && !window_only) {
         // A special form written without parentheses is the keyword itself (PostgreSQL's
         // `current_date`): quoted it would name a column, so its own spelling is inserted.
         return InsertText {
@@ -156,6 +176,14 @@ pub(crate) fn star_candidate(det: &Detected, out: &mut Vec<Candidate>) {
     let Some(call) = list.parent().filter(|n| n.kind() == SyntaxKind::CALL_EXPR) else {
         return;
     };
+    // ## m5-t34-fr1 (I5): `count(DISTINCT *)` and `count(ALL *)` are not SQL.
+    let quantified = list
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .any(|t| t.text().eq_ignore_ascii_case("DISTINCT") || t.text().eq_ignore_ascii_case("ALL"));
+    if quantified {
+        return;
+    }
     let is_count = call
         .children()
         .find(|n| n.kind() == SyntaxKind::QUALIFIED_NAME)

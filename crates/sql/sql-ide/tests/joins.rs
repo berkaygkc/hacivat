@@ -230,3 +230,96 @@ fn second_join_first_on_offers_only_its_pair() {
     );
     assert_eq!(joins(&l).first().copied(), Some("o.id = oi.order_id"));
 }
+
+// --- ## m5-t34-fr1 ------------------------------------------------------------------------------
+
+/// I1: a JOIN sees its left operand only; a comma or parentheses bound it.
+#[test]
+fn join_items_come_from_the_join_left_operand_only() {
+    for text in [
+        "SELECT * FROM users u, employees e JOIN ┃",
+        "SELECT * FROM users u JOIN (employees e JOIN ┃",
+    ] {
+        let l = complete(BLOG, text);
+        let j = joins(&l);
+        assert!(j.iter().all(|x| !x.contains("u.")), "{text}: {j:?}");
+        assert!(
+            j.iter().any(|x| x.contains("e.manager_id")),
+            "{text}: {j:?}"
+        );
+    }
+}
+
+/// I2: a one-part name a visible CTE takes is the CTE, not the catalog table.
+#[test]
+fn a_cte_shadowing_a_table_has_no_key_joins() {
+    let l = complete(
+        BLOG,
+        "WITH posts AS (SELECT 1 AS x) SELECT * FROM posts p JOIN ┃",
+    );
+    assert!(joins(&l).is_empty(), "{:?}", joins(&l));
+    let l = complete(
+        BLOG,
+        "WITH posts AS (SELECT 1 AS x) SELECT * FROM users u JOIN posts p ON ┃",
+    );
+    assert!(joins(&l).is_empty(), "{:?}", joins(&l));
+}
+
+/// I3: `(` starts a condition only as a parenthesised boolean of the ON condition.
+#[test]
+fn conditions_start_only_where_a_boolean_starts() {
+    let l = complete(BLOG, "SELECT * FROM users u JOIN posts p ON (┃");
+    assert_eq!(joins(&l).first().copied(), Some("u.id = p.user_id"));
+    let l = complete(
+        BLOG,
+        "SELECT * FROM users u JOIN posts p ON u.id = 1 AND (┃",
+    );
+    assert_eq!(joins(&l).first().copied(), Some("u.id = p.user_id"));
+    for text in [
+        "SELECT * FROM users u JOIN posts p ON coalesce(┃",
+        "SELECT * FROM users u JOIN posts p ON u.id IN (┃",
+        "SELECT * FROM users u JOIN posts p ON u.id = (┃",
+        "SELECT * FROM users u JOIN posts p ON u.id IN (SELECT ┃",
+        "SELECT * FROM users u JOIN posts p ON u.id BETWEEN 1 AND ┃",
+    ] {
+        let l = complete(BLOG, text);
+        assert!(joins(&l).is_empty(), "{text}: {:?}", joins(&l));
+    }
+}
+
+/// I4: written conditions compare by the dialect's quoting and case rules; a bare one counts.
+#[test]
+fn written_conditions_compare_like_the_server() {
+    let l = complete(
+        BLOG,
+        r#"SELECT * FROM users "U" JOIN posts p ON "U".id = p.user_id AND ┃"#,
+    );
+    assert!(
+        !joins(&l).contains(&r#""U".id = p.user_id"#),
+        "{:?}",
+        joins(&l)
+    );
+    // `U.id` is `u.id` on PostgreSQL: not the quoted `"U"`'s condition.
+    let l = complete(
+        BLOG,
+        r#"SELECT * FROM users "U" JOIN posts p ON U.id = p.user_id AND ┃"#,
+    );
+    assert!(
+        joins(&l).contains(&r#""U".id = p.user_id"#),
+        "{:?}",
+        joins(&l)
+    );
+    let l = complete(
+        BLOG,
+        "SELECT * FROM users u JOIN posts p ON P.USER_ID = U.ID AND ┃",
+    );
+    assert!(!joins(&l).contains(&"u.id = p.user_id"), "{:?}", joins(&l));
+    let l = complete(
+        BLOG,
+        "SELECT * FROM users u JOIN posts p ON user_id = u.id AND ┃",
+    );
+    assert!(!joins(&l).contains(&"u.id = p.user_id"), "{:?}", joins(&l));
+    // A quoted alias holding a dot: the typed qualifier is not repeated.
+    let l = complete(BLOG, r#"SELECT * FROM users "a.b" JOIN posts p ON "a.b".┃"#);
+    assert_eq!(joins(&l).first().copied(), Some("id = p.user_id"));
+}

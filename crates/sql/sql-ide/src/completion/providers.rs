@@ -976,19 +976,13 @@ impl P<'_> {
                         // A built-in is called by its own spelling, never quoted: a quoted
                         // name is a stored routine's (MySQL `ROW_NUMBER` is reserved, and
                         // `ROW_NUMBER()` is still the built-in). Behind an opened quote none
-                        // is offered.
-                        if self.det.ctx.quote.is_some() {
+                        // is offered. ## m5-t34-fr1: one newer than the known server is not.
+                        if self.det.ctx.quote.is_some()
+                            || !super::functions::available(&self.det.dialect, &group[0].name)
+                        {
                             continue;
                         }
-                        let name = group[0].name.to_string();
-                        if !self.push(Candidate {
-                            label: group[0].name.clone(),
-                            kind: ItemKind::Function,
-                            detail: msg("compl.detail.builtin-function", &[]),
-                            bonus: bonus_role,
-                            insert: super::functions::function_insert(self.d, &group, &name),
-                            defer: None,
-                        }) {
+                        if !self.push_builtin(&group, bonus_role) {
                             return;
                         }
                     }
@@ -1009,13 +1003,29 @@ impl P<'_> {
                         .collect();
                     for group in group_by_name(&rows, &rkey) {
                         let f = group[0];
+                        // ## m5-t34-fr1 (I7): a MySQL/MariaDB snapshot row without a schema is
+                        // a built-in the curated core does not hold (`CHAR`, `INSERT`,
+                        // `UTC_DATE`): its own spelling, unquoted, once.
+                        if shadows && f.schema.is_empty() {
+                            if self.det.ctx.quote.is_none()
+                                && builtin_names.insert(rkey(&f.name))
+                                && !self.push_builtin(&group, bonus_role)
+                            {
+                                return;
+                            }
+                            continue;
+                        }
                         let name = self.render_name(&f.name, Position::Function);
+                        let builtin = super::functions::pg_like(self.d)
+                            && f.schema.eq_ignore_ascii_case("pg_catalog");
                         if !self.push(Candidate {
                             label: f.name.clone(),
                             kind: ItemKind::Function,
                             detail: msg("compl.detail.function", &[&f.schema]),
                             bonus: bonus_role + self.schema_bonus(&f.schema, &path),
-                            insert: super::functions::function_insert(self.d, &group, &name),
+                            insert: super::functions::function_insert(
+                                self.d, &group, &name, builtin,
+                            ),
                             defer: None,
                         }) {
                             return;
@@ -1038,18 +1048,10 @@ impl P<'_> {
                             .filter(|f| !set_returning || f.returns_set)
                             .collect();
                         for group in group_by_name(&rows, &rkey) {
-                            let name = group[0].name.to_string();
                             if self.det.ctx.quote.is_some() {
                                 break;
                             }
-                            if !self.push(Candidate {
-                                label: group[0].name.clone(),
-                                kind: ItemKind::Function,
-                                detail: msg("compl.detail.builtin-function", &[]),
-                                bonus: bonus_role,
-                                insert: super::functions::function_insert(self.d, &group, &name),
-                                defer: None,
-                            }) {
+                            if !self.push_builtin(&group, bonus_role) {
                                 return;
                             }
                         }
@@ -1058,6 +1060,19 @@ impl P<'_> {
                 Lookup::Missing(_) => {}
             }
         }
+    }
+
+    /// ## m5-t34: a built-in's item: its own spelling (never quoted), the built-in detail.
+    fn push_builtin(&mut self, group: &[&FnSig], bonus: i32) -> bool {
+        let name = group[0].name.to_string();
+        self.push(Candidate {
+            label: group[0].name.clone(),
+            kind: ItemKind::Function,
+            detail: msg("compl.detail.builtin-function", &[]),
+            bonus,
+            insert: super::functions::function_insert(self.d, group, &name, true),
+            defer: None,
+        })
     }
 
     fn types(&mut self) {

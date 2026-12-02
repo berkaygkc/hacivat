@@ -9,6 +9,7 @@
 #   kind         "scalar" | "aggregate" | "window" | "setof" | "procedure"
 #   parens       "required" (default) | "optional" | "prohibited": how a call is written
 #   window_only  true when the function is valid only with OVER (optional, default false)
+#   since        the first server version that has it, "major.minor.patch" (optional)
 #   doc          the vendor page
 #   sigs         the documented call forms: `args` is "name: TYPE, …" (`[name: TYPE]` optional,
 #                `name: TYPE...` variadic; "" takes none), `returns` the result type, `kind`
@@ -42,20 +43,28 @@ sigs = [{ args = "X: ANY, Y: ANY...", returns = "ANY" }]
 [[function]]
 name = "concat"
 kind = "scalar"
+since = "3.44.0"
 doc = "https://www.sqlite.org/lang_corefunc.html#concat"
 sigs = [{ args = "X: ANY...", returns = "TEXT" }]
 
 [[function]]
 name = "concat_ws"
 kind = "scalar"
+since = "3.44.0"
 doc = "https://www.sqlite.org/lang_corefunc.html#concat_ws"
 sigs = [{ args = "SEP: TEXT, X: ANY...", returns = "TEXT" }]
 
 [[function]]
 name = "format"
-aliases = ["printf"]
 kind = "scalar"
+since = "3.38.0"
 doc = "https://www.sqlite.org/lang_corefunc.html#format"
+sigs = [{ args = "FORMAT: TEXT, [args: ANY...]", returns = "TEXT" }]
+
+[[function]]
+name = "printf"
+kind = "scalar"
+doc = "https://www.sqlite.org/lang_corefunc.html#printf"
 sigs = [{ args = "FORMAT: TEXT, [args: ANY...]", returns = "TEXT" }]
 
 [[function]]
@@ -79,6 +88,7 @@ sigs = [{ args = "X: ANY, Y: ANY", returns = "ANY" }]
 [[function]]
 name = "iif"
 kind = "scalar"
+since = "3.32.0"
 doc = "https://www.sqlite.org/lang_corefunc.html#iif"
 sigs = [{ args = "X: ANY, Y: ANY, Z: ANY", returns = "ANY" }]
 
@@ -181,6 +191,7 @@ sigs = [{ args = "X: TEXT, [Y: TEXT]", returns = "TEXT" }]
 [[function]]
 name = "sign"
 kind = "scalar"
+since = "3.35.0"
 doc = "https://www.sqlite.org/lang_corefunc.html#sign"
 sigs = [{ args = "X: NUMERIC", returns = "INTEGER" }]
 
@@ -254,6 +265,7 @@ sigs = [{ args = "X: ANY, [Y: TEXT]", returns = "TEXT" }]
 [[function]]
 name = "string_agg"
 kind = "aggregate"
+since = "3.44.0"
 doc = "https://www.sqlite.org/lang_aggfunc.html#group_concat"
 sigs = [{ args = "X: ANY, Y: TEXT", returns = "TEXT" }]
 
@@ -296,6 +308,7 @@ sigs = [{ args = "time_value: TEXT, [modifier: TEXT...]", returns = "REAL" }]
 [[function]]
 name = "unixepoch"
 kind = "scalar"
+since = "3.38.0"
 doc = "https://www.sqlite.org/lang_datefunc.html"
 sigs = [{ args = "time_value: TEXT, [modifier: TEXT...]", returns = "INTEGER" }]
 
@@ -308,12 +321,14 @@ sigs = [{ args = "format: TEXT, time_value: TEXT, [modifier: TEXT...]", returns 
 [[function]]
 name = "timediff"
 kind = "scalar"
+since = "3.43.0"
 doc = "https://www.sqlite.org/lang_datefunc.html"
 sigs = [{ args = "time_value_a: TEXT, time_value_b: TEXT", returns = "TEXT" }]
 
 [[function]]
 name = "row_number"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "", returns = "INTEGER" }]
@@ -321,6 +336,7 @@ sigs = [{ args = "", returns = "INTEGER" }]
 [[function]]
 name = "rank"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "", returns = "INTEGER" }]
@@ -328,6 +344,7 @@ sigs = [{ args = "", returns = "INTEGER" }]
 [[function]]
 name = "dense_rank"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "", returns = "INTEGER" }]
@@ -335,6 +352,7 @@ sigs = [{ args = "", returns = "INTEGER" }]
 [[function]]
 name = "percent_rank"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "", returns = "REAL" }]
@@ -342,6 +360,7 @@ sigs = [{ args = "", returns = "REAL" }]
 [[function]]
 name = "cume_dist"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "", returns = "REAL" }]
@@ -349,6 +368,7 @@ sigs = [{ args = "", returns = "REAL" }]
 [[function]]
 name = "ntile"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "N: INTEGER", returns = "INTEGER" }]
@@ -356,6 +376,7 @@ sigs = [{ args = "N: INTEGER", returns = "INTEGER" }]
 [[function]]
 name = "lag"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "expr: ANY, [offset: INTEGER], [default: ANY]", returns = "ANY" }]
@@ -363,6 +384,7 @@ sigs = [{ args = "expr: ANY, [offset: INTEGER], [default: ANY]", returns = "ANY"
 [[function]]
 name = "lead"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "expr: ANY, [offset: INTEGER], [default: ANY]", returns = "ANY" }]
@@ -370,6 +392,7 @@ sigs = [{ args = "expr: ANY, [offset: INTEGER], [default: ANY]", returns = "ANY"
 [[function]]
 name = "first_value"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "expr: ANY", returns = "ANY" }]
@@ -377,6 +400,7 @@ sigs = [{ args = "expr: ANY", returns = "ANY" }]
 [[function]]
 name = "last_value"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "expr: ANY", returns = "ANY" }]
@@ -384,6 +408,7 @@ sigs = [{ args = "expr: ANY", returns = "ANY" }]
 [[function]]
 name = "nth_value"
 kind = "window"
+since = "3.25.0"
 window_only = true
 doc = "https://www.sqlite.org/windowfunctions.html#builtins"
 sigs = [{ args = "expr: ANY, N: INTEGER", returns = "ANY" }]
@@ -391,35 +416,41 @@ sigs = [{ args = "expr: ANY, N: INTEGER", returns = "ANY" }]
 [[function]]
 name = "json"
 kind = "scalar"
+since = "3.38.0"
 doc = "https://www.sqlite.org/json1.html#jmini"
 sigs = [{ args = "json: TEXT", returns = "TEXT" }]
 
 [[function]]
 name = "json_array"
 kind = "scalar"
+since = "3.38.0"
 doc = "https://www.sqlite.org/json1.html#jarray"
 sigs = [{ args = "[value: ANY...]", returns = "TEXT" }]
 
 [[function]]
 name = "json_array_length"
 kind = "scalar"
+since = "3.38.0"
 doc = "https://www.sqlite.org/json1.html#jarraylen"
 sigs = [{ args = "json: TEXT, [path: TEXT]", returns = "INTEGER" }]
 
 [[function]]
 name = "json_extract"
 kind = "scalar"
+since = "3.38.0"
 doc = "https://www.sqlite.org/json1.html#jex"
 sigs = [{ args = "json: TEXT, path: TEXT...", returns = "ANY" }]
 
 [[function]]
 name = "json_object"
 kind = "scalar"
+since = "3.38.0"
 doc = "https://www.sqlite.org/json1.html#jobj"
 sigs = [{ args = "[label_value: ANY...]", returns = "TEXT" }]
 
 [[function]]
 name = "json_valid"
 kind = "scalar"
+since = "3.38.0"
 doc = "https://www.sqlite.org/json1.html#jvalid"
 sigs = [{ args = "json: TEXT", returns = "INTEGER" }]

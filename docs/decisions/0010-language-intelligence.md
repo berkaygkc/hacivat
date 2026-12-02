@@ -7077,3 +7077,61 @@ Task 33a's 20,000 relations: 3.10 ms on the same run).
   `compl.detail.builtin-function`, `compl.detail.all-columns`.
 - **Task 43:** the noise, PK/FK-in-ON and type terms (above) with the scenario suite; the
   reverse-heuristic scan bounds.
+
+## m5-t34-fr1 — review fix round 1 (supersedes the m5-t34 points named below)
+
+(Review of `f8d2b2c2`. Tests added: `joins.rs`
+`join_items_come_from_the_join_left_operand_only`, `a_cte_shadowing_a_table_has_no_key_joins`,
+`conditions_start_only_where_a_boolean_starts`, `written_conditions_compare_like_the_server`;
+`rank.rs` `large_prefilter_keeps_word_prefix_after_a_leading_separator`, `count(DISTINCT`/`ALL`
+cases, JOIN timings in `huge_catalog_prefilters`; `functions.rs`
+`pg_curated_rows_shape_the_call_while_pg_catalog_is_unloaded`,
+`curated_rows_never_shape_a_user_routine`, `schema_less_snapshot_rows_are_builtins`,
+`builtins_follow_the_server_version`; unit test `ascii_matcher_agrees_with_the_unicode_one`.)
+
+- **I1: a JOIN's `L` is its left operand** (supersedes "the `TABLE_REF`s before the operand in
+  its FROM clause"): the `JOIN_EXPR` whose right operand is the marker's `TABLE_REF`; its left
+  operand's items, nearest first. A comma or parentheses bound it (`FROM users u, employees e
+  JOIN ┃` and `FROM users u JOIN (employees e JOIN ┃` offer nothing on `u`), as the ON side
+  already did.
+- **I2: a one-part name a visible CTE takes is the CTE** (CTEs resolve first): never a catalog
+  item, so no key or heuristic join comes from a shadowed table, after JOIN or ON.
+- **I3: where a condition starts:** the ON clause's own `ON`; an `AND` that is a boolean
+  operator (`BIN_OP`) of the condition; a `(` that opens a `PAREN_EXPR` reaching the condition
+  through parentheses and `AND`/`OR` only. Never a call's arguments, an `IN` list, a row, a
+  subquery, a comparison's right side or `BETWEEN … AND`.
+- **I4: written conditions** keep their parts as written and compare with `ident_eq` (the
+  dialect's quoting and case: `"U".id` is the quoted alias's, `U.id` is not on PostgreSQL); a
+  bare column side matches either item's column of that name.
+- **I5:** no `*` after `count(DISTINCT ` or `count(ALL `.
+- **I6:** an optional-parentheses curated built-in whose known overloads take no required
+  argument, or whose arguments are not known, inserts bare (`current_timestamp`, `localtime`,
+  `localtimestamp`, `current_time` while `pg_catalog` is not loaded).
+- **I7: MySQL/MariaDB schema-less snapshot routines are built-ins** (the names the curated core
+  lacks, `CHAR`, `INSERT`, `UTC_DATE`, `CONVERT`, `GROUPING`): their own spelling, unquoted,
+  `compl.detail.builtin-function`, once (with the curated names).
+- **I8: cost at a JOIN position.** Each item keeps its columns by comparison key (built once)
+  and its one-column key; the column rule is computed once per request; no `Arc` or fold-rule
+  rebuild per column; `names_stem` allocates nothing. The reverse scan is tightened to
+  `SCAN_RELATIONS` = 2,000 relations and `SCAN_COLUMNS` = 40,000 columns (supersedes 5,000 and
+  100,000). At most `MAX_JOIN_ITEMS` = 200 JOIN items are rendered, the best by (tier, a key
+  pattern before an equal-name pairing, distance, relation); a cut makes the list incomplete
+  (every table having `id` made a tier-4 pairing with each). The matcher has an
+  allocation-free ASCII path (`ascii_matcher`, the same tiers; the Folded tier adds nothing on
+  ASCII text), checked against the general one. Release, warm, 16,000 relations of 10 columns
+  with `id` keys and `t<n>_id` columns: `FROM ` **2.40 ms**, the slowest of `JOIN `, `JOIN t1`,
+  `JOIN t1x` **4.58 ms** (`HV-FACT T34 completion_160k_join_ms=4.58`; bound ≤ 20 ms).
+- **Minors.** A qualifier is not repeated by building the text from its parts (a quoted alias
+  may hold a dot); PostgreSQL's `rank`, `dense_rank`, `percent_rank`, `cume_dist` are not
+  window-only (they are also `WITHIN GROUP` aggregates) and carry no signature; MySQL/MariaDB
+  `ADDDATE`/`SUBDATE` are rows of their own with the `(expr, days)` form; curated rows gain
+  `since` (SQLite `concat`, `concat_ws`, `string_agg` 3.44, `timediff` 3.43, `unixepoch`,
+  `format`, the JSON functions 3.38, `sign` 3.35, `iif` 3.32, the window functions 3.25;
+  `printf` is its own row), and a built-in newer than a known server version is not offered
+  (an unknown version offers it); `function_insert` reads the curated row only for a built-in
+  (the built-ins layer, `pg_catalog`, a schema-less snapshot row), never for a user routine of
+  the same name (whose window flag is "every overload a window function"); the sort's last key
+  is the deferred relation (schema, name), which tells same-named relations of two schemas
+  apart before their insertion is rendered (the doc's "total order" claim is now true); the
+  large-set prefilter skips leading `_ - . $` and spaces (WordPrefix of `_tmp_report`);
+  `UsageStats` is keyed per kind then name, so a lookup builds no key.

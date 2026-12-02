@@ -9,6 +9,7 @@
 #   kind         "scalar" | "aggregate" | "window" | "setof" | "procedure"
 #   parens       "required" (default) | "optional" | "prohibited": how a call is written
 #   window_only  true when the function is valid only with OVER (optional, default false)
+#   since        the first server version that has it, "major.minor.patch" (optional)
 #   doc          the vendor page
 #   sigs         the documented call forms: `args` is "name: TYPE, …" (`[name: TYPE]` optional,
 #                `name: TYPE...` variadic; "" takes none), `returns` the result type, `kind`
@@ -31,30 +32,22 @@ sigs = [{ args = "", returns = "bigint" }]
 [[function]]
 name = "rank"
 kind = "window"
-window_only = true
 doc = "https://www.postgresql.org/docs/current/functions-window.html"
-sigs = [{ args = "", returns = "bigint" }]
 
 [[function]]
 name = "dense_rank"
 kind = "window"
-window_only = true
 doc = "https://www.postgresql.org/docs/current/functions-window.html"
-sigs = [{ args = "", returns = "bigint" }]
 
 [[function]]
 name = "percent_rank"
 kind = "window"
-window_only = true
 doc = "https://www.postgresql.org/docs/current/functions-window.html"
-sigs = [{ args = "", returns = "double precision" }]
 
 [[function]]
 name = "cume_dist"
 kind = "window"
-window_only = true
 doc = "https://www.postgresql.org/docs/current/functions-window.html"
-sigs = [{ args = "", returns = "double precision" }]
 
 [[function]]
 name = "ntile"

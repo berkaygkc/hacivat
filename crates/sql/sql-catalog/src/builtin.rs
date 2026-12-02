@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
-use sql_dialect::{DialectId, PgWireFlavor};
+use sql_dialect::{DialectId, PgWireFlavor, ServerVersion};
 use sql_ident::key::{FoldRule, IdentCtx, IdentKey, NameClass};
 
 use crate::lookup::{Lookup, MissingReason, UnknownReason};
@@ -194,6 +194,9 @@ pub struct CuratedFn {
     pub parens: Parens,
     /// Valid only with `OVER` (completion inserts `name() OVER ()`, SQL-COMPL-04 step 6).
     pub window_only: bool,
+    /// The first server version that has it (## m5-t34-fr1: SQLite's newer functions); `None`:
+    /// every version the dialect supports.
+    pub since: Option<ServerVersion>,
     /// The vendor page the row was written from.
     pub doc: Name,
     /// The documented call forms, each named `name` with an empty schema (none for
@@ -270,6 +273,8 @@ struct CuratedRow {
     parens: Parens,
     #[serde(default)]
     window_only: bool,
+    #[serde(default)]
+    since: Option<String>,
     doc: String,
     #[serde(default)]
     sigs: Vec<CuratedSig>,
@@ -331,6 +336,10 @@ fn parse_curated(text: &str) -> Result<Vec<CuratedFn>, String> {
                 })
                 .collect::<Result<Vec<_>, String>>()
                 .map_err(|e| format!("{}: {e}", r.name))?;
+            let since = match &r.since {
+                Some(v) => Some(parse_version(v).ok_or_else(|| format!("{}: since", r.name))?),
+                None => None,
+            };
             Ok(CuratedFn {
                 name,
                 aliases: r.aliases.iter().map(|a| Arc::from(a.as_str())).collect(),
@@ -338,11 +347,23 @@ fn parse_curated(text: &str) -> Result<Vec<CuratedFn>, String> {
                 returns_set: r.kind == RowKind::Setof,
                 parens: r.parens,
                 window_only: r.window_only,
+                since,
                 doc: Arc::from(r.doc.as_str()),
                 sigs: sigs.into(),
             })
         })
         .collect()
+}
+
+/// `"major.minor.patch"`.
+fn parse_version(v: &str) -> Option<ServerVersion> {
+    let mut it = v.split('.').map(|p| p.parse::<u16>().ok());
+    let (Some(Some(a)), Some(Some(b)), Some(Some(c)), None) =
+        (it.next(), it.next(), it.next(), it.next())
+    else {
+        return None;
+    };
+    Some(ServerVersion::new(a, b, c))
 }
 
 /// `"a: T, [b: U], c: V..."`: `[…]` an optional argument (one with a default), `...` a

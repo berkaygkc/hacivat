@@ -16,8 +16,10 @@
 //!    ([`super::Candidate::bonus`]: role fit, scope, schema, CTE, NOT NULL in WHERE, not yet
 //!    mentioned, the JOIN tiers and distance of [`super::joins`], `*` in `count(`), and the
 //!    usage term `min(30, 10·log2(1 + n))` of the item's decayed use count ([`UsageStats`]).
-//! 4. **Sort** by `(score desc, label length in bytes, folded label, label, kind order,
-//!    insertion)`: a total order, so equal inputs give equal lists (no locale collation).
+//! 4. **Sort** by `(score desc, label length in bytes, folded label, label (bytes), kind order,
+//!    insertion text, deferred relation (schema, name))`: candidates equal under every key are
+//!    the same item, so equal inputs give equal lists, also through the unstable selection
+//!    of the kept items (no locale collation).
 //! 5. **Presentation:** the first item is preselected only at a tier ≥ Prefix with a lead ≥ 50
 //!    over the second (or alone); at most `max` items, the rest make the list incomplete.
 //!
@@ -54,7 +56,8 @@ const MAX_WORDS: usize = 32;
 /// none (the corpus' A1: no usage score).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct UsageStats {
-    counts: BTreeMap<(u8, Arc<str>), u64>,
+    /// Per kind (its sort order), per name: no key is built to look one up (## m5-t34-fr1).
+    counts: BTreeMap<u8, BTreeMap<Arc<str>, u64>>,
 }
 
 /// The half-life of a use (R-M5-15).
@@ -72,20 +75,20 @@ impl UsageStats {
             return;
         }
         let micro = (count * 1e6).round().min(u64::MAX as f64 / 2.0) as u64;
-        let e = self
-            .counts
-            .entry((super::kind_order(kind), Arc::from(name)))
-            .or_insert(0);
+        let names = self.counts.entry(super::kind_order(kind)).or_default();
+        let e = match names.get_mut(name) {
+            Some(e) => e,
+            None => names.entry(Arc::from(name)).or_insert(0),
+        };
         *e = e.saturating_add(micro);
     }
 
     /// The step 3 usage term of `name` as `kind`: `min(30, 10·log2(1 + n))`, rounded down.
     pub fn bonus(&self, kind: ItemKind, name: &str) -> i32 {
-        if self.counts.is_empty() {
+        let Some(names) = self.counts.get(&super::kind_order(kind)) else {
             return 0;
-        }
-        let key = (super::kind_order(kind), Arc::<str>::from(name));
-        match self.counts.get(&key) {
+        };
+        match names.get(name) {
             Some(&micro) => {
                 let n = micro as f64 / 1e6;
                 ((10.0 * (1.0 + n).log2()).floor() as i32).clamp(0, 30)
@@ -278,6 +281,14 @@ fn matcher(label: &str, fp: &str, prefix_like: bool) -> Option<(MatchTier, i32)>
     if fp.is_empty() {
         return Some((MatchTier::Prefix, 0));
     }
+    if label.is_ascii() && fp.is_ascii() {
+        return ascii_matcher(label.as_bytes(), fp.as_bytes(), prefix_like);
+    }
+    unicode_matcher(label, fp, prefix_like)
+}
+
+/// [`matcher`] for any text.
+fn unicode_matcher(label: &str, fp: &str, prefix_like: bool) -> Option<(MatchTier, i32)> {
     let fl = fold_label(label);
     if fl == fp {
         return Some((MatchTier::Exact, 0));
@@ -306,6 +317,138 @@ fn matcher(label: &str, fp: &str, prefix_like: bool) -> Option<(MatchTier, i32)>
     folded.then_some((MatchTier::Folded, 0))
 }
 
+/// [`matcher`] for an ASCII label and an ASCII folded prefix `p`, without allocating
+/// (## m5-t34-fr1 I8). The Folded tier adds nothing there: the tolerant key of ASCII text is
+/// its lowercase, so it matches only where an earlier tier did.
+fn ascii_matcher(l: &[u8], p: &[u8], prefix_like: bool) -> Option<(MatchTier, i32)> {
+    if l.len() == p.len() && l.eq_ignore_ascii_case(p) {
+        return Some((MatchTier::Exact, 0));
+    }
+    if l.len() > p.len() && l[..p.len()].eq_ignore_ascii_case(p) {
+        return Some((MatchTier::Prefix, 0));
+    }
+    if ascii_word_prefix(l, p) {
+        return Some((MatchTier::WordPrefix, 0));
+    }
+    if prefix_like {
+        return None;
+    }
+    if l.len() > p.len() && l.windows(p.len()).any(|w| w.eq_ignore_ascii_case(p)) {
+        return Some((MatchTier::Substring, 0));
+    }
+    // A subsequence (as `fuzzy`).
+    let (mut runs, mut adjacent, mut pi) = (0, false, 0);
+    for &b in l {
+        if pi == p.len() {
+            break;
+        }
+        if b.to_ascii_lowercase() == p[pi] {
+            if !adjacent {
+                runs += 1;
+            }
+            adjacent = true;
+            pi += 1;
+        } else {
+            adjacent = false;
+        }
+    }
+    (pi == p.len()).then(|| (MatchTier::Fuzzy, (100 - 10 * (runs - 1)).max(0)))
+}
+
+/// [`word_prefix`] over an ASCII label's words (the same boundaries as [`words`]), with its
+/// memo in two bitsets on the stack.
+fn ascii_word_prefix(l: &[u8], p: &[u8]) -> bool {
+    const W: usize = MAX_WORDS;
+    let mut words = [(0usize, 0usize); W];
+    let mut n = 0;
+    let mut start: Option<usize> = None;
+    let mut prev: Option<u8> = None;
+    for (i, &c) in l.iter().enumerate() {
+        if matches!(c, b'_' | b'-' | b'.' | b'$' | b' ') {
+            if let Some(s) = start.take() {
+                if n == W {
+                    break;
+                }
+                words[n] = (s, i);
+                n += 1;
+            }
+            prev = None;
+            continue;
+        }
+        let boundary = prev.is_some_and(|q| {
+            (q.is_ascii_lowercase() && c.is_ascii_uppercase())
+                || (q.is_ascii_digit() != c.is_ascii_digit())
+        });
+        if boundary && let Some(s) = start.take() {
+            if n == W {
+                break;
+            }
+            words[n] = (s, i);
+            n += 1;
+        }
+        start.get_or_insert(i);
+        prev = Some(c);
+    }
+    if let Some(s) = start
+        && n < W
+    {
+        words[n] = (s, l.len());
+        n += 1;
+    }
+    let words = &words[..n];
+    // The first word must start the prefix (a cheap rejection of most labels).
+    match words.first() {
+        Some(&(s, _)) if !p.is_empty() && p.len() <= MAX_WORD_PREFIX => {
+            if l[s].to_ascii_lowercase() != p[0] {
+                return false;
+            }
+        }
+        _ => return false,
+    }
+    let mut seen = [0u64; 34];
+    let mut ok = [0u64; 34];
+    #[allow(clippy::too_many_arguments)]
+    fn go(
+        l: &[u8],
+        w: &[(usize, usize)],
+        p: &[u8],
+        pi: usize,
+        wi: usize,
+        first: bool,
+        seen: &mut [u64; 34],
+        ok: &mut [u64; 34],
+    ) -> bool {
+        if pi == p.len() {
+            return true;
+        }
+        let bit = pi * (MAX_WORDS + 1) + wi;
+        let (slot, mask) = (bit / 64, 1u64 << (bit % 64));
+        if !first && seen[slot] & mask != 0 {
+            return ok[slot] & mask != 0;
+        }
+        let last = if first { wi + 1 } else { w.len() };
+        let mut found = false;
+        'words: for (j, &(s, e)) in w.iter().enumerate().take(last.min(w.len())).skip(wi) {
+            let mut k = 0;
+            while s + k < e && pi + k < p.len() && l[s + k].to_ascii_lowercase() == p[pi + k] {
+                k += 1;
+                if go(l, w, p, pi + k, j + 1, false, seen, ok) {
+                    found = true;
+                    break 'words;
+                }
+            }
+        }
+        if !first {
+            seen[slot] |= mask;
+            if found {
+                ok[slot] |= mask;
+            }
+        }
+        found
+    }
+    go(l, words, p, 0, 0, true, &mut seen, &mut ok)
+}
+
 fn tier_base(t: MatchTier, fuzzy: i32) -> i32 {
     match t {
         MatchTier::Exact => 1000,
@@ -320,7 +463,11 @@ fn tier_base(t: MatchTier, fuzzy: i32) -> i32 {
 /// Whether the first character of `label` can start a prefix-like match of `first` (the
 /// folded prefix's first character): the large-set prefilter, without allocating.
 fn may_start(label: &str, first: char) -> bool {
-    match label.chars().next() {
+    // Word separators before the first word do not start it (`_tmp` is WordPrefix for `t`).
+    match label
+        .chars()
+        .find(|c| !matches!(c, '_' | '-' | '.' | '$' | ' '))
+    {
         Some(c) => {
             let l = simple_lower(c);
             l == first || !l.is_ascii() || !first.is_ascii()
@@ -344,6 +491,13 @@ fn order(a: &Ranked, b: &Ranked) -> std::cmp::Ordering {
         .then_with(|| a.c.label.cmp(&b.c.label))
         .then(super::kind_order(a.c.kind).cmp(&super::kind_order(b.c.kind)))
         .then_with(|| a.c.insert.text.cmp(&b.c.insert.text))
+        // A deferred insertion is not rendered yet: its relation tells two same-named
+        // relations of different schemas apart.
+        .then_with(|| defer_key(a).cmp(&defer_key(b)))
+}
+
+fn defer_key(r: &Ranked) -> Option<(&str, &str)> {
+    r.c.defer.as_ref().map(|d| (&*d.schema, &*d.name))
 }
 
 /// Ranks `cands` for the typed `prefix` (module docs): at most `max` items, and whether any
@@ -436,6 +590,45 @@ mod tests {
         assert_eq!(match_tier("şehir", "seh"), Some(MatchTier::Folded));
         assert_eq!(match_tier("İşlem", "iş"), Some(MatchTier::Prefix));
         assert_eq!(match_tier("ıd", "id"), Some(MatchTier::Folded));
+    }
+
+    #[test]
+    fn ascii_matcher_agrees_with_the_unicode_one() {
+        let labels = [
+            "user_id",
+            "uid_legacy",
+            "UserId",
+            "order_items",
+            "OrderLineItems",
+            "pg_user",
+            "_tmp_report",
+            "t12345",
+            "a1b2c3",
+            "x",
+            "ID",
+            "customers",
+            "select",
+            "MixedCase",
+            "a.b-c$d e",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Order Details",
+        ];
+        let prefixes = [
+            "u", "ui", "uid", "us", "oi", "oli", "tr", "t1", "t1x", "abc", "x", "id", "cms", "sel",
+            "mc", "abcde", "aaaaaaaa", "od", "zz",
+        ];
+        for l in labels {
+            for p in prefixes {
+                let fp = fold_label(p);
+                for prefix_like in [false, true] {
+                    assert_eq!(
+                        ascii_matcher(l.as_bytes(), fp.as_bytes(), prefix_like),
+                        unicode_matcher(l, &fp, prefix_like),
+                        "{l} / {p} / {prefix_like}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

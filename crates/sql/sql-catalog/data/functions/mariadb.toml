@@ -9,6 +9,7 @@
 #   kind         "scalar" | "aggregate" | "window" | "setof" | "procedure"
 #   parens       "required" (default) | "optional" | "prohibited": how a call is written
 #   window_only  true when the function is valid only with OVER (optional, default false)
+#   since        the first server version that has it, "major.minor.patch" (optional)
 #   doc          the vendor page
 #   sigs         the documented call forms: `args` is "name: TYPE, …" (`[name: TYPE]` optional,
 #                `name: TYPE...` variadic; "" takes none), `returns` the result type, `kind`
@@ -365,17 +366,33 @@ sigs = [{ args = "str: VARCHAR, format: VARCHAR", returns = "DATETIME" }]
 
 [[function]]
 name = "DATE_ADD"
-aliases = ["ADDDATE"]
 kind = "scalar"
 doc = "https://mariadb.com/kb/en/date_add/"
 sigs = [{ args = "date: DATETIME, interval: INTERVAL", returns = "DATETIME" }]
 
 [[function]]
+name = "ADDDATE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/adddate/"
+sigs = [
+  { args = "date: DATETIME, interval: INTERVAL", returns = "DATETIME" },
+  { args = "expr: DATE, days: INT", returns = "DATE" },
+]
+
+[[function]]
 name = "DATE_SUB"
-aliases = ["SUBDATE"]
 kind = "scalar"
 doc = "https://mariadb.com/kb/en/date_sub/"
 sigs = [{ args = "date: DATETIME, interval: INTERVAL", returns = "DATETIME" }]
+
+[[function]]
+name = "SUBDATE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/subdate/"
+sigs = [
+  { args = "date: DATETIME, interval: INTERVAL", returns = "DATETIME" },
+  { args = "expr: DATE, days: INT", returns = "DATE" },
+]
 
 [[function]]
 name = "DATEDIFF"

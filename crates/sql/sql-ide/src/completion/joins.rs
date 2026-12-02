@@ -37,7 +37,8 @@
 //! Nothing is offered from a lookup that is not `Found`; an `Unknown` one makes the list
 //! incomplete.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use sql_catalog::lookup::Lookup;
@@ -115,9 +116,12 @@ impl Default for JoinSettings {
 }
 
 /// The most relations the reverse heuristics read.
-pub const SCAN_RELATIONS: usize = 5_000;
+pub const SCAN_RELATIONS: usize = 2_000;
 /// The most columns the reverse heuristics read.
-pub const SCAN_COLUMNS: usize = 100_000;
+pub const SCAN_COLUMNS: usize = 40_000;
+
+/// The most JOIN items rendered for one request (the best by tier, then distance).
+pub const MAX_JOIN_ITEMS: usize = 200;
 
 const TIER_BONUS: [i32; 5] = [150, 120, 100, 90, 30];
 
@@ -131,6 +135,32 @@ struct Item {
     part: NamePart,
     rel: RelRef,
     cols: Arc<[ColumnInfo]>,
+    /// ## m5-t34-fr1 (I8): the columns by their comparison key, built once.
+    keys: HashMap<String, usize>,
+    /// The one-column primary key, if any.
+    pk: Option<usize>,
+}
+
+impl Item {
+    fn col(&self, rule: Option<FoldRule>, name: &str) -> Option<&ColumnInfo> {
+        self.keys
+            .get(fold_key(rule, name).as_ref())
+            .map(|&i| &self.cols[i])
+    }
+
+    fn pk(&self) -> Option<&ColumnInfo> {
+        self.pk.map(|i| &self.cols[i])
+    }
+}
+
+/// A column name's comparison key under `rule` (ASCII-caseless where no rule is pinned, as
+/// the servers compare column names); borrowed when folding changes nothing.
+fn fold_key(rule: Option<FoldRule>, s: &str) -> Cow<'_, str> {
+    match rule {
+        Some(FoldRule::Exact) => Cow::Borrowed(s),
+        _ if s.bytes().any(|b| b.is_ascii_uppercase()) => Cow::Owned(s.to_ascii_lowercase()),
+        _ => Cow::Borrowed(s),
+    }
 }
 
 struct Ctx<'a> {
@@ -144,6 +174,8 @@ struct Ctx<'a> {
     qctx: QuoteCtx,
     incomplete: bool,
     rules: Vec<(Pattern, Arc<str>)>,
+    /// The column-name rule, computed once.
+    col_rule: Option<FoldRule>,
 }
 
 /// One inferred join: the item index in `L`, the other relation, the column pairs (`l`'s
@@ -204,8 +236,15 @@ pub(crate) fn join_candidates(
     if join_takes_no_condition(&join) {
         return Ok(false);
     }
+    let operands: Vec<SyntaxNode> = join.children().filter(|n| is_operand(n.kind())).collect();
+    let [left, right] = operands.as_slice() else {
+        return Ok(false);
+    };
+    if *right != table_ref {
+        return Ok(false);
+    }
     let mut c = Ctx::new(a, file, det, view, cfg);
-    let items = c.items_before(&table_ref);
+    let items = c.items_of(left);
     if items.is_empty() {
         return Ok(c.incomplete);
     }
@@ -220,7 +259,33 @@ pub(crate) fn join_candidates(
     if cfg.name_heuristics || !c.rules.is_empty() {
         c.scan(&items, &mut found)?;
     }
-    let found = best_per_join(found);
+    let mut found = best_per_join(found);
+    // ## m5-t34-fr1 (I8): a catalog where every table has `id` makes a tier-4 pairing with each
+    // of them; only the best `MAX_JOIN_ITEMS` (tier, a key pattern before an equal name,
+    // nearest item, relation) are rendered.
+    if found.len() > MAX_JOIN_ITEMS {
+        let same_name = |p: &Pairing| p.tier == 4 && p.pairs.iter().all(|(a, b)| a == b);
+        found.sort_by(|a, b| {
+            (
+                a.tier,
+                same_name(a),
+                a.l,
+                &a.other.schema,
+                &a.other.name,
+                &a.pairs,
+            )
+                .cmp(&(
+                    b.tier,
+                    same_name(b),
+                    b.l,
+                    &b.other.schema,
+                    &b.other.name,
+                    &b.pairs,
+                ))
+        });
+        found.truncate(MAX_JOIN_ITEMS);
+        c.incomplete = true;
+    }
     for p in &found {
         if let Some(cand) = c.join_item(&items, p) {
             out.push(cand);
@@ -277,25 +342,30 @@ pub(crate) fn on_candidates(
     let Some(r) = c.item(right) else {
         return Ok(c.incomplete);
     };
-    let mut lefts = Vec::new();
-    table_refs(left, &mut lefts);
-    let items: Vec<Item> = lefts.iter().rev().filter_map(|t| c.item(t)).collect();
+    let items = c.items_of(left);
     let mut found: Vec<Pairing> = Vec::new();
     for (i, l) in items.iter().enumerate() {
         c.condition_pairings(i, l, &r, &mut found);
     }
     let found = best_per_join(found);
-    let written = written_conditions(&on, tok, c.d);
+    let written = written_conditions(&on, tok);
     let qualifier = ctx.qualifier.first();
     for p in &found {
         let l = &items[p.l];
-        let key = |q: &str, col: &str| (q.to_ascii_lowercase(), col.to_ascii_lowercase());
         let all_written = p.pairs.iter().all(|(lc, rc)| {
-            let a = key(&l.written, lc);
-            let b = key(&r.written, rc);
+            let is = |w: &WrittenSide, item: &Item, col: &Name| {
+                ident_eq(
+                    c.d,
+                    &w.1,
+                    &Ident {
+                        text: col.clone(),
+                        quoted: true,
+                    },
+                ) && w.0.as_ref().is_none_or(|q| ident_eq(c.d, q, &item.part))
+            };
             written
                 .iter()
-                .any(|(x, y)| (*x == a && *y == b) || (*x == b && *y == a))
+                .any(|(x, y)| (is(x, l, lc) && is(y, &r, rc)) || (is(x, &r, rc) && is(y, l, lc)))
         });
         if all_written {
             continue;
@@ -309,16 +379,19 @@ pub(crate) fn on_candidates(
         };
         let mut conds = Vec::with_capacity(p.pairs.len());
         for (k, (lc, rc)) in p.pairs.iter().enumerate() {
-            let ls = format!("{}.{}", l.written, c.col(lc));
-            let rs = format!("{}.{}", r.written, c.col(rc));
-            let (x, y) = if first_is_l { (ls, rs) } else { (rs, ls) };
-            let x = if drop_first && k == 0 {
-                x.split_once('.')
-                    .map_or(x.clone(), |(_, col)| col.to_owned())
+            let (first, second) = if first_is_l {
+                ((&l.written, lc), (&r.written, rc))
             } else {
-                x
+                ((&r.written, rc), (&l.written, lc))
             };
-            conds.push(format!("{x} = {y}"));
+            // The qualifier typed before the caret is not repeated (built from the parts: a
+            // quoted alias may hold a dot).
+            let x = if drop_first && k == 0 {
+                c.col(first.1)
+            } else {
+                format!("{}.{}", first.0, c.col(first.1))
+            };
+            conds.push(format!("{x} = {}.{}", second.0, c.col(second.1)));
         }
         let text = conds.join(" AND ");
         let bonus = 100 + TIER_BONUS[usize::from(p.tier - 1)] - 10 * p.l as i32;
@@ -398,8 +471,9 @@ fn table_refs(n: &SyntaxNode, out: &mut Vec<SyntaxNode>) {
     }
 }
 
-/// Whether the marker starts a condition: right after `ON`, `AND` or an opening parenthesis
-/// (past a qualifier of `qualifier_parts` parts).
+/// Whether the marker starts a condition (past a qualifier of `qualifier_parts` parts): right
+/// after the ON clause's `ON`, a boolean `AND`, or the `(` of a parenthesised boolean of the
+/// condition (## m5-t34-fr1 I3: never a call's arguments, an `IN` list, a row or a subquery).
 fn at_condition_start(tok: &SyntaxToken, qualifier_parts: usize) -> bool {
     let mut skip = qualifier_parts * 2;
     let mut t = tok.prev_token();
@@ -409,7 +483,19 @@ fn at_condition_start(tok: &SyntaxToken, qualifier_parts: usize) -> bool {
                 skip -= 1;
             } else {
                 let s = x.text();
-                return s.eq_ignore_ascii_case("ON") || s.eq_ignore_ascii_case("AND") || s == "(";
+                let Some(parent) = x.parent() else {
+                    return false;
+                };
+                return if s.eq_ignore_ascii_case("ON") {
+                    parent.kind() == SyntaxKind::ON_CONSTRAINT
+                } else if s.eq_ignore_ascii_case("AND") {
+                    parent.kind() == SyntaxKind::BIN_OP
+                        && parent.parent().is_some_and(|b| boolean_in_on(&b))
+                } else if s == "(" {
+                    parent.kind() == SyntaxKind::PAREN_EXPR && boolean_in_on(&parent)
+                } else {
+                    false
+                };
             }
         }
         t = x.prev_token();
@@ -417,13 +503,39 @@ fn at_condition_start(tok: &SyntaxToken, qualifier_parts: usize) -> bool {
     false
 }
 
-/// The `a.x = b.y` comparisons already written in the ON condition (outside the marker), as
-/// pairs of (qualifier, column) in ASCII lowercase.
-fn written_conditions(
-    on: &SyntaxNode,
-    marker: &SyntaxToken,
-    _d: DialectId,
-) -> Vec<((String, String), (String, String))> {
+/// Whether `n` sits in the ON condition through parentheses and `AND`/`OR` only.
+fn boolean_in_on(n: &SyntaxNode) -> bool {
+    let mut cur = Some(n.clone());
+    while let Some(x) = cur {
+        match x.kind() {
+            SyntaxKind::ON_CONSTRAINT => return true,
+            SyntaxKind::PAREN_EXPR => {}
+            SyntaxKind::BIN_EXPR => {
+                let boolean = x
+                    .children()
+                    .find(|c| c.kind() == SyntaxKind::BIN_OP)
+                    .is_some_and(|op| {
+                        let t = op.text().to_string();
+                        t.eq_ignore_ascii_case("AND") || t.eq_ignore_ascii_case("OR")
+                    });
+                if !boolean {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        cur = x.parent();
+    }
+    false
+}
+
+/// One side of a written comparison: its qualifier (none for a bare column) and column, as
+/// written (compared with `ident_eq`, the dialect's quoting and case rules).
+type WrittenSide = (Option<NamePart>, NamePart);
+
+/// The `a.x = b.y` (or bare `x = y`) comparisons already written in the ON condition
+/// (outside the marker).
+fn written_conditions(on: &SyntaxNode, marker: &SyntaxToken) -> Vec<(WrittenSide, WrittenSide)> {
     let mut out = Vec::new();
     for n in on.descendants() {
         if n.kind() != SyntaxKind::BIN_EXPR || n.text_range().contains_range(marker.text_range()) {
@@ -436,18 +548,16 @@ fn written_conditions(
         if !is_eq {
             continue;
         }
-        let sides: Vec<(String, String)> = n
+        let sides: Vec<WrittenSide> = n
             .children()
             .filter(|c| c.kind() == SyntaxKind::COLUMN_REF)
             .filter_map(|c| {
                 let q = c
                     .children()
                     .find(|x| x.kind() == SyntaxKind::QUALIFIED_NAME)?;
-                let p = path_of(&q);
-                match p.as_slice() {
-                    [a, b] => Some((a.text.to_ascii_lowercase(), b.text.to_ascii_lowercase())),
-                    _ => None,
-                }
+                let mut p = path_of(&q);
+                let col = p.pop()?;
+                Some((p.pop(), col))
             })
             .collect();
         if let [x, y] = sides.as_slice() {
@@ -492,7 +602,25 @@ fn plurals(x: &str) -> Vec<String> {
 
 /// Whether `rel_name` is one of `x`'s names.
 fn names_stem(rel_name: &str, x: &str) -> bool {
-    plurals(x).iter().any(|p| p.eq_ignore_ascii_case(rel_name))
+    // Allocation-free (the reverse scan calls it per column, ## m5-t34-fr1 I8).
+    let r = rel_name.as_bytes();
+    let s = x.as_bytes();
+    let with = |suffix: &[u8]| {
+        r.len() == s.len() + suffix.len()
+            && r[..s.len()].eq_ignore_ascii_case(s)
+            && r[s.len()..].eq_ignore_ascii_case(suffix)
+    };
+    if with(b"") || with(b"s") || with(b"es") {
+        return true;
+    }
+    match s.split_last() {
+        Some((last, stem)) if last.eq_ignore_ascii_case(&b'y') => {
+            r.len() == stem.len() + 3
+                && r[..stem.len()].eq_ignore_ascii_case(stem)
+                && r[stem.len()..].eq_ignore_ascii_case(b"ies")
+        }
+        _ => false,
+    }
 }
 
 /// Whether the primary key column `pk` is `id` or `<x>_id`.
@@ -542,6 +670,7 @@ impl<'a> Ctx<'a> {
             qctx: QuoteCtx::default(),
             incomplete: false,
             rules,
+            col_rule: FoldRule::for_names(det.dialect.id, &det.ident_ctx(), NameClass::Column),
         }
     }
 
@@ -569,6 +698,13 @@ impl<'a> Ctx<'a> {
         if path.iter().any(|p| p.text.contains(super::context::MARKER)) {
             return None;
         }
+        // ## m5-t34-fr1 (I2): a one-part name that a visible CTE takes is the CTE (CTEs resolve
+        // first), never a catalog relation of the same name.
+        if let ([name], Some(v)) = (path.as_slice(), &self.det.visible)
+            && v.ctes.iter().any(|c| ident_eq(self.d, &c.name, name))
+        {
+            return None;
+        }
         let alias_tok = t
             .children()
             .find(|c| c.kind() == SyntaxKind::ALIAS)
@@ -594,30 +730,33 @@ impl<'a> Ctx<'a> {
             Lookup::Missing(_) => return None,
         };
         let cols = self.columns(&rel)?;
+        let keys = cols
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (fold_key(self.col_rule, &c.name).into_owned(), i))
+            .collect();
+        let mut pks = cols.iter().enumerate().filter(|(_, c)| c.in_pk);
+        let pk = match (pks.next(), pks.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        };
         Some(Item {
             written,
             part,
             rel,
             cols,
+            keys,
+            pk,
         })
     }
 
-    /// The catalog items before `marker_ref` in its FROM clause, nearest first.
-    fn items_before(&mut self, marker_ref: &SyntaxNode) -> Vec<Item> {
-        let Some(from) = marker_ref
-            .ancestors()
-            .find(|n| n.kind() == SyntaxKind::FROM_CLAUSE)
-        else {
-            return Vec::new();
-        };
+    /// The catalog items of a JOIN's left operand, nearest first (## m5-t34-fr1, I1: the
+    /// operand bounds what the join sees: an item before a comma or outside the parentheses is
+    /// not in it).
+    fn items_of(&mut self, left: &SyntaxNode) -> Vec<Item> {
         let mut refs = Vec::new();
-        table_refs(&from, &mut refs);
-        let start = marker_ref.text_range().start();
-        refs.into_iter()
-            .filter(|t| t.text_range().end() <= start)
-            .rev()
-            .filter_map(|t| self.item(&t))
-            .collect()
+        table_refs(left, &mut refs);
+        refs.iter().rev().filter_map(|t| self.item(t)).collect()
     }
 
     /// Tiers 1 and 2: `l`'s real and stored virtual foreign keys, both directions.
@@ -654,11 +793,9 @@ impl<'a> Ctx<'a> {
 
     /// The column of `cols` named `name` (the dialect's column rule; exact otherwise).
     fn find_col<'c>(&self, cols: &'c [ColumnInfo], name: &str) -> Option<&'c ColumnInfo> {
-        let rule = FoldRule::for_names(self.d, &self.ident(), NameClass::Column);
-        cols.iter().find(|c| match rule {
-            Some(r) => r.key(&c.name) == r.key(&Arc::from(name)),
-            None => c.name.eq_ignore_ascii_case(name),
-        })
+        let want = fold_key(self.col_rule, name);
+        cols.iter()
+            .find(|c| fold_key(self.col_rule, &c.name) == want)
     }
 
     fn ident(&self) -> sql_ident::key::IdentCtx {
@@ -766,11 +903,12 @@ impl<'a> Ctx<'a> {
                     continue;
                 };
                 columns += cols.len();
+                let o_pk = single_pk(&cols);
                 for (i, l) in items.iter().enumerate() {
                     if r.name == l.rel {
                         continue;
                     }
-                    self.reverse(i, l, &r.name, &cols, out);
+                    self.reverse(i, l, &r.name, &cols, o_pk, out);
                 }
             }
         }
@@ -784,22 +922,26 @@ impl<'a> Ctx<'a> {
         l: &Item,
         o: &RelRef,
         ocols: &[ColumnInfo],
+        o_pk: Option<&ColumnInfo>,
         out: &mut Vec<Pairing>,
     ) {
+        let l_pk = l.pk();
         for oc in ocols {
             // Tier 3: a rule on `o`'s column naming `l`.
-            for (path, column) in self.rule_target(&oc.name) {
-                let Some(table) = path.last() else { continue };
-                if !table.eq_ignore_ascii_case(&l.rel.name) {
-                    continue;
-                }
-                if let Some(lc) = self.find_col(&l.cols, &column) {
-                    out.push(Pairing {
-                        l: i,
-                        other: o.clone(),
-                        pairs: vec![(lc.name.clone(), oc.name.clone())],
-                        tier: 3,
-                    });
+            if !self.rules.is_empty() {
+                for (path, column) in self.rule_target(&oc.name) {
+                    let Some(table) = path.last() else { continue };
+                    if !table.eq_ignore_ascii_case(&l.rel.name) {
+                        continue;
+                    }
+                    if let Some(lc) = l.col(self.col_rule, &column) {
+                        out.push(Pairing {
+                            l: i,
+                            other: o.clone(),
+                            pairs: vec![(lc.name.clone(), oc.name.clone())],
+                            tier: 3,
+                        });
+                    }
                 }
             }
             if !self.cfg.name_heuristics {
@@ -808,7 +950,7 @@ impl<'a> Ctx<'a> {
             // Tier 4: `o.<x>_id` where `l` is named `x`, `xs`, … with its key `id`/`<x>_id`.
             if let Some(x) = id_stem(&oc.name)
                 && names_stem(&l.rel.name, x)
-                && let Some(pk) = single_pk(&l.cols).filter(|pk| pk_fits(&pk.name, x))
+                && let Some(pk) = l_pk.filter(|pk| pk_fits(&pk.name, x))
             {
                 out.push(Pairing {
                     l: i,
@@ -818,9 +960,9 @@ impl<'a> Ctx<'a> {
                 });
             }
             // Tier 4: equal names where one side's one-column key is that column.
-            if let Some(lc) = self.find_col(&l.cols, &oc.name) {
-                let l_key = single_pk(&l.cols).is_some_and(|pk| pk.name == lc.name);
-                let o_key = single_pk(ocols).is_some_and(|pk| pk.name == oc.name);
+            if let Some(lc) = l.col(self.col_rule, &oc.name) {
+                let l_key = l_pk.is_some_and(|pk| pk.name == lc.name);
+                let o_key = o_pk.is_some_and(|pk| pk.name == oc.name);
                 if l_key || o_key {
                     out.push(Pairing {
                         l: i,
@@ -845,7 +987,7 @@ impl<'a> Ctx<'a> {
                 if path
                     .last()
                     .is_some_and(|t| t.eq_ignore_ascii_case(&r.rel.name))
-                    && let Some(rc) = self.find_col(&r.cols, &column)
+                    && let Some(rc) = r.col(self.col_rule, &column)
                 {
                     out.push(pairing(i, r, &lc.name, &rc.name, 3));
                 }
@@ -856,7 +998,7 @@ impl<'a> Ctx<'a> {
                 if path
                     .last()
                     .is_some_and(|t| t.eq_ignore_ascii_case(&l.rel.name))
-                    && let Some(lc) = self.find_col(&l.cols, &column)
+                    && let Some(lc) = l.col(self.col_rule, &column)
                 {
                     out.push(pairing(i, r, &lc.name, &rc.name, 3));
                 }
@@ -867,14 +1009,14 @@ impl<'a> Ctx<'a> {
         }
         // Tier 4: equal names of compatible types; the key patterns.
         for lc in l.cols.iter() {
-            if let Some(rc) = self.find_col(&r.cols, &lc.name)
+            if let Some(rc) = r.col(self.col_rule, &lc.name)
                 && compatible(&lc.type_name, &rc.type_name)
             {
                 out.push(pairing(i, r, &lc.name, &rc.name, 4));
             }
         }
-        let lpk = single_pk(&l.cols);
-        let rpk = single_pk(&r.cols);
+        let lpk = l.pk();
+        let rpk = r.pk();
         for rc in r.cols.iter() {
             if let Some(x) = id_stem(&rc.name)
                 && names_stem(&l.rel.name, x)

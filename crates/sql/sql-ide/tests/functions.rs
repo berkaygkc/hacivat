@@ -297,3 +297,197 @@ fn builtins_complete_with_their_call_shape() {
     let l = complete(pg.to_owned(), d, "SELECT upp┃ FROM t");
     assert_eq!(&*item(&l, "upper").insert.text, "upper()");
 }
+
+// --- ## m5-t34-fr1 ------------------------------------------------------------------------------
+
+const SEED: &str = include_str!("../../sql-testkit/corpus/catalog/seed.json");
+
+fn pg16() -> DialectCtx {
+    DialectCtx::new(DialectId::Postgres, Some(ServerVersion::new(16, 0, 0)))
+}
+
+/// I6: PostgreSQL's optional-parentheses functions insert bare while `pg_catalog` is not
+/// loaded; the hypothetical-set aggregates (`dense_rank`) are not window-only.
+#[test]
+fn pg_curated_rows_shape_the_call_while_pg_catalog_is_unloaded() {
+    for (typed, name) in [
+        ("current_ti", "current_timestamp"),
+        ("current_ti", "current_time"),
+        ("localti", "localtime"),
+        ("localti", "localtimestamp"),
+    ] {
+        let l = complete(SEED.to_owned(), pg16(), &format!("SELECT {typed}┃"));
+        let it = item(&l, name);
+        assert_eq!(&*it.insert.text, name, "{name}");
+        assert!(l.is_incomplete, "pg_catalog is not loaded");
+    }
+    let l = complete(SEED.to_owned(), pg16(), "SELECT dense_ra┃");
+    assert_eq!(&*item(&l, "dense_rank").insert.text, "dense_rank()");
+    let l = complete(SEED.to_owned(), pg16(), "SELECT row_nu┃");
+    assert_eq!(&*item(&l, "row_number").insert.text, "row_number() OVER ()");
+}
+
+/// The curated rows shape a built-in only: a user routine of a built-in's name is called as
+/// its own signature says.
+#[test]
+fn curated_rows_never_shape_a_user_routine() {
+    let pg = r#"{ "dialect": "postgres", "encoding": "UTF8", "databases": ["postgres"],
+      "search_path": [{"schema": "pg_catalog", "must_exist": true}, "public"],
+      "schemas": [ { "name": "pg_catalog", "system": true, "functions": [] },
+        { "name": "public", "relations": [ { "name": "t", "columns": [ { "name": "a", "type": "int" } ] } ],
+          "functions": [ { "name": "row_number", "kind": "function", "args": [], "returns": "int" },
+                         { "name": "localtime", "kind": "function", "args": [], "returns": "int" } ] } ] }"#;
+    let l = complete(pg.to_owned(), pg16(), "SELECT row_nu┃ FROM t");
+    assert_eq!(&*item(&l, "row_number").insert.text, "row_number()");
+    let l = complete(pg.to_owned(), pg16(), "SELECT localti┃ FROM t");
+    // A user routine named like the keyword is quoted (a bare `localtime` is the built-in).
+    assert_eq!(&*item(&l, "localtime").insert.text, "\"localtime\"()");
+}
+
+/// A MySQL view whose `hv` routines also hold built-ins the snapshot lists without a schema
+/// (as M4's `SnapshotView` does for names the curated core lacks).
+struct WithSchemaLess(MemCatalog);
+
+impl CatalogView for WithSchemaLess {
+    fn generation(&self) -> u64 {
+        self.0.generation()
+    }
+    fn ident_ctx(&self) -> &IdentCtx {
+        self.0.ident_ctx()
+    }
+    fn schemas(&self) -> Lookup<Arc<[sql_catalog::SchemaInfo]>> {
+        self.0.schemas()
+    }
+    fn relation(
+        &self,
+        s: &sql_ident::key::IdentKey,
+        n: &sql_ident::key::IdentKey,
+    ) -> Lookup<sql_catalog::RelInfo> {
+        self.0.relation(s, n)
+    }
+    fn relations(&self, s: &sql_ident::key::IdentKey) -> Lookup<Arc<[sql_catalog::RelInfo]>> {
+        self.0.relations(s)
+    }
+    fn columns(&self, r: &sql_catalog::RelRef) -> Lookup<Arc<[sql_catalog::ColumnInfo]>> {
+        self.0.columns(r)
+    }
+    fn functions(
+        &self,
+        s: &sql_ident::key::IdentKey,
+        n: &sql_ident::key::IdentKey,
+    ) -> Lookup<Arc<[sql_catalog::FnSig]>> {
+        self.0.functions(s, n)
+    }
+    fn functions_in(&self, s: &sql_ident::key::IdentKey) -> Lookup<Arc<[sql_catalog::FnSig]>> {
+        self.0.functions_in(s).map(|list| {
+            let mut v: Vec<sql_catalog::FnSig> = list.to_vec();
+            for n in ["CHAR", "INSERT", "UTC_DATE", "CONVERT", "GROUPING", "NOW"] {
+                v.push(sql_catalog::FnSig::name_only(
+                    Arc::from(""),
+                    Arc::from(n),
+                    FnKind::Function,
+                ));
+            }
+            v.into()
+        })
+    }
+    fn types(&self, s: &sql_ident::key::IdentKey) -> Lookup<Arc<[sql_catalog::TypeInfo]>> {
+        self.0.types(s)
+    }
+    fn foreign_keys(&self, r: &sql_catalog::RelRef) -> Lookup<Arc<[sql_catalog::FkEdge]>> {
+        self.0.foreign_keys(r)
+    }
+    fn virtual_fks(&self, r: &sql_catalog::RelRef) -> Arc<[sql_catalog::FkEdge]> {
+        self.0.virtual_fks(r)
+    }
+    fn databases(&self) -> Lookup<Arc<[sql_catalog::Name]>> {
+        self.0.databases()
+    }
+    fn settings(&self) -> Lookup<Arc<[sql_catalog::SettingInfo]>> {
+        self.0.settings()
+    }
+    fn row_estimate(&self, r: &sql_catalog::RelRef) -> Option<u64> {
+        self.0.row_estimate(r)
+    }
+    fn search_path(&self) -> Lookup<Arc<[sql_catalog::SearchPathEntry]>> {
+        self.0.search_path()
+    }
+}
+
+fn complete_view(view: Arc<dyn CatalogView>, d: DialectCtx, text: &str) -> CompletionList {
+    let text = text.to_owned();
+    sql_text::stack::spawn_big_stack("t34-fns-view".into(), move || {
+        let at = text.find('┃').expect("a caret");
+        let clean = text.replacen('┃', "", 1);
+        let mut db = SqlDb::new();
+        db.set_catalog(ConnId(0), view);
+        db.open(
+            FileId(0),
+            Arc::from(clean.as_str()),
+            d,
+            ClientFlavor::None,
+            &FileConfig {
+                connection: Some(ConnId(0)),
+                ..FileConfig::default()
+            },
+        );
+        completions(
+            &db.analysis(),
+            FileId(0),
+            TextSize::from(at as u32),
+            Trigger::Invoked,
+            &CompletionConfig::default(),
+        )
+        .expect("not cancelled")
+    })
+    .unwrap()
+    .join()
+    .unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
+/// I7: a MySQL/MariaDB snapshot routine without a schema is a built-in: its own spelling,
+/// unquoted (`CHAR` and `INSERT` are reserved words), the built-in detail, offered once.
+#[test]
+fn schema_less_snapshot_rows_are_builtins() {
+    let view: Arc<dyn CatalogView> = Arc::new(WithSchemaLess(
+        MemCatalog::from_json(&mysql_catalog(false)).unwrap(),
+    ));
+    let l = complete_view(view, mysql(), "SELECT ┃ FROM t");
+    for name in ["CHAR", "INSERT", "UTC_DATE", "CONVERT", "GROUPING"] {
+        let it = item(&l, name);
+        assert_eq!(&*it.insert.text, format!("{name}()"), "{name}");
+        assert_eq!(
+            it.detail.as_ref().map(|d| &*d.code),
+            Some("compl.detail.builtin-function"),
+            "{name}"
+        );
+        assert_eq!(l.items.iter().filter(|i| &*i.label == name).count(), 1);
+    }
+    assert_eq!(l.items.iter().filter(|i| &*i.label == "NOW").count(), 1);
+}
+
+/// SQLite functions newer than a known server are not offered; an unknown version offers
+/// them. MySQL's `ADDDATE` keeps its `(expr, days)` form.
+#[test]
+fn builtins_follow_the_server_version() {
+    let sqlite = r#"{ "dialect": "sqlite", "databases": ["main"], "search_path": ["main"],
+      "schemas": [ { "name": "main", "relations": [ { "name": "t", "columns": [ { "name": "a", "type": "int" } ] } ] } ] }"#;
+    let at = |v: Option<ServerVersion>| {
+        let l = complete(
+            sqlite.to_owned(),
+            DialectCtx::new(DialectId::Sqlite, v),
+            "SELECT conc┃ FROM t",
+        );
+        l.items.iter().any(|i| &*i.label == "concat")
+    };
+    assert!(!at(Some(ServerVersion::new(3, 40, 0))));
+    assert!(at(Some(ServerVersion::new(3, 45, 1))));
+    assert!(at(None));
+    let add = sql_catalog::builtin::curated_fn(DialectId::MySql, "adddate").expect("ADDDATE");
+    assert_eq!(add.sigs.len(), 2);
+    assert!(add.sigs.iter().any(|s| {
+        s.args
+            .as_ref()
+            .is_some_and(|a| &*a[1].name.clone().unwrap() == "days")
+    }));
+}
