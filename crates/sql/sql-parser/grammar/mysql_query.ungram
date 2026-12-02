@@ -6,7 +6,8 @@
 // declared the MySQL children up front: `SelectModifiers`, `IntoOutfile`, `IndexHint`,
 // `OnDuplicateKeyClause`, `RowAlias`, `DeleteTargets`, `SystemTimeClause`, …). The shared
 // `Expr` enum names `MatchExpr` (## m5-t15, a controller-serialised shared-rule change); the
-// shared `FromItem` enum names `DualTable` (## m5-t15) and `JsonTableRef` (## m5-t16b).
+// shared `FromItem` enum names `DualTable` (## m5-t15). MySQL/MariaDB `JSON_TABLE` reads
+// `pg_expr.ungram`'s `JsonTable` nodes (## m5-t16b, unified with Task 14c's).
 
 // `MATCH (col, …) AGAINST (expr [IN NATURAL LANGUAGE MODE [WITH QUERY EXPANSION] | IN BOOLEAN
 // MODE | WITH QUERY EXPANSION])`: the full-text search function.
@@ -18,28 +19,6 @@ MatchExpr =
 // shared `FromItem` enum names it).
 DualTable =
   'DUAL'
-
-// ## m5-t16b: `JSON_TABLE(doc, 'path' COLUMNS (column, …)) [AS] alias` (MySQL 8.0.4+, MariaDB
-// 10.6+): a table factor (the shared `FromItem` enum names it). The document is any expression
-// (a subquery there is a `SubqueryExpr`); the path is one string literal; the alias is required
-// and takes no column list.
-JsonTableRef =
-  'JSON_TABLE' '(' doc:Expr ',' path:Expr JsonTableColumns ')' Alias
-
-// `COLUMNS (column, …)`: one level of the column list (a `NESTED` column holds the next).
-JsonTableColumns =
-  'COLUMNS' '(' JsonTableColumn (',' JsonTableColumn)* ')'
-
-// `name FOR ORDINALITY`, `name type [EXISTS] PATH 'path' [on_empty] [on_error]` (no response
-// after `EXISTS PATH`), `NESTED [PATH] 'path' COLUMNS (…)` (`PATH` optional on MySQL only).
-JsonTableColumn =
-  Name 'FOR' 'ORDINALITY'
-| Name TypeRef 'EXISTS'? 'PATH' Expr JsonTableResponse*
-| 'NESTED' 'PATH'? Expr JsonTableColumns
-
-// `{NULL | ERROR | DEFAULT 'json'} ON {EMPTY | ERROR}` (`ON EMPTY` first; the value one string).
-JsonTableResponse =
-  ('NULL' | 'ERROR' | 'DEFAULT' Expr) 'ON' ('EMPTY' | 'ERROR')
 
 // The search modifier's keywords.
 SearchModifier =

@@ -1,0 +1,21 @@
+-- construct: RENAME of other kinds
+-- kind: Rename
+ALTER OPERATOR CLASS c USING btree RENAME TO d
+----
+SOURCE_FILE
+  RENAME_STMT
+    WORD "ALTER"
+    OBJECT_KIND
+      IDENT "OPERATOR"
+      IDENT "CLASS"
+    OBJECT_SIGNATURE
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "c"
+      WORD "USING"
+      NAME
+        IDENT "btree"
+    WORD "RENAME"
+    WORD "TO"
+    NAME
+      IDENT "d"

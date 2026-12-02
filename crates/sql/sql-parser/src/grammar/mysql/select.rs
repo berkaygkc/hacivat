@@ -675,7 +675,7 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 // ## m5-t16b-fr1: a lone table function in brackets (`(JSON_TABLE(…) AS jt)`):
                 // MySQL's bracketed table factors are one table, a join or a comma list, never
                 // a table function alone (Inferred; MariaDB's Task 20 checks): fail closed.
-                Some(c) if c.kind() == K::JSON_TABLE_REF => p.error(E::UnsupportedFeature),
+                Some(c) if c.kind() == K::JSON_TABLE => p.error(E::UnsupportedFeature),
                 Some(_) => {}
             }
             expect_r_paren(p);
@@ -713,8 +713,9 @@ fn table_ref(p: &mut Parser<'_>) -> CompletedMarker {
 
 // ---------------------------------------------------------------- ## m5-t16b: JSON_TABLE
 
-/// `JSON_TABLE_REF { 'JSON_TABLE' '(' Expr ',' Expr JSON_TABLE_COLUMNS ')' ALIAS }`, at
-/// `JSON_TABLE (` (R-M5-75; MySQL 8.0.4+ and MariaDB 10.6+, the manuals' "JSON Table
+/// `JSON_TABLE { 'JSON_TABLE' '(' Expr ',' Expr 'COLUMNS' JSON_TABLE_COLUMNS ')' ALIAS }` (the
+/// node Task 14c's PostgreSQL grammar reads, `pg_expr.ungram`'s `JsonTable`: MySQL's form is a
+/// subset of it, ## m5-t16b), at `JSON_TABLE (` (R-M5-75; MySQL 8.0.4+ and MariaDB 10.6+, the manuals' "JSON Table
 /// Functions" / "JSON_TABLE"; Inferred). A known older server is `UnsupportedFeature` at the
 /// word (the word is no keyword there: a syntax error); an unknown version reads it (a read
 /// either way, nothing for the classifier to know). The document is any expression (a subquery
@@ -738,7 +739,9 @@ fn json_table(p: &mut Parser<'_>) -> CompletedMarker {
         expr_or_missing(p);
         p.expect(K::COMMA, E::UnexpectedToken);
         json_string(p);
-        json_table_columns(p);
+        if p.expect_kw(kw::COLUMNS) {
+            json_table_columns(p);
+        }
         expect_r_paren(p);
     });
     if p.at_kw(kw::AS) || nth_name_ok(p, 0) {
@@ -746,30 +749,29 @@ fn json_table(p: &mut Parser<'_>) -> CompletedMarker {
     } else {
         p.error(E::ExpectedIdentifier);
     }
-    m.complete(p, K::JSON_TABLE_REF)
+    m.complete(p, K::JSON_TABLE)
 }
 
-/// `JSON_TABLE_COLUMNS { 'COLUMNS' '(' JSON_TABLE_COLUMN (',' JSON_TABLE_COLUMN)* ')' }`, one
-/// nesting level (`Parser::nest`, R-M5-65): a `NESTED` column holds the next level, so a deep
-/// `NESTED … COLUMNS (NESTED …` chain is bounded by the depth guard. The list is never empty.
+/// `JSON_TABLE_COLUMNS { '(' JSON_TABLE_COLUMN (',' JSON_TABLE_COLUMN)* ')' }` after
+/// `COLUMNS`, one nesting level (`Parser::nest`, R-M5-65): a `NESTED` column holds the next
+/// level, so a deep `NESTED … COLUMNS (NESTED …` chain is bounded by the depth guard. The list
+/// is never empty.
 fn json_table_columns(p: &mut Parser<'_>) {
-    let m = p.start();
-    if p.expect_kw(kw::COLUMNS) {
-        if p.at(K::L_PAREN) {
-            let _ = p.nest(|p| {
-                p.bump(); // (
-                loop {
-                    json_table_column(p);
-                    if !p.eat(K::COMMA) {
-                        break;
-                    }
-                }
-                expect_r_paren(p);
-            });
-        } else {
-            p.error(E::UnexpectedToken);
-        }
+    if !p.at(K::L_PAREN) {
+        p.error(E::UnexpectedToken);
+        return;
     }
+    let m = p.start();
+    let _ = p.nest(|p| {
+        p.bump(); // (
+        loop {
+            json_table_column(p);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+        expect_r_paren(p);
+    });
     m.complete(p, K::JSON_TABLE_COLUMNS);
 }
 
@@ -787,8 +789,10 @@ fn json_table_column(p: &mut Parser<'_>) {
         } else if is_mariadb(p) {
             p.error(E::UnexpectedToken);
         }
-        json_string(p);
-        json_table_columns(p);
+        json_column_path(p);
+        if p.expect_kw(kw::COLUMNS) {
+            json_table_columns(p);
+        }
     } else if expect_name(p, K::NAME) {
         if p.at_kw(kw::FOR) {
             p.bump();
@@ -797,7 +801,7 @@ fn json_table_column(p: &mut Parser<'_>) {
             json_column_type(p);
             let exists = p.eat_kw(kw::EXISTS);
             if p.expect_kw(kw::PATH) {
-                json_string(p);
+                json_column_path(p);
             }
             json_responses(p, exists);
         }
@@ -840,8 +844,8 @@ fn json_column_type(p: &mut Parser<'_>) {
     super::ddl::data_type(p);
 }
 
-/// The responses of a `PATH` column: `JSON_TABLE_RESPONSE { ('NULL' | 'ERROR' | 'DEFAULT'
-/// Expr) 'ON' ('EMPTY' | 'ERROR') }`, `ON EMPTY` before `ON ERROR`, each at most once (the
+/// The responses of a `PATH` column: `JSON_BEHAVIOR { ('NULL' | 'ERROR' | 'DEFAULT' Expr) 'ON'
+/// ('EMPTY' | 'ERROR') }` (Task 14c's node; MySQL's responses are a subset), `ON EMPTY` before `ON ERROR`, each at most once (the
 /// manuals' order; MySQL still takes `ON ERROR … ON EMPTY` with a deprecation warning since
 /// 8.0.20: a gap, `UnsupportedFeature`). A response after `EXISTS PATH` is an error; it is read
 /// anyway so a `DEFAULT (subquery)` stays a node in the tree.
@@ -876,7 +880,26 @@ fn json_responses(p: &mut Parser<'_>, exists: bool) {
                 p.error(E::ExpectedKeyword);
             }
         }
-        r.complete(p, K::JSON_TABLE_RESPONSE);
+        r.complete(p, K::JSON_BEHAVIOR);
+    }
+}
+
+/// A column's or a nested list's path: the `'string'` token of `JSON_TABLE_COLUMN` when it is one
+/// plain `'…'`/`"…"` string followed by what may follow a path (`,`, `)`, a response,
+/// `COLUMNS`); anything else is read as [`json_string`] reads it (an error, the value visible as
+/// its node).
+fn json_column_path(p: &mut Parser<'_>) {
+    let plain =
+        p.at(K::STRING) && matches!(p.current_text().as_bytes().first(), Some(b'\'' | b'"'));
+    let follows = matches!(p.nth(1), K::COMMA | K::R_PAREN)
+        || p.nth_at_kw(1, kw::NULL)
+        || p.nth_at_kw(1, kw::ERROR)
+        || p.nth_at_kw(1, kw::DEFAULT)
+        || p.nth_at_kw(1, kw::COLUMNS);
+    if plain && follows {
+        p.bump();
+    } else {
+        json_string(p);
     }
 }
 

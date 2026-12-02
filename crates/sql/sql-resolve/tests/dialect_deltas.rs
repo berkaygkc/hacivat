@@ -716,8 +716,9 @@ fn merged_column_is_ambiguous_with_a_third_table() {
     });
 }
 
-/// Minor: a level whose text holds an error node (PostgreSQL's `(a JOIN b) AS j`, which the
-/// grammar does not read) answers misses with `Unknown`.
+/// Minor: a level whose text holds an error node answers misses with `Unknown`; ## m5-t14c:
+/// PostgreSQL's `(a JOIN b) AS j` is read now, and its alias (not modelled) keeps the level's
+/// misses `Unknown`.
 #[test]
 fn a_level_with_an_error_node_is_uncertain() {
     big(|| {

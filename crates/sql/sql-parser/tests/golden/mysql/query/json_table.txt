@@ -17,7 +17,7 @@ SOURCE_FILE
             OP "*"
       FROM_CLAUSE
         WORD "FROM"
-        JSON_TABLE_REF
+        JSON_TABLE
           WORD "JSON_TABLE"
           L_PAREN "("
           LITERAL
@@ -25,8 +25,8 @@ SOURCE_FILE
           COMMA ","
           LITERAL
             STRING "'$[*]'"
+          WORD "COLUMNS"
           JSON_TABLE_COLUMNS
-            WORD "COLUMNS"
             L_PAREN "("
             JSON_TABLE_COLUMN
               NAME
@@ -47,15 +47,14 @@ SOURCE_FILE
                     NUMBER "10"
                   R_PAREN ")"
               WORD "PATH"
-              LITERAL
-                STRING "'$.a'"
-              JSON_TABLE_RESPONSE
+              STRING "'$.a'"
+              JSON_BEHAVIOR
                 WORD "DEFAULT"
                 LITERAL
                   STRING "'x'"
                 WORD "ON"
                 WORD "EMPTY"
-              JSON_TABLE_RESPONSE
+              JSON_BEHAVIOR
                 WORD "NULL"
                 WORD "ON"
                 WORD "ERROR"
@@ -69,16 +68,14 @@ SOURCE_FILE
                     IDENT "INT"
               WORD "EXISTS"
               WORD "PATH"
-              LITERAL
-                STRING "'$.b'"
+              STRING "'$.b'"
             COMMA ","
             JSON_TABLE_COLUMN
               WORD "NESTED"
               WORD "PATH"
-              LITERAL
-                STRING "'$.b[*]'"
+              STRING "'$.b[*]'"
+              WORD "COLUMNS"
               JSON_TABLE_COLUMNS
-                WORD "COLUMNS"
                 L_PAREN "("
                 JSON_TABLE_COLUMN
                   NAME
@@ -88,8 +85,7 @@ SOURCE_FILE
                       NAME_REF
                         IDENT "INT"
                   WORD "PATH"
-                  LITERAL
-                    STRING "'$'"
+                  STRING "'$'"
                 R_PAREN ")"
             R_PAREN ")"
           R_PAREN ")"

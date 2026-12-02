@@ -67,7 +67,7 @@ pub use scrollbar::ScrollbarCtx;
 pub use service::{
     CaretReach, CommentTokens, Confidence, DecorationSource, ExecAction, ExecAt, ExecPreview,
     ExecRequest, FailClosedService, InvalidateFn, LanguageService, NoTokens, PreviewState,
-    ReachEnd, SourceId, StatementSpan,
+    ReachEnd, ReachZone, SourceId, StatementSpan,
 };
 // ## m5-t46 (C-M5-2): how far from the caret a reach lists closing quotes.
 pub use service::CLOSING_QUOTE_WINDOW;

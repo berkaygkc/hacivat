@@ -1,0 +1,95 @@
+-- construct: EXCLUDE
+-- kind: CreateTable
+CREATE TABLE t (a int4range, b circle, EXCLUDE USING gist (a WITH &&, (b::circle) WITH OPERATOR(pg_catalog.&&)) INCLUDE (c) WHERE (a IS NOT NULL) DEFERRABLE)
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int4range"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "circle"
+      COMMA ","
+      TABLE_CONSTRAINT
+        TABLE_EXCLUDE
+          WORD "EXCLUDE"
+          WORD "USING"
+          NAME
+            IDENT "gist"
+          L_PAREN "("
+          EXCLUDE_ELEM
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            WORD "WITH"
+            OP "&&"
+          COMMA ","
+          EXCLUDE_ELEM
+            INDEX_COLUMN
+              PAREN_EXPR
+                L_PAREN "("
+                CAST_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "b"
+                  OP "::"
+                  TYPE_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "circle"
+                R_PAREN ")"
+            WORD "WITH"
+            OPERATOR_NAME
+              WORD "OPERATOR"
+              L_PAREN "("
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "pg_catalog"
+              DOT "."
+              OP "&&"
+              R_PAREN ")"
+          R_PAREN ")"
+          INDEX_PARAMETERS
+            INCLUDE_CLAUSE
+              WORD "INCLUDE"
+              COLUMN_LIST
+                L_PAREN "("
+                NAME_REF
+                  IDENT "c"
+                R_PAREN ")"
+          WHERE_CLAUSE
+            WORD "WHERE"
+            PAREN_EXPR
+              L_PAREN "("
+              IS_EXPR
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+                WORD "IS"
+                WORD "NOT"
+                WORD "NULL"
+              R_PAREN ")"
+        CONSTRAINT_ATTRIBUTE
+          WORD "DEFERRABLE"
+      R_PAREN ")"

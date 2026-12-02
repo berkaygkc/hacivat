@@ -589,6 +589,32 @@ impl Walker<'_> {
                 }
             }
             K::LOCK_STMT => rel(Write, false),
+            // ## m5-t14c: PostgreSQL's typed table `OF type` and `ALTER TABLE … [NOT] OF type`
+            // name a type; the other `ALTER TABLE` subcommands' names are relations (`ATTACH|
+            // DETACH PARTITION p`, `[NO] INHERIT p`): DDL on them.
+            K::OF_TYPE => Role::Type,
+            K::ALTER_TABLE_CMD => {
+                if syn::has_word(&parent, &["OF"]) && !syn::has_word(&parent, &["PARTITION"]) {
+                    Role::Type
+                } else {
+                    rel(Ddl, false)
+                }
+            }
+            // ## m5-t14c: an object named by its signature (`DROP AGGREGATE a(*)`, `COMMENT ON
+            // OPERATOR CLASS c USING m`): the kind its statement's words give.
+            K::OBJECT_SIGNATURE => {
+                let owner = parent.parent().map(|o| {
+                    if o.kind() == K::DROP_TARGET {
+                        o.parent().unwrap_or(o)
+                    } else {
+                        o
+                    }
+                });
+                match owner.as_ref().map_or(TouchedKind::Other, object_kind) {
+                    TouchedKind::Relation => rel(Ddl, false),
+                    kind => Role::Object(Ddl, kind),
+                }
+            }
             K::CALL_EXPR => Role::Object(Call, TouchedKind::Function),
             K::CALL_STMT => Role::Object(Call, TouchedKind::Procedure),
             K::NEXT_VALUE_EXPR => Role::Object(Write, TouchedKind::Sequence),
@@ -629,7 +655,7 @@ impl Walker<'_> {
                     // after `FROM`, all of them written already.
                     let level = qn.parent().and_then(|p| p.parent());
                     let item = level.and_then(|l| self.reference_of(&l, &parts));
-                    if item.as_ref().is_some_and(|i| i.kind() == K::JSON_TABLE_REF) {
+                    if item.as_ref().is_some_and(|i| i.kind() == K::JSON_TABLE) {
                         // ## m5-t16b-fr1: a target naming a `JSON_TABLE` names no table (the
                         // server refuses it): nothing known is written.
                         self.incomplete(IncompleteWhy::UnresolvedTarget, Some(range));
@@ -1523,7 +1549,7 @@ impl Visit for Walker<'_> {
     /// ## m5-t16b-fr1: a `JSON_TABLE` in an UPDATE's or DELETE's written table list where no
     /// table is written: the statement's target is no table (the server refuses it), so the
     /// list cannot vouch for what it writes.
-    fn visit_json_table_ref(&mut self, node: &ast::JsonTableRef) -> Walk {
+    fn visit_json_table(&mut self, node: &ast::JsonTable) -> Walk {
         let n = node.syntax();
         if table_ref_access(n) == TouchedAccess::Write {
             let stmt = n
@@ -1903,9 +1929,10 @@ fn range_items(level: &SyntaxNode) -> Vec<SyntaxNode> {
             continue;
         }
         match n.kind() {
-            // ## m5-t16b: a `JSON_TABLE` is a range item named by its alias (it shadows a
-            // relation of that name further out) and names no table: never a written target.
-            K::TABLE_REF | K::SUBQUERY_REF | K::FUNCTION_REF | K::JSON_TABLE_REF => {
+            // ## m5-t16b: a `JSON_TABLE` (MySQL, MariaDB, PostgreSQL) or PostgreSQL `XMLTABLE`
+            // is a range item named by its alias (it shadows a relation of that name further
+            // out) and names no table: never a written target.
+            K::TABLE_REF | K::SUBQUERY_REF | K::FUNCTION_REF | K::JSON_TABLE | K::XML_TABLE => {
                 out.push(n);
                 walk.skip_subtree();
             }

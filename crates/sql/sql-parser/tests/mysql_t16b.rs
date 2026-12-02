@@ -20,7 +20,7 @@ use sql_parser::mysql_readers::{ShowKind, show_kind};
 use sql_parser::pool::{PARSER_STACK_BYTES, ParsePool};
 use sql_parser::validate_strict;
 use sql_parser::{LimitKind, Limits, ParseErrorCode as E, ParseMode, parse_statement};
-use sql_syntax::ast::{AstNode, FromItem, JsonTableRef};
+use sql_syntax::ast::{AstNode, FromItem, JsonTable};
 use sql_syntax::{StmtKind as S, SyntaxKind as K, SyntaxNode};
 
 // ---------------------------------------------------------------- probes
@@ -168,15 +168,16 @@ fn r_m5_75_read_corpus_rows_are_accepted() {
 
 // ---------------------------------------------------------------- JSON_TABLE
 
-/// The `JSON_TABLE_REF` of a one-statement parse.
+/// The `JSON_TABLE` of a one-statement parse.
 fn json_table(text: &str, ctx: DialectCtx) -> SyntaxNode {
     let n = stmt(text, ctx);
-    find(&n, K::JSON_TABLE_REF).unwrap_or_else(|| panic!("no JSON_TABLE_REF\n{}", dump(&n)))
+    find(&n, K::JSON_TABLE).unwrap_or_else(|| panic!("no JSON_TABLE\n{}", dump(&n)))
 }
 
-/// `JSON_TABLE_REF { 'JSON_TABLE' '(' Expr ',' Expr JSON_TABLE_COLUMNS ')' ALIAS }`: the document
-/// and the path are expression nodes, every column a `JSON_TABLE_COLUMN`, every `ON EMPTY|ERROR`
-/// a `JSON_TABLE_RESPONSE`; the typed AST reads it as a `FromItem`.
+/// `JSON_TABLE { 'JSON_TABLE' '(' Expr ',' Expr 'COLUMNS' JSON_TABLE_COLUMNS ')' ALIAS }` (Task
+/// 14c's PostgreSQL node, ## m5-t16b): the document and the context path are expression nodes,
+/// every column a `JSON_TABLE_COLUMN` (its path a `'string'` token), every `ON EMPTY|ERROR` a
+/// `JSON_BEHAVIOR`; the typed AST reads it as a `FromItem`.
 #[test]
 fn json_table_is_a_table_factor_with_its_parts() {
     let text = "SELECT * FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (id FOR ORDINALITY, \
@@ -195,11 +196,11 @@ fn json_table_is_a_table_factor_with_its_parts() {
         );
         let columns = find_all(&jt, K::JSON_TABLE_COLUMN);
         assert_eq!(columns.len(), 4, "{}", dump(&jt));
-        assert_eq!(find_all(&jt, K::JSON_TABLE_RESPONSE).len(), 2);
+        assert_eq!(find_all(&jt, K::JSON_BEHAVIOR).len(), 2);
         assert_eq!(find_all(&jt, K::JSON_TABLE_COLUMNS).len(), 2);
         let item = FromItem::cast(jt.clone()).expect("a FromItem");
-        assert!(matches!(item, FromItem::JsonTableRef(_)));
-        let typed = JsonTableRef::cast(jt).unwrap();
+        assert!(matches!(item, FromItem::JsonTable(_)));
+        let typed = JsonTable::cast(jt).unwrap();
         assert!(typed.alias().is_some());
         assert!(typed.json_table_columns().is_some());
     }
@@ -276,7 +277,7 @@ fn json_table_path_and_default_are_string_literals_and_stay_visible() {
                 "{text}: {:?}",
                 p.errors
             );
-            let jt = find(&root(&p), K::JSON_TABLE_REF).unwrap();
+            let jt = find(&root(&p), K::JSON_TABLE).unwrap();
             assert!(find(&jt, inner).is_some(), "{text}\n{}", dump(&jt));
             if inner == K::SUBQUERY_EXPR {
                 assert!(find(&jt, K::SELECT_STMT).is_some(), "{text}");
@@ -337,7 +338,7 @@ fn json_table_alias_is_required() {
 /// the fuzz is a model check: Strict accepts a text exactly when every piece is valid (never an
 /// invalid one: no over-acceptance, and no valid one refused), every text parses losslessly, and
 /// whatever Strict accepts is one `SELECT` statement holding no executable comment, whose every
-/// `SELECT` word starts a `SELECT_CORE` node and every `JSON_TABLE` word a `JSON_TABLE_REF` node
+/// `SELECT` word starts a `SELECT_CORE` node and every `JSON_TABLE` word a `JSON_TABLE` node
 /// (no query or table function hides in a column list, a path or a default).
 #[test]
 fn fuzzed_json_tables_keep_strict_honest() {
@@ -504,7 +505,7 @@ fn fuzzed_json_tables_keep_strict_honest() {
                 assert_eq!(t.parent().unwrap().kind(), K::SELECT_CORE, "{text}");
             }
             if t.kind() == K::WORD && t.text().eq_ignore_ascii_case("JSON_TABLE") {
-                assert_eq!(t.parent().unwrap().kind(), K::JSON_TABLE_REF, "{text}");
+                assert_eq!(t.parent().unwrap().kind(), K::JSON_TABLE, "{text}");
             }
             assert!(
                 !(t.kind() == K::WORD && t.text().eq_ignore_ascii_case("DROP")),
