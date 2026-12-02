@@ -338,9 +338,12 @@ pub(crate) fn on_candidates(
     Ok(c.incomplete)
 }
 
+/// What makes two pairings the same join: the item, the other relation, the column pairs.
+type JoinKey = (usize, Name, Name, Vec<(Name, Name)>);
+
 /// Keeps, per (item, relation, pairs), the best tier; the order is deterministic.
 fn best_per_join(found: Vec<Pairing>) -> Vec<Pairing> {
-    let mut best: BTreeMap<(usize, Name, Name, Vec<(Name, Name)>), Pairing> = BTreeMap::new();
+    let mut best: BTreeMap<JoinKey, Pairing> = BTreeMap::new();
     for p in found {
         let k = (
             p.l,
@@ -752,7 +755,7 @@ impl<'a> Ctx<'a> {
             };
             for r in list.iter() {
                 relations += 1;
-                if relations % 1024 == 0 {
+                if relations.is_multiple_of(1024) {
                     self.a.is_large(self.file)?;
                 }
                 if relations > SCAN_RELATIONS || columns > SCAN_COLUMNS {
