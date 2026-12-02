@@ -1,0 +1,15 @@
+-- construct: VACUUM flags
+-- kind: Vacuum
+VACUUM FULL FREEZE VERBOSE ANALYZE t
+----
+SOURCE_FILE
+  VACUUM_STMT
+    WORD "VACUUM"
+    WORD "FULL"
+    WORD "FREEZE"
+    WORD "VERBOSE"
+    WORD "ANALYZE"
+    VACUUM_TARGET
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"

@@ -193,7 +193,8 @@ fn placeholders_never_satisfy_a_requirement() {
     )));
     // No rule, no reading: `ERROR` and a statement declared ahead never meet requirements.
     assert!(!meets(&n(K::ERROR, vec![])));
-    assert!(!meets(&n(K::COPY_STMT, vec![kw("COPY")])));
+    // ## m5-t14b (named exception): `COPY_STMT` has its rule; `CHECKPOINT_STMT` has none.
+    assert!(!meets(&n(K::CHECKPOINT_STMT, vec![kw("CHECKPOINT")])));
     // Only optional parts: an empty reading.
     assert!(meets(&n(K::LITERAL, vec![k(K::NUMBER, "1")])));
 }
@@ -219,7 +220,7 @@ fn every_rule_has_its_readings() {
         }
     }
     // Kinds without a rule have none.
-    for k in [K::WORD, K::ERROR, K::EXPR, K::COPY_STMT] {
+    for k in [K::WORD, K::ERROR, K::EXPR, K::CHECKPOINT_STMT] {
         assert!(required_alternatives(k).is_empty(), "{k:?}");
     }
     // Every typed node has readings unless it is a statement declared ahead without a rule.

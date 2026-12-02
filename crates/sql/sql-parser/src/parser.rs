@@ -243,6 +243,12 @@ pub struct Parser<'t> {
     /// classifier-unsupported. Kept through nesting levels (a subquery in the list sees the
     /// rows too); the RETURNING rule sets it and restores it.
     old_new_refs: bool,
+    /// ## m5-t14b: the depth at which a statement is at the top level for PostgreSQL's
+    /// data-modifying CTE rule ("WITH clause containing a data-modifying statement must be at the
+    /// top level"): `Some(0)` for a statement, `Some(d)` inside `COPY (…)` (its query is analysed
+    /// as a top-level statement), `None` where the server refuses one at any level (a view's,
+    /// a materialized view's or a cursor's query).
+    modifying_cte_base: Option<u32>,
 }
 
 /// Events allowed per significant token, and in all (fix round 1, M3).
@@ -283,6 +289,7 @@ impl<'t> Parser<'t> {
             stmt_mismatch: false,
             restricted: false,
             old_new_refs: false,
+            modifying_cte_base: Some(0),
             max_events: input
                 .sig_len()
                 .saturating_add(1)
@@ -397,6 +404,17 @@ impl<'t> Parser<'t> {
     /// ## m5-t14a: sets the marking (the PostgreSQL RETURNING rule, around its list).
     pub fn set_old_new_refs(&mut self, on: bool) {
         self.old_new_refs = on;
+    }
+
+    /// ## m5-t14b: the depth whose statements are at the top level for PostgreSQL's
+    /// data-modifying CTE rule (see the field); `None`: no level is.
+    pub fn modifying_cte_base(&self) -> Option<u32> {
+        self.modifying_cte_base
+    }
+
+    /// ## m5-t14b: sets the base (a rule sets it around the query it reads and restores it).
+    pub fn set_modifying_cte_base(&mut self, base: Option<u32>) {
+        self.modifying_cte_base = base;
     }
 
     fn too_deep(&mut self) {

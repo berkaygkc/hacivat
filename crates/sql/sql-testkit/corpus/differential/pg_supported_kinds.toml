@@ -1,0 +1,218 @@
+# R-M5-10: the "supported statement kinds" of the PostgreSQL differential (Task 19's 98 %
+# gate, E5): a statement whose libpg_query top-level node is a `[[supported]]` row counts in the
+# supported denominator; every other one is excluded from it (the all-statements rate and the
+# denominator's size are reported beside it, never hidden).
+#
+# Written by M5 Task 14b and FROZEN AT ITS REVIEW (controller-approved, E5): any later change to
+# this file is a ruling in the M5 ledger. `sql-parser/tests/pg_utility.rs`
+# `supported_kinds_table_matches_stmt_kinds` checks the rows against R-M5-10's list and the
+# PostgreSQL grammar's `StmtKind`s.
+#
+# Each row maps a libpg_query node (PG 18, `pg_query` protobuf names) to the `StmtKind`s (by
+# name) the own parser answers for it; the relation is many-to-many (`REVOKE` is `GrantStmt` or
+# `GrantRoleStmt`; `GrantStmt` is `Grant` or `Revoke`). Kind agreement (R-M5-6, E5: 100 % on
+# every agree-accept statement) means: our `StmtKind` and libpg_query's node form a pair of this
+# file. `[[also_accepted]]` rows are statements Strict accepts whose node is outside R-M5-10's
+# list: excluded from the 98 %, held to the same kind agreement.
+
+[[supported]]
+node = "SelectStmt"
+kinds = ["Select", "Values", "Table"]
+
+[[supported]]
+node = "InsertStmt"
+kinds = ["Insert"]
+
+[[supported]]
+node = "UpdateStmt"
+kinds = ["Update"]
+
+[[supported]]
+node = "DeleteStmt"
+kinds = ["Delete"]
+
+[[supported]]
+node = "MergeStmt"
+kinds = ["Merge"]
+
+[[supported]]
+node = "CreateStmt"
+kinds = ["CreateTable"]
+
+# `CREATE TABLE … AS` and `CREATE MATERIALIZED VIEW … AS` (the server's `objtype` tells them
+# apart; `SELECT … INTO` is a `SelectStmt` in the raw parse and classifier-unsupported here).
+[[supported]]
+node = "CreateTableAsStmt"
+kinds = ["CreateTableAs", "CreateMaterializedView"]
+
+[[supported]]
+node = "ViewStmt"
+kinds = ["CreateView"]
+
+[[supported]]
+node = "IndexStmt"
+kinds = ["CreateIndex"]
+
+[[supported]]
+node = "CreateSchemaStmt"
+kinds = ["CreateSchema"]
+
+[[supported]]
+node = "CreateSeqStmt"
+kinds = ["CreateSequence"]
+
+[[supported]]
+node = "AlterSeqStmt"
+kinds = ["AlterSequence"]
+
+[[supported]]
+node = "CreateEnumStmt"
+kinds = ["CreateEnumType"]
+
+[[supported]]
+node = "CompositeTypeStmt"
+kinds = ["CreateCompositeType"]
+
+[[supported]]
+node = "CreateDomainStmt"
+kinds = ["CreateDomain"]
+
+# Functions and procedures (`is_procedure`); the body is one string token (D-04).
+[[supported]]
+node = "CreateFunctionStmt"
+kinds = ["CreateFunction", "CreateProcedure"]
+
+[[supported]]
+node = "CreateTrigStmt"
+kinds = ["CreateTrigger"]
+
+[[supported]]
+node = "CreateExtensionStmt"
+kinds = ["CreateExtension"]
+
+[[supported]]
+node = "CreatePolicyStmt"
+kinds = ["CreatePolicy"]
+
+# The common subcommands (`ADD|DROP|ALTER COLUMN`, `ADD|DROP CONSTRAINT`, `OWNER TO`); any other
+# is an `UNKNOWN_ALTER_ACTION`, which Strict rejects.
+[[supported]]
+node = "AlterTableStmt"
+kinds = ["AlterTable"]
+
+[[supported]]
+node = "RenameStmt"
+kinds = ["Rename"]
+
+[[supported]]
+node = "DropStmt"
+kinds = ["Drop"]
+
+[[supported]]
+node = "TruncateStmt"
+kinds = ["Truncate"]
+
+[[supported]]
+node = "CommentStmt"
+kinds = ["Comment"]
+
+# Privileges on objects: `GRANT … ON …` and `REVOKE … ON …` (`is_grant`).
+[[supported]]
+node = "GrantStmt"
+kinds = ["Grant", "Revoke"]
+
+# Roles: `GRANT r TO u` and `REVOKE r FROM u` (no `RevokeRole` kind, ADR 0010 `m5-t04a-fr2`).
+[[supported]]
+node = "GrantRoleStmt"
+kinds = ["GrantRole", "Revoke"]
+
+# `SET …` and `RESET …` (`VAR_RESET`).
+[[supported]]
+node = "VariableSetStmt"
+kinds = ["Set", "Reset"]
+
+[[supported]]
+node = "VariableShowStmt"
+kinds = ["Show"]
+
+# `BEGIN`/`START TRANSACTION`, `COMMIT`/`END`, `ROLLBACK`/`ABORT`, `SAVEPOINT`, `RELEASE`
+# (`PREPARE TRANSACTION`, `COMMIT|ROLLBACK PREPARED` are `UNKNOWN_STMT` here).
+[[supported]]
+node = "TransactionStmt"
+kinds = ["Begin", "Commit", "Rollback", "Savepoint", "Release"]
+
+[[supported]]
+node = "ExplainStmt"
+kinds = ["Explain"]
+
+[[supported]]
+node = "CopyStmt"
+kinds = ["Copy"]
+
+[[supported]]
+node = "CallStmt"
+kinds = ["Call"]
+
+[[supported]]
+node = "DoStmt"
+kinds = ["Do"]
+
+[[supported]]
+node = "LockStmt"
+kinds = ["Lock"]
+
+# `VACUUM` and `ANALYZE` (`is_vacuumcmd`).
+[[supported]]
+node = "VacuumStmt"
+kinds = ["Vacuum", "Analyze"]
+
+[[supported]]
+node = "PrepareStmt"
+kinds = ["Prepare"]
+
+[[supported]]
+node = "ExecuteStmt"
+kinds = ["Execute"]
+
+[[supported]]
+node = "DeallocateStmt"
+kinds = ["Deallocate"]
+
+[[supported]]
+node = "DeclareCursorStmt"
+kinds = ["DeclareCursor"]
+
+# `FETCH` and `MOVE` (`ismove`).
+[[supported]]
+node = "FetchStmt"
+kinds = ["Fetch"]
+
+[[supported]]
+node = "ClosePortalStmt"
+kinds = ["ClosePortal"]
+
+[[supported]]
+node = "ListenStmt"
+kinds = ["Listen"]
+
+[[supported]]
+node = "UnlistenStmt"
+kinds = ["Unlisten"]
+
+[[supported]]
+node = "NotifyStmt"
+kinds = ["Notify"]
+
+[[supported]]
+node = "DiscardStmt"
+kinds = ["Discard"]
+
+[[supported]]
+node = "RefreshMatViewStmt"
+kinds = ["RefreshMaterializedView"]
+
+# Outside R-M5-10's list (excluded from the 98 %), accepted by Strict: `ALTER TABLE|VIEW|
+# MATERIALIZED VIEW|SEQUENCE|TYPE|DOMAIN … SET SCHEMA s`.
+[[also_accepted]]
+node = "AlterObjectSchemaStmt"
+kinds = ["AlterOther"]

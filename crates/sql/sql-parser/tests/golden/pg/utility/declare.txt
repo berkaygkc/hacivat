@@ -1,0 +1,29 @@
+-- construct: DECLARE
+-- kind: DeclareCursor
+DECLARE c BINARY NO SCROLL CURSOR WITH HOLD FOR SELECT * FROM t
+----
+SOURCE_FILE
+  DECLARE_CURSOR_STMT
+    WORD "DECLARE"
+    NAME
+      IDENT "c"
+    WORD "BINARY"
+    WORD "NO"
+    WORD "SCROLL"
+    WORD "CURSOR"
+    WORD "WITH"
+    WORD "HOLD"
+    WORD "FOR"
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            STAR
+              OP "*"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"

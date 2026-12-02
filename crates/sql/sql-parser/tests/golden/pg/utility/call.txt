@@ -1,0 +1,27 @@
+-- construct: CALL
+-- kind: Call
+CALL s.p(1, b => 'x')
+----
+SOURCE_FILE
+  CALL_STMT
+    WORD "CALL"
+    CALL_EXPR
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "s"
+        DOT "."
+        NAME_REF
+          IDENT "p"
+      ARG_LIST
+        L_PAREN "("
+        ARG
+          LITERAL
+            NUMBER "1"
+        COMMA ","
+        ARG
+          NAME
+            IDENT "b"
+          OP "=>"
+          LITERAL
+            STRING "'x'"
+        R_PAREN ")"

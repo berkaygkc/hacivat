@@ -1,0 +1,34 @@
+-- construct: COPY query
+-- kind: Copy
+COPY (SELECT a FROM t) TO PROGRAM 'gzip > /tmp/x.gz' CSV HEADER
+----
+SOURCE_FILE
+  COPY_STMT
+    WORD "COPY"
+    L_PAREN "("
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+    R_PAREN ")"
+    WORD "TO"
+    WORD "PROGRAM"
+    STRING "'gzip > /tmp/x.gz'"
+    COPY_OPTIONS
+      COPY_OPTION
+        NAME
+          IDENT "CSV"
+      COPY_OPTION
+        NAME
+          IDENT "HEADER"

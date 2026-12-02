@@ -1,0 +1,9 @@
+-- construct: LISTEN
+-- kind: Listen
+LISTEN events
+----
+SOURCE_FILE
+  LISTEN_STMT
+    WORD "LISTEN"
+    NAME
+      IDENT "events"
