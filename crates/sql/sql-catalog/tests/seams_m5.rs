@@ -68,7 +68,11 @@ fn stub_overlays_and_mem_catalog_answer_unknown() {
 
 #[test]
 fn stub_builtins_and_fixture_refuse() {
+    // ## m5-t34: SQLite's curated rows are loaded now (`abs` is a fact); a dialect without
+    // curated rows still knows nothing.
     let b = BuiltinLayer::for_dialect(DialectId::Sqlite);
+    assert!(matches!(b.functions(&key("abs")), Lookup::Found(_)));
+    let b = BuiltinLayer::for_dialect(DialectId::Generic);
     assert_eq!(
         b.functions(&key("abs")),
         Lookup::Unknown(UnknownReason::NotLoaded)

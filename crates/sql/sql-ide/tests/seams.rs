@@ -10,6 +10,8 @@ use sql_parser::{Limits, ParseMode, parse_statement};
 use sql_sema::{FileId, SqlDb};
 use sql_text::{TextRange, TextSize};
 
+// ## m5-t33a: completion is implemented (`tests/completion_context.rs`, the corpus); a file the
+// database does not hold still answers an empty, complete list.
 #[test]
 fn stub_completion_is_empty_and_complete() {
     let db = SqlDb::new();

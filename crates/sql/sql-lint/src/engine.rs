@@ -8,7 +8,9 @@
 //! 2. **Which statements:** never an `UNKNOWN_STMT`; a statement with parse errors only for the
 //!    rules that declare `accepts_error_nodes` (none of rules 1-10).
 //! 3. **Dispatch:** one iterative preorder walk; each node goes to the rules subscribed to its
-//!    kind ([`Rule::subscribe`]).
+//!    kind ([`Rule::subscribe`]). ## m5-t32 (R-M5-84): then the rules that read the classifier
+//!    ([`Rule::uses_safety`]: `destructive.*`, `suspicious.read-only-side-effect`) get its report
+//!    of the statement, classified once and only when one of them runs.
 //! 4. **Budget:** a rule may spend [`LintConfig::budget`] (5 ms) on one statement. Past it the
 //!    rule gets no further node, its findings for the statement are dropped (a partial answer
 //!    could be wrong) and an Info `meta.rule-budget` diagnostic names it.
@@ -24,9 +26,10 @@ use std::time::{Duration, Instant};
 use rowan::WalkEvent;
 use smallvec::{SmallVec, smallvec};
 use sql_catalog::CatalogView;
-use sql_dialect::DialectCtx;
+use sql_dialect::{ClientFlavor, DialectCtx};
 use sql_parser::Parse;
 use sql_resolve::{ScopeTree, StmtContext};
+use sql_safety::{ClassifyCtx, Expect, SafetyReport};
 use sql_syntax::ast::{AstNode, Stmt};
 use sql_syntax::{Diag, DiagArg, DiagSource, Fix, Severity, SyntaxKind, SyntaxNode};
 use sql_text::{TextRange, TextSize};
@@ -99,6 +102,31 @@ pub trait Rule: Send + Sync {
     fn subscribe(&self) -> &'static [SyntaxKind];
     /// Checks one node of a subscribed kind.
     fn check(&self, node: &SyntaxNode, cx: &LintCtx<'_>, cfg: &LintConfig, sink: &mut Sink);
+
+    // ## m5-t32 (R-M5-84): rules over the classifier's reading of the statement.
+    /// Whether the rule reads the classifier's report ([`Rule::check_safety`]); the engine
+    /// classifies a statement once, and only when such a rule runs on it.
+    fn uses_safety(&self) -> bool {
+        false
+    }
+    /// Checks the statement `stmt` with the classifier's `report` of its text (ranges in the
+    /// report are relative to `stmt`'s start). Called once per statement, after the walk.
+    fn check_safety(
+        &self,
+        _stmt: &SyntaxNode,
+        _report: &SafetyReport,
+        _cx: &LintCtx<'_>,
+        _cfg: &LintConfig,
+        _sink: &mut Sink,
+    ) {
+    }
+}
+
+/// The classifier's report of `stmt`'s text, read as T25's `safety` query reads it (syntax only:
+/// no catalog, unknown lexing modes, one statement expected; R-M5-84).
+fn classify_statement(stmt: &SyntaxNode, d: &DialectCtx) -> SafetyReport {
+    let ctx = ClassifyCtx::new(*d, ClientFlavor::None, Expect::SingleStatement);
+    sql_safety::classify(&stmt.text().to_string(), &ctx)
 }
 
 /// One finding of a rule, before the engine gives it its code and severity.
@@ -237,6 +265,24 @@ pub fn lint_statement_with(
             }
             let start = Instant::now();
             rule.check(&n, cx, cfg, &mut run.sink);
+            run.spent += start.elapsed();
+            if run.spent > cfg.budget {
+                run.over = true;
+            }
+        }
+    }
+    // ## m5-t32 (R-M5-84): the classifier's report, computed once and only when a rule that
+    // reads it is active. Its own time is the classifier's (bounded by its limits), not a
+    // rule's: the budget counts each rule's own check.
+    if active.iter().any(|r| r.uses_safety()) {
+        let report = classify_statement(node, cx.dialect);
+        for (i, rule) in active.iter().enumerate() {
+            let run = &mut state[i];
+            if run.over || !rule.uses_safety() {
+                continue;
+            }
+            let start = Instant::now();
+            rule.check_safety(node, &report, cx, cfg, &mut run.sink);
             run.spent += start.elapsed();
             if run.spent > cfg.budget {
                 run.over = true;

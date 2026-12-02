@@ -1,0 +1,252 @@
+# ## m5-t34-functions
+# The curated function core for PostgreSQL (the PostgreSQL documentation, chapter 9 "Functions and Operators") (M5 Task 34; alg/12 SQL-COMPL-06 step 1, R-07).
+# Hacivat's own data, written from the vendor's reference manual: every row cites the page it
+# was read from (`doc`). Never copied from another client's function lists (R-07).
+#
+# Read by `sql_catalog::builtin` (`curated`, `BuiltinLayer::for_dialect`). Fields:
+#   name         the spelling the manual uses
+#   aliases      other names of the same function (optional)
+#   kind         "scalar" | "aggregate" | "window" | "setof" | "procedure"
+#   parens       "required" (default) | "optional" | "prohibited": how a call is written
+#   window_only  true when the function is valid only with OVER (optional, default false)
+#   since        the first server version that has it, "major.minor.patch" (optional)
+#   doc          the vendor page
+#   sigs         the documented call forms: `args` is "name: TYPE, …" (`[name: TYPE]` optional,
+#                `name: TYPE...` variadic; "" takes none), `returns` the result type, `kind`
+#                an overload's own kind where it differs from the row's (SQLite `max(X)`).
+#
+# PostgreSQL's built-ins are `pg_catalog`'s routines, read from `pg_proc` with their arguments
+# (M4's snapshots): these rows carry what `pg_proc` does not say about writing a call (`parens`)
+# and the window-only flag, and signatures only for the window functions without arguments.
+# They never answer a lookup; completion offers them while `pg_catalog` is not loaded (the list
+# then stays incomplete).
+
+
+[[function]]
+name = "row_number"
+kind = "window"
+window_only = true
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+sigs = [{ args = "", returns = "bigint" }]
+
+[[function]]
+name = "rank"
+kind = "window"
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "dense_rank"
+kind = "window"
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "percent_rank"
+kind = "window"
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "cume_dist"
+kind = "window"
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "ntile"
+kind = "window"
+window_only = true
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "lag"
+kind = "window"
+window_only = true
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "lead"
+kind = "window"
+window_only = true
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "first_value"
+kind = "window"
+window_only = true
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "last_value"
+kind = "window"
+window_only = true
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "nth_value"
+kind = "window"
+window_only = true
+doc = "https://www.postgresql.org/docs/current/functions-window.html"
+
+[[function]]
+name = "count"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "sum"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "avg"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "min"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "max"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "array_agg"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "string_agg"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "json_agg"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "jsonb_agg"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "bool_and"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "bool_or"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "every"
+kind = "aggregate"
+doc = "https://www.postgresql.org/docs/current/functions-aggregate.html"
+
+[[function]]
+name = "current_date"
+kind = "scalar"
+parens = "prohibited"
+doc = "https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT"
+
+[[function]]
+name = "current_time"
+kind = "scalar"
+parens = "optional"
+doc = "https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT"
+
+[[function]]
+name = "current_timestamp"
+kind = "scalar"
+parens = "optional"
+doc = "https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT"
+
+[[function]]
+name = "localtime"
+kind = "scalar"
+parens = "optional"
+doc = "https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT"
+
+[[function]]
+name = "localtimestamp"
+kind = "scalar"
+parens = "optional"
+doc = "https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT"
+
+[[function]]
+name = "now"
+kind = "scalar"
+doc = "https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT"
+
+[[function]]
+name = "current_user"
+kind = "scalar"
+parens = "prohibited"
+doc = "https://www.postgresql.org/docs/current/functions-info.html"
+
+[[function]]
+name = "current_role"
+kind = "scalar"
+parens = "prohibited"
+doc = "https://www.postgresql.org/docs/current/functions-info.html"
+
+[[function]]
+name = "session_user"
+kind = "scalar"
+parens = "prohibited"
+doc = "https://www.postgresql.org/docs/current/functions-info.html"
+
+[[function]]
+name = "user"
+kind = "scalar"
+parens = "prohibited"
+doc = "https://www.postgresql.org/docs/current/functions-info.html"
+
+[[function]]
+name = "current_catalog"
+kind = "scalar"
+parens = "prohibited"
+doc = "https://www.postgresql.org/docs/current/functions-info.html"
+
+[[function]]
+name = "current_schema"
+kind = "scalar"
+parens = "optional"
+doc = "https://www.postgresql.org/docs/current/functions-info.html"
+
+[[function]]
+name = "coalesce"
+kind = "scalar"
+doc = "https://www.postgresql.org/docs/current/functions-conditional.html#FUNCTIONS-COALESCE-NVL-IFNULL"
+
+[[function]]
+name = "nullif"
+kind = "scalar"
+doc = "https://www.postgresql.org/docs/current/functions-conditional.html#FUNCTIONS-NULLIF"
+
+[[function]]
+name = "greatest"
+kind = "scalar"
+doc = "https://www.postgresql.org/docs/current/functions-conditional.html#FUNCTIONS-GREATEST-LEAST"
+
+[[function]]
+name = "least"
+kind = "scalar"
+doc = "https://www.postgresql.org/docs/current/functions-conditional.html#FUNCTIONS-GREATEST-LEAST"
+
+[[function]]
+name = "generate_series"
+kind = "setof"
+doc = "https://www.postgresql.org/docs/current/functions-srf.html"
+
+[[function]]
+name = "unnest"
+kind = "setof"
+doc = "https://www.postgresql.org/docs/current/functions-array.html"
+
+[[function]]
+name = "date_trunc"
+kind = "scalar"
+doc = "https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-TRUNC"

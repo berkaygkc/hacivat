@@ -309,10 +309,16 @@ impl<'a> CatalogLookup<'a> {
         match d {
             // A built-in name wins over a stored function for an unqualified call (the MySQL
             // manual, "Function Name Parsing and Resolution"); a stored one needs its database.
+            // ## m5-t34 (the `## m5-t21` carry): a name neither built in nor stored may be a
+            // loadable function (`CREATE FUNCTION … SONAME`), which no catalog lists, so that
+            // miss is never a fact.
             DialectId::MySql | DialectId::MariaDb => match builtin() {
                 Lookup::Found(hit) => Lookup::Found(hit),
                 Lookup::Unknown(r) => Lookup::Unknown(r),
-                Lookup::Missing(_) => self.path_functions(&key, false),
+                Lookup::Missing(_) => match self.path_functions(&key, false) {
+                    Lookup::Missing(_) => Lookup::Unknown(UnknownReason::NotLoaded),
+                    other => other,
+                },
             },
             // No stored functions; an application may register its own, so a miss is never
             // certain.

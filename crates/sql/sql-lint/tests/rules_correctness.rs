@@ -636,10 +636,15 @@ fn unknown_lookup_never_reports() {
     for text in texts {
         let got = big(move || {
             let c = catalog(unloaded);
+            // ## m5-t32: rules 1-10 (this file's); `SELECT id FROM customers, orders` is a
+            // certain implicit cross join (rule 19, `rules_rest.rs`) whatever the catalog says.
             found(
                 text,
                 &lint_text(&pg(), text, Some(&c), &LintConfig::default()),
             )
+            .into_iter()
+            .filter(|(rule, _)| rule.starts_with("correctness."))
+            .collect::<Vec<_>>()
         });
         assert_eq!(got, Vec::<(String, String)>::new(), "{text}");
     }
