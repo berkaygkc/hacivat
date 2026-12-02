@@ -8,6 +8,7 @@
 //! [`crate::fix`] (R-M5-77), offered only where the facts behind them are certain.
 
 use smallvec::{SmallVec, smallvec};
+use sql_catalog::CatalogView;
 use sql_catalog::lookup::Lookup;
 use sql_catalog::types::{ColumnInfo, GeneratedKind, IdentityKind};
 use sql_dialect::{DialectCtx, DialectId};
@@ -15,7 +16,10 @@ use sql_ident::Ident;
 use sql_ident::key::{
     FoldRule, IdentCtx, NameClass, has_non_ascii_cased, match_key, pinned_column_eq,
 };
-use sql_resolve::{NameKind, Resolution, Resolved, query_shape, resolve_name};
+use sql_resolve::{
+    CatalogLookup, NameKind, PinnedSession, Resolution, Resolved, StmtContext, build_scopes,
+    query_shape, resolve_name,
+};
 use sql_resolve::{QueryShape, SelectItemKind};
 use sql_syntax::ast::{self, AstNode, QueryBody};
 use sql_syntax::{DiagArg, Fix, Severity, SyntaxKind, SyntaxNode, SyntaxNodePtr, SyntaxToken};
@@ -278,6 +282,27 @@ fn body_width(b: &QueryBody) -> Option<usize> {
     }
 }
 
+/// The conflict words of an `INSERT` (`IGNORE`; SQLite's `OR …`; `REPLACE` as the verb).
+fn conflict_words(ins: &ast::InsertStmt) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(t) = ins.ignore_kw() {
+        out.push(t.text().to_owned());
+    }
+    if let Some(t) = ins.replace_kw() {
+        out.push(t.text().to_owned());
+    }
+    if let Some(c) = ins.conflict_resolution() {
+        out.extend(
+            c.syntax()
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+                .filter(|t| t.kind() == SyntaxKind::WORD)
+                .map(|t| t.text().to_owned()),
+        );
+    }
+    out
+}
+
 fn is_default(n: &SyntaxNode) -> bool {
     n.kind() == SyntaxKind::DEFAULT_EXPR
 }
@@ -354,6 +379,14 @@ impl Rule for UnknownColumn {
         let Some(path) = path_of(cx.dialect.id, &q) else {
             return;
         };
+        // ## m5-t31-fr1 (I4): SQLite reads a `"…"` name it cannot resolve as a string (the
+        // DQS fallback), so a missing double-quoted name is no error there.
+        if cx.dialect.id == DialectId::Sqlite
+            && q.parts()
+                .any(|p| first_token(p.syntax()).is_some_and(|t| t.text().starts_with('"')))
+        {
+            return;
+        }
         if let Lookup::Missing(_) =
             resolve_name(&path, NameKind::Column, ptr(node), cx.scopes, cx.context)
         {
@@ -434,6 +467,55 @@ pub(crate) fn qualifier_names(col: &SyntaxNode) -> Vec<String> {
         .collect()
 }
 
+/// ## m5-t31-fr1 (M4): whether, over `cat`, the one-part column `col` (its name token `tok`) of
+/// `stmt` is ambiguous and `qual.column` resolves certainly and alone to one of its candidates:
+/// a qualifier fix proven again where it is applied, not taken from the producer.
+pub(crate) fn qualifier_resolves(
+    stmt: &ast::Stmt,
+    col: &SyntaxNode,
+    tok: &SyntaxToken,
+    qual: &str,
+    d: &DialectCtx,
+    cat: &dyn CatalogView,
+    context: Option<&StmtContext>,
+) -> bool {
+    let fallback;
+    let ctx = match context {
+        Some(c) => c,
+        None => {
+            fallback = StmtContext::from_session(PinnedSession::unknown());
+            &fallback
+        }
+    };
+    let scopes = build_scopes(stmt, d, &CatalogLookup::new(cat, ctx));
+    let Some(col_id) = ident_of_token(d.id, tok) else {
+        return false;
+    };
+    let Some(q) = sql_ident::parse_qualified(d.id, qual)
+        .filter(|q| q.parts.len() == 1)
+        .and_then(|q| q.parts.into_iter().next())
+    else {
+        return false;
+    };
+    let Lookup::Found(bare) = resolve_name(
+        std::slice::from_ref(&col_id),
+        NameKind::Column,
+        ptr(col),
+        &scopes,
+        ctx,
+    ) else {
+        return false;
+    };
+    if bare.ambiguous.is_empty() {
+        return false;
+    }
+    let Lookup::Found(r) = resolve_name(&[q, col_id], NameKind::Column, ptr(col), &scopes, ctx)
+    else {
+        return false;
+    };
+    r.ambiguous.is_empty() && (r.target == bare.target || bare.ambiguous.contains(&r.target))
+}
+
 impl Rule for AmbiguousColumn {
     fn meta(&self) -> &'static RuleMeta {
         &AMBIGUOUS_COLUMN
@@ -512,12 +594,72 @@ static NULL_COMPARISON: RuleMeta = meta(
 );
 
 /// The comparison operators the rule reads, and whether each means "not equal".
-pub(crate) fn comparison(op: &str) -> Option<bool> {
+///
+/// ## m5-t31-fr1 (C1): `==` is equality only in SQLite; in PostgreSQL it is a user operator (or
+/// an error) and MySQL/MariaDB have none, so it is no comparison there.
+pub(crate) fn comparison(op: &str, d: DialectId) -> Option<bool> {
     match op {
-        "=" | "==" => Some(false),
+        "=" => Some(false),
+        "==" if d == DialectId::Sqlite => Some(false),
         "<>" | "!=" => Some(true),
         _ => None,
     }
+}
+
+/// The next (or previous) non-trivia token.
+fn code_neighbour(tok: &SyntaxToken, forward: bool) -> Option<SyntaxToken> {
+    let mut t = if forward {
+        tok.next_token()
+    } else {
+        tok.prev_token()
+    };
+    while let Some(x) = t {
+        if !x.kind().is_trivia() {
+            return Some(x);
+        }
+        t = if forward {
+            x.next_token()
+        } else {
+            x.prev_token()
+        };
+    }
+    None
+}
+
+/// ## m5-t31-fr1 (I2): MySQL/MariaDB only. Whether an operator whose meaning depends on the
+/// session's `sql_mode` stands next to the comparison `first … null` (the token before its
+/// first operand or after the `NULL`): `||` is `OR` by default but concatenation (binding
+/// tighter than `=`) under `PIPES_AS_CONCAT`, `ANSI` or MariaDB's `ORACLE`, so the tree read
+/// with the default modes may not be the server's.
+pub(crate) fn mode_dependent_neighbour(
+    first: &SyntaxNode,
+    null: &SyntaxNode,
+    d: DialectId,
+) -> bool {
+    if !mysql_like(d) {
+        return false;
+    }
+    let dependent = |t: Option<SyntaxToken>| t.is_some_and(|t| t.text() == "||");
+    let first_tok = first
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| !t.kind().is_trivia());
+    let last_tok = null
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !t.kind().is_trivia())
+        .last();
+    dependent(first_tok.and_then(|t| code_neighbour(&t, false)))
+        || dependent(last_tok.and_then(|t| code_neighbour(&t, true)))
+}
+
+/// The characters just before and after `tok` (padding a replacement without copying the
+/// statement's text, ## m5-t31-fr1 M5).
+fn chars_around(tok: &SyntaxToken) -> (Option<char>, Option<char>) {
+    (
+        tok.prev_token().and_then(|t| t.text().chars().next_back()),
+        tok.next_token().and_then(|t| t.text().chars().next()),
+    )
 }
 
 impl Rule for NullComparison {
@@ -527,7 +669,7 @@ impl Rule for NullComparison {
     fn subscribe(&self) -> &'static [SyntaxKind] {
         &[SyntaxKind::BIN_EXPR]
     }
-    fn check(&self, node: &SyntaxNode, _cx: &LintCtx<'_>, _cfg: &LintConfig, sink: &mut Sink) {
+    fn check(&self, node: &SyntaxNode, cx: &LintCtx<'_>, cfg: &LintConfig, sink: &mut Sink) {
         let Some(bin) = ast::BinExpr::cast(node.clone()) else {
             return;
         };
@@ -536,7 +678,6 @@ impl Rule for NullComparison {
         if operands.len() != ops.len() + 1 {
             return;
         }
-        let text = root_text(node);
         for (i, op) in ops.iter().enumerate() {
             let Some(tok) = op.op_token() else { continue };
             if op
@@ -548,7 +689,7 @@ impl Rule for NullComparison {
             {
                 continue;
             }
-            let Some(negated) = comparison(tok.text()) else {
+            let Some(negated) = comparison(tok.text(), cx.dialect.id) else {
                 continue;
             };
             let (lhs, rhs) = (&operands[i], &operands[i + 1]);
@@ -561,7 +702,11 @@ impl Rule for NullComparison {
                 trimmed_range(rhs).end(),
             );
             let mut fixes: SmallVec<[Fix; 1]> = SmallVec::new();
-            if right_null {
+            // I2: no fix where a mode-dependent operator may regroup the comparison, unless
+            // the session's `sql_mode` is known (then the tree is the server's).
+            let regroups =
+                !cfg.sql_mode_known && mode_dependent_neighbour(&operands[0], rhs, cx.dialect.id);
+            if right_null && !regroups {
                 let (code, words) = if negated {
                     (IS_NOT_NULL, "IS NOT")
                 } else {
@@ -569,7 +714,11 @@ impl Rule for NullComparison {
                 };
                 fixes.push(Fix {
                     code: code.into(),
-                    edits: vec![crate::fix::padded_replace(&text, tok.text_range(), words)],
+                    edits: vec![crate::fix::padded_replace(
+                        chars_around(&tok),
+                        tok.text_range(),
+                        words,
+                    )],
                 });
             }
             sink.report(range, smallvec![DiagArg::Sql(tok.text().into())], fixes);
@@ -700,7 +849,7 @@ impl Rule for NullIntoNotNull {
     fn subscribe(&self) -> &'static [SyntaxKind] {
         &[SyntaxKind::INSERT_STMT]
     }
-    fn check(&self, node: &SyntaxNode, cx: &LintCtx<'_>, _cfg: &LintConfig, sink: &mut Sink) {
+    fn check(&self, node: &SyntaxNode, cx: &LintCtx<'_>, cfg: &LintConfig, sink: &mut Sink) {
         let Some(ins) = ast::InsertStmt::cast(node.clone()) else {
             return;
         };
@@ -708,6 +857,22 @@ impl Rule for NullIntoNotNull {
         let Source::Values(rows) = insert_source(&ins) else {
             return;
         };
+        // ## m5-t31-fr1 (I3): where the server does not refuse the row.
+        let conflict = conflict_words(&ins);
+        let has = |w: &str| conflict.iter().any(|c| c.eq_ignore_ascii_case(w));
+        match d {
+            // `INSERT IGNORE` turns the error into a warning; a multi-row insert outside strict
+            // mode stores the implicit default.
+            DialectId::MySql | DialectId::MariaDb => {
+                if has("IGNORE") || (rows.len() > 1 && cfg.strict_mode != Some(true)) {
+                    return;
+                }
+            }
+            DialectId::Sqlite if has("IGNORE") => return,
+            _ => {}
+        }
+        // SQLite `OR REPLACE` / `REPLACE INTO`: a NOT NULL column with a default takes it.
+        let replaces_with_default = d == DialectId::Sqlite && has("REPLACE");
         let Some(cols) = insert_columns(&ins, cx) else {
             return;
         };
@@ -732,6 +897,7 @@ impl Rule for NullIntoNotNull {
                 if let Some(c) = col
                     && is_null_literal(v)
                     && refuses_null(d, c)
+                    && !(replaces_with_default && c.default_raw.is_some())
                 {
                     sink.report(
                         trimmed_range(v),

@@ -79,6 +79,14 @@ pub struct LintConfig {
     /// aggregate (SQLite defines the query; SQL-LINT-02 lists the rule for every dialect, so on
     /// by default). A PO question (R-M5-80 ruling): one switch to turn it off.
     pub missing_group_by_on_sqlite: bool,
+    /// MySQL/MariaDB: whether the session's `sql_mode` is known, so the dialect context's
+    /// modes (`PIPES_AS_CONCAT`, `ANSI`, MariaDB `ORACLE`) are the server's (## m5-t31-fr1 I2:
+    /// otherwise no fix next to a mode-dependent `||`).
+    pub sql_mode_known: bool,
+    /// MySQL/MariaDB: whether the session is in strict mode (`STRICT_TRANS_TABLES` or
+    /// `STRICT_ALL_TABLES`); `None`: not known (## m5-t31-fr1 I3: a multi-row insert of NULL into
+    /// a NOT NULL column is refused only in strict mode).
+    pub strict_mode: Option<bool>,
 }
 
 impl Default for LintConfig {
@@ -88,6 +96,8 @@ impl Default for LintConfig {
             budget: RULE_BUDGET,
             only_full_group_by: None,
             missing_group_by_on_sqlite: true,
+            sql_mode_known: false,
+            strict_mode: None,
         }
     }
 }
@@ -141,6 +151,8 @@ impl LintConfig {
             } else {
                 lower.missing_group_by_on_sqlite
             },
+            sql_mode_known: higher.sql_mode_known || lower.sql_mode_known,
+            strict_mode: higher.strict_mode.or(lower.strict_mode),
         }
     }
 

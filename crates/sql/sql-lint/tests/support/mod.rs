@@ -56,7 +56,7 @@ pub fn catalog(json: &str) -> MemCatalog {
 
 /// The same small schema in MySQL (`lower_case_table_names = 0`), MariaDB and SQLite: `t(id pk,
 /// a not null, b, g generated)`, `u(id pk, a)`, `ai(id auto-increment pk, v not null)`,
-/// `ts(t timestamp not null)`.
+/// `ts(t timestamp not null)`, `dv(x not null default 0)`.
 pub fn small(d: DialectId) -> MemCatalog {
     let (dialect, schema, ai) = match d {
         DialectId::MySql => ("mysql", "app", "auto_increment"),
@@ -84,7 +84,9 @@ pub fn small(d: DialectId) -> MemCatalog {
                   {{ "name": "id", "type": "integer", "pk": true, "identity": "{ai}" }},
                   {{ "name": "v", "type": "int", "nullable": false }} ] }},
               {{ "name": "ts", "kind": "table", "columns": [
-                  {{ "name": "t", "type": "timestamp", "nullable": false }} ] }}
+                  {{ "name": "t", "type": "timestamp", "nullable": false }} ] }},
+              {{ "name": "dv", "kind": "table", "columns": [
+                  {{ "name": "x", "type": "int", "nullable": false, "default": "0" }} ] }}
             ] }} ] }}"#
     ))
 }

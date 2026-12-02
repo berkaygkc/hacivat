@@ -671,3 +671,101 @@ fn unknown_lookup_never_reports() {
         Vec::<(String, String)>::new()
     );
 }
+
+// ## m5-t31-fr1
+
+#[test]
+fn rule_6_stays_silent_where_the_server_takes_the_row() {
+    // I3: INSERT IGNORE; MySQL/MariaDB multi-row inserts outside strict mode; SQLite OR IGNORE;
+    // SQLite OR REPLACE / REPLACE INTO for a column with a default.
+    check(
+        &[
+            g(
+                mysql,
+                Cat::Small,
+                "INSERT IGNORE INTO t (id, a) VALUES (1, NULL)",
+                &[],
+            ),
+            g(
+                mariadb,
+                Cat::Small,
+                "INSERT IGNORE INTO t (id, a) VALUES (1, NULL)",
+                &[],
+            ),
+            g(
+                mysql,
+                Cat::Small,
+                "INSERT INTO t (id, a) VALUES (1, NULL), (2, 3)",
+                &[],
+            ),
+            g(
+                mysql,
+                Cat::Small,
+                "INSERT INTO t (id, a) VALUES (1, NULL)",
+                &[("null-into-not-null", "NULL")],
+            ),
+            g(
+                sqlite,
+                Cat::Small,
+                "INSERT OR IGNORE INTO t (id, a) VALUES (1, NULL)",
+                &[],
+            ),
+            g(
+                sqlite,
+                Cat::Small,
+                "INSERT OR REPLACE INTO dv (x) VALUES (NULL)",
+                &[],
+            ),
+            g(sqlite, Cat::Small, "REPLACE INTO dv (x) VALUES (NULL)", &[]),
+            g(
+                sqlite,
+                Cat::Small,
+                "INSERT OR REPLACE INTO t (id, a) VALUES (1, NULL)",
+                &[("null-into-not-null", "NULL")],
+            ),
+            g(
+                sqlite,
+                Cat::Small,
+                "INSERT INTO dv (x) VALUES (NULL)",
+                &[("null-into-not-null", "NULL")],
+            ),
+        ],
+        &LintConfig::default(),
+    );
+    let strict = LintConfig {
+        strict_mode: Some(true),
+        ..LintConfig::default()
+    };
+    check(
+        &[g(
+            mysql,
+            Cat::Small,
+            "INSERT INTO t (id, a) VALUES (1, NULL), (2, 3)",
+            &[("null-into-not-null", "NULL")],
+        )],
+        &strict,
+    );
+}
+
+#[test]
+fn rule_2_on_sqlite_reads_an_unfound_double_quoted_name_as_a_string() {
+    // I4: SQLite's DQS fallback.
+    check(
+        &[
+            g(sqlite, Cat::Small, "SELECT \"nope\" FROM t", &[]),
+            g(
+                sqlite,
+                Cat::Small,
+                "SELECT nope FROM t",
+                &[("unknown-column", "nope")],
+            ),
+            g(
+                pg,
+                Cat::Seed,
+                "SELECT \"nope\" FROM customers",
+                &[("unknown-column", "\"nope\"")],
+            ),
+        ],
+        &LintConfig::default(),
+    );
+}

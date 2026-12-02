@@ -5501,3 +5501,62 @@ INSP rows of `sql-testkit/corpus/datagrip/insp.toml` flipped to `active`: INSP-0
   one switch turns it off: `LintConfig::missing_group_by_on_sqlite` (default `true`; layered
   like `budget`). Tested in `rule_8_missing_group_by`. **Carry (Task 40/42):** expose the
   switch as a setting if the PO turns it off.
+
+## m5-t31-fr1 — review fix round 1 (supersedes the m5-t31 points named below)
+
+Hostile review of `e718a08b`. It verified the NULL fix's structure and precedence, the qualify
+fix, the alias choice, the budget and the shared `SplitShape`. Over 44,702 REL_17_2 statements
+the fix loop made 14 fixes, one of them defective. Tests: the `## m5-t31-fr1` parts of
+`sql-lint/tests/{fix_loop,rules_correctness,suppress}.rs`.
+
+- **C1 — `==` is equality only in SQLite.** Supersedes "`=`, `==`, `<>`, `!=`" in rule 4 and in
+  the null-comparison fix form. In PostgreSQL `==` is a user operator (or an error), and
+  MySQL/MariaDB have none, so `comparison(op, dialect)` accepts `==` on SQLite only. On
+  PostgreSQL, MySQL and MariaDB the rule is silent and a forged `==` fix is `NotAllowed`.
+- **I1 — one alias per statement per round.** Each add-alias fix picks the first `tN` free in
+  the text as it was, so two fixes in one statement picked the same name (`(SELECT 1) AS t1 JOIN
+  (SELECT 2) AS t1`; three such statements in REL_17_2). `apply_fixes` now keeps one add-alias
+  fix per statement in a batch, and the loop's next round picks the next free name. Tested on
+  the review's case and the three REL_17_2 statements: every alias distinct, and nothing left
+  to fix.
+- **I2 — mode-dependent `||` (MySQL/MariaDB).** `||` is `OR` by default but concatenation
+  (binding tighter than `=`) under `PIPES_AS_CONCAT`, `ANSI` or MariaDB `ORACLE`. The tree read
+  with the default modes may then not be the server's, and `a IS NULL || 'x'` would mean
+  something else.
+  - When the token before the comparison's first operand, or after the `NULL`, is `||`, the rule
+    still reports but offers no fix, unless `LintConfig::sql_mode_known`.
+  - `read_form` refuses such a fix (`FixError::Unproven`) unless `FixEnv::sql_mode_known`.
+  - PostgreSQL and SQLite are unaffected (`||` is always concatenation there).
+- **I3 — rule 6 stays silent where the server takes the row.**
+  - MySQL/MariaDB `INSERT IGNORE`.
+  - MySQL/MariaDB multi-row inserts unless `LintConfig::strict_mode == Some(true)`; outside
+    strict mode the implicit default is stored.
+  - SQLite `INSERT OR IGNORE`.
+  - SQLite `INSERT OR REPLACE` / `REPLACE INTO`, for a column with a default.
+- **I4 — rule 2 on SQLite.** A missing `"…"` name is silent: SQLite's DQS fallback reads it as a
+  string.
+- **M1 — suppression names.**
+  - Names are separated by white space and commas, and a `:` starts the reason.
+  - A names-less `-ignore-all` (also `-- hacivat-ignore-all: reason`) means `all`.
+  - Any other names-less form warns `meta.unknown-rule` at the comment (an empty name).
+- **M2 — `-start`/`-end` pairing.** Kept and documented: a start pairs with the first later end
+  that shares one of its names exactly (not by group), or the first later end without names.
+- **M3 — `FixPick::Fix { diag, fix }`** picks one candidate of a diagnostic that offers several
+  (an ambiguous column's qualifiers).
+- **M4 — the qualifier is proven again in `read_form`.** It used to come only from the producer.
+  `apply_fixes_in` and `fix_loop_in` take a `FixEnv { catalog, context, sql_mode_known }`.
+  `read_form` rebuilds the statement's scopes over the catalog and requires that the bare
+  column is ambiguous and that `qualifier.column` resolves certainly and alone to one of its
+  candidates (`rules::correctness::qualifier_resolves`). Without a catalog
+  (`apply_fixes`/`fix_loop`, the default env) a qualifier fix is `Unproven`. New
+  `FixError::Unproven`.
+- **M5.** The NULL rule no longer copies the statement text per `BIN_EXPR`. The padding reads
+  the characters next to the operator token (`padded_replace(around, …)`).
+- **M7.** A trailing suppression covers only diagnostics that start on its line (supersedes
+  "that line" meaning any intersection).
+- **M8 — note for T25.** `sql-sema` builds `LintCtx` per statement (scopes over the same
+  catalog view and the statement's `StmtContext`, Script or Playground), calls `lint_statement`,
+  `shifted` to file offsets, then `apply_suppressions(text, ctx, cfg, has_catalog, statement
+  ranges, diags)` once per file. The app (T40) passes the same catalog, context and the
+  session's `sql_mode` facts (`LintConfig::{only_full_group_by, sql_mode_known, strict_mode}`,
+  `FixEnv`) to the fixes.

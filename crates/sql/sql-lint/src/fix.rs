@@ -40,10 +40,12 @@
 
 use std::sync::Arc;
 
+use sql_catalog::CatalogView;
 use sql_dialect::DialectCtx;
 use sql_fmt::verify::{SplitShape, check_fix, comments_equal};
 use sql_fmt::{AllowedChanges, VerifyError, verified_edits};
 use sql_parser::{Limits, ParseMode, parse_statement};
+use sql_resolve::StmtContext;
 use sql_syntax::ast::{self, AstNode, Stmt};
 use sql_syntax::{Diag, Fix, SyntaxKind, SyntaxNode, SyntaxToken};
 use sql_text::{TextEdit, TextRange, TextSize};
@@ -64,8 +66,25 @@ pub const MAX_ROUNDS: usize = 10;
 pub enum FixPick {
     /// The first fix of the diagnostic at this index (the user's pick; any safety).
     One(usize),
+    /// ## m5-t31-fr1 (M3): fix `fix` of the diagnostic at `diag` (a candidate of a diagnostic
+    /// that offers several, such as an ambiguous column's qualifiers).
+    Fix { diag: usize, fix: usize },
     /// The fix of every diagnostic that offers exactly one `Safe` fix.
     All,
+}
+
+/// What a fix is proven against beyond the text (## m5-t31-fr1).
+#[derive(Clone, Copy, Default)]
+pub struct FixEnv<'a> {
+    /// The catalog the diagnostics were computed with: a qualifier fix is re-resolved through
+    /// it (M4); without one, a qualifier fix is refused (`Unproven`).
+    pub catalog: Option<&'a dyn CatalogView>,
+    /// The statement context of that resolution (`None`: a session about which nothing is
+    /// known, the Playground default).
+    pub context: Option<&'a StmtContext>,
+    /// MySQL/MariaDB: the session's `sql_mode` is known, so the dialect context's modes are the
+    /// server's (I2: otherwise no NULL fix next to a mode-dependent `||`).
+    pub sql_mode_known: bool,
 }
 
 /// Why fixes were not applied (the text is unchanged).
@@ -88,6 +107,8 @@ pub enum FixError {
     NewParseErrors,
     /// The fixed text splits into other statements.
     BoundaryChanged,
+    /// The fix needs a fact this call cannot prove (a qualifier fix without the catalog).
+    Unproven,
 }
 
 /// One declared substitution: `span` of the original becomes `replacement`.
@@ -95,6 +116,8 @@ pub enum FixError {
 struct Substitution {
     span: TextRange,
     replacement: String,
+    /// An alias fix: the statement it names an item of (I1: one alias per statement a round).
+    alias_in: Option<TextRange>,
 }
 
 /// A picked fix, read back as its form.
@@ -149,14 +172,14 @@ pub(crate) fn padded_insert(text: &str, at: TextSize, words: &str) -> TextEdit {
     }
 }
 
-/// `range` replaced by `words`, with a blank each side where the neighbour is not one.
-pub(crate) fn padded_replace(text: &str, range: TextRange, words: &str) -> TextEdit {
-    let before = text
-        .get(..usize::from(range.start()))
-        .and_then(|s| s.chars().next_back());
-    let after = text
-        .get(usize::from(range.end())..)
-        .and_then(|s| s.chars().next());
+/// `range` replaced by `words`, with a blank each side where the neighbouring character
+/// (`around`: before, after) is not one.
+pub(crate) fn padded_replace(
+    around: (Option<char>, Option<char>),
+    range: TextRange,
+    words: &str,
+) -> TextEdit {
+    let (before, after) = around;
     let mut insert = String::new();
     if before.is_some_and(|c| !c.is_whitespace()) {
         insert.push(' ');
@@ -241,6 +264,7 @@ fn read_form(
     rule_name: &str,
     fix: &Fix,
     d: &DialectCtx,
+    env: &FixEnv<'_>,
 ) -> Result<Substitution, FixError> {
     let code = &*fix.code;
     if ![IS_NULL, IS_NOT_NULL, QUALIFY, ADD_ALIAS].contains(&code) {
@@ -264,7 +288,7 @@ fn read_form(
                 return Err(FixError::NotAllowed);
             }
             let tok = token_at(root, edit.delete).ok_or(FixError::NotAllowed)?;
-            let negated = crate::rules::correctness::comparison(tok.text());
+            let negated = crate::rules::correctness::comparison(tok.text(), d.id);
             if negated != Some(code == IS_NOT_NULL) {
                 return Err(FixError::NotAllowed);
             }
@@ -287,9 +311,19 @@ fn read_form(
             if operands.len() != ops.len() + 1 || !is_null_literal(rhs.syntax()) {
                 return Err(FixError::NotAllowed);
             }
+            if !env.sql_mode_known
+                && crate::rules::correctness::mode_dependent_neighbour(
+                    operands[0].syntax(),
+                    rhs.syntax(),
+                    d.id,
+                )
+            {
+                return Err(FixError::Unproven);
+            }
             Ok(Substitution {
                 span: edit.delete,
                 replacement: want.to_owned(),
+                alias_in: None,
             })
         }
         QUALIFY => {
@@ -327,9 +361,27 @@ fn read_form(
             if !names.iter().any(|n| n == qual) {
                 return Err(FixError::NotAllowed);
             }
+            // M4: proven again, not taken from the producer: the column is ambiguous here and
+            // `qualifier.column` resolves, certainly and alone, to one of its candidates.
+            let cat = env.catalog.ok_or(FixError::Unproven)?;
+            let stmt = statement_of(col.syntax())
+                .and_then(Stmt::cast)
+                .ok_or(FixError::NotAllowed)?;
+            if !crate::rules::correctness::qualifier_resolves(
+                &stmt,
+                col.syntax(),
+                &tok,
+                qual,
+                d,
+                cat,
+                env.context,
+            ) {
+                return Err(FixError::Unproven);
+            }
             Ok(Substitution {
                 span: tok.text_range(),
                 replacement: format!("{qual}.{}", tok.text()),
+                alias_in: None,
             })
         }
         _ => {
@@ -359,6 +411,7 @@ fn read_form(
             Ok(Substitution {
                 span: r.text_range(),
                 replacement: format!(") AS {alias}"),
+                alias_in: Some(stmt.text_range()),
             })
         }
     }
@@ -514,14 +567,24 @@ fn apply_picked(
     diags: &[Diag],
     pick: FixPick,
     d: &DialectCtx,
+    env: &FixEnv<'_>,
 ) -> Result<(String, usize), FixError> {
-    let picked: Vec<&Diag> = match pick {
+    let picked: Vec<(&Diag, &Fix)> = match pick {
         FixPick::One(i) => diags
             .get(i)
-            .filter(|dg| !dg.fixes.is_empty())
+            .and_then(|dg| dg.fixes.first().map(|f| (dg, f)))
             .into_iter()
             .collect(),
-        FixPick::All => diags.iter().filter(|dg| auto(dg)).collect(),
+        FixPick::Fix { diag, fix } => diags
+            .get(diag)
+            .and_then(|dg| dg.fixes.get(fix).map(|f| (dg, f)))
+            .into_iter()
+            .collect(),
+        FixPick::All => diags
+            .iter()
+            .filter(|dg| auto(dg))
+            .map(|dg| (dg, &dg.fixes[0]))
+            .collect(),
     };
     if picked.is_empty() {
         return Err(FixError::NoFix);
@@ -532,10 +595,9 @@ fn apply_picked(
     }
     let root = SyntaxNode::new_root(p.green.clone());
     let mut checked = Vec::with_capacity(picked.len());
-    for dg in picked {
+    for (dg, fix) in picked {
         let name = rule_name(&dg.code).ok_or(FixError::NotAllowed)?;
-        let fix = &dg.fixes[0];
-        let sub = read_form(&root, text, name, fix, d)?;
+        let sub = read_form(&root, text, name, fix, d, env)?;
         checked.push(Checked {
             priority: priority(&dg.code),
             edit: fix.edits[0].clone(),
@@ -549,7 +611,10 @@ fn apply_picked(
         let span = c.sub.span.cover(c.edit.delete);
         let clash = kept.iter().any(|k| {
             let other = k.sub.span.cover(k.edit.delete);
+            // I1: one alias per statement per round (each was chosen free in the text as it
+            // was; two would pick the same name). The next round picks the next free one.
             other.intersect(span).is_some()
+                || (c.sub.alias_in.is_some() && k.sub.alias_in == c.sub.alias_in)
         });
         if !clash {
             kept.push(c);
@@ -561,13 +626,26 @@ fn apply_picked(
 
 /// `text` with the picked fixes of `diags` (file offsets) applied and verified; on any refusal
 /// the text is not changed and the reason is returned.
+///
+/// Without a [`FixEnv`]: no catalog (a qualifier fix is `Unproven`) and an unknown `sql_mode`.
 pub fn apply_fixes(
     text: &str,
     diags: &[Diag],
     pick: FixPick,
     ctx: &DialectCtx,
 ) -> Result<String, FixError> {
-    apply_picked(text, diags, pick, ctx).map(|(t, _)| t)
+    apply_fixes_in(text, diags, pick, ctx, &FixEnv::default())
+}
+
+/// [`apply_fixes`] proven against `env` (the catalog and context the diagnostics came from).
+pub fn apply_fixes_in(
+    text: &str,
+    diags: &[Diag],
+    pick: FixPick,
+    ctx: &DialectCtx,
+    env: &FixEnv<'_>,
+) -> Result<String, FixError> {
+    apply_picked(text, diags, pick, ctx, env).map(|(t, _)| t)
 }
 
 /// What [`fix_loop`] did.
@@ -590,6 +668,17 @@ pub fn fix_loop(
     text: &str,
     ctx: &DialectCtx,
     max_rounds: usize,
+    lint: impl FnMut(&str) -> Vec<Diag>,
+) -> FixLoop {
+    fix_loop_in(text, ctx, max_rounds, &FixEnv::default(), lint)
+}
+
+/// [`fix_loop`] proven against `env`.
+pub fn fix_loop_in(
+    text: &str,
+    ctx: &DialectCtx,
+    max_rounds: usize,
+    env: &FixEnv<'_>,
     mut lint: impl FnMut(&str) -> Vec<Diag>,
 ) -> FixLoop {
     let mut out = FixLoop {
@@ -605,7 +694,7 @@ pub fn fix_loop(
         if eligible.is_empty() {
             break;
         }
-        match apply_picked(&out.text, &diags, FixPick::All, ctx) {
+        match apply_picked(&out.text, &diags, FixPick::All, ctx, env) {
             Ok((next, n)) => {
                 out.text = next;
                 out.applied += n;
@@ -613,7 +702,7 @@ pub fn fix_loop(
             Err(_) => {
                 let mut progressed = false;
                 for i in eligible {
-                    match apply_picked(&out.text, &diags, FixPick::One(i), ctx) {
+                    match apply_picked(&out.text, &diags, FixPick::One(i), ctx, env) {
                         Ok((next, n)) => {
                             out.text = next;
                             out.applied += n;

@@ -164,3 +164,40 @@ fn a_suppression_of_a_rule_that_did_not_run_is_not_unused() {
     let got = big(move || lint_text(&pg(), text, None, &LintConfig::default()));
     assert_eq!(found(text, &got), Vec::<(String, String)>::new());
 }
+
+// ## m5-t31-fr1
+
+#[test]
+fn names_split_on_blanks_and_commas_and_stop_at_the_reason() {
+    // M1.
+    let text = "-- hacivat-ignore correctness.null-comparison correctness.unknown-column: legacy, ok\n\
+                SELECT nope FROM customers WHERE city = NULL;";
+    assert_eq!(lint(text), Vec::<(String, String)>::new());
+    // A names-less -ignore-all with a reason means every rule.
+    let all =
+        "-- hacivat-ignore-all: generated file\nSELECT nope FROM customers WHERE city = NULL;";
+    assert_eq!(lint(all), Vec::<(String, String)>::new());
+    // A names-less -ignore names nothing: a note, and the statement still reports.
+    let none = "-- hacivat-ignore: why\nSELECT * FROM customers WHERE city = NULL;";
+    assert_eq!(
+        lint(none),
+        pairs(&[
+            ("correctness.null-comparison", "city = NULL"),
+            ("meta.unknown-rule", "-- hacivat-ignore: why"),
+        ])
+    );
+}
+
+#[test]
+fn a_trailing_suppression_covers_only_what_starts_on_its_line() {
+    // M7: the comparison starts on the line before the comment.
+    let text = "SELECT * FROM customers WHERE city\n\
+                = NULL; -- hacivat-ignore correctness.null-comparison";
+    assert_eq!(
+        lint(text),
+        pairs(&[
+            ("correctness.null-comparison", "city\n= NULL"),
+            ("meta.unused-suppression", "correctness.null-comparison"),
+        ])
+    );
+}

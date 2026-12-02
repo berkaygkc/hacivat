@@ -22,5 +22,8 @@ pub use engine::{
     AnalysisLevel, FixSafety, LintCtx, Rule, RuleGroup, RuleMeta, Sink, lint_statement,
     lint_statement_with, rule_ids, rule_meta, shifted,
 };
-pub use fix::{FixError, FixLoop, FixPick, MAX_ROUNDS, apply_fixes, fix_loop};
+pub use fix::{
+    FixEnv, FixError, FixLoop, FixPick, MAX_ROUNDS, apply_fixes, apply_fixes_in, fix_loop,
+    fix_loop_in,
+};
 pub use suppress::apply_suppressions;

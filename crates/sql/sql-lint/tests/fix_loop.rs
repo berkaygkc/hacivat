@@ -11,10 +11,10 @@ use std::sync::Arc;
 use smallvec::smallvec;
 use sql_dialect::DialectCtx;
 use sql_fmt::AllowedChanges;
-use sql_lint::{FixError, FixPick, LintConfig, apply_fixes, fix_loop};
+use sql_lint::{FixEnv, FixError, FixPick, LintConfig, apply_fixes, apply_fixes_in, fix_loop};
 use sql_syntax::{Diag, DiagSource, Fix, Severity};
 use sql_text::{TextEdit, TextRange, TextSize};
-use support::{big, found, lint_text, mysql, of_rule, pg, pg_at, seed, small};
+use support::{big, found, lint_text, mariadb, mysql, of_rule, pg, pg_at, seed, small, sqlite};
 
 /// Lints `text` over the seed (PostgreSQL) and applies `pick`.
 fn fix_pg(
@@ -25,7 +25,11 @@ fn fix_pg(
     big(move || {
         let cat = seed();
         let diags = lint_text(&d, text, Some(&cat), &LintConfig::default());
-        let fixed = apply_fixes(text, &diags, pick, &d);
+        let env = FixEnv {
+            catalog: Some(&cat),
+            ..FixEnv::default()
+        };
+        let fixed = apply_fixes_in(text, &diags, pick, &d, &env);
         (diags, fixed)
     })
 }
@@ -435,12 +439,28 @@ fn a_qualifier_is_inserted_as_written() {
         .iter()
         .position(|f| f.edits[0].insert == "\"C\".")
         .expect("the quoted alias");
-    let mut one = amb[0].clone();
-    one.fixes.swap(0, quoted);
-    let fixed = apply_fixes(text, std::slice::from_ref(&one), FixPick::One(0), &pg());
+    // M3: the user's candidate by its index; M4: proven again over the catalog, and refused
+    // without it.
+    let one = amb[0].clone();
+    let pick = FixPick::Fix {
+        diag: 0,
+        fix: quoted,
+    };
+    let fixed = big(move || {
+        let cat = seed();
+        let env = FixEnv {
+            catalog: Some(&cat),
+            ..FixEnv::default()
+        };
+        apply_fixes_in(text, std::slice::from_ref(&one), pick, &pg(), &env)
+    });
     assert_eq!(
         fixed.as_deref(),
         Ok("SELECT \"C\".id FROM customers \"C\", orders o WHERE o.id = 1")
+    );
+    assert_eq!(
+        apply_fixes(text, std::slice::from_ref(&amb[0].clone()), pick, &pg()),
+        Err(FixError::Unproven)
     );
     // A qualifier that names no FROM item of the column's query is no fix form.
     let mut stray = amb[0].clone();
@@ -450,4 +470,197 @@ fn a_qualifier_is_inserted_as_written() {
         apply_fixes(text, std::slice::from_ref(&stray), FixPick::One(0), &pg()),
         Err(FixError::NotAllowed)
     );
+}
+
+// ## m5-t31-fr1
+
+/// A NULL-comparison fix built by hand for `op` in `text` (offsets of `op`'s first match).
+fn null_fix(text: &str, op: &str, code: &str) -> Diag {
+    diag_with(
+        "lint.correctness.null-comparison",
+        range(text, op),
+        code,
+        vec![TextEdit {
+            delete: range(text, op),
+            insert: if code.ends_with("not-null") {
+                "IS NOT"
+            } else {
+                "IS"
+            }
+            .into(),
+        }],
+    )
+}
+
+#[test]
+fn double_equals_is_equality_only_in_sqlite() {
+    // C1: PostgreSQL's `==` is a user operator (or an error); MySQL/MariaDB have none.
+    for d in [pg(), mysql(), mariadb()] {
+        let text = "SELECT 1 FROM t WHERE a == NULL";
+        let got = big(move || lint_text(&d, text, None, &LintConfig::default()));
+        assert!(
+            of_rule(&got, "correctness.null-comparison").is_empty(),
+            "{:?}",
+            d.id
+        );
+        let forged = null_fix(text, "==", "null-comparison.is-null");
+        assert!(
+            matches!(
+                apply_fixes(text, std::slice::from_ref(&forged), FixPick::One(0), &d),
+                Err(FixError::NotAllowed)
+            ),
+            "{:?}",
+            d.id
+        );
+    }
+    let text = "SELECT 1 FROM t WHERE a == NULL";
+    let fixed = big(move || {
+        let d = sqlite();
+        let diags = lint_text(&d, text, None, &LintConfig::default());
+        apply_fixes(text, &diags, FixPick::All, &d)
+    });
+    assert_eq!(fixed.as_deref(), Ok("SELECT 1 FROM t WHERE a IS NULL"));
+}
+
+#[test]
+fn a_mode_dependent_pipe_next_to_the_null_needs_the_sql_mode() {
+    // I2: `||` is OR by default, concatenation under PIPES_AS_CONCAT / ANSI / MariaDB ORACLE.
+    for text in [
+        "SELECT * FROM t WHERE a = NULL || 'x'",
+        "SELECT * FROM t WHERE 'x' || a = NULL",
+    ] {
+        for d in [mysql(), mariadb()] {
+            let (diags, with_mode) = big(move || {
+                let diags = lint_text(&d, text, None, &LintConfig::default());
+                let known = LintConfig {
+                    sql_mode_known: true,
+                    ..LintConfig::default()
+                };
+                (diags, lint_text(&d, text, None, &known))
+            });
+            let null = of_rule(&diags, "correctness.null-comparison");
+            assert_eq!(null.len(), 1, "{text}");
+            assert!(null[0].fixes.is_empty(), "no fix offered: {text}");
+            let known = of_rule(&with_mode, "correctness.null-comparison");
+            assert_eq!(known[0].fixes.len(), 1, "{text}");
+            // A forged fix is refused unless the sql_mode is known.
+            let forged = null_fix(text, "=", "null-comparison.is-null");
+            assert_eq!(
+                apply_fixes(text, std::slice::from_ref(&forged), FixPick::One(0), &d),
+                Err(FixError::Unproven)
+            );
+            let env = FixEnv {
+                sql_mode_known: true,
+                ..FixEnv::default()
+            };
+            assert!(
+                apply_fixes_in(
+                    text,
+                    std::slice::from_ref(&forged),
+                    FixPick::One(0),
+                    &d,
+                    &env
+                )
+                .is_ok(),
+                "{text}"
+            );
+        }
+    }
+    // PostgreSQL and SQLite: `||` is always concatenation; the tree is the server's.
+    let text = "SELECT * FROM t WHERE a = NULL || 'x'";
+    let got = big(move || lint_text(&pg(), text, None, &LintConfig::default()));
+    assert!(of_rule(&got, "correctness.null-comparison").is_empty());
+}
+
+#[test]
+fn derived_table_aliases_in_one_statement_get_distinct_names() {
+    // I1: one alias per statement per round; the next round picks the next free name. The
+    // last three are REL_17_2 statements where both aliases were `t1`.
+    let cases: [(&'static str, &'static str); 4] = [
+        (
+            "SELECT * FROM (SELECT 1) JOIN (SELECT 2) ON true",
+            "SELECT * FROM (SELECT 1) AS t1 JOIN (SELECT 2) AS t2 ON true",
+        ),
+        (
+            "SELECT * FROM ((SELECT 1 AS x)), ((SELECT * FROM ((SELECT 2 AS y))))",
+            "",
+        ),
+        (
+            "SELECT * FROM (SELECT * FROM int4_tbl), (VALUES (123456)) WHERE f1 = column1",
+            "SELECT * FROM (SELECT * FROM int4_tbl) AS t1, (VALUES (123456)) AS t2 WHERE f1 = column1",
+        ),
+        (
+            "CREATE VIEW view_unnamed_ss AS\nSELECT * FROM (SELECT * FROM (SELECT abs(f1) AS a1 FROM int4_tbl)),\n              (SELECT * FROM int8_tbl)\n  WHERE a1 < 10 AND q1 > a1 ORDER BY q1, q2",
+            "",
+        ),
+    ];
+    for (text, want) in cases {
+        let out = big(move || {
+            let d = pg_at(15);
+            fix_loop(text, &d, 10, |t| {
+                lint_text(&d, t, None, &LintConfig::default())
+            })
+        });
+        let aliases: Vec<&str> = out
+            .text
+            .match_indices(" AS t")
+            .map(|(i, _)| {
+                let rest = &out.text[i + 4..];
+                &rest[..rest
+                    .find(|c: char| !c.is_ascii_alphanumeric())
+                    .unwrap_or(rest.len())]
+            })
+            .collect();
+        let mut unique = aliases.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), aliases.len(), "{}", out.text);
+        assert!(!aliases.is_empty(), "{}", out.text);
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+        if !want.is_empty() {
+            assert_eq!(out.text, want);
+        }
+        // Nothing left to fix.
+        let left = big({
+            let t = out.text.clone();
+            move || {
+                let d = pg_at(15);
+                found(&t, &lint_text(&d, &t, None, &LintConfig::default()))
+            }
+        });
+        assert!(
+            !left
+                .iter()
+                .any(|(r, _)| r == "correctness.derived-table-alias"),
+            "{left:?}"
+        );
+    }
+}
+
+#[test]
+fn a_qualifier_is_proven_again_where_it_is_applied() {
+    // M4: `w.id` names a FROM item, but `warehouses` has no `id`: the producer's word is not
+    // enough.
+    let text = "SELECT id FROM customers c, orders o, warehouses w";
+    let (diags, _) = fix_pg(pg(), text, FixPick::All);
+    let amb = of_rule(&diags, "correctness.ambiguous-column");
+    assert_eq!(amb.len(), 1);
+    let mut forged = amb[0].clone();
+    forged.fixes.truncate(1);
+    forged.fixes[0].edits[0].insert = "w.".into();
+    let got = big(move || {
+        let cat = seed();
+        let env = FixEnv {
+            catalog: Some(&cat),
+            ..FixEnv::default()
+        };
+        apply_fixes_in(
+            text,
+            std::slice::from_ref(&forged),
+            FixPick::One(0),
+            &pg(),
+            &env,
+        )
+    });
+    assert_eq!(got, Err(FixError::Unproven));
 }
