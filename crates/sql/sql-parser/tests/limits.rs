@@ -279,11 +279,23 @@ fn burn_from<R>(top: usize, bytes: usize, f: &mut dyn FnMut() -> R) -> R {
     r
 }
 
+// ## m5-ci-5
+/// The smallest thread the product drops, hashes or compares a tree on. macOS: a GCD worker
+/// (GPUI's executor, 524 KiB), so 512 KiB; Linux the same. Windows: GPUI's executor runs on the
+/// process thread pool and its foreground on the main thread, both with the executable's stack
+/// reserve, 1 MiB (`hacivat` sets no `/STACK`). A 512 KiB Windows thread could not hold the
+/// tree anyway: the guard page and std's 20 KiB `SetThreadStackGuarantee` come out of the
+/// reservation, and MSVC x64 frames are larger (rowan's recursive drop takes 664 bytes a level
+/// in debug and 256 in release, against 352 and 80 on aarch64, read from the asm; ADR 0010
+/// `m5-ci-5`), so a 1,024-deep drop alone is about 664 KiB in a debug build.
+const SMALL_THREAD: usize = if cfg!(windows) { 1 << 20 } else { 512 << 10 };
+
 /// R-M5-54: a tree at `MAX_TREE_DEPTH` is dropped, hashed and compared on a 512 KiB thread (a
-/// GPUI executor thread is 524 KiB on macOS) that already used 256 KiB in release. Debug builds
-/// (rowan at opt-level 0) use more: measured on `m5-t04a`, drop, `==` and a red-tree drop of a
-/// 1,024-deep tree overflow with 192 KiB used and pass with 128 KiB, so debug burns 128 KiB
-/// (ADR 0010 `m5-t04a-fr1`). `a` and `b` are built separately, so `==` compares node by node.
+/// GPUI executor thread is 524 KiB on macOS; [`SMALL_THREAD`] is 1 MiB on Windows) that
+/// already used 256 KiB in release. Debug builds (rowan at opt-level 0) use more: measured on
+/// `m5-t04a`, drop, `==` and a red-tree drop of a 1,024-deep tree overflow with 192 KiB used and
+/// pass with 128 KiB, so debug burns 128 KiB (ADR 0010 `m5-t04a-fr1`). `a` and `b` are built
+/// separately, so `==` compares node by node.
 #[test]
 fn a_tree_at_the_cap_drops_hashes_and_compares_on_a_half_used_512_kib_thread() {
     use std::hash::{Hash, Hasher};
@@ -297,7 +309,7 @@ fn a_tree_at_the_cap_drops_hashes_and_compares_on_a_half_used_512_kib_thread() {
     };
     assert_eq!(tree_depth(&a), MAX_TREE_DEPTH);
     let (equal, hashed) = std::thread::Builder::new()
-        .stack_size(512 << 10)
+        .stack_size(SMALL_THREAD)
         .spawn(move || {
             let mut slot = Some(a);
             let used = if cfg!(debug_assertions) {

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc b2b7ac1525cf67b2ce36f18790af78519c18706a0206a248014ef93582c7a48a # shrinks to s = "$$password=password=SET"
+cc 4d2668f630fd7c06e12a5dafc5dcc1851bb0aa58c5dc015bba80ed208602acf2 # shrinks to s = "'password=password=password=\r"
