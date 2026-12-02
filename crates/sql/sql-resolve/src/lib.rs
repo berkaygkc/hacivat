@@ -27,10 +27,16 @@ pub mod subquery;
 mod touched;
 
 pub use context::{PinnedSession, ResolveMode, StmtContext};
-pub use effects::{StmtEffects, fold_effects, stmt_effects};
+pub use effects::{
+    SessionOp, StmtEffects, TxnOp, client_command_effects, fold_effects, overlay_view,
+    stmt_effects, stmt_effects_in,
+};
 pub use facade::{TouchedError, touched_objects_for_text};
 pub use lookup::RelationLookup;
 pub use resolve::{NameKind, NamePart, Resolved, resolve_name};
 pub use scope::{LevelId, ScopeTree, SelfContained, build_scopes, is_self_contained};
 pub use shape::{ColumnRef, QueryShape, RangeVar, SelectItem, SelectItemKind, query_shape};
-pub use touched::{TouchedAccess, TouchedObject, TouchedObjects, touched_objects};
+pub use touched::{
+    ColumnRole, Incomplete, IncompleteWhy, TouchedAccess, TouchedColumn, TouchedKind,
+    TouchedObject, TouchedObjects, touched_objects,
+};
