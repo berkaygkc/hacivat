@@ -688,6 +688,12 @@ fn field(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
     let m = lhs.precede(p);
     while p.at(K::DOT) {
         p.bump();
+        // ## m5-t14c-fr2: PostgreSQL's label is an `attr_name` (`ColLabel`: no lexer look-ahead
+        // token, `(t).format json`) and `*` ends the indirection (`check_indirection`: "improper
+        // use of *", `(a).*[1]`, `a[1].*.b`).
+        if is_pg(p) {
+            pg::field_label_checks(p);
+        }
         atom::field_part(p);
     }
     m.complete(p, K::FIELD_EXPR)

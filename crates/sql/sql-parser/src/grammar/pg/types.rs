@@ -246,8 +246,15 @@ fn modifiers(p: &mut Parser<'_>, mods: Mods) {
 /// `ARRAY_BOUNDS { 'ARRAY'? '[' 'number'? ']' }*`: `[]`, `[3]`, `[3][4]`, `ARRAY[3]` (the
 /// grammar's `opt_array_bounds` and `ARRAY '[' Iconst ']'`; a bound is an integer constant).
 fn array_bounds(p: &mut Parser<'_>) {
+    let mut first = true;
     loop {
         let keyword = p.at_kw(kw::ARRAY) && p.nth(1) == K::L_BRACK;
+        if keyword && !first {
+            // ## m5-t14c-fr2: `opt_array_bounds` or `ARRAY '[' Iconst ']'`, never both
+            // (`int[] ARRAY[1]` is a syntax error).
+            p.error(E::UnexpectedToken);
+        }
+        first = false;
         if !(p.at(K::L_BRACK) || keyword) {
             return;
         }

@@ -520,3 +520,33 @@ fn accepts_any(text: &str) {
         dump(&root(&s))
     );
 }
+
+// ---------------------------------------------------------------- ## m5-t14c-fr2
+
+/// Re-review R1-R3: a field selection's label is no lexer look-ahead word; a `*` ends an
+/// indirection (the server's `check_indirection`); `ARRAY[n]` never follows array bounds.
+#[test]
+fn review_fr2_indirection_and_bounds() {
+    for text in [
+        "SELECT (t.*).format json FROM t",
+        "SELECT (t).format json FROM t",
+        "SELECT (t).nulls first FROM t",
+        "SELECT (t).without time FROM t",
+        "SELECT a[1].with ordinality FROM t",
+        "SELECT a[1].format json FROM t",
+        "SELECT a[1].*[2].c FROM t",
+        "SELECT (a).*[1] FROM t",
+        "SELECT a[1].b.*[2] FROM t",
+        "INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE SET a = excluded.*[1]",
+        "SELECT treat(x AS int[] ARRAY[1])",
+        "SELECT CAST(x AS int[] ARRAY[1])",
+        "SELECT x::int[] ARRAY[1]",
+        "CREATE TABLE t (a int[] ARRAY[1])",
+    ] {
+        rejects(text);
+    }
+    accepts(
+        "SELECT (t).format, a[1].b.*, (a).*, x::int ARRAY[3], x::int[][3] FROM t",
+        StmtKind::Select,
+    );
+}

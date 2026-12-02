@@ -5252,3 +5252,42 @@ Unchanged: **997 ‰ on REL_17_2 and on REL_18_6**, the dangerous bucket 0 on bo
 SAFE-06, kind agreement 41,671/41,671 and 46,591/46,591 (SAFE-06 134/134); the listings did not
 move (`disagreement_listings_are_pinned` passes with them as `711a2397` wrote them): no corpus
 statement used a form this round refuses.
+
+## m5-t14c-fr2 — review fix round 2 (supersedes the m5-t14c-fr1 points named below)
+
+(The re-review of `4ba2b546`: 1.6 million mutations, no kind mismatch, no multi-statement
+accept, no panic, no hidden executed part; every round-1 reproducer fixed; the stack and the
+own-backend arms verified. Three small dangerous families remained; `m5` (Tasks 24, 12b, 22, 30,
+ci-7, 30-fu) merged first. Every reproducer and the review's other probes are probes now (`#
+## m5-t14c-fr2` block, 264 rows with libpg_query's verdicts; `probes.txt` 2,392 rows: 1,251
+accept, 1,010 reject, 131 known-reject).)
+
+- **R1: a field selection's label** after `(expr).` or `a[i].` (the shared `expr.rs` `field`,
+  which read any word) refuses a lexer look-ahead word (`(t).format json`, `(t.*).format json`,
+  `(t).nulls first`, `(t).without time`, `a[1].with ordinality`): the `m5-t14c-fr1` C2 rule now
+  covers every name position (a PG hook, `pg::expr::field_label_checks`, its own frame).
+- **R2: `*` ends an indirection** (the server's `check_indirection`, "improper use of *"): after
+  a field selection's `*` or a whole-row reference's `.*`, a subscript or another field is an
+  error (`(a).*[1]`, `a[1].*[2].c`, `a[1].b.*[2]`, `excluded.*[1]` in an `ON CONFLICT … SET`
+  value), as the target list already refused it.
+- **R3: array bounds** are `opt_array_bounds` or `ARRAY '[' Iconst ']'`, never both (`int[]
+  ARRAY[1]` in `CAST`, `::`, `TREAT`, a column type).
+- **Note (harmless we-rejects):** `SELECT ty(1) '1'` (a typed literal whose type has a
+  modifier list: `func_name '(' func_arg_list ')' Sconst`, not read), the multi-token `def_arg`
+  values of `m5-t14c-fr1` M3 (`varchar(10)`, `int[]`, `setof int`, `x.y`, `OPERATOR(+)`), a
+  partition bound's `DEFAULT` value, `t.* AS x`, and a data-modifying CTE in a nested query
+  (Task 14a's rule: refused at any depth but the top, the server's analysis refuses it too).
+
+- **Task 22 (merged from `m5`): the touched-objects walker** (`sql-resolve/src/touched.rs`,
+  named exception) names this task's new parents: `OF_TYPE` and `ALTER TABLE … [NOT] OF` are type
+  uses, the other `ALTER_TABLE_CMD` names relations under DDL (`ATTACH|DETACH PARTITION p`, `[NO]
+  INHERIT p`), an `OBJECT_SIGNATURE`'s name the kind its statement's words give (`AGGREGATE` a
+  function, `OPERATOR CLASS` another object). They were `UnmodelledName` (T22's
+  `every_parser_golden_walks` listed 19 goldens and probes).
+
+Result unchanged: 997 ‰ on REL_17_2 and REL_18_6, the dangerous bucket 0 on both and on SAFE-06,
+kind agreement 100 %, the listings unchanged. The stack shapes are as `m5-t14c-fr1` measured
+(the new checks run in their own frames off the expression recursion; re-measured below).
+
+Measured on this branch (macOS arm64): the binding shape is still `json-object-value-pg`, 6,750,160
+bytes at max depth in debug (589,872 under the 7 MiB guard), 3,282,577 in release; unchanged.

@@ -314,6 +314,28 @@ fn whole_row_star(p: &mut Parser<'_>) {
     if p.at(K::DOT) && p.nth(1) == K::OP && p.nth_text(1) == "*" {
         p.bump();
         p.bump();
+        star_ends_indirection(p);
+    }
+}
+
+/// ## m5-t14c-fr2: after a `.*` the indirection ends (the server's `check_indirection`:
+/// "improper use of *"): a following subscript or field selection is an error (`excluded.*[1]`,
+/// `a[1].*[2]`).
+fn star_ends_indirection(p: &mut Parser<'_>) {
+    if p.at(K::L_BRACK) || p.at(K::DOT) {
+        p.error(E::UnexpectedToken);
+    }
+}
+
+/// ## m5-t14c-fr2: the checks of a field selection's label at the token after its `.` (its own
+/// frame, off the expression recursion): a lexer look-ahead word is no `ColLabel`; a `*` ends
+/// the indirection.
+#[inline(never)]
+pub(crate) fn field_label_checks(p: &mut Parser<'_>) {
+    if names::nth_lookahead_token(p, 0) {
+        p.error(E::ReservedWordAsIdentifier);
+    } else if p.at(K::OP) && p.current_text() == "*" && matches!(p.nth(1), K::L_BRACK | K::DOT) {
+        p.error(E::UnexpectedToken);
     }
 }
 

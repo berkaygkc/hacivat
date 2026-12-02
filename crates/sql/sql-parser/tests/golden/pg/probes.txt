@@ -2156,3 +2156,268 @@ reject	GRANT ALL PRIVILEGES, SELECT ON t TO u
 reject	GRANT SELECT, ALL ON t TO u
 reject	DROP AGGREGATE a(int ] ORDER BY text)
 reject	DROP AGGREGATE a(]
+# ## m5-t14c-fr2: the re-review's reproducers (look-ahead words as field labels, `*` ending an indirection, array bounds then `ARRAY`) and its other probes
+reject	SELECT format json
+reject	CREATE FUNCTION f(format json) RETURNS int LANGUAGE sql AS 'select 1'
+reject	SELECT nulls first
+reject	SELECT without time
+reject	CREATE TABLE t (a without time)
+reject	SELECT a FROM t AS with
+accept	SELECT 1 FROM t ORDER BY a nulls first
+reject	CREATE TABLE t (a int . b)
+reject	CREATE TABLE t (a int.b)
+accept	CREATE TABLE t (a s.b)
+accept	CREATE TABLE t (a text.b)
+reject	SELECT * FROM f(1) AS (a int, b int . c)
+reject	SELECT * FROM f(1) AS x(a int.b)
+reject	SELECT CAST(1 AS int.b)
+reject	SELECT 1::int.b
+reject	GRANT c, ALL ON t TO u
+reject	GRANT c, ALL ON LARGE OBJECT 1 TO u
+reject	GRANT ALL, c ON t TO u
+reject	GRANT ALL PRIVILEGES, c ON t TO u
+reject	GRANT c, ALL TO u
+reject	GRANT a TO b WITH TIME TRUE
+reject	SELECT count(from.*) FROM t
+reject	SELECT from.* FROM t
+reject	SELECT select.* FROM t
+reject	SELECT where.*::text FROM t
+reject	SELECT f(table.*) FROM t
+accept	SELECT count(*) FROM t
+accept	SELECT "from".* FROM t
+reject	SELECT user.* FROM t
+reject	SELECT current_user.* FROM t
+accept	SELECT a.b.c.* FROM t
+accept	SELECT a.b.c.d.* FROM t
+accept	SELECT x FROM t WHERE t.* IS NULL
+reject	CREATE INDEX i ON t USING gist (a tsvector_ops (siglen = SETOF))
+reject	CREATE TABLE t (a int) WITH (fillfactor = INOUT)
+reject	CREATE TABLE t (a int) WITH (fillfactor = SETOF)
+accept	CREATE TABLE t (a int) WITH (fillfactor = int)
+accept	CREATE TABLE t (a int) WITH (fillfactor = select)
+reject	CREATE TABLE t (a int) WITH (fillfactor = between)
+reject	CREATE TABLE t (a int) WITH (fillfactor = national)
+accept	CREATE TABLE t (a int) WITH (fillfactor = all)
+accept	CREATE TABLE t (a int) WITH (fillfactor = default)
+accept	CREATE TABLE t (a int) WITH (fillfactor = none)
+reject	CREATE TABLE t (a int) WITH (fillfactor = f())
+reject	CREATE TABLE t (a int) WITH (fillfactor = (SELECT 1))
+reject	CREATE TABLE t (a int) WITH (fillfactor = 1 + 2)
+accept	CREATE TABLE t (a int) WITH (fillfactor = -1)
+accept	CREATE TABLE t (a int) WITH (fillfactor = 'x')
+accept	CREATE TABLE t (a int) WITH (fillfactor = +)
+known-reject	CREATE TABLE t (a int) WITH (fillfactor = varchar(10))
+known-reject	CREATE TABLE t (a int) WITH (fillfactor = int[])
+known-reject	CREATE TABLE t (a int) WITH (fillfactor = setof int)
+known-reject	CREATE TABLE t (a int) WITH (fillfactor = x.y)
+accept	CREATE TABLE t (a int) WITH (fillfactor = true)
+accept	CREATE TABLE t (a int) WITH (fillfactor = on)
+accept	CREATE TABLE t (a int) WITH (fillfactor = off)
+reject	CREATE TABLE t (a int) WITH (a.b.c = 1)
+accept	CREATE TABLE t (a int) WITH (a.b = 1)
+accept	CREATE TABLE t (a int) WITH (select = 1)
+accept	CREATE TABLE t (a int) WITH (a)
+accept	CREATE TABLE t (a int) WITH (oids = false)
+reject	CREATE TABLE t (a int) WITH (fillfactor = $1)
+reject	ALTER TABLE t SET (fillfactor = SETOF)
+reject	ALTER TABLE t SET (fillfactor = (SELECT 1))
+reject	ALTER TABLE t SET (fillfactor = f())
+reject	ALTER TABLE t ALTER COLUMN a SET (n_distinct = SETOF)
+reject	CREATE INDEX i ON t (a) WITH (fillfactor = f())
+reject	CREATE MATERIALIZED VIEW mv WITH (fillfactor = SETOF) AS SELECT 1
+reject	CREATE VIEW v WITH (check_option = SETOF) AS SELECT 1
+known-reject	CREATE TABLE p PARTITION OF t FOR VALUES IN (DEFAULT)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES IN (MINVALUE)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES FROM (minvalue + 1) TO (2)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES FROM (a) TO (b)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES FROM (a.b) TO (2)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES FROM ("MINVALUE") TO (2)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES FROM (1 COLLATE "C") TO (2)
+reject	CREATE TABLE p PARTITION OF t FOR VALUES FROM (1) TO (2), FOR VALUES IN (3)
+reject	CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 2, REMAINDER 1+1)
+reject	CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 2, REMAINDER '1')
+reject	CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 2.0, REMAINDER 1)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 2147483647, REMAINDER 1)
+reject	CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 2147483648, REMAINDER 1)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 0x10, REMAINDER 1)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 1_000, REMAINDER 1)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES WITH (modulus 2, remainder 1)
+reject	CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 2, REMAINDER 1,)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES WITH (Modulus 2, ReMaInDeR 1)
+reject	CREATE TABLE p PARTITION OF t FOR VALUES WITH (U&"MODULUS" 2, REMAINDER 1)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES WITH ("modulus" 2, REMAINDER 1)
+accept	CREATE TABLE p PARTITION OF t FOR VALUES WITH ("modulus" 2, "remainder" 1)
+accept	GRANT SELECT ON t TO u GRANTED BY public
+accept	GRANT a TO b GRANTED BY public
+reject	SELECT timestamp ARRAY[1] '2000-11-27'
+reject	SELECT (timestamp ARRAY[1] '2000-11-27', 1) OVERLAPS (2, 3)
+accept	CREATE TABLE t AS SELECT 1 IS JSON WITH UNIQUE WITH NO DATA
+accept	CREATE TABLE t AS SELECT 1 IS JSON WITHOUT UNIQUE KEYS WITH DATA
+accept	SELECT a IS JSON
+accept	SELECT a IS JSON WITH UNIQUE
+accept	SELECT 1 FROM t WHERE a IS NOT DOCUMENT
+accept	SELECT a IS NFC NORMALIZED
+accept	SELECT a IS NORMALIZED IS NULL
+accept	SELECT a IS NOT NORMALIZED = true
+accept	SELECT json_object FROM t
+accept	SELECT json_array FROM t
+accept	SELECT xmltable FROM t
+accept	SELECT normalize FROM t
+accept	SELECT treat FROM t
+accept	SELECT json FROM t
+accept	SELECT json_scalar FROM t
+accept	SELECT * FROM json_table
+accept	SELECT * FROM xmltable
+accept	SELECT * FROM t AS json_table
+reject	SELECT json_value(a) FROM t
+reject	SELECT json_exists(a) FROM t
+reject	SELECT json_query(a, b, c) FROM t
+reject	SELECT json_serialize(a, b) FROM t
+accept	SELECT json_object(a, b, c) FROM t
+accept	SELECT json_array(a, b) FROM t
+reject	SELECT json(a, b) FROM t
+reject	SELECT normalize(a, b) FROM t
+reject	SELECT normalize(a, 'NFC') FROM t
+reject	SELECT xmlelement(a) FROM t
+reject	SELECT collation for (a, b)
+reject	SELECT JSON_ARRAYAGG(a, b) FROM t
+reject	SELECT JSON_OBJECTAGG(a, b) FROM t
+reject	SELECT JSON_OBJECTAGG(a VALUE b, c) FROM t
+accept	SELECT public.json_object('a', 1)
+accept	SELECT pg_catalog.json_object('{}')
+reject	SELECT "json_object"('a': 1)
+reject	SELECT json_object('a': 1) OVER ()
+reject	SELECT json_object('{}') OVER ()
+reject	SELECT JSON_ARRAY() FILTER (WHERE true)
+reject	SELECT JSON_ARRAYAGG(a) WITHIN GROUP (ORDER BY a) FROM t
+reject	SELECT JSON_OBJECTAGG(DISTINCT a : b) FROM t
+accept	SELECT JSON_ARRAYAGG(a ORDER BY a) FILTER (WHERE a) OVER w FROM t WINDOW w AS ()
+reject	SELECT JSON_ARRAYAGG(VARIADIC a) FROM t
+reject	SELECT JSON_ARRAYAGG(a => 1) FROM t
+reject	SELECT JSON_ARRAYAGG(*) FROM t
+reject	SELECT JSON_ARRAYAGG() FROM t
+accept	SELECT JSON_OBJECT(a := 1)
+reject	SELECT JSON_OBJECT(VARIADIC a)
+reject	SELECT JSON_ARRAY(VARIADIC a)
+reject	SELECT json_object(VARIADIC '{a,1}'::text[])
+reject	SELECT JSON_VALUE(js, '$' RETURNING int DEFAULT 1 ON EMPTY DEFAULT 2 ON EMPTY)
+reject	SELECT JSON_VALUE(js, '$' NULL ON ERROR NULL ON ERROR)
+reject	SELECT JSON_VALUE(js, '$' KEEP QUOTES)
+accept	SELECT JSON_EXISTS(js, '$' DEFAULT 1 ON ERROR)
+accept	SELECT JSON_QUERY(js, '$' WITH WRAPPER OMIT QUOTES)
+accept	SELECT JSON_QUERY(js, '$' TRUE ON ERROR)
+accept	SELECT JSON_QUERY(js, '$' EMPTY ON ERROR)
+accept	SELECT JSON_QUERY(js, '$' EMPTY OBJECT ON EMPTY)
+reject	SELECT JSON_QUERY(js, '$' PASSING 1)
+accept	SELECT JSON_QUERY(js, '$' PASSING 1 AS x, 2 AS x)
+accept	SELECT JSON_QUERY(js FORMAT JSON, '$')
+accept	SELECT JSON_QUERY(js FORMAT JSON ENCODING UTF16, '$')
+accept	SELECT JSON_QUERY(js, '$' || 'a')
+accept	SELECT JSON_QUERY(js, $1)
+accept	SELECT JSON_QUERY(js, f())
+reject	SELECT * FROM JSON_TABLE(js, '$' || 'a' COLUMNS (a int)) jt
+reject	SELECT * FROM JSON_TABLE(js, $1 COLUMNS (a int)) jt
+accept	SELECT * FROM JSON_TABLE(js, E'$' COLUMNS (a int)) jt
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int PATH E'$.a')) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int PATH $1)) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int PATH 'x' || 'y')) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (NESTED $1 COLUMNS (a int))) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS ()) jt
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int, a int)) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a FOR ORDINALITY PATH '$')) jt
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int EXISTS PATH '$' DEFAULT 1 ON ERROR)) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int EXISTS PATH '$' ON EMPTY)) jt
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int))
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int)) AS jt(x)
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int) EMPTY ON ERROR) jt
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int) EMPTY ARRAY ON ERROR) jt
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int) NULL ON ERROR) jt
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int) TRUE ON ERROR) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int) ERROR ON EMPTY) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int) PLAN (p)) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int)) WITH ORDINALITY jt
+accept	SELECT * FROM LATERAL JSON_TABLE(js, '$' COLUMNS (a int)) jt
+reject	SELECT * FROM ONLY JSON_TABLE(js, '$' COLUMNS (a int)) jt
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int)) jt TABLESAMPLE system (1)
+reject	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a int PATH 'a' PATH 'b') xt
+reject	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a int NULL NOT NULL) xt
+reject	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a int foo 'x') xt
+accept	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a FOR ORDINALITY, b FOR ORDINALITY) xt
+reject	SELECT * FROM XMLTABLE('/a' PASSING x) xt
+accept	SELECT * FROM XMLTABLE('/a' PASSING BY VALUE x BY REF COLUMNS a int) xt
+accept	SELECT * FROM XMLTABLE('/a' PASSING x BY VALUE COLUMNS a int) xt
+accept	SELECT * FROM XMLTABLE(XMLNAMESPACES('x' AS a, DEFAULT 'y', DEFAULT 'z'), '/a' PASSING x COLUMNS a int) xt
+reject	SELECT * FROM XMLTABLE(XMLNAMESPACES('x'), '/a' PASSING x COLUMNS a int) xt
+reject	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a int) WITH ORDINALITY xt
+reject	SELECT XMLSERIALIZE(CONTENT x AS int[])
+reject	SELECT XMLSERIALIZE(CONTENT x AS SETOF text)
+reject	SELECT XMLSERIALIZE(x AS text)
+reject	SELECT XMLPARSE(x)
+accept	SELECT XMLPARSE(CONTENT x STRIP WHITESPACE)
+accept	SELECT XMLROOT(x, VERSION NO VALUE, STANDALONE NO VALUE)
+reject	SELECT XMLROOT(x)
+accept	SELECT XMLELEMENT(NAME a, XMLATTRIBUTES(1))
+reject	SELECT XMLELEMENT(NAME a, XMLATTRIBUTES(1 AS b), XMLATTRIBUTES(2 AS c))
+reject	SELECT XMLELEMENT(NAME a, 1, XMLATTRIBUTES(1 AS b))
+accept	SELECT XMLFOREST(1)
+reject	SELECT XMLFOREST()
+reject	SELECT XMLCONCAT()
+reject	SELECT XMLPI(NAME a, 'x', 'y')
+reject	SELECT XMLEXISTS('x')
+accept	SELECT XMLEXISTS('x' PASSING BY VALUE a BY REF)
+reject	SELECT XMLEXISTS('x' PASSING a, b)
+accept	WITH time AS (SELECT 1) SELECT * FROM time
+accept	EXPLAIN (format json) SELECT 1
+accept	EXPLAIN (FORMAT JSON) SELECT 1
+accept	SELECT format "json"
+accept	SELECT "format" json
+accept	SELECT a not between 1 and 2
+accept	SELECT * FROM t ORDER BY a NULLS FIRST
+accept	SELECT CAST(x AS timestamp with time zone)
+accept	SELECT x::timestamp without time zone
+accept	CREATE TABLE t (a timestamp with time zone)
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (format json PATH '$')) jt
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a json FORMAT JSON PATH '$')) jt
+accept	SELECT JSON_OBJECT('a' VALUE b FORMAT JSON)
+known-reject	SELECT int '1', int4 '1', s.ty '1', ty(1) '1'
+accept	SELECT a.b '1'
+accept	SELECT DROP AGGREGATE
+reject	DROP AGGREGATE a(int])
+reject	COMMENT ON AGGREGATE a(int 2] =) IS 'x'
+reject	ALTER AGGREGATE a(int], d1[) RENAME TO b
+reject	SELECT (a]) OVERLAPS (b, c)
+reject	SELECT * FROM (a JOIN b ON true]) j
+reject	CREATE ROLE none
+reject	ALTER ROLE none RENAME TO x
+reject	GRANT a TO "none"
+reject	GRANT a TO b GRANTED BY "none"
+accept	SELECT CAST(1 AS "int".b)
+accept	SELECT CAST(1 AS s.int)
+accept	SELECT 1::s.b.c
+accept	CREATE TABLE t (a s.b.c)
+accept	CREATE TABLE t (a int[2147483647])
+reject	SELECT (t.*).format json FROM t
+reject	SELECT (t).format json FROM t
+reject	SELECT (t).nulls first FROM t
+reject	SELECT (t).without time FROM t
+reject	SELECT a[1].with ordinality FROM t
+reject	SELECT a[1].format json FROM t
+reject	SELECT s.format json FROM t
+reject	SELECT t.with ordinality FROM t
+accept	SELECT (a).f FROM t
+reject	SELECT a[1].*[2].c FROM t
+accept	SELECT a[1].* FROM t
+reject	SELECT (a).*[1] FROM t
+reject	SELECT t.*[1] FROM t
+reject	SELECT excluded.*[1] FROM t
+reject	INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE SET a = excluded.*[1]
+reject	SELECT x.*[1] = y FROM t
+reject	SELECT f(t.*[1]) FROM t
+reject	SELECT a[1].b.*[2] FROM t
+accept	SELECT a[1].b.* FROM t
+reject	SELECT treat(x AS int[] ARRAY[1])
+reject	SELECT CAST(x AS int[] ARRAY[1])
+reject	SELECT x::int[] ARRAY[1]
+reject	CREATE TABLE t (a int[] ARRAY[1])
+reject	SELECT CAST(x AS int ARRAY ARRAY)
+accept	SELECT CAST(x AS int[][3])
