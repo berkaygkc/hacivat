@@ -322,6 +322,17 @@ fn ddl_targets() {
     );
     assert_eq!(names(t.ddl()), ["tr", "t"]);
     assert_eq!(calls(&t), ["f"]);
+    // Targets written as plain names: a new schema, the schema an object moves to, a new name.
+    let t = touched("CREATE SCHEMA auth CREATE TABLE users (pw text)", pg());
+    assert_eq!(names(t.ddl()), ["auth", "users"]);
+    let t = touched("ALTER TABLE x SET SCHEMA auth", pg());
+    assert_eq!(names(t.ddl()), ["x", "auth"]);
+    let t = touched("ALTER TABLE x RENAME TO y", pg());
+    assert_eq!(names(t.ddl()), ["x", "y"]);
+    let t = touched("ALTER TABLE x RENAME COLUMN a TO b", pg());
+    assert_eq!(names(t.ddl()), ["x"]);
+    let t = touched("CREATE DATABASE secret", mysql());
+    assert_eq!(names(t.ddl()), ["secret"]);
 }
 
 /// Column roles (masking input).

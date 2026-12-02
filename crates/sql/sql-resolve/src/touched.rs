@@ -347,6 +347,9 @@ impl Walker<'_> {
 
     fn finish(mut self) -> TouchedObjects {
         self.out.reads_other_tables_in_write = self.reads_other();
+        // Text order (a node's own names are recorded before its children's).
+        self.out.objects.sort_by_key(|o| o.range.start());
+        self.out.columns.sort_by_key(|c| c.range.start());
         self.out
     }
 
@@ -801,6 +804,23 @@ impl Walker<'_> {
         }
     }
 
+    /// The direct `NAME` children of `n`, each a DDL target of `kind` (unresolved).
+    fn ddl_names(&mut self, n: &SyntaxNode, kind: TouchedKind) {
+        for name in syn::children(n, K::NAME) {
+            match syn::ident_of(self.d, &name) {
+                Some(id) => self.push(
+                    TouchedAccess::Ddl,
+                    kind,
+                    vec![id],
+                    Self::unknown(),
+                    name.text_range(),
+                    true,
+                ),
+                None => self.incomplete(IncompleteWhy::Unparsed, Some(name.text_range())),
+            }
+        }
+    }
+
     /// A call PostgreSQL's grammar makes for a construct (`pg_catalog.<name>`, never through
     /// the search path).
     fn pg_syntax_call(&mut self, name: &str, at: &SyntaxNode) {
@@ -1182,6 +1202,45 @@ impl Visit for Walker<'_> {
             IncompleteWhy::ImplicitObjects,
             Some(node.syntax().text_range()),
         );
+        Walk::Children
+    }
+
+    // DDL targets written as a plain name (not a qualified one): a new schema, the schema an
+    // object moves to, a new name, an index.
+    fn visit_create_schema_stmt(&mut self, node: &ast::CreateSchemaStmt) -> Walk {
+        // `CREATE SCHEMA s`, `CREATE SCHEMA AUTHORIZATION role` (named after the role).
+        self.ddl_names(node.syntax(), TouchedKind::Schema);
+        Walk::Children
+    }
+
+    fn visit_set_schema(&mut self, node: &ast::SetSchema) -> Walk {
+        self.ddl_names(node.syntax(), TouchedKind::Schema);
+        Walk::Children
+    }
+
+    fn visit_create_index_stmt(&mut self, node: &ast::CreateIndexStmt) -> Walk {
+        self.ddl_names(node.syntax(), TouchedKind::Other);
+        Walk::Children
+    }
+
+    fn visit_rename_stmt(&mut self, node: &ast::RenameStmt) -> Walk {
+        // PostgreSQL `ALTER kind name RENAME TO new`: the new name (a column or constraint
+        // rename names no object).
+        let n = node.syntax();
+        let column =
+            syn::has_word(n, &["COLUMN", "CONSTRAINT"]) || syn::child(n, K::NAME_REF).is_some();
+        if !column {
+            self.ddl_names(n, object_kind(n));
+        }
+        Walk::Children
+    }
+
+    fn visit_alter_stmt(&mut self, node: &ast::AlterStmt) -> Walk {
+        // `ALTER DATABASE|SCHEMA name …` (MySQL).
+        let n = node.syntax();
+        if syn::child(n, K::OBJECT_KIND).is_none() && syn::has_word(n, &["DATABASE", "SCHEMA"]) {
+            self.ddl_names(n, TouchedKind::Schema);
+        }
         Walk::Children
     }
 

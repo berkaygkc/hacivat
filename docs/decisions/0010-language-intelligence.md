@@ -3876,7 +3876,10 @@ tree, P-4.)
   incomplete. Write targets include every table before `SET` (MySQL multi-table), every table
   after `DELETE … FROM` (a MySQL target that is an alias names the table already written),
   `LOCK`, and every table of a query with a locking clause (`FOR UPDATE|SHARE` need the UPDATE
-  privilege). Routine, trigger and event bodies are walked (a superset). CTE names are scoped
+  privilege). DDL targets written as plain names are DDL objects too (`CREATE SCHEMA s`, the
+  schema of `… SET SCHEMA s`, the new name of `RENAME TO n`, an index's name, MySQL `ALTER
+  DATABASE d`); objects are listed in text order. Routine, trigger and event bodies are walked (a
+  superset). CTE names are scoped
   lexically and conservatively: a write target is never a CTE, a body sees only earlier siblings
   (and itself under `RECURSIVE`), PostgreSQL folds both names and other dialects need identical
   text; a doubtful name is a table.

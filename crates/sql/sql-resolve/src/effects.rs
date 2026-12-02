@@ -546,8 +546,7 @@ impl Reader<'_> {
         }
         // `set_config('search_path', …)` sets the path; `pg_reload_conf()` gives the session
         // every setting it has not overridden itself.
-        if self.pg()
-            && (syn::calls_named(n, "set_config") || syn::calls_named(n, "pg_reload_conf"))
+        if self.pg() && (syn::calls_named(n, "set_config") || syn::calls_named(n, "pg_reload_conf"))
         {
             self.out
                 .session

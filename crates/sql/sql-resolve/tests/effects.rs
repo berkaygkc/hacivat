@@ -217,7 +217,9 @@ fn creates_carry_their_columns() {
         Some(vec!["x::true".to_string(), "secret::true".to_string()])
     );
     let into = big(|| stmt_effects(&stmt("SELECT id INTO TEMP t2 FROM actor", &pg()), &pg()));
-    assert!(matches!(into.delta.ops(), [CatOp::Create(d)] if d.temporary && d.obj.name.as_str() == "t2"));
+    assert!(
+        matches!(into.delta.ops(), [CatOp::Create(d)] if d.temporary && d.obj.name.as_str() == "t2")
+    );
     let outfile = big(|| {
         stmt_effects(
             &stmt("SELECT id FROM actor INTO OUTFILE '/tmp/x'", &mysql()),
