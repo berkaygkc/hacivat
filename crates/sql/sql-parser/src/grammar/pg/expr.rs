@@ -433,11 +433,11 @@ fn interval_literal(p: &mut Parser<'_>) -> CompletedMarker {
     m.complete(p, K::INTERVAL_EXPR)
 }
 
-/// ## m5-t14c: `TYPE_MODIFIERS { '(' LITERAL ')' }` of one integer, at `(`.
+/// ## m5-t14c: `TYPE_MODIFIERS { '(' LITERAL ')' }` of one integer (`Iconst`), at `(`.
 fn interval_precision(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // (
-    if p.at(K::NUMBER) && types::is_integer(p.current_text()) {
+    if p.at(K::NUMBER) && super::ddl::fits_int4(p.current_text()) {
         let l = p.start();
         p.bump();
         l.complete(p, K::LITERAL);
