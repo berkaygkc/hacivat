@@ -1,0 +1,130 @@
+# Task 16b's probes (`tests/mysql_t16b.rs` `t16b_probes_keep_their_verdicts`, R-M5-75):
+# <verdict>\t<servers>\t<kind>\t<statement>.
+# verdict: ok (the server accepts; Strict accepts it as <kind>), err (a server syntax error; Strict
+# rejects), gap (the server accepts, Strict does not read it: fail closed). Whatever Strict accepts
+# is <kind> (asserted on every row, in every server named).
+# servers: a comma list of mysql (unknown version), mysql5.7 (5.7.44), mysql8.0.3, mysql8.0 (8.0.40),
+# mysql8.4 (8.4.0), mariadb (unknown version), mariadb10.5 (10.5.0), mariadb10.6 (10.6.0),
+# mariadb10.11 (10.11.0), mariadb11.4 (11.4.0); `my` = mysql,mysql8.0,mysql8.4; `maria` =
+# mariadb,mariadb10.6,mariadb10.11,mariadb11.4; `all` = my,maria.
+# Every verdict is the vendor documentation's (MySQL 8.0/8.4 Reference Manual "JSON Table
+# Functions", "SHOW WARNINGS", "SHOW ERRORS"; MariaDB Knowledge Base "JSON_TABLE", "SHOW AUTHORS",
+# "SHOW CONTRIBUTORS", "SHOW LOCALES"), Inferred until Task 20's server differential.
+# ---- JSON_TABLE: the read corpus's rows
+ok	all	Select	SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	all	Select	SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v')) AS jt
+# ---- JSON_TABLE: the column forms
+ok	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (id FOR ORDINALITY, v INT PATH '$')) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[{"a": 1}]', '$[*]' COLUMNS (a VARCHAR(10) PATH '$.a' DEFAULT 'x' ON EMPTY DEFAULT 'y' ON ERROR)) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[{"a": 1}]', '$[*]' COLUMNS (a INT PATH '$.a' NULL ON EMPTY)) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[{"a": 1}]', '$[*]' COLUMNS (a INT PATH '$.a' ERROR ON ERROR)) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[{"a": 1}]', '$[*]' COLUMNS (a INT PATH '$.a' ERROR ON EMPTY NULL ON ERROR)) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[{"a": 1}]', '$[*]' COLUMNS (a INT PATH '$.a' DEFAULT '0' ON ERROR)) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[{"b": 1}]', '$[*]' COLUMNS (b INT EXISTS PATH '$.b')) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[{"n": [1, 2]}]', '$[*]' COLUMNS (id FOR ORDINALITY, NESTED PATH '$.n[*]' COLUMNS (w INT PATH '$'))) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[]', '$[*]' COLUMNS (NESTED PATH '$.a[*]' COLUMNS (x INT PATH '$', NESTED PATH '$.b[*]' COLUMNS (y INT PATH '$')))) AS jt
+ok	my	Select	SELECT * FROM JSON_TABLE('[{"n": [1]}]', '$[*]' COLUMNS (NESTED '$.n[*]' COLUMNS (w INT PATH '$'))) AS jt
+err	maria	Select	SELECT * FROM JSON_TABLE('[{"n": [1]}]', '$[*]' COLUMNS (NESTED '$.n[*]' COLUMNS (w INT PATH '$'))) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[{"j": {}}]', '$[*]' COLUMNS (j JSON PATH '$.j')) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('["x"]', '$[*]' COLUMNS (c VARCHAR(10) CHARACTER SET utf8mb4 PATH '$')) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[1.5]', '$[*]' COLUMNS (d DECIMAL(8, 2) PATH '$', e DATE PATH '$.e', f TEXT PATH '$.f')) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE('[1]', "$[*]" COLUMNS (v INT PATH "$")) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE ('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	all	Select	select * from json_table('[1]', '$[*]' columns (id for ordinality, v int path '$' null on empty)) as jt
+# ---- JSON_TABLE: where it stands and what its document is
+ok	all	Select	SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	all	Select	SELECT * FROM t JOIN JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt ON TRUE
+ok	all	Select	SELECT * FROM t LEFT JOIN JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt ON jt.v = t.a
+ok	all	Select	SELECT * FROM t, JSON_TABLE(JSON_EXTRACT(t.doc, '$.a'), '$[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	all	Select	SELECT * FROM JSON_TABLE((SELECT doc FROM t LIMIT 1), '$[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	all	Select	SELECT * FROM t WHERE a IN (SELECT v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt)
+ok	all	Select	WITH c AS (SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt) SELECT * FROM c
+ok	all	Select	SELECT * FROM (SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt) AS d
+ok	all	Select	SELECT * FROM JSON_TABLE(?, '$[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	all	Insert	INSERT INTO t (a) SELECT v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	all	Explain	EXPLAIN SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+# ---- JSON_TABLE: what the servers reject
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt (a)
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS 'jt'
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', CONCAT('$', '[*]') COLUMNS (v INT PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', @p COLUMNS (v INT PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', ? COLUMNS (v INT PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', (SELECT '$') COLUMNS (v INT PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH (SELECT '$'))) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT (SELECT 'x') ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT @x ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT CONCAT('a') ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]') AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]' COLUMNS (v INT PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS ()) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (id INT FOR ORDINALITY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (b INT EXISTS PATH '$' NULL ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON EMPTY NULL ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON ERROR)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED PATH '$' COLUMNS ())) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$',)) AS jt
+err	all	Select	SELECT * FROM LATERAL JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt USE INDEX (i)
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt; DROP TABLE t
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' /*!, x INT PATH '$' */)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v FOO PATH '$')) AS jt
+err	mysql5.7,mysql8.0.3,mariadb10.5	Select	SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+err	mariadb10.6,mariadb10.11,mariadb11.4	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v VARCHAR(10) FORMAT JSON PATH '$')) AS jt
+# ## m5-t16b-fr1 (C1): `COLUMNS`/`ON` never stand for a path or a DEFAULT value.
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', COLUMNS COLUMNS (v INT PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH COLUMNS)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH COLUMNS(GET_LOCK('a', 1)))) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$' DEFAULT COLUMNS ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$' DEFAULT ON ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (NESTED PATH COLUMNS COLUMNS (v INT PATH '$'))) AS jt
+# ## m5-t16b-fr1: a lone JSON_TABLE in brackets (MySQL's bracketed factors are a table, a join or a
+# comma list; MariaDB Inferred, Task 20 checks); a bracketed join holding one is read.
+err	all	Select	SELECT * FROM (JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt)
+ok	all	Select	SELECT * FROM (JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt JOIN t ON TRUE)
+# ---- JSON_TABLE: the servers accept, Strict does not read (fail closed)
+gap	maria	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
+gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
+gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
+gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$' '[*]' COLUMNS (v INT PATH '$')) AS jt
+gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v ENUM('a', 'b') PATH '$')) AS jt
+gap	my	Select	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
+# ---- SHOW COUNT(*) WARNINGS | ERRORS
+ok	all	Show	SHOW COUNT(*) WARNINGS
+ok	all	Show	SHOW COUNT(*) ERRORS
+ok	all	Show	show count(*) warnings
+ok	all	Show	SHOW COUNT( * ) ERRORS
+err	all	Show	SHOW COUNT (*) WARNINGS
+err	all	Show	SHOW COUNT/**/(*) WARNINGS
+err	all	Show	SHOW COUNT(*)
+err	all	Show	SHOW COUNT(*) NOTES
+err	all	Show	SHOW COUNT(1) WARNINGS
+err	all	Show	SHOW COUNT(ALL *) WARNINGS
+err	all	Show	SHOW COUNT() ERRORS
+err	all	Show	SHOW COUNT(*) WARNINGS LIMIT 1
+err	all	Show	SHOW COUNT(*) ERRORS LIKE 'x'
+err	all	Show	SHOW COUNT(*) WARNINGS ERRORS
+err	all	Show	SHOW COUNT(*) WARNINGS; DROP TABLE t
+err	all	Show	SHOW COUNT(*) WARNINGS /*!, 1 */
+# ---- MariaDB SHOW AUTHORS | CONTRIBUTORS | LOCALES (MySQL removed the first two in 5.6.8 and never
+# had the third). SHOW LOCALES needs the LOCALES plugin (the KB); without it the server answers a
+# syntax error, which has no effect.
+ok	maria	Show	SHOW AUTHORS
+ok	maria	Show	SHOW CONTRIBUTORS
+ok	maria	Show	SHOW LOCALES
+ok	maria	Show	show authors
+err	my	Show	SHOW AUTHORS
+err	my	Show	SHOW CONTRIBUTORS
+err	my	Show	SHOW LOCALES
+err	maria	Show	SHOW AUTHORS LIKE 'a%'
+err	maria	Show	SHOW CONTRIBUTORS WHERE 1
+err	maria	Show	SHOW AUTHORS FROM db
+err	maria	Show	SHOW AUTHORS CONTRIBUTORS
+err	maria	Show	SHOW AUTHORS; DROP TABLE t
+gap	maria	Show	SHOW LOCALES LIKE 'en%'

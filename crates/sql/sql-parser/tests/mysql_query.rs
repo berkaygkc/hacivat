@@ -1365,8 +1365,8 @@ fn mysql_queries_parse() {
         // MariaDB's WAIT n is not read; NULLS is not MySQL's.
         "SELECT a FROM t FOR UPDATE WAIT 5",
         "SELECT a FROM t ORDER BY a NULLS FIRST",
-        // JSON_TABLE is not read yet (fail closed).
-        "SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt",
+        // ## m5-t16b: JSON_TABLE is read now; without its required alias it is an error.
+        "SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$'))",
         // MySQL's right-nested joins are not read (fail closed).
         "SELECT * FROM a JOIN b JOIN c ON c.x = b.x ON b.y = a.y",
         // ASC/DESC in GROUP BY (MariaDB's, MySQL 5.7's) is not read (`GROUP BY ROLLUP(a)` is a call).
@@ -1638,7 +1638,8 @@ fn fuzzed_statements_keep_strict_honest() {
 // ---------------------------------------------------------------- the read corpus
 
 /// The M3 read corpus's MySQL and MariaDB queries (Task 10): every one whose head is a T15 row
-/// parses losslessly; Strict accepts every one but the constructs listed as gaps (fail closed).
+/// parses losslessly and Strict accepts every one (## m5-t16b: the `JSON_TABLE` rows, Task 15's
+/// only gap here, are read now).
 #[test]
 fn read_corpus_queries_are_accepted() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql-testkit/corpus/read");
@@ -1672,18 +1673,19 @@ fn read_corpus_queries_are_accepted() {
             }
             total += 1;
             let s = strict(st, ctx);
-            if validate_strict(&s, &ctx).is_ok() {
-                accepted += 1;
-            } else {
-                let gap = st.contains("JSON_TABLE");
-                assert!(gap, "{file}: Strict rejected {st:?}\n{}", dump(&root(&s)));
-            }
+            // ## m5-t16b: the JSON_TABLE rows (Task 15's gap) are read now; no rejection left.
+            assert!(
+                validate_strict(&s, &ctx).is_ok(),
+                "{file}: Strict rejected {st:?}\n{}",
+                dump(&root(&s))
+            );
+            accepted += 1;
         }
         println!(
             "HV-FACT m5-t15 read_corpus_{} strict_accepted={accepted}/{total}",
             &file[..file.len() - 4]
         );
-        assert!(accepted + 2 >= total, "{file}: {accepted}/{total}");
+        assert_eq!(accepted, total, "{file}");
     }
 }
 

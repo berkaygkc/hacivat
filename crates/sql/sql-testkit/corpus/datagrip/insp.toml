@@ -47,7 +47,7 @@ note = "Expects no insert-values-count diagnostic (control: INSP-01, also flippe
 [[case]]
 id = "INSP-04"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T32"
 input = "DELETE FROM audit_log;"
 expect.diagnostics = [{ rule = "destructive.delete-without-where", severity = "warning", at = "DELETE FROM audit_log" }]
@@ -85,7 +85,7 @@ sources = ["alg/13 SQL-LINT-02 row 4 (null-comparison, Warning, fix IS NULL; par
 [[case]]
 id = "INSP-08"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T32"
 input = "WITH x AS (SELECT 1) SELECT 2;"
 expect.diagnostics = [{ rule = "suspicious.unused-cte", severity = "warning", at = "x" }]
@@ -136,7 +136,7 @@ sources = ["alg/13 SQL-LINT-02 row 6 (null-into-not-null: a literal NULL into a 
 [[case]]
 id = "INSP-14"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T32"
 mode = "script"
 input = "CREATE TABLE \"select\"(id int); SELECT * FROM select;"
@@ -243,7 +243,7 @@ note = "Scenario: a new .sql file attached to no dialect shows a dialect detecti
 [[case]]
 id = "INSP-26"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T32"
 input = "UPDATE customers SET city='x' WHERE id=1;"
 settings = { "connection.read_only" = true }

@@ -9,7 +9,7 @@
 [[case]]
 id = "ALIAS-01"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM order_items┃"
 expect.top = ["order_items"]
@@ -20,7 +20,7 @@ sources = ["plan Task 10 fixed value (ALIAS-01 → oi)", "alg/12 SQL-COMPL-03 st
 [[case]]
 id = "ALIAS-02"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM customers┃"
 expect.top = ["customers"]
@@ -31,7 +31,7 @@ sources = ["plan Task 10 fixed value (ALIAS-02 → c)", "alg/12 SQL-COMPL-03 ste
 [[case]]
 id = "ALIAS-03"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM customers c JOIN customers┃"
 expect.top = ["customers"]
@@ -41,7 +41,7 @@ sources = ["plan Task 10 fixed value (COMPL-39/ALIAS-03 → c2)", "alg/12 SQL-CO
 [[case]]
 id = "ALIAS-04"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM in_stock┃"
 expect.top = ["in_stock"]
@@ -52,7 +52,7 @@ sources = ["plan Task 10 fixed value (ALIAS-04 → is2)", "alg/12 SQL-COMPL-03 s
 [[case]]
 id = "ALIAS-05"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM customers┃"
 settings = { "completion.custom_aliases" = { customers = "cu" } }
@@ -64,7 +64,7 @@ sources = ["plan Task 10 fixed value (ALIAS-05 → cu)", "alg/12 SQL-COMPL-03 st
 [[case]]
 id = "ALIAS-06"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM \"Order D┃"
 expect.top = ["Order Details"]
@@ -76,7 +76,7 @@ note = "Typed as a quoted prefix so only this table matches (an unquoted `order`
 [[case]]
 id = "ALIAS-07"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM şube┃"
 expect.top = ["şube_kayıtları"]

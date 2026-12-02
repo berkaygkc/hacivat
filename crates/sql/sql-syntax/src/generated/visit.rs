@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:e4fdc29cb3439a02
+// grammar-digest: fnv1a-64:f0694ce34378f5da
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1552,6 +1552,11 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_show_count(&mut self, node: &ast::ShowCount) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_event_schedule(&mut self, node: &ast::EventSchedule) -> Walk {
         let _ = node;
         Walk::Children
@@ -2852,6 +2857,9 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::SHOW_FROM => v.visit_show_from(&ast::ShowFrom {
             syntax: node.clone(),
         }),
+        K::SHOW_COUNT => v.visit_show_count(&ast::ShowCount {
+            syntax: node.clone(),
+        }),
         K::EVENT_SCHEDULE => v.visit_event_schedule(&ast::EventSchedule {
             syntax: node.clone(),
         }),
@@ -3716,6 +3724,8 @@ pub trait VisitExhaustive {
     fn visit_partition_options(&mut self, node: &ast::PartitionOptions) -> Walk;
 
     fn visit_show_from(&mut self, node: &ast::ShowFrom) -> Walk;
+
+    fn visit_show_count(&mut self, node: &ast::ShowCount) -> Walk;
 
     fn visit_event_schedule(&mut self, node: &ast::EventSchedule) -> Walk;
 
@@ -4781,6 +4791,9 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::SHOW_FROM => v.visit_show_from(&ast::ShowFrom {
+            syntax: node.clone(),
+        }),
+        K::SHOW_COUNT => v.visit_show_count(&ast::ShowCount {
             syntax: node.clone(),
         }),
         K::EVENT_SCHEDULE => v.visit_event_schedule(&ast::EventSchedule {
