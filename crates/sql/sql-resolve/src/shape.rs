@@ -366,8 +366,27 @@ fn is_aggregate(
     let Some(p) = call.qualified_name().and_then(|q| path(&q)) else {
         return false;
     };
+    // ## m5-t34: the overloads the call's argument count fits decide (SQLite's `max(X)` is the
+    // aggregate, `max(X, Y, …)` the scalar one; the curated rows hold both under one name).
+    // A signature whose arguments are not known fits any count; when none fits, all decide.
+    let n = call.arg_list().map_or(0, |l| l.args().count());
+    let fits = |s: &sql_catalog::types::FnSig| match &s.args {
+        None => true,
+        Some(args) => {
+            let required = args.iter().filter(|a| !a.has_default).count();
+            let variadic = args
+                .iter()
+                .any(|a| a.mode == sql_catalog::types::ArgMode::Variadic);
+            n >= required && (variadic || n <= args.len())
+        }
+    };
     let all_aggregate = |sigs: &[sql_catalog::types::FnSig]| {
-        !sigs.is_empty() && sigs.iter().all(|s| s.kind == FnKind::Aggregate)
+        let fitting: Vec<&sql_catalog::types::FnSig> = sigs.iter().filter(|s| fits(s)).collect();
+        if fitting.is_empty() {
+            !sigs.is_empty() && sigs.iter().all(|s| s.kind == FnKind::Aggregate)
+        } else {
+            fitting.iter().all(|s| s.kind == FnKind::Aggregate)
+        }
     };
     match scopes.fns.iter().find(|(q, _)| *q == p).map(|(_, r)| r) {
         Some(Lookup::Found(hit)) => return all_aggregate(&hit.overloads),

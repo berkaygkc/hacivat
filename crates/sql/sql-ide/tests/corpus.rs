@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use sql_catalog::MemCatalog;
 use sql_dialect::ClientFlavor;
+use sql_ide::completion::joins::OperandOrder;
 use sql_ide::{CompletionConfig, CompletionItem, ItemKind, Trigger, completions};
 use sql_resolve::ResolveMode;
 use sql_sema::{ConnId, FileConfig, FileId, SqlDb};
@@ -24,12 +25,31 @@ const FAMILIES: [&str; 4] = ["compl", "join", "alias", "qual"];
 
 /// The completion settings of a row. A setting the seam cannot take yet fails the row.
 fn config(p: &Prepared) -> Result<CompletionConfig, String> {
-    if let Some(key) = p.settings.keys().next() {
-        return Err(format!(
-            "setting {key} is not wired into CompletionConfig yet"
-        ));
+    let mut cfg = CompletionConfig::default();
+    for (key, value) in &p.settings {
+        // ## m5-t34: the JOIN settings (Task 1c's keys).
+        let v = value.to_string();
+        match (key.as_str(), v.trim_matches('"')) {
+            ("completion.name_heuristics", "true") => cfg.joins.name_heuristics = true,
+            ("completion.name_heuristics", "false") => cfg.joins.name_heuristics = false,
+            ("completion.join_operand_order", "existing_first") => {
+                cfg.joins.operand_order = OperandOrder::ExistingFirst;
+            }
+            ("completion.join_operand_order", "new_first") => {
+                cfg.joins.operand_order = OperandOrder::NewFirst;
+            }
+            // `completion.aliases`: the JOIN items follow it (Task 33b wires the relation
+            // items' alias mode).
+            ("completion.aliases", "none" | "off") => cfg.joins.use_aliases = false,
+            ("completion.aliases", "plain" | "with_as") => cfg.joins.use_aliases = true,
+            _ => {
+                return Err(format!(
+                    "setting {key} = {v} is not wired into CompletionConfig yet"
+                ));
+            }
+        }
     }
-    Ok(CompletionConfig::default())
+    Ok(cfg)
 }
 
 fn kind_name(k: ItemKind) -> String {
