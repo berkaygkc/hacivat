@@ -5,14 +5,20 @@ use sql_syntax::StmtKind;
 
 use super::{StmtEntry, unknown_stmt};
 
+// ## m5-t13: the PostgreSQL query grammar (queries, expressions, type names, name positions).
+pub(crate) mod expr;
+pub(crate) mod names;
+pub(crate) mod select;
+pub(crate) mod types;
+
 pub(crate) static STMT_TABLE: [StmtEntry; 72] = [
     StmtEntry {
         first: "SELECT",
         second: None,
         kind: StmtKind::Select,
         kinds: &[StmtKind::Select],
-        parse: super::core::select_statement,
-    }, // T13 (## m5-t04b: the core grammar until T13)
+        parse: select::select_statement,
+    }, // T13 (## m5-t13)
     StmtEntry {
         first: "WITH",
         second: None,
@@ -24,29 +30,29 @@ pub(crate) static STMT_TABLE: [StmtEntry; 72] = [
             StmtKind::Delete,
             StmtKind::Merge,
         ],
-        parse: unknown_stmt,
-    }, // T13
+        parse: select::with_statement,
+    }, // T13 (## m5-t13: a data-modifying statement after WITH runs its own row's rule)
     StmtEntry {
         first: "VALUES",
         second: None,
         kind: StmtKind::Values,
-        kinds: &[StmtKind::Values],
-        parse: unknown_stmt,
-    }, // T13
+        kinds: &[StmtKind::Values, StmtKind::Select],
+        parse: select::values_statement,
+    }, // T13 (## m5-t13: `VALUES … UNION …`, `VALUES … ORDER BY` are a SELECT_STMT)
     StmtEntry {
         first: "TABLE",
         second: None,
         kind: StmtKind::Table,
-        kinds: &[StmtKind::Table],
-        parse: unknown_stmt,
-    }, // T13
+        kinds: &[StmtKind::Table, StmtKind::Select],
+        parse: select::table_statement,
+    }, // T13 (## m5-t13: `TABLE t UNION …`, `TABLE t ORDER BY` are a SELECT_STMT)
     StmtEntry {
         first: "(",
         second: None,
         kind: StmtKind::Select,
         kinds: &[StmtKind::Select],
-        parse: super::core::select_statement,
-    }, // T13 (## m5-t04b: the core grammar until T13)
+        parse: select::select_statement,
+    }, // T13 (## m5-t13)
     StmtEntry {
         first: "INSERT",
         second: None,

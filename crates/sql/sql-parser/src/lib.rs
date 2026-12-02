@@ -16,7 +16,9 @@
 //! **Fail closed until Tasks 13-17 land (F31):** `parse_statement` runs the engine (Task 4a).
 //! The `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE` rows of every dialect run Task 4b's ANSI
 //! core grammar (`grammar::core`; whatever a dialect adds that the core does not read is an
-//! error, so Strict rejects it); every other row is still `grammar::unknown_stmt`, so its
+//! error, so Strict rejects it); PostgreSQL's `SELECT`, `WITH`, `VALUES`, `TABLE` and `(` rows
+//! run Task 13's query grammar (`grammar::pg`, ## m5-t13); every other row is still
+//! `grammar::unknown_stmt`, so its
 //! statement is an `UNKNOWN_STMT` (lossless) with `ParseErrorCode::NotImplemented` on its head,
 //! and `validate_strict` answers `Err(StrictParseError::NotImplemented)` for it.
 //! `parse_fragment` (Task 4b) reads one expression or one sort list, and [`validate_fragment`]

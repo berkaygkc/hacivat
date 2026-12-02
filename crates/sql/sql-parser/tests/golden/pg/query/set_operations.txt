@@ -1,0 +1,47 @@
+-- construct: set operations
+-- kind: Select
+SELECT 1 UNION ALL SELECT 2 INTERSECT SELECT 3 EXCEPT DISTINCT (SELECT 4 ORDER BY 1)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SET_OPERATION
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            LITERAL
+              NUMBER "1"
+      WORD "UNION"
+      WORD "ALL"
+      SET_OPERATION
+        SELECT_CORE
+          WORD "SELECT"
+          TARGET_LIST
+            TARGET
+              LITERAL
+                NUMBER "2"
+        WORD "INTERSECT"
+        SELECT_CORE
+          WORD "SELECT"
+          TARGET_LIST
+            TARGET
+              LITERAL
+                NUMBER "3"
+      WORD "EXCEPT"
+      WORD "DISTINCT"
+      PAREN_QUERY
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                LITERAL
+                  NUMBER "4"
+          ORDER_BY_CLAUSE
+            WORD "ORDER"
+            WORD "BY"
+            SORT_ITEM
+              LITERAL
+                NUMBER "1"
+        R_PAREN ")"

@@ -1,0 +1,53 @@
+-- construct: FOR UPDATE variants
+-- kind: Select
+SELECT * FROM t, u FOR UPDATE OF t NOWAIT FOR NO KEY UPDATE FOR SHARE OF u SKIP LOCKED FOR KEY SHARE
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+        COMMA ","
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "u"
+    LOCKING_CLAUSE
+      WORD "FOR"
+      LOCK_STRENGTH
+        WORD "UPDATE"
+      WORD "OF"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      WORD "NOWAIT"
+    LOCKING_CLAUSE
+      WORD "FOR"
+      LOCK_STRENGTH
+        WORD "NO"
+        WORD "KEY"
+        WORD "UPDATE"
+    LOCKING_CLAUSE
+      WORD "FOR"
+      LOCK_STRENGTH
+        WORD "SHARE"
+      WORD "OF"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "u"
+      WORD "SKIP"
+      WORD "LOCKED"
+    LOCKING_CLAUSE
+      WORD "FOR"
+      LOCK_STRENGTH
+        WORD "KEY"
+        WORD "SHARE"

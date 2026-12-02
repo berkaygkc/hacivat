@@ -1,0 +1,828 @@
+# PostgreSQL query probes (M5 Task 13): libpg_query's (PG 18) verdict on each statement and
+# ours. One statement a line, `\n` for a line break, then a tab-free tag first:
+# - `accept`: libpg_query parses it and our Strict accepts it;
+# - `reject`: libpg_query rejects it and our Strict rejects it;
+# - `known-reject`: libpg_query parses it, our Strict rejects it (a construct the tree has no
+#   place for, or a check stricter than the server's: the safe direction, F31).
+# `sql-parser/tests/pg_query.rs` checks our side, `sql-safety/tests/pg_query_oracle.rs`
+# libpg_query's. Never a statement we accept and libpg_query rejects.
+accept	SELECT 1 select
+reject	SELECT 1 day
+accept	SELECT 1 all
+known-reject	SELECT 1 left
+reject	SELECT left FROM t
+accept	SELECT t.select FROM t
+reject	SELECT * FROM t AS left
+reject	SELECT * FROM t AS select
+accept	SELECT * FROM t AS "x"
+reject	SELECT int(5)
+reject	SELECT char(5)
+accept	SELECT coalesce(1)
+accept	SELECT current_user
+accept	SELECT current_schema
+accept	SELECT current_schema()
+accept	SELECT current_catalog
+accept	SELECT system_user
+accept	SELECT user
+known-reject	SELECT a[1:b] FROM t
+accept	SELECT 'a'\n'b'
+reject	SELECT 'a' 'b'
+accept	SELECT 'a' -- c\n'b'
+reject	SELECT 'a' /* c */\n'b'
+reject	SELECT 'a'\n/* c */ 'b'
+accept	SELECT E'a'\n'b'
+accept	SELECT B'01'\n'10'
+accept	SELECT U&'a'\n'b'
+accept	SELECT 'a'\n-- c\n'b'
+reject	SELECT f(x)[1]
+accept	SELECT (f(x))[1]
+reject	SELECT ARRAY[1][1]
+accept	SELECT x::int[1]
+reject	SELECT x::int[i]
+accept	SELECT x::int[]
+accept	SELECT a[1]::int
+reject	SELECT a[]
+reject	SELECT ARRAY[[1],2]
+accept	SELECT ARRAY[]
+accept	SELECT ARRAY[[1,2],[3]]
+accept	SELECT ARRAY[ARRAY[1]]
+accept	SELECT 1 OPERATOR(pg_catalog.+) 2
+accept	SELECT OPERATOR(pg_catalog.-) 2
+accept	SELECT operator FROM t
+reject	SELECT operator(1)
+accept	SELECT 1 OPERATOR(+) 2
+accept	SELECT 1 OPERATOR(a.b.+) 2
+reject	SELECT a => b
+reject	SELECT a : b
+accept	SELECT f(a => 1)
+accept	SELECT f(a := 1)
+accept	SELECT 'a' LIKE ANY (ARRAY['x'])
+accept	SELECT 'a' LIKE SOME (ARRAY['x'])
+reject	SELECT 'a' LIKE ANY ('x', 'y')
+reject	SELECT 'a' SIMILAR TO ANY (ARRAY['x'])
+accept	SELECT 'a' NOT ILIKE ALL (SELECT 'x')
+reject	SELECT 'a' LIKE ANY (ARRAY['x']) ESCAPE '!'
+accept	SELECT ((SELECT 1) UNION (SELECT 2))
+accept	SELECT ((SELECT 1) + 1)
+known-reject	SELECT x IN ((SELECT 1) UNION (SELECT 2))
+reject	SELECT DISTINCT FROM t
+accept	SELECT ALL FROM t
+accept	SELECT FROM t
+accept	SELECT
+reject	SELECT 1 FETCH FIRST ROW WITH TIES
+accept	SELECT 1 ORDER BY 1 FETCH FIRST ROW WITH TIES
+reject	SELECT 1 LIMIT 1, 2
+reject	SELECT 1 LIMIT 1 FETCH FIRST 1 ROW ONLY
+accept	SELECT 1 OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY
+accept	SELECT 1 FETCH FIRST 2 ROWS ONLY OFFSET 1
+reject	(SELECT 1 ORDER BY 1) ORDER BY 1
+reject	(SELECT 1 LIMIT 1) LIMIT 1
+reject	WITH a AS (SELECT 1) (WITH b AS (SELECT 1) SELECT 1)
+accept	SELECT 1 FOR UPDATE LIMIT 1
+accept	SELECT 1 FOR UPDATE OF t FOR SHARE OF u NOWAIT
+known-reject	SELECT 1 FOR READ ONLY
+accept	SELECT 1 FOR UPDATE SKIP LOCKED
+accept	SELECT 1 FOR NO KEY UPDATE OF t.u
+accept	SELECT 1 FOR KEY SHARE
+accept	SELECT 1 UNION SELECT 2 FOR UPDATE
+known-reject	SELECT * INTO t FROM x
+reject	SELECT * FROM x INTO t
+accept	VALUES (1) ORDER BY 1
+accept	VALUES (1), (2) UNION VALUES (3)
+accept	TABLE t
+accept	TABLE ONLY t
+accept	TABLE t *
+accept	TABLE t ORDER BY 1
+reject	SELECT count(*) OVER (ROWS UNBOUNDED FOLLOWING)
+reject	SELECT count(*) OVER (ROWS BETWEEN CURRENT ROW AND 1 PRECEDING)
+reject	SELECT count(*) OVER (ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW)
+reject	SELECT count(*) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED PRECEDING)
+reject	SELECT count(*) OVER (ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING)
+accept	SELECT count(*) OVER (w ORDER BY a) FROM t WINDOW w AS (PARTITION BY b)
+reject	SELECT count(*) OVER (partition) FROM t
+reject	SELECT count(*) FILTER (WHERE a) WITHIN GROUP (ORDER BY a) FROM t
+accept	SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY a) FILTER (WHERE a > 1) OVER () FROM t
+reject	SELECT percentile_cont(DISTINCT 0.5) WITHIN GROUP (ORDER BY a) FROM t
+reject	SELECT f(a ORDER BY b) WITHIN GROUP (ORDER BY a) FROM t
+reject	SELECT f(VARIADIC a, b)
+accept	SELECT f(VARIADIC a)
+accept	SELECT f(a, VARIADIC b)
+accept	SELECT f(*)
+reject	SELECT f(DISTINCT *)
+reject	SELECT f(a, *)
+accept	SELECT f(t.*)
+accept	SELECT f(ALL a)
+accept	SELECT count(*) FILTER (WHERE a) OVER w FROM t WINDOW w AS ()
+accept	SELECT trim(BOTH FROM 'x')
+accept	SELECT trim(LEADING 'x' FROM 'y')
+accept	SELECT trim('x')
+accept	SELECT trim(FROM 'x')
+accept	SELECT trim('x', 'y')
+accept	SELECT substring('x' FROM 1 FOR 2)
+accept	SELECT substring('x' FOR 2)
+accept	SELECT substring('x' FOR 2 FROM 1)
+accept	SELECT substring('x', 1, 2)
+accept	SELECT substring('x' SIMILAR 'y' ESCAPE 'z')
+accept	SELECT position('a' IN 'b')
+accept	SELECT position('a' || 'b' IN 'b')
+accept	SELECT position(1 + 1 IN 'b')
+accept	SELECT position('a' = 'b' IN 'b')
+accept	SELECT overlay('a' PLACING 'b' FROM 1 FOR 2)
+accept	SELECT overlay('a' PLACING 'b' FROM 1)
+accept	SELECT overlay('a', 'b')
+accept	SELECT extract(year FROM x)
+accept	SELECT extract('year' FROM x)
+accept	SELECT extract(epoch FROM x)
+reject	SELECT extract(x)
+accept	SELECT extract(YEAR FROM x)
+reject	SELECT extract(select FROM x)
+known-reject	SELECT DEFAULT
+reject	SELECT count(*) OVER (rows)
+reject	SELECT count(*) OVER (range)
+reject	SELECT count(*) OVER (groups)
+reject	SELECT count(*) OVER (order)
+accept	SELECT count(*) OVER (w)
+accept	SELECT count(*) OVER (w PARTITION BY a)
+reject	SELECT position('a', 'b')
+known-reject	SELECT normalize(x, nfc)
+accept	SELECT normalize(x)
+reject	SELECT trim(both)
+accept	SELECT trim(BOTH 'x')
+accept	SELECT * FROM t AS x(a)
+accept	SELECT 1 AS day
+accept	SELECT interval '1' day
+known-reject	SELECT interval '1' second(3)
+known-reject	SELECT interval '1' day to second(3)
+accept	SELECT interval(3) '1'
+accept	SELECT interval '1'
+reject	SELECT interval 1
+reject	SELECT interval '1' day(3)
+accept	SELECT x::interval day
+accept	SELECT x::interval day to second
+accept	SELECT x::interval day to second(3)
+reject	SELECT x::interval day(3)
+accept	SELECT x::interval(3)
+reject	SELECT x::interval(3) day
+accept	SELECT date '2020'
+accept	SELECT int '1'
+known-reject	SELECT left 'x'
+accept	SELECT s.t 'x'
+accept	SELECT timestamp FROM t
+accept	SELECT timestamp(3) '2020'
+accept	SELECT timestamp(3) with time zone '2020'
+accept	SELECT timestamp with time zone '2020'
+accept	SELECT double precision '1'
+accept	SELECT x::double precision
+accept	SELECT x::character varying(3)
+accept	SELECT x::national char varying
+accept	SELECT x::national character
+accept	SELECT x::nchar varying(2)
+accept	SELECT x::bit varying(3)
+accept	SELECT x::bit(3)
+known-reject	SELECT x::int array
+accept	SELECT x::int array[3]
+accept	SELECT x::int[3][4]
+accept	SELECT x::timestamp(3) with time zone
+accept	SELECT x::time with time zone[]
+accept	SELECT x::float(53)
+accept	SELECT x::decimal(10,2)
+known-reject	SELECT x::setof int
+accept	SELECT x::pg_catalog.int4
+accept	SELECT x::"MyType"
+accept	SELECT x::varchar(3)
+accept	SELECT x::char varying
+reject	SELECT x::int(3)
+accept	SELECT x::numeric(10, 2)[]
+accept	SELECT x::mytype(1, 'a')
+reject	SELECT x::with
+accept	SELECT x::double
+accept	SELECT x::character
+accept	SELECT (x::int)[1]
+known-reject	SELECT a.b[1].c FROM t
+accept	SELECT (a).b[1]
+accept	SELECT $1[1]
+known-reject	SELECT $1.a
+accept	SELECT (SELECT ARRAY[1])[1]
+accept	SELECT FROM t AS x(a, b)
+known-reject	SELECT * FROM f() AS x(a int)
+accept	SELECT * FROM ONLY t
+known-reject	SELECT * FROM ONLY (t)
+accept	SELECT * FROM t *
+accept	SELECT * FROM t TABLESAMPLE system (10)
+accept	SELECT * FROM t x TABLESAMPLE bernoulli (1) REPEATABLE (2)
+reject	SELECT * FROM t TABLESAMPLE bernoulli ()
+accept	SELECT * FROM LATERAL f(1)
+accept	SELECT * FROM LATERAL (SELECT 1)
+known-reject	SELECT * FROM ROWS FROM (f(), g())
+accept	SELECT * FROM a JOIN b USING (x) AS j
+accept	SELECT 1 GROUP BY ()
+reject	SELECT 1 GROUP BY ROLLUP ()
+reject	SELECT 1 GROUP BY GROUPING SETS ()
+accept	SELECT 1 GROUP BY GROUPING SETS (())
+accept	SELECT 1 GROUP BY CUBE (a, (b, c))
+reject	SELECT 1 GROUP BY ROLLUP (a, ())
+accept	SELECT 1 GROUP BY GROUPING SETS (a, ROLLUP (b), CUBE (c), GROUPING SETS (d))
+accept	SELECT 1 GROUP BY DISTINCT a
+accept	SELECT 1 GROUP BY ALL a
+accept	SELECT 1 GROUP BY a, ()
+accept	SELECT a FROM t WINDOW w AS (), w2 AS (w)
+reject	SELECT 1 FETCH FIRST 1 + 1 ROWS ONLY
+accept	SELECT 1 FETCH FIRST (1+1) ROWS ONLY
+accept	SELECT 1 FETCH FIRST -1 ROWS ONLY
+accept	SELECT 1 FETCH FIRST a ROWS ONLY
+known-reject	SELECT 1 FETCH FIRST a[1] ROWS ONLY
+reject	SELECT 1 FETCH FIRST 1::int ROWS ONLY
+reject	SELECT 1 OFFSET 1 + 1 ROWS
+accept	SELECT 1 OFFSET 1 + 1
+known-reject	SELECT 1 OFFSET -1 ROWS
+accept	SELECT 1 LIMIT ALL
+accept	SELECT 1 FETCH FIRST ROWS ONLY
+accept	SELECT 1 FETCH NEXT ROW ONLY
+accept	SELECT 1 LIMIT 1 OFFSET 2
+accept	SELECT 1 OFFSET 2 LIMIT 1
+reject	SELECT 1 LIMIT 1 LIMIT 2
+accept	SELECT * FROM t ORDER BY a USING <
+known-reject	SELECT * FROM t ORDER BY a USING OPERATOR(pg_catalog.<)
+reject	SELECT * FROM t ORDER BY a USING < DESC
+accept	SELECT * FROM t ORDER BY a USING < NULLS FIRST
+accept	SELECT * FROM t ORDER BY a USING @>
+accept	WITH RECURSIVE t(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM t) SELECT * FROM t
+accept	WITH t AS MATERIALIZED (SELECT 1) SELECT 1
+accept	WITH t AS NOT MATERIALIZED (SELECT 1) SELECT 1
+accept	WITH RECURSIVE t(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET o SELECT 1
+accept	WITH RECURSIVE t(n) AS (SELECT 1) CYCLE n SET c USING p SELECT 1
+accept	WITH RECURSIVE t(n) AS (SELECT 1) CYCLE n SET c TO true DEFAULT false USING p SELECT 1
+accept	WITH RECURSIVE t(n) AS (SELECT 1) SEARCH BREADTH FIRST BY n SET o CYCLE n SET c USING p SELECT 1
+known-reject	WITH t AS (INSERT INTO x VALUES (1) RETURNING *) SELECT * FROM t
+accept	WITH t AS (DELETE FROM x) SELECT 1
+accept	WITH t AS (VALUES (1)) TABLE t
+accept	WITH t AS (SELECT 1) VALUES (1)
+accept	WITH t AS (TABLE x) SELECT 1
+accept	WITH t AS (WITH u AS (SELECT 1) INSERT INTO x SELECT * FROM u) SELECT 1
+accept	WITH t AS (SELECT 1), u AS (SELECT 2) SELECT 1
+known-reject	WITH t AS (SELECT 1) MERGE INTO x USING t ON true WHEN MATCHED THEN DELETE
+known-reject	WITH t AS (MERGE INTO x USING y ON true WHEN MATCHED THEN DELETE) SELECT 1
+accept	WITH t AS (SELECT 1) SELECT 1 UNION SELECT 2
+accept	WITH t AS (SELECT 1 ORDER BY 1) SELECT 1
+reject	WITH t AS (CREATE TABLE x (a int)) SELECT 1
+accept	WITH t (a, b) AS (SELECT 1, 2) SELECT 1
+reject	WITH t () AS (SELECT 1) SELECT 1
+accept	SELECT DISTINCT ON (a) a FROM t
+reject	SELECT DISTINCT ON (a) FROM t
+reject	SELECT DISTINCT ON () a FROM t
+accept	SELECT a -> 'x', a ->> 0, a #> '{a}', a #>> '{a}', a @> b, a <@ b, a ? 'x', a ?| array['x'], a ?& array['x'], a @@ b, a @? '$.a', a || b, a - 'k', a
+accept	SELECT ~ 1
+accept	SELECT @ -1
+accept	SELECT |/ 4
+reject	SELECT 1 !
+known-reject	SELECT a IS NORMALIZED
+accept	SELECT x COLLATE "C" IS NULL
+accept	SELECT x AT LOCAL
+known-reject	SELECT a BETWEEN ASYMMETRIC 1 AND 2
+accept	SELECT a NOT SIMILAR TO 'x' ESCAPE 'y'
+accept	SELECT ROW()
+reject	SELECT ()
+accept	SELECT a = ANY('{1}')
+reject	SELECT a = ANY(1, 2)
+accept	SELECT a OPERATOR(pg_catalog.=) ANY (ARRAY[1])
+accept	SELECT CAST(x AS int[])
+accept	SELECT x::int::text
+accept	SELECT f(a ORDER BY b DESC)
+accept	SELECT f(DISTINCT a ORDER BY a)
+accept	SELECT f() FILTER (WHERE true)
+accept	SELECT f(VARIADIC ARRAY[1])
+accept	SELECT count(*) OVER w
+accept	SELECT grouping(a)
+reject	SELECT coalesce(DISTINCT a)
+reject	SELECT coalesce(a) OVER ()
+reject	SELECT coalesce(a ORDER BY a)
+reject	SELECT coalesce(a => 1)
+reject	SELECT coalesce(*)
+reject	SELECT coalesce()
+reject	SELECT nullif(1)
+reject	SELECT nullif(1, 2, 3)
+reject	SELECT greatest(*)
+accept	SELECT merge_action()
+accept	SELECT exists(SELECT 1)
+accept	SELECT NOT EXISTS (SELECT 1)
+accept	SELECT a[1:2], a[:2], a[1:], a[:] FROM t
+accept	SELECT (a)[1], (a).b, (a).*, ((a).b).c FROM t
+accept	SELECT a.b.c.d FROM t
+reject	SELECT * FROM t1 JOIN t2
+accept	SELECT * FROM (SELECT 1)
+reject	SELECT * FROM t FOR UPDATE NOWAIT SKIP LOCKED
+accept	SELECT 1 FOR SHARE OF a, b
+accept	SELECT 'abc'::text COLLATE "C" LIKE 'a%'
+accept	SELECT date $$2020-01-01$$
+accept	SELECT B'101'::bit(3), x'ff'
+accept	SELECT 1e3, .5, 1_000, 0x1F
+accept	SELECT 1::"int4"
+accept	SELECT a.b.c(1)
+accept	SELECT "select"(1)
+reject	SELECT SELECT
+accept	SELECT left(a, 1), right('a', 1), replace('a','b','c')
+reject	SELECT user()
+accept	SELECT current_timestamp(3), localtimestamp(2), current_time(1), localtime(0)
+reject	SELECT current_date()
+reject	SELECT current_timestamp(a)
+reject	SELECT a FROM t WHERE a IN ()
+accept	SELECT 'a' || 'b' COLLATE "C"
+accept	SELECT a.b.* FROM t
+accept	SELECT x FROM t AS t1 (a, b) JOIN u USING (a)
+accept	SELECT * FROM t WHERE (a, b) IN ((1, 2))
+accept	SELECT * FROM t WHERE (a, b) = (1, 2)
+accept	SELECT 1 UNION ALL (SELECT 2 ORDER BY 1 LIMIT 1) ORDER BY 1
+accept	SELECT 1 INTERSECT DISTINCT SELECT 2
+accept	SELECT 1 EXCEPT ALL SELECT 2
+reject	SELECT 1 MINUS SELECT 2
+accept	SELECT a FROM t WHERE x = SOME (SELECT 1)
+accept	SELECT a::int + 1, -a::int, a::int[]
+accept	SELECT ARRAY(SELECT 1)
+accept	SELECT ARRAY(VALUES (1))
+accept	SELECT ARRAY[1,2]::int[]
+accept	SELECT '{1}'::int[] @> ARRAY[1]
+accept	SELECT x IS DISTINCT FROM y, x IS NOT DISTINCT FROM y
+accept	SELECT (x).a.b
+accept	SELECT t.x[1] FROM t
+accept	SELECT a.b::int FROM t
+reject	SELECT a FROM t AS select
+reject	SELECT a FROM t select
+accept	SELECT 1 AS "x", 2 AS y, 3 z, 4 AS select, 5 AS from
+reject	SELECT 1 year
+reject	SELECT 1 to
+known-reject	SELECT 1 cross
+reject	SELECT * FROM t left
+accept	SELECT * FROM t AS x JOIN u AS y ON true
+accept	SELECT * FROM t AS unbounded
+reject	SELECT * FROM t AS current_user
+accept	SELECT * FROM t AS int
+accept	SELECT * FROM t int
+accept	SELECT int FROM t
+accept	SELECT t.int FROM t
+reject	SELECT verbose FROM t
+reject	SELECT * FROM verbose
+accept	SELECT * FROM int
+accept	SELECT * FROM s.select
+accept	SELECT * FROM "select"
+accept	SELECT int.x FROM t
+accept	SELECT coalesce.x FROM t
+reject	SELECT left.x FROM t
+accept	SELECT f(x) WITHIN GROUP (ORDER BY x) OVER ()
+accept	SELECT 'a' NOT LIKE ANY (ARRAY['x'])
+accept	SELECT 'a' LIKE ANY (SELECT 'x')
+accept	SELECT 'a' ILIKE ALL ((SELECT 'x'))
+accept	SELECT x = ANY ((SELECT 1))
+accept	SELECT a[1]::int[]
+accept	SELECT a[1:2]::int[][1]
+accept	SELECT (a::int[])[1]
+accept	SELECT a::int[][1]
+accept	SELECT a[1][2]::text::int
+accept	SELECT x::int[1]::text
+known-reject	SELECT a[1].b
+accept	SELECT (a[1]).b
+accept	SELECT a[1:2][3:4]
+accept	SELECT a[1 : 2]
+accept	SELECT a[:]
+reject	SELECT a[1:2:3]
+accept	SELECT ARRAY[ARRAY[1, 2], ARRAY[3, 4]]
+reject	SELECT ARRAY[[1, 2], ARRAY[3, 4]]
+accept	SELECT ARRAY[[[1]]]
+accept	SELECT ARRAY[[[1]], [[2]]]
+accept	SELECT ARRAY[[1], [[2]]]
+reject	SELECT ARRAY[1, [2]]
+accept	SELECT ARRAY[(1)]
+reject	SELECT ARRAY[,]
+reject	SELECT ARRAY[1,]
+accept	SELECT ARRAY(SELECT 1 UNION SELECT 2)
+accept	SELECT ARRAY(TABLE t)
+accept	SELECT ARRAY((SELECT 1))
+reject	SELECT ARRAY(1)
+reject	SELECT [1]
+reject	SELECT ARRAY
+accept	SELECT ARRAY[1]::int[]
+accept	WITH a AS (SELECT 1) SELECT * FROM a
+accept	WITH a AS (SELECT 1), a AS (SELECT 2) SELECT 1
+accept	WITH RECURSIVE a AS (SELECT 1) SELECT 1
+reject	WITH a AS (SELECT 1) WITH b AS (SELECT 2) SELECT 1
+accept	WITH a AS (UPDATE t SET x = 1) DELETE FROM u
+accept	WITH a AS (SELECT 1) UPDATE t SET x = 1
+accept	WITH a AS (SELECT 1) DELETE FROM t
+accept	WITH a AS (SELECT 1) INSERT INTO t VALUES (1)
+accept	WITH a AS (SELECT 1) TABLE a
+accept	WITH a AS (SELECT 1) (SELECT 1)
+accept	WITH a AS (SELECT 1) VALUES (1) UNION SELECT 2
+reject	WITH a AS SELECT 1 SELECT 1
+reject	WITH a (SELECT 1) SELECT 1
+reject	WITH a AS (SELECT 1)
+reject	WITH a AS () SELECT 1
+reject	WITH a AS (SELECT 1; SELECT 2) SELECT 1
+reject	WITH a AS (DROP TABLE t) SELECT 1
+accept	SELECT * FROM (WITH a AS (SELECT 1) SELECT * FROM a) s
+reject	SELECT * FROM (WITH a AS (SELECT 1) INSERT INTO t VALUES (1)) s
+accept	SELECT (WITH a AS (SELECT 1) SELECT * FROM a)
+accept	SELECT EXISTS (WITH a AS (DELETE FROM t) SELECT 1)
+accept	SELECT * FROM t WHERE a IN (WITH b AS (SELECT 1) SELECT * FROM b)
+reject	SELECT 1 UNION WITH a AS (SELECT 1) SELECT 2
+accept	SELECT 1 UNION (WITH a AS (SELECT 1) SELECT 2)
+reject	SELECT 1 FROM t ORDER BY 1 FOR UPDATE LIMIT 1 FOR SHARE
+reject	SELECT 1 FROM t FOR UPDATE ORDER BY 1
+reject	SELECT 1 FROM t LIMIT 1 ORDER BY 1
+reject	SELECT 1 FROM t OFFSET 1 OFFSET 2
+reject	SELECT 1 FROM t FETCH FIRST 1 ROW ONLY LIMIT 1
+reject	SELECT 1 FROM t FOR UPDATE OF
+reject	SELECT 1 FROM t FOR UPDATE NOWAIT NOWAIT
+accept	SELECT 1 FROM t FOR UPDATE OF t.u.v
+reject	SELECT 1 FROM t FOR UPDATE OF 1
+accept	SELECT * FROM t AS x(a, b) TABLESAMPLE system (1)
+reject	SELECT * FROM t TABLESAMPLE system (1) AS x
+reject	SELECT * FROM f(1) TABLESAMPLE system (1)
+reject	SELECT * FROM (SELECT 1) s TABLESAMPLE system (1)
+known-reject	SELECT * FROM t TABLESAMPLE s.system (1)
+reject	SELECT * FROM t TABLESAMPLE system (1) REPEATABLE ()
+reject	SELECT * FROM t TABLESAMPLE system
+reject	SELECT * FROM LATERAL t
+known-reject	SELECT * FROM LATERAL ROWS FROM (f())
+accept	SELECT * FROM LATERAL (VALUES (1)) v
+accept	SELECT * FROM f() WITH ORDINALITY
+known-reject	SELECT * FROM f() AS (a int)
+accept	SELECT * FROM f() x(a, b)
+accept	SELECT * FROM s.f(1) AS x
+reject	SELECT * FROM f(1) FILTER (WHERE true)
+reject	SELECT * FROM count(*) OVER ()
+known-reject	SELECT * FROM left(1)
+known-reject	SELECT * FROM coalesce(1)
+known-reject	SELECT * FROM (a JOIN b ON true) AS j
+accept	SELECT * FROM (a JOIN b ON true)
+accept	SELECT * FROM ((a JOIN b ON true))
+reject	SELECT * FROM ((a))
+reject	SELECT * FROM (a)
+reject	SELECT * FROM a NATURAL JOIN b ON true
+reject	SELECT * FROM a CROSS JOIN b ON true
+reject	SELECT * FROM a JOIN b USING ()
+reject	SELECT * FROM a JOIN b USING (x, y) AS j (z)
+accept	SELECT * FROM a INNER JOIN b ON true LEFT OUTER JOIN c USING (x) RIGHT JOIN d ON true FULL OUTER JOIN e ON true
+accept	SELECT * FROM a NATURAL LEFT JOIN b
+reject	SELECT * FROM a NATURAL CROSS JOIN b
+accept	SELECT * FROM a JOIN LATERAL f(a.x) ON true
+accept	SELECT DISTINCT ON (a, b) a FROM t ORDER BY a
+reject	SELECT DISTINCT ALL a FROM t
+reject	SELECT ALL DISTINCT a FROM t
+reject	SELECT DISTINCT a, FROM t
+reject	SELECT a, FROM t
+accept	SELECT *, a FROM t
+accept	SELECT a, * FROM t
+accept	SELECT t.*, u.* FROM t, u
+known-reject	SELECT t.* AS x FROM t
+reject	SELECT * AS x FROM t
+accept	SELECT count(*) FROM t GROUP BY 1 HAVING count(*) > 1 WINDOW w AS (PARTITION BY a)
+accept	SELECT 1 HAVING true
+accept	SELECT 1 WINDOW w AS (w2)
+reject	SELECT 1 WINDOW w AS w2
+reject	SELECT 1 WINDOW AS (ORDER BY 1)
+reject	SELECT count(*) OVER w FILTER (WHERE true)
+reject	SELECT count(*) OVER () OVER ()
+reject	SELECT f() WITHIN GROUP (ORDER BY 1) WITHIN GROUP (ORDER BY 2)
+reject	SELECT f() WITHIN GROUP ()
+reject	SELECT f() FILTER (a)
+reject	SELECT f() FILTER WHERE a
+accept	SELECT count(*) OVER (PARTITION BY a, b ORDER BY c DESC NULLS FIRST RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+accept	SELECT count(*) OVER (GROUPS 2 PRECEDING EXCLUDE NO OTHERS)
+accept	SELECT count(*) OVER (ROWS CURRENT ROW EXCLUDE CURRENT ROW)
+reject	SELECT count(*) OVER (ROWS 1 FOLLOWING)
+accept	SELECT count(*) OVER (ROWS UNBOUNDED PRECEDING EXCLUDE GROUP)
+accept	SELECT count(*) OVER (RANGE BETWEEN INTERVAL '1 day' PRECEDING AND INTERVAL '1 day' FOLLOWING)
+accept	SELECT count(*) OVER (ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING)
+reject	SELECT count(*) OVER (ORDER BY a PARTITION BY b)
+reject	SELECT count(*) OVER (w w2)
+reject	SELECT x::int[1:2]
+reject	SELECT x::int[-1]
+reject	SELECT x::int[1.5]
+accept	SELECT x::int[0x10]
+reject	SELECT x::numeric()
+reject	SELECT x::float(1, 2)
+reject	SELECT x::float(a)
+reject	SELECT x::varchar(a)
+reject	SELECT x::time with zone
+accept	SELECT x::timestamp(3) without time zone
+reject	SELECT x::interval(3) second
+reject	SELECT x::interval year to day
+accept	SELECT x::interval hour to minute
+reject	SELECT x::interval day to day
+reject	SELECT x::char(1, 2)
+accept	SELECT x::bit varying
+reject	SELECT x::national
+reject	SELECT x::double precision(3)
+accept	SELECT x::int4(3)
+accept	SELECT x::"char"
+accept	SELECT x::text COLLATE "C"
+accept	SELECT x::timestamptz
+accept	SELECT CAST(x AS double precision)
+accept	SELECT CAST(x AS int[][])
+accept	SELECT CAST(x AS interval day)
+known-reject	SELECT CAST(x AS setof int)
+accept	SELECT int '1'::text
+reject	SELECT date 'x' 'y'
+known-reject	SELECT date 'x'\n'y'
+reject	SELECT 'a'\n'b' 'c'
+accept	SELECT 'a'\n\n'b'
+reject	SELECT 'a'\r\n'b'
+accept	SELECT 'a'  \n  'b'
+reject	SELECT $$a$$\n'b'
+reject	SELECT 'a'\n$$b$$
+reject	SELECT 'a'\nE'b'
+accept	SELECT X'ff'\n'00'
+reject	SELECT 'a' AS x\n'b'
+reject	SELECT 1 OPERATOR(pg_catalog.::) 2
+reject	SELECT 1 OPERATOR(pg_catalog.=>) 2
+reject	SELECT 1 OPERATOR() 2
+reject	SELECT 1 OPERATOR(pg_catalog) 2
+known-reject	SELECT 1 OPERATOR(a.b.c.d.e.f.g.h.i.+) 2
+accept	SELECT 1 OPERATOR(a.b.c.d.e.f.g.h.+) 2
+reject	SELECT OPERATOR(+)
+reject	SELECT 1 OPERATOR(+)
+accept	SELECT 1 OPERATOR(+) OPERATOR(-) 2
+accept	SELECT 1 + OPERATOR(-) 2
+accept	SELECT a OPERATOR(+) b OPERATOR(+) c
+accept	SELECT a OPERATOR(=) ANY (ARRAY[1])
+accept	SELECT a = SOME (SELECT 1)
+accept	SELECT a < ANY ('{1}'::int[])
+reject	SELECT a LIKE ALL (SELECT 'x') ESCAPE 'y'
+reject	SELECT a NOT SIMILAR TO ANY (ARRAY['x'])
+accept	SELECT a ILIKE ANY ((ARRAY['x']))
+reject	SELECT a LIKE ANY ARRAY['x']
+accept	SELECT a NOT ILIKE SOME (ARRAY['x'])
+reject	SELECT a IS DISTINCT FROM b IS NULL
+reject	SELECT a = b = c
+reject	SELECT a < b < c
+accept	SELECT a IS NOT DISTINCT FROM b
+accept	SELECT NOT a = b AND c
+accept	SELECT a AT TIME ZONE 'UTC' AT TIME ZONE 'x'
+accept	SELECT a COLLATE "C" COLLATE "POSIX"
+accept	SELECT a COLLATE pg_catalog."C"
+accept	SELECT 1 ISNULL
+accept	SELECT 1 NOTNULL ISNULL
+accept	SELECT -2 ^ 2
+accept	SELECT 2 ^ -2
+accept	SELECT @ - 1
+accept	SELECT - - 1
+accept	SELECT 1 - - 1
+accept	SELECT 1 * - 2
+accept	SELECT ~ ~ 1
+accept	SELECT !! 1
+accept	SELECT |/ 25.0 ||/ 27
+accept	SELECT 1 # 2
+accept	SELECT B'101' & B'011'
+accept	SELECT a ?| b, a ?& b, a @? b, a @@ b
+accept	SELECT a <-> b
+accept	SELECT a <#> b
+accept	SELECT x::int + y::int
+accept	SELECT current_timestamp(3)::date
+reject	SELECT current_timestamp(1, 2)
+reject	SELECT current_timestamp()
+reject	SELECT localtime(a)
+reject	SELECT session_user()
+reject	SELECT current_catalog()
+accept	SELECT current_role
+accept	SELECT coalesce(a, b, c), greatest(a), least(a, b), nullif(a, b), grouping(a, b)
+reject	SELECT nullif(a)
+accept	SELECT normalize(a)
+known-reject	SELECT normalize(a, nfkc)
+reject	SELECT merge_action(1)
+known-reject	SELECT xmlelement(name a)
+known-reject	SELECT json_object('a': 1)
+known-reject	SELECT json_object('a' VALUE 1)
+known-reject	SELECT treat(a AS int)
+known-reject	SELECT collation for (a)
+reject	SELECT int(1)
+reject	SELECT varchar(1)
+reject	SELECT numeric(10, 2)
+accept	SELECT numeric(10, 2) '1.5'
+accept	SELECT varchar(3) 'abc'
+accept	SELECT bit(3) '101'
+accept	SELECT char(1) 'a'
+reject	SELECT timestamp(3)
+accept	SELECT time '10:00'
+accept	SELECT time with time zone '10:00'
+accept	SELECT interval '1' year to month
+accept	SELECT interval '1' day to minute
+accept	SELECT interval '1' minute to second
+reject	SELECT interval '1' year to day
+reject	SELECT interval '1' month to year
+reject	SELECT interval day '1'
+reject	SELECT interval(3) '1' day
+accept	SELECT interval '1' x
+accept	SELECT extract(century FROM a)
+accept	SELECT extract("year" FROM a)
+accept	SELECT extract(day FROM a)
+accept	SELECT extract(timezone_hour FROM a)
+reject	SELECT extract(month, a)
+reject	SELECT extract(FROM a)
+accept	SELECT substring()
+accept	SELECT substring(a)
+reject	SELECT substring(a FROM 1 FROM 2)
+reject	SELECT substring(a FOR 1 FOR 2)
+reject	SELECT substring(a SIMILAR b)
+reject	SELECT substring(a, b FROM c)
+known-reject	SELECT substring(a => 1)
+reject	SELECT trim()
+accept	SELECT trim(a, b, c)
+accept	SELECT trim(BOTH a, b)
+accept	SELECT trim(LEADING FROM a, b)
+accept	SELECT trim(TRAILING a FROM b)
+accept	SELECT trim(a FROM b, c)
+reject	SELECT trim(BOTH BOTH a)
+reject	SELECT position()
+reject	SELECT position(a)
+reject	SELECT position(a IN b IN c)
+accept	SELECT position(a + 1 IN b * 2)
+accept	SELECT position(a::text IN b)
+reject	SELECT position(a COLLATE "C" IN b)
+accept	SELECT position((a IN (1)) IN b)
+accept	SELECT position(-a IN b)
+accept	SELECT overlay()
+reject	SELECT overlay(a PLACING b)
+reject	SELECT overlay(a PLACING b FOR 1)
+reject	SELECT overlay(a PLACING b FROM 1 FOR 2 FOR 3)
+accept	SELECT overlay(a, b, c, d)
+reject	SELECT f(a)[1]
+reject	SELECT f(a).b
+accept	SELECT (f(a)).b
+accept	SELECT (f(a)).*
+accept	SELECT (row(1, 2)).f1
+reject	SELECT ROW(1, 2)[1]
+accept	SELECT (ROW(1, 2))[1]
+reject	SELECT 'x'[1]
+accept	SELECT ('x')[1]
+accept	SELECT $1[1:2]
+accept	SELECT a.b.c[1]
+accept	SELECT (SELECT 1)[1]
+accept	SELECT (SELECT ARRAY[1])[1][2]
+accept	SELECT x FROM t WHERE x = ANY ($1)
+accept	SELECT f(a ORDER BY b) FILTER (WHERE true) OVER w
+accept	SELECT f(*) OVER ()
+accept	SELECT f(*) FILTER (WHERE true)
+known-reject	SELECT f(*) WITHIN GROUP (ORDER BY a)
+reject	SELECT f(VARIADIC a) WITHIN GROUP (ORDER BY b)
+accept	SELECT f(ALL a) WITHIN GROUP (ORDER BY b)
+accept	SELECT f(a => 1, b)
+accept	SELECT f(a, b => 1)
+accept	SELECT f(VARIADIC a => b)
+reject	SELECT f(select => 1)
+accept	SELECT f(left => 1)
+reject	SELECT f(int => 1)
+accept	SELECT f("x" => 1)
+accept	SELECT f(a := 1, b => 2)
+reject	SELECT f(DISTINCT)
+reject	SELECT f(ORDER BY a)
+accept	SELECT f(DISTINCT a, b ORDER BY a, b)
+reject	SELECT f(a,)
+reject	SELECT f(,a)
+accept	SELECT s.f(1), s.t.f(1), "S"."F"(1)
+reject	SELECT left.f(1)
+accept	SELECT int.f(1)
+reject	SELECT select.f(1)
+accept	SELECT f.select(1)
+accept	SELECT a.b.c.d.e
+accept	SELECT a.*
+accept	SELECT a.b.*
+reject	SELECT *.a
+known-reject	SELECT * FROM t WHERE t.* IS NULL
+accept	SELECT 1 FROM t GROUP BY ROLLUP (a, b), CUBE (c)
+accept	SELECT 1 FROM t GROUP BY CUBE (a, CUBE (b))
+accept	SELECT 1 FROM t GROUP BY GROUPING SETS (a, (b, c), ((d, e)), ())
+accept	SELECT 1 FROM t GROUP BY GROUPING SETS (GROUPING SETS (a))
+accept	SELECT 1 FROM t GROUP BY cube
+accept	SELECT 1 FROM t GROUP BY cube + 1
+reject	SELECT 1 FROM t GROUP BY rollup(a) + 1
+accept	SELECT 1 FROM t GROUP BY (a, b)
+reject	SELECT 1 FROM t GROUP BY ((), a)
+reject	SELECT 1 FROM t GROUP BY ALL
+reject	SELECT 1 FROM t GROUP BY a, ALL b
+reject	VALUES ()
+reject	VALUES (1), ()
+reject	VALUES (1)(2)
+accept	VALUES (DEFAULT)
+reject	VALUES ROW(1)
+accept	VALUES (1) FOR UPDATE
+accept	VALUES (1) LIMIT 1
+accept	VALUES (1) INTERSECT VALUES (2) EXCEPT VALUES (3)
+reject	TABLE t, u
+reject	TABLE t AS x
+reject	TABLE ONLY t *
+accept	TABLE s.t FOR UPDATE
+accept	TABLE t LIMIT 1 OFFSET 2
+accept	(TABLE t) UNION (TABLE u)
+accept	(VALUES (1)) ORDER BY 1
+accept	((SELECT 1)) ORDER BY 1
+accept	(SELECT 1) UNION SELECT 2 ORDER BY 1
+accept	SELECT 1 UNION SELECT 2 UNION ALL SELECT 3 INTERSECT SELECT 4
+reject	SELECT 1 UNION
+reject	SELECT 1 UNION ALL ALL SELECT 2
+accept	SELECT 1 EXCEPT DISTINCT SELECT 2
+accept	SELECT * FROM t1 UNION TABLE t2 EXCEPT VALUES (1)
+known-reject	SELECT * INTO TEMP t FROM x
+known-reject	SELECT * INTO UNLOGGED TABLE t FROM x
+accept	SELECT ((((1))))
+accept	SELECT (1, 2, 3)
+reject	SELECT (1, )
+accept	SELECT ((1, 2))
+accept	SELECT ((SELECT 1), 2)
+accept	SELECT ((SELECT 1) ORDER BY 1 LIMIT 1)
+accept	SELECT ((SELECT 1) FOR UPDATE)
+accept	SELECT ((SELECT 1) OFFSET 1)
+reject	SELECT ((SELECT 1 ORDER BY 1) ORDER BY 1)
+accept	SELECT ((SELECT 1) UNION (SELECT 2)) + 1
+accept	SELECT ((SELECT 1) UNION (SELECT 2))::int
+accept	SELECT (((SELECT 1) UNION (SELECT 2)))
+accept	SELECT ((SELECT 1) UNION SELECT 2)
+reject	SELECT ((SELECT 1) UNION (SELECT 2), 3)
+accept	SELECT x FROM ((SELECT 1) UNION (SELECT 2)) s(x)
+accept	SELECT EXISTS ((SELECT 1) UNION (SELECT 2))
+accept	SELECT a FROM t WHERE (a, b) > ROW(1, 2)
+reject	SELECT 'a' LIKE 'b' LIKE 'c'
+reject	SELECT a BETWEEN b AND c BETWEEN d AND e
+accept	SELECT a IN (1) IN (2)
+accept	SELECT a BETWEEN 1 AND 2 AND 3
+accept	SELECT 1 FROM t AS t1, t AS t2
+accept	SELECT 1 x FROM t
+accept	SELECT 1 "x" FROM t
+accept	SELECT 1 AS "x" FROM t
+reject	SELECT 1 AS FROM t
+reject	SELECT a b c FROM t
+reject	SELECT a b FROM t c d
+reject	SELECT a FROM t AS
+reject	SELECT a FROM t x y
+reject	SELECT 1 over
+reject	SELECT 1 filter
+reject	SELECT 1 within
+accept	SELECT 1 AS within
+reject	SELECT 1 without
+accept	SELECT 1 at
+known-reject	SELECT 1 is
+accept	SELECT 1 isnull
+known-reject	SELECT 1 escape
+accept	SELECT 1 similar
+known-reject	SELECT 1 collate
+known-reject	SELECT 1 natural
+known-reject	SELECT 1 lateral
+accept	SELECT 1 only
+known-reject	SELECT 1 using
+known-reject	SELECT 1 set
+known-reject	SELECT 1 values
+known-reject	SELECT 1 default
+reject	SELECT 1 returning
+accept	SELECT 1 AS returning
+known-reject	SELECT 1 tablesample
+reject	SELECT a FROM t natural
+reject	SELECT a FROM t only
+known-reject	SELECT a FROM t set
+reject	SELECT a FROM t as left
+accept	SELECT a FROM t ordinality
+accept	SELECT a FROM t "select"
+accept	SELECT a FROM t u (x, y)
+reject	SELECT a FROM t AS u ()
+reject	SELECT a FROM t AS u (select)
+accept	SELECT a FROM t AS u (int)
+reject	SELECT a FROM t AS u (left)
+accept	SELECT a, b AS "c d", e "f" FROM t
+reject	SELECT verbose.a FROM t verbose
+reject	SELECT a FROM verbose.t
+reject	SELECT a FROM t, LATERAL t2
+reject	SELECT * FROM t WHERE CURRENT OF c
+reject	SELECT * FROM t WHERE a = 1 OR
+reject	SELECT * FROM t WHERE
+reject	SELECT * FROM
+reject	SELECT * FROM t,
+reject	SELECT * FROM t JOIN
+reject	SELECT * FROM t JOIN u
+reject	SELECT * FROM t JOIN u ON
+reject	SELECT * FROM t ORDER BY
+reject	SELECT * FROM t LIMIT
+reject	SELECT * FROM t OFFSET
+reject	SELECT * FROM t FETCH FIRST
+reject	SELECT * FROM t FOR
+reject	SELECT * FROM t GROUP BY
+reject	SELECT a: :int
+reject	SELECT a::
+reject	SELECT a:::int
+reject	SELECT a::int::
+accept	SELECT 1::"int4"[]
+reject	SELECT date N'2020-01-01'
+reject	SELECT int4 N'1'
+reject	SELECT INTERVAL N'1 day'
+reject	SELECT timestamp with time zone N'2020-01-01'
+reject	SELECT 1..2
+reject	SELECT a..b FROM t
+reject	SELECT 1 COLLATE ALL
+reject	SELECT 1 COLLATE left
+reject	SELECT 1 FROM t.u.v.w
+reject	SELECT 1 FROM t FOR UPDATE OF a.b.c.d
+reject	TABLE a.b.c.d
+reject	SELECT * FROM t ORDER BY a FETCH FIRST 1 ROW WITH TIES FOR UPDATE SKIP LOCKED
+reject	SELECT * FROM t ORDER BY a FOR UPDATE SKIP LOCKED FETCH FIRST 1 ROW WITH TIES
+accept	SELECT 1 FROM a.b.c
+accept	SELECT 1 COLLATE pg_catalog."C"
+accept	SELECT * FROM t ORDER BY a FETCH FIRST 1 ROW WITH TIES FOR UPDATE NOWAIT
+accept	SELECT * FROM t ORDER BY a FETCH FIRST 1 ROW ONLY FOR UPDATE SKIP LOCKED
+accept	SELECT N'abc'
+reject	SELECT x N'y'

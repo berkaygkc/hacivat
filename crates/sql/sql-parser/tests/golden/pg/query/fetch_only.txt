@@ -1,0 +1,23 @@
+-- construct: FETCH
+-- kind: Select
+SELECT * FROM t FETCH NEXT ROW ONLY
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+    FETCH_CLAUSE
+      WORD "FETCH"
+      WORD "NEXT"
+      WORD "ROW"
+      WORD "ONLY"

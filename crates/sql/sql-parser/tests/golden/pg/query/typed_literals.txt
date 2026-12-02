@@ -1,0 +1,79 @@
+-- construct: typed literals and parameters
+-- kind: Select
+SELECT DATE '2020-01-01', int4 '1', pg_catalog.int4 '2', timestamp(3) with time zone '2020-01-01',
+  double precision '1.5', INTERVAL '1' DAY TO HOUR, INTERVAL '1 day', $1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          TYPED_LITERAL
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "DATE"
+            STRING "'2020-01-01'"
+        COMMA ","
+        TARGET
+          TYPED_LITERAL
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "int4"
+            STRING "'1'"
+        COMMA ","
+        TARGET
+          TYPED_LITERAL
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "pg_catalog"
+                DOT "."
+                NAME_REF
+                  IDENT "int4"
+            STRING "'2'"
+        COMMA ","
+        TARGET
+          TYPED_LITERAL
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "timestamp"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "3"
+                R_PAREN ")"
+              WORD "with"
+              WORD "time"
+              WORD "zone"
+            STRING "'2020-01-01'"
+        COMMA ","
+        TARGET
+          TYPED_LITERAL
+            TYPE_REF
+              WORD "double"
+              WORD "precision"
+            STRING "'1.5'"
+        COMMA ","
+        TARGET
+          INTERVAL_EXPR
+            WORD "INTERVAL"
+            LITERAL
+              STRING "'1'"
+            INTERVAL_UNIT
+              IDENT "DAY"
+              WORD "TO"
+              IDENT "HOUR"
+        COMMA ","
+        TARGET
+          INTERVAL_EXPR
+            WORD "INTERVAL"
+            LITERAL
+              STRING "'1 day'"
+        COMMA ","
+        TARGET
+          PARAM_EXPR
+            POSITIONAL_PARAM "$1"

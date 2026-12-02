@@ -204,10 +204,8 @@ fn strict_rejects_what_the_core_does_not_read() {
         "DELETE FROM t USING u WHERE t.a = u.a",
         "DELETE FROM t RETURNING *",
         "DELETE t FROM t JOIN u ON t.a = u.a",
+        // `SELECT … INTO` creates a table: classifier-unsupported in PostgreSQL (## m5-t13).
         "SELECT * INTO new_t FROM t",
-        "SELECT * FROM t FOR UPDATE",
-        "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) y",
-        "SELECT count(*) OVER () FROM t",
         "UPDATE t JOIN u ON t.a = u.a SET t.b = 1",
         // A second statement is a second node: never one statement.
         "SELECT 1; DROP TABLE t",
@@ -219,6 +217,23 @@ fn strict_rejects_what_the_core_does_not_read() {
             let s = strict(text, *ctx);
             assert!(
                 validate_strict(&s, ctx).is_err(),
+                "{:?} {text}: Strict accepted\n{}",
+                ctx.id,
+                dump(&root(&s))
+            );
+        }
+    }
+    // ## m5-t13 (named exception): PostgreSQL's query grammar reads these; the core still does
+    // not, in the other dialects (Tasks 15 and 17).
+    for text in [
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) y",
+        "SELECT count(*) OVER () FROM t",
+    ] {
+        for ctx in [mysql(), mariadb(), sqlite()] {
+            let s = strict(text, ctx);
+            assert!(
+                validate_strict(&s, &ctx).is_err(),
                 "{:?} {text}: Strict accepted\n{}",
                 ctx.id,
                 dump(&root(&s))

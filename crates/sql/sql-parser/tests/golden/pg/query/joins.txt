@@ -1,0 +1,103 @@
+-- construct: joins
+-- kind: Select
+SELECT *
+FROM a JOIN b USING (id) AS j
+  LEFT JOIN c ON c.id = a.id
+  NATURAL FULL JOIN d
+  CROSS JOIN e,
+  (f JOIN g ON true)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        JOIN_EXPR
+          JOIN_EXPR
+            JOIN_EXPR
+              JOIN_EXPR
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+                JOIN_TYPE
+                  WORD "JOIN"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "b"
+                USING_CONSTRAINT
+                  WORD "USING"
+                  COLUMN_LIST
+                    L_PAREN "("
+                    NAME_REF
+                      IDENT "id"
+                    R_PAREN ")"
+                  WORD "AS"
+                  NAME
+                    IDENT "j"
+              JOIN_TYPE
+                WORD "LEFT"
+                WORD "JOIN"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+              ON_CONSTRAINT
+                WORD "ON"
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "c"
+                      DOT "."
+                      NAME_REF
+                        IDENT "id"
+                  BIN_OP
+                    OP "="
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "a"
+                      DOT "."
+                      NAME_REF
+                        IDENT "id"
+            JOIN_TYPE
+              WORD "NATURAL"
+              WORD "FULL"
+              WORD "JOIN"
+            TABLE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "d"
+          JOIN_TYPE
+            WORD "CROSS"
+            WORD "JOIN"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "e"
+        COMMA ","
+        PAREN_FROM_ITEM
+          L_PAREN "("
+          JOIN_EXPR
+            TABLE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "f"
+            JOIN_TYPE
+              WORD "JOIN"
+            TABLE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "g"
+            ON_CONSTRAINT
+              WORD "ON"
+              LITERAL
+                WORD "true"
+          R_PAREN ")"

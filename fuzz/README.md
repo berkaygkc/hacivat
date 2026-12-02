@@ -11,7 +11,9 @@ its header and names the seeded test that runs the same property in a PR (R-M3-8
 `relex_equivalence` includes the shared edit generator
 `crates/sql/sql-lexer/tests/support/edits.rs` by path. Good seeds: the files of
 `crates/sql/sql-testkit/corpus/read/` and `corpus/fixtures/` (the nightly job copies them), and
-the review inputs of `corpus/fuzz/classifier_seeds.toml`.
+the review inputs of `corpus/fuzz/classifier_seeds.toml`. `dictionaries/<target>.dict` are
+libFuzzer dictionaries (`-dict=…`); `parse_pg.dict` holds the PostgreSQL query grammar's tokens
+(M5 Task 13), with `crates/sql/sql-parser/tests/golden/pg/` as seeds.
 
 ## Patches and the lockfile (P-M3b-15)
 

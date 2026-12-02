@@ -19,6 +19,11 @@ use crate::parser::Parser;
 
 /// `SELECT_STMT { … }` as a node (a subquery, a derived table, an `INSERT … SELECT`).
 pub(crate) fn select_stmt_node(p: &mut Parser<'_>) -> CompletedMarker {
+    // ## m5-t13: every PostgreSQL query (subqueries, `EXISTS`, `IN`, `INSERT … SELECT`) is
+    // PostgreSQL's grammar.
+    if is_pg(p) {
+        return crate::grammar::pg::select::select_stmt_node(p);
+    }
     let m = p.start();
     select_stmt_children(p);
     m.complete(p, K::SELECT_STMT)
@@ -101,7 +106,8 @@ fn query_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     }
     if p.at(K::L_PAREN) {
         let m = p.start();
-        let _ = p.nest(|p| {
+        // ## m5-t13-fr1, R-M5-65: a query level.
+        let _ = p.nest_query(|p| {
             p.bump(); // (
             select_stmt_node(p);
             expect_r_paren(p);
@@ -275,7 +281,7 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         }
         let query = nth_starts_query(p, n);
         let m = p.start();
-        let kind = p.nest(|p| {
+        let inside = |p: &mut Parser<'_>| {
             p.bump(); // (
             if query {
                 // `((SELECT …) UNION …)`: a parenthesised query is the statement's body.
@@ -289,7 +295,13 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 expect_r_paren(p);
                 K::PAREN_FROM_ITEM
             }
-        });
+        };
+        // ## m5-t13-fr1, R-M5-65: a derived table is a query level.
+        let kind = if query {
+            p.nest_query(inside)
+        } else {
+            p.nest(inside)
+        };
         let kind = kind.unwrap_or(K::PAREN_FROM_ITEM);
         if kind == K::SUBQUERY_REF {
             opt_alias(p, true);
@@ -346,6 +358,11 @@ fn order_by(p: &mut Parser<'_>) {
 
 /// `SORT_ITEM (',' SORT_ITEM)*`.
 pub(crate) fn sort_items(p: &mut Parser<'_>) {
+    // ## m5-t13: PostgreSQL's sort items (`USING op`), the fragment entry's too.
+    if is_pg(p) {
+        crate::grammar::pg::select::sort_items(p);
+        return;
+    }
     loop {
         sort_item(p);
         if !p.eat(K::COMMA) {

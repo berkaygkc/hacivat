@@ -1,0 +1,70 @@
+-- construct: ARRAY
+-- kind: Select
+SELECT ARRAY[1, 2], ARRAY[[1, 2], [3, 4]], ARRAY[]::int[], ARRAY(SELECT 1)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          ARRAY_EXPR
+            WORD "ARRAY"
+            L_BRACK "["
+            LITERAL
+              NUMBER "1"
+            COMMA ","
+            LITERAL
+              NUMBER "2"
+            R_BRACK "]"
+        COMMA ","
+        TARGET
+          ARRAY_EXPR
+            WORD "ARRAY"
+            L_BRACK "["
+            ARRAY_EXPR
+              L_BRACK "["
+              LITERAL
+                NUMBER "1"
+              COMMA ","
+              LITERAL
+                NUMBER "2"
+              R_BRACK "]"
+            COMMA ","
+            ARRAY_EXPR
+              L_BRACK "["
+              LITERAL
+                NUMBER "3"
+              COMMA ","
+              LITERAL
+                NUMBER "4"
+              R_BRACK "]"
+            R_BRACK "]"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            ARRAY_EXPR
+              WORD "ARRAY"
+              L_BRACK "["
+              R_BRACK "]"
+            OP "::"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "int"
+              ARRAY_BOUNDS
+                L_BRACK "["
+                R_BRACK "]"
+        COMMA ","
+        TARGET
+          ARRAY_EXPR
+            WORD "ARRAY"
+            L_PAREN "("
+            SELECT_STMT
+              SELECT_CORE
+                WORD "SELECT"
+                TARGET_LIST
+                  TARGET
+                    LITERAL
+                      NUMBER "1"
+            R_PAREN ")"

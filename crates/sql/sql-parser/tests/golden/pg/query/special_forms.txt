@@ -1,0 +1,169 @@
+-- construct: special forms
+-- kind: Select
+SELECT extract(year FROM d), extract(epoch FROM d), substring(s FROM 1 FOR 2), substring(s SIMILAR 'a' ESCAPE '!'),
+  trim(BOTH 'x' FROM s), trim(LEADING FROM s), position('a' IN s), overlay(s PLACING 'x' FROM 1 FOR 2),
+  CAST(a AS numeric(10, 2))
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "extract"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              NAME
+                IDENT "year"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "d"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "extract"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              NAME
+                IDENT "epoch"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "d"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "substring"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              LITERAL
+                NUMBER "1"
+            SPECIAL_FORM_ARG
+              WORD "FOR"
+              LITERAL
+                NUMBER "2"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "substring"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            SPECIAL_FORM_ARG
+              WORD "SIMILAR"
+              LITERAL
+                STRING "'a'"
+            SPECIAL_FORM_ARG
+              WORD "ESCAPE"
+              LITERAL
+                STRING "'!'"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "trim"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              WORD "BOTH"
+              LITERAL
+                STRING "'x'"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "trim"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              WORD "LEADING"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "position"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              LITERAL
+                STRING "'a'"
+            SPECIAL_FORM_ARG
+              WORD "IN"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "overlay"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            SPECIAL_FORM_ARG
+              WORD "PLACING"
+              LITERAL
+                STRING "'x'"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              LITERAL
+                NUMBER "1"
+            SPECIAL_FORM_ARG
+              WORD "FOR"
+              LITERAL
+                NUMBER "2"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "AS"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "numeric"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "10"
+                COMMA ","
+                LITERAL
+                  NUMBER "2"
+                R_PAREN ")"
+            R_PAREN ")"

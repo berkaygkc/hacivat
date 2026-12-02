@@ -1,0 +1,86 @@
+-- construct: data-modifying CTE
+-- kind: Select
+WITH d AS (DELETE FROM t WHERE a = 1), u AS (UPDATE t SET a = 2 WHERE b), i AS (INSERT INTO t VALUES (3))
+SELECT 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "d"
+        WORD "AS"
+        L_PAREN "("
+        DELETE_STMT
+          WORD "DELETE"
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+          WHERE_CLAUSE
+            WORD "WHERE"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              BIN_OP
+                OP "="
+              LITERAL
+                NUMBER "1"
+        R_PAREN ")"
+      COMMA ","
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "u"
+        WORD "AS"
+        L_PAREN "("
+        UPDATE_STMT
+          WORD "UPDATE"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+          WORD "SET"
+          SET_ITEM
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+            OP "="
+            LITERAL
+              NUMBER "2"
+          WHERE_CLAUSE
+            WORD "WHERE"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        R_PAREN ")"
+      COMMA ","
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "i"
+        WORD "AS"
+        L_PAREN "("
+        INSERT_STMT
+          WORD "INSERT"
+          WORD "INTO"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+          VALUES_STMT
+            WORD "VALUES"
+            VALUES_ROW
+              L_PAREN "("
+              LITERAL
+                NUMBER "3"
+              R_PAREN ")"
+        R_PAREN ")"
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          LITERAL
+            NUMBER "1"

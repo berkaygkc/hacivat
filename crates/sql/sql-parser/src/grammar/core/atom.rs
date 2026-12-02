@@ -18,6 +18,11 @@ use crate::parser::Parser;
 /// One primary, or `None` when the current token cannot start one (the caller reports the
 /// missing expression).
 pub(crate) fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+    // ## m5-t13: PostgreSQL's primaries (typed literals, string continuation, `ARRAY`, special
+    // forms, calls with `FILTER`/`OVER`/`WITHIN GROUP`, keyword positions).
+    if is_pg(p) {
+        return crate::grammar::pg::expr::primary(p);
+    }
     match p.current() {
         K::NUMBER | K::STRING | K::DOLLAR_STRING | K::BIT_STRING | K::HEX_STRING => {
             let m = p.start();
@@ -157,7 +162,7 @@ fn callable_reserved(p: &Parser<'_>, word: &str) -> bool {
 }
 
 /// `ROW_EXPR { 'ROW' '(' (Expr (',' Expr)*)? ')' }`, at `ROW` before `(`, one nesting level.
-fn row(p: &mut Parser<'_>) -> CompletedMarker {
+pub(crate) fn row(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     let _ = p.nest(|p| {
         p.bump(); // ROW
@@ -232,14 +237,11 @@ fn arg_list(p: &mut Parser<'_>) {
 /// `PAREN_EXPR { '(' Expr ')' }` or `ROW_EXPR { '(' Expr (',' Expr)* ')' }`. One nesting level
 /// (past `max_depth` the group is one `ERROR` node inside the node).
 pub(crate) fn paren(p: &mut Parser<'_>) -> CompletedMarker {
+    if nth_starts_query(p, 1) {
+        return subquery(p);
+    }
     let m = p.start();
     let kind = p.nest(|p| {
-        if nth_starts_query(p, 1) {
-            p.bump(); // (
-            select::select_stmt_node(p);
-            expect_r_paren(p);
-            return K::SUBQUERY_EXPR;
-        }
         p.bump(); // (
         expr_or_missing(p);
         if p.at(K::COMMA) {
@@ -257,10 +259,10 @@ pub(crate) fn paren(p: &mut Parser<'_>) -> CompletedMarker {
 }
 
 /// At `(` before a subquery: `SUBQUERY_EXPR { '(' SELECT_STMT ')' }` (an `IN` or a quantified
-/// comparison's operand), one nesting level.
+/// comparison's operand), one query nesting level (## m5-t13-fr1, R-M5-65: `nest_query`).
 pub(crate) fn subquery(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
-    let _ = p.nest(|p| {
+    let _ = p.nest_query(|p| {
         p.bump(); // (
         select::select_stmt_node(p);
         expect_r_paren(p);
@@ -269,7 +271,7 @@ pub(crate) fn subquery(p: &mut Parser<'_>) -> CompletedMarker {
 }
 
 /// `CASE_EXPR { 'CASE' Expr? CASE_WHEN* CASE_ELSE? 'END' }`, one nesting level.
-fn case(p: &mut Parser<'_>) -> CompletedMarker {
+pub(crate) fn case(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     let _ = p.nest(|p| {
         p.bump(); // CASE
@@ -305,7 +307,7 @@ fn case(p: &mut Parser<'_>) -> CompletedMarker {
 }
 
 /// `CAST_EXPR { 'CAST' '(' Expr 'AS' TYPE_REF ')' }`, one nesting level.
-fn cast_call(p: &mut Parser<'_>) -> CompletedMarker {
+pub(crate) fn cast_call(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     let _ = p.nest(|p| {
         p.bump(); // CAST
@@ -320,9 +322,10 @@ fn cast_call(p: &mut Parser<'_>) -> CompletedMarker {
 }
 
 /// `EXISTS_EXPR { 'EXISTS' '(' SELECT_STMT ')' }`, one nesting level.
-fn exists(p: &mut Parser<'_>) -> CompletedMarker {
+pub(crate) fn exists(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
-    let _ = p.nest(|p| {
+    // ## m5-t13-fr1, R-M5-65: a query level.
+    let _ = p.nest_query(|p| {
         p.bump(); // EXISTS
         p.bump(); // (
         select::select_stmt_node(p);
@@ -335,6 +338,11 @@ fn exists(p: &mut Parser<'_>) -> CompletedMarker {
 /// modifiers, `varchar(20)`, `numeric(10, 2)`; multi-word and array types are the dialect
 /// tasks'). Any word is a type name (`int`, `char`, `date` are keywords).
 pub(crate) fn type_ref(p: &mut Parser<'_>) {
+    // ## m5-t13: PostgreSQL's type names (multi-word names, modifiers, time zones, arrays).
+    if is_pg(p) {
+        crate::grammar::pg::types::type_ref(p);
+        return;
+    }
     let m = p.start();
     if nth_is_name(p, 0) {
         qualified_name(p, false);
@@ -406,13 +414,18 @@ pub(crate) fn quantifier_ahead(p: &Parser<'_>, after: usize) -> bool {
 /// The `( SELECT_STMT | Expr )` of a quantified comparison, after its `ANY`/`ALL`/`SOME` (the
 /// tokens of the `QUANTIFIED_EXPR` itself), one nesting level.
 pub(crate) fn quantified_operand(p: &mut Parser<'_>) {
+    // ## m5-t13-fr1, R-M5-65: a subquery is a query level.
+    if nth_starts_query(p, 1) {
+        let _ = p.nest_query(|p| {
+            p.bump(); // (
+            select::select_stmt_node(p);
+            expect_r_paren(p);
+        });
+        return;
+    }
     let _ = p.nest(|p| {
         p.bump(); // (
-        if nth_starts_query(p, 0) {
-            select::select_stmt_node(p);
-        } else {
-            expr_or_missing(p);
-        }
+        expr_or_missing(p);
         expect_r_paren(p);
     });
 }

@@ -1,0 +1,14 @@
+-- construct: TABLE
+-- kind: Table
+TABLE ONLY s.t
+----
+SOURCE_FILE
+  TABLE_STMT
+    WORD "TABLE"
+    WORD "ONLY"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "s"
+      DOT "."
+      NAME_REF
+        IDENT "t"
