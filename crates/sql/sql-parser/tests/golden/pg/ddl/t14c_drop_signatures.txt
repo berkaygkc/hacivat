@@ -1,0 +1,39 @@
+-- construct: DROP by signature
+-- kind: Drop
+DROP OPERATOR === (boolean, boolean), pg_catalog.+ (NONE, int) CASCADE
+----
+SOURCE_FILE
+  DROP_STMT
+    WORD "DROP"
+    OBJECT_KIND
+      IDENT "OPERATOR"
+    DROP_TARGET
+      OBJECT_SIGNATURE
+        OP "==="
+        L_PAREN "("
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "boolean"
+        COMMA ","
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "boolean"
+        R_PAREN ")"
+    COMMA ","
+    DROP_TARGET
+      OBJECT_SIGNATURE
+        NAME_REF
+          IDENT "pg_catalog"
+        DOT "."
+        OP "+"
+        L_PAREN "("
+        WORD "NONE"
+        COMMA ","
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+        R_PAREN ")"
+    WORD "CASCADE"

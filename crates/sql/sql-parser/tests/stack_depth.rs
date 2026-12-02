@@ -338,6 +338,64 @@ fn nested_shapes_count_depth() {
                 "(".repeat(n)
             ),
         ),
+        // ## m5-t14c: the SQL/JSON and XML forms, JSON_TABLE's NESTED columns, OVERLAPS rows,
+        // subscripted SET targets, ROWS FROM calls, right-nested joins.
+        (
+            "JSON_ARRAY queries",
+            pg(),
+            format!("SELECT {}1", "JSON_ARRAY(SELECT ".repeat(n)),
+        ),
+        (
+            "JSON_VALUE defaults",
+            pg(),
+            format!("SELECT {}1", "JSON_VALUE(js, '$' DEFAULT ".repeat(n)),
+        ),
+        (
+            "XMLELEMENT values",
+            pg(),
+            format!("SELECT {}1", "xmlelement(name a, ".repeat(n)),
+        ),
+        (
+            "JSON_TABLE NESTED columns",
+            pg(),
+            format!(
+                "SELECT * FROM JSON_TABLE(js, '$' COLUMNS ({}a int",
+                "NESTED PATH '$' COLUMNS (".repeat(n)
+            ),
+        ),
+        (
+            "XMLTABLE in subqueries",
+            pg(),
+            format!(
+                "SELECT {}1",
+                "(SELECT 1 FROM XMLTABLE('/a' PASSING ".repeat(n)
+            ),
+        ),
+        (
+            "OVERLAPS rows",
+            pg(),
+            format!("SELECT {}1", "(a, b) OVERLAPS (c, ".repeat(n)),
+        ),
+        (
+            "SET subscripts",
+            pg(),
+            format!("UPDATE t SET a[{}1", "a[".repeat(n)),
+        ),
+        (
+            "INSERT column subscripts",
+            pg(),
+            format!("INSERT INTO t (a[{}1", "a[".repeat(n)),
+        ),
+        (
+            "ROWS FROM calls",
+            pg(),
+            format!("SELECT * FROM ROWS FROM (f({}1", "f(".repeat(n)),
+        ),
+        (
+            "right-nested joins",
+            pg(),
+            format!("SELECT * FROM a {}", "JOIN b ".repeat(n)),
+        ),
     ];
     for (what, ctx, text) in shapes {
         let t = text.clone();
@@ -683,6 +741,101 @@ fn shapes() -> Vec<Shape> {
                    d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
             close: " WHERE CURRENT OF c RETURNING old.a) SELECT 1)",
             nests: 4,
+        },
+        // ## m5-t14c: the SQL/JSON and XML forms (a heavy ladder in a JSON_VALUE default, an
+        // XMLELEMENT value, a JSON_ARRAY query), JSON_TABLE in subqueries, OVERLAPS rows and
+        // right-nested joins.
+        Shape {
+            name: "json-value-default-ladder-pg",
+            ctx: pg(),
+            open: "JSON_VALUE(js, '$' DEFAULT a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h \
+                   * i ^ j AT TIME ZONE ",
+            close: " ON ERROR)",
+            nests: 1,
+        },
+        Shape {
+            name: "xmlelement-ladder-pg",
+            ctx: pg(),
+            open: "xmlelement(name x, a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j \
+                   AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "json-array-query-pg",
+            ctx: pg(),
+            open: "JSON_ARRAY(SELECT 1 FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || \
+                   g + h * i ^ j AT TIME ZONE ",
+            close: " RETURNING jsonb)",
+            nests: 2,
+        },
+        Shape {
+            name: "json-table-in-subqueries-pg",
+            ctx: pg(),
+            open: "(SELECT 1 FROM JSON_TABLE(js, '$' PASSING a OR b AND c IS DISTINCT FROM d = e \
+                   LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: " AS x COLUMNS (a int)))",
+            nests: 3,
+        },
+        // ## m5-t14c-fr1 (review I3): an `ORDER BY` inside a call or a window spends the sort
+        // item's frames on top of the ladder (the review's tightest shapes).
+        Shape {
+            name: "json-arrayagg-over-order-pg",
+            ctx: pg(),
+            open: "JSON_ARRAYAGG(x) OVER (ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "json-objectagg-over-partition-order-pg",
+            ctx: pg(),
+            open: "JSON_OBJECTAGG(k : v) OVER (PARTITION BY z ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "json-arrayagg-order-pg",
+            ctx: pg(),
+            open: "JSON_ARRAYAGG(x ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "json-object-value-pg",
+            ctx: pg(),
+            open: "JSON_OBJECT('k' : a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: " FORMAT JSON)",
+            nests: 1,
+        },
+        Shape {
+            name: "call-over-order-pg",
+            ctx: pg(),
+            open: "f(x) OVER (ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "xmlagg-order-pg",
+            ctx: pg(),
+            open: "xmlagg(x ORDER BY a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "overlaps-rows-pg",
+            ctx: pg(),
+            open: "(a, b) OVERLAPS (c, a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ \
+                   j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "right-nested-join-pg",
+            ctx: pg(),
+            open: "(SELECT 1 FROM a JOIN b JOIN c ON a OR b AND c IS DISTINCT FROM d = e LIKE f || \
+                   g + h * i ^ j AT TIME ZONE ",
+            close: " ON true)",
+            nests: 3,
         },
         Shape {
             name: "heavy-ladder-set-operations",

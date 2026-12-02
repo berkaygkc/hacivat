@@ -710,17 +710,17 @@ fn outline_range(layout: &FrameLayout, r: Range<usize>, ink: Hsla, window: &mut 
         if piece.start >= piece.end && first != last {
             continue;
         }
-        let Some(b) = layout.bounds_for_range(piece) else {
-            continue;
-        };
-        if b.size.width <= px(0.0) {
-            continue;
+        // ## m5-t12b (named lines): one outline per visual row the match covers.
+        for b in layout.rects_for_range(&piece) {
+            if b.size.width <= px(0.0) {
+                continue;
+            }
+            window.paint_quad(
+                fill(b, hsla(0.0, 0.0, 0.0, 0.0))
+                    .border_widths(px(1.0))
+                    .border_color(ink),
+            );
         }
-        window.paint_quad(
-            fill(b, hsla(0.0, 0.0, 0.0, 0.0))
-                .border_widths(px(1.0))
-                .border_color(ink),
-        );
     }
 }
 

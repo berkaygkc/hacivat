@@ -575,3 +575,78 @@ fn dml_targets_are_never_ctes() {
         ));
     });
 }
+
+/// ## m5-t14c (ADR 0010 `m5-t14c`, the Task 21 carries): a range bound's `MINVALUE`/`MAXVALUE`,
+/// a storage parameter's or operator class option's word value and the names of an
+/// `OBJECT_SIGNATURE` are no column references: the tree holds them as keyword tokens, `IDENT`
+/// tokens or type names (never under a `COLUMN_REF`), and a column lookup at them is `Unknown`
+/// (no scope models them), never a `Found` or `Missing` column.
+#[test]
+fn t14c_ddl_words_are_not_column_references() {
+    use sql_catalog::lookup::Lookup;
+    use sql_syntax::SyntaxKind;
+    use support::Fx;
+
+    big(|| {
+        let cat = seed();
+        for (text, word) in [
+            (
+                "CREATE TABLE p PARTITION OF customers FOR VALUES FROM (MINVALUE) TO (MAXVALUE)",
+                "MINVALUE",
+            ),
+            (
+                "CREATE TABLE p PARTITION OF customers FOR VALUES FROM (MINVALUE) TO (MAXVALUE)",
+                "MAXVALUE",
+            ),
+            (
+                "ALTER TABLE customers ATTACH PARTITION p FOR VALUES FROM (1, minvalue) TO (2, maxvalue)",
+                "minvalue",
+            ),
+            (
+                "CREATE TABLE t (a int) WITH (autovacuum_enabled = off)",
+                "off",
+            ),
+            (
+                "ALTER TABLE customers SET (fillfactor = 10, toast.vacuum_truncate = off)",
+                "off",
+            ),
+            ("DROP OPERATOR === (customers, NONE)", "customers"),
+            ("DROP AGGREGATE agg(email ORDER BY id)", "email"),
+            ("COMMENT ON CAST (email AS id) IS 'x'", "email"),
+        ] {
+            let fx = Fx::new(pg(), text, &cat);
+            let start = text.find(word).expect("the word");
+            let token = fx
+                .root
+                .token_at_offset((start as u32).into())
+                .right_biased()
+                .expect("a token");
+            assert!(
+                !token
+                    .parent_ancestors()
+                    .any(|n| n.kind() == SyntaxKind::COLUMN_REF),
+                "{text}: {word} is under a COLUMN_REF"
+            );
+            assert!(
+                matches!(fx.col(word, word), Lookup::Unknown(_)),
+                "{text}: {word} resolved as a column"
+            );
+        }
+        // An operator class option's word value is an `IDENT` token, not a `COLUMN_REF` (a
+        // lookup at its position would answer from the index's table scope: no caller asks).
+        let text = "CREATE INDEX i ON customers (email text_pattern_ops (opt = word))";
+        let fx = Fx::new(pg(), text, &cat);
+        let at = text.find("word").expect("the word");
+        let token = fx
+            .root
+            .token_at_offset((at as u32).into())
+            .right_biased()
+            .expect("a token");
+        assert_eq!(token.kind(), SyntaxKind::IDENT);
+        assert!(
+            !token
+                .parent_ancestors()
+                .any(|n| n.kind() == SyntaxKind::COLUMN_REF)
+        );
+    });
+}

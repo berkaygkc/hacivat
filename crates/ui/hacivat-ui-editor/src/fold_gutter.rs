@@ -115,6 +115,18 @@ pub(crate) fn hidden(v: &mut EditorView) -> Arc<[Range<u32>]> {
 /// The height map of `lines` rows of `line_height` with the folds' hidden lines (the uniform
 /// map when nothing is folded, M3a's); cached by version, fold generation, lines and height.
 pub(crate) fn height_map(v: &mut EditorView, lines: u32, line_height: f64) -> HeightMap {
+    // ## m5-t12b (named lines): with soft wrap on, the wrapped rows join the hidden lines (a
+    // fold hides whole logical lines, wrapped or not).
+    if crate::wrap::current(v).is_some() {
+        let hidden: Arc<[Range<u32>]> = if v.fold.folds.folded().is_empty() {
+            Arc::from([])
+        } else {
+            hidden(v)
+        };
+        if let Some(map) = crate::wrap::height_map(v, lines, line_height, &hidden) {
+            return map;
+        }
+    }
     if v.fold.folds.folded().is_empty() {
         return HeightMap::uniform(lines, line_height);
     }
@@ -473,10 +485,14 @@ pub(crate) fn prepaint(
         .lines
         .iter()
         .map(|r| {
+            // ## m5-t12b (named lines): a wrapped header's inlay and line sit on its last row.
+            let k = r.subs.len().saturating_sub(1);
             (
                 r.line,
                 r.top,
-                r.fold.as_ref().map(|f| (f.last_line, f.inlay_x)),
+                r.fold
+                    .as_ref()
+                    .map(|f| (f.last_line, r.vx(k, f.inlay_x), r.sub_top(k, lh))),
             )
         })
         .collect();
@@ -526,7 +542,7 @@ pub(crate) fn prepaint(
             .ok()
             .map(|i| headers[i].1);
         let (name, tip_id, last) = match (fold, open) {
-            (Some((last, _)), _) => (IconName::ChevronRight, "hv-editor-unfold-name", last),
+            (Some((last, _, _)), _) => (IconName::ChevronRight, "hv-editor-unfold-name", last),
             (None, Some(last)) if show_open || tab => {
                 (IconName::ChevronDown, "hv-editor-fold-name", last)
             }
@@ -597,7 +613,7 @@ pub(crate) fn prepaint(
         );
         out.chevrons.borrow_mut().push(el);
 
-        let Some((last, inlay_x)) = fold else {
+        let Some((last, inlay_x, top)) = fold else {
             continue;
         };
         // The inlay "⋯ n lines" and the line under the header.

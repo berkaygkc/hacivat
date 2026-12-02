@@ -15,11 +15,21 @@ pub struct ScrollAnchor {
 
 impl ScrollAnchor {
     /// The anchor for an absolute scrollbar position.
+    // ## m5-t12b: the row of a wrapped line `y` falls in (always 0 without wrap).
     pub fn from_y(map: &HeightMap, y: f64) -> Self {
+        let line = map.line_at_y(y);
+        let within = map.offset_in_row(y);
+        let lh = map.line_height();
+        let rows = map.rows_of(line).max(1);
+        let k = if lh > 0.0 {
+            ((within / lh).floor().max(0.0) as u32).min(rows - 1)
+        } else {
+            0
+        };
         ScrollAnchor {
-            line: map.line_at_y(y),
-            wrap_index: 0,
-            offset_in_row: map.offset_in_row(y) as f32,
+            line,
+            wrap_index: u16::try_from(k).unwrap_or(u16::MAX),
+            offset_in_row: (within - f64::from(k) * lh) as f32,
         }
     }
 
@@ -31,11 +41,19 @@ impl ScrollAnchor {
             self.line = map.visible_line(self.line);
             self.wrap_index = 0;
         }
+        // ## m5-t12b: a line that now takes fewer rows keeps the anchor on its last one.
+        let rows = map.rows_of(self.line).max(1);
+        if u32::from(self.wrap_index) >= rows {
+            self.wrap_index = u16::try_from(rows - 1).unwrap_or(u16::MAX);
+        }
     }
 
     /// The absolute y of the view's top, for the scrollbar only.
     pub fn y(&self, map: &HeightMap) -> f64 {
-        map.y_of(self.line) + f64::from(self.offset_in_row)
+        // ## m5-t12b: the anchor's wrap row counts.
+        map.y_of(self.line)
+            + f64::from(self.wrap_index) * map.line_height()
+            + f64::from(self.offset_in_row)
     }
 
     /// Re-pins the anchor after `change` (a `desc()` of the committed change, applied to

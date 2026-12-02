@@ -1234,7 +1234,12 @@ pub fn prepaint(
         if x < ov.text_area.left() {
             continue;
         }
-        el.prepaint_at(point(x, row.top), window, cx);
+        // ## m5-t12b (named line): on a wrapped line's last visual row, after its text.
+        el.prepaint_at(
+            point(x, row.top + lh * row.rows.saturating_sub(1) as f32),
+            window,
+            cx,
+        );
         out.elements.borrow_mut().push((el, true));
         out.statuses.push((line, pad));
     }

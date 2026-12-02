@@ -13,6 +13,9 @@
 //! exposes no platform blink rate at the pin), solid while typing (every input restarts it), solid
 //! again and stopped after 10 s without input, and static under reduced motion (NOTES open
 //! question 3).
+//!
+//! ## m5-t12b: a wrapped line paints row by row (`FrameLayout::spans`; its text once per visual
+//! row, clipped to that row's x range and moved onto it).
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -86,43 +89,19 @@ pub(crate) fn text_area(
 }
 
 /// The inlay wells: each well range of a row, the row's full height, in `well`.
+// ## m5-t12b (named exception): per visual row.
 fn wells(layout: &FrameLayout, theme: &EditorTheme, window: &mut Window) {
     let lh = layout.rows().line_height;
     for row in &layout.lines {
         for w in &row.wells {
-            let x0 = layout.row_x(row, w.start);
-            let x1 = layout.row_x(row, w.end);
-            if x1 > x0 {
+            for (x0, x1, top) in layout.spans(row, w, false) {
                 window.paint_quad(fill(
-                    Bounds::new(point(px(wx(layout, x0)), row.top), size(px(x1 - x0), lh)),
+                    Bounds::new(point(px(wx(layout, x0)), top), size(px(x1 - x0), lh)),
                     theme.well,
                 ));
             }
         }
     }
-}
-
-/// The content x span of `r` on `row` (the selected line break counts half an advance).
-pub(crate) fn span_on_row(
-    layout: &FrameLayout,
-    row: &RowLayout,
-    r: &Range<usize>,
-) -> Option<(f32, f32)> {
-    let lb = &row.line_bytes;
-    if r.start > lb.end || r.end < lb.start {
-        return None;
-    }
-    let x0 = if r.start >= lb.start {
-        layout.row_x(row, r.start)
-    } else {
-        0.0
-    };
-    let x1 = if r.end <= lb.end {
-        layout.row_x(row, r.end)
-    } else {
-        row.width + layout.advance / 2.0
-    };
-    (x1 > x0).then_some((x0, x1))
 }
 
 fn selections(
@@ -143,10 +122,12 @@ fn selections(
         if r.is_empty() {
             continue;
         }
+        // ## m5-t12b (named exception): per visual row (`FrameLayout::spans`; the selected
+        // line break counts half an advance).
         for row in &layout.lines {
-            if let Some((x0, x1)) = span_on_row(layout, row, &r) {
+            for (x0, x1, top) in layout.spans(row, &r, true) {
                 window.paint_quad(fill(
-                    Bounds::new(point(px(wx(layout, x0)), row.top), size(px(x1 - x0), lh)),
+                    Bounds::new(point(px(wx(layout, x0)), top), size(px(x1 - x0), lh)),
                     color,
                 ));
             }
@@ -160,40 +141,80 @@ fn text(layout: &FrameLayout, theme: &EditorTheme, window: &mut Window, cx: &mut
     let lh = layout.rows().line_height;
     let mut failed = 0;
     for row in &layout.lines {
+        // ## m5-t12b (named exception; fix round 1 I2): a wrapped line's pieces end at its row
+        // starts (`RowBuild::build`): each visual row in view paints its own pieces, moved onto
+        // the row; a row outside the text area paints nothing.
+        if row.subs.len() > 1 {
+            let mut i = 0;
+            for k in 0..row.subs.len() {
+                let bytes = row.sub_bytes(k);
+                let top = row.sub_top(k, lh);
+                let shown = top + lh > area.top() && top < area.bottom();
+                while let Some(piece) = row.pieces.get(i) {
+                    if piece.bytes.start >= bytes.end && k + 1 < row.subs.len() {
+                        break;
+                    }
+                    i += 1;
+                    if shown {
+                        let x = wx(layout, row.vx(k, piece.x));
+                        failed += paint_piece(piece, x, top, lh, area, theme, window, cx);
+                    }
+                }
+            }
+            continue;
+        }
         for piece in &row.pieces {
             let x = wx(layout, piece.x);
-            if x + piece.width < f32::from(area.left()) || x > f32::from(area.right()) {
-                continue;
-            }
-            match &piece.kind {
-                PieceKind::Text { shaped, .. } => {
-                    let painted =
-                        shaped.paint(point(px(x), row.top), lh, TextAlign::Left, None, window, cx);
-                    failed += u64::from(painted.is_err());
-                }
-                PieceKind::Chip { label } => {
-                    let chip = Bounds::new(
-                        point(px(x + CHIP_MARGIN), row.top + (lh - px(CHIP_HEIGHT)) / 2.0),
-                        size(label.width() + px(CHIP_PAD * 2.0), px(CHIP_HEIGHT)),
-                    );
-                    window.paint_quad(
-                        fill(chip, theme.chip_background)
-                            .corner_radii(Corners::all(px(CHIP_RADIUS))),
-                    );
-                    let painted = label.paint(
-                        point(px(x + CHIP_MARGIN + CHIP_PAD), row.top),
-                        lh,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
-                    failed += u64::from(painted.is_err());
-                }
-            }
+            failed += paint_piece(piece, x, row.top, lh, area, theme, window, cx);
         }
     }
     failed
+}
+
+// ## m5-t12b (named exception): one piece's paint, shared by the rows of a wrapped line.
+/// Paints `piece` at window x `x` on the row at `top` (nothing when it is outside `area`);
+/// returns 1 when GPUI reported the text paint failed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one piece's paint over the frame's parts"
+)]
+fn paint_piece(
+    piece: &crate::element::Piece,
+    x: f32,
+    top: Pixels,
+    lh: Pixels,
+    area: Bounds<Pixels>,
+    theme: &EditorTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> u64 {
+    if x + piece.width < f32::from(area.left()) || x > f32::from(area.right()) {
+        return 0;
+    }
+    match &piece.kind {
+        PieceKind::Text { shaped, .. } => {
+            let painted = shaped.paint(point(px(x), top), lh, TextAlign::Left, None, window, cx);
+            u64::from(painted.is_err())
+        }
+        PieceKind::Chip { label } => {
+            let chip = Bounds::new(
+                point(px(x + CHIP_MARGIN), top + (lh - px(CHIP_HEIGHT)) / 2.0),
+                size(label.width() + px(CHIP_PAD * 2.0), px(CHIP_HEIGHT)),
+            );
+            window.paint_quad(
+                fill(chip, theme.chip_background).corner_radii(Corners::all(px(CHIP_RADIUS))),
+            );
+            let painted = label.paint(
+                point(px(x + CHIP_MARGIN + CHIP_PAD), top),
+                lh,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+            u64::from(painted.is_err())
+        }
+    }
 }
 
 /// The baseline of `row`, from its first shaped piece (GPUI centres a line in its row).
@@ -227,21 +248,28 @@ fn ime_underline(
         .get(i)
         .map(|r| r.range())
         .filter(|r| !r.is_empty() && r.start >= marked.start && r.end <= marked.end);
+    // ## m5-t12b (named exception): per visual row, under each row's baseline.
     for row in &layout.lines {
-        let base = baseline(row, lh) + px(IME_UNDERLINE_GAP);
-        if let Some((x0, x1)) = span_on_row(layout, row, &marked) {
+        let below = baseline(row, lh) - row.top + px(IME_UNDERLINE_GAP);
+        for (x0, x1, top) in layout.spans(row, &marked, true) {
             window.paint_quad(fill(
-                Bounds::new(point(px(wx(layout, x0)), base), size(px(x1 - x0), px(1.0))),
+                Bounds::new(
+                    point(px(wx(layout, x0)), top + below),
+                    size(px(x1 - x0), px(1.0)),
+                ),
                 theme.ime_underline,
             ));
         }
-        if let Some(c) = &clause
-            && let Some((x0, x1)) = span_on_row(layout, row, c)
-        {
-            window.paint_quad(fill(
-                Bounds::new(point(px(wx(layout, x0)), base), size(px(x1 - x0), px(2.0))),
-                theme.ime_underline,
-            ));
+        if let Some(c) = &clause {
+            for (x0, x1, top) in layout.spans(row, c, true) {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(px(wx(layout, x0)), top + below),
+                        size(px(x1 - x0), px(2.0)),
+                    ),
+                    theme.ime_underline,
+                ));
+            }
         }
     }
 }
@@ -249,12 +277,12 @@ fn ime_underline(
 /// The caret of `head`: 2 px wide, the row's height less 2 px, 1 px below the row's top,
 /// centred on the boundary (window coordinates).
 pub(crate) fn caret_rect(layout: &FrameLayout, head: usize) -> Option<Bounds<Pixels>> {
-    let line = u32::try_from(layout.buffer.byte_to_line(head)).ok()?;
-    let row = layout.row(line)?;
-    let x = wx(layout, layout.row_x(row, head)) - CARET_WIDTH / 2.0;
+    // ## m5-t12b (named lines): on its visual row (a wrap point: the row it starts).
+    let p = layout.point_for_offset(head)?;
+    let x = f32::from(p.x) - CARET_WIDTH / 2.0;
     let lh = layout.rows().line_height;
     Some(Bounds::new(
-        point(px(x), row.top + px(1.0)),
+        point(px(x), p.y + px(1.0)),
         size(px(CARET_WIDTH), lh - px(2.0)),
     ))
 }
