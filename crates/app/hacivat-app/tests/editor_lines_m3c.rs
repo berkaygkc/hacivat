@@ -260,7 +260,15 @@ fn history_recall_at_the_last_line(cx: &mut TestAppContext) {
     let expected = if cfg!(target_os = "macos") {
         "History recall works in an empty console.".to_owned()
     } else {
-        let chord = chord_of(vcx, "editor.move_line_up").expect("move line up has a chord here");
+        // ## m5-ci-4: `chord_of` reads Workspace bindings; move line is bound in `Editor`.
+        let km = active_keymap(vcx);
+        let chord = km
+            .keymap
+            .bindings_for("editor.move_line_up", &km.layout)
+            .into_iter()
+            .find(|b| b.context == "Editor")
+            .map(|b| hacivat_ui_core::keymap::chord_string(&b.chord))
+            .expect("move line up has an Editor chord here");
         format!("History recall works in an empty console. To move the line, press {chord}.")
     };
     assert_eq!(said(vcx, &editor), expected);
