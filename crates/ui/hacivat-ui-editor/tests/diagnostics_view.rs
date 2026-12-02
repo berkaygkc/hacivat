@@ -20,7 +20,7 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use hacivat_text::{ChangeDesc, FoldKind, FoldRange, Snapshot, TokenOracle};
-use hacivat_ui::icon::IconName;
+use hacivat_ui::icon::{IconName, icon_record, icon_take};
 use hacivat_ui::l10n::{UiArg, UiText, UiTextProvider};
 use hacivat_ui::text::TextFn;
 use hacivat_ui_core::theme::{Theme, ThemeMode};
@@ -776,6 +776,14 @@ fn no_red_except_errors(cx: &mut TestAppContext) {
     assert!(q.iter().any(|(b, c)| *c == blue
         && f32::from(b.origin.x) >= track_x
         && close(f32::from(b.size.height), 3.0)));
+    // Fix round 1 (I2): the glyphs' hues, read as drawn.
+    icon_record();
+    draw(o.vcx);
+    let icons = icon_take();
+    let hue = |name: IconName| icons.iter().find(|i| i.name == name).map(|i| i.color);
+    assert_eq!(hue(IconName::TriangleAlert), Some(amber), "{icons:?}");
+    assert_eq!(hue(IconName::Info), Some(blue), "{icons:?}");
+    assert!(!icons.iter().any(|i| i.color == red), "{icons:?}");
     // An error: red squiggle, red glyph, red scrollbar mark.
     push(
         &mut o,
@@ -799,6 +807,17 @@ fn no_red_except_errors(cx: &mut TestAppContext) {
         quads(&mut o)
             .iter()
             .any(|(b, c)| *c == red && f32::from(b.origin.x) >= track_x)
+    );
+    icon_record();
+    draw(o.vcx);
+    let icons = icon_take();
+    let reds: Vec<_> = icons.iter().filter(|i| i.color == red).collect();
+    assert_eq!(reds.len(), 1, "{icons:?}");
+    assert_eq!(reds[0].name, IconName::CircleX);
+    assert!(
+        icons
+            .iter()
+            .any(|i| i.name == IconName::TriangleAlert && i.color == amber)
     );
     assert_eq!(
         o.vcx
@@ -949,4 +968,175 @@ fn a_folded_header_shows_the_errors_inside(cx: &mut TestAppContext) {
     );
     assert!(o.vcx.debug_bounds("fold-badge-0").is_some(), "the badge");
     assert!(o.vcx.debug_bounds("diag-glyph-0").is_some());
+}
+
+// ---- fix round 1 ---------------------------------------------------------------------------------
+
+/// The blue 1 × 1 dots of the last frame.
+fn blue_dots(o: &mut Opened<'_>) -> usize {
+    let blue = colors(o).2;
+    quads(o)
+        .iter()
+        .filter(|(b, c)| {
+            *c == blue
+                && close(f32::from(b.size.width), 1.0)
+                && close(f32::from(b.size.height), 1.0)
+        })
+        .count()
+}
+
+/// I3: a statement-wide info over a long line, and 20 overlapping info runs on each of 60
+/// lines, paint at most one dot per 2 px of the visible width per row.
+#[gpui::test]
+fn dotted_runs_are_clipped_to_the_view_and_merged(cx: &mut TestAppContext) {
+    let long = format!("SELECT '{}';", "x".repeat(20_000));
+    let mut o = open(cx, &long, 0);
+    push(
+        &mut o,
+        DiagSource::Safety,
+        None,
+        vec![diag(0..long.len(), Severity::Info, DiagSource::Safety)],
+    );
+    draw(o.vcx);
+    let width = 800.0 - 72.0;
+    let one_row = (width / 2.0) as usize + 2;
+    let dots = blue_dots(&mut o);
+    assert!(dots > 0 && dots <= one_row, "{dots} > {one_row}");
+    // 60 lines of 120 characters, 20 info runs over each whole line.
+    let line = format!("{};\n", "y".repeat(120));
+    let text = line.repeat(60);
+    let mut o2 = open(cx, &text, 0);
+    let n = line.len();
+    let items: Vec<EditorDiagnostic> = (0..60)
+        .flat_map(|l| {
+            (0..20).map(move |_| diag(l * n..l * n + n - 1, Severity::Info, DiagSource::Safety))
+        })
+        .collect();
+    push(&mut o2, DiagSource::Safety, None, items);
+    draw(o2.vcx);
+    let rows = o2.vcx.read(|cx| {
+        o2.editor
+            .read(cx)
+            .last_layout()
+            .map(|l| l.painted_lines().len())
+            .unwrap_or(0)
+    });
+    let dots = blue_dots(&mut o2);
+    assert!(dots <= rows * one_row, "{dots} > {rows} × {one_row}");
+}
+
+/// `editor.next_problem` onto a line already in view moves the caret and nothing else (no
+/// scroll: the Still Focus Rule), and announces the problem with its line.
+#[gpui::test]
+fn next_problem_in_view_does_not_scroll_and_is_announced(cx: &mut TestAppContext) {
+    let text: String = (0..60).map(|i| format!("l{i:03};\n")).collect();
+    let mut o = open(cx, &text, 0);
+    push(
+        &mut o,
+        DiagSource::Safety,
+        None,
+        vec![diag(
+            5 * 6..5 * 6 + 4,
+            Severity::Warning,
+            DiagSource::Safety,
+        )],
+    );
+    draw(o.vcx);
+    let first = |o: &Opened<'_>| {
+        o.vcx
+            .read(|cx| o.editor.read(cx).last_layout().unwrap().rows().first_y)
+    };
+    let before = first(&o);
+    run(&mut o, "editor.next_problem");
+    draw(o.vcx);
+    let head = o
+        .vcx
+        .read(|cx| o.editor.read(cx).snapshot().selection.main().head);
+    assert_eq!(head, 30);
+    assert_eq!(first(&o), before, "no scroll for a line in view");
+    let said = o.vcx.read(|cx| {
+        hacivat_ui_editor::commands::status_message(o.editor.read(cx)).map(|s| s.to_string())
+    });
+    assert_eq!(
+        said.as_deref(),
+        Some("hv-diag-at-line text=hv-diag-a11y severity=warning message=Warning message line=6")
+    );
+}
+
+fn platform() -> hacivat_ui_core::keymap::KeymapPlatform {
+    use hacivat_ui_core::keymap::KeymapPlatform;
+    if cfg!(target_os = "macos") {
+        KeymapPlatform::MacOs
+    } else if cfg!(target_os = "windows") {
+        KeymapPlatform::Windows
+    } else {
+        KeymapPlatform::Linux
+    }
+}
+
+/// The command `key` resolves to in the editor through the shipped keymap.
+fn resolve(key: &str) -> String {
+    use hacivat_ui_core::keymap::{ContextStack, KeyboardLayoutId, Resolution, parse_chord};
+    let km = hacivat_ui::keymaps::load(platform(), "hacivat", None).0;
+    let chord = parse_chord(key).unwrap()[0];
+    match km.resolve(
+        &ContextStack(vec!["Workspace", hacivat_ui_editor::EDITOR_CONTEXT]),
+        &[],
+        &chord,
+        &KeyboardLayoutId("us".into()),
+        false,
+    ) {
+        Resolution::Command(id) => id.to_string(),
+        other => panic!("{key} resolves to {other:?}"),
+    }
+}
+
+/// F8 (and on macOS the second pair, ⌃⌥⌘↓/↑, R-M5-49) reach the problem through the real
+/// keymap.
+#[gpui::test]
+fn f8_and_the_mac_pair_reach_the_problem_through_the_keymap(cx: &mut TestAppContext) {
+    let text = "SELECT 1;\nSELECT x;\nSELECT 3;\n";
+    let mut o = open(cx, text, 0);
+    push(
+        &mut o,
+        DiagSource::Safety,
+        None,
+        vec![diag(17..18, Severity::Error, DiagSource::Safety)],
+    );
+    let mut keys = vec![("f8", 17usize), ("shift-f8", 17)];
+    if cfg!(target_os = "macos") {
+        keys.push(("ctrl-alt-cmd-down", 17));
+        keys.push(("ctrl-alt-cmd-up", 17));
+    }
+    for (key, at) in keys {
+        caret(&mut o, 0);
+        let id = resolve(key);
+        assert!(id.ends_with("_problem"), "{key}: {id}");
+        run(&mut o, &id);
+        let head = o
+            .vcx
+            .read(|cx| o.editor.read(cx).snapshot().selection.main().head);
+        assert_eq!(head, at, "{key}");
+    }
+}
+
+/// A push replaces its statement's items only: an item at the statement's end belongs to the
+/// next statement (half-open), unless it is a zero-length item right there.
+#[gpui::test]
+fn a_push_keeps_the_next_statements_items(cx: &mut TestAppContext) {
+    let text = "a;b;";
+    let mut o = open(cx, text, 0);
+    push(
+        &mut o,
+        DiagSource::Safety,
+        None,
+        vec![
+            diag(2..3, Severity::Warning, DiagSource::Safety),
+            diag(2..2, Severity::Error, DiagSource::Safety),
+        ],
+    );
+    push(&mut o, DiagSource::Safety, Some(0..2), Vec::new());
+    let d = drawn(&o);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].range, 2..3, "the next statement's item stays");
 }

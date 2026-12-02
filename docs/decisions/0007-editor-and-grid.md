@@ -2577,7 +2577,10 @@ lines in `view.rs`, `element.rs`, `gutter.rs`, `scrollbar.rs`, `fold_gutter.rs`,
     held). No edit since the editor opened counts as idle: an opened file's errors show at once.
   - **No blink (the PO's flicker rule).** A push that repeats a parse error already on screen
     (same range, severity, message and code) keeps it drawn, even with the caret in its
-    statement: typing in a statement with a shown error never hides it for a second.
+    statement: typing elsewhere in a statement with a shown error does not hide it. Only an
+    exact repeat is kept (fix round 1 wording): an error whose range, message or code changed
+    (the user typed inside it, or the parser now reports it elsewhere) is a new one and waits as
+    any other does.
     `a_shown_parse_error_never_blinks_while_typing` pins it (mutation-checked: without the rule
     it fails). An error a push no longer has goes at once (truth before stillness).
   - Semantic and lint pushes wait 150 ms, each new one restarting the wait; safety and
@@ -2681,3 +2684,62 @@ lines in `view.rs`, `element.rs`, `gutter.rs`, `scrollbar.rs`, `fold_gutter.rs`,
   this statement" (`hv-diag-deferred`, not shown by the editor). **Task 40:** fix descriptions
   and the problems panel's Apply fix. **Task 44:** VoiceOver on the card and the glyphs, the
   shots.
+
+### m5-t08 fix round 1 (review of d7274f6c: 3 Important, minors)
+
+Where it differs from the bullets above, this wins.
+
+- **I1: a card the focus left closes.** Each of the card's focus handles (the card, its buttons)
+  gets an `on_focus_out` listener (`hover::watch_focus`, made once per handle when the overlay
+  renders). When the focus leaves the card for anything other than the card or the editor
+  (another pane, a dialog, the window's next stop), the card closes and the focus stays where it
+  went; coming back to the editor does not bring the card back. Every close from a frame
+  (`close_later`: its line scrolled away, no room on its side) now goes through `close_in` with
+  `defer_in`, so a card holding the focus gives it back to the editor, never to a handle no frame
+  draws. A card whose content a push empties while the focus is in it is marked and closed by the
+  next frame the same way. Tests: `the_card_closes_when_the_focus_leaves_it_for_another_stop`,
+  `a_focused_card_whose_line_scrolls_away_returns_the_focus` (both fail with the fix disabled,
+  checked).
+- **I2:** `no_red_except_errors` reads the glyphs' hues as drawn (`icon_record`/`icon_take`):
+  `TriangleAlert` amber, `Info` blue, then exactly one red icon, the error's `CircleX`.
+- **I3: squiggles are clipped before they are painted.** Each run is clipped to the visible text
+  area (a long line's statement-wide run, a run scrolled sideways); a hint's dots draw only when
+  its start is in view; a row's info runs are merged before their dots are painted, so a frame
+  paints at most one dot per 2 px of the visible width per row
+  (`dotted_runs_are_clipped_to_the_view_and_merged`: a 20,000-character line with one info, and
+  60 lines × 20 overlapping info runs). The rows are swept once (an active list over the items in
+  text order), not scanned per row; the glyph rows are built without a search.
+- **Minors.**
+  - Debounced semantic and lint pushes keep only the latest per (source, scope); a
+    whole-document push supersedes every waiting one of its source.
+  - A push's scope is half-open: an item starting at the scope's end is the next statement's,
+    except a zero-length item right there (a missing token at the end)
+    (`a_push_keeps_the_next_statements_items`).
+  - An open card follows the field (`hover::diagnostics_changed`, after a push and after the idle
+    release): a changed diagnostic is shown as it is now, a removed one leaves the service's part
+    only, and a card left with nothing closes (`an_open_card_follows_a_push`).
+  - **Apply fix is for Safe fixes only, by contract:** the card offers its first entry of
+    `EditorDiagnostic::fixes`, whose doc now says a service lists only `Safe` fixes there (R-M5-12;
+    Task 40 keeps to it). The editor cannot tell a fix's safety itself (`FixId` is opaque).
+  - Without the host's `ShortcutHints`, the footer names the command (`hv-cmd-editor-show-info`,
+    `hv-cmd-editor-escape`) instead of an empty key (`the_footer_names_the_command_without_key_hints`).
+  - The scrollbar's diagnostic marks are built only when the track draws marks.
+  - DESIGN.md's gutter width (the `editor-gutter-width` token and the prose) is 72px;
+    `cargo xtask tokens` regenerated `generated.rs` (the token is not read by code: the editor's
+    `GUTTER_BASE` is).
+  - Tests added: Next problem onto a line in view moves the caret only and announces "…, line 6"
+    (`next_problem_in_view_does_not_scroll_and_is_announced`); F8, ⇧F8 and on macOS ⌃⌥⌘↓/↑
+    resolve through the shipped keymap and reach the problem
+    (`f8_and_the_mac_pair_reach_the_problem_through_the_keymap`); Tab cycles two buttons and
+    wraps, and Reveal reaches the host as `EditorEvent::HoverAction(42)`
+    (`tab_cycles_two_buttons_and_the_service_action_reaches_the_host`).
+- **Recorded, not changed.**
+  - *Paste over a squiggle:* a paste that replaces exactly an item's text keeps both anchors
+    (`TrackDel` only drops an anchor a deletion spans), so the item stays over the pasted text
+    until the next push; a paste over a larger range drops it.
+  - *Soft wrap (Task 12b):* a zero-length item at a wrapped row's end draws its cell on the row the
+    offset maps to; Task 12b decides which visual row owns a wrap boundary.
+  - *Fold badge:* the badge's width joins the inlay's, so end-of-line statuses on a folded header
+    shift right by it; the badge never shifts the text.
+  - *One-frame card lag:* a card's first frame measures and draws nothing (as the completion
+    popup's); a part arriving later is drawn in the frame after its reply lands.

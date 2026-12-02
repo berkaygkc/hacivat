@@ -1215,7 +1215,12 @@ pub(crate) fn paint_frame(
     let ticks = crate::find::tick_rows(v, frame.track, &map);
     let current = crate::find::current_tick(v, frame.track, &map);
     // ## m5-t08-diagnostics (named line): the diagnostics' marks.
-    let diag_marks = crate::diagnostics::track_marks(v, cx);
+    // Fix round 1: built only when the track draws marks (the text is taller than the view).
+    let diag_marks = if map.visible_rows() > frame.visible_lines {
+        crate::diagnostics::track_marks(v, cx)
+    } else {
+        Vec::new()
+    };
     let map = &map;
     scrollbar::paint(
         &ScrollbarCtx {

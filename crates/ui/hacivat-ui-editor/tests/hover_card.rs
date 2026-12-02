@@ -26,9 +26,9 @@ use hacivat_ui_core::theme::{Theme, ThemeMode};
 use hacivat_ui_editor::completion::PopupSide;
 use hacivat_ui_editor::{
     DecorationSource, DiagSource, DiagnosticsPush, DocContext, DocId, EditorConfig,
-    EditorDiagnostic, EditorView, ExecAction, ExecAt, ExecPreview, FixId, FixOutcome, FixReply,
-    HoverAction, HoverContent, HoverPart, HoverReply, HoverRow, HoverTarget, InvalidateFn,
-    LanguageService, NoTokens, RequestId, Severity, StatementSpan,
+    EditorDiagnostic, EditorEvent, EditorView, ExecAction, ExecAt, ExecPreview, FixId, FixOutcome,
+    FixReply, HoverAction, HoverContent, HoverPart, HoverReply, HoverRow, HoverTarget,
+    InvalidateFn, LanguageService, NoTokens, RequestId, Severity, StatementSpan,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -175,6 +175,8 @@ struct Host {
     editor: Entity<EditorView>,
     top: f32,
     presses_above: Rc<Cell<u32>>,
+    // ## m5-t08 fix round 1: another focusable stop beside the editor.
+    other: gpui::FocusHandle,
 }
 
 impl Render for Host {
@@ -194,13 +196,25 @@ impl Render for Host {
                     }),
             )
             .child(div().w(px(800.0)).h(px(400.0)).child(self.editor.clone()))
+            .child(
+                div()
+                    .id("other")
+                    .track_focus(&self.other)
+                    .w(px(10.0))
+                    .h(px(10.0)),
+            )
     }
 }
+
+/// The editor and the stop beside it.
+type Parts = (Entity<EditorView>, gpui::FocusHandle);
 
 struct Opened<'a> {
     editor: Entity<EditorView>,
     fake: Rc<Fake>,
     presses_above: Rc<Cell<u32>>,
+    other: gpui::FocusHandle,
+    events: Rc<RefCell<Vec<EditorEvent>>>,
     vcx: &'a mut VisualTestContext,
 }
 
@@ -226,7 +240,7 @@ fn open_at<'a>(cx: &'a mut TestAppContext, text: &str, caret: usize, top: f32) -
     let fake = Rc::new(Fake::default());
     let text = text.to_string();
     let service: Rc<dyn LanguageService> = fake.clone();
-    let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::default();
+    let slot: Rc<RefCell<Option<Parts>>> = Rc::default();
     let out = slot.clone();
     let presses_above: Rc<Cell<u32>> = Rc::default();
     let presses = presses_above.clone();
@@ -242,14 +256,24 @@ fn open_at<'a>(cx: &'a mut TestAppContext, text: &str, caret: usize, top: f32) -
                 cx,
             )
         });
-        *out.borrow_mut() = Some(editor.clone());
+        let other = cx.focus_handle();
+        *out.borrow_mut() = Some((editor.clone(), other.clone()));
         Host {
             editor,
             top,
             presses_above: presses,
+            other,
         }
     });
-    let editor = slot.borrow().clone().unwrap();
+    let (editor, other) = slot.borrow().clone().unwrap();
+    let events: Rc<RefCell<Vec<EditorEvent>>> = Rc::default();
+    let seen = events.clone();
+    vcx.update(|_, cx| {
+        cx.subscribe(&editor, move |_, ev: &EditorEvent, _| {
+            seen.borrow_mut().push(ev.clone());
+        })
+        .detach();
+    });
     vcx.update(|window, _| window.activate_window());
     editor.update_in(vcx, |v, window, cx| {
         let f = v.focus_handle(cx);
@@ -262,6 +286,8 @@ fn open_at<'a>(cx: &'a mut TestAppContext, text: &str, caret: usize, top: f32) -
         editor,
         fake,
         presses_above,
+        other,
+        events,
         vcx,
     }
 }
@@ -614,4 +640,180 @@ fn a_card_on_the_first_line_hangs_below(cx: &mut TestAppContext) {
         .vcx
         .read(|cx| o.editor.read(cx).caret_bounds().unwrap().bottom());
     assert!(b.top() >= line_bottom - px(1.0), "{b:?}");
+}
+
+// ---- fix round 1 ---------------------------------------------------------------------------------
+
+/// I1: the focus leaving the card for another stop closes it (the focus stays where it went);
+/// coming back to the editor does not bring the card back.
+#[gpui::test]
+fn the_card_closes_when_the_focus_leaves_it_for_another_stop(cx: &mut TestAppContext) {
+    let null = SQL.find("= NULL").unwrap();
+    let mut o = open_at(cx, SQL, null + 2, 0.0);
+    error_at(&mut o, null..null + 6, Some(FixId(7)));
+    run(&mut o, "editor.show_info");
+    run(&mut o, "editor.show_info");
+    assert!(card_focused(&mut o));
+    let other = o.other.clone();
+    o.vcx.update(|window, cx| window.focus(&other, cx));
+    settle(o.vcx);
+    assert!(card(&o).is_none(), "closed when the focus left");
+    assert!(
+        o.vcx.update(|window, _| other.is_focused(window)),
+        "the focus stays where it went"
+    );
+    // Back to the editor: no card comes back.
+    o.editor.update_in(o.vcx, |v, window, cx| {
+        let f = v.focus_handle(cx);
+        window.focus(&f, cx);
+    });
+    settle(o.vcx);
+    assert!(card(&o).is_none());
+    assert!(card_bounds(&mut o).is_none());
+}
+
+/// I1: a card holding the focus (no button: the card itself) whose line scrolls away closes and
+/// gives the focus back to the editor, never to the window's root.
+#[gpui::test]
+fn a_focused_card_whose_line_scrolls_away_returns_the_focus(cx: &mut TestAppContext) {
+    let text = format!("{}{SQL}\n{}", "--\n".repeat(12), "--\n".repeat(60));
+    let null = text.find("= NULL").unwrap();
+    let mut o = open_at(cx, &text, null + 2, 0.0);
+    error_at(&mut o, null..null + 6, None);
+    run(&mut o, "editor.show_info");
+    run(&mut o, "editor.show_info");
+    assert!(card_focused(&mut o), "the card itself holds the focus");
+    o.vcx.simulate_event(gpui::ScrollEvent {
+        // Below the card (it occludes the wheel too).
+        position: point(px(400.0), px(390.0)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+        ..Default::default()
+    });
+    draw(o.vcx);
+    settle(o.vcx);
+    assert!(card(&o).is_none(), "its line is gone");
+    assert!(editor_focused(&mut o), "back to the editor");
+}
+
+/// Tab cycles the card's two buttons (Apply fix, then the service's Reveal) and wraps; the
+/// service action reaches the host as `EditorEvent::HoverAction`.
+#[gpui::test]
+fn tab_cycles_two_buttons_and_the_service_action_reaches_the_host(cx: &mut TestAppContext) {
+    let users = SQL.find("users").unwrap();
+    let mut o = open_at(cx, SQL, users + 1, 0.0);
+    error_at(&mut o, users..users + 5, Some(FixId(7)));
+    run(&mut o, "editor.show_info");
+    assert_eq!(card(&o).unwrap().content.parts.len(), 2);
+    run(&mut o, "editor.show_info");
+    assert!(card_focused(&mut o), "on Apply fix");
+    key(&mut o, "tab");
+    key(&mut o, "enter");
+    settle(o.vcx);
+    assert!(
+        o.events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, EditorEvent::HoverAction(42))),
+        "Reveal reached the host"
+    );
+    assert!(o.fake.fixes.borrow().is_empty(), "the fix did not run");
+    assert!(card(&o).is_none());
+    assert!(editor_focused(&mut o));
+    // Again: Tab, Tab wraps back to Apply fix; Shift+Tab goes back too.
+    run(&mut o, "editor.show_info");
+    run(&mut o, "editor.show_info");
+    key(&mut o, "tab");
+    key(&mut o, "tab");
+    key(&mut o, "shift-tab");
+    key(&mut o, "shift-tab");
+    key(&mut o, "enter");
+    settle(o.vcx);
+    assert_eq!(o.fake.fixes.borrow().as_slice(), &[FixId(7)]);
+}
+
+/// An open card follows the field: a push that removes its diagnostic leaves the service's part
+/// only; one that removes the last part closes it.
+#[gpui::test]
+fn an_open_card_follows_a_push(cx: &mut TestAppContext) {
+    let users = SQL.find("users").unwrap();
+    let mut o = open_at(cx, SQL, users + 1, 0.0);
+    error_at(&mut o, users..users + 5, None);
+    run(&mut o, "editor.show_info");
+    assert_eq!(card(&o).unwrap().content.parts.len(), 2);
+    let version = o.vcx.read(|cx| o.editor.read(cx).snapshot().version);
+    o.editor.update(o.vcx, |v, cx| {
+        v.push_diagnostics(
+            DiagnosticsPush {
+                source: DiagSource::Safety,
+                version,
+                scope: None,
+                items: Vec::new(),
+            },
+            cx,
+        );
+    });
+    settle(o.vcx);
+    let titles: Vec<String> = card(&o)
+        .expect("still open")
+        .content
+        .parts
+        .iter()
+        .map(|p| p.title.to_string())
+        .collect();
+    assert_eq!(titles, ["users"]);
+    // A diagnostic-only card closes when its diagnostic goes.
+    run(&mut o, "editor.escape");
+    let null = SQL.find("= NULL").unwrap();
+    o.editor
+        .update(o.vcx, |v, cx| v.select_range(null + 1..null + 1, cx));
+    error_at(&mut o, null..null + 6, None);
+    run(&mut o, "editor.show_problem");
+    assert!(card(&o).is_some());
+    o.editor.update(o.vcx, |v, cx| {
+        v.push_diagnostics(
+            DiagnosticsPush {
+                source: DiagSource::Safety,
+                version,
+                scope: None,
+                items: Vec::new(),
+            },
+            cx,
+        );
+    });
+    settle(o.vcx);
+    assert!(card(&o).is_none());
+}
+
+/// Without the host's key names (no `ShortcutHints`), the footer names the command.
+#[gpui::test]
+fn the_footer_names_the_command_without_key_hints(cx: &mut TestAppContext) {
+    let null = SQL.find("= NULL").unwrap();
+    let mut o = open_at(cx, SQL, null + 2, 0.0);
+    error_at(&mut o, null..null + 6, None);
+    o.vcx.update(|_, cx| {
+        cx.set_global(hacivat_ui::text::TextRegistry {
+            enabled: true,
+            frame: Vec::new(),
+        })
+    });
+    run(&mut o, "editor.show_info");
+    o.vcx.update(|_, cx| {
+        cx.global_mut::<hacivat_ui::text::TextRegistry>()
+            .frame
+            .clear()
+    });
+    draw(o.vcx);
+    let texts: Vec<String> = o.vcx.read(|cx| {
+        cx.global::<hacivat_ui::text::TextRegistry>()
+            .frame
+            .iter()
+            .map(|t| t.text.to_string())
+            .collect()
+    });
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "hv-hover-focus-hint key=hv-cmd-editor-show-info"),
+        "{texts:?}"
+    );
 }

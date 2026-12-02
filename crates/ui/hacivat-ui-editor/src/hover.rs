@@ -51,8 +51,8 @@ use hacivat_ui_core::gpui_surface::{
     Anchor, AnyElement, App, AvailableSpace, Context, Div, Entity, FluentBuilder as _, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement as _, Pixels, Point, Role, SharedString, Size, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, deferred, div, point, px,
-    size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored, deferred,
+    div, point, px, size,
 };
 use hacivat_ui_core::theme::{Theme, ThemeMode, popover_surface};
 use smallvec::SmallVec;
@@ -164,6 +164,16 @@ struct Card {
     keyboard: bool,
     version: u64,
     placement: Option<Placement>,
+    // ## m5-t08 fix round 1
+    /// The offset it was asked for (the field's diagnostic there is looked up again when a
+    /// push changes it).
+    offset: usize,
+    /// The service's answer, kept to merge with the field's diagnostic again.
+    service: Option<HoverContent>,
+    /// The focus moved into it (a second `editor.show_info`).
+    entered: bool,
+    /// It goes at the next frame, giving the focus back to the editor (`close_in`).
+    doomed: bool,
 }
 
 /// The card's state in `EditorView` (P11).
@@ -182,6 +192,9 @@ pub(crate) struct HoverState {
     home: HomeSlot,
     card_focus: RefCell<Option<FocusHandle>>,
     buttons: RefCell<Vec<FocusHandle>>,
+    // ## m5-t08 fix round 1 (I1): a focus-out listener per handle of the card (the card, then
+    // its buttons in order), made once.
+    focus_outs: RefCell<Vec<Subscription>>,
 }
 
 impl std::fmt::Debug for HoverState {
@@ -268,12 +281,67 @@ pub(crate) fn close_in(v: &mut EditorView, window: &mut Window, cx: &mut Context
     }
 }
 
-/// Closes the card after this update (from a frame's prepaint).
-fn close_later(cx: &mut Context<EditorView>) {
-    let weak = cx.weak_entity();
-    cx.defer(move |cx| {
-        let _ = weak.update(cx, close);
-    });
+/// Closes the card after this update (from a frame's prepaint), giving the focus back to the
+/// editor when it was in the card (fix round 1, I1: never left on a handle no frame draws).
+fn close_later(window: &Window, cx: &mut Context<EditorView>) {
+    cx.defer_in(window, close_in);
+}
+
+// ## m5-t08 fix round 1 (I1)
+/// The focus left one of the card's handles: when it went neither into the card nor to the
+/// editor (another pane, a dialog, the window's next stop), the card closes and the focus stays
+/// where it went. Runs while the window draws, so it asks for the next frame itself.
+fn focus_left(v: &mut EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
+    let Some(card) = v.hover.card.as_ref() else {
+        return;
+    };
+    if !card.entered || focus_inside(v, window) || v.focus.is_focused(window) {
+        return;
+    }
+    close(v, cx);
+    hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
+}
+
+/// Listens for the focus leaving each of the card's handles (made once per handle).
+fn watch_focus(v: &EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
+    let mut handles: Vec<FocusHandle> = v.hover.card_focus.borrow().iter().cloned().collect();
+    handles.extend(v.hover.buttons.borrow().iter().cloned());
+    let mut subs = v.hover.focus_outs.borrow_mut();
+    for h in handles.iter().skip(subs.len()) {
+        subs.push(cx.on_focus_out(h, window, |v, _, window, cx| focus_left(v, window, cx)));
+    }
+}
+
+// ## m5-t08 fix round 1
+/// A push changed the field: an open card shows the diagnostic now at its offset (another
+/// message, none). A card left with nothing closes (at the next frame when the focus is in
+/// it, so the focus goes back to the editor).
+pub(crate) fn diagnostics_changed(v: &mut EditorView, cx: &mut Context<EditorView>) {
+    let Some(card) = v.hover.card.as_ref() else {
+        return;
+    };
+    let (offset, service) = (card.offset, card.service.clone());
+    let diag = crate::diagnostics::hover_part(v, offset, cx);
+    match merge(diag, service) {
+        Some(content) => {
+            if let Some(card) = v.hover.card.as_mut()
+                && card.content != content
+            {
+                card.content = content;
+                cx.notify();
+            }
+        }
+        None => {
+            if let Some(card) = v.hover.card.as_mut()
+                && card.entered
+            {
+                card.doomed = true;
+                cx.notify();
+            } else {
+                close(v, cx);
+            }
+        }
+    }
 }
 
 /// Merges the editor's diagnostic part (`diag`) with the service's answer: the diagnostic
@@ -323,6 +391,10 @@ fn open_at(
             keyboard,
             version,
             placement: None,
+            offset,
+            service: None,
+            entered: false,
+            doomed: false,
         });
         cx.notify();
     }
@@ -360,17 +432,24 @@ fn on_reply(
     }
     v.hover.asked = None;
     let diag = crate::diagnostics::hover_part(v, offset, cx);
-    let Some(merged) = merge(diag, content) else {
+    let Some(merged) = merge(diag, content.clone()) else {
         return;
     };
     match v.hover.card.as_mut() {
-        Some(card) => card.content = merged,
+        Some(card) => {
+            card.content = merged;
+            card.service = content;
+        }
         None => {
             v.hover.card = Some(Card {
                 content: merged,
                 keyboard,
                 version,
                 placement: None,
+                offset,
+                service: content,
+                entered: false,
+                doomed: false,
             })
         }
     }
@@ -383,6 +462,7 @@ fn focus_card(v: &mut EditorView, window: &mut Window, cx: &mut Context<EditorVi
         return;
     };
     card.keyboard = true;
+    card.entered = true;
     v.hover.grace = None;
     let n = actions(&card.content).len();
     let handle = button_handles(v, n, cx)
@@ -573,6 +653,10 @@ pub(crate) fn after_layout(v: &mut EditorView, window: &mut Window, cx: &mut Con
     let Some(card) = v.hover.card.as_ref() else {
         return;
     };
+    if card.doomed {
+        close_later(window, cx);
+        return;
+    }
     let Some(layout) = v.layout.as_ref() else {
         return;
     };
@@ -580,7 +664,7 @@ pub(crate) fn after_layout(v: &mut EditorView, window: &mut Window, cx: &mut Con
         return;
     }
     let Some((top, bottom, x)) = line_of(v, card.content.range.start) else {
-        close_later(cx);
+        close_later(window, cx);
         return;
     };
     let area = layout.rows().bounds;
@@ -617,7 +701,7 @@ pub(crate) fn after_layout(v: &mut EditorView, window: &mut Window, cx: &mut Con
         PopupSide::Below => below,
     };
     if room < px(MIN_CARD_PX) {
-        close_later(cx);
+        close_later(window, cx);
         return;
     }
     let max_x = (viewport.width - width).max(px(0.0));
@@ -668,6 +752,8 @@ pub(crate) fn overlay(
 ) -> Option<AnyElement> {
     let p = v.hover.card.as_ref()?.placement?;
     let el = card_element(v, p.width, Some(p.max_h), window, cx);
+    // ## m5-t08 fix round 1 (I1)
+    watch_focus(v, window, cx);
     let corner = match p.side {
         PopupSide::Above => Anchor::BottomLeft,
         PopupSide::Below => Anchor::TopLeft,
@@ -985,10 +1071,13 @@ fn card_element(
         body = body.child(sec.child(col));
     }
     let foot_text = if focused {
-        let esc = hint(cx, "editor.escape").unwrap_or_else(|| "esc".into());
+        // Fix round 1: without the host's key names, the commands' titles say it.
+        let esc = hint(cx, "editor.escape")
+            .unwrap_or_else(|| crate::commands::message(cx, "hv-cmd-editor-escape", &[]));
         crate::commands::message(cx, "hv-hover-back-hint", &[("esc", UiArg::Text(esc))])
     } else {
-        let key = hint(cx, "editor.show_info").unwrap_or_default();
+        let key = hint(cx, "editor.show_info")
+            .unwrap_or_else(|| crate::commands::message(cx, "hv-cmd-editor-show-info", &[]));
         crate::commands::message(cx, "hv-hover-focus-hint", &[("key", UiArg::Text(key))])
     };
     let footer = div()

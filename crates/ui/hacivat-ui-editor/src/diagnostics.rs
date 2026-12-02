@@ -18,7 +18,9 @@
 //! - **Timing (R-M5-13).** A parse error in the statement that holds the main caret is held
 //!   (not drawn) until the caret leaves that statement or 1,000 ms pass with no edit; elsewhere
 //!   it shows at once. A parse error already on screen stays drawn when a push repeats it (same
-//!   range, severity, message and code), so typing never makes a squiggle blink. Semantic and
+//!   range, severity, message and code): typing elsewhere in its statement does not hide it.
+//!   Only an exact repeat is kept; an error whose range or text changed is a new one and waits
+//!   like any other (fix round 1 wording). Semantic and
 //!   lint pushes are debounced 150 ms; safety and execution pushes apply at once.
 //! - **Stale.** An edit inside or at the edge of an execution error's statement (the push's
 //!   scope, a container range) marks it stale: drawn `text_3`, "Edited since it ran". The
@@ -118,6 +120,9 @@ pub struct EditorDiagnostic {
     /// A rule or error code, shown verbatim.
     pub code: Option<SharedString>,
     /// The fixes offered (only verified, safe ones are applied in one click).
+    ///
+    /// ## m5-t08 fix round 1: the hover card offers Apply fix for the first one, so a service
+    /// lists only `Safe` fixes here (R-M5-12; Task 40's contract).
     pub fixes: SmallVec<[FixId; 1]>,
     /// The text changed under it since it was found (an execution error edited since it ran):
     /// drawn dimmed.
@@ -407,6 +412,14 @@ fn caret_statement(v: &EditorView) -> Range<usize> {
     buf.line_range(buf.byte_to_line(head.min(buf.len_bytes())), false)
 }
 
+/// Whether an item belongs to a push's `scope`: its start inside the half-open range (an item
+/// at the scope's end is the next statement's), or a zero-length item right at its end (a
+/// missing token at the statement's end; ## m5-t08 fix round 1).
+fn in_scope(item: &Range<usize>, scope: &Range<usize>) -> bool {
+    (scope.start <= item.start && item.start < scope.end)
+        || (item.is_empty() && item.start == scope.end)
+}
+
 fn in_range(item: &Range<usize>, stmt: &Range<usize>) -> bool {
     item.start <= stmt.end && item.end >= stmt.start
 }
@@ -415,6 +428,11 @@ fn in_range(item: &Range<usize>, stmt: &Range<usize>) -> bool {
 /// pushes wait out [`DEBOUNCE`] (a newer one restarts the wait); the others apply now.
 pub(crate) fn push(v: &mut EditorView, push: DiagnosticsPush, cx: &mut Context<EditorView>) {
     if matches!(push.source, DiagSource::Semantic | DiagSource::Lint) {
+        // ## m5-t08 fix round 1: only the latest push of a source for a statement waits (a
+        // whole-document push supersedes every waiting one of its source).
+        v.diagnostics
+            .pending
+            .retain(|p| p.source != push.source || (push.scope.is_some() && p.scope != push.scope));
         v.diagnostics.pending.push(push);
         let timer = cx.background_executor().timer(DEBOUNCE);
         v.diagnostics.debounce = Some(cx.spawn(async move |this, cx| {
@@ -515,10 +533,7 @@ fn apply(v: &mut EditorView, mut push: DiagnosticsPush, cx: &mut Context<EditorV
         .items
         .iter()
         .filter(|(_, e)| {
-            e.diag.source == source
-                && scope
-                    .as_ref()
-                    .is_none_or(|s| s.start <= e.diag.range.start && e.diag.range.start <= s.end)
+            e.diag.source == source && scope.as_ref().is_none_or(|s| in_scope(&e.diag.range, s))
         })
         .map(|(id, _)| *id)
         .collect();
@@ -551,6 +566,8 @@ fn apply(v: &mut EditorView, mut push: DiagnosticsPush, cx: &mut Context<EditorV
     if held_any {
         arm_idle(v, cx);
     }
+    // ## m5-t08 fix round 1: an open card shows the field's diagnostic as it is now.
+    crate::hover::diagnostics_changed(v, cx);
 }
 
 /// (Re)arms the idle release: [`PARSE_IDLE`] after the last edit.
@@ -568,6 +585,7 @@ fn arm_idle(v: &mut EditorView, cx: &mut Context<EditorView>) {
         let _ = this.update(cx, |v, cx| {
             v.diagnostics.idle = None;
             if release(v, None) {
+                crate::hover::diagnostics_changed(v, cx);
                 cx.notify();
             }
         });
@@ -718,13 +736,24 @@ pub(crate) fn paint_squiggles(v: &EditorView, layout: &FrameLayout, window: &mut
     let lh = layout.rows().line_height;
     let advance = layout.advance;
     let area = layout.rows().bounds;
+    // ## m5-t08 fix round 1 (I3): every mark is clipped to the visible text area before it is
+    // painted (a long line's run, a statement-wide info), and a row's dotted runs are merged, so
+    // a frame paints at most one dot per 2 px of the visible width per row.
+    let (left, right) = (f32::from(area.left()), f32::from(area.right()));
+    // Fix round 1 (minor): one sweep over the rows (the items are in text order), not a scan of
+    // every earlier item per row.
+    let mut next = 0;
+    let mut active: Vec<&Drawn> = Vec::new();
     window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
         for row in &layout.lines {
             let lb = row.line_bytes.clone();
-            // Items whose start lies after the row cannot reach it.
-            let end = drawn.partition_point(|d| d.range.start <= lb.end);
+            while next < drawn.len() && drawn[next].range.start <= lb.end {
+                active.push(&drawn[next]);
+                next += 1;
+            }
+            active.retain(|d| d.range.end >= lb.start);
             let mut on_row: SmallVec<[(Severity, bool, usize, usize); 8]> = SmallVec::new();
-            for d in drawn[..end].iter() {
+            for d in active.iter() {
                 if d.range.is_empty() {
                     if lb.start <= d.range.start && d.range.start <= lb.end {
                         on_row.push((d.severity, d.stale, d.range.start, d.range.start));
@@ -743,15 +772,24 @@ pub(crate) fn paint_squiggles(v: &EditorView, layout: &FrameLayout, window: &mut
             on_row.sort_by_key(|r| std::cmp::Reverse(r.0));
             on_row.truncate(MAX_RUNS_PER_LINE);
             let base = crate::paint::baseline(row, lh);
+            let y = base + px(UNDER_GAP);
+            let mut dotted: SmallVec<[(f32, f32); 8]> = SmallVec::new();
             for (severity, stale, s, e) in on_row {
                 let x0 = crate::paint::wx(layout, layout.row_x(row, s));
                 let x1 = crate::paint::wx(layout, layout.row_x(row, e));
                 // A zero-length range (an error at the end) is one cell.
                 let w = if e > s { (x1 - x0).max(1.0) } else { advance };
+                let (c0, c1) = (x0.max(left), (x0 + w).min(right));
+                if c1 <= c0 {
+                    continue;
+                }
                 let color = hues.of_severity(severity, stale);
-                let y = base + px(UNDER_GAP);
                 match (severity, stale) {
                     (Severity::Hint, false) => {
+                        // The dots sit at the range's start: drawn only when it is in view.
+                        if x0 < left {
+                            continue;
+                        }
                         for i in 0..3 {
                             window.paint_quad(fill(
                                 Bounds::new(
@@ -762,25 +800,37 @@ pub(crate) fn paint_squiggles(v: &EditorView, layout: &FrameLayout, window: &mut
                             ));
                         }
                     }
-                    (Severity::Info, false) => {
-                        let mut x = x0;
-                        while x < x0 + w {
-                            window.paint_quad(fill(
-                                Bounds::new(point(px(x), y + px(1.0)), size(px(1.0), px(1.0))),
-                                color,
-                            ));
-                            x += 2.0;
-                        }
-                    }
+                    (Severity::Info, false) => dotted.push((c0, c1)),
                     _ => window.paint_underline(
-                        point(px(x0), y),
-                        px(w),
+                        point(px(c0), y),
+                        px(c1 - c0),
                         &UnderlineStyle {
                             thickness: px(WAVY),
                             color: Some(color),
                             wavy: true,
                         },
                     ),
+                }
+            }
+            if dotted.is_empty() {
+                continue;
+            }
+            dotted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut merged: SmallVec<[(f32, f32); 8]> = SmallVec::new();
+            for (a, b) in dotted {
+                match merged.last_mut() {
+                    Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            for (a, b) in merged {
+                let mut x = a;
+                while x < b {
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(x), y + px(1.0)), size(px(1.0), px(1.0))),
+                        hues.blue,
+                    ));
+                    x += 2.0;
                 }
             }
         }
@@ -826,9 +876,10 @@ fn glyph_rows(v: &EditorView, g: &GutterCtx<'_>) -> Vec<(u32, Vec<EditorDiagnost
         let Some(diag) = v.diagnostics.get(d.id).cloned() else {
             continue;
         };
-        match out.iter_mut().find(|(l, _)| *l == row.line) {
-            Some((_, list)) => list.push(diag),
-            None => out.push((row.line, vec![diag])),
+        // The items come in text order, so their rows do too (fix round 1: no search).
+        match out.last_mut() {
+            Some((l, list)) if *l == row.line => list.push(diag),
+            _ => out.push((row.line, vec![diag])),
         }
     }
     for (_, list) in &mut out {

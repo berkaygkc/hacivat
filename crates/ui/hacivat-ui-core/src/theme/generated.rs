@@ -309,7 +309,7 @@ const SPACING: Spacing = Spacing {
     completion_list_width: 300.0,
     control_height: 24.0,
     danger_isolation: 28.0,
-    editor_gutter_width: 58.0,
+    editor_gutter_width: 72.0,
     editor_toolbar_height: 32.0,
     explorer_width: 276.0,
     field_height: 26.0,
