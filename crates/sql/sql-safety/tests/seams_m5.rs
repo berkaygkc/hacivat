@@ -1,5 +1,6 @@
 //! M5 Task 1a: the classifier's M5 seams fail closed (F31), nothing new reaches the plan before
-//! Task 26, and no `sqlparser` or `salsa` type appears in the public API.
+//! Task 26, and no `sqlparser` or `salsa` type appears in the public API. (## m5-t23: the own
+//! backend and the second opinion are no longer stubs; their fail-closed contracts stay.)
 
 use std::path::Path;
 
@@ -28,41 +29,69 @@ fn lexed(d: &DialectCtx, text: &str) -> Lexed {
     )
 }
 
+// ## m5-t23 (named exception): Task 23 replaces the two stubs; their fail-closed contracts stay,
+// now on what each backend cannot read.
+/// The own backend (Task 23) reads what both parsers read, and fails closed on the rest: a
+/// statement our parser and sqlparser refuse is `Unknown` with `ParseError`; a dialect it does
+/// not serve is pre-decided `Unknown` with `UnsupportedDialect`.
 #[test]
-fn stub_own_backend_is_unknown() {
-    for d in [
-        DialectId::MySql,
-        DialectId::MariaDb,
-        DialectId::Sqlite,
-        DialectId::Postgres,
-    ] {
+fn own_backend_fails_closed_on_what_it_cannot_read() {
+    for d in [DialectId::MySql, DialectId::MariaDb, DialectId::Sqlite] {
+        assert_eq!(
+            own_backend_classify("SELECT 1", &ctx(d)).request_class,
+            CoarseClass::Read,
+            "{d:?}"
+        );
+        let r = own_backend_classify("SELEC 1", &ctx(d));
+        assert_eq!(r.request_class, CoarseClass::Unknown, "{d:?}");
+        assert!(r.request_effects.contains(EffectSet::UNKNOWN));
+        assert!(
+            r.items
+                .iter()
+                .flat_map(|i| &i.reasons)
+                .any(|x| x.code == ReasonCode::ParseError),
+            "{d:?}"
+        );
+    }
+    for d in [DialectId::Postgres, DialectId::Generic] {
         let r = own_backend_classify("SELECT 1", &ctx(d));
         assert_eq!(r.request_class, CoarseClass::Unknown, "{d:?}");
         assert!(r.items.is_empty());
         let reasons = r.pre_decision.expect("pre-decided");
-        assert!(reasons.iter().any(|x| x.code == ReasonCode::NotImplemented));
+        assert!(
+            reasons
+                .iter()
+                .any(|x| x.code == ReasonCode::UnsupportedDialect)
+        );
         assert!(r.request_effects.contains(EffectSet::UNKNOWN));
     }
 }
 
+/// The second opinion (Task 23) fails closed on what sqlparser cannot read: `parsed = false`,
+/// `kind = None`, `UNKNOWN` with `ParseError`; a dialect it does not serve is
+/// `UnsupportedDialect` with `token_agreement` an error. It reads `SELECT 1` as a read.
 #[test]
-fn stub_second_opinion_fails_closed() {
+fn second_opinion_fails_closed_on_what_it_cannot_read() {
     for d in [DialectId::MySql, DialectId::MariaDb, DialectId::Sqlite] {
         let dc = DialectCtx::new(d, None);
         let o = second_opinion::opinion(&dc, "SELECT 1", &lexed(&dc, "SELECT 1"));
-        assert!(
-            !o.parsed && o.kind.is_none() && o.token_agreement.is_err(),
-            "{d:?}"
-        );
-        assert_eq!(o.effects, EffectSet::all());
+        assert!(o.parsed && o.token_agreement.is_ok(), "{d:?}: {o:?}");
+        assert_eq!(o.effects, EffectSet::READ);
+        assert_eq!(o.flags, RiskFlags::empty());
+        let o = second_opinion::opinion(&dc, "SELEC 1", &lexed(&dc, "SELEC 1"));
+        assert!(!o.parsed && o.kind.is_none(), "{d:?}");
         assert!(o.effects.contains(EffectSet::UNKNOWN));
-        assert_eq!(o.flags, RiskFlags::all());
-        assert!(
-            o.reasons
-                .iter()
-                .any(|r| r.code == ReasonCode::NotImplemented)
-        );
+        assert!(o.reasons.iter().any(|r| r.code == ReasonCode::ParseError));
     }
+    let dc = DialectCtx::new(DialectId::Postgres, None);
+    let o = second_opinion::opinion(&dc, "SELECT 1", &lexed(&dc, "SELECT 1"));
+    assert!(!o.parsed && o.kind.is_none() && o.token_agreement.is_err());
+    assert!(o.effects.contains(EffectSet::UNKNOWN));
+    assert!(
+        o.reasons
+            .iter()
+            .any(|r| r.code == ReasonCode::UnsupportedDialect)
+    );
 }
 
 /// `plan_for` is crate-private; its plan is observable as the backends a report records. The
