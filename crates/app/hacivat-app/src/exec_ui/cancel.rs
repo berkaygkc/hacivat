@@ -43,6 +43,11 @@ pub(crate) fn focused_console(cx: &App) -> Option<ConsoleId> {
 /// request (a run, a fetch), else the console's run while it has not ended. Request 0 is an
 /// idle release, which no one holds.
 fn running_request(console: ConsoleId, cx: &App) -> Option<u64> {
+    // ## m5-t47b fix round 1 (I-2, named exception): the console's own explain first, by its
+    // number: never the request another console runs on a shared session.
+    if let Some(seq) = crate::results::explain_view::in_flight(console, cx) {
+        return Some(seq);
+    }
     let session = Consoles::get(cx, console)?.session.clone()?;
     let probe = console_exec(cx, console).and_then(|e| e.probe);
     let busy = match session.state().borrow().state {
@@ -60,20 +65,25 @@ fn running_request(console: ConsoleId, cx: &App) -> Option<u64> {
             .filter(|r| !r.ended)
             .map(|r| r.seq)
     })
-    // ## m5-t47b (named exception): an explain still queued behind another request is
-    // cancelled by its own request number (the session answers `Cancelled` when it reaches it).
-    .or_else(|| crate::results::explain_view::in_flight(console, cx))
 }
 
 fn can_cancel(cx: &App) -> bool {
     // ## m4b-t18-run-as-script (named exception): or a Run as script under way.
     focused_console(cx).is_some_and(|c| {
-        running_request(c, cx).is_some() || crate::scripts::run_as_script::running(c, cx)
+        running_request(c, cx).is_some()
+            || crate::scripts::run_as_script::running(c, cx)
+            // ## m5-t47b fix round 1 (I-2): or an explain not sent yet.
+            || crate::results::explain_view::waiting(c, cx)
     })
 }
 
 /// Cancels what console `console` runs; nothing when it runs nothing.
 pub fn cancel(console: ConsoleId, cx: &mut App) -> bool {
+    // ## m5-t47b fix round 1 (I-2, named exception): an explain not sent yet is dropped where
+    // it is (never submitted); nothing on the session is cancelled for it.
+    if crate::results::explain_view::stop_unsent(console, cx) {
+        return true;
+    }
     let Some(seq) = running_request(console, cx) else {
         return false;
     };
@@ -97,6 +107,10 @@ fn run_cancel(window: &mut Window, cx: &mut App) {
         // ## m4b-t18-run-as-script (named exception): Stop of a streamed run is its strip's
         // Stop (between units, and the unit in flight is cancelled), never a cancel of one unit.
         if crate::scripts::run_as_script::stop(console, cx) {
+            return;
+        }
+        // ## m5-t47b fix round 1 (I-2): an explain not sent yet is dropped, never escalated.
+        if crate::results::explain_view::stop_unsent(console, cx) {
             return;
         }
         // ## m3b-t23-escalation (named exception): a second press while the request is being

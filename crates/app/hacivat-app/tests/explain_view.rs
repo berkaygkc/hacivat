@@ -44,6 +44,7 @@ use support::*;
 
 const STAGING: &str = "orders-stg";
 const PROD: &str = "orders-prod";
+const MY_PROD: &str = "shop-prod";
 
 /// A small plan written by us: a hash join over two scans, with ANALYZE actuals.
 const PG_JOIN: &str = r#"[{"Plan": {"Node Type": "Hash Join", "Join Type": "Inner",
@@ -121,7 +122,12 @@ fn plan_query(text: &str) -> FakeQuery {
 /// search path `"$user", public`), the read-only guard's canary, the explain envelope's `SHOW`s
 /// (no statement timeout, a 1 s lock timeout), and `queries`.
 fn pg_server(queries: Vec<FakeQuery>) -> FakeDriver {
-    let mut exec = Vec::new();
+    pg_server_with(Vec::new(), queries)
+}
+
+/// [`pg_server`] with `first` scripted ahead of its own answers.
+fn pg_server_with(first: Vec<FakeExec>, queries: Vec<FakeQuery>) -> FakeDriver {
+    let mut exec = first;
     for _ in 0..16 {
         exec.push(FakeExec {
             result: Ok(ExecSummary {
@@ -184,6 +190,13 @@ fn shell(cx: &mut TestAppContext) -> &'static mut VisualTestContext {
     add_profile(
         vcx,
         test_profile(PROD, Some(EnvTag::Production), "10.0.4.14"),
+    );
+    add_profile(
+        vcx,
+        hacivat_session::profile::Profile {
+            engine: DbmsKind::MySql,
+            ..test_profile(MY_PROD, Some(EnvTag::Production), "10.0.4.15")
+        },
     );
     with_ws(vcx, |ws, window, cx| {
         ws.open_registered_tab("settings", window, cx)
@@ -853,5 +866,353 @@ fn a_costly_step_is_never_red(cx: &mut TestAppContext) {
     });
     assert!(red.is_empty() && red_tint.is_empty(), "no red in the plan");
     assert_eq!(bars.len(), 4, "one neutral share bar per step that ran");
+    stop_core_runtime_test(cx);
+}
+
+// ---- fix round 1 ---------------------------------------------------------------------------------
+
+/// A statement that keeps the session busy for `ms` (another console's, say).
+fn slow(prefix: &'static str, ms: u64) -> FakeExec {
+    FakeExec {
+        delay: std::time::Duration::from_millis(ms),
+        ..answer(prefix, "1")
+    }
+}
+
+fn submit_user(h: &SessionHandle, sql: &str) -> hacivat_session::session::RequestTicket {
+    h.submit(Request::Exec {
+        sql: sql.to_string(),
+        opts: ExecOpts::default(),
+        origin: ExecOrigin::User,
+    })
+}
+
+fn wait_busy(vcx: &VisualTestContext, h: &SessionHandle) {
+    wait_until(vcx, "the session busy", |_| {
+        matches!(
+            h.state().borrow().state,
+            hacivat_session::session::SessionState::Busy { .. }
+        )
+    });
+}
+
+/// I-1: the console moved to another session while the explain waited for its context: Run's
+/// `submit` rule applies, nothing is sent on either session.
+#[gpui::test]
+fn a_connection_switch_while_preparing_sends_nothing(cx: &mut TestAppContext) {
+    let vcx = shell(cx);
+    let (console, h, fake) = console(
+        vcx,
+        STAGING,
+        pg_server_with(
+            vec![slow("SELECT pg_sleep", 400)],
+            vec![plan_query(PG_JOIN)],
+        ),
+        false,
+        "SELECT * FROM orders",
+    );
+    let other = submit_user(&h, "SELECT pg_sleep(1)");
+    wait_busy(vcx, &h);
+    assert!(run(vcx, "console.explain"));
+    assert!(vcx.cx.read(|cx| explain_view::waiting(console, cx)));
+    // Another session takes the console (a reconnect, a rebind).
+    let id = profile_id(vcx, STAGING);
+    let (rt, profile) = vcx.cx.read(|cx| {
+        let m = cx.global::<ConnectionsModel>();
+        (
+            m.core_runtime().handle(),
+            (*m.get(id).expect("saved")).clone(),
+        )
+    });
+    let (h2, fake2) = futures::executor::block_on(hacivat_session::testing::fake_session(
+        rt,
+        pg_server(vec![plan_query(PG_JOIN)]),
+        profile,
+    ));
+    vcx.cx
+        .update(|cx| Consoles::update(cx, console, |s| s.session = Some(h2.clone())));
+    let said = ftl_text(vcx, "hv-plan-refused-connection");
+    wait_until(vcx, "the refusal", |vcx| toast_texts(vcx).contains(&said));
+    assert_eq!(explains(&fake).len(), 0);
+    assert_eq!(explains(&fake2).len(), 0);
+    assert!(status(vcx, console).is_none(), "no Plan tab opened");
+    let other = futures::executor::block_on(other.reply).expect("a reply");
+    assert!(other.is_ok(), "the other request ran: {other:?}");
+    stop_core_runtime_test(cx);
+}
+
+/// I-1: the console's connection was marked read-only (a pending reconnect) while the explain
+/// was being prepared: nothing is sent.
+#[gpui::test]
+fn a_pending_read_only_switch_while_preparing_sends_nothing(cx: &mut TestAppContext) {
+    let vcx = shell(cx);
+    let (console, h, fake) = console(
+        vcx,
+        STAGING,
+        pg_server_with(
+            vec![slow("SELECT pg_sleep", 400)],
+            vec![plan_query(PG_JOIN)],
+        ),
+        false,
+        "SELECT * FROM orders",
+    );
+    let _other = submit_user(&h, "SELECT pg_sleep(1)");
+    wait_busy(vcx, &h);
+    assert!(run(vcx, "console.explain"));
+    vcx.cx
+        .update(|cx| hacivat_app::exec_ui::set_pending_read_only(console, true, cx));
+    let said = ftl_text(vcx, "hv-exec-pending-read-only");
+    wait_until(vcx, "the refusal", |vcx| toast_texts(vcx).contains(&said));
+    assert_eq!(explains(&fake).len(), 0);
+    assert!(status(vcx, console).is_none());
+    stop_core_runtime_test(cx);
+}
+
+/// I-2: Stop while the explain waits behind another request on its session: that request is
+/// never cancelled, and the explain is dropped unsent.
+#[gpui::test]
+fn stop_while_queued_drops_the_explain_and_cancels_nothing_else(cx: &mut TestAppContext) {
+    let vcx = shell(cx);
+    let (console, h, fake) = console(
+        vcx,
+        STAGING,
+        pg_server_with(
+            vec![
+                slow("SELECT pg_sleep(1)", 300),
+                slow("SELECT pg_sleep(2)", 800),
+            ],
+            vec![plan_query(PG_JOIN)],
+        ),
+        false,
+        "SELECT * FROM orders",
+    );
+    // Another console's request runs; the explain's context read queues behind it, and a
+    // second one is queued behind that read.
+    let first = submit_user(&h, "SELECT pg_sleep(1)");
+    wait_busy(vcx, &h);
+    assert!(run(vcx, "console.explain"));
+    let second = submit_user(&h, "SELECT pg_sleep(2)");
+    // The context read lands; the Plan tab opens and waits for the session.
+    wait_until(vcx, "the explain waiting for its session", |vcx| {
+        matches!(
+            status(vcx, console),
+            Some(PlanStatus::Running { seq: None })
+        )
+    });
+    focus_console(vcx, console);
+    assert!(run(vcx, "exec.cancel"), "Stop ran");
+    wait_until(vcx, "the explain stopped", |vcx| {
+        matches!(status(vcx, console), Some(PlanStatus::Stopped))
+    });
+    let first = futures::executor::block_on(first.reply).expect("a reply");
+    let second = futures::executor::block_on(second.reply).expect("a reply");
+    assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+    assert_eq!(
+        fake.cancel_calls(),
+        0,
+        "nothing was cancelled on the server"
+    );
+    vcx.run_until_parked();
+    assert_eq!(explains(&fake).len(), 0, "the explain never ran");
+    assert!(
+        !log(&fake).iter().any(|s| s.starts_with("BEGIN ISOLATION")),
+        "no envelope either"
+    );
+    stop_core_runtime_test(cx);
+}
+
+/// M6: a session that cannot give its context generation in time (its context read waits
+/// behind another request past Run's wait) refuses the explain before anything is built or
+/// sent.
+#[gpui::test]
+fn no_context_generation_refuses_the_explain(cx: &mut TestAppContext) {
+    let vcx = shell(cx);
+    let (console, h, fake) = console(
+        vcx,
+        STAGING,
+        pg_server_with(
+            vec![slow("SELECT pg_sleep", 1500)],
+            vec![plan_query(PG_JOIN)],
+        ),
+        false,
+        "SELECT * FROM orders",
+    );
+    let other = submit_user(&h, "SELECT pg_sleep(2)");
+    wait_busy(vcx, &h);
+    assert!(run(vcx, "console.explain"));
+    // Run's wait for the context ends first: no generation.
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(11));
+    let said = ftl_text(vcx, "hv-plan-refused-context");
+    wait_until(vcx, "a refusal", |vcx| !toast_texts(vcx).is_empty());
+    assert_eq!(toast_texts(vcx), vec![said], "{:?}", status(vcx, console));
+    let other = futures::executor::block_on(other.reply).expect("a reply");
+    assert!(other.is_ok());
+    vcx.run_until_parked();
+    assert_eq!(explains(&fake).len(), 0);
+    assert!(status(vcx, console).is_none());
+    stop_core_runtime_test(cx);
+}
+
+/// A MySQL server for a console: its `sql_mode` probe and context read (`shop` the current
+/// database), the envelope's limits, `autocommit` on, and `queries`.
+fn mysql_server(queries: Vec<FakeQuery>) -> FakeDriver {
+    let mut exec = Vec::new();
+    for _ in 0..16 {
+        exec.push(FakeExec {
+            result: Ok(ExecSummary {
+                columns: vec!["c0".to_string(), "c1".to_string()],
+                rows: vec![vec![
+                    Some("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES".to_string()),
+                    Some("shop".to_string()),
+                ]],
+                row_count: 1,
+                ..ExecSummary::default()
+            }),
+            ..answer("SELECT @@SESSION.sql_mode", "")
+        });
+        exec.push(FakeExec {
+            result: Ok(ExecSummary {
+                columns: vec!["c0".to_string(), "c1".to_string()],
+                rows: vec![vec![Some("50".to_string()), Some("0".to_string())]],
+                row_count: 1,
+                ..ExecSummary::default()
+            }),
+            ..answer(
+                "SELECT @@SESSION.lock_wait_timeout, @@SESSION.max_execution_time",
+                "",
+            )
+        });
+        exec.push(answer("SELECT @@SESSION.lock_wait_timeout", "50"));
+    }
+    FakeDriver::new(DbmsKind::MySql)
+        .server(ServerInfo {
+            kind: DbmsKind::MySql,
+            product: "MySQL".to_string(),
+            version: Some(SemVerLoose {
+                major: 8,
+                minor: 4,
+                patch: 0,
+                raw: "8.4.0".to_string(),
+            }),
+            raw_version: "8.4.0".to_string(),
+            is_replica: Some(false),
+        })
+        .tracks_transactions()
+        .autocommit_flag(Vec::new())
+        .exec(exec)
+        .queries(queries)
+}
+
+const MY_PLAN: &str =
+    r#"{"query_block": {"select_id": 1, "table": {"table_name": "t", "access_type": "range"}}}"#;
+
+/// R-M5-68: on MySQL production Run's gate asks about the plain EXPLAIN of a write; the
+/// question is plan-only, shows the EXPLAIN sent, and only "Show plan" sends it.
+#[gpui::test]
+fn a_production_write_s_plan_asks_a_plan_only_question(cx: &mut TestAppContext) {
+    let vcx = shell(cx);
+    let (console, _h, fake) = console(
+        vcx,
+        MY_PROD,
+        mysql_server(vec![plan_query(MY_PLAN), plan_query(MY_PLAN)]),
+        false,
+        "UPDATE t SET a = now() WHERE id = 1",
+    );
+    let title = ftl_text(vcx, "hv-plan-confirm-title");
+    // Cancel (Escape) sends nothing.
+    assert!(run(vcx, "console.explain"));
+    wait_until(vcx, "the question, or a refusal", |vcx| {
+        !layer_ids(vcx).is_empty() || !toast_texts(vcx).is_empty()
+    });
+    assert!(
+        toast_texts(vcx).is_empty(),
+        "refused: {:?} {:?}",
+        toast_texts(vcx),
+        status(vcx, console)
+    );
+    redraw_full(vcx);
+    assert_eq!(dialog_title(vcx), title, "{:?}", layer_ids(vcx));
+    let body = dialog_body(vcx);
+    assert!(
+        body.contains("EXPLAIN FORMAT=JSON UPDATE t SET a = now() WHERE id = 1"),
+        "the EXPLAIN sent is shown: {body}"
+    );
+    assert!(body.contains("not executed"), "{body}");
+    vcx.simulate_keystrokes("escape");
+    let said = ftl_text(vcx, "hv-plan-cancelled");
+    wait_until(vcx, "the cancel", |vcx| toast_texts(vcx).contains(&said));
+    assert_eq!(explains(&fake).len(), 0);
+    assert!(status(vcx, console).is_none());
+    // Show plan sends it, in the rolled-back envelope.
+    assert!(run(vcx, "console.explain"));
+    wait_until(vcx, "the question", |vcx| !layer_ids(vcx).is_empty());
+    redraw_full(vcx);
+    assert_eq!(dialog_title(vcx), title);
+    vcx.simulate_keystrokes("enter");
+    let got = plan(vcx, console);
+    assert!(got.tree().is_some(), "{got:?}");
+    let explain = explains(&fake);
+    assert_eq!(explain.len(), 1, "{explain:?}");
+    assert!(explain[0].starts_with("query: EXPLAIN FORMAT=JSON UPDATE"));
+    let sent = log(&fake);
+    assert!(
+        sent.iter()
+            .any(|s| s.starts_with("ROLLBACK AND NO CHAIN NO RELEASE")),
+        "rolled back: {sent:?}"
+    );
+    stop_core_runtime_test(cx);
+}
+
+/// R-M5-68: on PostgreSQL production Run's gate would run the write in a transaction and ask;
+/// the plain EXPLAIN's envelope is that transaction, rolled back: the plan is shown.
+#[gpui::test]
+fn a_production_write_s_plan_on_postgres_is_shown(cx: &mut TestAppContext) {
+    let vcx = shell(cx);
+    let (console, _h, fake) = console(
+        vcx,
+        PROD,
+        pg_server(vec![plan_query(PG_JOIN)]),
+        false,
+        "UPDATE t SET a = now() WHERE id = 1",
+    );
+    assert!(run(vcx, "console.explain"));
+    let got = plan(vcx, console);
+    assert!(got.tree().is_some());
+    assert_eq!(explains(&fake).len(), 1);
+    assert_eq!(log(&fake).last().map(String::as_str), Some("ROLLBACK"));
+    // ANALYZE of the same write stays refused.
+    let before = explains(&fake).len();
+    assert!(run(vcx, "console.explain_analyze"));
+    let said = ftl_text(vcx, "hv-plan-analyze-off");
+    wait_until(vcx, "the refusal", |vcx| toast_texts(vcx).contains(&said));
+    assert_eq!(explains(&fake).len(), before);
+    stop_core_runtime_test(cx);
+}
+
+/// M5: `results.copy` on the Plan tab copies the plan's text (the keyboard's way to Copy).
+#[gpui::test]
+fn results_copy_copies_the_plan_text(cx: &mut TestAppContext) {
+    let vcx = shell(cx);
+    let (console, _h, _fake) = console(
+        vcx,
+        STAGING,
+        pg_server(vec![plan_query(PG_JOIN)]),
+        false,
+        "SELECT * FROM orders",
+    );
+    assert!(run(vcx, "console.explain"));
+    plan(vcx, console);
+    redraw_full(vcx);
+    assert!(
+        run(vcx, "results.copy"),
+        "results.copy is enabled on the Plan tab"
+    );
+    let copied = vcx
+        .cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .expect("copied");
+    assert_eq!(copied, PG_JOIN);
     stop_core_runtime_test(cx);
 }

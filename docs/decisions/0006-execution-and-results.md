@@ -1786,3 +1786,54 @@ the 47a carry: what is sent is `ExplainCommand`, and only through it.
   build; a transaction opened or closed in between is caught by the session's protocol check
   (`ExplainError::Transaction`: "the transaction state changed … nothing ran"), never sent in
   the wrong envelope.
+
+### m5-t47b fix round 1 (security review of `b9aad83b`; R-M5-68)
+
+The review found no way for `ANALYZE` to run a write. Three Important findings, and minors:
+
+- **I-1: the send checks Run's `submit` does.** Before the gate and again right before the
+  send (in the same turn as `ExplainCommand::start`), `still_gated` requires: no pending
+  read-only reconnect (`pending_read_only`); the console's live session is the gated one (same
+  id: a reconnect or a rebind refuses); the console's profile is the gated one (same id); and,
+  after the gate, the profile's tag and the session's read-only flag as the gate saw them. The
+  gate reads the tag of that same profile only, never another profile's over the gated session.
+  A refusal says `hv-plan-refused-connection` ("the connection changed while the explain was
+  being prepared") or the pending read-only sentence; nothing is sent
+  (`a_connection_switch_while_preparing_sends_nothing`,
+  `a_pending_read_only_switch_while_preparing_sends_nothing`).
+- **I-2: Stop reaches only the console's own explain.** Correction of the section above: the
+  session cannot cancel a queued request (`cancel` answers `AlreadyFinished` unless the request
+  runs), so "the session answers `Cancelled` when it reaches it" was wrong. Now an explain is
+  **never queued behind another request**: once gated, the Plan tab opens and the explain waits
+  until its session is free (not busy, cancelling or connecting), and submits in the same turn
+  as its last check. Until it is sent, Stop (`exec.cancel`, also while it is being prepared:
+  `explain_view::stop_unsent`, checked first in `cancel` and `run_cancel`) drops it where it is:
+  nothing is submitted and no request of the session is cancelled. A sent explain is cancelled
+  by its own number, which `running_request` now returns first, so Stop on that console never
+  cancels the request another console runs on a shared session
+  (`stop_while_queued_drops_the_explain_and_cancels_nothing_else`: two requests of another
+  console both complete, no server cancel, no `EXPLAIN`, no envelope). Residual: a request
+  another console submits in the instant between the "free" state and the actor taking the
+  explain may still run before it; Stop then answers `AlreadyFinished` for the explain until it
+  starts (it is then cancelled by its number).
+- **I-3, R-M5-68 (controller ruling): a plain `EXPLAIN` never executes the statement.** It
+  always runs inside 47a's envelope (a transaction or savepoint, read-only, or read-write for
+  MySQL-family DML plans, always rolled back). So for a plain `EXPLAIN` Run's gate decision
+  `RunInTxThenConfirm` is met by the envelope (the plan is shown, nothing commits), and a
+  `Confirm`/`Warn` asks a **plan-only question** (`hv-plan-confirm-*`): it shows the composed
+  `EXPLAIN` (`ExplainCommand::shown_text`, secrets masked; display only, the named exception in
+  `explain/command.rs` grows by this one method) and says the statement is not executed and
+  nothing is committed; only "Show plan" sends, Cancel and Escape send nothing. `Deny` still
+  refuses, and `ExplainAnalyzeRollback` cannot occur for a plain `EXPLAIN`. **`ANALYZE` keeps
+  the strict gate unchanged** (Run's own dialog; `RunInTxThenConfirm` refuses). Tests:
+  `a_production_write_s_plan_asks_a_plan_only_question` (MySQL production, `UPDATE t SET a =
+  now() WHERE id = 1`), `a_production_write_s_plan_on_postgres_is_shown` (PostgreSQL
+  production, and `ANALYZE` of the same write still refused).
+- **Minors.** M1/M2: server text in plan rows, cells and tooltips is isolated (FSI…PDI), its
+  controls and bidi overrides shown as the grid shows them (`truncate::display_text`), and cut
+  at 2 KB with an ellipsis (the Raw view and the server's message keep their lines, each line
+  isolated and neutralised; Copy has everything). M3: each explain's confirmation has its own
+  `RunId` (from `1 << 62` up, clear of Run's IDs and its refusal marks). M5: `results.copy` on
+  the Plan tab copies the plan's text (the keyboard's path to the Tool button). M6: tests for the
+  step-6 checks (above) and for a missing context generation
+  (`no_context_generation_refuses_the_explain`, a failed transaction).

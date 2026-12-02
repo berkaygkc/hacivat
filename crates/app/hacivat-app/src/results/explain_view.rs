@@ -171,6 +171,10 @@ struct ExplainPlans {
     /// Consoles whose explain is being prepared (resolved, classified, gated, maybe asking):
     /// a second one waits, as Run does.
     preparing: std::collections::HashSet<ConsoleId>,
+    // ## m5-t47b fix round 1 (I-2)
+    /// The stop of each explain not sent yet (a Stop before the send drops it: nothing is
+    /// submitted, and no other request is cancelled).
+    stops: HashMap<ConsoleId, tokio::sync::watch::Sender<bool>>,
 }
 
 impl Global for ExplainPlans {}
@@ -301,14 +305,44 @@ pub fn running(console: ConsoleId, cx: &App) -> bool {
         || slot(console, cx).is_some_and(|s| matches!(s.status, PlanStatus::Running { .. }))
 }
 
-/// Marks console `console`'s explain as being prepared (`exec_ui::explain`), or done with.
-pub(crate) fn set_preparing(console: ConsoleId, on: bool, cx: &mut App) {
+/// Marks console `console`'s explain as being prepared (`exec_ui::explain`); the receiver
+/// turns `true` when the user stops it before it is sent ([`stop_unsent`]).
+pub(crate) fn start_preparing(
+    console: ConsoleId,
+    cx: &mut App,
+) -> tokio::sync::watch::Receiver<bool> {
+    let (tx, rx) = tokio::sync::watch::channel(false);
     let plans = cx.default_global::<ExplainPlans>();
-    if on {
-        plans.preparing.insert(console);
-    } else {
-        plans.preparing.remove(&console);
+    plans.preparing.insert(console);
+    plans.stops.insert(console, tx);
+    rx
+}
+
+/// Console `console`'s explain is done with (sent and answered, refused or stopped).
+pub(crate) fn end_preparing(console: ConsoleId, cx: &mut App) {
+    let plans = cx.default_global::<ExplainPlans>();
+    plans.preparing.remove(&console);
+    plans.stops.remove(&console);
+}
+
+// ## m5-t47b fix round 1 (I-2)
+/// Whether console `console` has an explain that is not sent yet (being prepared, or waiting
+/// for its session to be free).
+pub fn waiting(console: ConsoleId, cx: &App) -> bool {
+    plans(cx).is_some_and(|p| p.preparing.contains(&console)) && in_flight(console, cx).is_none()
+}
+
+// ## m5-t47b fix round 1 (I-2)
+/// Stop on console `console`'s explain that is not sent yet: it is dropped where it is and
+/// never submitted. `false` when there is none (a sent one is cancelled by its number).
+pub(crate) fn stop_unsent(console: ConsoleId, cx: &mut App) -> bool {
+    if !waiting(console, cx) {
+        return false;
     }
+    if let Some(tx) = plans(cx).and_then(|p| p.stops.get(&console)) {
+        let _ = tx.send(true);
+    }
+    true
 }
 
 // ---- what tests and the tile read ---------------------------------------------------------------
@@ -402,6 +436,31 @@ pub fn set_view(console: ConsoleId, view: PlanView, cx: &mut App) {
     }
 }
 
+// ## m5-t47b fix round 1 (M5)
+/// Whether the shown console's Plan tab is active with a plan (`results.copy` copies its text).
+pub(crate) fn shown_plan_copyable(cx: &App) -> bool {
+    super::view::shown_results(cx).is_some_and(|(console, results)| {
+        results.read(cx).active() == super::ActiveResult::Plan && plan_of(console, cx).is_some()
+    })
+}
+
+// ## m5-t47b fix round 1 (M5)
+/// `results.copy` on the Plan tab of the console `window` shows: copies the plan's text (the
+/// server's, whatever the view). `false` when that tab is not shown with a plan.
+pub(crate) fn copy_shown_plan(window: &Window, cx: &mut App) -> bool {
+    let Some((console, results)) = super::view::console_in(window, cx) else {
+        return false;
+    };
+    if results.read(cx).active() != super::ActiveResult::Plan {
+        return false;
+    }
+    let Some(plan) = plan_of(console, cx) else {
+        return false;
+    };
+    cx.write_to_clipboard(ClipboardItem::new_string(plan.raw().to_string()));
+    true
+}
+
 // ---- numbers -----------------------------------------------------------------------------------
 
 /// `x` as an exact decimal's text: whole numbers as they are, others to `places` decimals with
@@ -493,6 +552,32 @@ impl PlanModel {
     }
 }
 
+// ## m5-t47b fix round 1 (M1, M2)
+/// The most bytes of one piece of server text a plan row, cell or tooltip draws (the whole
+/// plan is on Copy).
+pub const PLAN_TEXT_MAX: usize = 2 << 10;
+
+/// Server text as a plan row shows it (M1, M2): cut at [`PLAN_TEXT_MAX`] bytes with an
+/// ellipsis, every control and bidi override made visible as the grid shows them
+/// (`truncate::display_text`), and wrapped in a first-strong isolate so a right-to-left name
+/// never reorders the row around it.
+pub fn shown(text: &str) -> String {
+    let mut end = text.len().min(PLAN_TEXT_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + 8);
+    out.push('\u{2068}');
+    out.push_str(&hacivat_ui_grid::element::truncate::display_text(
+        &text[..end],
+    ));
+    if end < text.len() {
+        out.push('…');
+    }
+    out.push('\u{2069}');
+    out
+}
+
 /// What a step reads (`orders o · orders_pkey`), drawn as data.
 fn object_text(n: &PlanNode) -> Option<String> {
     let mut out = String::new();
@@ -543,13 +628,13 @@ impl TreeModel for PlanModel {
         let id = self.id(key)?;
         let tree = self.plan();
         let n = tree.get(id)?;
-        let mut row = TreeRowData::new(SharedString::from(n.op().to_string()), TextSource::Data);
-        let object = object_text(n);
-        let cond = condition(n);
-        row.type_text = match (&object, cond) {
+        let mut row = TreeRowData::new(SharedString::from(shown(n.op())), TextSource::Data);
+        let object = object_text(n).map(|o| shown(&o));
+        let cond = condition(n).map(shown);
+        row.type_text = match (&object, &cond) {
             (Some(o), Some(c)) => Some(format!("{o}  {c}").into()),
             (Some(o), None) => Some(o.clone().into()),
-            (None, Some(c)) => Some(c.to_string().into()),
+            (None, Some(c)) => Some(c.clone().into()),
             (None, None) => None,
         };
         if let Some(l10n) = &self.l10n {
@@ -560,7 +645,7 @@ impl TreeModel for PlanModel {
                 row.meta = Some(meta.into());
             }
         }
-        row.tooltip = cond.map(|c| SharedString::from(c.to_string()));
+        row.tooltip = cond.map(SharedString::from);
         row.dim = n.never_executed();
         Some(row)
     }
@@ -755,7 +840,7 @@ fn state_body(id: &'static str, running: bool, server: Option<Arc<str>>, cx: &Ap
                         .bg(c.head.to_hsla())
                         .child(
                             paragraph(
-                                SharedString::from(server.to_string()),
+                                SharedString::from(raw_display(&server)),
                                 TextSource::Data,
                                 t.type_ramp.mono_data,
                                 c.text.to_hsla(),
@@ -1417,8 +1502,8 @@ fn table_row(
         );
     }
     let loops = actual.filter(|_| ran).map(|a| a.loops as f64);
-    let op = SharedString::from(n.op().to_string());
-    let object = object_text(n).map(SharedString::from);
+    let op = SharedString::from(shown(n.op()));
+    let object = object_text(n).map(|o| SharedString::from(shown(&o)));
     let name = SharedString::from(match &object {
         Some(o) => format!("{op} {o}"),
         None => op.to_string(),
@@ -1531,6 +1616,21 @@ fn raw_shown(text: &str) -> (String, bool) {
     (text[..end].to_string(), end < text.len())
 }
 
+// ## m5-t47b fix round 1 (M1)
+/// The server's text as the Raw view draws it: each line's controls and bidi overrides made
+/// visible (the grid's chips), each line isolated; the lines themselves kept.
+fn raw_display(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            format!(
+                "\u{2068}{}\u{2069}",
+                hacivat_ui_grid::element::truncate::display_text(line.trim_end_matches('\r'))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Scrolls console `console`'s raw text by `dy` px (negative: up).
 fn scroll_raw(console: ConsoleId, dy: f32, to_end: Option<bool>, cx: &mut App) {
     let Some(s) = slot(console, cx) else {
@@ -1572,7 +1672,7 @@ fn raw_body(console: ConsoleId, plan: &Arc<Plan>, window: &mut Window, cx: &mut 
         .into_any_element()
     } else {
         paragraph(
-            SharedString::from(shown),
+            SharedString::from(raw_display(&shown)),
             TextSource::Data,
             t.type_ramp.mono_data,
             c.text.to_hsla(),
@@ -1649,6 +1749,28 @@ mod tests {
         assert_eq!(decimal(41.94, 1), "41.9");
         assert_eq!(decimal(0.0004, 3), "0");
         assert_eq!(decimal(f64::NAN, 2), "0");
+    }
+
+    // ## m5-t47b fix round 1 (M1, M2)
+    #[test]
+    fn server_text_is_isolated_its_controls_shown_and_capped() {
+        let rlo = "orders\u{202e}gnp.exe";
+        let got = shown(rlo);
+        assert!(got.starts_with('\u{2068}') && got.ends_with('\u{2069}'));
+        assert!(
+            !got.contains('\u{202e}'),
+            "the override is never applied: {got}"
+        );
+        assert!(got.contains("⟨RLO⟩"));
+        assert_eq!(shown("a\tb\u{1}"), "\u{2068}a→b\u{2401}\u{2069}");
+        let long = "x".repeat(PLAN_TEXT_MAX * 3);
+        let got = shown(&long);
+        // The two isolates and the ellipsis, three bytes each.
+        assert!(got.len() <= PLAN_TEXT_MAX + 9);
+        assert!(got.ends_with("…\u{2069}"));
+        let raw = raw_display("Seq Scan\u{202e}\nFilter: x");
+        assert_eq!(raw.lines().count(), 2, "the lines stay");
+        assert!(!raw.contains('\u{202e}'));
     }
 
     #[test]

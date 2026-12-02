@@ -5655,3 +5655,16 @@ hv-plan-raw-label = Planın metni
 hv-plan-none = —
 # Review: PO
 hv-plan-raw-cut = İlk { $n } satır gösteriliyor. Kopyala planın tamamını kopyalar.
+
+## m5-t47b-fr1
+# Review: PO
+hv-plan-refused-connection = Gönderilmedi: plan hazırlanırken bağlantı değişti. Planı yeniden isteyin.
+# Review: PO
+hv-plan-confirm-title = Bu ifadenin planı gösterilsin mi?
+# Review: PO
+hv-plan-confirm-body = Hacivat sunucudan yalnızca ifadenin planını, her zaman rollback yapılan bir transaction içinde ister. İfade çalıştırılmaz ve hiçbir şey commit edilmez.
+    { $sql }
+# Review: PO
+hv-plan-confirm-cancel = İptal
+# Review: PO
+hv-plan-confirm-ok = Planı göster

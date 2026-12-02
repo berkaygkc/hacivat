@@ -5805,3 +5805,18 @@ hv-plan-none = —
 # Variables:
 #   $n (Number) - how many lines are drawn, e.g. 1000.
 hv-plan-raw-cut = Showing the first { $n } lines. Copy copies the whole plan.
+
+## m5-t47b-fr1
+# Said when the console's connection changed (another session or profile, a read-only switch) while the explain was being prepared; nothing was sent.
+hv-plan-refused-connection = Not sent: the connection changed while the explain was being prepared. Explain it again.
+# The title of the question asked before a plain EXPLAIN that Run would ask about (a production write's plan, for instance).
+hv-plan-confirm-title = Show the plan of this statement?
+# The body of that question: what is sent, and that nothing runs. The EXPLAIN follows on its own line, with secrets masked.
+# Variables:
+#   $sql (String) - the EXPLAIN statement Hacivat sends, e.g. EXPLAIN FORMAT=JSON UPDATE t SET a = now() WHERE id = 1.
+hv-plan-confirm-body = Hacivat asks the server only for the statement's plan, inside a transaction that is always rolled back. The statement is not executed and nothing is committed.
+    { $sql }
+# The question's button that sends nothing.
+hv-plan-confirm-cancel = Cancel
+# The question's button that sends the EXPLAIN and shows the plan.
+hv-plan-confirm-ok = Show plan

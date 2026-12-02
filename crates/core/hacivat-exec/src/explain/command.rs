@@ -285,6 +285,14 @@ impl ExplainCommand {
         }
     }
 
+    // ## m5-t47b-explain-gate (fix round 1, R-M5-68)
+    /// The composed `EXPLAIN` as a confirmation shows it, with secrets masked
+    /// ([`crate::mask_secrets`] in `ctx`): for display only; nothing sends it (only
+    /// [`Self::start`] sends, and it sends the command, never a text).
+    pub fn shown_text(&self, ctx: &sql_dialect::DialectCtx) -> Arc<str> {
+        crate::params::mask_secrets(&self.explain, ctx)
+    }
+
     /// The plan in an answer to this command (`columns`, `rows`; `NULL` as `None`): the
     /// normalized tree, or the text verbatim when it cannot be normalized.
     pub fn plan(&self, columns: &[String], rows: &[Vec<Option<String>>]) -> Plan {

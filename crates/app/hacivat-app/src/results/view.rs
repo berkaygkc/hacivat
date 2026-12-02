@@ -1887,8 +1887,15 @@ pub fn register_commands(cx: &mut App) {
         id: "results.copy",
         title_id: ids::hv::CMD_RESULTS_COPY.id,
         context: "Workspace",
-        run: Rc::new(|window, cx| dispatch_grid(GridCommand::Copy { headers: false }, window, cx)),
-        enabled: |cx| active_entry(cx).is_some(),
+        // ## m5-t47b fix round 1 (M5, named lines): on the Plan tab it copies the plan's text,
+        // the keyboard's way to the toolbar's Copy (a Tool button, not a Tab stop).
+        run: Rc::new(|window, cx| {
+            if super::explain_view::copy_shown_plan(window, cx) {
+                return;
+            }
+            dispatch_grid(GridCommand::Copy { headers: false }, window, cx)
+        }),
+        enabled: |cx| active_entry(cx).is_some() || super::explain_view::shown_plan_copyable(cx),
     });
     let _ = reg.register(ActionDef {
         id: "results.fetch_more",
