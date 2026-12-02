@@ -219,7 +219,7 @@ err	mariadb	SELECT * FROM a NATURAL INNER JOIN b
 err	mariadb	INSERT INTO t TABLE u
 ok	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 err	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
-ok	mysql	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
+err	mysql	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
 err	mariadb	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
 gap	both	SELECT a COLLATE 'utf8mb4_bin' FROM t
 gap	both	SELECT * FROM (a, b) JOIN c ON a.x = c.x
@@ -330,3 +330,54 @@ ok	both	UPDATE t PARTITION (p0) SET a = 1 ORDER BY a LIMIT 1
 err	mysql	TABLE t INTO @x
 err	mysql	TABLE t ORDER BY a INTO @x
 err	mysql	VALUES ROW(1) ORDER BY 1 INTO @x
+# ## m5-t20-fr2: server facts from Task 20's differential (CI run 46853892527, MySQL 8.0.46
+# and 8.4.13, MariaDB 10.6.28, 10.11.19 and 11.4.13: a row of the dangerous bucket and its
+# neighbours). Not Inferred: the servers answered.
+err	both	SELECT INTERVAL 1 DAY
+err	both	SELECT a, INTERVAL 1 DAY FROM t
+ok	both	SELECT INTERVAL 1 DAY + d FROM t
+ok	both	SELECT d - INTERVAL 1 DAY FROM t
+ok	both	SELECT DATE_SUB(d, INTERVAL 1 DAY), ADDDATE(d, INTERVAL 2 HOUR) FROM t
+err	both	SELECT COUNT (*) FROM t
+err	both	SELECT COUNT (DISTINCT a) FROM t
+ok	both	SELECT SUM (a) FROM t
+err	both	SELECT ROW_NUMBER() FROM t
+err	both	SELECT RANK() FROM t
+ok	both	SELECT RANK() OVER (ORDER BY a) FROM t
+err	both	SELECT a REGEXP 'x' ESCAPE '!' FROM t
+err	both	SELECT a NOT RLIKE 'x' ESCAPE '!' FROM t
+ok	both	SELECT a NOT LIKE 'x' ESCAPE '!' FROM t
+err	both	SELECT x'4'
+err	both	SELECT X'ABC'
+ok	both	SELECT x'41', X'', 0xABC
+err	both	SELECT a COLLATE binary FROM t
+ok	both	SELECT a COLLATE `binary` FROM t
+err	mysql	SELECT JSON_ARRAYAGG(DISTINCT a) FROM t
+ok	mariadb	SELECT JSON_ARRAYAGG(DISTINCT a) FROM t
+ok	mysql	SELECT VALUES(a) FROM t
+err	mariadb	SELECT VALUES(a) FROM t
+ok	mysql	SELECT LAG(a, 1, 0) OVER (ORDER BY a) FROM t
+err	mariadb	SELECT LAG(a, 1, 0) OVER (ORDER BY a) FROM t
+ok	both	SELECT LEAD(a, 1) OVER (ORDER BY a) FROM t
+ok	mysql	SELECT CAST(a AS DOUBLE PRECISION), CAST(a AS JSON), CAST(a AS REAL), CAST(a AS YEAR), CAST(a AS FLOAT(30)) FROM t
+err	mariadb	SELECT CAST(a AS DOUBLE PRECISION) FROM t
+err	mariadb	SELECT CAST(a AS JSON) FROM t
+err	mariadb	SELECT CAST(a AS REAL) FROM t
+err	mariadb	SELECT CAST(a AS YEAR) FROM t
+err	mariadb	SELECT CAST(a AS FLOAT(30)) FROM t
+ok	both	SELECT CAST(a AS FLOAT), CAST(a AS DOUBLE) FROM t
+ok	mysql	SELECT * FROM (SELECT 1) AS d (a)
+err	mariadb	SELECT * FROM (SELECT 1) AS d (a)
+err	mariadb	SELECT * FROM (SELECT 1)
+ok	both	SELECT * FROM (SELECT 1, 2) AS d
+# CI run 46892724060: `array` as a column name parses on MySQL 8.0.46 and 8.4.13 and on
+# MariaDB (1146 after the twin's 1064: not reserved in a select list).
+ok	mysql8.0	SELECT array FROM t
+ok	mysql8.4	SELECT array FROM t
+ok	mariadb	SELECT array FROM t
+# CI run 46892724060: ER_WRONG_USAGE (1221) on MariaDB 10.6, 10.11 and 11.4 after a twin 1064
+# (a refusal the twin cannot see).
+err	mariadb	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
+ok	mysql	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
+err	mariadb	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
+ok	mariadb	SELECT SQL_NO_CACHE a FROM t

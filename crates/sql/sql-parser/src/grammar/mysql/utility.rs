@@ -125,11 +125,15 @@ fn set_password(p: &mut Parser<'_>) {
     } else {
         p.error(E::UnexpectedToken);
     }
+    // ## m5-t20-fr2: `REPLACE 'current'` and `RETAIN CURRENT PASSWORD` are MySQL's (1064 on
+    // MariaDB 10.6, 10.11 and 11.4 in Task 20's differential).
     if p.at_kw(kw::REPLACE) {
+        super::only_on(p, false);
         p.bump();
         secret_value(p);
     }
     if at_word(p, "RETAIN") {
+        super::only_on(p, false);
         p.bump();
         p.expect_kw(kw::CURRENT);
         p.expect_kw(kw::PASSWORD);
@@ -503,6 +507,8 @@ pub(crate) fn xa_statement(p: &mut Parser<'_>) -> StmtKind {
         "RECOVER" => {
             p.bump();
             if at_word(p, "CONVERT") {
+                // ## m5-t20-fr2: MySQL's (1064 on MariaDB 10.6, 10.11 and 11.4).
+                super::only_on(p, false);
                 p.bump();
                 if at_word(p, "XID") {
                     p.bump();
@@ -726,6 +732,31 @@ const SHOW_FORMS: &[ShowForm] = &[
     (&["LOCALES"], ShowKind::Locales, After::Nothing),
 ];
 
+/// ## m5-t20-fr2: the `SHOW` forms one product or version has, at the form's first word (server
+/// evidence, Task 20's differential: 1064 elsewhere): `SHOW BINARY LOG STATUS` is MySQL 8.2+;
+/// MySQL 8.4 removed `SHOW MASTER STATUS` and `SHOW SLAVE STATUS` (MariaDB keeps them); `SHOW
+/// EXTENDED …` and `SHOW REPLICAS` (8.0.22+) are MySQL's.
+fn show_product_gates(p: &mut Parser<'_>, words: &[&str]) {
+    let at = |n: usize, s: &str| words.get(n).is_some_and(|w| w.eq_ignore_ascii_case(s));
+    if at(0, "BINARY") && at(1, "LOG") && at(2, "STATUS") {
+        let gate = super::mysql_since(p, 8, 2, 0);
+        super::apply_gate(p, gate);
+    } else if (at(0, "MASTER") || at(0, "SLAVE")) && at(1, "STATUS") {
+        let gate = super::mysql_before(p, 8, 4, 0);
+        super::apply_gate(p, gate);
+    } else if at(0, "EXTENDED") {
+        super::only_on(p, false);
+    } else if at(0, "REPLICAS") {
+        let gate = super::mysql_since(p, 8, 0, 22);
+        super::apply_gate(p, gate);
+    } else if at(0, "LOCALES") && is_mariadb(p) {
+        // ## m5-t20-fr4 (named exception; server evidence, Task 20's differential, CI run 46928437175): MariaDB 10.6, 10.11 and 11.4 answer 1064
+        // (the LOCALES plugin is not installed by default): refused, fail closed (MySQL never
+        // had it, `MARIADB_ONLY_SHOW_FORMS`).
+        p.error(E::UnsupportedFeature);
+    }
+}
+
 /// ## m5-t16b: the forms only MariaDB has (the Knowledge Base's "SHOW AUTHORS", "SHOW
 /// CONTRIBUTORS", "SHOW LOCALES"; MySQL removed the first two in 5.6.8 and never had the third):
 /// `UnsupportedFeature` on MySQL. `SHOW LOCALES` needs MariaDB's LOCALES plugin; without it the
@@ -817,6 +848,7 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
     if MARIADB_ONLY_SHOW_FORMS.contains(&kind) && !is_mariadb(p) {
         p.error(E::UnsupportedFeature);
     }
+    show_product_gates(p, &refs);
     for _ in 0..taken {
         p.bump_remap(K::IDENT);
     }
@@ -1222,10 +1254,15 @@ pub(crate) fn grant_statement(p: &mut Parser<'_>) -> StmtKind {
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
+    // ## m5-t20-fr2: MariaDB grants one role at a time (`GRANT r1, r2 TO u` answers 1064 on
+    // MariaDB 10.6, 10.11 and 11.4): a role grant (no `ON`) with a comma before `TO`.
+    let several_roles = is_mariadb(p) && role_list_ahead(p);
     privileges(p);
     let on = p.at_kw(kw::ON);
     if on {
         priv_on(p);
+    } else if several_roles {
+        p.error(E::UnsupportedFeature);
     }
     p.expect_kw(kw::TO);
     loop {
@@ -1245,6 +1282,25 @@ pub(crate) fn grant_statement(p: &mut Parser<'_>) -> StmtKind {
     } else {
         StmtKind::GrantRole
     }
+}
+
+/// ## m5-t20-fr2: whether the words before `TO` hold a comma outside parentheses and no `ON`
+/// (a list of roles), a bounded look ahead.
+fn role_list_ahead(p: &Parser<'_>) -> bool {
+    let mut depth = 0u32;
+    let mut comma = false;
+    for n in 0..256 {
+        match p.nth(n) {
+            K::EOF | K::SEMICOLON => return false,
+            K::L_PAREN => depth += 1,
+            K::R_PAREN => depth = depth.saturating_sub(1),
+            K::COMMA if depth == 0 => comma = true,
+            K::WORD if depth == 0 && p.nth_at_kw(n, kw::ON) => return false,
+            K::WORD if depth == 0 && p.nth_at_kw(n, kw::TO) => return comma,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The `REVOKE` row: `REVOKE privileges ON level FROM account, …`, `REVOKE ALL [PRIVILEGES],
@@ -1362,6 +1418,7 @@ pub(crate) fn admin_statement(p: &mut Parser<'_>) -> StmtKind {
     if oracle_mode_unsupported(p) {
         return StmtKind::Unknown;
     }
+    admin_product_gates(p);
     p.bump(); // the head
     let mut n = 0usize;
     let mut after_paren = false;
@@ -1405,6 +1462,46 @@ pub(crate) fn admin_statement(p: &mut Parser<'_>) -> StmtKind {
     finish_statement(p);
     StmtKind::Admin
 }
+/// ## m5-t20-fr2: the administrative forms one product has (their arguments are opaque, so the
+/// head's next words decide), at the head. Server evidence (Task 20's differential, 1064 on the
+/// other product's lines): `KILL HARD|SOFT|USER …` and `KILL QUERY ID n`, `FLUSH
+/// USER_STATISTICS` (MariaDB's `*_STATISTICS` family), `INSTALL|UNINSTALL SONAME` and `RESET
+/// QUERY CACHE` are MariaDB's; `INSTALL|UNINSTALL COMPONENT` and `RESET PERSIST` are MySQL's;
+/// MySQL 8.4 removed `RESET MASTER` and `PURGE MASTER LOGS` (MariaDB keeps them).
+fn admin_product_gates(p: &mut Parser<'_>) {
+    let w = |n: usize, s: &str| nth_word(p, n, s);
+    let head = p.current_text().to_ascii_uppercase();
+    let maria_only = match head.as_str() {
+        "KILL" => w(1, "HARD") || w(1, "SOFT") || w(1, "USER") || (w(1, "QUERY") && w(2, "ID")),
+        "FLUSH" => [
+            "USER_STATISTICS",
+            "CLIENT_STATISTICS",
+            "INDEX_STATISTICS",
+            "TABLE_STATISTICS",
+        ]
+        .iter()
+        .any(|s| w(1, s)),
+        "INSTALL" | "UNINSTALL" => w(1, "SONAME"),
+        "RESET" => w(1, "QUERY") && w(2, "CACHE"),
+        _ => false,
+    };
+    let mysql_only = match head.as_str() {
+        "INSTALL" | "UNINSTALL" => w(1, "COMPONENT"),
+        "RESET" => w(1, "PERSIST"),
+        _ => false,
+    };
+    let removed_in_8_4 = matches!(head.as_str(), "RESET" | "PURGE") && w(1, "MASTER");
+    if maria_only {
+        super::only_on(p, true);
+    } else if mysql_only {
+        super::only_on(p, false);
+    }
+    if removed_in_8_4 {
+        let gate = super::mysql_before(p, 8, 4, 0);
+        super::apply_gate(p, gate);
+    }
+}
+
 // ---------------------------------------------------------------- CALL, DO, LOCK, PREPARE, ANALYZE
 
 /// The `CALL` row: `CALL_STMT { 'CALL' CALL_EXPR | 'CALL' QUALIFIED_NAME }` (`CALL p(args)`,
@@ -1487,7 +1584,13 @@ pub(crate) fn lock_statement(p: &mut Parser<'_>) -> StmtKind {
             p.bump();
             p.eat_kw(kw::LOCAL);
         } else {
-            p.eat_kw(kw::LOW_PRIORITY);
+            if p.at_kw(kw::LOW_PRIORITY) {
+                // ## m5-t20-fr2: MySQL 8.4 removed `LOW_PRIORITY WRITE` (1064 on 8.4.13;
+                // 8.0 and MariaDB read it).
+                let gate = super::mysql_before(p, 8, 4, 0);
+                super::apply_gate(p, gate);
+                p.bump();
+            }
             p.expect_kw(kw::WRITE);
         }
         m.complete(p, K::LOCK_TABLES_ITEM);

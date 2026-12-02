@@ -3784,6 +3784,215 @@ test hooks".
   the job, and the key map plus the new item vector. It also compares each kept statement's
   bytes. Measure them with the 50,000-statement document.
 
+## m5-t20 — the MySQL, MariaDB and SQLite parse differential against the servers
+
+(Task 20, R-M5-20 as amended by Task 1d, R-M5-40, E7, C-P4. Files:
+`hacivat-exec/tests/docker_m5_parse_oracle.rs`; its block `## m5-t20-parse-oracle` in
+`hacivat-exec/tests/common/mod.rs`; `sql-testkit/corpus/parse/{mysql,mariadb,sqlite}/*.sql`;
+named additions in the same directories: the pinned listings `<line>-*.tsv`, SQLite's
+`closed-list.tsv` and the MySQL family's `early-answers.tsv`; `ci.yml` `# ## m5-t20` block; fix
+round 1's named exception `xtask/src/docker.rs` `test_args` (`## m5-t20-fr1`).)
+
+### What is compared
+
+Every statement of the corpus gets three verdicts: ours (Strict, `validate_strict`, at the
+server's own version and `sql_mode` lexing modes, on parse-pool threads), the server's, and
+sqlparser's (C-P4, through `sql_safety::second_opinion::opinion` only). Task 19's arithmetic is
+reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test with `#[path]`
+(the `docker_mutation_fuzz.rs` precedent; a core crate gets no manifest edge to `sql-testkit`).
+
+- **Scope.** Supported = our statement rule answered a kind (`Parse::stmt_kinds[0] !=
+  Unknown`); a statement we accept always counts as supported; `UNKNOWN_STMT` is unsupported.
+  The servers name no node, so Task 19's kind column does not exist here (`kinds_agree: None`).
+- **Not comparable** reasons map onto Task 19's enum for counting (`statement-count` →
+  `StatementCount`, every other → `OracleLimit`); the listings carry the real reason and our
+  verdict (`[we accept]` first for review).
+- **Corpus** (equal texts compared once, under their first source): the statement goldens and
+  probes of Tasks 15–17, Task 20's own statements for the Inferred, gap and over-acceptance lists
+  of `m5-t15`, `m5-t15-fr1`, `m5-t16`, `m5-t16-fr1`, `m5-t17`, `m5-t17-fr1` (written per item;
+  the expected verdicts are not written: the servers give them), Task 1d (ii)'s 85 statements,
+  the M3 read corpus, SAFE-06 (placeholders as run A fills them) and the `known_gaps.toml` rows,
+  plus the generated 60,000-deep `COLLATE` chain (`m5-t15-fr1` carry). MySQL family: 2,019
+  statements, each on every MySQL and MariaDB line; SQLite: 811 (fix round 1).
+
+### MySQL and MariaDB (method T of Task 1d (iii))
+
+- `PREPARE hv_m5_p FROM '<literal>'` (backslashes and quotes doubled; every run asserts
+  `NO_BACKSLASH_ESCAPES` off) on a direct connection as **`hv_ro`** (SELECT/SHOW VIEW on the
+  fixture databases only) with the profile **read-only**: the driver never asks for
+  `CLIENT_MULTI_STATEMENTS`, so a broken literal could never smuggle a second statement, and
+  `SET SESSION TRANSACTION READ ONLY` runs at connect. Default database `hv_test` (MySQL's
+  routine-name actions answer 1046 mid-parse without one). Nothing is executed; a successful
+  prepare is deallocated at once.
+- **`1064` = rejects.** **Deviation (stricter than R-M5-20's "any other answer accepts"):** every
+  other server answer is checked with the statement's **broken twin** (`text + "\n= ="`, a syntax
+  error after the last token, on its own line so a `--` comment cannot swallow it). Twin `1064`
+  ⇒ the server read the whole text before it answered ⇒ accepts (a 1295, a missing table, a
+  privilege refusal). Twin anything else ⇒ the server answered before its parse ended (an error
+  raised in a grammar action: `LEAVE` of an unknown label, a result set in a function, an
+  undeclared condition, …) ⇒ **not comparable** (`early-<code>-twin-<code>`). **Task 1d proved
+  the twin for 1295 only** (on 8.4.13). For other codes it is weaker: the parser's reductions on
+  the **end-of-input lookahead** differ from those on the twin's `=`, so a check a grammar action
+  raises only when it reduces at the end of the input (an `ER_WRONG_USAGE`-style refusal on the
+  final reduction) is never reached by the twin, whose own syntax error comes first and answers
+  1064 — such a statement would count as accepted although the server's grammar refused it.
+  Hence (fix round 1, I2): every statement both sides accept whose answer is an error other than
+  `1295` is pinned per line in `<line>-accepted-on-error.tsv` and reviewed, as SQLite's
+  `sqlite-accepted-on-name-error.tsv`; and every not-comparable statement **we accept** must be
+  on the hand-checked `corpus/parse/mysql/early-answers.tsv` (codes and statement, checked
+  against the server's message from the listings artifact), or the security test
+  (`the_dangerous_bucket_is_empty_on_every_server`) fails. The list starts empty: the first
+  dispatch names the rows.
+- **What it measures:** the **prepared-statement grammar** (`PREPARE` reads `?` markers, which a
+  plain statement refuses) under each server's **default `sql_mode`** only (no `IGNORE_SPACE`,
+  `ANSI_QUOTES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE` or `ORACLE` pass).
+- **1295** counts as accepts where its twin answers 1064 (R-M5-20 amended), otherwise not
+  comparable; both are listed per line (`<line>-unsupported-ps.tsv`).
+- **Nothing left behind**: after every `PREPARE` (statement and twin) a second `DEALLOCATE
+  PREPARE hv_m5_p` must answer 1243; the global `Prepared_stmt_count` is equal before and after.
+- **Nothing executed** (side channels before and after the corpus, per line): the session's
+  `Com_%` counters move only for `PREPARE`/`DEALLOCATE`/the harness's reads (and
+  `Com_prepare_sql` moved at least once per successful prepare, so the counters are this
+  session's); the session row (`sql_mode`, `DATABASE()`, autocommit, time zone, character sets,
+  `foreign_key_checks`, `unique_checks`, `sql_select_limit`, `max_join_size`); every user
+  variable the corpus names (`@name`); object counts of the fixture databases and the rows of
+  `hv_probe`/`hv_probe_log`.
+- A NUL byte is not comparable (`nul-byte`). Any other client error (`client-<kind>`) fails the
+  security test (fix round 1): no statement silently leaves the comparison.
+
+### SQLite (Task 1d (ii)'s discriminator, R-M5-40)
+
+- D-combo on `sqlite3_prepare_v3(body + "\n;)")` with `pzTail`, `sqlite3_error_offset` and the
+  authorizer's call count, in the test module `sqlite_oracle` (`#[allow(unsafe_code)]` with its
+  reason: R-M5-40's test-only exception; every block has a SAFETY comment).
+  `sqlite_discriminator_reproduces_the_spike_table` reproduces the spike's 85-row D-combo column
+  exactly.
+- **Two fresh in-memory databases per statement**, one empty and one seeded (Task 17's test
+  schema plus the `datagrip/13` §3.1 seed): the statement is accepted when either reads it to the
+  end. A syntax error is one on every schema; an early check that depends on names ("table
+  already exists" on the seeded one, a missing trigger target on the empty one) is not. Fresh
+  databases also keep a pragma's prepare-time action off every other statement.
+- **Process-wide pragmas are denied** in the authorizer (`temp_store_directory`,
+  `data_store_directory`, `soft_heap_limit`, `hard_heap_limit`, `threads`): their prepare would
+  act on the test process; the denial is raised after the parse, so they still read as parsed.
+- Only trivia, or a second statement after the first: `statement-count` (not comparable, as
+  Task 19's).
+- **The closed list** (`closed-list.tsv`, hand-checked against the server's messages by a human,
+  never by the test): items 1 and 2 read as post-parse though the server refuses them on its
+  final reduction, item 3 reads as a syntax error though it is an early semantic check. The 18
+  rows (8, plus fix round 1's 10 from the hostile review: item 1 `CREATE TABLE … AS`, `INSERT
+  … SELECT`, `CREATE VIEW` compounds; item 2 `WITHOUT rowidx`, `STRICT, FOO`; item 3 `CREATE
+  TEMP TABLE main.x`, two `PRIMARY KEY`s, `DEFAULT` on a generated column, `INSTEAD OF` on a
+  table, `BEFORE` on a view; `corpus/parse/sqlite/closed_list_fr1.sql`) are not comparable; the
+  test fails when a row stops reading as its item says or leaves the corpus. **Only item 3
+  explains a statement we accept**: an item 1 or 2 statement is a refusal of the server's own
+  grammar, so if we ever accept one it fails the security test (today we reject all five).
+  **E7's SQLite wording: "vs the server's prepare (parse-position discriminator; not-comparable
+  constructs listed)".**
+- `sqlite-accepted-on-name-error.tsv` pins every statement both accept whose prepare failed after
+  the parse (a name or semantic error): reviewed; none is an item 1 or 2 construct, so no
+  server-side syntax refusal hides among the agree-accepts.
+
+### Results
+
+| line | statements | supported (denominator) | agree | dangerous | we-reject (supported) | not comparable | rate_supported | rate_all |
+|---|---|---|---|---|---|---|---|---|
+| SQLite 3.54.1 (local, fix round 1) | 811 | 785 (740 in the rate) | 750 (738 in the rate) | **0** | 35 | 19 (1 NUL, 18 closed list) | **997 ‰** (R-M5-73; 955 ‰ with the gaps) | 972 ‰ (933 ‰ with the gaps) |
+| mysql80, mysql84, mariadb106, mariadb1011, mariadb114 | 2,019 each | pending the first `docker-full` dispatch (`HV-FACT m5-t20` lines, listings in the `m5-t20-parse-listings` artifact) | | | | | | |
+
+(First run, before fix round 1: SQLite 812 statements, 796 supported, 750 agree, 46 we-reject,
+942 ‰ with every gap in the rate.)
+
+- **SQLite's dangerous bucket is empty.** Before the closed list it held 4 rows, all item 3
+  (`CREATE TRIGGER … ON missing`, `DEFAULT (b + 1)`, a duplicate column, `INTEGER PRIMARY KEY
+  DESC AUTOINCREMENT`); fix round 1's item 3 statements added 5 more, all item 3 (hand-checked)
+  and now on the closed list.
+- **SQLite's 98 % gate is met under R-M5-73 (997 ‰ over 740; `sqlite_parse_agrees_with_prepare`
+  passes).** The we-rejects are `m5-t17`'s known gaps (the corpus holds them on purpose): string
+  names and aliases, `x IN table`, `ORDER BY` inside aggregates, schema-qualified index names,
+  `DEFAULT name`, `BEGIN|COMMIT TRANSACTION name`, `REFERENCES … ON INSERT`, conflict clauses on
+  `NULL` and table `CHECK`, `MATCH other`, `AUTOINCREMENT` in a table `PRIMARY KEY`, keyword bare
+  aliases, `WITH` in a trigger's `SELECT`, `FROM a, b ON|USING`, the 3.5x `ALTER TABLE` forms
+  (**SQLite 3.54.1 accepts `ADD CONSTRAINT … CHECK`, `ALTER COLUMN … SET|DROP NOT NULL` and `DROP
+  CONSTRAINT`**), `COLLATE 'name'`; and SAFE-06 X4 (parentheses past our depth limit; fail
+  closed), one of the two we-rejects that stay in the rate.
+
+### R-M5-73 (controller ruling, fix round 1): the rate and the deliberate gaps
+
+The deliberately written gap entries — a probe whose verdict is `gap` (Tasks 15–17's
+`probes.txt`/`stmt_probes.txt`) and every entry of a `-- section: gaps` block of a Task 20 corpus
+file (the "Gaps"/"Known gaps" sections of `gaps_t15.sql`, `gaps_t16.sql`, `gaps_t17.sql`; any
+other `-- section:` line ends the block) — are **left out of the rate's denominator**: the harness
+reads the tag (`Entry::gap`), never a hand-kept count. They **stay** in the dangerous bucket and in
+the exact-set listings (a gap that closes or moves still fails), and the reports print both rates
+(`rate_supported_permille` with `rate_denominator` and `gaps_out_of_rate`, and the
+`with_gaps_*` rates). Inferred corpora (`inferred_t1*.sql`, `mariadb.sql`) and the over-acceptance
+sections stay in the rate. Gaps written twice were removed from `gaps_t17.sql` (11 statements
+`probes.txt` already holds as `gap` probes under other names). The 980 ‰ bar is unchanged.
+`corpora_hold_every_input` checks that gap tags come only from gap probes and gap sections.
+- **MySQL/MariaDB, expected from our side alone** (our Strict verdicts on the corpus at 8.0.40,
+  8.4.3, 10.6.20, 11.4.4; the server facts come from CI): we accept the `m5-t15` over-acceptance
+  rows (`COUNT (*)` with a space, `x'4'`/`X'ABC'`, `ROW_NUMBER()`/`RANK()` without `OVER`,
+  `SELECT INTERVAL 1 DAY`, `REGEXP … ESCAPE`), several `ADMIN_STMT` forms on MySQL whose
+  arguments are opaque (`KILL USER|HARD|SOFT`, `INSTALL|UNINSTALL SONAME`, `FLUSH
+  USER_STATISTICS`), `IDENTIFIED BY PASSWORD '<hash>'` on MySQL and `PARTITION BY SYSTEM_TIME` on
+  MySQL. Each is a likely dangerous row on some line; the first dispatch names them.
+
+### Listings, CI and the `pr` set
+
+- Pinned per line under `corpus/parse/<engine>/`: `<line>-we-reject.tsv` (every we-reject, the
+  scope in brackets), `<line>-not-comparable.tsv`, `<line>-unsupported-ps.tsv` and
+  `<line>-accepted-on-error.tsv` (MySQL family), `sqlite-accepted-on-name-error.tsv`, and later
+  `<line>-sqlparser-gaps.tsv`. Exact sets: a
+  statement moving fails, named. `HACIVAT_DIFFERENTIAL_WRITE=1` rewrites them after a reviewed
+  change. **The MySQL-family listings are not pinned yet** (no server here): every run writes its
+  listings to `$HACIVAT_DOCKER_ARTIFACTS/m5-t20/`, and `docker-full` uploads them as
+  `m5-t20-parse-listings` (`if: always()`); the first dispatch therefore fails on "not pinned",
+  and the reviewed files are committed from the artifact.
+- Tests: the plan's seven, plus `the_dangerous_bucket_is_empty_on_every_server` and
+  `disagreement_listings_are_pinned` (Task 19's split, so the security half and the pins keep
+  running if the rate tests are ruled out of the nightly as R-M5-71 did), and unit tests without
+  a server (the spike table, the oracle's edges, the bucket arithmetic, the literal, version
+  strings, user variables, the corpus inputs).
+- **Deviation: the differential is skipped under the `pr` Docker set** (`docker-pr` runs on every
+  pull request; an unpinned or failing gate there would turn every PR red). It runs on the full
+  set (`docker-full`: schedule and dispatch) and in a run without a set (local; SQLite needs no
+  server). The plan's SQLite test is `#[ignore = "docker"]` as written, though it needs no
+  server: `cargo test -p hacivat-exec --test docker_m5_parse_oracle -- --ignored sqlite`.
+- **Fix round 1, I3:** SQLite's security half and its pins also run in every plain `cargo test`
+  (the `build-test` job on all three OSes): `sqlite_dangerous_bucket_is_empty_and_pinned`, not
+  ignored, no server.
+- **Fix round 1, I1 (named exception in `xtask/src/docker.rs`):** `xtask docker test` passes
+  `--no-fail-fast` (R-C0-11), so a failing Docker test binary no longer stops the binaries after
+  it (`docker_tests_never_stop_at_the_first_failing_binary`).
+- **sqlparser (C-P4):** `second_opinion::opinion` is still Task 1a's fail-closed stub, so
+  `sqlparser_gaps_are_listed` asserts the stub denies (parsed = false, every effect) and prints
+  `sqlparser_column=pending`; once Task 23's opinion is real, the same test lists the gaps (the
+  server accepts, sqlparser does not) per line and pins them. A mix of stub and real opinions
+  fails.
+
+### Carries
+
+- **Controller:** the 98 % gate on each MySQL-family line after the first dispatch (under
+  R-M5-73; SQLite meets it). The dangerous bucket must reach zero on every line before Task 26:
+  each row is a grammar fix (a version gate, a lexer refusal of an odd-length hex string, `OVER`
+  required, the `ADMIN_STMT` argument forms) in a fix round with the CI evidence; the
+  `early-answers.tsv` and `<line>-accepted-on-error.tsv` rows are hand-checked from the same
+  artifact.
+- **Before Task 26 (fix round 1, I3):** the MySQL-family dangerous half
+  (`the_dangerous_bucket_is_empty_on_every_server`) must run on the `pr` set too (mysql84 on
+  every pull request), once its listings are pinned and its bucket is empty: lift the `pr` skip
+  for that test.
+- **Task 26:** only each server's default `sql_mode` is measured; no `IGNORE_SPACE`,
+  `ANSI_QUOTES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE` (or MariaDB `ORACLE`) pass exists, so a
+  classifier verdict under another session mode has no server evidence here.
+- **SQLite grammar owner (Task 17):** the we-reject listing is the worklist; the 3.5x `ALTER
+  TABLE` forms are real server syntax at 3.54.1.
+- **Task 23:** the sqlparser column turns on by itself; pin `<line>-sqlparser-gaps.tsv` from the
+  first run.
+- **Task 26:** these corpora feed `interim_verdicts.tsv`: `mysql_family_corpus()` and
+  `sqlite_corpus()` name every input file.
+
 ## m5-t46 — editor statement-boundary refinement (SPLIT-03 steps 4-5, R-M5-30)
 
 `sql_split::refine::refine(snap, version, oracle)` replaces Task 1a's stub (which returned the
@@ -4520,6 +4729,111 @@ critical test failed before its fix.)
 - **Row-level security (carry C-M5-8 → Task 25, M8, catalog introspection):** R-M5-74 keeps a plain table read pinned, which assumes the read runs no session-changing stored code. In PostgreSQL a read of a table with row-level security enabled (reader not the owner, no BYPASSRLS) runs the policy's USING expression, which may call a function that runs `set_config('client_encoding' | 'search_path', …, false)`. `RelInfo` does not record `relrowsecurity`/`relforcerowsecurity` today, so an RLS table can't be told from a plain one. Required: record both flags in `RelInfo`; treat a read of a table with RLS enabled, or with RLS status unknown, as stored code (R-M5-74's `Pinning::Nothing` for later statements). Until then the facade assumes no session-changing policy functions on plain reads.
 - **Operator shadowing (with SAFE-03):** if the pinned path puts a user schema before `pg_catalog`, a user operator (`=`, `~`, …) can run on a plain read; the same rule applies once operators are resolved.
 - User base types' output functions run when a column of that type is read (C only in practice); foreign-table partitions or inheritance children run FDW code (postgres_fdw restores the GUCs it changes). Both are noted, not acted on in M5.
+
+## m5-t20-fr2 — first CI evidence: oracle fixes and the dangerous rows' grammar fixes
+
+(Task 20 fix round 2, from CI run 46853892527: `docker-full` on `7cc73850`, MySQL 8.0.46 and
+8.4.13, MariaDB 10.6.28, 10.11.19 and 11.4.13. Named exceptions: `sql-parser/src/parser.rs`
+(two flags), `sql-parser/src/expr.rs` (the `INTERVAL` place, `REGEXP … ESCAPE`),
+`src/grammar/mysql/{expr,select,dml,ddl,utility,compound,mod}.rs`, the T15/T16 probe files
+(`# ## m5-t20-fr2` blocks and the flipped rows below), the `mysql8.0` probe dialect in
+`sql-parser/tests/{mysql_query.rs,support/mysql_stmt.rs}` and `sql-safety/tests/own_coverage.rs`,
+the `-- version: 8.0.40` header of `golden/mysql/utility/lock_tables.txt`.)
+
+### The two oracle-safety findings
+
+- **`Com_admin_commands` moved on every line** (5,160–5,708). It counts protocol commands
+  (`COM_PING` among them), never an SQL statement (each statement kind counts in its own
+  `Com_<statement>`). The MySQL driver sends exactly one `COM_PING` after every server error
+  (`hacivat-driver-mysql/src/exec.rs` `settle`, to read the transaction status again), and the
+  run's errors are its failed `PREPARE`s, twins and check `DEALLOCATE`s. Fix: the oracle counts
+  the server errors it received (`common::t20::Oracle::server_errors`), and
+  `prepare_is_never_executed` requires `Com_admin_commands` to move by **exactly** that number
+  (one more would be a command the harness did not send); every other counter keeps its
+  allowlist. No execution: no `Com_<statement>` counter moved on any line.
+- **`PREPARE` answered OK but kept no statement** (MySQL 8.0 and 8.4, 16 statements each: every
+  one a `SET GLOBAL|PERSIST|PERSIST_ONLY …` or `SET @@global|@@persist.…`, as `hv_ro`, which
+  holds no SYSTEM_VARIABLES_ADMIN; MariaDB answers those with an error). The first `DEALLOCATE`
+  found nothing (1243), so nothing was left — the opposite of a leak — and `Com_set_option` did
+  not move, so nothing ran. The cause inside the server is not determined (clean room: no server
+  source); the facts are observed. Fix: such a `PREPARE` answers `OK-not-kept`, which is no `OK`:
+  the broken twin decides (1064 ⇒ accepts, listed in `<line>-accepted-on-error.tsv`; anything
+  else ⇒ not comparable), and it is not a leftover.
+
+### The dangerous rows: grammar fixes (each with probe rows per product or version)
+
+Every row of the five dangerous buckets (28 on 8.0, 34 on 8.4, 50 on each MariaDB) is fixed in
+the grammar from the server's answer (1064 on the lines named), never by a listing:
+
+- **Every line:** `SELECT INTERVAL 1 DAY` (an `INTERVAL expr unit` stands only as `+`/`-`'s right
+  operand, `DATE_ADD|DATE_SUB|ADDDATE|SUBDATE`'s interval argument, before `+`, or in a window
+  frame bound: `Parser::allow_interval`, `check_interval_place`); `COUNT (*)` (without
+  IGNORE_SPACE a built-in aggregate's name with a space before `(` is a plain function name: no
+  `*`, no `DISTINCT`); `ROW_NUMBER()`/`RANK()` and every window function without `OVER`;
+  `REGEXP|RLIKE … ESCAPE` (only `LIKE` has one); `X'…'` with an odd number of digits (a lexer
+  error; `0xABC` stays a number); `a COLLATE binary` (the reserved word; a quoted `binary`
+  reads).
+- **MySQL 8.0 and 8.4:** `JSON_ARRAYAGG(DISTINCT …)`; `DEFAULT (SELECT 1)` (on MariaDB too, where
+  it answered early); `PAGE_CHECKSUM`, `TRANSACTIONAL` and `PARTITION BY SYSTEM_TIME` (MariaDB's);
+  `IDENTIFIED BY PASSWORD '<hash>'` and the `PASSWORD()` function (removed in MySQL 8; MariaDB's);
+  `KILL HARD|SOFT|USER|QUERY ID`, `FLUSH USER_STATISTICS` (and the other `*_STATISTICS`),
+  `INSTALL|UNINSTALL SONAME`, `RESET QUERY CACHE` (MariaDB's).
+- **MySQL by version:** `SHOW BINARY LOG STATUS` is 8.2+ (`mysql_since`); MySQL 8.4 removed `SHOW
+  MASTER STATUS`, `SHOW SLAVE STATUS`, `RESET MASTER`, `PURGE MASTER LOGS` and `LOCK … LOW_PRIORITY
+  WRITE` (`mysql_before(8, 4, 0)`: MariaDB keeps them; an unknown MySQL version is
+  classifier-unsupported, fail closed, as every gate).
+- **MariaDB 10.6, 10.11 and 11.4:** `ALTER TABLE … DROP CHECK`; `REPLACE 'old'` and `RETAIN CURRENT
+  PASSWORD` (ALTER USER, SET PASSWORD); functional key parts `((a + 1))`; several roles in `CREATE
+  ROLE` and in a role `GRANT`; the account options `DEFAULT ROLE`, `FAILED_LOGIN_ATTEMPTS`,
+  `PASSWORD_LOCK_TIME`, `COMMENT`, `ATTRIBUTE`, `IDENTIFIED BY RANDOM PASSWORD`, `IDENTIFIED WITH
+  plugin BY`; `INSTALL|UNINSTALL COMPONENT`, `RESET PERSIST`, `SHOW EXTENDED …`, `SHOW REPLICAS`
+  (MySQL 8.0.22+), `XA RECOVER CONVERT XID`; a derived table without an alias or with a column
+  list; the cast types `DOUBLE PRECISION`, `JSON`, `REAL`, `YEAR`, `FLOAT(n)`; `LAG|LEAD` with a
+  default (three arguments); `VALUES(col)` outside `ON DUPLICATE KEY UPDATE` (`Parser::odku`);
+  `DEFAULT 1 + 1` (MariaDB's `DEFAULT` takes one primary too).
+- **Stored programs:** `HANDLER` in any body (a procedure holding one answered
+  ER_SP_BADSTATEMENT, 1314, early on every line; it was refused in functions and triggers only).
+
+Probe rows changed with this evidence (they were Inferred): `CREATE USER u DEFAULT ROLE r COMMENT
+'x'`, `CREATE ROLE r, 'w'@'%'`, `GRANT r1, r2 TO u` (now MySQL `ok`, MariaDB `err`); `SHOW MASTER
+STATUS`, `SHOW SLAVE STATUS`, `RESET MASTER`, the `LOW_PRIORITY WRITE` `LOCK TABLES` (MariaDB and
+`mysql8.0` `ok`, `mysql8.4` `err`; the new `mysql8.0` probe dialect is MySQL 8.0.40); the procedure
+holding `HANDLER` (`err`).
+
+### The early answers (`early-answers.tsv`, I2)
+
+The 17 statements we accept whose server answered early on some line are listed with their codes
+(1415, 1319, 1308 on every line; MariaDB's 1901, 1128, 4161, 1273, 1791, 1272, 1289), each a check
+after the grammar's own rules (a label, a condition, a plugin, a collation, a data type, a format,
+a result set from a function). The listings carry codes, not messages: each row was checked
+against its code's documented message. `DEFAULT (SELECT 1)` and the `HANDLER` procedure left the
+list: the grammar now refuses them.
+
+### Not done here (the next dispatch decides)
+
+- The listings are not pinned yet: this branch changed the grammar and the probes, so the first
+  run's sets no longer hold; the next `docker-full` writes them, and they are committed from its
+  artifact after review (with `<line>-sqlparser-gaps.tsv`: Task 23's opinion is real now).
+- The rate gate: 937/933 ‰ on MySQL and 927 ‰ on MariaDB under R-M5-73 at `7cc73850` (the
+  we-reject listings are the worklist: `JSON_TABLE`, ALTER TABLE forms, account and SHOW forms the
+  grammar does not read). The fixes above move rows from the dangerous bucket to agree-reject;
+  they do not close gaps.
+
+### R-M5-81 (controller ruling): the MySQL-family rate gate
+
+The ≥ 980 ‰ rate gate on every MySQL and MariaDB line stays, unweakened (as R-M5-71 for
+PostgreSQL); Task 16c (MySQL/MariaDB grammar completeness) closes the gap after Task 16b merges,
+with the we-reject listings as its worklist. Until then `mysql_parse_agrees_with_the_server` and
+`mariadb_parse_agrees_with_the_server` are `#[ignore = "M5 gate: re-enabled by T16c (R-M5-81)"]`
+and run only with `HACIVAT_M5_GATE=1`: `xtask docker test` runs every ignored test with
+`--ignored`, so the ignore alone would not take them out of `docker-full`. **Gate tests** (Task 45
+/ the M5 gate): `HACIVAT_M5_GATE=1 cargo xtask docker test --set full -p hacivat-exec --test
+docker_m5_parse_oracle`. Their security half stays a hard gate in every Docker run:
+`the_dangerous_bucket_is_empty_on_every_server` (the dangerous bucket, every not-comparable
+statement we accept that no hand-checked list explains, every client error) and
+`disagreement_listings_are_pinned` (the exact sets) assert it on all five lines and SQLite; the
+two gate tests add only the rate. SQLite's gate (`sqlite_parse_agrees_with_prepare`, 997 ‰) is not
+affected.
 
 ## m5-t24 — syntax roles and parser fold candidates in `sql-ide`
 
@@ -6294,6 +6608,42 @@ table-level behaviour, no wrappers or quotes, and no `AS name` on a nested path.
   alias-named range items that name no table, so they shadow outer names on PostgreSQL too. The
   m5-t16b-fr1 incomplete-target rules read `JSON_TABLE` (`visit_json_table`).
 
+## m5-t20-fr3 — the listings pinned from the second CI run
+
+(CI run 46892724060, `docker-full` on `ea800423`: dangerous 0 and unexplained 0 on all five
+MySQL-family lines and SQLite; `prepare_is_never_executed` and
+`no_prepared_statement_is_left_in_the_session` passed. Rates under R-M5-73: MySQL 8.0 954 ‰, 8.4
+954 ‰, MariaDB 10.6/10.11 956 ‰, 11.4 957 ‰ (R-M5-81: the M5 gate's).)
+
+- **Pinned, reviewed:** every line's `we-reject`, `not-comparable`, `unsupported-ps`,
+  `accepted-on-error` and `sqlparser-gaps` listing under `corpus/parse/{mysql,mariadb}/`, as the
+  run wrote them. The SQLite listings it wrote equal the committed ones. No new early answer:
+  every not-comparable statement we accept was already on `early-answers.tsv`.
+- **The `accepted-on-error` review** (the twin is proved for 1295 only): the codes are names,
+  privileges, variables, sequences, handlers, locking-clause tables, stack depth, a missing
+  derived-table alias (MySQL 1248) and a result set from a trigger (1415): checks after the
+  grammar's rules. Two are not: MariaDB's ER_WRONG_USAGE (1221) for `WITH ROLLUP` with the
+  query's `ORDER BY` and for `SQL_CACHE` with `SQL_NO_CACHE`, refusals the twin cannot see.
+  Both are now grammar refusals on MariaDB (`select.rs`, `## m5-t20-fr3`, with probe rows), so
+  the next run lists them as we-reject (the server's answer is 1221 after a 1064 twin).
+- **`array`** as a column name parses on MySQL 8.0.46 and 8.4.13 and on MariaDB (1146 after
+  the twin's 1064; Task 16b's note that it may be reserved since 8.0.17 does not hold in a
+  select list): probe rows for `mysql8.0`, `mysql8.4` and `mariadb`.
+- **Task 16b's probes** (`t16b_probes.txt`, four columns) join the MySQL-family corpus; its
+  `gap` rows are deliberate gaps (R-M5-73).
+- **Expected movement in the confirming run** (exact sets, so `disagreement_listings_are_pinned`
+  and `unsupported_ps_kinds_…` name each row): the statements Task 16b's grammar now reads
+  (`JSON_TABLE`, `SHOW COUNT(*)`, MariaDB's `SHOW AUTHORS|CONTRIBUTORS|LOCALES`) leave the
+  we-reject listings; Task 16b's goldens and probes and the new probe rows above enter the
+  corpus with server answers no run has seen yet; the two 1221 rows move to we-reject. That
+  delta is pinned from the confirming run's artifact after review; the dangerous and
+  unexplained checks are hard gates either way.
+- **Named exceptions after the m5 merge:** `sql-fmt/tests/mysql.rs` (`count (*)` became a Strict
+  syntax error in fix round 2; the spacing case now uses `count (a)`), `sql-parser/tests/
+  mysql_query.rs` (the both-products `WITH ROLLUP … ORDER BY` row is split by product). The
+  `sql-sema` failures of `backdating`, `graph` and `review_fr1` are `m5`'s own (they fail the same
+  on `332de35e`; no MySQL grammar involved).
+
 ## m5-t33a — completion context detection and providers
 
 (Task 33a: `crates/sql/sql-ide/src/completion/{mod,context,keywords,providers}.rs`; tests
@@ -7755,3 +8105,28 @@ parts of `sql-ide/tests/{diagnostics,hover}.rs`.)
   3.33 are gated). This is safe because Hacivat ships the bundled SQLite 3.54.1 (`rusqlite`
   `bundled`), so the server version is always new enough. **Carry:** if a non-bundled (system)
   SQLite is ever supported, gate the newer constructs by version (SQLite's release history).
+
+
+## m5-t20-fr4 — the third CI run: two Task 16b forms the servers refuse
+
+(CI run 46928437175, `docker-full` on `94b1422e`: SQLite dangerous 0; MySQL 8.0 and 8.4 3
+dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named exceptions in Task
+16b's files: `grammar/mysql/{select,utility}.rs`, `t16b_probes.txt`, `probes.txt`,
+`stmt_probes.txt`, `mysql_t16b.rs`, and the two goldens below, removed.)
+
+- **`JSON_TABLE … NESTED '…' COLUMNS`** (no `PATH`) answers 1064 on MySQL 8.0.46 and 8.4.13:
+  `PATH` is required on both products (Task 16b had read it as optional on MySQL). The golden
+  `query/json_table_nested.txt` existed for that form and is removed; its probe rows are `err`.
+- **MariaDB `SHOW LOCALES`** answers 1064 on 10.6, 10.11 and 11.4 (the LOCALES plugin is not
+  installed by default): Strict refuses it on every server (fail closed), the form still answers
+  its `ShowKind`. The golden `utility/show_locales_mariadb.txt` is removed, its probes are `err`
+  (`SHOW LOCALES LIKE 'en%'` was a `gap`, now `err`). The read corpus row `SHOW LOCALES` stays
+  and joins `sql-safety/tests/own_backend.rs`'s `OWN_READ_GAPS` errata (R-M5-75: a corpus entry
+  the server itself rejects; named exception).
+- **Listings pinned** from this run's artifact, reviewed: the Task 16b forms now read (`JSON_TABLE`,
+  `SHOW COUNT(*)`, `SHOW AUTHORS|CONTRIBUTORS`) left the we-reject listings; Task 16b's probes the
+  servers accept but Strict refuses (executable comments in a column list, `ENUM` column types, a
+  `JSON_TABLE` without an alias, which the servers refuse after the parse: MySQL 3667, MariaDB
+  4177) entered them; MariaDB's two 1221 rows of `m5-t20-fr3` are we-rejects. Neither fix above
+  moves a listed row (both statements were dangerous rows only), so the confirming run's listings
+  equal these.

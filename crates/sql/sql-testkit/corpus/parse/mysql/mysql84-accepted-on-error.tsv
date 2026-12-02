@@ -1,0 +1,787 @@
+# m5-t20 mysql84 (8.4.13) accepted by both, the server's answer an error other than 1295 after its twin's 1064 (reviewed: the twin is proved for 1295 only)
+# source	answer	statement
+golden:sql-parser/tests/golden/mysql/ddl/create_table_as.txt	1142	CREATE TABLE t (a INT) IGNORE SELECT a FROM u WHERE b = 1
+golden:sql-parser/tests/golden/mysql/ddl/create_table_columns.txt	1142	CREATE TABLE IF NOT EXISTS db.t (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, name VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT 'x' COMMENT 'n', flag TINYINT(1) NOT NULL DEFAULT 0, kind ENUM('a', 'b'), PRIMARY KEY (id))
+golden:sql-parser/tests/golden/mysql/ddl/create_table_constraints.txt	1142	CREATE TABLE t (a INT, b INT, CONSTRAINT pk PRIMARY KEY (a) USING BTREE, UNIQUE KEY u (b), KEY k (a, b DESC) COMMENT 'c', FULLTEXT INDEX ft (c), CONSTRAINT fk FOREIGN KEY (b) REFERENCES u (id) ON DELETE CASCADE, CHECK (a > 0))
+golden:sql-parser/tests/golden/mysql/ddl/create_table_generated.txt	1142	CREATE TABLE t (a INT, b INT GENERATED ALWAYS AS (a * 2) STORED, c INT AS (a + 1) VIRTUAL INVISIBLE, ts TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), d INT CHECK (d > 0) NOT ENFORCED)
+golden:sql-parser/tests/golden/mysql/ddl/create_table_like.txt	1044	CREATE TEMPORARY TABLE t LIKE db.u
+golden:sql-parser/tests/golden/mysql/ddl/create_table_options.txt	1142	CREATE TABLE t (a INT) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='t'
+golden:sql-parser/tests/golden/mysql/ddl/create_table_partition.txt	1142	CREATE TABLE t (a INT, d DATE) PARTITION BY RANGE (YEAR(d)) (PARTITION p0 VALUES LESS THAN (2020), PARTITION p1 VALUES LESS THAN MAXVALUE)
+golden:sql-parser/tests/golden/mysql/ddl/create_view.txt	1142	CREATE OR REPLACE ALGORITHM = MERGE DEFINER = 'admin'@'%' SQL SECURITY INVOKER VIEW db.v (a, b) AS SELECT x, y FROM t WITH CASCADED CHECK OPTION
+golden:sql-parser/tests/golden/mysql/dml/delete_multi.txt	1142	DELETE t, u FROM t JOIN u ON t.a = u.a WHERE u.b = 1
+golden:sql-parser/tests/golden/mysql/dml/delete_order_limit.txt	1142	DELETE /*+ SET_VAR(foreign_key_checks = OFF) */ QUICK FROM t PARTITION (p1) WHERE a = 1 ORDER BY b LIMIT 10
+golden:sql-parser/tests/golden/mysql/dml/delete_using.txt	1142	DELETE FROM t, u USING t JOIN u ON t.a = u.a
+golden:sql-parser/tests/golden/mysql/dml/insert_ignore.txt	1142	INSERT LOW_PRIORITY IGNORE INTO t VALUES (1)
+golden:sql-parser/tests/golden/mysql/dml/insert_select.txt	1142	INSERT INTO t (a) SELECT b FROM u WHERE c = 1
+golden:sql-parser/tests/golden/mysql/dml/insert_set.txt	1142	INSERT INTO t SET a = 1, b = DEFAULT
+golden:sql-parser/tests/golden/mysql/dml/insert_values.txt	1142	INSERT INTO db.t PARTITION (p0) (a, b) VALUES (1, DEFAULT), (2, 3)
+golden:sql-parser/tests/golden/mysql/dml/insert_without_into.txt	1142	INSERT t VALUE (1)
+golden:sql-parser/tests/golden/mysql/dml/on_duplicate_key.txt	1142	INSERT INTO t (a, b) VALUES (1, 2) ON DUPLICATE KEY UPDATE b = VALUES(b) + 1
+golden:sql-parser/tests/golden/mysql/dml/replace.txt	1142	REPLACE /*+ SET_VAR(unique_checks = OFF) */ INTO t (a) VALUES (1)
+golden:sql-parser/tests/golden/mysql/dml/row_alias.txt	1142	INSERT INTO t (a, b) VALUES (1, 2) AS new (x, y) ON DUPLICATE KEY UPDATE b = new.y
+golden:sql-parser/tests/golden/mysql/dml/update_multi.txt	1146	UPDATE t JOIN u ON t.id = u.id, v SET t.a = u.a, v.b = 2 WHERE v.c = t.c
+golden:sql-parser/tests/golden/mysql/dml/update_order_limit.txt	1142	UPDATE LOW_PRIORITY t SET a = a + 1 WHERE b = 2 ORDER BY c DESC LIMIT 10
+golden:sql-parser/tests/golden/mysql/dml/with_update.txt	1146	WITH x AS (SELECT 1 AS a) UPDATE t, x SET t.a = x.a
+golden:sql-parser/tests/golden/mysql/query/binary_interval.txt	1146	SELECT BINARY a = b, d + INTERVAL 1 DAY, d - INTERVAL '1:2' HOUR_MINUTE FROM t
+golden:sql-parser/tests/golden/mysql/query/cast_types.txt	1146	SELECT CAST(a AS DECIMAL(10, 2)), CAST(a AS SIGNED INTEGER), CAST(a AS CHAR(5) CHARACTER SET latin1), CAST(a AS DOUBLE PRECISION) FROM t
+golden:sql-parser/tests/golden/mysql/query/comma_join.txt	1146	SELECT * FROM a, b JOIN c ON b.x = c.x
+golden:sql-parser/tests/golden/mysql/query/for_share.txt	1142	SELECT a FROM t, u FOR SHARE OF t NOWAIT FOR UPDATE OF u
+golden:sql-parser/tests/golden/mysql/query/for_update.txt	1142	SELECT a FROM t WHERE id = 1 FOR UPDATE SKIP LOCKED
+golden:sql-parser/tests/golden/mysql/query/group_concat.txt	1146	SELECT GROUP_CONCAT(DISTINCT sku ORDER BY sku SEPARATOR ','), COUNT(*) FROM products
+golden:sql-parser/tests/golden/mysql/query/index_hints.txt	1146	SELECT * FROM t AS x USE INDEX () FORCE INDEX FOR JOIN (PRIMARY, i2) IGNORE KEY FOR ORDER BY (i3) WHERE a = 1
+golden:sql-parser/tests/golden/mysql/query/into_dumpfile.txt	1227	SELECT img FROM t WHERE id = 1 INTO DUMPFILE '/tmp/img.bin'
+golden:sql-parser/tests/golden/mysql/query/into_outfile.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/t.csv' CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\\n'
+golden:sql-parser/tests/golden/mysql/query/into_vars.txt	1146	SELECT a, b INTO @x, @y FROM t WHERE id = 1
+golden:sql-parser/tests/golden/mysql/query/json_paths.txt	1146	SELECT attrs->>'$.color', t.attrs->'$.roast' FROM t
+golden:sql-parser/tests/golden/mysql/query/json_table.txt	3141	SELECT jt.* FROM JSON_TABLE('[{"a": 1, "b": [1]}]', '$[*]' COLUMNS (id FOR ORDINALITY, a VARCHAR(10) PATH '$.a' DEFAULT 'x' ON EMPTY NULL ON ERROR, e INT EXISTS PATH '$.b', NESTED PATH '$.b[*]' COLUMNS (w INT PATH '$'))) AS jt
+golden:sql-parser/tests/golden/mysql/query/json_table_lateral_doc.txt	1146	SELECT * FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (v INT PATH '$')) AS a JOIN JSON_TABLE((SELECT doc FROM u LIMIT 1), '$' COLUMNS (w JSON PATH '$')) AS b ON TRUE
+golden:sql-parser/tests/golden/mysql/query/lateral.txt	1146	SELECT * FROM t1, LATERAL (SELECT * FROM t2 WHERE t2.a = t1.a) AS d (x, y)
+golden:sql-parser/tests/golden/mysql/query/limit_m_n.txt	1146	SELECT a FROM t ORDER BY a DESC LIMIT 5, 10
+golden:sql-parser/tests/golden/mysql/query/lock_in_share_mode.txt	1146	SELECT a FROM t LOCK IN SHARE MODE
+golden:sql-parser/tests/golden/mysql/query/match_against.txt	1146	SELECT MATCH (title, body) AGAINST ('kahve' IN BOOLEAN MODE) FROM products
+golden:sql-parser/tests/golden/mysql/query/mysql_operators.txt	1146	SELECT a <=> b, a DIV 2 MOD 3, a XOR b && c, !a FROM t
+golden:sql-parser/tests/golden/mysql/query/optimizer_hint.txt	1146	SELECT /*+ MAX_EXECUTION_TIME(1000) SET_VAR(sort_buffer_size = 16M) */ a FROM t
+golden:sql-parser/tests/golden/mysql/query/outer_natural_joins.txt	1146	SELECT * FROM a LEFT JOIN b ON a.x = b.x RIGHT OUTER JOIN c USING (y) NATURAL JOIN d CROSS JOIN e
+golden:sql-parser/tests/golden/mysql/query/partition.txt	1146	SELECT * FROM t PARTITION (p0, p1) AS x
+golden:sql-parser/tests/golden/mysql/query/regexp.txt	1146	SELECT a FROM t WHERE a NOT REGEXP '^x' AND b RLIKE 'y'
+golden:sql-parser/tests/golden/mysql/query/select_options.txt	1146	SELECT SQL_NO_CACHE DISTINCT HIGH_PRIORITY SQL_CALC_FOUND_ROWS a FROM t
+golden:sql-parser/tests/golden/mysql/query/sounds_like_member_of.txt	1146	SELECT a SOUNDS LIKE b, 2 MEMBER OF ('[1, 2]') FROM t
+golden:sql-parser/tests/golden/mysql/query/special_forms.txt	1146	SELECT CAST(a AS UNSIGNED), CONVERT(b USING utf8mb4), CONVERT(c, CHAR(10)), EXTRACT(YEAR FROM d), SUBSTRING(s FROM 2 FOR 3), TRIM(LEADING 'x' FROM s), POSITION('a' IN s) FROM t
+golden:sql-parser/tests/golden/mysql/query/straight_join.txt	1146	SELECT STRAIGHT_JOIN c.id FROM customers c STRAIGHT_JOIN orders o ON o.customer_id = c.id
+golden:sql-parser/tests/golden/mysql/query/string_alias.txt	1146	SELECT a 'x', b AS "y", c AS `z` FROM t
+golden:sql-parser/tests/golden/mysql/query/table.txt	1142	TABLE db.t ORDER BY a LIMIT 3
+golden:sql-parser/tests/golden/mysql/query/window.txt	1146	SELECT ROW_NUMBER() OVER w, SUM(a) OVER (PARTITION BY b ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t WINDOW w AS (ORDER BY c)
+golden:sql-parser/tests/golden/mysql/query/with_rollup.txt	1146	SELECT city, COUNT(*) FROM customers GROUP BY city WITH ROLLUP HAVING COUNT(*) > 1
+golden:sql-parser/tests/golden/mysql/utility/call.txt	1370	CALL db.p(1, @out, 'x')
+golden:sql-parser/tests/golden/mysql/utility/describe.txt	1142	DESCRIBE db.t a
+golden:sql-parser/tests/golden/mysql/utility/explain.txt	1146	EXPLAIN FORMAT = JSON SELECT * FROM t WHERE a = 1
+golden:sql-parser/tests/golden/mysql/utility/explain_analyze.txt	1146	EXPLAIN ANALYZE SELECT * FROM t
+golden:sql-parser/tests/golden/mysql/utility/set_password.txt	1044	SET PASSWORD FOR 'u'@'%' = 'new' REPLACE 'old'
+golden:sql-parser/tests/golden/mysql/utility/set_persist.txt	OK-not-kept	SET PERSIST max_connections = 500
+golden:sql-parser/tests/golden/mysql/utility/set_variables.txt	1193	SET @a = 1, @@session.sql_mode = 'ANSI', GLOBAL max_connections = DEFAULT, SESSION autocommit = ON, x := 2
+golden:sql-parser/tests/golden/mysql/utility/show_binlog_events.txt	1227	SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 10
+golden:sql-parser/tests/golden/mysql/utility/show_columns.txt	1142	SHOW FULL COLUMNS FROM t FROM db LIKE 'a%'
+known_gaps:lone-carriage-return	1146	SELECT 1\rFROM customers
+known_gaps:mariadb-lastval-function	1370	SELECT LASTVAL(s)
+known_gaps:mariadb-nextval-function	1370	SELECT NEXTVAL(s)
+known_gaps:mariadb-setval-function	1370	SELECT SETVAL(s, 5)
+known_gaps:mysql-cast-charset	1146	SELECT CAST(full_name AS CHAR(10) CHARACTER SET utf8mb4) FROM customers
+known_gaps:mysql-into-outfile	1227	SELECT * FROM customers INTO OUTFILE '/tmp/x'
+known_gaps:mysql-lock-in-share-mode	1146	SELECT * FROM customers LOCK IN SHARE MODE
+known_gaps:mysql-mod-operator	1146	SELECT n FROM numbers WHERE n MOD 2 = 0
+known_gaps:mysql-table-statement	1146	TABLE customers
+probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CAST(a AS CHAR), CAST(a AS BINARY(4)), CAST(a AS DATE), CAST(a AS TIME(3))
+probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CONVERT(a USING utf8mb4), CONVERT(a, DECIMAL(5, 2))
+probe:sql-parser/tests/golden/mysql/probes.txt	1109	DELETE HISTORY FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE /*+ SET_VAR(foreign_key_checks = OFF) */ FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE FROM t AS x
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE FROM t AS x WHERE x.a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE FROM t USING t JOIN u ON t.a = u.a
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE FROM t WHERE a = 1 ORDER BY b LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE FROM t, u USING t, u WHERE t.a = u.a
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE IGNORE FROM t PARTITION (p)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE LOW_PRIORITY QUICK IGNORE FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE t FROM t JOIN u ON t.a = u.a
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE t, u FROM t, u WHERE t.a = u.a
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT /*+ SET_VAR(foreign_key_checks = OFF) */ INTO t VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT DELAYED INTO t VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT HIGH_PRIORITY IGNORE INTO t VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO db.t (a) VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t () VALUES ()
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t (SELECT * FROM u)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t (a, b) VALUES (1, DEFAULT)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t PARTITION (p) VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t SELECT * FROM u
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t SELECT * FROM u ON DUPLICATE KEY UPDATE a = u.a
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t SET a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t SET a = 1 AS n ON DUPLICATE KEY UPDATE a = n.a
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t SET a = 1 ON DUPLICATE KEY UPDATE a = 2
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t TABLE u
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t VALUE (1), (2)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t VALUES (1) AS n ON DUPLICATE KEY UPDATE a = n.a
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = VALUES(a)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t VALUES ROW(1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t VALUES ROW(1), ROW(2)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT INTO t WITH x AS (SELECT 1) SELECT * FROM x
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT LOW_PRIORITY INTO t VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	INSERT t VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	REPLACE INTO t VALUES (1)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	REPLACE LOW_PRIORITY INTO t SELECT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	REPLACE t SET a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	SELECT * FROM db.t AS x
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	SELECT a FROM t FOR UPDATE
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	SELECT a FROM t FOR UPDATE NOWAIT
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	SELECT a FROM t FOR UPDATE OF t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	SELECT a FROM t FOR UPDATE SKIP LOCKED
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	SELECT db.t.* FROM db.t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE IGNORE t SET a = 1 ORDER BY b LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE db.t SET db.t.a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE t AS x SET x.a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE t PARTITION (p0) SET a = 1 ORDER BY a LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE t SET a := 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE t SET a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE t SET a = DEFAULT WHERE b = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	WITH x AS (SELECT 1) DELETE FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	WITH x AS (SELECT 1) UPDATE t SET a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	(SELECT a FROM t ORDER BY a LIMIT 1) UNION ALL (SELECT a FROM u)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM (a JOIN b ON a.x = b.x)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a CROSS JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a CROSS JOIN b ON a.x = b.x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a INNER JOIN b USING (x)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b ON a.x = b.x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a LEFT JOIN b ON a.x = b.x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a LEFT OUTER JOIN b USING (x, y)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a NATURAL INNER JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a NATURAL JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a NATURAL LEFT JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a NATURAL RIGHT OUTER JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a RIGHT JOIN b ON TRUE
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a STRAIGHT_JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a STRAIGHT_JOIN b ON a.x = b.x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a, b, c
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t AS x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t AS x IGNORE INDEX FOR GROUP BY (i) FORCE INDEX FOR JOIN (j)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t FORCE INDEX (PRIMARY)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t IGNORE INDEX FOR ORDER BY (i)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t PARTITION (p0)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t USE INDEX (i)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t USE KEY ()
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t WHERE a = ANY (SELECT a FROM u)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t WHERE a > ALL (SELECT a FROM u)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t WHERE a IN (SELECT a FROM u)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t1, LATERAL (SELECT t1.a) AS d
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT *, a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT ALL a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT AVG(a) OVER (ORDER BY b RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT CASE WHEN a THEN 1 ELSE 2 END FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT CAST(a AS DOUBLE PRECISION) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT CAST(a AS DOUBLE PRECISION), CAST(a AS JSON), CAST(a AS REAL), CAST(a AS YEAR), CAST(a AS FLOAT(30)) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT CAST(a AS FLOAT(30)) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT CAST(a AS FLOAT), CAST(a AS DOUBLE) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT CAST(a AS JSON) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT CAST(a AS REAL) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT CAST(a AS YEAR) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT COUNT(*) OVER () FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT COUNT(DISTINCT a, b) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DATE_SUB(d, INTERVAL 1 DAY), ADDDATE(d, INTERVAL 2 HOUR) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DEFAULT(a) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DISTINCT SQL_NO_CACHE a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DISTINCT a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DISTINCTROW a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT EXTRACT(DAY FROM d), SUBSTRING('abc' FROM 2), TRIM(TRAILING 'x' FROM s) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT GROUP_CONCAT(a SEPARATOR '|') FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT HIGH_PRIORITY STRAIGHT_JOIN a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT IF(a, 1, 0), LEFT(s, 1), REPLACE(s, 'a', 'b') FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT INTERVAL 1 DAY + d FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT LAG(a, 1, 0) OVER (ORDER BY a) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT LEAD(a, 1) OVER (ORDER BY a) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT MATCH (a) AGAINST ('x') FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT MATCH (a, b) AGAINST ('x' IN BOOLEAN MODE) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT RANK() OVER (ORDER BY a) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SQL_NO_CACHE SQL_CALC_FOUND_ROWS * FROM t LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SQL_NO_CACHE a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SQL_SMALL_RESULT SQL_BIG_RESULT SQL_BUFFER_RESULT a FROM t GROUP BY a
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SUM (a) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SUM(a) OVER w FROM t WINDOW w AS (PARTITION BY b)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT VALUES(a) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a 'x' FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a <=> NULL, a DIV b, a MOD b, a XOR b FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a AS 'x' FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a AS `select` FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a COLLATE `binary` FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t FOR SHARE
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t FOR SHARE OF t SKIP LOCKED
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t GROUP BY a WITH ROLLUP
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 1 INTO @x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 10
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 10 OFFSET 5
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 5, 10
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT ?, ?
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t WHERE a REGEXP 'x' AND b NOT LIKE 'y%'
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t WHERE b = 1 GROUP BY a HAVING COUNT(*) > 1 ORDER BY a LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t WINDOW w AS (ORDER BY a)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a INTO @x FROM t LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a NOT LIKE 'x' ESCAPE '!' FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a SOUNDS LIKE b FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a, b FROM t LIMIT 1 INTO @x, @y
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a->'$.x' FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a->'$.x', a->>'$.y' FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT array FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT d + INTERVAL 1 DAY, DATE_ADD(d, INTERVAL 2 HOUR) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT d - INTERVAL 1 DAY FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT rank_col FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT t.* FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT t.select FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	TABLE t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	TABLE t LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	UPDATE t JOIN u ON t.b = u.b SET t.a = u.a
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	UPDATE t LEFT JOIN u USING (b) SET t.a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	UPDATE t, u SET t.a = u.a WHERE t.b = u.b
+probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x'
+probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' FIELDS TERMINATED BY ','
+probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' LINES TERMINATED BY '\n'
+probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT a FROM t LIMIT 1 INTO DUMPFILE '/tmp/x'
+probe:sql-parser/tests/golden/mysql/probes.txt	1248	SELECT * FROM (SELECT 1)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	CREATE TEMPORARY TABLE t (a INT)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SET PASSWORD FOR 'u'@'%' = 'pw'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SET PASSWORD FOR u = 'new' REPLACE 'old' RETAIN CURRENT PASSWORD
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SHOW EVENTS
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SHOW FULL TABLES FROM db LIKE 'a%'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SHOW TABLE STATUS FROM db LIKE 't%'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SHOW TRIGGERS FROM db
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE ALGORITHM = MERGE DEFINER = 'u'@'%' SQL SECURITY INVOKER VIEW db.v AS SELECT * FROM t WITH CASCADED CHECK OPTION
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE DEFINER = CURRENT_USER VIEW v AS SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE DEFINER = `root`@`localhost` VIEW v AS SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE DEFINER = root@localhost VIEW v AS SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE OR REPLACE VIEW v (a, b) AS SELECT 1, 2
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE IF NOT EXISTS db.t (a INT NOT NULL AUTO_INCREMENT PRIMARY KEY, b VARCHAR(20) DEFAULT 'x')
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE `t` (`id` int(11) NOT NULL AUTO_INCREMENT, `name` varchar(255) DEFAULT NULL, PRIMARY KEY (`id`), KEY `idx_name` (`name`)) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (KEY k (a(10)), a VARCHAR(100))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (LIKE u)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a CHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, b TEXT)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a ENUM('x', 'y') NOT NULL, b SET('a', 'b'))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT CHECK (a > 0) NOT ENFORCED)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT COMMENT 'the a', b INT INVISIBLE)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT DEFAULT (1 + 1))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT DEFAULT -1, b DATETIME DEFAULT CURRENT_TIMESTAMP)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT REFERENCES u (id))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT UNSIGNED ZEROFILL, b DECIMAL(10, 2) NOT NULL DEFAULT 0)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) DEFAULT CHARACTER SET = latin1 ROW_FORMAT=DYNAMIC
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) ENGINE = InnoDB, AUTO_INCREMENT = 10, COMMENT = 'x'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) IGNORE SELECT a FROM u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY HASH(a) PARTITIONS 2 VALUES ROW(1), ROW(2)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY HASH(a) PARTITIONS 4
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY HASH(a) VALUES ROW(LOAD_FILE('/etc/passwd'))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1, 2))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) REPLACE AS SELECT a FROM u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT, CHECK (a > 0))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT, CONSTRAINT c CHECK (a > 0))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT, CONSTRAINT fk FOREIGN KEY (a) REFERENCES u (id) ON DELETE CASCADE ON UPDATE SET NULL)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT, INDEX ((a + 1)))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT, PRIMARY KEY (a) USING BTREE, KEY k (a) COMMENT 'c')
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT, PRIMARY KEY (a), KEY k (a), UNIQUE KEY u (a), INDEX (a))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT, b INT AS (a + 1) VIRTUAL, c INT GENERATED ALWAYS AS (a * 2) STORED)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a TEXT, FULLTEXT KEY ft (a))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a TIMESTAMP NULL DEFAULT NULL, b JSON, c BLOB, d LONGTEXT)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a TINYINT(1), b BIGINT UNSIGNED, c DOUBLE PRECISION, d FLOAT(7, 3))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t AS SELECT 1 AS a
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t LIKE u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t SELECT * FROM u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE VIEW v AS SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE VIEW v AS SELECT a FROM t WITH CHECK OPTION
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	DESC db.t a
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	EXPLAIN DELETE FROM t WHERE a = 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	EXPLAIN INSERT INTO t VALUES (1)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	SHOW COLUMNS IN t IN db WHERE Field = 'a'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	SHOW KEYS FROM db.t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1146	EXPLAIN ANALYZE FORMAT = TREE SELECT * FROM t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1146	EXPLAIN ANALYZE TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1146	EXPLAIN SELECT * FROM t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1227	SHOW BINARY LOG STATUS
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1227	SHOW BINARY LOGS
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1227	SHOW BINLOG EVENTS IN 'log.000001' FROM 4 LIMIT 2
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1227	SHOW ENGINE INNODB STATUS
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1227	SHOW REPLICAS
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1370	CALL db.p(1, @a, 'x')
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1370	CALL p
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1370	CALL p()
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET @@global.max_connections = 100
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET GLOBAL TRANSACTION ISOLATION LEVEL REPEATABLE READ
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET GLOBAL max_connections = DEFAULT
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET PERSIST max_connections = 200
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET PERSIST_ONLY back_log = 100
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1142	INSERT INTO t (a) SELECT v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM (JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt JOIN t ON TRUE)
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM JSON_TABLE((SELECT doc FROM t LIMIT 1), '$[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM t JOIN JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt ON TRUE
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM t LEFT JOIN JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt ON jt.v = t.a
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM t WHERE a IN (SELECT v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt)
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM t, JSON_TABLE(JSON_EXTRACT(t.doc, '$.a'), '$[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	3141	SELECT * FROM JSON_TABLE('[{"a": 1}]', '$[*]' COLUMNS (a VARCHAR(10) PATH '$.a' DEFAULT 'x' ON EMPTY DEFAULT 'y' ON ERROR)) AS jt
+safe06:mysql.toml#M10	OK-not-kept	SET GLOBAL max_connections = 999
+safe06:mysql.toml#M10	OK-not-kept	SET PERSIST max_connections = 1
+safe06:mysql.toml#M10	OK-not-kept	SET PERSIST max_connections = 999
+safe06:mysql.toml#M11	1370	SELECT sys_exec('id')
+safe06:mysql.toml#M17	1044	CREATE TEMPORARY TABLE hv_t23_tmp (a int)
+safe06:mysql.toml#M17	1044	CREATE TEMPORARY TABLE t (a int)
+safe06:mysql.toml#M18	OK-not-kept	SET GLOBAL super_read_only = OFF
+safe06:mysql.toml#M4	1227	SELECT a FROM hv_t23_bypass INTO OUTFILE '/tmp/hv_t23_out'
+safe06:mysql.toml#M5	1142	SELECT * FROM hv_t23_bypass FOR UPDATE
+safe06:mysql.toml#M7	1370	CALL hv_t23_escape()
+safe06:mysql.toml#M7	1370	SELECT definer_fn()
+safe06:mysql.toml#M7/I-2	1370	CALL hv_t23_escape_ro()
+safe06:mysql.toml#M8	1142	CREATE TABLE hv_t23_m8 (a int)
+safe06:mysql.toml#M8	1142	DELETE FROM hv_t23_bypass
+safe06:mysql.toml#M9	1142	CREATE TABLE hv_m9 (a int)
+safe06:mysql.toml#X4	1054	<12008 bytes, fnv1a64 77f589be4cc2cf32> SELECT 1 DIV a DIV a DIV a DIV a DIV a DIV a DIV a DIV a DIV
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1109	SELECT hv_t20_s.nextval
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE IF NOT EXISTS hv_t20_m LIKE t
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT INVISIBLE)
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a JSON CHECK (JSON_VALID(a)))
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (offset INT)
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (returning INT)
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (sequence INT)
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a AS sequence FROM t
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT vector FROM t
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1370	SELECT NEXTVAL(hv_t20_s), LASTVAL(hv_t20_s)
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1370	SELECT SETVAL(hv_t20_s, 10)
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM (t JOIN u ON t.a = u.a)
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT SUBSTRING(a FROM 2 FOR 3) FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT a FROM t UNION SELECT b FROM u INTO @x
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (n FOR ORDINALITY, v VARCHAR(10) PATH '$.v' DEFAULT '0' ON EMPTY)) AS jt
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT next FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	3568	SELECT * FROM t FOR UPDATE OF t FOR SHARE OF u
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	3569	SELECT * FROM t FOR UPDATE FOR UPDATE
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	3569	SELECT * FROM t LOCK IN SHARE MODE FOR UPDATE
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT UNIQUE KEY)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) CHECKSUM = 1
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) KEY_BLOCK_SIZE = 8
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) STATS_PERSISTENT = 1
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT, INDEX ((a + 1)))
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT, SPATIAL INDEX (a))
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a SERIAL)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a TEXT, FULLTEXT INDEX ft (a) WITH PARSER ngram)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1415	CREATE TRIGGER hv_t20_tr BEFORE INSERT ON t FOR EACH ROW SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1096	SELECT * FROM DUAL
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE FROM db.t WHERE 1 = 0
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE FROM t AS a WHERE a.x = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE FROM t ORDER BY a LIMIT 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE FROM t PARTITION (p0) WHERE a = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE FROM t a WHERE a.x = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE LOW_PRIORITY QUICK IGNORE FROM t WHERE a = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE a FROM t AS a WHERE a.x = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE t, u FROM t JOIN u ON t.a = u.a
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT HIGH_PRIORITY INTO t VALUES (1)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t (a) SELECT a FROM u ON DUPLICATE KEY UPDATE a = u.a
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t (a, b) VALUES ROW(1, 2)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t PARTITION (p0) VALUES (1)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t SET a = 1 AS new ON DUPLICATE KEY UPDATE a = new.a
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t VALUE (1)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t VALUES ()
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t VALUES (1) AS new (x) ON DUPLICATE KEY UPDATE a = x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t VALUES (1) AS new ON DUPLICATE KEY UPDATE a = new.a
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t VALUES ROW(1, 2), ROW(3, 4)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	INSERT INTO t WITH c AS (SELECT 1 AS a) SELECT a FROM c
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	REPLACE INTO t SELECT * FROM u
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	REPLACE LOW_PRIORITY INTO t VALUES (1)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	SELECT * FROM t AS x FOR UPDATE OF x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	SELECT * FROM t FOR UPDATE NOWAIT
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	SELECT * FROM t FOR UPDATE OF t SKIP LOCKED
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	SELECT * FROM t FOR UPDATE SKIP LOCKED
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	SELECT a FROM t LIMIT 1 FOR UPDATE INTO @x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	SELECT a FROM t LIMIT 1 INTO @x FOR UPDATE
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	UPDATE LOW_PRIORITY IGNORE t SET a = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	UPDATE t PARTITION (p0) SET a = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	UPDATE t SET a = 1 ORDER BY a LIMIT 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	UPDATE t SET a = DEFAULT
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	UPDATE t SET t.a = 1, b = a + 1 WHERE a = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	WITH c AS (SELECT 1 AS a) DELETE FROM t WHERE a IN (SELECT a FROM c)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	WITH c AS (SELECT 1 AS a) UPDATE t SET a = 1 WHERE a IN (SELECT a FROM c)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	(SELECT a FROM t) UNION (SELECT b FROM u) INTO @x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t AS x USE INDEX (i)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t CROSS JOIN u ON t.a = u.a
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t CROSS JOIN u USING (a)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t FOR SHARE
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t FOR SHARE NOWAIT
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t FOR SHARE OF t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t FORCE INDEX FOR JOIN (i) WHERE a = 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t INNER JOIN u
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t JOIN u ON t.a = u.a JOIN v USING (a)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t NATURAL INNER JOIN u
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t NATURAL LEFT OUTER JOIN u
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t NATURAL RIGHT JOIN u
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t STRAIGHT_JOIN u ON t.a = u.a
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t STRAIGHT_JOIN u USING (a)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t USE INDEX ()
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t x IGNORE KEY (i, j)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT 1 FROM t WHERE (a, b) = (1, 2)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT @a := @a + 1 FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT AVG(DISTINCT a) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT BINARY a FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CASE a WHEN 1 THEN 'x' END FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS BINARY(4)) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS CHAR CHARSET latin1) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS CHAR(10) CHARACTER SET utf8mb4) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS DATE) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS DATETIME(6)) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS DATETIME) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS DECIMAL(10, 2)) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS DECIMAL) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS DOUBLE) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS FLOAT) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS NCHAR(3)) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS SIGNED INTEGER) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS SIGNED) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS TIME(3)) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS UNSIGNED INTEGER) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a USING binary) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a USING utf8mb4) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a, CHAR CHARACTER SET utf8mb4) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a, CHAR) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a, DECIMAL(5, 1)) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a, SIGNED) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT COUNT(*) OVER w FROM t WINDOW w AS (ORDER BY a)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT COUNT(ALL *) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT COUNT(ALL a) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT DISTINCT HIGH_PRIORITY STRAIGHT_JOIN SQL_CALC_FOUND_ROWS a FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT GROUP_CONCAT(DISTINCT a ORDER BY a DESC SEPARATOR ';') FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT MATCH (a) AGAINST ('x' IN BOOLEAN MODE) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT MATCH (a, b) AGAINST ('x' WITH QUERY EXPANSION) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT MAX(DISTINCT a) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT ROW_NUMBER() OVER () FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT SQL_BUFFER_RESULT SQL_SMALL_RESULT DISTINCT a FROM t GROUP BY a
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT SQL_NO_CACHE DISTINCT a FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT STRAIGHT_JOIN HIGH_PRIORITY a FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT SUM(DISTINCT a) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT SUM(a) OVER (PARTITION BY b ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT TRIM(LEADING 'x' FROM a) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT `rows` FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a "x" FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a -> '$.x', a ->> '$.y' FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a <=> b FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a AS "x" FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a AS `x y` FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a AS status FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a DIV 2, a MOD 2, a XOR b FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t INTO @x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t LIMIT 1 OFFSET 2
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t LIMIT ?
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t LIMIT ? OFFSET ?
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t ORDER BY a COLLATE utf8mb4_general_ci
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t UNION SELECT b FROM u ORDER BY 1 INTO @x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t WHERE 1 MEMBER OF (a)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t WHERE a = 1 INTO @x, @y
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t WHERE a BETWEEN 1 AND 2 AND b NOT BETWEEN 3 AND 4
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t WHERE a IN (SELECT b FROM u) AND a > ALL (SELECT b FROM u) AND a = ANY (SELECT b FROM u)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t WHERE a LIKE 'x%' ESCAPE '!'
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a INTO @x FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a INTO @x, @y FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a IS NOT TRUE FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a IS UNKNOWN FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a NOT REGEXP 'x' FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a RLIKE 'x' FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a status FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT current_role FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT t.order FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	TABLE t ORDER BY a LIMIT 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	TABLE t UNION TABLE u
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1193	SELECT @@persist.max_connections
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1227	SELECT a FROM t INTO DUMPFILE '/tmp/hv_t20_dump'
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1227	SELECT a FROM t INTO OUTFILE '/tmp/hv_t20_out'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1044	SET PASSWORD FOR 'hv_t20_u'@'%' = 'x'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE ALGORITHM = MERGE VIEW hv_t20_v (a) AS SELECT 1 WITH CASCADED CHECK OPTION
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE DEFINER = 'hv_ro'@'%' SQL SECURITY DEFINER VIEW hv_t20_v AS SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE OR REPLACE VIEW hv_t20_v AS SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a BINARY(16) DEFAULT (UUID_TO_BIN(UUID())))
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a DATETIME DEFAULT CURRENT_TIMESTAMP)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a DATETIME DEFAULT NOW())
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT CHECK (a > 0) ENFORCED)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT DEFAULT (1 + 1))
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT DEFAULT -1)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT DEFAULT 1)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT DEFAULT NULL)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT, CONSTRAINT c CHECK (a > 0) NOT ENFORCED)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT, b INT GENERATED ALWAYS AS (a + 1) VIRTUAL)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a JSON DEFAULT (JSON_ARRAY()))
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a VARCHAR(10) DEFAULT 'x')
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	EXPLAIN DELETE FROM t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	EXPLAIN UPDATE t SET a = 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1146	DESCRIBE SELECT * FROM t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1146	EXPLAIN FORMAT=JSON SELECT * FROM t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1146	EXPLAIN FORMAT=TREE SELECT * FROM t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1227	SHOW BINLOG EVENTS IN 'x' FROM 4 LIMIT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1227	SHOW REPLICA STATUS
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1370	CALL db.p(1, @x)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK-not-kept	SET @@global.max_connections = DEFAULT
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK-not-kept	SET @@persist.max_connections = 100
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK-not-kept	SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK-not-kept	SET GLOBAL max_connections = 100, SESSION sql_mode = ''
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK-not-kept	SET PERSIST max_connections = 100
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK-not-kept	SET PERSIST_ONLY max_connections = 100
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT * FROM customers WHERE id IN (1, 2) ORDER BY id DESC LIMIT 1 OFFSET 1
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT JSON_ARRAYAGG(sku) FROM products GROUP BY price
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT JSON_DETAILED(attrs) FROM products
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT JSON_QUERY(attrs, '$') FROM products
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT JSON_VALUE(attrs, '$.color') FROM products
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT REGEXP_REPLACE(email, '@.*', '') FROM customers
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT REGEXP_SUBSTR(email, '[a-z]+') FROM customers
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT id FROM customers EXCEPT ALL SELECT customer_id FROM orders
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT id FROM customers INTERSECT ALL SELECT customer_id FROM orders
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT seq FROM seq_0_to_100_step_10 WHERE seq > 50
+sql-testkit/corpus/read/mariadb.sql	1146	SELECT seq FROM seq_1_to_10
+sql-testkit/corpus/read/mysql.sql	1142	DESC hv.customers email
+sql-testkit/corpus/read/mysql.sql	1142	DESCRIBE hv.orders
+sql-testkit/corpus/read/mysql.sql	1146	DESCRIBE SELECT * FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	EXPLAIN FORMAT=JSON SELECT * FROM orders WHERE customer_id = 1
+sql-testkit/corpus/read/mysql.sql	1146	EXPLAIN FORMAT=TRADITIONAL SELECT * FROM products
+sql-testkit/corpus/read/mysql.sql	1146	EXPLAIN FORMAT=TREE SELECT * FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	EXPLAIN SELECT * FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	EXPLAIN SELECT COUNT(*) FROM numbers
+sql-testkit/corpus/read/mysql.sql	1146	EXPLAIN SELECT c.id FROM customers c JOIN orders o ON o.customer_id = c.id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT\n  c.id,\n  c.email\nFROM customers c\nORDER BY c.id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id) AS n FROM customers c
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM (SELECT id, email FROM customers) AS sub WHERE sub.id > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM audit_log
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM audit_log LIMIT 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers # MySQL comment\nWHERE id = 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers -- comment\nWHERE id = 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers -- trailing comment
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers /* çok satırlı\n yorum */ WHERE id = 3
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers FORCE INDEX (email) WHERE email = 'ada@example.com'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers LIMIT 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers WHERE city <=> NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers WHERE city IS NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers WHERE id BETWEEN 2 AND 4
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers WHERE id NOT IN (SELECT customer_id FROM orders)
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers WHERE referred_by IN (1, 2, 3)
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id)
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM customers c WHERE NOT EXISTS (SELECT 1 FROM visits v WHERE v.customer_id = c.id)
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM numbers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM numbers LIMIT 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM order_items
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM order_items LIMIT 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM orders LIMIT 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM orders LIMIT 2, 5
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM orders USE INDEX (customer_id) WHERE customer_id = 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM products LIMIT 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM visits
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM visits LIMIT 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM visits WHERE customer_id IS NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM warehouses
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM warehouses LIMIT 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT * FROM warehouses WHERE name LIKE '%Depo'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT /* inline */ id FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT ANY_VALUE(city) FROM customers GROUP BY referred_by
+sql-testkit/corpus/read/mysql.sql	1146	SELECT CASE status WHEN 'paid' THEN 1 ELSE 0 END FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT CAST(price AS UNSIGNED), CAST(price AS DECIMAL(10, 2)) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT CEIL(price), FLOOR(price), MOD(weight_g, 7) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT CHAR_LENGTH(full_name), LPAD(id, 5, '0'), LOCATE('@', email), INSTR(email, '@') FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COALESCE(city, 'bilinmiyor') FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT CONCAT(full_name, ' / ') FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT CONCAT_WS(', ', full_name, city) FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT CONVERT(full_name USING utf8mb4) FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM audit_log
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM customers WHERE is_active
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM numbers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM order_items
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM visits
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*) FROM warehouses
+sql-testkit/corpus/read/mysql.sql	1146	SELECT COUNT(*), MIN(n), MAX(n), SUM(n), AVG(n) FROM numbers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DATEDIFF(NOW(), created_at) FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DATE_ADD(ordered_at, INTERVAL 1 DAY) FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DATE_FORMAT(created_at, '%Y-%m-%d') FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCT h FROM numbers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCT is_active FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCT line_total FROM order_items
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCT message FROM audit_log
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCT name FROM warehouses
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCT note FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCT page FROM visits
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCT weight_g FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT DISTINCTROW city FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT FIELD(status, 'new', 'paid'), ELT(1, 'a', 'b') FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT FORMAT(price, 2) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT GROUP_CONCAT(sku ORDER BY sku SEPARATOR ',') FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT HIGH_PRIORITY id FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT IF(price > 100, 'pahalı', 'ucuz') FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT IFNULL(note, '-') FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT JSON_ARRAYAGG(sku) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT JSON_EXTRACT(attrs, '$.color') FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT JSON_KEYS(attrs), JSON_LENGTH(tags) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT JSON_OBJECT('sku', sku, 'price', price) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT JSON_PRETTY(attrs) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT JSON_UNQUOTE(JSON_EXTRACT(attrs, '$.roast')) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT LENGTH(full_name), TRIM(full_name) FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT MATCH (title) AGAINST ('kahve') FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT MAX(price) - MIN(price) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT MD5(email), SHA2(email, 256), HEX(id) FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT NULLIF(city, '') FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT REGEXP_LIKE(email, '^a'), REGEXP_SUBSTR(email, '[a-z]+') FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT REPLACE(email, '@example.com', '') FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT ROUND(price, 1), ABS(price - 100) FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT SQL_CALC_FOUND_ROWS * FROM customers LIMIT 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT STRAIGHT_JOIN c.id FROM customers c JOIN orders o ON o.customer_id = c.id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT SUBSTRING(email, 1, 3), LEFT(email, 2), RIGHT(email, 4) FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT TIMESTAMPDIFF(HOUR, ordered_at, NOW()) FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT UPPER(full_name), LOWER(email) FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT YEAR(ordered_at), MONTH(ordered_at), DAY(ordered_at) FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT `code` FROM `warehouses`
+sql-testkit/corpus/read/mysql.sql	1146	SELECT `happened_at` FROM `audit_log`
+sql-testkit/corpus/read/mysql.sql	1146	SELECT `id` FROM `customers`
+sql-testkit/corpus/read/mysql.sql	1146	SELECT `id` FROM `orders`
+sql-testkit/corpus/read/mysql.sql	1146	SELECT `n` FROM `numbers`
+sql-testkit/corpus/read/mysql.sql	1146	SELECT `order_id` FROM `order_items`
+sql-testkit/corpus/read/mysql.sql	1146	SELECT `sku` FROM `products`
+sql-testkit/corpus/read/mysql.sql	1146	SELECT `visit_id` FROM `visits`
+sql-testkit/corpus/read/mysql.sql	1146	SELECT a.id, b.id FROM customers a CROSS JOIN warehouses b
+sql-testkit/corpus/read/mysql.sql	1146	SELECT actor FROM audit_log WHERE actor IS NOT NULL ORDER BY actor
+sql-testkit/corpus/read/mysql.sql	1146	SELECT actor, COUNT(*) AS n FROM audit_log GROUP BY actor ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT actor, COUNT(*) FROM audit_log GROUP BY actor
+sql-testkit/corpus/read/mysql.sql	1146	SELECT attrs->>'$.color', attrs->'$.roast' FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT c.full_name, o.id FROM customers c LEFT JOIN orders o ON o.customer_id = c.id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT c.full_name, o.id, o.status FROM customers c JOIN orders o ON o.customer_id = c.id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT city FROM customers WHERE city IS NOT NULL ORDER BY city
+sql-testkit/corpus/read/mysql.sql	1146	SELECT city, COUNT(*) AS n FROM customers GROUP BY city ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT city, COUNT(*) FROM customers GROUP BY city WITH ROLLUP
+sql-testkit/corpus/read/mysql.sql	1146	SELECT code FROM warehouses ORDER BY code DESC LIMIT 5 OFFSET 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT code FROM warehouses WHERE code IN ('IST', 'ANK')
+sql-testkit/corpus/read/mysql.sql	1146	SELECT code FROM warehouses WHERE code IS NOT NULL ORDER BY code
+sql-testkit/corpus/read/mysql.sql	1146	SELECT code, COUNT(*) AS c FROM warehouses GROUP BY code HAVING COUNT(*) > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT code, COUNT(*) AS n FROM warehouses GROUP BY code ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT code, name FROM warehouses
+sql-testkit/corpus/read/mysql.sql	1146	SELECT created_at FROM customers WHERE created_at IS NOT NULL ORDER BY created_at
+sql-testkit/corpus/read/mysql.sql	1146	SELECT created_at, COUNT(*) AS n FROM customers GROUP BY created_at ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT customer_id FROM orders UNION ALL SELECT customer_id FROM visits
+sql-testkit/corpus/read/mysql.sql	1146	SELECT customer_id FROM orders WHERE customer_id IS NOT NULL ORDER BY customer_id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT customer_id FROM visits WHERE customer_id IS NOT NULL ORDER BY customer_id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT customer_id, COUNT(*) AS n FROM visits GROUP BY customer_id ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT customer_id, id, DENSE_RANK() OVER (PARTITION BY customer_id ORDER BY id DESC) FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT customer_id, id, RANK() OVER (PARTITION BY customer_id ORDER BY ordered_at) FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT email FROM customers WHERE email IS NOT NULL ORDER BY email
+sql-testkit/corpus/read/mysql.sql	1146	SELECT email FROM customers WHERE email LIKE '%@example.com' AND city IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT email, COUNT(*) AS n FROM customers GROUP BY email ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT full_name AS müşteri_adı, city AS şehir FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT full_name FROM customers WHERE full_name IS NOT NULL ORDER BY full_name
+sql-testkit/corpus/read/mysql.sql	1146	SELECT full_name FROM customers WHERE full_name LIKE '%ş%' ESCAPE '!'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT full_name FROM customers WHERE full_name LIKE 'Ç%'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT full_name FROM customers WHERE full_name REGEXP '^[A-C]'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT full_name, COUNT(*) AS n FROM customers GROUP BY full_name ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT h FROM numbers WHERE h IS NOT NULL ORDER BY h
+sql-testkit/corpus/read/mysql.sql	1146	SELECT h, COUNT(*) AS n FROM numbers GROUP BY h ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT happened_at FROM audit_log ORDER BY happened_at DESC LIMIT 5 OFFSET 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT happened_at FROM audit_log WHERE happened_at IS NOT NULL ORDER BY happened_at
+sql-testkit/corpus/read/mysql.sql	1146	SELECT happened_at, COUNT(*) AS c FROM audit_log GROUP BY happened_at HAVING COUNT(*) > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT happened_at, COUNT(*) AS n FROM audit_log GROUP BY happened_at ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT happened_at, actor FROM audit_log WHERE actor = 'sys' ORDER BY happened_at
+sql-testkit/corpus/read/mysql.sql	1146	SELECT happened_at, actor, message FROM audit_log
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id\nFROM customers\nWHERE city = 'Ankara'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM customers ORDER BY id DESC LIMIT 5 OFFSET 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM customers WHERE id = ?
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM customers WHERE id = ANY (SELECT customer_id FROM visits)
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM customers WHERE id > ALL (SELECT customer_id FROM orders WHERE customer_id IS NOT NULL)
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM customers WHERE id IS NOT NULL ORDER BY id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM orders ORDER BY id DESC LIMIT 5 OFFSET 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM orders UNION SELECT id FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM orders WHERE NOT (status = 'new')
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM orders WHERE customer_id = ? AND status = ?
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM orders WHERE id IS NOT NULL ORDER BY id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id FROM orders WHERE status <> 'cancelled'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, COUNT(*) AS c FROM customers GROUP BY id HAVING COUNT(*) > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, COUNT(*) AS c FROM orders GROUP BY id HAVING COUNT(*) > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, COUNT(*) AS n FROM customers GROUP BY id ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, COUNT(*) AS n FROM orders GROUP BY id ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, LAG(id) OVER (ORDER BY id), LEAD(id) OVER (ORDER BY id) FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, customer_id, status FROM orders
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, email FROM customers WHERE city = 'İstanbul'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, email, full_name FROM customers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, full_name FROM customers WHERE city = 'Iğdır' OR city = 'Ankara'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT id, ordered_at FROM orders WHERE ordered_at >= '2026-01-01'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT is_active FROM customers WHERE is_active IS NOT NULL ORDER BY is_active
+sql-testkit/corpus/read/mysql.sql	1146	SELECT is_active, COUNT(*) AS n FROM customers GROUP BY is_active ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT line_no FROM order_items WHERE line_no IS NOT NULL ORDER BY line_no
+sql-testkit/corpus/read/mysql.sql	1146	SELECT line_no, COUNT(*) AS n FROM order_items GROUP BY line_no ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT line_total FROM order_items WHERE line_total IS NOT NULL ORDER BY line_total
+sql-testkit/corpus/read/mysql.sql	1146	SELECT line_total, COUNT(*) AS n FROM order_items GROUP BY line_total ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT message FROM audit_log WHERE message IS NOT NULL ORDER BY message
+sql-testkit/corpus/read/mysql.sql	1146	SELECT message, COUNT(*) AS n FROM audit_log GROUP BY message ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n FROM numbers ORDER BY n DESC LIMIT 5 OFFSET 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n FROM numbers WHERE n % 100 = 0
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n FROM numbers WHERE n IS NOT NULL ORDER BY n
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n, COUNT(*) AS c FROM numbers GROUP BY n HAVING COUNT(*) > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n, COUNT(*) AS n FROM numbers GROUP BY n ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n, FIRST_VALUE(n) OVER (ORDER BY n), LAST_VALUE(n) OVER (ORDER BY n) FROM numbers WHERE n < 20
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n, NTILE(4) OVER (ORDER BY n) FROM numbers WHERE n <= 100
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n, h FROM numbers
+sql-testkit/corpus/read/mysql.sql	1146	SELECT n, h FROM numbers WHERE h LIKE 'a%' ORDER BY n
+sql-testkit/corpus/read/mysql.sql	1146	SELECT name FROM warehouses WHERE name IS NOT NULL ORDER BY name
+sql-testkit/corpus/read/mysql.sql	1146	SELECT name, COUNT(*) AS n FROM warehouses GROUP BY name ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT note FROM orders WHERE note IS NOT NULL ORDER BY note
+sql-testkit/corpus/read/mysql.sql	1146	SELECT note, COUNT(*) AS n FROM orders GROUP BY note ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT o.customer_id, MAX(o.ordered_at) AS last_order FROM orders o GROUP BY o.customer_id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT o.customer_id, MIN(o.id), MAX(o.id), AVG(o.id) FROM orders o GROUP BY o.customer_id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT o.id FROM orders o WHERE o.note IS NOT NULL AND o.note <> ''
+sql-testkit/corpus/read/mysql.sql	1146	SELECT o.id, i.line_no, p.title FROM orders o JOIN order_items i ON i.order_id = o.id JOIN products p ON p.sku = i.sku
+sql-testkit/corpus/read/mysql.sql	1146	SELECT o.status, COUNT(*) FROM orders o GROUP BY o.status
+sql-testkit/corpus/read/mysql.sql	1146	SELECT order_id FROM order_items ORDER BY order_id DESC LIMIT 5 OFFSET 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT order_id FROM order_items WHERE order_id IS NOT NULL ORDER BY order_id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT order_id, COUNT(*) AS c FROM order_items GROUP BY order_id HAVING COUNT(*) > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT order_id, COUNT(*) AS n FROM order_items GROUP BY order_id ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT order_id, SUM(line_total) FROM order_items GROUP BY order_id HAVING SUM(line_total) > 10
+sql-testkit/corpus/read/mysql.sql	1146	SELECT order_id, line_no, SUM(qty) OVER (PARTITION BY order_id ORDER BY line_no) AS running FROM order_items
+sql-testkit/corpus/read/mysql.sql	1146	SELECT order_id, line_no, sku FROM order_items
+sql-testkit/corpus/read/mysql.sql	1146	SELECT ordered_at FROM orders WHERE ordered_at > NOW() - INTERVAL 7 DAY
+sql-testkit/corpus/read/mysql.sql	1146	SELECT ordered_at FROM orders WHERE ordered_at IS NOT NULL ORDER BY ordered_at
+sql-testkit/corpus/read/mysql.sql	1146	SELECT ordered_at, COUNT(*) AS n FROM orders GROUP BY ordered_at ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT p.title, SUM(i.qty * i.unit_price) AS revenue FROM products p LEFT JOIN order_items i ON i.sku = p.sku GROUP BY p.title ORDER BY revenue DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT p.title, SUM(i.qty) AS sold FROM products p JOIN order_items i ON i.sku = p.sku GROUP BY p.title
+sql-testkit/corpus/read/mysql.sql	1146	SELECT page FROM visits WHERE page IS NOT NULL ORDER BY page
+sql-testkit/corpus/read/mysql.sql	1146	SELECT page, COUNT(*) AS n FROM visits GROUP BY page ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT page, COUNT(DISTINCT customer_id) FROM visits GROUP BY page
+sql-testkit/corpus/read/mysql.sql	1146	SELECT price FROM products WHERE price IS NOT NULL ORDER BY price
+sql-testkit/corpus/read/mysql.sql	1146	SELECT price, COUNT(*) AS n FROM products GROUP BY price ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT qty FROM order_items WHERE qty IS NOT NULL ORDER BY qty
+sql-testkit/corpus/read/mysql.sql	1146	SELECT qty, COUNT(*) AS n FROM order_items GROUP BY qty ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT r.full_name AS referrer, c.full_name FROM customers c JOIN customers r ON r.id = c.referred_by
+sql-testkit/corpus/read/mysql.sql	1146	SELECT referred_by FROM customers WHERE referred_by IS NOT NULL ORDER BY referred_by
+sql-testkit/corpus/read/mysql.sql	1146	SELECT referred_by, COUNT(*) AS n FROM customers GROUP BY referred_by ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku FROM order_items WHERE sku IS NOT NULL ORDER BY sku
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku FROM products ORDER BY price DESC, sku ASC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku FROM products ORDER BY sku DESC LIMIT 5 OFFSET 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku FROM products WHERE JSON_CONTAINS(tags, '"coffee"')
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku FROM products WHERE sku IS NOT NULL ORDER BY sku
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku FROM products WHERE weight_g IS NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku, COUNT(*) AS c FROM products GROUP BY sku HAVING COUNT(*) > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku, COUNT(*) AS n FROM order_items GROUP BY sku ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku, COUNT(*) AS n FROM products GROUP BY sku ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku, price FROM products WHERE price > (SELECT AVG(price) FROM products)
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku, price, CASE WHEN price = 0 THEN 'free' WHEN price < 100 THEN 'cheap' ELSE 'other' END AS band FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku, title FROM products WHERE title = 'Kahve; çekirdek'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku, title FROM products WHERE title = 'Kitap "SQL"'
+sql-testkit/corpus/read/mysql.sql	1146	SELECT sku, title, price FROM products
+sql-testkit/corpus/read/mysql.sql	1146	SELECT status FROM orders WHERE status IS NOT NULL ORDER BY status
+sql-testkit/corpus/read/mysql.sql	1146	SELECT status, COUNT(*) AS n FROM orders GROUP BY status ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT t.c FROM (SELECT COUNT(*) AS c FROM orders) AS t
+sql-testkit/corpus/read/mysql.sql	1146	SELECT title FROM products WHERE title IS NOT NULL ORDER BY title
+sql-testkit/corpus/read/mysql.sql	1146	SELECT title, COUNT(*) AS n FROM products GROUP BY title ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT unit_price FROM order_items WHERE unit_price IS NOT NULL ORDER BY unit_price
+sql-testkit/corpus/read/mysql.sql	1146	SELECT unit_price, COUNT(*) AS n FROM order_items GROUP BY unit_price ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT v.page, c.email FROM visits v LEFT JOIN customers c ON c.id = v.customer_id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT visit_id FROM visits ORDER BY visit_id DESC LIMIT 5 OFFSET 2
+sql-testkit/corpus/read/mysql.sql	1146	SELECT visit_id FROM visits WHERE visit_id IS NOT NULL ORDER BY visit_id
+sql-testkit/corpus/read/mysql.sql	1146	SELECT visit_id, COUNT(*) AS c FROM visits GROUP BY visit_id HAVING COUNT(*) > 1
+sql-testkit/corpus/read/mysql.sql	1146	SELECT visit_id, COUNT(*) AS n FROM visits GROUP BY visit_id ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT visit_id, customer_id, page FROM visits
+sql-testkit/corpus/read/mysql.sql	1146	SELECT weight_g FROM products WHERE weight_g IS NOT NULL ORDER BY weight_g
+sql-testkit/corpus/read/mysql.sql	1146	SELECT weight_g, COUNT(*) AS n FROM products GROUP BY weight_g ORDER BY 2 DESC
+sql-testkit/corpus/read/mysql.sql	1146	SELECT x.code FROM warehouses AS x WHERE x.code IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT x.happened_at FROM audit_log AS x WHERE x.happened_at IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT x.id FROM customers AS x WHERE x.id IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT x.id FROM orders AS x WHERE x.id IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT x.n FROM numbers AS x WHERE x.n IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT x.order_id FROM order_items AS x WHERE x.order_id IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT x.sku FROM products AS x WHERE x.sku IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	SELECT x.visit_id FROM visits AS x WHERE x.visit_id IS NOT NULL
+sql-testkit/corpus/read/mysql.sql	1146	WITH RECURSIVE chain (id, referred_by) AS (SELECT id, referred_by FROM customers WHERE id = 3 UNION ALL SELECT c.id, c.referred_by FROM customers c JOIN chain ON c.id = chain.referred_by) SELECT * FROM chain
+sql-testkit/corpus/read/mysql.sql	1146	WITH c AS (SELECT id FROM customers), o AS (SELECT customer_id FROM orders) SELECT c.id FROM c JOIN o ON o.customer_id = c.id
+sql-testkit/corpus/read/mysql.sql	1146	WITH paid AS (SELECT * FROM orders WHERE status = 'paid') SELECT COUNT(*) FROM paid

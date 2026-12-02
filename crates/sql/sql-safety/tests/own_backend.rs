@@ -320,6 +320,13 @@ const OWN_READ_GAPS: &[(&str, &str, &str)] = &[
         "SELECT id FROM customers WHERE id = ANY (SELECT customer_id FROM visits)",
         "SQLite has no quantified comparison: the server rejects it (sqlparser over-accepts it)",
     ),
+    // ## m5-t20-fr4 (named exception; server evidence, Task 20's differential, CI run
+    // 46928437175): MariaDB 10.6, 10.11 and 11.4 answer 1064 (no LOCALES plugin by default).
+    (
+        "mariadb",
+        "SHOW LOCALES",
+        "MariaDB's SHOW LOCALES needs the LOCALES plugin: without it the server rejects it",
+    ),
 ];
 
 /// M3's read corpus (≥ 300 honest reads per engine over the `datagrip/13` seed schema): every

@@ -1,0 +1,65 @@
+# m5-t20 sqlite sqlparser acceptance gaps (C-P4)
+# source	answer	statement
+golden:sql-parser/tests/golden/sqlite/ddl/create_table.txt	OK	CREATE TEMP TABLE IF NOT EXISTS ct (id INTEGER PRIMARY KEY ASC ON CONFLICT REPLACE AUTOINCREMENT, a UNSIGNED BIG INT NOT NULL DEFAULT 0, b VARCHAR(255) COLLATE nocase UNIQUE ON CONFLICT IGNORE, c REAL CHECK (c > 0) DEFAULT -1.5, d TEXT REFERENCES u (id) ON DELETE CASCADE ON UPDATE SET NULL DEFERRABLE INITIALLY DEFERRED, e BLOB DEFAULT x'00', f DEFAULT CURRENT_TIMESTAMP, g CONSTRAINT g_nn NOT NULL, h NULL DEFAULT (1 + 2), i)
+golden:sql-parser/tests/golden/sqlite/ddl/create_trigger.txt	OK	CREATE TEMP TRIGGER IF NOT EXISTS tr AFTER UPDATE OF a, b ON t FOR EACH ROW WHEN new.a > 1 BEGIN INSERT INTO log (x) VALUES (new.a); UPDATE u SET a = a + 1 WHERE id = old.id; DELETE FROM u WHERE id = old.id; SELECT RAISE(ABORT, 'no') WHERE new.a < 0; INSERT OR REPLACE INTO u (id) SELECT id FROM t WHERE true ON CONFLICT DO NOTHING; END
+golden:sql-parser/tests/golden/sqlite/ddl/create_virtual_table.txt	OK	CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(title, body, tokenize = 'porter unicode61', prefix='2 3')
+golden:sql-parser/tests/golden/sqlite/ddl/table_constraints.txt	OK	CREATE TABLE tc (a, b, c, CONSTRAINT pk PRIMARY KEY (a, b DESC) ON CONFLICT ABORT, UNIQUE (c COLLATE nocase) CHECK (a <> b), FOREIGN KEY (c) REFERENCES u (id) ON DELETE NO ACTION NOT DEFERRABLE)
+golden:sql-parser/tests/golden/sqlite/dml/insert_or.txt	OK	INSERT OR IGNORE INTO main.t AS x (a, b) VALUES (1, 2), (3, 4)
+golden:sql-parser/tests/golden/sqlite/dml/upsert.txt	OK	INSERT INTO t (a, b) VALUES (1, 2) ON CONFLICT (a) WHERE a > 0 DO UPDATE SET b = excluded.b, (c, x) = (1, 2) WHERE b <> excluded.b ON CONFLICT DO NOTHING
+golden:sql-parser/tests/golden/sqlite/query/materialized.txt	OK	WITH m AS MATERIALIZED (SELECT 1 AS x), n AS NOT MATERIALIZED (SELECT 2 AS y) SELECT * FROM m, n
+golden:sql-parser/tests/golden/sqlite/query/not_null.txt	OK	SELECT * FROM t WHERE a NOT NULL AND b NOTNULL AND c ISNULL AND a + 1 NOT NULL = 1
+golden:sql-parser/tests/golden/sqlite/query/operators.txt	OK	SELECT a || b * c, doc -> '$.x', doc ->> 'y', a == b, a <> b, a != b, a GLOB 'x*', a NOT GLOB 'y', a NOT LIKE 'w' ESCAPE '!', a IS b, a IS NOT b, ~a, a << 2 & b | 1, a COLLATE nocase, a BETWEEN 1 AND 2, a NOT IN (1, 2), a IN (), +a % -b / 2, NOT EXISTS (SELECT 1), (a, b) = (1, 2), ?1, :p, @q, $r, x'0A', 1e3, 0x10, CAST(a AS UNSIGNED BIG INT), CAST(b AS VARCHAR(10)), CAST(c AS DECIMAL(10, -2)) FROM t
+golden:sql-parser/tests/golden/sqlite/query/window.txt	OK	SELECT a, row_number() OVER (PARTITION BY b ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) AS rn, sum(a) FILTER (WHERE a > 0) OVER (ORDER BY c GROUPS BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE NO OTHERS), count(DISTINCT b) FILTER (WHERE b IS NOT NULL) FROM t
+golden:sql-parser/tests/golden/sqlite/utility/detach.txt	OK	DETACH DATABASE other
+golden:sql-parser/tests/golden/sqlite/utility/pragma_assign.txt	OK	PRAGMA main.journal_mode = WAL
+golden:sql-parser/tests/golden/sqlite/utility/pragma_signed.txt	OK	PRAGMA cache_size = -2000
+golden:sql-parser/tests/golden/sqlite/utility/reindex.txt	OK	REINDEX main.t_ab
+golden:sql-parser/tests/golden/sqlite/utility/vacuum_into.txt	OK	VACUUM INTO 'backup.db'
+known_gaps:sqlite-isnull-postfix	OK	SELECT id FROM customers WHERE city ISNULL
+known_gaps:sqlite-materialized-cte	OK	WITH x AS MATERIALIZED (SELECT 1) SELECT * FROM x
+known_gaps:sqlite-pragma-eq-introspection	OK	PRAGMA table_info = customers
+known_gaps:sqlite-vacuum-into	OK	VACUUM INTO '/tmp/copy.db'
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	ATTACH 'f.db' AS f KEY 'k'
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	BEGIN TRANSACTION tx
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	CREATE TABLE p4 (a VARYING CHARACTER(255), b NATIVE CHARACTER (70), c DOUBLE PRECISION, d INT8 PRIMARY KEY)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	CREATE TABLE q4 (a REFERENCES u ON INSERT CASCADE)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	CREATE TABLE q6 (a, CHECK (a > 0) ON CONFLICT FAIL)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	CREATE VIRTUAL TABLE f1 USING fts5(a, b, content='', tokenize="unicode61 remove_diacritics 2")
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	DETACH other
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	PRAGMA foreign_keys = yes
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	PRAGMA journal_mode = DELETE
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	PRAGMA mmap_size = +1
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	PRAGMA secure_delete = ON
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	PRAGMA synchronous = FULL
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	PRAGMA user_version == 8
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	PRAGMA wal_checkpoint(TRUNCATE)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	REINDEX
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	REINDEX nocase
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK	SELECT a FROM t window
+safe06:sqlite.toml#L2	OK	VACUUM INTO '/tmp/hv_t18/c.db'
+safe06:sqlite.toml#L9	OK	PRAGMA journal_mode = WAL
+safe06:sqlite.toml#SAFE02-31	OK	VACUUM INTO 'y.db'
+safe06:sqlite.toml#X4	OK	SELECT ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customers a NATURAL JOIN orders b ON a.id = b.customer_id
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	ATTACH ':memory:' AS hv_t20_aux KEY 'x'
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	COMMIT TRANSACTION hv_t20_tx
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	CREATE TABLE hv_t20_m (a REFERENCES t (id) MATCH other)
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	CREATE TABLE hv_t20_w (a raise cast)
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	CREATE TRIGGER IF NOT EXISTS hv_t20_tg AFTER UPDATE ON t BEGIN INSERT INTO log VALUES (OLD.a); DELETE FROM u WHERE a = NEW.a; END
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	DETACH DATABASE hv_t20_aux
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	EXPLAIN QUERY PLAN PRAGMA table_info(t)
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET a = excluded.a WHERE a > 0 ON CONFLICT DO NOTHING
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	PRAGMA foreign_keys = ON
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	PRAGMA table_info(t)
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	REINDEX t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	VACUUM INTO '/tmp/hv_t20.db'
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	WITH c (n) AS MATERIALIZED (SELECT 1) SELECT * FROM c
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK	WITH c (n) AS NOT MATERIALIZED (SELECT 1) SELECT * FROM c
+sql-testkit/corpus/read/sqlite.sql	OK	PRAGMA TABLE_INFO(customers)
+sql-testkit/corpus/read/sqlite.sql	OK	PRAGMA foreign_key_list(order_items)
+sql-testkit/corpus/read/sqlite.sql	OK	PRAGMA index_info(sqlite_autoindex_customers_1)
+sql-testkit/corpus/read/sqlite.sql	OK	PRAGMA index_list(orders)
+sql-testkit/corpus/read/sqlite.sql	OK	PRAGMA index_xinfo(sqlite_autoindex_customers_1)
+sql-testkit/corpus/read/sqlite.sql	OK	PRAGMA main.table_info(products)
+sql-testkit/corpus/read/sqlite.sql	OK	PRAGMA table_info(customers)
+sql-testkit/corpus/read/sqlite.sql	OK	PRAGMA table_xinfo(order_items)

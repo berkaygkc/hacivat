@@ -1,0 +1,37 @@
+# m5-t20 sqlite (3.54.1) we-reject-they-accept (the scope in brackets)
+# source	answer	statement
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	BEGIN TRANSACTION tx
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	CREATE INDEX main.q2 ON t (a)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	CREATE TABLE 'q1' (a)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	CREATE TABLE q3 (a INT DEFAULT abc)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	CREATE TABLE q4 (a REFERENCES u ON INSERT CASCADE)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	CREATE TABLE q5 (a NULL ON CONFLICT IGNORE)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	CREATE TABLE q6 (a, CHECK (a > 0) ON CONFLICT FAIL)
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	CREATE TRIGGER q7 AFTER INSERT ON t BEGIN WITH q AS (SELECT 1) SELECT * FROM q; END
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	SELECT * FROM t WHERE a IN log
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	SELECT 1 'alias'
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	SELECT a FROM t window
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	SELECT a end FROM t
+probe:sql-parser/tests/golden/sqlite/probes.txt	OK [supported]	SELECT group_concat(a ORDER BY b) FROM t
+safe06:sqlite.toml#X4	OK [supported]	SELECT ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	ALTER TABLE t ADD CONSTRAINT hv_t20_c CHECK (a > 0)
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	ALTER TABLE t ALTER COLUMN a DROP NOT NULL
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	ALTER TABLE t ALTER COLUMN a SET NOT NULL
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	ALTER TABLE t DROP CONSTRAINT hv_t20_c
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	COMMIT TRANSACTION hv_t20_tx
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_m (a INTEGER, PRIMARY KEY (a AUTOINCREMENT))
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_m (a REFERENCES t (id) MATCH other)
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_q ('a', "b")
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t 'x'
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t filter
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t over
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t, u ON t.a = u.a
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t, u USING (a)
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT a 'x' FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT a AS 'x' FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT a COLLATE 'nocase' FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT count(DISTINCT a ORDER BY a) FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT string_agg(a, ',' ORDER BY b DESC) FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse [supported]	CREATE INDEX temp.hv_t20_ix ON t (a)
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse [supported]	SELECT 1 WHERE 1 IN t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse [supported]	SELECT a FROM t WHERE a NOT IN main.u

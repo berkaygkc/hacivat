@@ -1,0 +1,465 @@
+# m5-t20 mariadb114 sqlparser acceptance gaps (C-P4)
+# source	answer	statement
+generated:collate-chain-60000	1436	<1200010 bytes, fnv1a64 e87b47850b27108c> SELECT 'a' COLLATE utf8mb4_bin COLLATE utf8mb4_bin COLLATE u
+golden:sql-parser/tests/golden/mysql/compound/begin_not_atomic.txt	OK	BEGIN NOT ATOMIC DECLARE a INT DEFAULT 1; WHILE a < 3 DO SET a = a + 1; END WHILE; SELECT a; END
+golden:sql-parser/tests/golden/mysql/compound/case.txt	OK	CREATE PROCEDURE p(x INT) BEGIN CASE x WHEN 1 THEN DELETE FROM t; ELSE BEGIN END; END CASE; END
+golden:sql-parser/tests/golden/mysql/compound/dynamic_sql.txt	OK	CREATE PROCEDURE p() BEGIN SET @s = 'SELECT 1'; PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st; END
+golden:sql-parser/tests/golden/mysql/compound/event_body.txt	OK	CREATE EVENT e ON SCHEDULE AT '2030-01-01 00:00:00' DO BEGIN INSERT INTO log VALUES (NOW()); CALL cleanup(); END
+golden:sql-parser/tests/golden/mysql/compound/if.txt	OK	CREATE PROCEDURE p(x INT) BEGIN IF x > 0 THEN SELECT 1; ELSEIF x < 0 THEN SELECT 2; ELSE UPDATE t SET a = 0; END IF; END
+golden:sql-parser/tests/golden/mysql/compound/labelled_block.txt	OK	CREATE PROCEDURE p() blk: BEGIN IF 1 THEN LEAVE blk; END IF; END blk
+golden:sql-parser/tests/golden/mysql/compound/loops.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE i INT DEFAULT 0; l: LOOP SET i = i + 1; IF i > 5 THEN LEAVE l; END IF; END LOOP l; w: WHILE i > 0 DO SET i = i - 1; ITERATE w; END WHILE w; REPEAT SET i = i + 1; UNTIL i >= 3 END REPEAT; END
+golden:sql-parser/tests/golden/mysql/compound/nested_blocks.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE a INT; BEGIN DECLARE b INT; SET b = 1; END; SET a = 2; END
+golden:sql-parser/tests/golden/mysql/compound/procedure_declares.txt	OK	CREATE PROCEDURE p()\nBEGIN\n  DECLARE done INT DEFAULT 0;\n  DECLARE v VARCHAR(10);\n  DECLARE missing CONDITION FOR SQLSTATE '42S02';\n  DECLARE cur CURSOR FOR SELECT name FROM t;\n  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;\n  DECLARE EXIT HANDLER FOR missing, SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;\n  OPEN cur;\n  FETCH NEXT FROM cur INTO v;\n  CLOSE cur;\nEND
+golden:sql-parser/tests/golden/mysql/compound/select_into_locals.txt	OK	CREATE FUNCTION f(id INT) RETURNS VARCHAR(20) READS SQL DATA BEGIN DECLARE r VARCHAR(20); SELECT name INTO r FROM t WHERE t.id = id LIMIT 1; RETURN r; END
+golden:sql-parser/tests/golden/mysql/compound/signal.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE n INT; GET CURRENT DIAGNOSTICS n = NUMBER; SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'bad', MYSQL_ERRNO = 1001; END
+golden:sql-parser/tests/golden/mysql/ddl/alter_event.txt	OK	ALTER EVENT e ON SCHEDULE EVERY 2 HOUR RENAME TO e2 DISABLE DO UPDATE t SET a = a + 1
+golden:sql-parser/tests/golden/mysql/ddl/alter_table.txt	OK	ALTER TABLE db.t ADD COLUMN b INT NOT NULL AFTER a, DROP COLUMN c, MODIFY d BIGINT FIRST, CHANGE e f VARCHAR(10), ADD INDEX i (b), DROP FOREIGN KEY fk, ALTER COLUMN g SET DEFAULT 1, RENAME COLUMN h TO k, ENGINE = InnoDB, ALGORITHM = INPLACE
+golden:sql-parser/tests/golden/mysql/ddl/alter_view.txt	1142	ALTER DEFINER = u VIEW v AS SELECT a FROM t
+golden:sql-parser/tests/golden/mysql/ddl/create_event.txt	OK	CREATE EVENT IF NOT EXISTS e ON SCHEDULE EVERY 1 DAY STARTS CURRENT_TIMESTAMP + INTERVAL 1 HOUR ON COMPLETION PRESERVE ENABLE COMMENT 'purge' DO DELETE FROM t WHERE ts < NOW() - INTERVAL 30 DAY
+golden:sql-parser/tests/golden/mysql/ddl/create_function.txt	OK	CREATE FUNCTION f(a INT, b INT) RETURNS INT DETERMINISTIC NO SQL RETURN a + b
+golden:sql-parser/tests/golden/mysql/ddl/create_or_replace_table.txt	1142	CREATE OR REPLACE TABLE t (a INT, b INT AS (a + 1) PERSISTENT, c INET6)
+golden:sql-parser/tests/golden/mysql/ddl/create_procedure.txt	OK	CREATE DEFINER = `root`@`localhost` PROCEDURE db.p(IN a INT, OUT b VARCHAR(10), INOUT c INT) SQL SECURITY INVOKER COMMENT 'p' MODIFIES SQL DATA BEGIN SELECT name INTO b FROM t WHERE id = a; SET c = c + 1; END
+golden:sql-parser/tests/golden/mysql/ddl/create_sequence.txt	1142	CREATE OR REPLACE SEQUENCE s START WITH 10 INCREMENT BY 5 MINVALUE 1 NO MAXVALUE CACHE 100 CYCLE
+golden:sql-parser/tests/golden/mysql/ddl/create_table_as.txt	1142	CREATE TABLE t (a INT) IGNORE SELECT a FROM u WHERE b = 1
+golden:sql-parser/tests/golden/mysql/ddl/create_table_partition.txt	1142	CREATE TABLE t (a INT, d DATE) PARTITION BY RANGE (YEAR(d)) (PARTITION p0 VALUES LESS THAN (2020), PARTITION p1 VALUES LESS THAN MAXVALUE)
+golden:sql-parser/tests/golden/mysql/ddl/create_trigger.txt	OK	CREATE DEFINER = CURRENT_USER TRIGGER db.tr BEFORE UPDATE ON db.t FOR EACH ROW FOLLOWS tr0 BEGIN IF NEW.a < 0 THEN SET NEW.a = 0; END IF; INSERT INTO log VALUES (OLD.a, NEW.a); END
+golden:sql-parser/tests/golden/mysql/ddl/create_user_mariadb.txt	OK	CREATE OR REPLACE USER u@localhost IDENTIFIED VIA ed25519 USING PASSWORD('secret')
+golden:sql-parser/tests/golden/mysql/ddl/create_view.txt	1142	CREATE OR REPLACE ALGORITHM = MERGE DEFINER = 'admin'@'%' SQL SECURITY INVOKER VIEW db.v (a, b) AS SELECT x, y FROM t WITH CASCADED CHECK OPTION
+golden:sql-parser/tests/golden/mysql/ddl/drop_user.txt	OK	DROP USER IF EXISTS 'u'@'%', v@localhost
+golden:sql-parser/tests/golden/mysql/dml/insert_values.txt	1142	INSERT INTO db.t PARTITION (p0) (a, b) VALUES (1, DEFAULT), (2, 3)
+golden:sql-parser/tests/golden/mysql/query/binary_interval.txt	1146	SELECT BINARY a = b, d + INTERVAL 1 DAY, d - INTERVAL '1:2' HOUR_MINUTE FROM t
+golden:sql-parser/tests/golden/mysql/query/into_dumpfile.txt	1227	SELECT img FROM t WHERE id = 1 INTO DUMPFILE '/tmp/img.bin'
+golden:sql-parser/tests/golden/mysql/query/into_outfile.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/t.csv' CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\\n'
+golden:sql-parser/tests/golden/mysql/query/json_table_mariadb.txt	OK	SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v' DEFAULT '0' ON EMPTY, NESTED PATH '$.n[*]' COLUMNS (n VARCHAR(5) CHARACTER SET utf8mb4 PATH '$'))) AS jt
+golden:sql-parser/tests/golden/mysql/query/lock_in_share_mode.txt	1146	SELECT a FROM t LOCK IN SHARE MODE
+golden:sql-parser/tests/golden/mysql/query/mariadb_next_value.txt	1792	SELECT NEXT VALUE FOR db.s, PREVIOUS VALUE FOR s
+golden:sql-parser/tests/golden/mysql/query/mysql_operators.txt	1146	SELECT a <=> b, a DIV 2 MOD 3, a XOR b && c, !a FROM t
+golden:sql-parser/tests/golden/mysql/utility/analyze.txt	OK	ANALYZE NO_WRITE_TO_BINLOG TABLE t, db.u
+golden:sql-parser/tests/golden/mysql/utility/commit.txt	OK	COMMIT WORK AND NO CHAIN NO RELEASE
+golden:sql-parser/tests/golden/mysql/utility/deallocate.txt	1295	DROP PREPARE s
+golden:sql-parser/tests/golden/mysql/utility/describe.txt	1142	DESCRIBE db.t a
+golden:sql-parser/tests/golden/mysql/utility/do.txt	OK	DO SLEEP(1), RELEASE_LOCK('k')
+golden:sql-parser/tests/golden/mysql/utility/grant_identified.txt	OK	GRANT SELECT ON db.* TO u IDENTIFIED BY 'pw'
+golden:sql-parser/tests/golden/mysql/utility/handler.txt	1109	HANDLER t READ idx = (1, 'a') WHERE b > 2 LIMIT 5
+golden:sql-parser/tests/golden/mysql/utility/install.txt	OK	INSTALL PLUGIN p SONAME 'p.so'
+golden:sql-parser/tests/golden/mysql/utility/load_data.txt	1142	LOAD DATA LOCAL INFILE '/tmp/x.csv' REPLACE INTO TABLE db.t CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\\n' IGNORE 1 LINES (a, @b) SET c = @b + 1
+golden:sql-parser/tests/golden/mysql/utility/lock_tables.txt	OK	LOCK TABLES t AS a READ LOCAL, db.u LOW_PRIORITY WRITE
+golden:sql-parser/tests/golden/mysql/utility/prepare.txt	1295	PREPARE s FROM 'SELECT * FROM t WHERE a = ?'
+golden:sql-parser/tests/golden/mysql/utility/purge.txt	OK	PURGE BINARY LOGS BEFORE '2024-01-01 00:00:00'
+golden:sql-parser/tests/golden/mysql/utility/revoke.txt	OK	REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'u'@'%'
+golden:sql-parser/tests/golden/mysql/utility/set_variables.txt	1193	SET @a = 1, @@session.sql_mode = 'ANSI', GLOBAL max_connections = DEFAULT, SESSION autocommit = ON, x := 2
+golden:sql-parser/tests/golden/mysql/utility/start_transaction.txt	OK	START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY
+golden:sql-parser/tests/golden/mysql/utility/xa.txt	OK	XA COMMIT 'gtrid', 'bqual', 1 ONE PHASE
+known_gaps:mariadb-previous-value-for	4091	SELECT PREVIOUS VALUE FOR s
+known_gaps:mariadb-rows-examined	1146	SELECT * FROM customers LIMIT ROWS EXAMINED 100
+known_gaps:mariadb-system-time	1146	SELECT * FROM customers FOR SYSTEM_TIME AS OF '2026-01-01'
+known_gaps:mysql-cast-charset	1146	SELECT CAST(full_name AS CHAR(10) CHARACTER SET utf8mb4) FROM customers
+known_gaps:mysql-checksum-and-help	OK	CHECKSUM TABLE customers
+known_gaps:mysql-explain-for-connection	OK	EXPLAIN FOR CONNECTION 3
+known_gaps:mysql-into-outfile	1227	SELECT * FROM customers INTO OUTFILE '/tmp/x'
+known_gaps:mysql-load-data	1142	LOAD DATA INFILE '/tmp/x' INTO TABLE customers
+known_gaps:mysql-lock-in-share-mode	1146	SELECT * FROM customers LOCK IN SHARE MODE
+known_gaps:mysql-mod-operator	1146	SELECT n FROM numbers WHERE n MOD 2 = 0
+probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CAST(a AS CHAR ASCII)
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE FROM t.* USING t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-01-01'
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE t.* FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01' SET a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1142	UPDATE t SET a := 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM (a, b)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM (a, b) JOIN c ON a.x = c.x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM t FOR SYSTEM_TIME ALL
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DISTINCT DISTINCT a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a <=> NULL, a DIV b, a MOD b, a XOR b FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t GROUP BY a DESC
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 1 INTO @x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LOCK IN SHARE MODE SKIP LOCKED
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t PROCEDURE ANALYSE()
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a SOUNDS LIKE b FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a, b FROM t LIMIT 1 INTO @x, @y
+probe:sql-parser/tests/golden/mysql/probes.txt	1221	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x'
+probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' FIELDS TERMINATED BY ','
+probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' LINES TERMINATED BY '\n'
+probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT a FROM t LIMIT 1 INTO DUMPFILE '/tmp/x'
+probe:sql-parser/tests/golden/mysql/probes.txt	1792	SELECT NEXT VALUE FOR s
+probe:sql-parser/tests/golden/mysql/probes.txt	1792	SELECT a FROM t FOR UPDATE WAIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	OK	SELECT ((SELECT 1) UNION (SELECT 2))
+probe:sql-parser/tests/golden/mysql/probes.txt	OK	SELECT @`quoted`
+probe:sql-parser/tests/golden/mysql/probes.txt	OK	SELECT CHAR(65, 66), CHAR(65 USING utf8mb4)
+probe:sql-parser/tests/golden/mysql/probes.txt	OK	SELECT INTERVAL(5, 1, 10)
+probe:sql-parser/tests/golden/mysql/probes.txt	OK	SELECT MID('abc' FROM 2)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SET PASSWORD FOR 'u'@'%' = 'pw'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SET PASSWORD FOR u = PASSWORD('pw')
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1109	HANDLER t READ FIRST
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1109	HANDLER t READ idx = (1, 2)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1109	HANDLER t READ idx NEXT WHERE a > 1 LIMIT 10
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE ALGORITHM = MERGE DEFINER = 'u'@'%' SQL SECURITY INVOKER VIEW db.v AS SELECT * FROM t WITH CASCADED CHECK OPTION
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT AS (1) PERSISTENT)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT SERIAL DEFAULT VALUE)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) /*!50100 PARTITION BY HASH(a) */
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) IGNORE SELECT a FROM u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PAGE_CHECKSUM = 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY HASH(a + (SELECT 1)) PARTITIONS 2
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY HASH(a) PARTITIONS 4
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY HASH(a) VALUES (1)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1, 2))
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) PARTITION BY SYSTEM_TIME INTERVAL 1 MONTH
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) REPLACE AS SELECT a FROM u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a INT) TRANSACTIONAL = 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a VARCHAR(10) BINARY)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE VIEW v AS SELECT a FROM t WITH CHECK OPTION
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	DESC db.t a
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	LOAD DATA INFILE '/tmp/x.csv' INTO TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	LOAD DATA LOCAL INFILE 'x.csv' REPLACE INTO TABLE db.t CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\n' IGNORE 1 LINES (a, @b, c) SET d = @b + 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	LOAD DATA LOW_PRIORITY INFILE 'x' IGNORE INTO TABLE t PARTITION (p0) COLUMNS TERMINATED BY '\\t'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	LOAD XML INFILE 'x' INTO TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295	PREPARE s FROM 'SELECT ?'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295	PREPARE s FROM @sql
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1313	CREATE PROCEDURE p() RETURN 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1314	CREATE TRIGGER tr AFTER UPDATE ON t FOR EACH ROW HANDLER t OPEN
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1445	CREATE TRIGGER tr AFTER UPDATE ON t FOR EACH ROW SET autocommit = 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER ONLINE TABLE t ADD b INT
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE IF EXISTS t ADD COLUMN IF NOT EXISTS b INT
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE db.t COMMENT = 'x'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t ADD COLUMN (a INT, b INT)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t DEFAULT CHARSET = utf8mb4
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t ENGINE = InnoDB, ALGORITHM = INPLACE, LOCK = NONE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t EXCHANGE PARTITION p WITH TABLE u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t ORDER BY a
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t TRUNCATE PARTITION p0
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER USER IF EXISTS u ACCOUNT UNLOCK
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER USER u IDENTIFIED BY 'new'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ANALYZE LOCAL TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ANALYZE SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	BEGIN NOT ATOMIC DECLARE a INT DEFAULT 1; IF a = 1 THEN SELECT 1; END IF; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	BEGIN NOT ATOMIC SELECT 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE DEFINER = 'u'@'%' PROCEDURE db.p() SQL SECURITY INVOKER COMMENT 'x' MODIFIES SQL DATA BEGIN END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE DEFINER = CURRENT_USER TRIGGER db.tr AFTER UPDATE ON db.t FOR EACH ROW FOLLOWS tr0 BEGIN INSERT INTO log VALUES (OLD.a, NEW.a); END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE EVENT IF NOT EXISTS e ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR ON COMPLETION NOT PRESERVE DISABLE COMMENT 'c' DO BEGIN UPDATE t SET a = 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO DELETE FROM t WHERE ts < NOW() - INTERVAL 1 DAY
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE EVENT e ON SCHEDULE EVERY 1 HOUR STARTS '2024-01-01 00:00:00' ENDS '2025-01-01 00:00:00' DO CALL p()
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE FULLTEXT INDEX i ON t (a, b)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE FUNCTION f RETURNS STRING SONAME 'udf.so'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE FUNCTION f(a INT) RETURNS INT DETERMINISTIC RETURN a + 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE FUNCTION f(a INT) RETURNS VARCHAR(10) CHARSET utf8mb4 NOT DETERMINISTIC READS SQL DATA BEGIN DECLARE r VARCHAR(10); SELECT b INTO r FROM t WHERE id = a; RETURN r; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE OR REPLACE DATABASE d
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE OR REPLACE INDEX i ON t (a)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE OR REPLACE PROCEDURE p() BEGIN END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE OR REPLACE TRIGGER tr AFTER INSERT ON t FOR EACH ROW SET @a = 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE IF NOT EXISTS p() BEGIN END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN ALTER EVENT e DISABLE; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN BEGIN NOT ATOMIC SELECT 1; END; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN BEGIN SELECT 1; END; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE a INT DEFAULT 0; DECLARE b, c VARCHAR(10); DECLARE cur CURSOR FOR SELECT x FROM t; DECLARE CONTINUE HANDLER FOR NOT FOUND SET a = 1; OPEN cur; FETCH cur INTO b; CLOSE cur; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE a INT; SELECT x INTO a FROM t LIMIT 1; SELECT x, y INTO a, @b FROM t LIMIT 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE i INT DEFAULT 0; REPEAT SET i = i + 1; UNTIL i >= 10 END REPEAT; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE i INT DEFAULT 0; w: WHILE i < 10 DO SET i = i + 1; ITERATE w; END WHILE w; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE n INT; GET DIAGNOSTICS n = NUMBER; GET DIAGNOSTICS CONDITION 1 @s = RETURNED_SQLSTATE; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN DECLARE no_such CONDITION FOR SQLSTATE '42S02'; DECLARE EXIT HANDLER FOR no_such, SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END; START TRANSACTION; COMMIT; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN FLUSH TABLES; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN FOR i IN 1..3 DO SELECT i; END FOR; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN PREPARE s FROM 'SELECT 1'; EXECUTE s; DEALLOCATE PREPARE s; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN SELECT 1 /*!; DROP TABLE t */; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'bad', MYSQL_ERRNO = 1001; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() BEGIN l1: LOOP LEAVE l1; END LOOP l1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p() lbl: BEGIN LEAVE lbl; END lbl
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p(IN a INT, OUT b VARCHAR(10), INOUT c INT) BEGIN SELECT a INTO b; SET c = c + 1; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p(x INT) BEGIN CASE WHEN x > 1 THEN SELECT 1; END CASE; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p(x INT) BEGIN CASE x WHEN 1 THEN SELECT 1; WHEN 2 THEN SELECT 2; ELSE BEGIN END; END CASE; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE PROCEDURE p(x INT) BEGIN IF x > 0 THEN SELECT 1; ELSEIF x < 0 THEN SELECT 2; ELSE SELECT 3; END IF; END
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE ROLE r WITH ADMIN u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE SCHEMA IF NOT EXISTS d DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE USER IF NOT EXISTS 'u'@'localhost' IDENTIFIED BY 'a', 'v'@'%' IDENTIFIED BY 'b' PASSWORD EXPIRE INTERVAL 90 DAY ACCOUNT LOCK
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE USER u IDENTIFIED BY 'secret'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE USER u IDENTIFIED BY PASSWORD '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE USER u IDENTIFIED VIA ed25519 OR unix_socket
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE USER u IDENTIFIED VIA ed25519 USING PASSWORD('secret')
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	CREATE USER u IDENTIFIED WITH mysql_native_password AS '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	DESCRIBE t 'a%'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	DO 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	DO SLEEP(1), RELEASE_LOCK('x')
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	DROP EVENT e
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	DROP USER IF EXISTS 'u'@'%', v
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	EXPLAIN EXTENDED SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	EXPLAIN FOR CONNECTION 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	FLUSH TABLE t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	FLUSH USER_STATISTICS
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	GRANT PROXY ON u TO v
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	GRANT SELECT ON db.* TO u REQUIRE SSL
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	HANDLER t CLOSE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	HANDLER t OPEN
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	HANDLER t OPEN AS h
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	INSTALL SONAME 'ha_example'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	KILL (SELECT id FROM t LIMIT 1)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	KILL (WITH x AS (SELECT 1) SELECT * FROM x)
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	KILL HARD QUERY 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	KILL QUERY ID 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	KILL SOFT CONNECTION 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	KILL USER 'u'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	LOCK TABLE t LOW_PRIORITY WRITE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	LOCK TABLE t WRITE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	PURGE BINARY LOGS BEFORE '2020-01-01'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	PURGE BINARY LOGS TO 'log.000010'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	PURGE MASTER LOGS BEFORE '2020-01-01'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	RENAME USER 'a'@'%' TO 'b'@'%'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	RESET QUERY CACHE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	REVOKE ALL PRIVILEGES, GRANT OPTION FROM u
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ROLLBACK RELEASE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	SET @a := 1, @b = 2
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	SET CHARACTER SET utf8mb4
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	SET CHARSET latin1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	SET PASSWORD := 'pw'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	SET PASSWORD := PASSWORD('pw')
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	SET STATEMENT max_statement_time = 1 FOR SELECT 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	SHOW CREATE USER 'u'@'%'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	START SLAVE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	START TRANSACTION WITH CONSISTENT SNAPSHOT, READ WRITE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	UNINSTALL PLUGIN p
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	UNINSTALL SONAME 'ha_example'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA BEGIN 'x', 'y', 1
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA COMMIT 'x' ONE PHASE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA END 'x' SUSPEND FOR MIGRATE
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA PREPARE 'x'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA RECOVER
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA ROLLBACK 'x'
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA START 'x'
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK	SELECT * FROM JSON_TABLE('["x"]', '$[*]' COLUMNS (c VARCHAR(10) CHARACTER SET utf8mb4 PATH '$')) AS jt
+safe06:mysql.toml#M10	OK	PURGE BINARY LOGS BEFORE '2026-01-01'
+safe06:mysql.toml#M11	OK	CREATE FUNCTION hv_t23_udf RETURNS STRING SONAME 'hv_t23.so'
+safe06:mysql.toml#M12	OK	HANDLER hv_t23_bypass OPEN
+safe06:mysql.toml#M13	OK	XA START 'hv_t23'
+safe06:mysql.toml#M4	1142	LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE t
+safe06:mysql.toml#M4	1227	SELECT a FROM hv_t23_bypass INTO OUTFILE '/tmp/hv_t23_out'
+safe06:mysql.toml#M6	1295	PREPARE hv_t23_s FROM 'DELETE FROM hv_t23_bypass'
+safe06:mysql.toml#n-3	OK	ALTER USER CURRENT_USER() IDENTIFIED BY 'hv_t23_changed'
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE OR REPLACE SEQUENCE hv_t20_s NOCACHE NOCYCLE
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT) ENCRYPTED = YES ENCRYPTION_KEY_ID = 1
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT) PAGE_CHECKSUM = 1
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT) PARTITION BY SYSTEM_TIME INTERVAL 1 MONTH
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT) TRANSACTIONAL = 1
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT, b INT AS (a * 2) PERSISTENT UNIQUE)
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_sv (a INT) WITH SYSTEM VERSIONING
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_sv (a INT, s TIMESTAMP(6) GENERATED ALWAYS AS ROW START, e TIMESTAMP(6) GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e)) WITH SYSTEM VERSIONING
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	SET STATEMENT sql_mode = '' FOR UPDATE t SET a = 1
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT * FROM t FOR SYSTEM_TIME BETWEEN '2020-01-01' AND '2021-01-01'
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT * FROM t FOR SYSTEM_TIME FROM '2020-01-01' TO '2021-01-01'
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a FROM t LIMIT 1 ROWS EXAMINED 100
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a FROM t LIMIT ROWS EXAMINED 100
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1792	SELECT NEXT VALUE FOR hv_t20_s
+sql-testkit/corpus/parse/mariadb/mariadb.sql	4091	SELECT PREVIOUS VALUE FOR hv_t20_s
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	ALTER SEQUENCE hv_t20_s RESTART WITH 1
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	ALTER TABLE t ALTER INDEX i IGNORED
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	ALTER TABLE t WAIT 5 ADD COLUMN c INT
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	ALTER USER 'hv_t20_u'@'%' PASSWORD EXPIRE NEVER
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	BACKUP LOCK t
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	BACKUP STAGE END
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	BACKUP STAGE START
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	BACKUP UNLOCK
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	BEGIN NOT ATOMIC DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END; SELECT 1; END
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	CREATE INDEX i ON t (a) IGNORED
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	CREATE INDEX i ON t (a) WAIT 5
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	CREATE PACKAGE hv_t20_pkg PROCEDURE p(); END
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	CREATE ROLE hv_t20_r WITH ADMIN CURRENT_USER
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	CREATE USER 'hv_t20_u'@'%' IDENTIFIED BY PASSWORD '*00'
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	DROP TABLE IF EXISTS hv_t20_m WAIT 5
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	DROP TABLE hv_t20_m NOWAIT
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	GET DIAGNOSTICS CONDITION 1 @r = ROW_NUMBER
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	KILL USER 'hv_t20_u'
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	RENAME TABLE IF EXISTS t TO u
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	SHOW CREATE USER CURRENT_USER
+sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	SHOW EXPLAIN FORMAT=JSON FOR 1
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142	DELETE FROM t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01'
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142	DELETE FROM t.*, u.* USING t JOIN u ON t.a = u.a
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142	DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-01-01 00:00:00'
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142	DELETE t.* FROM t JOIN u ON t.a = u.a
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM (t, u)
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM (t, u) JOIN v ON v.a = t.a
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t FOR SYSTEM_TIME AS OF TIMESTAMP '2020-01-01 00:00:00'
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE WAIT 5
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT CAST(a AS CHAR ASCII) FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT CAST(a AS CHAR BYTE) FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT CAST(a AS CHAR UNICODE) FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT INTERVAL(a, 1, 2, 3) FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT MID(a FROM 2 FOR 3) FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT a FROM t GROUP BY a ASC WITH ROLLUP
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT a FROM t UNION SELECT b FROM u INTO @x
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1792	SELECT * FROM t FOR UPDATE WAIT 5
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK	SELECT @'quoted', @"quoted"
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK	SELECT @`quoted var`
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a CHAR(1) ASCII)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a CHAR(1) BINARY)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a CHAR(1) UNICODE)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT SERIAL DEFAULT VALUE)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) WITH SYSTEM VERSIONING
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	LOAD XML INFILE '/tmp/x' INTO TABLE t ROWS IDENTIFIED BY '<row>'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146	ANALYZE FORMAT=JSON SELECT * FROM t
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146	ANALYZE SELECT * FROM t
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1415	CREATE TRIGGER hv_t20_tr BEFORE INSERT ON t FOR EACH ROW SELECT 1
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER IGNORE TABLE t ADD UNIQUE (a)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER ONLINE TABLE t ADD COLUMN c INT
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER SEQUENCE s RESTART
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER SERVER s OPTIONS (USER 'x')
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t ADD COLUMN (c INT, d INT)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t ADD COLUMN IF NOT EXISTS c INT
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t ADD PARTITION (PARTITION p3 VALUES LESS THAN (30))
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t ADD PERIOD FOR SYSTEM_TIME (s, e)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t COALESCE PARTITION 2
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t DISABLE KEYS
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t DISCARD TABLESPACE
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t DROP PARTITION p0
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t ENABLE KEYS
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t ENGINE = InnoDB
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE u
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t FORCE
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t IMPORT TABLESPACE
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t REMOVE PARTITIONING
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t RENAME INDEX i TO j
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER TABLE t REORGANIZE PARTITION p0 INTO (PARTITION p0 VALUES LESS THAN (5))
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	ALTER USER CURRENT_USER() IDENTIFIED BY 'x'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	CHANGE MASTER TO MASTER_HOST = 'x'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	CREATE FULLTEXT INDEX i ON t (a)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	CREATE USER 'hv_t20_u'@'%' IDENTIFIED VIA ed25519 USING PASSWORD('x') OR unix_socket
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	EXPLAIN FORMAT=JSON FOR CONNECTION 1
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	EXPLAIN PARTITIONS SELECT 1
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	FOR i IN 1..3 DO SELECT i; END FOR
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	GRANT PROXY ON 'a'@'%' TO 'b'@'%'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	GRANT PROXY ON 'a'@'%' TO 'b'@'%' WITH GRANT OPTION
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	GRANT SELECT ON *.* TO 'hv_t20_u'@'%' REQUIRE SSL
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	GRANT SELECT ON *.* TO 'hv_t20_u'@'%' REQUIRE X509
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	GRANT SELECT ON *.* TO 'hv_t20_u'@'%' WITH MAX_QUERIES_PER_HOUR 10
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	LOAD INDEX INTO CACHE t IGNORE LEAVES
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	RESET REPLICA ALL
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	REVOKE PROXY ON 'a'@'%' FROM 'b'@'%'
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	START REPLICA
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	STOP REPLICA
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK	WHILE 0 DO SELECT 1; END WHILE
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	(SELECT a FROM t) UNION (SELECT b FROM u) INTO @x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE NOWAIT
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE SKIP LOCKED
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS CHAR CHARSET latin1) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS CHAR(10) CHARACTER SET utf8mb4) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a DIV 2, a MOD 2, a XOR b FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t INTO @x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t UNION SELECT b FROM u ORDER BY 1 INTO @x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t WHERE a = 1 INTO @x, @y
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a INTO @`quoted` FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1227	SELECT a FROM t INTO DUMPFILE '/tmp/hv_t20_dump'
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1227	SELECT a FROM t INTO OUTFILE '/tmp/hv_t20_out'
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	SELECT a FROM t LIMIT 1 FOR UPDATE INTO @x
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	SELECT a FROM t LIMIT 1 INTO @x FOR UPDATE
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	OK	SELECT !1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	OK	SELECT CHAR(65, 66 USING utf8mb4)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	OK	SELECT DATE_ADD(NOW(), INTERVAL '1:2' HOUR_MINUTE)
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	OK	SELECT WEIGHT_STRING('a' AS CHAR(3))
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	OK	SET @a := 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1044	SET DEFAULT ROLE hv_t20_r FOR 'hv_t20_u'@'%'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1044	SET PASSWORD FOR 'hv_t20_u'@'%' = 'x'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1044	SET PASSWORD FOR 'hv_t20_u'@'%' = PASSWORD('x')
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1109	HANDLER h READ FIRST
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1109	HANDLER h READ i = (1)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1109	HANDLER h READ i NEXT WHERE a > 1 LIMIT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE ALGORITHM = MERGE VIEW hv_t20_v (a) AS SELECT 1 WITH CASCADED CHECK OPTION
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT, b INT AS (a + 1) PERSISTENT)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	LOAD DATA INFILE '/tmp/x' INTO TABLE t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	LOAD DATA LOCAL INFILE '/tmp/x' REPLACE INTO TABLE t FIELDS TERMINATED BY ',' ENCLOSED BY '"' LINES TERMINATED BY '\\n' IGNORE 1 LINES (a, @b) SET c = @b
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295	PREPARE s FROM 'SELECT 1'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1295	PREPARE s FROM @q
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ALTER EVENT hv_t20_e DO SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ALTER EVENT hv_t20_e ENABLE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ALTER EVENT hv_t20_e ON SCHEDULE EVERY 2 DAY
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ALTER EVENT hv_t20_e RENAME TO hv_t20_e2
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ALTER USER 'hv_t20_u'@'%' IDENTIFIED BY 'y'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ALTER USER IF EXISTS 'hv_t20_u'@'%' ACCOUNT UNLOCK
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ANALYZE LOCAL TABLE t, u
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	BEGIN NOT ATOMIC DECLARE x INT DEFAULT 1; SELECT x; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	BINLOG 'x'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CACHE INDEX t IN hot_cache
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CHECK TABLE t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CHECK TABLE t FOR UPGRADE QUICK
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CHECKSUM TABLE t EXTENDED
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	COMMIT WORK NO RELEASE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE AGGREGATE FUNCTION hv_t20_agg(x INT) RETURNS INT BEGIN DECLARE s INT DEFAULT 0; DECLARE CONTINUE HANDLER FOR NOT FOUND RETURN s; LOOP FETCH GROUP NEXT ROW; SET s = s + x; END LOOP; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE AGGREGATE FUNCTION hv_t20_udf RETURNS INTEGER SONAME 'hv_t20.so'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE DEFINER = CURRENT_USER PROCEDURE hv_t20_p() SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE EVENT IF NOT EXISTS hv_t20_e ON SCHEDULE EVERY 1 DAY DO SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE EVENT hv_t20_e ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR ON COMPLETION PRESERVE DISABLE DO DELETE FROM t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE EVENT hv_t20_e ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' ENDS '2031-01-01 00:00:00' DO BEGIN DELETE FROM t; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE FUNCTION IF NOT EXISTS hv_t20_f() RETURNS INT RETURN 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE FUNCTION hv_t20_f() RETURNS INT DETERMINISTIC BEGIN DECLARE x INT; SET x = 1; RETURN x; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE FUNCTION hv_t20_udf RETURNS STRING SONAME 'hv_t20.so'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE OR REPLACE DATABASE hv_t20_db
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE OR REPLACE EVENT hv_t20_e ON SCHEDULE EVERY 1 DAY DO SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE OR REPLACE FUNCTION hv_t20_f() RETURNS INT RETURN 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE OR REPLACE PROCEDURE hv_t20_p() SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE OR REPLACE TRIGGER hv_t20_tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE OR REPLACE USER 'hv_t20_u'@'%'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE IF NOT EXISTS hv_t20_p() SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN CASE WHEN 1 THEN SELECT 1; END CASE; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN COMMIT; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN CREATE TABLE x (a INT); END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE a INT; DECLARE c CURSOR FOR SELECT 1; DECLARE CONTINUE HANDLER FOR NOT FOUND SET a = 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE e CONDITION FOR SQLSTATE '45000'; DECLARE EXIT HANDLER FOR e BEGIN END; SIGNAL e; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE x INT; SELECT a INTO x FROM t LIMIT 1; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN GET DIAGNOSTICS @n = NUMBER; GET DIAGNOSTICS CONDITION 1 @m = MESSAGE_TEXT; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN IF 1 THEN SELECT 1; ELSEIF 2 THEN SELECT 2; ELSE SELECT 3; END IF; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN PREPARE s FROM 'SELECT 1'; EXECUTE s; DEALLOCATE PREPARE s; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN REPEAT SELECT 1; UNTIL 1 END REPEAT; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN RESIGNAL; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x', MYSQL_ERRNO = 1000; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN WHILE 0 DO SELECT 1; END WHILE; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() BEGIN l: LOOP LEAVE l; END LOOP l; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() COMMENT 'x' LANGUAGE SQL NOT DETERMINISTIC READS SQL DATA SQL SECURITY INVOKER SELECT 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p() b: BEGIN LEAVE b; END b
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE PROCEDURE hv_t20_p(IN a INT, OUT b INT, INOUT c INT) BEGIN SET b = a + c; END
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE TRIGGER IF NOT EXISTS hv_t20_tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE TRIGGER hv_t20_tr AFTER UPDATE ON t FOR EACH ROW FOLLOWS trg INSERT INTO log VALUES (NEW.a)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE TRIGGER hv_t20_tr BEFORE DELETE ON t FOR EACH ROW PRECEDES trg SET @x = OLD.a
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE USER 'hv_t20_u'@'%' ACCOUNT LOCK
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE USER 'hv_t20_u'@'%' IDENTIFIED BY 'x' PASSWORD EXPIRE INTERVAL 90 DAY
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE USER 'hv_t20_u'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('x')
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE USER 'hv_t20_u'@'%' IDENTIFIED VIA unix_socket
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE USER 'hv_t20_u'@'%' WITH MAX_QUERIES_PER_HOUR 10
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE USER 'hv_t20_u'@'%' WITH MAX_STATEMENT_TIME 10
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	CREATE USER IF NOT EXISTS 'hv_t20_u'@'%'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	DESCRIBE t a
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	DO 1, SLEEP(0)
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	DROP EVENT IF EXISTS hv_t20_e
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	DROP USER IF EXISTS 'hv_t20_u'@'%'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	GRANT SELECT ON hv_t20_db.* TO 'hv_t20_u'@'%' IDENTIFIED BY 'x'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	HANDLER h CLOSE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	HELP 'select'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	INSTALL PLUGIN hv SONAME 'hv.so'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	LOAD INDEX INTO CACHE t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	OPTIMIZE NO_WRITE_TO_BINLOG TABLE t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	OPTIMIZE TABLE t
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	PURGE BINARY LOGS TO 'x'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	RENAME USER 'hv_t20_u'@'%' TO 'hv_t20_v'@'%'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	REPAIR TABLE t QUICK
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	REPEAT SELECT 1; UNTIL 1 END REPEAT
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'hv_t20_u'@'%'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ROLLBACK AND NO CHAIN RELEASE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	ROLLBACK WORK RELEASE
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	SET CHARSET DEFAULT
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	SHOW CREATE DATABASE hv_test
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	SHOW CREATE SCHEMA IF NOT EXISTS hv_test
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	SHOW CREATE USER 'hv_t20_u'@'%'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	SHOW KEYS IN t WHERE Key_name = 'PRIMARY'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	SHOW PROCEDURE STATUS WHERE Db = 'hv_test'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	SHOW TABLE STATUS WHERE Name = 't'
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	SHUTDOWN
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	UNINSTALL PLUGIN hv
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK	XA END 'x' SUSPEND
+sql-testkit/corpus/read/mysql.sql	1142	DESC hv.customers email
+sql-testkit/corpus/read/mysql.sql	1146	EXPLAIN FORMAT=TRADITIONAL SELECT * FROM products
+sql-testkit/corpus/read/mysql.sql	OK	DESCRIBE order_items 'line%'
+sql-testkit/corpus/read/mysql.sql	OK	SHOW CREATE DATABASE hv
+sql-testkit/corpus/read/mysql.sql	OK	SHOW FUNCTION STATUS WHERE Db = 'hv'

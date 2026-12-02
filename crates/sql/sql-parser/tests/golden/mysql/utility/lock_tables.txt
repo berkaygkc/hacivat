@@ -1,5 +1,6 @@
 -- construct: LOCK TABLES
 -- kind: Lock
+-- version: 8.0.40
 LOCK TABLES t AS a READ LOCAL, db.u LOW_PRIORITY WRITE
 ----
 SOURCE_FILE

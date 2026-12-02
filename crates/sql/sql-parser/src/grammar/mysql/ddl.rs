@@ -253,6 +253,9 @@ pub(crate) fn secret_value(p: &mut Parser<'_>) {
     if p.at(K::STRING) {
         p.bump();
     } else if (p.at_kw(kw::PASSWORD) || at_word(p, "OLD_PASSWORD")) && p.nth(1) == K::L_PAREN {
+        // ## m5-t20-fr2: MySQL 8 removed the `PASSWORD()` function (`SET PASSWORD … =
+        // PASSWORD('x')` answers 1064 on 8.0 and 8.4 in Task 20's differential); MariaDB's.
+        super::only_on(p, true);
         p.bump();
         p.bump(); // (
         p.expect(K::STRING, E::UnexpectedToken);
@@ -283,6 +286,9 @@ pub(crate) fn auth_option(p: &mut Parser<'_>, alter: bool) {
         p.bump();
         plugin_name(p);
         if p.at_kw(kw::BY) {
+            // ## m5-t20-fr2: `IDENTIFIED WITH plugin BY 'pw'` is MySQL's (1064 on MariaDB 10.6,
+            // 10.11 and 11.4; MariaDB takes `USING|AS`).
+            super::only_on(p, false);
             p.bump();
             by_value(p);
         } else if p.at_kw(kw::AS) || p.at_kw(kw::USING) {
@@ -296,11 +302,15 @@ pub(crate) fn auth_option(p: &mut Parser<'_>, alter: bool) {
     } else if p.expect_kw(kw::BY) {
         by_value(p);
     }
+    // ## m5-t20-fr2: `REPLACE 'current'` and `RETAIN CURRENT PASSWORD` are MySQL's (1064 on
+    // MariaDB 10.6, 10.11 and 11.4).
     if alter && p.at_kw(kw::REPLACE) {
+        super::only_on(p, false);
         p.bump();
         secret_value(p);
     }
     if alter && at_word(p, "RETAIN") {
+        super::only_on(p, false);
         p.bump();
         p.expect_kw(kw::CURRENT);
         p.expect_kw(kw::PASSWORD);
@@ -310,10 +320,14 @@ pub(crate) fn auth_option(p: &mut Parser<'_>, alter: bool) {
 
 /// After `BY`: `'pw'`, `RANDOM PASSWORD` (MySQL 8.0.18), MariaDB's `PASSWORD 'hash'`.
 fn by_value(p: &mut Parser<'_>) {
+    // ## m5-t20-fr2 (Task 20's differential, 1064 on the other product's lines): `RANDOM
+    // PASSWORD` is MySQL's, `PASSWORD 'hash'` (removed in MySQL 8) MariaDB's.
     if at_word(p, "RANDOM") {
+        super::only_on(p, false);
         p.bump();
         p.expect_kw(kw::PASSWORD);
     } else if p.at_kw(kw::PASSWORD) && p.nth(1) == K::STRING {
+        super::only_on(p, true);
         p.bump();
         secret_value(p);
     } else if p.at_kw(kw::PASSWORD) && p.nth(1) == K::L_PAREN {
@@ -368,6 +382,16 @@ fn create_user(p: &mut Parser<'_>) {
 pub(crate) fn user_options(p: &mut Parser<'_>) {
     loop {
         let m = p.start();
+        // ## m5-t20-fr2: `DEFAULT ROLE`, `FAILED_LOGIN_ATTEMPTS`, `PASSWORD_LOCK_TIME`, `COMMENT`
+        // and `ATTRIBUTE` account options are MySQL's (1064 on MariaDB 10.6, 10.11 and 11.4).
+        if (p.at_kw(kw::DEFAULT) && p.nth_at_kw(1, kw::ROLE))
+            || ["FAILED_LOGIN_ATTEMPTS", "PASSWORD_LOCK_TIME", "ATTRIBUTE"]
+                .iter()
+                .any(|w| at_word(p, w))
+            || p.at_kw(kw::COMMENT)
+        {
+            super::only_on(p, false);
+        }
         if p.at_kw(kw::DEFAULT) && p.nth_at_kw(1, kw::ROLE) {
             p.bump();
             p.bump();
@@ -517,9 +541,13 @@ fn create_role(p: &mut Parser<'_>) {
     opt_if_not_exists(p);
     loop {
         user_name(p);
-        if !p.eat(K::COMMA) {
+        if !p.at(K::COMMA) {
             break;
         }
+        // ## m5-t20-fr2: MariaDB creates one role at a time (`CREATE ROLE r, 'w'@'%'` answers
+        // 1064 on MariaDB 10.6, 10.11 and 11.4).
+        super::only_on(p, false);
+        p.bump();
     }
     if p.at_kw(kw::WITH) && p.nth_at_kw(1, kw::ADMIN) {
         if !is_mariadb(p) {
@@ -963,19 +991,25 @@ fn column_attribute(p: &mut Parser<'_>) -> bool {
     true
 }
 
-/// A column's `DEFAULT` value: MySQL's `now_or_signed_literal | (expr)`; MariaDB takes an
-/// expression (read at `bit_expr` level so `DEFAULT 0 NOT NULL` keeps its attribute).
+/// A column's `DEFAULT` value: MySQL's `now_or_signed_literal | (expr)`; MariaDB's one primary
+/// too (## m5-t20-fr2: `DEFAULT 1 + 1` and `DEFAULT a + 1` answer 1064 on MariaDB 10.6, 10.11
+/// and 11.4 in Task 20's differential; MariaDB's primary may be any call or name). Never a bare
+/// query in the parentheses (`DEFAULT (SELECT 1)`: 1064 on MySQL 8.0 and 8.4, refused before
+/// its parse ends on MariaDB).
 fn default_value(p: &mut Parser<'_>) {
     let maria = is_mariadb(p);
     if !maria && !default_literal_ahead(p) {
         p.error(E::UnsupportedFeature);
     }
-    // MySQL: one primary (a literal, a signed number, `NOW()`, a parenthesised expression).
-    let bp = if maria {
-        super::expr::bit_expr_bp()
-    } else {
-        u8::MAX
-    };
+    if p.at(K::L_PAREN)
+        && [kw::SELECT, kw::WITH, kw::VALUES, kw::TABLE]
+            .iter()
+            .any(|k| p.nth_at_kw(1, *k))
+    {
+        p.error(E::UnsupportedFeature);
+    }
+    // One primary (a literal, a signed number, `NOW()`, a parenthesised expression).
+    let bp = u8::MAX;
     if crate::expr::expr_at(p, bp).is_none() {
         missing_expr(p);
     }
@@ -1212,7 +1246,9 @@ fn key_parts(p: &mut Parser<'_>) {
         loop {
             let c = p.start();
             if p.at(K::L_PAREN) {
-                // A functional key part: `PAREN_EXPR`.
+                // A functional key part: `PAREN_EXPR`. ## m5-t20-fr2: MySQL's (8.0.13+;
+                // `CREATE INDEX i ON t ((a + 1))` answers 1064 on MariaDB 10.6, 10.11 and 11.4).
+                super::only_on(p, false);
                 if crate::expr::expr_at(p, u8::MAX).is_none() {
                     missing_expr(p);
                 }
@@ -1365,6 +1401,11 @@ pub(crate) fn table_option(p: &mut Parser<'_>, alter: bool) -> bool {
     } else if TABLE_OPTION_NAMES.iter().any(|w| at_word(p, w))
         || (alter && (at_word(p, "ALGORITHM") || p.at_kw(kw::LOCK)))
     {
+        // ## m5-t20-fr2: `PAGE_CHECKSUM` and `TRANSACTIONAL` are MariaDB's (Aria) table
+        // options (1064 on MySQL 8.0 and 8.4 in Task 20's differential).
+        if at_word(p, "PAGE_CHECKSUM") || at_word(p, "TRANSACTIONAL") {
+            super::only_on(p, true);
+        }
         name_node(p, K::NAME, false);
         opt_eq(p);
         option_value(p);
@@ -1410,6 +1451,10 @@ fn partition_options(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // PARTITION
     p.bump(); // BY
+    // ## m5-t20-fr2: `PARTITION BY SYSTEM_TIME` is MariaDB's (1064 on MySQL 8.0 and 8.4).
+    if at_word(p, "SYSTEM_TIME") {
+        super::only_on(p, true);
+    }
     let mut level = 0u32;
     // ## m5-t16-fr1: whether the last token was a word (`HASH(`, `KEY(`, `RANGE (`: the `(` is
     // the partitioning function's, never a query's).
@@ -1920,6 +1965,11 @@ fn alter_action(p: &mut Parser<'_>) {
             || p.at_kw(kw::CHECK)
             || p.at_kw(kw::CONSTRAINT)
         {
+            // ## m5-t20-fr2: `DROP CHECK c` is MySQL's (8.0.16+; 1064 on MariaDB 10.6, 10.11
+            // and 11.4, which drops a check with `DROP CONSTRAINT`).
+            if p.at_kw(kw::CHECK) {
+                super::only_on(p, false);
+            }
             p.bump();
             opt_if_exists_maria(p);
             expect_name(p, K::NAME_REF);

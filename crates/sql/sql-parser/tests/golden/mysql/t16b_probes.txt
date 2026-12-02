@@ -24,7 +24,10 @@ ok	all	Select	SELECT * FROM JSON_TABLE('[{"a": 1}]', '$[*]' COLUMNS (a INT PATH 
 ok	all	Select	SELECT * FROM JSON_TABLE('[{"b": 1}]', '$[*]' COLUMNS (b INT EXISTS PATH '$.b')) AS jt
 ok	all	Select	SELECT * FROM JSON_TABLE('[{"n": [1, 2]}]', '$[*]' COLUMNS (id FOR ORDINALITY, NESTED PATH '$.n[*]' COLUMNS (w INT PATH '$'))) AS jt
 ok	all	Select	SELECT * FROM JSON_TABLE('[]', '$[*]' COLUMNS (NESTED PATH '$.a[*]' COLUMNS (x INT PATH '$', NESTED PATH '$.b[*]' COLUMNS (y INT PATH '$')))) AS jt
-ok	my	Select	SELECT * FROM JSON_TABLE('[{"n": [1]}]', '$[*]' COLUMNS (NESTED '$.n[*]' COLUMNS (w INT PATH '$'))) AS jt
+# ## m5-t20-fr4 (named exception; server evidence, Task 20's differential, CI run 46928437175):
+# MySQL 8.0.46 and 8.4.13 answer 1064 for NESTED without PATH; MariaDB 10.6, 10.11, 11.4
+# answer 1064 for SHOW LOCALES (no LOCALES plugin by default).
+err	my	Select	SELECT * FROM JSON_TABLE('[{"n": [1]}]', '$[*]' COLUMNS (NESTED '$.n[*]' COLUMNS (w INT PATH '$'))) AS jt
 err	maria	Select	SELECT * FROM JSON_TABLE('[{"n": [1]}]', '$[*]' COLUMNS (NESTED '$.n[*]' COLUMNS (w INT PATH '$'))) AS jt
 ok	all	Select	SELECT * FROM JSON_TABLE('[{"j": {}}]', '$[*]' COLUMNS (j JSON PATH '$.j')) AS jt
 ok	all	Select	SELECT * FROM JSON_TABLE('["x"]', '$[*]' COLUMNS (c VARCHAR(10) CHARACTER SET utf8mb4 PATH '$')) AS jt
@@ -117,7 +120,7 @@ err	all	Show	SHOW COUNT(*) WARNINGS /*!, 1 */
 # syntax error, which has no effect.
 ok	maria	Show	SHOW AUTHORS
 ok	maria	Show	SHOW CONTRIBUTORS
-ok	maria	Show	SHOW LOCALES
+err	maria	Show	SHOW LOCALES
 ok	maria	Show	show authors
 err	my	Show	SHOW AUTHORS
 err	my	Show	SHOW CONTRIBUTORS
@@ -127,4 +130,4 @@ err	maria	Show	SHOW CONTRIBUTORS WHERE 1
 err	maria	Show	SHOW AUTHORS FROM db
 err	maria	Show	SHOW AUTHORS CONTRIBUTORS
 err	maria	Show	SHOW AUTHORS; DROP TABLE t
-gap	maria	Show	SHOW LOCALES LIKE 'en%'
+err	maria	Show	SHOW LOCALES LIKE 'en%'

@@ -204,8 +204,12 @@ fn column_defaults_keep_their_attributes() {
         );
     }
     rejects_in("CREATE TABLE t (a INT DEFAULT 1 + 1)", mysql());
+    // ## m5-t20-fr2 (named exception; server evidence, Task 20's differential: 1064 on MariaDB
+    // 10.6, 10.11 and 11.4, the Inferred acceptance was wrong): MariaDB's unparenthesised
+    // `DEFAULT` takes one primary too.
+    rejects_in("CREATE TABLE t (a INT DEFAULT 1 + 1)", mariadb());
     accepts_in(
-        "CREATE TABLE t (a INT DEFAULT 1 + 1)",
+        "CREATE TABLE t (a INT DEFAULT (1 + 1))",
         mariadb(),
         S::CreateTable,
     );

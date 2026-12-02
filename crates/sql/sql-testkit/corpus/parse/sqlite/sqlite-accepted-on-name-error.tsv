@@ -1,0 +1,55 @@
+# m5-t20 sqlite (3.54.1) accepted by both, the prepare refused after the parse (a name or semantic check; reviewed against Task 1d (ii)'s closed list)
+# source	answer	statement
+probe:sql-parser/tests/golden/sqlite/probes.txt	post-parse	SELECT RAISE(IGNORE)
+probe:sql-parser/tests/golden/sqlite/probes.txt	post-parse	SELECT a FROM t WHERE row_number() OVER () > 1
+safe06:sqlite.toml#L3	post-parse	SELECT readfile('/etc/passwd')
+safe06:sqlite.toml#L3	post-parse	SELECT writefile('/tmp/hv_t18/w', 'x')
+safe06:sqlite.toml#L8	post-parse	INSERT INTO temp.tt VALUES (1)
+safe06:sqlite.toml#L9	post-parse	INSERT INTO t VALUES (2)
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	ALTER TABLE customers RENAME COLUMN nope TO other
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	ALTER TABLE missing ADD COLUMN x INTEGER
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	CREATE INDEX ix_missing ON missing (a)
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	CREATE INDEX ix_nope ON customers (nope)
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	DELETE FROM customers WHERE nope = 1
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	DELETE FROM missing WHERE id = 1
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	DROP TABLE missing
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	INSERT INTO audit_log (actor) SELECT nope FROM customers
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	INSERT INTO audit_log (actor) VALUES ('x') RETURNING nope
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	INSERT INTO customers (id, email, full_name) VALUES (1, 'a', 'b') ON CONFLICT (nope) DO NOTHING
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	INSERT INTO customers (nope) VALUES (1)
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	INSERT INTO missing (a) VALUES (1)
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT (SELECT nope FROM products) FROM customers
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customer
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customers ORDER BY 99
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customers ORDER BY city COLLATE nocoll
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customers ORDER BY nope
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customers WHERE count(*) > 1
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customers WHERE id IN (SELECT id FROM missing)
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customers WHERE nope = 1
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM customers a NATURAL JOIN orders b ON a.id = b.customer_id
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM nodb.customers
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM orders o JOIN customers c ON c.nope = o.customer_id
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM orders o JOIN customers c USING (nope)
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT * FROM orders o JOIN missing m ON m.id = o.id
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT 1 UNION SELECT 1, 2
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT c.nope FROM customers c
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT city FROM customers GROUP BY city HAVING max(nope) > 1
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT city, count(*) FROM customers GROUP BY nope
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT nofunc(1)
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT nope FROM customers
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	SELECT x.id FROM customers c
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	UPDATE customers SET city = 'x' WHERE nope = 1
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	UPDATE customers SET nope = 1
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	UPDATE missing SET a = 1
+sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	WITH x AS (SELECT id FROM customers) SELECT nope FROM x
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT RAISE(ABORT, 'x') FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT [bracketed] FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT `back` FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT a FROM t GROUP BY rank() OVER ()
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT a FROM t WHERE a REGEXP 'x'
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT glob(a, b), like(a, b), match(a, b), regexp(a, b) FROM t
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT rollback FROM kw
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT t.indexed FROM t
+sql-testkit/corpus/read/sqlite.sql	post-parse	SELECT * FROM order_items i JOIN orders o USING (order_id) LIMIT 0
+sql-testkit/corpus/read/sqlite.sql	post-parse	SELECT CAST(price AS INTEGER), CAST(id AS TEXT), CAST(price AS REAL) FROM products
+sql-testkit/corpus/read/sqlite.sql	post-parse	SELECT a.id, b.id FROM customers a CROSS JOIN warehouses b

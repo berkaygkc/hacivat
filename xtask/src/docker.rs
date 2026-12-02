@@ -232,7 +232,9 @@ pub fn artifacts_dir(main_checkout: &Path) -> PathBuf {
 /// The `cargo` arguments of `docker test`; `test` (`--test <name>`) goes before `--`, so cargo
 /// builds only that target (P9).
 pub fn test_args(crates: &[String], test: Option<&str>) -> Vec<String> {
-    let mut args = vec!["test".to_string()];
+    // ## m5-t20-fr1 (named exception, I1; R-C0-11): every test binary runs and every failing one
+    // is reported, so one failing Docker suite never hides the ones after it.
+    let mut args = vec!["test".to_string(), "--no-fail-fast".to_string()];
     let chosen: Vec<String> = if crates.is_empty() {
         DEFAULT_TEST_CRATES.iter().map(|c| c.to_string()).collect()
     } else {
@@ -822,13 +824,13 @@ mod tests {
         // default list (R-M4b-36).
         assert_eq!(
             test_args(&[], None).join(" "),
-            "test -p hacivat-driver-pg -p hacivat-driver-mysql -p hacivat-driver-sqlite \
+            "test --no-fail-fast -p hacivat-driver-pg -p hacivat-driver-mysql -p hacivat-driver-sqlite \
              -p hacivat-session -p hacivat-testkit -p hacivat-exec -p hacivat-introspect \
              -p hacivat-scripts -- --ignored"
         );
         assert_eq!(
             test_args(&["hacivat-session".to_string()], None).join(" "),
-            "test -p hacivat-session -- --ignored"
+            "test --no-fail-fast -p hacivat-session -- --ignored"
         );
     }
 
@@ -842,8 +844,20 @@ mod tests {
         assert!(t < a.iter().position(|s| s == "--").unwrap());
         assert_eq!(
             a.join(" "),
-            "test -p hacivat-exec --test docker_m3a_matrix -- --ignored"
+            "test --no-fail-fast -p hacivat-exec --test docker_m3a_matrix -- --ignored"
         );
+    }
+
+    // ## m5-t20-fr1 (I1)
+    #[test]
+    fn docker_tests_never_stop_at_the_first_failing_binary() {
+        for a in [
+            test_args(&[], None),
+            test_args(&["hacivat-exec".into()], Some("x")),
+        ] {
+            let nff = a.iter().position(|s| s == "--no-fail-fast").unwrap();
+            assert!(nff < a.iter().position(|s| s == "--").unwrap(), "{a:?}");
+        }
     }
 
     #[test]

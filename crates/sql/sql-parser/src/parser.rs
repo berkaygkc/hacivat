@@ -253,6 +253,13 @@ pub struct Parser<'t> {
     /// one): a body's `SELECT … INTO` takes local variables (names), and `RETURN` belongs to a
     /// function only.
     stored_program: Option<StoredProgram>,
+    /// ## m5-t20-fr2: the next MySQL/MariaDB `INTERVAL expr unit` sits where the server's
+    /// grammar has one (the right operand of `+`/`-`, the interval argument of `DATE_ADD` and its
+    /// kin); set by that rule, taken by the `INTERVAL` it allows.
+    interval_ok: bool,
+    /// ## m5-t20-fr2: inside MySQL/MariaDB `ON DUPLICATE KEY UPDATE` (MariaDB reads the
+    /// `VALUES(col)` function only there).
+    odku: bool,
 }
 
 /// ## m5-t16: the kind of MySQL/MariaDB stored program a body belongs to.
@@ -306,6 +313,8 @@ impl<'t> Parser<'t> {
             old_new_refs: false,
             modifying_cte_base: Some(0),
             stored_program: None,
+            interval_ok: false,
+            odku: false,
             max_events: input
                 .sig_len()
                 .saturating_add(1)
@@ -441,6 +450,26 @@ impl<'t> Parser<'t> {
     /// ## m5-t16: sets it (a routine, trigger or event rule, around its body; restored after).
     pub fn set_stored_program(&mut self, sp: Option<StoredProgram>) {
         self.stored_program = sp;
+    }
+
+    /// ## m5-t20-fr2: allows the next MySQL/MariaDB `INTERVAL` operand (see the field).
+    pub fn allow_interval(&mut self) {
+        self.interval_ok = true;
+    }
+
+    /// ## m5-t20-fr2: whether the parse is inside `ON DUPLICATE KEY UPDATE` (see the field).
+    pub fn odku(&self) -> bool {
+        self.odku
+    }
+
+    /// ## m5-t20-fr2: sets it (the ODKU rule, around its assignments; restored after).
+    pub fn set_odku(&mut self, on: bool) {
+        self.odku = on;
+    }
+
+    /// ## m5-t20-fr2: whether an `INTERVAL` operand was allowed here; clears the allowance.
+    pub fn take_interval_ok(&mut self) -> bool {
+        std::mem::replace(&mut self.interval_ok, false)
     }
 
     fn too_deep(&mut self) {

@@ -802,6 +802,21 @@ jobs:
         run: cargo run --locked -p xtask -- docker up --set full
       - name: Docker tests (full set)
         run: cargo run --locked -p xtask -- docker test --set full
+      # ## m5-t20
+      # The MySQL/MariaDB/SQLite parse differential (M5 Task 20, R-M5-20; `hacivat-exec --test
+      # docker_m5_parse_oracle`, run by the step above) writes every line's listings (we-reject,
+      # not comparable, ER_UNSUPPORTED_PS with its twin, sqlparser gaps) to
+      # `target/docker/m5-t20/`, pass or fail. They are uploaded as `m5-t20-parse-listings`, so a
+      # reviewed listing is committed from there (`sql-testkit/corpus/parse/<engine>/`). No
+      # secrets: the throwaway m2a credentials, the read-only `hv_ro` account.
+      - name: Upload the parse-differential listings (m5-t20)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: m5-t20-parse-listings
+          path: target/docker/m5-t20/
+          if-no-files-found: warn
+      # ## m5-t20
       - name: Server logs
         if: failure()
         run: docker compose -f docker/m2a/compose.yml logs --no-color

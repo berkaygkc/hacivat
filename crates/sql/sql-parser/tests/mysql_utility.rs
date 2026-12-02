@@ -46,9 +46,7 @@ fn show_forms_have_kinds() {
         ("SHOW ERRORS", ShowKind::Errors),
         ("SHOW MASTER LOGS", ShowKind::BinaryLogs),
         ("SHOW RELAYLOG EVENTS", ShowKind::RelaylogEvents),
-        ("SHOW BINARY LOG STATUS", ShowKind::BinlogStatus),
         ("SHOW REPLICA STATUS", ShowKind::ReplicaStatus),
-        ("SHOW REPLICAS", ShowKind::ReplicaHosts),
         ("SHOW TABLE STATUS", ShowKind::TableStatus),
         ("SHOW OPEN TABLES IN db", ShowKind::OpenTables),
         ("SHOW TRIGGERS LIKE 't%'", ShowKind::Triggers),
@@ -65,6 +63,15 @@ fn show_forms_have_kinds() {
         let n = stmt(text, mysql());
         assert_eq!(n.kind(), K::SHOW_STMT, "{text}");
         assert_eq!(show_kind(&n), Some(kind), "{text}");
+    }
+    // ## m5-t20-fr2 (named exception; server evidence, Task 20's differential): `SHOW BINARY LOG STATUS` is MySQL 8.2+, `SHOW
+    // REPLICAS` MySQL 8.0.22+ (version gates; the probes hold them per version).
+    for (text, kind) in [
+        ("SHOW BINARY LOG STATUS", ShowKind::BinlogStatus),
+        ("SHOW REPLICAS", ShowKind::ReplicaHosts),
+    ] {
+        accepts_in(text, my_at(8, 4, 0), S::Show);
+        assert_eq!(show_kind(&stmt(text, my_at(8, 4, 0))), Some(kind), "{text}");
     }
     assert_eq!(show_kind(&stmt("SELECT 1", mysql())), None);
     // A form the grammar does not list fails closed.
@@ -86,10 +93,7 @@ fn admin_heads_are_kind_only_and_strict_accepts_them() {
         "FLUSH PRIVILEGES",
         "FLUSH LOCAL TABLES t1, t2 WITH READ LOCK",
         "FLUSH LOGS",
-        "RESET MASTER",
-        "RESET QUERY CACHE",
         "PURGE BINARY LOGS TO 'mysql-bin.010'",
-        "PURGE MASTER LOGS BEFORE NOW() - INTERVAL 3 DAY",
         "INSTALL PLUGIN validate_password SONAME 'validate_password.so'",
         "UNINSTALL PLUGIN validate_password",
     ] {
@@ -105,6 +109,21 @@ fn admin_heads_are_kind_only_and_strict_accepts_them() {
         "KILL ?",
     ] {
         rejects(text);
+    }
+    // ## m5-t20-fr2 (named exception; server evidence, Task 20's differential): `RESET MASTER`
+    // and `PURGE MASTER LOGS` (removed in MySQL 8.4) and `RESET QUERY CACHE` (MariaDB's) per
+    // product and version.
+    for (text, ctxs) in [
+        ("RESET MASTER", [my_at(8, 0, 40), mariadb()]),
+        (
+            "PURGE MASTER LOGS BEFORE NOW() - INTERVAL 3 DAY",
+            [my_at(8, 0, 40), mariadb()],
+        ),
+        ("RESET QUERY CACHE", [mariadb(), maria_at(11, 4, 0)]),
+    ] {
+        for ctx in ctxs {
+            accepts_in(text, ctx, S::Admin);
+        }
     }
     // A second statement is never part of the opaque run.
     let text = "KILL 1; DROP TABLE t";
@@ -297,7 +316,7 @@ fn every_t16_row_answers_its_kind() {
         ("GRANT SELECT ON t TO u", S::Grant),
         ("REVOKE SELECT ON t FROM u", S::Revoke),
         ("SET @a = 1", S::Set),
-        ("RESET MASTER", S::Admin),
+        ("RESET REPLICA", S::Admin),
         ("SHOW TABLES", S::Show),
         ("USE d", S::Use),
         ("BEGIN", S::Begin),

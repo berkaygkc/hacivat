@@ -142,7 +142,11 @@ pub(crate) fn insert_children(p: &mut Parser<'_>) -> StmtKind {
         p.bump(); // DUPLICATE
         p.expect_kw(kw::KEY);
         if p.expect_kw(kw::UPDATE) {
+            // ## m5-t20-fr2: MariaDB's `VALUES(col)` is read here only.
+            let saved = p.odku();
+            p.set_odku(true);
             set_items(p);
+            p.set_odku(saved);
         }
         m.complete(p, K::ON_DUPLICATE_KEY_CLAUSE);
     }

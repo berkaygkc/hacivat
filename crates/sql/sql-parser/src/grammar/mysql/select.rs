@@ -400,6 +400,9 @@ fn at_select_modifier(p: &Parser<'_>) -> bool {
 /// others as runs in `SELECT_MODIFIERS` (`SQL_CACHE` is MariaDB's; MySQL 8 removed it).
 fn select_options(p: &mut Parser<'_>) {
     let mut distinct = false;
+    // ## m5-t20-fr3: `SQL_CACHE` with `SQL_NO_CACHE` is ER_WRONG_USAGE (1221) on MariaDB 10.6,
+    // 10.11 and 11.4 (Task 20's differential, CI run 46892724060; a refusal its twin cannot see).
+    let (mut cache, mut no_cache) = (false, false);
     loop {
         if p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL) || p.at_kw(kw::DISTINCTROW) {
             if distinct {
@@ -414,6 +417,11 @@ fn select_options(p: &mut Parser<'_>) {
             while at_select_modifier(p) {
                 if at_word(p, "SQL_CACHE") && !is_mariadb(p) {
                     p.error(E::UnsupportedFeature);
+                }
+                cache |= at_word(p, "SQL_CACHE");
+                no_cache |= p.at_kw(kw::SQL_NO_CACHE);
+                if cache && no_cache {
+                    p.error(E::UnexpectedToken);
                 }
                 p.bump();
             }
@@ -665,6 +673,18 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 select_stmt_node(p);
                 expect_r_paren(p);
             });
+            // ## m5-t20-fr2: MariaDB's derived table needs an alias and takes no column list
+            // (`FROM (SELECT 1)` and `FROM (SELECT 1, 2) AS d (a, b)` answer 1064 on MariaDB
+            // 10.6, 10.11 and 11.4 in Task 20's differential; MySQL reads both, the first
+            // refused after its parse).
+            if is_mariadb(p) {
+                let has_as = p.at_kw(kw::AS);
+                let alias = has_as || nth_name_ok(p, 0);
+                let columns = alias && p.nth(if has_as { 2 } else { 1 }) == K::L_PAREN;
+                if !alias || columns {
+                    p.error(E::UnsupportedFeature);
+                }
+            }
             table_alias(p, true);
             return Some(m.complete(p, K::SUBQUERY_REF));
         }
@@ -778,8 +798,8 @@ fn json_table_columns(p: &mut Parser<'_>) {
 
 /// One `JSON_TABLE_COLUMN`: `name FOR ORDINALITY`; `name type [EXISTS] PATH 'path'
 /// [response ON EMPTY] [response ON ERROR]` (no response after `EXISTS PATH`: neither manual
-/// has one there); `NESTED [PATH] 'path' COLUMNS (…)` (`PATH` optional on MySQL, required on
-/// MariaDB). `NESTED` always starts a nested column (a column named `nested` on MySQL, where the
+/// has one there); `NESTED PATH 'path' COLUMNS (…)` (## m5-t20-fr4 (named exception; server evidence, Task 20's differential, CI run 46928437175): `PATH` is
+/// required on MySQL too, `NESTED '…'` answers 1064 on 8.0.46 and 8.4.13). `NESTED` always starts a nested column (a column named `nested` on MySQL, where the
 /// word is not reserved, is a gap: fail closed).
 fn json_table_column(p: &mut Parser<'_>) {
     let m = p.start();
@@ -787,7 +807,7 @@ fn json_table_column(p: &mut Parser<'_>) {
         p.bump();
         if p.at_kw(kw::PATH) {
             p.bump();
-        } else if is_mariadb(p) {
+        } else {
             p.error(E::UnexpectedToken);
         }
         json_column_path(p);
@@ -1049,11 +1069,44 @@ fn group_by(p: &mut Parser<'_>) {
             }
         }
         if p.at_kw(kw::WITH) && p.nth_at_kw(1, kw::ROLLUP) {
+            // ## m5-t20-fr3: MariaDB refuses `WITH ROLLUP` with an `ORDER BY` of the same
+            // query (ER_WRONG_USAGE, 1221, on 10.6, 10.11 and 11.4 in Task 20's differential, CI
+            // run 46892724060; a refusal its twin cannot see). MySQL 8.0.12+ reads it.
+            if is_mariadb(p) && order_by_follows(p, 2) {
+                p.error(E::UnsupportedFeature);
+            }
             p.bump();
             p.bump();
         }
     }
     m.complete(p, K::GROUP_BY_CLAUSE);
+}
+
+/// ## m5-t20-fr3: whether an `ORDER BY` of the same query level follows from token `from` on (a
+/// bounded look ahead that stops at the level's end, a set operator or the statement's end).
+fn order_by_follows(p: &Parser<'_>, from: usize) -> bool {
+    let mut depth = 0u32;
+    for n in from..from + 256 {
+        match p.nth(n) {
+            K::EOF | K::SEMICOLON => return false,
+            K::L_PAREN => depth += 1,
+            K::R_PAREN if depth == 0 => return false,
+            K::R_PAREN => depth -= 1,
+            K::WORD if depth == 0 => {
+                if [kw::UNION, kw::EXCEPT, kw::INTERSECT]
+                    .iter()
+                    .any(|k| p.nth_at_kw(n, *k))
+                {
+                    return false;
+                }
+                if p.nth_at_kw(n, kw::ORDER) && p.nth_at_kw(n + 1, kw::BY) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `WINDOW_CLAUSE { 'WINDOW' NAMED_WINDOW (',' NAMED_WINDOW)* }`, each `NAMED_WINDOW { NAME
@@ -1154,7 +1207,12 @@ fn frame_bound(p: &mut Parser<'_>) {
         p.bump();
         p.bump();
     } else {
+        // ## m5-t20-fr2: `RANGE INTERVAL 1 DAY PRECEDING` (see `check_interval_place`).
+        if p.at_kw(kw::INTERVAL) {
+            p.allow_interval();
+        }
         bit_operand(p);
+        let _ = p.take_interval_ok(); // never past the bound
         if !(p.eat_kw(kw::PRECEDING) || p.eat_kw(kw::FOLLOWING)) {
             p.expect_kw(kw::PRECEDING);
         }
