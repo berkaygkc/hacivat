@@ -242,16 +242,22 @@ fn split_pg_10_editor_two_execution_ambiguous() {
 #[test]
 fn named_params_are_normalised_before_libpg_query() {
     let ctx = DialectCtx::new(DialectId::Postgres, None);
-    assert_eq!(normalise_params(":id", &ctx).text, "$1");
     assert_eq!(normalise_params("$name", &ctx).text, "$1");
+    // Fix round 1 (m3): `:name` and psql's quoted forms are libpg_query's to normalise (it
+    // tells them from array slices), so they are left as written here.
     assert_eq!(
         normalise_params("select :a, :'b', $c, ':d', $1 from t", &ctx).text,
-        "select $1, $2, $3, ':d', $1 from t"
+        "select :a, :'b', $1, ':d', $1 from t"
     );
     assert_eq!(
-        normalise_params("select x:a", &ctx).text,
-        "select x $1",
-        "never joined to a neighbouring word"
+        normalise_params("select arr[1:n], arr[:n] from t", &ctx).text,
+        "select arr[1:n], arr[:n] from t"
+    );
+    assert_eq!(normalise_params("select :{?v}", &ctx).text, "select $1");
+    assert_eq!(
+        normalise_params("select x$name", &ctx).text,
+        "select x$name",
+        "a `$` inside a word is the word's"
     );
     let mysql = DialectCtx::new(DialectId::MySql, None);
     assert_eq!(
@@ -269,14 +275,42 @@ fn named_params_are_normalised_before_libpg_query() {
         asked[0],
         (
             TextSize::from(0),
-            "select * from t where id = $1\n\nselect $2".to_string(),
-            vec![r(0, 29), r(31, 40)]
+            "select * from t where id = :id\n\nselect $1".to_string(),
+            vec![r(0, 30), r(32, 41)]
         )
     );
     // libpg_query confirms the split only on the normalised text (`select $name` alone is a
     // syntax error: a lone `$`).
     let (_, refined) = refine_pg(text);
     assert_eq!(refined.confirmed, [r(32, 38)]);
+    // An array slice stays a slice: the whole fails, both pieces parse.
+    let (_, refined) = refine_pg("select arr[1:n] from t\n\nselect 1");
+    assert_eq!(refined.confirmed, [r(24, 30)]);
+}
+
+/// Fix round 1 (m5): a run with a client command between its lines is not SQL to any oracle.
+#[test]
+fn a_run_holding_a_client_command_is_never_refined() {
+    let text = "select * from t\n\\echo hi\nselect 1";
+    let s = SqlDocument::new(
+        text.to_string(),
+        DialectCtx::new(DialectId::Postgres, None),
+        ClientFlavor::Psql,
+    )
+    .snapshot();
+    let split = s.editor_split();
+    assert!(!split.client.is_empty(), "a psql command");
+    assert!(
+        split
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::MissingSemicolonSuspected),
+        "a cut across it"
+    );
+    let script = Script::new(|_, _| FragmentVerdict::WholeParses);
+    let refined = refine(&s, 0, &script);
+    assert!(script.asked.borrow().is_empty());
+    assert_eq!(refined.items, split.items);
 }
 
 #[test]
@@ -461,18 +495,25 @@ fn a_long_run_is_judged_whole_only() {
         .join("\n");
     let s = pg(&text);
     assert_eq!(s.editor_split().statements().count(), 10);
+    // Fix round 1 (m6): more than eight pieces are only asked whether they parse whole (one
+    // parse, never one per piece): not merged, not confirmed.
     let (_, refined) = refine_pg(&text);
-    assert_eq!(
-        refined.confirmed.len(),
-        9,
-        "whole fails, every piece parses"
-    );
+    assert_eq!(refined.items, s.editor_split().items);
+    assert!(refined.confirmed.is_empty());
     let script = Script::new(|_, _| FragmentVerdict::Neither);
     refine(&s, 0, &script);
+    let asked = script.asked.borrow();
+    assert_eq!(asked.len(), 1, "no checks by parts past 8 pieces");
     assert_eq!(
-        script.asked.borrow().len(),
-        1,
-        "no checks by parts past 8 pieces"
+        asked[0].2,
+        [r(0, u32::try_from(text.len()).unwrap())],
+        "the whole only"
+    );
+    drop(asked);
+    let merging = Script::new(|_, _| FragmentVerdict::WholeParses);
+    assert!(
+        refine(&s, 0, &merging).changed,
+        "merged when the whole parses"
     );
     // Three pieces over 64 KiB: judged whole only too.
     let big = format!(

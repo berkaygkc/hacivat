@@ -2844,3 +2844,23 @@ truth rule held, the stillness did not).
   frame and the worker agrees; `E` before the opening quote still drops it); the existing
   `a_letter_typed_before_a_quote_drops_the_carried_band` and the carry property
   `a_carried_answer_is_drawn_after_edits_only_where_run_answers_the_same` stay green.
+
+## m5-t46-fr1 — review fix round 1 (C-M5-2; supersedes the m5-t46 points named below)
+
+- **I1: no lexing on the UI thread (supersedes "Token info in the answer").** `reach_of` lexed the
+  statement again from its start for every caret answer (44 ms on a 17 MB line, measured by the
+  review; once per reading with the context unknown). The closing quotes are now read from the
+  snapshot's own lexing (`doc.lexed().tokens_in` over the caret's 4 KiB window, a binary search),
+  only where that lexing is the splitter's: the splitter lexed nothing again before the window's
+  end (`DocSnapshot::split_reads_lexed_before`, O(1); a client command, `DELIMITER` or `COPY`
+  data before it make the list empty, the old rule). The `hacivat-sql-editor` preview module's
+  "no lexing" stays true. Bound test (`budget.rs`, perf, release):
+  `a_caret_preview_on_a_17_mb_statement_stays_under_a_millisecond`, a caret at the end of one
+  17 MB `INSERT … VALUES` line and of a 30-row one (figures in the task report).
+- **m2: unknown context (supersedes that point).** `preview_alike` keeps the reach when every
+  reading names the same statement (smart range, end, delimiter) and keeps only the closing quotes
+  every reading names (their intersection), instead of dropping the reach when the lists differ.
+- **m1: test** `letters_before_closing_quotes_keep_the_band_only_where_run_agrees`
+  (`preview_truth`): letters and prefixes (`x`, `E`, `N`, `B`, `X`, `U&`, `_utf8mb4`, two letters)
+  typed before every quote of hostile PostgreSQL, MySQL and SQLite texts, with the context known
+  and unknown; wherever the carried band draws, Run answers the same at every caret.

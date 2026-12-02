@@ -90,12 +90,14 @@ impl DocVersion {
     }
 }
 
-/// The longest run judged by its parts (36 oracle checks at most). A longer run is judged as a
-/// whole only.
+/// The longest run judged by its pieces and parts (module docs). A longer run is only asked
+/// whether it parses whole (one parse): merged if it does, kept unconfirmed otherwise.
 pub const MAX_RUN_PIECES: usize = 8;
 
 /// The largest run (its fragment's bytes) judged by its parts: a larger one is judged as a
-/// whole only, so one refinement never parses more than about 36 × 64 KiB.
+/// whole and by its pieces only. With [`MAX_RUN_PIECES`] the parses for one run are bounded:
+/// two pieces 3; three to eight 1 + n for the whole and its pieces, then one per proper segment
+/// (at most 35), so at most 44, each of at most 64 KiB; more than eight pieces 1.
 pub const MAX_PARTS_BYTES: usize = 64 << 10;
 
 /// The refined editor items of one document version.
@@ -161,6 +163,21 @@ pub fn refine(snap: &DocSnapshot, version: u64, oracle: &dyn FragmentOracle) -> 
             .iter()
             .filter_map(|it| it.statement().copied())
             .collect();
+        // ## m5-t46 fix round 1 (m5): a run with a client command in it (a psql `\echo` line
+        // between its lines) is not SQL to any oracle: never refined.
+        let span = TextRange::new(run[0].strict.start(), run[run.len() - 1].strict.end());
+        let c = split
+            .client
+            .partition_point(|c| c.range.end() <= span.start());
+        if split
+            .client
+            .get(c)
+            .is_some_and(|c| c.range.start() < span.end())
+        {
+            out.items.extend_from_slice(&items[i..=j]);
+            i = j + 1;
+            continue;
+        }
         let plan = judge(text, snap.ctx(), &run, oracle);
         for seg in &plan.segments {
             out.items
@@ -287,7 +304,19 @@ fn judge(text: &str, ctx: &DialectCtx, run: &[Stmt], oracle: &dyn FragmentOracle
         confirmed: Vec::new(),
     };
     let whole = fragment(text, ctx, run);
-    let by_parts = n > 2 && n <= MAX_RUN_PIECES && whole.text.len() <= MAX_PARTS_BYTES;
+    // ## m5-t46 fix round 1 (m6): a long run is asked whether it parses whole, never piece by
+    // piece (its pieces are unbounded in number).
+    if n > MAX_RUN_PIECES {
+        let one = [TextRange::up_to(size(whole.text.len()))];
+        return match oracle.check(whole.at, &whole.text, &one) {
+            FragmentVerdict::WholeParses => Plan {
+                segments: std::iter::once(0..n).collect(),
+                confirmed: Vec::new(),
+            },
+            _ => keep,
+        };
+    }
+    let by_parts = n > 2 && whole.text.len() <= MAX_PARTS_BYTES;
     match oracle.check(whole.at, &whole.text, &whole.pieces) {
         FragmentVerdict::WholeParses => {
             return Plan {
@@ -388,9 +417,10 @@ impl NormalisedParams {
 
 /// `text` (one fragment, lexed from the initial state in `ctx`) with client and named
 /// parameters replaced by ones the dialect's parser reads (SPLIT-03 step 4): `$1`, `$2`, … in
-/// text order on PostgreSQL and its wire-compatible dialects (`:name`, psql `:'name'`,
-/// `:"name"`, `:{?name}`, a `?` the lexer reads as a parameter, and `$name`, which the server
-/// reads as a lone `$`), `?` elsewhere (`:name`, read as a parameter by the lexer or not, and
+/// text order on PostgreSQL and its wire-compatible dialects (psql `:{?name}`, a `?` the lexer
+/// reads as a parameter, and `$name`, which the server reads as a lone `$`; `:name`, `:'name'`
+/// and `:"name"` are left to libpg_query's `split_with_parser`, which tells them from array
+/// slices), `?` elsewhere (`:name`, read as a parameter by the lexer or not, and
 /// the client variables). A replacement next
 /// to an identifier byte gets a space on that side, so it never joins a neighbour. Strings,
 /// comments and every other token are left as written.
@@ -408,8 +438,15 @@ pub fn normalise_params(text: &str, ctx: &DialectCtx) -> NormalisedParams {
         let r = lexed.range(i);
         let (s, mut e) = (usize::from(r.start()), usize::from(r.end()));
         let kind = lexed.kind(i);
-        let mut take = matches!(kind, TokenKind::NamedParam | TokenKind::ClientVar)
-            || (pg && kind == TokenKind::QuestionParam);
+        // ## m5-t46 fix round 1 (m3): on PostgreSQL `:name`, `:'name'` and `:"name"` are left
+        // to `split_with_parser`, which normalises them only where they cannot be an array
+        // slice (`a[1:n]`); only `:{?name}` is replaced here.
+        let mut take = if pg {
+            kind == TokenKind::QuestionParam
+                || (kind == TokenKind::ClientVar && text[s..e].starts_with(":{"))
+        } else {
+            matches!(kind, TokenKind::NamedParam | TokenKind::ClientVar)
+        };
         let mut next = i + 1;
         // PostgreSQL's `$name` (a lone `$` to the server), and elsewhere a client `:name` the
         // dialect's lexer does not read as a parameter (MySQL): the sigil and the word after it.

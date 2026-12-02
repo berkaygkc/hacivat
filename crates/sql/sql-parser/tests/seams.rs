@@ -230,7 +230,7 @@ fn own_strict_oracle_judges_fragments() {
             "{id:?}: a piece outside the fragment"
         );
     }
-    // A head whose Strict grammar is not written yet proves nothing (MySQL `EXPLAIN`, Task 16).
+    // Task 16's MySQL `EXPLAIN` grammar: the whole parses.
     let o = OwnStrictOracle::new(mysql(), &pool);
     assert_eq!(
         o.check(
@@ -238,6 +238,13 @@ fn own_strict_oracle_judges_fragments() {
             "EXPLAIN\nINSERT INTO t\nSELECT 1",
             &[r(0, 21), r(22, 30)]
         ),
+        FragmentVerdict::WholeParses
+    );
+    // A limit proves nothing (`Limits::STRICT`: 1 MiB).
+    let big = format!("select '{}'\nselect 1", "x".repeat(1 << 20));
+    let n = u32::try_from(big.len()).unwrap();
+    assert_eq!(
+        o.check(at, &big, &[r(0, n - 9), r(n - 8, n)]),
         FragmentVerdict::Unavailable
     );
     // PostgreSQL asks libpg_query, never this oracle.

@@ -89,6 +89,10 @@ impl FragmentOracle for OwnStrictOracle<'_> {
                 Strict::Unknown => return FragmentVerdict::Unavailable,
                 Strict::Fails => {}
             }
+            // ## m5-t46 fix round 1 (m6): one piece that is the whole is not parsed again.
+            if texts.len() == 1 && texts[0].len() == fragment.len() {
+                return FragmentVerdict::Neither;
+            }
             let each: Vec<Strict> = texts.iter().map(|t| strict(t, ctx)).collect();
             if each.contains(&Strict::Fails) {
                 FragmentVerdict::Neither

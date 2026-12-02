@@ -7,8 +7,13 @@
 //! refusals (a NUL, over 8 MiB, brackets nested past `MAX_ORACLE_NESTING`, the parser thread
 //! failing, ranges that do not match the scanner) prove nothing about the text: they answer
 //! `Unavailable`, and so does a stale document version. Every other error is a failure.
-//! `split_with_parser` normalises `:name` itself; `sql_split::refine` has already turned the
-//! fragment's client and named parameters (`$name` included) into `$n`.
+//! `split_with_parser` normalises `:name`, `:'name'` and `:"name"` itself (not in an array
+//! slice); `sql_split::refine` has already turned `$name`, `:{?name}` and `?` parameters into
+//! `$n`.
+//!
+//! libpg_query reads strings with `standard_conforming_strings` on. On a server or session
+//! with it off (`'a\'b'` is one string there) its verdicts may not be the editor's; Task 39
+//! does not ask this oracle then (carry, ADR 0010 `## m5-t46-fr1`).
 
 use sql_split::refine::{DocVersion, FragmentOracle, FragmentVerdict};
 use sql_text::{TextRange, TextSize};
@@ -69,6 +74,10 @@ impl FragmentOracle for PgSplitOracle {
                 Pg::Parses => return FragmentVerdict::WholeParses,
                 Pg::Unknown => return FragmentVerdict::Unavailable,
                 Pg::Fails => {}
+            }
+            // ## m5-t46 fix round 1 (m6): one piece that is the whole is not parsed again.
+            if texts.len() == 1 && texts[0].len() == whole.len() {
+                return FragmentVerdict::Neither;
             }
             let each: Vec<Pg> = texts.iter().map(|t| pg(t)).collect();
             if each.contains(&Pg::Fails) {

@@ -3866,3 +3866,35 @@ worker wiring, the version check and the `MissingSemicolonSuspected` hint are Ta
   split03_goldens`. `sql-split/tests/refine_seam.rs` (Task 1a's stub test) is removed.
 - **Controller carry C-M5-2** (the band's string-prefix rule fired before closing quotes too) is
   done in this task: ADR 0007 `## m5-t46`.
+
+## m5-t46-fr1 — review fix round 1 (supersedes the m5-t46 points named below)
+
+(The opus hostile review of `5db8612c`: no correctness hole, Run untouched, 3,500 hostile caret
+sequences pass the truth test; one Important, six minors. `m5` merged at `3eaef5fd` first: Task
+16's MySQL `EXPLAIN` grammar now answers, so `own_strict_oracle_judges_fragments` expects
+`WholeParses` there and proves `Unavailable` with a fragment over `Limits::STRICT`'s 1 MiB.)
+
+- **I1 (C-M5-2) is ADR 0007 `## m5-t46-fr1`:** the band's closing quotes are read from the
+  snapshot's lexing, never lexed again on the UI thread. `sql_split::DocSnapshot` gains
+  `split_reads_lexed_before(at)` (a named addition: whether the splitter lexed again before
+  `at`, O(1)).
+- **m3 (supersedes "Parameters").** On PostgreSQL `normalise_params` no longer rewrites `:name`,
+  `:'name'` or `:"name"`: `split_with_parser` normalises them itself and only where they cannot
+  be an array slice, so `arr[1:n]` stays a slice (it became a syntax error). `$name`, psql
+  `:{?name}` and a `?` the lexer reads as a parameter are still rewritten.
+- **m5 (adds to "What is judged").** A run whose text holds a client command (a psql `\echo`
+  line between its lines) is never refined: no oracle reads it as SQL (`binary search` over the
+  split's client segments).
+- **m6 (supersedes the budget in "Verdicts").** A check whose single piece is the whole fragment
+  parses once (both oracles), and a run of more than eight pieces is only asked whether it
+  parses whole (one parse: merged if so, kept unconfirmed otherwise; it was the whole plus one
+  parse per piece, unbounded). Parses per run: two pieces 3; three to eight at most 1 + n + 35 =
+  44, each of at most 64 KiB when judged by parts; more than eight 1 (`MAX_RUN_PIECES`,
+  `MAX_PARTS_BYTES` docs). (The m5-t46 text's "36 checks" was right for checks, but a check is up
+  to 1 + n parses: about 79 in the worst case before this round.)
+- **m4 (carry for Task 39).** libpg_query reads strings with `standard_conforming_strings` on; on a
+  connection where it is off (`'a\'b'` is one string there) `PgSplitOracle`'s verdicts may not be
+  the editor's. Task 39 does not ask it then (it answers the run `Unavailable` itself).
+- Tests: `a_run_holding_a_client_command_is_never_refined`; `named_params_are_normalised_before_
+  libpg_query` (slices kept, `select arr[1:n] from t`↵↵`select 1` confirmed);
+  `a_long_run_is_judged_whole_only` (one whole-only check, merged when it parses).

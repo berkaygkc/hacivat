@@ -1082,6 +1082,76 @@ proptest! {
     }
 }
 
+// ## m5-t46 fix round 1 (m1, C-M5-2)
+/// Letters and string prefixes typed right before every quote of texts full of quoting traps
+/// (doubled quotes, escapes, prefixed strings, quoted identifiers, dollar and bracket quotes),
+/// in PostgreSQL, MySQL and SQLite, with the context known and unknown: wherever the carried
+/// band still draws, Run answers the same at every caret ([`carried_through_edits_under`]). The
+/// closing quotes the service names are among them, so the exemption is checked, not skipped.
+#[test]
+fn letters_before_closing_quotes_keep_the_band_only_where_run_agrees() {
+    let cases: &[(DialectId, &str)] = &[
+        (
+            DialectId::Postgres,
+            "select 'a''b', E'c\\'d', U&'x', B'101', X'ff' from t;\nselect \"c\"\"x\" from t",
+        ),
+        (
+            DialectId::Postgres,
+            "select $$a'b$$, 'x'\nselect 'y' 'z' from t",
+        ),
+        (
+            DialectId::MySql,
+            "select 'a\\'b', \"c\", _utf8mb4'x', N'y' from t; select `a'b`, 'it''s' from t",
+        ),
+        (
+            DialectId::Sqlite,
+            "select 'a''b', \"c\"\"d\", x'ff' from t; select [a'b], 'z' from t",
+        ),
+    ];
+    let typed: &[&[&str]] = &[
+        &["x"],
+        &["E"],
+        &["N"],
+        &["B"],
+        &["X"],
+        &["U&"],
+        &["_utf8mb4"],
+        &["a", "b"],
+    ];
+    let mut exempt = 0;
+    for &(id, text) in cases {
+        let doc = SqlDocument::new(
+            text.to_string(),
+            DialectCtx::new(id, None),
+            ClientFlavor::None,
+        )
+        .snapshot();
+        for (q, _) in text.char_indices().filter(|(_, c)| matches!(c, '\'' | '"')) {
+            let p = preview_with(
+                &doc,
+                &ExecAt::Carets(smallvec![q]),
+                ExecAction::Execute1,
+                true,
+                None,
+                &RunPolicy::default(),
+            );
+            if p.reach.is_some_and(|r| r.closing_quotes.contains(&q)) {
+                exempt += 1;
+            }
+            for pieces in typed {
+                let edits: Vec<(bool, u16, &str)> = pieces.iter().map(|p| (true, 0, *p)).collect();
+                for readings in [false, true] {
+                    carried_through_edits_under(text, id, ClientFlavor::None, q, &edits, readings)
+                        .unwrap_or_else(|e| {
+                            panic!("{id:?} {text:?}: {pieces:?} before {q} ({readings}): {e}")
+                        });
+                }
+            }
+        }
+    }
+    assert!(exempt >= 10, "{exempt} closing quotes named");
+}
+
 // ## m4b-demofix-6 fix round 1 (I3)
 /// A unit as Run reads it: without the blanks and one `;` at its end.
 fn trimmed(text: &str, r: &std::ops::Range<usize>) -> std::ops::Range<usize> {
