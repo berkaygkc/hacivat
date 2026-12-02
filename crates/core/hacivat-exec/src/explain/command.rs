@@ -75,6 +75,11 @@ use super::model::{MAX_PLAN_BYTES, MAX_PLAN_NODES, Plan, PlanError, PlanFormat, 
 use super::normalize_rows;
 use crate::explain_wrap::explain_analyze_inner;
 use crate::gate::reads_only;
+// ## m5-t47b-explain-gate (named exception, Task 47b)
+use crate::gate::{ConnSafety, GateDecision, GateItem, GateReason};
+use crate::params::{OffsetMap, PreparedUnit};
+use crate::suppress::SuppressSet;
+use crate::units::ExecUnit;
 
 /// What the `EXPLAIN` asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -179,6 +184,9 @@ pub enum ExplainError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ExplainCommand {
     pub(crate) explain: String,
+    // ## m5-t47b-explain-gate (named exception, Task 47b)
+    /// The composed `EXPLAIN`'s report (check 4): what [`Self::gate`] gives Run's gate.
+    report: SafetyReport,
     shape: EnvelopeShape,
     access: EnvelopeAccess,
     open_tx: OpenTx,
@@ -230,6 +238,51 @@ impl ExplainCommand {
 
     pub fn dialect(&self) -> DialectId {
         self.dialect
+    }
+
+    // ## m5-t47b-explain-gate (named exception, Task 47b)
+    /// Run's gate ([`crate::gate::gate`], R-M3-55) over the composed `EXPLAIN`, as Run gates the
+    /// same text typed into a console and run on `conn` (production's AND-check and
+    /// confirmations, the read-only rules, the console's "don't ask again" pairs `suppressed`,
+    /// which production never reads). The explain views send the command only when this
+    /// answers `Run`, or a `Confirm`/`Warn` the user accepted; every other decision sends
+    /// nothing. It never relaxes a refusal of [`explain_command`]: the command exists only once
+    /// every check above passed, and this is one more gate on top. The text stays here: the
+    /// gate reads it and answers decisions and Fluent IDs only.
+    pub fn gate(&self, conn: &ConnSafety, suppressed: &SuppressSet, console: u64) -> GateItem {
+        let text: Arc<str> = Arc::from(self.explain.as_str());
+        let prepared = PreparedUnit {
+            unit: ExecUnit {
+                text: text.clone(),
+                doc_range: 0..text.len(),
+                kind: sql_split::exec_range::UnitKind::Statement,
+                suspendable: false,
+                title: None,
+            },
+            final_text: text.clone(),
+            binds: Arc::from(Vec::new()),
+            masked: text,
+            offsets: OffsetMap::identity(0),
+        };
+        let plan = crate::gate::gate(
+            std::slice::from_ref(&prepared),
+            std::slice::from_ref(&self.report),
+            conn,
+            suppressed,
+            console,
+        );
+        // One unit, one item; anything else is no gate at all (fail closed).
+        match <[GateItem; 1]>::try_from(plan.items) {
+            Ok([item]) => item,
+            Err(_) => GateItem {
+                unit: 0,
+                decision: GateDecision::Deny(GateReason::of("exec-gate-stale-classification")),
+                verdict: hacivat_session::session::UnitVerdict::Unknown,
+                effects: hacivat_session::session::SessionEffects::empty(),
+                class: GateClass::Unknown,
+                fingerprint: 0,
+            },
+        }
     }
 
     /// The plan in an answer to this command (`columns`, `rows`; `NULL` as `None`): the
@@ -427,6 +480,8 @@ pub fn explain_command(
     };
     Ok(ExplainCommand {
         explain: text,
+        // ## m5-t47b-explain-gate
+        report,
         shape,
         access,
         open_tx: opts.open_tx,
