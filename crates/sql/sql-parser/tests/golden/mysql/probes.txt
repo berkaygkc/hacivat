@@ -321,3 +321,9 @@ gap	both	DELETE FROM t.* USING t
 gap	both	INSERT INTO t (t.a) VALUES (1)
 gap	mariadb11.4	UPDATE t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01' SET a = 1
 gap	mariadb11.4	DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-01-01'
+err	both	UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1
+err	both	UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1
+ok	both	UPDATE t PARTITION (p0) SET a = 1 ORDER BY a LIMIT 1
+err	mysql	TABLE t INTO @x
+err	mysql	TABLE t ORDER BY a INTO @x
+err	mysql	VALUES ROW(1) ORDER BY 1 INTO @x

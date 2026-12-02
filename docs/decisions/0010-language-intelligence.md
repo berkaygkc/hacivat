@@ -2333,6 +2333,46 @@ without an alias; `INTERSECT`/`EXCEPT` on MySQL before 8.0.31 (ungated); window 
   `NEXT_VALUE_EXPR` (advances a sequence), the multi-table targets, MariaDB `RETURNING`, `INSERT …
   SELECT` and the CTE bodies; `FOR SYSTEM_TIME` is classifier-unsupported already.
 
+## m5-t15-fr1 — review fix round 1 (supersedes the m5-t15 points named below)
+
+(The opus hostile review of `847727c2`: no smuggled statement, writes inside reads visible, the
+gates and the depth guards hold; 1 Important. The reviewer's tests are adopted as
+`sql-parser/tests/m5_t15_review_hostile.rs`, rustfmt only.)
+
+- **I1: the hint reader fails closed on a backslash.** MySQL's hint scanner escapes only a doubled
+  quote, never a backslash; the reader took `\` as an escape inside `'…'`/`"…"`, so
+  `QB_NAME("\") SET_VAR(foreign_key_checks=OFF) QB_NAME(\"")` read as two `QB_NAME`s and
+  `set_vars()` answered `Ok([])` while the server applies the SET_VAR. Now a hint body with a
+  backslash anywhere is `HintError::Unreadable` (`items`, `set_vars`), and quotes are scanned with
+  doubled quotes as the only escape. Without a backslash the two conventions read the same, so
+  refusing it removes the disagreement instead of picking a side. Supersedes `m5-t15`'s "Optimizer
+  hints" reader rules. Test `mysql_query.rs` `hint_reader_never_hides_a_set_var_behind_a_backslash`
+  (the reviewer's three variants, two more, both dialects; doubled quotes stay readable).
+- **The UPDATE single-table form is read from the parsed items** (`select::from_items` answers it:
+  one `TABLE_REF`, no comma, no join), replacing the look ahead that stopped at a `PARTITION (…)`
+  list or an index hint: `UPDATE t PARTITION (p0), u SET … LIMIT 1` and `UPDATE t AS x FORCE INDEX
+  (i) JOIN u … LIMIT 1` are errors (the server's "Incorrect usage of UPDATE and LIMIT"); the
+  one-table forms with partitions and hints keep `ORDER BY`/`LIMIT`.
+- **`TABLE …`/`VALUES …` statements take no `INTO`**, continued or not (`TABLE t INTO @x` and
+  `TABLE t ORDER BY a INTO @x` were treated differently): an INTO is a SELECT's. Inferred; Task 20
+  checks (MySQL may accept `TABLE … INTO`; this is the fail-closed side).
+- **`DeleteStmt::deleted_tables()`** documents that a multi-table DELETE's names may be aliases of
+  `FROM`/`USING` references (`DELETE x FROM t AS x …`).
+- Probes: six rows added (`probes.txt`).
+
+### Carries added
+
+- **Task 21 / Task 26:** resolve every `deleted_tables()` name against the statement's
+  `FROM`/`USING` references before an allowlist or protected-table check; never compare the
+  written name with a table name.
+- **Task 26:** MariaDB's sequence functions `NEXTVAL(s)`, `SETVAL(s, n, …)` (writes) and
+  `LASTVAL(s)` are plain calls in the tree (`CALL_EXPR`), beside `NEXT_VALUE_EXPR`; the classifier
+  must know them by name.
+- **Task 20** (over-acceptance to confirm, no effect found): `x'4'` (an odd-length hex string;
+  the lexer reads it), `FOR UPDATE FOR UPDATE` (MySQL takes several locking clauses; the server
+  may refuse two on the same tables), a 60,000-deep `a COLLATE c COLLATE c …` chain (one flat node
+  here; the server may hit its own stack limit), and `TABLE … INTO` (rejected here).
+
 ## m5-ci-5
 
 CI run 46772792946 (m5 39cc0034). `build-test (windows-2022)` aborted `sql-parser`'s `hostile_review` and `limits` with `STATUS_STACK_OVERFLOW` on an unnamed thread. Verdict: **a test sizing artefact, no product risk**. Tests only; the redaction failure of the same run is ADR 0009 `## m5-ci-5`.

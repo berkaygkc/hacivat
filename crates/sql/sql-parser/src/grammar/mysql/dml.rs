@@ -195,8 +195,7 @@ pub(crate) fn update_children(p: &mut Parser<'_>) {
     p.bump(); // UPDATE
     p.eat_kw(kw::LOW_PRIORITY);
     p.eat_kw(kw::IGNORE);
-    let single = single_table_ahead(p);
-    from_items(p);
+    let single = from_items(p);
     if p.expect_kw(kw::SET) {
         set_items(p);
     }
@@ -204,31 +203,6 @@ pub(crate) fn update_children(p: &mut Parser<'_>) {
         expr_clause(p, K::WHERE_CLAUSE);
     }
     order_limit(p, single);
-}
-
-/// Whether a single table (`[db.]t [[AS] a] …` with no join and no comma) starts here: a bounded
-/// look ahead over the name, an alias, index hints are not counted (they make it a table
-/// reference all the same). Only the multi-table forms lack `ORDER BY`/`LIMIT`.
-fn single_table_ahead(p: &Parser<'_>) -> bool {
-    let parts = name_parts(p, 2);
-    if parts == 0 {
-        return false;
-    }
-    let mut n = 2 * parts - 1;
-    if p.nth_at_kw(n, kw::AS) {
-        n += 2;
-    } else if p.nth(n) == K::WORD && !p.nth_at_kw(n, kw::SET) && nth_name_ok(p, n) {
-        n += 1;
-    }
-    // A join or a comma after the table (index hints aside) makes it multi-table.
-    !(p.nth(n) == K::COMMA
-        || p.nth_at_kw(n, kw::JOIN)
-        || p.nth_at_kw(n, kw::INNER)
-        || p.nth_at_kw(n, kw::CROSS)
-        || p.nth_at_kw(n, kw::LEFT)
-        || p.nth_at_kw(n, kw::RIGHT)
-        || p.nth_at_kw(n, kw::NATURAL)
-        || p.nth_at_kw(n, kw::STRAIGHT_JOIN))
 }
 
 /// `ORDER BY …` and `LIMIT n` of a single-table UPDATE or DELETE (errors on a multi-table one:

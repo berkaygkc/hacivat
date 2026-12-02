@@ -252,6 +252,11 @@ impl DeleteStmt {
     /// them in `DELETE_TARGETS`; `DELETE FROM t1, t2 USING …` (MySQL) and the one-table forms
     /// name them after `FROM` (each a `TABLE_REF`; a `JOIN_EXPR` there, a tolerant tree only,
     /// gives nothing). The `USING` items of `DELETE … USING` are sources, never targets.
+    ///
+    /// ## m5-t15-fr1: in the multi-table forms a name may be an **alias** of a table in the
+    /// `FROM`/`USING` references (`DELETE x FROM t AS x JOIN u …` deletes from `t`): resolve each
+    /// name against those references (Task 21) before any allowlist or protected-table check
+    /// (Task 26); never compare the written name with a table name directly.
     pub fn deleted_tables(&self) -> Vec<QualifiedName> {
         if let Some(targets) = self.delete_targets() {
             return targets.qualified_names().collect();

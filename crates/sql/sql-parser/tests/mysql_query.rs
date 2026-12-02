@@ -646,6 +646,80 @@ fn hints_stay_attached_to_their_keyword() {
     assert!(optimizer_hints(&r)[0].keyword.is_none());
 }
 
+/// ## m5-t15-fr1 (review I1): MySQL's hint scanner escapes only a doubled quote, never a
+/// backslash; a reader that took `\` as an escape saw a quote end elsewhere and hid a SET_VAR
+/// (`Ok([])`). A body with a backslash anywhere is now `Unreadable`, whatever the quotes.
+#[test]
+fn hint_reader_never_hides_a_set_var_behind_a_backslash() {
+    for text in [
+        "DELETE /*+ QB_NAME(\"\\\") SET_VAR(foreign_key_checks=OFF) QB_NAME(\\\"\") */ FROM parent",
+        "DELETE /*+ QB_NAME('\\') SET_VAR(foreign_key_checks=OFF) QB_NAME(\\'') */ FROM parent",
+        "INSERT /*+ BKA('\\') SET_VAR(unique_checks=0) BKA('\\'') */ INTO t VALUES (1)",
+        "UPDATE /*+ SET_VAR(sql_mode='\\\\') */ t SET a = 1",
+        "SELECT /*+ \\ */ 1",
+    ] {
+        for ctx in [mysql(), mariadb()] {
+            let r = root(&tolerant(text, ctx));
+            let hints = optimizer_hints(&r);
+            assert_eq!(hints.len(), 1, "{text}");
+            assert!(
+                matches!(hints[0].set_vars(), Err(HintError::Unreadable { .. })),
+                "{text}: {:?}",
+                hints[0].set_vars()
+            );
+            assert!(matches!(
+                hints[0].items(),
+                Err(HintError::Unreadable { .. })
+            ));
+        }
+    }
+    // Doubled quotes are the scanner's only escape, and stay readable.
+    let r = root(&tolerant(
+        "INSERT /*+ QB_NAME(\"a\"\"b\") SET_VAR(sql_mode='A''B') */ INTO t VALUES (1)",
+        mysql(),
+    ));
+    assert_eq!(
+        optimizer_hints(&r)[0].set_vars().unwrap(),
+        [SetVar {
+            variable: "sql_mode".into(),
+            value: "'A''B'".into()
+        }]
+    );
+}
+
+/// ## m5-t15-fr1 (review minors): the UPDATE single-table form is read from the parsed items, so
+/// a partition list or an index hint never hides a second table or a join from the `ORDER BY` /
+/// `LIMIT` rule; a statement that starts with `VALUES` or `TABLE` takes no `INTO`.
+#[test]
+fn update_order_limit_and_table_into_follow_the_parsed_shape() {
+    for text in [
+        "UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1",
+        "UPDATE t USE INDEX (i), u SET t.a = 1 ORDER BY t.a LIMIT 1",
+        "UPDATE t x USE INDEX (i), u SET x.a = 1 LIMIT 1",
+        "UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1",
+        "UPDATE (t) SET a = 1 LIMIT 1",
+    ] {
+        rejects(text);
+    }
+    for text in [
+        "UPDATE t PARTITION (p0) SET t.a = 1 ORDER BY a LIMIT 1",
+        "UPDATE t AS x FORCE INDEX (i) SET x.a = 1 LIMIT 1",
+        "UPDATE db.t USE INDEX FOR ORDER BY (i) SET a = 1 ORDER BY a LIMIT 1",
+    ] {
+        accepts(text, StmtKind::Update);
+    }
+    for text in [
+        "TABLE t INTO @x",
+        "TABLE t ORDER BY a INTO @x",
+        "TABLE t LIMIT 1 INTO @x",
+        "VALUES ROW(1) INTO @x",
+        "VALUES ROW(1) ORDER BY 1 INTO @x",
+    ] {
+        rejects_in(text, mysql());
+    }
+    accepts_in("TABLE t ORDER BY a LIMIT 1", mysql(), StmtKind::Select);
+}
+
 /// T4b review M3 (carried to Task 26): `SET_VAR` hints change what DML does; the tree gives
 /// them to the classifier, and an unreadable hint body is an error, never "no hint".
 #[test]

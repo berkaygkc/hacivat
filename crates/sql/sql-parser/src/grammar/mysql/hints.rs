@@ -125,9 +125,18 @@ fn body_of(text: &str) -> Result<&str, HintError> {
 }
 
 /// Splits a hint body into items: `name [ '(' balanced args ')' ]`, separated by whitespace or
-/// commas. Quotes (`'…'`, `"…"`, `` `…` ``, a backslash escaping the next byte inside the first
-/// two) hide parentheses.
+/// commas. Quotes (`'…'`, `"…"`, `` `…` ``; a doubled quote is one character, as MySQL's hint
+/// scanner reads them) hide parentheses.
+///
+/// ## m5-t15-fr1 (review I1): a body holding a backslash anywhere is `Unreadable`. MySQL's hint
+/// scanner escapes only a doubled quote, never a backslash, while the string lexers do; a reader
+/// that took either convention could see a quote end where the server does not and hide a
+/// `SET_VAR` (`QB_NAME("\") SET_VAR(…) QB_NAME(\"")`). Without a backslash the two readings
+/// agree, so refusing it removes the question (fail closed).
 fn items_of(body: &str) -> Result<Vec<HintItem>, HintError> {
+    if let Some(at) = body.find('\\') {
+        return Err(HintError::Unreadable { at });
+    }
     let b = body.as_bytes();
     let mut i = 0;
     let mut out = Vec::new();
@@ -182,14 +191,13 @@ fn matching_paren(b: &[u8], open: usize) -> Result<usize, HintError> {
     Err(HintError::Unreadable { at: open })
 }
 
-/// The index of the quote that closes the one at `open` (a doubled quote is one character; a
-/// backslash escapes the next byte inside `'…'` and `"…"`).
+/// The index of the quote that closes the one at `open` (a doubled quote is one character; no
+/// backslash escape: a body with a backslash never reaches here, ## m5-t15-fr1).
 fn closing_quote(b: &[u8], open: usize, q: u8) -> Result<usize, HintError> {
     let mut i = open + 1;
     while i < b.len() {
-        if b[i] == b'\\' && q != b'`' {
-            i += 2;
-            continue;
+        if b[i] == b'\\' {
+            return Err(HintError::Unreadable { at: i });
         }
         if b[i] == q {
             if b.get(i + 1) == Some(&q) {

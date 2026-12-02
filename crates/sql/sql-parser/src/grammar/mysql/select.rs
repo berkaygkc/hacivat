@@ -103,6 +103,9 @@ fn with_then_statement(p: &mut Parser<'_>) -> StmtKind {
 }
 
 /// The `VALUES` row: `Values`, or `Select` when a set operation or a query clause follows.
+/// ## m5-t15-fr1: a statement that starts with `VALUES` or `TABLE` takes no `INTO` (an INTO is a
+/// SELECT's): `TABLE t INTO @x` and `TABLE t ORDER BY a INTO @x` are both errors (Inferred; Task
+/// 20 checks).
 pub(crate) fn values_statement(p: &mut Parser<'_>) -> StmtKind {
     if oracle_mode_unsupported(p) {
         return StmtKind::Unknown;
@@ -112,7 +115,7 @@ pub(crate) fn values_statement(p: &mut Parser<'_>) -> StmtKind {
     let kind = if query_continues(p) {
         let first = m.complete(p, K::VALUES_STMT);
         let body = query_expr(p, u8::MAX, Level::Top, Some(first));
-        trailing(p, Level::Top, body.is_some_and(|b| b.1));
+        trailing(p, Level::Nested, body.is_some_and(|b| b.1));
         StmtKind::Select
     } else {
         m.abandon(p);
@@ -133,7 +136,7 @@ pub(crate) fn table_statement(p: &mut Parser<'_>) -> StmtKind {
     let kind = if query_continues(p) {
         let first = m.complete(p, K::TABLE_STMT);
         let body = query_expr(p, u8::MAX, Level::Top, Some(first));
-        trailing(p, Level::Top, body.is_some_and(|b| b.1));
+        trailing(p, Level::Nested, body.is_some_and(|b| b.1));
         StmtKind::Select
     } else {
         m.abandon(p);
@@ -532,18 +535,23 @@ fn from_clause(p: &mut Parser<'_>) {
 }
 
 /// `FromItem (',' FromItem)*` (a comma binds looser than a join: each item holds its joins).
-pub(crate) fn from_items(p: &mut Parser<'_>) -> usize {
+/// Answers whether the list is one plain table (`TABLE_REF`, with its partitions, alias and
+/// index hints: no join, no comma, no derived table): an UPDATE's single-table form (## m5-t15-fr1,
+/// read from what was parsed, never from a look ahead).
+pub(crate) fn from_items(p: &mut Parser<'_>) -> bool {
     let mut n = 0;
+    let mut single = false;
     loop {
-        if from_item(p).is_none() {
-            p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS);
+        match from_item(p) {
+            Some(m) => single = n == 0 && m.kind() == K::TABLE_REF,
+            None => p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS),
         }
         n += 1;
         if !p.eat(K::COMMA) {
             break;
         }
     }
-    n
+    single && n == 1
 }
 
 /// Whether a join operator starts here (no `FULL`: MySQL has no full join, and `full` is a name).
