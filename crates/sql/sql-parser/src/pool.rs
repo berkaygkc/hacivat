@@ -145,3 +145,70 @@ fn worker(rx: &Mutex<Receiver<Job>>) {
         }
     }
 }
+
+// ## m5-t18 (named exception: Task 4a's file; R-M5-54 carry): values holding green trees are
+// dropped on a big stack.
+/// A value whose drop runs on a big-stack thread (R-M5-54): dropping a deep green tree recurses,
+/// and a GPUI executor thread has 524 KiB on macOS (ADR 0010 `m5-t01a`). Dropped on a big stack
+/// already, the value is dropped in place; elsewhere it is sent to `pool` (a queued job), or,
+/// without a pool, to a one-off big-stack thread. Only if no thread at all can be started is it
+/// dropped where it is.
+pub struct DropOnPool<T: Send + 'static> {
+    value: Option<T>,
+    pool: Option<Arc<ParsePool>>,
+}
+
+impl<T: Send + 'static> DropOnPool<T> {
+    /// `value`, dropped on one of `pool`'s threads.
+    pub fn new(value: T, pool: Arc<ParsePool>) -> Self {
+        DropOnPool {
+            value: Some(value),
+            pool: Some(pool),
+        }
+    }
+
+    /// `value`, dropped on a one-off big-stack thread (for owners without a pool).
+    pub fn without_pool(value: T) -> Self {
+        DropOnPool {
+            value: Some(value),
+            pool: None,
+        }
+    }
+}
+
+impl<T: Send + 'static> std::ops::Deref for DropOnPool<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // `value` is `None` only inside `drop`.
+        self.value.as_ref().unwrap_or_else(|| unreachable!())
+    }
+}
+
+impl<T: Send + std::fmt::Debug + 'static> std::fmt::Debug for DropOnPool<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("DropOnPool").field(&self.value).finish()
+    }
+}
+
+impl<T: Send + 'static> Drop for DropOnPool<T> {
+    fn drop(&mut self) {
+        let Some(value) = self.value.take() else {
+            return;
+        };
+        if on_big_stack() {
+            drop(value);
+            return;
+        }
+        let job: Job = Box::new(move || drop(value));
+        match self.pool.take() {
+            // `spawn` falls back to a one-off big-stack thread itself.
+            Some(pool) => {
+                let _ = pool.spawn(job);
+            }
+            None => {
+                let _ = spawn_big_stack("hacivat-drop".into(), job);
+            }
+        }
+    }
+}

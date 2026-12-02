@@ -9,7 +9,8 @@
 //! - [`parser`], [`marker`], [`token_set`]: the event parser grammar rules are written against
 //!   (Task 4a); [`limits`]: its guards; [`pool`]: the big-stack parse pool every parse runs on
 //!   (R-M5-25).
-//! - [`incremental`]: per-statement reparse and the shared green cache (Task 18).
+//! - [`incremental`]: per-statement reparse (Task 18); [`green_cache`]: the shared green cache
+//!   (R-M5-5).
 //! - [`split_check`]: the own Strict parser as the editor's boundary-refinement oracle
 //!   (Task 46).
 //!
@@ -48,6 +49,8 @@ pub mod token_set;
 // sets are read only by the dialect grammars of Tasks 13-17 and by tests.
 #[allow(dead_code)]
 mod grammar;
+// ## m5-t18: the green cache in its own module (re-exported by `incremental`).
+pub mod green_cache;
 pub mod head;
 pub mod incremental;
 pub mod pool;

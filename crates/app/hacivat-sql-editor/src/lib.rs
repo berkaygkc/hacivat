@@ -42,6 +42,9 @@ pub use service::{SqlLanguageService, effective_flavor};
 #[doc(hidden)]
 pub use statements::spans as statement_spans;
 pub use worker::install_quiet_panic_hook;
+// ## m5-t18: what the tests read of the worker's syntax (no trees).
+#[doc(hidden)]
+pub use worker::{SyntaxEvent, SyntaxItemSummary, SyntaxSummary};
 
 // ## m5-t01b-seams: M5's modules (stubs until their tasks; the service answers M5's requests
 // with the editor's fail-closed defaults meanwhile).

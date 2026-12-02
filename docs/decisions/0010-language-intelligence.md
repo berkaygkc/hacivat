@@ -2396,3 +2396,171 @@ CI run 46772792946 (m5 39cc0034). `build-test (windows-2022)` aborted `sql-parse
   - `h5` stays on 512 KiB everywhere. It passed on Windows and is the meaningful check for parses on unmarked threads.
   - What the CI rerun should show: `hostile_review` 8/8 and `limits` 15/15 on windows-2022, with `HOSTILE h3 op=… pre=128KiB thread=1024KiB` in h3's output. macOS and Linux are unchanged (thread=512KiB).
   - If `==` or hash still overflows on Windows, its frames are more than about 850 B/level. The next step would be to measure that cycle the same way, not to shrink the cap.
+
+## m5-t18 — incremental reparse, the shared green cache, the worker on the parse pool
+
+(SQL-PARSE-04 statement level; R-M5-5, R-M5-16, R-M5-25, R-M5-54; T1a carries N2, N8, N10.)
+
+### `reparse_document` (`sql-parser/src/incremental.rs`)
+
+- **Signature (deviation from the plan's `(&mut DocSyntax, &ResplitResult, &DialectCtx,
+  &GreenCache)`):** `reparse_document(&mut DocSyntax, &DocSnapshot, &GreenCache, ParseScope,
+  cancel: &dyn Fn() -> bool) -> ReparseStats`. The snapshot carries the context and the new
+  editor-mode split; the resplit's `DocDelta` is not needed, because the pass matches the
+  previous syntax by `StmtKey`. A key the delta reports `moved` (or unchanged) is found and keeps
+  its tree and its errors; a `changed` key is not found. The key match also holds where there is
+  no delta: the worker builds a fresh document under a new SQL context or after an edit it could
+  not apply.
+- **Order per statement:** kept tree (same key, same text length, same `DialectCtx`) → the green
+  cache (`GreenKey` of the strict text, Tolerant, `Limits::EDITOR`; a hit compares the bytes, N2)
+  → a statement-level parse, which is cached. An identical statement later in the same pass is a
+  cache hit, so two positions share one green node. Undo is a cache hit.
+- **A new `DialectCtx` drops every tree.** `StmtKey` holds the dialect and the lex modes but not
+  the server version, and grammar gates read the version. `DocSyntax.ctx` records the context
+  the trees were parsed under.
+- **Error merge** is per statement. Trees and errors are relative to the statement's start
+  (`StmtSyntax::document_errors` shifts them), so a moved statement keeps both unchanged, and a
+  reparsed statement's errors are its new parse's.
+- **Shapes.** `StmtSyntax { key, range, green, errors }`. `range` is the strict range (the text
+  parsed). `green` is the parse's `SOURCE_FILE` root, which is lossless even if the parser reads
+  the strict text as more than one statement; `StmtSyntax::statement()` takes its
+  `first_child()`. `DocSyntax { ctx, items }` has no `PartialEq` any more (T1a derived it):
+  comparing green trees recurses (R-M5-54).
+- **`ParseScope`:** `All`, `Within(range)` (the statements touching the viewport), and `Nothing`
+  (the items follow the split and keep their trees; a large document before the editor asked for
+  a viewport). `cancel` is asked before each parse; once it answers true nothing more is parsed,
+  and kept trees and cache hits still apply. `ReparseStats { kept, cache_hits, parsed, unparsed,
+  cancelled }` is the tests' parse counter.
+- **Large files (R-M5-16):** `viewport_only(bytes, statements, reduced_tier)` is true in the
+  editor's reduced tier (`DocContext.tier != Full`; above 4 MiB, D-071 "tier 2"), above
+  `LARGE_FILE_BYTES` (4 MiB), or above `LARGE_FILE_STATEMENTS` (50,000). Only the viewport is then
+  ever parsed.
+
+### The green cache (`sql-parser/src/green_cache.rs`)
+
+Moved out of `incremental.rs` (the plan's Files line names both files) and re-exported there, so
+`sql_parser::incremental::{GreenCache, GreenKey, CachedParse}` paths still hold. Added:
+- **Probe keys skip the cache (N8).** `get` answers `None` and `insert` stores nothing for a
+  `ParseMode::Probe` key.
+- `insert` drops the evicted entry after the lock is released. Callers insert on the pool.
+- `len` and `is_empty`.
+
+One cache per `SqlLanguageService` (one per app), shared by every document's worker. Task 25's
+salsa `parse` reads the same one.
+
+### The worker (`hacivat-sql-editor/src/worker.rs`, named lines)
+
+- **Order.** The worker publishes a version's `Analysis` (the band, Run, highlighting) and only
+  then runs its parse passes, then publishes the version's `Syntax` on its own channel. A job for
+  the version and context generation already analysed only parses. Such a job comes from a
+  viewport change or a tier change; it counts no analysis and repaints nothing.
+- **Passes.** First the viewport's statements, then all of them, unless `viewport_only`. Each
+  pass is published, so trees arrive progressively. Before each pass, a newer job (an edit, a
+  context change) stops the passes. Inside a pass, the pool job asks the jobs channel
+  (`has_changed`) before each parse. A keystroke's analysis therefore waits at most one statement's
+  parse behind the previous version's passes, plus one pool hop.
+- **The pool.** `ParsePool::run` (hot path, N10; not `run_blocking`) sends the pass to the
+  worker's own `ParsePool::new(1)` and blocks on the reply. The pool is started inside
+  `worker::run`, off the UI thread. The plan's "submits and awaits" is a synchronous wait on the
+  executor thread, not an async await. The M3 analysis already blocks that thread the same way,
+  and a real async wait would make every `run_until_parked` test race a thread the test executor
+  does not drive. **Every parse reachable from the worker is inside that job.**
+  `reparse_document` is called nowhere else, and the job begins with
+  `debug_assert!(on_big_stack())`.
+- **Which pool.** The plan says the worker owns a one-thread pool "until Task 36". It does: one
+  per open document, so documents never queue behind one another's passes. Task 36 replaces
+  `ParsePool::new(1)` in `worker::run` with the app's pool.
+- **Panics.** A pass runs inside `contained` with its own `Faults` (`parse_panics`,
+  `inject_parse_panic`). A panic publishes no syntax for that version, the next pass starts from
+  no trees, and the analysis is untouched.
+- **The viewport** comes from the range the editor asks `statements()` for (the gutter's visible
+  lines, every frame). `DocShared.viewport` records it and the next job carries it. For a
+  viewport-only document whose landed syntax does not cover it, `statements()` hands it to the
+  worker once (`send_modify`). A `set_context` that crosses the full/reduced tier line does the
+  same with `reduced`.
+- **The UI side.** `DocShared.syntax` holds the newest landed `Syntax`, never an older version's
+  or generation's. Landing it **calls no notifier**: nothing draws it before Task 24, so this
+  task adds no repaint and no flicker (test `a_reduced_tier_document_parses_only_the_viewport`
+  counts repaints). `exec_preview`, `fast.rs` and `preview_now` are untouched. The band tests
+  stay green: `preview_truth` (40, the three frame-by-frame band tests included) and the app
+  suite.
+
+### Stacks (R-M5-25, R-M5-54)
+
+- **`sql_parser::pool::DropOnPool<T>`** (named exception in Task 4a's `pool.rs`). On a big stack
+  the value is dropped in place. Elsewhere it is queued on its pool, or, built with
+  `without_pool`, sent to a one-off big-stack thread.
+- **Every holder of trees off the pool uses it:**
+  - the worker's `DocSyntax`;
+  - each published `Syntax`, held by the watch channel and by `DocShared` on the UI thread;
+  - the service's `GreenCache`, wrapped `without_pool` in `SharedGreen`.
+- **Trees are never dropped on a GPUI executor thread (524 KiB on macOS) or the UI thread.**
+  - Trees a pass replaces are dropped inside the pass, on the pool.
+  - The cache's evictions happen in `insert`, on the pool.
+  - On close, `DocShared.syntax` is cleared and the trees go to the pool.
+- **Cloning a `DocSyntax` is shallow** (`GreenNode` is an `Arc`). Its `Debug` prints kind, length
+  and child count (rowan 0.17.0), never the tree.
+
+### Tests
+
+- `sql-parser/tests/incremental.rs` (12): the plan's seven parser cases
+  (`typing_inside_one_statement_reparses_one`, `inserting_a_semicolon_splits_into_two`,
+  `deleting_a_semicolon_merges`, `inserting_a_line_above_moves_without_reparsing`,
+  `identical_statements_share_one_green_node`, `undo_hits_the_cache`,
+  `tier_two_documents_parse_only_the_viewport`), plus:
+  - `a_cancelled_pass_parses_nothing_more`;
+  - `a_new_context_parses_everything_again` (server version, dialect);
+  - `probe_parses_skip_the_cache`;
+  - `incremental_equals_a_fresh_parse_after_random_edits` (300 edits, each item equal to a fresh
+    parse of its statement, compared on a big stack);
+  - `values_dropped_off_a_big_stack_drop_on_the_pool`.
+- `hacivat-sql-editor/tests/worker.rs` (block `## m5-t18`, 5 tests):
+  - `worker_never_parses_on_the_ui_thread`: GPUI's test executor runs the UI thread and the
+    background executor on the test's thread, so the parse threads are compared with it.
+  - `worker_parses_only_on_a_big_stack`: three dialects, through edits and a context change.
+  - `deep_nesting_through_the_worker_path_does_not_overflow`: the real `open` path, `(` × 10,000
+    and `(SELECT f(CASE WHEN` × 10,000. Each gives a `TooDeep` item; highlighting and
+    `doc_snapshot` still answer; the next edit parses.
+  - `parsing_never_delays_the_preview_landing`: every version's analysis is published before its
+    passes run. A panicking pass leaves the analysis, `doc_snapshot` and the over-the-cap band
+    answer equal to a service whose parse never failed.
+  - `a_reduced_tier_document_parses_only_the_viewport`: viewport only; a scroll parses without
+    analysing or repainting; back in the full tier everything is parsed.
+
+### Named exceptions (files outside Task 18's list)
+
+- `sql-parser/src/pool.rs`: `DropOnPool`.
+- `sql-parser/src/lib.rs`: the `green_cache` module line.
+- `hacivat-sql-editor/src/service.rs`, named lines:
+  - the `Syntax` landing task (the fifth worker task);
+  - `DocShared.{syntax, viewport, asked_viewport}`;
+  - `SqlLanguageService.{parsing, green}`;
+  - the job's `viewport`/`reduced` fields, and `note_viewport` in `statements()`;
+  - the tier hand-over in `set_context`;
+  - clearing on `open` and `close`;
+  - the hidden test hooks `trace_syntax`, `syntax_trace`, `syntax_summary`,
+    `inject_parse_panic` and `parse_panics`.
+- `hacivat-sql-editor/src/lib.rs`: hidden re-exports of `SyntaxEvent`, `SyntaxSummary` and
+  `SyntaxItemSummary`.
+
+### Carries
+
+- **Task 24 (L2, folds):**
+  - Read `DocShared.syntax`. Its ranges are in `Syntax.version`'s offsets: rebase them as
+    highlighting rebases the analysis.
+  - Ask for your own repaint when trees land, without moving the band (R-DF-11), and only for
+    the visible statements.
+  - Walk trees off the UI thread, or bound the walk (the plan's 2 ms rule). A tree dropped on
+    the UI thread must go through `DropOnPool`.
+- **Task 25:** the salsa `parse` reads the service's shared `GreenCache` (`SharedGreen`) with
+  `GreenKey::new(ctx, Tolerant, Limits::EDITOR, strict_text)`, so the worker and salsa share
+  entries. Probe parses go around it.
+- **Task 28:** the `SubqueryOracle` runs in a worker pass on the pool, over `DocSyntax`
+  (`StmtSyntax::statement()`).
+- **Task 36:**
+  - Hand the app's `ParsePool` to `worker::run` in place of `ParsePool::new(1)`.
+  - Give readers' results that hold trees a `DropOnPool`.
+  - The service's `SharedGreen` becomes the host's.
+- **Task 43:** measure a pass on 50,000 statements. The key map and the item vector are O(n) per
+  pass, and a pass delays the next analysis only until its next statement boundary. The worker's
+  syntax side is not in the B3 bench yet.

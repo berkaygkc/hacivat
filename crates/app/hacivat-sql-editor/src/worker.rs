@@ -9,15 +9,29 @@
 //! and publishes an [`Analysis`] on a second `watch`. One analysis runs at a time;
 //! jobs that arrive meanwhile collapse into the newest, so a burst of keystrokes costs one
 //! analysis (latest wins).
+//!
+//! ## m5-t18 (named lines; SQL-PARSE-04, R-M5-5, R-M5-25): after publishing a version's
+//! analysis, the worker brings its [`DocSyntax`] up to that version: the statement parses are
+//! submitted to the worker's parse pool (big-stack threads; never this GPUI executor thread, nor
+//! the UI thread) and awaited, and the syntax is published on its own channel, after the
+//! analysis, so parsing never delays what the band and Run read. The viewport's statements go
+//! first; then the rest, unless the document is large (R-M5-16: viewport only). A newer job
+//! cancels the parsing between two statements. Trees are dropped on big stacks only
+//! (`DropOnPool`, R-M5-54).
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hacivat_text::TextBuffer;
 use hacivat_ui_editor::{ExecPreview, HighlightClass, StatementSpan};
 use sql_dialect::{ClientFlavor, DialectCtx};
+use sql_parser::ParseErrorCode;
+use sql_parser::incremental::{
+    DocSyntax, GreenCache, ParseScope, ReparseStats, reparse_document, viewport_only,
+};
+use sql_parser::pool::{DropOnPool, ParsePool, on_big_stack};
 use sql_split::{DocSnapshot, SqlDocument};
 use sql_text::{TextEdit, TextRange, TextSize};
 use tokio::sync::watch;
@@ -41,6 +55,11 @@ pub(crate) struct Job {
     /// With the console's SQL context unknown, the other readings of its lexing modes (none
     /// when it is known): the text is split under each too, for the band (`preview_alike`).
     pub variants: Arc<[DialectCtx]>,
+    // ## m5-t18
+    /// The range the editor last asked statements for (its viewport): parsed first.
+    pub viewport: Option<Range<usize>>,
+    /// The editor shows the document in a reduced tier: only the viewport is parsed (R-M5-16).
+    pub reduced: bool,
 }
 
 /// One version's analysis: the document snapshot (its execution split already computed) and
@@ -332,23 +351,69 @@ fn quiet_hook() {
 /// (the document was closed). `count` counts analyses (tests). A job whose analysis panics
 /// publishes nothing: that version has no preview and no `doc_snapshot` (fail closed), and
 /// highlighting keeps the previous analysis, rebased.
+///
+/// ## m5-t18: then the version's syntax ([`Passes::run`]), published on `syntax_out` after the
+/// analysis. A job for the version already analysed (the editor's viewport or tier moved) only
+/// parses.
 pub(crate) async fn run(
     mut jobs: watch::Receiver<Option<Job>>,
     out: watch::Sender<Option<Arc<Analysis>>>,
     count: Arc<AtomicUsize>,
     faults: Arc<Faults>,
+    // ## m5-t18
+    syntax_out: watch::Sender<Option<Arc<Syntax>>>,
+    parsing: Arc<Parsing>,
+    green: Arc<DropOnPool<GreenCache>>,
 ) {
+    // ## m5-t18: the worker's own parse pool (one big-stack thread) until Task 36 hands the
+    // app's pool over; started here, off the UI thread.
+    let pool = Arc::new(ParsePool::new(1));
+    let mut syntax = Arc::new(DropOnPool::new(DocSyntax::default(), pool.clone()));
+    // The version and context generation of the last published analysis.
+    let mut analysed: Option<(u64, u64)> = None;
     // ## m3b-t05-incremental: the document kept between jobs (dropped after a panic: the next
     // job builds a fresh one).
     let mut kept: Option<Kept> = None;
     loop {
         let job = jobs.borrow_and_update().clone();
         if let Some(job) = job {
-            let previous = kept.take();
-            if let Some((analysis, doc)) = contained(&faults, || analyse_from(previous, &job)) {
-                kept = Some(doc);
-                count.fetch_add(1, Ordering::Relaxed);
-                if out.send(Some(Arc::new(analysis))).is_err() {
+            // ## m5-t18: this version's analysis is out already (only the viewport or the tier
+            // moved): parse only.
+            let doc = match &kept {
+                Some(k) if analysed == Some((job.version, job.generation)) => {
+                    Some(k.doc.snapshot())
+                }
+                _ => {
+                    analysed = None;
+                    let previous = kept.take();
+                    match contained(&faults, || analyse_from(previous, &job)) {
+                        Some((analysis, doc)) => {
+                            kept = Some(doc);
+                            count.fetch_add(1, Ordering::Relaxed);
+                            let snap = analysis.doc.clone();
+                            if out.send(Some(Arc::new(analysis))).is_err() {
+                                return;
+                            }
+                            parsing.note(SyntaxEvent::Analysed {
+                                version: job.version,
+                            });
+                            analysed = Some((job.version, job.generation));
+                            Some(snap)
+                        }
+                        None => None,
+                    }
+                }
+            };
+            // ## m5-t18: the syntax, after the analysis.
+            if let Some(doc) = doc {
+                let passes = Passes {
+                    pool: &pool,
+                    green: &green,
+                    parsing: &parsing,
+                    jobs: &jobs,
+                    out: &syntax_out,
+                };
+                if !passes.run(&mut syntax, &doc, &job) {
                     return;
                 }
             }
@@ -356,6 +421,202 @@ pub(crate) async fn run(
         if jobs.changed().await.is_err() {
             return;
         }
+    }
+}
+
+// ## m5-t18
+/// One version's syntax, published after its analysis.
+pub(crate) struct Syntax {
+    pub version: u64,
+    pub generation: u64,
+    /// Only the viewport is parsed (R-M5-16).
+    pub viewport_only: bool,
+    /// The viewport this version's passes parsed first (in this version's offsets).
+    pub viewport: Option<Range<usize>>,
+    /// The trees (dropped on the pool, R-M5-54).
+    pub syntax: Arc<DropOnPool<DocSyntax>>,
+}
+
+impl Syntax {
+    /// Whether the statements of `range` were in the parsed viewport.
+    pub fn covers(&self, range: &Range<usize>) -> bool {
+        self.viewport
+            .as_ref()
+            .is_some_and(|v| v.start <= range.start && range.end <= v.end)
+    }
+
+    /// The test summary ([`SyntaxSummary`]).
+    pub fn summary(&self) -> SyntaxSummary {
+        SyntaxSummary {
+            version: self.version,
+            viewport_only: self.viewport_only,
+            items: self
+                .syntax
+                .items
+                .iter()
+                .map(|it| SyntaxItemSummary {
+                    range: usize::from(it.range.start())..usize::from(it.range.end()),
+                    parsed: it.green.is_some(),
+                    errors: it.errors.iter().map(|e| e.code).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What the syntax of a version holds, without its trees (tests; hidden).
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxSummary {
+    pub version: u64,
+    pub viewport_only: bool,
+    pub items: Vec<SyntaxItemSummary>,
+}
+
+/// One statement of a [`SyntaxSummary`].
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxItemSummary {
+    /// Its strict range in the document.
+    pub range: Range<usize>,
+    /// It has a tree.
+    pub parsed: bool,
+    /// Its parse's error codes.
+    pub errors: Vec<ParseErrorCode>,
+}
+
+/// What the workers did, in order (tests; hidden): recorded only once a test asked for it
+/// (`SqlLanguageService::trace_syntax`).
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyntaxEvent {
+    /// The analysis of `version` was published.
+    Analysed { version: u64 },
+    /// A parse pass for `version` ran on `thread`.
+    Pass {
+        version: u64,
+        thread: std::thread::ThreadId,
+        big_stack: bool,
+        stats: ReparseStats,
+    },
+    /// The syntax of `version` was published.
+    Published { version: u64 },
+}
+
+/// The parse side's contained panics and test trace, shared by a service's workers.
+#[derive(Debug, Default)]
+pub(crate) struct Parsing {
+    /// Panics contained in parse passes (apart from the analyses'), and their test hook.
+    pub faults: Faults,
+    trace: Mutex<Option<Vec<SyntaxEvent>>>,
+}
+
+impl Parsing {
+    /// Starts recording [`SyntaxEvent`]s (tests).
+    pub fn trace(&self) {
+        let mut t = self.trace.lock().unwrap_or_else(PoisonError::into_inner);
+        t.get_or_insert_with(Vec::new);
+    }
+
+    /// The events recorded so far.
+    pub fn events(&self) -> Vec<SyntaxEvent> {
+        let t = self.trace.lock().unwrap_or_else(PoisonError::into_inner);
+        t.clone().unwrap_or_default()
+    }
+
+    fn note(&self, e: SyntaxEvent) {
+        let mut t = self.trace.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = t.as_mut() {
+            t.push(e);
+        }
+    }
+}
+
+/// What a worker's parse passes use.
+struct Passes<'a> {
+    pool: &'a Arc<ParsePool>,
+    green: &'a Arc<DropOnPool<GreenCache>>,
+    parsing: &'a Arc<Parsing>,
+    jobs: &'a watch::Receiver<Option<Job>>,
+    out: &'a watch::Sender<Option<Arc<Syntax>>>,
+}
+
+impl Passes<'_> {
+    /// Brings `syntax` up to `doc` (the analysis of `job`) in up to two passes, each submitted to
+    /// the pool and awaited (`ParsePool::run`), each published: the viewport's statements, then
+    /// (unless the document is large, R-M5-16) every statement. A newer job stops it: before a
+    /// pass, and between two statements inside one. `false` when the syntax channel closed.
+    fn run(&self, syntax: &mut Arc<DropOnPool<DocSyntax>>, doc: &DocSnapshot, job: &Job) -> bool {
+        let len = doc.text().len();
+        let viewport = job.viewport.as_ref().map(|r| {
+            let start = r.start.min(len);
+            start..r.end.clamp(start, len)
+        });
+        let only = viewport_only(len, doc.editor_split().statements().count(), job.reduced);
+        let mut scopes = Vec::with_capacity(2);
+        if let Some(v) = &viewport {
+            scopes.push(ParseScope::Within(TextRange::new(
+                size(v.start),
+                size(v.end),
+            )));
+        }
+        if !only {
+            scopes.push(ParseScope::All);
+        } else if scopes.is_empty() {
+            // A large document before the editor asked for a viewport: the items still follow
+            // the split (trees kept), nothing is parsed.
+            scopes.push(ParseScope::Nothing);
+        }
+        for scope in scopes {
+            // A newer job is waiting: its analysis goes first (the band reads it).
+            if self.jobs.has_changed().unwrap_or(true) {
+                break;
+            }
+            let cancel = self.jobs.clone();
+            let old = syntax.clone();
+            let (doc, cache, parsing) = (doc.clone(), self.green.clone(), self.parsing.clone());
+            let version = job.version;
+            let done = self.pool.run(move || {
+                debug_assert!(on_big_stack(), "a parse off the big stack (R-M5-25)");
+                let mut next = DocSyntax::clone(&old);
+                drop(old);
+                let stats = contained(&parsing.faults, || {
+                    let cancelled = || cancel.has_changed().unwrap_or(true);
+                    reparse_document(&mut next, &doc, &cache, scope, &cancelled)
+                })?;
+                parsing.note(SyntaxEvent::Pass {
+                    version,
+                    thread: std::thread::current().id(),
+                    big_stack: on_big_stack(),
+                    stats,
+                });
+                Some((next, stats))
+            });
+            let Ok(Some((next, stats))) = done else {
+                // A contained panic (or no pool thread): nothing is published, and the next
+                // pass starts from no trees.
+                *syntax = Arc::new(DropOnPool::new(DocSyntax::default(), self.pool.clone()));
+                break;
+            };
+            *syntax = Arc::new(DropOnPool::new(next, self.pool.clone()));
+            let published = Syntax {
+                version: job.version,
+                generation: job.generation,
+                viewport_only: only,
+                viewport: viewport.clone(),
+                syntax: syntax.clone(),
+            };
+            if self.out.send(Some(Arc::new(published))).is_err() {
+                return false;
+            }
+            self.parsing.note(SyntaxEvent::Published {
+                version: job.version,
+            });
+            if stats.cancelled {
+                break;
+            }
+        }
+        true
     }
 }
 
@@ -486,6 +747,9 @@ mod tests {
             ctx: DialectCtx::new(DialectId::Postgres, None),
             flavor: ClientFlavor::Psql,
             variants: Arc::from([]),
+            // ## m5-t18
+            viewport: None,
+            reduced: false,
         }
     }
 
