@@ -90,7 +90,17 @@ fn interim_verdicts_unchanged_after_the_move() {
         .map(|l| l.split('\t').next().unwrap())
         .collect();
     assert_eq!(ids.len(), live.lines().count() - 2);
-    for prefix in ["safe06:", "safe06i:", "read:", "gap:", "seed:"] {
+    // ## m5-t26: Task 20's parse corpora (`t20:`), on every dialect of the family.
+    for prefix in [
+        "safe06:",
+        "safe06i:",
+        "read:",
+        "gap:",
+        "seed:",
+        "t20:mysql:",
+        "t20:mariadb:",
+        "t20:sqlite:",
+    ] {
         assert!(
             ids.iter().filter(|i| i.starts_with(prefix)).count() >= 20,
             "{prefix}"
