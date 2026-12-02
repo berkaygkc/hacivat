@@ -381,24 +381,39 @@ fn clear_with(
     })
 }
 
+// ## m5-t42-settings (named item)
+/// What clearing the completion usage did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageCleared {
+    /// This many rows went.
+    Done(u64),
+    /// The file was damaged and set aside; nothing was cleared from it.
+    Damaged,
+}
+
 // ## m5-t42-settings (named item; R-M5-15, R-M5-47)
 /// Deletes the completion usage counts of `profile`, or of every profile with `None` (Settings,
 /// "Clear completion history"); answers how many rows went. As [`clear`]: on the core runtime;
 /// with the history off (no store open) the file is opened for this clear only (no file:
 /// nothing to clear), with no retention, then closed. Profile deletion calls it for the deleted
 /// profile (`ConnectionsModel::delete`).
+///
+/// ## m5-t42 fix round 1 (M2): a file found damaged when it is opened for the clear (set aside
+/// as a backup, M4 RR-2) is [`UsageCleared::Damaged`], never "cleared".
 pub fn clear_completion_usage(
     profile: Option<ProfileId>,
     cx: &mut App,
-) -> Task<Result<u64, HistoryError>> {
+) -> Task<Result<UsageCleared, HistoryError>> {
     let Some(path) = history_path(cx) else {
         return Task::ready(Err(HistoryError::Disabled));
     };
     let work = match super::store(cx) {
-        Some(store) => hacivat_exec::history::usage::clear(&store, profile),
+        Some(store) => hacivat_exec::history::usage::clear(&store, profile)
+            .map(|r| r.map(UsageCleared::Done))
+            .boxed(),
         None => async move {
             if !path.exists() {
-                return Ok(0);
+                return Ok(UsageCleared::Done(0));
             }
             let no_retention = HistoryConfig {
                 per_source: 0,
@@ -406,9 +421,13 @@ pub fn clear_completion_usage(
                 ..HistoryConfig::default()
             };
             let store = HistoryStore::open(path, no_retention).await?;
+            let damaged = store.recovered_from().is_some();
             let cleared = hacivat_exec::history::usage::clear(&store, profile).await;
             store.shutdown(CLOSE_GRACE).await;
-            cleared
+            if damaged {
+                return Ok(UsageCleared::Damaged);
+            }
+            cleared.map(UsageCleared::Done)
         }
         .boxed(),
     };

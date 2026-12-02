@@ -511,7 +511,8 @@ pub enum SuggestScope {
 
 /// A `completion.custom_aliases` key: the relation's name as the catalog spells it, `name` or
 /// `schema.name` (`alg/12` SQL-COMPL-03 step 1). 1 to [`AliasTable::MAX_BYTES`] bytes, no
-/// control character, no `=` or `,` (the Settings field's separators), no blank at either end.
+/// control or format character, no `=` or `,` (the Settings field's separators), no blank at
+/// either end, no empty dotted part.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AliasTable(String);
 
@@ -519,17 +520,55 @@ impl AliasTable {
     pub const MAX_BYTES: usize = 128;
 
     /// `text` when it is a valid key.
+    ///
+    /// ## m5-t42 fix round 1 (M6): no format character (Unicode `Cf`: bidi controls such as
+    /// U+202E, zero-width joiners), which would make the key read differently from what it
+    /// matches, and no empty dotted part (`.`, `.a`, `a..b`, `a.`).
     pub fn new(text: &str) -> Option<Self> {
         let ok = !text.is_empty()
             && text.len() <= Self::MAX_BYTES
             && text.trim() == text
-            && !text.chars().any(|c| c.is_control() || c == '=' || c == ',');
+            && !text
+                .chars()
+                .any(|c| c.is_control() || is_format_char(c) || c == '=' || c == ',')
+            && text.split('.').all(|part| !part.is_empty());
         ok.then(|| Self(text.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+// ## m5-t42 fix round 1 (M6)
+/// Whether `c` is a Unicode format character (General Category `Cf`, Unicode 15.1): soft
+/// hyphen, bidi embeddings, overrides and isolates, zero-width characters, the BOM, tags. The
+/// crate has no Unicode-category table, so the ranges are listed here.
+pub fn is_format_char(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
 }
 
 /// A `completion.custom_aliases` value: one bare word, 1 to [`AliasWord::MAX_BYTES`] bytes, a

@@ -575,9 +575,11 @@ pub fn row_title_text(cx: &App, key: &str) -> Option<SharedString> {
 /// Whether row `key` turns a safety guard off: its arrows only move the focus (Enter, Space and
 /// a click choose), so a stray arrow key never turns the guard off.
 pub fn is_guard(key: &str) -> bool {
+    // ## m5-t42 fix round 1 (M5): the formatter preset too: choosing one resets every option
+    // the user set, so a stray arrow key must not.
     matches!(
         key,
-        CONFIRM_UNSAFE_WHERE | ERROR_POLICY_ASK | HISTORY_ENABLED
+        CONFIRM_UNSAFE_WHERE | ERROR_POLICY_ASK | HISTORY_ENABLED | super::formatting::PRESET
     )
 }
 

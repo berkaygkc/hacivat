@@ -19,7 +19,8 @@ use hacivat_settings::{
     AliasMode, CompletionKeywordCase, CustomAliasError, CustomAliases, JoinOperandOrder,
     QualifyPolicy, Settings, SuggestScope,
 };
-use hacivat_ui::button::Button;
+use hacivat_ui::button::{Button, ButtonKind};
+use hacivat_ui::dialog::{Dialog, DialogButton, DialogEvent, DialogSize, DialogSpec};
 use hacivat_ui::input::{InputEvent, TextInput};
 use hacivat_ui::text::TextFn;
 use hacivat_ui::toast::{Toast, ToastKind, ToastQueue};
@@ -28,8 +29,11 @@ use hacivat_ui_core::gpui_surface::{
     IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
+use hacivat_ui_core::gpui_surface::{Global, WeakEntity};
+
 use super::SettingsPage;
 use super::rows::{Choice, OFF, ON, data, msg, on_off, on_off_choices};
+use crate::history::clear::UsageCleared;
 use crate::l10n_global::{text_fn, tr};
 use crate::shell::{AppState, update_settings};
 
@@ -321,10 +325,12 @@ impl CompletionControls {
     pub(super) fn control(&self, key: &str, cx: &mut Context<SettingsPage>) -> Option<AnyElement> {
         match key {
             CUSTOM_ALIASES => Some(
+                // ## m5-t42 fix round 1 (I1): the column's width, at most 320 px (at 960 px a
+                // fixed 320 ran past the page).
                 div()
                     .debug_selector(|| "settings-compl-custom-field".to_string())
-                    .flex_none()
-                    .w(px(CUSTOM_FIELD_PX))
+                    .w_full()
+                    .max_w(px(CUSTOM_FIELD_PX))
                     .child(self.custom.clone())
                     .into_any_element(),
             ),
@@ -336,7 +342,7 @@ impl CompletionControls {
                         .flex_none()
                         .child(
                             Button::new("settings-compl-clear", label)
-                                .on_click(|_, _, cx| clear_history(cx)),
+                                .on_click(|_, _, cx| ask_clear_history(cx)),
                         )
                         .into_any_element(),
                 )
@@ -366,14 +372,71 @@ impl CompletionControls {
     }
 }
 
-/// "Clear completion history": every profile's usage counts (R-M5-15), then a toast.
+// ## m5-t42 fix round 1 (M3, ruling R-M5-90): asked first, as "Clear query history" is.
+/// The question's buttons: Clear history, then Cancel, the default (Enter and Escape cancel).
+const CLEAR: usize = 0;
+const CANCEL: usize = 1;
+
+/// The open question (tests read it).
+struct OpenClearQuestion(WeakEntity<Dialog>);
+
+impl Global for OpenClearQuestion {}
+
+/// Whether the "Clear completion history" question is open.
+pub fn clear_question_open(cx: &App) -> bool {
+    cx.try_global::<OpenClearQuestion>()
+        .is_some_and(|q| q.0.upgrade().is_some())
+}
+
+/// "Clear completion history": asks first (Cancel focused and the default, R-M5-90), then
+/// clears every profile's usage counts (R-M5-15) and toasts what happened.
+fn ask_clear_history(cx: &mut App) {
+    if clear_question_open(cx) {
+        return;
+    }
+    let button = |label, kind| DialogButton {
+        label,
+        kind,
+        accesskey: None,
+        english_accesskey: None,
+    };
+    let spec = DialogSpec {
+        title: text_fn(ids::hv::SETTINGS_COMPL_CLEAR_TITLE),
+        body: text_fn(ids::hv::SETTINGS_COMPL_CLEAR_BODY),
+        buttons: vec![
+            button(
+                text_fn(ids::hv::SETTINGS_COMPL_CLEAR_BTN),
+                ButtonKind::Danger,
+            ),
+            button(text_fn(ids::hv::CONN_DLG_CANCEL), ButtonKind::Primary),
+        ],
+        cancel: CANCEL,
+        primary: CANCEL,
+        size: DialogSize::Standard,
+    };
+    crate::exec_ui::in_workspace_window(cx, move |ws, window, cx| {
+        let dialog = ws.update(cx, |ws, cx| ws.open_dialog(spec, window, cx));
+        cx.set_global(OpenClearQuestion(dialog.downgrade()));
+        // The workspace holds the layer and keeps the dialog alive until its event reached
+        // every subscriber (as `history::clear`'s question).
+        cx.subscribe(&dialog, |_, event: &DialogEvent, cx| {
+            if *event == DialogEvent::Pressed(CLEAR) {
+                clear_history(cx);
+            }
+        })
+        .detach();
+    });
+}
+
+/// Clears every profile's usage counts (R-M5-15), then a toast. ## m5-t42 fix round 1 (M2): a
+/// history file found damaged (set aside, M4 RR-2) is never reported as cleared.
 fn clear_history(cx: &mut App) {
     let task = crate::history::clear::clear_completion_usage(None, cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
             let (kind, text): (ToastKind, TextFn) = match result {
-                Ok(n) => (
+                Ok(UsageCleared::Done(n)) => (
                     ToastKind::Info,
                     std::rc::Rc::new(move |cx: &App| {
                         crate::explorer::live::text(
@@ -382,6 +445,10 @@ fn clear_history(cx: &mut App) {
                             vec![("count", ArgValue::Count(n))],
                         )
                     }),
+                ),
+                Ok(UsageCleared::Damaged) => (
+                    ToastKind::Error,
+                    text_fn(ids::hv::SETTINGS_COMPL_CLEAR_DAMAGED),
                 ),
                 Err(_) => (
                     ToastKind::Error,

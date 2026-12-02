@@ -5792,7 +5792,7 @@ hv-settings-compl-custom-note = Virgülle ayrılmış tablo = takma ad çiftleri
 # Variables:
 #   $pair (String) - the pair as typed, verbatim, e.g. orders o.
 # Review: PO
-hv-settings-compl-custom-error = Kaydedilmedi: { $pair } bir tablo = takma ad çifti değil. Takma ad harf, rakam ve _ içeren tek bir sözcüktür.
+hv-settings-compl-custom-error = Kaydedilmedi: { $pair } bir tablo = takma ad çifti değil. Tablo adında noktalar arasında boş bölüm olmaz; takma ad bir harf ya da _ ile başlar, ardından harf, rakam, _ ya da $ gelir.
 # Variables:
 #   $max (Number) - the most aliases there may be, e.g. 200.
 # Review: PO
@@ -5815,6 +5815,14 @@ hv-settings-compl-cleared = { $count ->
     }
 # Review: PO
 hv-settings-compl-clear-failed = Tamamlama geçmişi temizlenemedi. Hiçbir şey değişmedi.
+# Review: PO
+hv-settings-compl-clear-title = Tamamlama geçmişi temizlensin mi?
+# Review: PO
+hv-settings-compl-clear-body = Hacivat'ın seçtiğiniz önerilerden öğrendikleri, tüm bağlantılar için bu bilgisayardan silinir. Bu geri alınamaz.
+# Review: PO
+hv-settings-compl-clear-btn = Geçmişi temizle
+# Review: PO
+hv-settings-compl-clear-damaged = Geçmiş dosyası bozuktu; Hacivat onu yedek olarak ayırdı. Tamamlama geçmişi ondan temizlenmedi; yeni dosyayı temizlemek için yeniden temizleyin.
 # Review: PO
 hv-settings-fmt-preset = Hazır ayar
 # Review: PO
@@ -5850,10 +5858,12 @@ hv-settings-fmt-indent = Girinti
 hv-settings-fmt-indent-tab = Sekme
 # Review: PO
 hv-settings-fmt-width = Satır genişliği
+# Review: PO
+hv-settings-fmt-width-range = 20 ile 1.000 karakter
 # Variables:
 #   $width (Number) - the width saved instead, e.g. 1,000.
 # Review: PO
-hv-settings-fmt-width-clamped = Satır genişliği 20 ile 1.000 karakter arasındadır; { $width } olarak ayarlandı.
+hv-settings-fmt-width-clamped = { $width } yapıldı (20 ile 1.000)
 # Review: PO
 hv-settings-fmt-commas = Virgüller
 # Review: PO
@@ -5902,6 +5912,8 @@ hv-settings-fmt-final-newline = Dosyayı satır sonuyla bitir
 hv-settings-fmt-preview = Önizleme
 # Review: PO
 hv-settings-fmt-preview-note = Sabit bir örnek, bu sayfadaki seçeneklerle biçimlendirilir.
+# Review: PO
+hv-settings-fmt-preview-unavailable = Bu seçeneklerle önizleme yapılamıyor.
 # Review: PO
 hv-settings-fmt-result-names = Biçimlendirme yalnızca boşlukları, satır sonlarını ve anahtar sözcüklerin yazımını değiştirir. MySQL, MariaDB ve SQLite takma adı olmayan bir sonuç sütununu metniyle adlandırır; bu yüzden orada yeniden biçimlendirme sütunun adını değiştirebilir. Böyle sütunlara takma ad verin (SELECT a + 1 AS total).
 # Review: PO

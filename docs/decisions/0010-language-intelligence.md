@@ -7799,3 +7799,29 @@ The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
   Some(profile))` (`## m5-t01c`'s carry). With the history off, the file is opened for that
   clear only (no retention) and closed, as M4's "Clear query history" does. Until Task 36's
   bodies merge, `usage::clear` is the stub and the two tests that count rows stay red.
+
+## m5-t42-fr1 — review fix round 1 (supersedes the m5-t42 points named below)
+
+- **I2, the new keys feed nothing yet: carries.**
+  - **Task 38:** map `completion.suggest_scope` into `InsertConfig::suggest_scope`
+    (`SuggestScope::{SearchPath, AllSchemas}` one to one) and `completion.custom_aliases` into
+    `InsertConfig::custom_aliases`, converting `hacivat_settings::CustomAliases` (its `iter()`
+    pairs, table then alias) into `sql_ide::completion::alias::CustomAliases` with one `insert`
+    per pair. Until then both are saved and shown but completion ignores them.
+  - **Task 40:** map `lint.missing_group_by_on_sqlite` into
+    `LintConfig::missing_group_by_on_sqlite`, and the `lint.rules` rows into the user layer's
+    `LintConfig::levels` (`Default` absent; `Off`/`Error`/`Warning`/`Info` as `RuleLevel`;
+    `WeakWarning` as `Info`, the nearest level `sql_lint` has), under the project file's layer
+    (`LintConfig::layered`). Until then both are saved and shown but lint ignores them.
+- **Task 43 (deviation 5's carry):** once Task 36 has merged, move `PreviewRunner`'s job onto
+  `AnalysisHost::shared().pool()` (one thread per request today, `## m5-t42`).
+- **M6, `AliasTable::new` (supersedes `## m5-t42`'s rule).** It also refuses Unicode format
+  characters (`Cf`: bidi embeddings, overrides and isolates such as U+202E, zero-width joiners,
+  the BOM, tags; `hacivat_settings::is_format_char`, the ranges listed by hand: the crate has no
+  Unicode-category table and no manifest change is allowed) and an empty dotted part (`.`,
+  `.a`, `a.`, `a..b`). `AliasWord` is unchanged (a letter or `_` first, then letters, digits,
+  `_` or `$`; a joiner is not alphanumeric, so it is refused); the field's error text now says
+  exactly that. Tests `m5_t42_alias_tables_refuse_format_characters_and_empty_parts` and the
+  review's P2/P3 as `m5_t42_alias_tables_round_trip_over_a_standard_table_and_odd_keys`.
+- **The preview's runner** gained `PreviewRunner::run(job)` (the test hook's panicking job goes
+  through it; a panic cancels the answer: `the_runner_answers_off_the_calling_thread`).

@@ -41,6 +41,9 @@ fn settings_tab(
         "version = 1\n\n[ui]\ntime_zone = \"UTC\"\n",
     );
     let vcx = shell_at(cx, &root, lang);
+    // The formatter preview answers from a thread of its own (a big stack): it wakes the page's
+    // task from outside GPUI's test scheduler.
+    vcx.executor().allow_parking();
     with_ws(vcx, |w, window, cx| {
         w.open_registered_tab("settings", window, cx)
     });
@@ -532,11 +535,23 @@ fn formatter_preview_updates_on_option_change(cx: &mut TestAppContext) {
     wait_until(vcx, "the narrower preview", |vcx| {
         preview(vcx).is_some_and(|t| t != before)
     });
-    // Outside 20–1,000: the nearest bound, and the row says so.
+    assert_eq!(
+        label_with_id(vcx, "settings-fmt-width-note").as_deref(),
+        Some("20 to 1,000 characters")
+    );
+    // Outside 20–1,000: the nearest bound, and the row says so, beside the field: no option
+    // moves while it shows (fix round 1, M1; the review's G2).
     type_in(vcx, "settings-fmt-width-field", "5");
     assert_eq!(settings(vcx).format.line_width, LineWidth::new(20));
-    assert!(
-        label_with_id(vcx, "settings-fmt-width-clamped").is_some_and(|t| t.contains("set to 20")),
+    redraw_full(vcx);
+    assert_eq!(
+        label_with_id(vcx, "settings-fmt-width-note").as_deref(),
+        Some("Set to 20 (20 to 1,000)")
+    );
+    assert_eq!(
+        rows_layout(vcx),
+        layout_before,
+        "the clamp note moved no option"
     );
 
     // A preset resets the options to its own.
@@ -581,7 +596,17 @@ fn clear_completion_history_empties_the_table(cx: &mut TestAppContext) {
         label_with_id(vcx, "settings-row-title-completion.clear_history").as_deref(),
         Some("Completion history")
     );
+    // It asks first (R-M5-90); Escape cancels and nothing goes.
     click_at(vcx, "settings-compl-clear");
+    assert!(vcx.cx.read(settings_fixtures::clear_question_open));
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(!vcx.cx.read(settings_fixtures::clear_question_open));
+    assert_eq!(top(vcx, a), ["public.orders"]);
+    // Clear history (shift-tab from Cancel, then Enter).
+    click_at(vcx, "settings-compl-clear");
+    vcx.simulate_keystrokes("shift-tab enter");
+    vcx.run_until_parked();
     wait_until(vcx, "the usage table emptied", |vcx| {
         top(vcx, a).is_empty() && top(vcx, b).is_empty()
     });
@@ -592,6 +617,8 @@ fn clear_completion_history_empties_the_table(cx: &mut TestAppContext) {
     });
     // Again: nothing left to clear.
     click_at(vcx, "settings-compl-clear");
+    vcx.simulate_keystrokes("shift-tab enter");
+    vcx.run_until_parked();
     wait_until(vcx, "the second toast", |vcx| {
         toast_texts(vcx)
             .iter()
@@ -780,13 +807,37 @@ fn completion_rows_and_the_alias_field_write_through_update_settings(cx: &mut Te
     assert_eq!(SearchRow::of(&soft_wrap, &tr).local, "Satır sarma");
 }
 
-/// At the 960 × 600 minimum in Turkish (the longest shipped language), every control of the
-/// M5 pages is inside the page: no Segmented runs past its row (the metadata page's check).
-#[gpui::test]
-fn the_m5_pages_fit_960x600_in_tr(cx: &mut TestAppContext) {
-    let (vcx, _) = settings_tab(cx, "tr");
+/// What the frame drew cut or ellipsized (`(path, text)`), and the text it drew.
+fn cut_texts(vcx: &VisualTestContext) -> Vec<(String, String)> {
+    full_frame(vcx)
+        .into_iter()
+        .filter(|r| r.visible && (r.clipped || r.truncated || r.outside_card))
+        .map(|r| (r.path.to_string(), strip(&r.text)))
+        .collect()
+}
+
+/// The M5 pages at the 960 × 600 minimum in `lang` (fix round 1, I1; the review's G1): every
+/// control is inside the page (each Segmented and Select, the alias field, the Clear button,
+/// the width field, the preview), and no text the pages draw is cut or ellipsized (texts the
+/// General page already draws that way, the explorer's, are left out). The project file sets a
+/// group, so its "set in" text is drawn too.
+fn check_m5_pages_fit_960(cx: &mut TestAppContext, lang: &str) {
+    let (vcx, _) = settings_tab(cx, lang);
     vcx.simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
     vcx.run_until_parked();
+    vcx.cx.update(|cx| {
+        lint::set_project_lint(
+            Some(lint::ProjectLint {
+                file: ".hacivat/sql.toml".into(),
+                library: "orders-scripts".into(),
+                levels: vec![("destructive".into(), sql_lint::RuleLevel::Warning)],
+            }),
+            cx,
+        );
+    });
+    vcx.cx
+        .update(|cx| settings_fixtures::show_section(Section::General, cx));
+    let baseline = cut_texts(vcx);
     let mut over = Vec::new();
     for section in [
         Section::Editor,
@@ -799,28 +850,203 @@ fn the_m5_pages_fit_960x600_in_tr(cx: &mut TestAppContext) {
         redraw_full(vcx);
         if section == Section::Formatting {
             click_at(vcx, "settings-fmt-more");
+            wait_until(vcx, "the preview", |vcx| {
+                vcx.cx.read(settings_fixtures::format_preview).is_some()
+            });
         }
         let page = bounds(vcx, "settings-page").expect("the page");
+        let mut names: Vec<String> = vec![
+            "settings-compl-custom-field".into(),
+            "settings-compl-clear".into(),
+            "settings-fmt-width-field".into(),
+            "settings-fmt-preview".into(),
+            "settings-fmt-preview-panel".into(),
+            "settings-fmt-more".into(),
+        ];
         let keys: Vec<&str> = settings_rows()
             .iter()
             .filter(|r| rows::row_section(r.key) == Some(section))
             .map(|r| r.key)
             .collect();
         for key in keys {
+            names.push(format!("settings-row-{key}"));
             let n = vcx.cx.read(|cx| rows::choices(cx, key)).len();
-            let mut names: Vec<String> = (0..n).map(|i| format!("segmented-{key}-{i}")).collect();
-            names.push(format!("settings-select-{key}"));
-            let mut seen = 0;
-            for name in names {
-                if let Some(b) = bounds(vcx, &name) {
-                    seen += 1;
-                    if b.right() > page.right() {
-                        over.push(format!("{name} ends at {:?}", b.right()));
-                    }
-                }
+            let mut controls: Vec<String> =
+                (0..n).map(|i| format!("segmented-{key}-{i}")).collect();
+            controls.push(format!("settings-select-{key}"));
+            let seen = controls.iter().filter(|c| bounds(vcx, c).is_some()).count();
+            let set_in = label_with_id(vcx, &format!("settings-lint-set-in-{key}")).is_some();
+            assert!(seen > 0 || n == 0 || set_in, "`{key}` drew no control");
+            names.extend(controls);
+        }
+        for name in names {
+            if let Some(b) = bounds(vcx, &name)
+                && b.right() > page.right() + gpui::px(0.5)
+            {
+                over.push(format!("{section:?} {name} ends at {:?}", b.right()));
             }
-            assert!(seen > 0 || n == 0, "`{key}` drew no control");
+        }
+        for (path, text) in cut_texts(vcx) {
+            if !baseline.iter().any(|(p, t)| *p == path && *t == text) {
+                over.push(format!("{section:?} cut text {text:?} at {path}"));
+            }
         }
     }
-    assert!(over.is_empty(), "{over:#?}");
+    assert!(over.is_empty(), "{lang}: {over:#?}");
+}
+
+/// At the 960 × 600 minimum in Turkish (the longest shipped language) every M5 control and
+/// text is whole.
+#[gpui::test]
+fn the_m5_pages_fit_960x600_in_tr(cx: &mut TestAppContext) {
+    check_m5_pages_fit_960(cx, "tr");
+}
+
+/// The same in English.
+#[gpui::test]
+fn the_m5_pages_fit_960x600_in_en(cx: &mut TestAppContext) {
+    check_m5_pages_fit_960(cx, "en");
+}
+
+/// Ruling R-M5-91: at the default 1,440 px window (and at 1,600 px, the review's G4), in
+/// Turkish, the preview sits beside the options and no option runs under it.
+#[gpui::test]
+fn the_preview_sits_beside_the_options_at_1440_and_1600_in_tr(cx: &mut TestAppContext) {
+    let (vcx, _) = settings_tab(cx, "tr");
+    for width in [1440.0, 1600.0] {
+        vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.0)));
+        vcx.run_until_parked();
+        vcx.cx
+            .update(|cx| settings_fixtures::show_section(Section::Formatting, cx));
+        redraw_full(vcx);
+        if bounds(vcx, "settings-row-format.type_case").is_none() {
+            click_at(vcx, "settings-fmt-more");
+        }
+        redraw_full(vcx);
+        let panel = bounds(vcx, "settings-fmt-preview-panel").expect("the preview");
+        let first = bounds(vcx, "settings-row-format.preset").expect("the first row");
+        assert!(
+            panel.top() <= first.top() + gpui::px(1.0) && panel.left() >= first.right(),
+            "{width}: the preview {panel:?} is beside the options (first row {first:?})"
+        );
+        for r in settings_rows() {
+            if rows::row_section(r.key) != Some(Section::Formatting) {
+                continue;
+            }
+            let n = vcx.cx.read(|cx| rows::choices(cx, r.key)).len();
+            let mut names: Vec<String> =
+                (0..n).map(|i| format!("segmented-{}-{i}", r.key)).collect();
+            names.push(format!("settings-select-{}", r.key));
+            names.push(format!("settings-row-{}", r.key));
+            for name in names {
+                if let Some(b) = bounds(vcx, &name) {
+                    assert!(
+                        b.right() <= panel.left() + gpui::px(0.5),
+                        "{width}: {name} runs under the preview ({b:?}, preview {panel:?})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Fix round 1 (M4): a preview that fails (its job panics) says the preview is unavailable,
+/// keeps the box's height, and is asked again once the options change.
+#[gpui::test]
+fn a_failed_preview_says_so_and_is_asked_again_on_change(cx: &mut TestAppContext) {
+    let (vcx, _) = settings_tab(cx, "en");
+    in_window(vcx, |window, _| window.activate_window());
+    vcx.cx
+        .update(|cx| settings_fixtures::fail_previews(true, cx));
+    show(vcx, Section::Formatting);
+    wait_until(vcx, "the failure", |vcx| {
+        vcx.cx.read(settings_fixtures::preview_failed)
+    });
+    redraw_full(vcx);
+    assert_eq!(vcx.cx.read(settings_fixtures::format_preview), None);
+    assert_eq!(
+        label_with_id(vcx, "settings-fmt-preview-unavailable").as_deref(),
+        Some("The preview is not available for these options.")
+    );
+    let failed_box = bounds(vcx, "settings-fmt-preview").expect("the box");
+    // Not asked again for the same options (no loop of failing jobs).
+    redraw_full(vcx);
+    assert!(vcx.cx.read(settings_fixtures::preview_failed));
+    // The next change asks again; it answers.
+    vcx.cx
+        .update(|cx| settings_fixtures::fail_previews(false, cx));
+    click_segment(vcx, "format.keyword_case", "lower");
+    wait_until(vcx, "a preview again", |vcx| {
+        vcx.cx
+            .read(settings_fixtures::format_preview)
+            .is_some_and(|t| t.starts_with("select"))
+    });
+    assert!(!vcx.cx.read(settings_fixtures::preview_failed));
+    assert!(label_with_id(vcx, "settings-fmt-preview-unavailable").is_none());
+    assert_eq!(
+        bounds(vcx, "settings-fmt-preview").map(|b| b.top()),
+        Some(failed_box.top())
+    );
+}
+
+/// Fix round 1 (M5; the review's G3): arrow keys on the preset row move the focus only, and
+/// pressing the preset already chosen keeps the options the user set.
+#[gpui::test]
+fn the_preset_row_is_a_guard(cx: &mut TestAppContext) {
+    let (vcx, _) = settings_tab(cx, "en");
+    in_window(vcx, |window, _| window.activate_window());
+    show(vcx, Section::Formatting);
+    assert!(rows::is_guard("format.preset"));
+    click_segment(vcx, "format.comma", "leading");
+    click_segment(vcx, "format.keyword_case", "lower");
+    // Pressing Default (already chosen) changes nothing.
+    click_segment(vcx, "format.preset", "default");
+    let s = settings(vcx).format;
+    assert_eq!(
+        (s.comma, s.keyword_case),
+        (Some(CommaStyle::Leading), Some(CaseStyle::Lower))
+    );
+    // The focus is on the Default segment now; → and ← move it without choosing.
+    vcx.simulate_keystrokes("right");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("right");
+    vcx.run_until_parked();
+    let s = settings(vcx).format;
+    assert_eq!(s.preset, FormatPreset::Default);
+    assert_eq!(
+        (s.comma, s.keyword_case),
+        (Some(CommaStyle::Leading), Some(CaseStyle::Lower))
+    );
+    // Enter chooses the focused one (Aligned) and resets the options (Enter down and up:
+    // GPUI makes it a click on key-up).
+    vcx.simulate_keystrokes("enter");
+    vcx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    vcx.run_until_parked();
+    let s = settings(vcx).format;
+    assert_eq!(s.preset, FormatPreset::Aligned);
+    assert_eq!((s.comma, s.keyword_case), (None, None));
+}
+
+/// Fix round 1 (M3, ruling R-M5-90): "Clear completion history" asks first; Cancel is the
+/// default, so Enter clears nothing.
+#[gpui::test]
+fn clearing_completion_history_asks_first(cx: &mut TestAppContext) {
+    let (vcx, _) = settings_tab(cx, "en");
+    in_window(vcx, |window, _| window.activate_window());
+    show(vcx, Section::Completion);
+    click_at(vcx, "settings-compl-clear");
+    assert!(vcx.cx.read(settings_fixtures::clear_question_open));
+    assert_eq!(strip(&dialog_title(vcx)), "Clear the completion history?");
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    assert!(!vcx.cx.read(settings_fixtures::clear_question_open));
+    assert!(
+        !toast_texts(vcx)
+            .iter()
+            .any(|t| strip(t).starts_with("Cleared") || strip(t).starts_with("There was")),
+        "Enter cancels: {:?}",
+        toast_texts(vcx)
+    );
 }

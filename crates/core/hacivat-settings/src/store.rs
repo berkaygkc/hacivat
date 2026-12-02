@@ -1785,4 +1785,73 @@ mod tests {
         let keys: Vec<&str> = o.diags.iter().map(|d| d.key.as_str()).collect();
         assert_eq!(keys, ["lint.missing_group_by_on_sqlite", "lint.rules.all"]);
     }
+
+    // ## m5-t42 fix round 1 (M6)
+    #[test]
+    fn m5_t42_alias_tables_refuse_format_characters_and_empty_parts() {
+        use crate::schema::{AliasTable, AliasWord, CustomAliasError, CustomAliases};
+        for bad in [
+            "\u{202e}x",
+            "a\u{200d}b",
+            "a\u{200b}",
+            "\u{feff}t",
+            "a\u{2066}b",
+            ".",
+            ".a",
+            "a.",
+            "a..b",
+            "a\u{00a0}",
+        ] {
+            assert_eq!(AliasTable::new(bad), None, "{bad:?}");
+        }
+        for good in [
+            "a.b",
+            "sales.orders",
+            "x.y.z",
+            "Order Details",
+            "şehir",
+            "a\"b",
+            "\\",
+        ] {
+            assert!(AliasTable::new(good).is_some(), "{good:?}");
+        }
+        // The alias: a letter or `_` first, then letters, digits, `_` or `$`.
+        assert!(AliasWord::new("a$").is_some());
+        assert_eq!(AliasWord::new("$a"), None);
+        assert_eq!(AliasWord::new("a\u{200d}b"), None);
+        assert_eq!(
+            CustomAliases::parse("sales..orders = so"),
+            Err(CustomAliasError::Pair("sales..orders = so".into()))
+        );
+    }
+
+    // ## m5-t42 fix round 1: the review's probes P2 and P3, kept.
+    #[test]
+    fn m5_t42_alias_tables_round_trip_over_a_standard_table_and_odd_keys() {
+        use crate::schema::{AliasTable, AliasWord, CustomAliases};
+        let p = write_tmp(
+            "version = 1\n[completion.custom_aliases]\ncustomers = \"cu\"\n\n[format]\npreset = \"compact\"\n",
+        );
+        let base = load(&p).settings;
+        let mut new = base.clone();
+        let mut a = CustomAliases::default();
+        for (k, v) in [
+            ("orders", "o"),
+            ("a\"b", "ab"),
+            ("Order Details", "od"),
+            ("İşlem", "İ"),
+            ("x.y.z", "xyz"),
+            ("'q'", "q"),
+            ("\\", "bs"),
+        ] {
+            assert!(a.insert(AliasTable::new(k).unwrap(), AliasWord::new(v).unwrap()));
+        }
+        new.completion.custom_aliases = a.clone();
+        assert_eq!(save_changes(&p, &base, &new).unwrap(), vec![]);
+        let t = std::fs::read_to_string(&p).unwrap();
+        let o = load(&p);
+        assert_eq!(o.diags, vec![], "{t}");
+        assert_eq!(o.settings, new, "{t}");
+        assert_eq!(CustomAliases::parse(&a.to_text()), Ok(a));
+    }
 }

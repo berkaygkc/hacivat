@@ -14,7 +14,8 @@
 //! - **The preview** formats a fixed PostgreSQL sample with the options in effect on the
 //!   a big-stack thread (never on the UI thread, R-M5-25), each change asked for once
 //!   (`FormatControls::follow`). Until the new text arrives the old one stays (no blank frame,
-//!   no jump); the panel sits beside the options (below them under 1,600 px), so a preview that
+//!   no jump); the panel sits beside the options when the page has room for both (under them
+//!   otherwise, the row flex-wraps; R-M5-91), so a preview that
 //!   grows never moves an option (the Still Focus Rule, R-DF-8).
 //! - **R-M5-70** is said under the preview: formatting changes only white space, line breaks
 //!   and keyword case, and MySQL, MariaDB and SQLite name unaliased result columns after their
@@ -96,12 +97,13 @@ const LIKE_KEYWORDS: &str = "keywords";
 
 /// The line width field (characters).
 const WIDTH_FIELD_PX: f32 = 72.0;
-/// The preview column beside the options, and the window width below which it goes under them.
-/// NOTES surface 7 says 1,100 px; with the explorer (276 px), the settings navigation (176 px)
-/// and the 200 px title column, the options' controls keep their room beside a 440 px preview
-/// only from about 1,600 px (the Segmented rows of the 960 px check need some 260 px).
-const PREVIEW_PX: f32 = 440.0;
-const PREVIEW_BESIDE_MIN_PX: f32 = 1600.0;
+/// ## m5-t42 fix round 1 (R-M5-91): the preview column (a 360 px box and the panel's 16 px
+/// sides), and the least width of the options column beside it: its 16 px sides, the 200 px
+/// title column, the 16 px gap and the 260 px the widest Segmented control needs (Turkish, the
+/// 960 px check). The row holding both flex-wraps the preview under the options when the page
+/// is narrower than both together (at 1,440 px with the explorer it is beside them).
+const PREVIEW_PX: f32 = 392.0;
+pub(super) const OPTIONS_MIN_PX: f32 = 520.0;
 /// The preview's least height in lines: the sample's Default layout fits, so the usual changes
 /// never change the panel's height.
 const PREVIEW_MIN_LINES: f32 = 14.0;
@@ -345,6 +347,15 @@ fn custom_note(f: &FormatSettings, cx: &App) -> Option<SharedString> {
 
 // ---- the page's controls --------------------------------------------------------------------
 
+// ## m5-t42 fix round 1 (M4)
+/// Test hook: the next previews fail as a panicking job would (`fixtures::fail_previews`).
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+pub(super) struct PreviewFault(pub(super) bool);
+
+#[cfg(feature = "test-support")]
+impl hacivat_ui_core::gpui_surface::Global for PreviewFault {}
+
 /// The Formatting section's own controls, owned by the settings page.
 pub struct FormatControls {
     width: Entity<TextInput>,
@@ -359,6 +370,10 @@ pub struct FormatControls {
     /// The preview shown, and the `[format]` settings it (or the request on its way) is for.
     preview: Option<Preview>,
     asked: Option<FormatSettings>,
+    /// ## m5-t42 fix round 1 (M4): the settings whose preview failed (the job panicked or its
+    /// thread could not start): not asked again until the options change; the box says the
+    /// preview is unavailable.
+    failed: Option<FormatSettings>,
     pending: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -389,6 +404,7 @@ impl FormatControls {
             more_focus: cx.focus_handle(),
             preview: None,
             asked: None,
+            failed: None,
             pending: None,
             _subscriptions: vec![events, blur],
         }
@@ -397,6 +413,11 @@ impl FormatControls {
     /// The preview's text (tests and the shots read it).
     pub fn preview_text(&self) -> Option<&str> {
         self.preview.as_ref().map(|p| p.text.as_str())
+    }
+
+    /// Whether the preview for the options in effect failed.
+    pub fn preview_failed(&self) -> bool {
+        self.failed.is_some()
     }
 
     fn saved_width(cx: &App) -> u16 {
@@ -467,23 +488,45 @@ impl FormatControls {
                 self.show_width(w, cx);
             }
         }
-        if !preview_shown || self.asked.as_ref() == Some(&settings.format) {
+        if !preview_shown
+            || self.asked.as_ref() == Some(&settings.format)
+            || self.failed.as_ref() == Some(&settings.format)
+        {
             return;
         }
+        self.failed = None;
         self.asked = Some(settings.format);
-        let answer = PreviewRunner::new().format(format_options(&settings.format));
+        let opts = format_options(&settings.format);
+        #[cfg(feature = "test-support")]
+        let fault = cx.try_global::<PreviewFault>().is_some_and(|f| f.0);
+        #[cfg(not(feature = "test-support"))]
+        let fault = false;
+        let answer = if fault {
+            PreviewRunner::new().run(|| panic!("an injected preview failure"))
+        } else {
+            PreviewRunner::new().format(opts)
+        };
         let asked = settings.format;
         // The task replaces the one on its way: only the newest answer is shown.
         self.pending = Some(cx.spawn(async move |page, cx| {
-            let Ok(preview) = answer.await else {
-                return;
-            };
+            let answer = answer.await;
             let _ = page.update(cx, |page, cx| {
-                if page.format.asked.as_ref() == Some(&asked) {
-                    page.format.preview = Some(preview);
-                    page.format.pending = None;
-                    cx.notify();
+                let f = &mut page.format;
+                if f.asked.as_ref() != Some(&asked) {
+                    return;
                 }
+                match answer {
+                    Ok(preview) => f.preview = Some(preview),
+                    // ## m5-t42 fix round 1 (M4): no answer will come for these options; the
+                    // old text was for others, so it goes too.
+                    Err(_) => {
+                        f.asked = None;
+                        f.failed = Some(asked);
+                        f.preview = None;
+                    }
+                }
+                f.pending = None;
+                cx.notify();
             });
         }));
     }
@@ -491,52 +534,73 @@ impl FormatControls {
     /// The controls of row `key` when it is one of this section's own (not a Segmented).
     pub(super) fn control(&self, key: &str, theme: &Theme, cx: &App) -> Option<AnyElement> {
         let t = theme.tokens;
+        let ink = t.colors.text_2.to_hsla();
         match key {
-            LINE_WIDTH => Some(
-                div()
-                    .debug_selector(|| "settings-fmt-width-field".to_string())
-                    .flex_none()
-                    .w(px(WIDTH_FIELD_PX))
-                    .child(self.width.clone())
-                    .into_any_element(),
-            ),
-            IDENTIFIER_CASE => Some(
-                Label::new(
-                    tr(cx, ids::hv::SETTINGS_FMT_NAMES_VALUE, NoArgs),
-                    TextSource::Fluent,
-                    t.type_ramp.body,
-                    t.colors.text_2.to_hsla(),
+            // ## m5-t42 fix round 1 (M1): the range (or what a typed width was set to) sits
+            // beside the field, always, one caption line in the field's height: showing the
+            // clamp never moves a row (Still Focus).
+            LINE_WIDTH => {
+                let note = match self.width_clamped {
+                    Some(w) => crate::explorer::live::text(
+                        cx,
+                        "hv-settings-fmt-width-clamped",
+                        vec![("width", ArgValue::Count(u64::from(w)))],
+                    ),
+                    None => tr(cx, ids::hv::SETTINGS_FMT_WIDTH_RANGE, NoArgs),
+                };
+                Some(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(t.spacing.md))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-fmt-width-field".to_string())
+                                .flex_none()
+                                .w(px(WIDTH_FIELD_PX))
+                                .child(self.width.clone()),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                paragraph(note, TextSource::Fluent, t.type_ramp.caption, ink)
+                                    .id("settings-fmt-width-note"),
+                            ),
+                        )
+                        .into_any_element(),
                 )
-                .id("settings-fmt-names-value")
-                .into_any_element(),
+            }
+            // ## m5-t42 fix round 1 (I1): a wrapping paragraph (the Turkish value was cut).
+            IDENTIFIER_CASE => Some(
+                div()
+                    .w_full()
+                    .child(
+                        paragraph(
+                            tr(cx, ids::hv::SETTINGS_FMT_NAMES_VALUE, NoArgs),
+                            TextSource::Fluent,
+                            t.type_ramp.body,
+                            ink,
+                        )
+                        .id("settings-fmt-names-value"),
+                    )
+                    .into_any_element(),
             ),
             _ => None,
         }
     }
 
-    /// The note under the line width field after a typed width was set to a bound.
-    pub(super) fn width_note(&self, cx: &App) -> Option<SharedString> {
-        self.width_clamped.map(|w| {
-            crate::explorer::live::text(
-                cx,
-                "hv-settings-fmt-width-clamped",
-                vec![("width", ArgValue::Count(u64::from(w)))],
-            )
-        })
-    }
-
-    /// Whether the preview goes beside the options (else under them).
-    pub(super) fn beside(window: &Window) -> bool {
-        window.viewport_size().width >= px(PREVIEW_BESIDE_MIN_PX)
-    }
-
     /// The preview panel: its title and note, the formatted sample in the syntax colours, how
     /// many options differ from the preset ("Custom"), and R-M5-70's note.
+    ///
+    /// ## m5-t42 fix round 1 (R-M5-91): [`PREVIEW_PX`] wide; it sits beside the options when
+    /// the page has room for both (the row flex-wraps it under them otherwise, see
+    /// `SettingsPage::render`). A sample line wider than the box wraps at a word, never cut (no
+    /// Hacivat surface scrolls sideways: the frame checks count a sideways cut as clipped).
     pub(super) fn preview_panel(
         &self,
         format: &FormatSettings,
         theme: &Theme,
-        beside: bool,
         cx: &App,
     ) -> AnyElement {
         let t = theme.tokens;
@@ -552,8 +616,7 @@ impl FormatControls {
             .bg(c.ground.to_hsla())
             .border_1()
             .border_color(c.seam.to_hsla())
-            .rounded(px(t.radii.md))
-            .overflow_hidden();
+            .rounded(px(t.radii.md));
         if let Some(p) = &self.preview {
             let ink = |class: PreviewClass| -> Hsla {
                 match class {
@@ -570,9 +633,9 @@ impl FormatControls {
                 let mut row = div()
                     .flex()
                     .flex_row()
-                    .flex_none()
-                    .h(px(mono.line_height))
-                    .whitespace_nowrap();
+                    .flex_wrap()
+                    .w_full()
+                    .min_h(px(mono.line_height));
                 for (text, class) in line {
                     row = row.child(
                         Label::new(text, TextSource::Data, mono, ink(class))
@@ -582,20 +645,28 @@ impl FormatControls {
                 }
                 code = code.child(row.id(("settings-fmt-preview-line", n)));
             }
+        } else if self.failed.is_some() {
+            code = code.child(
+                paragraph(
+                    tr(cx, ids::hv::SETTINGS_FMT_PREVIEW_UNAVAILABLE, NoArgs),
+                    TextSource::Fluent,
+                    t.type_ramp.caption,
+                    c.text_2.to_hsla(),
+                )
+                .id("settings-fmt-preview-unavailable"),
+            );
         }
-        let mut panel = div()
+        div()
+            .id("settings-fmt-preview-panel")
+            .debug_selector(|| "settings-fmt-preview-panel".to_string())
             .flex()
             .flex_col()
+            .flex_none()
+            .w(px(PREVIEW_PX))
             .gap(px(t.spacing.sm))
             .pt(px(t.spacing.md))
             .pb(px(t.spacing.lg))
-            .px(px(t.spacing.xl));
-        panel = if beside {
-            panel.flex_none().w(px(PREVIEW_PX))
-        } else {
-            panel.w_full()
-        };
-        panel
+            .px(px(t.spacing.xl))
             .child(
                 Label::new(
                     tr(cx, ids::hv::SETTINGS_FMT_PREVIEW, NoArgs),
@@ -638,8 +709,9 @@ impl FormatControls {
     }
 }
 
-/// The preview's lines, each as its painted pieces; a tab shows as four spaces (the preview is
-/// no editor: its tab stops would be the label's).
+/// The preview's lines, each as its painted pieces, one word per piece (with the blanks after
+/// it), so a line wider than the box wraps at a word; a tab shows as four spaces (the preview
+/// is no editor: its tab stops would be the label's).
 fn preview_lines(p: &Preview) -> Vec<Vec<(SharedString, PreviewClass)>> {
     let mut lines: Vec<Vec<(SharedString, PreviewClass)>> = vec![Vec::new()];
     for (range, class) in &p.spans {
@@ -648,11 +720,12 @@ fn preview_lines(p: &Preview) -> Vec<Vec<(SharedString, PreviewClass)>> {
             if i > 0 {
                 lines.push(Vec::new());
             }
-            if !part.is_empty() {
-                let shown = part.replace('\t', "    ");
-                if let Some(line) = lines.last_mut() {
-                    line.push((SharedString::from(shown), *class));
-                }
+            let shown = part.replace('\t', "    ");
+            let Some(line) = lines.last_mut() else {
+                continue;
+            };
+            for word in words(&shown) {
+                line.push((SharedString::from(word.to_string()), *class));
             }
         }
     }
@@ -660,6 +733,26 @@ fn preview_lines(p: &Preview) -> Vec<Vec<(SharedString, PreviewClass)>> {
         lines.pop();
     }
     lines
+}
+
+/// `text` cut after each run of blanks (a leading indent stays one piece): `"  a b  c"` →
+/// `"  "`, `"a "`, `"b  "`, `"c"`.
+fn words(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut in_blank = false;
+    for (i, ch) in text.char_indices() {
+        let blank = ch == ' ';
+        if in_blank && !blank && i > start {
+            out.push(&text[start..i]);
+            start = i;
+        }
+        in_blank = blank;
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
 }
 
 /// The "N more options" / "Fewer options" button's label.

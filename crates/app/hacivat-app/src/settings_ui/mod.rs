@@ -513,31 +513,22 @@ impl SettingsPage {
         } else if let Some((p, level)) = lint::rule_id(key)
             .and_then(|id| lint::project(cx).and_then(|p| Some((p, lint::project_level(p, id)?))))
         {
+            // ## m5-t42 fix round 1 (I1): a wrapping paragraph (the Turkish text was cut).
             line = line.child(
-                Label::new(
-                    lint::set_in_text(p, level, cx),
-                    TextSource::Fluent,
-                    t.type_ramp.body,
-                    c.text_2.to_hsla(),
-                )
-                .id(SharedString::from(format!("settings-lint-set-in-{key}"))),
+                div().w_full().child(
+                    paragraph(
+                        lint::set_in_text(p, level, cx),
+                        TextSource::Fluent,
+                        t.type_ramp.body,
+                        c.text_2.to_hsla(),
+                    )
+                    .id(format!("settings-lint-set-in-{key}")),
+                ),
             );
         } else if let Some(control) = self.selects.control(key) {
             line = line.child(control);
         } else {
             line = line.child(segmented_row(key, settings, cx));
-        }
-        // ## m5-t42-settings: the fix a rule offers, after its choices.
-        if let Some(fix) = lint::rule_id(key).and_then(lint::fix_label) {
-            line = line.child(
-                Label::new(
-                    tr(cx, fix, NoArgs),
-                    TextSource::Fluent,
-                    t.type_ramp.caption,
-                    c.text_2.to_hsla(),
-                )
-                .id(SharedString::from(format!("settings-lint-fix-{key}"))),
-            );
         }
         if !self.query.trim().is_empty()
             && let Some(section) = row_section(key)
@@ -560,6 +551,31 @@ impl SettingsPage {
             .min_w_0()
             .gap(px(t.spacing.xs))
             .child(line);
+        // ## m5-t42 fix round 1 (I1): a lint rule's id (mono, `text-3`; users type it in
+        // suppression comments) and the fix it offers, under its choices as wrapping paragraphs:
+        // in the 200 px title column the longer ids were cut.
+        if let Some(id) = lint::rule_id(key) {
+            control = control.child(
+                paragraph(
+                    SharedString::new_static(id),
+                    TextSource::Data,
+                    t.type_ramp.mono_micro,
+                    c.text_3.to_hsla(),
+                )
+                .id(format!("settings-lint-id-{key}")),
+            );
+            if let Some(fix) = lint::fix_label(id) {
+                control = control.child(
+                    paragraph(
+                        tr(cx, fix, NoArgs),
+                        TextSource::Fluent,
+                        t.type_ramp.caption,
+                        c.text_2.to_hsla(),
+                    )
+                    .id(format!("settings-lint-fix-{key}")),
+                );
+            }
+        }
         match key {
             REGIONAL_FORMAT => {
                 control = control.child(self.regional_preview(theme, cx));
@@ -639,11 +655,6 @@ impl SettingsPage {
                     control = control.child(info_note(error, "settings-compl-custom-error", theme));
                 }
             }
-            formatting::LINE_WIDTH => {
-                if let Some(note) = self.format.width_note(cx) {
-                    control = control.child(info_note(note, "settings-fmt-width-clamped", theme));
-                }
-            }
             _ => {}
         }
         if let Some(note) = rows::row_note(key) {
@@ -686,17 +697,7 @@ impl SettingsPage {
                             c.text_2.to_hsla(),
                         )
                         .id(title_id),
-                    )
-                    // ## m5-t42-settings: a lint rule's id under its name (mono, `text-3`).
-                    .children(lint::rule_id(key).map(|id| {
-                        Label::new(
-                            SharedString::new_static(id),
-                            TextSource::Data,
-                            t.type_ramp.mono_micro,
-                            c.text_3.to_hsla(),
-                        )
-                        .id(SharedString::from(format!("settings-lint-id-{key}")))
-                    })),
+                    ),
             )
             .child(control)
     }
@@ -1038,23 +1039,28 @@ impl Render for SettingsPage {
         }
         if preview_shown {
             rows_col = rows_col.child(self.more_button(&theme, cx));
-            let beside = formatting::FormatControls::beside(window);
-            let preview = self
-                .format
-                .preview_panel(&settings.format, &theme, beside, cx);
-            list = if beside {
-                list.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_start()
-                        .w_full()
-                        .child(rows_col.flex_1().min_w_0())
-                        .child(preview),
-                )
-            } else {
-                list.child(rows_col.w_full()).child(preview)
-            };
+            let preview = self.format.preview_panel(&settings.format, &theme, cx);
+            // ## m5-t42 fix round 1 (R-M5-91): one row that wraps. The options take at least
+            // `OPTIONS_MIN_PX` and grow; the preview keeps its width. When the page holds both,
+            // the preview is beside the options (1,440 px with the explorer); else the layout
+            // puts it under them. Decided by the layout of the page's own width, in the frame
+            // itself: no measuring frame, no flip.
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_start()
+                    .w_full()
+                    .child(
+                        rows_col
+                            .flex_grow(1.0)
+                            .flex_shrink(1.0)
+                            .flex_basis(px(formatting::OPTIONS_MIN_PX))
+                            .min_w_0(),
+                    )
+                    .child(preview),
+            );
         } else {
             list = list.child(rows_col.w_full());
         }
@@ -1270,6 +1276,22 @@ pub mod fixtures {
     pub fn select_shown(key: &str, cx: &App) -> Option<String> {
         let page = open_page(cx)?;
         page.read(cx).selects.shown(key, cx).map(|s| s.to_string())
+    }
+
+    // ## m5-t42 fix round 1 (M4)
+    /// Makes every preview asked from now on fail as a panicking job does (`false`: as usual).
+    pub fn fail_previews(on: bool, cx: &mut App) {
+        cx.set_global(super::formatting::PreviewFault(on));
+    }
+
+    /// Whether the preview for the options in effect failed.
+    pub fn preview_failed(cx: &App) -> bool {
+        open_page(cx).is_some_and(|p| p.read(cx).format.preview_failed())
+    }
+
+    /// Whether the "Clear completion history" question is open.
+    pub fn clear_question_open(cx: &App) -> bool {
+        super::completion::clear_question_open(cx)
     }
 
     /// The formatter preview's text, once one arrived.

@@ -5960,7 +5960,7 @@ hv-settings-compl-custom-note = Pairs of table = alias separated by commas, such
 # Shown under the field when what was typed could not be saved.
 # Variables:
 #   $pair (String) - the pair as typed, verbatim, e.g. orders o.
-hv-settings-compl-custom-error = Not saved: { $pair } is not a table = alias pair. An alias is one word of letters, digits and _.
+hv-settings-compl-custom-error = Not saved: { $pair } is not a table = alias pair. A table name has no empty part between dots; an alias starts with a letter or _ and goes on with letters, digits, _ or $.
 # Shown under the field when too many pairs were typed.
 # Variables:
 #   $max (Number) - the most aliases there may be, e.g. 200.
@@ -5983,6 +5983,14 @@ hv-settings-compl-cleared = { $count ->
     }
 # A toast when the completion history could not be cleared.
 hv-settings-compl-clear-failed = The completion history could not be cleared. Nothing changed.
+# The question before Clear completion history (R-M5-90); Cancel is its default button.
+hv-settings-compl-clear-title = Clear the completion history?
+# The question's text.
+hv-settings-compl-clear-body = What Hacivat learned from the suggestions you picked is deleted from this computer, for every connection. This can't be undone.
+# The question's button that clears.
+hv-settings-compl-clear-btn = Clear history
+# A toast when the history file turned out damaged while clearing (it was set aside as a backup).
+hv-settings-compl-clear-damaged = The history file was damaged, so Hacivat set it aside as a backup. The completion history wasn't cleared from it; clear again to clear the new file.
 # Settings › Formatting row (R-M5-19).
 hv-settings-fmt-preset = Preset
 # A preset.
@@ -6018,10 +6026,12 @@ hv-settings-fmt-indent = Indent
 hv-settings-fmt-indent-tab = Tab
 # Settings › Formatting row: the widest a formatted line may get, in characters.
 hv-settings-fmt-width = Line width
-# Shown under the line width field when what was typed was outside 20 to 1,000.
+# Beside the line width field: the widths it takes.
+hv-settings-fmt-width-range = 20 to 1,000 characters
+# Beside the line width field, in place of hv-settings-fmt-width-range, when what was typed was outside 20 to 1,000.
 # Variables:
 #   $width (Number) - the width saved instead, e.g. 1,000.
-hv-settings-fmt-width-clamped = Line widths go from 20 to 1,000 characters; set to { $width }.
+hv-settings-fmt-width-clamped = Set to { $width } (20 to 1,000)
 # Settings › Formatting row: where the comma of a broken list goes.
 hv-settings-fmt-commas = Commas
 # A choice of the commas and AND/OR rows.
@@ -6073,6 +6083,8 @@ hv-settings-fmt-final-newline = End the file with a line break
 hv-settings-fmt-preview = Preview
 # Under the title.
 hv-settings-fmt-preview-note = A fixed sample, formatted with the options on this page.
+# In the preview's box when the sample could not be formatted with these options.
+hv-settings-fmt-preview-unavailable = The preview is not available for these options.
 # Under the preview (R-M5-70): what formatting may change.
 hv-settings-fmt-result-names = Formatting changes only spaces, line breaks and the case of keywords. MySQL, MariaDB and SQLite name a result column that has no alias after its text, so there a reformat can rename it: give such columns an alias (SELECT a + 1 AS total).
 # Settings › Lint: the rule table's column headings.

@@ -129,9 +129,20 @@ impl PreviewRunner {
     /// [`SAMPLE`] formatted with `opts`. The answer arrives on the receiver; it is cancelled
     /// (never answered) when the thread could not start or the job panicked.
     pub fn format(&self, opts: FormatOptions) -> oneshot::Receiver<Preview> {
+        self.run(move || preview(SAMPLE, &opts))
+    }
+
+    // ## m5-t42 fix round 1 (M4)
+    /// Runs `job` on a big-stack thread of its own and answers its preview; the receiver is
+    /// cancelled when the thread could not start or `job` panicked (the app's tests make it
+    /// panic to check the "preview unavailable" path).
+    pub fn run(
+        &self,
+        job: impl FnOnce() -> Preview + Send + 'static,
+    ) -> oneshot::Receiver<Preview> {
         let (tx, rx) = oneshot::channel();
         let _ = sql_text::stack::spawn_big_stack("hacivat-format-preview".into(), move || {
-            let _ = tx.send(preview(SAMPLE, &opts));
+            let _ = tx.send(job());
         });
         rx
     }
@@ -292,5 +303,9 @@ mod tests {
         let rx = runner.format(FormatOptions::default());
         let p = futures::executor::block_on(rx).expect("an answer");
         assert!(p.text.starts_with("SELECT"));
+        // ## m5-t42 fix round 1 (M4): a job that panics answers nothing (the receiver is
+        // cancelled), it never hangs.
+        let rx = runner.run(|| panic!("a failing preview job"));
+        assert!(futures::executor::block_on(rx).is_err());
     }
 }
