@@ -1,0 +1,38 @@
+-- construct: MATCH AGAINST
+-- kind: Select
+SELECT MATCH (title, body) AGAINST ('kahve' IN BOOLEAN MODE) FROM products
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          MATCH_EXPR
+            WORD "MATCH"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "title"
+            COMMA ","
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "body"
+            R_PAREN ")"
+            WORD "AGAINST"
+            L_PAREN "("
+            LITERAL
+              STRING "'kahve'"
+            SEARCH_MODIFIER
+              WORD "IN"
+              WORD "BOOLEAN"
+              WORD "MODE"
+            R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "products"

@@ -1,0 +1,52 @@
+-- construct: GROUP_CONCAT
+-- kind: Select
+SELECT GROUP_CONCAT(DISTINCT sku ORDER BY sku SEPARATOR ','), COUNT(*) FROM products
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "GROUP_CONCAT"
+            ARG_LIST
+              L_PAREN "("
+              WORD "DISTINCT"
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "sku"
+              ORDER_BY_CLAUSE
+                WORD "ORDER"
+                WORD "BY"
+                SORT_ITEM
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "sku"
+              SEPARATOR_CLAUSE
+                WORD "SEPARATOR"
+                STRING "','"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "COUNT"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                STAR
+                  OP "*"
+              R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "products"

@@ -1,0 +1,31 @@
+-- construct: PARTITION
+-- kind: Select
+SELECT * FROM t PARTITION (p0, p1) AS x
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+          PARTITION_LIST
+            WORD "PARTITION"
+            L_PAREN "("
+            NAME
+              IDENT "p0"
+            COMMA ","
+            NAME
+              IDENT "p1"
+            R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "x"

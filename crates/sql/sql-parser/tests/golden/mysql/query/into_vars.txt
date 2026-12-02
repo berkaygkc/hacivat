@@ -1,0 +1,43 @@
+-- construct: INTO @v
+-- kind: Select
+SELECT a, b INTO @x, @y FROM t WHERE id = 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+      INTO_CLAUSE
+        WORD "INTO"
+        INTO_VARS
+          USER_VAR "@x"
+          COMMA ","
+          USER_VAR "@y"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "id"
+          BIN_OP
+            OP "="
+          LITERAL
+            NUMBER "1"

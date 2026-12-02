@@ -1,0 +1,17 @@
+-- construct: INSERT without INTO
+-- kind: Insert
+INSERT t VALUE (1)
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    VALUES_STMT
+      WORD "VALUE"
+      VALUES_ROW
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        R_PAREN ")"

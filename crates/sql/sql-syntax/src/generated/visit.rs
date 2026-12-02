@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:1acdeda3a3d0310c
+// grammar-digest: fnv1a-64:7799a300be66b668
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1482,6 +1482,21 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_match_expr(&mut self, node: &ast::MatchExpr) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_dual_table(&mut self, node: &ast::DualTable) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_search_modifier(&mut self, node: &ast::SearchModifier) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk {
         let _ = node;
         Walk::Children
@@ -2375,6 +2390,15 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
             syntax: node.clone(),
         }),
+        K::MATCH_EXPR => v.visit_match_expr(&ast::MatchExpr {
+            syntax: node.clone(),
+        }),
+        K::DUAL_TABLE => v.visit_dual_table(&ast::DualTable {
+            syntax: node.clone(),
+        }),
+        K::SEARCH_MODIFIER => v.visit_search_modifier(&ast::SearchModifier {
+            syntax: node.clone(),
+        }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {
             syntax: node.clone(),
         }),
@@ -2992,6 +3016,12 @@ pub trait VisitExhaustive {
     fn visit_expr_fragment(&mut self, node: &ast::ExprFragment) -> Walk;
 
     fn visit_sort_list_fragment(&mut self, node: &ast::SortListFragment) -> Walk;
+
+    fn visit_match_expr(&mut self, node: &ast::MatchExpr) -> Walk;
+
+    fn visit_dual_table(&mut self, node: &ast::DualTable) -> Walk;
+
+    fn visit_search_modifier(&mut self, node: &ast::SearchModifier) -> Walk;
 
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk;
 
@@ -3869,6 +3899,15 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
+            syntax: node.clone(),
+        }),
+        K::MATCH_EXPR => v.visit_match_expr(&ast::MatchExpr {
+            syntax: node.clone(),
+        }),
+        K::DUAL_TABLE => v.visit_dual_table(&ast::DualTable {
+            syntax: node.clone(),
+        }),
+        K::SEARCH_MODIFIER => v.visit_search_modifier(&ast::SearchModifier {
             syntax: node.clone(),
         }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {

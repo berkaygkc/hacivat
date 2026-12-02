@@ -1,0 +1,88 @@
+-- construct: multi-table UPDATE
+-- kind: Update
+UPDATE t JOIN u ON t.id = u.id, v SET t.a = u.a, v.b = 2 WHERE v.c = t.c
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WORD "UPDATE"
+    JOIN_EXPR
+      TABLE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "t"
+      JOIN_TYPE
+        WORD "JOIN"
+      TABLE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "u"
+      ON_CONSTRAINT
+        WORD "ON"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+              DOT "."
+              NAME_REF
+                IDENT "id"
+          BIN_OP
+            OP "="
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+              DOT "."
+              NAME_REF
+                IDENT "id"
+    COMMA ","
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "v"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+        DOT "."
+        NAME_REF
+          IDENT "a"
+      OP "="
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "u"
+          DOT "."
+          NAME_REF
+            IDENT "a"
+    COMMA ","
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "v"
+        DOT "."
+        NAME_REF
+          IDENT "b"
+      OP "="
+      LITERAL
+        NUMBER "2"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "v"
+            DOT "."
+            NAME_REF
+              IDENT "c"
+        BIN_OP
+          OP "="
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+            DOT "."
+            NAME_REF
+              IDENT "c"

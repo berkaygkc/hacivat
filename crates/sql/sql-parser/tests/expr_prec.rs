@@ -344,12 +344,20 @@ fn every_row_spelling_parses_in_its_position() {
                 if op == sql_dialect::prec::OTHER {
                     continue;
                 }
-                let text = format!("a {op} b");
+                // ## m5-t15 (named exception): MySQL assigns only to a `@variable` and takes
+                // `MEMBER OF`'s operand in parentheses (the server's grammar).
+                let mysql = d.id == sql_dialect::DialectId::MySql;
+                let (lhs, rhs) = match op.as_str() {
+                    ":=" if mysql => ("@a", "b"),
+                    "MEMBER OF" if mysql => ("a", "(b)"),
+                    _ => ("a", "b"),
+                };
+                let text = format!("{lhs} {op} {rhs}");
                 let p = tolerant(&format!("SELECT {text}"), d);
                 assert!(p.errors.is_empty(), "{:?} {text}: {:?}", d.id, p.errors);
                 let e = target_expr(&p);
                 assert_eq!(e.kind(), K::BIN_EXPR, "{:?} {text}", d.id);
-                assert_eq!(sexpr(&e), format!("{op}(a,b)"), "{:?}", d.id);
+                assert_eq!(sexpr(&e), format!("{op}({lhs},{rhs})"), "{:?}", d.id);
             }
         }
     }
@@ -432,6 +440,11 @@ fn mysql_predicates_bind_tighter_than_comparisons() {
             ("a LIKE b ESCAPE c AND d", "AND(LIKE(a,b,ESCAPE c),d)"),
             ("a LIKE -b", "LIKE(a,-(b))"),
         ] {
+            // ## m5-t15 (named exception): MariaDB has no `MEMBER OF` (an error there).
+            if expr.contains("MEMBER OF") && ctx.id == sql_dialect::DialectId::MariaDb {
+                assert!(shape(expr, ctx).ends_with("!UnsupportedFeature"), "{expr}");
+                continue;
+            }
             assert_eq!(shape(expr, ctx), want, "{:?} {expr}", ctx.id);
         }
         // What the server's grammar has no place for is an error (Strict rejects it).

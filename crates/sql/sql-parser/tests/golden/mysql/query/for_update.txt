@@ -1,0 +1,37 @@
+-- construct: FOR UPDATE
+-- kind: Select
+SELECT a FROM t WHERE id = 1 FOR UPDATE SKIP LOCKED
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "id"
+          BIN_OP
+            OP "="
+          LITERAL
+            NUMBER "1"
+    LOCKING_CLAUSE
+      WORD "FOR"
+      LOCK_STRENGTH
+        WORD "UPDATE"
+      WORD "SKIP"
+      WORD "LOCKED"

@@ -1,0 +1,23 @@
+// MySQL's and MariaDB's own query nodes (M5 Task 15; SQL-PARSE-02 MySQL, P3). Grammar facts
+// from the MySQL 8.0/8.4 Reference Manual and the MariaDB Knowledge Base (Inferred, alg/11
+// :193); Task 20's differential checks them against the servers.
+//
+// Every other MySQL/MariaDB query and DML construct has its node in `core.ungram` (Task 1a
+// declared the MySQL children up front: `SelectModifiers`, `IntoOutfile`, `IndexHint`,
+// `OnDuplicateKeyClause`, `RowAlias`, `DeleteTargets`, `SystemTimeClause`, …). The shared
+// `Expr` enum names `MatchExpr` (## m5-t15, a controller-serialised shared-rule change).
+
+// `MATCH (col, …) AGAINST (expr [IN NATURAL LANGUAGE MODE [WITH QUERY EXPANSION] | IN BOOLEAN
+// MODE | WITH QUERY EXPANSION])`: the full-text search function.
+MatchExpr =
+  'MATCH' '(' ColumnRef (',' ColumnRef)* ')'
+  'AGAINST' '(' Expr SearchModifier? ')'
+
+// `FROM DUAL`: MySQL's dummy table, the only item of its FROM clause; it names no relation (the
+// shared `FromItem` enum names it).
+DualTable =
+  'DUAL'
+
+// The search modifier's keywords.
+SearchModifier =
+  ('IN' ('NATURAL' 'LANGUAGE' | 'BOOLEAN') 'MODE')? ('WITH' 'QUERY' 'EXPANSION')?

@@ -1,0 +1,329 @@
+# Task 15's review probes (`tests/mysql_query.rs` `probes_keep_their_verdicts`): <verdict>\t<dialect>\t<statement>.
+# ok: Strict accepts (the manuals' grammar has it); err: Strict rejects (a server syntax error, or a hidden
+# statement); gap: the server accepts, Strict does not read it yet (fail closed). Every verdict is Inferred
+# from the MySQL 8.0/8.4 Reference Manual and the MariaDB Knowledge Base; Task 20 checks them on the servers.
+# dialect: mysql, mariadb, both (unknown versions), mysql8.4, mariadb11.4.
+ok	both	SELECT 1
+ok	both	SELECT * FROM t
+ok	both	SELECT t.* FROM t
+ok	both	SELECT db.t.* FROM db.t
+ok	both	SELECT *, a FROM t
+ok	both	SELECT DISTINCT a FROM t
+ok	both	SELECT DISTINCTROW a FROM t
+ok	both	SELECT ALL a FROM t
+ok	both	SELECT HIGH_PRIORITY STRAIGHT_JOIN a FROM t
+ok	both	SELECT SQL_SMALL_RESULT SQL_BIG_RESULT SQL_BUFFER_RESULT a FROM t GROUP BY a
+ok	both	SELECT SQL_NO_CACHE SQL_CALC_FOUND_ROWS * FROM t LIMIT 1
+ok	both	SELECT DISTINCT SQL_NO_CACHE a FROM t
+ok	both	SELECT a FROM t WHERE b = 1 GROUP BY a HAVING COUNT(*) > 1 ORDER BY a LIMIT 1
+ok	both	SELECT a FROM t LIMIT 10
+ok	both	SELECT a FROM t LIMIT 5, 10
+ok	both	SELECT a FROM t LIMIT 10 OFFSET 5
+ok	both	SELECT a FROM t LIMIT ?, ?
+ok	both	SELECT a FROM t GROUP BY a WITH ROLLUP
+ok	both	SELECT 1 FROM DUAL
+ok	both	SELECT a 'x' FROM t
+ok	both	SELECT a AS 'x' FROM t
+ok	both	SELECT a AS `select` FROM t
+ok	both	SELECT t.select FROM t
+ok	both	SELECT * FROM t AS x
+ok	both	SELECT * FROM t x
+ok	both	SELECT * FROM db.t AS x
+ok	both	SELECT * FROM t PARTITION (p0)
+ok	both	SELECT * FROM t USE INDEX (i)
+ok	both	SELECT * FROM t USE KEY ()
+ok	both	SELECT * FROM t FORCE INDEX (PRIMARY)
+ok	both	SELECT * FROM t IGNORE INDEX FOR ORDER BY (i)
+ok	both	SELECT * FROM t AS x IGNORE INDEX FOR GROUP BY (i) FORCE INDEX FOR JOIN (j)
+ok	both	SELECT * FROM a JOIN b
+ok	both	SELECT * FROM a JOIN b ON a.x = b.x
+ok	both	SELECT * FROM a INNER JOIN b USING (x)
+ok	both	SELECT * FROM a CROSS JOIN b
+ok	both	SELECT * FROM a CROSS JOIN b ON a.x = b.x
+ok	both	SELECT * FROM a STRAIGHT_JOIN b
+ok	both	SELECT * FROM a STRAIGHT_JOIN b ON a.x = b.x
+ok	both	SELECT * FROM a LEFT JOIN b ON a.x = b.x
+ok	both	SELECT * FROM a LEFT OUTER JOIN b USING (x, y)
+ok	both	SELECT * FROM a RIGHT JOIN b ON TRUE
+ok	both	SELECT * FROM a NATURAL JOIN b
+ok	both	SELECT * FROM a NATURAL LEFT JOIN b
+ok	both	SELECT * FROM a NATURAL RIGHT OUTER JOIN b
+ok	both	SELECT * FROM a, b, c
+ok	both	SELECT * FROM a, b JOIN c ON b.x = c.x
+ok	both	SELECT * FROM (a JOIN b ON a.x = b.x)
+ok	both	SELECT * FROM (SELECT 1) AS d
+ok	both	SELECT * FROM (SELECT 1) d
+ok	both	SELECT * FROM ((SELECT 1) UNION (SELECT 2)) AS d
+ok	both	SELECT * FROM t WHERE a IN (SELECT a FROM u)
+ok	both	SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a)
+ok	both	SELECT * FROM t WHERE a = ANY (SELECT a FROM u)
+ok	both	SELECT * FROM t WHERE a > ALL (SELECT a FROM u)
+ok	both	SELECT (SELECT 1)
+ok	both	WITH x AS (SELECT 1) SELECT * FROM x
+ok	both	WITH x (a) AS (SELECT 1), y AS (SELECT 2) SELECT * FROM x, y
+ok	both	WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r
+ok	both	SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) AS d
+ok	both	SELECT 1 UNION SELECT 2
+ok	both	SELECT 1 UNION ALL SELECT 2 ORDER BY 1 LIMIT 1
+ok	both	(SELECT 1) UNION (SELECT 2)
+ok	both	(SELECT a FROM t ORDER BY a LIMIT 1) UNION ALL (SELECT a FROM u)
+ok	both	SELECT 1 INTERSECT SELECT 2
+ok	both	SELECT 1 EXCEPT SELECT 2
+ok	both	SELECT a FROM t FOR UPDATE
+ok	both	SELECT a FROM t FOR UPDATE NOWAIT
+ok	both	SELECT a FROM t FOR UPDATE SKIP LOCKED
+ok	both	SELECT a FROM t LOCK IN SHARE MODE
+ok	both	SELECT a INTO @x FROM t LIMIT 1
+ok	both	SELECT a FROM t LIMIT 1 INTO @x
+ok	both	SELECT a, b FROM t LIMIT 1 INTO @x, @y
+ok	both	SELECT * FROM t INTO OUTFILE '/tmp/x'
+ok	both	SELECT * FROM t INTO OUTFILE '/tmp/x' FIELDS TERMINATED BY ','
+ok	both	SELECT * FROM t INTO OUTFILE '/tmp/x' LINES TERMINATED BY '\n'
+ok	both	SELECT a FROM t LIMIT 1 INTO DUMPFILE '/tmp/x'
+ok	both	SELECT a FROM t WINDOW w AS (ORDER BY a)
+ok	both	SELECT SUM(a) OVER w FROM t WINDOW w AS (PARTITION BY b)
+ok	both	SELECT RANK() OVER (ORDER BY a) FROM t
+ok	both	SELECT COUNT(*) OVER () FROM t
+ok	both	SELECT AVG(a) OVER (ORDER BY b RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t
+ok	both	SELECT a FROM t WHERE a REGEXP 'x' AND b NOT LIKE 'y%'
+ok	both	SELECT a <=> NULL, a DIV b, a MOD b, a XOR b FROM t
+ok	both	SELECT @a := 1
+ok	both	SELECT @a := @b := 2
+ok	both	SELECT @@sql_mode, @@global.max_connections, @@session.time_zone
+ok	both	SELECT _latin1'abc', _utf8mb4'x' COLLATE utf8mb4_bin
+ok	both	SELECT N'abc', X'4F', 0x4F, b'1'
+ok	both	SELECT 'a' 'b'
+ok	both	SELECT DATE '2020-01-01', TIME '12:00:00', TIMESTAMP '2020-01-01 00:00:00'
+ok	both	SELECT CAST(a AS CHAR), CAST(a AS BINARY(4)), CAST(a AS DATE), CAST(a AS TIME(3))
+ok	both	SELECT CONVERT(a USING utf8mb4), CONVERT(a, DECIMAL(5, 2))
+ok	both	SELECT EXTRACT(DAY FROM d), SUBSTRING('abc' FROM 2), TRIM(TRAILING 'x' FROM s) FROM t
+ok	both	SELECT POSITION('b' IN 'abc')
+ok	both	SELECT CHAR(65, 66), CHAR(65 USING utf8mb4)
+ok	both	SELECT GROUP_CONCAT(a SEPARATOR '|') FROM t
+ok	both	SELECT COUNT(DISTINCT a, b) FROM t
+ok	both	SELECT MATCH (a) AGAINST ('x') FROM t
+ok	both	SELECT MATCH (a, b) AGAINST ('x' IN BOOLEAN MODE) FROM t
+ok	both	SELECT IF(a, 1, 0), LEFT(s, 1), REPLACE(s, 'a', 'b') FROM t
+ok	both	SELECT CURRENT_TIMESTAMP, CURRENT_TIMESTAMP(3), NOW(), UTC_DATE()
+ok	both	SELECT d + INTERVAL 1 DAY, DATE_ADD(d, INTERVAL 2 HOUR) FROM t
+ok	both	SELECT BINARY 'a' = 'A'
+ok	both	SELECT a SOUNDS LIKE b FROM t
+ok	both	SELECT CASE WHEN a THEN 1 ELSE 2 END FROM t
+ok	both	SELECT ROW(1, 2) = (1, 2)
+ok	both	SELECT DEFAULT(a) FROM t
+ok	both	SELECT rank_col FROM t
+ok	mysql	VALUES ROW(1)
+ok	mysql	VALUES ROW(1, 2), ROW(3, 4) ORDER BY column_0
+ok	mysql	TABLE t
+ok	mysql	TABLE t LIMIT 1
+ok	mysql	SELECT a FROM t FOR SHARE
+ok	mysql	SELECT a FROM t FOR UPDATE OF t
+ok	mysql	SELECT a FROM t FOR SHARE OF t SKIP LOCKED
+ok	mysql	SELECT * FROM t1, LATERAL (SELECT t1.a) AS d
+ok	mysql	SELECT a->'$.x', a->>'$.y' FROM t
+ok	mysql	SELECT 1 MEMBER OF ('[1]')
+ok	mysql	SELECT * FROM a NATURAL INNER JOIN b
+ok	mysql	WITH x AS (SELECT 1) UPDATE t SET a = 1
+ok	mysql	WITH x AS (SELECT 1) DELETE FROM t
+ok	mysql	INSERT INTO t TABLE u
+ok	mariadb	VALUES (1)
+ok	mariadb	VALUES (1, 2), (3, 4)
+ok	mariadb	SELECT SQL_CACHE a FROM t
+ok	mariadb	SELECT a FROM t ORDER BY a OFFSET 1 ROWS
+ok	mariadb	SELECT a FROM t ORDER BY a FETCH FIRST 1 ROWS ONLY
+ok	mariadb	SELECT a FROM t LOCK IN SHARE MODE SKIP LOCKED
+ok	mariadb	SELECT NEXT VALUE FOR s
+ok	mariadb	SELECT rank FROM t
+ok	mariadb	SELECT lag, lead FROM system
+ok	mariadb	SELECT CAST(a AS INTEGER)
+err	both	SELECT
+err	both	SELECT FROM t
+err	both	SELECT a, FROM t
+err	both	SELECT a FROM
+err	both	SELECT a, * FROM t
+err	both	SELECT a FROM t WHERE
+err	both	SELECT a FROM t LIMIT
+err	both	SELECT a FROM t LIMIT a + 1
+err	both	SELECT a FROM t LIMIT -1
+err	both	SELECT a FROM t LIMIT 1.0
+err	both	SELECT a FROM t ORDER BY a NULLS LAST
+err	both	SELECT a FROM t OFFSET 1
+err	both	SELECT ALL DISTINCT a FROM t
+err	both	SELECT DISTINCT DISTINCT a FROM t
+err	both	SELECT * FROM a FULL JOIN b ON a.x = b.x
+err	both	SELECT * FROM a LEFT JOIN b
+err	both	SELECT * FROM a NATURAL JOIN b USING (x)
+err	both	SELECT * FROM a.b.c
+err	both	SELECT a.b.c.d FROM t
+err	both	SELECT select FROM t
+err	both	SELECT a AS from FROM t
+err	both	SELECT a FROM t AS where
+err	both	SELECT a FROM t AS 'x'
+err	both	SELECT 1 COLLATE FROM t
+err	both	SELECT 1 COLLATE a.b
+err	both	SELECT count(DISTINCT *) FROM t
+err	both	SELECT f(*, 1) FROM t
+err	both	SELECT f(*) FROM t
+err	both	SELECT upper(DISTINCT a) FROM t
+err	both	SELECT upper(a) OVER () FROM t
+err	both	SELECT a := 1
+err	both	SELECT a IS DISTINCT FROM b
+err	both	SELECT CAST(a AS text)
+err	both	SELECT CAST(a AS varchar(10))
+err	both	SELECT SUM(a) OVER (GROUPS 1 PRECEDING) FROM t
+err	both	SELECT a FROM t FOR UPDATE WAIT 1
+err	both	SELECT a FROM t FOR
+err	both	SELECT a FROM t INTO
+err	both	SELECT 1 INTO x
+err	both	SELECT 1 INTO @@x
+err	both	SELECT * INTO t2 FROM t
+err	both	SELECT * FROM t WHERE a IN (SELECT a INTO @x FROM u)
+err	both	SELECT 1 INTO @x UNION SELECT 2
+err	both	SELECT 1 INTO @a INTO @b
+err	both	SELECT 1 FROM DUAL, t
+err	both	SELECT * FROM (a, b)
+err	both	SELECT * FROM t USE INDEX (i) AS x
+err	both	SELECT * FROM t FORCE INDEX ()
+err	both	SELECT a FROM t WHERE a = 1; DROP TABLE t
+err	both	SELECT 1 /*! ; DROP TABLE t */
+err	both	SELECT 1 /*!50000 , (SELECT 1) */
+err	both	SELECT a FROM t PROCEDURE ANALYSE()
+err	both	SELECT 1 FROM t garbage garbage
+err	both	WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x
+err	both	WITH x AS (DELETE FROM t) SELECT 1
+err	both	SELECT * FROM t WHERE a = (WITH x AS (UPDATE t SET a = 1) SELECT 1)
+err	both	SELECT (DELETE FROM t)
+err	both	SELECT 1 UNION (DELETE FROM t)
+err	both	VALUES ROW()
+err	mysql	VALUES (1)
+err	mysql	SELECT SQL_CACHE a FROM t
+err	mysql	SELECT a FROM t ORDER BY a OFFSET 1 ROWS
+err	mysql	SELECT a FROM t ORDER BY a FETCH FIRST 1 ROWS ONLY
+err	mysql	SELECT rank FROM t
+err	mysql	SELECT NEXT VALUE FOR s
+err	mysql	SELECT * FROM t FOR SYSTEM_TIME ALL
+err	mysql	SELECT 1 MEMBER OF 2
+err	mysql	SELECT CAST(a AS INTEGER)
+err	mariadb	VALUES ROW(1)
+err	mariadb	TABLE t
+err	mariadb	SELECT a FROM t FOR SHARE
+err	mariadb	SELECT a FROM t FOR UPDATE OF t
+err	mariadb	SELECT * FROM t1, LATERAL (SELECT t1.a) AS d
+err	mariadb	SELECT a->'$.x' FROM t
+err	mariadb	SELECT 1 MEMBER OF ('[1]')
+err	mariadb	SELECT * FROM t FOR SYSTEM_TIME ALL
+err	mariadb	WITH x AS (SELECT 1) UPDATE t SET a = 1
+err	mariadb	SELECT dual FROM t
+err	mariadb	SELECT returning FROM t
+err	mariadb	SELECT * FROM a NATURAL INNER JOIN b
+err	mariadb	INSERT INTO t TABLE u
+gap	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+gap	both	SELECT a COLLATE 'utf8mb4_bin' FROM t
+gap	both	SELECT * FROM (a, b) JOIN c ON a.x = c.x
+gap	both	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
+gap	both	SELECT 1 UNION SELECT 2 INTO @x
+gap	both	SELECT offset FROM t
+gap	both	SELECT a FROM t GROUP BY a DESC
+gap	both	SELECT {d '2020-01-01'}
+gap	both	SELECT INTERVAL(5, 1, 10)
+gap	both	SELECT UTC_DATE
+gap	both	SELECT SUBSTR('abc' FROM 2)
+gap	both	SELECT MID('abc' FROM 2)
+gap	both	SELECT ((SELECT 1) UNION (SELECT 2))
+gap	both	SELECT _latin1'a' 'b'
+gap	mysql	SELECT @`quoted`
+gap	mysql	SELECT CAST(a AS CHAR ASCII)
+gap	mysql	SELECT CAST(a AS POINT)
+gap	mysql	SELECT LEAD(a) RESPECT NULLS OVER () FROM t
+ok	both	INSERT INTO t VALUES (1)
+ok	both	INSERT t VALUES (1)
+ok	both	INSERT INTO t VALUE (1), (2)
+ok	both	INSERT INTO t () VALUES ()
+ok	both	INSERT INTO t (a, b) VALUES (1, DEFAULT)
+ok	both	INSERT INTO db.t (a) VALUES (1)
+ok	both	INSERT INTO t PARTITION (p) VALUES (1)
+ok	both	INSERT LOW_PRIORITY INTO t VALUES (1)
+ok	both	INSERT DELAYED INTO t VALUES (1)
+ok	both	INSERT HIGH_PRIORITY IGNORE INTO t VALUES (1)
+ok	both	INSERT INTO t SET a = 1
+ok	both	INSERT INTO t SET a = 1 ON DUPLICATE KEY UPDATE a = 2
+ok	both	INSERT INTO t SELECT * FROM u
+ok	both	INSERT INTO t (SELECT * FROM u)
+ok	both	INSERT INTO t WITH x AS (SELECT 1) SELECT * FROM x
+ok	both	INSERT INTO t SELECT * FROM u ON DUPLICATE KEY UPDATE a = u.a
+ok	both	INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = VALUES(a)
+ok	both	INSERT /*+ SET_VAR(foreign_key_checks = OFF) */ INTO t VALUES (1)
+ok	both	REPLACE INTO t VALUES (1)
+ok	both	REPLACE t SET a = 1
+ok	both	REPLACE LOW_PRIORITY INTO t SELECT 1
+ok	both	UPDATE t SET a = 1
+ok	both	UPDATE t SET a = DEFAULT WHERE b = 1
+ok	both	UPDATE t SET a := 1
+ok	both	UPDATE IGNORE t SET a = 1 ORDER BY b LIMIT 1
+ok	both	UPDATE t AS x SET x.a = 1
+ok	both	UPDATE t, u SET t.a = u.a WHERE t.b = u.b
+ok	both	UPDATE t JOIN u ON t.b = u.b SET t.a = u.a
+ok	both	UPDATE t LEFT JOIN u USING (b) SET t.a = 1
+ok	both	UPDATE db.t SET db.t.a = 1
+ok	both	DELETE FROM t
+ok	both	DELETE FROM t WHERE a = 1 ORDER BY b LIMIT 1
+ok	both	DELETE LOW_PRIORITY QUICK IGNORE FROM t
+ok	both	DELETE IGNORE FROM t PARTITION (p)
+ok	both	DELETE t FROM t JOIN u ON t.a = u.a
+ok	both	DELETE t, u FROM t, u WHERE t.a = u.a
+ok	both	DELETE FROM t USING t JOIN u ON t.a = u.a
+ok	both	DELETE FROM t, u USING t, u WHERE t.a = u.a
+ok	both	DELETE /*+ SET_VAR(foreign_key_checks = OFF) */ FROM t
+ok	mysql8.4	INSERT INTO t VALUES (1) AS n ON DUPLICATE KEY UPDATE a = n.a
+ok	mysql8.4	INSERT INTO t SET a = 1 AS n ON DUPLICATE KEY UPDATE a = n.a
+ok	mysql8.4	INSERT INTO t VALUES ROW(1), ROW(2)
+ok	mysql8.4	DELETE FROM t AS x WHERE x.a = 1
+ok	mariadb11.4	INSERT INTO t VALUES (1) RETURNING a
+ok	mariadb11.4	REPLACE INTO t VALUES (1) RETURNING *
+ok	mariadb11.4	DELETE FROM t RETURNING a
+err	both	INSERT INTO t
+err	both	INSERT INTO t VALUES
+err	both	INSERT INTO t VALUES (1
+err	both	INSERT INTO t DEFAULT VALUES
+err	both	INSERT INTO t (a) SET a = 1
+err	both	INSERT INTO a.b.c VALUES (1)
+err	both	INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING
+err	both	INSERT INTO t VALUES (1) ON DUPLICATE KEY
+err	both	INSERT INTO t SELECT 1 INTO @x
+err	both	INSERT INTO t VALUES (1); DELETE FROM t
+err	both	REPLACE IGNORE INTO t VALUES (1)
+err	both	REPLACE HIGH_PRIORITY INTO t VALUES (1)
+err	both	REPLACE INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1
+err	both	UPDATE t
+err	both	UPDATE t SET
+err	both	UPDATE t SET a
+err	both	UPDATE t SET a = 1 FROM u
+err	both	UPDATE t SET a = 1 LIMIT 1, 2
+err	both	UPDATE t, u SET t.a = 1 ORDER BY t.a
+err	both	UPDATE t JOIN u ON t.a = u.a SET t.a = 1 LIMIT 1
+err	both	UPDATE t SET a = 1 RETURNING a
+err	both	DELETE t
+err	both	DELETE FROM
+err	both	DELETE FROM t USING
+err	both	DELETE t FROM t JOIN u ON t.a = u.a LIMIT 1
+err	both	DELETE FROM t LIMIT 1, 2
+err	both	DELETE FROM t WHERE a = 1 OR
+err	both	DELETE t FROM t JOIN u ON t.a = u.a RETURNING t.a
+err	both	DELETE FROM t /*!; DROP TABLE u */
+err	mysql8.4	INSERT INTO t VALUES (1) RETURNING a
+err	mysql8.4	DELETE FROM t RETURNING a
+err	mariadb11.4	INSERT INTO t VALUES (1) AS n ON DUPLICATE KEY UPDATE a = n.a
+err	mariadb11.4	DELETE FROM t AS x
+err	mariadb11.4	DELETE HISTORY FROM t
+err	mariadb11.4	INSERT INTO t VALUES ROW(1)
+gap	both	DELETE t.* FROM t
+gap	both	DELETE FROM t.* USING t
+gap	both	INSERT INTO t (t.a) VALUES (1)
+gap	mariadb11.4	UPDATE t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01' SET a = 1
+gap	mariadb11.4	DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-01-01'
+err	both	UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1
+err	both	UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1
+ok	both	UPDATE t PARTITION (p0) SET a = 1 ORDER BY a LIMIT 1
+err	mysql	TABLE t INTO @x
+err	mysql	TABLE t ORDER BY a INTO @x
+err	mysql	VALUES ROW(1) ORDER BY 1 INTO @x

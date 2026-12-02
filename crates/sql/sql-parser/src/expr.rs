@@ -31,7 +31,7 @@ use sql_syntax::SyntaxKind as K;
 use crate::ParseErrorCode as E;
 use crate::grammar::core::atom;
 use crate::grammar::core::{
-    is_pg, is_sqlite, missing_expr, name_token, nth_is_name, qualified_name,
+    is_mysql, is_pg, is_sqlite, missing_expr, name_token, nth_is_name, qualified_name,
 };
 use crate::grammar::pg::expr as pg;
 use crate::marker::CompletedMarker;
@@ -167,6 +167,12 @@ fn peek_prefix<'t>(p: &Parser<'_>, t: &'t PrecTable) -> Option<OpMatch<'t>> {
         }
         _ => None,
     }
+}
+
+/// ## m5-t15: an expression whose operators bind at least as tight as `min_bp` (MySQL's
+/// `bit_expr` operands: `POSITION(a IN b)`, `AGAINST (…)`, `FOR SYSTEM_TIME BETWEEN a AND b`).
+pub(crate) fn expr_at(p: &mut Parser<'_>, min_bp: u8) -> Option<CompletedMarker> {
+    pratt(p, min_bp, None)
 }
 
 /// ## m5-t13: the infix and postfix loop of [`pratt`] after an operand already read (a
@@ -346,6 +352,9 @@ fn prefix(p: &mut Parser<'_>, op: OpMatch<'_>) -> CompletedMarker {
 
 /// The operator's tokens as a `BIN_OP` node.
 fn bin_op(p: &mut Parser<'_>, tokens: usize) {
+    // ## m5-t15: MySQL/MariaDB checks at the operator (`:=` after a non-variable, `MEMBER OF`);
+    // here, off the recursive `pratt` frame (R-M5-64).
+    crate::grammar::mysql::expr::check_bin_op(p, tokens);
     let m = p.start();
     if is_pg(p) && p.at_kw(kw::OPERATOR) {
         // ## m5-t13: `BIN_OP { OPERATOR_NAME }`.
@@ -514,6 +523,8 @@ fn is_expr(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> (CompletedMa
         p.bump();
         false
     } else if k == Some(kw::DISTINCT) && p.nth_at_kw(1, kw::FROM) {
+        // ## m5-t15: neither MySQL nor MariaDB has `IS [NOT] DISTINCT FROM`.
+        crate::grammar::mysql::expr::no_is_distinct(p);
         p.bump();
         p.bump();
         tighter_operand(p, op);
@@ -565,6 +576,12 @@ fn collate(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
                 q.complete(p, K::QUALIFIED_NAME);
             } else {
                 p.error(E::ExpectedIdentifier);
+                break;
+            }
+        } else if is_mysql(p) {
+            // ## m5-t15: MySQL's collation is one name (`a COLLATE FROM t` is an error, never a
+            // collation named `FROM`).
+            if !crate::grammar::mysql::expr::collation(p) {
                 break;
             }
         } else if nth_is_name(p, 0) {

@@ -15,6 +15,8 @@ the review inputs of `corpus/fuzz/classifier_seeds.toml`. `dictionaries/<target>
 libFuzzer dictionaries (`-dict=…`); `parse_pg.dict` holds the PostgreSQL query grammar's tokens
 (M5 Task 13), with `crates/sql/sql-parser/tests/golden/pg/` as seeds. `parse_sqlite.dict` holds the
 SQLite grammar's (M5 Task 17), with `crates/sql/sql-parser/tests/golden/sqlite/` as seeds.
+`parse_mysql.dict` holds the MySQL/MariaDB query and DML grammar's (M5 Task 15), with
+`crates/sql/sql-parser/tests/golden/mysql/` as seeds.
 
 ## Patches and the lockfile (P-M3b-15)
 

@@ -1,0 +1,41 @@
+-- construct: string alias
+-- kind: Select
+SELECT a 'x', b AS "y", c AS `z` FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          ALIAS
+            STRING "'x'"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+          ALIAS
+            WORD "AS"
+            STRING "\"y\""
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "c"
+          ALIAS
+            WORD "AS"
+            NAME
+              QUOTED_IDENT "`z`"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

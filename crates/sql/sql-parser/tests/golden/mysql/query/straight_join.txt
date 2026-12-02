@@ -1,0 +1,57 @@
+-- construct: STRAIGHT_JOIN
+-- kind: Select
+SELECT STRAIGHT_JOIN c.id FROM customers c STRAIGHT_JOIN orders o ON o.customer_id = c.id
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      SELECT_MODIFIERS
+        WORD "STRAIGHT_JOIN"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "c"
+              DOT "."
+              NAME_REF
+                IDENT "id"
+      FROM_CLAUSE
+        WORD "FROM"
+        JOIN_EXPR
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "customers"
+            ALIAS
+              NAME
+                IDENT "c"
+          JOIN_TYPE
+            WORD "STRAIGHT_JOIN"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "orders"
+            ALIAS
+              NAME
+                IDENT "o"
+          ON_CONSTRAINT
+            WORD "ON"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "o"
+                  DOT "."
+                  NAME_REF
+                    IDENT "customer_id"
+              BIN_OP
+                OP "="
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+                  DOT "."
+                  NAME_REF
+                    IDENT "id"

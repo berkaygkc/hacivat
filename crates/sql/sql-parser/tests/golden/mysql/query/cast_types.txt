@@ -1,0 +1,92 @@
+-- construct: CAST types
+-- kind: Select
+SELECT CAST(a AS DECIMAL(10, 2)), CAST(a AS SIGNED INTEGER), CAST(a AS CHAR(5) CHARACTER SET latin1), CAST(a AS DOUBLE PRECISION) FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "AS"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "DECIMAL"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "10"
+                COMMA ","
+                LITERAL
+                  NUMBER "2"
+                R_PAREN ")"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "AS"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "SIGNED"
+              IDENT "INTEGER"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "AS"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "CHAR"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "5"
+                R_PAREN ")"
+              CHARACTER_SET_CLAUSE
+                WORD "CHARACTER"
+                WORD "SET"
+                NAME
+                  IDENT "latin1"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "AS"
+            TYPE_REF
+              WORD "DOUBLE"
+              WORD "PRECISION"
+            R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

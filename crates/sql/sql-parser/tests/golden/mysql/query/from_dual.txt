@@ -1,0 +1,25 @@
+-- construct: FROM DUAL
+-- kind: Select
+SELECT 1 FROM DUAL WHERE 1 = 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          LITERAL
+            NUMBER "1"
+      FROM_CLAUSE
+        WORD "FROM"
+        DUAL_TABLE
+          WORD "DUAL"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          LITERAL
+            NUMBER "1"
+          BIN_OP
+            OP "="
+          LITERAL
+            NUMBER "1"

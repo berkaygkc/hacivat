@@ -51,8 +51,8 @@ pub(crate) fn nth_reserved(p: &Parser<'_>, n: usize) -> bool {
     match ctx.id {
         // ## m5-t17: SQLite's list is Task 17's (`grammar::sqlite::RESERVED`).
         DialectId::Sqlite => crate::grammar::sqlite::reserved(word),
-        DialectId::MariaDb => keyword_lookup_at(DialectId::MySql, None, word)
-            .is_some_and(|e| e.category == KwCategory::Reserved),
+        // ## m5-t15: MariaDB's own reserved words, version-aware (`grammar::mysql`).
+        DialectId::MariaDb => crate::grammar::mysql::mariadb_reserved(word, ctx.version),
         _ => keyword_lookup_at(ctx.id, ctx.version, word)
             .is_some_and(|e| e.category == KwCategory::Reserved),
     }

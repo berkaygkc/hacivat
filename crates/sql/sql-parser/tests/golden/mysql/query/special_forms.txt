@@ -1,0 +1,131 @@
+-- construct: special forms
+-- kind: Select
+SELECT CAST(a AS UNSIGNED), CONVERT(b USING utf8mb4), CONVERT(c, CHAR(10)), EXTRACT(YEAR FROM d), SUBSTRING(s FROM 2 FOR 3), TRIM(LEADING 'x' FROM s), POSITION('a' IN s) FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "AS"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "UNSIGNED"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "CONVERT"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+            SPECIAL_FORM_ARG
+              WORD "USING"
+              NAME
+                IDENT "utf8mb4"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "CONVERT"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+            SPECIAL_FORM_ARG
+              COMMA ","
+              TYPE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "CHAR"
+                TYPE_MODIFIERS
+                  L_PAREN "("
+                  LITERAL
+                    NUMBER "10"
+                  R_PAREN ")"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "EXTRACT"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              NAME
+                IDENT "YEAR"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "d"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "SUBSTRING"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              LITERAL
+                NUMBER "2"
+            SPECIAL_FORM_ARG
+              WORD "FOR"
+              LITERAL
+                NUMBER "3"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "TRIM"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              WORD "LEADING"
+              LITERAL
+                STRING "'x'"
+            SPECIAL_FORM_ARG
+              WORD "FROM"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          SPECIAL_FORM_CALL
+            WORD "POSITION"
+            L_PAREN "("
+            SPECIAL_FORM_ARG
+              LITERAL
+                STRING "'a'"
+            SPECIAL_FORM_ARG
+              WORD "IN"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+            R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

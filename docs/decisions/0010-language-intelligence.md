@@ -2083,6 +2083,296 @@ in `core.ungram` (Task 1a's `InsertStmt`, `OnConflictClause`, `ConflictTarget`, 
   safety summary (`m5-t04a-fr2`): the classifier walks INSERT sources, `ON CONFLICT DO UPDATE`,
   `UPDATE … FROM`, `DELETE … USING`, every MERGE branch and the CTE bodies.
 
+## m5-t15 — MySQL/MariaDB queries and DML
+
+(Task 15: `src/grammar/mysql/{mod,select,expr,dml,hints}.rs`, the MySQL/MariaDB `SELECT`, `WITH`,
+`VALUES`, `TABLE`, `(`, `INSERT`, `REPLACE`, `UPDATE` and `DELETE` rows; fragment
+`grammar/mysql_query.ungram`; tests `sql-parser/tests/mysql_query.rs`, goldens
+`tests/golden/mysql/{query,dml}/*.txt` (55), probes `tests/golden/mysql/probes.txt` (318 rows);
+`fuzz/dictionaries/parse_mysql.dict`. SQL-PARSE-02 MySQL, SQL-PARSE-03 MySQL, P-2's MySQL golden.)
+
+### Sources and what is Inferred
+
+Grammar facts come from the MySQL 8.0/8.4 Reference Manual and the MariaDB Knowledge Base (vendor
+documentation, data; alg/11 :193). **No MySQL or MariaDB parser ran locally** (Docker is off
+limits for this task): every verdict below is Inferred until Task 20's server differential. The
+goldens and `probes.txt` (`ok` / `err` / `gap` per dialect) are the list Task 20 checks first.
+
+### Scope and shapes
+
+- **Queries** (`select.rs`). `SELECT_STMT { WITH_CLAUSE? QueryBody ORDER_BY_CLAUSE? LIMIT_CLAUSE?
+  (MariaDB 10.6+: OFFSET_CLAUSE? FETCH_CLAUSE?) (INTO_CLAUSE | LOCKING_CLAUSE)* }`; `SELECT_CORE {
+  'SELECT' (SELECT_MODIFIERS | DISTINCT_CLAUSE)* TARGET_LIST INTO_CLAUSE? FROM_CLAUSE? WHERE_CLAUSE?
+  GROUP_BY_CLAUSE? HAVING_CLAUSE? WINDOW_CLAUSE? }` — the select options in any order (the server's
+  `select_option_list`; one of `ALL`/`DISTINCT`/`DISTINCTROW`; `SQL_CACHE` MariaDB only), a target
+  list required, a bare `*` only first, aliases `[AS] name | [AS] 'string'` (a reserved word is an
+  error after `AS` too); `FROM DUAL`; set operations flat per level (`INTERSECT` tighter); `VALUES
+  ROW(…)` (MySQL; `ROW` required outside INSERT) / `VALUES (…)` (MariaDB); `TABLE [db.]t` (MySQL);
+  `GROUP BY … WITH ROLLUP`; `WINDOW`; `LIMIT n | m, n | n OFFSET m` with integer, `?` or name
+  operands only (the server's `limit_option`).
+- **FROM** tables `[db.]t [PARTITION (…)] [FOR SYSTEM_TIME …] [[AS] alias] [index hints]` (index
+  hints `USE|FORCE|IGNORE INDEX|KEY [FOR JOIN|ORDER BY|GROUP BY] (…)`, `USE` may be empty, `PRIMARY`
+  a name); derived tables with `[AS] alias [(cols)]` (MySQL `LATERAL`); `( from_item )`; joins
+  left-deep: `[INNER|CROSS] JOIN` and `STRAIGHT_JOIN` (condition optional), `LEFT|RIGHT [OUTER]
+  JOIN` (condition required), `NATURAL [INNER (MySQL) | LEFT|RIGHT [OUTER]] JOIN` (no condition);
+  no `FULL`. **The comma binds looser than JOIN** (alg/12 RES-01): `FROM a, b JOIN c ON a.x` is
+  `FROM_CLAUSE { TABLE_REF(a), JOIN_EXPR(b, c, ON …) }`, so the ON's scope (Task 21) holds `b` and
+  `c` only (`comma_join_binds_looser_than_join`).
+- **INTO** (`INTO_CLAUSE { INTO_VARS | INTO_OUTFILE | INTO_DUMPFILE }`): `@a, @b` (user variables
+  only), `OUTFILE 'f' [CHARACTER SET cs] [FIELDS|COLUMNS …] [LINES …]` (each group one
+  `EXPORT_OPTION`), `DUMPFILE 'f'`; after the select list, or after the whole query before or after
+  the locking clauses. **Only the statement's own query** (`select::Level::Top`): in a subquery, a
+  derived table, a CTE body, an INSERT's query or a set operation's operand, twice, with a system
+  variable or a plain name it is an error (the server's "Misplaced INTO clause"; a stored program's
+  local variable is Task 16's).
+- **Locking**: MySQL `FOR UPDATE|SHARE [OF t, …] [NOWAIT | SKIP LOCKED]` (several), `LOCK IN SHARE
+  MODE`; MariaDB one clause, `FOR UPDATE` / `LOCK IN SHARE MODE` with `NOWAIT | SKIP LOCKED` (no
+  `FOR SHARE`, no `OF`; `WAIT n` not read).
+- **Expressions** (`expr.rs`; the Pratt table is Task 4b's MySQL table): adjacent strings one
+  `LITERAL`; `_charset'…'` introducers (`LITERAL { INTRODUCER }`, a fixed charset list; another
+  `_word` is a name); `DATE|TIME|TIMESTAMP '…'` (`TYPED_LITERAL`); `?`; `@v`; `@v := expr`
+  (`BIN_EXPR { VAR_EXPR BIN_OP(:=) Expr }`, read at the variable so the right side is a whole
+  expression: `1 + @a := 2 OR 0` assigns `2 OR 0`, the server's `variable_aux`); `:=` anywhere else
+  is an error; `@@v`, `@@session.v` (`VAR_EXPR { var '.' NAME_REF }`); names (a column at most
+  `db.t.c`, a function at most `db.f`; **a word after `.` is always a name**, the manual's rule);
+  JSON paths `col->'$.p'` / `col->>'$.p'` after a column only (MySQL; MariaDB has none);
+  `MATCH (cols) AGAINST (bit_expr [modifier])` (`MATCH_EXPR`); special forms `CAST`, `CONVERT(x
+  USING cs)`, `CONVERT(x, type)`, `CHAR(… [USING cs])`, `EXTRACT(unit FROM x)`, `SUBSTRING(s FROM n
+  [FOR m] | s, n [, m])`, `TRIM(…)`, `POSITION(bit_expr IN x)`; calls with `DISTINCT` (AVG, COUNT,
+  GROUP_CONCAT, MAX, MIN, SUM, MariaDB JSON_ARRAYAGG) or `ALL` (aggregates) only, a star only as
+  `COUNT([ALL] *)`, `ORDER BY … SEPARATOR 's'` only in GROUP_CONCAT, `OVER (spec) | OVER w` only
+  after an aggregate or a window function (frames `ROWS|RANGE`, no `GROUPS`, no `EXCLUDE`);
+  reserved function names only where MySQL has the function (`IF`, `LEFT`, `INSERT`, `VALUES`,
+  `DEFAULT`, `MOD`, the window functions MySQL 8 reserves, …); MariaDB `NEXT|PREVIOUS VALUE FOR s`
+  (`NEXT_VALUE_EXPR`: advances a sequence). Cast types: `BINARY CHAR NCHAR SIGNED [INT|INTEGER]
+  UNSIGNED [INT|INTEGER] DATE YEAR TIME DATETIME DECIMAL JSON REAL DOUBLE [PRECISION] FLOAT`
+  (MariaDB also `INT`, `INTEGER`), modifiers integers, `CHARACTER SET cs`; anything else is
+  `UnsupportedFeature`. Hooks in the Pratt parser (off the recursive `pratt` frame, R-M5-64):
+  `MEMBER OF` takes a parenthesised operand and is an error on MariaDB; neither server has `IS
+  [NOT] DISTINCT FROM`; `COLLATE` takes one name (a non-reserved word, a quoted identifier or
+  `binary`; never a clause word, so `SELECT 1 COLLATE FROM t` is an error — Task 17's carry).
+- **DML** (`dml.rs`). `INSERT_STMT { ('INSERT' | 'REPLACE') INSERT_PRIORITY? 'IGNORE'? 'INTO'?
+  QUALIFIED_NAME PARTITION_LIST? COLUMN_LIST? (VALUES_STMT | SELECT_STMT | INSERT_SET_LIST)
+  ROW_ALIAS? ON_DUPLICATE_KEY_CLAUSE? RETURNING_CLAUSE? }` (`VALUES`/`VALUE` rows, MySQL `ROW(…)`,
+  `()`, `DEFAULT`; `SELECT`/`(SELECT …)`/`WITH … SELECT`/MySQL `TABLE t` as a `SELECT_STMT`; `SET a
+  = 1, …` without a column list; `VALUES(col)` in ODKU is a call; `REPLACE` has no `IGNORE`,
+  `HIGH_PRIORITY` or ODKU). `UPDATE_STMT { 'UPDATE' 'LOW_PRIORITY'? 'IGNORE'? FromItem (','
+  FromItem)* 'SET' SET_ITEM … WHERE_CLAUSE? ORDER_BY_CLAUSE? LIMIT_CLAUSE? }` (`=` or `:=`; `ORDER
+  BY`/`LIMIT n` only for one table). `DELETE_STMT` in three forms: one table `DELETE [opts] FROM
+  [db.]t [[AS] a] [PARTITION (…)] [WHERE] [ORDER BY] [LIMIT n] [RETURNING …]`; `DELETE t1, t2 FROM
+  refs [WHERE]` (`DELETE_TARGETS`); `DELETE FROM t1, t2 USING refs [WHERE]` (`DELETE_USING`); no
+  `ORDER BY`/`LIMIT` on the multi-table forms. **Targets are identifiable** (named exception in
+  `sql-syntax/src/ast.rs`, block `## m5-t15`): `UpdateStmt::target_items()` (every `FromItem`
+  before `SET`: each table they name may be written; the `SET` targets say which) and
+  `DeleteStmt::deleted_tables()` (the `DELETE_TARGETS`, else the `TABLE_REF`s after `FROM`; never
+  the `USING` sources).
+- **WITH**: `WITH [RECURSIVE] name [(cols)] AS (query), …` then a query, or (MySQL) `UPDATE` /
+  `DELETE` read by their rules; MariaDB's WITH precedes a query only; `WITH … INSERT|REPLACE` is an
+  error (MySQL puts it inside: `INSERT … WITH … SELECT`); a CTE body is a query only (`WITH x AS
+  (DELETE …)` is an error).
+- **Kinds** (named lines in the table): `VALUES` → `Values` or `Select` (a set operation or `ORDER
+  BY`/`LIMIT` continues it), `TABLE` → `Table` or `Select`; the `WITH` row keeps Task 4a's kinds
+  (`Insert` stays listed: the rule answers it, with its error). Strict derives `Insert`/`Replace`
+  from the head token (`strict::kind_from_tree`, unchanged).
+- **MariaDB `sql_mode=ORACLE`** (`LexModes::mariadb_oracle_mode`): every T15 row answers
+  `UNKNOWN_STMT` with `UnsupportedFeature` (Task 16's scope names the mode; its rows must do the
+  same).
+
+### Optimizer hints (T4b review M3; Task 26 reads them)
+
+A `/*+ … */` comment is trivia; right after `SELECT`/`INSERT`/`REPLACE`/`UPDATE`/`DELETE` it sits
+in that keyword's node, directly after it (only whitespace between), which is where the server
+reads hints (`hints_stay_attached_to_their_keyword`: `SELECT_CORE`, `INSERT_STMT`, `UPDATE_STMT`,
+`DELETE_STMT`, subqueries, after a WITH clause). **`sql_parser::mysql_hints`** (new public module,
+named line in `lib.rs`): `optimizer_hints(&node) -> Vec<OptimizerHint>` lists every hint comment
+of a subtree with the keyword it is attached to (`None`: not after one of the five words, or a
+comment in between — the server skips whitespace only); `OptimizerHint::{body, items, set_vars}`
+read `NAME[(args)]` items and each `SET_VAR(variable = value)` (`SetVar { variable (ASCII lower),
+value (as written) }`). The reader fails closed: an unterminated comment, an unbalanced parenthesis
+or quote, a stray character, a `SET_VAR` without exactly one `name = value` is a `HintError`, never
+an empty list (`set_var_hints_are_readable_for_the_classifier`). A hint whose quoted value hides a
+`*/` is the lexer's `AmbiguousCommentEnd` (a lex error: Strict rejects).
+
+### Executable comments
+
+`/*! … */` and (MariaDB) `/*M! … */` stay one `EXECUTABLE_COMMENT` token, as the M3 lexer reads
+them; no rule reads one, so a statement holding one is an error Tolerant repairs and **Strict
+rejects** (a server may run its body: `SELECT 1 /*!50000 , '*/' */ ; DROP TABLE t` and `DELETE
+FROM t /*!; DROP TABLE u */` never pass as one statement). On MySQL `/*M! … */` is an ordinary
+comment (trivia). `executable_comments_never_hide_a_statement`.
+
+### Version gates (fail closed; `DialectCtx.version`)
+
+The ODKU row alias `AS new [(…)]` needs MySQL 8.0.19 (MariaDB: never); `RETURNING` needs MariaDB
+10.5 on INSERT/REPLACE and 10.0.5 on one-table DELETE (MySQL: never; not on UPDATE or a
+multi-table DELETE). A known older server or the other product is `UnsupportedFeature` at the
+keyword; **an unknown version marks it classifier-unsupported** (Tolerant shows no error, Strict
+rejects), as Task 17 does. Ungated (no effect on what a statement does): MySQL's one-table DELETE
+alias (8.0.16; a known older server is an error, unknown reads it), MariaDB 10.6's OFFSET/FETCH (a
+known older server is an error). MariaDB `FOR SYSTEM_TIME …` after a table name is read
+(`SYSTEM_TIME_CLAUSE`) and always classifier-unsupported (P-M3b-8: the classifier denies); MySQL
+has none. MariaDB `DELETE HISTORY` is not read.
+
+### Reserved words (Task 4b's carry)
+
+MySQL reads its keyword table's categories at the server's version. **MariaDB reads its own list**
+(`grammar::mysql::MARIADB_RESERVED`, from the Knowledge Base's "Reserved Words" page, data) with
+the versions words became reserved (`OFFSET` 10.6, `ROW_NUMBER` 10.7, `VECTOR` 11.7, …) or stopped
+(`ACCESSIBLE` before 12.0); an unknown version reads the newest list. `core::nth_reserved`'s
+MariaDB arm now calls it (named line), so `rank`, `lag`, `system`, `cume_dist`, `groups` are names
+on MariaDB and errors on MySQL 8.
+
+### Shared-rule changes (controller-serialised named exceptions) and hooks
+
+`core.ungram` (regenerated with `cargo xtask gen-syntax`; **`Stmt` is untouched**, to keep the
+merge with Task 14b simple):
+- `Alias = 'AS'? (Name | 'string') ColumnAliasList?` (MySQL string aliases; SQLite's `SELECT 1
+  'x'` gap can use it later);
+- `FromItem` gains `DualTable` (`DualTable = 'DUAL'` in `mysql_query.ungram`: `FROM DUAL` names no
+  relation; `FromClause` keeps requiring a `FromItem`, so Task 3's `required_children` test holds);
+- `ValuesStmt = ('VALUES' | 'VALUE') …` (`INSERT … VALUE (…)`);
+- `Expr` gains `MatchExpr` (`mysql_query.ungram`, with `SearchModifier`);
+- `SpecialFormArg` gains `'USING' Name` and `',' TypeRef` (`CONVERT(x USING cs)` names a charset,
+  never a column; `CONVERT(x, type)` holds a type);
+- `VarExpr = 'var' ('.' NameRef)?` (the lexer ends `@@session` at the `.`).
+`MatchExpr` and `DualTable` join both `FRAGMENT_RULES_NAMED_BY_CORE` lists (`xtask/src/
+gen_syntax.rs`, `sql-parser/tests/seams.rs`, which also reads `mysql_query.ungram`).
+
+Named lines elsewhere (each marked `## m5-t15`): `grammar/core/select.rs` (`select_stmt_node` hands
+MySQL/MariaDB to their grammar), `grammar/core/atom.rs` (`primary`, `type_ref`), `grammar/core/
+mod.rs` (`nth_reserved`'s MariaDB arm), `src/expr.rs` (`expr_at`, the MySQL checks in `bin_op` and
+`is_expr`, `collate`'s MySQL branch), `src/lib.rs` (`pub use … mysql_hints`), `sql-syntax/src/ast.rs`
+(the target readers). Tests: `grammar/mod.rs` (the T4a row test reads Task 15's rows; two kind
+examples), `tests/core_grammar.rs` (`MYSQL_DML_READS`; the FOR UPDATE / CTE subquery / OVER cases
+are SQLite-only now; `CAST(a AS char(20))`), `tests/recovery.rs` (a seed casts to `char(10)`:
+MySQL has no `VARCHAR` cast type), `tests/expr_prec.rs` (`@a := b`, `a MEMBER OF (b)`; MariaDB's
+`MEMBER OF` is an error), `tests/seams.rs`. New `fuzz/dictionaries/parse_mysql.dict` (named in
+`fuzz/README.md`).
+
+### Stack (R-M5-25, R-M5-64, R-M5-65)
+
+`mysql_query.rs` `mysql_shapes_fit_half_the_parser_stack` (pool job, exactly `max_depth` 768 units,
+at least 512 KiB under the 7 MiB guard, two units more `TooDeep` from the depth guard) and
+`deep_mysql_shapes_are_too_deep_not_a_crash` (10,000 units). Measured (macOS arm64; bytes a unit,
+bytes at max depth):
+
+| shape | units | debug | debug at 768 | release | release at 768 |
+|---|---|---|---|---|---|
+| heavy ladder in subqueries (`OR XOR AND = BETWEEN LIKE \| & << + * ^`) | 3 | 10,448 | 2,678,944 | 4,256 | 1,091,065 |
+| `@a := @a := …` | 1 | 1,072 | 827,296 | 464 | 357,705 |
+| `@a := ` + the ladder, repeated | 1 | 4,095 | 3,703,184 | 1,625 | 1,469,961 |
+| `MATCH … AGAINST (` in subqueries | 3 | 3,280 | 843,728 | 1,808 | 464,201 |
+| `CASE` in window calls in subqueries | 4 | 5,152 | 993,184 | 2,688 | 517,449 |
+| derived tables | 2 | 1,216 | 470,400 | 672 | 259,017 |
+| the ladder in `ON DUPLICATE KEY UPDATE` | 3 | 10,448 | 2,678,608 | 4,256 | 1,090,969 |
+| the ladder in a multi-table UPDATE's SET | 3 | 10,448 | 2,678,480 | 4,256 | 1,090,905 |
+| the ladder in nested CTE bodies | 3 | 10,480 | 2,685,600 | 4,432 | 1,135,401 |
+
+Task 4b's `heavy-ladder-mysql` now runs this grammar: 10,448 bytes a unit in debug (was 10,144).
+The binding shape is still Task 13's named-argument ladder (debug 6,750,128 at 768, as before:
+the MySQL hooks sit in `bin_op`/`is_expr` behind `#[inline(never)]` functions after a first cut
+inside `pratt`'s loop cost 32 bytes a PostgreSQL unit).
+
+### Facts
+
+`HV-FACT m5-t15 read_corpus_mysql strict_accepted=270/271`, `read_corpus_mariadb
+strict_accepted=276/278` (the M3 read corpus's query heads; every rejection is `JSON_TABLE`);
+`fuzzed_statements=6000 strict_accepted=2034` (`fuzzed_statements_keep_strict_honest`: a fixed-seed
+grammar-aware fuzz; whatever Strict accepts is one statement of its head's kind with no executable
+comment and no `;`, and every `INTO`, locking clause, `:=` and `NEXT VALUE` of the text is its
+node).
+
+### For Task 20: constructs whose acceptance is Inferred
+
+All goldens and `ok` probes; the specific calls most worth the server check: select options in any
+order and `SQL_CACHE` (MariaDB only); string aliases with and without `AS`, `"x"` without
+ANSI_QUOTES; a reserved word after `AS` is an error; `FROM DUAL` only alone; `LIMIT` operands
+(integers, `?`, a name; `LIMIT 1.5`, `LIMIT -1`, `LIMIT @v` errors); `INTO` placement (after the
+select list, after LIMIT before or after locking; trailing INTO after a union's ORDER BY accepted;
+INTO in a union operand rejected — MySQL 8.0 accepts it there with a deprecation warning, a gap);
+MySQL `VALUES ROW(…)` in INSERT; MySQL `VALUES (…)` statement rejected; MariaDB `VALUES ROW(…)`
+rejected; derived-table column lists accepted on MariaDB too (Task 4b's core test; unsure);
+`NATURAL INNER JOIN` (MySQL only); `CROSS JOIN … ON` and `STRAIGHT_JOIN … USING` accepted; index
+hints after the alias only; MariaDB `LOCK IN SHARE MODE NOWAIT|SKIP LOCKED`; `FOR SHARE`/`OF`
+rejected on MariaDB; `WITH … UPDATE|DELETE` rejected on MariaDB (Inferred; newer MariaDB may have
+it); `DELETE FROM t AS a` (MySQL 8.0.16+, rejected on MariaDB); `UPDATE … ORDER BY … LIMIT` only for
+one table; `COUNT(ALL *)`; `DISTINCT` only in the aggregates listed; `OVER` only after aggregates
+and window functions; the cast-type list; `CONVERT(x, type)`; `COLLATE binary`; `@@session.x`;
+the MariaDB reserved list per version; `MEMBER OF` needs `(`.
+
+**Gaps (the server accepts, Strict rejects; fail closed):** `JSON_TABLE(…)`; `COLLATE 'name'`;
+`(a, b) JOIN c` (a parenthesised comma list); the right-nested `a JOIN b JOIN c ON … ON …`;
+`INTO` in a union's last operand; `OFFSET`/`FETCH`/other clause words as column names (`SELECT
+offset FROM t`); `GROUP BY a DESC` (MariaDB); ODBC `{d '…'}`; `INTERVAL(n, …)` the function;
+`UTC_DATE` without parentheses; `SUBSTR`/`MID` with `FROM`; `((SELECT 1) UNION (SELECT 2))` as an
+expression; `_charset'a' 'b'`; `` @`quoted` `` user variables (a lexer matter); `CAST(… AS CHAR
+ASCII|UNICODE)`, spatial cast types, `RESPECT|IGNORE NULLS`; `t.*` DELETE targets; qualified INSERT
+columns; MariaDB `FOR PORTION OF`, `DELETE HISTORY`, `WAIT n`; a stored program's `INTO local_var`
+(Task 16).
+
+**Known over-acceptance (no effect; the server's later checks or its grammar reject):** `SELECT
+INTERVAL 1 DAY` outside arithmetic; `COUNT (*)` with a space (`IGNORE_SPACE` off); a derived table
+without an alias; `INTERSECT`/`EXCEPT` on MySQL before 8.0.31 (ungated); window functions without
+`OVER`; `REGEXP … ESCAPE`.
+
+### Carries
+
+- **Task 16:** the `sql_mode=ORACLE` rule for its rows; `SELECT … INTO local_var` in compound
+  bodies (the INTO rule here errors on a plain name); `cast_type` is the CAST/CONVERT list only:
+  column definitions need their own type rule (`core::atom::type_ref` hands MySQL to `cast_type`);
+  the `## m5-t15` hooks in `core/{atom,select,mod}.rs` and `expr.rs` stay at merge.
+- **Task 20:** the Inferred list, the gaps and `probes.txt` above.
+- **Task 21:** `DUAL_TABLE` names no relation; the comma-join scope (the `JOIN_EXPR` holds its
+  operands); the ODKU row alias (`ROW_ALIAS`) is a pseudo-relation of the inserted row, as is
+  `VALUES(col)`; `UpdateStmt::target_items` / `DeleteStmt::deleted_tables`; a word after `.` is a
+  name (`t.select`).
+- **Task 26:** `StmtKind` is not a safety summary: read `mysql_hints` (`SET_VAR(foreign_key_checks
+  | unique_checks | sql_mode = …)` on DML changes what it does; treat a `SET_VAR` anywhere as
+  effective, attached or not, and a `HintError` as unknown), `INTO_CLAUSE` (writes a file / sets
+  variables), `@v := …` (`BIN_EXPR` with `:=`: sets a variable), locking clauses,
+  `NEXT_VALUE_EXPR` (advances a sequence), the multi-table targets, MariaDB `RETURNING`, `INSERT …
+  SELECT` and the CTE bodies; `FOR SYSTEM_TIME` is classifier-unsupported already.
+
+## m5-t15-fr1 — review fix round 1 (supersedes the m5-t15 points named below)
+
+(The opus hostile review of `847727c2`: no smuggled statement, writes inside reads visible, the
+gates and the depth guards hold; 1 Important. The reviewer's tests are adopted as
+`sql-parser/tests/m5_t15_review_hostile.rs`, rustfmt only.)
+
+- **I1: the hint reader fails closed on a backslash.** MySQL's hint scanner escapes only a doubled
+  quote, never a backslash; the reader took `\` as an escape inside `'…'`/`"…"`, so
+  `QB_NAME("\") SET_VAR(foreign_key_checks=OFF) QB_NAME(\"")` read as two `QB_NAME`s and
+  `set_vars()` answered `Ok([])` while the server applies the SET_VAR. Now a hint body with a
+  backslash anywhere is `HintError::Unreadable` (`items`, `set_vars`), and quotes are scanned with
+  doubled quotes as the only escape. Without a backslash the two conventions read the same, so
+  refusing it removes the disagreement instead of picking a side. Supersedes `m5-t15`'s "Optimizer
+  hints" reader rules. Test `mysql_query.rs` `hint_reader_never_hides_a_set_var_behind_a_backslash`
+  (the reviewer's three variants, two more, both dialects; doubled quotes stay readable).
+- **The UPDATE single-table form is read from the parsed items** (`select::from_items` answers it:
+  one `TABLE_REF`, no comma, no join), replacing the look ahead that stopped at a `PARTITION (…)`
+  list or an index hint: `UPDATE t PARTITION (p0), u SET … LIMIT 1` and `UPDATE t AS x FORCE INDEX
+  (i) JOIN u … LIMIT 1` are errors (the server's "Incorrect usage of UPDATE and LIMIT"); the
+  one-table forms with partitions and hints keep `ORDER BY`/`LIMIT`.
+- **`TABLE …`/`VALUES …` statements take no `INTO`**, continued or not (`TABLE t INTO @x` and
+  `TABLE t ORDER BY a INTO @x` were treated differently): an INTO is a SELECT's. Inferred; Task 20
+  checks (MySQL may accept `TABLE … INTO`; this is the fail-closed side).
+- **`DeleteStmt::deleted_tables()`** documents that a multi-table DELETE's names may be aliases of
+  `FROM`/`USING` references (`DELETE x FROM t AS x …`).
+- Probes: six rows added (`probes.txt`).
+
+### Carries added
+
+- **Task 21 / Task 26:** resolve every `deleted_tables()` name against the statement's
+  `FROM`/`USING` references before an allowlist or protected-table check; never compare the
+  written name with a table name.
+- **Task 26:** MariaDB's sequence functions `NEXTVAL(s)`, `SETVAL(s, n, …)` (writes) and
+  `LASTVAL(s)` are plain calls in the tree (`CALL_EXPR`), beside `NEXT_VALUE_EXPR`; the classifier
+  must know them by name.
+- **Task 20** (over-acceptance to confirm, no effect found): `x'4'` (an odd-length hex string;
+  the lexer reads it), `FOR UPDATE FOR UPDATE` (MySQL takes several locking clauses; the server
+  may refuse two on the same tables), a 60,000-deep `a COLLATE c COLLATE c …` chain (one flat node
+  here; the server may hit its own stack limit), and `TABLE … INTO` (rejected here).
+
 ## m5-ci-5
 
 CI run 46772792946 (m5 39cc0034). `build-test (windows-2022)` aborted `sql-parser`'s `hostile_review` and `limits` with `STATUS_STACK_OVERFLOW` on an unnamed thread. Verdict: **a test sizing artefact, no product risk**. Tests only; the redaction failure of the same run is ADR 0009 `## m5-ci-5`.

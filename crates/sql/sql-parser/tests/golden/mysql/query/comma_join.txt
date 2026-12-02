@@ -1,0 +1,49 @@
+-- construct: comma join below JOIN
+-- kind: Select
+SELECT * FROM a, b JOIN c ON b.x = c.x
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        COMMA ","
+        JOIN_EXPR
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+          JOIN_TYPE
+            WORD "JOIN"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "c"
+          ON_CONSTRAINT
+            WORD "ON"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+                  DOT "."
+                  NAME_REF
+                    IDENT "x"
+              BIN_OP
+                OP "="
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+                  DOT "."
+                  NAME_REF
+                    IDENT "x"

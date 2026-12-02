@@ -1,0 +1,27 @@
+-- construct: variables
+-- kind: Select
+SELECT @@session.time_zone, @@sql_mode, @v, ?
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          VAR_EXPR
+            SYSTEM_VAR "@@session"
+            DOT "."
+            NAME_REF
+              IDENT "time_zone"
+        COMMA ","
+        TARGET
+          VAR_EXPR
+            SYSTEM_VAR "@@sql_mode"
+        COMMA ","
+        TARGET
+          VAR_EXPR
+            USER_VAR "@v"
+        COMMA ","
+        TARGET
+          PARAM_EXPR
+            QUESTION_PARAM "?"

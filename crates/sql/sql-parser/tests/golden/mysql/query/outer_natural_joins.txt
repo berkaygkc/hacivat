@@ -1,0 +1,77 @@
+-- construct: outer and natural joins
+-- kind: Select
+SELECT * FROM a LEFT JOIN b ON a.x = b.x RIGHT OUTER JOIN c USING (y) NATURAL JOIN d CROSS JOIN e
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        JOIN_EXPR
+          JOIN_EXPR
+            JOIN_EXPR
+              JOIN_EXPR
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+                JOIN_TYPE
+                  WORD "LEFT"
+                  WORD "JOIN"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "b"
+                ON_CONSTRAINT
+                  WORD "ON"
+                  BIN_EXPR
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "a"
+                        DOT "."
+                        NAME_REF
+                          IDENT "x"
+                    BIN_OP
+                      OP "="
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "b"
+                        DOT "."
+                        NAME_REF
+                          IDENT "x"
+              JOIN_TYPE
+                WORD "RIGHT"
+                WORD "OUTER"
+                WORD "JOIN"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+              USING_CONSTRAINT
+                WORD "USING"
+                COLUMN_LIST
+                  L_PAREN "("
+                  NAME_REF
+                    IDENT "y"
+                  R_PAREN ")"
+            JOIN_TYPE
+              WORD "NATURAL"
+              WORD "JOIN"
+            TABLE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "d"
+          JOIN_TYPE
+            WORD "CROSS"
+            WORD "JOIN"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "e"
