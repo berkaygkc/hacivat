@@ -267,7 +267,8 @@ fn history_recall_at_the_last_line(cx: &mut TestAppContext) {
             .bindings_for("editor.move_line_up", &km.layout)
             .into_iter()
             .find(|b| b.context == "Editor")
-            .map(|b| hacivat_ui_core::keymap::chord_string(&b.chord))
+            // ## m5-ci-6: the sentence shows the chord as the keyboard prints it.
+            .map(|b| hacivat_ui_core::keymap::display_chord(&b.chord, km.platform))
             .expect("move line up has an Editor chord here");
         format!("History recall works in an empty console. To move the line, press {chord}.")
     };
