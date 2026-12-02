@@ -19,6 +19,11 @@ use crate::parser::Parser;
 
 /// `SELECT_STMT { … }` as a node (a subquery, a derived table, an `INSERT … SELECT`).
 pub(crate) fn select_stmt_node(p: &mut Parser<'_>) -> CompletedMarker {
+    // ## m5-t13: every PostgreSQL query (subqueries, `EXISTS`, `IN`, `INSERT … SELECT`) is
+    // PostgreSQL's grammar.
+    if is_pg(p) {
+        return crate::grammar::pg::select::select_stmt_node(p);
+    }
     let m = p.start();
     select_stmt_children(p);
     m.complete(p, K::SELECT_STMT)
@@ -346,6 +351,11 @@ fn order_by(p: &mut Parser<'_>) {
 
 /// `SORT_ITEM (',' SORT_ITEM)*`.
 pub(crate) fn sort_items(p: &mut Parser<'_>) {
+    // ## m5-t13: PostgreSQL's sort items (`USING op`), the fragment entry's too.
+    if is_pg(p) {
+        crate::grammar::pg::select::sort_items(p);
+        return;
+    }
     loop {
         sort_item(p);
         if !p.eat(K::COMMA) {

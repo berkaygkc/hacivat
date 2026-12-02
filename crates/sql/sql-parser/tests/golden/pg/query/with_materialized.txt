@@ -1,0 +1,57 @@
+-- construct: WITH
+-- kind: Select
+WITH a AS MATERIALIZED (SELECT 1), b (x) AS NOT MATERIALIZED (TABLE a)
+SELECT * FROM b
+----
+SOURCE_FILE
+  SELECT_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "a"
+        WORD "AS"
+        MATERIALIZED
+          WORD "MATERIALIZED"
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                LITERAL
+                  NUMBER "1"
+        R_PAREN ")"
+      COMMA ","
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "b"
+        COLUMN_ALIAS_LIST
+          L_PAREN "("
+          NAME
+            IDENT "x"
+          R_PAREN ")"
+        WORD "AS"
+        MATERIALIZED
+          WORD "NOT"
+          WORD "MATERIALIZED"
+        L_PAREN "("
+        SELECT_STMT
+          TABLE_STMT
+            WORD "TABLE"
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+        R_PAREN ")"
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "b"

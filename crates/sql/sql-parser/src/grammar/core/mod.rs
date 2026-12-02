@@ -326,16 +326,47 @@ pub(crate) fn at_clause_end(p: &Parser<'_>) -> bool {
 /// The end of a core statement: anything left before `;` or EOF is one `ERROR` node with
 /// `UnexpectedToken` (the statement never ends early, so nothing it did not read is parsed as
 /// another statement: `parse_statement` gets one statement from `sql-split`).
+///
+/// ## m5-t13: a statement rule reached from inside a group (a data-modifying CTE body, which
+/// runs its dispatch row's rule one `Parser::nest` level deep) ends at the `)` that closes the
+/// group too, so the leftovers never swallow the rest of the outer statement.
 pub(crate) fn finish_statement(p: &mut Parser<'_>) {
-    if matches!(p.current(), K::EOF | K::SEMICOLON) {
+    let nested = p.depth() > 0;
+    let at_end = |p: &Parser<'_>, level: u32| {
+        matches!(p.current(), K::EOF | K::SEMICOLON)
+            || (nested && level == 0 && p.current() == K::R_PAREN)
+    };
+    if at_end(p, 0) {
         return;
     }
     p.error(E::UnexpectedToken);
     let m = p.start();
-    while !matches!(p.current(), K::EOF | K::SEMICOLON) {
+    let mut level = 0u32;
+    while !at_end(p, level) {
+        match p.current() {
+            K::L_PAREN => level += 1,
+            K::R_PAREN => level = level.saturating_sub(1),
+            _ => {}
+        }
         p.bump();
     }
     m.complete(p, K::ERROR);
+}
+
+/// ## m5-t13: consumes tokens up to the `)` that closes the current group (not past a `;`):
+/// an unknown statement inside a CTE body (`grammar::unknown_stmt`).
+pub(crate) fn finish_group(p: &mut Parser<'_>) {
+    let mut level = 0u32;
+    loop {
+        match p.current() {
+            K::EOF | K::SEMICOLON => break,
+            K::R_PAREN if level == 0 => break,
+            K::L_PAREN => level += 1,
+            K::R_PAREN => level -= 1,
+            _ => {}
+        }
+        p.bump();
+    }
 }
 
 /// Whether the token `n` ahead starts a query (`SELECT`, `VALUES`, `WITH`, `TABLE`): a `(`

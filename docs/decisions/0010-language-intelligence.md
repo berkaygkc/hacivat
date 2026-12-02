@@ -1444,3 +1444,170 @@ CI run 46730842818 (m5 974cbf11) failed off macOS; tests only, no product change
 - `editor_lines_m3c::history_recall_at_the_last_line`: the refused-recall hint is now expected per platform. Off macOS it is the `hv-editor-recall-empty-only-move` sentence with the move-line-up chord looked up from the active keymap (`chord_of`), never a literal. The last recall key is the older direction, so the up chord. No other test asserts the old hint text off macOS.
 - `sql-safety/tests/seams_m5.rs::own_backend_hook_is_test_only`: compares the single mention with `Path::ends_with` (component-wise), not a `/`-spelled string suffix that fails on Windows `\` paths. The sibling scanners added in M5 (`hacivat-exec` seal grep) already normalise `\` to `/`; `pg_coverage` uses `Path::ends_with`.
 - `explorer_toolbar::a_waiting_locate_ends_after_its_time`: the gated connect is bounded by the profile's `connect_timeout_s` (15 s) on the real tokio clock, which `advance_clock` does not move, so a slow runner could end the held connect before the assertion. The test profiles now set `connect_timeout_s = 3600`. Not reproducible locally (10 of 10 pass under `LANG=tr_TR`); this is the only real-clock path found, and the assertion is unchanged.
+
+## m5-t13 — PostgreSQL queries, expressions and type names
+
+(Task 13: `src/grammar/pg/{select,expr,types,names}.rs`, the PG `SELECT`, `WITH`, `VALUES`,
+`TABLE` and `(` rows; tests `sql-parser/tests/pg_query.rs`,
+goldens `tests/golden/pg/query/*.txt` (38), probes `tests/golden/pg/probes.txt` (801),
+`sql-safety/tests/pg_query_oracle.rs`. SQL-PARSE-02 PG, SQL-PARSE-03 PG, P-2's PG golden.)
+
+### Scope and shapes
+
+- **Queries.** `SELECT_STMT { WITH_CLAUSE? QueryBody ORDER_BY_CLAUSE? LIMIT/FETCH? OFFSET?
+  LOCKING_CLAUSE* }`, the limit and the locking clauses in either order (the server's
+  `select_no_parens`); `DISTINCT ON`, no target list unless `DISTINCT`; `FROM` with `ONLY t`,
+  `t *`, table aliases with column lists, `TABLESAMPLE … REPEATABLE`, derived tables, `LATERAL`
+  subqueries and functions, functions `WITH ORDINALITY`, joins with `USING (…) AS j`,
+  parenthesised joins (a parenthesised single table is an error, as on the server); `GROUP BY
+  [ALL | DISTINCT]` with `ROLLUP`/`CUBE` (expressions) and `GROUPING SETS` (elements, `()`);
+  `WINDOW`; `ORDER BY … USING op`; `FETCH FIRST|NEXT … ROWS ONLY|WITH TIES`; `FOR UPDATE | NO
+  KEY UPDATE | SHARE | KEY SHARE [OF …] [NOWAIT | SKIP LOCKED]`; set operations flat per level.
+- **The server's own checks** (`insertSelectOptions`, the frame rules, the limit forms) are
+  errors here too: a parenthesised body and its query both with `ORDER BY`, a limit clause or
+  `WITH` (also `((SELECT 1 ORDER BY 1) ORDER BY 1)`); `WITH TIES` without `ORDER BY`; `LIMIT
+  m, n`; a `FETCH`/`OFFSET … ROWS` count that is not the grammar's `select_fetch_first_value`;
+  a frame starting at `UNBOUNDED FOLLOWING`, ending at `UNBOUNDED PRECEDING` or ending before
+  it starts.
+- **`VALUES` and `TABLE` rows** answer `Values`/`Table` with their own node, or `Select` (a
+  `SELECT_STMT`) when a set operation or a query clause follows: both rows' kinds gained
+  `Select` (named lines; examples in `every_rows_kinds_cover_what_its_head_can_produce`).
+  libpg_query calls all three `SelectStmt` (Task 19 maps them).
+- **`WITH` and data-modifying CTEs.** A data-modifying statement after `WITH` and a
+  data-modifying CTE body run **their dispatch row's rule** (`find_row(STMT_TABLE, head, …)`),
+  never a rule of Task 13's: Task 14a's rows replace the core ones and are reached unchanged.
+  A CTE body is a statement node of the kind its rule answered (`UNKNOWN_STMT` for MERGE's
+  stub; a kind other than Select/Insert/Update/Delete/Merge is an `ERROR` node). **Carry for
+  Task 14a:** a row rule reached from a CTE body runs one `Parser::nest` level deep and must
+  stop at the CTE's `)`: `core::finish_statement` now ends at the closing `)` when
+  `depth() > 0`, and `grammar::unknown_stmt` stops there too (named exceptions), so Task 14a's
+  rules must end with `finish_statement` (or do the same).
+- **Expressions.** String continuation (`'a'\n'b'`: one `LITERAL`, two tokens; only a line
+  break with spaces and line comments around it, the next string a plain `'…'`, else
+  `StringContinuationNeedsNewline`; `E'…'`, `B'…'`, `X'…'` and `U&'…'` continue); typed
+  literals (`name 'str'` for any type name, `timestamp(3) with time zone '…'`, `double
+  precision '…'`, `numeric(10, 2) '…'`), interval literals (`INTERVAL '1' DAY TO HOUR`;
+  `SECOND(p)` after the string is an error); the SQL value functions as `LITERAL`s; `$n`;
+  `ARRAY[…]` (nested brackets all arrays or none), `ARRAY(query)`; `ROW(…)`; subscripts and
+  slices only after a name, a parameter, a parenthesised expression, a subquery or a field
+  selection (`f(x)[1]`, `ARRAY[1][1]`, `a[]` are errors); `OPERATOR(schema.op)` infix and
+  prefix at the "other operator" level (`BIN_OP { OPERATOR_NAME }`); `:`, `:=` and `=>` are
+  never operators (named arguments only); `LIKE|ILIKE ANY|ALL|SOME (array | subquery)` (not
+  `SIMILAR TO`, no `ESCAPE`); calls with `DISTINCT`/`ALL`, `VARIADIC` (last only), named
+  arguments, `ORDER BY`, then `WITHIN GROUP`, `FILTER`, `OVER` in that order (no `DISTINCT`,
+  `ORDER BY`, `VARIADIC` or `*` with `WITHIN GROUP`); `COALESCE`, `GREATEST`, `LEAST`,
+  `NULLIF`, `GROUPING`, one-argument `NORMALIZE` and `MERGE_ACTION()` take plain arguments; the
+  special forms `EXTRACT` (the field is a `NAME`, never a column), `SUBSTRING` (`FROM`/`FOR`
+  in either order, `SIMILAR … ESCAPE`, plain arguments), `TRIM`, `POSITION`, `OVERLAY`;
+  `((SELECT 1) UNION (SELECT 2))` as an expression (T4b carry).
+- **`b_expr` (new engine state, named exception in `parser.rs`).** `POSITION(a IN b)`'s
+  operands and `BETWEEN`'s lower bound are the server's `b_expr`: no `IN`, `LIKE`, `BETWEEN`,
+  `IS` but `IS DISTINCT FROM`, `COLLATE`, `AT TIME ZONE`, `NOT`, `AND`, `OR` or quantified
+  comparison outside brackets. `Parser::{restricted, set_restricted}`; `Parser::nest` clears
+  it for what a bracket holds; a prefix operand keeps it. Found by the libpg_query check
+  (`position(a COLLATE "C" IN b)` was accepted).
+- **Type names.** `TYPE_REF { QUALIFIED_NAME … }`, or for `double precision`, `[national]
+  character|char varying`, `national character`, `nchar|bit varying` and `interval <fields>`
+  the name's keyword tokens (and `INTERVAL_UNIT`) in the `TYPE_REF` itself (no name to
+  resolve); modifiers by class (`int`,
+  `bigint`, `boolean`, `real`, `json`, `double precision` none; `float`, the character types,
+  `timestamp`, `time`, `interval` one integer; the rest an expression list); `WITH|WITHOUT
+  TIME ZONE` after `timestamp`/`time`; bounds `[]`, `[n]`, `ARRAY[n]` (integers only). `SETOF`,
+  a bare `ARRAY` suffix and `%TYPE` are errors.
+- **Keyword positions** (T4b carry, `names.rs`): `ColId` (columns, tables, aliases, CTE and
+  window names, first parts), `type_function_name` (one-word functions and types, named
+  arguments), `ColLabel` (after `AS` in a target list, later name parts), bare labels (any
+  word but the `AS_LABEL` ones, a list copied as data from the vendored libpg_query's
+  `kwlist.h`, PG 18). A word in the wrong position is `ReservedWordAsIdentifier`.
+- **`SELECT … INTO t`** creates a table: Tolerant reads `INTO_CLAUSE`, the parse marks it
+  classifier-unsupported, so Strict rejects it (it is never a plain query to the classifier).
+- **Not read (an error, Strict rejects; F31):** `ROWS FROM`, column definition lists, `ONLY
+  (t)`, `FOR READ ONLY`, `USING OPERATOR(…)` in ORDER BY, `IS [NOT] NORMALIZED | DOCUMENT |
+  JSON`, `BETWEEN ASYMMETRIC`, `XMLELEMENT`/`JSON_OBJECT`/`TREAT`/`COLLATION FOR` and kin,
+  `NORMALIZE(x, form)`, `$1.f`, `a.b[1].c`, `name(args) 'str'`, `interval '1' second(3)`,
+  `a[1:b]` (`:b` is a psql variable). Each is a `known-reject` probe.
+
+### Shared-rule change (controller-serialised named exception); no fragment file
+
+`core.ungram`, regenerated with `cargo xtask gen-syntax`: `Literal` gains `CURRENT_ROLE`,
+`CURRENT_USER`, `SESSION_USER`, `SYSTEM_USER`, `USER`, `CURRENT_CATALOG`, `CURRENT_SCHEMA`;
+`SpecialFormArg` gains `SIMILAR`/`ESCAPE`, a bare trim side (`TRIM(BOTH FROM x)`) and a `Name`
+alternative (`EXTRACT`'s field); `LikeExpr`'s quantifier gains `SOME`; `TypeRef`'s name is
+`QualifiedName` or one of the multi-keyword names (token alternatives, `'INTERVAL'
+IntervalUnit`). **Deviation: no `grammar/pg_query.ungram`.** PostgreSQL's queries need no
+node of their own: every construct of the scope has its node in `core.ungram` (Task 1a wrote
+the PG children up front). The one candidate, a `PgTypeName` node for the multi-keyword type
+names, would have made the shared `TypeRef` name a fragment's node, which breaks the closed
+core (`xtask` `core_ungram_parses_and_is_closed`, `seams.rs`
+`every_core_rule_is_referenced_or_a_root_and_defined_before_use`); keyword tokens in `TypeRef`
+keep the core closed and add no kind.
+
+### Other named exceptions
+
+- `src/expr.rs`: the PG hooks (`OPERATOR(…)`, the non-operators, the subscript bases, `LIKE
+  ANY`, `b_expr`, `BETWEEN`'s lower bound); `expr_bp` became one function `pratt(p, min_bp,
+  lhs)` with `expr_bp_from` (a parenthesised subquery that does not continue as a query) and
+  the prefix/primary choice in its own `operand` function, to keep frames small (below).
+- `src/grammar/core/{atom,select}.rs`: PostgreSQL's `primary`, `type_ref`, `select_stmt_node`
+  and `sort_items` (the fragment's too) run the PG grammar; `case`, `cast_call`, `exists`,
+  `row` are `pub(crate)`. `src/grammar/core/mod.rs`: depth-aware `finish_statement`,
+  `finish_group`. `src/grammar/mod.rs`: `unknown_stmt` stops at a CTE's `)`; the T4a row test
+  and the kinds test (PG `WITH`/`VALUES`/`TABLE`). `src/parser.rs`: `trivia_before(n)` (string
+  continuation) and the restriction.
+- Tests: `core_grammar.rs` (`FOR UPDATE`, `WITH` in a subquery and `OVER` are rejected outside
+  PostgreSQL only now; `SELECT … INTO` still in every dialect); `probe`/`seams`/`strict.rs`
+  stub cases moved from PG `VALUES` to `CHECKPOINT`; `stack_depth.rs` (new shapes).
+- New `fuzz/dictionaries/parse_pg.dict` (a libFuzzer dictionary of this grammar's tokens for
+  `parse_pg`, named in `fuzz/README.md`; Task 19 wires the nightly run).
+
+### The libpg_query check (review probe "Strict accepts what libpg_query rejects")
+
+`sql-safety/tests/pg_query_oracle.rs` (a new file in a crate that already depends on both
+`sql-parser` and `sql-oracle-pg`; no manifest change): every golden, every probe and every
+statement of `sql-testkit/corpus/read/pg.sql` that our Strict accepts, libpg_query parses as
+the same top-level statement (`Values`/`Table` → `SelectStmt`); every probe keeps its
+recorded libpg_query verdict. `HV-FACT m5-t13 read_corpus_pg_strict_accepted=293/304`;
+probes 458 accept, 284 reject, 59 known-reject, 0 we-accept-they-reject. **Finding for Task
+19:** `(SELECT 1 LIMIT 1) OFFSET 1` makes libpg_query abort the process in this build (`TRAP:
+failed Assert("!stmt->limitOption")`, gram.y): the differential must keep such input off its
+own process (we reject it). The probe file never holds it.
+
+### Stack (R-M5-25, R-M5-64): `max_depth` 768 holds
+
+`stack_depth.rs` gained PG shapes (`nested_shapes_count_depth`: `ARRAY[`, nested brackets,
+`ARRAY(`, `ROW(`, special forms, `POSITION`, window specs, `FILTER`, `LIKE ANY`, CTE bodies,
+grouping sets, typed-literal modifiers, parenthesised query expressions; and the max-depth
+measurement below). The first cut of the PG grammar pushed the heavy set-operation ladder past
+the stack guard in debug; the fix keeps the hot recursion's frames small (one `pratt` frame a
+precedence level, `operand` off the loop's frame, a lean `query_expr` with the parenthesised
+body's clauses by reference, `paren`'s query path separate). Measured on this branch (macOS
+arm64; bytes per unit, and from the pool job at 768):
+
+| shape | nests | debug | debug from job | release | release from job |
+|---|---|---|---|---|---|
+| parentheses | 1 | 896 | 692,480 | 624 | 481,721 |
+| heavy ladder, PG | 1 | 8,992 | 6,910,208 | 4,128 | 3,172,969 |
+| heavy ladder, PG, no subquery | 1 | 8,384 | 6,443,264 | 3,808 | 2,927,209 |
+| heavy ladder with set operations (PG) | 1 | 9,376 | 7,205,120 | 4,512 | 3,467,881 |
+| `ARRAY[` | 1 | 1,104 | 852,224 | 784 | 604,601 |
+| `ROW(` | 1 | 1,040 | 803,072 | 704 | 543,161 |
+| `substring(x FROM ` | 1 | 1,216 | 938,864 | 832 | 641,945 |
+| `CASE` in window specs in subqueries | 3 | 3,920 | 1,007,872 | 2,656 | 682,425 |
+| CTE bodies in subqueries | 2 | 2,064 | 796,928 | 1,424 | 549,305 |
+| heavy ladder, PG, with `OPERATOR(…)`, a subscript, `::` | 1 | 8,991 | 6,910,224 | 4,128 | 3,172,969 |
+
+All under `PARSER_STACK_BYTES / 2` (8 MiB) and under the stack guard's budget, debug and
+release. **Margin warning:** the set-operation ladder sits about 135 KB under the 7 MiB stack
+guard in debug; a later grammar task that grows these frames must re-run this test (R-M5-64).
+
+### Carries
+
+- **Task 14a:** the CTE-body contract above (`finish_statement`); `RETURNING` in a CTE body is
+  an error until then (the body's `ERROR`, inside the CTE).
+- **Task 19:** the libpg_query assertion abort above; `Values`/`Table` map to `SelectStmt`.
+- **Task 21:** `EXTRACT`'s field is a `NAME`, value functions are `LITERAL`s, a typed literal
+  is `TYPED_LITERAL { TYPE_REF … }` (no column reference), `t *` and `ONLY` stay in
+  `TABLE_REF`.
+- **Task 26:** Strict accepts `SELECT` with locking clauses (`FOR UPDATE`: row locks) and with
+  data-modifying CTEs (`StmtKind::Select`, ADR `m5-t04a-fr2`'s note): the classifier walks the
+  tree for both.

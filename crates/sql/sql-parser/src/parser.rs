@@ -234,6 +234,10 @@ pub struct Parser<'t> {
     stmt_mismatch: bool,
     /// At most this many events (fix round 1, M3): a legitimate grammar makes a few per token.
     max_events: usize,
+    /// ## m5-t13: the expression parser reads PostgreSQL's `b_expr` (no `IN`, `LIKE`, `BETWEEN`,
+    /// `IS` but `IS DISTINCT FROM`, `COLLATE`, `AT TIME ZONE`, `NOT`, `AND`, `OR`, quantified
+    /// comparisons) at this nesting level; [`Parser::nest`] clears it for what a bracket holds.
+    restricted: bool,
 }
 
 /// Events allowed per significant token, and in all (fix round 1, M3).
@@ -272,6 +276,7 @@ impl<'t> Parser<'t> {
             stmt_kinds: Vec::new(),
             unsupported: Vec::new(),
             stmt_mismatch: false,
+            restricted: false,
             max_events: input
                 .sig_len()
                 .saturating_add(1)
@@ -346,9 +351,23 @@ impl<'t> Parser<'t> {
             return None;
         }
         self.depth += 1;
+        let restricted = std::mem::replace(&mut self.restricted, false);
         let r = f(self);
+        self.restricted = restricted;
         self.depth -= 1;
         Some(r)
+    }
+
+    /// ## m5-t13: whether the expression parser reads a restricted expression (PostgreSQL's
+    /// `b_expr`) at this nesting level.
+    pub fn restricted(&self) -> bool {
+        self.restricted
+    }
+
+    /// ## m5-t13: sets the restriction for this nesting level (a rule sets it around the operand
+    /// it reads and restores it after).
+    pub fn set_restricted(&mut self, on: bool) {
+        self.restricted = on;
     }
 
     fn too_deep(&mut self) {
@@ -487,6 +506,23 @@ impl<'t> Parser<'t> {
         }
         let s = self.pos.saturating_add(n);
         s + 1 < self.input.sig_len() && bit(&self.input.joint, s)
+    }
+
+    /// ## m5-t13: the raw trivia kinds between the significant tokens `n - 1` and `n` ahead
+    /// (empty at the first token or past the end): PostgreSQL's string continuation needs a line
+    /// break with only spaces and line comments around it.
+    pub fn trivia_before(&self, n: usize) -> &'t [SyntaxKind] {
+        if !self.step() {
+            return &[];
+        }
+        let input: &'t Input<'t> = self.input;
+        let s = self.pos.saturating_add(n);
+        if s == 0 || s >= input.sig_len() {
+            return &[];
+        }
+        let from = input.sig[s - 1] as usize + 1;
+        let to = input.sig[s] as usize;
+        input.raw_kinds.get(from..to).unwrap_or(&[])
     }
 
     /// Whether the current token is the first of its line.

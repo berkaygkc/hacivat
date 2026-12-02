@@ -57,9 +57,9 @@ fn strict_rejects_error_and_unknown_nodes() {
     );
 
     // A head whose grammar is not written yet stays fail-closed (F31). ## m5-t04b (named
-    // exception): `SELECT` runs the core grammar now; PostgreSQL's `VALUES` row is still the
-    // stub until Task 13.
-    let p = big(|| parse_statement("VALUES (1)", &pg(), ParseMode::Strict, Limits::STRICT));
+    // exception): `SELECT` runs the core grammar now. ## m5-t13 (named exception): `VALUES` is
+    // Task 13's grammar; `CHECKPOINT` is still the stub.
+    let p = big(|| parse_statement("CHECKPOINT", &pg(), ParseMode::Strict, Limits::STRICT));
     assert_eq!(
         validate_strict(&p, &pg()),
         Err(StrictParseError::NotImplemented)

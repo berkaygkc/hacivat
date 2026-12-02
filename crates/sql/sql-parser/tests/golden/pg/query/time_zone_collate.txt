@@ -1,0 +1,40 @@
+-- construct: AT TIME ZONE and COLLATE
+-- kind: Select
+SELECT ts AT TIME ZONE 'UTC', ts AT LOCAL, name COLLATE "C"
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          AT_TIME_ZONE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "ts"
+            WORD "AT"
+            WORD "TIME"
+            WORD "ZONE"
+            LITERAL
+              STRING "'UTC'"
+        COMMA ","
+        TARGET
+          AT_TIME_ZONE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "ts"
+            WORD "AT"
+            WORD "LOCAL"
+        COMMA ","
+        TARGET
+          COLLATE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "name"
+            WORD "COLLATE"
+            QUALIFIED_NAME
+              NAME_REF
+                QUOTED_IDENT "\"C\""

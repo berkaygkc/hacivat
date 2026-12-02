@@ -1,0 +1,42 @@
+-- construct: parenthesised query expression
+-- kind: Select
+SELECT ((SELECT 1) UNION (SELECT 2) ORDER BY 1)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          SUBQUERY_EXPR
+            L_PAREN "("
+            SELECT_STMT
+              SET_OPERATION
+                PAREN_QUERY
+                  L_PAREN "("
+                  SELECT_STMT
+                    SELECT_CORE
+                      WORD "SELECT"
+                      TARGET_LIST
+                        TARGET
+                          LITERAL
+                            NUMBER "1"
+                  R_PAREN ")"
+                WORD "UNION"
+                PAREN_QUERY
+                  L_PAREN "("
+                  SELECT_STMT
+                    SELECT_CORE
+                      WORD "SELECT"
+                      TARGET_LIST
+                        TARGET
+                          LITERAL
+                            NUMBER "2"
+                  R_PAREN ")"
+              ORDER_BY_CLAUSE
+                WORD "ORDER"
+                WORD "BY"
+                SORT_ITEM
+                  LITERAL
+                    NUMBER "1"
+            R_PAREN ")"

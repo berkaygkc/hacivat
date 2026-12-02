@@ -230,6 +230,64 @@ fn nested_shapes_count_depth() {
             mysql(),
             format!("SELECT {}1", "(SELECT f(CASE WHEN ".repeat(n)),
         ),
+        // ## m5-t13: PostgreSQL's own nested shapes.
+        ("ARRAY[", pg(), format!("SELECT {}1", "ARRAY[".repeat(n))),
+        (
+            "nested array brackets",
+            pg(),
+            format!("SELECT ARRAY{}1", "[".repeat(n)),
+        ),
+        (
+            "ARRAY(",
+            pg(),
+            format!("SELECT {}1", "ARRAY(SELECT ".repeat(n)),
+        ),
+        ("ROW(", pg(), format!("SELECT {}1", "ROW(".repeat(n))),
+        (
+            "special forms",
+            pg(),
+            format!("SELECT {}1", "substring(x FROM ".repeat(n)),
+        ),
+        (
+            "POSITION",
+            pg(),
+            format!("SELECT {}1", "position(a IN (".repeat(n)),
+        ),
+        (
+            "window specs",
+            pg(),
+            format!("SELECT {}1", "f() OVER (ORDER BY ".repeat(n)),
+        ),
+        (
+            "FILTER",
+            pg(),
+            format!("SELECT {}1", "f() FILTER (WHERE ".repeat(n)),
+        ),
+        (
+            "LIKE ANY",
+            pg(),
+            format!("SELECT {}1", "a LIKE ANY (".repeat(n)),
+        ),
+        (
+            "CTE bodies",
+            pg(),
+            format!("{}SELECT 1", "WITH a AS (".repeat(n)),
+        ),
+        (
+            "grouping sets",
+            pg(),
+            format!("SELECT 1 GROUP BY {}a", "GROUPING SETS (".repeat(n)),
+        ),
+        (
+            "typed literal modifiers",
+            pg(),
+            format!("SELECT {}1", "numeric(".repeat(n)),
+        ),
+        (
+            "parenthesised query expressions",
+            pg(),
+            format!("SELECT {}1", "((SELECT ".repeat(n)),
+        ),
     ];
     for (what, ctx, text) in shapes {
         let t = text.clone();
@@ -349,6 +407,50 @@ fn shapes() -> Vec<Shape> {
             name: "heavy-ladder-sqlite",
             ctx: sqlite(),
             open: "(SELECT 1 FROM t WHERE a OR b AND c = d < e & f + g * h || ",
+            close: " LIMIT 1)",
+            nests: 1,
+        },
+        // ## m5-t13: PostgreSQL's own recursion shapes.
+        Shape {
+            name: "array-pg",
+            ctx: pg(),
+            open: "ARRAY[",
+            close: "]",
+            nests: 1,
+        },
+        Shape {
+            name: "row-pg",
+            ctx: pg(),
+            open: "ROW(",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "special-forms-pg",
+            ctx: pg(),
+            open: "substring(x FROM ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "case-in-window-specs-pg",
+            ctx: pg(),
+            open: "(SELECT count(*) OVER (PARTITION BY CASE WHEN ",
+            close: " THEN 1 END))",
+            nests: 3,
+        },
+        Shape {
+            name: "cte-bodies-pg",
+            ctx: pg(),
+            open: "(WITH a AS (SELECT ",
+            close: ") SELECT 1)",
+            nests: 2,
+        },
+        Shape {
+            name: "heavy-ladder-pg-t13",
+            ctx: pg(),
+            open: "(SELECT 1 FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || g \
+                   OPERATOR(pg_catalog.+) h + i * j ^ k[1]::int AT TIME ZONE ",
             close: " LIMIT 1)",
             nests: 1,
         },

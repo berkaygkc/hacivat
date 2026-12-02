@@ -1,0 +1,176 @@
+-- construct: predicates
+-- kind: Select
+SELECT a IS DISTINCT FROM b, a IS NOT NULL, a BETWEEN SYMMETRIC 1 AND 2, a NOT ILIKE 'x%' ESCAPE '!',
+  a SIMILAR TO 'x', a LIKE ANY (ARRAY['x']), a NOT LIKE ALL (SELECT 'y'), a = ANY (ARRAY[1]),
+  a > ALL (SELECT 1), EXISTS (SELECT 1), a IN (1, 2)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          IS_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IS"
+            WORD "DISTINCT"
+            WORD "FROM"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          IS_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IS"
+            WORD "NOT"
+            WORD "NULL"
+        COMMA ","
+        TARGET
+          BETWEEN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "BETWEEN"
+            WORD "SYMMETRIC"
+            LITERAL
+              NUMBER "1"
+            WORD "AND"
+            LITERAL
+              NUMBER "2"
+        COMMA ","
+        TARGET
+          LIKE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "NOT"
+            WORD "ILIKE"
+            LITERAL
+              STRING "'x%'"
+            WORD "ESCAPE"
+            LITERAL
+              STRING "'!'"
+        COMMA ","
+        TARGET
+          LIKE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "SIMILAR"
+            WORD "TO"
+            LITERAL
+              STRING "'x'"
+        COMMA ","
+        TARGET
+          LIKE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "LIKE"
+            WORD "ANY"
+            PAREN_EXPR
+              L_PAREN "("
+              ARRAY_EXPR
+                WORD "ARRAY"
+                L_BRACK "["
+                LITERAL
+                  STRING "'x'"
+                R_BRACK "]"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          LIKE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "NOT"
+            WORD "LIKE"
+            WORD "ALL"
+            SUBQUERY_EXPR
+              L_PAREN "("
+              SELECT_STMT
+                SELECT_CORE
+                  WORD "SELECT"
+                  TARGET_LIST
+                    TARGET
+                      LITERAL
+                        STRING "'y'"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          QUANTIFIED_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "="
+            WORD "ANY"
+            L_PAREN "("
+            ARRAY_EXPR
+              WORD "ARRAY"
+              L_BRACK "["
+              LITERAL
+                NUMBER "1"
+              R_BRACK "]"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          QUANTIFIED_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP ">"
+            WORD "ALL"
+            L_PAREN "("
+            SELECT_STMT
+              SELECT_CORE
+                WORD "SELECT"
+                TARGET_LIST
+                  TARGET
+                    LITERAL
+                      NUMBER "1"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          EXISTS_EXPR
+            WORD "EXISTS"
+            L_PAREN "("
+            SELECT_STMT
+              SELECT_CORE
+                WORD "SELECT"
+                TARGET_LIST
+                  TARGET
+                    LITERAL
+                      NUMBER "1"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          IN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IN"
+            L_PAREN "("
+            LITERAL
+              NUMBER "1"
+            COMMA ","
+            LITERAL
+              NUMBER "2"
+            R_PAREN ")"

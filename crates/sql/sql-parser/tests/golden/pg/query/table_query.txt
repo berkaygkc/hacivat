@@ -1,0 +1,19 @@
+-- construct: TABLE
+-- kind: Select
+TABLE t UNION TABLE u *
+----
+SOURCE_FILE
+  SELECT_STMT
+    SET_OPERATION
+      TABLE_STMT
+        WORD "TABLE"
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "t"
+      WORD "UNION"
+      TABLE_STMT
+        WORD "TABLE"
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "u"
+        OP "*"

@@ -1,0 +1,168 @@
+-- construct: FILTER, WITHIN GROUP, OVER
+-- kind: Select
+SELECT count(*), count(DISTINCT a), string_agg(a, ',' ORDER BY a),
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY a), sum(a) FILTER (WHERE a > 0) OVER (),
+  f(VARIADIC ARRAY[1]), g(a => 1, b := 2)
+FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "count"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                STAR
+                  OP "*"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "count"
+            ARG_LIST
+              L_PAREN "("
+              WORD "DISTINCT"
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "string_agg"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+              COMMA ","
+              ARG
+                LITERAL
+                  STRING "','"
+              ORDER_BY_CLAUSE
+                WORD "ORDER"
+                WORD "BY"
+                SORT_ITEM
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "a"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "percentile_cont"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                LITERAL
+                  NUMBER "0.5"
+              R_PAREN ")"
+            WITHIN_GROUP_CLAUSE
+              WORD "WITHIN"
+              WORD "GROUP"
+              L_PAREN "("
+              ORDER_BY_CLAUSE
+                WORD "ORDER"
+                WORD "BY"
+                SORT_ITEM
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "a"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "sum"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+              R_PAREN ")"
+            FILTER_CLAUSE
+              WORD "FILTER"
+              L_PAREN "("
+              WHERE_CLAUSE
+                WORD "WHERE"
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "a"
+                  BIN_OP
+                    OP ">"
+                  LITERAL
+                    NUMBER "0"
+              R_PAREN ")"
+            OVER_CLAUSE
+              WORD "OVER"
+              WINDOW_SPEC
+                L_PAREN "("
+                R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "f"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                WORD "VARIADIC"
+                ARRAY_EXPR
+                  WORD "ARRAY"
+                  L_BRACK "["
+                  LITERAL
+                    NUMBER "1"
+                  R_BRACK "]"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "g"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                NAME
+                  IDENT "a"
+                OP "=>"
+                LITERAL
+                  NUMBER "1"
+              COMMA ","
+              ARG
+                NAME
+                  IDENT "b"
+                OP ":="
+                LITERAL
+                  NUMBER "2"
+              R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

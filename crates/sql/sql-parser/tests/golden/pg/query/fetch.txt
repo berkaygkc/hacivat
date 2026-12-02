@@ -1,0 +1,39 @@
+-- construct: FETCH
+-- kind: Select
+SELECT * FROM t ORDER BY a OFFSET 1 ROW FETCH FIRST 2 ROWS WITH TIES
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+    ORDER_BY_CLAUSE
+      WORD "ORDER"
+      WORD "BY"
+      SORT_ITEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+    OFFSET_CLAUSE
+      WORD "OFFSET"
+      LITERAL
+        NUMBER "1"
+      WORD "ROW"
+    FETCH_CLAUSE
+      WORD "FETCH"
+      WORD "FIRST"
+      LITERAL
+        NUMBER "2"
+      WORD "ROWS"
+      WORD "WITH"
+      WORD "TIES"

@@ -561,7 +561,9 @@ Expr =
 MissingExpr =
   'op'?
 
-// Adjacent PG strings `'a'\n'b'` are one literal of two tokens (Task 13).
+// Adjacent PG strings `'a'\n'b'` are one literal of two tokens (Task 13). ## m5-t13 (shared-rule
+// change): PostgreSQL's SQL value functions without parentheses (`CURRENT_USER`, `SESSION_USER`,
+// `CURRENT_CATALOG`, `CURRENT_SCHEMA`, ...) are literals like `CURRENT_DATE`, never column names.
 Literal =
   'string' 'string'*
 | 'number'
@@ -573,6 +575,13 @@ Literal =
 | 'CURRENT_TIMESTAMP'
 | 'LOCALTIME'
 | 'LOCALTIMESTAMP'
+| 'CURRENT_ROLE'
+| 'CURRENT_USER'
+| 'SESSION_USER'
+| 'SYSTEM_USER'
+| 'USER'
+| 'CURRENT_CATALOG'
+| 'CURRENT_SCHEMA'
 | Introducer
 
 // MySQL `_utf8mb4'…'`, `N'…'`.
@@ -662,8 +671,13 @@ SpecialFormCall =
   name:('EXTRACT' | 'SUBSTRING' | 'TRIM' | 'POSITION' | 'OVERLAY' | 'CONVERT' | 'CHAR')
   '(' SpecialFormArg* ')'
 
+// ## m5-t13 (shared-rule change): PG `SUBSTRING(a SIMILAR b ESCAPE c)`, `TRIM(BOTH FROM x)` (a
+// trim side with no characters) and `EXTRACT(year FROM x)` (the field is a name, never a column).
 SpecialFormArg =
-  ('FROM' | 'FOR' | 'IN' | 'PLACING' | 'USING' | 'BOTH' | 'LEADING' | 'TRAILING' | ',')? Expr
+  ('FROM' | 'FOR' | 'IN' | 'PLACING' | 'USING' | 'BOTH' | 'LEADING' | 'TRAILING' | 'SIMILAR'
+   | 'ESCAPE' | ',')? Expr
+| ('BOTH' | 'LEADING' | 'TRAILING')
+| Name
 
 // `CAST(x AS t)`, PG `x::t`, MySQL `CAST(x AS CHAR CHARACTER SET cs)`.
 CastExpr =
@@ -692,10 +706,10 @@ BetweenExpr =
   Expr 'NOT'? 'BETWEEN' 'SYMMETRIC'? Expr 'AND' Expr
 
 // `LIKE`, PG `ILIKE`, `SIMILAR TO`, `~~`; MySQL `REGEXP`/`RLIKE`; SQLite `GLOB`, `MATCH`,
-// `REGEXP`; `ESCAPE`.
+// `REGEXP`; `ESCAPE`. ## m5-t13 (shared-rule change): PG `LIKE SOME (...)` beside `ANY`/`ALL`.
 LikeExpr =
   Expr 'NOT'? ('LIKE' | 'ILIKE' | 'SIMILAR' 'TO' | 'REGEXP' | 'RLIKE' | 'GLOB' | 'MATCH')
-  ('ANY' | 'ALL')? Expr ('ESCAPE' Expr)?
+  ('ANY' | 'ALL' | 'SOME')? Expr ('ESCAPE' Expr)?
 
 // `IS [NOT] NULL|TRUE|FALSE|UNKNOWN|DISTINCT FROM x|JSON|NORMALIZED`; SQLite `IS [NOT] x`.
 IsExpr =
@@ -749,9 +763,17 @@ NextValueExpr =
 
 // `int`, `numeric(10, 2)`, `double precision`, `timestamp(3) with time zone`, `varchar(20)
 // CHARACTER SET x COLLATE y`, `int UNSIGNED ZEROFILL`, `text[]`, `int ARRAY[3]`, PG `s.t`,
-// `%TYPE` (UNKNOWN in M5).
+// `%TYPE` (UNKNOWN in M5). ## m5-t13 (shared-rule change): PostgreSQL's SQL-standard names
+// spelled as several keywords (the server grammar's `Numeric`, `Bit`, `Character`,
+// `ConstInterval`: `double precision`, `[national] character|char varying`, `national char`,
+// `nchar|bit varying`, `interval day to second`) are the name's keyword tokens themselves.
 TypeRef =
-  QualifiedName
+  ( QualifiedName
+  | 'DOUBLE' 'PRECISION'
+  | 'NATIONAL'? ('CHARACTER' | 'CHAR') 'VARYING'
+  | 'NATIONAL' ('CHARACTER' | 'CHAR')
+  | ('NCHAR' | 'BIT') 'VARYING'
+  | 'INTERVAL' IntervalUnit)
   TypeModifiers?
   ('WITH' | 'WITHOUT')? ('TIME' 'ZONE')?
   ('UNSIGNED' | 'SIGNED')?

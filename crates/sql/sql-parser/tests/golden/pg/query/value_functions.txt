@@ -1,0 +1,126 @@
+-- construct: SQL value functions
+-- kind: Select
+SELECT current_user, session_user, current_catalog, current_schema, current_schema(), current_timestamp(3),
+  localtime, coalesce(a, 1), nullif(a, b), greatest(1, 2)
+FROM t GROUP BY grouping(a)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          LITERAL
+            WORD "current_user"
+        COMMA ","
+        TARGET
+          LITERAL
+            WORD "session_user"
+        COMMA ","
+        TARGET
+          LITERAL
+            WORD "current_catalog"
+        COMMA ","
+        TARGET
+          LITERAL
+            WORD "current_schema"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "current_schema"
+            ARG_LIST
+              L_PAREN "("
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "current_timestamp"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                LITERAL
+                  NUMBER "3"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          LITERAL
+            WORD "localtime"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "coalesce"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+              COMMA ","
+              ARG
+                LITERAL
+                  NUMBER "1"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "nullif"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+              COMMA ","
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "b"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "greatest"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                LITERAL
+                  NUMBER "1"
+              COMMA ","
+              ARG
+                LITERAL
+                  NUMBER "2"
+              R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      GROUP_BY_CLAUSE
+        WORD "GROUP"
+        WORD "BY"
+        CALL_EXPR
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "grouping"
+          ARG_LIST
+            L_PAREN "("
+            ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            R_PAREN ")"
