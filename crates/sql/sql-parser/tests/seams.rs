@@ -3,9 +3,10 @@
 //! optional children up front (GC "Grammar sources").
 
 use std::collections::BTreeMap;
-use std::sync::mpsc;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, mpsc};
 
-use sql_dialect::{DialectCtx, DialectId, LexModes, ServerVersion};
+use sql_dialect::{ClientFlavor, DialectCtx, DialectId, LexModes, ServerVersion};
 use sql_parser::incremental::{CachedParse, GreenCache, GreenKey};
 use sql_parser::pool::{self, PARSER_STACK_BYTES, ParsePool, PoolError};
 use sql_parser::split_check::OwnStrictOracle;
@@ -13,7 +14,8 @@ use sql_parser::{
     Fragment, LimitKind, Limits, ParseErrorCode, ParseMode, StrictParseError, parse_fragment,
     parse_statement, statement_head, validate_strict,
 };
-use sql_split::refine::{FragmentOracle, FragmentVerdict};
+use sql_split::refine::{DocVersion, FragmentOracle, FragmentVerdict, refine};
+use sql_split::{Item, SqlDocument};
 use sql_syntax::{SyntaxKind, SyntaxNode};
 use sql_text::{TextRange, TextSize};
 
@@ -180,10 +182,101 @@ fn stub_fragment_is_one_error_node_and_strict_rejects_it() {
     assert!(sql_parser::validate_fragment(&p, Fragment::Expr, &pg()).is_ok());
 }
 
+// ## m5-t46: the own Strict refinement oracle replaces Task 1a's stub (which answered
+// `Unavailable`); what it cannot judge still answers `Unavailable`.
 #[test]
-fn stub_own_strict_oracle_is_unavailable() {
-    let v = OwnStrictOracle.check("SELECT 1; SELECT 2", &[TextRange::new(0.into(), 8.into())]);
-    assert_eq!(v, FragmentVerdict::Unavailable);
+fn own_strict_oracle_judges_fragments() {
+    let pool = ParsePool::new(1);
+    let r = |a: u32, b: u32| TextRange::new(a.into(), b.into());
+    let at = TextSize::from(0);
+    for ctx in [mysql(), DialectCtx::new(DialectId::MariaDb, None), sqlite()] {
+        let id = ctx.id;
+        let o = OwnStrictOracle::new(ctx, &pool);
+        assert_eq!(
+            o.check(
+                at,
+                "INSERT INTO t\n\nWITH x AS (SELECT 1)\n\nSELECT * FROM x",
+                &[r(0, 35), r(37, 52)]
+            ),
+            FragmentVerdict::WholeParses,
+            "{id:?}"
+        );
+        assert_eq!(
+            o.check(at, "select * from t\n\nselect 1", &[r(0, 15), r(17, 25)]),
+            FragmentVerdict::WholeFailsPiecesParse,
+            "{id:?}"
+        );
+        assert_eq!(
+            o.check(
+                at,
+                "select * from t\n\nselect 1 from",
+                &[r(0, 15), r(17, 30)]
+            ),
+            FragmentVerdict::Neither,
+            "{id:?}"
+        );
+        assert_eq!(
+            o.check(at, "select 1", &[r(0, 4), r(2, 99)]),
+            FragmentVerdict::Unavailable,
+            "{id:?}: a piece outside the fragment"
+        );
+    }
+    // A head whose Strict grammar is not written yet proves nothing (MySQL `EXPLAIN`, Task 16).
+    let o = OwnStrictOracle::new(mysql(), &pool);
+    assert_eq!(
+        o.check(
+            at,
+            "EXPLAIN\nINSERT INTO t\nSELECT 1",
+            &[r(0, 21), r(22, 30)]
+        ),
+        FragmentVerdict::Unavailable
+    );
+    // PostgreSQL asks libpg_query, never this oracle.
+    let o = OwnStrictOracle::new(pg(), &pool);
+    assert_eq!(
+        o.check(at, "select 1\nselect 2", &[r(0, 8), r(9, 17)]),
+        FragmentVerdict::Unavailable
+    );
+    // A stale document version: nothing is parsed.
+    let current = Arc::new(AtomicU64::new(2));
+    let o = OwnStrictOracle::new(mysql(), &pool).at_version(DocVersion {
+        current,
+        version: 1,
+    });
+    assert_eq!(
+        o.check(at, "select * from t\n\nselect 1", &[r(0, 15), r(17, 25)]),
+        FragmentVerdict::Unavailable
+    );
+}
+
+// ## m5-t46 (SPLIT-03, R-M5-30)
+#[test]
+fn mysql_insert_then_blank_line_select_merges_with_own_strict() {
+    let pool = ParsePool::new(1);
+    let refined = |text: &str| {
+        let doc = SqlDocument::new(text.to_string(), mysql(), ClientFlavor::None).snapshot();
+        let r = refine(&doc, 0, &OwnStrictOracle::new(mysql(), &pool));
+        let stmts: Vec<String> = r
+            .items
+            .iter()
+            .filter_map(Item::statement)
+            .map(|s| text[s.strict].to_string())
+            .collect();
+        (doc.editor_split().statements().count(), stmts, r)
+    };
+    // The plan's text: the splitter keeps it whole already (`INSERT` continues one start word).
+    let text = "INSERT INTO t\n\nSELECT * FROM s";
+    assert_eq!(refined(text).1, [text]);
+    // Cut by the splitter (two start words), whole to the Strict parser: merged back.
+    let text = "INSERT INTO t\n\nWITH x AS (SELECT 1)\n\nSELECT * FROM x";
+    let (cut, stmts, r) = refined(text);
+    assert_eq!(cut, 2);
+    assert_eq!(stmts, [text]);
+    assert_eq!(r.merged, [TextRange::new(37.into(), 43.into())]);
+    // A missing `;` (a client parameter in it, normalised to `?`): confirmed.
+    let (_, stmts, r) = refined("select * from t where a = :id\n\nselect 1");
+    assert_eq!(stmts, ["select * from t where a = :id", "select 1"]);
+    assert_eq!(r.confirmed, [TextRange::new(31.into(), 37.into())]);
 }
 
 #[test]
