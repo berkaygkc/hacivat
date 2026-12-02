@@ -22,12 +22,13 @@ use hacivat_driver::{
 use hacivat_introspect::ddl_effects::{
     ExecutedStmt, SessionStateAtExec, Target, TxnState, plan_refresh_in,
 };
-use hacivat_introspect::engine::MetaSource;
+use hacivat_introspect::engine::{EngineEvent, MetaSource};
 use hacivat_introspect::filter::{CompiledFilter, FilterRole, parse_filter};
-use hacivat_introspect::hub::{CatalogHub, HubSettings, SessionLookup};
+use hacivat_introspect::hub::{CacheMode, CatalogHub, HubSettings, ProfileCatalog, SessionLookup};
 use hacivat_introspect::introspector::{IntroCaps, IntroError, Introspector};
 use hacivat_introspect::pack::{DialectId, Mode};
-use hacivat_introspect::sqlite::{SqliteIntrospector, attachable_file};
+use hacivat_introspect::refresh_coord::RefreshCoordinator;
+use hacivat_introspect::sqlite::{SqliteIntrospector, USER_LIST_WAIT, attachable_file};
 use hacivat_meta::merge::{MergePolicy, NamespaceResult, Trigger, base, merge};
 use hacivat_meta::name::{FoldRule, IdentCtx, NamePart};
 use hacivat_meta::search_path::SearchPath;
@@ -44,9 +45,10 @@ use hacivat_session::meta::{MetaConn, MetaConnSpec, MetaError};
 use hacivat_session::pipeline::{ApprovedRoots, ConnectDeps, Interaction};
 use hacivat_session::profile::{Profile, ProfileEndpoint};
 use hacivat_session::session::{
-    ClientId, ExecOrigin, Reply, Request, SessionHandle, SessionKind, SessionManager, SessionSpec,
+    ClientId, ExecOrigin, Reply, Request, SessionHandle, SessionId, SessionKind, SessionManager,
+    SessionSpec, TxOutcome,
 };
-use hacivat_settings::{LocalPaths, MetadataSettings};
+use hacivat_settings::{LocalPaths, MetadataSettings, RefreshAfterDdl};
 use sql_dialect::{ClientFlavor, DialectCtx};
 use sql_safety::{ClassifyCtx, Expect, classify};
 use tokio_util::sync::CancellationToken;
@@ -476,17 +478,190 @@ async fn a_busy_user_connection_keeps_the_last_known_attachments() {
     let mut c = l.reader().await;
     let with_aux = vec![schema("main"), schema("temp"), schema("aux")];
     assert_eq!(keys(&known, &mut c).await, with_aux);
+    assert!(!known.attachments_stale());
     l.sql("BEGIN").await;
     let started = Instant::now();
     assert_eq!(bounded(keys(&known, &mut c)).await, with_aux);
+    assert!(known.attachments_stale(), "kept, but marked stale");
     let fresh = SqliteIntrospector::default().with_readers(l.readers());
     assert_eq!(
         bounded(keys(&fresh, &mut c)).await,
         vec![schema("main"), schema("temp")]
     );
+    assert!(fresh.attachments_stale());
     assert!(started.elapsed() < Duration::from_secs(10), "no long wait");
     l.sql("COMMIT").await;
     assert_eq!(keys(&fresh, &mut c).await, with_aux);
+    assert!(!fresh.attachments_stale(), "read again: current");
+}
+
+/// A long statement on the user's connection holds a listing up for [`USER_LIST_WAIT`] at
+/// most: the list read last is listed, stale.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_run_on_the_user_connection_holds_a_listing_up_two_seconds_at_most() {
+    let l = lite("CREATE TABLE t(a)").await;
+    let aux = l.file("aux.db", "CREATE TABLE x(a)").await;
+    l.attach(&aux, "aux").await;
+    let known = SqliteIntrospector::default().with_readers(l.readers());
+    let mut c = l.reader().await;
+    let with_aux = vec![schema("main"), schema("temp"), schema("aux")];
+    assert_eq!(keys(&known, &mut c).await, with_aux);
+    // Another connection holds the write lock: the user's INSERT waits the driver's 5 s busy
+    // timeout, running all that time.
+    let mut holder = raw(&l.dir.path().join("main.db")).await;
+    holder
+        .batch("BEGIN IMMEDIATE; INSERT INTO t VALUES (0)")
+        .await
+        .unwrap();
+    let user = l.user.clone();
+    let long = tokio::spawn(async move { run(&user, "INSERT INTO t VALUES (1)").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    assert_eq!(bounded(keys(&known, &mut c)).await, with_aux);
+    let took = started.elapsed();
+    assert!(
+        took >= USER_LIST_WAIT - Duration::from_millis(100) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+    assert!(known.attachments_stale());
+    holder.batch("ROLLBACK").await.unwrap();
+    holder.close().await;
+    let _ = long.await;
+}
+
+/// SQLite `ATTACH` is not transactional: `BEGIN; ATTACH …; ROLLBACK` leaves it attached. The
+/// refresh planned for the transaction's end lists it, after the rollback too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn begin_attach_rollback_keeps_the_attachment_listed() {
+    let l = Arc::new(lite("CREATE TABLE t(a)").await);
+    let (hub, pc, coord, _dir) = connected_hub(&l).await;
+    let x = l.file("x.db", "CREATE TABLE xt(a)").await;
+    l.sql("BEGIN").await;
+    let attach = format!("ATTACH {} AS x", lit(&x));
+    l.sql(&attach).await;
+    submit_in_tx(&pc, &coord, &[&attach]).await;
+    assert!(
+        !listed(&pc, "x"),
+        "the user's connection was busy: not read yet"
+    );
+    l.sql("ROLLBACK").await;
+    assert!(
+        user_schemas(&l).await.contains(&"x".to_string()),
+        "SQLite kept it"
+    );
+    let _ = bounded(coord.tx_ended(S, TxOutcome::RolledBack)).await;
+    wait_for("x listed after the rollback", || listed(&pc, "x")).await;
+    bounded(hub.shutdown(pid())).await;
+}
+
+/// `BEGIN; DETACH …; ROLLBACK` leaves it detached: the end's refresh drops it from the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn begin_detach_rollback_keeps_it_detached() {
+    let l = Arc::new(lite("CREATE TABLE t(a)").await);
+    let x = l.file("x.db", "CREATE TABLE xt(a)").await;
+    l.attach(&x, "x").await;
+    let (hub, pc, coord, _dir) = connected_hub(&l).await;
+    wait_for("x listed", || listed(&pc, "x")).await;
+    l.sql("BEGIN").await;
+    l.sql("DETACH x").await;
+    submit_in_tx(&pc, &coord, &["DETACH x"]).await;
+    assert!(
+        listed(&pc, "x"),
+        "the user's connection was busy: the list read last"
+    );
+    l.sql("ROLLBACK").await;
+    assert!(
+        !user_schemas(&l).await.contains(&"x".to_string()),
+        "SQLite kept it detached"
+    );
+    let _ = bounded(coord.tx_ended(S, TxOutcome::RolledBack)).await;
+    wait_for("x gone after the rollback", || !listed(&pc, "x")).await;
+    bounded(hub.shutdown(pid())).await;
+}
+
+/// `DETACH x; ATTACH 'other' AS x` inside a transaction (rolled back): the loaded `x` is read
+/// again from the other file at the transaction's end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detach_and_reattach_in_a_transaction_reads_the_other_file() {
+    let l = Arc::new(lite("CREATE TABLE t(a)").await);
+    let one = l.file("one.db", "CREATE TABLE first_t(a)").await;
+    let two = l.file("two.db", "CREATE TABLE second_t(a)").await;
+    l.attach(&one, "x").await;
+    let (hub, pc, coord, _dir) = connected_hub(&l).await;
+    wait_for("x listed", || listed(&pc, "x")).await;
+    let _ = bounded(pc.handle.expand(schema("x"))).await;
+    wait_for("x loaded", || tables_of(&pc, "x") == ["first_t"]).await;
+    l.sql("BEGIN").await;
+    l.sql("DETACH x").await;
+    let attach = format!("ATTACH {} AS x", lit(&two));
+    l.sql(&attach).await;
+    submit_in_tx(&pc, &coord, &["DETACH x", &attach]).await;
+    l.sql("ROLLBACK").await;
+    let _ = bounded(coord.tx_ended(S, TxOutcome::RolledBack)).await;
+    wait_for("x read from the other file", || {
+        tables_of(&pc, "x") == ["second_t"]
+    })
+    .await;
+    bounded(hub.shutdown(pid())).await;
+}
+
+/// Attached schemas are session-scoped (alg/02 edge 8): a `DETACH` announces no drop, the cache
+/// never holds one, and a restart from the cache lists none and announces no drop after the
+/// reconnect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attached_schemas_are_never_cached_nor_announced_dropped() {
+    let l = Arc::new(lite("CREATE TABLE t(a)").await);
+    let (hub, pc, _coord, dir) = connected_hub(&l).await;
+    assert!(
+        matches!(pc.cache, CacheMode::Persistent { .. }),
+        "{:?}",
+        pc.cache
+    );
+    let arsiv = l.file("arsiv.db", "CREATE TABLE orders(id)").await;
+    l.attach(&arsiv, "arsiv").await;
+    let _ = bounded(pc.handle.refresh(Target::ScopeRefresh, Trigger::Background)).await;
+    let _ = bounded(pc.handle.expand(schema("arsiv"))).await;
+    wait_for("arsiv loaded", || tables_of(&pc, "arsiv") == ["orders"]).await;
+    let mut events = pc.handle.events();
+    l.sql("DETACH arsiv").await;
+    let _ = bounded(pc.handle.refresh(Target::ScopeRefresh, Trigger::Background)).await;
+    wait_for("arsiv gone", || !listed(&pc, "arsiv")).await;
+    assert_no_drop(&mut events);
+    // Attached again and loaded when the profile's catalog is saved and closed.
+    l.attach(&arsiv, "arsiv").await;
+    let _ = bounded(pc.handle.refresh(Target::ScopeRefresh, Trigger::Background)).await;
+    let _ = bounded(pc.handle.expand(schema("arsiv"))).await;
+    wait_for("arsiv loaded again", || {
+        tables_of(&pc, "arsiv") == ["orders"]
+    })
+    .await;
+    wait_for("main loaded", || {
+        pc.catalog
+            .current()
+            .namespaces
+            .contains_key(&schema("main"))
+    })
+    .await;
+    bounded(hub.shutdown(pid())).await;
+    drop(hub);
+    // The restart: a new connection has no attachment.
+    l.sql("DETACH arsiv").await;
+    let hub = new_hub(&l, &dir);
+    let pc = bounded(hub.ensure(Arc::new(l.profile.clone())))
+        .await
+        .expect("a catalog");
+    let cached = pc.catalog.current();
+    assert!(
+        cached.namespaces.contains_key(&schema("main")),
+        "main is cached"
+    );
+    assert!(!listed(&pc, "arsiv"), "never shown from the cache");
+    let mut events = pc.handle.events();
+    let _ = bounded(pc.handle.on_connect()).await;
+    wait_for("the schemas listed", || listed(&pc, "temp")).await;
+    assert!(!listed(&pc, "arsiv"));
+    assert_no_drop(&mut events);
+    bounded(hub.shutdown(pid())).await;
 }
 
 /// An in-memory attached database exists on the user's connection only: it is listed (names
@@ -534,6 +709,8 @@ fn paths_a_reader_never_attaches() {
         PathBuf::from("~other/x.db"),
         dir.path().join("missing.db"),
         dir.path().to_path_buf(),
+        PathBuf::from("/dev/null"),
+        PathBuf::from("/dev/zero"),
     ] {
         assert!(!attachable_file(&refused), "{}", refused.display());
     }
@@ -542,6 +719,9 @@ fn paths_a_reader_never_attaches() {
         let dangling = dir.path().join("dangling.db");
         std::os::unix::fs::symlink(dir.path().join("nowhere.db"), &dangling).unwrap();
         assert!(!attachable_file(&dangling), "a dangling link");
+        let dev = dir.path().join("dev.db");
+        std::os::unix::fs::symlink("/dev/null", &dev).unwrap();
+        assert!(!attachable_file(&dev), "a link into /dev");
         let link = dir.path().join("link.db");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert!(
@@ -580,6 +760,36 @@ async fn errors_never_carry_the_attached_path() {
         assert!(got.is_err(), "{name}: {text}");
         assert!(!text.contains("musteri-gizli"), "{name}: {text}");
     }
+}
+
+/// A file the reader may not open (mode 000) passes the path check, so the reader's own
+/// `ATTACH` fails, with an engine message that names the path: the error that comes back is
+/// `Unavailable`, without it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_attached_file_fails_without_its_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = lite("CREATE TABLE t(a)").await;
+    let secret_dir = l.dir.path().join("kapali-dosya");
+    std::fs::create_dir(&secret_dir).unwrap();
+    let locked = file_with(&secret_dir, "locked.db", "CREATE TABLE k(a)").await;
+    l.attach(&locked, "locked").await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        attachable_file(&locked),
+        "a regular file: the check passes it"
+    );
+    let i = SqliteIntrospector::default().with_readers(l.readers());
+    let mut c = l.reader().await;
+    keys(&i, &mut c).await;
+    let got = pass(&i, &mut c, &schema("locked"), None).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let text = format!("{got:?}");
+    assert!(
+        matches!(got, Err(IntroError::Meta(MetaError::Unavailable))),
+        "{text}"
+    );
+    assert!(!text.contains("kapali-dosya"), "{text}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -741,11 +951,197 @@ fn attach_and_detach_list_the_schemas_again_and_check_every_loaded_one() {
             "{sql}: {p:?}"
         );
         assert!(p.pending.is_empty(), "{sql}: {p:?}");
+        assert!(p.at_end.is_empty(), "autocommit: {sql}: {p:?}");
+        // In a transaction: not undone by a ROLLBACK, so now, and again at the end whatever
+        // the outcome; nothing waits for COMMIT.
+        let t = plan_refresh_in(
+            &stmts,
+            &state,
+            TxnState::InTransaction,
+            &IntroCaps::planned(DbmsKind::Sqlite),
+            None,
+        );
+        assert!(t.now.contains(&Target::ScopeRefresh), "{sql}: {t:?}");
+        assert!(t.at_end.contains(&Target::ScopeRefresh), "{sql}: {t:?}");
+        assert!(
+            t.at_end.iter().any(|t| matches!(t, Target::Database(_))),
+            "{sql}: {t:?}"
+        );
+        assert!(t.pending.is_empty(), "{sql}: {t:?}");
     }
+    // Other SQLite statements of kind `Other` (no session state) keep the R-M4-42 timing.
+    let ctx = ClassifyCtx::new(
+        DialectCtx::new(DialectId::Sqlite, None),
+        ClientFlavor::None,
+        Expect::Script,
+    );
+    let stmts: Vec<ExecutedStmt> = classify("REINDEX", &ctx)
+        .items
+        .iter()
+        .map(ExecutedStmt::from_report)
+        .collect();
+    let t = plan_refresh_in(
+        &stmts,
+        &state,
+        TxnState::InTransaction,
+        &IntroCaps::planned(DbmsKind::Sqlite),
+        None,
+    );
+    assert!(t.at_end.is_empty() && !t.pending.is_empty(), "{t:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
 // Through the hub (the product's metadata source)
+
+const S: SessionId = SessionId(49);
+
+/// A raw read-write connection to `path` (a fixture's own, outside the manager).
+async fn raw(path: &Path) -> Box<dyn hacivat_driver::RawConn> {
+    let registry: DriverRegistry = hacivat_session::default_drivers();
+    let driver: Arc<dyn Driver> = registry.resolve(DbmsKind::Sqlite).expect("the driver");
+    driver
+        .connect(DriverConnect {
+            endpoint: Endpoint::File {
+                path: path.to_path_buf(),
+                create_if_missing: false,
+                read_only: false,
+            },
+            tls: None,
+            user: None,
+            password: None,
+            database: None,
+            application_name: "fixture".into(),
+            read_only: false,
+            options: Vec::new(),
+            connect_timeout: Duration::from_secs(10),
+            events: Arc::new(|_| {}),
+            insecure_auth: InsecureAuth::default(),
+        })
+        .await
+        .expect("the file opens")
+}
+
+/// The schema names the user's connection reports now.
+async fn user_schemas(l: &Lite) -> Vec<String> {
+    run(&l.user, "SELECT name FROM pragma_database_list")
+        .await
+        .unwrap_or_else(|e| panic!("{:?}", e.kind))
+        .rows
+        .into_iter()
+        .filter_map(|r| r.into_iter().next().flatten())
+        .collect()
+}
+
+fn new_hub(l: &Arc<Lite>, dir: &tempfile::TempDir) -> Arc<CatalogHub> {
+    CatalogHub::new(
+        l.clone(),
+        HubSettings {
+            paths: LocalPaths::under(dir.path()),
+            metadata: MetadataSettings::default(),
+        },
+        Arc::new(SecretStore::new(None)),
+        Arc::new(hacivat_meta::system::SystemCatalogs::empty()),
+    )
+}
+
+/// A hub over `l`'s manager, connected and listed, with a refresh coordinator (`always`).
+async fn connected_hub(
+    l: &Arc<Lite>,
+) -> (
+    Arc<CatalogHub>,
+    ProfileCatalog,
+    RefreshCoordinator,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = new_hub(l, &dir);
+    let pc = bounded(hub.ensure(Arc::new(l.profile.clone())))
+        .await
+        .expect("a catalog");
+    let _ = bounded(pc.handle.on_connect()).await;
+    wait_for("main listed", || listed(&pc, "main")).await;
+    let coord = RefreshCoordinator::new(
+        pc.handle.clone(),
+        DbmsKind::Sqlite,
+        RefreshAfterDdl::Always,
+        tokio::runtime::Handle::current(),
+    );
+    (hub, pc, coord, dir)
+}
+
+/// The plan of `sqls`, run in a transaction on `main`, as the coordinator makes it.
+fn in_tx(pc: &ProfileCatalog, sqls: &[&str]) -> hacivat_introspect::ddl_effects::RefreshPlan {
+    let ctx = ClassifyCtx::new(
+        DialectCtx::new(DialectId::Sqlite, None),
+        ClientFlavor::None,
+        Expect::Script,
+    );
+    let stmts: Vec<ExecutedStmt> = sqls
+        .iter()
+        .flat_map(|sql| classify(sql, &ctx).items)
+        .map(|r| ExecutedStmt::from_report(&r))
+        .collect();
+    let state = SessionStateAtExec {
+        current: schema("main"),
+        search_path: vec![schema("main")],
+    };
+    plan_refresh_in(
+        &stmts,
+        &state,
+        TxnState::InTransaction,
+        &IntroCaps::planned(DbmsKind::Sqlite),
+        Some(&pc.catalog.current()),
+    )
+}
+
+/// When the schema list was read last.
+fn list_read_at(pc: &ProfileCatalog) -> Option<std::time::SystemTime> {
+    match pc
+        .catalog
+        .current()
+        .states
+        .get(&ContainerKey::schema_list(None))
+    {
+        Some(LoadState::Loaded { at, .. }) => Some(*at),
+        _ => None,
+    }
+}
+
+/// Submits the in-transaction plan of `sqls` and waits until its `now` part listed the schemas
+/// again (its ticket also waits for passes the open transaction holds up: not awaited).
+async fn submit_in_tx(pc: &ProfileCatalog, coord: &RefreshCoordinator, sqls: &[&str]) {
+    let before = list_read_at(pc);
+    let plan = in_tx(pc, sqls);
+    assert!(!plan.at_end.is_empty(), "{plan:?}");
+    drop(coord.submit(S, plan));
+    wait_for("the schemas listed again", || list_read_at(pc) != before).await;
+}
+
+fn listed(pc: &ProfileCatalog, n: &str) -> bool {
+    let snap = pc.catalog.current();
+    snap.namespaces.contains_key(&schema(n))
+        || snap
+            .states
+            .contains_key(&ContainerKey::Namespace(schema(n)))
+}
+
+fn tables_of(pc: &ProfileCatalog, n: &str) -> Vec<String> {
+    pc.catalog
+        .current()
+        .namespaces
+        .get(&schema(n))
+        .map(|ns| tables(ns))
+        .unwrap_or_default()
+}
+
+fn assert_no_drop(events: &mut tokio::sync::broadcast::Receiver<EngineEvent>) {
+    while let Ok(e) = events.try_recv() {
+        assert!(
+            !matches!(e, EngineEvent::NamespaceDropped { .. }),
+            "no drop notice: {e:?}"
+        );
+    }
+}
 
 async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
