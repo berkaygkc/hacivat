@@ -28,8 +28,10 @@ pub fn domain_prefixes(domain: &str) -> Option<&'static [&'static str]> {
         // ## m4-t01a-model: `model-*` and `ddl-*` (M4 Task 1a).
         // ## m4-t01c-core: `intro-*` (M4 Task 1c Part B).
         // ## m5-t32-lint: `lint-*`, the lint rules' messages and fix labels (M5 Task 32).
+        // ## m5-t35-language: `sql-*`, the SQL editor's parse, resolution and hover messages
+        // (M5 Task 35).
         "hacivat-core" => &[
-            "hc", "db", "error", "exec", "cursor", "safety", "model", "ddl", "intro", "lint",
+            "hc", "db", "error", "exec", "cursor", "safety", "model", "ddl", "intro", "lint", "sql",
         ],
         "karagoz-cli" => &["kg"],
         "perde-server" => &["ps", "db", "error"],

@@ -600,7 +600,7 @@ pub(crate) fn copy_statement(p: &mut Parser<'_>) -> StmtKind {
     p.bump(); // COPY
     if p.at_kw(kw::BINARY) {
         // The old `COPY BINARY t` has no place in the tree.
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.bump();
     }
     let query = p.at(K::L_PAREN);
@@ -806,7 +806,7 @@ pub(crate) fn lock_statement(p: &mut Parser<'_>) -> StmtKind {
         let m = p.start();
         let only = p.eat_kw(kw::ONLY);
         if only && p.at(K::L_PAREN) {
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         relation_name(p);
         if !only && at_op(p, "*") {
@@ -890,7 +890,7 @@ fn vacuum_targets(p: &mut Parser<'_>) {
     if !(nth_is_name(p, 0) && nth_name_ok(p, 0, Pos::ColId)) {
         if p.at_kw(kw::ONLY) {
             // PG 18's `VACUUM ONLY t` has no place in the tree.
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         return;
     }

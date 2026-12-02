@@ -422,7 +422,7 @@ fn ansi_quotes_switches_double_quote_meaning() {
 }
 
 /// The row alias `AS new [(…)]` of `INSERT … VALUES|SET … ON DUPLICATE KEY UPDATE` is MySQL
-/// 8.0.19's: a known older server is `UnsupportedFeature` at `AS`; an unknown version reads it
+/// 8.0.19's: a known older server is `VersionGate` (R-M5-88) at `AS`; an unknown version reads it
 /// and marks it classifier-unsupported (Strict rejects); MariaDB has none.
 #[test]
 fn on_duplicate_key_row_alias_from_8_0_19() {
@@ -435,10 +435,7 @@ fn on_duplicate_key_row_alias_from_8_0_19() {
     assert!(find(&s, K::ON_DUPLICATE_KEY_CLAUSE).is_some());
     // 8.0.18: an error at AS.
     let p = tolerant(text, my_at(8, 0, 18));
-    assert_eq!(
-        error_text(&p, text, E::UnsupportedFeature).as_deref(),
-        Some("AS")
-    );
+    assert_eq!(error_text(&p, text, E::VersionGate).as_deref(), Some("AS"));
     assert!(validate_strict(&strict(text, my_at(8, 0, 18)), &my_at(8, 0, 18)).is_err());
     // Unknown version: read, marked, rejected by Strict.
     let p = tolerant(text, mysql());

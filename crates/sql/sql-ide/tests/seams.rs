@@ -26,8 +26,10 @@ fn stub_completion_is_empty_and_complete() {
     }
 }
 
+// ## m5-t35: hover and diagnostics are implemented (`tests/{hover,diagnostics}.rs`); a file the
+// database does not hold still answers nothing.
 #[test]
-fn stub_hover_and_diagnostics_answer_nothing() {
+fn unknown_file_hover_and_diagnostics_answer_nothing() {
     let a = SqlDb::new().analysis();
     assert_eq!(hover(&a, FileId(0), TextSize::from(0)), Ok(None));
     assert_eq!(

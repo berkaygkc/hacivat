@@ -1365,3 +1365,196 @@ lint-fix-derived-table-alias-add-alias = Takma ad ekle
 lint-fix-unused-cte-remove = CTE'yi kaldır
 # Review: PO
 lint-fix-identifier-needs-quoting-quote = Adı tırnak içine al
+
+## m5-t35-language
+# Review: PO
+sql-parse-expected-expression = Burada bir ifade bekleniyor.
+# Review: PO
+sql-parse-expected-identifier = Burada bir ad bekleniyor.
+# Review: PO
+sql-parse-expected-keyword = Burada { $keyword } bekleniyor.
+# Review: PO
+sql-parse-unexpected-token = Bu burada beklenmiyor.
+# Review: PO
+sql-parse-missing-rparen = Kapanış parantezi eksik.
+# Review: PO
+sql-parse-missing-end = END eksik.
+# Review: PO
+sql-parse-missing-comma = Virgül eksik.
+# Review: PO
+sql-parse-trailing-comma = Listede bu virgülden sonra bir şey yok.
+# Review: PO
+sql-parse-reserved-word-as-identifier = { $name } ayrılmış bir sözcük. Ad olarak kullanmak için tırnak içine alın.
+# Review: PO
+sql-parse-string-continuation-needs-newline = Burada devam eden metin değerinden önce bir satır sonu gerekir.
+# Review: PO
+sql-parse-non-assoc-chain = Bu karşılaştırmalar zincirlenemez. AND ya da parantez kullanın.
+# Review: PO
+sql-parse-lex-error = { $problem ->
+        [unterminated-string] Bu metin değeri hiç kapanmıyor.
+        [unterminated-comment] Bu açıklama hiç kapanmıyor.
+        [unterminated-dollar] Dolar tırnaklı bu metin hiç kapanmıyor.
+        [unterminated-quoted-ident] Tırnak içindeki bu ad hiç kapanmıyor.
+        [invalid-escape] Bu kaçış dizisi geçerli değil.
+        [nul] Metinde bir NUL karakteri var.
+        [unknown-character] Bu karakter burada geçerli SQL değil.
+        [trailing-junk] Bu değerin ardından beklenmeyen karakterler geliyor.
+        [operator-too-long] Bu işleç çok uzun.
+        [invalid-literal] Bu sabit değer geçerli değil.
+        [ambiguous-comment-end] Bu açıklamanın nerede bittiği belli değil.
+       *[other] Bu metin SQL olarak okunamıyor.
+    }
+# Review: PO
+sql-parse-unsupported-feature = Bu veritabanı ya da sunucu sürümü bunu desteklemiyor.
+# Review: PO
+sql-parse-parser-stuck = Hacivat ifadenin bu bölümünü okuyamadı, bu yüzden denetlenmiyor.
+# Review: PO
+sql-parse-too-deep = Bu ifade denetlenemeyecek kadar derin iç içe.
+# Review: PO
+sql-parse-too-many-tokens = Bu ifade denetlenemeyecek kadar uzun.
+# Review: PO
+sql-parse-too-large = Bu ifade denetlenemeyecek kadar büyük.
+# Review: PO
+sql-parse-unknown = Söz dizimi hatası.
+# Review: PO
+sql-parse-not-implemented = Hacivat bu tür ifadeleri henüz denetlemiyor.
+# Review: PO
+sql-parse-unknown-statement = { $word } bu veritabanının bildiği bir ifadeyi başlatmıyor.
+# Review: PO
+sql-parse-not-checked = Hacivat { $word } ifadelerini denetlemiyor.
+# Review: PO
+sql-parse-version-gate = Bunun için { $product } { $version } ya da daha yenisi gerekir.
+# Review: PO
+sql-parse-not-modelled = Hacivat ifadenin bu bölümünü denetlemiyor.
+# Review: PO
+sql-parse-not-fully-checked = Hacivat bu ifadenin tamamını okuyamadı, bu yüzden her denetim çalışmadı.
+# Review: PO
+sql-parse-pg-oracle = PostgreSQL ayrıştırıcısı: { $detail }
+# Review: PO
+sql-resolve-missing-relation = { $name } adında bir tablo ya da görünüm yok.
+# Review: PO
+sql-resolve-missing-column = Burada { $name } adında bir sütun yok.
+# Review: PO
+sql-resolve-missing-function = { $name } adında bir işlev yok.
+# Review: PO
+sql-resolve-missing-schema = { $name } adında bir şema yok.
+# Review: PO
+sql-resolve-missing-database = { $name } adında bir veritabanı yok.
+# Review: PO
+sql-resolve-missing-type = { $name } adında bir tür yok.
+# Review: PO
+sql-resolve-missing = { $name } adında bir şey yok.
+# Review: PO
+sql-hover-title-table = Tablo { $name }
+# Review: PO
+sql-hover-title-view = Görünüm { $name }
+# Review: PO
+sql-hover-title-materialized-view = Somutlaştırılmış görünüm { $name }
+# Review: PO
+sql-hover-title-foreign-table = Dış tablo { $name }
+# Review: PO
+sql-hover-title-partitioned-table = Bölümlenmiş tablo { $name }
+# Review: PO
+sql-hover-title-relation = Tablo ya da görünüm { $name }
+# Review: PO
+sql-hover-title-cte = CTE { $name }
+# Review: PO
+sql-hover-title-derived-table = Alt sorgu { $name }
+# Review: PO
+sql-hover-title-alias = Takma ad { $name }
+# Review: PO
+sql-hover-title-column = Sütun { $name }
+# Review: PO
+sql-hover-title-output-column = Sonuç sütunu { $name }
+# Review: PO
+sql-hover-title-row = Satırın tamamı { $name }
+# Review: PO
+sql-hover-title-function = İşlev { $name }
+# Review: PO
+sql-hover-title-aggregate = Toplama işlevi { $name }
+# Review: PO
+sql-hover-title-window-function = Pencere işlevi { $name }
+# Review: PO
+sql-hover-title-procedure = Yordam { $name }
+# Review: PO
+sql-hover-title-schema = Şema { $name }
+# Review: PO
+sql-hover-title-database = Veritabanı { $name }
+# Review: PO
+sql-hover-title-type = Tür { $name }
+# Review: PO
+sql-hover-missing-relation = { $name } adında bir tablo ya da görünüm yok.
+# Review: PO
+sql-hover-missing-column = Burada { $name } adında bir sütun yok.
+# Review: PO
+sql-hover-missing-function = { $name } adında bir işlev yok.
+# Review: PO
+sql-hover-missing-schema = { $name } adında bir şema yok.
+# Review: PO
+sql-hover-missing-database = { $name } adında bir veritabanı yok.
+# Review: PO
+sql-hover-missing-type = { $name } adında bir tür yok.
+# Review: PO
+sql-hover-missing-name = { $name } adında bir şey yok.
+# Review: PO
+sql-hover-unknown-relation = { $name } bir tablo ya da görünüme çözümlenemedi.
+# Review: PO
+sql-hover-unknown-column = { $name } bir sütuna çözümlenemedi.
+# Review: PO
+sql-hover-unknown-function = { $name } bir işleve çözümlenemedi.
+# Review: PO
+sql-hover-unknown-schema = { $name } bir şemaya çözümlenemedi.
+# Review: PO
+sql-hover-unknown-database = { $name } bir veritabanına çözümlenemedi.
+# Review: PO
+sql-hover-unknown-type = { $name } bir türe çözümlenemedi.
+# Review: PO
+sql-hover-unknown-name = { $name } çözümlenemedi.
+# Review: PO
+sql-hover-row-type = Tür
+# Review: PO
+sql-hover-row-null = Boş değer
+# Review: PO
+sql-hover-row-default = Varsayılan
+# Review: PO
+sql-hover-row-key = Anahtar
+# Review: PO
+sql-hover-row-collation = Harmanlama
+# Review: PO
+sql-hover-row-table = Tablo
+# Review: PO
+sql-hover-row-cte = CTE
+# Review: PO
+sql-hover-row-columns = Sütunlar
+# Review: PO
+sql-hover-row-estimate = Satırlar (tahmini)
+# Review: PO
+sql-hover-row-ambiguous = Bu sütunu içeren tablolar
+# Review: PO
+sql-hover-row-reason = Neden
+# Review: PO
+sql-hover-row-possible-call = Şu çağrı da olabilir
+# Review: PO
+sql-hover-reason-not-loaded = Hacivat kataloğun bu bölümünü henüz okumadı.
+# Review: PO
+sql-hover-reason-loading = Hacivat kataloğun bu bölümünü okuyor.
+# Review: PO
+sql-hover-reason-out-of-scope = Kataloğun bu bölümü bağlantının kapsamı dışında, bu yüzden okunmuyor.
+# Review: PO
+sql-hover-reason-failed = Kataloğun bu bölümü okunamadı.
+# Review: PO
+sql-hover-reason-server-dependent = Sunucunun bu adı nasıl eşleştirdiği ayarlarına bağlı ve Hacivat bu ayarları bilmiyor.
+# Review: PO
+sql-hover-layer-local = Bu ifadede tanımlı
+# Review: PO
+sql-hover-layer-statement = İfadenin bağlamından
+# Review: PO
+sql-hover-layer-session = Bu oturumun geçici bir nesnesi
+# Review: PO
+sql-hover-layer-file-ddl = Yukarıdaki dosya DDL'inden
+# Review: PO
+sql-hover-layer-snapshot = Katalogdan
+# Review: PO
+sql-hover-layer-builtin = Veritabanında yerleşik
+# Review: PO
+sql-hover-signatures = { $total } imzadan { $shown } tanesi

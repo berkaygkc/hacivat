@@ -290,6 +290,33 @@ pub(crate) fn finish_statement(p: &mut Parser<'_>) {
     m.complete(p, K::ERROR);
 }
 
+// ## m5-t35-fr1 (R-M5-88, named exception: Task 4b's file)
+/// [`finish_statement`] for a tail this grammar does not read: one `NotModelled` at its first
+/// token, then the tokens to the statement's end in an `ERROR` node without a second error
+/// (Strict refuses it either way).
+pub(crate) fn finish_not_modelled(p: &mut Parser<'_>) {
+    let nested = p.depth() > 0;
+    let at_end = |p: &Parser<'_>, level: u32| {
+        matches!(p.current(), K::EOF | K::SEMICOLON)
+            || (nested && level == 0 && p.current() == K::R_PAREN)
+    };
+    if at_end(p, 0) {
+        return;
+    }
+    p.error(E::NotModelled);
+    let m = p.start();
+    let mut level = 0u32;
+    while !at_end(p, level) {
+        match p.current() {
+            K::L_PAREN => level += 1,
+            K::R_PAREN => level = level.saturating_sub(1),
+            _ => {}
+        }
+        p.bump();
+    }
+    m.complete(p, K::ERROR);
+}
+
 /// ## m5-t13: consumes tokens up to the `)` that closes the current group (not past a `;`):
 /// an unknown statement inside a CTE body (`grammar::unknown_stmt`).
 pub(crate) fn finish_group(p: &mut Parser<'_>) {

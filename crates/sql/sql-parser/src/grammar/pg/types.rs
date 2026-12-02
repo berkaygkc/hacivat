@@ -152,8 +152,10 @@ pub(crate) fn type_ref(p: &mut Parser<'_>) -> CompletedMarker {
     }
     array_bounds(p);
     if p.at_kw(kw::ARRAY) {
-        // `int ARRAY` without bounds has no place in the tree.
-        p.error(E::UnsupportedFeature);
+        // `int ARRAY` without bounds has no place in the tree. ## m5-t35-fr1 (R-M5-88): not
+        // read (the keyword and any bounds after it are taken, so no second error follows).
+        p.err_and_bump(E::NotModelled);
+        array_bounds(p);
     }
     m.complete(p, K::TYPE_REF)
 }

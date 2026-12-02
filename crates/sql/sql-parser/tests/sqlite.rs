@@ -163,7 +163,7 @@ fn goldens() -> Vec<Golden> {
 
 // ---------------------------------------------------------------- the plan's cases
 
-/// `RETURNING` is SQLite 3.35's: accepted from 3.35.0 on, an `UnsupportedFeature` before it
+/// `RETURNING` is SQLite 3.35's: accepted from 3.35.0 on, a `VersionGate` (R-M5-88) before it
 /// (the clause is still in the tree, lossless), and rejected by Strict when the version is
 /// unknown (fail closed).
 #[test]
@@ -196,9 +196,9 @@ fn returning_gated_by_version() {
         for old in [v(3, 34, 1), v(3, 0, 0), v(2, 99, 0)] {
             let p = tolerant(text, lite_at(old));
             assert_lossless(&p, text);
-            assert_eq!(codes(&p), [E::UnsupportedFeature], "{text} at {old:?}");
+            assert_eq!(codes(&p), [E::VersionGate], "{text} at {old:?}");
             assert_eq!(
-                error_text(&p, text, E::UnsupportedFeature).as_deref(),
+                error_text(&p, text, E::VersionGate).as_deref(),
                 Some("RETURNING"),
                 "{text}"
             );
@@ -352,7 +352,7 @@ fn trigger_body_statements_are_children() {
     }
 }
 
-/// `UPDATE … FROM` is SQLite 3.33's: accepted from 3.33.0 on, an `UnsupportedFeature` at `FROM`
+/// `UPDATE … FROM` is SQLite 3.33's: accepted from 3.33.0 on, a `VersionGate` (R-M5-88) at `FROM`
 /// before it, and rejected by Strict when the version is unknown.
 #[test]
 fn update_from_gated_by_3_33() {
@@ -365,9 +365,9 @@ fn update_from_gated_by_3_33() {
     for old in [v(3, 32, 3), v(3, 0, 0)] {
         let p = tolerant(text, lite_at(old));
         assert_lossless(&p, text);
-        assert_eq!(codes(&p), [E::UnsupportedFeature], "{old:?}");
+        assert_eq!(codes(&p), [E::VersionGate], "{old:?}");
         assert_eq!(
-            error_text(&p, text, E::UnsupportedFeature).as_deref(),
+            error_text(&p, text, E::VersionGate).as_deref(),
             Some("FROM")
         );
         rejects_in(text, lite_at(old));

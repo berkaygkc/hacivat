@@ -110,7 +110,7 @@ pub(crate) fn create_statement(p: &mut Parser<'_>) -> StmtKind {
         StmtKind::CreateSequence
     } else {
         // `CREATE SEQUENCE` (MariaDB), `CREATE TABLESPACE`, `CREATE SERVER`, … are not read here.
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         StmtKind::Unknown
     };
     // MySQL has `OR REPLACE` for views only; MariaDB for every object here but a role's
@@ -291,7 +291,7 @@ pub(crate) fn auth_option(p: &mut Parser<'_>, alter: bool) {
         }
         if at_word(p, "OR") && is_mariadb(p) {
             // MariaDB's `VIA a OR b`: not read (fail closed).
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
     } else if p.expect_kw(kw::BY) {
         by_value(p);
@@ -1559,7 +1559,7 @@ pub(crate) fn database_options(p: &mut Parser<'_>) {
             let m = p.start();
             if p.at_kw(kw::DEFAULT) {
                 // `DEFAULT ENCRYPTION`: not in the shared node's shape (fail closed).
-                p.err_and_bump(E::UnsupportedFeature);
+                p.err_and_bump(E::NotModelled);
             }
             name_node(p, K::NAME, false);
             opt_eq(p);
@@ -1601,7 +1601,7 @@ fn create_function(p: &mut Parser<'_>) {
     if p.at_kw(kw::AGGREGATE) {
         // MariaDB's stored aggregate functions (10.3); MySQL's `AGGREGATE` is a loadable one.
         if !is_mariadb(p) {
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         p.bump();
     }
@@ -1611,7 +1611,7 @@ fn create_function(p: &mut Parser<'_>) {
     }
     object_name(p, 2);
     if !p.at(K::L_PAREN) {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         return;
     }
     param_list(p, false);
@@ -1960,7 +1960,7 @@ fn alter_action(p: &mut Parser<'_>) {
         p.eat_kw(kw::COLUMN);
         if p.at_kw(kw::IF) && is_mariadb(p) {
             // `MODIFY [COLUMN] IF EXISTS`: not in the shared node (fail closed).
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         column_def(p);
         column_position(p);
@@ -2013,7 +2013,7 @@ fn opt_if_exists_maria(p: &mut Parser<'_>) {
 /// A subcommand not read: `UnsupportedFeature`, then its tokens up to the next top-level `,` or
 /// the statement's end (`UNKNOWN_ALTER_ACTION`, a placeholder Strict rejects).
 fn unknown_action(p: &mut Parser<'_>) -> K {
-    p.error(E::UnsupportedFeature);
+    p.error(E::NotModelled);
     let mut level = 0u32;
     loop {
         match p.current() {
@@ -2092,7 +2092,7 @@ pub(crate) fn drop_statement(p: &mut Parser<'_>) -> StmtKind {
     } else if p.at_kw(kw::SEQUENCE) && is_mariadb(p) {
         Obj::Table
     } else {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     };
@@ -2361,7 +2361,7 @@ pub(crate) fn alter_statement(p: &mut Parser<'_>) -> StmtKind {
         opt_if_exists(p);
         if p.at_kw(kw::USER) && p.nth(1) == K::L_PAREN {
             // `ALTER USER USER() …`: not read (fail closed).
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         loop {
             user_spec(p, true);
@@ -2377,7 +2377,7 @@ pub(crate) fn alter_statement(p: &mut Parser<'_>) -> StmtKind {
     } else {
         // `ALTER TABLESPACE|SERVER|INSTANCE|LOGFILE GROUP|RESOURCE GROUP|…`, MariaDB's `ALTER
         // ONLINE|IGNORE TABLE`: not read (fail closed).
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }

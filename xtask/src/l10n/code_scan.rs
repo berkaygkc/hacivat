@@ -8,7 +8,7 @@ use super::rules::finding;
 use super::{Finding, Severity};
 
 /// ID prefixes that double as `hacivat_l10n::ids` module names.
-const ID_MODULES: [&str; 17] = [
+const ID_MODULES: [&str; 18] = [
     "cm", "hui", "hv", "hc", "kg", "ps", "pw", "pe", "db", "error",
     // ## m3a-t01b-seams: the output log's messages (`hacivat-core.ftl`, Task 23; P24).
     "exec", "cursor",
@@ -20,6 +20,9 @@ const ID_MODULES: [&str; 17] = [
     "intro",
     // ## m5-t32-lint: the lint rules' messages, fix labels and titles (`hacivat-core.ftl`).
     "lint",
+    // ## m5-t35-language: the SQL editor's parse, resolution and hover messages
+    // (`hacivat-core.ftl`).
+    "sql",
 ];
 
 #[derive(Debug, Clone, PartialEq)]

@@ -324,7 +324,7 @@ fn oracle_mode_covers_every_t16_row() {
         assert!(
             p.errors
                 .iter()
-                .any(|e| e.code == sql_parser::ParseErrorCode::UnsupportedFeature),
+                .any(|e| e.code == sql_parser::ParseErrorCode::NotModelled),
             "{text}"
         );
         assert!(

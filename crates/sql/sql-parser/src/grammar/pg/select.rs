@@ -789,11 +789,16 @@ fn from_primary_inner(p: &mut Parser<'_>, aliased: &mut bool) -> Option<Complete
     if p.at_kw(kw::ONLY) {
         let m = p.start();
         p.bump(); // ONLY
-        if p.at(K::L_PAREN) {
-            // `ONLY (t)` has no place in the tree.
-            p.error(E::UnsupportedFeature);
+        // `ONLY (t)` has no place in the tree. ## m5-t35-fr2: not read, its brackets taken (one
+        // note, no follow-on error).
+        let paren = p.at(K::L_PAREN);
+        if paren {
+            p.err_and_bump(E::NotModelled);
         }
         relation_name(p);
+        if paren {
+            p.eat(K::R_PAREN);
+        }
         table_alias(p);
         table_sample(p);
         return Some(m.complete(p, K::TABLE_REF));

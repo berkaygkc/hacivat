@@ -207,7 +207,7 @@ fn sp_statement(p: &mut Parser<'_>, declares: Option<&mut Declares>) {
             get_diagnostics(p);
         } else if p.at_kw(kw::FOR) {
             // MariaDB's `FOR … DO … END FOR` loops: not read (fail closed).
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
             error_statement(p);
         } else {
             child_statement(p);

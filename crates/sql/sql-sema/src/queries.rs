@@ -867,6 +867,9 @@ pub(crate) fn parse_code(code: ParseErrorCode) -> &'static str {
         ParseErrorCode::TooDeep => "too-deep",
         ParseErrorCode::TooManyTokens => "too-many-tokens",
         ParseErrorCode::TooLarge => "too-large",
+        // ## m5-t35-fr1 (R-M5-88, named exception: Task 25's file)
+        ParseErrorCode::VersionGate => "version-gate",
+        ParseErrorCode::NotModelled => "not-modelled",
         _ => "unknown",
     }
 }

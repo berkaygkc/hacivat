@@ -539,6 +539,9 @@ pub(crate) enum Gate {
     No,
     /// The product has it from some version on, and the server's version is unknown.
     Unknown,
+    // ## m5-t35-fr1 (R-M5-88)
+    /// The product has it from this version on, and the server is a known older one.
+    Older(DialectId, ServerVersion),
 }
 
 fn since(p: &Parser<'_>, product: DialectId, at: ServerVersion) -> Gate {
@@ -548,7 +551,7 @@ fn since(p: &Parser<'_>, product: DialectId, at: ServerVersion) -> Gate {
     match p.ctx().version {
         None => Gate::Unknown,
         Some(v) if v >= at => Gate::Yes,
-        Some(_) => Gate::No,
+        Some(_) => Gate::Older(product, at),
     }
 }
 
@@ -574,6 +577,7 @@ pub(crate) fn apply_gate(p: &mut Parser<'_>, gate: Gate) {
     match gate {
         Gate::Yes => {}
         Gate::No => p.error(E::UnsupportedFeature),
+        Gate::Older(product, at) => crate::grammar::version_gate(p, product, at),
         Gate::Unknown => p.flag_classifier_unsupported(),
     }
 }
@@ -585,7 +589,7 @@ pub(crate) fn oracle_mode_unsupported(p: &mut Parser<'_>) -> bool {
     if !(is_mariadb(p) && p.ctx().modes.mariadb_oracle_mode) {
         return false;
     }
-    p.error(E::UnsupportedFeature);
+    p.error(E::NotModelled);
     if p.depth() == 0 {
         p.skip_unknown_statement();
     } else {

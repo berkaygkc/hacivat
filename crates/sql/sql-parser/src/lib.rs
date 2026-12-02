@@ -151,12 +151,22 @@ pub enum ParseErrorCode {
     NonAssocChain,
     /// A lexer error token (its own code is the lexer's).
     LexError,
-    /// A construct the dialect or server version does not have.
+    /// A construct the dialect does not have (or does not allow there). ## m5-t35-fr1
+    /// (R-M5-88): a construct a newer server version has is [`ParseErrorCode::VersionGate`]; one
+    /// the dialect has but this grammar does not read is [`ParseErrorCode::NotModelled`].
     UnsupportedFeature,
     ParserStuck,
     TooDeep,
     TooManyTokens,
     TooLarge,
+    // ## m5-t35-fr1 (R-M5-88, named exception: Task 1a's enum; both still make Strict refuse)
+    /// A construct the server version in force does not have yet (a known older server); its
+    /// arguments are the product and the first version that has it (`[Sql("PostgreSQL"),
+    /// Sql("15")]`).
+    VersionGate,
+    /// A statement, clause or subcommand the dialect has that this grammar does not read (the
+    /// tree has no place for it): Tolerant reads past it, Strict refuses it (fail closed).
+    NotModelled,
 }
 
 /// One parse error over a range.
