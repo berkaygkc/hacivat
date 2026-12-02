@@ -2925,3 +2925,263 @@ tests in `literals.rs`.
   inside a subquery (known-reject, `m5-t14a`; the server's analysis refuses it too). They stay
   pinned in `SAFE-06-pg-accept-we-reject.tsv`; the gate on SAFE-06 is the safety half,
   `we_never_accept_what_libpg_rejects_on_safe06` (no dangerous statement, every kind agreeing).
+
+## m5-t29 — the formatter core and libpg_query job priorities
+
+Task 29 (SQL-FMT-01 steps 2, 6-9; SQL-FMT-02; SQL-FMT-03; R-M5-28). `format_range` stays Task 1a's
+fail-closed stub (every statement verbatim, `SkipReason::NotImplemented`) until Task 30 writes
+the builders; everything below is what Task 30 builds on.
+
+### libpg_query job priorities (R-M5-28; `sql-oracle-pg/src/stack.rs`, named exception)
+
+- **The queue.** The single FIFO `QUEUE` is replaced by one lane per `OraclePriority`
+  (`Classify` > `FixVerify` > `Format` > `Diagnostics`) under a mutex and a condvar. The thread
+  always takes the oldest job of the highest non-empty lane; jobs of one lane keep their order.
+  A running job is never interrupted (a C call cannot be). `MAX_ORACLE_NESTING = 256`, the one
+  16 MiB thread (`sql_text::stack::spawn_big_stack`), the per-job `catch_unwind`, the restart
+  when the thread is gone and the inline rule (a call from inside a job runs at once on the
+  same thread) are unchanged.
+- **API.** `on_parser_stack(f)` keeps its M3 signature and queues at `Classify`, so every
+  existing caller (the M3 classifier, `hacivat-exec`'s units, `split_with_parser`, `tree::*`)
+  is a classification with no edit (the plan said "Task 29 adds a priority argument, existing
+  callers passing `Classify`"; a second entry keeps those callers' files out of this task).
+  New: `on_parser_stack_at(priority, f)`, `submit(priority, f) -> Pending<R>` (no wait;
+  `Pending::wait -> Result<R, JobError>`), `submit_coalesced(CoalesceKey, VersionGate, f)` and
+  `JobError::{Panicked, Unavailable, Superseded, Stale}`; `tree::fingerprint_at(sql,
+  priority)` and `tree::is_unavailable(&PgError)` (the thread could not run the call),
+  re-exported at the crate root with `over_a_limit` because only the oracle and `sql-safety`
+  may name `tree` (check-deps `BackendOutsideOwner`).
+- **Coalescing and staleness.** Only diagnostics jobs coalesce (`submit_coalesced` takes no
+  priority: it is always `Diagnostics`, so a Run's classification can never be dropped). A job
+  for the same `CoalesceKey { document, statement }` replaces a queued older one, which is
+  answered `Superseded` at once. A `VersionGate` (the document's current-version
+  `Arc<AtomicU64>` and the job's version) drops the job unrun as `Stale` when it is stale at
+  submission or when its turn comes. Task 46's refinement oracle runs at `Diagnostics` and uses
+  the same call.
+- **Format jobs yield between statements** by construction: a format caller submits one job per
+  statement and blocks on it (`on_parser_stack_at`), and `verify::check` sends each text's
+  fingerprint as its own job, so a classification that arrives meanwhile runs before the next
+  one (`format_jobs_yield_between_statements`).
+- **Starvation.** Lower lanes wait as long as higher lanes have work; classifications are short
+  and bursty, so this is accepted. Nothing above `Diagnostics` is ever dropped.
+- **Test hooks** (`#[doc(hidden)]`): `queued(priority)` and
+  `simulate_unavailable_on_this_thread(bool)`. The latter is thread-local and only makes the
+  calling thread's submissions answer `Unavailable` (fail closed); it is how the fingerprint's
+  fail-closed path is tested end to end.
+- **Carry (N11, Tasks 36/40).** A parse-pool job that verifies a format waits on the oracle
+  queue while holding its pool thread; priorities order the oracle, not the pool. Task 36 sizes
+  the pool so that format and diagnostics jobs cannot hold every pool thread a classification
+  hop needs (the classifier has its own pool, M3).
+
+### Verification (SQL-FMT-02; `sql-fmt/src/verify.rs`)
+
+`check(original, formatted, ctx, allowed)` (= `check_at(…, OraclePriority::Format)`; lint fixes
+use `check_at(…, FixVerify)`). Whatever it cannot prove is refused; `VerifyError::skip_reason`
+maps `OracleUnavailable` to `SkipReason::OracleUnavailable` and everything else to
+`VerifyFailed`. Order (cheap first):
+1. Re-lex both texts with the dialect's profile, modes and client (`psql` for PostgreSQL and
+   PG-wire, the mysql client for MySQL/MariaDB), so a client command is one token. No lexer
+   profile → `UnsupportedDialect`; a lexer error in either text → `LexError { at }` (spec:
+   "any lexer error in the output → fail"; an original that does not lex cleanly is not
+   provable either).
+2. Code tokens (everything but blanks, line breaks, line and block comments; a BOM, optimizer
+   hints and executable comments are code, compared exactly) equal in kind and text. Case
+   rule, **stricter than "keyword tokens"** (a token-level check cannot know what the parser
+   classified): a word may change ASCII case only under `KeywordCaseOnly`, only if the lexer
+   knows it as a keyword of the dialect, and
+   - PostgreSQL, PG-wire, SQLite: always (unquoted names fold; case never changes meaning);
+   - MySQL, MariaDB, Generic: only if `sql_parser::is_reserved_word` (cannot be an unquoted
+     name) and not next to a `.` (`db.order` names a table, and MySQL table names and aliases are
+     case-sensitive on most file systems). MariaDB reads its own reserved list (its keyword
+     table marks every keyword reserved, so `status`, `action` would otherwise pass).
+3. Comment multiset (line comments trimmed at the end, block comments line by line) →
+   `CommentLost`.
+4. A text ending in a line comment keeps the line break after it (`LineCommentJoined`; in the
+   middle of a text a joined line comment swallows tokens and step 2 sees it, the spec's test
+   case); a client command keeps "line break before" and "line break after"
+   (`ClientCommandMoved { at }`); in MySQL, MariaDB and Generic a word and the `(` after it stay
+   glued or apart as they were (`CallSpacingChanged { at }`): without `IGNORE_SPACE` (which
+   `LexModes` does not carry, N3) `sum (x)` calls a stored function `sum` and `sum(x)` the
+   built-in, a meaning no token and no fingerprint sees (added beyond alg/13's list).
+5. PostgreSQL/PG-wire fingerprint, each text one job at the given priority: equal fingerprints
+   pass; one side parses and the other does not → `FingerprintChanged`; **both rejected with the
+   same message, compared ASCII-case-insensitively, pass** (the message names the token, whose
+   keyword case may change): libpg_query is the server's grammar, so the server rejects both
+   and there is no meaning to change; steps 2-4 and 6 carry the proof, as they do alone for
+   MySQL/SQLite. This is what lets the keyword-case normaliser work on statements being typed
+   (SQL-FMT-03: "permanently for unparsable statements"). **Fail closed:** the oracle thread
+   unavailable, or either text over libpg_query's limits (`tree::over_a_limit`: 8 MiB,
+   nesting > 256), → `OracleUnavailable`, even for an identical text.
+6. PostgreSQL string continuation, after step 5 (the plan's `continuation_newline_is_kept`
+   expects `FingerprintChanged` for the parseable case): two adjacent string literals continue
+   exactly when the trivia between them hold a line break and no block comment (the server
+   scanner's `whitespace_with_newline`, where `comment` is `--` only); that must not change
+   (`ContinuationChanged`). This backs step 5 when libpg_query rejects both texts.
+
+`idempotent(formatted, f)`: at most `MAX_IDEMPOTENCY_PASSES = 6` more passes until stable, else
+`NotIdempotent`. `VerifyError` lost Task 1a's `NotImplemented` (nothing returns it) and gained
+`LexError`, `ClientCommandMoved`, `CallSpacingChanged`, `ContinuationChanged` and
+`UnsupportedDialect` (it is `#[non_exhaustive]`).
+
+### The Doc IR and the printer (`doc.rs`, `print.rs`)
+
+- **Doc** is an arena (`Vec<DocNode>`); constructors take existing ids, so a child's id is
+  always smaller than its parent's (no cycle; `propagated_breaks` is one pass in id order).
+  Primitives as alg/13 step 3 names them. **Deviation:** `AlignCell` carries an explicit `row`
+  (`AlignCell { group, row, col, contents }`) rather than inferring rows from column order.
+- **Printer** is prettier's algorithm: command stack, group flat iff it and the rest up to the
+  next possible break fit; `fits` walks concatenations lazily, so it is bounded by the remaining
+  width (100,000-item test); `IfBreak` follows its group's recorded mode; `Fill` is prettier's;
+  line suffixes are flushed before the next line break (and at the end); `HardLine` and
+  `BreakParent` break every enclosing group, a line suffix does not.
+- **Whitespace.** Trailing blanks are trimmed at each printer line break and at the end; a text
+  is never trimmed inside (a multi-line block comment or string keeps its bytes). Line breaks
+  the printer makes are the file's dominant EOL (`dominant_eol`: CRLF only if CRLF outnumbers
+  lone LF); a line break inside a text stays as written (changing it would change a literal).
+- **Token emission.** Between two texts printed with nothing between them, `needs_space`
+  inserts a space where joining would lex differently. The table `NEEDS_SPACE` (11 rows) came
+  from lexing every pair of 46 edge tokens joined and apart in PostgreSQL, MySQL, MariaDB,
+  SQLite and Generic: names/numbers merging, a name before a quote (`e 'x'`, `b '01'`), two
+  quoted tokens (`'a''b'`), two operator characters (`- -`, `/ *`, `< =`, `: :`), a sigil before
+  a name (`@ a`, `: b`, `? 1`; PostgreSQL's `::` before a type is exempt), a dot after a number or
+  variable (`1 .5`, `@a .b`), a digit after a dot, a name after a number's dot (SQLite), two
+  dots (`..`), an SQLite variable before `(`, and `& '…'` (`U&'…'`). `needs_newline` forces a
+  line break after a line comment and between two PostgreSQL string literals (MySQL gets a
+  space). Each row is proven necessary and sufficient by `check`
+  (`needs_space_keeps_every_hazard_token_equivalent`); the review probe was run: removing any
+  one of the 11 rows fails that test. Spacing is decided at print time, not by the builders,
+  so no builder can forget it.
+- **Alignment (measuring half; Task 30's `align` decides what to align).** Cells are measured
+  flat in display width (`unicode-width`: East Asian wide 2, combining 0; Turkish letters 1). Per
+  group, a row is left out when a cell cannot print flat or is wider than `max_align_width` (40):
+  **deviation**, alg/13 says "per-column max width capped"; leaving the long row unaligned keeps
+  the other rows tight instead of padding them to 40. Fewer than two rows left: nothing is
+  aligned. A row's last cell is not padded; aligned cells print flat. "Rows that don't fit" (the
+  width) is not checked here: Task 30's pre-pass knows the layout.
+
+### Minimal edits (`edits.rs`)
+
+`minimal_edits(original, formatted, ctx)`: code tokens aligned one to one; a code token whose
+text differs (keyword case) is one edit; a stretch of trivia that differs is diffed run by run
+when both hold the same comments in the same order (each blank run trimmed to its differing
+middle), else replaced whole (a moved comment). `verified_edits` = `check` + `minimal_edits`.
+
+### The keyword-case normaliser (SQL-FMT-03; `token_case.rs`)
+
+- Candidates are words `sql_parser::is_reserved_word` accepts (the parser's own reading: PG and
+  MySQL `KwCategory::Reserved`, MariaDB's version-aware list, SQLite's words without an
+  identifier fallback). **T10's reading of FMT-08/-10 ("category Reserved" =
+  `KwCategory::Reserved` only: `left`, `join`, `is`, `by`, `key`, `values`, `int` stay as typed) is
+  confirmed** for PostgreSQL, refined per dialect for MariaDB and SQLite. FMT-08 and FMT-10 are
+  flipped to `active` and pass byte for byte.
+- Exclusions: after `AS`; next to `.` (either side, the next/previous non-trivia token);
+  directly before `(` (the adjacent token, a call: `left(`, `replace(`) in MySQL, MariaDB,
+  SQLite and Generic, which have built-in functions named by reserved words; PostgreSQL has none
+  (`UNIQUE(name)` is recased, as FMT-08 expects). A space before `(` is not a call (no
+  `IGNORE_SPACE` reading, N3), so `IN (1)` is recased.
+- ASCII casing only (`to_ascii_uppercase`/`to_ascii_lowercase`); trailing blanks before a line
+  break are deleted (at the end of the range only when a line break or the end of the text
+  follows). `Preserve` only trims.
+- Fail closed: no lexer profile (ClickHouse, SQL Server, Oracle: alg/13 asks ClickHouse for
+  whitespace-only cleanup, which needs a lexer; none exists), a lexer error, a misaligned range,
+  or a result that does not pass `check(…, KeywordCaseOnly)` (PostgreSQL's fingerprint included)
+  → no edit at all. The normaliser therefore blocks on the oracle for PostgreSQL: run it on the
+  parse pool, never the UI thread.
+
+### Forced edits outside the Files line
+
+- `sql-parser/src/lib.rs` + `grammar/core/mod.rs`: `pub fn is_reserved_word(ctx, word)`, the body
+  of `core::nth_reserved` moved into `reserved_word` (one reading for the grammar, the
+  normaliser and `verify`; MariaDB's and SQLite's lists are crate-private).
+- `sql-oracle-pg/src/split.rs` (`guarded_at`, `THREAD_FAILED` crate-visible), `tree.rs`
+  (`fingerprint_at`, `is_unavailable`; `fingerprint` = `fingerprint_at(…, Classify)`),
+  `lib.rs` (re-exports: `on_parser_stack_at`, `fingerprint_at`, `is_unavailable`,
+  `over_a_limit`), `tests/seams_m5.rs` (a doc line).
+- `sql-fmt/src/lib.rs` (`doc`, `print`, `edits` public; re-exports), `tests/seams.rs` (the two
+  stub tests of `check` and `normalize_keywords` removed: Task 29 replaced those stubs; the
+  `format_range` stub test stays).
+- `sql-testkit/corpus/datagrip/fmt.toml`: FMT-08 and FMT-10 `pending` → `active` (named).
+
+### Carries
+
+- **Task 30:** gate `format_range` on Strict (`validate_strict` Ok, no `ERROR`/`UNKNOWN_STMT`),
+  build per statement, print, `idempotent`, then `verified_edits` per statement; any `Err` →
+  verbatim with `err.skip_reason()`. Keyword re-casing in MySQL/MariaDB is limited by `check`
+  to reserved words not next to `.`: a parser-classified non-reserved keyword (`SHOW STATUS`)
+  must stay as typed, or `check` must gain a declared-keyword allowance (a parser-backed list of
+  positions), never a looser token rule. Rows that do not fit the width are Task 30's alignment
+  rule.
+- **Task 31:** verify fixes with `check_at(…, OraclePriority::FixVerify)` (`Declared` token
+  changes are still to be added there).
+- **Task 46:** `PgSplitOracle` submits through `submit_coalesced` (statement key, document
+  version).
+- **Task 40:** `editor.keyword_case` calls `normalize_keywords` on the parse pool.
+
+## m5-t29-fr1 — review fix round 1 (supersedes the m5-t29 points named below)
+
+Hostile review of `d0fb93b9`: the `needs_space` ablation, the fail-closed paths, PG/MySQL lexer
+fidelity, call spacing and the queue held; four Important findings, two controller rulings,
+minors. The reviewer's probes are adopted as `sql-fmt/tests/hostile_t29.rs` (they print a
+verdict table).
+
+- **I1 — the normaliser reads its range in context** (supersedes "The keyword-case normaliser"
+  bullets on lexing). `normalize_keywords` lexes the **whole text** (psql commands, `DELIMITER`
+  lines included) and touches only tokens lying wholly inside the range: a range inside a
+  string, a dollar body, a comment or a word changes nothing there, and blanks inside a
+  multi-line string are never "trailing". Each edit is verified with its **enclosing
+  statement** (the editor split, terminator included), before and after; an edit outside every
+  statement (a trailing blank on a comment line) with its line. A unit that does not verify
+  keeps none of its edits; other units keep theirs.
+- **I2 — SQLite keeps written case** in result-column names (`SELECT 1 AS Key`) and the stored
+  schema (`CREATE TABLE t (Action INT)`), so `check` gives SQLite the reserved-only case rule
+  (supersedes "PostgreSQL, PG-wire, SQLite: always" in step 2; PostgreSQL and PG-wire alone fold
+  unquoted names).
+- **I3 — reserved across every server line** (`token_case::reserved_for_case`, used by `check`
+  and the normaliser; supersedes "`sql_parser::is_reserved_word`" as the case rule). MySQL: at a
+  known version from 8.0.31 on, the parser's reading; below that (5.7, early 8.0) or unknown,
+  reserved in the 8.0 table and the newest table and not one of MySQL 8.0's 25 new reserved words
+  (the 8.0 manual's list: `RANK`, `SYSTEM`, `GROUPS`, `LATERAL`, `WINDOW`, `OF`, `CUBE`,
+  `FUNCTION`, `INTERSECT`, …; 8.4-only words such as `QUALIFY` drop out through the 8.0 table).
+  MariaDB: a known version reads the parser's version-gated list; unknown requires reserved both
+  in the newest line and below every gate (`OFFSET` from 10.6 does not count). Generic: reserved
+  in PostgreSQL, MySQL, MariaDB and SQLite, each read as unknown (`action`, `key`, `user`,
+  `status`, `data`, `rank` stay as typed).
+- **I4 — R-M5-69 (controller).** (a) The fingerprint reads each text **as Run sends it**:
+  `sql_split::scan_params` with the default settings rewrites `:name` and psql `:'name'` to
+  `$n` exactly as Run does (a text whose placeholders do not all bind is never sent and is
+  fingerprinted as written). (b) Step 6 and the printer's `needs_newline` treat bit strings, hex
+  strings and psql's quoted `:'var'` as string-like (PostgreSQL continues them across a line
+  break; the printer lexes with the dialect's client too). (c) Both texts rejected with the same
+  message passes **only** when `formatted` is `original` up to ASCII case and blanks before
+  line breaks (what the normaliser makes); any other change libpg_query cannot see is
+  `FingerprintChanged` (supersedes step 5's "both rejected … passes"). Guard refusals (a NUL
+  byte, over a limit, the thread unavailable: `sql_oracle_pg::refused_by_guard`) are
+  `OracleUnavailable`. Consequence: step 6 is now a backstop that no PostgreSQL text reaches
+  through `check` alone (a continuation change either changes the fingerprint or is refused),
+  kept for future callers of the lexical steps.
+- **R-M5-70 (controller), accepted exception, no fix.** MySQL and SQLite name an unaliased
+  select expression after its text (`SELECT a+1` gives a column named `a+1`; `SELECT a + 1`
+  gives `a + 1`), so formatting can change result-column names, which a client reading columns
+  by name would see. No check can prevent it short of refusing every layout change inside a
+  select list. Carry: Task 30's and Task 42's user-facing formatter documentation say so.
+- **Minors.**
+  - MySQL/MariaDB/Generic **dot spacing**: a `.` (or a token starting or ending with one, such as
+    the number `.1e1` in `t.1e1`) keeps whether it is glued to its neighbours
+    (`DotSpacingChanged { at }`): `t.select` → `t. select` and `t.1e1` → `t .1e1` are refused.
+  - `minimal_edits` is crate-private; callers use `verified_edits`.
+  - `fits` is bounded in steps too (`16 × (width + 1) + 256` nodes), so zero-width nodes (empty
+    texts, flat soft lines, wrappers) cannot make it quadratic; running out answers "does not
+    fit" (a line break, safe). Test: 20,000 groups of an empty text and a soft line.
+  - Comment comparison trims ASCII spaces and tabs (and a line comment's `\r`) only; a trailing
+    no-break space is comment text.
+  - **Diagnostics starvation.** Under sustained classify, fix-verify or format load the
+    diagnostics lane waits indefinitely (strict priority, no aging). Accepted for now: classify
+    jobs come from Run and are bursty, and diagnostics are coalesced and dropped when stale, so
+    a starved diagnostics job is later superseded rather than piled up. If Task 43's measures
+    show diagnostics stalling while the user only types (format-on-type, many fix verifies),
+    add aging (a diagnostics job older than a bound runs before format jobs, never before
+    classify).
+- **Slot incident.** After merging m5, the first builds of this round ran in `ext-2` without a
+  claim (the previous round's slot, released in its report) while `m5-t18-fr1` held it. Stopped
+  on discovery; the round continued in `ext-5`. `m5-t18-fr1` may see stale artefacts of this
+  worktree's path in `ext-2` (clean its members once if a build misbehaves).

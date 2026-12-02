@@ -17,7 +17,7 @@ use pg_query::protobuf::ScanToken;
 use sql_text::TextRange;
 
 use crate::error::{self, PgError, size};
-use crate::stack::{MAX_ORACLE_NESTING, on_parser_stack};
+use crate::stack::{MAX_ORACLE_NESTING, OraclePriority, on_parser_stack_at};
 
 /// Scanner token codes this crate reads (`pg_query::protobuf::Token`).
 pub(crate) mod kind {
@@ -146,8 +146,8 @@ const PG_QUERY_VERSION: &str = "18.1.0";
 /// call's time on the one parser thread to seconds.
 const MAX_TEXT_BYTES: usize = 8 << 20;
 
-// ## m5-t19 (named exception): crate-visible so `summary::summarise` tells a refusal from a
-// syntax error.
+// ## m5-t19 / m5-t29 (named exceptions): crate-visible so `summary::summarise` and
+// `refused_by_guard` tell a refusal from a syntax error.
 pub(crate) const NUL_MESSAGE: &str = "the statement text contains a NUL character";
 // ## m3b-t09-pg-backend (named exception): crate-visible so `tree::over_a_limit` names them.
 pub(crate) const TOO_LONG: &str = "the statement text is too long for the parser";
@@ -288,6 +288,16 @@ where
     T: Send + 'static,
     F: FnOnce(&str, &Scanned) -> Result<T, PgError> + Send + 'static,
 {
+    guarded_at(sql, OraclePriority::Classify, run)
+}
+
+// ## m5-t29 (forced edit, ADR 0010 `## m5-t29`): the same guard at a job priority (R-M5-28).
+/// [`guarded`] as a job of `priority`.
+pub(crate) fn guarded_at<T, F>(sql: &str, priority: OraclePriority, run: F) -> Result<T, PgError>
+where
+    T: Send + 'static,
+    F: FnOnce(&str, &Scanned) -> Result<T, PgError> + Send + 'static,
+{
     if let Some(at) = sql.find('\0') {
         // libpg_query takes a C string: a NUL would silently cut the text.
         return Err(PgError::own(NUL_MESSAGE, Some(at)));
@@ -296,7 +306,7 @@ where
         return Err(PgError::own(TOO_LONG, None));
     }
     let text = sql.to_owned();
-    on_parser_stack(move || {
+    on_parser_stack_at(priority, move || {
         let scanned = scan(&text);
         check_nesting(&text, &scanned)?;
         run(&text, &scanned)

@@ -1,11 +1,8 @@
-//! M5 Task 1a: the formatter seams fail closed (F31) until Tasks 29 and 30.
+//! M5 Task 1a: the formatter seam fails closed (F31) until Task 30. (Task 29 replaced the
+//! verification and keyword-case stubs: `tests/{verify,token_case}.rs`.)
 
 use sql_dialect::{DialectCtx, DialectId};
-use sql_fmt::verify::check;
-use sql_fmt::{
-    AllowedChanges, FormatOptions, KeywordCase, ParsedStmt, SkipReason, VerifyError, format_range,
-    normalize_keywords,
-};
+use sql_fmt::{FormatOptions, ParsedStmt, SkipReason, format_range};
 use sql_parser::{Limits, ParseMode, parse_statement};
 use sql_text::{TextRange, TextSize};
 
@@ -50,39 +47,4 @@ fn stub_format_leaves_everything_verbatim() {
         &d,
     );
     assert_eq!(first.skipped, [(r1, SkipReason::NotImplemented)]);
-}
-
-#[test]
-fn stub_verification_refuses_even_an_identical_text() {
-    let d = DialectCtx::new(DialectId::MySql, None);
-    for allowed in [
-        AllowedChanges::WhitespaceOnly,
-        AllowedChanges::KeywordCaseOnly,
-    ] {
-        assert_eq!(
-            check("SELECT 1", "SELECT 1", &d, allowed),
-            Err(VerifyError::NotImplemented)
-        );
-        assert!(check("SELECT 1 - -1", "SELECT 1 --1", &d, allowed).is_err());
-    }
-}
-
-#[test]
-fn stub_keyword_case_changes_nothing() {
-    let d = DialectCtx::new(DialectId::Postgres, None);
-    for case in [
-        KeywordCase::Upper,
-        KeywordCase::Lower,
-        KeywordCase::Preserve,
-    ] {
-        assert!(
-            normalize_keywords(
-                "select ıd from t",
-                TextRange::up_to(TextSize::from(17)),
-                case,
-                &d
-            )
-            .is_empty()
-        );
-    }
 }
