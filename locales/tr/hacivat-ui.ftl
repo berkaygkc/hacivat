@@ -5523,3 +5523,29 @@ hv-compl-announce-none = { $n } öneri, hiçbiri seçili değil
 hv-compl-list = Öneriler
 # Review: PO
 hv-compl-not-inserted = Öneri eklenmedi: metin değişti.
+
+## m5-t12a
+# Review: PO
+hv-replace-placeholder = Değiştir
+# Review: PO
+hv-replace-placeholder-re = Değiştir (grup için $1)
+# Review: PO
+hv-replace-one = Değiştir
+# Review: PO
+hv-replace-all = Tümünü değiştir
+# Review: PO
+hv-replace-preserve-case = Harf büyüklüğünü koru
+# Review: PO
+hv-replace-toggle = Değiştirmeyi göster
+# Review: PO
+hv-replace-done = { $n } yer değişti · { $key } hepsini geri alır
+# Review: PO
+hv-replace-ro = Bu düzenleyici salt okunur; burada değiştirme yapılamaz.
+# Review: PO
+hv-replace-preserve-case-tip = Harf büyüklüğünü koru: yeni metin her eşleşmenin büyük ve küçük harflerini alır. A–Z dışında harf (ş, İ gibi) içeren metin yazıldığı gibi eklenir.
+# Review: PO
+hv-replace-unchanged = Değiştirilecek bir şey yok: hiçbir eşleşme değişmiyor.
+# Review: PO
+hv-replace-failed = Hiçbir şey değiştirilmedi: değişiklikler uygulanamadı.
+# Review: PO
+hv-replace-gave-up = Hiçbir şey değiştirilmedi: metin değişmeye devam etti. Tümünü değiştir'i yeniden deneyin.

@@ -1274,3 +1274,29 @@ fn redraw_until(t: &Tile, done: impl Fn(&Tile) -> bool) {
         }
     }
 }
+
+// ## m5-t12a fix round 1 (named exception; the find bar's Shift+Tab fix, ADR 0007 `## m5-t12a`)
+/// Shift+Tab leaves the grid find field backwards (it was a Tab stop twice, through the input
+/// and a wrapper, so the step back landed on the field again), and Tab comes back to it.
+#[gpui::test]
+fn shift_tab_leaves_the_grid_find_field_backwards(cx: &mut TestAppContext) {
+    let t = tile(cx, "en-US");
+    let rows: Vec<Vec<Value>> = (0..5).map(|i| row(i, "pear")).collect();
+    let (source, _w, _) = live(rows, Completeness::Complete);
+    let _grid = t.show(source);
+    t.find("pear");
+    t.redraw();
+    assert!(
+        t.vcx.cx.read(find::field_focused),
+        "the field has the focus"
+    );
+    t.vcx.simulate_keystrokes("shift-tab");
+    t.redraw();
+    assert!(
+        !t.vcx.cx.read(find::field_focused),
+        "Shift+Tab left the field"
+    );
+    t.vcx.simulate_keystrokes("tab");
+    t.redraw();
+    assert!(t.vcx.cx.read(find::field_focused), "Tab came back to it");
+}

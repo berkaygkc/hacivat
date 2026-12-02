@@ -23,7 +23,8 @@ mod decor;
 pub mod diagnostics;
 pub mod element;
 pub mod hover;
-mod replace;
+// ## m5-t12a: public for its test seam (`replace::seam`, `test-support`).
+pub mod replace;
 mod wrap;
 // ## m3b-t01b-seams: find (Task 33) and folding (Task 32).
 pub mod find;
@@ -93,6 +94,8 @@ pub use completion::{
 pub use config::{COMPLETION_OPEN_CONTEXT, COMPLETION_SELECTED_CONTEXT};
 pub use diagnostics::{DiagSource, EditorDiagnostic, FixId, Severity};
 pub use hover::{HoverAction, HoverContent, HoverPart, HoverReply, HoverRow, HoverTarget};
+// ## m5-t12a
+pub use replace::{ReplaceNote, ReplaceRefused, ReplaceStatus, Replacer};
 pub use service::{
     CatalogFreshness, FixOutcome, FixReply, FormatOutcome, FormatReply, FormatScope,
     LanguageStatus, Reduction, Refusal, RequestId, SkipKind, SkippedUnit,
