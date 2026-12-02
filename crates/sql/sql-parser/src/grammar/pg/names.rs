@@ -181,3 +181,16 @@ pub(crate) fn qualified_len(p: &Parser<'_>, n: usize) -> usize {
     }
     len
 }
+
+/// ## m5-t14c: the server's normalised form of one name token's text (`downcase_identifier`):
+/// an unquoted word in ASCII lower case, a quoted identifier unquoted (`""` → `"`) and kept as it
+/// is; `None` for a Unicode-quoted one (not decoded here: callers fail closed).
+pub(crate) fn folded_name(text: &str) -> Option<String> {
+    if let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        return Some(inner.replace("\"\"", "\""));
+    }
+    if text.starts_with(['U', 'u']) && text[1..].starts_with('&') {
+        return None;
+    }
+    Some(text.to_ascii_lowercase())
+}

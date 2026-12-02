@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:bb82e73c69f9e421
+// grammar-digest: fnv1a-64:985d982262186f20
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1772,6 +1772,11 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_of_type(&mut self, node: &ast::OfType) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk {
         let _ = node;
         Walk::Children
@@ -2839,6 +2844,9 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::VACUUM_TARGET => v.visit_vacuum_target(&ast::VacuumTarget {
             syntax: node.clone(),
         }),
+        K::OF_TYPE => v.visit_of_type(&ast::OfType {
+            syntax: node.clone(),
+        }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {
             syntax: node.clone(),
         }),
@@ -3572,6 +3580,8 @@ pub trait VisitExhaustive {
     fn visit_partition_elem(&mut self, node: &ast::PartitionElem) -> Walk;
 
     fn visit_vacuum_target(&mut self, node: &ast::VacuumTarget) -> Walk;
+
+    fn visit_of_type(&mut self, node: &ast::OfType) -> Walk;
 
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk;
 
@@ -4623,6 +4633,9 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::VACUUM_TARGET => v.visit_vacuum_target(&ast::VacuumTarget {
+            syntax: node.clone(),
+        }),
+        K::OF_TYPE => v.visit_of_type(&ast::OfType {
             syntax: node.clone(),
         }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {

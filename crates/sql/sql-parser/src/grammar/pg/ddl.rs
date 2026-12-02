@@ -365,12 +365,23 @@ fn create_table(p: &mut Parser<'_>) -> StmtKind {
     p.bump(); // TABLE
     if_not_exists(p);
     relation_name(p);
+    // ## m5-t14c: a partition (`PARTITION OF parent [(…)] bound`) or a typed table (`OF type
+    // [(…)]`): column options and constraints, then the key, the options; never a CTAS.
+    if (p.at_kw(kw::PARTITION) && p.nth_at_kw(1, kw::OF)) || p.at_kw(kw::OF) {
+        if p.at_kw(kw::PARTITION) {
+            partition_of(p);
+        } else {
+            of_type(p);
+        }
+        if p.at_kw(kw::PARTITION) && p.nth_at_kw(1, kw::BY) {
+            partition_spec(p);
+        }
+        table_tail(p);
+        return StmtKind::CreateTable;
+    }
     let mut els = None;
     if p.at(K::L_PAREN) {
         els = Some(table_elements(p, ElementMode::Table));
-    } else if p.at_kw(kw::OF) || p.at_kw(kw::PARTITION) {
-        // Typed tables and partitions (`OF type`, `PARTITION OF parent`).
-        p.error(E::UnsupportedFeature);
     }
     let ctas = p.at_kw(kw::AS) || table_options_then_as(p);
     if ctas {
@@ -480,21 +491,24 @@ pub(crate) fn with_data(p: &mut Parser<'_>) {
 /// `ON_COMMIT_CLAUSE`, `TABLESPACE_CLAUSE`.
 fn table_tail(p: &mut Parser<'_>) {
     if p.at_kw(kw::USING) {
-        // A table access method has no place in the tree.
-        p.error(E::UnsupportedFeature);
+        // ## m5-t14c: the table access method, `'USING' NAME` (the server's
+        // `table_access_method_clause`: a `name`).
         p.bump();
-        if nth_is_name(p, 0) {
-            p.bump();
-        }
+        name_at(p, K::NAME, Pos::ColId);
     }
     if p.at_kw(kw::WITH) && p.nth(1) == K::L_PAREN {
         let m = p.start();
         with_options(p);
         m.complete(p, K::TABLE_OPTIONS);
     } else if p.at_kw(kw::WITHOUT) && p.nth_at_kw(1, kw::OIDS) {
-        p.error(E::UnsupportedFeature);
+        // ## m5-t14c: `WITHOUT OIDS` (accepted and ignored by the server), `TABLE_OPTION {
+        // 'WITHOUT' 'OIDS' }`.
+        let m = p.start();
+        let o = p.start();
         p.bump();
         p.bump();
+        o.complete(p, K::TABLE_OPTION);
+        m.complete(p, K::TABLE_OPTIONS);
     }
     if p.at_kw(kw::ON) && p.nth_at_kw(1, kw::COMMIT) {
         let m = p.start();
@@ -523,23 +537,39 @@ fn tablespace(p: &mut Parser<'_>) {
     m.complete(p, K::TABLESPACE_CLAUSE);
 }
 
-/// `TABLE_OPTION { 'WITH' '(' NAME ('=' Expr)? (',' …)* ')' }` at `WITH (` (storage
-/// parameters: a name, then a constant; a qualified name or another value is an error).
+/// `TABLE_OPTION { 'WITH' '(' NAME ('.' NAME)? ('=' (Expr | 'ident'))? (',' …)* ')' }` at
+/// `WITH (` (storage parameters, the server's `reloptions`).
 fn with_options(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // WITH
+    rel_options(p);
+    m.complete(p, K::TABLE_OPTION);
+}
+
+/// ## m5-t14c: `'(' reloption (',' reloption)* ')'` as tokens and nodes of the caller's node:
+/// each a `ColLabel` `NAME`, optionally `'.' NAME` (`toast.fillfactor`), then `= value` (a
+/// constant or a word: the server's `def_arg`); `values` false: names only (`RESET (…)`).
+pub(crate) fn rel_options_list(p: &mut Parser<'_>, values: bool) {
     let _ = p.nest(|p| {
         p.bump(); // (
         loop {
-            if nth_is_name(p, 0) && p.nth(1) != K::DOT {
+            if nth_is_name(p, 0) {
                 names::name_node(p, K::NAME, Pos::ColLabel);
+                if p.at(K::DOT) {
+                    p.bump();
+                    if nth_is_name(p, 0) {
+                        names::name_node(p, K::NAME, Pos::ColLabel);
+                    } else {
+                        p.error(E::ExpectedIdentifier);
+                    }
+                }
             } else {
-                p.error(E::UnsupportedFeature);
+                p.error(E::ExpectedIdentifier);
                 break;
             }
-            if at_op(p, "=") {
+            if values && at_op(p, "=") {
                 p.bump();
-                option_constant(p);
+                option_value(p);
             }
             if !p.eat(K::COMMA) {
                 break;
@@ -547,7 +577,23 @@ fn with_options(p: &mut Parser<'_>) {
         }
         expect_r_paren(p);
     });
-    m.complete(p, K::TABLE_OPTION);
+}
+
+fn rel_options(p: &mut Parser<'_>) {
+    rel_options_list(p, true);
+}
+
+/// ## m5-t14c: a storage parameter's value (the server's `def_arg` as reloptions use it): a
+/// constant (a string, a signed number, `TRUE`/`FALSE`) as an expression, or one word (`off`,
+/// `on`, a quoted name: an `IDENT` token, never a column).
+fn option_value(p: &mut Parser<'_>) {
+    let word = (p.at(K::WORD) && !p.at_kw(kw::TRUE) && !p.at_kw(kw::FALSE))
+        || p.at(K::QUOTED_IDENT);
+    if word && !matches!(p.nth(1), K::DOT | K::L_PAREN | K::L_BRACK) {
+        ident_token(p);
+    } else {
+        option_constant(p);
+    }
 }
 
 /// A constant option value as an expression: a string, a number (signed), `TRUE`/`FALSE`; else
@@ -568,6 +614,155 @@ fn option_constant(p: &mut Parser<'_>) {
         p.error(E::UnsupportedFeature);
         missing_expr(p);
     }
+}
+
+/// ## m5-t14c: `PARTITION_OF { 'PARTITION' 'OF' QUALIFIED_NAME TABLE_ELEMENT_LIST?
+/// PARTITION_BOUND }` at `PARTITION OF` (the server's `PARTITION OF qualified_name
+/// OptTypedTableElementList PartitionBoundSpec`).
+fn partition_of(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // PARTITION
+    p.bump(); // OF
+    relation_name(p);
+    if p.at(K::L_PAREN) {
+        table_elements(p, ElementMode::Typed);
+    }
+    partition_bound(p);
+    m.complete(p, K::PARTITION_OF);
+}
+
+/// ## m5-t14c: `OF_TYPE { 'OF' QUALIFIED_NAME TABLE_ELEMENT_LIST? }` at `OF` (a typed table:
+/// `OF any_name OptTypedTableElementList`).
+fn of_type(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // OF
+    if nth_is_name(p, 0) && nth_name_ok(p, 0, Pos::ColId) {
+        names::qualified_name(p, Pos::ColId);
+    } else {
+        p.error(E::ExpectedIdentifier);
+    }
+    if p.at(K::L_PAREN) {
+        table_elements(p, ElementMode::Typed);
+    }
+    m.complete(p, K::OF_TYPE);
+}
+
+/// ## m5-t14c: `PARTITION_BOUND { 'FOR' 'VALUES' ('IN' '(' Expr (',' Expr)* ')' | 'FROM' '('
+/// datum, … ')' 'TO' '(' datum, … ')' | 'WITH' '(' 'ident' 'number' (',' …)* ')') | 'DEFAULT' }`
+/// (the server's `PartitionBoundSpec`): every value an expression node (a range datum's bare
+/// `MINVALUE`/`MAXVALUE` its keyword); a hash bound names `MODULUS` and `REMAINDER` once each
+/// with an integer (the server's grammar refuses anything else).
+pub(crate) fn partition_bound(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.at_kw(kw::DEFAULT) {
+        p.bump();
+    } else if p.at_kw(kw::FOR) && p.nth_at_kw(1, kw::VALUES) {
+        p.bump(); // FOR
+        p.bump(); // VALUES
+        if p.eat_kw(kw::IN) {
+            bound_values(p, false);
+        } else if p.eat_kw(kw::FROM) {
+            bound_values(p, true);
+            if p.expect_kw(kw::TO) {
+                bound_values(p, true);
+            }
+        } else if p.eat_kw(kw::WITH) {
+            hash_bound(p);
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    } else {
+        p.error(E::UnexpectedToken);
+    }
+    m.complete(p, K::PARTITION_BOUND);
+}
+
+/// `'(' value (',' value)* ')'` of a partition bound (`range`: a bare `MINVALUE`/`MAXVALUE`
+/// is its keyword token), one nesting level.
+fn bound_values(p: &mut Parser<'_>, range: bool) {
+    if !p.at(K::L_PAREN) {
+        p.error(E::UnexpectedToken);
+        return;
+    }
+    let _ = p.nest(|p| {
+        p.bump(); // (
+        loop {
+            let bare = (p.at_kw(kw::MINVALUE) || p.at_kw(kw::MAXVALUE))
+                && matches!(p.nth(1), K::COMMA | K::R_PAREN);
+            if range && bare {
+                p.bump();
+            } else {
+                expr_or_missing(p);
+            }
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+        expect_r_paren(p);
+    });
+}
+
+/// `'(' NonReservedWord Iconst (',' …)* ')'` of a hash bound: `MODULUS` and `REMAINDER`, each
+/// exactly once (the server's grammar: "unrecognized hash partition bound specification",
+/// "… provided more than once", "… must be specified").
+fn hash_bound(p: &mut Parser<'_>) {
+    if !p.at(K::L_PAREN) {
+        p.error(E::UnexpectedToken);
+        return;
+    }
+    let _ = p.nest(|p| {
+        p.bump(); // (
+        let (mut modulus, mut remainder) = (false, false);
+        loop {
+            if !non_reserved_word(p, 0) {
+                p.error(E::ExpectedIdentifier);
+                break;
+            }
+            let name = names::folded_name(p.current_text());
+            let seen = match name.as_deref() {
+                Some("modulus") => std::mem::replace(&mut modulus, true),
+                Some("remainder") => std::mem::replace(&mut remainder, true),
+                _ => true,
+            };
+            if seen {
+                p.error(E::UnexpectedToken);
+            }
+            ident_token(p);
+            if p.at(K::NUMBER) && fits_int4(p.current_text()) {
+                p.bump();
+            } else {
+                p.error(E::UnexpectedToken);
+            }
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+        if !(modulus && remainder) {
+            p.error(E::UnexpectedToken);
+        }
+        expect_r_paren(p);
+    });
+}
+
+/// Whether a number token is the server's `ICONST` (an integer the scanner keeps as an `int4`;
+/// a larger one lexes as a numeric constant).
+pub(crate) fn fits_int4(text: &str) -> bool {
+    if !super::types::is_integer(text) {
+        return false;
+    }
+    let t: String = text.chars().filter(|c| *c != '_').collect();
+    let b = t.as_bytes();
+    let (radix, digits) = if b.len() > 2 && b[0] == b'0' {
+        match b[1] {
+            b'x' | b'X' => (16, &t[2..]),
+            b'o' | b'O' => (8, &t[2..]),
+            b'b' | b'B' => (2, &t[2..]),
+            _ => (10, t.as_str()),
+        }
+    } else {
+        (10, t.as_str())
+    };
+    i64::from_str_radix(digits, radix).is_ok_and(|v| v <= i64::from(i32::MAX))
 }
 
 /// `INHERITS_CLAUSE { 'INHERITS' '(' QUALIFIED_NAME (',' QUALIFIED_NAME)* ')' }`.
@@ -645,6 +840,9 @@ enum ElementMode {
     Composite,
     /// `RETURNS TABLE (…)`: names and types.
     Returns,
+    /// ## m5-t14c: a partition's or a typed table's `(…)` (`TypedTableElement`): constraints,
+    /// and columns without a type (`c [WITH OPTIONS] constraints`).
+    Typed,
 }
 
 /// `TABLE_ELEMENT_LIST { '(' (TableElement (',' TableElement)*)? ')' }` at `(`, one nesting
@@ -675,6 +873,23 @@ fn table_elements(p: &mut Parser<'_>, mode: ElementMode) -> Elements {
 
 /// One element: a `LIKE_TABLE`, a `TABLE_CONSTRAINT` or a `COLUMN_DEF`.
 fn table_element(p: &mut Parser<'_>, mode: ElementMode, els: &mut Elements) {
+    if mode == ElementMode::Typed {
+        if at_table_constraint(p) {
+            table_constraint(p);
+            return;
+        }
+        let m = p.start();
+        if !name_at(p, K::NAME, Pos::ColId) {
+            p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS);
+        }
+        if p.at_kw(kw::WITH) && p.nth_at_kw(1, kw::OPTIONS) {
+            p.bump();
+            p.bump();
+        }
+        column_constraints(p);
+        m.complete(p, K::COLUMN_DEF);
+        return;
+    }
     if mode == ElementMode::Table {
         if p.at_kw(kw::LIKE) {
             els.defined = true;
@@ -704,7 +919,7 @@ fn table_element(p: &mut Parser<'_>, mode: ElementMode, els: &mut Elements) {
                     c.complete(p, K::COLUMN_CONSTRAINT);
                 }
             }
-            ElementMode::Returns => {}
+            ElementMode::Returns | ElementMode::Typed => {}
         }
     } else {
         els.untyped = true;

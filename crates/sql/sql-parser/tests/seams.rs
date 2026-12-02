@@ -642,6 +642,8 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "DiscardStmt",
     "RefreshMatviewStmt",
     "PartitionSpec",
+    // ## m5-t14c: PostgreSQL's typed table (`pg_stmt.ungram`).
+    "OfType",
     // ## m5-t15 (named exception): `mysql_query.ungram`'s `MatchExpr`, `DualTable`.
     "MatchExpr",
     "DualTable",

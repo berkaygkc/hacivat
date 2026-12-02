@@ -228,3 +228,10 @@ PartitionElem =
 // One relation of `VACUUM`/`ANALYZE` with its columns (`vacuum_relation`).
 VacuumTarget =
   QualifiedName ColumnList?
+
+// ---------------------------------------------------------------- ## m5-t14c
+
+// A typed table `CREATE TABLE t OF type [(column options, constraints)]` (the server's `OF
+// any_name OptTypedTableElementList`).
+OfType =
+  'OF' QualifiedName TableElementList?

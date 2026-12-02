@@ -885,12 +885,15 @@ CreateTableStmt =
   'TABLE'
   IfNotExists?
   QualifiedName
-  PartitionOf?
+  // ## m5-t14c (shared-rule change): PostgreSQL's typed table `OF type [(…)]` (`pg_stmt.ungram`).
+  (PartitionOf | OfType)?
   TableElementList?
   LikeTable?
   InheritsClause?
   // ## m5-t14b (shared-rule change): PostgreSQL's `PARTITION BY RANGE|LIST|HASH (…)`.
   (PartitionByClause | PartitionSpec)?
+  // ## m5-t14c (shared-rule change): PostgreSQL's table access method `USING am`.
+  ('USING' Name)?
   TableOptions?
   OnCommitClause?
   TablespaceClause?
@@ -905,12 +908,21 @@ IfNotExists =
 IfExists =
   'IF' 'EXISTS'
 
+// ## m5-t14c (shared-rule change): the partition's column options and constraints `(…)` come
+// between the parent and the bound, which is required (the server's `PartitionBoundSpec`).
 PartitionOf =
-  'PARTITION' 'OF' QualifiedName PartitionBound?
+  'PARTITION' 'OF' QualifiedName TableElementList? PartitionBound
 
-// PG `FOR VALUES …` / `DEFAULT`, kept as one opaque clause.
+// ## m5-t14c (shared-rule change): PG `FOR VALUES IN (…) | FROM (…) TO (…) | WITH (MODULUS n,
+// REMAINDER r)` / `DEFAULT`, read (was one opaque clause): every bound value is an expression
+// node (the server evaluates them when the partition is created); `MINVALUE`/`MAXVALUE` in a
+// range bound are their keywords; a hash bound's two settings are words and integers.
 PartitionBound =
-  ('FOR' 'VALUES' | 'DEFAULT') 'op'*
+  'FOR' 'VALUES' 'IN' '(' Expr (',' Expr)* ')'
+| 'FOR' 'VALUES' 'FROM' '(' (Expr | 'MINVALUE' | 'MAXVALUE') (',' (Expr | 'MINVALUE' | 'MAXVALUE'))*
+  ')' 'TO' '(' (Expr | 'MINVALUE' | 'MAXVALUE') (',' (Expr | 'MINVALUE' | 'MAXVALUE'))* ')'
+| 'FOR' 'VALUES' 'WITH' '(' 'ident' 'number' (',' 'ident' 'number')* ')'
+| 'DEFAULT'
 
 TableElementList =
   '(' (TableElement (',' TableElement)*)? ')'
@@ -936,9 +948,12 @@ TableOptions =
 
 // ## m5-t16 (shared-rule change): MySQL's `[DEFAULT] CHARACTER SET|CHARSET|COLLATE [=] name`
 // and the opaque `PARTITION BY …` clause (`mysql_stmt.ungram`).
+// ## m5-t14c (shared-rule change): a PostgreSQL storage parameter may be qualified
+// (`toast.fillfactor`) and its value a word (`autovacuum_enabled = off`, the server's `def_arg`).
 TableOption =
-  'WITH' '(' (Name 'op'? Expr? (',' Name 'op'? Expr?)*)? ')'
-| 'WITHOUT' 'ROWID'
+  'WITH' '(' (Name ('.' Name)? 'op'? (Expr | 'ident')? (',' Name ('.' Name)? 'op'? (Expr | 'ident')?)*)?
+  ')'
+| 'WITHOUT' ('ROWID' | 'OIDS')
 | 'STRICT'
 | Name 'op'? Expr
 | 'DEFAULT'? ('CHARACTER' 'SET' | 'CHARSET' | 'COLLATE') 'op'? Name
@@ -956,8 +971,10 @@ CreateTableAs =
 // Column constraints and options of every dialect: PG `GENERATED ALWAYS|BY DEFAULT AS
 // IDENTITY`, `GENERATED ALWAYS AS (e) STORED`; MySQL `AUTO_INCREMENT`, `ON UPDATE`,
 // `COMMENT`, `VIRTUAL|STORED`, `INVISIBLE`; SQLite `AUTOINCREMENT`, `ON CONFLICT`.
+// ## m5-t14c (shared-rule change): PostgreSQL's typed-table and partition column `c WITH OPTIONS
+// constraints` (no type).
 ColumnDef =
-  Name TypeRef? ColumnConstraint*
+  Name ('WITH' 'OPTIONS')? TypeRef? ColumnConstraint*
 
 ColumnConstraint =
   ('CONSTRAINT' Name)? ColumnConstraintKind
