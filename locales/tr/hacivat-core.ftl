@@ -1419,6 +1419,10 @@ sql-parse-unknown = Söz dizimi hatası.
 # Review: PO
 sql-parse-not-implemented = Hacivat bu tür ifadeleri henüz denetlemiyor.
 # Review: PO
+sql-parse-unknown-statement = { $word } bu veritabanının bildiği bir ifadeyi başlatmıyor.
+# Review: PO
+sql-parse-not-checked = Hacivat { $word } ifadelerini denetlemiyor.
+# Review: PO
 sql-parse-pg-oracle = PostgreSQL ayrıştırıcısı: { $detail }
 # Review: PO
 sql-resolve-missing-relation = { $name } adında bir tablo ya da görünüm yok.

@@ -2036,6 +2036,14 @@ sql-parse-too-large = This statement is too large to be checked.
 sql-parse-unknown = Syntax error.
 # Never shown as a problem today; kept for any caller that meets it.
 sql-parse-not-implemented = Hacivat doesn't check this kind of statement yet.
+# ## m5-t35-r87 (R-M5-87): a warning on a statement's first word when it starts no statement this database knows. The server may still accept it.
+# Variables:
+#   $word (String) - the statement's first word as written, e.g. SELEC.
+sql-parse-unknown-statement = { $word } doesn't start a statement this database knows.
+# A note on a statement Hacivat's checker doesn't read; the server may accept it.
+# Variables:
+#   $word (String) - the statement's first word as written, e.g. CLUSTER.
+sql-parse-not-checked = Hacivat doesn't check { $word } statements.
 # The first error PostgreSQL's own parser (libpg_query) reports in the statement.
 # Variables:
 #   $detail (String) - the parser's message, exactly as it wrote it, e.g. syntax error at or near "FRM".

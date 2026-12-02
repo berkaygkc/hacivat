@@ -316,16 +316,15 @@ fn unknown_is_silent_missing_reports() {
 #[test]
 fn not_implemented_is_never_shown_and_limits_are_notes() {
     // `CREATE ROLE` is outside R-M5-10's kinds: our grammar does not read it (an UNKNOWN_STMT
-    // with `parse.not-implemented`), which is our gap, not the user's error.
+    // with `parse.not-implemented`), which is our gap, not the user's error. ## m5-t35-r87
+    // (R-M5-87): a known head we do not model is an `Info` note, never an error.
     let ds = diags(None, pg(), "CREATE ROLE alice LOGIN;");
-    assert!(ds.is_empty(), "{ds:?}");
-    // An error in a statement our grammar reads is still an error. (An unknown head, `SELEC 1`,
-    // is an UNKNOWN_STMT without an error of ours by Task 4a's design: on PostgreSQL the
-    // oracle has the server's verdict.)
+    assert_eq!(codes(&ds), ["parse.not-checked"], "{ds:?}");
+    assert_eq!(ds[0].severity, Severity::Info);
+    // An error in a statement our grammar reads is still an error.
     let ds = diags(None, pg(), "SELECT * FRM t;");
     assert!(!ds.is_empty());
     assert!(ds.iter().all(|d| d.severity == Severity::Error), "{ds:?}");
-    assert!(diags(None, pg(), "SELEC 1;").is_empty());
     // The parser's limits say the analysis stopped, not that the SQL is wrong.
     let deep = format!("SELECT {}1{};", "(".repeat(3000), ")".repeat(3000));
     let ds = diags(None, pg(), &deep);
@@ -563,4 +562,161 @@ fn message_text(ftl: &str, id: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+// ## m5-t35-r87 ---------------------------------------------------------------------------------
+
+fn sqlite() -> DialectCtx {
+    DialectCtx::new(DialectId::Sqlite, None)
+}
+
+fn mariadb() -> DialectCtx {
+    DialectCtx::new(DialectId::MariaDb, None)
+}
+
+/// R-M5-87: an UNKNOWN_STMT whose first word is no statement head of the dialect is a
+/// `Warning` on that word; a head the dialect has but Hacivat does not model is an `Info`;
+/// never an `Error` (the server may accept it).
+#[test]
+fn unknown_statement_heads_are_warnings_and_unmodelled_ones_notes() {
+    for d in [pg(), mysql(), mariadb(), sqlite()] {
+        let text = "SELECT 1;\nSELEC 1;\n";
+        let ds = diags(None, d, text);
+        assert_eq!(codes(&ds), ["parse.unknown-statement"], "{d:?} {ds:?}");
+        assert_eq!(ds[0].severity, Severity::Warning);
+        assert_eq!(ds[0].source, DiagSource::Parse);
+        let s = text.find("SELEC 1").unwrap() as u32;
+        assert_eq!(ds[0].range, TextRange::at(s.into(), 5.into()));
+        assert_eq!(ds[0].args.as_slice(), [DiagArg::Sql(Arc::from("SELEC"))]);
+        // Case does not matter; a known statement is silent.
+        assert!(diags(None, d, "select 1;").is_empty(), "{d:?}");
+        assert_eq!(
+            codes(&diags(None, d, "frob the table;")),
+            ["parse.unknown-statement"],
+            "{d:?}"
+        );
+    }
+    // A keyword of the dialect the statement table does not list may head a statement the
+    // server takes (PostgreSQL CLUSTER): a note, never "unknown".
+    // So is any keyword (the keyword tables carry no "starts a statement" mark).
+    for text in ["CLUSTER t;", "FROM t;"] {
+        let ds = diags(None, pg(), text);
+        assert_eq!(codes(&ds), ["parse.not-checked"], "{text}: {ds:?}");
+        assert_eq!(ds[0].severity, Severity::Info);
+    }
+    // MySQL's HANDLER is modelled (Task 16): nothing, or at most a note.
+    for d in [mysql(), mariadb()] {
+        let ds = diags(None, d, "HANDLER t OPEN;");
+        assert!(
+            ds.iter().all(|x| x.severity <= Severity::Info),
+            "{d:?} {ds:?}"
+        );
+    }
+    // Real statements of each dialect are never warned about (the dialect's statement heads).
+    let real: [(DialectCtx, &[&str]); 4] = [
+        (
+            pg(),
+            &[
+                "CREATE ROLE alice",
+                "REINDEX TABLE t",
+                "CHECKPOINT",
+                "ANALYZE t",
+                "VACUUM t",
+                "CLUSTER t",
+                "LOAD 'x'",
+                "REASSIGN OWNED BY a TO b",
+                "IMPORT FOREIGN SCHEMA s FROM SERVER x INTO t",
+                "SECURITY LABEL ON TABLE t IS 'x'",
+            ],
+        ),
+        (
+            mysql(),
+            &[
+                "HANDLER t OPEN",
+                "HELP 'contents'",
+                "XA START 'x'",
+                "CHECKSUM TABLE t",
+                "KILL 1",
+                "USE db",
+                "DO 1",
+                "CALL p()",
+                "SHUTDOWN",
+                "PURGE BINARY LOGS TO 'x'",
+                "INSTALL PLUGIN p SONAME 'x'",
+                "CACHE INDEX t IN c",
+                "SIGNAL SQLSTATE '45000'",
+            ],
+        ),
+        (
+            mariadb(),
+            &["HANDLER t OPEN", "HELP 'contents'", "BACKUP STAGE START"],
+        ),
+        (
+            sqlite(),
+            &[
+                "PRAGMA foreign_keys",
+                "VACUUM",
+                "ATTACH 'x' AS y",
+                "DETACH y",
+                "REINDEX",
+                "ANALYZE",
+                "SAVEPOINT a",
+                "RELEASE a",
+            ],
+        ),
+    ];
+    for (d, stmts) in real {
+        for s in stmts {
+            let ds = diags(None, d, s);
+            assert!(
+                ds.iter().all(|x| &*x.code != "parse.unknown-statement"),
+                "{d:?} {s}: {ds:?}"
+            );
+            assert!(
+                ds.iter()
+                    .filter(|x| &*x.code == "parse.not-checked")
+                    .all(|x| x.severity == Severity::Info),
+                "{d:?} {s}"
+            );
+        }
+    }
+    // Never for client lines (a DELIMITER line read as SQL) or executable comments.
+    for (d, text) in [
+        (mysql(), "DELIMITER //\nSELECT 1//\nDELIMITER ;\n"),
+        (mariadb(), "delimiter $$\n"),
+        (
+            mysql(),
+            "/*!40101 SET NAMES utf8 */;\n/*!50003 FROB 1 */;\n",
+        ),
+        (mysql(), "/*!40101 FROB */ x;"),
+    ] {
+        let ds = diags(None, d, text);
+        assert!(
+            ds.iter()
+                .all(|x| !matches!(&*x.code, "parse.unknown-statement" | "parse.not-checked")),
+            "{d:?} {text:?}: {ds:?}"
+        );
+    }
+    // PostgreSQL: the oracle's verdict decides.
+    let text = "SELEC 1;\nCREATE ROLE alice;";
+    let (out, _) = with_oracle(
+        pg(),
+        ClientFlavor::Psql,
+        text,
+        vec![
+            (
+                "SELEC 1",
+                rejects("syntax error at or near \"SELEC\"", Some(0)),
+            ),
+            ("CREATE ROLE alice", PgVerdict::Accepts),
+        ],
+    );
+    let items = out.unwrap().into_items();
+    assert_eq!(codes(&items), [PG_ORACLE_CODE], "{items:?}");
+    // Without an answer, ours stand.
+    let (out, _) = with_oracle(pg(), ClientFlavor::Psql, text, Vec::new());
+    assert_eq!(
+        codes(&out.unwrap().into_items()),
+        ["parse.unknown-statement", "parse.not-checked"]
+    );
 }

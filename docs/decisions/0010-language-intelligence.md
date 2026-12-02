@@ -7588,3 +7588,44 @@ and signature caps, the qualifier card) each fail a test.
   a catalog refresh (they are recomputed from the new snapshot).
 - **Controller:** the unknown-statement-head gap above (MySQL/MariaDB/SQLite `SELEC 1` shows
   nothing).
+
+## m5-t35-r87 — unknown statement heads (R-M5-87; supersedes `## m5-t35` deviation 3)
+
+(Controller ruling R-M5-87 on deviation 3: `SELEC 1` reported nothing on MySQL, MariaDB and
+SQLite. `sql-ide/src/diagnostics.rs` `unread_heads`; test
+`diagnostics.rs::unknown_statement_heads_are_warnings_and_unmodelled_ones_notes`, and
+`not_implemented_is_never_shown_and_limits_are_notes` updated: PG `CREATE ROLE` is now a note.)
+
+- **What is reported.** For PostgreSQL (and its forks), MySQL, MariaDB and SQLite, every
+  top-level `UNKNOWN_STMT` of a statement's tree gets one item on its first significant token,
+  with the word as written as its one argument (`word`), source `DiagSource::Parse` (so the
+  R-M5-13 hold and the oracle's verdict apply as to any syntax item), never `Error`:
+  - `parse.not-checked`, `Info`, when that word is a keyword of the dialect at its server version
+    (`sql_dialect::keywords::keyword_lookup_at`, ASCII-caseless): a head Hacivat's grammar does
+    not read (PG `CREATE ROLE`, `REINDEX`, `CHECKPOINT`; PG `CLUSTER`, which has no dispatch row).
+  - `parse.unknown-statement`, `Warning`, otherwise (`SELEC`, `frob`, a quoted name, a literal).
+- **Why the keyword tables decide, not the parser's dispatch rows.** The ruling's "statement
+  keyword" has no table of its own: the keyword tables carry no "starts a statement" mark, and
+  the parser's dispatch table (`pub(crate)`, the only list of heads) does not list every
+  statement the servers take — PG `CLUSTER` has no row and would
+  have been warned about, which the "never warn on a real statement" probe caught. So every
+  keyword of the dialect counts as a possible statement head (a note), and only a word that is
+  no keyword at all is "not a statement this database knows". Consequence, accepted: a
+  statement starting with a non-head keyword (`FROM t`) is a note, not a warning. The parser's
+  `NotImplemented` error stays hidden (`## m5-t35`); its statement now carries the note instead.
+- **Never** for a MySQL/MariaDB `DELIMITER` line read as SQL (ASCII-caseless), a psql or sqlite3
+  command line read as SQL (a first token starting with `\` or `.`), or a statement with a
+  MySQL/MariaDB executable comment (`EXECUTABLE_COMMENT` token, `/*! … */`, `/*M! … */`) before its
+  first word. Client commands proper are segments of the split, never statements.
+- **PostgreSQL keeps the oracle's verdict**: `Rejects` replaces both items with libpg_query's
+  error, `Accepts` drops them; `Unavailable` (or no oracle) keeps them.
+- **Fluent:** `sql-parse-unknown-statement` and `sql-parse-not-checked` (`$word`) in the
+  `## m5-t35-language` blocks, EN and TR ("Review: PO"); `diagnostics::CODES` is 29.
+- **Tests:** per dialect `SELEC 1` → one `Warning` on `SELEC`; `select 1` silent; `frob the
+  table` warned; PG `CLUSTER t` and `FROM t` notes; MySQL/MariaDB `HANDLER t OPEN` at most a
+  note; 34 real statements over the four dialects (PG `CREATE ROLE`, `REINDEX`, `CHECKPOINT`,
+  `LOAD`, `IMPORT FOREIGN SCHEMA`, `SECURITY LABEL`, …; MySQL `HELP`, `XA`, `CHECKSUM`, `KILL`,
+  `SHUTDOWN`, `INSTALL PLUGIN`, `CACHE INDEX`, `SIGNAL`, …; MariaDB `BACKUP STAGE`; SQLite
+  `PRAGMA`, `ATTACH`, `SAVEPOINT`, …) never warned; DELIMITER lines and executable comments
+  silent; the PG oracle's Rejects/Accepts/no answer. Mutations (the executable-comment and
+  DELIMITER guards, the keyword gate, the whole pass) each fail a test.

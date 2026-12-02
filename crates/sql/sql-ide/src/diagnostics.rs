@@ -126,7 +126,7 @@ pub fn fluent_id(code: &str) -> String {
 }
 
 /// Every code this module emits besides lint's (`sql_lint::rules::message_args` names those).
-pub const CODES: [&str; 27] = [
+pub const CODES: [&str; 29] = [
     "parse.expected-expression",
     "parse.expected-identifier",
     "parse.expected-keyword",
@@ -155,6 +155,9 @@ pub const CODES: [&str; 27] = [
     "resolve.missing",
     // Never shown (module docs), listed so a caller that meets it can still render it.
     "parse.not-implemented",
+    // ## m5-t35-r87 (R-M5-87).
+    UNKNOWN_STATEMENT_CODE,
+    NOT_CHECKED_CODE,
 ];
 
 /// The Fluent variable names of a code's message, in the order of the diagnostic's arguments
@@ -165,6 +168,7 @@ pub fn message_args(code: &str) -> Option<&'static [&'static str]> {
         "parse.expected-keyword" => &["keyword"],
         "parse.reserved-word-as-identifier" => &["name"],
         "parse.lex-error" => &["problem"],
+        UNKNOWN_STATEMENT_CODE | NOT_CHECKED_CODE => &["word"],
         PG_ORACLE_CODE => &["detail"],
         c if c.starts_with("resolve.missing") && CODES.contains(&c) => &["name"],
         c if c.starts_with("parse.") && CODES.contains(&c) => &[],
@@ -271,8 +275,9 @@ pub fn diagnostics_with(
             .unwrap_or(0);
         buckets[i].push(d);
     }
-    let ask = match (pg, a.dialect(file)?) {
-        (Some(pg), Some((d, _))) if asks_pg_oracle(&d) => Some(pg),
+    let dialect = a.dialect(file)?.map(|(d, _)| d);
+    let ask = match (pg, &dialect) {
+        (Some(pg), Some(d)) if asks_pg_oracle(d) => Some(pg),
         _ => None,
     };
     let text = match ask {
@@ -286,14 +291,106 @@ pub fn diagnostics_with(
             (Some(pg), Some(text)) => oracle_for(a, file, i as u32, r, text, pg)?,
             _ => Oracle::NotAsked,
         };
+        let mut own = std::mem::take(&mut buckets[k]);
+        // ## m5-t35-r87 (R-M5-87): statements whose head Hacivat does not read.
+        if let Some(d) = dialect
+            && has_statement_table(d.id)
+            && let Some(p) = a.parse(file, i as u32)?
+        {
+            unread_heads(&p.root(), &d, p.range.start(), &mut own);
+        }
         stmts.push(StmtFindings {
             index: i as u32,
             range: r,
-            own: std::mem::take(&mut buckets[k]),
+            own,
             oracle,
         });
     }
     Ok(aggregate(stmts))
+}
+
+// ## m5-t35-r87 ----------------------------------------------------------------------------------
+
+/// `parse.unknown-statement` (R-M5-87): the first word of a statement is no statement head of
+/// the dialect (`Warning`: the server may still accept it).
+pub const UNKNOWN_STATEMENT_CODE: &str = "parse.unknown-statement";
+/// `parse.not-checked` (R-M5-87): a statement head the dialect has but Hacivat's grammar does
+/// not read (`Info`).
+pub const NOT_CHECKED_CODE: &str = "parse.not-checked";
+
+/// The dialects whose parser has a statement table (its dispatch heads, Tasks 13-17) and a
+/// keyword table.
+fn has_statement_table(d: DialectId) -> bool {
+    matches!(
+        d,
+        DialectId::Postgres
+            | DialectId::PgWire(_)
+            | DialectId::MySql
+            | DialectId::MariaDb
+            | DialectId::Sqlite
+    )
+}
+
+/// R-M5-87: each top-level `UNKNOWN_STMT` of a statement's tree (statement offsets, shifted by
+/// `base`; the parser reads every head it knows as its own statement node, so an
+/// `UNKNOWN_STMT` is a head without a grammar row or one whose grammar is not written), on its
+/// first word:
+/// - a keyword of the dialect at its version (the dialect's keyword tables, ASCII-caseless) →
+///   `parse.not-checked`, `Info`. The keyword tables carry no "starts a statement" mark and the
+///   parser's dispatch rows do not list every statement the servers take (PostgreSQL `CLUSTER`
+///   has no row): a keyword may head a real statement, so it is never called unknown;
+/// - any other first word (`SELEC`, a name, a literal) → `parse.unknown-statement`, `Warning`.
+///
+/// Never for a mysql `DELIMITER` line read as SQL, a psql or sqlite3 command line (`\…`,
+/// `.…`), or a statement behind a MySQL/MariaDB executable comment (`/*! … */`). PostgreSQL's
+/// oracle overrides both (they are syntax items, `DiagSource::Parse`).
+fn unread_heads(root: &SyntaxNode, d: &DialectCtx, base: TextSize, out: &mut Vec<Diag>) {
+    let mysql = matches!(d.id, DialectId::MySql | DialectId::MariaDb);
+    for node in root
+        .children()
+        .filter(|n| n.kind() == SyntaxKind::UNKNOWN_STMT)
+    {
+        let range = node.text_range();
+        let mut first = None;
+        let mut executable = false;
+        for t in root
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+        {
+            if t.kind() == SyntaxKind::EXECUTABLE_COMMENT {
+                executable = true;
+            }
+            if t.text_range().start() >= range.start() && !t.kind().is_trivia() {
+                first = Some(t);
+                break;
+            }
+        }
+        let Some(word) = first else {
+            continue;
+        };
+        let text = word.text();
+        if executable
+            || text.starts_with('\\')
+            || text.starts_with('.')
+            || (mysql && text.eq_ignore_ascii_case("DELIMITER"))
+        {
+            continue;
+        }
+        let keyword = sql_dialect::keywords::keyword_lookup_at(d.id, d.version, text).is_some();
+        let (code, severity) = if keyword {
+            (NOT_CHECKED_CODE, Severity::Info)
+        } else {
+            (UNKNOWN_STATEMENT_CODE, Severity::Warning)
+        };
+        out.push(Diag {
+            range: word.text_range() + base,
+            severity,
+            source: DiagSource::Parse,
+            code: Arc::from(code),
+            args: SmallVec::from_iter([DiagArg::Sql(Arc::from(text))]),
+            fixes: SmallVec::new(),
+        });
+    }
 }
 
 /// Whether two ranges touch (ends included), as sema's range readers select statements.
