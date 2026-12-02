@@ -116,6 +116,15 @@ pub(crate) struct DocShared {
     // ## m5-t24
     /// The editor's repaint for a landed syntax (`LanguageService::on_repaint`).
     repaint: RefCell<Option<InvalidateFn>>,
+    // ## m5-t24-fr1 (I1, I2): R-M5-13's timing for the error style (`highlight::ErrorHold`).
+    /// The text changed since the document opened.
+    edited: Cell<bool>,
+    /// `PARSE_IDLE` passed since the last edit.
+    idle: Cell<bool>,
+    /// Some error span waits (the idle timer then repaints).
+    any_held: Cell<bool>,
+    /// The idle timer, re-armed by every edit.
+    idle_task: RefCell<Option<Task<()>>>,
 }
 
 struct StatementsCache {
@@ -148,7 +157,50 @@ impl DocShared {
             asked_viewport: RefCell::new(None),
             // ## m5-t24
             repaint: RefCell::new(None),
+            // ## m5-t24-fr1
+            edited: Cell::new(false),
+            idle: Cell::new(false),
+            any_held: Cell::new(false),
+            idle_task: RefCell::new(None),
         }
+    }
+
+    // ## m5-t24-fr1
+    /// Nothing waits: no edit since the document opened, or `PARSE_IDLE` passed since the last.
+    pub(crate) fn errors_free(&self) -> bool {
+        !self.edited.get() || self.idle.get()
+    }
+
+    /// Whether some error span waits (the idle timer repaints only then).
+    pub(crate) fn note_held(&self, held: bool) {
+        self.any_held.set(held);
+    }
+
+    /// An edit: the error style's idle release waits `PARSE_IDLE` again, then repaints when
+    /// something waits.
+    fn arm_idle(self: &Rc<Self>, cx: &mut App) {
+        self.edited.set(true);
+        self.idle.set(false);
+        let timer = cx
+            .background_executor()
+            .timer(hacivat_ui_editor::diagnostics::PARSE_IDLE);
+        let weak = Rc::downgrade(self);
+        *self.idle_task.borrow_mut() = Some(cx.spawn(async move |cx| {
+            timer.await;
+            let Some(sh) = weak.upgrade() else {
+                return;
+            };
+            sh.idle.set(true);
+            let repaint = sh
+                .any_held
+                .get()
+                .then(|| sh.repaint.borrow().clone())
+                .flatten();
+            drop(sh);
+            if let Some(repaint) = repaint {
+                cx.update(|cx| repaint(cx));
+            }
+        }));
     }
 
     // ## m5-t18
@@ -809,6 +861,10 @@ impl LanguageService for SqlLanguageService {
         // ## m5-t18
         *sh.syntax.borrow_mut() = None;
         *sh.asked_viewport.borrow_mut() = None;
+        // ## m5-t24-fr1: an opened document's errors show at once.
+        sh.edited.set(false);
+        sh.idle.set(false);
+        *sh.idle_task.borrow_mut() = None;
         let (jobs, job_rx) = watch::channel(Some(e.job(snap)));
         let (out, results) = watch::channel(None);
         // ## m5-t18: the worker's syntax, landed by its own foreground task.
@@ -898,7 +954,6 @@ impl LanguageService for SqlLanguageService {
     }
 
     fn change(&self, doc: DocId, snap: &Snapshot, changes: &ChangeDesc, cx: &mut App) {
-        let _ = cx;
         let docs = self.docs.borrow();
         let Some(e) = docs.get(&doc) else {
             return;
@@ -907,6 +962,8 @@ impl LanguageService for SqlLanguageService {
             return;
         };
         e.shared.record(snap.version, changes);
+        // ## m5-t24-fr1: the error style's idle release (R-M5-13).
+        e.shared.arm_idle(cx);
         // ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame copy, in the commit path.
         // ## m5-t00a fix round 1 (I2): every reading's copy.
         e.shared.fast.borrow_mut().change_all(
@@ -936,6 +993,8 @@ impl LanguageService for SqlLanguageService {
             *e.shared.syntax.borrow_mut() = None;
             // ## m5-t24
             *e.shared.repaint.borrow_mut() = None;
+            // ## m5-t24-fr1
+            *e.shared.idle_task.borrow_mut() = None;
             drop(e);
         }
     }

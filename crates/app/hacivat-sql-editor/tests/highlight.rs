@@ -233,7 +233,7 @@ fn the_oracle_knows_strings_and_comments(cx: &mut TestAppContext) {
 /// UI-EDIT-11 test 2 through the service: once the statement's tree lands, PostgreSQL's
 /// non-reserved `name`, `type` and `value` used as columns paint as identifiers; a cast's type
 /// paints as a keyword, a call's name as a function, a name before `(` that is no call as an
-/// identifier, a token of an `ERROR` node in the subtle error style; a quoted name keeps its
+/// identifier, a token of an `ERROR` node underlined over its own ink; a quoted name keeps its
 /// class.
 #[gpui::test]
 fn keywords_used_as_names_paint_as_identifiers_once_the_tree_lands(cx: &mut TestAppContext) {
@@ -255,7 +255,10 @@ fn keywords_used_as_names_paint_as_identifiers_once_the_tree_lands(cx: &mut Test
     assert_eq!(d.classes_of("jsonb", 0), [H::Keyword]);
     assert_eq!(d.classes_of("count", 0), [H::Function]);
     assert_eq!(d.classes_of("tbl", 0), [H::Ident]);
-    assert_eq!(d.classes_of("ORDE", 0), [H::ErrorToken]);
+    // ## m5-t24-fr1: an `ERROR` node's token keeps its ink and takes the underline (an opened
+    // file's errors show at once).
+    assert_eq!(d.classes_of("ORDE", 0), [H::Ident]);
+    assert!(d.underlined("ORDE", 0));
     // The keywords stay keywords.
     assert_eq!(d.classes_of("SELECT", 0), [H::Keyword]);
     assert_eq!(d.classes_of("FROM", 0), [H::Keyword]);
@@ -437,32 +440,117 @@ fn a_landed_syntax_repaints_through_its_own_hook_only_for_what_is_in_view(cx: &m
     assert_eq!(d.classes_of("xname", 0), [H::Ident]);
 }
 
-/// The error style waits while the main caret is in its statement (R-M5-13's rule for parse
-/// errors: the statement being typed never blinks with it) and shows once the caret leaves.
+/// ## m5-t24-fr1 (I1, I2; replaces `the_error_style_waits_while_the_caret_is_in_its_statement`).
+/// R-M5-13 for the error style, as ADR 0007 `m5-t08` "Timing" defines it: an opened file's
+/// errors show at once, the caret in their statement too; a new one in the caret's statement
+/// waits and shows when the caret leaves it, or when `PARSE_IDLE` passes without an edit; once
+/// drawn it stays drawn when the caret moves back into its statement. The style is the error
+/// token's underline over the token's own ink (controller ruling): its class never changes.
 #[gpui::test]
-fn the_error_style_waits_while_the_caret_is_in_its_statement(cx: &mut TestAppContext) {
+fn the_error_style_follows_r_m5_13(cx: &mut TestAppContext) {
+    use hacivat_ui_editor::diagnostics::PARSE_IDLE;
     let text = "SELECT a FROM t WHERE x = 1 ORDE;\nSELECT 2;\n";
     let mut d = Doc::analysed(cx, text, pg());
     d.caret_to(3);
     support::settle_syntax(cx, &d);
-    assert_eq!(
-        d.classes_of("ORDE", 0),
-        [H::Ident],
-        "the caret is in its statement"
+    assert!(
+        d.underlined("ORDE", 0),
+        "an opened file's error shows at once"
     );
-    d.caret_to(text.find("2;").unwrap());
-    assert_eq!(
-        d.classes_of("ORDE", 0),
-        [H::ErrorToken],
-        "the caret left it"
-    );
-    // Typing in the other statement keeps it shown, through the edit and the landing.
-    let at = text.find("2;").unwrap();
-    d.edit(cx, at..at, "1");
-    assert_eq!(d.classes_of("ORDE", 0), [H::ErrorToken]);
+    assert_eq!(d.classes_of("ORDE", 0), [H::Ident], "its own ink");
+    // A new error typed in the caret's statement waits.
+    let at = text.find(" 2;").unwrap() + 2;
+    d.caret_to(at);
+    d.edit(cx, at..at, " FROM u WHERE y = 1 ORDX");
+    let end = at + " FROM u WHERE y = 1 ORDX".len();
+    d.caret_to(end);
     support::settle_syntax(cx, &d);
-    assert_eq!(d.classes_of("ORDE", 0), [H::ErrorToken]);
-    // Back into the statement: it waits again.
-    d.caret_to(text.find("ORDE").unwrap() + 2);
-    assert_eq!(d.classes_of("ORDE", 0), [H::Ident]);
+    assert!(
+        !d.underlined("ORDX", 0),
+        "it waits while the caret is in its statement"
+    );
+    assert_eq!(d.classes_of("ORDX", 0), [H::Ident]);
+    assert!(d.underlined("ORDE", 0), "the other statement's stays drawn");
+    // The caret leaves: it shows; the caret comes back: it stays drawn (no blink).
+    d.caret_to(3);
+    assert!(d.underlined("ORDX", 0), "the caret left its statement");
+    d.caret_to(end);
+    assert!(
+        d.underlined("ORDX", 0),
+        "drawn, it stays drawn with the caret back in"
+    );
+    assert!(d.underlined("ORDE", 0));
+    // Idle: a new error in the caret's statement shows once `PARSE_IDLE` passed after the
+    // last edit, not before.
+    let at = d.text().find("ORDX").unwrap();
+    d.edit(cx, at + 3..at + 4, "Y");
+    d.caret_to(at + 4);
+    support::settle_syntax(cx, &d);
+    assert!(!d.underlined("ORDY", 0), "a new error waits");
+    support::step(cx, 500);
+    assert!(!d.underlined("ORDY", 0), "half a second: still waiting");
+    support::step(cx, 4_500);
+    assert!(PARSE_IDLE <= std::time::Duration::from_secs(5));
+    assert!(d.underlined("ORDY", 0), "five idle seconds: shown");
+    assert_eq!(d.classes_of("ORDY", 0), [H::Ident]);
+}
+
+/// The reviewer's sweeps: a statement typed key by key at the end of the document, the caret
+/// after it, every settled frame: once a token is complete its class and its error underline
+/// never change (`WHERE`, `t`, `t1`, `t2`): the error style waits in the statement being
+/// typed, and no role flips a colour.
+#[gpui::test]
+fn typing_a_broken_statement_never_flips_a_token(cx: &mut TestAppContext) {
+    for (typed, watch) in [
+        ("SELECT a FORM t WHERE b = 2", &["t", "WHERE"][..]),
+        (
+            "SELECT a FROM t t1 t2 WHERE x",
+            &["t", "t1", "t2", "WHERE"][..],
+        ),
+    ] {
+        let mut d = Doc::analysed(cx, "SELECT 1;\n", pg());
+        support::settle_syntax(cx, &d);
+        let base = d.text().len();
+        // Each watched token's range in the typed statement (whole words).
+        let words: Vec<(String, std::ops::Range<usize>)> = watch
+            .iter()
+            .map(|w| {
+                let at = typed
+                    .match_indices(w)
+                    .map(|(i, _)| i)
+                    .find(|&i| {
+                        let before = typed[..i].chars().last().is_none_or(|c| c == ' ');
+                        let after = typed[i + w.len()..].chars().next().is_none_or(|c| c == ' ');
+                        before && after
+                    })
+                    .unwrap();
+                (w.to_string(), base + at..base + at + w.len())
+            })
+            .collect();
+        let mut seen: Vec<Option<(Vec<H>, bool)>> = vec![None; words.len()];
+        for (i, ch) in typed.char_indices() {
+            let at = base + i;
+            d.edit(cx, at..at, &ch.to_string());
+            d.caret_to(at + ch.len_utf8());
+            support::settle_syntax(cx, &d);
+            let typed_to = at + ch.len_utf8();
+            for (k, (w, r)) in words.iter().enumerate() {
+                // Complete: a space typed after it.
+                if typed_to <= r.end {
+                    continue;
+                }
+                let now = (d.classes_at(r.clone()), d.underlined_at(r.clone()));
+                match &seen[k] {
+                    Some(before) => assert_eq!(
+                        before,
+                        &now,
+                        "{typed:?}: {w:?} flipped after {:?}",
+                        &typed[..=i]
+                    ),
+                    None => seen[k] = Some(now),
+                }
+            }
+        }
+        assert!(seen.iter().all(Option::is_some), "{typed:?}: {seen:?}");
+    }
 }

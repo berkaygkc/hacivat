@@ -453,13 +453,14 @@ fn size(n: usize) -> sql_text::TextSize {
 /// deleted goes. None when the analysis is newer or the changes since are no longer known. The
 /// editor asks once per version and again when an analysis lands.
 ///
-/// ## m5-t24: the newest syntax's candidates (with parser folds, [`merge`]) when it was made
-/// under the current SQL context and the changes since it are known, mapped the same way, even
+/// ## m5-t24: the newest syntax's candidates (with parser folds, [`merge`]) when the changes
+/// since it are known (## m5-t24-fr1: under an older SQL context too, until the new one lands), mapped the same way, even
 /// when a newer analysis landed: until the next syntax lands, a parsed statement's blocks do not
 /// fall back to the token rules' on every keystroke. The editor asks again when a syntax lands.
 pub(crate) fn at(sh: &DocShared, version: u64) -> Arc<[FoldRange]> {
+    // ## m5-t24-fr1: an older context's syntax too, until the new one lands (a connect keeps
+    // the `VALUES` rows and `DELIMITER` bodies).
     if let Some(s) = sh.syntax()
-        && s.generation == sh.generation()
         && s.version <= version
         && let Some(folds) = mapped(sh, s.version, &s.l2.folds, version)
     {

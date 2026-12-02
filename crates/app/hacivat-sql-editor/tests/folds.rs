@@ -596,3 +596,41 @@ fn late_parser_answer_never_restores_a_dropped_fold(cx: &mut TestAppContext) {
         "the caret and the view did not move"
     );
 }
+
+// ## m5-t24-fr1
+/// A new SQL context (a connect) keeps the older context's parser candidates until the new
+/// syntax lands: the `VALUES` rows fold stays while the new context's analysis has landed and
+/// its parse passes are held.
+#[gpui::test]
+fn a_new_context_keeps_the_parser_folds_until_its_syntax_lands(cx: &mut TestAppContext) {
+    let text = "INSERT INTO t (a) VALUES\n  (1),\n  (2);\n";
+    let rows = "(1),\n  (2)";
+    let d = Doc::analysed(cx, text, pg());
+    support::settle_syntax(cx, &d);
+    let has_rows = |d: &Doc| service_texts(d).iter().any(|(_, t)| t == rows);
+    assert!(has_rows(&d));
+    d.svc.hold_parse_passes(true);
+    let v = sql_dialect::ServerVersion {
+        major: 16,
+        minor: 2,
+        patch: 0,
+    };
+    cx.update(|cx| {
+        d.svc.set_sql_context(
+            DOC,
+            sql_dialect::DialectCtx::new(sql_dialect::DialectId::Postgres, Some(v)),
+            sql_dialect::ClientFlavor::Psql,
+            cx,
+        )
+    });
+    support::step(cx, 4);
+    assert!(
+        d.svc.doc_snapshot(DOC, d.version()).is_some(),
+        "the new context's analysis landed"
+    );
+    assert!(!d.svc.syntax_settled(DOC), "its syntax did not");
+    assert!(has_rows(&d), "the older context's candidates stay");
+    d.svc.hold_parse_passes(false);
+    support::settle_syntax(cx, &d);
+    assert!(has_rows(&d));
+}

@@ -54,6 +54,8 @@ mod seam_tests;
 pub use commands::{CommandState, EditorCommand, commands};
 pub use config::{CaretBlink, DocContext, DocId, EDITOR_CONTEXT, EditorConfig, Tier, TierLimits};
 pub use decor::{HighlightClass, STYLES as HIGHLIGHT_STYLES};
+// ## m5-t24-fr1
+pub use decor::ERROR_UNDERLINE;
 pub use element::{FrameLayout, VisibleRows};
 pub use gutter::GutterCtx;
 // ## m3a-t19-editor-view

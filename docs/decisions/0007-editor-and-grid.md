@@ -3001,3 +3001,61 @@ and `tests/folds.rs` (blocks `## m5-t24`), `sql-ide/tests/{syntax_roles,folding}
     shot's `SqlLanguageService` starts its parse pool (`min(4, cores / 2)` threads, ADR 0010
     `m5-t18-fr1`) and the shot's app never drops it. Task 36 (the app's one pool) removes it;
     until then the shot runs need batches or a larger `THREAD_SLACK`.
+
+## m5-t24-fr1 — review fix round 1 (supersedes the m5-t24 points named below)
+
+(The review of `75be5e65` found the roles and fold candidates sound, no L2 → L1 flicker in eight
+typing sweeps, folds that never move the view or the caret, and the band untouched; it asked for
+the error style's timing to follow R-M5-13 exactly, plus four minors. Merged `m5` at
+`4945b6bb` first.)
+
+- **The error style is an underline over the token's own ink (controller ruling; supersedes
+  `m5-t24`'s `Error` → `ErrorToken` row).** A token inside an `ERROR` node keeps its L1 class
+  and ink (a keyword stays lilac) and takes only the error token's `text_3` underline: no colour
+  ever changes for it, which removes the colour-blink class. Named exception in
+  `hacivat-ui-editor`: `decor::ERROR_UNDERLINE` (`StyleId(16)`, no `HighlightClass`, re-exported)
+  and, in `element.rs`, `resolve_classes` sets the `UNDERLINED` bit (0x80) of the covered bytes'
+  class and `TextPiece::push_run` draws the class's ink with the error token's underline
+  (`the_error_underline_keeps_the_ink_and_adds_the_underline`). The service emits one
+  `ERROR_UNDERLINE` mark per drawn error span beside the class marks.
+- **I1 + I2: the hold follows R-M5-13 as ADR 0007 `m5-t08` "Timing" defines it (supersedes
+  `m5-t24`'s "The error style waits in the caret's statement").** `highlight::ErrorHold` keeps
+  which error spans were drawn and which wait, mapped through every edit (`RangeKind::Content`:
+  a span an edit touched is a new one when its tree lands; a gap forgets them):
+  - a span not drawn before that touches the statement holding the main caret waits; the region
+    is the smart span from `statements` (ends included; `statements::uncached`, named lines, so
+    the gutter's one-entry cache is never thrashed), else the caret's line;
+  - it shows when the caret leaves that statement, or when `PARSE_IDLE` (1,000 ms, the
+    diagnostics' constant) passes after the last edit: `change` re-arms an idle timer on the
+    document (`DocShared::arm_idle`), which repaints through `on_repaint` when something waits;
+  - no edit since the document opened counts as idle: an opened file's errors show at once;
+  - a span already drawn stays drawn, also when the caret moves into its statement.
+  The highlight cache key adds the idle state. Tests: `the_error_style_follows_r_m5_13` (open
+  file, wait, caret leaves, caret back in and still drawn, half a second still waiting, five
+  idle seconds shown; mutation-checked twice: no hold, and a drawn span held again with the
+  caret back in), and the reviewer's sweeps `typing_a_broken_statement_never_flips_a_token`
+  (`SELECT a FORM t WHERE b = 2` and `SELECT a FROM t t1 t2 WHERE x` typed key by key at the
+  document's end, every settled frame: once complete, `t`, `t1`, `t2` and `WHERE` never change
+  class or underline). The sweeps also pass with the hold disabled (the tokens' `ERROR`
+  membership is stable once complete there); they guard the no-flip rule as a whole.
+- **Minors.**
+  - **A new SQL context keeps the older context's fold candidates until its syntax lands**
+    (supersedes "made under the current context" in `m5-t24`'s `folds::at` point): a connect
+    keeps the `VALUES` rows and `DELIMITER` bodies
+    (`a_new_context_keeps_the_parser_folds_until_its_syntax_lands`).
+  - **A cancelled pass is never published** (worker, named lines): its trees are kept for the
+    next pass, but its unparsed statements would have dropped their roles until the next syntax
+    landed; a newer job is waiting then, and its passes publish.
+  - `l2_spans_in` binary-searches each statement's roles to the asked range: the cost follows
+    what is in view, not the statement's size.
+  - **Task 43:** `folds::merge` runs once per pass over the whole document (the analysis's
+    candidates, the parsed statements and their dollar strings): O(candidates + statements ·
+    log) plus a sort. Measure it with the 50,000-statement document beside `syntax_l2`.
+- **Named exceptions added:** `hacivat-ui-editor/src/{decor,element,lib}.rs` (above);
+  `hacivat-sql-editor/src/statements.rs` (`uncached`, `compute` split out of `at`);
+  `service.rs` (`DocShared.{edited, idle, any_held, idle_task}`, `errors_free`, `note_held`,
+  `arm_idle`, reset on `open`, dropped on `close`; `change` now uses its `cx`); the test
+  `support` block (`underlined`, `underlined_at`, `classes_at`).
+- **Budgets after this round** (release, load average about 29): `l2_never_blocks_typing` p95
+  2.09 ms, max 2.25 ms; `change()` p95 0.0014 ms with the idle timer re-armed per edit;
+  viewport decorations p95 0.016 ms exact, 0.030 ms rebased (hold decision included).

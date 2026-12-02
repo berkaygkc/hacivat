@@ -769,6 +769,12 @@ impl Passes {
             *syntax = next;
             // ## m5-t24
             *l2 = next_l2;
+            // ## m5-t24-fr1: a cancelled pass is kept for the next one, never published: its
+            // unparsed statements would drop their roles until the next syntax lands (a newer
+            // job is waiting, whose passes publish).
+            if stats.cancelled {
+                break;
+            }
             let published = Syntax {
                 version: job.version,
                 generation: job.generation,

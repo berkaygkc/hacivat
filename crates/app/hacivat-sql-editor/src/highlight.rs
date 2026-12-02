@@ -33,9 +33,10 @@
 //! a keyword the tree reads as a name is an identifier (`SELECT name, type`), a call's name a
 //! function (and a name before `(` that is no call, `INSERT INTO t(a)`, an identifier), a type
 //! name a keyword (built-in types are keywords; every type looks alike), an alias, a CTE name
-//! and a label an identifier (the editor has no alias class yet), and a token inside an `ERROR`
-//! node the subtle error-token style (identifier ink, a `text_3` underline: never red, Hue Is
-//! Meaning). A quoted name keeps its class.
+//! and a label an identifier (the editor has no alias class yet). A token inside an `ERROR`
+//! node keeps its L1 ink and takes the error token's `text_3` underline (## m5-t24-fr1,
+//! controller ruling: no colour changes; never red, Hue Is Meaning), drawn when R-M5-13 allows
+//! (`ErrorHold`). A quoted name keeps its class.
 //!
 //! **No flash between L1 and L2 (PO).** The newest landed syntax's roles are rebased through
 //! the editor's change log on their own, exactly as the analysis's marks are, and painted over
@@ -56,6 +57,8 @@ use hacivat_text::{ChangeDesc, ChangeLog, RangeKind, Rebased, Snapshot};
 // ## m5-t24
 use hacivat_text::{FoldKind, FoldRange};
 use hacivat_ui_editor::{DecorationSource, HighlightClass, SourceId};
+// ## m5-t24-fr1
+use hacivat_ui_editor::ERROR_UNDERLINE;
 use sql_dialect::{DialectCtx, DialectId, KwCategory, lex_profile};
 use sql_ide::{SyntaxRole, syntax_roles_in};
 use sql_lexer::{
@@ -424,7 +427,9 @@ pub(crate) struct SyntaxL2 {
 /// tree.
 pub(crate) type L2Item = (Range<usize>, Option<Arc<StmtL2>>);
 
-/// The editor class of a role (`None`: the role paints nothing over L1).
+/// The editor class of a role (`None`: the role paints nothing over L1). `ErrorToken` marks
+/// the error style's spans: ## m5-t24-fr1, they are drawn as an underline over L1's ink
+/// (`ERROR_UNDERLINE`), never as that class.
 fn role_class(role: SyntaxRole) -> Option<HighlightClass> {
     Some(match role {
         SyntaxRole::Error => HighlightClass::ErrorToken,
@@ -512,9 +517,10 @@ pub(crate) fn syntax_l2(
     SyntaxL2 { items, folds }
 }
 
-/// The L2 roles over `r` (offsets of the syntax's text), sorted, not overlapping; without the
-/// error style of the statement holding `held` (the main caret, in the same offsets).
-fn l2_spans_in(l2: &SyntaxL2, r: Range<usize>, held: Option<usize>) -> Spans {
+/// The L2 roles over `r` (offsets of the syntax's text), sorted, not overlapping. The roles of
+/// each statement are binary-searched to `r` (## m5-t24-fr1: the cost follows what is in view,
+/// not the statement's size).
+fn l2_spans_in(l2: &SyntaxL2, r: Range<usize>) -> Spans {
     let from = l2.items.partition_point(|(x, _)| x.end < r.start);
     let mut out = Spans::new();
     for (x, item) in &l2.items[from..] {
@@ -524,10 +530,18 @@ fn l2_spans_in(l2: &SyntaxL2, r: Range<usize>, held: Option<usize>) -> Spans {
         let Some(item) = item else {
             continue;
         };
-        let holds = held.is_some_and(|c| x.start <= c && c <= x.end);
-        for (rel, class) in &item.roles {
+        // `r` relative to the statement.
+        let lo = r.start.saturating_sub(x.start);
+        let hi = r.end.saturating_sub(x.start);
+        let first = item
+            .roles
+            .partition_point(|(rel, _)| rel.end as usize <= lo);
+        for (rel, class) in item.roles[first..]
+            .iter()
+            .take_while(|(rel, _)| (rel.start as usize) < hi)
+        {
             let m = x.start + rel.start as usize..x.start + rel.end as usize;
-            if overlaps(&m, &r) && !(holds && *class == HighlightClass::ErrorToken) {
+            if overlaps(&m, &r) {
                 out.push((m, *class));
             }
         }
@@ -536,26 +550,10 @@ fn l2_spans_in(l2: &SyntaxL2, r: Range<usize>, held: Option<usize>) -> Spans {
 }
 
 /// The L2 roles over `r` at `snap`'s version from syntax `s`, rebased through `log` when `s` is
-/// older (as the analysis's marks are). The error style waits while the main caret is in its
-/// statement (R-M5-13's rule for parse errors, ADR 0007 `m5-t08`): the statement being typed
-/// never blinks with it; it shows once the caret leaves.
+/// older (as the analysis's marks are). The `ErrorToken` entries are the error style's spans
+/// (painted as an underline, [`ErrorHold`]), the others classes over L1 ([`overlay`]).
 pub(crate) fn roles_at(s: &Syntax, snap: &Snapshot, log: &ChangeLog, r: Range<usize>) -> Spans {
-    let caret = snap.selection.main().head;
-    let held = if s.version == snap.version {
-        Some(caret)
-    } else if s.version < snap.version && log.version() == snap.version {
-        log.descs_since(s.version).map(|descs| {
-            let descs: Vec<&ChangeDesc> = descs.collect();
-            descs
-                .iter()
-                .rev()
-                .fold(caret..caret, |r, d| back_map(r, d))
-                .start
-        })
-    } else {
-        None
-    };
-    rebased(s.version, snap, log, r, |old| l2_spans_in(&s.l2, old, held))
+    rebased(s.version, snap, log, r, |old| l2_spans_in(&s.l2, old))
 }
 
 /// `l1` (sorted by start) with `l2` (sorted, not overlapping) painted over it: a mark of the
@@ -601,18 +599,99 @@ pub(crate) fn overlay(l1: Spans, l2: &[(Range<usize>, HighlightClass)]) -> Spans
 /// The last answer, for the same analysis, version and range (a repaint of an unchanged frame).
 struct Cached {
     analysis: Arc<Analysis>,
-    // ## m5-t24: and the same L2 and main caret (the error style waits in its statement).
+    // ## m5-t24: and the same L2; ## m5-t24-fr1: the same main caret and hold state.
     l2: Option<Arc<SyntaxL2>>,
     caret: usize,
+    free: bool,
     version: u64,
     range: Range<usize>,
     set: Arc<RangeSet<Decoration>>,
+}
+
+// ## m5-t24-fr1 (I1, I2): R-M5-13 for the error style, as ADR 0007 `m5-t08` "Timing" defines it
+// for parse errors.
+/// Which error spans (the `ERROR` nodes' tokens) the frames have drawn and which wait, at
+/// `version`, mapped through every edit (`RangeKind::Content`: a span an edit touched is a new
+/// one when its tree lands).
+///
+/// - A span not drawn before, that touches the statement holding the main caret (its smart
+///   span from [`crate::statements`], ends included; without one, the caret's line), waits.
+/// - It shows when the caret leaves that statement, or when `PARSE_IDLE` (`hacivat_ui_editor::diagnostics`) passes after the
+///   last edit (the service's idle timer repaints then). No edit since the document opened
+///   counts as idle: an opened file's errors show at once.
+/// - A span already drawn stays drawn, also when the caret moves into its statement: nothing
+///   blinks on a caret move or a repeat.
+#[derive(Debug, Default)]
+struct ErrorHold {
+    version: u64,
+    shown: Vec<Range<usize>>,
+    held: Vec<Range<usize>>,
+}
+
+impl ErrorHold {
+    /// Brings the spans to `snap`'s version through `log` (none survive a gap).
+    fn follow(&mut self, snap: &Snapshot, log: &ChangeLog) {
+        if self.version == snap.version {
+            return;
+        }
+        let from = self.version;
+        let known =
+            from < snap.version && log.version() == snap.version && log.descs_since(from).is_some();
+        let map = |list: &mut Vec<Range<usize>>| {
+            if known {
+                *list = list
+                    .drain(..)
+                    .filter_map(|r| match log.rebase(from, r, RangeKind::Content) {
+                        Rebased::Mapped(m) if !m.is_empty() => Some(m),
+                        _ => None,
+                    })
+                    .collect();
+            } else {
+                list.clear();
+            }
+        };
+        map(&mut self.shown);
+        map(&mut self.held);
+        self.version = snap.version;
+    }
+
+    /// The spans of `errors` (over `range`, at the current version) to draw. `region`: the
+    /// caret's statement, or `None` when nothing waits (idle, or no edit since open).
+    fn decide(
+        &mut self,
+        range: &Range<usize>,
+        errors: &[Range<usize>],
+        region: Option<&Range<usize>>,
+    ) -> Vec<Range<usize>> {
+        // What is gone from this range is forgotten.
+        let gone = |x: &Range<usize>| overlaps(x, range) && !errors.contains(x);
+        self.shown.retain(|x| !gone(x));
+        self.held.retain(|x| !gone(x));
+        let waits = |x: &Range<usize>| region.is_some_and(|s| x.start <= s.end && x.end >= s.start);
+        let mut out = Vec::with_capacity(errors.len());
+        for e in errors {
+            if self.shown.contains(e) {
+                out.push(e.clone());
+            } else if waits(e) {
+                if !self.held.contains(e) {
+                    self.held.push(e.clone());
+                }
+            } else {
+                self.held.retain(|x| x != e);
+                self.shown.push(e.clone());
+                out.push(e.clone());
+            }
+        }
+        out
+    }
 }
 
 /// The document's highlight source (`DecorationSource`), reading the latest analysis.
 pub(crate) struct HighlightSource {
     shared: Rc<DocShared>,
     cache: RefCell<Option<Cached>>,
+    // ## m5-t24-fr1
+    hold: RefCell<ErrorHold>,
 }
 
 impl HighlightSource {
@@ -620,7 +699,24 @@ impl HighlightSource {
         HighlightSource {
             shared,
             cache: RefCell::new(None),
+            hold: RefCell::new(ErrorHold::default()),
         }
+    }
+
+    // ## m5-t24-fr1
+    /// The statement holding the main caret of `snap` (the smart span, ends included), else the
+    /// caret's line.
+    fn caret_region(&self, snap: &Snapshot) -> Range<usize> {
+        let head = snap.selection.main().head;
+        let spans = crate::statements::uncached(&self.shared, snap.version, head..head);
+        if let Some(s) = spans
+            .iter()
+            .find(|s| s.smart.start <= head && head <= s.smart.end)
+        {
+            return s.smart.clone();
+        }
+        let buf = &snap.buffer;
+        buf.line_range(buf.byte_to_line(head.min(buf.len_bytes())), false)
     }
 }
 
@@ -646,6 +742,9 @@ impl DecorationSource for HighlightSource {
         // ## m5-t24: the newest syntax's roles over the analysis's marks.
         let syntax = self.shared.syntax();
         let l2 = syntax.as_ref().map(|s| s.l2.clone());
+        let caret = snap.selection.main().head;
+        // ## m5-t24-fr1: nothing waits while idle or before the first edit.
+        let free = self.shared.errors_free();
         if let Some(c) = self.cache.borrow().as_ref()
             && Arc::ptr_eq(&c.analysis, &a)
             && match (&c.l2, &l2) {
@@ -653,34 +752,58 @@ impl DecorationSource for HighlightSource {
                 (None, None) => true,
                 _ => false,
             }
-            && c.caret == snap.selection.main().head
+            && c.caret == caret
+            && c.free == free
             && c.version == snap.version
             && c.range == range
         {
             return c.set.clone();
         }
         let marks = marks_at(&a, snap, log, range.clone());
-        let marks = match &syntax {
-            Some(s) => overlay(marks, &roles_at(s, snap, log, range.clone())),
-            None => marks,
-        };
-        let set = Arc::new(RangeSet::from_sorted(
-            marks
+        let (roles, errors): (Spans, Spans) = match &syntax {
+            Some(s) => roles_at(s, snap, log, range.clone())
                 .into_iter()
-                .map(|(r, class)| {
-                    (
-                        r,
-                        Decoration::Mark {
-                            style: class.style(),
-                        },
-                    )
-                })
-                .collect(),
-        ));
+                .partition(|(_, c)| *c != HighlightClass::ErrorToken),
+            None => (Spans::new(), Spans::new()),
+        };
+        let marks = overlay(marks, &roles);
+        // ## m5-t24-fr1 (controller ruling): the error style is an underline over the token's
+        // own ink, drawn as R-M5-13 allows ([`ErrorHold`]).
+        let errors: Vec<Range<usize>> = errors.into_iter().map(|(r, _)| r).collect();
+        let drawn = {
+            let mut hold = self.hold.borrow_mut();
+            hold.follow(snap, log);
+            let region = (!free).then(|| self.caret_region(snap));
+            let drawn = hold.decide(&range, &errors, region.as_ref());
+            self.shared.note_held(!hold.held.is_empty());
+            drawn
+        };
+        let mut all: Vec<(Range<usize>, Decoration)> = marks
+            .into_iter()
+            .map(|(r, class)| {
+                (
+                    r,
+                    Decoration::Mark {
+                        style: class.style(),
+                    },
+                )
+            })
+            .chain(drawn.into_iter().map(|r| {
+                (
+                    r,
+                    Decoration::Mark {
+                        style: ERROR_UNDERLINE,
+                    },
+                )
+            }))
+            .collect();
+        all.sort_by_key(|(r, _)| r.start);
+        let set = Arc::new(RangeSet::from_sorted(all));
         *self.cache.borrow_mut() = Some(Cached {
             analysis: a,
             l2,
-            caret: snap.selection.main().head,
+            caret,
+            free,
             version: snap.version,
             range,
             set: set.clone(),

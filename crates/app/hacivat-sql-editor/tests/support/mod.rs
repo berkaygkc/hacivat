@@ -262,3 +262,41 @@ impl Doc {
         self.model.dispatch(tr).expect("the caret moves");
     }
 }
+
+// ## m5-t24-fr1
+impl Doc {
+    /// Whether an error-token underline (`hacivat_ui_editor::ERROR_UNDERLINE`) covers exactly
+    /// `r` at the current version.
+    pub fn underlined_at(&self, r: Range<usize>) -> bool {
+        let snap = self.snap();
+        self.svc.decoration_sources(DOC).iter().any(|s| {
+            s.decorations(&snap, self.model.changelog(), r.clone())
+                .query(r.clone())
+                .any(|(m, d)| {
+                    m == r
+                        && matches!(d, Decoration::Mark { style }
+                            if *style == hacivat_ui_editor::ERROR_UNDERLINE)
+                })
+        })
+    }
+
+    /// [`Doc::underlined_at`] over the `n`th occurrence of `piece`.
+    pub fn underlined(&self, piece: &str, n: usize) -> bool {
+        let text = self.text();
+        let at = text
+            .match_indices(piece)
+            .nth(n)
+            .unwrap_or_else(|| panic!("{piece:?} occurs {n} times in {text:?}"))
+            .0;
+        self.underlined_at(at..at + piece.len())
+    }
+
+    /// The classes of the marks that cover exactly `r`.
+    pub fn classes_at(&self, r: Range<usize>) -> Vec<HighlightClass> {
+        self.marks(r.clone())
+            .into_iter()
+            .filter(|(m, _)| *m == r)
+            .map(|(_, c)| c)
+            .collect()
+    }
+}
