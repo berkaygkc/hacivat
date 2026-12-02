@@ -54,7 +54,6 @@ use sql_sema::{Analysis, Cancelled, FileId};
 use sql_syntax::{DiagArg, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::context::{Clause, Detected, Role, path_of};
-use super::providers::plain_alias;
 use super::{Candidate, InsertText, ItemKind};
 use crate::Msg;
 
@@ -668,7 +667,7 @@ impl<'a> Ctx<'a> {
             lookup: CatalogLookup::overlay(view, &det.stmt_ctx),
             d: det.dialect.id,
             cfg,
-            qctx: QuoteCtx::default(),
+            qctx: super::insert::quote_ctx(&det.ident_ctx()),
             incomplete: false,
             rules,
             col_rule: FoldRule::for_names(det.dialect.id, &det.ident_ctx(), NameClass::Column),
@@ -1056,13 +1055,10 @@ impl<'a> Ctx<'a> {
                 },
             )
         });
-        let rel_text = self.relation_text(&p.other);
-        let alias = if self.cfg.use_aliases || in_statement {
-            self.alias_for(&p.other.name, in_statement)
-        } else {
-            None
-        };
-        let other_ref = alias.clone().unwrap_or_else(|| rel_text.clone());
+        // ## m5-t33b: the joined relation through `render_insertion`'s relation rule (verified,
+        // qualified by the schema policy) and its alias through `generate_alias`.
+        let op = super::insert::join_operand(det, &p.other, self.cfg.use_aliases)?;
+        let other_ref = op.alias.clone().unwrap_or_else(|| op.text.clone());
         let conds: Vec<String> = p
             .pairs
             .iter()
@@ -1075,10 +1071,7 @@ impl<'a> Ctx<'a> {
                 }
             })
             .collect();
-        let head = match &alias {
-            Some(a) => format!("{rel_text} {a}"),
-            None => rel_text,
-        };
+        let head = format!("{}{}", op.text, op.suffix);
         let text = format!("{head} ON {}", conds.join(" AND "));
         let mut bonus = 100 + self.schema_bonus(&p.other.schema);
         if !in_statement {
@@ -1095,63 +1088,6 @@ impl<'a> Ctx<'a> {
                 caret: None,
             },
             defer: None,
-        })
-    }
-
-    /// The relation as inserted: qualified by its schema unless its bare name resolves to it.
-    fn relation_text(&self, rel: &RelRef) -> String {
-        let name = quote_at(self.d, &rel.name, Position::Relation, &self.qctx)
-            .unwrap_or_else(|_| rel.name.to_string());
-        let written = Ident {
-            text: rel.name.clone(),
-            quoted: name.starts_with(['"', '`', '[']),
-        };
-        let resolves =
-            matches!(self.lookup.relation(&[written]), Lookup::Found(hit) if hit.info.name == *rel);
-        if resolves {
-            name
-        } else {
-            let schema = quote_at(self.d, &rel.schema, Position::Relation, &self.qctx)
-                .unwrap_or_else(|_| rel.schema.to_string());
-            format!("{schema}.{name}")
-        }
-    }
-
-    /// The alias of the joined relation (SQL-COMPL-03 through the providers' `plain_alias`);
-    /// `required`: the relation is in the statement already, so it gets one even where the
-    /// generated alias would equal its name.
-    fn alias_for(&self, name: &Name, required: bool) -> Option<String> {
-        let own = Ident {
-            text: name.clone(),
-            quoted: true,
-        };
-        let mut taken: Vec<NamePart> = self.det.aliases_in_use.clone();
-        taken.extend(self.det.mentioned.iter().cloned());
-        if let Some(v) = &self.det.visible {
-            taken.extend(v.ctes.iter().map(|c| c.name.clone()));
-        }
-        let others: Vec<NamePart> = taken
-            .iter()
-            .filter(|t| !ident_eq(self.d, t, &own))
-            .cloned()
-            .collect();
-        if let Some(a) = plain_alias(name, self.d, &others) {
-            return Some(a);
-        }
-        if !required {
-            return None;
-        }
-        (2..=499).map(|n| format!("t{n}")).find(|s| {
-            !taken.iter().any(|t| {
-                ident_eq(
-                    self.d,
-                    t,
-                    &Ident {
-                        text: Arc::from(s.as_str()),
-                        quoted: false,
-                    },
-                )
-            })
         })
     }
 

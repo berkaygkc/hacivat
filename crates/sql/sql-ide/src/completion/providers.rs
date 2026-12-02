@@ -14,14 +14,11 @@
 //! system schema −40; a NOT NULL column in WHERE +5; a column not yet written in a select list
 //! +5.
 //!
-//! **Insertion (the plain form Task 33b replaces).** The exact catalog spelling, quoted where
-//! the position needs it (`sql_ident::quote_at`; an opened quote keeps the name quoted and is
-//! closed); a column qualified by its item's name when another visible item (this level or an
-//! outer one) has a column of the same name (OnCollisions); a relation qualified by its schema
-//! unless the unqualified name resolves to it; in a FROM item or a JOIN operand, and the
-//! targets of the DML statements that take one, the relation followed by its alias (R-M5-24
-//! Plain; [`plain_alias`]); a keyword in the case of the typed prefix (AsTyped); a function
-//! `name()` with the caret inside unless it takes no argument.
+//! **Insertion** (## m5-t33b): every item's text comes from [`super::insert::render_insertion`]
+//! (SQL-COMPL-04: qualification policies, quoting, re-resolution at the caret, keyword case,
+//! function snippets) and relation aliases from [`super::alias::generate_alias`]
+//! (SQL-COMPL-03). A column whose text cannot be re-proven is marked `-unverified`; one no text
+//! names is not offered.
 //!
 //! **Fail closed.** An `Unknown` answer adds nothing and marks the result incomplete.
 
@@ -33,16 +30,17 @@ use sql_catalog::types::{ColumnInfo, GeneratedKind, IdentityKind, Name, RelKind,
 use sql_catalog::{
     CatOp, CatalogView, FnKind, FnSig, ObjKind, OverlayView, SearchPathEntry, TypeKind,
 };
-use sql_dialect::{DialectId, keyword_lookup, keyword_text};
+use sql_dialect::{DialectId, keyword_text};
 use sql_ident::key::{FoldRule, IdentCtx, IdentKey, NameClass, match_key};
-use sql_ident::quote::{Position, QuoteCtx, quote_at};
+use sql_ident::quote::Position;
 use sql_ident::{Ident, ident_eq};
 use sql_resolve::visible::QualMatch;
-use sql_resolve::{CatalogLookup, NamePart, RelationLookup, Resolved};
+use sql_resolve::{CatalogLookup, NamePart, RelationLookup, Resolved, StmtContext};
 use sql_sema::{Analysis, Cancelled, FileId};
 use sql_syntax::DiagArg;
 
 use super::context::{Clause, ColumnSource, Detected, EnumTarget, Role, is_pg};
+use super::insert::{Deferred, InsertConfig, SuggestScope, Target, render_insertion};
 use super::keywords::SQLITE_PRAGMAS;
 use super::{Candidate, InsertText, ItemKind};
 use crate::Msg;
@@ -61,7 +59,6 @@ struct P<'a> {
     det: &'a Detected,
     d: DialectId,
     ident: IdentCtx,
-    qctx: QuoteCtx,
     out: Vec<Candidate>,
     incomplete: bool,
     /// The primary role (its items get +100).
@@ -77,13 +74,13 @@ const CHECK_EVERY: usize = 1024;
 
 /// Every candidate of the position (module docs).
 pub(crate) fn provide(a: &Analysis, file: FileId, det: &Detected) -> Result<Provided, Cancelled> {
+    let ident = det.ident_ctx();
     let mut p = P {
         a,
         file,
         det,
         d: det.dialect.id,
-        ident: det.ident_ctx(),
-        qctx: QuoteCtx::default(),
+        ident,
         out: Vec::new(),
         incomplete: false,
         primary: det.ctx.role,
@@ -128,8 +125,9 @@ pub(crate) fn provide(a: &Analysis, file: FileId, det: &Detected) -> Result<Prov
     })
 }
 
-/// The system schemas of SQL-COMPL-05 step 3 (−40).
-fn is_system_schema(name: &str) -> bool {
+/// The system schemas of SQL-COMPL-05 step 3 (−40; SQL-COMPL-04 step 2: never qualified by
+/// policy).
+pub(crate) fn is_system_schema(name: &str) -> bool {
     [
         "pg_catalog",
         "information_schema",
@@ -149,9 +147,36 @@ fn msg(code: &str, args: &[&str]) -> Option<Msg> {
     })
 }
 
-/// The closing quote of an opening one.
-fn close_of(q: char) -> char {
-    if q == '[' { ']' } else { q }
+/// The schemas an unqualified relation position lists (SQL-COMPL-04 step 2's suggestion
+/// scope): the search path in force, or every schema of `view` ([`SuggestScope::AllSchemas`])
+/// after the search path's.
+pub(crate) fn scope_schemas(
+    view: &dyn CatalogView,
+    stmt_ctx: &StmtContext,
+    cfg: &InsertConfig,
+    d: DialectId,
+    ident: &IdentCtx,
+) -> Vec<IdentKey> {
+    let path = match &stmt_ctx.session.search_path {
+        Lookup::Found(p) => Lookup::Found(p.clone()),
+        _ => view.search_path(),
+    };
+    let mut out: Vec<IdentKey> = match path {
+        Lookup::Found(p) => p.iter().map(|e| e.schema.clone()).collect(),
+        _ => Vec::new(),
+    };
+    if cfg.suggest_scope == SuggestScope::AllSchemas
+        && let Some(rule) = FoldRule::for_names(d, ident, NameClass::Schema)
+        && let Lookup::Found(list) = view.schemas()
+    {
+        for s in list.iter() {
+            let k = rule.key(&s.name);
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out
 }
 
 /// ## m5-t34: overloads grouped by routine key (one item per name and schema), in first-seen
@@ -259,23 +284,10 @@ impl P<'_> {
         b
     }
 
-    /// A name rendered for `pos`: quoted where needed, always quoted (and closed) when the user
-    /// opened a quote.
-    fn render_name(&self, name: &str, pos: Position) -> String {
-        if let Some(q) = self.det.ctx.quote {
-            let close = close_of(q);
-            let mut s = String::with_capacity(name.len() + 2);
-            s.push(q);
-            for c in name.chars() {
-                if c == close {
-                    s.push(close);
-                }
-                s.push(c);
-            }
-            s.push(close);
-            return s;
-        }
-        quote_at(self.d, name, pos, &self.qctx).unwrap_or_else(|_| name.to_owned())
+    /// A name rendered for `pos` (## m5-t33b: `render_insertion`'s quoting and spelling check;
+    /// `None` where no text names it exactly).
+    fn render_name(&self, name: &str, pos: Position) -> Option<InsertText> {
+        render_insertion(self.det, Target::Name(name, pos)).text()
     }
 
     fn plain(&self, text: String) -> InsertText {
@@ -295,23 +307,17 @@ impl P<'_> {
         if ctx.qualifier.is_empty()
             && let Some(v) = &self.det.visible
         {
-            for cte in v.ctes.clone() {
-                let alias = self.alias_for_insert(&cte.name.text);
-                let mut text = if cte.name.quoted {
-                    self.render_forced(&cte.name.text)
-                } else {
-                    self.render_name(&cte.name.text, Position::Relation)
+            for (i, cte) in v.ctes.iter().enumerate() {
+                // ## m5-t33b: a CTE an inner one of the same name shadows is not offered.
+                let Some(insert) = render_insertion(det, Target::Cte(cte, i)).text() else {
+                    continue;
                 };
-                if let Some(a) = alias {
-                    text.push(' ');
-                    text.push_str(&a);
-                }
                 if !self.push(Candidate {
                     label: cte.name.text.clone(),
                     kind: ItemKind::Cte,
                     detail: msg("compl.detail.cte", &[]),
                     bonus: bonus_role + 40,
-                    insert: self.plain(text),
+                    insert,
                     defer: None,
                 }) {
                     return;
@@ -340,7 +346,19 @@ impl P<'_> {
         // The schemas to list.
         let mut schemas: Vec<IdentKey> = Vec::new();
         match ctx.qualifier.as_slice() {
-            [] => schemas.extend(path_entries.iter().map(|e| e.schema.clone())),
+            [] => {
+                schemas.extend(path_entries.iter().map(|e| e.schema.clone()));
+                // ## m5-t33b: `completion.suggest_scope = "all_schemas"` lists every schema.
+                if det.insertion.suggest_scope == SuggestScope::AllSchemas {
+                    for k in
+                        scope_schemas(&*view, &det.stmt_ctx, &det.insertion, self.d, &self.ident)
+                    {
+                        if !schemas.contains(&k) {
+                            schemas.push(k);
+                        }
+                    }
+                }
+            }
             [s] => match match_key(self.d, &self.ident, &s.text, s.quoted, NameClass::Schema) {
                 Ok(k) => schemas.push(k),
                 Err(_) => self.incomplete = true,
@@ -411,7 +429,7 @@ impl P<'_> {
                                 text: r.name.name.clone(),
                                 caret: None,
                             },
-                            defer: Some(r.name.clone()),
+                            defer: Some(Deferred::Relation(r.name.clone())),
                         }) {
                             return;
                         }
@@ -421,90 +439,6 @@ impl P<'_> {
                 Lookup::Missing(_) => {}
             }
         }
-    }
-
-    /// A name always quoted (a CTE written quoted).
-    fn render_forced(&self, name: &str) -> String {
-        let q = match self.d {
-            DialectId::MySql | DialectId::MariaDb => '`',
-            _ => '"',
-        };
-        let mut s = String::with_capacity(name.len() + 2);
-        s.push(q);
-        for c in name.chars() {
-            if c == q {
-                s.push(q);
-            }
-            s.push(c);
-        }
-        s.push(q);
-        s
-    }
-
-    /// The inserted text of a catalog relation: qualified by its schema unless no qualifier was
-    /// typed and the unqualified name resolves to it; then its alias where the position takes
-    /// one.
-    fn relation_insert(&self, rel: &RelRef) -> InsertText {
-        let name = self.render_name(&rel.name, Position::Relation);
-        let mut text = name.clone();
-        if self.det.ctx.qualifier.is_empty() && self.det.ctx.quote.is_none() {
-            let written = Ident {
-                text: rel.name.clone(),
-                quoted: name.starts_with(['"', '`', '[']),
-            };
-            let resolves = self.lookup().is_some_and(
-                |l| matches!(l.relation(&[written]), Lookup::Found(hit) if hit.info.name == *rel),
-            );
-            if !resolves {
-                text = format!(
-                    "{}.{}",
-                    quote_at(self.d, &rel.schema, Position::Relation, &self.qctx)
-                        .unwrap_or_else(|_| rel.schema.to_string()),
-                    name
-                );
-            }
-        }
-        if let Some(a) = self.alias_for_insert(&rel.name) {
-            text.push(' ');
-            text.push_str(&a);
-        }
-        self.plain(text)
-    }
-
-    /// The alias inserted after a relation (R-M5-24 Plain), where the position takes one.
-    fn alias_for_insert(&self, name: &str) -> Option<String> {
-        if !self.det.ctx.takes_alias {
-            return None;
-        }
-        let a = plain_alias(name, self.d, &self.taken_except(name))?;
-        // SQLite's `UPDATE`/`DELETE` targets read `AS alias` only (fix round 2).
-        Some(if self.det.ctx.alias_as {
-            format!("AS {a}")
-        } else {
-            a
-        })
-    }
-
-    /// The taken names without the relation's own (an alias is compared with it by step 6).
-    fn taken_except(&self, name: &str) -> Vec<NamePart> {
-        let own = Ident {
-            text: Arc::from(name),
-            quoted: true,
-        };
-        self.taken_names()
-            .into_iter()
-            .filter(|t| !ident_eq(self.d, t, &own))
-            .collect()
-    }
-
-    /// The names an alias must not collide with: the statement's aliases, relations and CTEs.
-    fn taken_names(&self) -> Vec<NamePart> {
-        let mut t = self.det.aliases_in_use.clone();
-        t.extend(self.det.mentioned.iter().cloned());
-        if let Some(v) = &self.det.visible {
-            t.extend(v.ctes.iter().map(|c| c.name.clone()));
-        }
-        t
     }
 
     /// No catalog: the relations the file's DDL before the statement created (Script mode).
@@ -531,17 +465,15 @@ impl P<'_> {
             }
         }
         for n in names {
-            let mut text = self.render_name(&n, Position::Relation);
-            if let Some(a) = self.alias_for_insert(&n) {
-                text.push(' ');
-                text.push_str(&a);
-            }
+            let Some(insert) = render_insertion(self.det, Target::FileRelation(&n)).text() else {
+                continue;
+            };
             if !self.push(Candidate {
                 label: n.clone(),
                 kind: ItemKind::Table,
                 detail: msg("compl.detail.file-ddl", &[]),
                 bonus: bonus_role,
-                insert: self.plain(text),
+                insert,
                 defer: None,
             }) {
                 return;
@@ -569,13 +501,15 @@ impl P<'_> {
                     if s.is_system || is_system_schema(&s.name) {
                         bonus -= 40;
                     }
-                    let text = self.render_name(&s.name, Position::Relation);
+                    let Some(insert) = self.render_name(&s.name, Position::Relation) else {
+                        continue;
+                    };
                     if !self.push(Candidate {
                         label: s.name.clone(),
                         kind: ItemKind::Schema,
                         detail: msg("compl.detail.schema", &[]),
                         bonus,
-                        insert: self.plain(text),
+                        insert,
                         defer: None,
                     }) {
                         return;
@@ -595,13 +529,15 @@ impl P<'_> {
         match view.databases() {
             Lookup::Found(list) => {
                 for n in list.iter() {
-                    let text = self.render_name(n, Position::Relation);
+                    let Some(insert) = self.render_name(n, Position::Relation) else {
+                        continue;
+                    };
                     if !self.push(Candidate {
                         label: n.clone(),
                         kind: ItemKind::Database,
                         detail: msg("compl.detail.database", &[]),
                         bonus,
-                        insert: self.plain(text),
+                        insert,
                         defer: None,
                     }) {
                         return;
@@ -674,7 +610,7 @@ impl P<'_> {
             }
         }
         let mut cache = HashMap::new();
-        for l in &visible.levels {
+        for (li, l) in visible.levels.iter().enumerate() {
             if l.uncertain {
                 self.incomplete = true;
             }
@@ -692,20 +628,22 @@ impl P<'_> {
                     if shadowed {
                         continue;
                     }
-                    let text = self.render_name(alias, Position::Column);
+                    let Some(insert) = self.render_name(alias, Position::Column) else {
+                        continue;
+                    };
                     if !self.push(Candidate {
                         label: alias.clone(),
                         kind: ItemKind::Column,
                         detail: msg("compl.detail.output-column", &[]),
                         bonus: bonus_role + 60,
-                        insert: self.plain(text),
+                        insert,
                         defer: None,
                     }) {
                         return;
                     }
                 }
             }
-            for it in &l.items {
+            for (ii, it) in l.items.iter().enumerate() {
                 let take = match it.qualifier {
                     QualMatch::Yes => true,
                     QualMatch::Maybe => {
@@ -728,7 +666,7 @@ impl P<'_> {
                     .refname
                     .as_ref()
                     .map_or_else(|| Arc::from(""), |r| r.text.clone());
-                for c in cols {
+                for (ci, c) in cols.iter().enumerate() {
                     let info = c.catalog.as_ref().and_then(|(rel, col)| {
                         self.rel_columns(&mut cache, rel)
                             .and_then(|list| list.iter().find(|i| i.name == *col).cloned())
@@ -751,38 +689,28 @@ impl P<'_> {
                     {
                         bonus += 5;
                     }
-                    let mut text = self.render_name(&c.name, Position::Column);
+                    // ## m5-t33b: the table policy and the re-resolution at the caret
+                    // (SQL-COMPL-04 steps 1 and 4) are rendered for the kept items only; one
+                    // that cannot be re-proven is marked `-unverified`, one no text names is
+                    // dropped ([`render_deferred`]).
                     let collides = counts.get(&self.col_key(&c.name)).copied().unwrap_or(0) > 1;
-                    if !qualified
-                        && collides
-                        && ctx.quote.is_none()
-                        && let Some(r) = &it.refname
-                    {
-                        let pos = if it.aliased {
-                            Position::Alias
-                        } else {
-                            Position::Relation
-                        };
-                        let q = if r.quoted {
-                            self.render_forced(&r.text)
-                        } else {
-                            quote_at(self.d, &r.text, pos, &self.qctx)
-                                .unwrap_or_else(|_| r.text.to_string())
-                        };
-                        text = format!("{q}.{text}");
-                    }
-                    let detail = if outer {
-                        msg("compl.detail.outer-column", &[&owner])
+                    let code = if outer {
+                        "compl.detail.outer-column"
                     } else {
-                        msg("compl.detail.column", &[&owner])
+                        "compl.detail.column"
                     };
                     if !self.push(Candidate {
                         label: c.name.clone(),
                         kind: ItemKind::Column,
-                        detail,
+                        detail: msg(code, &[&owner]),
                         bonus,
-                        insert: self.plain(text),
-                        defer: None,
+                        insert: self.plain(c.name.to_string()),
+                        defer: Some(Deferred::Column {
+                            level: li,
+                            item: ii,
+                            column: ci,
+                            collides,
+                        }),
                     }) {
                         return;
                     }
@@ -858,13 +786,15 @@ impl P<'_> {
             {
                 continue;
             }
-            let text = self.render_name(&c.name, Position::Column);
+            let Some(insert) = self.render_name(&c.name, Position::Column) else {
+                continue;
+            };
             if !self.push(Candidate {
                 label: c.name.clone(),
                 kind: ItemKind::Column,
                 detail: msg("compl.detail.column", &[&rel.name]),
                 bonus,
-                insert: self.plain(text),
+                insert,
                 defer: None,
             }) {
                 return;
@@ -899,13 +829,15 @@ impl P<'_> {
             if !shared {
                 continue;
             }
-            let text = self.render_name(&c.name, Position::Column);
+            let Some(insert) = self.render_name(&c.name, Position::Column) else {
+                continue;
+            };
             if !self.push(Candidate {
                 label: c.name.clone(),
                 kind: ItemKind::Column,
                 detail: msg("compl.detail.column", &[&rrel.name]),
                 bonus,
-                insert: self.plain(text),
+                insert,
                 defer: None,
             }) {
                 return;
@@ -1023,17 +955,22 @@ impl P<'_> {
                         {
                             continue;
                         }
-                        let name = self.render_name(&f.name, Position::Function);
                         let builtin = super::functions::pg_like(self.d)
                             && f.schema.eq_ignore_ascii_case("pg_catalog");
+                        // ## m5-t33b: SQL-COMPL-04 (quoting, the schema policy, the call shape).
+                        let target = Target::Function {
+                            group: &group,
+                            builtin,
+                        };
+                        let Some(insert) = render_insertion(self.det, target).text() else {
+                            continue;
+                        };
                         if !self.push(Candidate {
                             label: f.name.clone(),
                             kind: ItemKind::Function,
                             detail: msg("compl.detail.function", &[&f.schema]),
                             bonus: bonus_role + self.schema_bonus(&f.schema, &path),
-                            insert: super::functions::function_insert(
-                                self.d, &group, &name, builtin,
-                            ),
+                            insert,
                             defer: None,
                         }) {
                             return;
@@ -1072,13 +1009,21 @@ impl P<'_> {
 
     /// ## m5-t34: a built-in's item: its own spelling (never quoted), the built-in detail.
     fn push_builtin(&mut self, group: &[&FnSig], bonus: i32) -> bool {
-        let name = group[0].name.to_string();
+        // ## m5-t33b: the call shape through `render_insertion` (a built-in is never qualified
+        // or quoted; `OVER` in the configured keyword case).
+        let target = Target::Function {
+            group,
+            builtin: true,
+        };
+        let Some(insert) = render_insertion(self.det, target).text() else {
+            return true;
+        };
         self.push(Candidate {
             label: group[0].name.clone(),
             kind: ItemKind::Function,
             detail: msg("compl.detail.builtin-function", &[]),
             bonus,
-            insert: super::functions::function_insert(self.d, group, &name, true),
+            insert,
             defer: None,
         })
     }
@@ -1111,13 +1056,15 @@ impl P<'_> {
             match view.types(&key) {
                 Lookup::Found(list) => {
                     for t in list.iter() {
-                        let text = self.render_name(&t.name, Position::Relation);
+                        let Some(insert) = self.render_name(&t.name, Position::Relation) else {
+                            continue;
+                        };
                         if !self.push(Candidate {
                             label: t.name.clone(),
                             kind: ItemKind::Type,
                             detail: msg("compl.detail.type", &[&schema_name]),
                             bonus: bonus_role + self.schema_bonus(&schema_name, &path),
-                            insert: self.plain(text),
+                            insert,
                             defer: None,
                         }) {
                             return;
@@ -1289,12 +1236,9 @@ impl P<'_> {
             return;
         };
         let Some(name) = path.last() else { return };
-        let taken: Vec<NamePart> = self
-            .taken_names()
-            .into_iter()
-            .filter(|t| !ident_eq(self.d, t, name))
-            .collect();
-        if let Some(a) = plain_alias(&name.text, self.d, &taken) {
+        let schema = path.len().checked_sub(2).map(|i| path[i].text.clone());
+        // ## m5-t33b: SQL-COMPL-03 (`generate_alias`) against the statement's names.
+        if let Some(a) = super::insert::alias_suggestion(self.det, schema.as_deref(), name) {
             // One item: a cancellation it may see is answered after the provider.
             let _ = self.push(Candidate {
                 label: Arc::from(a.as_str()),
@@ -1310,23 +1254,19 @@ impl P<'_> {
     fn keywords(&mut self) {
         let ctx = &self.det.ctx;
         let typed = !ctx.prefix.is_empty();
-        let lower = typed
-            && ctx.prefix.bytes().all(|b| !b.is_ascii_uppercase())
-            && ctx.prefix.bytes().any(|b| b.is_ascii_lowercase());
         let bonus = self.role_bonus(Role::Keyword) - if typed { 0 } else { 20 };
         for k in ctx.keywords.clone() {
             let label = keyword_text(k);
-            let text = if lower {
-                label.to_ascii_lowercase()
-            } else {
-                label.to_owned()
+            // ## m5-t33b: `completion.keyword_case` (SQL-COMPL-04 step 5).
+            let Some(insert) = render_insertion(self.det, Target::Keyword(label)).text() else {
+                continue;
             };
             if !self.push(Candidate {
                 label: Arc::from(label),
                 kind: ItemKind::Keyword,
                 detail: None,
                 bonus,
-                insert: self.plain(text),
+                insert,
                 defer: None,
             }) {
                 return;
@@ -1335,33 +1275,11 @@ impl P<'_> {
     }
 }
 
-/// The insertion of a kept candidate whose rendering was deferred (a catalog relation: its
-/// re-resolution, qualification and alias), for the items the ranking keeps.
-pub(crate) fn render_deferred(
-    a: &Analysis,
-    file: FileId,
-    det: &Detected,
-    c: &Candidate,
-) -> InsertText {
-    match &c.defer {
-        Some(rel) => {
-            let p = P {
-                a,
-                file,
-                det,
-                d: det.dialect.id,
-                ident: det.ident_ctx(),
-                qctx: QuoteCtx::default(),
-                out: Vec::new(),
-                incomplete: false,
-                primary: det.ctx.role,
-                unverified_from: None,
-                cancelled: None,
-            };
-            p.relation_insert(rel)
-        }
-        None => c.insert.clone(),
-    }
+/// The insertion of a kept candidate whose rendering was deferred (## m5-t33b: a catalog
+/// relation or a scope column, SQL-COMPL-04's policies, re-resolution and escalation, and a
+/// relation's alias), for the items the ranking keeps; `false` drops the item.
+pub(crate) fn render_deferred(det: &Detected, c: &mut Candidate) -> bool {
+    super::insert::render_deferred(det, c)
 }
 
 /// The enum labels of a column type: a catalog enum type (PostgreSQL, by its name in the
@@ -1518,126 +1436,5 @@ fn enum_labels_of(
         EnumAnswer::Unknown
     } else {
         EnumAnswer::NotEnum
-    }
-}
-
-/// A plain alias for `name` (alg/12 SQL-COMPL-03 steps 2-6, the stand-in Task 33b's
-/// `generate_alias` replaces): the initials of its words (snake case, kebab case, camel case,
-/// spaces, digit runs; a leading `tbl_`/`t_` dropped when more words follow), ASCII-lowered;
-/// `t` when that is no plain identifier of the dialect; a numeric suffix 2..499 when it is a
-/// keyword or collides with `taken`; `None` when it equals the name.
-pub(crate) fn plain_alias(name: &str, d: DialectId, taken: &[NamePart]) -> Option<String> {
-    let mut words: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut prev: Option<char> = None;
-    for c in name.chars() {
-        let boundary = match prev {
-            _ if matches!(c, '_' | '-' | ' ' | '.') => {
-                if !cur.is_empty() {
-                    words.push(std::mem::take(&mut cur));
-                }
-                prev = None;
-                continue;
-            }
-            Some(p) => {
-                (p.is_lowercase() && c.is_uppercase()) || (p.is_ascii_digit() != c.is_ascii_digit())
-            }
-            None => false,
-        };
-        if boundary && !cur.is_empty() {
-            words.push(std::mem::take(&mut cur));
-        }
-        cur.push(c);
-        prev = Some(c);
-    }
-    if !cur.is_empty() {
-        words.push(cur);
-    }
-    if words.len() > 1 && matches!(words[0].to_ascii_lowercase().as_str(), "tbl" | "t") {
-        words.remove(0);
-    }
-    let mut cand = String::new();
-    for w in &words {
-        if let Some(c) = w.chars().next() {
-            if c.is_ascii() {
-                cand.push(c.to_ascii_lowercase());
-            } else if c.is_uppercase() {
-                // A non-ASCII capital: its lowercase is Task 33b's (Unicode simple mapping).
-                cand.clear();
-                break;
-            } else {
-                cand.push(c);
-            }
-        }
-    }
-    // Step 4: a plain identifier of the dialect (ident_start, ident_continue); ASCII letters
-    // are lowered above, so only the character classes are checked.
-    let valid = cand.chars().next().is_some_and(|c| {
-        c.is_ascii_lowercase() || c == '_' || (!c.is_ascii() && c.is_alphabetic())
-    }) && cand
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || (!c.is_ascii() && c.is_alphabetic()));
-    if !valid {
-        cand = "t".to_owned();
-    }
-    // Step 6 (compared before the suffix of step 5): an alias equal to the name is none.
-    if cand.eq_ignore_ascii_case(name) {
-        return None;
-    }
-    let clashes = |s: &str| {
-        keyword_lookup(d, s).is_some()
-            || taken.iter().any(|t| {
-                ident_eq(
-                    d,
-                    t,
-                    &Ident {
-                        text: Arc::from(s),
-                        quoted: false,
-                    },
-                )
-            })
-    };
-    let alias = if clashes(&cand) {
-        (2..=499)
-            .map(|n| format!("{cand}{n}"))
-            .find(|s| !clashes(s))?
-    } else {
-        cand
-    };
-    if alias.eq_ignore_ascii_case(name) {
-        return None;
-    }
-    Some(alias)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn part(s: &str) -> NamePart {
-        NamePart {
-            text: Arc::from(s),
-            quoted: false,
-        }
-    }
-
-    #[test]
-    fn plain_alias_follows_compl_03_steps_2_to_6() {
-        let pg = DialectId::Postgres;
-        assert_eq!(plain_alias("film_actor", pg, &[]).as_deref(), Some("fa"));
-        assert_eq!(plain_alias("customers", pg, &[]).as_deref(), Some("c"));
-        assert_eq!(plain_alias("OrderItems", pg, &[]).as_deref(), Some("oi"));
-        assert_eq!(plain_alias("Order Details", pg, &[]).as_deref(), Some("od"));
-        assert_eq!(
-            plain_alias("actor", pg, &[part("a")]).as_deref(),
-            Some("a2")
-        );
-        assert_eq!(plain_alias("in_stock", pg, &[]).as_deref(), Some("is2"));
-        assert_eq!(plain_alias("r", pg, &[]), None);
-        assert_eq!(plain_alias("t", pg, &[]), None);
-        assert_eq!(
-            plain_alias("şube_kayıtları", pg, &[]).as_deref(),
-            Some("şk")
-        );
     }
 }

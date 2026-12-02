@@ -34,7 +34,8 @@ use std::sync::Arc;
 
 use sql_sema::Cancelled;
 
-use super::{Candidate, CompletionItem, InsertText, ItemKind, MatchTier};
+use super::insert::Deferred;
+use super::{Candidate, CompletionItem, ItemKind, MatchTier};
 
 /// Above this many candidates the prefix prefilter of the module docs applies.
 pub const LARGE: usize = 10_000;
@@ -122,24 +123,10 @@ fn folded_arc(label: &Arc<str>) -> Arc<str> {
     }
 }
 
-/// One character's simple lowercase (UnicodeData field 13): one character always.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "alg/12 SQL-COMPL-05 step 2: match keys use Unicode's simple lowercase, which is \
-              locale-free; the one multi-character result (U+0130) takes its simple mapping"
-)]
+/// One character's simple lowercase (UnicodeData field 13): one character always
+/// (## m5-t33b merge: the one implementation, `alias::simple_lowercase`).
 fn simple_lower(c: char) -> char {
-    if c.is_ascii() {
-        return c.to_ascii_lowercase();
-    }
-    if c == '\u{130}' {
-        return 'i';
-    }
-    let mut it = c.to_lowercase();
-    match (it.next(), it.next()) {
-        (Some(l), None) => l,
-        _ => c,
-    }
+    super::alias::simple_lowercase(c)
 }
 
 /// The Turkish-tolerant, accent-insensitive key of the Folded tier (ALG-I18N-06, a fixed
@@ -492,24 +479,38 @@ fn order(a: &Ranked, b: &Ranked) -> std::cmp::Ordering {
         .then(super::kind_order(a.c.kind).cmp(&super::kind_order(b.c.kind)))
         .then_with(|| a.c.insert.text.cmp(&b.c.insert.text))
         // A deferred insertion is not rendered yet: its relation tells two same-named
-        // relations of different schemas apart.
+        // relations of different schemas apart, its column position two same-named columns.
         .then_with(|| defer_key(a).cmp(&defer_key(b)))
 }
 
-fn defer_key(r: &Ranked) -> Option<(&str, &str)> {
-    r.c.defer.as_ref().map(|d| (&*d.schema, &*d.name))
+/// The deferred insertion's identity (## m5-t33b: `insert::Deferred`).
+type DeferKey<'a> = (Option<(&'a str, &'a str)>, Option<(usize, usize, usize)>);
+
+fn defer_key(r: &Ranked) -> DeferKey<'_> {
+    match &r.c.defer {
+        Some(Deferred::Relation(rel)) => (Some((&*rel.schema, &*rel.name)), None),
+        Some(Deferred::Column {
+            level,
+            item,
+            column,
+            ..
+        }) => (None, Some((*level, *item, *column))),
+        None => (None, None),
+    }
 }
 
 /// Ranks `cands` for the typed `prefix` (module docs): at most `max` items, and whether any
 /// were cut. `render` gives each kept item its insertion (a deferred one is rendered only
-/// here); `check` is the cancellation point.
+/// here); `false` drops the item (## m5-t33b: no text names it at the caret, SQL-COMPL-04
+/// step 4) and the next one takes its slot. The preselection is decided on the items kept, and
+/// never falls on one whose detail is `-unverified`. `check` is the cancellation point.
 pub(crate) fn rank(
     prefix: &str,
     cands: Vec<Candidate>,
     max: usize,
     usage: &UsageStats,
     mut check: impl FnMut() -> Result<(), Cancelled>,
-    mut render: impl FnMut(&Candidate) -> InsertText,
+    mut render: impl FnMut(&mut Candidate) -> bool,
 ) -> Result<(Vec<CompletionItem>, bool), Cancelled> {
     let fp = fold_label(prefix);
     let large = cands.len() > LARGE && !fp.is_empty();
@@ -536,33 +537,57 @@ pub(crate) fn rank(
             c,
         });
     }
-    let cut = ranked.len() > max;
-    if cut && max > 0 {
-        ranked.select_nth_unstable_by(max - 1, order);
-        ranked.truncate(max);
-    } else if cut {
-        ranked.clear();
+    let mut items: Vec<CompletionItem> = Vec::with_capacity(max.min(ranked.len()));
+    let mut cut = false;
+    // The best `max` first, sorted; a dropped item's slot is refilled from the next best batch.
+    let mut rest = ranked;
+    'fill: while !rest.is_empty() {
+        let n = max.saturating_sub(items.len()).max(1).min(rest.len());
+        // The best `n` go to the end (worst first), so only they are split off: the rest is
+        // never copied.
+        let mut batch = if n < rest.len() {
+            let k = rest.len() - n;
+            rest.select_nth_unstable_by(k, |a, b| order(b, a));
+            rest.split_off(k)
+        } else {
+            std::mem::take(&mut rest)
+        };
+        batch.sort_by(order);
+        for mut r in batch {
+            if items.len() == max {
+                cut = true;
+                break 'fill;
+            }
+            if !render(&mut r.c) {
+                continue;
+            }
+            items.push(CompletionItem {
+                insert: r.c.insert,
+                sort_score: r.score,
+                label: r.c.label,
+                kind: r.c.kind,
+                detail: r.c.detail,
+                tier: r.tier,
+                preselect: false,
+                filter_key: r.key,
+            });
+        }
     }
-    ranked.sort_by(order);
-    let preselect = match ranked.as_slice() {
-        [only] => only.tier <= MatchTier::Prefix,
-        [a, b, ..] => a.tier <= MatchTier::Prefix && a.score - b.score >= 50,
+    let unverified = |i: &CompletionItem| {
+        i.detail
+            .as_ref()
+            .is_some_and(|m| m.code.ends_with("-unverified"))
+    };
+    let preselect = match items.as_slice() {
+        [only] => only.tier <= MatchTier::Prefix && !unverified(only),
+        [a, b, ..] => {
+            a.tier <= MatchTier::Prefix && a.sort_score - b.sort_score >= 50 && !unverified(a)
+        }
         [] => false,
     };
-    let items = ranked
-        .into_iter()
-        .enumerate()
-        .map(|(i, r)| CompletionItem {
-            insert: render(&r.c),
-            sort_score: r.score,
-            label: r.c.label,
-            kind: r.c.kind,
-            detail: r.c.detail,
-            tier: r.tier,
-            preselect: i == 0 && preselect,
-            filter_key: r.key,
-        })
-        .collect();
+    if let Some(first) = items.first_mut() {
+        first.preselect = preselect;
+    }
     Ok((items, cut))
 }
 
