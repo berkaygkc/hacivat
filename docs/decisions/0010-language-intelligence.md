@@ -2738,3 +2738,162 @@ range pattern, a type alias, two collapsed `if let`s); its probe lists are folde
   routine's body or the trigger's action) makes the text not one statement: `None`
   (`pg_head.rs` cases).
 - Probes: 72 new (1,417 now: 763 accept, 509 reject, 145 known-reject).
+
+## m5-t21 — scopes, tri-state resolution and `QueryShape`
+
+(Task 21: `crates/sql/sql-resolve/src/{scope,resolve,lookup,shape}.rs`, `lib.rs` exports (named);
+tests `sql-resolve/tests/{scope,resolve,dialect_deltas,shape}.rs` with `tests/support/mod.rs`,
+`tests/seams.rs` (the resolver stub tests replaced, below). SQL-RES-01, SQL-RES-03, P-1.)
+
+### What is built
+
+- **`build_scopes(stmt, d, look)`** → `ScopeTree`: one level per query block (a `SELECT` core, a
+  set operation / `VALUES` / parenthesised query's outputs, a DML or DDL context), its items
+  (range variables: catalog relations, CTE and derived-table references, table functions,
+  name-only pseudo rows), the **scopes** (the view of a level one clause sees: the items, the next
+  outer scope, the clause, the visible CTEs) and the **regions** (text ranges → scope; the
+  smallest region holding a position wins). Modelled: WITH [RECURSIVE] (a body sees the earlier
+  CTEs; RECURSIVE: itself and all, a later sibling's name is `Unknown`), set operations, `VALUES`,
+  `TABLE`, derived tables (`LATERAL`: the items to the left; otherwise the level's parent), table
+  functions (implicit lateral, PostgreSQL and SQLite), joins (an `ON` sees only its join's subtree,
+  so MySQL's comma binding looser than JOIN follows the tree), `USING`/`NATURAL` merged columns,
+  parenthesised joins, correlated subqueries, per-clause select-alias visibility (below); INSERT
+  (the source cannot see the target; `ON CONFLICT` with `excluded`; MySQL's row alias and `ON
+  DUPLICATE KEY UPDATE`; `INSERT … SET`), `UPDATE … FROM` (SET targets: the target's columns only;
+  MySQL: every table before SET), `DELETE … USING`, MySQL's multi-table DELETE forms, MERGE (each
+  `WHEN` branch's view: MATCHED both, NOT MATCHED [BY TARGET] the source, NOT MATCHED BY SOURCE
+  the target), RETURNING (PostgreSQL 18 `old`/`new` and `RETURNING WITH` names); the statements
+  inside `EXPLAIN`, `CREATE VIEW`, `CREATE TABLE … AS`, `COPY (…)`, `PREPARE`, `DECLARE … CURSOR`;
+  `CREATE INDEX`, `CREATE POLICY` and `ALTER TABLE … ALTER COLUMN … USING` expressions over the
+  table; a row trigger's `NEW`/`OLD` in its `WHEN` and inline body.
+- **`resolve_name(path, kind, at, scopes, ctx)`**: columns by RES-03 step 2, relations (visible
+  CTEs, then what the lookup answered), functions, with each answer's **`SourceLayer`** (`Local`,
+  `Statement`, `Session`, `FileDdl`, `Snapshot`, `Builtin`) for hover.
+- **`is_self_contained(level, scopes)`**: `Correlated` when a column reference inside the level
+  stops at a level outside it, `NeedsCte` when a relation reference names a CTE defined outside it
+  (a sibling CTE, or a recursive CTE's own name), `Unknown` when a reference inside is uncertain;
+  "inside" is text containment.
+- **`query_shape(stmt, scopes, cat)`** (P-1): one plain `SELECT` core only (no set operation,
+  `VALUES`, `TABLE`, `SELECT … INTO`); range variables with `Found(RelRef)` for catalog relations,
+  `Missing` when the lookup was certain, `Unknown` for CTEs, derived tables, functions and unknown
+  relations; items as `ColumnRef` (only a column of one of the query's own range variables, not
+  ambiguous), `Aggregate` (a call without `OVER` whose overloads are all aggregates, through the
+  scopes' lookup or `cat`, else a curated name list per dialect, or one with `FILTER`/`WITHIN
+  GROUP`), `Star` expanded in ordinal order when certain, `Expression` otherwise (the safe side for
+  M6). A tree of another statement gives `Unknown`.
+- **`CatalogLookup`** (over a `CatalogView`, or an `OverlayView` for the file layer and its
+  built-ins) and **`NoCatalog`** (everything `Unknown`) implement the lookup.
+
+### Decisions and deviations
+
+- **The T1a seams changed shape (deviation, no consumer outside the crate).** `RelationLookup`
+  now takes typed paths (`&[Ident]`) and answers columns and functions too, with the layer
+  (`RelHit`, `FnHit`) and `misses_unknown`: a keyed `relation(schema, name)` could not answer
+  `Unknown(ServerDependent)` for a name whose server rule is not pinned (R-M4-41, the T5 carry: typed
+  names go through `probe_relation`). `resolve_name` returns `Lookup<Resolution { target, layer,
+  ambiguous }>` (the plan's "ambiguity recorded" and "source layer for hover" need both);
+  `Resolved` gains `MergedColumn`, `OutputColumn`, `Row` (PostgreSQL's whole-row reference) and
+  `Function { overloads }`. `ScopeTree` gains `level_at`/`level_range`.
+- **The tree holds what the lookup answered** (relations, their columns, function overloads), so
+  it stays a plain `Eq` value for salsa (T25). `resolve_name` for a relation or function name the
+  statement does not hold, and for schemas, databases and types, is `Unknown` (completion and
+  hover re-build the scopes over their marker text).
+- **Search order (stricter than alg/12's literal "first `Found` wins").** A `Found` in a later
+  search-path entry after an earlier entry answered `Unknown` is `Unknown`: the unknown schema may
+  hold the name and shadow it. One exemption so an unloaded `pg_catalog` (the seed lists it
+  unloaded) does not hide every user table: on PostgreSQL's own rule a relation key not starting
+  with `pg_` is never in `pg_catalog` (its tables and views are all `pg_*`). Functions have no
+  exemption (an unloaded `pg_catalog` makes unqualified PostgreSQL calls `Unknown`). An empty or
+  unknown path is `Unknown`. The path is the statement context's when it is `Found` (Task 22's
+  in-file `SET search_path`/`USE`/`ATTACH`), else `CatalogView::search_path()` (R-M5-33; SQLite's
+  `temp`, `main`, attached order comes from the view, T49). Three-part PostgreSQL names resolve only
+  when the session's current database is that database.
+- **Built-ins (T5 carry).** MySQL/MariaDB: an unqualified call is a built-in when the layer has
+  it, an unknown layer is `Unknown`, a miss falls to the current database's stored functions; a
+  qualified call never reaches a built-in. SQLite: built-ins only, and a miss is `Unknown`
+  (applications register functions). PostgreSQL: every overload along the path (skipping
+  `relations_only` entries); any `Unknown` entry makes the set `Unknown`.
+- **Unqualified columns (stricter than alg/12).** One match at a level where another item's
+  columns are unknown is `Unknown`, not `Found` (the unknown item may hold the name too: the server
+  would call it ambiguous). Several certain matches: `Found` with the others in `ambiguous`
+  (INSP-02).
+- **Select-alias visibility** (alg/12 RES-01 matrix, with each server's order): PostgreSQL ORDER BY
+  a bare output name first, GROUP BY a bare name after the level's input columns, never in WHERE,
+  HAVING or inside an expression; MySQL/MariaDB ORDER BY first, GROUP BY and HAVING after the input
+  columns ("For GROUP BY or HAVING clauses, it searches the FROM clause before searching in the
+  select_expr values"); SQLite ORDER BY first, WHERE, GROUP BY, HAVING after the input columns.
+  Output names are recorded only where certain (an alias, a column reference's column,
+  PostgreSQL's function name for a call); any other output, or a `*` whose expansion is not
+  certain, makes a miss among the outputs `Unknown`. A set operation's (or `VALUES`') ORDER BY
+  resolves its outputs, and a miss there is `Unknown`.
+- **System columns** (`ctid`, `xmin`, … ; SQLite `rowid`, `oid`, `_rowid_`) are never `Missing` on
+  a catalog relation (the catalog view does not list them).
+- **`*` expansion** is `Unknown` with `USING`/`NATURAL` merged columns (the server orders them),
+  unknown columns, and on MySQL/MariaDB catalog relations: `ColumnInfo` has no invisible flag, and
+  M4's `SnapshotView` lists `INVISIBLE` columns (carry below).
+- **Pseudo rows.** `excluded` (PostgreSQL and SQLite `ON CONFLICT … DO UPDATE` only), MySQL's
+  row alias (its spelling, its column list), PostgreSQL `old`/`new` on a known 18 or later (and the
+  `RETURNING WITH` names); on a known 17 `old.a` is a relation reference (`Missing` when nothing is
+  named `old`); on an unknown version a qualifier `old`/`new` is `Unknown` (T14a carry). Keyword
+  rows (`excluded`, `old`, `new`, `NEW`, `OLD`) match an unquoted qualifier ASCII-caselessly; a
+  quoted one is `Unknown`. A trigger's rows: row-level triggers only (PostgreSQL needs `FOR EACH
+  ROW`), `NEW` when every event has it (INSERT, UPDATE), `OLD` likewise (DELETE, UPDATE), uncertain
+  when only some do; the trigger table itself is not in scope; `EXECUTE FUNCTION f(args)` words
+  are not columns (T14b carry). MySQL's `VALUES(col)` is a call whose argument resolves against
+  the target (T15 carry).
+- **DML targets are never CTEs** (INSERT, PostgreSQL/SQLite UPDATE, DELETE's plain form, MERGE):
+  their names see no CTEs; MySQL's multi-table UPDATE may read a CTE among its tables.
+- **MySQL multi-table DELETE targets** (`DELETE x FROM t AS x …`, `DELETE FROM a USING …`, T15
+  carries): a relation-kind `resolve_name` at a target name resolves against the statement's
+  references (the alias hides the table name; `DELETE t FROM t AS x` is `Missing`), never by
+  comparing the written name with a table.
+- **T13/T14b carries:** `EXTRACT`'s field (`NAME`), value functions (`LITERAL`), typed literals
+  (`TYPE_REF`), option and setting words (`IDENT` tokens) are never column references: the builder
+  records only `COLUMN_REF` nodes. `DUAL_TABLE` adds no item.
+- **Effects.** `StmtContext::effects_unknown` (Task 22) turns every miss into `Unknown`, columns
+  included: the T5 overlay keeps a base relation's columns after an `UnknownScope` marker ("hits
+  stay hits"), so a column miss there is not certain either.
+- **Stacks (R-M5-25).** Expressions are walked iteratively (`preorder` with `skip_subtree`),
+  left-deep join chains are unrolled; nested query blocks recurse, guarded by
+  `sql_text::stack::stack_room()` (1 MiB reserve on a big-stack thread; 48 levels elsewhere): past
+  the guard a block is an unknown level and the tree is marked truncated (`is_self_contained`
+  answers `Unknown`). Tests run on `spawn_big_stack`; a 400-deep scalar-subquery nest and a
+  400-join chain build (`deep_trees_build_on_the_big_stack`).
+- **Not modelled (no region, so `Unknown`):** `CREATE TABLE` CHECK/DEFAULT/generated expressions,
+  `ALTER … SET DEFAULT`, `CREATE DOMAIN … CHECK (VALUE)`, routine parameters and PL variables
+  (RES-01 step 4), MySQL compound bodies (Task 16), a function's result columns (always unknown,
+  even a scalar PostgreSQL function's one column).
+- **Seams.** `tests/seams.rs`'s two resolver stub tests (an empty tree, every lookup `Unknown`) are
+  replaced by `empty_scopes_and_unloaded_catalogs_answer_unknown_never_missing`: an empty tree, a
+  lookup still loading everything and `NoCatalog` never answer `Found` or `Missing` for a catalog
+  name. The effects, touched-objects and subquery-oracle stub tests stand (Tasks 22, 28).
+
+### Tests
+
+`scope.rs` 12 (the plan's 9 RES-01 cases, `dml_targets_are_never_ctes`, the deep-tree test and
+`every_parser_golden_and_probe_builds_and_resolves`: every golden and probe statement of the
+three dialects, with no catalog and with the seed, resolves every name, answers every level's
+self-containment and its shape without a panic, and with no catalog nothing resolves to a catalog
+object), `resolve.rs` 6, `dialect_deltas.rs` 11, `shape.rs` 3, `seams.rs` 4. Over the Task 5 seed
+catalog and inline `MemCatalog` JSON (search paths, temp relations, record functions, MySQL and
+SQLite catalogs).
+
+### Carries
+
+- **Task 22:** `CatalogLookup::new` reads `StmtContext::{session.search_path, session.database,
+  effects_unknown}`; set `effects_unknown` whenever an earlier statement's effect was not read
+  (the overlay's marker alone leaves base columns found), and the context's search path after an
+  in-file `SET search_path`/`USE`/`ATTACH` (or the overlay's `with_search_path`).
+- **Task 25:** build scopes with `CatalogLookup::overlay(view, ctx)`; the tree is `Eq`.
+- **Task 26/27:** resolve MySQL DELETE targets (`DeleteStmt::deleted_tables()`) with
+  `resolve_name(…, NameKind::Relation, at the target, …)`; UPDATE's `target_items()` are the
+  level's first items.
+- **Task 28:** with `NoCatalog` an unqualified column inside a subquery is `Unknown` (it might be
+  outer), so `is_self_contained` answers `Unknown` and the candidate falls back to the statement;
+  qualified outer references are `Correlated` without a catalog.
+- **Task 33a/33b/35:** schemas, databases and types resolve `Unknown`; a name not in the statement
+  is `Unknown` (re-build scopes over the marker text). `SourceLayer` is the hover's layer.
+- **Task 34:** curated built-in rows make MySQL/MariaDB/SQLite unqualified calls resolvable.
+- **Task 37 (C-R1):** the select-alias matrix above is what the Docker rows check.
+- **M4 / Task 41:** `ColumnInfo` needs MySQL/MariaDB's `INVISIBLE` flag before `*` can expand
+  there.
