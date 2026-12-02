@@ -5580,3 +5580,122 @@ hv-hover-focus-hint = Yine { $key } bu karta geçer
 hv-hover-back-hint = { $esc } düzenleyiciye döner
 # Review: PO
 hv-hover-fix-not-applied = Düzeltme uygulanmadı: metin değişti ya da doğrulanamadı.
+
+## m5-t47b
+# Review: PO
+hv-cmd-console-explain = Yürütme planını göster
+# Review: PO
+hv-cmd-console-explain-analyze = Çalıştırarak planı göster (ANALYZE)
+# Review: PO
+hv-plan-tab = Plan
+# Review: PO
+hv-plan-view-label = Plan görünümü
+# Review: PO
+hv-plan-view-tree = Ağaç
+# Review: PO
+hv-plan-view-table = Tablo
+# Review: PO
+hv-plan-view-raw = Ham metin
+# Review: PO
+hv-plan-view-off = Hacivat bu planı okuyamadı; yalnızca metni gösterilebilir.
+# Review: PO
+hv-plan-col-op = İşlem
+# Review: PO
+hv-plan-col-obj = Nesne
+# Review: PO
+hv-plan-col-rows = Tahmini satır
+# Review: PO
+hv-plan-col-cost = Maliyet
+# Review: PO
+hv-plan-col-actual = Satır
+# Review: PO
+hv-plan-col-time = Süre
+# Review: PO
+hv-plan-col-loops = Döngü
+# Review: PO
+hv-plan-estimated = Tahmini plan · ifade çalışmadı
+# Review: PO
+hv-plan-analyzed = ANALYZE ile salt okunur bir transaction'da çalıştı, sonra rollback yapıldı · { $ms } ms
+# Review: PO
+hv-plan-raw-note = Hacivat bu planın biçimini okuyamadı; sunucunun metnini geldiği gibi gösteriyor.
+# Review: PO
+hv-plan-raw-large = Bu plan { $mb } MB'tan büyük; Hacivat metnini okumadan gösteriyor.
+# Review: PO
+hv-plan-raw-rows = Sunucu bu plan için { $max } satırdan fazla yanıt verdi; Hacivat planı okumadı.
+# Review: PO
+hv-plan-raw-empty = Gösterilecek plan metni yok.
+# Review: PO
+hv-plan-analyze-off = Yalnızca okuyan ifadeler için: ANALYZE ifadeyi çalıştırır.
+# Review: PO
+hv-plan-meta-rows = satır { $n }
+# Review: PO
+hv-plan-meta-cost = maliyet { $n }
+# Review: PO
+hv-plan-ms = { $ms } ms
+# Review: PO
+hv-plan-num = { $n }
+# Review: PO
+hv-plan-share = Sürenin payı: %{ $pct }
+# Review: PO
+hv-plan-never = hiç çalışmadı
+# Review: PO
+hv-plan-running = İfadenin planı alınıyor…
+# Review: PO
+hv-plan-analyzing = İfade ANALYZE ile çalıştırılıyor…
+# Review: PO
+hv-plan-stopped = Durduruldu: plan yok.
+# Review: PO
+hv-plan-failed = Sunucu EXPLAIN'i reddetti.
+# Review: PO
+hv-plan-server-message = Sunucunun mesajı, geldiği gibi
+# Review: PO
+hv-plan-failed-lost = Plan gelmeden bağlantı koptu.
+# Review: PO
+hv-plan-failed-other = Plan alınamadı: oturum EXPLAIN'i çalıştıramadı.
+# Review: PO
+hv-plan-failed-tx = Plan gönderilmeden önce transaction durumu değişti; hiçbir şey çalışmadı. Yeniden deneyin.
+# Review: PO
+hv-plan-failed-context = Plan gönderilmeden önce bağlantının ayarları değişti; hiçbir şey çalışmadı. Yeniden deneyin.
+# Review: PO
+hv-plan-refused-one = Plan tek bir ifade için alınır: imleci ifadenin içine koyun ya da yalnızca bir ifade seçin.
+# Review: PO
+hv-plan-refused-params = Plan parametreleri dolduramaz: önce değerleri ifadeye yazın.
+# Review: PO
+hv-plan-refused-unsupported = Hacivat bu veritabanında ifadelerin planını alamaz.
+# Review: PO
+hv-plan-refused-analyze-unsupported = Bu veritabanında Hacivat'ın çalıştırabileceği bir EXPLAIN ANALYZE yok.
+# Review: PO
+hv-plan-refused-already = Bu ifade zaten bir EXPLAIN: onu çalıştırın.
+# Review: PO
+hv-plan-refused-in-tx = Önce transaction'ınızı commit ya da rollback edin: bu plan onun içinde alınamaz.
+# Review: PO
+hv-plan-refused-denied = Hacivat bu ifadenin planını güvenle alamaz; hiçbir şey gönderilmedi.
+# Review: PO
+hv-plan-refused-context = Hacivat bağlantının ayarlarını doğrulayamadı; hiçbir şey gönderilmedi. Yeniden deneyin.
+# Review: PO
+hv-plan-refused-busy = Başka bir plan almadan önce çalışan ifadenin bitmesini bekleyin ya da onu durdurun.
+# Review: PO
+hv-plan-cancelled = Plan iptal edildi; hiçbir şey gönderilmedi.
+# Review: PO
+hv-plan-copy = Planın metnini kopyala
+# Review: PO
+hv-plan-steps = Plan adımları
+# Review: PO
+hv-plan-raw-label = Planın metni
+# Review: PO
+hv-plan-none = —
+# Review: PO
+hv-plan-raw-cut = İlk { $n } satır gösteriliyor. Kopyala planın tamamını kopyalar.
+
+## m5-t47b-fr1
+# Review: PO
+hv-plan-refused-connection = Gönderilmedi: plan hazırlanırken bağlantı değişti. Planı yeniden isteyin.
+# Review: PO
+hv-plan-confirm-title = Bu ifadenin planı gösterilsin mi?
+# Review: PO
+hv-plan-confirm-body = Hacivat sunucudan yalnızca ifadenin planını, her zaman rollback yapılan bir transaction içinde ister. İfade çalıştırılmaz ve hiçbir şey commit edilmez.
+    { $sql }
+# Review: PO
+hv-plan-confirm-cancel = İptal
+# Review: PO
+hv-plan-confirm-ok = Planı göster

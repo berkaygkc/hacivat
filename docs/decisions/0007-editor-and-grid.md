@@ -2743,3 +2743,68 @@ Where it differs from the bullets above, this wins.
     shift right by it; the badge never shifts the text.
   - *One-frame card lag:* a card's first frame measures and draws nothing (as the completion
     popup's); a part arriving later is drawn in the frame after its reply lands.
+
+## m5-t47b — the Plan tab: tree, table and raw text (HV-EXEC-13 views)
+
+`hacivat-app/src/results/explain_view.rs` (design/m5-language NOTES surface 9, approved by the
+PO). The plan comes from `exec_ui::explain` (ADR 0006 `## m5-t47b`).
+
+- **The tab.** `ActiveResult::Plan` (named variant in `results/tabs.rs`): the strip draws a
+  `list-tree` "Plan" tab right after Output once an explain opened it
+  (`ConsoleResults::show_plan`); `results.next_tab`/`prev_tab` step Output → Plan → results;
+  the strip's fit counts it with Output (never pushed into "+N"); a console that only explained
+  shows its tile and lands the keyboard in the plan. A new explain replaces the plan; the tab
+  stays until the console closes (no close button in M5).
+- **Toolbar** (the Overflow Rule bar): the view switch Tree · Table · Raw text (pinned; its
+  compact form drops the words; one Tab stop, the pressed segment; ← and → move and press,
+  Enter and Space press; an `A11yNode` radio group); the note (pinned, the bar's wrapping
+  stage); the engine (mono `text-2`, connection data, leaves first) and Copy (a `Tool` button,
+  not a Tab stop, into ⋯ next; it copies the server's plan text whatever the view). The ANALYZE
+  note's time is the root's measured total (`PlanTree::timings`), else the wall clock, to one
+  decimal in the format locale. Its ✓ is a `text-2` check glyph (no green: Hue Is Meaning).
+- **Tree: the M4 tree widget** (`## m4-t08`), not a new one: `TreeView<PlanModel>`, keys
+  `(explain token << 64) | node index`. Its keyboard, scroll anchoring, a11y tree and type-ahead
+  are the explorer's. **Still Focus (R-DF-8):** expanding a node inserts its rows below it and
+  the widget keeps its first visible row by key, so the node and the rows above it never move
+  (`expanding_a_node_grows_downward_and_keeps_the_rows_above_still`). Plans of up to 2,000 steps
+  open fully expanded, larger ones three levels deep. A row is the operation (data: an engine
+  term, never translated), `type_text` = object (`name alias · index`) and condition (the first
+  of `Hash Cond`, `Merge Cond`, `Index Cond`, `Recheck Cond`, `Join Filter`, `Filter`,
+  `attached_condition`, `condition`, `detail`; whole in the tooltip), and the meta `rows N ·
+  cost N · T ms` (or `never executed`, the row dimmed). Texts are formatted when a row is drawn
+  (only rows on screen), with the catalog the model holds; a language switch rebuilds the model
+  in the same view (expansion and cursor kept by key). **Deviation:** the widget's row anatomy
+  draws the meta at 11 px `text-3`, not the mock's ink time and 56 × 6 share bar; the share bar
+  is drawn in the table's Time column. Changing the widget's row anatomy for one host was not
+  worth a shared-crate change in a W3 task.
+- **Table.** One row per step in tree order (`PlanTree::depth_first`; the operation indented 14
+  px per level), Object, Est. rows, Cost, Rows, Time, Loops; 30 px header, 21 px rows with
+  `seam-soft` lines, numbers right-aligned mono in the format locale (`hv-plan-num`, Decimal),
+  `hv-plan-none` ("—") where the engine gave none. Each row is focusable; only the cursor row
+  is a Tab stop (one stop for the table); ↑/↓, Home/End, PageUp/PageDown move the focus. The
+  body is virtualized (rows on screen ± 4, plus the cursor row, spacers between) inside a
+  **`FollowFocus`** container, every row a `focus_probe`: the focused row is shown by the least
+  scroll and a shown row never scrolls
+  (`the_table_follows_the_focused_row_by_the_least_scroll`). With ANALYZE the Time cell carries
+  the neutral share bar: the step's own time over the statement's (`text-2` on `seam-soft`,
+  tooltip "Share of the time: N%").
+- **Hue Is Meaning.** Nothing in the plan is red or amber: the costliest step is ink like the
+  others, its share neutral (`a_costly_step_is_never_red`, scene-check: no `red`/`red-tint`
+  quad in the table, one `text-2` bar per step that ran). Never-executed steps are `text-3`.
+- **Raw text.** The server's text verbatim (data, mono), wrapped (no Hacivat surface scrolls
+  sideways), the first 1,000 lines / 256 KB drawn with a note saying so (Copy copies it all);
+  focusable, ↑/↓/PageUp/PageDown/Home/End scroll it. A plan Hacivat could not read opens here,
+  Tree and Table disabled with their reason, the note `hv-plan-raw-note`; a plan over the
+  limits (`TooLarge`, `TooManyRows`) says so (`hv-plan-raw-large`, `hv-plan-raw-rows`) and is
+  never parsed (`a_plan_larger_than_hacivat_reads_is_never_parsed`).
+- **States.** While the `EXPLAIN` runs: the static amber run marker and "Explaining the
+  statement…" / "Running the statement with ANALYZE…"; then "Stopped", the server's refusal
+  (its message verbatim under "The server's message, as it came"), a lost connection, or the
+  session's other failures. Refusals before anything is sent are said (toast and the editor's
+  announcement), and no Plan tab opens.
+- **Entry points.** Palette only (NOTES chords table; plan Files line). **Not done here:** the
+  editor toolbar's Explain ▾ menu of NOTES surface 9 (ledger: "Explain ▾ and Format go in the
+  editor toolbar"). It changes the console toolbar every M3–M4b shot draws and needs the
+  statement's class before the menu opens (ANALYZE disabled for a non-read, D-M5-T2-14); it is
+  left to the task that adds the toolbar's Format button, or to a controller ruling, with
+  `exec_ui::explain::explain(console, mode, cx)` as its action.

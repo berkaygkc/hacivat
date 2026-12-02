@@ -410,7 +410,8 @@ impl ResultsHost {
     pub(crate) fn landing(&self, console: ConsoleId, cx: &App) -> Option<Landing> {
         let tile = self.tiles.get(&console)?;
         let results = tile.results.read(cx);
-        if !tile.ran && results.tabs().is_empty() {
+        // ## m5-t47b: a console that only explained shows its Plan tab.
+        if !tile.ran && results.tabs().is_empty() && !results.has_plan() {
             return None;
         }
         Some(match results.active() {
@@ -422,6 +423,10 @@ impl ResultsHost {
             ActiveResult::Tab(ix) => Landing::View(
                 tile.grid(results, ix)
                     .map_or_else(|| self.focus.clone(), |g| super::views::shown_focus(&g, cx)),
+            ),
+            // ## m5-t47b: the plan view shown (its tree, table or text).
+            ActiveResult::Plan => Landing::View(
+                super::explain_view::landing(console, cx).unwrap_or_else(|| self.focus.clone()),
             ),
         })
     }
@@ -542,7 +547,8 @@ impl ResultsHost {
         let active_run = match results.active() {
             ActiveResult::Tab(ix) => results.tab(ix).map(|t| t.unit().run),
             // ## m5-t01b-seams
-            ActiveResult::Output | ActiveResult::Problems => None,
+            // ## m5-t47b: the Plan tab stays in view.
+            ActiveResult::Output | ActiveResult::Problems | ActiveResult::Plan => None,
         };
         let show_output = active_run.is_some_and(|active| {
             fresh.iter().any(|l| {
@@ -829,6 +835,8 @@ impl ResultsHost {
             }
             (r.active(), r.unread_output(), titles, facts, names)
         };
+        // ## m5-t47b
+        let plan = results.read(cx).has_plan();
         let env = Consoles::get(cx, console)
             .and_then(|s| s.profile)
             .and_then(|p| cx.try_global::<ConnectionsModel>()?.get(p))
@@ -846,6 +854,8 @@ impl ResultsHost {
                 facts: &facts,
                 env,
                 unread,
+                // ## m5-t47b
+                plan,
             },
             active,
             strip_width.get(),
@@ -882,6 +892,8 @@ impl ResultsHost {
                 short,
                 names,
                 shown,
+                // ## m5-t47b
+                plan,
             },
             on_activate,
             Some(on_menu),
@@ -998,6 +1010,13 @@ impl ResultsHost {
                                 list.into_any_element()
                             }),
                     );
+            }
+            // ## m5-t47b (NOTES M5 surface 9): the plan's toolbar and view.
+            ActiveResult::Plan => {
+                self.guard_focus(None, window, cx);
+                let (shown, focus) = super::explain_view::render(console, window, cx);
+                primary = focus.unwrap_or_else(|| self.focus.clone());
+                column = column.child(shown);
             }
             ActiveResult::Tab(ix) => {
                 let grid = self.ensure_grid(console, ix, cx)?;
@@ -1318,6 +1337,9 @@ struct StripTexts<'a> {
     facts: &'a [TabFacts],
     env: Option<hacivat_proto::EnvTag>,
     unread: bool,
+    // ## m5-t47b
+    /// The Plan tab follows Output.
+    plan: bool,
 }
 
 /// The laid-out width of `text` (the body style), from `cache` when it was shaped before.
@@ -1361,6 +1383,11 @@ fn strip_fit(
     let mut output_w = TAB_CHROME_PX + TAB_GAP_PX + px(&output);
     if texts.unread {
         output_w += TAB_GAP_PX + TAB_DOT_PX;
+    }
+    // ## m5-t47b: the Plan tab stays whole beside Output.
+    if texts.plan {
+        output_w +=
+            TAB_CHROME_PX + TAB_GAP_PX + px(&tr(cx, ids::hv::PLAN_TAB, hacivat_l10n::NoArgs));
     }
     let untyped = tr(cx, ids::hv::RESULTS_UNTYPED, hacivat_l10n::NoArgs);
     let untyped_short = tr(cx, ids::hv::RESULTS_UNTYPED_SHORT, hacivat_l10n::NoArgs);
@@ -1599,8 +1626,10 @@ impl Render for ResultsHost {
         };
         self.shown = Some(console);
         self.ensure_tile(console, &results, window, cx);
-        let ran =
-            self.tiles.get(&console).is_some_and(|t| t.ran) || !results.read(cx).tabs().is_empty();
+        // ## m5-t47b: or holds a plan.
+        let ran = self.tiles.get(&console).is_some_and(|t| t.ran)
+            || !results.read(cx).tabs().is_empty()
+            || results.read(cx).has_plan();
         if !ran {
             // A console that never ran keeps the M1 tile.
             self.guard_focus(None, window, cx);
@@ -1858,8 +1887,15 @@ pub fn register_commands(cx: &mut App) {
         id: "results.copy",
         title_id: ids::hv::CMD_RESULTS_COPY.id,
         context: "Workspace",
-        run: Rc::new(|window, cx| dispatch_grid(GridCommand::Copy { headers: false }, window, cx)),
-        enabled: |cx| active_entry(cx).is_some(),
+        // ## m5-t47b fix round 1 (M5, named lines): on the Plan tab it copies the plan's text,
+        // the keyboard's way to the toolbar's Copy (a Tool button, not a Tab stop).
+        run: Rc::new(|window, cx| {
+            if super::explain_view::copy_shown_plan(window, cx) {
+                return;
+            }
+            dispatch_grid(GridCommand::Copy { headers: false }, window, cx)
+        }),
+        enabled: |cx| active_entry(cx).is_some() || super::explain_view::shown_plan_copyable(cx),
     });
     let _ = reg.register(ActionDef {
         id: "results.fetch_more",
