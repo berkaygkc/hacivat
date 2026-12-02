@@ -1,6 +1,7 @@
 //! M5 Task 1a: the resolver seams fail closed (F31): `Unknown`, never `Missing` (only `Missing`
 //! may produce a diagnostic). Task 21 replaced the resolution stubs (an empty tree and an
 //! unloaded catalog stay `Unknown`); the effects and touched-objects stubs wait for Task 22.
+//! Task 28 replaced the subquery oracle stub.
 
 use std::sync::Arc;
 
@@ -123,8 +124,10 @@ fn stub_touched_facade_is_not_implemented() {
     assert!(!t.complete && t.objects.is_empty());
 }
 
+// ## m5-t28: the stub (names nothing) is replaced by the oracle; `tests/subquery.rs` holds the
+// rules. Outside the parentheses it names nothing; inside, the derived table without them.
 #[test]
-fn stub_subquery_oracle_names_nothing() {
+fn subquery_oracle_names_the_derived_table() {
     use sql_dialect::ClientFlavor;
     use sql_resolve::subquery::TreeSubqueryOracle;
     use sql_split::exec_range::SubqueryOracle;
@@ -142,10 +145,19 @@ fn stub_subquery_oracle_names_nothing() {
             _ => None,
         })
         .expect("one statement");
-    for caret in [0u32, 15, 22] {
+    for (caret, want) in [
+        (0u32, None),
+        (14, None),
+        (15, Some(15..23)),
+        (23, Some(15..23)),
+        (24, None),
+    ] {
         assert_eq!(
-            TreeSubqueryOracle.innermost_runnable_subquery(&snap, &stmt, caret.into()),
-            None
+            TreeSubqueryOracle
+                .innermost_runnable_subquery(&snap, &stmt, caret.into())
+                .map(|r| usize::from(r.start())..usize::from(r.end())),
+            want,
+            "{caret}"
         );
     }
 }

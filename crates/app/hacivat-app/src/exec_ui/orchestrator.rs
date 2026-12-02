@@ -300,18 +300,47 @@ pub fn resolve_for_run_with(
     remembered: Option<sql_split::exec_range::CandidateKind>,
     custom: &RunPolicy,
 ) -> Resolution {
+    resolve_for_run_subquery(doc, at, action, remembered, custom, None)
+}
+
+// ## m5-t28 (named exception; R-M5-27, R-M5-34)
+/// [`resolve_for_run_with`] with the subquery oracle on (`subq`; `None`: off, as Explain and an
+/// unknown SQL context ask): the innermost runnable subquery at the caret is a chooser
+/// candidate (D-011). The oracle reads the document's subquery map
+/// (`SqlLanguageService::subquery_map`) and parses a statement the map lacks, here off the UI
+/// thread, so its answers are the band's (`sql_resolve::subquery::MapOracle`); Run and its gate
+/// preview ask with the same one.
+pub fn resolve_for_run_subquery(
+    doc: &sql_split::DocSnapshot,
+    at: &hacivat_ui_editor::ExecAt,
+    action: ExecAction,
+    remembered: Option<sql_split::exec_range::CandidateKind>,
+    custom: &RunPolicy,
+    subq: Option<Option<&sql_resolve::subquery::SubqueryMap>>,
+) -> Resolution {
     let points = exec_points(at);
     let policy = hacivat_sql_editor::run_policy(action, custom);
-    let run = hacivat_exec::resolve_units_in(
+    let oracle = subq.map(|map| sql_resolve::subquery::MapOracle::new(map, true));
+    let run = hacivat_exec::resolve_units_with_subquery(
         doc,
         &points,
         run_action(action),
         policy,
         remembered,
         &NoOracle,
+        oracle
+            .as_ref()
+            .map(|o| o as &dyn sql_split::exec_range::SubqueryOracle),
     );
-    let band = hacivat_sql_editor::preview_with(doc, at, action, true, remembered, custom);
-    if agrees(&band, &run) {
+    let band = match &oracle {
+        Some(o) => {
+            hacivat_sql_editor::preview_with_oracle(doc, at, action, true, remembered, custom, o)
+        }
+        None => Some(hacivat_sql_editor::preview_with(
+            doc, at, action, true, remembered, custom,
+        )),
+    };
+    if band.is_some_and(|band| agrees(&band, &run)) {
         run
     } else {
         tracing::warn!("Run and its preview disagree: nothing is sent");
@@ -463,6 +492,8 @@ fn on_execute(console: ConsoleId, req: ExecRequest, cx: &mut App) {
         .service
         .as_ref()
         .and_then(|s| s.doc_snapshot(req.doc, req.snapshot.version));
+    // ## m5-t28: the subquery oracle's map (the band's), for a known SQL context only.
+    let map = state.service.as_ref().and_then(|s| s.subquery_map(req.doc));
     let buffer = req.snapshot.buffer.clone();
     let (at, action) = (req.at.clone(), req.action);
     let resolve = cx.background_executor().spawn(async move {
@@ -472,7 +503,10 @@ fn on_execute(console: ConsoleId, req: ExecRequest, cx: &mut App) {
         };
         let doc = reused.unwrap_or_else(|| analyse(ctx));
         // ## m3b-t24-exec-ui: under the console's run policy (CHOOSE-06).
-        let r = resolve_for_run_with(&doc, &at, action, remembered, &custom);
+        // ## m5-t28: the subquery oracle on for a known context (an unknown one asks without
+        // it, as the band does).
+        let subq = (!unknown).then_some(map.as_deref());
+        let r = resolve_for_run_subquery(&doc, &at, action, remembered, &custom, subq);
         // ## m3b-t24-exec-ui: an uncertain boundary offers "Run as one" over its region
         // (R-M3-60), never preselected. Its region is read from this reading; with unknown modes
         // its classification still reads every mode (fail-closed).

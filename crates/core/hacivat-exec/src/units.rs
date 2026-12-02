@@ -57,6 +57,8 @@ use sql_split::exec_range::{
     Candidate, CandidateKind, CaretOrSelection, ExecPolicy, RangeResolution, TextRange, UnitKind,
     UnitSpan, resolve,
 };
+// ## m5-t28 (named exception: Task 28 wires the subquery oracle into Run)
+use sql_split::exec_range::SubqueryOracle;
 use sql_split::{AmbiguityReason, AmbiguousBoundary, DocSnapshot, Item, SplitMode, Stmt, head};
 // ## m3b-t15-gate
 use hacivat_driver::Protocol;
@@ -248,7 +250,23 @@ pub fn resolve_units_in(
     remembered: Option<CandidateKind>,
     oracle: &dyn SplitOracle,
 ) -> Resolution {
-    match resolve(doc, at, &policy, SplitMode::Execution, None, remembered) {
+    resolve_units_with_subquery(doc, at, action, policy, remembered, oracle, None)
+}
+
+// ## m5-t28 (named exception; R-M5-4, R-M5-27): Run's one path to the subquery oracle.
+/// [`resolve_units_in`] with `subq` as the subquery oracle (M5 Task 28: the innermost runnable
+/// subquery at the caret is a chooser candidate under D-011's `Ask`). The caller passes the
+/// oracle its Run preview resolves with, so the two agree (R-M3-8).
+pub fn resolve_units_with_subquery(
+    doc: &DocSnapshot,
+    at: &[CaretOrSelection],
+    action: RunAction,
+    policy: ExecPolicy,
+    remembered: Option<CandidateKind>,
+    oracle: &dyn SplitOracle,
+    subq: Option<&dyn SubqueryOracle>,
+) -> Resolution {
+    match resolve(doc, at, &policy, SplitMode::Execution, subq, remembered) {
         RangeResolution::Units(spans) => units_of(doc, &spans),
         RangeResolution::Ask {
             candidates,
@@ -281,14 +299,15 @@ fn span(r: TextRange) -> Range<usize> {
 /// Why `s` is not sent, if it is not.
 // ## m3a-f1-followups (named exception, follow-up F1-a): the splitter's kind decides a `COPY`
 // (it was a second, text-based reading of the unit's words that took `)COPY` for one).
-fn refusal(s: &UnitSpan) -> Option<RefuseReason> {
+fn refusal(doc: &DocSnapshot, s: &UnitSpan) -> Option<RefuseReason> {
     match s.kind {
         UnitKind::CopyIn { .. } | UnitKind::CopyStream => Some(RefuseReason::CopyStream),
         // ## m3b-t15-gate: a selection run as one is sent as one unit (R-M3-60).
         UnitKind::Verbatim => None,
-        // ## m3a-f1-followups (fix round 1, M2): no production `SubqueryOracle` exists and nothing
-        // builds `Batch` today. A future oracle's range carries no splitter head, so (M3b) it
-        // must pass `mentions_copy`, or be split again for its head, before it becomes a unit.
+        // ## m3a-f1-followups (fix round 1, M2): a subquery oracle's range carries no splitter
+        // head, so it must pass `mentions_copy`. ## m5-t28: it does here (the oracle itself
+        // names no range holding the word, `sql_resolve::subquery`). Nothing builds `Batch`.
+        UnitKind::Subquery if mentions_copy(doc, s.range) => Some(RefuseReason::CopyStream),
         UnitKind::Statement | UnitKind::Subquery | UnitKind::Batch => None,
     }
 }
@@ -367,7 +386,7 @@ fn units_of(doc: &DocSnapshot, spans: &[UnitSpan]) -> Resolution {
     }
     if let Some((s, reason)) = spans
         .iter()
-        .find_map(|s| refusal(s).map(|reason| (s, reason)))
+        .find_map(|s| refusal(doc, s).map(|reason| (s, reason)))
     {
         return Resolution::Refused {
             at: span(s.range),

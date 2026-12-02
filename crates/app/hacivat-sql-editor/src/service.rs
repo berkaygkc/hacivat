@@ -20,6 +20,11 @@
 //!   [`crate::FAST_PREVIEW_CAP`] also has the UI-thread copy `change` brings up to each version
 //!   in the commit path (`fast`), so it answers in the keystroke's own frame
 //!   (`LanguageService::preview_now`).
+//! - ## m5-t28 (R-M5-34): the Run preview asks with the subquery oracle over the newest
+//!   subquery map the worker published (`DocShared::subqueries`; never a parse here). Where the
+//!   map lacks the caret's statement and the caret is inside one of its parenthesised queries,
+//!   neither the worker's analysis nor the same-frame copy answers (`None`, the band keeps its
+//!   carried answer); the landing of the next map then tells the editor.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -58,6 +63,9 @@ use sql_parser::incremental::GreenCache;
 use sql_parser::pool::{DropOnPool, ParsePool};
 // ## m4b-demofix-6 fix round 2 (R-DF-11)
 use crate::fast::{FAST_BUDGET, FastState, Under};
+// ## m5-t28
+use crate::preview::preview_with_oracle;
+use sql_resolve::subquery::{MapOracle, SubqueryMap};
 
 /// The client flavor a document is analysed with: the dialect's own client whenever it has one
 /// (`alg/10` SPLIT-01: PostgreSQL and its wire-compatible servers → psql, MySQL/MariaDB →
@@ -112,6 +120,13 @@ pub(crate) struct DocShared {
     viewport: RefCell<Option<Range<usize>>>,
     /// The viewport last handed to the worker for a large document (asked once).
     asked_viewport: RefCell<Option<Range<usize>>>,
+    // ## m5-t28
+    /// The newest subquery map that landed (it answers by statement text and context, so for
+    /// every version that keeps a statement's text).
+    subqueries: RefCell<Option<Arc<SubqueryMap>>>,
+    /// A preview went unanswered for want of the map: the next map that lands tells the
+    /// editor.
+    wants_subqueries: Cell<bool>,
 }
 
 struct StatementsCache {
@@ -142,22 +157,34 @@ impl DocShared {
             syntax: RefCell::new(None),
             viewport: RefCell::new(None),
             asked_viewport: RefCell::new(None),
+            // ## m5-t28
+            subqueries: RefCell::new(None),
+            wants_subqueries: Cell::new(false),
         }
     }
 
     // ## m5-t18
     /// Stores a landed syntax (never an older version's, or an older context generation's, than
-    /// stored). Nothing reads it before Task 24, so it repaints nothing.
-    fn land_syntax(&self, s: Arc<Syntax>) {
+    /// stored). Nothing reads it before Task 24, so it repaints nothing. ## m5-t28: its subquery
+    /// map is stored too, and when a Run preview went unanswered for want of one, the notifier
+    /// to call is returned (the band asks again).
+    fn land_syntax(&self, s: Arc<Syntax>) -> Option<InvalidateFn> {
         let mut slot = self.syntax.borrow_mut();
         if slot
             .as_ref()
             .is_some_and(|old| (old.version, old.generation) > (s.version, s.generation))
         {
-            return;
+            return None;
         }
+        *self.subqueries.borrow_mut() = Some(s.subqueries.clone());
         // The one it replaces is dropped here; its trees go to the pool (`DropOnPool`).
         *slot = Some(s);
+        drop(slot);
+        if self.wants_subqueries.replace(false) {
+            self.notifier()
+        } else {
+            None
+        }
     }
 
     fn notifier(&self) -> Option<InvalidateFn> {
@@ -683,6 +710,14 @@ impl SqlLanguageService {
         self.docs.borrow().len()
     }
 
+    // ## m5-t28
+    /// The newest subquery map of `doc` (Run's oracle reads it before it parses: the same
+    /// answers as the preview's, `sql_resolve::subquery::MapOracle`).
+    pub fn subquery_map(&self, doc: DocId) -> Option<Arc<SubqueryMap>> {
+        let docs = self.docs.borrow();
+        docs.get(&doc)?.shared.subqueries.borrow().clone()
+    }
+
     /// The analysis of `doc` at exactly `version` under the console's current SQL context, if
     /// there is one (Run reuses it; R-M3-22). `None` before the context is set.
     pub fn doc_snapshot(&self, doc: DocId, version: u64) -> Option<DocSnapshot> {
@@ -724,14 +759,12 @@ async fn next_preview(
 async fn next_syntax(
     results: &mut watch::Receiver<Option<Arc<Syntax>>>,
     shared: &Weak<DocShared>,
-) -> Option<()> {
+) -> Option<Option<InvalidateFn>> {
     results.changed().await.ok()?;
     let s = results.borrow_and_update().clone();
     let sh = shared.upgrade()?;
-    if let Some(s) = s {
-        sh.land_syntax(s);
-    }
-    Some(())
+    // ## m5-t28: the notifier when a preview waited for its subquery map.
+    Some(s.and_then(|s| sh.land_syntax(s)))
 }
 
 impl LanguageService for SqlLanguageService {
@@ -753,6 +786,9 @@ impl LanguageService for SqlLanguageService {
         // ## m5-t18
         *sh.syntax.borrow_mut() = None;
         *sh.asked_viewport.borrow_mut() = None;
+        // ## m5-t28
+        *sh.subqueries.borrow_mut() = None;
+        sh.wants_subqueries.set(false);
         let (jobs, job_rx) = watch::channel(Some(e.job(snap)));
         let (out, results) = watch::channel(None);
         // ## m5-t18: the worker's syntax, landed by its own foreground task.
@@ -804,14 +840,16 @@ impl LanguageService for SqlLanguageService {
             }
         });
         // ## m5-t18: a landed syntax repaints nothing (nothing draws it before Task 24).
+        // ## m5-t28: unless a Run preview waited for its subquery map.
         let weak = Rc::downgrade(sh);
         let mut syntax_results = syntax_results;
-        let syntax_landing =
-            cx.spawn(
-                async move |_cx| {
-                    while next_syntax(&mut syntax_results, &weak).await.is_some() {}
-                },
-            );
+        let syntax_landing = cx.spawn(async move |cx| {
+            while let Some(notify) = next_syntax(&mut syntax_results, &weak).await {
+                if let Some(notify) = notify {
+                    cx.update(|cx| notify(cx));
+                }
+            }
+        });
         e.worker = Some(Worker {
             jobs,
             previews,
@@ -875,6 +913,8 @@ impl LanguageService for SqlLanguageService {
             e.shared.fast.borrow_mut().close();
             // ## m5-t18: its trees go to the pool (`DropOnPool`).
             *e.shared.syntax.borrow_mut() = None;
+            // ## m5-t28
+            *e.shared.subqueries.borrow_mut() = None;
             drop(e);
         }
     }
@@ -931,11 +971,23 @@ impl LanguageService for SqlLanguageService {
             let main = snaps.next()?;
             Some((main, snaps.collect()))
         };
-        let (doc, generation, variants) = match worker {
-            Some(a) if a.generation == current => (a.doc.clone(), a.generation, a.variants.clone()),
+        // ## m5-t28: and the worker's lexical query holds of that very analysis (the same-frame
+        // copy has none: the oracle scans its short statements).
+        let (doc, generation, variants, holds) = match worker {
+            Some(a) if a.generation == current => (
+                a.doc.clone(),
+                a.generation,
+                a.variants.clone(),
+                Some(a.holds.clone()),
+            ),
             other => match (fast(), other) {
-                (Some((f, v)), _) => (f, current, v),
-                (None, Some(a)) => (a.doc.clone(), a.generation, a.variants.clone()),
+                (Some((f, v)), _) => (f, current, v, None),
+                (None, Some(a)) => (
+                    a.doc.clone(),
+                    a.generation,
+                    a.variants.clone(),
+                    Some(a.holds.clone()),
+                ),
                 (None, None) => return None,
             },
         };
@@ -956,15 +1008,42 @@ impl LanguageService for SqlLanguageService {
             let started = std::time::Instant::now();
             // ## m3b-t24-exec-ui (named exception): under the console's run policy.
             // ## m5-t00a (PF-6): and alike under every reading of an unknown context.
-            let p = preview_alike(
-                &doc,
-                &variants,
-                at,
-                action,
-                connected,
-                sh.remembered.get(),
-                &sh.policy.get(),
-            );
+            // ## m5-t28 (R-M5-34): a known context asks with the subquery oracle over the
+            // newest map; without the map it needs, no answer (the band keeps its carried one
+            // until the map lands). An unknown context asks without it, as Run does.
+            let p = if variants.is_empty() {
+                let map = sh.subqueries.borrow().clone();
+                let oracle = MapOracle::new(map.as_deref(), false);
+                let oracle = match &holds {
+                    Some(h) => oracle.with_holds(h),
+                    None => oracle,
+                };
+                match preview_with_oracle(
+                    &doc,
+                    at,
+                    action,
+                    connected,
+                    sh.remembered.get(),
+                    &sh.policy.get(),
+                    &oracle,
+                ) {
+                    Some(p) => p,
+                    None => {
+                        sh.wants_subqueries.set(true);
+                        return None;
+                    }
+                }
+            } else {
+                preview_alike(
+                    &doc,
+                    &variants,
+                    at,
+                    action,
+                    connected,
+                    sh.remembered.get(),
+                    &sh.policy.get(),
+                )
+            };
             // ## m4b-demofix-6 fix round 4: a selection the band asks for in the same frame
             // (a keyboard selection under the cap) lexes and splits its text: it counts
             // against the same budget as the copy.

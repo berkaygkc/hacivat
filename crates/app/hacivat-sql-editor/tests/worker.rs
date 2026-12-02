@@ -805,3 +805,59 @@ fn a_reduced_tier_document_parses_only_the_viewport(cx: &mut TestAppContext) {
     wait_for(cx, "every tree", || parsed(&d).len() == 300);
     assert_eq!(d.svc.analyses(), analyses);
 }
+
+// ## m5-t28 (R-M5-25, R-M5-34; Task 18 carry)
+
+/// The subquery oracle is computed in the worker's passes, on the pool, never on the UI thread:
+/// through edits inside a subquery every pass ran off the UI thread on a big stack, no parse
+/// ever ran on the UI thread (the parser's record of the last parse on this thread stays
+/// empty), and once the map landed the preview, on the UI thread, offers the subquery: Run
+/// (D-011's `Ask`) would open the chooser on the statement with the subquery as a choice.
+#[gpui::test]
+fn oracle_never_runs_on_the_ui_thread(cx: &mut TestAppContext) {
+    assert_eq!(sql_parser::limits::last_parse_stack().entry, 0);
+    let mut d = Doc::open(
+        cx,
+        "SELECT * FROM (SELECT 1 FROM t) s;\nSELECT 2;\n",
+        Some(pg()),
+    );
+    d.svc.trace_syntax();
+    for _ in 0..5 {
+        let at = d.text().find(" FROM t").expect("the subquery");
+        d.edit(cx, at..at, ", 2");
+        cx.run_until_parked();
+    }
+    settle(cx, &d);
+    let ui = std::thread::current().id();
+    let passes = passes(&d);
+    assert!(!passes.is_empty());
+    for (version, thread, big_stack, _) in &passes {
+        assert_ne!(*thread, ui, "version {version} parsed on the UI thread");
+        assert!(big_stack, "version {version} parsed off a big stack");
+    }
+    let map = d.svc.subquery_map(DOC).expect("the subquery map landed");
+    assert_eq!(map.len(), 1, "the one statement with a subquery");
+    let at = d.text().find("2 FROM t").expect("the edited subquery");
+    let p = d
+        .preview(&caret(at), ExecAction::Execute1)
+        .expect("an answer");
+    assert_eq!(p.state, PreviewState::AskPreselected);
+    assert_eq!(
+        d.texts(&p),
+        ["SELECT * FROM (SELECT 1, 2, 2, 2, 2, 2 FROM t) s"]
+    );
+    assert_eq!(
+        p.choices, 3,
+        "the subquery, the statement and the whole script"
+    );
+    // Outside the parentheses: no subquery to offer.
+    let p = d
+        .preview(&caret(2), ExecAction::Execute1)
+        .expect("an answer");
+    assert_eq!(p.choices, 2);
+    assert_eq!(
+        sql_parser::limits::last_parse_stack().entry,
+        0,
+        "a parse ran on the UI thread"
+    );
+}

@@ -76,6 +76,8 @@ pub use candidates::{
     Candidate, CandidateKind, CaretOrSelection, LABEL_MAX_CHARS, RangeResolution, SubqueryOracle,
     UnitKind, UnitSpan,
 };
+// ## m5-t28 (R-M5-34): the lexical subquery holds.
+pub use candidates::{QUERY_HOLD_SCAN, in_query_hold, opens_query, query_holds};
 pub use policy::{ExecPolicy, InsidePolicy, OutsidePolicy, SelectionPolicy};
 
 use crate::document::DocSnapshot;

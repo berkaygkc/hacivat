@@ -1977,3 +1977,97 @@ fn caret_statement_says_how_the_statement_ends() {
         None
     );
 }
+
+// ## m5-t28 (R-M5-34): the lexical holds every subquery candidate lies in.
+
+/// `query_holds` reads the document's own tokens: a `(` whose next significant token is
+/// `SELECT`, `WITH`, `VALUES` or `TABLE` (any case, comments skipped) opens a hold up to its
+/// matching `)` (to the statement's end when unclosed); parentheses in strings, comments and
+/// dollar bodies do not count, nor does any other parenthesis.
+#[test]
+fn query_holds_follow_the_document_s_tokens() {
+    use sql_split::exec_range::{in_query_hold, query_holds};
+    let holds = |sql: &str| -> Vec<String> {
+        let doc = pg(sql);
+        let stmt = *doc.editor_split().statements().next().expect("a statement");
+        query_holds(&doc, stmt.strict, usize::MAX)
+            .expect("read")
+            .into_iter()
+            .map(|h| sql[usize::from(h.start())..usize::from(h.end())].to_owned())
+            .collect()
+    };
+    assert_eq!(
+        holds("SELECT f(1), (select 2), ( /* c */ WITH a AS (VALUES (1)) TABLE a) FROM t"),
+        [
+            "select 2",
+            " /* c */ WITH a AS (VALUES (1)) TABLE a",
+            "VALUES (1)"
+        ]
+    );
+    assert_eq!(
+        holds("SELECT 'x (SELECT 1)', $$ (SELECT 2) $$ -- (SELECT 3)\n"),
+        Vec::<String>::new()
+    );
+    assert_eq!(holds("SELECT * FROM (SELECT 1"), ["SELECT 1"]);
+    assert_eq!(holds("SELECT (1 + (SELECT 2))"), ["SELECT 2"]);
+    // Past the token cap the holds are not read.
+    let doc = pg("SELECT (SELECT 1)");
+    let stmt = *doc.editor_split().statements().next().expect("a statement");
+    assert_eq!(query_holds(&doc, stmt.strict, 3), None);
+    let h = query_holds(&doc, stmt.strict, usize::MAX).expect("read");
+    assert!(!in_query_hold(&h, at(7)));
+    assert!(in_query_hold(&h, at(8)) && in_query_hold(&h, at(16)));
+    assert!(!in_query_hold(&h, at(17)));
+}
+
+/// An oracle answer `resolve` takes only as one contiguous range inside the statement, as a
+/// `Subquery` unit with no key and no title (what `hacivat_exec` sends as it is).
+#[test]
+fn a_subquery_answer_is_one_subquery_unit_inside_the_statement() {
+    struct Fixed(TextRange);
+    impl SubqueryOracle for Fixed {
+        fn innermost_runnable_subquery(
+            &self,
+            _: &DocSnapshot,
+            _: &Stmt,
+            _: TextSize,
+        ) -> Option<TextRange> {
+            Some(self.0)
+        }
+    }
+    let sql = "SELECT * FROM (SELECT 1) s; SELECT 2;";
+    let doc = pg(sql);
+    let policy = ExecPolicy {
+        inside: InsidePolicy::SmallestSubqueryOrStatement,
+        ..ExecPolicy::default()
+    };
+    let unit = |r: std::ops::Range<usize>| {
+        let fixed = Fixed(TextRange::new(at(r.start), at(r.end)));
+        resolve(
+            &doc,
+            &caret(16),
+            &policy,
+            SplitMode::Execution,
+            Some(&fixed),
+            None,
+        )
+    };
+    match unit(15..23) {
+        RangeResolution::Units(u) => {
+            assert_eq!(u.len(), 1);
+            assert_eq!(
+                (u[0].kind, u[0].key, u[0].title_comment),
+                (UnitKind::Subquery, None, None)
+            );
+            assert_eq!(&sql[u[0].range], "SELECT 1");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Outside the statement, or empty: the statement runs.
+    for r in [15..30, 23..23] {
+        match unit(r) {
+            RangeResolution::Units(u) => assert_eq!(u[0].kind, UnitKind::Statement),
+            other => panic!("{other:?}"),
+        }
+    }
+}

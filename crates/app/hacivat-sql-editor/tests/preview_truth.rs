@@ -1195,6 +1195,21 @@ fn carried_through_edits_under(
     edits: &[(bool, u16, &str)],
     readings: bool,
 ) -> Result<(), TestCaseError> {
+    carried_through_edits_asked(text, id, flavor, c0, edits, readings, None)
+}
+
+// ## m5-t28: `subquery`, the subquery oracle on (its remembered chooser kind): the answers are
+// asked with it (`preview_with_oracle`, parsing as Run does), before and after.
+/// [`carried_through_edits_under`], with the subquery oracle on when `subquery` is given.
+fn carried_through_edits_asked(
+    text: &str,
+    id: DialectId,
+    flavor: ClientFlavor,
+    c0: usize,
+    edits: &[(bool, u16, &str)],
+    readings: bool,
+    subquery: Option<Option<CandidateKind>>,
+) -> Result<(), TestCaseError> {
     use hacivat_text::{
         Annotations, Bias, ChangeSet, EditorModel, ModelConfig, Origin, SelectionRange,
         SelectionSet, Snapshot, Transaction, UserEvent,
@@ -1216,6 +1231,9 @@ fn carried_through_edits_under(
     };
     let ask = |(doc, variants): &(sql_split::DocSnapshot, Vec<sql_split::DocSnapshot>),
                c: usize| {
+        if let Some(remembered) = subquery {
+            return oracle_preview(doc, &ExecAt::Carets(smallvec![c]), remembered);
+        }
         hacivat_sql_editor::preview_alike(
             doc,
             variants,
@@ -2192,5 +2210,407 @@ fn a_statement_continued_on_the_next_line_is_never_drawn_short() {
             .unwrap_or_else(|e| panic!("{text:?}: {e}"));
         carried_through_edits(text, DialectId::Postgres, ClientFlavor::Psql, 3, &edits)
             .unwrap_or_else(|e| panic!("{text:?} asked inside: {e}"));
+    }
+}
+
+// ## m5-t28 (R-M5-27, R-M5-34; GC "The band truth rule"): the preview with the subquery oracle
+// on. Run resolves with the oracle that parses (`MapOracle::new(_, true)`); the band's oracle
+// reads the worker's map and, without it, answers only where no subquery can be named.
+
+use hacivat_sql_editor::preview_with_oracle;
+use sql_resolve::subquery::{MapOracle, TreeSubqueryOracle};
+
+/// Run's answer with the subquery oracle (it parses what it needs), as a preview.
+fn oracle_preview(
+    doc: &sql_split::DocSnapshot,
+    at: &ExecAt,
+    remembered: Option<CandidateKind>,
+) -> hacivat_ui_editor::ExecPreview {
+    preview_with_oracle(
+        doc,
+        at,
+        ExecAction::Execute1,
+        true,
+        remembered,
+        &RunPolicy::default(),
+        &MapOracle::new(None, true),
+    )
+    .expect("an oracle that parses always answers")
+}
+
+fn subquery_pieces(id: DialectId) -> &'static [&'static str] {
+    match id {
+        DialectId::Postgres => &[
+            "SELECT * FROM (SELECT 1) s;",
+            "SELECT (SELECT 2) AS x FROM t;",
+            "WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT * FROM b;",
+            "SELECT * FROM t WHERE a IN (SELECT b FROM u);",
+            "SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a);",
+            "SELECT 'x (SELECT 1)';",
+            "(SELECT 4) UNION (SELECT 5);",
+            "\nSELECT 3\n",
+            "(",
+            ")",
+            "'",
+            " ",
+        ],
+        DialectId::MySql => &[
+            "SELECT * FROM (SELECT 1) s;",
+            "SELECT (SELECT 2) AS x FROM t;",
+            "SELECT * FROM t WHERE a IN (SELECT b FROM u);",
+            "INSERT INTO t VALUES ((SELECT max(id) FROM u));",
+            "SELECT `(SELECT 1)`;",
+            "\nSELECT 3\n",
+            "(",
+            ")",
+            " ",
+        ],
+        _ => &[
+            "SELECT * FROM (SELECT 1) s;",
+            "SELECT (SELECT 2) AS x FROM t;",
+            "WITH a AS (SELECT 1 AS x) SELECT * FROM a;",
+            "SELECT [(SELECT 1)];",
+            "\nSELECT 3\n",
+            "(",
+            ")",
+            " ",
+        ],
+    }
+}
+
+fn subquery_docs() -> impl Strategy<Value = (DialectId, ClientFlavor, String)> {
+    prop_oneof![
+        Just((DialectId::Postgres, ClientFlavor::Psql)),
+        Just((DialectId::MySql, ClientFlavor::MySqlCli)),
+        Just((DialectId::Sqlite, ClientFlavor::Sqlite3)),
+    ]
+    .prop_flat_map(|(id, flavor)| {
+        let n = subquery_pieces(id).len();
+        proptest::collection::vec(0..n, 1..6).prop_map(move |ix| {
+            (
+                id,
+                flavor,
+                ix.iter().map(|&i| subquery_pieces(id)[i]).collect(),
+            )
+        })
+    })
+}
+
+const REMEMBERED: [Option<CandidateKind>; 4] = [
+    None,
+    Some(CandidateKind::Subquery),
+    Some(CandidateKind::FromCaret),
+    Some(CandidateKind::WholeScript),
+];
+
+/// The preview with the oracle against what execution resolves with it, at one place.
+fn oracle_preview_matches_resolve(
+    (id, flavor, text): &(DialectId, ClientFlavor, String),
+    at: &At,
+    remembered: Option<CandidateKind>,
+) -> Result<(), TestCaseError> {
+    let doc = SqlDocument::new(text.clone(), DialectCtx::new(*id, None), *flavor).snapshot();
+    let (exec_at, points) = place(text, at);
+    let p = oracle_preview(&doc, &exec_at, remembered);
+    let run = resolve(
+        &doc,
+        &points,
+        &ExecPolicy::default(),
+        SplitMode::Execution,
+        Some(&TreeSubqueryOracle),
+        remembered,
+    );
+    match &run {
+        RangeResolution::Units(u) if sent(u) => {
+            prop_assert_eq!(p.state, PreviewState::Units, "{:?}", run);
+            prop_assert_eq!(p.ranges.to_vec(), ranges(u));
+        }
+        RangeResolution::Ask {
+            candidates,
+            preselect,
+        } if sent(&candidates[*preselect].units) => {
+            prop_assert_eq!(p.state, PreviewState::AskPreselected, "{:?}", run);
+            prop_assert_eq!(p.ranges.to_vec(), ranges(&candidates[*preselect].units));
+            prop_assert_eq!(p.choices as usize, candidates.len());
+        }
+        RangeResolution::NothingToRun => prop_assert_eq!(p.state, PreviewState::Nothing),
+        _ => prop_assert_eq!(p.state, PreviewState::Uncertain, "{:?}", run),
+    }
+    Ok(())
+}
+
+/// The M3 property with the oracle on, through the real service: once a document's syntax
+/// (and its subquery map) landed, the band's answer at every caret, under every remembered
+/// chooser kind, is what Run resolves with the oracle there. Then the pure adapter, over
+/// random subquery-bearing scripts of the three dialects.
+#[gpui::test]
+fn preview_truth_with_the_subquery_oracle(cx: &mut TestAppContext) {
+    for text in [
+        "SELECT * FROM (SELECT 1) s;\nSELECT x FROM t WHERE a IN (SELECT b FROM u) AND EXISTS (SELECT 1 FROM v WHERE v.a = t.a);\n",
+        "WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT (SELECT 2), x FROM b;",
+    ] {
+        let d = Doc::open(cx, text, Some(pg()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !d.svc.syntax_settled(DOC) {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(2));
+            cx.run_until_parked();
+            assert!(std::time::Instant::now() < until, "the syntax settles");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let doc = SqlDocument::new(text.to_string(), pg().0, pg().1).snapshot();
+        let mut subqueries = 0;
+        for remembered in REMEMBERED {
+            cx.update(|cx| d.svc.set_remembered_kind(DOC, remembered, cx));
+            for c in (0..=text.len()).filter(|&c| text.is_char_boundary(c)) {
+                let p = d
+                    .preview(&caret(c), ExecAction::Execute1)
+                    .unwrap_or_else(|| panic!("{text:?} at {c}: no answer with the map landed"));
+                let want = oracle_preview(&doc, &caret(c), remembered);
+                assert_eq!(p, want, "{text:?} at {c}, {remembered:?}");
+                subqueries += usize::from(
+                    remembered == Some(CandidateKind::Subquery)
+                        && p.ranges
+                            .iter()
+                            .any(|r| r.start > 0 && text[..r.start].ends_with('(')),
+                );
+            }
+        }
+        assert!(subqueries > 0, "{text:?}: a subquery was offered");
+    }
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(cases()));
+    runner
+        .run(&(subquery_docs(), carets()), |(doc, at)| {
+            for remembered in REMEMBERED {
+                oracle_preview_matches_resolve(&doc, &at, remembered)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+    /// R-M5-34: under both oracle policies, at every caret, an answer given without the map
+    /// (the same-frame copy, a version whose map has not landed) is the oracle's answer: the
+    /// band never claims a statement the oracle would narrow.
+    #[test]
+    fn fast_preview_never_claims_a_statement_the_oracle_would_narrow(
+        (id, flavor, text) in subquery_docs(),
+    ) {
+        let doc = SqlDocument::new(text.clone(), DialectCtx::new(id, None), flavor).snapshot();
+        let narrow = ExecPolicy {
+            inside: InsidePolicy::SmallestSubqueryOrStatement,
+            ..ExecPolicy::default()
+        };
+        let mut answered = 0;
+        for c in (0..=text.len()).filter(|&c| text.is_char_boundary(c)) {
+            let at = ExecAt::Carets(smallvec![c]);
+            for remembered in REMEMBERED {
+                let fast = MapOracle::new(None, false);
+                if let Some(p) = preview_with_oracle(
+                    &doc,
+                    &at,
+                    ExecAction::Execute1,
+                    true,
+                    remembered,
+                    &RunPolicy::default(),
+                    &fast,
+                ) {
+                    answered += 1;
+                    prop_assert_eq!(p, oracle_preview(&doc, &at, remembered), "{:?} at {}", text, c);
+                }
+            }
+            let points = [CaretOrSelection::Caret(TextSize::from(c as u32))];
+            let fast = MapOracle::new(None, false);
+            let got = resolve(&doc, &points, &narrow, SplitMode::Execution, Some(&fast), None);
+            if !fast.missed() {
+                let want = resolve(
+                    &doc,
+                    &points,
+                    &narrow,
+                    SplitMode::Execution,
+                    Some(&TreeSubqueryOracle),
+                    None,
+                );
+                prop_assert_eq!(got, want, "{:?} at {}", text, c);
+            }
+        }
+        prop_assert!(answered > 0);
+    }
+
+    /// The band carries an oracle answer from one caret to another only where Run answers the
+    /// same (the zone of its innermost subquery), under every remembered kind.
+    #[test]
+    fn an_oracle_answer_is_drawn_at_another_caret_only_where_run_answers_the_same(
+        (id, flavor, text) in subquery_docs(),
+        f in any::<u16>(),
+    ) {
+        let doc = SqlDocument::new(text.clone(), DialectCtx::new(id, None), flavor).snapshot();
+        let buf = hacivat_text::TextBuffer::from_str(&text);
+        let c0 = offset(&text, f);
+        for remembered in REMEMBERED {
+            let p0 = oracle_preview(&doc, &ExecAt::Carets(smallvec![c0]), remembered);
+            if p0.state == PreviewState::Nothing {
+                continue;
+            }
+            for c in (0..=text.len()).filter(|&c| text.is_char_boundary(c)) {
+                if holds_at(&p0, &buf, c) {
+                    let p = oracle_preview(&doc, &ExecAt::Carets(smallvec![c]), remembered);
+                    prop_assert_eq!(&p, &p0, "{:?}: the answer at {} drawn at {}", text, c0, c);
+                }
+            }
+        }
+    }
+
+    /// The same after up to three edits (typed or pasted pieces, bare words aside), with the
+    /// oracle on, the chooser remembering nothing or the subquery.
+    #[test]
+    fn a_carried_oracle_answer_is_drawn_after_edits_only_where_run_answers_the_same(
+        (id, flavor, text) in subquery_docs(),
+        f in any::<u16>(),
+        edits in proptest::collection::vec(
+            (any::<bool>(), any::<u16>(), any::<prop::sample::Index>()),
+            1..4,
+        ),
+    ) {
+        let c0 = offset(&text, f);
+        let edits: Vec<(bool, u16, &str)> = edits
+            .iter()
+            .map(|&(at_caret, g, k)| {
+                (at_caret, g, subquery_pieces(id)[k.index(subquery_pieces(id).len())])
+            })
+            .collect();
+        for remembered in [None, Some(CandidateKind::Subquery)] {
+            carried_through_edits_asked(&text, id, flavor, c0, &edits, false, Some(remembered))?;
+        }
+    }
+}
+
+/// R-M5-34 / GC "Threading and stacks": the same-frame copy never parses. Typing into and
+/// around a subquery under the cap, and asking the band at every caret in the keystroke's
+/// frame (the copy) and after the analysis landed, runs no parse on the UI thread: the
+/// parser's record of the last parse on this thread stays empty.
+#[gpui::test]
+fn fast_path_never_parses(cx: &mut TestAppContext) {
+    assert_eq!(sql_parser::limits::last_parse_stack().entry, 0);
+    let text = "SELECT * FROM (SELECT 1 FROM t) s WHERE a IN (SELECT b FROM u);\n";
+    let mut d = Doc::analysed(cx, text, pg());
+    for (i, piece) in ["x", " ", "y", "'", "(", ")", "z"].into_iter().enumerate() {
+        let at = if i % 2 == 0 {
+            d.text().find(" FROM t").expect("the subquery")
+        } else {
+            d.text().len() - 2
+        };
+        d.edit(cx, at..at, piece);
+        let now = d.text();
+        assert!(d.svc.preview_now(DOC));
+        for c in (0..=now.len()).filter(|&c| now.is_char_boundary(c)) {
+            let _ = d.preview(&caret(c), ExecAction::Execute1);
+        }
+        let doc = SqlDocument::new(now.clone(), pg().0, pg().1).snapshot();
+        let _ = preview_with(
+            &doc,
+            &caret(3),
+            ExecAction::Execute1,
+            true,
+            None,
+            &RunPolicy::default(),
+        );
+        cx.run_until_parked();
+        for c in (0..=now.len()).filter(|&c| now.is_char_boundary(c)) {
+            let _ = d.preview(&caret(c), ExecAction::Execute1);
+        }
+        assert_eq!(
+            sql_parser::limits::last_parse_stack().entry,
+            0,
+            "a parse ran on the UI thread after {piece:?}"
+        );
+    }
+}
+
+/// GC "The band truth rule" with the oracle on, frame by frame (the PO's band flicker): a
+/// statement with a subquery typed key by key, then caret moves into and out of the subquery,
+/// with the chooser remembering nothing and then the subquery. In every frame (the keystroke's,
+/// after the analysis landed, after the 50 ms ask) the band draws nothing or exactly Run's
+/// answer for that text and caret (never the statement where Run would offer the subquery
+/// first, nor the reverse); after the 50 ms ask it is drawn once it has started; a caret moved
+/// into the subquery gets the subquery in that very frame.
+#[gpui::test]
+fn typing_a_subquery_keeps_the_band_true_in_every_frame(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_ui_editor::preview::{BandStyle, PREVIEW_DELAY, current};
+    for remembered in [None, Some(CandidateKind::Subquery)] {
+        let (editor, vcx, svc) = real_editor(cx, "");
+        vcx.update(|_, cx| svc.set_remembered_kind(DOC, remembered, cx));
+        vcx.run_until_parked();
+        let truth = |vcx: &mut gpui::VisualTestContext| {
+            let (text, at) = editor.read_with(vcx, |v, _| {
+                let s = v.snapshot();
+                (s.buffer.to_string_with_bom(), s.selection.main().head)
+            });
+            let doc = SqlDocument::new(text.clone(), pg().0, pg().1).snapshot();
+            let p = oracle_preview(&doc, &caret(at), remembered);
+            let style = match p.state {
+                PreviewState::Units | PreviewState::AskPreselected => Some(BandStyle::Run),
+                PreviewState::Uncertain => Some(BandStyle::Uncertain),
+                PreviewState::NoConnection => Some(BandStyle::Offline),
+                PreviewState::Nothing => None,
+            };
+            let units: Vec<_> = p
+                .ranges
+                .iter()
+                .filter(|r| !r.is_empty())
+                .map(|r| trimmed(&text, r))
+                .collect();
+            (text, style.map(|s| (s, units)))
+        };
+        let band = |vcx: &mut gpui::VisualTestContext, text: &str| {
+            editor.read_with(vcx, |v, _| {
+                current(v).map(|p| {
+                    let units: Vec<_> = p.units.iter().map(|r| trimmed(text, r)).collect();
+                    (p.style, units)
+                })
+            })
+        };
+        let line = "select ad from sehir where id in (select id from t where x = 'İ') ;";
+        let mut started = false;
+        for (i, ch) in line.char_indices() {
+            editor.update_in(vcx, |v, window, cx| {
+                v.replace_text_in_range(None, &ch.to_string(), window, cx);
+            });
+            let what = format!("{remembered:?} {:?}", &line[..i + ch.len_utf8()]);
+            for frame in ["the keystroke", "the analysis landed", "the 50 ms ask"] {
+                match frame {
+                    "the analysis landed" => vcx.run_until_parked(),
+                    "the 50 ms ask" => {
+                        vcx.executor().advance_clock(PREVIEW_DELAY);
+                        vcx.run_until_parked();
+                    }
+                    _ => {}
+                }
+                let (text, want) = truth(vcx);
+                match band(vcx, &text) {
+                    Some(drawn) => {
+                        assert_eq!(Some(drawn), want, "{what}: the band at {frame}");
+                        started = true;
+                    }
+                    None => assert!(
+                        !started || frame != "the 50 ms ask",
+                        "{what}: no band after the 50 ms ask"
+                    ),
+                }
+            }
+        }
+        assert!(started);
+        // Into the subquery, and out of it: the answer in the move's own frame.
+        let inner = line.find("id from t").expect("the subquery");
+        for at in [inner, 3, inner + 5, line.len() - 2] {
+            editor.update(vcx, |v, cx| v.select_range(at..at, cx));
+            let (text, want) = truth(vcx);
+            assert!(want.is_some());
+            assert_eq!(band(vcx, &text), want, "{remembered:?}: moved to {at}");
+        }
     }
 }
