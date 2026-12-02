@@ -1,7 +1,8 @@
 //! JOIN and ON inference (Task 34; alg/12 SQL-COMPL-02, R-05, D-056).
 //!
-//! **After `JOIN`** ([`join_candidates`]): the items before the caret in the same FROM clause,
-//! nearest first, each a catalog relation `l`. For every relation `o` reachable from one:
+//! **After `JOIN`** ([`join_candidates`]): the items of the JOIN's left operand (a comma or
+//! parentheses bound it; a CTE's name is never a catalog item), nearest first, each a catalog
+//! relation `l`. For every relation `o` reachable from one:
 //! - tier 1, a real foreign key in either direction (A-13: the catalog lists both ends'),
 //!   every column pair of a composite key `AND`-joined in the key's column order;
 //! - tier 2, a stored virtual foreign key (D-057), the same way;
