@@ -510,10 +510,31 @@ pub struct SqlLanguageService {
     /// The app's shared green cache (R-M5-5): every document's statement parses.
     green: SharedGreen,
     // ## m5-t18-fr1 (I1)
-    /// The service's parse pool (`min(4, cores / 2)` big-stack threads, started at the first
+    /// The service's parse pool (`min(4, cores / 2)` big-stack threads, taken at the first
     /// `open`), shared by every document's worker: bounded parallelism when many documents
-    /// open at once. Task 36 hands the app's pool over.
+    /// open at once. Task 36 hands the app's pool over. ## m5-ci-7: the process's pool
+    /// ([`shared_pool`]), shared with every other service.
     pool: std::cell::OnceCell<Arc<ParsePool>>,
+}
+
+// ## m5-ci-7
+/// The parse pool every service shares. The app makes a service per console and per DDL view,
+/// so a pool per service started `min(4, cores / 2)` threads for each one (CI run 46845177202:
+/// the shots run's live threads grew by the pool's size with every console shot). The first
+/// service to open a document starts it; it stops (its threads end) when its last holder
+/// drops it, and the next `open` starts a new one. Never more than one at a time.
+fn shared_pool() -> Arc<ParsePool> {
+    static SHARED: std::sync::Mutex<std::sync::Weak<ParsePool>> =
+        std::sync::Mutex::new(std::sync::Weak::new());
+    let mut shared = SHARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pool) = shared.upgrade() {
+        return pool;
+    }
+    let pool = Arc::new(ParsePool::new(worker::pool_threads()));
+    *shared = Arc::downgrade(&pool);
+    pool
 }
 
 // ## m5-t18
@@ -788,6 +809,13 @@ impl SqlLanguageService {
         self.parsing.hold(on);
     }
 
+    // ## m5-ci-7
+    /// Test hook: the parse pool this service's workers use (`None` before its first `open`).
+    #[cfg(feature = "test-support")]
+    pub fn parse_pool(&self) -> Option<Arc<ParsePool>> {
+        self.pool.get().cloned()
+    }
+
     /// How many documents the service holds state for (tests: none after `close`).
     #[doc(hidden)]
     pub fn open_documents(&self) -> usize {
@@ -874,11 +902,9 @@ impl LanguageService for SqlLanguageService {
             out: syntax_out,
             parsing: self.parsing.clone(),
             green: self.green.0.clone(),
-            // ## m5-t18-fr1 (I1): started once, at the service's first `open`.
-            pool: self
-                .pool
-                .get_or_init(|| Arc::new(ParsePool::new(worker::pool_threads())))
-                .clone(),
+            // ## m5-t18-fr1 (I1): taken once, at the service's first `open`. ## m5-ci-7: the
+            // process's shared pool.
+            pool: self.pool.get_or_init(shared_pool).clone(),
             wait: Box::new(move |d| executor.timer(d)),
         };
         let analysis = cx.background_executor().spawn(worker::run(
@@ -1188,5 +1214,28 @@ impl LanguageService for SqlLanguageService {
             out.push(e.highlight.clone());
         }
         out
+    }
+}
+
+// ## m5-ci-7
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every caller gets the one pool while anyone holds it; with its last holder gone it is
+    /// dropped (its threads end) and the next caller starts a new one. (No other test of this
+    /// binary takes the shared pool.)
+    #[test]
+    fn the_shared_pool_is_one_and_ends_with_its_last_holder() {
+        let a = shared_pool();
+        let b = shared_pool();
+        assert!(Arc::ptr_eq(&a, &b), "one pool while it is held");
+        assert!(a.threads() >= 1);
+        let gone = Arc::downgrade(&a);
+        drop((a, b));
+        assert!(gone.upgrade().is_none(), "dropped with its last holder");
+        let c = shared_pool();
+        assert!(c.threads() >= 1, "a new pool, with threads of its own");
+        assert_eq!(c.run(|| 7), Ok(7));
     }
 }

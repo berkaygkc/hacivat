@@ -4550,3 +4550,43 @@ ADR 0007 `## m5-t24`.)
   against the stub bodies.
 - Both run on a parser stack (the worker's pass, R-M5-25); `hacivat-sql-editor`'s
   `highlight::syntax_l2` asserts it.
+
+## m5-ci-7 — one parse pool per process; two CI races
+
+CI run 46845177202 (m5 3eaef5fd) failed in three jobs. Fixed on `m5-ci-7`.
+
+- **Shots thread leak (Linux and macOS pseudo-screens).** `shots.rs`' thread check: "50 live
+  threads after 527 shots, 16 after the first" (Linux), "37 after 1052, 4 after the first"
+  (macOS). The growth was the pool size times the console shots: 2 a shot on the 4-core Linux
+  runner (17 console shots, +34), 1 on the 3-core macOS runner (32 shots, +33), 4 locally
+  (14 cores: 8 → 43 threads after 10 console shots). Cause: Task 18 fix round 1 gave each
+  `SqlLanguageService` its own `ParsePool` (`min(4, cores / 2)` `hacivat-parse-N` threads), on
+  the reading that the service is one per app. The app makes one per console view and one per
+  DDL view, so N consoles started N pools. Each shot's app also left its pool's threads
+  running: some holder of the pool outlives the shot in the harness. This fix does not find
+  which one. With one shared pool, such a holder keeps the single pool alive and no new
+  threads start.
+  - **Fix.** `service::shared_pool()`: one pool per process, held through a `static
+    Mutex<Weak<ParsePool>>`. Every service takes it at its first `open`; its threads end when the
+    last holder drops it, and the next `open` starts a new one. There is never more than one
+    pool at a time, and it is still `min(4, cores / 2)` threads. Task 36 still hands the app's
+    pool over and replaces this.
+  - `THREAD_SLACK` is unchanged.
+  - Tests: `every_service_parses_on_one_shared_pool` (`tests/worker.rs`, through the
+    `test-support` hook `SqlLanguageService::parse_pool`) and the unit test
+    `the_shared_pool_is_one_and_ends_with_its_last_holder`.
+  - Local runs (macOS, 14 cores): the 128 console shots went from 8 to 9 threads. Each full
+    shard (`--shard 1/2` and `2/2`, 3,022 shots each) went from 4 threads after the first shot
+    to 9 after the last.
+- **SQLite attach tests on Windows (Task 49).** This is ADR 0008 `## m5-ci-7`.
+- **Turkish-locale job: `a_dragged_console_tab_keeps_its_editor_and_session`, "no reconnect"
+  (left 2, right 1).** Verdict: **a test race, not a regression.** The test read the driver's
+  connect count right after the second console appeared. The just-passed `the same session`
+  assertion shows the dragged console kept its session. Locally the count is already 2 at that
+  point: the first console's session plus the second console's. On the loaded CI runner it read
+  1, because the second console's own connect had not started yet; the fake counts a connect
+  when it starts. That connect then landed after the drag and was counted as a reconnect. The
+  locale plays no part. The job's `setlocale` warnings show `tr_TR.UTF-8` was not even
+  installed for the first steps. The test now waits until the second console's session is
+  `Idle` before it reads the count. The console suite passed 41/41 four times, once under
+  `LANG=LC_ALL=tr_TR.UTF-8`.
