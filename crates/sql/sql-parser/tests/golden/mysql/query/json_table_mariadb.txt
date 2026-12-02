@@ -1,0 +1,81 @@
+-- construct: MariaDB JSON_TABLE
+-- kind: Select
+-- dialect: mariadb
+-- version: 10.6.0
+SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v' DEFAULT '0' ON EMPTY, NESTED PATH '$.n[*]' COLUMNS (n VARCHAR(5) CHARACTER SET utf8mb4 PATH '$'))) AS jt
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "jt"
+              DOT "."
+              NAME_REF
+                IDENT "v"
+      FROM_CLAUSE
+        WORD "FROM"
+        JSON_TABLE
+          WORD "JSON_TABLE"
+          L_PAREN "("
+          LITERAL
+            STRING "'[{\"v\": 1}]'"
+          COMMA ","
+          LITERAL
+            STRING "'$[*]'"
+          WORD "COLUMNS"
+          JSON_TABLE_COLUMNS
+            L_PAREN "("
+            JSON_TABLE_COLUMN
+              NAME
+                IDENT "v"
+              TYPE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "INT"
+              WORD "PATH"
+              STRING "'$.v'"
+              JSON_BEHAVIOR
+                WORD "DEFAULT"
+                LITERAL
+                  STRING "'0'"
+                WORD "ON"
+                WORD "EMPTY"
+            COMMA ","
+            JSON_TABLE_COLUMN
+              WORD "NESTED"
+              WORD "PATH"
+              STRING "'$.n[*]'"
+              WORD "COLUMNS"
+              JSON_TABLE_COLUMNS
+                L_PAREN "("
+                JSON_TABLE_COLUMN
+                  NAME
+                    IDENT "n"
+                  TYPE_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "VARCHAR"
+                    TYPE_MODIFIERS
+                      L_PAREN "("
+                      LITERAL
+                        NUMBER "5"
+                      R_PAREN ")"
+                    CHARACTER_SET_CLAUSE
+                      WORD "CHARACTER"
+                      WORD "SET"
+                      NAME
+                        IDENT "utf8mb4"
+                  WORD "PATH"
+                  STRING "'$'"
+                R_PAREN ")"
+            R_PAREN ")"
+          R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "jt"

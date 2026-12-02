@@ -1410,16 +1410,29 @@ impl<'a> Builder<'a> {
             // ## m5-t14c (ADR 0010 `m5-t14c`): PostgreSQL's `JSON_TABLE`/`XMLTABLE` are table
             // functions: their expressions see the items to their left (implicit LATERAL), their
             // columns stay unknown (fail closed) and the item is named by its alias only.
-            FromItem::JsonTable(t) => self.table_function_item(t.syntax(), l, outer, env),
-            FromItem::XmlTable(t) => self.table_function_item(t.syntax(), l, outer, env),
+            // ## m5-t16b: MySQL/MariaDB read the same `JSON_TABLE` node; there its columns are
+            // its column list's names (`json_table_cols`; MySQL has no column alias list).
+            FromItem::JsonTable(t) => {
+                let cols = if mysql_like(self.d) {
+                    self.json_table_cols(&t)
+                } else {
+                    Cols::Unknown
+                };
+                self.table_function_item(t.syntax(), cols, l, outer, env)
+            }
+            FromItem::XmlTable(t) => {
+                self.table_function_item(t.syntax(), Cols::Unknown, l, outer, env)
+            }
         }
     }
 
     /// ## m5-t14c: a `JSON_TABLE`/`XMLTABLE` item (`node`): its expressions are read in a scope
-    /// over the items to its left; its row type is unknown.
+    /// over the items to its left; its row type is `cols` (## m5-t16b: MySQL's JSON_TABLE names
+    /// its columns; otherwise unknown).
     fn table_function_item(
         &mut self,
         node: &SyntaxNode,
+        cols: Cols,
         l: LevelId,
         outer: Option<u32>,
         env: Option<u32>,
@@ -1433,16 +1446,51 @@ impl<'a> Builder<'a> {
             aliased: false,
             written: Vec::new(),
             source: Source::Function,
-            cols: Cols::Unknown,
+            cols,
             name_only: false,
             uncertain: false,
             keyword: false,
             layer: SourceLayer::Snapshot,
         };
         let alias = node.children().find_map(ast::Alias::cast);
+        // A column alias list over unknown columns stays unknown (`apply_alias`).
         self.apply_alias(&mut item, alias.as_ref());
-        item.cols = Cols::Unknown;
         self.push_item(l, item);
+    }
+
+    /// ## m5-t16b: a `JSON_TABLE`'s columns, nested lists included, in the servers' order
+    /// (depth first); `Cols::Unknown` when a name cannot be read. A column is known by name
+    /// only: its target is no catalog column and no level (`LevelId(u32::MAX)`, so
+    /// `col_target` answers `None` and a reference to it resolves `Maybe`, never as a column
+    /// of another relation).
+    fn json_table_cols(&self, j: &ast::JsonTable) -> Cols {
+        let Some(top) = j.json_table_columns() else {
+            return Cols::Unknown;
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![top.json_table_columns().collect::<Vec<_>>().into_iter()];
+        while let Some(list) = stack.last_mut() {
+            let Some(col) = list.next() else {
+                stack.pop();
+                continue;
+            };
+            if let Some(nested) = col.json_table_columns() {
+                stack.push(nested.json_table_columns().collect::<Vec<_>>().into_iter());
+                continue;
+            }
+            let Some(name) = col.name().and_then(|n| self.name(&n)) else {
+                return Cols::Unknown;
+            };
+            let s = stored(self.d, &name);
+            out.push(Col {
+                name: Some(s.clone()),
+                target: ColTarget::Local {
+                    level: LevelId(u32::MAX),
+                    column: Some(s),
+                },
+            });
+        }
+        Cols::Known(out)
     }
 
     /// A table reference: a visible CTE for a one-part name, else the catalog.

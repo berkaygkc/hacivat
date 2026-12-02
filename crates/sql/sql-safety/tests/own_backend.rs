@@ -223,53 +223,93 @@ fn mariadb_sequence_and_returning_not_read_own() {
     assert!(has(&r, ReasonCode::SequenceAdvance));
 }
 
+/// ## m5-t16b: a `JSON_TABLE` reads no table of its own; the own walk enters its document, so a
+/// call or an assignment there carries its effects (both readings fail closed on them), while
+/// plain `JSON_TABLE` reads and `SHOW COUNT(*) …` / MariaDB `SHOW AUTHORS|CONTRIBUTORS|LOCALES`
+/// are reads.
+#[test]
+fn json_table_documents_and_new_show_forms_own() {
+    for (d, sql) in [
+        (
+            DialectId::MySql,
+            "SELECT * FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (id FOR ORDINALITY, v INT PATH '$' NULL ON EMPTY, NESTED PATH '$.n[*]' COLUMNS (w INT EXISTS PATH '$'))) AS jt",
+        ),
+        (
+            DialectId::MariaDb,
+            "SELECT jt.v FROM JSON_TABLE((SELECT doc FROM t LIMIT 1), '$[*]' COLUMNS (v INT PATH '$.v' DEFAULT '0' ON EMPTY)) AS jt",
+        ),
+        (DialectId::MySql, "SHOW COUNT(*) ERRORS"),
+        (DialectId::MariaDb, "SHOW COUNT(*) WARNINGS"),
+        (DialectId::MariaDb, "SHOW CONTRIBUTORS"),
+    ] {
+        let r = own(d, sql);
+        assert_eq!(r.request_class, CoarseClass::Read, "{sql}: {r:?}");
+        assert!(!read_only_denies(&r), "{sql}: {r:?}");
+        assert_eq!(gate(&r), GateClass::Read, "{sql}");
+    }
+    for d in [DialectId::MySql, DialectId::MariaDb] {
+        let r = own(
+            d,
+            "SELECT * FROM JSON_TABLE(GET_LOCK('a', 1), '$' COLUMNS (v INT PATH '$')) AS jt",
+        );
+        assert!(
+            r.request_effects.contains(EffectSet::ADVISORY_LOCK),
+            "{r:?}"
+        );
+        assert!(read_only_denies(&r), "{r:?}");
+        let r = own(
+            d,
+            "SELECT * FROM JSON_TABLE(@d := '[1]', '$' COLUMNS (v INT PATH '$')) AS jt",
+        );
+        assert!(
+            r.request_effects.contains(EffectSet::SESSION_STATE),
+            "{r:?}"
+        );
+        assert_ne!(r.request_class, CoarseClass::Read, "{r:?}");
+        // A query in a path or a DEFAULT is never read: Strict refuses it.
+        let r = own(
+            d,
+            "SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$' DEFAULT (SELECT GET_LOCK('a', 1)) ON EMPTY)) AS jt",
+        );
+        assert_ne!(r.request_class, CoarseClass::Read, "{r:?}");
+        assert!(read_only_denies(&r), "{r:?}");
+    }
+    // MySQL has no `SHOW AUTHORS`.
+    let r = classify_own_mysql("SHOW AUTHORS");
+    assert_ne!(r.request_class, CoarseClass::Read, "{r:?}");
+}
+
+/// ## m5-t16b-fr1 (carry for Task 26): the own harness (`classify_own`) has no L0 limits, and
+/// sqlparser's second opinion recurses on `NESTED … COLUMNS (` without its recursion counter;
+/// `classify`'s L0 nesting check refuses such a text before any parser runs. Task 26 must keep
+/// L0 in front of the own backend; this pins that `classify` answers it `TooComplex`.
+#[test]
+fn deep_json_table_nesting_is_refused_before_any_parser() {
+    for levels in [1_000, 10_000] {
+        let text = format!(
+            "SELECT * FROM JSON_TABLE('[]', '$' COLUMNS ({}v INT PATH '$'{})) AS jt",
+            "NESTED PATH '$' COLUMNS (".repeat(levels),
+            ")".repeat(levels)
+        );
+        for d in [DialectId::MySql, DialectId::MariaDb] {
+            let r = classify(&text, &ctx_with(d, None, None));
+            assert_eq!(r.request_class, CoarseClass::Unknown, "{levels}");
+            assert!(
+                has(&r, ReasonCode::TooComplex),
+                "{levels}: {:?}",
+                reasons(&r)
+            );
+            assert!(read_only_denies(&r), "{levels}");
+        }
+    }
+}
+
 /// The read-corpus entries our Strict parser refuses today, pinned exactly (a grammar fix must
-/// remove its row): each is a fail-closed grammar gap of its grammar task (owner Task 20, which
-/// checks acceptance against the servers), or a corpus entry the server itself rejects. Under
-/// R-M5-7 (`deny_if_any_fails`) each is denied, never partially read. **Deviation for the
-/// controller (ADR 0010 `## m5-t23`):** the plan's test expects every entry `Read`; these rows
-/// must be closed or admitted before Task 26 switches the plan.
+/// remove its row): corpus entries the server itself rejects (R-M5-75: kept as errata). Under
+/// R-M5-7 (`deny_if_any_fails`) each is denied, never partially read. The eight MySQL/MariaDB
+/// grammar gaps Task 23 pinned here (`JSON_TABLE … COLUMNS` ×3, `SHOW COUNT(*) WARNINGS` ×2,
+/// MariaDB `SHOW AUTHORS|CONTRIBUTORS|LOCALES`) are read since Task 16b (ADR 0010 `## m5-t16b`).
 const OWN_READ_GAPS: &[(&str, &str, &str)] = &[
-    (
-        "mysql",
-        "SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt",
-        "JSON_TABLE COLUMNS: T15 gap (probes.txt `gap`)",
-    ),
-    (
-        "mysql",
-        "SHOW COUNT(*) WARNINGS",
-        "SHOW COUNT(*): T16 gap (stmt_probes.txt `gap`)",
-    ),
-    (
-        "mariadb",
-        "SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt",
-        "JSON_TABLE COLUMNS: T15 gap",
-    ),
-    (
-        "mariadb",
-        r#"SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v')) AS jt"#,
-        "JSON_TABLE COLUMNS: T15 gap",
-    ),
-    (
-        "mariadb",
-        "SHOW COUNT(*) WARNINGS",
-        "SHOW COUNT(*): T16 gap",
-    ),
-    (
-        "mariadb",
-        "SHOW AUTHORS",
-        "a SHOW form outside T16's list (UnsupportedFeature)",
-    ),
-    (
-        "mariadb",
-        "SHOW CONTRIBUTORS",
-        "a SHOW form outside T16's list (UnsupportedFeature)",
-    ),
-    (
-        "mariadb",
-        "SHOW LOCALES",
-        "a SHOW form outside T16's list (UnsupportedFeature)",
-    ),
     (
         "sqlite",
         "SELECT id FROM customers WHERE id > ALL (SELECT customer_id FROM orders WHERE customer_id IS NOT NULL)",
