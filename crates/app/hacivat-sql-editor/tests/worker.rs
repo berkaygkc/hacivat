@@ -9,11 +9,18 @@ use std::rc::Rc;
 
 use gpui::{TestAppContext, VisualTestContext};
 use hacivat_sql_editor::{RopeChunks, SqlLanguageService, effective_flavor};
+// ## m5-t18
+use hacivat_sql_editor::SyntaxEvent;
 use hacivat_text::TextBuffer;
+// ## m5-t18-fr1
+use hacivat_text::{EditorModel, ModelConfig};
 use hacivat_ui_editor::{
     DocId, EditorConfig, EditorView, ExecAction, LanguageService, PreviewState,
 };
+// ## m5-t18
+use hacivat_ui_editor::{DocContext, Tier};
 use sql_dialect::{ClientFlavor, DialectCtx, DialectId};
+use sql_parser::ParseErrorCode;
 use sql_split::SqlDocument;
 use sql_text::TextChunks;
 use support::{DOC, Doc, Rng, caret, mysql, pg, sqlite};
@@ -476,4 +483,325 @@ fn the_preview_epoch_follows_the_context_the_kind_and_the_policy(cx: &mut TestAp
     assert_ne!(e3, e2, "a new run policy");
     cx.update(|cx| d.svc.set_run_policy(DOC, policy, cx));
     assert_eq!(epoch(&d), e3);
+}
+
+// ## m5-t18: the worker's statement parses run on its parse pool (SQL-PARSE-04, R-M5-5,
+// R-M5-25): never on the UI thread or a GPUI executor thread, always on a big stack, after the
+// analysis the band and Run read. ## m5-t18-fr1 (I1): the passes run on the pool's own threads
+// while the worker goes on, so the tests wait for a version's syntax to settle.
+
+const SCRIPT: &str = "SELECT a FROM t;\nSELECT b FROM u WHERE x = 1;\nSELECT 1 + ;\n";
+
+/// Runs the executor until `done`, letting the pool's threads work in between (at most a
+/// minute). The worker looks for a pass's reply on a timer (fake time here), so the clock moves
+/// on by one poll each round.
+fn wait_for(cx: &mut TestAppContext, what: &str, mut done: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(2));
+        cx.run_until_parked();
+        if done() {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Waits until `doc`'s syntax landed for the editor's version and its last pass ended.
+fn settle_doc(cx: &mut TestAppContext, svc: &SqlLanguageService, doc: DocId) {
+    wait_for(cx, "the syntax settles", || svc.syntax_settled(doc));
+}
+
+fn settle(cx: &mut TestAppContext, d: &Doc) {
+    settle_doc(cx, &d.svc, DOC);
+}
+
+/// The parse passes the trace recorded: `(version, thread, big stack, statements parsed)`.
+fn passes(d: &Doc) -> Vec<(u64, std::thread::ThreadId, bool, usize)> {
+    d.svc
+        .syntax_trace()
+        .into_iter()
+        .filter_map(|e| match e {
+            SyntaxEvent::Pass {
+                version,
+                thread,
+                big_stack,
+                stats,
+            } => Some((version, thread, big_stack, stats.parsed)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Types into the script's statements, letting the worker run now and then, then lets the last
+/// version's syntax settle.
+fn type_into(d: &mut Doc, cx: &mut TestAppContext, n: usize) {
+    for i in 0..n {
+        let at = d.text().find(" FROM").unwrap_or(0);
+        d.edit(cx, at..at, "x");
+        if i % 3 == 0 {
+            cx.run_until_parked();
+        }
+    }
+    settle(cx, d);
+}
+
+/// GPUI's test executor runs the UI thread and the background executor on the test's thread:
+/// every parse ran elsewhere (the pool), and the syntax landed.
+#[gpui::test]
+fn worker_never_parses_on_the_ui_thread(cx: &mut TestAppContext) {
+    let mut d = Doc::open(cx, SCRIPT, Some(pg()));
+    d.svc.trace_syntax();
+    type_into(&mut d, cx, 10);
+    let ui = std::thread::current().id();
+    let passes = passes(&d);
+    assert!(
+        passes.iter().map(|p| p.3).sum::<usize>() >= 3,
+        "the worker parsed: {passes:?}"
+    );
+    for (version, thread, _, _) in &passes {
+        assert_ne!(*thread, ui, "version {version} parsed on the UI thread");
+    }
+    let s = d.svc.syntax_summary(DOC).expect("the syntax landed");
+    assert_eq!(s.version, d.version());
+    assert_eq!(s.items.len(), 3);
+    assert!(s.items.iter().all(|i| i.parsed));
+    assert!(!s.items[2].errors.is_empty(), "`SELECT 1 + ` has an error");
+}
+
+/// Every pass, in every dialect and through edits and a context change, ran on a big-stack
+/// thread (R-M5-25).
+#[gpui::test]
+fn worker_parses_only_on_a_big_stack(cx: &mut TestAppContext) {
+    for (ctx, flavor) in [pg(), mysql(), sqlite()] {
+        let mut d = Doc::open(cx, SCRIPT, Some((ctx, flavor)));
+        d.svc.trace_syntax();
+        type_into(&mut d, cx, 6);
+        let (other, other_flavor) = if ctx.id == DialectId::Postgres {
+            mysql()
+        } else {
+            pg()
+        };
+        cx.update(|cx| d.svc.set_sql_context(DOC, other, other_flavor, cx));
+        settle(cx, &d);
+        let passes = passes(&d);
+        assert!(passes.len() >= 2, "{passes:?}");
+        assert!(passes.iter().map(|p| p.3).sum::<usize>() >= 6);
+        assert!(
+            passes.iter().all(|p| p.2),
+            "a pass ran off a big stack: {passes:?}"
+        );
+    }
+}
+
+/// The real path (`SqlLanguageService::open` → the worker on the background executor → the
+/// parse pool) with 10,000 nested parentheses and 10,000 levels of `CASE` in function arguments
+/// in subqueries: the parse reports `TooDeep` instead of overflowing a stack, the process lives,
+/// L1 highlighting and Run's analysis still answer, and the worker goes on.
+#[gpui::test]
+fn deep_nesting_through_the_worker_path_does_not_overflow(cx: &mut TestAppContext) {
+    let texts = [
+        format!("SELECT {}1{};", "(".repeat(10_000), ")".repeat(10_000)),
+        format!("SELECT {}1;", "(SELECT f(CASE WHEN ".repeat(10_000)),
+    ];
+    for text in texts {
+        let mut d = Doc::open(cx, &text, Some(pg()));
+        d.svc.trace_syntax();
+        settle(cx, &d);
+        let s = d.svc.syntax_summary(DOC).expect("the syntax landed");
+        assert!(
+            s.items
+                .iter()
+                .any(|i| i.parsed && i.errors.contains(&ParseErrorCode::TooDeep)),
+            "a TooDeep item: {s:?}"
+        );
+        assert!(!d.all_marks().is_empty(), "L1 highlighting answers");
+        assert!(d.svc.doc_snapshot(DOC, d.version()).is_some());
+        // The worker goes on: an edit is analysed and parsed again.
+        let end = d.text().len();
+        d.edit(cx, end..end, "\nSELECT 2;");
+        settle(cx, &d);
+        let s = d.svc.syntax_summary(DOC).unwrap();
+        assert_eq!(s.version, d.version());
+        assert!(s.items.iter().all(|i| i.parsed));
+        assert!(passes(&d).iter().all(|p| p.2));
+        assert_eq!(d.svc.parse_panics(), 0);
+    }
+}
+
+/// The worker publishes a version's analysis before it parses: in every version's trace the
+/// analysis comes first; and a parse that fails takes neither the analysis nor the band with it
+/// (over the same-frame cap the band reads only the worker's analysis).
+#[gpui::test]
+fn parsing_never_delays_the_preview_landing(cx: &mut TestAppContext) {
+    let text = "SELECT 1;\nSELECT 2;\n".repeat(400);
+    assert!(text.len() > hacivat_sql_editor::FAST_PREVIEW_CAP);
+    let mut d = Doc::open(cx, &text, Some(pg()));
+    d.svc.trace_syntax();
+    // Each version settles, so each one is parsed (a pass a newer job overtakes may never run).
+    settle(cx, &d);
+    for _ in 0..5 {
+        let at = d.text().find(" 2;").unwrap();
+        d.edit(cx, at..at, "x");
+        settle(cx, &d);
+    }
+    let events = d.svc.syntax_trace();
+    let mut checked = 0;
+    for (i, e) in events.iter().enumerate() {
+        if let SyntaxEvent::Pass { version, .. } = e {
+            let analysed = SyntaxEvent::Analysed { version: *version };
+            assert!(
+                events[..i].contains(&analysed),
+                "version {version} was parsed before its analysis was published: {events:?}"
+            );
+            checked += 1;
+        }
+        if let SyntaxEvent::Published { version } = e {
+            assert!(events[..i].contains(&SyntaxEvent::Analysed { version: *version }));
+        }
+    }
+    assert!(checked >= 6, "{events:?}");
+    // A parse pass that panics (contained): the analysis landed, the band answers, no syntax
+    // is published for that version.
+    let before = d.svc.syntax_summary(DOC).unwrap().version;
+    d.svc.inject_parse_panic();
+    d.edit(cx, 0..0, " ");
+    wait_for(cx, "the injected panic", || d.svc.parse_panics() == 1);
+    cx.run_until_parked();
+    assert_eq!(d.svc.worker_panics(), 0);
+    assert!(d.svc.doc_snapshot(DOC, d.version()).is_some());
+    assert!(
+        !d.svc.preview_now(DOC),
+        "over the cap: the worker's analysis answers"
+    );
+    let p = d
+        .preview(&caret(4), ExecAction::Execute1)
+        .expect("the band answers");
+    // The same answer as a service whose parse never failed, over the same text.
+    let fresh = Doc::analysed(cx, &d.text(), pg());
+    assert_eq!(Some(p), fresh.preview(&caret(4), ExecAction::Execute1));
+    assert_eq!(d.svc.syntax_summary(DOC).unwrap().version, before);
+    // The next edit parses again.
+    d.edit(cx, 0..0, " ");
+    settle(cx, &d);
+    assert_eq!(d.svc.syntax_summary(DOC).unwrap().version, d.version());
+}
+
+// ## m5-t18-fr1 (I1)
+/// Parse passes in flight never delay an analysis: with every pass held on the pool (more large
+/// documents than the pool has threads, plus the edited one), each edit of another document is
+/// analysed, landed and answered by the band, and no syntax lands; released, every document's
+/// syntax settles. (A worker that waited on its pass would hold the test's thread here.)
+#[gpui::test]
+fn passes_in_flight_never_delay_another_documents_analysis(cx: &mut TestAppContext) {
+    let svc = SqlLanguageService::new();
+    svc.set_fast_budget(std::time::Duration::MAX);
+    svc.hold_parse_passes(true);
+    let big: String = (0..2_000)
+        .map(|i| format!("SELECT {i} FROM t WHERE a = {i};\n"))
+        .collect();
+    let (ctx, flavor) = pg();
+    let bigs: Vec<DocId> = (0..8).map(|n| DocId(100 + n)).collect();
+    let models: Vec<EditorModel> = bigs
+        .iter()
+        .map(|_| EditorModel::new(&big, ModelConfig::default()))
+        .collect();
+    for (id, m) in bigs.iter().zip(&models) {
+        cx.update(|cx| svc.set_sql_context(*id, ctx, flavor, cx));
+        cx.update(|cx| svc.open(*id, &m.snapshot(), support::connected(), cx));
+    }
+    cx.run_until_parked();
+    for (id, m) in bigs.iter().zip(&models) {
+        assert!(svc.doc_snapshot(*id, m.snapshot().version).is_some());
+        assert!(svc.syntax_summary(*id).is_none(), "every pass is held");
+    }
+    cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
+    let mut d = Doc {
+        model: EditorModel::new(&big, ModelConfig::default()),
+        svc: svc.clone(),
+    };
+    let snap = d.snap();
+    cx.update(|cx| svc.open(DOC, &snap, support::connected(), cx));
+    cx.run_until_parked();
+    for i in 0..5 {
+        let analyses = svc.analyses();
+        let at = d.text().find(" FROM").unwrap();
+        d.edit(cx, at..at, "x");
+        cx.run_until_parked();
+        assert_eq!(svc.analyses(), analyses + 1, "edit {i} was analysed");
+        assert!(svc.doc_snapshot(DOC, d.version()).is_some(), "edit {i}");
+        assert!(!svc.preview_now(DOC), "over the cap: the worker's analysis");
+        assert!(d.preview(&caret(3), ExecAction::Execute1).is_some());
+        assert!(
+            svc.syntax_summary(DOC).is_none(),
+            "the passes are still held"
+        );
+    }
+    svc.hold_parse_passes(false);
+    for id in bigs.iter().copied().chain([DOC]) {
+        settle_doc(cx, &svc, id);
+        assert!(
+            svc.syntax_summary(id)
+                .unwrap()
+                .items
+                .iter()
+                .all(|i| i.parsed)
+        );
+    }
+}
+
+/// A document the editor shows in its reduced tier gets trees only for the viewport the editor
+/// asks statements for (R-M5-16); a scroll parses the new viewport without analysing again, and
+/// a landed syntax repaints nothing.
+#[gpui::test]
+fn a_reduced_tier_document_parses_only_the_viewport(cx: &mut TestAppContext) {
+    let text: String = (0..300).map(|i| format!("SELECT {i};\n")).collect();
+    let d = Doc::open(cx, &text, Some(pg()));
+    let repaints = Rc::new(std::cell::Cell::new(0));
+    let r = repaints.clone();
+    d.svc
+        .on_update(DOC, Rc::new(move |_: &mut gpui::App| r.set(r.get() + 1)));
+    cx.update(|cx| {
+        d.svc.set_context(
+            DOC,
+            DocContext {
+                connected: true,
+                tier: Tier::Reduced,
+            },
+            cx,
+        )
+    });
+    settle(cx, &d);
+    let analyses = d.svc.analyses();
+    let painted = repaints.get();
+    let s = d.svc.syntax_summary(DOC).expect("a syntax landed");
+    assert!(s.viewport_only);
+    assert!(s.items.iter().all(|i| !i.parsed), "no viewport asked yet");
+    let line = |i: usize| text.find(&format!("SELECT {i};")).unwrap();
+    let parsed = |d: &Doc| -> Vec<usize> {
+        let s = d.svc.syntax_summary(DOC).unwrap();
+        s.items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.parsed)
+            .map(|(n, _)| n)
+            .collect()
+    };
+    // The gutter asks statements for its visible lines.
+    let view = line(100)..line(103);
+    d.svc.statements(DOC, d.version(), view.clone());
+    wait_for(cx, "the viewport's trees", || parsed(&d).len() == 4);
+    assert_eq!(parsed(&d), vec![100, 101, 102, 103]);
+    // Scrolling: the new viewport, no new analysis, no repaint.
+    d.svc.statements(DOC, d.version(), line(200)..line(201));
+    wait_for(cx, "the new viewport's trees", || parsed(&d).len() == 6);
+    assert_eq!(parsed(&d), vec![100, 101, 102, 103, 200, 201]);
+    assert_eq!(d.svc.analyses(), analyses, "a scroll analyses nothing");
+    assert_eq!(repaints.get(), painted, "a landed syntax repaints nothing");
+    // Back to the full tier: everything is parsed.
+    cx.update(|cx| d.svc.set_context(DOC, support::connected(), cx));
+    wait_for(cx, "every tree", || parsed(&d).len() == 300);
+    assert_eq!(d.svc.analyses(), analyses);
 }
