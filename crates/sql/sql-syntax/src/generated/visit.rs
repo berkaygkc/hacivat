@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:7b13258ec4eeb7a3
+// grammar-digest: fnv1a-64:63816c8e5bc9d2a2
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1782,6 +1782,26 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_overlaps_expr(&mut self, node: &ast::OverlapsExpr) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_column_target(&mut self, node: &ast::ColumnTarget) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_rows_from(&mut self, node: &ast::RowsFrom) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_rows_from_item(&mut self, node: &ast::RowsFromItem) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk {
         let _ = node;
         Walk::Children
@@ -2925,6 +2945,18 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::XML_TABLE_COLUMN => v.visit_xml_table_column(&ast::XmlTableColumn {
             syntax: node.clone(),
         }),
+        K::OVERLAPS_EXPR => v.visit_overlaps_expr(&ast::OverlapsExpr {
+            syntax: node.clone(),
+        }),
+        K::COLUMN_TARGET => v.visit_column_target(&ast::ColumnTarget {
+            syntax: node.clone(),
+        }),
+        K::ROWS_FROM => v.visit_rows_from(&ast::RowsFrom {
+            syntax: node.clone(),
+        }),
+        K::ROWS_FROM_ITEM => v.visit_rows_from_item(&ast::RowsFromItem {
+            syntax: node.clone(),
+        }),
         K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {
             syntax: node.clone(),
         }),
@@ -3704,6 +3736,14 @@ pub trait VisitExhaustive {
     fn visit_xml_namespace(&mut self, node: &ast::XmlNamespace) -> Walk;
 
     fn visit_xml_table_column(&mut self, node: &ast::XmlTableColumn) -> Walk;
+
+    fn visit_overlaps_expr(&mut self, node: &ast::OverlapsExpr) -> Walk;
+
+    fn visit_column_target(&mut self, node: &ast::ColumnTarget) -> Walk;
+
+    fn visit_rows_from(&mut self, node: &ast::RowsFrom) -> Walk;
+
+    fn visit_rows_from_item(&mut self, node: &ast::RowsFromItem) -> Walk;
 
     fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk;
 
@@ -4789,6 +4829,18 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::XML_TABLE_COLUMN => v.visit_xml_table_column(&ast::XmlTableColumn {
+            syntax: node.clone(),
+        }),
+        K::OVERLAPS_EXPR => v.visit_overlaps_expr(&ast::OverlapsExpr {
+            syntax: node.clone(),
+        }),
+        K::COLUMN_TARGET => v.visit_column_target(&ast::ColumnTarget {
+            syntax: node.clone(),
+        }),
+        K::ROWS_FROM => v.visit_rows_from(&ast::RowsFrom {
+            syntax: node.clone(),
+        }),
+        K::ROWS_FROM_ITEM => v.visit_rows_from_item(&ast::RowsFromItem {
             syntax: node.clone(),
         }),
         K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {

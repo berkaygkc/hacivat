@@ -254,7 +254,8 @@ fn pratt(p: &mut Parser<'_>, min_bp: u8, lhs: Option<CompletedMarker>) -> Option
                 (at_time_zone(p, lhs, op, local), !local)
             }
             Form::Field => {
-                if lhs.kind() != K::PAREN_EXPR {
+                // ## m5-t14c: PostgreSQL selects a field after a subscript too (`a[1].f`).
+                if !(lhs.kind() == K::PAREN_EXPR || (lhs.kind() == K::INDEX_EXPR && is_pg(p))) {
                     break;
                 }
                 (field(p, lhs), false)

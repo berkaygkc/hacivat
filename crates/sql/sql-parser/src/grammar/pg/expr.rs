@@ -53,7 +53,10 @@ pub(crate) fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             p.bump();
             Some(m.complete(p, K::PARAM_EXPR))
         }
-        K::L_PAREN => Some(paren(p)),
+        K::L_PAREN => {
+            let row = paren(p);
+            Some(overlaps_after(p, row))
+        }
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => Some(name_or_call(p)),
         K::WORD => word(p),
         _ => None,
@@ -161,7 +164,10 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         WordForm::Case => atom::case(p),
         WordForm::Cast => atom::cast_call(p),
         WordForm::Exists => atom::exists(p),
-        WordForm::Row => atom::row(p),
+        WordForm::Row => {
+            let row = atom::row(p);
+            overlaps_after(p, row)
+        }
         WordForm::Array => array(p),
         WordForm::Special => special_form(p),
         WordForm::Interval => interval_literal(p),
@@ -250,7 +256,8 @@ fn word_form(p: &Parser<'_>) -> WordForm {
     // one); neither does a word the dialect reads as an operator, nor a join, clause or
     // statement word, even before `(`, unless PostgreSQL has a function of that name
     // (`left(s, 2)`, `right(…)`, `replace(…)`).
-    let callable = call_follows && (is("LEFT") || is("RIGHT") || is("REPLACE"));
+    // ## m5-t14c: `set(…)` is a function too (`SET` is an unreserved keyword).
+    let callable = call_follows && (is("LEFT") || is("RIGHT") || is("REPLACE") || is("SET"));
     if let Some(k) = p.nth_kw(0)
         && (EXPR_KWS.contains(k)
             || (ALIAS_STOP.contains(k) && !callable)
@@ -293,6 +300,41 @@ fn national_string_refused(p: &mut Parser<'_>) {
     }
 }
 
+/// ## m5-t14c: whether a `name.*` here is an operand (`t.*::text`, `i.* != e.*`, `t.* IS NULL`),
+/// not a target's or an argument's star (a bounded look ahead of eight parts).
+pub(crate) fn qualified_star_in_expr(p: &Parser<'_>) -> bool {
+    let mut n = 0;
+    while n < 16 && nth_is_name(p, n) && p.nth(n + 1) == K::DOT {
+        if p.nth(n + 2) == K::OP && p.nth_text(n + 2) == "*" {
+            return p.nth(n + 3) == K::OP || p.nth_kw(n + 3) == Some(kw::IS);
+        }
+        n += 2;
+    }
+    false
+}
+
+/// ## m5-t14c: `OVERLAPS_EXPR { ROW_EXPR 'OVERLAPS' ROW_EXPR }` when a row (`(a, b)`, `ROW(…)`) is
+/// followed by `OVERLAPS` (the server's `row OVERLAPS row`, a primary-level form); else `row`.
+#[inline(never)]
+fn overlaps_after(p: &mut Parser<'_>, row: CompletedMarker) -> CompletedMarker {
+    if row.kind() != K::ROW_EXPR || !p.at_kw(kw::OVERLAPS) {
+        return row;
+    }
+    let m = row.precede(p);
+    p.bump(); // OVERLAPS
+    let rhs = if p.at_kw(kw::ROW) && p.nth(1) == K::L_PAREN {
+        Some(atom::row(p))
+    } else if p.at(K::L_PAREN) {
+        Some(paren(p))
+    } else {
+        None
+    };
+    if !rhs.is_some_and(|r| r.kind() == K::ROW_EXPR) {
+        p.error(E::UnexpectedToken);
+    }
+    m.complete(p, K::OVERLAPS_EXPR)
+}
+
 /// `TYPED_LITERAL { TYPE_REF 'string' }` at a type name.
 fn typed_literal(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
@@ -320,12 +362,34 @@ fn interval_literal(p: &mut Parser<'_>) -> CompletedMarker {
         Some(k) if k == kw::YEAR || k == kw::MONTH || k == kw::DAY || k == kw::HOUR
             || k == kw::MINUTE || k == kw::SECOND
     ) {
-        types::interval_fields(p);
+        let second = types::interval_fields(p);
         if p.at(K::L_PAREN) {
-            p.error(E::UnsupportedFeature);
+            if second {
+                // ## m5-t14c: `SECOND(p)`, `… TO SECOND(p)`: `TYPE_MODIFIERS { '(' Iconst ')' }`.
+                interval_precision(p);
+            } else {
+                p.error(E::UnsupportedFeature);
+            }
         }
     }
     m.complete(p, K::INTERVAL_EXPR)
+}
+
+/// ## m5-t14c: `TYPE_MODIFIERS { '(' LITERAL ')' }` of one integer, at `(`.
+fn interval_precision(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // (
+    if p.at(K::NUMBER) && types::is_integer(p.current_text()) {
+        let l = p.start();
+        p.bump();
+        l.complete(p, K::LITERAL);
+    } else {
+        p.error(E::UnexpectedToken);
+    }
+    if !p.eat(K::R_PAREN) {
+        p.error(E::MissingRParen);
+    }
+    m.complete(p, K::TYPE_MODIFIERS);
 }
 
 /// `CALL_EXPR { QUALIFIED_NAME ARG_LIST }` for `CURRENT_TIMESTAMP(3)` and kin: one integer.
@@ -399,6 +463,11 @@ pub(crate) fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
         m.complete(p, K::CALL_EXPR)
     } else {
         names::qualified_name(p, Pos::ColId);
+        // ## m5-t14c: a whole-row reference `t.*` (`columnref: ColId indirection`).
+        if p.at(K::DOT) && p.nth(1) == K::OP && p.nth_text(1) == "*" {
+            p.bump();
+            p.bump();
+        }
         m.complete(p, K::COLUMN_REF)
     }
 }
@@ -554,7 +623,7 @@ fn arg_head(p: &mut Parser<'_>, info: &mut ArgInfo) -> bool {
     if p.eat_kw(kw::VARIADIC) {
         info.variadic = true;
     }
-    if atom::star_ahead(p) {
+    if atom::star_ahead(p) && !qualified_star_in_expr(p) {
         // `t.*` is a row value; a bare `*` only stands alone.
         if at_op(p, "*") {
             p.error(E::UnexpectedToken);

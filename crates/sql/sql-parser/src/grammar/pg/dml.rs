@@ -42,7 +42,7 @@ use sql_syntax::{StmtKind, SyntaxKind as K};
 
 use super::names::{self, Pos, nth_name_ok, qualified_len};
 use super::select::{
-    expr_clause, from_clause, from_item, name_list, query_continues, relation_name,
+    expr_clause, from_clause, from_item, query_continues, relation_name,
     select_stmt_node, target_list, values_children,
 };
 use crate::ParseErrorCode as E;
@@ -140,7 +140,7 @@ fn insert(p: &mut Parser<'_>) {
     // A column list never starts with `(` or a query (`INSERT INTO t (SELECT 1)`).
     let columns = p.at(K::L_PAREN) && !nth_starts_query(p, 1) && p.nth(1) != K::L_PAREN;
     if columns {
-        name_list(p, K::COLUMN_LIST, K::NAME_REF);
+        column_targets(p);
     }
     let overriding = p.at_kw(kw::OVERRIDING);
     if overriding {
@@ -252,8 +252,18 @@ fn conflict_target(p: &mut Parser<'_>) {
             p.bump(); // (
             loop {
                 index_elem(p);
+                // ## m5-t14c: an operator class (`index_elem`'s `opt_qualified_name`, one part
+                // here); `ASC`/`DESC`, `NULLS` and a qualified or parameterised class are not read.
+                let order = p.at_kw(kw::ASC) || p.at_kw(kw::DESC) || p.at_kw(kw::NULLS);
+                if nth_is_name(p, 0)
+                    && !order
+                    && nth_name_ok(p, 0, Pos::ColId)
+                    && !matches!(p.nth(1), K::DOT | K::L_PAREN)
+                {
+                    names::name_node(p, K::NAME_REF, Pos::ColId);
+                }
                 if nth_is_name(p, 0) {
-                    // An opclass, `ASC`/`DESC`, `NULLS FIRST|LAST`.
+                    // `ASC`/`DESC`, `NULLS FIRST|LAST`, a second name.
                     p.error(E::UnsupportedFeature);
                 }
                 if !p.eat(K::COMMA) {
@@ -499,12 +509,13 @@ fn set_item(p: &mut Parser<'_>) {
     let m = p.start();
     let multi = p.at(K::L_PAREN);
     if multi {
-        name_list(p, K::COLUMN_LIST, K::NAME_REF);
+        column_targets(p);
     } else if nth_is_name(p, 0) && !stops_name(p) {
-        names::qualified_name(p, Pos::ColId);
-        if p.at(K::L_BRACK) {
-            // `SET a[1] = …` has no place in the tree.
-            p.error(E::UnsupportedFeature);
+        if p.nth(qualified_len(p, 0)) == K::L_BRACK {
+            // ## m5-t14c: `SET a[1] = …`, `SET f[5].q2 = …`.
+            column_target(p);
+        } else {
+            names::qualified_name(p, Pos::ColId);
         }
     } else {
         p.error(E::ExpectedIdentifier);
@@ -520,6 +531,81 @@ fn set_item(p: &mut Parser<'_>) {
         expr_or_default(p);
     }
     m.complete(p, K::SET_ITEM);
+}
+
+/// ## m5-t14c: `COLUMN_LIST { '(' (NAME_REF | COLUMN_TARGET) (',' …)* ')' }` of an INSERT, a
+/// MERGE INSERT or a multi-column SET (`insert_column_item`, `set_target`: `ColId
+/// opt_indirection`): a plain column is a `NAME_REF`, one with indirection a `COLUMN_TARGET`; an
+/// empty list is an error.
+fn column_targets(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // (
+    loop {
+        if nth_is_name(p, 0) && !(p.current() == K::WORD && stops_name(p)) {
+            if matches!(p.nth(1), K::DOT | K::L_BRACK) {
+                column_target(p);
+            } else {
+                names::name_node(p, K::NAME_REF, Pos::ColId);
+            }
+        } else {
+            p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS);
+        }
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    expect_r_paren(p);
+    m.complete(p, K::COLUMN_LIST);
+}
+
+/// ## m5-t14c: `COLUMN_TARGET { NAME_REF ('.' NAME_REF | '[' Expr? (':' Expr?)? ']')+ }` at a
+/// name followed by `.` or `[`: a field (`ColLabel`) or a subscript or slice (each one nesting
+/// level; `a[]` and a psql variable as a slice bound are errors, as in expressions).
+fn column_target(p: &mut Parser<'_>) {
+    let m = p.start();
+    names::name_node(p, K::NAME_REF, Pos::ColId);
+    loop {
+        if p.at(K::DOT) {
+            p.bump();
+            if nth_is_name(p, 0) {
+                names::name_node(p, K::NAME_REF, Pos::ColLabel);
+            } else {
+                p.error(E::ExpectedIdentifier);
+                break;
+            }
+        } else if p.at(K::L_BRACK) {
+            let _ = p.nest(target_subscript);
+        } else {
+            break;
+        }
+    }
+    m.complete(p, K::COLUMN_TARGET);
+}
+
+/// One `'[' Expr? (':' Expr?)? ']'` of a target (at `[`).
+fn target_subscript(p: &mut Parser<'_>) {
+    p.bump(); // [
+    let colon = |p: &Parser<'_>| p.at(K::OP) && p.current_text() == ":";
+    if p.at(K::R_BRACK) || p.at(K::NAMED_PARAM) {
+        p.error(E::ExpectedExpression);
+    }
+    if !colon(p) && !p.at(K::R_BRACK) {
+        expr_or_missing(p);
+    }
+    if colon(p) {
+        p.bump();
+        if p.at(K::NAMED_PARAM) {
+            p.error(E::UnexpectedToken);
+        }
+        if !p.at(K::R_BRACK) {
+            expr_or_missing(p);
+        }
+    } else if p.at(K::NAMED_PARAM) {
+        p.error(E::UnexpectedToken);
+    }
+    if !p.eat(K::R_BRACK) {
+        p.error(E::UnexpectedToken);
+    }
 }
 
 // ---------------------------------------------------------------- MERGE
@@ -629,7 +715,7 @@ fn merge_insert(p: &mut Parser<'_>) {
     p.bump(); // INSERT
     let columns = p.at(K::L_PAREN);
     if columns {
-        name_list(p, K::COLUMN_LIST, K::NAME_REF);
+        column_targets(p);
     }
     let overriding = p.at_kw(kw::OVERRIDING);
     if overriding {

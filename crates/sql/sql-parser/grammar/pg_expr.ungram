@@ -99,3 +99,19 @@ XmlNamespace =
 XmlTableColumn =
   Name 'FOR' 'ORDINALITY'
 | Name TypeRef ('PATH' Expr | 'ident' Expr | 'DEFAULT' Expr | 'NOT' 'NULL' | 'NULL')*
+
+// `row OVERLAPS row` (two rows of two values each, the analysis checks the count).
+OverlapsExpr =
+  RowExpr 'OVERLAPS' RowExpr
+
+// An INSERT column or SET target with indirection (`a[1]`, `a[1:2]`, `f.x`, `f[5].q2`; the
+// server's `ColId opt_indirection`): every subscript an expression node.
+ColumnTarget =
+  NameRef ('.' NameRef | '[' Expr? ('op' Expr?)? ']') ('.' NameRef | '[' Expr? ('op' Expr?)? ']')*
+
+// `ROWS FROM (f(…) [AS (column definitions)], …)` in `FROM`.
+RowsFrom =
+  'ROWS' 'FROM' '(' RowsFromItem (',' RowsFromItem)* ')'
+
+RowsFromItem =
+  CallExpr ('AS' TableElementList)?

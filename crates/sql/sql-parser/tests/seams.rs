@@ -648,6 +648,9 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "PgFuncCall",
     "JsonTable",
     "XmlTable",
+    "OverlapsExpr",
+    "ColumnTarget",
+    "RowsFrom",
     // ## m5-t15 (named exception): `mysql_query.ungram`'s `MatchExpr`, `DualTable`.
     "MatchExpr",
     "DualTable",

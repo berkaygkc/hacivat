@@ -2166,6 +2166,9 @@ mod tests {
             "PgFuncCall",
             "JsonTable",
             "XmlTable",
+            "OverlapsExpr",
+            "ColumnTarget",
+            "RowsFrom",
             // ## m5-t15: MySQL/MariaDB `MATCH … AGAINST`, `FROM DUAL` (`mysql_query.ungram`).
             "MatchExpr",
             "DualTable",

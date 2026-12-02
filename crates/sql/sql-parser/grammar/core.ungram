@@ -152,8 +152,10 @@ Alias =
 ColumnAliasList =
   '(' (Name (',' Name)*)? ')'
 
+// ## m5-t14c (shared-rule change): a PostgreSQL INSERT or multi-column SET target may carry
+// field and subscript indirection (`(a[1:2], b.c)`, `pg_expr.ungram`'s `ColumnTarget`).
 ColumnList =
-  '(' (NameRef (',' NameRef)*)? ')'
+  '(' ((NameRef | ColumnTarget) (',' (NameRef | ColumnTarget))*)? ')'
 
 // ---------------------------------------------------------------- queries
 
@@ -280,8 +282,9 @@ FromItem =
 | JsonTable
 | XmlTable
 
+// ## m5-t14c (shared-rule change): PostgreSQL's aliased parenthesised join `(a JOIN b) AS j (…)`.
 ParenFromItem =
-  '(' FromItem ')'
+  '(' FromItem ')' Alias?
 
 // PG `ONLY t *`, `TABLESAMPLE`; MySQL `PARTITION (p)`, index hints; SQLite `INDEXED BY` /
 // `NOT INDEXED`; MariaDB `FOR SYSTEM_TIME`.
@@ -324,8 +327,10 @@ SubqueryRef =
   'LATERAL'? '(' SelectStmt ')' Alias?
 
 // PG `[LATERAL] f(…) [WITH ORDINALITY] [AS] a(…)`, `ROWS FROM (…)`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `ROWS FROM (…)` (`pg_expr.ungram`) and column
+// definition lists (`AS t (a int, b text)`, `AS (a int)`: a `TableElementList` of typed columns).
 FunctionRef =
-  'LATERAL'? CallExpr ('WITH' 'ORDINALITY')? Alias?
+  'LATERAL'? (CallExpr | RowsFrom) ('WITH' 'ORDINALITY')? (Alias | 'AS')? TableElementList?
 
 // MySQL `STRAIGHT_JOIN` as a join operator; `NATURAL`; `USING (…)` with PG's join alias.
 JoinExpr =
@@ -513,8 +518,10 @@ RowAlias =
 OnConflictClause =
   'ON' 'CONFLICT' ConflictTarget? 'DO' ConflictAction
 
+// ## m5-t14c (shared-rule change): a PostgreSQL conflict target's element may name an operator
+// class (`(fruit text_pattern_ops)`).
 ConflictTarget =
-  '(' (Expr (',' Expr)*)? ')' WhereClause?
+  '(' (Expr NameRef? (',' Expr NameRef?)*)? ')' WhereClause?
 | 'ON' 'CONSTRAINT' NameRef
 
 ConflictAction =
@@ -527,9 +534,11 @@ OnDuplicateKeyClause =
 SetItem =
   target:SetTarget 'op' value:Expr
 
+// ## m5-t14c (shared-rule change): PostgreSQL's subscripted target `SET a[1] = …`.
 SetTarget =
   QualifiedName
 | ColumnList
+| ColumnTarget
 
 // PG 18 `RETURNING WITH (OLD AS o, NEW AS n)` (version-gated, Task 14a).
 ReturningClause =
@@ -637,6 +646,7 @@ Expr =
 // ## m5-t14c (shared-rule change): PostgreSQL's SQL/JSON and XML functions and the other
 // function-like forms with a syntax of their own (`pg_expr.ungram`).
 | PgFuncCall
+| OverlapsExpr
 | MissingExpr
 
 // The empty slot recovery leaves where an expression was expected (`SELECT a, FROM t`).
@@ -670,8 +680,9 @@ Literal =
 Introducer =
   'ident' 'string'
 
+// ## m5-t14c (shared-rule change): PostgreSQL's whole-row reference `t.*` in an expression.
 ColumnRef =
-  QualifiedName
+  QualifiedName ('.' 'op')?
 
 ParamExpr =
   'param'
@@ -824,8 +835,9 @@ IndexExpr =
   base:Expr '[' Expr? ('op' Expr?)? ']' ('[' Expr? ('op' Expr?)? ']')*
 
 // PG `(x).field`, `(x).*`.
+// ## m5-t14c (shared-rule change): PostgreSQL's field selection after a subscript (`a[1].f`).
 FieldExpr =
-  ParenExpr '.' (NameRef | Star) ('.' (NameRef | Star))*
+  (ParenExpr | IndexExpr) '.' (NameRef | Star) ('.' (NameRef | Star))*
 
 // Flat (## m5-t04b): `x COLLATE c COLLATE d` is one node.
 CollateExpr =
@@ -835,8 +847,9 @@ AtTimeZoneExpr =
   Expr 'AT' ('TIME' 'ZONE' Expr | 'LOCAL')
 
 // `INTERVAL '1 day'`, MySQL `INTERVAL 1 DAY`, PG `INTERVAL '1' HOUR TO MINUTE`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `INTERVAL '…' SECOND(p)` precision.
 IntervalExpr =
-  'INTERVAL' Expr IntervalUnit?
+  'INTERVAL' Expr IntervalUnit? TypeModifiers?
 
 IntervalUnit =
   'ident' ('TO' 'ident')?
