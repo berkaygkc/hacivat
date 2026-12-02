@@ -570,6 +570,16 @@ impl Analysis {
         self.with(|db| Some(f.text(db)))
     }
 
+    // ## m5-t33a (named exception: Task 25's file): completion re-parses its marker text in
+    // the file's SQL context.
+    /// The SQL context `file` is read in, and its client flavor (`None`: not open).
+    pub fn dialect(&self, file: FileId) -> Result<Option<(DialectCtx, ClientFlavor)>, Cancelled> {
+        let Some(f) = self.file(file) else {
+            return Ok(None);
+        };
+        self.with(|db| Some((f.dialect(db), f.flavor(db))))
+    }
+
     /// Whether `file` is large (R-M5-16; module docs).
     pub fn is_large(&self, file: FileId) -> Result<bool, Cancelled> {
         let Some(f) = self.file(file) else {
