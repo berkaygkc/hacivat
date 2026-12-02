@@ -1727,3 +1727,61 @@ which Task 1a has not created yet, so this execution decision sits here beside D
   needs no cap of its own. 47b wires `ExplainCommand::start`/`send` (never a statement of its
   own) with the session's real `OpenTx` and its context generation, and cancels through the
   ticket's number.
+
+## m5-t47b — explain plans from the console: the command's path, Run's gate, Stop
+
+`console.explain` and `console.explain_analyze` (`hacivat-app/src/exec_ui/explain.rs`; palette
+only, context `Console`, the NOTES M5 chords table) fetch the plan of the statement Run would
+send at the caret and show it in the results' Plan tab (ADR 0007 `## m5-t47b`). They carry out
+the 47a carry: what is sent is `ExplainCommand`, and only through it.
+
+- **The statement is Run's.** `orchestrator::resolve_for_run_with` over the editor's snapshot
+  at the main caret or selection, Run's preview gate included, and with unknown modes every
+  reading must agree (Run's rule). Exactly one unit, and no parameters (`prepare_units_with`
+  `Ready` with no binds, under every reading): Explain fills none in and says so. The same
+  guards as Run first: no T2 preview, no session a streamed run holds, not while the console
+  runs, prepares a run or explains, connect first, the SQL context read, the pending read-only
+  reconnect.
+- **The session's context and transaction state.** `SessionHandle::run_context` within Run's
+  wait (`CONTEXT_WAIT`): no generation is a refusal (`hv-plan-refused-context`; fail closed,
+  `ExplainOptions` requires one, M-c); the session's lexing modes must be the console's (else
+  refused and the console probes again). `OpenTx` is read from the session's snapshot
+  (`tx.status`: `Idle` is `None`, anything else `Open`); the session checks it again from the
+  protocol (47a item 2). The classification context is Run's (`classify_ctx_in`, one
+  statement). The actor is the human user, so `agent_may_analyze` stays off; an AI agent's
+  path does not exist in M5.
+- **Run's gate over the composed `EXPLAIN` (named exception in `hacivat-exec`,
+  `explain/command.rs` block `m5-t47b-explain-gate`).** `ExplainCommand` keeps the composed
+  text's `SafetyReport` (its check 4) and `ExplainCommand::gate(conn, suppressed, console)` runs
+  `gate::gate` over a one-unit plan of exactly that text, so the text stays inside
+  `hacivat_exec::explain` (still no API answers it). The app passes `orchestrator::conn_safety`
+  of the live profile and session and the console's "don't ask again" pairs. Decisions: `Run`
+  sends; `Deny` says the gate's reason (`exec-gate-*`, with its arguments) and sends nothing;
+  `Confirm`/`Warn` opens Run's dialog (`confirm::ask_plan_at`, the masked statement), and only an
+  Execute sends (an Execute-and-don't-ask-again records its key as Run does); `RunInTxThenConfirm`
+  and `ExplainAnalyzeRollback` are Run's own sends and refuse here. In practice: `ANALYZE` is
+  built only for a read, which production's rows run; on a read-only connection the plan of a
+  write, which R-M5-39 builds, is refused (`exec-gate-read-only`), as Run refuses that text there
+  (`run_s_gate_refuses_the_plan_of_a_write_on_a_read_only_connection`; with the gate bypassed the
+  test fails, checked). The gate never relaxes a refusal of `explain_command`: it is one more
+  gate on top.
+- **Before the send** the profile's tag and the session's read-only flag are read again; a
+  change since the gate sends nothing (Run's M4 rule).
+- **Sent with `ExplainCommand::start`**, one atomic request. The Plan tab keeps the ticket's
+  `seq`; `exec.cancel` (and the toolbar's Stop, which runs it) cancels the request the session
+  is busy with, which is that one, and also `explain_view::in_flight` while it still waits in
+  the queue (`cancel::running_request`, named line). The session then closes its envelope and
+  answers `Cancelled`: the tab says "Stopped: there is no plan."
+  (`stop_cancels_the_explain_by_its_request_number`: a server cancel reaches the `EXPLAIN`, the
+  last statement is `ROLLBACK`).
+- **Answers.** `ExplainTicket::plan`: a tree, or `Plan::Raw` (unreadable output, or `TooLarge`
+  / `TooManyRows`, shown raw with a note and never parsed). `ExplainError::Transaction` and
+  `ContextChanged` say nothing ran; `Db` shows the server's message verbatim; a lost connection
+  says so; a read-only denial by the session says it could not be explained safely.
+- **Busy.** While an explain is on its way, Run waits (`on_execute`, named line) and
+  `run_busy` is true (the gutter ▶ hides); an explain asked while the console runs or prepares
+  a run is refused (`hv-plan-refused-busy`).
+- **Residual.** The open-transaction state is read from the session's snapshot before the
+  build; a transaction opened or closed in between is caught by the session's protocol check
+  (`ExplainError::Transaction`: "the transaction state changed … nothing ran"), never sent in
+  the wrong envelope.

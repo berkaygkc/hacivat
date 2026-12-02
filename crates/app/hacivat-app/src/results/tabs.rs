@@ -78,6 +78,10 @@ pub enum ActiveResult {
     /// The Problems tab beside Output (`results::problems`). Never shown until Task 39:
     /// [`ConsoleResults::set_active`] refuses it and the strip draws no tab for it.
     Problems,
+    // ## m5-t47b (HV-EXEC-13 views; NOTES M5 surface 9)
+    /// The Plan tab beside Output (`results::explain_view`): this console's last plan. Shown
+    /// once an explain opened it ([`ConsoleResults::show_plan`]).
+    Plan,
 }
 
 /// The memory banner of a result paused at a memory limit (R-M3-33).
@@ -321,6 +325,9 @@ pub struct ConsoleResults {
     next_id: u64,
     /// The next count's ticket.
     next_count: u64,
+    // ## m5-t47b
+    /// The Plan tab is in the strip (an explain opened it).
+    plan: bool,
 }
 
 impl ConsoleResults {
@@ -338,6 +345,8 @@ impl ConsoleResults {
             shown_run: None,
             next_id: 1,
             next_count: 1,
+            // ## m5-t47b
+            plan: false,
         }
     }
 
@@ -371,7 +380,8 @@ impl ConsoleResults {
     pub fn active_tab(&self) -> Option<&ResultEntry> {
         match self.active {
             // ## m5-t01b-seams: `Problems` is no result tab.
-            ActiveResult::Output | ActiveResult::Problems => None,
+            // ## m5-t47b: nor is `Plan`.
+            ActiveResult::Output | ActiveResult::Problems | ActiveResult::Plan => None,
             ActiveResult::Tab(ix) => self.tabs.get(ix),
         }
     }
@@ -582,12 +592,28 @@ impl ConsoleResults {
             // ## m5-t01b-seams (R-M5-38): never shown until Task 39 draws the tab (its named
             // line turns this into `{}`).
             ActiveResult::Problems => return,
+            // ## m5-t47b: only once an explain opened it.
+            ActiveResult::Plan if !self.plan => return,
+            ActiveResult::Plan => {}
         }
         self.active = active;
         // ## m3b-t25-results
         self.on_shown(cx);
         self.sync_visibility(cx);
         cx.notify();
+    }
+
+    // ## m5-t47b
+    /// Whether the strip holds the Plan tab.
+    pub fn has_plan(&self) -> bool {
+        self.plan
+    }
+
+    // ## m5-t47b
+    /// Puts the Plan tab in the strip and shows it (an explain was asked for).
+    pub fn show_plan(&mut self, cx: &mut Context<Self>) {
+        self.plan = true;
+        self.set_active(ActiveResult::Plan, cx);
     }
 
     /// A line arrived in the output log: unread while another tab is active.
@@ -697,6 +723,8 @@ impl ConsoleResults {
             ActiveResult::Tab(_) => ActiveResult::Tab(0),
             // ## m5-t01b-seams: closing result tabs leaves Problems where it is.
             ActiveResult::Problems => ActiveResult::Problems,
+            // ## m5-t47b: and the Plan tab.
+            ActiveResult::Plan => ActiveResult::Plan,
         };
         if active != Some(keep) && self.active == ActiveResult::Tab(0) {
             self.on_shown(cx);
@@ -934,11 +962,14 @@ pub(crate) fn step_tab(forward: bool, window: &mut Window, cx: &mut App) {
         return;
     };
     results.update(cx, |r, cx| {
-        let count = r.tabs.len() + 1;
+        // ## m5-t47b: the Plan tab, when present, comes right after Output.
+        let lead = 1 + usize::from(r.plan);
+        let count = r.tabs.len() + lead;
         let at = match r.active {
             // ## m5-t01b-seams: Problems steps like Output until Task 39 places it.
             ActiveResult::Output | ActiveResult::Problems => 0,
-            ActiveResult::Tab(ix) => ix + 1,
+            ActiveResult::Plan => 1,
+            ActiveResult::Tab(ix) => ix + lead,
         };
         let next = if forward {
             (at + 1) % count
@@ -947,7 +978,8 @@ pub(crate) fn step_tab(forward: bool, window: &mut Window, cx: &mut App) {
         };
         let target = match next {
             0 => ActiveResult::Output,
-            n => ActiveResult::Tab(n - 1),
+            1 if r.plan => ActiveResult::Plan,
+            n => ActiveResult::Tab(n - lead),
         };
         r.set_active(target, cx);
     });
@@ -957,7 +989,9 @@ pub(crate) fn step_tab(forward: bool, window: &mut Window, cx: &mut App) {
 /// to.
 pub(crate) fn can_step_tab(cx: &App) -> bool {
     // ## m3b-t25-results
-    crate::results::view::shown_results(cx).is_some_and(|(_, r)| !r.read(cx).tabs.is_empty())
+    // ## m5-t47b: or the Plan tab.
+    crate::results::view::shown_results(cx)
+        .is_some_and(|(_, r)| !r.read(cx).tabs.is_empty() || r.read(cx).plan)
 }
 
 /// `Result N`.

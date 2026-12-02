@@ -60,6 +60,9 @@ fn running_request(console: ConsoleId, cx: &App) -> Option<u64> {
             .filter(|r| !r.ended)
             .map(|r| r.seq)
     })
+    // ## m5-t47b (named exception): an explain still queued behind another request is
+    // cancelled by its own request number (the session answers `Cancelled` when it reaches it).
+    .or_else(|| crate::results::explain_view::in_flight(console, cx))
 }
 
 fn can_cancel(cx: &App) -> bool {
