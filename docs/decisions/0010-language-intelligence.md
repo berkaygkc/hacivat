@@ -4194,3 +4194,57 @@ the `xx.x1` it asserts on, so the function lookup C1 needs exists.)
 | `SELECT x AS q FROM b ORDER BY (SELECT q)` | output `q` (verified) | output `q` | error |
 | `SELECT x AS y FROM b ORDER BY (SELECT y)` | not pinned (resolver: `Unknown`) | input `b.y` | input `b.y` |
 | `SELECT x AS y FROM b GROUP BY b.y HAVING y < 15` | input `b.y` (verified) | input `b.y` | input `b.y` |
+
+## m5-t23 — the classifier's own-tree walk and the own kinds
+
+The classifier-side record is ADR 0005 `## m5-t23` (golden, move, second opinion, combiner, PG
+cross-check, C-M5-4). This section records what Task 23 reads of the own parser.
+
+### The walk (`sql-safety/src/backend/own.rs`, R-M5-32)
+
+- `OwnWalk` implements `sql_syntax::visit::VisitExhaustive`: `leave`, `visit_error` (a doubt,
+  `ParseError`) and all 350 node-kind methods, generated once into an explicit table (one line
+  per kind, `visit_<kind>(<Node>) => <Rule>`) that a macro expands; a node kind the generator adds
+  later does not compile until it is placed. Rules: `Statement` (70 kinds: the base effects of the
+  kind's `own_kinds.toml` row, exact at the top, every kind sharing the node when nested; temporary
+  tables, CTAS queries, account `DROP`s, `ALTER|RENAME USER|ROLE`, `EXPLAIN ANALYZE`, `VACUUM
+  INTO`, PRAGMA by name and form, `CALL` as a procedure, `INSTALL|UNINSTALL`, a data change
+  nested under a top `SELECT`), `Procedural` (22: stored-program control flow, a doubt outside a
+  routine, trigger, event or compound body), `Call` (SAFE-03 on the name; MariaDB's
+  `NEXTVAL|SETVAL|LASTVAL` are a sequence advance by name), `Lock`, `IntoTable`, `IntoFile` (2),
+  `IntoVars`, `Operators` (`:=` outside a `SET`), `Sequence` (`NEXT|PREVIOUS VALUE FOR`),
+  `Password`, `SetScope` (`GLOBAL|PERSIST|PERSIST_ONLY`, `@@global.`/`@@persist.`), `Unknown` (5:
+  `UNKNOWN_STMT`, `MISSING_EXPR`, `UNKNOWN_ALTER_ACTION`, the two fragment roots; Strict never
+  accepts them, the rule is the walk's own line of defence) and `Structure` (243: no effect of
+  its own; its children are read).
+- `own_visitor_reaches_every_node_kind_in_the_corpus` (`tests/own_coverage.rs`): over the
+  MySQL/MariaDB/SQLite grammar goldens and `ok` probes, the read corpus and the SAFE-06 rows,
+  rowan's own preorder counts each accepted tree's node kinds and the walk's record must hold
+  every one as many times, each with exactly one rule, none `Unknown` (≥ 1,000 accepted
+  statements, ≥ 200 node kinds).
+- Optimizer hints (T15 carry): every `/*+ … */` of the tree through `sql_parser::mysql_hints`,
+  attached or not: each `SET_VAR` is a `HintSetVar` reason naming the variable (the policy
+  decides it, as for the pre-scan's); a `HintError` is a doubt (`EffectsUnknown`).
+
+### `data/<dialect>/own_kinds.toml`
+
+MySQL, MariaDB (MySQL's rows plus `CreateSequence`/`AlterSequence`) and SQLite: each own kind's
+`report::StmtKind` is the one sqlparser's statement table gives the same statement (`VALUES` and
+`TABLE` are `Select`; `Replace` and `LoadData` are `Insert`; `Describe` is `Show`; `Release` is
+`Savepoint`; `CreateUser`/`CreateRole` are `Grant`), so the combiner compares kind to kind.
+PostgreSQL's table is the cross-check's: kinds only (effects `UNKNOWN`; libpg_query stays the
+authority), each the PG backend's kind for the libpg_query node of `pg_supported_kinds.toml`.
+
+### Grammar gaps the own backend meets (fail closed)
+
+Owners: Task 20 checks acceptance on the servers; the grammar tasks' rules fix them.
+
+- On the read corpus (pinned in `own_backend.rs` `OWN_READ_GAPS`): `JSON_TABLE(… COLUMNS …)`
+  (T15's recorded gap), `SHOW COUNT(*) WARNINGS` (T16's recorded gap), MariaDB `SHOW AUTHORS`,
+  `SHOW CONTRIBUTORS`, `SHOW LOCALES` (outside `grammar::mysql::utility`'s `SHOW` list; new).
+- MariaDB `ANALYZE <dml>` (T16's recorded gap): after the switch it is `Unknown`, where T28's
+  ruling reads it as the bare DML on the interim path.
+- MariaDB `RETURNING` is classifier-unsupported in T15's grammar (Strict refuses): `Write` →
+  `Unknown` after the switch.
+- SQLite `x op ALL|ANY (subquery)` is refused, rightly (the server has no quantified comparison);
+  the M3 read corpus holds two such entries that sqlparser over-accepts.
