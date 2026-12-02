@@ -26,7 +26,7 @@ SELECT 1 AS a_short_name;
 
 ## Notlar
 
-Karakter değil bayt sayılır: `ş` gibi bir harf iki bayt tutar.
+Karakter değil, sunucunun kodlamasındaki bayt sayılır: UTF-8'de `ş` gibi bir harf iki bayt, LATIN5 gibi tek baytlı bir kodlamada bir bayt tutar. ASCII dışı harf içeren bir ad; kodlama bilinmiyorsa (bağlantı yoksa), başka bir çok baytlı kodlamaysa ya da kodlama tek baytlıyken ad tırnaksızsa (sunucu onu kendi yerel ayarına göre dönüştürür) bildirilmez.
 
 ## Kapatma
 

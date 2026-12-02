@@ -27,7 +27,7 @@ SELECT full_name AS n FROM customers ORDER BY n;
 
 ## Notes
 
-When a table of the query has a column of the same name, WHERE reads that column and nothing is reported. When the tables' columns are not known, nothing is reported either.
+When a table of the query has a column of the same name, WHERE reads that column and nothing is reported. When the tables' columns are not known, nothing is reported either. On MySQL and MariaDB a name that may be `_rowid` (the integer primary key) is never reported.
 
 ## Turning it off
 

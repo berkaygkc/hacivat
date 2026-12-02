@@ -6,7 +6,7 @@
 | Default severity | `warning` |
 | Analysis level | Syntax (also on statements with syntax errors) |
 | Dialects | PostgreSQL, MySQL, MariaDB, SQLite |
-| Fix | Safe: `identifier-needs-quoting.quote` quotes the word as the server stores the name (`"select"` on PostgreSQL and SQLite, backticks on MySQL and MariaDB; PostgreSQL folds the bare word to lower case first). The fix is verified. |
+| Fix | Safe: `identifier-needs-quoting.quote` quotes the word as the server stores the name (`"select"` on PostgreSQL and SQLite, backticks on MySQL and MariaDB; PostgreSQL folds the bare word to lower case first). The fix is verified. On SQLite it is offered only when the catalog shows the quoted name exists: SQLite reads a `"…"` that names no column as a string, so `WHERE "all" <> 1` would keep every row. |
 
 A reserved word written without quotes where a name goes: the server refuses it.
 

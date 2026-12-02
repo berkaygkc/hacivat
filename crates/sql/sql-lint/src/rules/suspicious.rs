@@ -72,10 +72,27 @@ fn statement_of(n: &SyntaxNode) -> Option<SyntaxNode> {
     })
 }
 
-/// A name's text for a loose comparison: unquoted, ASCII lower case. Looser than any server's
-/// rule, so a loose match is "maybe the same name" and a loose difference is "certainly not".
+/// A name's text for a loose comparison: unquoted, ASCII lower case.
 fn loose(d: DialectId, tok: &SyntaxToken) -> Option<String> {
     ident_of_token(d, tok).map(|i| i.text.to_ascii_lowercase())
+}
+
+/// ## m5-t32-fr1 (I1): whether two loose keys may name the same object on some server. Equal
+/// keys may; so may keys of the same length whose every differing character pair holds a
+/// non-ASCII character, since a server may fold those (MySQL's simple lower case with an unknown
+/// `lower_case_table_names`, `İl` and `il`; PostgreSQL on a single-byte or unknown encoding).
+/// Looser than any server's rule: "may not" is certain, "may" is not.
+fn may_equal(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return false;
+    }
+    a.chars().count() == b.chars().count()
+        && a.chars()
+            .zip(b.chars())
+            .all(|(x, y)| x == y || !x.is_ascii() || !y.is_ascii())
 }
 
 fn is_name_token(t: &SyntaxToken) -> bool {
@@ -228,7 +245,9 @@ pub(crate) fn cte_unused(
         .filter_map(|e| e.into_token())
         .filter(is_name_token)
     {
-        if own.contains_range(tok.text_range()) || loose(d, &tok).as_deref() != Some(&key) {
+        if own.contains_range(tok.text_range())
+            || !loose(d, &tok).is_some_and(|t| may_equal(&t, &key))
+        {
             continue;
         }
         // Another CTE's name (an inner `WITH` that shadows this one) defines, never uses.
@@ -486,23 +505,36 @@ fn conjuncts(e: Expr, out: &mut Vec<SyntaxNode>) {
 
 /// The items a conjunct reads (indices), or `None` when one of its columns cannot be placed (it
 /// may connect any of them).
-fn touched(conjunct: &SyntaxNode, items: &[Item], cx: &LintCtx<'_>) -> Option<Vec<usize>> {
+///
+/// ## m5-t32-fr1: a qualified column whose qualifier names none of the items is an outer
+/// reference; it is returned as its loose `qualifier.column` key, so items tied to the same
+/// outer value (a correlated subquery's `a.x = o.id AND b.y = o.id`) are connected through it.
+/// A qualifier matches an item when the two may name the same object ([`may_equal`], I1).
+fn touched(
+    conjunct: &SyntaxNode,
+    items: &[Item],
+    cx: &LintCtx<'_>,
+) -> Option<(Vec<usize>, Vec<String>)> {
     let d = cx.dialect.id;
     let mut out = Vec::new();
+    let mut outer = Vec::new();
     for c in conjunct.descendants().filter_map(ast::ColumnRef::cast) {
         let q = c.qualified_name()?;
         let parts: Vec<SyntaxToken> = q.parts().filter_map(|p| first_token(p.syntax())).collect();
         if parts.len() >= 2 {
-            // `q.col`: the items `q` may name; a qualifier naming none of them is an outer
-            // reference (or a later level's), which connects nothing here.
+            // `q.col`: the items `q` may name, else an outer value.
             let qual = loose(d, &parts[parts.len() - 2])?;
-            out.extend(
-                items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, it)| it.names.contains(&qual))
-                    .map(|(i, _)| i),
-            );
+            let named: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| it.names.iter().any(|n| may_equal(n, &qual)))
+                .map(|(i, _)| i)
+                .collect();
+            if named.is_empty() {
+                let col = loose(d, &parts[parts.len() - 1])?;
+                outer.push(format!("{qual}.{col}"));
+            }
+            out.extend(named);
             continue;
         }
         let ident = ident_of_token(d, parts.first()?)?;
@@ -531,7 +563,7 @@ fn touched(conjunct: &SyntaxNode, items: &[Item], cx: &LintCtx<'_>) -> Option<Ve
         }
         out.extend(holders);
     }
-    Some(out)
+    Some((out, outer))
 }
 
 fn find(parent: &mut [usize], i: usize) -> usize {
@@ -573,14 +605,27 @@ impl Rule for ImplicitCrossJoin {
             return;
         };
         let mut parent: Vec<usize> = (0..items.len()).collect();
+        // ## m5-t32-fr1: outer values, one node each after the items.
+        let mut outer_keys: Vec<String> = Vec::new();
         if let Some(w) = core.where_clause().and_then(|w| w.expr()) {
             let mut parts = Vec::new();
             conjuncts(w, &mut parts);
             for part in &parts {
-                let Some(reads) = touched(part, &items, cx) else {
+                let Some((mut reads, outer)) = touched(part, &items, cx) else {
                     // A column nobody can place may connect them all.
                     return;
                 };
+                for key in outer {
+                    let at = match outer_keys.iter().position(|k| *k == key) {
+                        Some(i) => i,
+                        None => {
+                            outer_keys.push(key);
+                            parent.push(parent.len());
+                            outer_keys.len() - 1
+                        }
+                    };
+                    reads.push(items.len() + at);
+                }
                 if let Some((&first, rest)) = reads.split_first() {
                     for &j in rest {
                         let (a, b) = (find(&mut parent, first), find(&mut parent, j));

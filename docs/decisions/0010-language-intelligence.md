@@ -6489,3 +6489,76 @@ After merging m5 332de35e (T25), seven `sql-sema` tests failed on plain m5 too (
   - `tests/support::base()` now gives every sema test file configuration a 10 s budget, as
     `sql-lint`'s tests do; `engine.rs` tests the budget itself deterministically.
   - **Carry → T43:** measure the per-rule budget in thread CPU time, not wall clock.
+
+## m5-t32-fr1 — review fix round 1 (supersedes the m5-t32 points named below)
+
+Hostile review of `fe5c1906`. Rules 13-16 matched the classifier in 80+ probes, rule 17 behaves
+as specified, the quote fix spells the right name on PostgreSQL and MySQL, and the R-M5-85
+dedupe is safe. Tests: the `## m5-t32-fr1` parts of `sql-lint/tests/rules_rest.rs`.
+
+- **C1 → R-M5-86 (controller): the SQLite quote fix needs the catalog.** Supersedes rule 20's
+  fix as described in `## m5-t32`.
+  - SQLite reads a `"…"` that names no column as a string (the DQS fallback). So
+    `DELETE FROM t WHERE all <> 1` fixed to `WHERE "all" <> 1` would compare two strings and
+    delete every row when `t` has no column `all`.
+  - On SQLite the fix is offered only when `style::sqlite_quote_proven` holds. It puts the
+    quoted name in place of the word, re-parses the statement and builds its scopes over the
+    catalog. The quoted name must then resolve `Found` and not ambiguous: a column in a column
+    position, or a relation in a `TABLE_REF`.
+  - `read_form` proves it again with `FixEnv::{catalog, context}`. Without a catalog the result
+    is `Unproven`.
+  - Without the proof, the diagnostic stays and has no fix. PostgreSQL, MySQL and MariaDB are
+    unchanged: their quotes always name an identifier.
+  - Tested by `sqlite_quote_fix_needs_the_catalog`, using the review's DELETE:
+    - no catalog: no fix;
+    - a catalog without the column: no fix;
+    - the column present: fixed, and `Unproven` without that catalog;
+    - a `FROM select` with and without the table.
+  - **Carry C-M5-10 → T27 (SAFE-07 semantic):** on SQLite, a `"x"` that resolves to no column
+    is a string under DQS. So `WHERE "x" <> 1` is in effect always true, and the classifier
+    must flag it. An unknown resolution must be treated as possibly constant.
+- **I1 — non-ASCII names may fold alike.** Supersedes the "loose" comparison of rules 18 and
+  19.
+  - `suspicious::may_equal` replaces the ASCII-only equality. Two loose keys may name the same
+    object when they are equal. They also may when they have the same length and every
+    differing character pair holds a non-ASCII character.
+    - This covers MySQL with an unknown `lower_case_table_names` (`İl` and `il`, `ÇTE` and
+      `çte`) and PostgreSQL on a single-byte or unknown encoding.
+  - `cte_unused` treats such a token as a possible use, asking `resolve_name` for one-part
+    table references, as for equal keys.
+  - Rule 19 matches a qualifier to every item it may name.
+  - Tested by `non_ascii_names_that_may_fold_alike_count_as_the_same`: MySQL, MariaDB and PG
+    without a catalog, `FROM Şehir, b WHERE şehir.id = b.id`, and the certain cases that still
+    report.
+- **Minors.**
+  - **Rule 19, correlated subqueries.** A qualified column whose qualifier names no item is an
+    outer value. Each distinct outer `qualifier.column` is a node of the union-find, so items
+    tied to the same outer value are connected:
+    `EXISTS (SELECT 1 FROM a, b WHERE a.x = o.id AND b.y = o.id)` is silent. Items tied to
+    different outer columns, or to none, still report.
+  - **Rule 12 counts bytes in the server encoding** (`CatalogView::ident_ctx().encoding`).
+    - ASCII names: their length.
+    - UTF-8: UTF-8 bytes.
+    - Single-byte (`PgEncodingClass::SingleByte`): one byte per character, for quoted names
+      only (an unquoted name's high-bit letters fold by the server's locale).
+    - Any other or unknown encoding (no catalog): a non-ASCII name is silent.
+    - The truncated argument follows the same count.
+  - **Rule 11 on MySQL/MariaDB** is silent when the name may be `_rowid` (ASCII caseless).
+    MySQL reads `_rowid` as the integer primary key, which the catalog view does not list.
+  - **Where rules 13-16 are silent (by design).** They report what the classifier says about
+    a statement our tree reads, so they are silent where the engine runs no rule. The gate
+    still classifies and confirms these at Run.
+    - A statement with parse errors (`Parse::errors` or an `ERROR` node; rules 13-17 do not
+      declare `accepts_error_nodes`).
+    - An `UNKNOWN_STMT` (a statement head the grammar does not model).
+    - MySQL/MariaDB executable comments (`/*! DELETE FROM t */`, `/*M! … */`): a comment token
+      to our tree, so no statement node.
+    - Client commands (psql `\…`, mysql `DELIMITER`, sqlite3 `.…`), which are not statements.
+    - Statements inside routine bodies (`CREATE FUNCTION … $$ DELETE … $$`, PostgreSQL `DO`):
+      the classifier itself gives them no SAFE-07 reason (UNSAFE-10).
+  - **Orphan ids and titles.** The l10n check exempts the `lint-*` family from L025, so
+    `every_rule_has_en_and_tr_docs_and_fluent_ids` now fails on:
+    - any `lint-*` message (EN or TR) that names no rule, `meta.*` note or fix code;
+    - any rule or note message without a `.title`.
+  - **Docs.** Rule 20's fix row states the SQLite condition. Rule 12's note states the
+    encoding rule. Rule 11's note mentions `_rowid`.

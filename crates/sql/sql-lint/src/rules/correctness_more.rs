@@ -6,6 +6,7 @@
 use smallvec::{SmallVec, smallvec};
 use sql_catalog::lookup::Lookup;
 use sql_dialect::{DialectCtx, DialectId};
+use sql_ident::quote::PgEncodingClass;
 use sql_ident::{Ident, PG_MAX_IDENT_BYTES, ident_eq};
 use sql_resolve::{NameKind, resolve_name};
 use sql_syntax::ast::{self, AstNode};
@@ -112,6 +113,13 @@ impl Rule for AliasInWhere {
         let Some(col) = ident_of_token(d, &tok) else {
             return;
         };
+        // ## m5-t32-fr1: MySQL/MariaDB read `_rowid` as the table's integer primary key, which
+        // the catalog view does not list as a column.
+        if matches!(d, DialectId::MySql | DialectId::MariaDb)
+            && col.text.eq_ignore_ascii_case("_rowid")
+        {
+            return;
+        }
         let Some(core) = where_core(node) else { return };
         // The select list's aliases (names only: a string alias is no name WHERE could use).
         let aliased = core
@@ -172,14 +180,44 @@ impl Rule for IdentifierTooLong {
             return;
         };
         // The name as the server stores it before truncating: folding keeps the byte length.
-        let bytes = ident.text.len();
+        // ## m5-t32-fr1: bytes in the server encoding. ASCII is one byte everywhere; otherwise
+        // UTF-8 counts its bytes, a single-byte encoding one per character, and any other or an
+        // unknown encoding leaves the length unknown (silent).
+        let (bytes, truncated): (usize, std::sync::Arc<str>) = if ident.text.is_ascii() {
+            (
+                ident.text.len(),
+                sql_ident::fold(cx.dialect.id, &ident.text, ident.quoted),
+            )
+        } else {
+            let encoding = cx.catalog.and_then(|c| c.ident_ctx().encoding.clone());
+            match encoding.as_deref() {
+                Some(e) if e.eq_ignore_ascii_case("UTF8") || e.eq_ignore_ascii_case("UTF-8") => (
+                    ident.text.len(),
+                    sql_ident::fold(cx.dialect.id, &ident.text, ident.quoted),
+                ),
+                // One byte per character; an unquoted name's high-bit letters fold by the
+                // server's locale, so only a quoted name's shortened form is known.
+                Some(e)
+                    if ident.quoted
+                        && PgEncodingClass::of(e) == Some(PgEncodingClass::SingleByte) =>
+                {
+                    (
+                        ident.text.chars().count(),
+                        ident
+                            .text
+                            .chars()
+                            .take(PG_MAX_IDENT_BYTES)
+                            .collect::<String>()
+                            .into(),
+                    )
+                }
+                _ => return,
+            }
+        };
         if bytes > PG_MAX_IDENT_BYTES {
             sink.report(
                 tok.text_range(),
-                smallvec![
-                    DiagArg::Sql(tok.text().into()),
-                    DiagArg::Sql(sql_ident::fold(cx.dialect.id, &ident.text, ident.quoted)),
-                ],
+                smallvec![DiagArg::Sql(tok.text().into()), DiagArg::Sql(truncated)],
                 SmallVec::new(),
             );
         }

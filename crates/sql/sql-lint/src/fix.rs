@@ -442,6 +442,24 @@ fn read_form(
             if words != quoted {
                 return Err(FixError::NotAllowed);
             }
+            // ## m5-t32-fr1 (R-M5-86): SQLite reads a `"…"` naming no column as a string; the
+            // quoted name must resolve over the catalog the fix is proven against.
+            if d.id == sql_dialect::DialectId::Sqlite {
+                let cat = env.catalog.ok_or(FixError::Unproven)?;
+                let stmt = statement_of(&tok.parent().ok_or(FixError::NotAllowed)?)
+                    .ok_or(FixError::NotAllowed)?;
+                let fallback;
+                let ctx = match env.context {
+                    Some(c) => c,
+                    None => {
+                        fallback = StmtContext::from_session(PinnedSession::unknown());
+                        &fallback
+                    }
+                };
+                if !crate::rules::style::sqlite_quote_proven(&stmt, &tok, &quoted, d, cat, ctx) {
+                    return Err(FixError::Unproven);
+                }
+            }
             Ok(Substitution {
                 span: edit.delete,
                 replacement: quoted,

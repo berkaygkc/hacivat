@@ -26,7 +26,7 @@ SELECT 1 AS a_short_name;
 
 ## Notes
 
-Bytes, not characters: a letter such as `ş` takes two.
+Bytes in the server's encoding, not characters: in UTF-8 a letter such as `ş` takes two, in a single-byte encoding such as LATIN5 one. A name with non-ASCII letters is not reported when the encoding is not known (no connection), is another multibyte encoding, or is single-byte and the name is unquoted (the server folds it by its locale).
 
 ## Turning it off
 

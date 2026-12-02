@@ -28,6 +28,34 @@ enum Cat {
     Seed,
     Small,
     None,
+    /// ## m5-t32-fr1: an empty PostgreSQL catalog whose server encoding is LATIN5.
+    Latin5,
+    /// ## m5-t32-fr1: SQLite `t(id, all, x)`, `u(id)`, `select(id)`.
+    SqliteAll,
+}
+
+const LATIN5: &str = r#"{ "dialect": "postgres", "encoding": "LATIN5", "search_path": ["public"],
+    "schemas": [ { "name": "public", "relations": [] } ] }"#;
+
+const SQLITE_ALL: &str = r#"{ "dialect": "sqlite", "search_path": ["main"],
+    "schemas": [ { "name": "main", "relations": [
+      { "name": "t", "kind": "table", "columns": [
+          { "name": "id", "type": "integer", "pk": true },
+          { "name": "all", "type": "int" },
+          { "name": "x", "type": "int" } ] },
+      { "name": "u", "kind": "table", "columns": [
+          { "name": "id", "type": "integer", "pk": true } ] },
+      { "name": "select", "kind": "table", "columns": [
+          { "name": "id", "type": "integer", "pk": true } ] } ] } ] }"#;
+
+fn view_of(cat: Cat, d: &DialectCtx) -> Option<MemCatalog> {
+    match cat {
+        Cat::Seed => Some(seed()),
+        Cat::Small => Some(small(d.id)),
+        Cat::None => None,
+        Cat::Latin5 => Some(support::catalog(LATIN5)),
+        Cat::SqliteAll => Some(support::catalog(SQLITE_ALL)),
+    }
 }
 
 /// The findings of rules in `group.` for `text`, as `(rule, covered text)`.
@@ -39,11 +67,7 @@ fn findings(
     prefix: &'static str,
 ) -> Vec<(String, String)> {
     big(move || {
-        let view: Option<MemCatalog> = match cat {
-            Cat::Seed => Some(seed()),
-            Cat::Small => Some(small(d.id)),
-            Cat::None => None,
-        };
+        let view = view_of(cat, &d);
         let v = view.as_ref().map(|c| c as &dyn CatalogView);
         found(text, &lint_text(&d, text, v, &cfg))
             .into_iter()
@@ -92,11 +116,7 @@ fn check(rule: &'static str, goldens: &[Golden], cfg: &LintConfig) {
 
 fn lint_with(d: DialectCtx, cat: Cat, text: &'static str) -> Vec<Diag> {
     big(move || {
-        let view: Option<MemCatalog> = match cat {
-            Cat::Seed => Some(seed()),
-            Cat::Small => Some(small(d.id)),
-            Cat::None => None,
-        };
+        let view = view_of(cat, &d);
         lint_text(
             &d,
             text,
@@ -329,16 +349,44 @@ fn rule_12_identifier_too_long() {
                 &["a234567890123456789012345678901234567890123456789012345678901234"],
             ),
             g(pg, Cat::None, L63, &[]),
+            // ## m5-t32-fr1: bytes in the server encoding. UTF-8 (the seed): two per `ş`.
             g(
                 pg,
-                Cat::None,
+                Cat::Seed,
                 "SELECT * FROM \"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş\"",
                 &["\"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş\""],
             ),
             g(
                 pg,
-                Cat::None,
+                Cat::Seed,
                 "SELECT * FROM \"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş\"",
+                &[],
+            ),
+            // An unknown encoding: a non-ASCII name's length is not known.
+            g(
+                pg,
+                Cat::None,
+                "SELECT * FROM \"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş\"",
+                &[],
+            ),
+            // LATIN5: one byte per character, so 32 `ş` are short; 64 are long (quoted), and
+            // an unquoted one folds by the server's locale (silent).
+            g(
+                pg,
+                Cat::Latin5,
+                "SELECT * FROM \"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş\"",
+                &[],
+            ),
+            g(
+                pg,
+                Cat::Latin5,
+                "SELECT * FROM \"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş\"",
+                &["\"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş\""],
+            ),
+            g(
+                pg,
+                Cat::Latin5,
+                "SELECT * FROM şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş",
                 &[],
             ),
             // The quotes are not part of the name; doubled quotes count once.
@@ -597,6 +645,139 @@ fn rule_19_implicit_cross_join() {
     );
 }
 
+/// ## m5-t32-fr1 (I1): a non-ASCII name may fold alike on a server (MySQL with an unknown
+/// `lower_case_table_names`, PostgreSQL on a single-byte or unknown encoding), so an ASCII-only
+/// loose mismatch is not "certainly another name".
+#[test]
+fn non_ascii_names_that_may_fold_alike_count_as_the_same() {
+    check(
+        "suspicious.unused-cte",
+        &[
+            g(
+                mysql,
+                Cat::None,
+                "WITH ÇTE AS (SELECT 1) SELECT * FROM çte",
+                &[],
+            ),
+            g(
+                mysql,
+                Cat::None,
+                "WITH İl AS (SELECT 1) SELECT * FROM il",
+                &[],
+            ),
+            g(
+                mariadb,
+                Cat::None,
+                "WITH İl AS (SELECT 1) SELECT * FROM il",
+                &[],
+            ),
+            g(
+                pg,
+                Cat::None,
+                "WITH ÇTE AS (SELECT 1) SELECT * FROM çte",
+                &[],
+            ),
+            // Still certain where no fold can make them equal.
+            g(
+                mysql,
+                Cat::None,
+                "WITH ÇTE AS (SELECT 1) SELECT * FROM xyz",
+                &["ÇTE"],
+            ),
+            g(
+                mysql,
+                Cat::None,
+                "WITH ÇTE AS (SELECT 1) SELECT 2",
+                &["ÇTE"],
+            ),
+        ],
+        &LintConfig::default(),
+    );
+    check(
+        "suspicious.implicit-cross-join",
+        &[
+            g(
+                pg,
+                Cat::None,
+                "SELECT * FROM Şehir, b WHERE şehir.id = b.id",
+                &[],
+            ),
+            g(
+                mysql,
+                Cat::None,
+                "SELECT * FROM Şehir, b WHERE şehir.id = b.id",
+                &[],
+            ),
+            g(
+                pg,
+                Cat::None,
+                "SELECT * FROM Şehir, b WHERE xyzab.id = b.id",
+                &["b"],
+            ),
+        ],
+        &LintConfig::default(),
+    );
+}
+
+/// ## m5-t32-fr1: items of a correlated subquery tied to the same outer value are joined
+/// through it; tied to different outer values, or to none, they are not.
+#[test]
+fn rule_19_correlated_items_tied_to_one_outer_value() {
+    check(
+        "suspicious.implicit-cross-join",
+        &[
+            g(
+                pg,
+                Cat::None,
+                "SELECT * FROM o WHERE EXISTS (SELECT 1 FROM a, b WHERE a.x = o.id AND b.y = o.id)",
+                &[],
+            ),
+            g(
+                pg,
+                Cat::None,
+                "SELECT * FROM o WHERE EXISTS (SELECT 1 FROM a, b WHERE a.x = o.id AND b.y = o.k)",
+                &["b"],
+            ),
+            g(
+                pg,
+                Cat::None,
+                "SELECT * FROM o WHERE EXISTS (SELECT 1 FROM a, b WHERE a.x = o.id)",
+                &["b"],
+            ),
+        ],
+        &LintConfig::default(),
+    );
+}
+
+/// ## m5-t32-fr1: MySQL/MariaDB read `_rowid` as the integer primary key.
+#[test]
+fn rule_11_is_silent_on_rowid() {
+    check(
+        "correctness.alias-in-where",
+        &[
+            g(
+                mysql,
+                Cat::Small,
+                "SELECT a AS _rowid FROM t WHERE _rowid = 1",
+                &[],
+            ),
+            g(
+                mariadb,
+                Cat::Small,
+                "SELECT a AS _ROWID FROM t WHERE _ROWID = 1",
+                &[],
+            ),
+            g(
+                pg,
+                Cat::Seed,
+                "SELECT email AS _rowid FROM customers WHERE _rowid = 1",
+                &["_rowid"],
+            ),
+        ],
+        &LintConfig::default(),
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // 20. style.identifier-needs-quoting
 
@@ -650,15 +831,66 @@ fn rule_20_identifier_needs_quoting() {
     );
 }
 
+/// ## m5-t32-fr1 (R-M5-86): SQLite reads a `"…"` naming no column as a string, so
+/// `WHERE "all" <> 1` would keep (and delete) every row. The quote fix is offered and applied
+/// only when the catalog proves the quoted name resolves.
+#[test]
+fn sqlite_quote_fix_needs_the_catalog() {
+    const R: &str = "style.identifier-needs-quoting";
+    let run = |cat: Cat, text: &'static str| {
+        big(move || {
+            let d = sqlite();
+            let view = view_of(cat, &d);
+            let v = view.as_ref().map(|c| c as &dyn CatalogView);
+            let diags = lint_text(&d, text, v, &LintConfig::default());
+            let env = FixEnv {
+                catalog: v,
+                ..FixEnv::default()
+            };
+            let picked = diags
+                .iter()
+                .position(|x| &*x.code == "lint.style.identifier-needs-quoting");
+            let fixes: Vec<usize> = diags
+                .iter()
+                .filter(|x| &*x.code == "lint.style.identifier-needs-quoting")
+                .map(|x| x.fixes.len())
+                .collect();
+            let all = apply_fixes_in(text, &diags, FixPick::All, &d, &env);
+            // The same diagnostics applied without the catalog: never proven.
+            let bare = picked.map(|i| apply_fixes(text, &diags, FixPick::One(i), &d));
+            (fixes, all, bare)
+        })
+    };
+    let del = "DELETE FROM t WHERE all <> 1";
+    // No catalog: reported, no fix.
+    let (fixes, all, _) = run(Cat::None, del);
+    assert_eq!(fixes, [0], "{R}");
+    assert_eq!(all, Err(FixError::NoFix));
+    // A catalog without the column: reported, no fix.
+    let (fixes, _, _) = run(Cat::SqliteAll, "DELETE FROM u WHERE all <> 1");
+    assert_eq!(fixes, [0]);
+    // A catalog with the column `all`: fixed, and only with that catalog.
+    let (fixes, all, bare) = run(Cat::SqliteAll, del);
+    assert_eq!(fixes, [1]);
+    assert_eq!(all.as_deref(), Ok("DELETE FROM t WHERE \"all\" <> 1"));
+    assert_eq!(bare, Some(Err(FixError::Unproven)));
+    // A table name in FROM: proven by the catalog too.
+    let (fixes, all, _) = run(Cat::SqliteAll, "SELECT * FROM select");
+    assert_eq!(fixes, [1]);
+    assert_eq!(all.as_deref(), Ok("SELECT * FROM \"select\""));
+    let (fixes, _, _) = run(Cat::SqliteAll, "SELECT * FROM table");
+    assert_eq!(fixes, [0]);
+}
+
 #[test]
 fn quote_fix_spells_the_server_s_name() {
-    let cases: [(Dialect, &str, &str); 5] = [
+    // SQLite needs the catalog (R-M5-86): `sqlite_quote_fix_needs_the_catalog`.
+    let cases: [(Dialect, &str, &str); 4] = [
         // PostgreSQL folds the bare word first.
         (pg, "SELECT * FROM SELECT", "SELECT * FROM \"select\""),
         (pg, "SELECT * FROM select", "SELECT * FROM \"select\""),
         (mysql, "SELECT * FROM Select", "SELECT * FROM `Select`"),
         (mariadb, "SELECT * FROM select", "SELECT * FROM `select`"),
-        (sqlite, "SELECT * FROM select", "SELECT * FROM \"select\""),
     ];
     for (d, text, want) in cases {
         let fixed = big(move || {
@@ -795,6 +1027,25 @@ fn delete_without_where_matches_safe07_code() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ## m5-t32-fr1: rules 13-16 are silent where our tree reads no statement (the ADR lists the
+/// forms; the gate still classifies and confirms them at Run): MySQL executable comments, and
+/// a statement with parse errors.
+#[test]
+fn destructive_rules_are_silent_where_no_statement_is_read() {
+    for (d, text) in [
+        (mysql as Dialect, "/*! DELETE FROM t */"),
+        (mysql, "/*!80000 DELETE FROM t */"),
+        (pg, "DELETE FROM t WHERE"),
+    ] {
+        let got: Vec<String> = found(text, &lint_with(d(), Cat::None, text))
+            .into_iter()
+            .map(|(r, _)| r)
+            .filter(|r| r.starts_with("destructive."))
+            .collect();
+        assert!(got.is_empty(), "{text}: {got:?}");
+    }
 }
 
 #[test]
@@ -1210,6 +1461,28 @@ fn ftl_messages(path: &PathBuf) -> Vec<(String, BTreeSet<String>)> {
     out
 }
 
+/// The message ids of an FTL file that carry a `.title` attribute.
+fn ftl_titled(path: &PathBuf) -> BTreeSet<String> {
+    let text = std::fs::read_to_string(path).expect("the catalog");
+    let mut out = BTreeSet::new();
+    let mut current: Option<&str> = None;
+    for line in text.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        if !line.starts_with(' ')
+            && let Some((id, _)) = line.split_once(" =")
+        {
+            current = Some(id);
+        } else if line.trim_start().starts_with(".title =")
+            && let Some(id) = current
+        {
+            out.insert(id.to_owned());
+        }
+    }
+    out
+}
+
 /// The Fluent id of a rule id or fix code: `lint-` (or `lint-fix-`) and the id with `.` as `-`.
 fn fluent_id(prefix: &str, id: &str) -> String {
     format!("{prefix}{}", id.replace('.', "-"))
@@ -1239,6 +1512,24 @@ fn every_rule_has_en_and_tr_docs_and_fluent_ids() {
         for code in FIX_CODES {
             if find(&fluent_id("lint-fix-", code)).is_none() {
                 failures.push(format!("{lang} fix {code}: no label"));
+            }
+        }
+        // ## m5-t32-fr1: the l10n check exempts the `lint-*` family from "unused" (L025), so
+        // this test is where an orphan id or a missing `.title` is caught.
+        let expected: BTreeSet<String> = rule_ids()
+            .into_iter()
+            .map(|id| fluent_id("lint-", id))
+            .chain(FIX_CODES.iter().map(|c| fluent_id("lint-fix-", c)))
+            .collect();
+        for (id, _) in msgs.iter().filter(|(id, _)| id.starts_with("lint-")) {
+            if !expected.contains(id) {
+                failures.push(format!("{lang} {id}: names no rule, note or fix"));
+            }
+        }
+        let titled = ftl_titled(&repo().join(format!("locales/{lang}/hacivat-core.ftl")));
+        for id in rule_ids() {
+            if !titled.contains(&fluent_id("lint-", id)) {
+                failures.push(format!("{lang} {id}: no .title"));
             }
         }
         // Every registered rule: its long doc, with the facts SQL-LINT-01 asks for.

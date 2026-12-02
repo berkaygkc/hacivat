@@ -27,7 +27,7 @@ SELECT full_name AS n FROM customers ORDER BY n;
 
 ## Notlar
 
-Sorgudaki bir tabloda aynı adda bir sütun varsa WHERE o sütunu okur ve hiçbir şey bildirilmez. Tabloların sütunları bilinmiyorsa da hiçbir şey bildirilmez.
+Sorgudaki bir tabloda aynı adda bir sütun varsa WHERE o sütunu okur ve hiçbir şey bildirilmez. Tabloların sütunları bilinmiyorsa da hiçbir şey bildirilmez. MySQL ve MariaDB'de `_rowid` (tamsayı birincil anahtar) olabilecek bir ad asla bildirilmez.
 
 ## Kapatma
 
