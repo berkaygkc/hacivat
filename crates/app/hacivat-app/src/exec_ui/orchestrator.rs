@@ -322,9 +322,15 @@ pub fn resolve_for_run_subquery(
     let policy = hacivat_sql_editor::run_policy(action, custom);
     // ## m5-t36 (named exception; ADR 0010 `## m5-t28` carry): a statement the map lacks is
     // parsed on the app's parse pool (the process's analysis host), not a fresh thread.
+    // ## m5-t36-fr1: the app's host when it holds one (never a host started for one Run);
+    // without it, a scoped big-stack thread as before.
+    let host = hacivat_sql_editor::AnalysisHost::current();
     let oracle = subq.map(|map| {
-        sql_resolve::subquery::MapOracle::new(map, true)
-            .with_pool(hacivat_sql_editor::AnalysisHost::shared().pool().clone())
+        let o = sql_resolve::subquery::MapOracle::new(map, true);
+        match &host {
+            Some(h) => o.with_pool(h.pool().clone()),
+            None => o,
+        }
     });
     let run = hacivat_exec::resolve_units_with_subquery(
         doc,

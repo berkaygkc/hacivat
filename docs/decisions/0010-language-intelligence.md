@@ -7639,3 +7639,78 @@ dropping the relation re-resolution fails `insertion_reresolves_to_the_target`.
   pins is unchanged.
 - **Corpus runner:** one `config` maps both tasks' keys (`completion.aliases` sets the relation
   items' mode and `JoinSettings::use_aliases`; `completion.name_heuristics` reads a boolean).
+
+## m5-t36-fr1 — review fix round 1 (supersedes the m5-t36 points named below)
+
+(Review of `680610d8`: no Critical. Three Important findings and minors. `m5` at `f0fb5b3a`
+was merged first; the ADR appends of both sides are kept.)
+
+- **I1: chunked passes starved each other.** This supersedes `## m5-t36` "Cancellation by
+  writes" and the sweep points of "Diagnostics passes".
+  - The cause: every `sweep()` cancels every reader in flight, the retries counted across a
+    whole pass, and a pass that ran out stored an **empty** list (a false clean, and flicker).
+  - **Sweeps are serialised.** A chunk's `SweepThen` only marks a sweep as pending. The host
+    sweeps once no read of either lane is in flight. Until then no background read starts, and
+    the chunks that asked for the sweep wait for it. Immediate reads (completion, hover) still
+    start at once.
+  - **The retries count per chunk** (reset when a chunk completes).
+  - **A read that runs out of retries answers `GaveUp`**, never an empty list. The stored
+    diagnostics stay, and the stage is asked again after 150 ms, at most 3 times in a row
+    (`DIAG_RETRIES`). A timeout (5 s) is handled the same way. Only a panic still answers
+    empty (UI-EDIT-15 step 7).
+  - **Test:** `concurrent_chunked_passes_end_with_full_diagnostics`, the reviewer's probe on a
+    4-thread host:
+    - 15,000 statements and twice 9,000, both stages, with a slow reader that checks
+      cancellation;
+    - every diagnostic lands, with **no** re-issued read and no `GaveUp`;
+    - the old sweep rule (sweeping at once) re-issues 15 reads and fails it.
+  - **Test:** `a_pass_that_gives_up_keeps_the_shown_diagnostics`.
+- **I2: flaky host tests.** The `reads` counter is now read before anything is sent. The host,
+  host fix-round, bridge and service suites ran 10 times each.
+- **I3: a dropped service frees its documents.** `impl Drop for SqlLanguageService` sends
+  `Close` and `Unbind` for every open document. A test hook, `AnalysisHost::open_files`,
+  counts the files the host holds. Tests: `dropping_a_service_frees_its_files` (three rounds of
+  two consoles, one of them bound) and `a_closed_document_gets_nothing` (the reviewer's probe).
+- **Minors:**
+  - **A panicking host write resets the database instead of ending the host.** Every
+    command, the bridge poll and the sweep run under `catch_unwind`. On a panic the database is
+    made again from what the host keeps: each open file's newest text, context and
+    configuration, the bound catalogs, and the sessions. If the rebuild panics too, the host
+    starts empty. Test: `a_panicking_write_resets_the_host`.
+  - **A job the pool drops without running is abandoned** (`Unrun` guard), so its request
+    is answered `GaveUp`.
+  - **Completion reuse.** An answer with `valid_for: Nothing` is used only at its own
+    version. Otherwise, edits that do not touch its replace range map it, and typing
+    identifier characters at its end extends it; any other edit drops it (UI-EDIT-03 test 6).
+    Test: `a_far_edit_keeps_the_completion_answer`.
+  - **Re-requests.**
+    - Diagnostics are asked again after a timeout or a `GaveUp` (above).
+    - Completion and hover answers that come back `Stale` or `GaveUp` are dropped; the editor
+      asks again on its next keystroke, which is its own idle rule (UI-EDIT-16 step 2).
+  - **The viewport-only tier asks again when the viewport moves.** `statements()` (which has
+    no `App`) sends both stages' viewport passes. Their outcomes land when the diagnostics are
+    next read, without calling the `on_diagnostics` listener; Task 39 reads them every frame.
+  - **Connection ids are never reused** (a fresh `ConnId` per binding), so no binding can meet
+    another's catalog.
+  - **A closed catalog subscription** sets `ConnState.closed`, and `status()` then answers
+    `CatalogFreshness::Failed`. Task 38 binds again on a new `ProfileCatalog`.
+  - **A catalog publish refreshes (UI-EDIT-15 step 5).** Each bound document has a watcher
+    task that looks at the bridge's written generation every 100 ms (polled: nothing on the
+    host wakes a GPUI task). A new generation asks both diagnostics stages again. Cost: one
+    100 ms foreground timer per bound document (Task 38 binds consoles; Task 43 measures it).
+  - **Run's oracle uses the app's host** (`AnalysisHost::current()`) and never starts one for
+    a Run. Without a host it parses on a scoped big-stack thread as before.
+    - Priority: background diagnostics hold at most `threads - 1` pool threads, so one thread
+      is left for Run's parse and the immediate reads.
+    - The worker's passes share the pool and are not capped; a lane of the pool's own would be
+      a named exception in `sql-parser`'s `pool.rs` (Task 43 measures first).
+  - **Mapped diagnostics are cached per version** (`Lang.mapped`), so reading them each frame
+    no longer costs O(diagnostics × edits).
+  - **Settings and origins.** Settings' resolve modes now follow into open consoles (an
+    `AppState` observer calls `set_resolve_defaults`). A script tab's library and path never
+    change while the tab lives (R-M4b-4), so there is no rename to follow. A moved file is a
+    new tab, which calls `set_origin` again.
+- **Task 43 carry (added):** on a file over 2,000 statements, the parse stage asks a chunked
+  pass on every keystroke. Each pass cancels the previous one, so only the last runs to its
+  end. Measure it on the 16,000-statement file, and consider asking only the edited
+  statements' parse errors.

@@ -20,6 +20,8 @@ use support::{caret, pg};
 
 /// Asks a completion, a hover and lets both diagnostics stages run at the editor's version.
 fn ask_everything(cx: &mut TestAppContext, d: &LDoc, offset: usize) -> (bool, bool) {
+    // ## m5-t36-fr1 (I2): counted before anything is sent (a fast pool may finish first).
+    let reads = d.host.reads().0;
     let completed = replies();
     let c = completed.clone();
     let v = d.version();
@@ -51,7 +53,6 @@ fn ask_everything(cx: &mut TestAppContext, d: &LDoc, offset: usize) -> (bool, bo
     });
     // The semantic stage runs 150 ms after the last edit; a hover answering nothing never
     // replies, so the wait is on the completion and on the pool's reads.
-    let reads = d.host.reads().0;
     wait_until(cx, "the completion and the passes", || {
         !completed.borrow().is_empty() && d.host.reads().0 >= reads + 2
     });

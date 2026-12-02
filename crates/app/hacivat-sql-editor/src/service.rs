@@ -184,6 +184,35 @@ struct Lang {
     /// Accepted completions of this document may be counted (`set_usage_recording`: the app
     /// says so for a console with history on that is not private, D-061). Off until told.
     record_usage: bool,
+    // ## m5-t36-fr1
+    /// The diagnostics of both stages mapped to one version (computed once per version, not
+    /// per frame).
+    mapped: Option<(u64, Arc<[Diag]>)>,
+    /// Passes asked again in a row after a timeout or a pass that gave up (at most
+    /// `DIAG_RETRIES` per stage).
+    retries: HashMap<Stage, u8>,
+    /// The viewport the last passes read (the viewport-only tier asks again when it moves).
+    read_viewport: Option<Range<usize>>,
+    /// Viewport passes asked from `statements()` (no `App` there): landed when the diagnostics
+    /// are read.
+    pulled: Vec<Pulled>,
+    /// Watches the bound connection's catalog: a new generation asks the diagnostics again
+    /// (UI-EDIT-15 step 5).
+    watch: Option<Task<()>>,
+}
+
+/// A viewport pass asked from `statements()`.
+struct Pulled {
+    stage: Stage,
+    version: u64,
+    slot: Arc<Slot<DiagAnswer>>,
+    ticket: Arc<Ticket>,
+}
+
+impl Drop for Pulled {
+    fn drop(&mut self) {
+        self.ticket.cancel();
+    }
 }
 
 /// A bound connection.
@@ -654,6 +683,10 @@ pub(crate) const COMPLETION_TIMEOUT: std::time::Duration = std::time::Duration::
 pub(crate) const OTHER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// UI-EDIT-15 step 3: semantic diagnostics wait 150 ms after the last edit.
 pub(crate) const SEMANTIC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+// ## m5-t36-fr1 (I1)
+/// How often a diagnostics pass that timed out or gave up is asked again in a row (its stored
+/// diagnostics stay meanwhile).
+pub(crate) const DIAG_RETRIES: u8 = 3;
 
 // ## m5-t36
 /// A completion answer of the analysis host (`sql-ide`'s list, offsets in `version`'s text).
@@ -1147,12 +1180,42 @@ impl SqlLanguageService {
             if let Some(session) = b.session {
                 host.send(Cmd::Session { conn, session });
             }
-            sh.lang.borrow_mut().binding = Some(Bound {
+            // ## m5-t36-fr1 (minor, UI-EDIT-15 step 5): a new catalog generation the bridge
+            // wrote asks the diagnostics again (polled: nothing on the host wakes a GPUI task).
+            let weak = Rc::downgrade(&sh);
+            let readers = self.readers.get();
+            let watched = state.clone();
+            let watch_host = host.clone();
+            let ex = cx.background_executor().clone();
+            let watch = cx.spawn(async move |cx| {
+                let mut seen = watched.generation.load(Ordering::Relaxed);
+                loop {
+                    ex.timer(crate::host::BRIDGE_POLL).await;
+                    let now = watched.generation.load(Ordering::Relaxed);
+                    if now == seen {
+                        continue;
+                    }
+                    seen = now;
+                    let Some(sh) = weak.upgrade() else {
+                        return;
+                    };
+                    cx.update(|cx| {
+                        request_diagnostics(&sh, &watch_host, readers, Stage::Parse, cx);
+                        request_diagnostics(&sh, &watch_host, readers, Stage::Semantic, cx);
+                    });
+                }
+            });
+            let mut lang = sh.lang.borrow_mut();
+            lang.binding = Some(Bound {
                 conn,
                 profile: b.profile,
                 state,
                 live,
             });
+            lang.watch = Some(watch);
+        } else {
+            let old = sh.lang.borrow_mut().watch.take();
+            drop(old);
         }
         self.reconfigure(doc, &sh, cx);
     }
@@ -1223,38 +1286,15 @@ impl SqlLanguageService {
         if version != sh.editor_version.get() {
             return Vec::new();
         }
-        let lang = sh.lang.borrow();
-        let mut out: Vec<Diag> = Vec::new();
-        for stage in [Stage::Parse, Stage::Semantic] {
-            let Some((at, diags)) = lang.diags.get(&stage) else {
-                continue;
-            };
-            if *at == version {
-                out.extend(diags.iter().cloned());
-                continue;
-            }
-            let mapped = sh.with_descs(*at, version, |descs| {
-                diags
-                    .iter()
-                    .filter_map(|d| {
-                        let mut r = usize::from(d.range.start())..usize::from(d.range.end());
-                        for c in descs {
-                            r = c.map_range(r, RangeKind::Content)?;
-                        }
-                        let mut d = d.clone();
-                        d.range = text_range(&r);
-                        d.fixes.clear();
-                        Some(d)
-                    })
-                    .collect::<Vec<_>>()
-            });
-            out.extend(mapped.unwrap_or_default());
-        }
-        out.retain(|d| {
-            usize::from(d.range.start()) <= range.end && range.start <= usize::from(d.range.end())
-        });
-        out.sort_by_key(|d| (d.range.start(), d.range.end()));
-        out
+        sh.land_pulled();
+        let all = sh.mapped_diagnostics(version);
+        all.iter()
+            .filter(|d| {
+                usize::from(d.range.start()) <= range.end
+                    && range.start <= usize::from(d.range.end())
+            })
+            .cloned()
+            .collect()
     }
 
     /// Calls `listener` (from a later task, never inside a call) whenever diagnostics of `doc`
@@ -1326,7 +1366,7 @@ impl SqlLanguageService {
                     list: empty_list(at),
                     timed_out: false,
                 }),
-                Some(Outcome::Stale) => None,
+                Some(Outcome::Stale | Outcome::GaveUp) => None,
             };
             if let Some(answer) = answer {
                 cx.update(|cx| reply(answer, cx));
@@ -1409,6 +1449,54 @@ impl SqlLanguageService {
         );
         drop(old);
         id
+    }
+
+    // ## m5-t36-fr1 (minor): the viewport-only tier asks again when the viewport moves.
+    /// In sema's viewport-only tier, asks both stages for `range` when the last passes read
+    /// another viewport (no `App` here: their outcomes land when the diagnostics are read).
+    fn pull_viewport(&self, sh: &DocShared, range: &Range<usize>) {
+        let (file, go) = {
+            let lang = sh.lang.borrow();
+            (
+                lang.file,
+                lang.large && lang.read_viewport.as_ref() != Some(range),
+            )
+        };
+        let (Some(file), true, Some(host)) = (file, go, self.host.get()) else {
+            return;
+        };
+        let readers = self.readers.get();
+        let version = sh.editor_version.get();
+        let mut pulled = Vec::new();
+        for stage in [Stage::Parse, Stage::Semantic] {
+            let slot = Slot::new();
+            let ticket = Arc::new(Ticket::default());
+            host.send(Cmd::Read(Box::new(DiagPass {
+                file,
+                stage,
+                read: readers.diagnostics,
+                viewport: Some(text_range(range)),
+                slot: slot.clone(),
+                ticket: ticket.clone(),
+                stats: host.stats.clone(),
+                tries: 0,
+                at: None,
+                next: 0,
+                acc: Vec::new(),
+            })));
+            pulled.push(Pulled {
+                stage,
+                version,
+                slot,
+                ticket,
+            });
+        }
+        let old = {
+            let mut lang = sh.lang.borrow_mut();
+            lang.read_viewport = Some(range.clone());
+            std::mem::replace(&mut lang.pulled, pulled)
+        };
+        drop(old);
     }
 
     /// The document, its host and its file when a read at `version` can be asked.
@@ -1512,6 +1600,25 @@ impl SqlLanguageService {
     }
 }
 
+// ## m5-t36-fr1 (I3): a dropped service closes its documents on the host (their texts,
+// memos and catalog bindings go), as `close` does.
+impl Drop for SqlLanguageService {
+    fn drop(&mut self) {
+        let Some(host) = self.host.get() else {
+            return;
+        };
+        for (_, e) in self.docs.get_mut().drain() {
+            let lang = std::mem::take(&mut *e.shared.lang.borrow_mut());
+            if let Some(file) = lang.file {
+                host.send(Cmd::Close { file });
+            }
+            if let Some(b) = &lang.binding {
+                host.unbind(b.conn);
+            }
+        }
+    }
+}
+
 // ## m5-t36
 /// The host configuration of a document.
 fn config_of(sh: &DocShared, mode: ResolveMode) -> FileConfig {
@@ -1585,23 +1692,40 @@ fn request_diagnostics(
         next: 0,
         acc: Vec::new(),
     })));
+    sh.lang.borrow_mut().read_viewport = sh.viewport.borrow().clone();
     let weak = Rc::downgrade(sh);
     let ex = cx.background_executor().clone();
     let t = ticket.clone();
+    let again_host = host.clone();
     let poll = cx.spawn(async move |cx| {
         let wait = move |d| ex.timer(d);
-        // Silently dropped after 5 s (UI-EDIT-15 step 6): the next edit asks again.
-        let Some(outcome) = wait_outcome(&slot, OTHER_TIMEOUT, &wait).await else {
-            t.cancel();
-            return;
-        };
+        let outcome = wait_outcome(&slot, OTHER_TIMEOUT, &wait).await;
         let Some(sh) = weak.upgrade() else {
             return;
         };
-        let listener = sh.land_diagnostics(stage, version, outcome);
-        drop(sh);
-        if let Some(listener) = listener {
-            cx.update(|cx| listener(cx));
+        match outcome {
+            Some(o @ (Outcome::Ready { .. } | Outcome::Empty)) => {
+                let listener = sh.land_diagnostics(stage, version, o);
+                drop(sh);
+                if let Some(listener) = listener {
+                    cx.update(|cx| listener(cx));
+                }
+            }
+            Some(Outcome::Stale) => {}
+            // ## m5-t36-fr1 (I1): timed out (5 s, UI-EDIT-15 step 6) or gave up: what is shown
+            // stays, and the pass is asked again on the next idle (a few times in a row).
+            None | Some(Outcome::GaveUp) => {
+                t.cancel();
+                if !sh.note_retry(stage) {
+                    return;
+                }
+                drop(sh);
+                wait(SEMANTIC_DEBOUNCE).await;
+                let Some(sh) = weak.upgrade() else {
+                    return;
+                };
+                cx.update(|cx| request_diagnostics(&sh, &again_host, readers, stage, cx));
+            }
         }
     });
     let old = sh.lang.borrow_mut().inflight.insert(
@@ -1616,8 +1740,10 @@ fn request_diagnostics(
 }
 
 /// A completion answer for `v` accepted at the editor's version: as it is when `v` is the
-/// editor's; mapped when every edit since typed identifier characters at the end of its
-/// replace range (UI-EDIT-16 step 6); `None` (dropped) otherwise.
+/// editor's. ## m5-t36-fr1: otherwise only when its `valid_for` allows typing and every edit
+/// since either typed identifier characters at the end of its replace range (UI-EDIT-16 step 6)
+/// or lay away from that range (mapped; UI-EDIT-03 test 6). Any edit touching the range
+/// otherwise drops it (`None`).
 fn accept_completion(sh: &DocShared, v: u64, mut list: CompletionList) -> Option<CompletionAnswer> {
     let cur = sh.editor_version.get();
     if v == cur {
@@ -1627,30 +1753,44 @@ fn accept_completion(sh: &DocShared, v: u64, mut list: CompletionList) -> Option
             timed_out: false,
         });
     }
+    if list.valid_for == sql_ide::ValidFor::Nothing {
+        return None;
+    }
     let buffer = sh.lang.borrow().buffer.clone()?;
-    let start = usize::from(list.replace_range.end());
-    let end = sh
+    let start = usize::from(list.replace_range.start());
+    let end = usize::from(list.replace_range.end());
+    let typed_from = end - start;
+    let r = sh
         .with_descs(v, cur, |descs| {
-            let mut end = start;
+            let mut r = start..end;
             for d in descs {
-                let mut edits = d.replaced();
-                let (old, new) = edits.next()?;
-                if edits.next().is_some() || !old.is_empty() || old.start != end {
+                let edits: Vec<_> = d.replaced().collect();
+                if let [(old, new)] = edits.as_slice()
+                    && old.is_empty()
+                    && old.start == r.end
+                {
+                    r.end += new.len();
+                    continue;
+                }
+                if edits
+                    .iter()
+                    .any(|(old, _)| old.start <= r.end && r.start <= old.end)
+                {
                     return None;
                 }
-                end += new.len();
+                r = d.map_range(r, RangeKind::Content)?;
             }
-            Some(end)
+            Some(r)
         })
         .flatten()?;
-    let typed = buffer.slice(start..end);
+    let typed = buffer.slice(r.start + typed_from..r.end);
     if !typed
         .chars()
         .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
     {
         return None;
     }
-    list.replace_range = TextRange::new(list.replace_range.start(), text_range(&(0..end)).end());
+    list.replace_range = text_range(&r);
     Some(CompletionAnswer {
         version: cur,
         list,
@@ -1689,16 +1829,93 @@ impl DocShared {
     ) -> Option<InvalidateFn> {
         let (version, answer) = match outcome {
             Outcome::Ready { version, value } => (version, value),
+            // A panic: an empty result (UI-EDIT-15 step 7).
             Outcome::Empty => (asked, DiagAnswer::default()),
-            Outcome::Stale => return None,
+            // ## m5-t36-fr1 (I1): never stored (what is shown stays).
+            Outcome::Stale | Outcome::GaveUp => return None,
         };
         let mut lang = self.lang.borrow_mut();
         if lang.diags.get(&stage).is_some_and(|(v, _)| *v > version) {
             return None;
         }
         lang.large = answer.large;
+        lang.retries.remove(&stage);
+        lang.mapped = None;
         lang.diags.insert(stage, (version, Arc::from(answer.diags)));
         lang.on_diagnostics.clone()
+    }
+
+    // ## m5-t36-fr1 (minor): mapped once per version.
+    /// Both stages' diagnostics mapped to `version` (the editor's), sorted.
+    fn mapped_diagnostics(&self, version: u64) -> Arc<[Diag]> {
+        if let Some((v, all)) = self.lang.borrow().mapped.as_ref()
+            && *v == version
+        {
+            return all.clone();
+        }
+        let mut out: Vec<Diag> = Vec::new();
+        {
+            let lang = self.lang.borrow();
+            for stage in [Stage::Parse, Stage::Semantic] {
+                let Some((at, diags)) = lang.diags.get(&stage) else {
+                    continue;
+                };
+                if *at == version {
+                    out.extend(diags.iter().cloned());
+                    continue;
+                }
+                let mapped = self.with_descs(*at, version, |descs| {
+                    diags
+                        .iter()
+                        .filter_map(|d| {
+                            let mut r = usize::from(d.range.start())..usize::from(d.range.end());
+                            for c in descs {
+                                r = c.map_range(r, RangeKind::Content)?;
+                            }
+                            let mut d = d.clone();
+                            d.range = text_range(&r);
+                            d.fixes.clear();
+                            Some(d)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                out.extend(mapped.unwrap_or_default());
+            }
+        }
+        out.sort_by_key(|d| (d.range.start(), d.range.end()));
+        let all: Arc<[Diag]> = Arc::from(out);
+        self.lang.borrow_mut().mapped = Some((version, all.clone()));
+        all
+    }
+
+    // ## m5-t36-fr1 (I1)
+    /// Counts one more ask of `stage` after a timeout or a pass that gave up; `false` once
+    /// [`DIAG_RETRIES`] were asked in a row.
+    fn note_retry(&self, stage: Stage) -> bool {
+        let mut lang = self.lang.borrow_mut();
+        let n = lang.retries.entry(stage).or_insert(0);
+        *n += 1;
+        *n <= DIAG_RETRIES
+    }
+
+    // ## m5-t36-fr1 (minor)
+    /// Lands the viewport passes `statements()` asked that are ready.
+    fn land_pulled(&self) {
+        let ready: Vec<(Stage, u64, Outcome<DiagAnswer>)> = {
+            let mut lang = self.lang.borrow_mut();
+            let mut out = Vec::new();
+            lang.pulled.retain(|p| match p.slot.take() {
+                Some(o) => {
+                    out.push((p.stage, p.version, o));
+                    false
+                }
+                None => true,
+            });
+            out
+        };
+        for (stage, version, o) in ready {
+            let _ = self.land_diagnostics(stage, version, o);
+        }
     }
 }
 
@@ -1992,6 +2209,8 @@ impl LanguageService for SqlLanguageService {
             Some(e) => {
                 // ## m5-t18: the viewport the syntax is parsed around.
                 e.note_viewport(&range);
+                // ## m5-t36-fr1: and, in sema's viewport-only tier, the diagnostics read there.
+                self.pull_viewport(&e.shared, &range);
                 e.shared.clone()
             }
             None => return Arc::from(Vec::new()),
@@ -2238,6 +2457,8 @@ impl LanguageService for SqlLanguageService {
         };
         let catalog = match &lang.binding {
             None => CatalogFreshness::None,
+            // ## m5-t36-fr1: a closed subscription (the catalog went) is a failed one.
+            Some(b) if b.state.closed.load(Ordering::Relaxed) => CatalogFreshness::Failed,
             Some(b) => {
                 let generation = b.state.generation.load(Ordering::Relaxed);
                 match b.state.age_secs() {

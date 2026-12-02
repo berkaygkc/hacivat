@@ -964,6 +964,8 @@ impl ConsoleHost {
         if let Some(origin) = origin {
             service.set_origin(doc, origin);
         }
+        // ## m5-t36-fr1: Settings' resolve modes follow (documents without a chosen mode).
+        let defaults_service = service.clone();
         let log = hacivat_exec::SessionLog::new();
         let results = cx.new(|_| ConsoleResults::new(log.clone()));
         // ## m4b-t14-tabs (named exception): slot 0 (a script tab's own session) is never the
@@ -1024,6 +1026,17 @@ impl ConsoleHost {
             }),
         ];
         self._subscriptions.extend(subscriptions);
+        // ## m5-t36-fr1 (named exception)
+        self._subscriptions
+            .push(cx.observe_global::<AppState>(move |_, cx| {
+                let Some(defaults) = cx
+                    .try_global::<AppState>()
+                    .map(|s| s.settings.editor.resolve_mode)
+                else {
+                    return;
+                };
+                defaults_service.set_resolve_defaults(defaults, cx);
+            }));
         self.set_segment(&editor, cx);
         // ## m4b-t14-tabs (named exception, R-M4b-5): a script tab never autosaves into the
         // consoles folder.

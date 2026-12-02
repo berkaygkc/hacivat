@@ -183,6 +183,13 @@ pub(crate) struct HostStats {
     pub hold_cv: Condvar,
     /// How many background reads run now (tests).
     pub background: AtomicUsize,
+    // ## m5-t36-fr1
+    /// The files the host holds open (I3: a dropped service closes its files).
+    pub open_files: AtomicUsize,
+    /// How often a panicking write made the database again.
+    pub resets: AtomicU64,
+    /// Reads that gave up after `MAX_RETRIES` cancellations in a row.
+    pub gave_up: AtomicU64,
 }
 
 impl HostStats {
@@ -241,8 +248,6 @@ pub struct AnalysisHost {
     green: Arc<DropOnPool<GreenCache>>,
     next_file: AtomicU32,
     next_conn: AtomicU32,
-    /// Connection ids whose binding ended (their `Unbind` was sent first), for the next bind.
-    free_conns: Mutex<Vec<ConnId>>,
     pub(crate) stats: Arc<HostStats>,
 }
 
@@ -253,6 +258,9 @@ impl std::fmt::Debug for AnalysisHost {
             .finish_non_exhaustive()
     }
 }
+
+/// The process's host, held weakly ([`AnalysisHost::shared`]).
+static SHARED: Mutex<Weak<AnalysisHost>> = Mutex::new(Weak::new());
 
 /// The host thread's end of the channel, held weakly by jobs.
 pub(crate) type HostTx = Weak<Sender<Cmd>>;
@@ -267,7 +275,6 @@ impl AnalysisHost {
     /// holder gone its threads end and the next call starts a new one (never two at a time).
     /// The app takes it once and hands it to every service (`SqlLanguageService::with_host`).
     pub fn shared() -> Arc<AnalysisHost> {
-        static SHARED: Mutex<Weak<AnalysisHost>> = Mutex::new(Weak::new());
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(host) = shared.upgrade() {
             return host;
@@ -275,6 +282,16 @@ impl AnalysisHost {
         let host = Arc::new(AnalysisHost::new(pool_threads()));
         *shared = Arc::downgrade(&host);
         host
+    }
+
+    // ## m5-t36-fr1 (minor)
+    /// The process's host when someone holds it (the app does, for its life); never starts
+    /// one. Run's subquery oracle parses on its pool and, without one, on a scoped thread.
+    pub fn current() -> Option<Arc<AnalysisHost>> {
+        SHARED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()
     }
 
     /// A host of its own with a pool of `threads` threads (tests; the app uses
@@ -306,7 +323,6 @@ impl AnalysisHost {
             green,
             next_file: AtomicU32::new(1),
             next_conn: AtomicU32::new(1),
-            free_conns: Mutex::new(Vec::new()),
             stats,
         }
     }
@@ -325,23 +341,33 @@ impl AnalysisHost {
         FileId(self.next_file.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// A connection id for a new binding (a released one first).
+    /// A fresh connection id for a new binding (## m5-t36-fr1: never reused, so no binding
+    /// can meet another's catalog).
     pub(crate) fn conn_id(&self) -> ConnId {
-        let free = self
-            .free_conns
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
-        free.unwrap_or_else(|| ConnId(self.next_conn.fetch_add(1, Ordering::Relaxed)))
+        ConnId(self.next_conn.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Ends the binding of `conn` (its snapshot is released); the id is reused afterwards.
+    /// Ends the binding of `conn` (its snapshot is released).
     pub(crate) fn unbind(&self, conn: ConnId) {
         self.send(Cmd::Unbind { conn });
-        self.free_conns
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(conn);
+    }
+
+    /// How many files the host holds open (a test hook).
+    #[doc(hidden)]
+    pub fn open_files(&self) -> usize {
+        self.stats.open_files.load(Ordering::Relaxed)
+    }
+
+    /// How many reads gave up after repeated cancellations (a test hook).
+    #[doc(hidden)]
+    pub fn gave_up(&self) -> u64 {
+        self.stats.gave_up.load(Ordering::Relaxed)
+    }
+
+    /// How often a panicking write made the database again (a test hook).
+    #[doc(hidden)]
+    pub fn resets(&self) -> u64 {
+        self.stats.resets.load(Ordering::Relaxed)
     }
 
     pub(crate) fn send(&self, cmd: Cmd) {
@@ -414,10 +440,14 @@ impl Drop for AnalysisHost {
     }
 }
 
-/// What the host knows of an open file.
+/// What the host knows of an open file: enough to open it again after a reset.
 struct FileState {
     /// The editor version of the text written last.
     version: u64,
+    buffer: TextBuffer,
+    ctx: DialectCtx,
+    flavor: ClientFlavor,
+    config: FileConfig,
 }
 
 /// The host thread's state.
@@ -431,12 +461,21 @@ struct HostThread {
 
 struct HostState {
     db: SqlDb,
+    green: Arc<DropOnPool<GreenCache>>,
     files: HashMap<FileId, FileState>,
     bridges: HashMap<ConnId, Bridge>,
+    /// The sessions written, for a reset.
+    sessions: HashMap<ConnId, PinnedSession>,
     /// Reads waiting for a pool slot (background lane) or for the next turn.
     queue: VecDeque<Box<dyn ReadJob>>,
     background: usize,
     background_limit: usize,
+    /// Reads on the pool now (both lanes).
+    inflight: usize,
+    // ## m5-t36-fr1 (I1): a sweep cancels every reader in flight, so it waits until none is:
+    // meanwhile no background read starts, and the reads that asked for it wait here.
+    sweep_pending: bool,
+    after_sweep: VecDeque<Box<dyn ReadJob>>,
     me: HostTx,
     pool: Arc<ParsePool>,
     stats: Arc<HostStats>,
@@ -456,12 +495,17 @@ impl HostThread {
             stats,
         } = self;
         let mut st = HostState {
-            db: SqlDb::with_green_cache(green),
+            db: SqlDb::with_green_cache(green.clone()),
+            green,
             files: HashMap::new(),
             bridges: HashMap::new(),
+            sessions: HashMap::new(),
             queue: VecDeque::new(),
             background: 0,
             background_limit: pool.threads().saturating_sub(1).max(1),
+            inflight: 0,
+            sweep_pending: false,
+            after_sweep: VecDeque::new(),
             me,
             pool,
             stats,
@@ -484,12 +528,13 @@ impl HostThread {
                 batch.push(c);
             }
             st.apply(batch);
-            st.poll_bridges();
+            st.guarded(HostState::poll_bridges);
+            st.guarded(HostState::maybe_sweep);
             st.dispatch();
         }
         // Every holder is gone. Queued reads are abandoned; the database (and its trees) is
         // dropped here, on this big stack.
-        for job in st.queue.drain(..) {
+        for job in st.queue.drain(..).chain(st.after_sweep.drain(..)) {
             job.abandon();
         }
         st.bridges.clear();
@@ -503,6 +548,45 @@ impl HostState {
         self.stats
             .writes
             .fetch_add(after.saturating_sub(before), Ordering::Relaxed);
+    }
+
+    // ## m5-t36-fr1 (minor): a panic in a write must not end the host for the app's life.
+    /// Runs `f`; on a panic the database is made again from what the host knows (every open
+    /// file's newest text and configuration, every bound catalog, every session).
+    fn guarded(&mut self, f: impl FnOnce(&mut HostState)) {
+        if catch_unwind(AssertUnwindSafe(|| f(self))).is_err() {
+            self.reset();
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stats.panicked("an analysis host write");
+        self.stats.resets.fetch_add(1, Ordering::Relaxed);
+        // The old database goes here, on this big stack; readers still holding a snapshot of it
+        // read on and are answered as usual.
+        self.db = SqlDb::with_green_cache(self.green.clone());
+        self.sweep_pending = false;
+        let queued: Vec<_> = self.after_sweep.drain(..).collect();
+        self.queue.extend(queued);
+        let rebuilt = catch_unwind(AssertUnwindSafe(|| {
+            for b in self.bridges.values_mut() {
+                b.write_current(&mut self.db);
+            }
+            for (conn, s) in &self.sessions {
+                self.db.set_session(*conn, s.clone());
+            }
+            for (file, f) in &self.files {
+                self.db
+                    .open(*file, text_of(&f.buffer), f.ctx, f.flavor, &f.config);
+            }
+        }));
+        if rebuilt.is_err() {
+            // The state itself makes it panic: start empty (every read of a file is abandoned
+            // until the editor opens it again).
+            self.db = SqlDb::with_green_cache(self.green.clone());
+            self.files.clear();
+            self.stats.open_files.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Applies a batch in order; a text superseded by a later text of the same file (with no
@@ -530,7 +614,7 @@ impl HostState {
                 // Its version still counts: the newer text is what that version became.
                 continue;
             }
-            self.apply_one(c);
+            self.guarded(move |st| st.apply_one(c));
         }
     }
 
@@ -546,9 +630,20 @@ impl HostState {
                 config,
             } => {
                 let text = text_of(&buffer);
-                drop(buffer);
+                self.files.insert(
+                    file,
+                    FileState {
+                        version,
+                        buffer,
+                        ctx,
+                        flavor,
+                        config: config.clone(),
+                    },
+                );
+                self.stats
+                    .open_files
+                    .store(self.files.len(), Ordering::Relaxed);
                 self.db.open(file, text, ctx, flavor, &config);
-                self.files.insert(file, FileState { version });
             }
             Cmd::Text {
                 file,
@@ -560,13 +655,27 @@ impl HostState {
                 };
                 f.version = version;
                 let text = text_of(&buffer);
-                drop(buffer);
+                f.buffer = buffer;
                 self.db.set_text(file, text);
             }
-            Cmd::Dialect { file, ctx, flavor } => self.db.set_dialect(file, ctx, flavor),
-            Cmd::Config { file, config } => self.db.set_config(file, &config),
+            Cmd::Dialect { file, ctx, flavor } => {
+                if let Some(f) = self.files.get_mut(&file) {
+                    f.ctx = ctx;
+                    f.flavor = flavor;
+                }
+                self.db.set_dialect(file, ctx, flavor);
+            }
+            Cmd::Config { file, config } => {
+                if let Some(f) = self.files.get_mut(&file) {
+                    f.config = config.clone();
+                }
+                self.db.set_config(file, &config);
+            }
             Cmd::Close { file } => {
                 self.files.remove(&file);
+                self.stats
+                    .open_files
+                    .store(self.files.len(), Ordering::Relaxed);
                 self.db.close(file);
             }
             Cmd::Bind {
@@ -579,15 +688,20 @@ impl HostState {
                 self.bridges.insert(conn, b);
             }
             Cmd::Unbind { conn } => {
+                self.sessions.remove(&conn);
                 if let Some(mut b) = self.bridges.remove(&conn) {
                     // The snapshot it wrote is released (an empty view of the same rules).
                     b.release(&mut self.db);
                 }
             }
-            Cmd::Session { conn, session } => self.db.set_session(conn, session),
+            Cmd::Session { conn, session } => {
+                self.sessions.insert(conn, session.clone());
+                self.db.set_session(conn, session);
+            }
             Cmd::Poll => {}
             Cmd::Read(job) => self.queue.push_back(job),
             Cmd::Finished { lane, next } => {
+                self.inflight = self.inflight.saturating_sub(1);
                 if lane == Lane::Background {
                     self.background = self.background.saturating_sub(1);
                     self.stats
@@ -601,10 +715,9 @@ impl HostState {
                         self.queue.push_back(job);
                     }
                     Next::SweepThen(job) => {
-                        self.db.sweep();
-                        self.stats.sweeps.fetch_add(1, Ordering::Relaxed);
+                        self.sweep_pending = true;
                         if let Some(job) = job {
-                            self.queue.push_back(job);
+                            self.after_sweep.push_back(job);
                         }
                     }
                 }
@@ -621,7 +734,22 @@ impl HostState {
         self.wrote(before);
     }
 
-    /// Sends what can run to the pool; a background read waits for a free slot.
+    // ## m5-t36-fr1 (I1)
+    /// Sweeps once no read is in flight (a sweep cancels every reader: two chunked passes
+    /// sweeping under each other would starve both); the reads that waited for it go on.
+    fn maybe_sweep(&mut self) {
+        if !self.sweep_pending || self.inflight > 0 {
+            return;
+        }
+        self.sweep_pending = false;
+        self.db.sweep();
+        self.stats.sweeps.fetch_add(1, Ordering::Relaxed);
+        let waiting: Vec<_> = self.after_sweep.drain(..).collect();
+        self.queue.extend(waiting);
+    }
+
+    /// Sends what can run to the pool; a background read waits for a free slot, and for a
+    /// pending sweep.
     fn dispatch(&mut self) {
         let mut waiting = VecDeque::new();
         while let Some(job) = self.queue.pop_front() {
@@ -634,7 +762,7 @@ impl HostState {
             };
             let lane = job.lane();
             if lane == Lane::Background {
-                if self.background >= self.background_limit {
+                if self.sweep_pending || self.background >= self.background_limit {
                     waiting.push_back(job);
                     continue;
                 }
@@ -643,11 +771,17 @@ impl HostState {
                     .background
                     .store(self.background, Ordering::Relaxed);
             }
+            self.inflight += 1;
             self.stats.reads.fetch_add(1, Ordering::Relaxed);
             let a = self.db.analysis();
             let me = self.me.clone();
             let stats = self.stats.clone();
+            // ## m5-t36-fr1 (minor): a job the pool drops without running is abandoned.
+            let mut guard = Unrun(Some(job));
             let spawned = self.pool.spawn(Box::new(move || {
+                let Some(job) = guard.0.take() else {
+                    return;
+                };
                 stats.wait_released();
                 let next = job.run(a, version);
                 // The host is gone only when every holder let go: nothing to tell then.
@@ -655,11 +789,25 @@ impl HostState {
                     let _ = tx.send(Cmd::Finished { lane, next });
                 }
             }));
-            if spawned.is_err() && lane == Lane::Background {
-                self.background = self.background.saturating_sub(1);
+            if spawned.is_err() {
+                self.inflight = self.inflight.saturating_sub(1);
+                if lane == Lane::Background {
+                    self.background = self.background.saturating_sub(1);
+                }
             }
         }
         self.queue = waiting;
+    }
+}
+
+/// A read job not run yet: abandoned (its request answered) if dropped so.
+struct Unrun(Option<Box<dyn ReadJob>>);
+
+impl Drop for Unrun {
+    fn drop(&mut self) {
+        if let Some(job) = self.0.take() {
+            job.abandon();
+        }
     }
 }
 
@@ -724,9 +872,12 @@ pub(crate) enum Outcome<T> {
     /// The host's text was at another version than the request's (more edits came first): the
     /// request's offsets mean nothing there.
     Stale,
-    /// A contained panic, a propagated panic, or a read cancelled by writes more often than
-    /// [`MAX_RETRIES`]: an empty result.
+    /// A contained panic or a propagated panic: an empty result.
     Empty,
+    // ## m5-t36-fr1 (I1)
+    /// No answer: cancelled by writes more often than [`MAX_RETRIES`] in a row, or the host
+    /// could not run it. Never an empty answer: what was shown stays, and it is asked again.
+    GaveUp,
 }
 
 /// Where a pool job puts its outcome for the UI thread's poller (which looks every
@@ -838,7 +989,8 @@ impl<T: Send + 'static> ReadJob for PointRead<T> {
                     self.tries += 1;
                     return Next::Retry(self);
                 }
-                self.slot.put(Outcome::Empty);
+                self.stats.gave_up.fetch_add(1, Ordering::Relaxed);
+                self.slot.put(Outcome::GaveUp);
             }
             Ok(Err(Cancelled::PropagatedPanic)) | Err(_) => {
                 self.stats.panicked(self.entry);
@@ -851,7 +1003,7 @@ impl<T: Send + 'static> ReadJob for PointRead<T> {
     }
 
     fn abandon(self: Box<Self>) {
-        self.slot.put(Outcome::Empty);
+        self.slot.put(Outcome::GaveUp);
     }
 }
 
@@ -983,7 +1135,11 @@ impl ReadJob for DiagPass {
         drop(a);
         self.ticket.done();
         match r {
-            Ok(Ok(Step::Chunk)) => Next::SweepThen(Some(self)),
+            // ## m5-t36-fr1 (I1): a finished chunk is progress; the retries count per chunk.
+            Ok(Ok(Step::Chunk)) => {
+                self.tries = 0;
+                Next::SweepThen(Some(self))
+            }
             Ok(Ok(Step::End { large, statements })) => {
                 let diags = std::mem::take(&mut self.acc);
                 self.slot.put(Outcome::Ready {
@@ -1001,7 +1157,9 @@ impl ReadJob for DiagPass {
                     self.tries += 1;
                     return Next::Retry(self);
                 }
-                self.slot.put(Outcome::Empty);
+                // ## m5-t36-fr1 (I1): never an empty list from a pass that did not finish.
+                self.stats.gave_up.fetch_add(1, Ordering::Relaxed);
+                self.slot.put(Outcome::GaveUp);
                 Next::Done
             }
             Ok(Err(Cancelled::PropagatedPanic)) | Err(_) => {
@@ -1014,6 +1172,6 @@ impl ReadJob for DiagPass {
     }
 
     fn abandon(self: Box<Self>) {
-        self.slot.put(Outcome::Empty);
+        self.slot.put(Outcome::GaveUp);
     }
 }

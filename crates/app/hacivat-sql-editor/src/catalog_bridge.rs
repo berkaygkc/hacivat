@@ -103,6 +103,10 @@ pub(crate) struct ConnState {
     pub since: Mutex<Option<Instant>>,
     /// Writes the bridge made (tests).
     pub writes: AtomicU64,
+    // ## m5-t36-fr1
+    /// The subscription closed (the catalog was dropped): the status says `Failed` (Task 38
+    /// binds again).
+    pub closed: std::sync::atomic::AtomicBool,
 }
 
 impl ConnState {
@@ -176,6 +180,7 @@ impl Bridge {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Closed) => {
                     self.events = None;
+                    self.state.closed.store(true, Ordering::Relaxed);
                     break;
                 }
             }
