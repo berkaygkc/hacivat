@@ -89,7 +89,7 @@ sources = ["alg/12 SQL-COMPL-05 step 2 (only customers matches `cus`), step 5 (a
 [[case]]
 id = "COMPL-05"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM orders o JOIN ┃"
 expect.top = ["customers c ON o.customer_id = c.id", "order_items oi ON o.id = oi.order_id"]
@@ -101,7 +101,7 @@ note = "The third item is a tier-4 name-heuristic join (shipments, \"Order Detai
 [[case]]
 id = "COMPL-06"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM orders o JOIN customers c ON ┃"
 expect.top = ["o.customer_id = c.id"]
@@ -323,7 +323,7 @@ note = "No item order is fixed: only keywords are expected there."
 [[case]]
 id = "COMPL-27"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT row_num┃"
 expect.top = ["row_number"]
@@ -335,7 +335,7 @@ note = "Needs row_number known as window-only: Task 34's curated window-only fla
 [[case]]
 id = "COMPL-28"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM oi┃"
 expect.top = ["order_items"]
@@ -377,7 +377,7 @@ note = "The settings themselves come from the catalog's settings list, which the
 [[case]]
 id = "COMPL-32"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 mode = "script"
 input = "CREATE TABLE şehir(ad text);\nSELECT şeh┃"
@@ -540,7 +540,7 @@ note = "The names' order is not fixed."
 [[case]]
 id = "COMPL-47"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM visits v JOIN ┃"
 settings = { "completion.name_heuristics" = true }

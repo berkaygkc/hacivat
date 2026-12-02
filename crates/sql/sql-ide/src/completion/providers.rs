@@ -27,7 +27,9 @@ use std::sync::Arc;
 
 use sql_catalog::lookup::Lookup;
 use sql_catalog::types::{ColumnInfo, GeneratedKind, IdentityKind, Name, RelKind, RelRef};
-use sql_catalog::{CatOp, CatalogView, FnKind, ObjKind, OverlayView, SearchPathEntry, TypeKind};
+use sql_catalog::{
+    CatOp, CatalogView, FnKind, FnSig, ObjKind, OverlayView, SearchPathEntry, TypeKind,
+};
 use sql_dialect::{DialectId, keyword_text};
 use sql_ident::key::{FoldRule, IdentCtx, IdentKey, NameClass, match_key};
 use sql_ident::quote::Position;
@@ -175,6 +177,24 @@ pub(crate) fn scope_schemas(
         }
     }
     out
+}
+
+/// ## m5-t34: overloads grouped by routine key (one item per name and schema), in first-seen
+/// order.
+fn group_by_name<'s>(rows: &[&'s FnSig], key: &impl Fn(&Name) -> Arc<str>) -> Vec<Vec<&'s FnSig>> {
+    let mut at: HashMap<(Arc<str>, Arc<str>), usize> = HashMap::new();
+    let mut groups: Vec<Vec<&FnSig>> = Vec::new();
+    for f in rows {
+        let k = (f.schema.clone(), key(&f.name));
+        match at.get(&k) {
+            Some(&i) => groups[i].push(f),
+            None => {
+                at.insert(k, groups.len());
+                groups.push(vec![f]);
+            }
+        }
+    }
+    groups
 }
 
 impl P<'_> {
@@ -853,7 +873,8 @@ impl P<'_> {
                 return;
             }
         };
-        let keys: Vec<IdentKey> = if schemas.is_empty() {
+        let unqualified = schemas.is_empty();
+        let keys: Vec<IdentKey> = if unqualified {
             path.iter()
                 .filter(|e| !e.relations_only)
                 .map(|e| e.schema.clone())
@@ -862,16 +883,86 @@ impl P<'_> {
             schemas
         };
         let bonus_role = self.role_bonus(Role::Function);
+        // ## m5-t34: an unqualified name may call a curated built-in (MySQL, MariaDB, SQLite;
+        // PostgreSQL's are `pg_catalog`'s, on the search path). On MySQL/MariaDB the built-in
+        // wins an unqualified call, so a stored routine of a built-in's name is not offered
+        // bare (M4's snapshots also list the built-in names in every schema).
+        let routine_rule = FoldRule::for_names(self.d, &self.ident, NameClass::Routine);
+        let rkey = |n: &Name| -> Arc<str> {
+            match routine_rule {
+                Some(r) => Arc::from(r.key(n).as_str()),
+                None => n.clone(),
+            }
+        };
+        let mut builtin_names: HashSet<Arc<str>> = HashSet::new();
+        if unqualified {
+            match super::functions::builtins(self.det) {
+                Lookup::Found(rows) => {
+                    let rows: Vec<&FnSig> = rows
+                        .iter()
+                        .filter(|f| f.kind != FnKind::Procedure)
+                        .filter(|f| !set_returning || f.returns_set)
+                        .collect();
+                    for group in group_by_name(&rows, &rkey) {
+                        builtin_names.insert(rkey(&group[0].name));
+                        // A built-in is called by its own spelling, never quoted: a quoted
+                        // name is a stored routine's (MySQL `ROW_NUMBER` is reserved, and
+                        // `ROW_NUMBER()` is still the built-in). Behind an opened quote none
+                        // is offered. ## m5-t34-fr1: one newer than the known server is not.
+                        if self.det.ctx.quote.is_some()
+                            || !super::functions::available(&self.det.dialect, &group[0].name)
+                        {
+                            continue;
+                        }
+                        if !self.push_builtin(&group, bonus_role) {
+                            return;
+                        }
+                    }
+                }
+                Lookup::Unknown(_) => self.incomplete = true,
+                Lookup::Missing(_) => {}
+            }
+        }
+        let shadows = matches!(self.d, DialectId::MySql | DialectId::MariaDb) && unqualified;
         for key in keys {
             match view.functions_in(&key) {
                 Lookup::Found(list) => {
-                    for f in list.iter() {
-                        if f.kind == FnKind::Procedure || (set_returning && !f.returns_set) {
+                    let rows: Vec<&FnSig> = list
+                        .iter()
+                        .filter(|f| f.kind != FnKind::Procedure)
+                        .filter(|f| !set_returning || f.returns_set)
+                        .filter(|f| !(shadows && builtin_names.contains(&rkey(&f.name))))
+                        .collect();
+                    for group in group_by_name(&rows, &rkey) {
+                        let f = group[0];
+                        // ## m5-t34-fr1 (I7): a MySQL/MariaDB snapshot row without a schema is
+                        // a built-in the curated core does not hold (`CHAR`, `INSERT`,
+                        // `UTC_DATE`): its own spelling, unquoted, once.
+                        if shadows && f.schema.is_empty() {
+                            if self.det.ctx.quote.is_none()
+                                && builtin_names.insert(rkey(&f.name))
+                                && !self.push_builtin(&group, bonus_role)
+                            {
+                                return;
+                            }
                             continue;
                         }
-                        // ## m5-t33b: `name(┃)`, `name()┃`, window-only `name() OVER (┃)`.
-                        let Some(insert) = render_insertion(self.det, Target::Function(f)).text()
-                        else {
+                        // ## m5-t34-fr2: after a qualifier (`hv.`) a schema-less built-in is
+                        // not offered: a qualified call names a stored routine.
+                        if !unqualified
+                            && f.schema.is_empty()
+                            && matches!(self.d, DialectId::MySql | DialectId::MariaDb)
+                        {
+                            continue;
+                        }
+                        let builtin = super::functions::pg_like(self.d)
+                            && f.schema.eq_ignore_ascii_case("pg_catalog");
+                        // ## m5-t33b: SQL-COMPL-04 (quoting, the schema policy, the call shape).
+                        let target = Target::Function {
+                            group: &group,
+                            builtin,
+                        };
+                        let Some(insert) = render_insertion(self.det, target).text() else {
                             continue;
                         };
                         if !self.push(Candidate {
@@ -886,10 +977,55 @@ impl P<'_> {
                         }
                     }
                 }
-                Lookup::Unknown(_) => self.incomplete = true,
+                Lookup::Unknown(_) => {
+                    self.incomplete = true;
+                    // ## m5-t34: PostgreSQL's `pg_catalog` not loaded: its curated built-ins
+                    // (names, kinds, the window flag) are offered, and the list stays
+                    // incomplete (the rest of `pg_catalog` is not known).
+                    if unqualified
+                        && key.as_str() == "pg_catalog"
+                        && super::functions::pg_like(self.d)
+                    {
+                        let rows = super::functions::pg_curated_sigs(self.d);
+                        let rows: Vec<&FnSig> = rows
+                            .iter()
+                            .filter(|f| f.kind != FnKind::Procedure)
+                            .filter(|f| !set_returning || f.returns_set)
+                            .collect();
+                        for group in group_by_name(&rows, &rkey) {
+                            if self.det.ctx.quote.is_some() {
+                                break;
+                            }
+                            if !self.push_builtin(&group, bonus_role) {
+                                return;
+                            }
+                        }
+                    }
+                }
                 Lookup::Missing(_) => {}
             }
         }
+    }
+
+    /// ## m5-t34: a built-in's item: its own spelling (never quoted), the built-in detail.
+    fn push_builtin(&mut self, group: &[&FnSig], bonus: i32) -> bool {
+        // ## m5-t33b: the call shape through `render_insertion` (a built-in is never qualified
+        // or quoted; `OVER` in the configured keyword case).
+        let target = Target::Function {
+            group,
+            builtin: true,
+        };
+        let Some(insert) = render_insertion(self.det, target).text() else {
+            return true;
+        };
+        self.push(Candidate {
+            label: group[0].name.clone(),
+            kind: ItemKind::Function,
+            detail: msg("compl.detail.builtin-function", &[]),
+            bonus,
+            insert,
+            defer: None,
+        })
     }
 
     fn types(&mut self) {

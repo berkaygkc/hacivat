@@ -3,15 +3,16 @@
 //! (Task 34). Each submodule is its task's file.
 //!
 //! **Task 33a.** [`completions`] detects the context ([`context::detect`]), asks the providers
-//! of every role the position has ([`providers`]), and orders the candidates with the **base
-//! ranking** below: alg/12 SQL-COMPL-05 steps 2-5 for the Exact and Prefix tiers on
-//! ASCII-folded labels (an empty prefix matches everything in the Prefix tier), the additive
-//! scores of step 3 that the providers know (role fit, scope, schema, CTE, NOT NULL in WHERE,
-//! not yet mentioned in a select list), the deterministic sort of step 4, the preselection of
-//! step 5, at most `max_items` items. Task 34's `rank` replaces [`base_rank`] (WordPrefix,
-//! Substring, Fuzzy and the Turkish-tolerant Folded tier, usage, JOIN tiers, prefix indices);
-//! Task 33b's `render_insertion` replaces the providers' plain insertion (re-resolution on a
-//! scratch copy, qualification policies, keyword case settings).
+//! of every role the position has ([`providers`]), and orders the candidates. Task 33b's
+//! `render_insertion` replaces the providers' plain insertion (re-resolution on a scratch
+//! copy, qualification policies, keyword case settings).
+//!
+//! **Task 34.** After `JOIN` the join clauses of [`joins::join_candidates`] and after `ON` the
+//! conditions of [`joins::on_candidates`] (SQL-COMPL-02) join the providers' items; in
+//! `count(`'s first argument `*` is offered ([`functions::star_candidate`]); the function
+//! provider reads the curated built-ins ([`functions`]); [`rank::rank`] orders everything
+//! (SQL-COMPL-05: the match tiers, the step 3 scores, usage, the deterministic sort, the
+//! preselection, at most `max_items` items, the prefilter of large candidate sets).
 //!
 //! **Never certain without cause.** A namespace, a column list, a function catalog or a
 //! setting list the catalog does not know (`Unknown`) adds no item and makes the list
@@ -65,6 +66,13 @@ pub struct CompletionConfig {
     /// suggestion scope (`completion.qualify.*`, `completion.aliases`,
     /// `completion.keyword_case`; SQL-COMPL-03/04).
     pub insertion: insert::InsertConfig,
+    // ## m5-t34
+    /// JOIN and ON inference (`completion.join_operand_order`, `completion.name_heuristics`,
+    /// the alias mode, the profile's `[completion]` virtual-FK rules).
+    pub joins: joins::JoinSettings,
+    /// Accepted items, decayed (`completion.usage_ranking`; empty when it is off, history is
+    /// off or the console is private, R-M5-15).
+    pub usage: rank::UsageStats,
 }
 
 impl Default for CompletionConfig {
@@ -73,6 +81,8 @@ impl Default for CompletionConfig {
             after_relation_keyword: true,
             max_items: 200,
             insertion: insert::InsertConfig::default(),
+            joins: joins::JoinSettings::default(),
+            usage: rank::UsageStats::default(),
         }
     }
 }
@@ -102,14 +112,20 @@ pub enum ItemKind {
     Value,
 }
 
-/// How an item matched the typed prefix (UI-EDIT-16).
+/// How an item matched the typed prefix (alg/12 SQL-COMPL-05 step 2, best first; ## m5-t34).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MatchTier {
+    /// The folded label equals the folded prefix.
     Exact,
+    /// The folded label starts with it (an empty prefix matches everything here).
     Prefix,
-    CaseInsensitivePrefix,
-    WordBoundary,
+    /// The starts of the label's words spell it (`ui` → `user_id`).
+    WordPrefix,
+    Substring,
+    /// A subsequence.
     Fuzzy,
+    /// Only the Turkish-tolerant, accent-insensitive key matches (`mus` → `müşteri`).
+    Folded,
 }
 
 /// The text an accepted item inserts, and where the caret lands (an offset into `text`).
@@ -191,10 +207,19 @@ pub fn completions(
     {
         return Ok(none);
     }
-    let out = providers::provide(a, file, &det)?;
-    let (items, cut) = base_rank(&det.ctx.prefix, out.candidates, cfg.max_items, |c| {
-        providers::render_deferred(&det, c)
-    });
+    let mut out = providers::provide(a, file, &det)?;
+    // ## m5-t34: the JOIN clauses, the ON conditions, `*` in `count(`.
+    out.incomplete |= joins::join_candidates(a, file, &det, &cfg.joins, &mut out.candidates)?;
+    out.incomplete |= joins::on_candidates(a, file, &det, &cfg.joins, &mut out.candidates)?;
+    functions::star_candidate(&det, &mut out.candidates);
+    let (items, cut) = rank::rank(
+        &det.ctx.prefix,
+        out.candidates,
+        cfg.max_items,
+        &cfg.usage,
+        || a.is_large(file).map(|_| ()),
+        |c| providers::render_deferred(&det, c),
+    )?;
     let is_incomplete = out.incomplete || cut;
     Ok(CompletionList {
         items,
@@ -208,35 +233,7 @@ pub fn completions(
     })
 }
 
-/// The ASCII-folded form a label is matched and ordered by (Task 34 adds the Unicode simple
-/// lowercase and the Folded tier).
-pub(crate) fn fold_label(s: &str) -> Arc<str> {
-    Arc::from(s.to_ascii_lowercase())
-}
-
-/// The match tier of `label` for `prefix` (Exact or Prefix on folded labels; an empty prefix
-/// is Prefix), or `None` when it does not match.
-fn match_tier(folded_label: &str, folded_prefix: &str) -> Option<MatchTier> {
-    if folded_prefix.is_empty() {
-        Some(MatchTier::Prefix)
-    } else if folded_label == folded_prefix {
-        Some(MatchTier::Exact)
-    } else if folded_label.starts_with(folded_prefix) {
-        Some(MatchTier::Prefix)
-    } else {
-        None
-    }
-}
-
-fn tier_base(t: MatchTier) -> i32 {
-    match t {
-        MatchTier::Exact => 1000,
-        MatchTier::Prefix | MatchTier::CaseInsensitivePrefix => 800,
-        MatchTier::WordBoundary => 600,
-        MatchTier::Fuzzy => 200,
-    }
-}
-
+/// The kind order of the sort's last key (alg/12 SQL-COMPL-05 step 4).
 fn kind_order(k: ItemKind) -> u8 {
     match k {
         ItemKind::Join => 0,
@@ -256,70 +253,6 @@ fn kind_order(k: ItemKind) -> u8 {
         ItemKind::Variable => 14,
         ItemKind::Keyword => 15,
     }
-}
-
-/// The base ranking (module docs): filter by tier, score, sort by `(score desc, label length,
-/// folded label, label, kind)`, preselect the first item when its tier is Exact or Prefix and
-/// it leads the second by 50 or is alone, keep `max` items. Answers whether items were cut.
-/// `render` gives each kept item its insertion (a deferred one is rendered only here); `false`
-/// drops the item (## m5-t33b: no text names it at the caret, SQL-COMPL-04 step 4) and the
-/// next one takes its slot; an item whose detail is `-unverified` is never preselected.
-pub(crate) fn base_rank(
-    prefix: &str,
-    cands: Vec<Candidate>,
-    max: usize,
-    mut render: impl FnMut(&mut Candidate) -> bool,
-) -> (Vec<CompletionItem>, bool) {
-    let fp = fold_label(prefix);
-    let mut ranked: Vec<(i32, MatchTier, Arc<str>, Candidate)> = cands
-        .into_iter()
-        .filter_map(|c| {
-            let key = fold_label(&c.label);
-            let tier = match_tier(&key, &fp)?;
-            Some((tier_base(tier) + c.bonus, tier, key, c))
-        })
-        .collect();
-    ranked.sort_by(|(sa, _, ka, a), (sb, _, kb, b)| {
-        sb.cmp(sa)
-            .then(a.label.len().cmp(&b.label.len()))
-            .then_with(|| ka.cmp(kb))
-            .then_with(|| a.label.cmp(&b.label))
-            .then(kind_order(a.kind).cmp(&kind_order(b.kind)))
-    });
-    let lead = match ranked.as_slice() {
-        [(_, t, ..)] => Some(*t),
-        [(s1, t, ..), (s2, ..), ..] if s1 - s2 >= 50 => Some(*t),
-        _ => None,
-    };
-    let preselect = lead.is_some_and(|t| t <= MatchTier::Prefix);
-    // ## m5-t33b-fr1: a dropped item's slot is refilled from the ones after it; an unverified
-    // insertion (`-unverified` detail) is never preselected.
-    let mut items = Vec::with_capacity(max.min(ranked.len()));
-    let mut cut = false;
-    for (i, (score, tier, key, mut c)) in ranked.into_iter().enumerate() {
-        if items.len() == max {
-            cut = true;
-            break;
-        }
-        if !render(&mut c) {
-            continue;
-        }
-        let unverified = c
-            .detail
-            .as_ref()
-            .is_some_and(|m| m.code.ends_with("-unverified"));
-        items.push(CompletionItem {
-            insert: c.insert,
-            sort_score: score,
-            label: c.label,
-            kind: c.kind,
-            detail: c.detail,
-            tier,
-            preselect: i == 0 && preselect && !unverified,
-            filter_key: key,
-        });
-    }
-    (items, cut)
 }
 
 // --- Test hook ------------------------------------------------------------------------------

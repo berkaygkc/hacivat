@@ -37,7 +37,8 @@
 //!     "functions": [ { "name": "f", "kind": "function" | "aggregate" | "window" | "procedure",
 //!                      "args": [ { "name": "x", "type": "int", "mode": "in", "default": false } ],
 //!                      "returns": "int", "returns_set": false,
-//!                      "volatility": "immutable" | "stable" | "volatile", "language": "sql" } ],
+//!                      "volatility": "immutable" | "stable" | "volatile", "language": "sql",
+//!                      "builtin": false } ],   (true: a built-in listed without a schema)
 //!     "types": [ { "name": "e", "kind": "enum", "labels": ["a"] },
 //!                { "name": "d", "kind": "domain", "base": "text" },
 //!                { "name": "r", "kind": "range", "subtype": "int4" },
@@ -595,6 +596,10 @@ struct SeedFn {
     volatility: Option<SeedVolatility>,
     #[serde(default)]
     language: Option<String>,
+    /// ## m5-t34-fr2: a MySQL/MariaDB built-in as M4's snapshot lists it, without a schema
+    /// (`FnSig::schema` empty) in the schema's routine list.
+    #[serde(default)]
+    builtin: bool,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -845,7 +850,11 @@ fn build(seed: Seed) -> Result<Mem, FixtureError> {
         let mut fn_list: Vec<FnSig> = Vec::new();
         for f in &s.functions {
             let sig = FnSig {
-                schema: sname.clone(),
+                schema: if f.builtin {
+                    Arc::from("")
+                } else {
+                    sname.clone()
+                },
                 name: name(&f.name),
                 args: f.args.as_ref().map(|args| {
                     args.iter()

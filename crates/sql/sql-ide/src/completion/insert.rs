@@ -55,7 +55,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sql_catalog::lookup::Lookup;
-use sql_catalog::types::{FnKind, FnSig, RelRef};
+use sql_catalog::types::{FnSig, RelRef};
 use sql_catalog::{CatalogView, OverlayView};
 use sql_dialect::{DialectCtx, DialectId};
 use sql_ident::key::{FoldRule, IdentCtx, NameClass, match_key};
@@ -64,7 +64,6 @@ use sql_ident::{Ident, fold::fold, ident_eq};
 use sql_lexer::{LexState, TokenKind};
 use sql_resolve::visible::{VisibleColumn, VisibleCte, VisibleItem, VisibleSource};
 use sql_resolve::{CatalogLookup, LevelId, NamePart, RelationLookup, Resolved};
-use sql_text::TextSize;
 
 use super::InsertText;
 use super::alias::{AliasRequest, CustomAliases, collides, generate_alias};
@@ -155,7 +154,11 @@ pub(crate) enum Target<'t> {
     },
     /// A bare name at `pos` (a target column list, a schema, a type, an output alias).
     Name(&'t str, Position),
-    Function(&'t FnSig),
+    /// A routine's overloads (one schema and name), and whether it is a built-in.
+    Function {
+        group: &'t [&'t FnSig],
+        builtin: bool,
+    },
     /// A keyword, by its upper-case text.
     Keyword(&'t str),
 }
@@ -278,9 +281,50 @@ pub(crate) fn render_insertion(det: &Detected, target: Target<'_>) -> Rendered {
             level,
         } => r.column(item, column, collides, level),
         Target::Name(name, pos) => r.name(name, pos),
-        Target::Function(f) => r.function(f),
+        Target::Function { group, builtin } => r.function(group, builtin),
         Target::Keyword(k) => Rendered::Proven(plain(r.keyword(k))),
     }
+}
+
+/// ## m5-t33b (Task 34's JOIN items): the joined relation of a JOIN item.
+pub(crate) struct JoinOperand {
+    /// The relation's verified text (SQL-COMPL-04 steps 2-4), without its alias.
+    pub text: String,
+    /// The alias the conditions qualify by, if one is written.
+    pub alias: Option<String>,
+    /// What follows the relation: ` a` or ` AS a` (empty without an alias).
+    pub suffix: String,
+}
+
+/// The relation `rel` as a JOIN item writes it (SQL-COMPL-02 step 3e): its verified text, and
+/// an alias when `use_aliases` (`completion.aliases` on) or when an item of the same FROM level
+/// already answers to its name (a self-join: required, `t` → `t2`), never one that would
+/// rebind a qualifier the statement block writes (fix round 1, I3). `None`: no text names it.
+pub(crate) fn join_operand(det: &Detected, rel: &RelRef, use_aliases: bool) -> Option<JoinOperand> {
+    let r = Renderer::new(det);
+    let text = r.relation_with(rel, None).text()?.text.to_string();
+    let own = Ident {
+        text: rel.name.clone(),
+        quoted: true,
+    };
+    let required = r.named_in_level(&own, Some(rel));
+    let alias = if !(use_aliases || required) || (!required && r.qualifies_by(&own)) {
+        None
+    } else {
+        r.alias(Some(&rel.schema), &rel.name, &own, required)
+    };
+    let suffix = match &alias {
+        Some(a) if r.cfg.aliases == AliasMode::WithAs => {
+            format!(" {} {a}", r.inner_keyword("AS"))
+        }
+        Some(a) => format!(" {a}"),
+        None => String::new(),
+    };
+    Some(JoinOperand {
+        text,
+        alias,
+        suffix,
+    })
 }
 
 /// The alias suggestions at an alias position (A8): SQL-COMPL-03's output for the relation
@@ -430,10 +474,15 @@ impl<'a> Renderer<'a> {
     // --- relations ---------------------------------------------------------------------------
 
     fn relation(&self, rel: &RelRef) -> Rendered {
+        let alias = self.alias_text(Some(&rel.schema), &rel.name, Some(rel));
+        self.relation_with(rel, alias)
+    }
+
+    /// A relation's verified text (steps 2-4), followed by `alias` (` a`, ` AS a`) if any.
+    fn relation_with(&self, rel: &RelRef, alias: Option<String>) -> Rendered {
         let Some(name) = self.last_part(&rel.name, Position::Relation) else {
             return Rendered::Refused;
         };
-        let alias = self.alias_text(Some(&rel.schema), &rel.name, Some(rel));
         let with_alias = |t: String| {
             let mut t = t;
             if let Some(a) = &alias {
@@ -692,13 +741,7 @@ impl<'a> Renderer<'a> {
             quoted: true,
         };
         let required = self.named_in_level(&own, rel);
-        if !required
-            && self
-                .det
-                .owner_qualifiers
-                .iter()
-                .any(|q| collides(self.d, &self.ident, q, &own))
-        {
+        if !required && self.qualifies_by(&own) {
             return None;
         }
         let mode = match self.cfg.aliases {
@@ -714,18 +757,34 @@ impl<'a> Renderer<'a> {
         })
     }
 
-    /// Whether another item of the caret's own level (its FROM list) answers to `own`, the name
-    /// an unaliased new item would be referenced by (two items may not share one).
-    fn named_in_level(&self, own: &Ident, _rel: Option<&RelRef>) -> bool {
+    /// Whether the statement block that owns the new item writes `own` as a qualifier.
+    fn qualifies_by(&self, own: &Ident) -> bool {
+        self.det
+            .owner_qualifiers
+            .iter()
+            .any(|q| collides(self.d, &self.ident, q, own))
+    }
+
+    /// Whether the new item needs an alias against the caret's own level (its FROM list): another
+    /// item there answers to `own`, the name an unaliased new item would be referenced by (two
+    /// items may not share one), or is the same relation `rel` (a self-join, which R-M5-24
+    /// always aliases).
+    fn named_in_level(&self, own: &Ident, rel: Option<&RelRef>) -> bool {
         let Some(level) = self.det.visible.as_ref().and_then(|v| v.levels.first()) else {
             return false;
         };
         level.depth == 0
             && level.items.iter().any(|it| {
-                it.refname.as_ref().is_some_and(|r| {
-                    !r.text.contains(super::context::MARKER)
-                        && collides(self.d, &self.ident, r, own)
-                })
+                let marker = it
+                    .refname
+                    .as_ref()
+                    .is_some_and(|r| r.text.contains(super::context::MARKER));
+                !marker
+                    && (it
+                        .refname
+                        .as_ref()
+                        .is_some_and(|r| collides(self.d, &self.ident, r, own))
+                        || matches!((&it.source, rel), (VisibleSource::Relation(r), Some(rel)) if r == rel))
             })
     }
 
@@ -866,57 +925,57 @@ impl<'a> Renderer<'a> {
 
     // --- functions ---------------------------------------------------------------------------
 
-    fn function(&self, f: &FnSig) -> Rendered {
-        let Some(name) = self.last_part(&f.name, Position::Function) else {
+    /// A routine's call: `group` holds its overloads (one schema, one name); `builtin` for a
+    /// built-in (the built-ins layer, `pg_catalog`, a schema-less snapshot row), which is
+    /// written in its own spelling, never quoted or qualified (## m5-t34). The call's shape
+    /// (parentheses, the caret, `OVER ()` for a window-only function, the bare form of a
+    /// special function) is Task 34's `functions::function_insert`; `OVER` takes the
+    /// configured keyword case.
+    fn function(&self, group: &[&FnSig], builtin: bool) -> Rendered {
+        let Some(f) = group.first() else {
             return Rendered::Refused;
         };
-        match self.lex_path(&name) {
-            Some(parts) if self.spells_all(&parts, &[&*f.name]) => {}
-            _ => return Rendered::Refused,
-        }
-        let mut head = name.clone();
-        let system = super::providers::is_system_schema(&f.schema);
-        if self.det.ctx.qualifier.is_empty() && !system {
-            let elsewhere = || match self.lookup().map(|l| {
-                l.functions(&[Ident {
-                    text: f.name.clone(),
-                    quoted: true,
-                }])
-            }) {
-                Some(Lookup::Found(hit)) => hit.overloads.iter().any(|o| o.schema != f.schema),
-                Some(Lookup::Missing(_)) => true,
-                _ => false,
-            };
-            let qualify = match self.cfg.qualify.schema {
-                QualifyPolicy::Always => true,
-                QualifyPolicy::OnCollisions | QualifyPolicy::Never => elsewhere(),
-            };
-            if qualify && let Some(s) = self.part(&f.schema, Position::Relation) {
-                head = format!("{s}.{name}");
-            }
-        }
-        let no_args = f.args.as_ref().is_some_and(Vec::is_empty);
-        let (text, caret) = if f.kind == FnKind::Window {
-            let over = self.inner_keyword("OVER");
-            if no_args {
-                let t = format!("{head}() {over} ()");
-                let c = TextSize::of(&t) - TextSize::from(1);
-                (t, Some(c))
-            } else {
-                let c = TextSize::of(&head) + TextSize::from(1);
-                (format!("{head}() {over} ()"), Some(c))
-            }
-        } else if no_args {
-            (format!("{head}()"), None)
+        let head = if builtin {
+            f.name.to_string()
         } else {
-            let t = format!("{head}()");
-            let c = TextSize::of(&t) - TextSize::from(1);
-            (t, Some(c))
+            let Some(name) = self.last_part(&f.name, Position::Function) else {
+                return Rendered::Refused;
+            };
+            match self.lex_path(&name) {
+                Some(parts) if self.spells_all(&parts, &[&*f.name]) => {}
+                _ => return Rendered::Refused,
+            }
+            let system = super::providers::is_system_schema(&f.schema);
+            let mut head = name.clone();
+            if self.det.ctx.qualifier.is_empty() && !system && !f.schema.is_empty() {
+                let elsewhere = || match self.lookup().map(|l| {
+                    l.functions(&[Ident {
+                        text: f.name.clone(),
+                        quoted: true,
+                    }])
+                }) {
+                    Some(Lookup::Found(hit)) => hit.overloads.iter().any(|o| o.schema != f.schema),
+                    Some(Lookup::Missing(_)) => true,
+                    _ => false,
+                };
+                let qualify = match self.cfg.qualify.schema {
+                    QualifyPolicy::Always => true,
+                    QualifyPolicy::OnCollisions | QualifyPolicy::Never => elsewhere(),
+                };
+                if qualify && let Some(s) = self.part(&f.schema, Position::Relation) {
+                    head = format!("{s}.{name}");
+                }
+            }
+            head
         };
-        Rendered::Proven(InsertText {
-            text: Arc::from(text),
-            caret,
-        })
+        let mut insert = super::functions::function_insert(self.d, group, &head, builtin);
+        // `name() OVER ()`: the window keyword in the configured case (same length, so the
+        // caret does not move).
+        if let Some(stem) = insert.text.strip_suffix(" OVER ()") {
+            let over = self.inner_keyword("OVER");
+            insert.text = Arc::from(format!("{stem} {over} ()"));
+        }
+        Rendered::Proven(insert)
     }
 
     // --- keywords ----------------------------------------------------------------------------

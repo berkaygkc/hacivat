@@ -14,7 +14,7 @@
 [[case]]
 id = "JOIN-01"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM orders o JOIN ┃"
 expect.top = ["customers c ON o.customer_id = c.id", "order_items oi ON o.id = oi.order_id"]
@@ -26,7 +26,7 @@ note = "The third item is a tier-4 name-heuristic join whose order alg/12 does n
 [[case]]
 id = "JOIN-02"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM orders o JOIN ┃"
 settings = { "completion.join_operand_order" = "new_first" }
@@ -37,7 +37,7 @@ sources = ["alg/12 SQL-COMPL-02 step 1f (new-first when inverted)", "plan Task 1
 [[case]]
 id = "JOIN-03"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM orders o JOIN ┃"
 settings = { "completion.aliases" = "none" }
@@ -48,7 +48,7 @@ sources = ["plan Task 10 fixed value (JOIN-03 → `customers ON o.customer_id = 
 [[case]]
 id = "JOIN-04"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM order_items oi JOIN ┃"
 expect.top = ["products p ON oi.sku = p.sku", "orders o ON oi.order_id = o.id", "shipments s ON oi.order_id = s.order_id AND oi.line_no = s.line_no"]
@@ -59,7 +59,7 @@ sources = ["alg/12 SQL-COMPL-02 step 1a (order_items' two FKs, and shipments' co
 [[case]]
 id = "JOIN-05"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM customers c JOIN ┃"
 expect.top = ["orders o ON c.id = o.customer_id"]
@@ -72,7 +72,7 @@ note = "The self-FK items (customers again on referred_by) are not fixed: their 
 [[case]]
 id = "JOIN-06"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM customers c JOIN customers ┃"
 expect.top = ["c2"]
@@ -82,7 +82,7 @@ sources = ["A8 (an alias position offers alias names)", "R-M5-56 (JOIN-06 stays 
 [[case]]
 id = "JOIN-07"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM shipments s JOIN ┃"
 expect.top = ["order_items oi ON s.order_id = oi.order_id AND s.line_no = oi.line_no", "orders o ON s.order_id = o.id", "orders"]
@@ -93,7 +93,7 @@ note = "The seed holds the shipments table the corpus creates (Task 5)."
 [[case]]
 id = "JOIN-08"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM visits v JOIN ┃"
 settings = { "completion.name_heuristics" = false }
@@ -104,7 +104,7 @@ sources = ["plan Task 10 fixed value (JOIN-08 → no customers join item)", "alg
 [[case]]
 id = "JOIN-09"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM visits v JOIN ┃"
 settings = { "completion.name_heuristics" = true }
@@ -141,7 +141,7 @@ sources = ["datagrip/13 §3.12 JOIN-13", "divergences.toml JOIN-13"]
 [[case]]
 id = "JOIN-14"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T34"
 input = "SELECT * FROM customers c JOIN orders o ON o.customer_id = c.id JOIN ┃"
 expect.top = ["order_items oi ON o.id = oi.order_id"]

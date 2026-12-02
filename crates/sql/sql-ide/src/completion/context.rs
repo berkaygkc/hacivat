@@ -228,6 +228,10 @@ pub(crate) struct Detected {
     /// The case of the last keyword written before the marker (`Some(true)`: lower case), for
     /// keywords inside an inserted text (`AS`, `OVER`) under `KeywordCase::AsTyped`.
     pub keywords_lower: Option<bool>,
+    // ## m5-t34
+    /// The marker token of the reparse (its tree: the statement as completion reads it), for
+    /// the JOIN/ON inference and `count(`; `None` inside a string or where it was not found.
+    pub marker: Option<SyntaxToken>,
 }
 
 impl Detected {
@@ -393,6 +397,7 @@ pub(crate) fn detect_full(
                     name_schemas: Default::default(),
                     owner_qualifiers: Vec::new(),
                     keywords_lower: None,
+                    marker: None,
                 },
             ),
         );
@@ -557,6 +562,7 @@ pub(crate) fn detect_full(
         name_schemas: Default::default(),
         owner_qualifiers: owner_qualifiers(marker_tok.as_ref()),
         keywords_lower: keywords_lower(&root, marker_at),
+        marker: marker_tok,
     }))
 }
 
@@ -857,7 +863,7 @@ fn is_target_alias(tok: &SyntaxToken) -> bool {
     )
 }
 
-fn path_of(qn: &SyntaxNode) -> Vec<NamePart> {
+pub(crate) fn path_of(qn: &SyntaxNode) -> Vec<NamePart> {
     qn.children()
         .filter(|n| matches!(n.kind(), SyntaxKind::NAME_REF | SyntaxKind::NAME))
         .filter_map(|n| n.first_token())
@@ -865,7 +871,7 @@ fn path_of(qn: &SyntaxNode) -> Vec<NamePart> {
         .collect()
 }
 
-fn token_part(t: &SyntaxToken) -> NamePart {
+pub(crate) fn token_part(t: &SyntaxToken) -> NamePart {
     let s = t.text();
     match s.chars().next() {
         Some(q @ ('"' | '`' | '[')) if s.len() >= 2 => {

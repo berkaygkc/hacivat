@@ -12,6 +12,7 @@ use std::sync::Arc;
 use sql_catalog::MemCatalog;
 use sql_dialect::ClientFlavor;
 use sql_ide::completion::insert::{AliasMode, QualifyPolicy, SuggestScope};
+use sql_ide::completion::joins::OperandOrder;
 use sql_ide::{CompletionConfig, CompletionItem, ItemKind, Trigger, completions};
 use sql_resolve::ResolveMode;
 use sql_sema::{ConnId, FileConfig, FileId, SqlDb};
@@ -27,7 +28,7 @@ const FAMILIES: [&str; 4] = ["compl", "join", "alias", "qual"];
 fn config(p: &Prepared) -> Result<CompletionConfig, String> {
     let mut cfg = CompletionConfig::default();
     for (key, value) in &p.settings {
-        // ## m5-t33b: SQL-COMPL-03/04's settings (`alg/12`; Task 1c's keys).
+        // ## m5-t33b: SQL-COMPL-03/04's settings; ## m5-t34: the JOIN settings (Task 1c's keys).
         let ins = &mut cfg.insertion;
         let text = || {
             value
@@ -46,11 +47,12 @@ fn config(p: &Prepared) -> Result<CompletionConfig, String> {
             "completion.qualify.table" => ins.qualify.table = policy()?,
             "completion.aliases" => {
                 ins.aliases = match text()? {
-                    "off" => AliasMode::Off,
+                    "off" | "none" => AliasMode::Off,
                     "plain" => AliasMode::Plain,
                     "with_as" => AliasMode::WithAs,
                     other => return Err(format!("setting {key}: unknown value {other:?}")),
-                }
+                };
+                cfg.joins.use_aliases = ins.aliases != AliasMode::Off;
             }
             "completion.suggest_scope" => {
                 ins.suggest_scope = match text()? {
@@ -68,6 +70,18 @@ fn config(p: &Prepared) -> Result<CompletionConfig, String> {
                         .as_str()
                         .ok_or_else(|| format!("setting {key}.{name}: not a string"))?;
                     ins.custom_aliases.insert(name, alias);
+                }
+            }
+            "completion.name_heuristics" => {
+                cfg.joins.name_heuristics = value
+                    .as_bool()
+                    .ok_or_else(|| format!("setting {key}: not a boolean: {value}"))?;
+            }
+            "completion.join_operand_order" => {
+                cfg.joins.operand_order = match text()? {
+                    "existing_first" => OperandOrder::ExistingFirst,
+                    "new_first" => OperandOrder::NewFirst,
+                    other => return Err(format!("setting {key}: unknown value {other:?}")),
                 }
             }
             _ => {
