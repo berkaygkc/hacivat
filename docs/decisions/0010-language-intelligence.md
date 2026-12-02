@@ -1897,3 +1897,44 @@ context to see either (`over` probes).
 - **Tasks 13/14b/16 at merge:** `TypeRef` (Task 13's head alternation keeps `'ident'*` on its
   `QualifiedName` branch), the `## m5-t17` hooks beside Task 13's `## m5-t13` ones in
   `core/{atom,select}.rs`, `expr.rs` and `grammar/mod.rs`'s tests, and `Stmt`'s list.
+
+## m5-t17-fr1 — review fix round 1 (supersedes the m5-t17 points named below)
+
+(The opus hostile review of `0d934b32`: approved, no Critical or Important; 136k fuzzed
+statements, 27k Strict accepts, no hidden statement, no kind or read/write disagreement, no
+missing trigger-body statement, the version gates exact, PostgreSQL unaffected. Five Minor
+over-acceptances, fixed here.)
+
+- **`ORDER BY` and `LIMIT` follow a select core only** (`oneselect ::= SELECT … orderby_opt
+  limit_opt`; `values`/`mvalues` take neither): `VALUES (1) ORDER BY 1`, `INSERT … VALUES (…)
+  ORDER BY …`, `SELECT 1 UNION VALUES (2) LIMIT 1` and `(VALUES (1) ORDER BY 1)` are errors, as
+  on the server. Supersedes `m5-t17`'s dispatch example: the `VALUES` row still answers `Values`
+  or `Select`, `Select` when a compound continues it (`VALUES (1) UNION SELECT 2 ORDER BY 1`, the
+  example in `every_rows_kinds_cover_what_its_head_can_produce`).
+- **A trigger program's `INSERT` takes a select only** (`trigger_cmd ::= … insert_cmd INTO
+  xfullname idlist_opt select upsert`): `INSERT … DEFAULT VALUES` there is `UnsupportedFeature`.
+- **SQLite's `COLLATE` takes one `id`** (`expr COLLATE ID|STRING`; a string is not read yet,
+  fail closed): a SQLite branch in `expr.rs`'s `collate` (named exception, `## m5-t17-fr1`), so
+  `SELECT a COLLATE FROM t` is an error, never a collation named `FROM`, and `COLLATE
+  main.nocase` is one too.
+- **`ALTER TABLE`'s `COLUMN` is always the keyword** when present (the server's parser shifts
+  it): `ALTER TABLE t RENAME COLUMN TO x` is an error, never a column named `COLUMN`.
+- **Window names** (`OVER name`, `WINDOW name AS`, a window's base window) are never `INDEXED`
+  or `FILTER` (`grammar::sqlite::nth_is_window_name`): SQLite's tokenizer reads `OVER` and
+  `WINDOW` as keywords only before an `ID`-class token (an identifier, a string, a join keyword,
+  `WINDOW`, `OVER` or a keyword that falls back to `ID`), which those two are not. The base name
+  inside the parentheses follows the same rule (fail closed).
+- 15 new probes (`err` for each fix, two `ok` neighbours): **63 goldens and 161 probes agree**
+  with the bundled SQLite's prepare.
+- **The reviewer's hostile tests are adopted** unchanged but for two clippy fixes (a
+  `let`-and-return, `from_item` renamed `gen_from_item`):
+  `hacivat-exec/tests/m5_t17_review_hostile.rs` (a grammar-aware fuzz against the bundled
+  SQLite with the authorizer, `readonly` and `isexplain`, fixed default seed
+  `0x9e37_79b9_7f4a_7c15`, `T17_SEED`/`T17_ITERS` override it; hand-picked, keyword-position,
+  version-gate and deep-shape cases) and `sql-safety/tests/m5_t17_review_hostile_pg.rs` (Task
+  17's shared-rule changes let PostgreSQL's Strict accept nothing libpg_query rejects). Named
+  exception: the hacivat-exec test uses `unsafe` FFI (`#![allow(unsafe_code)]`: the authorizer
+  callback, `sqlite3_prepare_v3`'s tail), test-only, as Task 1d (ii)'s helper.
+- **Carry (Tasks 15, 16):** MySQL/MariaDB Strict also accepts `SELECT 1 COLLATE FROM t` (a
+  collation named `FROM`), `count(DISTINCT *)` and `f(*, 1)` (the core's `ARG_LIST` takes a star
+  anywhere); each is a server syntax error.

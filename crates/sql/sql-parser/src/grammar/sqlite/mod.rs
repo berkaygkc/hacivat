@@ -132,6 +132,14 @@ pub(crate) fn nth_is_id(p: &Parser<'_>, n: usize) -> bool {
     }
 }
 
+/// Whether the token `n` ahead can name a window (`OVER name`, `WINDOW name AS`, a window's base
+/// window): a name, but never `INDEXED` or `FILTER` (fix round 1: SQLite's tokenizer reads
+/// `OVER`/`WINDOW` as keywords only before an `ID`-class token, which those two are not; the base
+/// name follows the same rule here, fail closed).
+pub(crate) fn nth_is_window_name(p: &Parser<'_>, n: usize) -> bool {
+    nth_is_nm(p, n) && !nth_word(p, n, "INDEXED") && !nth_word(p, n, "FILTER")
+}
+
 /// Whether the current word is `w` (ASCII case-insensitive; SQLite's keyword table lacks some
 /// structural words, `ROWID` and `STRICT` are not keywords at all).
 pub(crate) fn at_word(p: &Parser<'_>, w: &str) -> bool {
@@ -243,7 +251,8 @@ pub(crate) static STMT_TABLE: [StmtEntry; 30] = [
         first: "VALUES",
         second: None,
         kind: StmtKind::Values,
-        // ## m5-t17: `VALUES (1) UNION SELECT 2`, `VALUES (1) ORDER BY 1` are queries.
+        // ## m5-t17: `VALUES (1) UNION SELECT 2 ORDER BY 1` is a query (`ORDER BY` and `LIMIT`
+        // only after a select core: `VALUES (1) ORDER BY 1` is an error).
         kinds: &[StmtKind::Values, StmtKind::Select],
         parse: select::values_statement,
     }, // T17

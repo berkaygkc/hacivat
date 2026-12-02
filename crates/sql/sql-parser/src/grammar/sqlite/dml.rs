@@ -155,6 +155,11 @@ pub(crate) fn insert_rest(p: &mut Parser<'_>, in_trigger: bool) -> StmtKind {
         name_list(p, K::COLUMN_LIST, K::NAME_REF);
     }
     let from_tail = if p.at_kw(kw::DEFAULT) && p.nth_at_kw(1, kw::VALUES) {
+        if in_trigger {
+            // Fix round 1: a trigger program's INSERT takes a select only (`trigger_cmd ::= …
+            // insert_cmd INTO xfullname idlist_opt select upsert`).
+            p.error(E::UnsupportedFeature);
+        }
         let m = p.start();
         p.bump();
         p.bump();

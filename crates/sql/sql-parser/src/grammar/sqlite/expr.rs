@@ -9,7 +9,7 @@ use sql_dialect::kw;
 use sql_syntax::SyntaxKind as K;
 
 use super::select::window_spec;
-use super::{at_word, nm_node, nth_is_id, nth_is_nm};
+use super::{at_word, nm_node, nth_is_id};
 use crate::ParseErrorCode as E;
 use crate::grammar::core::{at_op, expect_r_paren, expr_or_missing};
 use crate::marker::CompletedMarker;
@@ -31,7 +31,7 @@ pub(crate) fn call_suffix(p: &mut Parser<'_>) {
         });
         m.complete(p, K::FILTER_CLAUSE);
     }
-    if p.at_kw(kw::OVER) && (p.nth(1) == K::L_PAREN || nth_is_nm(p, 1)) {
+    if p.at_kw(kw::OVER) && (p.nth(1) == K::L_PAREN || super::nth_is_window_name(p, 1)) {
         let m = p.start();
         p.bump(); // OVER
         if p.at(K::L_PAREN) {

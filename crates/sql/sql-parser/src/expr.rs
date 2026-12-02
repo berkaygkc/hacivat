@@ -555,6 +555,18 @@ fn collate(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
             // ## m5-t13-fr1 (review M2): PostgreSQL's collation is an `any_name` (a `ColId`
             // first: `COLLATE all` is an error).
             crate::grammar::pg::names::qualified_name(p, crate::grammar::pg::names::Pos::ColId);
+        } else if is_sqlite(p) {
+            // ## m5-t17-fr1: SQLite's collation is one `id` (`expr COLLATE ID|STRING`; a string
+            // is not read yet: fail closed): `a COLLATE FROM t` is an error, never a collation
+            // named `FROM`.
+            if crate::grammar::sqlite::nth_is_id(p, 0) {
+                let q = p.start();
+                crate::grammar::sqlite::nm_node(p, K::NAME_REF);
+                q.complete(p, K::QUALIFIED_NAME);
+            } else {
+                p.error(E::ExpectedIdentifier);
+                break;
+            }
         } else if nth_is_name(p, 0) {
             qualified_name(p, false);
         } else {

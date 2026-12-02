@@ -26,19 +26,33 @@ pub(crate) fn select_statement(p: &mut Parser<'_>) -> StmtKind {
     StmtKind::Select
 }
 
-/// The `VALUES` row: `VALUES_STMT` alone; a query (`SELECT_STMT { VALUES_STMT … }`) when a
-/// compound, `ORDER BY` or `LIMIT` continues it.
+/// What a query's last compound operand was: SQLite's `ORDER BY` and `LIMIT` belong to a
+/// select core (`oneselect ::= SELECT … orderby_opt limit_opt`), never to `VALUES` (fix round 1:
+/// `VALUES (1) ORDER BY 1` and `SELECT 1 UNION VALUES (2) LIMIT 1` are syntax errors there).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    /// A `VALUES` operand.
+    Values,
+    /// A select core.
+    Core,
+    /// A select core whose last clause is `FROM` (the upsert's parsing ambiguity).
+    CoreFrom,
+}
+
+/// The `VALUES` row: `VALUES_STMT` alone; a query (`SELECT_STMT { SET_OPERATION { VALUES_STMT
+/// … } … }`) when a compound continues it (its `ORDER BY` and `LIMIT` only after a select core).
 pub(crate) fn values_statement(p: &mut Parser<'_>) -> StmtKind {
     let m = p.start();
     values_rows(p);
-    if !(at_compound(p) || p.at_kw(kw::ORDER) || p.at_kw(kw::LIMIT)) {
+    if !at_compound(p) {
         m.abandon(p);
         finish_statement(p);
         return StmtKind::Values;
     }
     let first = m.complete(p, K::VALUES_STMT);
-    let _ = compound_from(p, first);
-    order_and_limit(p);
+    if compound_from(p, first) != Some(Tail::Values) {
+        order_and_limit(p);
+    }
     finish_statement(p);
     StmtKind::Select
 }
@@ -60,39 +74,37 @@ pub(crate) fn select_stmt_children(p: &mut Parser<'_>) -> bool {
     query_and_tail(p)
 }
 
-/// A query after its `WITH`: the compound body, then `ORDER BY` and `LIMIT`; answers its `FROM`
-/// tail (see [`select_stmt_children`]).
+/// A query after its `WITH`: the compound body, then `ORDER BY` and `LIMIT` when the last
+/// operand is a select core; answers its `FROM` tail (see [`select_stmt_children`]).
 pub(crate) fn query_and_tail(p: &mut Parser<'_>) -> bool {
-    let mut from_tail = match query_primary(p) {
+    let tail = match query_primary(p) {
         Some((first, tail)) => compound_from(p, first).unwrap_or(tail),
         None => {
             p.expect_kw(kw::SELECT);
-            false
+            Tail::Core
         }
     };
-    if order_and_limit(p) {
-        from_tail = false;
+    if tail == Tail::Values {
+        return false;
     }
-    from_tail
+    !order_and_limit(p) && tail == Tail::CoreFrom
 }
 
-/// At `VALUES` (an `INSERT`'s source): `VALUES_STMT` alone, or `SELECT_STMT { VALUES_STMT … }`
-/// when a compound, `ORDER BY` or `LIMIT` continues it; answers the query's `FROM` tail.
+/// At `VALUES` (an `INSERT`'s source): `VALUES_STMT` alone, or `SELECT_STMT { SET_OPERATION … }`
+/// when a compound continues it; answers the query's `FROM` tail.
 pub(crate) fn values_or_query(p: &mut Parser<'_>) -> bool {
     let outer = p.start();
     let inner = p.start();
     values_rows(p);
     let first = inner.complete(p, K::VALUES_STMT);
-    if !(at_compound(p) || p.at_kw(kw::ORDER) || p.at_kw(kw::LIMIT)) {
+    if !at_compound(p) {
         outer.abandon(p);
         return false;
     }
-    let mut tail = compound_from(p, first).unwrap_or(false);
-    if order_and_limit(p) {
-        tail = false;
-    }
+    let tail = compound_from(p, first).unwrap_or(Tail::Values);
+    let from_tail = tail != Tail::Values && !order_and_limit(p) && tail == Tail::CoreFrom;
     outer.complete(p, K::SELECT_STMT);
-    tail
+    from_tail
 }
 
 /// `ORDER BY` and `LIMIT` after a query body; answers whether there was either.
@@ -115,14 +127,14 @@ fn at_compound(p: &Parser<'_>) -> bool {
 }
 
 /// The compound run after `first`, one flat `SET_OPERATION` (every SQLite compound operator has
-/// one precedence, left to right); answers the last operand's `FROM` tail, `None` when there is
-/// no compound.
-fn compound_from(p: &mut Parser<'_>, first: CompletedMarker) -> Option<bool> {
+/// one precedence, left to right); answers the last operand's [`Tail`], `None` when there is no
+/// compound.
+fn compound_from(p: &mut Parser<'_>, first: CompletedMarker) -> Option<Tail> {
     if !at_compound(p) {
         return None;
     }
     let m = first.precede(p);
-    let mut tail = false;
+    let mut tail = Tail::Core;
     while at_compound(p) {
         let union = p.at_kw(kw::UNION);
         p.bump();
@@ -133,7 +145,7 @@ fn compound_from(p: &mut Parser<'_>, first: CompletedMarker) -> Option<bool> {
             Some((_, t)) => t,
             None => {
                 p.expect_kw(kw::SELECT);
-                false
+                Tail::Core
             }
         };
     }
@@ -141,15 +153,16 @@ fn compound_from(p: &mut Parser<'_>, first: CompletedMarker) -> Option<bool> {
     Some(tail)
 }
 
-/// One compound operand: a `SELECT_CORE` or a `VALUES_STMT`, with its `FROM` tail.
-fn query_primary(p: &mut Parser<'_>) -> Option<(CompletedMarker, bool)> {
+/// One compound operand: a `SELECT_CORE` or a `VALUES_STMT`, with its [`Tail`].
+fn query_primary(p: &mut Parser<'_>) -> Option<(CompletedMarker, Tail)> {
     if p.at_kw(kw::SELECT) {
-        return Some(select_core(p));
+        let (m, from) = select_core(p);
+        return Some((m, if from { Tail::CoreFrom } else { Tail::Core }));
     }
     if p.at_kw(kw::VALUES) {
         let m = p.start();
         values_rows(p);
-        return Some((m.complete(p, K::VALUES_STMT), false));
+        return Some((m.complete(p, K::VALUES_STMT), Tail::Values));
     }
     None
 }
@@ -220,7 +233,7 @@ fn core_clauses(p: &mut Parser<'_>) -> bool {
         expr_clause(p, K::HAVING_CLAUSE);
         tail = false;
     }
-    if p.at_kw(kw::WINDOW) && nth_is_nm(p, 1) && p.nth_at_kw(2, kw::AS) {
+    if p.at_kw(kw::WINDOW) && super::nth_is_window_name(p, 1) && p.nth_at_kw(2, kw::AS) {
         window_clause(p);
         tail = false;
     }
@@ -564,7 +577,11 @@ fn window_clause(p: &mut Parser<'_>) {
     p.bump(); // WINDOW
     loop {
         let w = p.start();
-        expect_nm(p, K::NAME);
+        if super::nth_is_window_name(p, 0) {
+            nm_node(p, K::NAME);
+        } else {
+            p.error(E::ExpectedIdentifier);
+        }
         p.expect_kw(kw::AS);
         if p.at(K::L_PAREN) {
             window_spec(p);
@@ -587,7 +604,7 @@ pub(crate) fn window_spec(p: &mut Parser<'_>) {
         p.bump(); // (
         let frame_word =
             |p: &Parser<'_>| p.at_kw(kw::RANGE) || p.at_kw(kw::ROWS) || p.at_kw(kw::GROUPS);
-        if nth_is_nm(p, 0) && !p.at_kw(kw::PARTITION) && !frame_word(p) {
+        if super::nth_is_window_name(p, 0) && !p.at_kw(kw::PARTITION) && !frame_word(p) {
             nm_node(p, K::NAME_REF);
         }
         if p.at_kw(kw::PARTITION) {

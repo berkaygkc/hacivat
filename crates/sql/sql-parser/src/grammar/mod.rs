@@ -350,7 +350,7 @@ mod tests {
             (MY, "DESC SELECT 1", S::Explain),
             (LITE, "WITH x AS (SELECT 1) SELECT * FROM x", S::Select),
             // ## m5-t17 (named exception): a query continues the SQLite `VALUES` row.
-            (LITE, "VALUES (1) ORDER BY 1", S::Select),
+            (LITE, "VALUES (1) UNION SELECT 2 ORDER BY 1", S::Select),
             (
                 LITE,
                 "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x",

@@ -164,3 +164,20 @@ over	Select	SELECT a FROM t WHERE row_number() OVER () > 1
 err	-	SELECT current_date() FROM t
 ok	Select	SELECT current_date, current_time, current_timestamp FROM t
 ok	Select	SELECT with FROM kw2
+# Review fix round 1: ORDER BY and LIMIT belong to a select core; a trigger's INSERT takes a
+# select; one collation name; COLUMN is always the keyword in ALTER TABLE; window names.
+err	-	VALUES (1) ORDER BY 1
+err	-	VALUES (1) LIMIT 1
+err	-	INSERT INTO t (a) VALUES (1) ORDER BY 1
+err	-	SELECT 1 UNION VALUES (2) LIMIT 1
+err	-	SELECT a FROM t WHERE a IN (VALUES (1) ORDER BY 1)
+ok	Select	VALUES (1) UNION SELECT 2 ORDER BY 1
+err	-	CREATE TRIGGER trg14 AFTER INSERT ON t BEGIN INSERT INTO log DEFAULT VALUES; END
+err	-	SELECT a COLLATE FROM t
+err	-	SELECT a COLLATE main.nocase FROM t
+err	-	ALTER TABLE t RENAME COLUMN TO x
+err	-	ALTER TABLE t DROP COLUMN
+err	-	SELECT count(*) OVER indexed FROM t
+err	-	SELECT count(*) OVER filter FROM t
+err	-	SELECT count(*) OVER w FROM t WINDOW indexed AS (ORDER BY a)
+ok	Select	SELECT count(*) OVER w FROM t WINDOW w AS (ORDER BY a)

@@ -770,9 +770,8 @@ pub(crate) fn alter_table_statement(p: &mut Parser<'_>) -> StmtKind {
         m.complete(p, K::RENAME_TABLE);
     } else if p.at_kw(kw::RENAME) {
         p.bump();
-        if p.at_kw(kw::COLUMN) && nth_is_nm(p, 1) {
-            p.bump();
-        }
+        // Fix round 1: `COLUMN` is always the keyword here (the server's parser shifts it).
+        p.eat_kw(kw::COLUMN);
         expect_nm(p, K::NAME_REF);
         if p.expect_kw(kw::TO) {
             expect_nm(p, K::NAME);
@@ -780,9 +779,8 @@ pub(crate) fn alter_table_statement(p: &mut Parser<'_>) -> StmtKind {
         m.complete(p, K::RENAME_COLUMN);
     } else if p.at_kw(kw::ADD) {
         p.bump();
-        if p.at_kw(kw::COLUMN) && nth_is_nm(p, 1) {
-            p.bump();
-        }
+        // Fix round 1: `COLUMN` is always the keyword here (the server's parser shifts it).
+        p.eat_kw(kw::COLUMN);
         if nth_is_nm(p, 0) && !p.at_kw(kw::CONSTRAINT) {
             column_def(p);
         } else {
@@ -791,9 +789,8 @@ pub(crate) fn alter_table_statement(p: &mut Parser<'_>) -> StmtKind {
         m.complete(p, K::ADD_COLUMN);
     } else if p.at_kw(kw::DROP) {
         p.bump();
-        if p.at_kw(kw::COLUMN) && nth_is_nm(p, 1) {
-            p.bump();
-        }
+        // Fix round 1: `COLUMN` is always the keyword here (the server's parser shifts it).
+        p.eat_kw(kw::COLUMN);
         expect_nm(p, K::NAME_REF);
         m.complete(p, K::DROP_COLUMN);
     } else {
