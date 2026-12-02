@@ -79,9 +79,10 @@ fn named_anywhere(t: &PrecTable, text: &str, p: &Parser<'_>) -> bool {
 }
 
 /// ## m5-t13: PostgreSQL spellings that are never an operator: `:` is no operator character,
-/// and the server's lexer reads `:=` and `=>` as tokens of their own (named arguments only).
+/// and the server's lexer reads `:=`, `=>` (named arguments only) and `..` (## m5-t13-fr1,
+/// review M1: no expression's) as tokens of their own.
 fn pg_not_an_operator(p: &Parser<'_>, text: &str) -> bool {
-    is_pg(p) && matches!(text, ":" | ":=" | "=>")
+    is_pg(p) && matches!(text, ":" | ":=" | "=>" | "..")
 }
 
 /// The infix or postfix operator at the current token, if the table has one.
@@ -539,7 +540,11 @@ fn collate(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
     let m = lhs.precede(p);
     while p.at_kw(kw::COLLATE) {
         p.bump();
-        if nth_is_name(p, 0) {
+        if nth_is_name(p, 0) && is_pg(p) {
+            // ## m5-t13-fr1 (review M2): PostgreSQL's collation is an `any_name` (a `ColId`
+            // first: `COLLATE all` is an error).
+            crate::grammar::pg::names::qualified_name(p, crate::grammar::pg::names::Pos::ColId);
+        } else if nth_is_name(p, 0) {
             qualified_name(p, false);
         } else {
             p.error(E::ExpectedIdentifier);

@@ -344,17 +344,30 @@ impl<'t> Parser<'t> {
     /// closer, or else up to a closer, `;` or EOF) becomes one `ERROR` node with `TooDeep`, and
     /// the answer is `None`.
     pub fn nest<R>(&mut self, f: impl FnOnce(&mut Parser<'t>) -> R) -> Option<R> {
+        self.nest_units(1, f)
+    }
+
+    /// ## m5-t13-fr1, R-M5-65: [`Parser::nest`] for a group that opens a query (a subquery, an
+    /// `EXISTS`/`IN`/`ANY`/`ARRAY` query, a parenthesised query, a derived table, a `LATERAL`
+    /// subquery, a CTE body): it costs [`crate::limits::QUERY_DEPTH_UNITS`] depth units, because a
+    /// query level holds the most stack a unit can (the clause and set-operation frames above the
+    /// expression ladder).
+    pub fn nest_query<R>(&mut self, f: impl FnOnce(&mut Parser<'t>) -> R) -> Option<R> {
+        self.nest_units(crate::limits::QUERY_DEPTH_UNITS, f)
+    }
+
+    fn nest_units<R>(&mut self, units: u32, f: impl FnOnce(&mut Parser<'t>) -> R) -> Option<R> {
         // A step, so a loop that only nests is stuck, never endless.
         let _ = self.step();
-        if self.depth >= self.limits.max_depth {
+        if self.depth.saturating_add(units) > self.limits.max_depth {
             self.too_deep();
             return None;
         }
-        self.depth += 1;
+        self.depth += units;
         let restricted = std::mem::replace(&mut self.restricted, false);
         let r = f(self);
         self.restricted = restricted;
-        self.depth -= 1;
+        self.depth -= units;
         Some(r)
     }
 

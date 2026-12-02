@@ -334,7 +334,8 @@ fn stack_here() -> usize {
 }
 
 /// A recursion shape: its dialect, the text that opens one unit and the text that closes it,
-/// and how many `Parser::nest` levels one unit takes.
+/// and how many depth units one unit takes (## m5-t13-fr1, R-M5-65: a `Parser::nest` level is
+/// one, a query level, `Parser::nest_query`, two).
 struct Shape {
     name: &'static str,
     ctx: sql_dialect::DialectCtx,
@@ -363,7 +364,7 @@ fn shapes() -> Vec<Shape> {
             ctx: pg(),
             open: "(SELECT f(CASE WHEN ",
             close: " THEN 1 END))",
-            nests: 3,
+            nests: 4,
         },
         Shape {
             name: "operator-ladder",
@@ -377,7 +378,7 @@ fn shapes() -> Vec<Shape> {
             ctx: pg(),
             open: pg_ladder,
             close: " LIMIT 1)",
-            nests: 1,
+            nests: 2,
         },
         Shape {
             name: "heavy-ladder-pg-no-subquery",
@@ -393,7 +394,7 @@ fn shapes() -> Vec<Shape> {
                    << k + l * m ^ ",
             close: " LIMIT 1)",
             // The subquery, and BETWEEN's predicate-level second operand (one nest deeper).
-            nests: 2,
+            nests: 3,
         },
         Shape {
             name: "heavy-ladder-mysql-pipes",
@@ -401,14 +402,14 @@ fn shapes() -> Vec<Shape> {
             open: "(SELECT 1 FROM t WHERE a OR b XOR c AND d = e BETWEEN f AND g LIKE h | i & j \
                    << k + l * m ^ n || ",
             close: " LIMIT 1)",
-            nests: 2,
+            nests: 3,
         },
         Shape {
             name: "heavy-ladder-sqlite",
             ctx: sqlite(),
             open: "(SELECT 1 FROM t WHERE a OR b AND c = d < e & f + g * h || ",
             close: " LIMIT 1)",
-            nests: 1,
+            nests: 2,
         },
         // ## m5-t13: PostgreSQL's own recursion shapes.
         Shape {
@@ -437,14 +438,14 @@ fn shapes() -> Vec<Shape> {
             ctx: pg(),
             open: "(SELECT count(*) OVER (PARTITION BY CASE WHEN ",
             close: " THEN 1 END))",
-            nests: 3,
+            nests: 4,
         },
         Shape {
             name: "cte-bodies-pg",
             ctx: pg(),
             open: "(WITH a AS (SELECT ",
             close: ") SELECT 1)",
-            nests: 2,
+            nests: 4,
         },
         Shape {
             name: "heavy-ladder-pg-t13",
@@ -452,7 +453,94 @@ fn shapes() -> Vec<Shape> {
             open: "(SELECT 1 FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || g \
                    OPERATOR(pg_catalog.+) h + i * j ^ k[1]::int AT TIME ZONE ",
             close: " LIMIT 1)",
+            nests: 2,
+        },
+        Shape {
+            name: "hostile-exists-join-on-set-operations",
+            ctx: pg(),
+            open: "EXISTS (SELECT 1 UNION SELECT 1 INTERSECT SELECT 1 FROM t JOIN u ON a OR b AND c IS \
+                   DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 2,
+        },
+        // ## m5-t13-fr1: the hostile review's heavier units (EXISTS, JOIN … ON, set operations).
+        Shape {
+            name: "hostile-join-on-pg",
+            ctx: pg(),
+            open: "(SELECT 1 FROM t JOIN u ON a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 2,
+        },
+        Shape {
+            name: "hostile-join-on-set-operations-pg",
+            ctx: pg(),
+            open: "(SELECT 1 UNION SELECT 1 INTERSECT SELECT 1 FROM t JOIN u ON a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 2,
+        },
+        Shape {
+            name: "hostile-array-join-on-set-operations-pg",
+            ctx: pg(),
+            open: "ARRAY(SELECT 1 UNION SELECT 1 INTERSECT SELECT 1 FROM t JOIN u ON a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 2,
+        },
+        Shape {
+            name: "hostile-exists-with-join-on-pg",
+            ctx: pg(),
+            open: "EXISTS (WITH q AS (SELECT 1) SELECT 1 UNION SELECT 1 INTERSECT SELECT 1 FROM t JOIN u ON a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 2,
+        },
+        Shape {
+            name: "hostile-paren-query-expression-pg",
+            ctx: pg(),
+            open: "((SELECT 1) UNION (SELECT 1) INTERSECT SELECT 1 FROM t WHERE a OR b AND c IS \
+                   DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 2,
+        },
+        Shape {
+            name: "hostile-row-ladder-pg",
+            ctx: pg(),
+            open: "ROW(a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
             nests: 1,
+        },
+        Shape {
+            name: "hostile-filter-ladder-pg",
+            ctx: pg(),
+            open: "f() FILTER (WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "hostile-case-ladder-pg",
+            ctx: pg(),
+            open: "CASE WHEN a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: " THEN 1 END",
+            nests: 1,
+        },
+        Shape {
+            name: "hostile-named-arg-ladder-pg",
+            ctx: pg(),
+            open: "f(x => a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "hostile-lateral-call-pg",
+            ctx: pg(),
+            open: "(SELECT 1 FROM t, LATERAL f(a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ")))",
+            nests: 3,
+        },
+        Shape {
+            name: "hostile-cte-delete-body-pg",
+            ctx: pg(),
+            open: "(WITH q AS (DELETE FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ") SELECT 1)",
+            nests: 4,
         },
         Shape {
             name: "heavy-ladder-set-operations",
@@ -460,10 +548,13 @@ fn shapes() -> Vec<Shape> {
             open: "(SELECT 1 UNION SELECT 1 INTERSECT SELECT 1 FROM t WHERE a OR b AND c IS \
                    DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
             close: " LIMIT 1)",
-            nests: 1,
+            nests: 2,
         },
     ]
 }
+
+/// ## m5-t13-fr1, R-M5-65: what every shape leaves free under the stack guard at max depth.
+const GUARD_MARGIN: usize = 512 << 10;
 
 /// `units` units of `s` around `1`.
 fn shape_text(s: &Shape, units: usize) -> String {
@@ -506,6 +597,12 @@ fn max_depth_fits_half_the_parser_stack() {
         assert!(
             from_job <= PARSER_STACK_BYTES / 2,
             "{}: a max-depth parse used {from_job} bytes of the {PARSER_STACK_BYTES}-byte stack",
+            s.name
+        );
+        // ## m5-t13-fr1, R-M5-65: at least 512 KiB under the stack guard's budget.
+        assert!(
+            at_max + GUARD_MARGIN <= STACK_BUDGET,
+            "{}: {at_max} bytes at max depth leave less than {GUARD_MARGIN} under {STACK_BUDGET}",
             s.name
         );
         // Past max_depth the depth guard, not the stack guard, ends it.

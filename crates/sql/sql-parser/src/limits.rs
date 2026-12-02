@@ -45,6 +45,13 @@ pub const SMALL_STACK_BUDGET: usize = 128 << 10;
 /// build phase.
 pub const STACK_MARGIN: usize = 512 << 10;
 
+/// ## m5-t13-fr1, R-M5-65 (controller): the depth units a group that opens a query costs
+/// (`Parser::nest_query`); every other nesting level costs one. A query level holds the most
+/// stack a nesting level can (its clause and set-operation frames on top of a full operator
+/// ladder), so `Limits::EDITOR.max_depth` (768) stays and every shape keeps at least 512 KiB
+/// under the stack guard's budget (`tests/stack_depth.rs`).
+pub const QUERY_DEPTH_UNITS: u32 = 2;
+
 /// The deepest a green tree may be, the root included: the build phase's backstop (`build`).
 /// R-M5-54 (controller, fix round 1): 1,024, because Task 4b builds long same-precedence,
 /// set-operation and dot chains flat (R-M5-53), so only genuinely nested shapes count. rowan

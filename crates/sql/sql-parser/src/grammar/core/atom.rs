@@ -237,14 +237,11 @@ fn arg_list(p: &mut Parser<'_>) {
 /// `PAREN_EXPR { '(' Expr ')' }` or `ROW_EXPR { '(' Expr (',' Expr)* ')' }`. One nesting level
 /// (past `max_depth` the group is one `ERROR` node inside the node).
 pub(crate) fn paren(p: &mut Parser<'_>) -> CompletedMarker {
+    if nth_starts_query(p, 1) {
+        return subquery(p);
+    }
     let m = p.start();
     let kind = p.nest(|p| {
-        if nth_starts_query(p, 1) {
-            p.bump(); // (
-            select::select_stmt_node(p);
-            expect_r_paren(p);
-            return K::SUBQUERY_EXPR;
-        }
         p.bump(); // (
         expr_or_missing(p);
         if p.at(K::COMMA) {
@@ -262,10 +259,10 @@ pub(crate) fn paren(p: &mut Parser<'_>) -> CompletedMarker {
 }
 
 /// At `(` before a subquery: `SUBQUERY_EXPR { '(' SELECT_STMT ')' }` (an `IN` or a quantified
-/// comparison's operand), one nesting level.
+/// comparison's operand), one query nesting level (## m5-t13-fr1, R-M5-65: `nest_query`).
 pub(crate) fn subquery(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
-    let _ = p.nest(|p| {
+    let _ = p.nest_query(|p| {
         p.bump(); // (
         select::select_stmt_node(p);
         expect_r_paren(p);
@@ -327,7 +324,8 @@ pub(crate) fn cast_call(p: &mut Parser<'_>) -> CompletedMarker {
 /// `EXISTS_EXPR { 'EXISTS' '(' SELECT_STMT ')' }`, one nesting level.
 pub(crate) fn exists(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
-    let _ = p.nest(|p| {
+    // ## m5-t13-fr1, R-M5-65: a query level.
+    let _ = p.nest_query(|p| {
         p.bump(); // EXISTS
         p.bump(); // (
         select::select_stmt_node(p);
@@ -416,13 +414,18 @@ pub(crate) fn quantifier_ahead(p: &Parser<'_>, after: usize) -> bool {
 /// The `( SELECT_STMT | Expr )` of a quantified comparison, after its `ANY`/`ALL`/`SOME` (the
 /// tokens of the `QUANTIFIED_EXPR` itself), one nesting level.
 pub(crate) fn quantified_operand(p: &mut Parser<'_>) {
+    // ## m5-t13-fr1, R-M5-65: a subquery is a query level.
+    if nth_starts_query(p, 1) {
+        let _ = p.nest_query(|p| {
+            p.bump(); // (
+            select::select_stmt_node(p);
+            expect_r_paren(p);
+        });
+        return;
+    }
     let _ = p.nest(|p| {
         p.bump(); // (
-        if nth_starts_query(p, 0) {
-            select::select_stmt_node(p);
-        } else {
-            expr_or_missing(p);
-        }
+        expr_or_missing(p);
         expect_r_paren(p);
     });
 }

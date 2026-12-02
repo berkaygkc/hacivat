@@ -120,8 +120,70 @@ const PLAIN_CALLS: &[(&str, usize, usize)] = &[
 /// The special forms read here.
 const SPECIAL: &[&str] = &["EXTRACT", "SUBSTRING", "TRIM", "POSITION", "OVERLAY"];
 
+/// What a word starts (decided first, in its own frame: the recursion through the chosen form
+/// never carries the decision's temporaries; R-M5-64/65's measurement).
+#[derive(Debug, Clone, Copy)]
+enum WordForm {
+    Literal,
+    PrecisionCall,
+    Case,
+    Cast,
+    Exists,
+    Row,
+    Array,
+    Special,
+    Interval,
+    /// A typed literal; `true`: `INTERVAL DAY '1'` (the fields follow the string).
+    Typed(bool),
+    Plain(usize, usize),
+    /// A column-name keyword's own form the tree has no place for (`XMLELEMENT(…)`).
+    Unsupported,
+    /// Not an expression (a clause, structure or operator word).
+    Stop,
+    /// A name, a call or a typed literal; `true`: a malformed `OPERATOR(…)`.
+    Name(bool),
+}
+
 /// A primary that starts with a word.
 fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+    Some(match word_form(p) {
+        WordForm::Literal => {
+            let m = p.start();
+            p.bump();
+            m.complete(p, K::LITERAL)
+        }
+        WordForm::PrecisionCall => precision_call(p),
+        WordForm::Case => atom::case(p),
+        WordForm::Cast => atom::cast_call(p),
+        WordForm::Exists => atom::exists(p),
+        WordForm::Row => atom::row(p),
+        WordForm::Array => array(p),
+        WordForm::Special => special_form(p),
+        WordForm::Interval => interval_literal(p),
+        WordForm::Typed(interval_fields_first) => {
+            if interval_fields_first {
+                p.error(E::UnexpectedToken);
+            }
+            typed_literal(p)
+        }
+        WordForm::Plain(min, max) => plain_call(p, min, max),
+        WordForm::Unsupported => {
+            p.error(E::UnsupportedFeature);
+            name_or_call(p)
+        }
+        WordForm::Stop => return None,
+        WordForm::Name(bad_operator) => {
+            if bad_operator {
+                // A malformed `OPERATOR(…)` (a well-formed one is a prefix operator).
+                p.error(E::UnexpectedToken);
+            }
+            name_or_call(p)
+        }
+    })
+}
+
+/// [`word`]'s decision.
+fn word_form(p: &Parser<'_>) -> WordForm {
     let call_follows = p.nth(1) == K::L_PAREN;
     let w = p.current_text();
     let is = |s: &str| w.eq_ignore_ascii_case(s);
@@ -130,33 +192,31 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         || (is("CURRENT_SCHEMA") && !call_follows)
         || (one_of(PRECISION_WORDS) && !call_follows)
     {
-        let m = p.start();
-        p.bump();
-        return Some(m.complete(p, K::LITERAL));
+        return WordForm::Literal;
     }
     if one_of(PRECISION_WORDS) {
-        return Some(precision_call(p));
+        return WordForm::PrecisionCall;
     }
     if is("CASE") {
-        return Some(atom::case(p));
+        return WordForm::Case;
     }
     if call_follows && is("CAST") {
-        return Some(atom::cast_call(p));
+        return WordForm::Cast;
     }
     if call_follows && is("EXISTS") {
-        return Some(atom::exists(p));
+        return WordForm::Exists;
     }
     if call_follows && is("ROW") {
-        return Some(atom::row(p));
+        return WordForm::Row;
     }
     if is("ARRAY") && matches!(p.nth(1), K::L_BRACK | K::L_PAREN) {
-        return Some(array(p));
+        return WordForm::Array;
     }
     if call_follows && one_of(SPECIAL) {
-        return Some(special_form(p));
+        return WordForm::Special;
     }
     if is("INTERVAL") && matches!(p.nth(1), K::STRING | K::DOLLAR_STRING) {
-        return Some(interval_literal(p));
+        return WordForm::Interval;
     }
     // Typed literals that start with a type keyword: `double precision '1'`, `character
     // varying '…'`, `interval day '…'` (an error: the grammar has no such literal),
@@ -167,20 +227,15 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let colname_call = call_follows
         && names::nth_category(p, 0) == Some(sql_dialect::KwCategory::ColName)
         && !PLAIN_CALLS.iter().any(|(n, _, _)| is(n));
-    if types::multi_word_len(p) > 0 || zone || colname_call && types_keyword(w) {
-        if is("INTERVAL") && types::multi_word_len(p) > 0 {
-            // `INTERVAL DAY '1'`: an interval literal's fields follow its string.
-            p.error(E::UnexpectedToken);
-        }
-        return Some(typed_literal(p));
+    let multi_word = types::multi_word_len(p) > 0;
+    if multi_word || zone || colname_call && types_keyword(w) {
+        return WordForm::Typed(is("INTERVAL") && multi_word);
     }
     if call_follows && let Some(&(_, min, max)) = PLAIN_CALLS.iter().find(|(n, _, _)| is(n)) {
-        return Some(plain_call(p, min, max));
+        return WordForm::Plain(min, max);
     }
     if colname_call {
-        // `XMLELEMENT(…)`, `JSON_OBJECT(…)`, `TREAT(…)`, …: a form the tree has no place for.
-        p.error(E::UnsupportedFeature);
-        return Some(name_or_call(p));
+        return WordForm::Unsupported;
     }
     // A clause or expression-structure keyword never starts an expression (it ends the missing
     // one); neither does a word the dialect reads as an operator, nor a join, clause or
@@ -192,16 +247,12 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             || (ALIAS_STOP.contains(k) && !callable)
             || (call_follows && STATEMENT_KWS.contains(k) && !callable))
     {
-        return None;
+        return WordForm::Stop;
     }
     if !callable && crate::expr::is_operator_word(p, w) {
-        return None;
+        return WordForm::Stop;
     }
-    if is("OPERATOR") && call_follows {
-        // A malformed `OPERATOR(…)` (a well-formed one is a prefix operator).
-        p.error(E::UnexpectedToken);
-    }
-    Some(name_or_call(p))
+    WordForm::Name(is("OPERATOR") && call_follows)
 }
 
 /// Whether `w` is a type keyword whose typed literal takes modifiers (`numeric(10, 2) '1'`).
@@ -224,11 +275,21 @@ fn types_keyword(w: &str) -> bool {
     .any(|k| k.eq_ignore_ascii_case(w))
 }
 
+/// ## m5-t13-fr1 (review I2): a national string (`N'…'`) is not the server's `Sconst`, so it
+/// never ends a typed or an interval literal (`date N'2020-01-01'`, `INTERVAL N'1 day'`): an
+/// error at the string.
+fn national_string_refused(p: &mut Parser<'_>) {
+    if p.at(K::STRING) && p.current_text().starts_with(['N', 'n']) {
+        p.error(E::UnsupportedFeature);
+    }
+}
+
 /// `TYPED_LITERAL { TYPE_REF 'string' }` at a type name.
 fn typed_literal(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     types::type_ref(p);
     if p.at(K::STRING) || p.at(K::DOLLAR_STRING) {
+        national_string_refused(p);
         p.bump();
     } else {
         p.error(E::ExpectedExpression);
@@ -242,6 +303,7 @@ fn interval_literal(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     p.bump(); // INTERVAL
     let l = p.start();
+    national_string_refused(p);
     p.bump();
     l.complete(p, K::LITERAL);
     if matches!(
@@ -335,6 +397,7 @@ pub(crate) fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
 /// What an argument list held (for the checks of `WITHIN GROUP`).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ArgInfo {
+    quantifier: bool,
     distinct: bool,
     order: bool,
     variadic: bool,
@@ -345,9 +408,13 @@ pub(crate) struct ArgInfo {
 /// order; a call in `FROM` takes none).
 pub(crate) fn call_tail(p: &mut Parser<'_>, windowed: bool) {
     let info = arg_list(p);
-    if !windowed {
-        return;
+    if windowed {
+        window_tail(p, info);
     }
+}
+
+/// A call's `WITHIN GROUP`, `FILTER` and `OVER` (its own frame, off the argument recursion).
+fn window_tail(p: &mut Parser<'_>, info: ArgInfo) {
     if p.at_kw(kw::WITHIN) && p.nth_at_kw(1, kw::GROUP) {
         let w = p.start();
         // The server's checks: no DISTINCT, ORDER BY, VARIADIC or `*` with WITHIN GROUP.
@@ -402,54 +469,79 @@ pub(crate) fn call_tail(p: &mut Parser<'_>, windowed: bool) {
 fn arg_list(p: &mut Parser<'_>) -> ArgInfo {
     let m = p.start();
     let mut info = ArgInfo::default();
-    let _ = p.nest(|p| {
-        p.bump(); // (
-        if at_op(p, "*") && p.nth(1) == K::R_PAREN {
-            let a = p.start();
-            atom::star(p);
-            a.complete(p, K::ARG);
-            info.star = true;
-            p.bump(); // )
-            return;
-        }
-        let quantifier = p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL);
-        if quantifier {
-            info.distinct = p.at_kw(kw::DISTINCT);
-            p.bump();
-        }
-        let mut count = 0usize;
-        if !p.at(K::R_PAREN) && !p.at_kw(kw::ORDER) {
-            loop {
-                if info.variadic {
-                    // An argument after the VARIADIC one.
-                    p.error(E::UnexpectedToken);
-                }
-                arg(p, &mut info);
-                count += 1;
-                if !p.eat(K::COMMA) {
-                    break;
-                }
-            }
-        }
-        if quantifier && count == 0 {
-            p.error(E::ExpectedExpression);
-        }
-        if p.at_kw(kw::ORDER) {
-            if count == 0 {
-                p.error(E::ExpectedExpression);
-            }
-            info.order = true;
-            super::select::order_by(p);
-        }
-        expect_r_paren(p);
-    });
+    let _ = p.nest(|p| args_inside(p, &mut info));
     m.complete(p, K::ARG_LIST);
     info
 }
 
-/// One `ARG`.
+/// What an argument list's `(` holds (small frames on the argument recursion: the head and the
+/// tail are functions of their own; R-M5-64/65's measurement).
+fn args_inside(p: &mut Parser<'_>, info: &mut ArgInfo) {
+    p.bump(); // (
+    if args_head(p, info) {
+        return;
+    }
+    let mut count = 0usize;
+    if !p.at(K::R_PAREN) && !p.at_kw(kw::ORDER) {
+        loop {
+            arg(p, info);
+            count += 1;
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+    }
+    args_tail(p, info, count);
+}
+
+/// `*` alone (answers `true`: the list is read), or `DISTINCT`/`ALL`.
+fn args_head(p: &mut Parser<'_>, info: &mut ArgInfo) -> bool {
+    if at_op(p, "*") && p.nth(1) == K::R_PAREN {
+        let a = p.start();
+        atom::star(p);
+        a.complete(p, K::ARG);
+        info.star = true;
+        p.bump(); // )
+        return true;
+    }
+    if p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL) {
+        info.distinct = p.at_kw(kw::DISTINCT);
+        info.quantifier = true;
+        p.bump();
+    }
+    false
+}
+
+/// After the arguments: `ORDER BY` and `)`; `DISTINCT`/`ALL` and `ORDER BY` need an argument.
+fn args_tail(p: &mut Parser<'_>, info: &mut ArgInfo, count: usize) {
+    if info.quantifier && count == 0 {
+        p.error(E::ExpectedExpression);
+    }
+    if p.at_kw(kw::ORDER) {
+        if count == 0 {
+            p.error(E::ExpectedExpression);
+        }
+        info.order = true;
+        super::select::order_by(p);
+    }
+    expect_r_paren(p);
+}
+
+/// One `ARG`; an argument after the `VARIADIC` one is an error.
 fn arg(p: &mut Parser<'_>, info: &mut ArgInfo) {
+    if info.variadic {
+        p.error(E::UnexpectedToken);
+    }
     let a = p.start();
+    if arg_head(p, info) {
+        expr_or_missing(p);
+    }
+    a.complete(p, K::ARG);
+}
+
+/// An argument's `VARIADIC`, its `*`/`t.*` (answers `false`: read) or its name and `=>`/`:=`
+/// (answers `true`: the expression follows).
+fn arg_head(p: &mut Parser<'_>, info: &mut ArgInfo) -> bool {
     if p.eat_kw(kw::VARIADIC) {
         info.variadic = true;
     }
@@ -459,15 +551,14 @@ fn arg(p: &mut Parser<'_>, info: &mut ArgInfo) {
             p.error(E::UnexpectedToken);
         }
         atom::star(p);
-    } else {
-        let named = nth_is_name(p, 0) && p.nth(1) == K::OP && matches!(p.nth_text(1), "=>" | ":=");
-        if named {
-            names::name_node(p, K::NAME, Pos::TypeFunc);
-            p.bump(); // => | :=
-        }
-        expr_or_missing(p);
+        return false;
     }
-    a.complete(p, K::ARG);
+    let named = nth_is_name(p, 0) && p.nth(1) == K::OP && matches!(p.nth_text(1), "=>" | ":=");
+    if named {
+        names::name_node(p, K::NAME, Pos::TypeFunc);
+        p.bump(); // => | :=
+    }
+    true
 }
 
 /// `WINDOW_SPEC { '(' NAME_REF? PARTITION_BY_CLAUSE? ORDER_BY_CLAUSE? FRAME_CLAUSE? ')' }`, at
@@ -606,7 +697,8 @@ fn array(p: &mut Parser<'_>) -> CompletedMarker {
     if p.at(K::L_BRACK) {
         brackets(p);
     } else {
-        let _ = p.nest(|p| {
+        // ## m5-t13-fr1, R-M5-65: `ARRAY(query)` is a query level.
+        let _ = p.nest_query(|p| {
             p.bump(); // (
             if nth_starts_query(p, 0) || p.at(K::L_PAREN) {
                 super::select::select_stmt_node(p);
@@ -814,16 +906,30 @@ fn overlay_args(p: &mut Parser<'_>) {
 pub(crate) fn paren(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     let kind = if nth_starts_query(p, 1) {
-        p.nest(|p| {
+        // ## m5-t13-fr1, R-M5-65: a query level.
+        p.nest_query(|p| {
             p.bump(); // (
             super::select::select_stmt_node(p);
             expect_r_paren(p);
             K::SUBQUERY_EXPR
         })
+    } else if query_after_parens(p) {
+        // `((SELECT 1) UNION …)`: the group may hold a query (`paren_query_operand`), so it is
+        // a query level too (## m5-t13-fr1, R-M5-65; the review's `paren-query-expr` shape).
+        p.nest_query(paren_inside)
     } else {
         p.nest(paren_inside)
     };
     m.complete(p, kind.unwrap_or(K::PAREN_EXPR))
+}
+
+/// Whether a run of `(` after the current `(` leads to a query (a bounded look ahead of 32).
+fn query_after_parens(p: &Parser<'_>) -> bool {
+    let mut n = 1;
+    while n < 32 && p.nth(n) == K::L_PAREN {
+        n += 1;
+    }
+    n > 1 && nth_starts_query(p, n)
 }
 
 /// What a `(` that starts no query holds; answers the node's kind.
@@ -858,7 +964,7 @@ fn paren_inside(p: &mut Parser<'_>) -> K {
 fn paren_query_operand(p: &mut Parser<'_>) -> Result<Option<CompletedMarker>, K> {
     let s = p.start();
     let inner = p
-        .nest(|p| {
+        .nest_query(|p| {
             p.bump(); // (
             let c = super::select::select_stmt_node_clauses(p);
             expect_r_paren(p);

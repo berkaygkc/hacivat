@@ -807,3 +807,22 @@ reject	SELECT a::
 reject	SELECT a:::int
 reject	SELECT a::int::
 accept	SELECT 1::"int4"[]
+reject	SELECT date N'2020-01-01'
+reject	SELECT int4 N'1'
+reject	SELECT INTERVAL N'1 day'
+reject	SELECT timestamp with time zone N'2020-01-01'
+reject	SELECT 1..2
+reject	SELECT a..b FROM t
+reject	SELECT 1 COLLATE ALL
+reject	SELECT 1 COLLATE left
+reject	SELECT 1 FROM t.u.v.w
+reject	SELECT 1 FROM t FOR UPDATE OF a.b.c.d
+reject	TABLE a.b.c.d
+reject	SELECT * FROM t ORDER BY a FETCH FIRST 1 ROW WITH TIES FOR UPDATE SKIP LOCKED
+reject	SELECT * FROM t ORDER BY a FOR UPDATE SKIP LOCKED FETCH FIRST 1 ROW WITH TIES
+accept	SELECT 1 FROM a.b.c
+accept	SELECT 1 COLLATE pg_catalog."C"
+accept	SELECT * FROM t ORDER BY a FETCH FIRST 1 ROW WITH TIES FOR UPDATE NOWAIT
+accept	SELECT * FROM t ORDER BY a FETCH FIRST 1 ROW ONLY FOR UPDATE SKIP LOCKED
+accept	SELECT N'abc'
+reject	SELECT x N'y'

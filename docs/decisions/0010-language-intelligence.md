@@ -1611,3 +1611,78 @@ guard in debug; a later grammar task that grows these frames must re-run this te
 - **Task 26:** Strict accepts `SELECT` with locking clauses (`FOR UPDATE`: row locks) and with
   data-modifying CTEs (`StmtKind::Select`, ADR `m5-t04a-fr2`'s note): the classifier walks the
   tree for both.
+
+## m5-t13-fr1 — review fix round 1 (supersedes the m5-t13 points named below)
+
+(The opus hostile review of `b06d9d1e`: no Critical; kinds, data-modifying CTEs, `SELECT …
+INTO`, locking and the CTE `)` handling held; 2 Important. The review's tests are adopted as
+`sql-parser/tests/hostile_t13_stack.rs`, `sql-safety/tests/hostile_t13_fuzz.rs` (clippy fixes
+only: ASCII casing, a renamed helper; default seed `0x9e3779b97f4a7c15`, `HOSTILE_SEED`
+overrides) and a `stack_depth.rs` shape. This block supersedes `m5-t13`'s "Stack" table.)
+
+- **I1, R-M5-65 (controller): a query level costs 2 depth units.** `Parser::nest_query` (new,
+  `parser.rs`; `limits::QUERY_DEPTH_UNITS` = 2) for every group that opens a query: a subquery
+  `(SELECT`, `EXISTS (`, `ARRAY(query)`, `IN (SELECT`, `ANY/ALL (SELECT`, a parenthesised query
+  (statement body or set-operation operand), a derived table, a `LATERAL` subquery, a CTE body,
+  and a parenthesised expression whose run of `(` leads to a query (`((SELECT 1) UNION …)`, the
+  review's `paren-query-expr`, which held a whole query ladder in a 1-unit level). Core and PG
+  alike (`grammar/core/{atom,select}.rs` named lines). Parentheses and every other nest stay 1;
+  `Limits::EDITOR.max_depth` stays 768. Test `pg_query.rs` `query_levels_cost_two_depth_units`.
+  `stack_depth.rs` shapes now count depth units a unit (`nests`), gained the review's EXISTS /
+  JOIN … ON / set-operation shapes and nine more, and `max_depth_fits_half_the_parser_stack`
+  asserts **at least 512 KiB under the stack guard's 7 MiB budget** for every shape. Two frame
+  cuts kept the 1-unit ladders there: `word`'s decision (`word_form`) and a call's window tail
+  and argument head/tail are functions of their own, off the recursion. Measured (macOS arm64;
+  units a unit, bytes a unit, bytes at max depth from the parse's entry):
+
+  | shape | units | debug | debug at 768 | release | release at 768 |
+  |---|---|---|---|---|---|
+  | parentheses | 1 | 944 | 728,960 | 704 | 542,009 |
+  | `CASE` in call args in subqueries | 4 | 3,984 | 768,896 | 2,768 | 532,793 |
+  | operator ladder | 2 | 7,120 | 2,738,048 | 3,184 | 1,223,993 |
+  | heavy ladder, PG | 2 | 9,088 | 3,493,760 | 4,192 | 1,611,161 |
+  | heavy ladder, PG, no subquery | 1 | 8,432 | 6,479,744 | 3,888 | 2,987,417 |
+  | heavy ladder, MySQL | 3 | 10,144 | 2,600,752 | 4,384 | 1,123,593 |
+  | heavy ladder, MySQL pipes | 3 | 10,896 | 2,793,264 | 4,688 | 1,201,417 |
+  | heavy ladder, SQLite | 2 | 7,600 | 2,922,288 | 3,280 | 1,260,809 |
+  | `ARRAY[` / `ROW(` / `substring(x FROM ` | 1 | 1,040 / 976 / 1,152 | 802,688 / 753,536 / 889,248 | 752 / 720 / 752 | 578,873 / 554,297 / 579,273 |
+  | `CASE` in window specs in subqueries | 4 | 3,952 | 762,752 | 2,672 | 514,361 |
+  | CTE bodies in subqueries | 4 | 2,224 | 430,976 | 1,488 | 287,033 |
+  | EXISTS, JOIN … ON, set operations (review) | 2 | 9,824 | 3,776,384 | 4,784 | 1,838,489 |
+  | JOIN … ON / with set operations | 2 | 9,280 / 9,696 | 3,567,488 / 3,727,232 | 4,352 / 4,736 | 1,672,601 / 1,820,057 |
+  | `ARRAY(` with JOIN … ON, set operations | 2 | 9,760 | 3,751,808 | 4,704 | 1,807,769 |
+  | EXISTS with WITH, JOIN … ON | 2 | 9,824 | 3,776,384 | 4,784 | 1,838,489 |
+  | `((SELECT 1) UNION …` ladder | 2 | 9,664 | 3,714,944 | 4,640 | 1,783,193 |
+  | `ROW(` / `CASE WHEN` ladder | 1 | 8,464 / 8,512 | 6,504,320 / 6,541,184 | 3,904 / 3,984 | 2,999,705 / 3,061,145 |
+  | `FILTER (WHERE` ladder | 1 | 8,720 | 6,700,928 | 4,000 | 3,073,433 |
+  | `f(x => ` ladder (the worst) | 1 | 8,784 | 6,750,080 | 4,144 | 3,184,025 |
+  | `LATERAL f(` in subqueries | 3 | 9,984 | 2,559,872 | 4,704 | 1,205,657 |
+  | CTE `DELETE … WHERE` bodies | 4 | 9,184 | 1,767,296 | 4,432 | 852,377 |
+  | heavy ladder with set operations | 2 | 9,504 | 3,653,504 | 4,576 | 1,758,617 |
+
+  The smallest margin is the named-argument ladder's, 589,952 bytes under 7,340,032 in debug
+  (the 1-unit ladders are the binding shapes now; a query level is about half the guard). The
+  review's `hostile_heavier_units` shapes peak at 6,750,608 bytes (`call-heavy`), none aborts.
+- **I2: a national string (`N'…'`) never ends a typed or an interval literal** (`date N'x'`,
+  `INTERVAL N'1 day'`, `x N'y'`): `UnsupportedFeature` at the string (libpg_query rejects them
+  too; probes, `reject`). A plain `N'abc'` is still a literal.
+- **M1:** `..` is never an operator (`pg_not_an_operator`). **M2:** PostgreSQL's `COLLATE`
+  takes an `any_name` (`ColId` first: `COLLATE all` is an error). **M3:** a relation name has at
+  most three parts (`FROM t.u.v.w`, `FOR UPDATE OF a.b.c.d`, `TABLE a.b.c.d`: the server's
+  "improper qualified name"). **M4:** `FETCH … WITH TIES` with `SKIP LOCKED` is an error (across
+  a parenthesised body too). New probes for each (`probes.txt`, 820 rows).
+- **M5 (note, R-M5-53):** `JOIN` chains (left-deep `JOIN_EXPR`) and runs of different postfix
+  forms (`AT TIME ZONE`, `COLLATE`, `::` alternating) stay nested: a long one ends in `TooDeep` at
+  the tree cap and Strict rejects it (fail closed); the review's `hostile_chains` shows them.
+- **Carries.**
+  - **T19 (M6):** three inputs our Strict accepts and libpg_query rejects remain, all lexical:
+    `SELECT :a` (a psql variable: `:a` is a client parameter, substituted before the server
+    sees it), `U&'\0000'` and `E'\0'` (escapes the server refuses after lexing), and a bare
+    `UESCAPE` clause. The differential classifies them; the classifier never sees an unexpanded
+    psql variable.
+  - **T19/T26 (controller C-M5-4):** `pg_query`'s `build.rs` turns on `USE_ASSERT_CHECKING` in
+    debug profiles, so in a debug app build an input like `(SELECT 1 LIMIT 1) OFFSET 1` reaching
+    libpg_query in-process (`sql-safety/src/backend/pg.rs`, `hacivat-exec/src/units.rs`) can
+    abort the process (`TRAP: failed Assert`); release builds are unaffected. T19 must isolate
+    such inputs in its differential; T26 decides whether to pre-screen them or run libpg_query
+    out of process in debug builds.

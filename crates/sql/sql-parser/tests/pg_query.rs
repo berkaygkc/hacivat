@@ -841,3 +841,52 @@ fn statements_end_where_they_should() {
     );
     assert!(probe.expected_at_marker.is_some());
 }
+
+/// ## m5-t13-fr1, R-M5-65: a group that opens a query costs two depth units, a parenthesis
+/// one: with `max_depth` 10, five nested subqueries (`EXISTS`, `ARRAY(`, `IN`, `ANY`, derived
+/// tables, CTE bodies) fit and six are `TooDeep`; ten parentheses fit and eleven do not.
+#[test]
+fn query_levels_cost_two_depth_units() {
+    let limits = Limits {
+        max_depth: 10,
+        ..Limits::EDITOR
+    };
+    let hit = |text: String| parse_on(&text, pg(), ParseMode::Tolerant, limits).limits_hit;
+    for (open, close, per) in [
+        ("(SELECT ", ")", 2),
+        ("EXISTS (SELECT ", ")", 2),
+        ("ARRAY(SELECT ", ")", 2),
+        ("a IN (SELECT ", ")", 2),
+        ("a = ANY (SELECT ", ")", 2),
+        ("(", ")", 1),
+        ("ROW(", ")", 1),
+    ] {
+        let nested = |n: usize| format!("SELECT {}1{}", open.repeat(n), close.repeat(n));
+        let fits = 10 / per;
+        assert_eq!(hit(nested(fits)), None, "{open} x{fits}");
+        assert_eq!(
+            hit(nested(fits + 1)),
+            Some(sql_parser::LimitKind::TooDeep),
+            "{open} x{}",
+            fits + 1
+        );
+    }
+    let derived = |n: usize| {
+        format!(
+            "SELECT * FROM {}t{}",
+            "(SELECT * FROM ".repeat(n),
+            ") s".repeat(n)
+        )
+    };
+    assert_eq!(hit(derived(5)), None);
+    assert_eq!(hit(derived(6)), Some(sql_parser::LimitKind::TooDeep));
+    let ctes = |n: usize| {
+        format!(
+            "{}SELECT 1{}",
+            "WITH a AS (".repeat(n),
+            ") SELECT 1".repeat(n)
+        )
+    };
+    assert_eq!(hit(ctes(5)), None);
+    assert_eq!(hit(ctes(6)), Some(sql_parser::LimitKind::TooDeep));
+}

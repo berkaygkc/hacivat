@@ -149,6 +149,9 @@ pub(crate) struct Clauses {
     with: bool,
     order: bool,
     limit: bool,
+    /// ## m5-t13-fr1 (review M4): `FETCH … WITH TIES` and `SKIP LOCKED` never go together.
+    ties: bool,
+    skip_locked: bool,
 }
 
 /// `SELECT_STMT { … }` as a node (a subquery, a derived table, a CTE body).
@@ -227,13 +230,17 @@ fn trailing(p: &mut Parser<'_>, inner: Clauses, with: bool) -> Clauses {
         c.order = true;
     }
     if p.at_kw(kw::FOR) {
-        locking_clauses(p);
+        c.skip_locked |= locking_clauses(p);
         select_limit(p, &mut c);
     } else {
         let limited = select_limit(p, &mut c);
         if limited {
-            locking_clauses(p);
+            c.skip_locked |= locking_clauses(p);
         }
+    }
+    if c.ties && c.skip_locked {
+        // "SKIP LOCKED and WITH TIES options cannot be used together".
+        p.error(E::UnexpectedToken);
     }
     c
 }
@@ -264,11 +271,11 @@ fn select_limit(p: &mut Parser<'_>, c: &mut Clauses) -> bool {
     true
 }
 
-fn limit_or_fetch(p: &mut Parser<'_>, c: &Clauses) {
+fn limit_or_fetch(p: &mut Parser<'_>, c: &mut Clauses) {
     if p.at_kw(kw::LIMIT) {
         limit_clause(p);
     } else {
-        fetch_clause(p, c.order);
+        c.ties |= fetch_clause(p, c.order);
     }
 }
 
@@ -347,7 +354,8 @@ fn query_primary(p: &mut Parser<'_>, inner: &mut Clauses) -> Option<CompletedMar
 /// query held.
 fn paren_query(p: &mut Parser<'_>, inner: &mut Clauses) -> CompletedMarker {
     let m = p.start();
-    if let Some(c) = p.nest(|p| {
+    // ## m5-t13-fr1, R-M5-65: a query level.
+    if let Some(c) = p.nest_query(|p| {
         p.bump(); // (
         let c = select_stmt_node_clauses(p);
         expect_r_paren(p);
@@ -402,12 +410,22 @@ fn table_children(p: &mut Parser<'_>) {
 /// A relation's `QUALIFIED_NAME` (a `ColId` first), or `ExpectedIdentifier`.
 fn relation_name(p: &mut Parser<'_>) -> bool {
     if nth_is_name(p, 0) && !stops_name(p) {
-        names::qualified_name(p, Pos::ColId);
+        relation_qualified_name(p);
         true
     } else {
         p.error(E::ExpectedIdentifier);
         false
     }
+}
+
+/// A relation's `QUALIFIED_NAME` (a `ColId` first) at a name: `db.schema.table` at most
+/// (## m5-t13-fr1, review M3: the server's "improper qualified name (too many dotted
+/// names)").
+fn relation_qualified_name(p: &mut Parser<'_>) {
+    if qualified_len(p, 0) > 5 {
+        p.error(E::UnexpectedToken);
+    }
+    names::qualified_name(p, Pos::ColId);
 }
 
 /// `SELECT_CORE { … }` at `SELECT`.
@@ -659,7 +677,7 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         }
         let query = nth_starts_query(p, n);
         let m = p.start();
-        let kind = p.nest(|p| {
+        let inside = |p: &mut Parser<'_>| {
             p.bump(); // (
             if query {
                 select_stmt_node(p);
@@ -674,7 +692,13 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 expect_r_paren(p);
                 K::PAREN_FROM_ITEM
             }
-        });
+        };
+        // ## m5-t13-fr1, R-M5-65: a derived table is a query level.
+        let kind = if query {
+            p.nest_query(inside)
+        } else {
+            p.nest(inside)
+        };
         let kind = kind.unwrap_or(K::PAREN_FROM_ITEM);
         if kind == K::SUBQUERY_REF {
             table_alias(p);
@@ -685,7 +709,8 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         let m = p.start();
         p.bump(); // LATERAL
         if p.at(K::L_PAREN) {
-            let _ = p.nest(|p| {
+            // ## m5-t13-fr1, R-M5-65: a query level.
+            let _ = p.nest_query(|p| {
                 p.bump(); // (
                 select_stmt_node(p);
                 expect_r_paren(p);
@@ -728,7 +753,7 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             return Some(m.complete(p, K::FUNCTION_REF));
         }
         let m = p.start();
-        names::qualified_name(p, Pos::ColId);
+        relation_qualified_name(p);
         if at_op(p, "*") {
             p.bump();
         }
@@ -1042,8 +1067,9 @@ fn fetch_value_kind(k: K) -> bool {
 
 /// `FETCH_CLAUSE { 'FETCH' ('FIRST' | 'NEXT') Expr? ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES')
 /// }`: the count is a primary or a signed number; `WITH TIES` needs an `ORDER BY`.
-fn fetch_clause(p: &mut Parser<'_>, ordered: bool) {
+fn fetch_clause(p: &mut Parser<'_>, ordered: bool) -> bool {
     let m = p.start();
+    let mut ties = false;
     p.bump(); // FETCH
     if p.at_kw(kw::FIRST) || p.at_kw(kw::NEXT) {
         p.bump();
@@ -1076,16 +1102,20 @@ fn fetch_clause(p: &mut Parser<'_>, ordered: bool) {
         }
         p.bump();
         p.bump();
+        ties = true;
     } else {
         p.expect_kw(kw::ONLY);
     }
     m.complete(p, K::FETCH_CLAUSE);
+    ties
 }
 
 /// `LOCKING_CLAUSE { 'FOR' LOCK_STRENGTH ('OF' QUALIFIED_NAME (',' QUALIFIED_NAME)*)?
 /// ('NOWAIT' | 'SKIP' 'LOCKED')? }*`, each with its `LOCK_STRENGTH { 'UPDATE' | 'NO' 'KEY'
 /// 'UPDATE' | 'SHARE' | 'KEY' 'SHARE' }`. `FOR READ ONLY` has no place in the tree: an error.
-fn locking_clauses(p: &mut Parser<'_>) {
+/// Answers whether one of them is `SKIP LOCKED`.
+fn locking_clauses(p: &mut Parser<'_>) -> bool {
+    let mut skip_locked = false;
     while p.at_kw(kw::FOR) {
         let m = p.start();
         p.bump(); // FOR
@@ -1116,9 +1146,11 @@ fn locking_clauses(p: &mut Parser<'_>) {
         } else if p.at_kw(kw::SKIP) && p.nth_at_kw(1, kw::LOCKED) {
             p.bump();
             p.bump();
+            skip_locked = true;
         }
         m.complete(p, K::LOCKING_CLAUSE);
     }
+    skip_locked
 }
 
 // ---------------------------------------------------------------- WITH
@@ -1157,7 +1189,8 @@ fn cte(p: &mut Parser<'_>) {
             mat.complete(p, K::MATERIALIZED);
         }
         if p.at(K::L_PAREN) {
-            let _ = p.nest(|p| {
+            // ## m5-t13-fr1, R-M5-65: a CTE body is a query level.
+            let _ = p.nest_query(|p| {
                 p.bump(); // (
                 cte_body(p);
                 expect_r_paren(p);
