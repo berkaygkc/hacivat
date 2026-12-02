@@ -155,6 +155,8 @@ pub(crate) struct Candidate {
     /// The step 3 score beyond the match tier's base (role fit, scope, schema, …).
     pub bonus: i32,
     pub insert: InsertText,
+    /// A catalog relation whose insertion is rendered only if the ranking keeps the item.
+    pub defer: Option<sql_catalog::RelRef>,
 }
 
 /// The completion items at `at` in `file` (module docs).
@@ -181,7 +183,9 @@ pub fn completions(
         return Ok(none);
     }
     let out = providers::provide(a, file, &det)?;
-    let (items, cut) = base_rank(&det.ctx.prefix, out.candidates, cfg.max_items);
+    let (items, cut) = base_rank(&det.ctx.prefix, out.candidates, cfg.max_items, |c| {
+        providers::render_deferred(a, file, &det, c)
+    });
     let is_incomplete = out.incomplete || cut;
     Ok(CompletionList {
         items,
@@ -248,49 +252,51 @@ fn kind_order(k: ItemKind) -> u8 {
 /// The base ranking (module docs): filter by tier, score, sort by `(score desc, label length,
 /// folded label, label, kind)`, preselect the first item when its tier is Exact or Prefix and
 /// it leads the second by 50 or is alone, keep `max` items. Answers whether items were cut.
+/// `render` gives each kept item its insertion (a deferred one is rendered only here).
 pub(crate) fn base_rank(
     prefix: &str,
     cands: Vec<Candidate>,
     max: usize,
+    mut render: impl FnMut(&Candidate) -> InsertText,
 ) -> (Vec<CompletionItem>, bool) {
     let fp = fold_label(prefix);
-    let mut items: Vec<CompletionItem> = cands
+    let mut ranked: Vec<(i32, MatchTier, Arc<str>, Candidate)> = cands
         .into_iter()
         .filter_map(|c| {
             let key = fold_label(&c.label);
             let tier = match_tier(&key, &fp)?;
-            Some(CompletionItem {
-                sort_score: tier_base(tier) + c.bonus,
-                label: c.label,
-                kind: c.kind,
-                detail: c.detail,
-                insert: c.insert,
-                tier,
-                preselect: false,
-                filter_key: key,
-            })
+            Some((tier_base(tier) + c.bonus, tier, key, c))
         })
         .collect();
-    items.sort_by(|a, b| {
-        b.sort_score
-            .cmp(&a.sort_score)
+    ranked.sort_by(|(sa, _, ka, a), (sb, _, kb, b)| {
+        sb.cmp(sa)
             .then(a.label.len().cmp(&b.label.len()))
-            .then_with(|| a.filter_key.cmp(&b.filter_key))
+            .then_with(|| ka.cmp(kb))
             .then_with(|| a.label.cmp(&b.label))
             .then(kind_order(a.kind).cmp(&kind_order(b.kind)))
     });
-    let lead = match items.as_slice() {
-        [first] => Some(first.tier),
-        [first, second, ..] if first.sort_score - second.sort_score >= 50 => Some(first.tier),
+    let lead = match ranked.as_slice() {
+        [(_, t, ..)] => Some(*t),
+        [(s1, t, ..), (s2, ..), ..] if s1 - s2 >= 50 => Some(*t),
         _ => None,
     };
-    if let Some(t) = lead
-        && t <= MatchTier::Prefix
-    {
-        items[0].preselect = true;
-    }
-    let cut = items.len() > max;
-    items.truncate(max);
+    let preselect = lead.is_some_and(|t| t <= MatchTier::Prefix);
+    let cut = ranked.len() > max;
+    ranked.truncate(max);
+    let items = ranked
+        .into_iter()
+        .enumerate()
+        .map(|(i, (score, tier, key, c))| CompletionItem {
+            insert: render(&c),
+            sort_score: score,
+            label: c.label,
+            kind: c.kind,
+            detail: c.detail,
+            tier,
+            preselect: i == 0 && preselect,
+            filter_key: key,
+        })
+        .collect();
     (items, cut)
 }
 

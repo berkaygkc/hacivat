@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 use sql_catalog::OverlayView;
-use sql_dialect::{DialectCtx, DialectId, KeywordId, keyword_lookup};
+use sql_dialect::{ClientFlavor, DialectCtx, DialectId, KeywordId, keyword_lookup};
 use sql_ident::key::IdentCtx;
 use sql_lexer::{LexState, TokenKind};
 use sql_parser::{Limits, ParseMode, parse_statement};
@@ -36,7 +36,7 @@ use sql_resolve::visible::{Visible, visible_at};
 use sql_resolve::{
     CatalogLookup, LevelId, NamePart, NoCatalog, ScopeTree, StmtContext, build_scopes,
 };
-use sql_sema::{Analysis, Cancelled, FileId};
+use sql_sema::{Analysis, Cancelled, FileId, SegmentKind};
 use sql_syntax::ast::{AstNode, Stmt};
 use sql_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use sql_text::{TextRange, TextSize};
@@ -74,6 +74,13 @@ pub enum Role {
     NewName,
     /// A label of the enum a string is compared with.
     EnumLabel,
+    // ## m5-t33a-fr1
+    /// A role name (`SET ROLE`, `GRANT … TO`): the catalog view has no role list, so the
+    /// answer is incomplete.
+    RoleName,
+    /// A name of an object the catalog view has no list of (an index, a sequence, a routine to
+    /// drop, a variable): the answer is incomplete.
+    ObjectName,
 }
 
 /// The clause the caret is in.
@@ -110,11 +117,13 @@ pub enum ColumnSource {
         settable: bool,
     },
     /// `JOIN … USING (`: the names both sides have (`left` are the relations of the left
-    /// operand, `right` the joined one), minus `listed`.
+    /// operand, `right` the joined one), minus `listed`; `unknown`: an operand is not a catalog
+    /// relation (a derived table, a function), so the list is incomplete.
     Using {
         left: Vec<Vec<NamePart>>,
         right: Vec<NamePart>,
         listed: Vec<NamePart>,
+        unknown: bool,
     },
 }
 
@@ -157,6 +166,23 @@ pub struct CompletionContext {
     /// The enum labels position: the column the string is compared with (document range of
     /// its name).
     pub enum_column: Option<TextRange>,
+    /// A FROM item (or `LATERAL`): functions offered are the set-returning ones.
+    pub set_returning: bool,
+    // ## m5-t33a-fr1
+    /// The enum labels position of an assignment: the target relation and its column
+    /// (`UPDATE t SET c = '┃'`, `INSERT INTO t (c) VALUES ('┃')`).
+    pub enum_target: Option<(Vec<NamePart>, EnumTarget)>,
+    /// The marker sits in a statement the grammar does not read yet (an unknown statement):
+    /// whatever is offered, the answer is incomplete.
+    pub unmodelled: bool,
+}
+
+/// Which column of the target an assigned string goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnumTarget {
+    Name(NamePart),
+    /// The column at this position (`INSERT INTO t VALUES (…)`, no column list).
+    Ordinal(usize),
 }
 
 /// What [`detect`] knows beyond the public context: the marker tree, its scopes and what the
@@ -219,13 +245,15 @@ pub(crate) fn detect_full(
         sql_text::stack::on_big_stack(),
         "completion runs as a parse-pool job (R-M5-25)"
     );
-    let Some((dialect, _flavor)) = a.dialect(file)? else {
+    let Some((dialect, flavor)) = a.dialect(file)? else {
         return Ok(None);
     };
     if at > TextSize::of(&*text) || !text.is_char_boundary(usize::from(at)) {
         return Ok(None);
     }
-    let region = region_at(a, file, &text, at)?;
+    let Some(region) = region_at(a, file, &text, at, &dialect, flavor)? else {
+        return Ok(None);
+    };
     let (win, stmt) = match region {
         Region::Stmt(i, r) => (r, Some((i, r))),
         Region::New(r) => (r, None),
@@ -239,7 +267,8 @@ pub(crate) fn detect_full(
     let Ok(profile) = sql_dialect::lex_profile(&dialect) else {
         return Ok(None);
     };
-    let lexed = sql_lexer::lex(wtext, profile, dialect.modes, &LexState::Initial);
+    let lexed =
+        sql_lexer::lex_with_client(wtext, profile, dialect.modes, &LexState::Initial, flavor);
     let mut quote = None;
     let mut part = None;
     let mut in_string = None;
@@ -277,19 +306,56 @@ pub(crate) fn detect_full(
                 quote = Some(q);
                 part = Some((qstart, qstart + TextSize::of(q), end));
             }
-            // Inside a number (the caret at its end is the part check's below).
-            TokenKind::Number => return Ok(None),
+            // Inside a number (the caret at its end is the part check's below), a bit or hex
+            // string (`X'…'`, `B'…'`), or a psql `:'var'`: nothing to complete.
+            TokenKind::Number
+            | TokenKind::BitString
+            | TokenKind::HexString
+            | TokenKind::ClientVar => return Ok(None),
             _ => {}
         }
     }
+    // The catalog the statement sees.
+    let (view, stmt_ctx) = match stmt {
+        Some((i, _)) => (
+            a.view_before(file, i)?,
+            a.context_before(file, i)?
+                .unwrap_or_else(StmtContext::unknown),
+        ),
+        None => {
+            let n = a.statement_count(file)?;
+            let before = a
+                .statement_ranges(file)?
+                .iter()
+                .take_while(|r| r.end() <= at)
+                .count();
+            if before < n {
+                (
+                    a.view_before(file, before as u32)?,
+                    a.context_before(file, before as u32)?
+                        .unwrap_or_else(StmtContext::unknown),
+                )
+            } else if n > 0 {
+                // After the last statement: what it saw (its own effects are not folded in).
+                (
+                    a.view_before(file, (n - 1) as u32)?,
+                    a.context_before(file, (n - 1) as u32)?
+                        .unwrap_or_else(StmtContext::unknown),
+                )
+            } else {
+                (a.view_before(file, 0)?, StmtContext::unknown())
+            }
+        }
+    };
+
     if let Some(sr) = in_string {
         return Ok(
             enum_label_context(a, file, &text, &dialect, stmt, sr + window.start(), at)?.map(
                 |ctx| Detected {
                     ctx,
                     dialect,
-                    view: None,
-                    stmt_ctx: StmtContext::unknown(),
+                    view,
+                    stmt_ctx,
                     visible: None,
                     mentioned: Vec::new(),
                     aliases_in_use: Vec::new(),
@@ -330,45 +396,13 @@ pub(crate) fn detect_full(
         None => window.start() + pend,
     };
     let stmt_text = &text[TextRange::new(stmt_start, stmt_text_end)];
+    let stmt_text = &*exec_comments_opened(stmt_text, wtext, &lexed, pstart, &dialect);
     let mut marked = String::with_capacity(stmt_text.len() + MARKER.len() + 1);
     marked.push_str(&stmt_text[..usize::from(pstart)]);
     marked.push_str(MARKER);
     let rest = usize::from(pend).min(stmt_text.len());
     marked.push_str(&stmt_text[rest..]);
     let marker_at = pstart;
-
-    // The catalog the statement sees.
-    let (view, stmt_ctx) = match stmt {
-        Some((i, _)) => (
-            a.view_before(file, i)?,
-            a.context_before(file, i)?
-                .unwrap_or_else(StmtContext::unknown),
-        ),
-        None => {
-            let n = a.statement_count(file)?;
-            let before = a
-                .statement_ranges(file)?
-                .iter()
-                .take_while(|r| r.end() <= at)
-                .count();
-            if before < n {
-                (
-                    a.view_before(file, before as u32)?,
-                    a.context_before(file, before as u32)?
-                        .unwrap_or_else(StmtContext::unknown),
-                )
-            } else if n > 0 {
-                // After the last statement: what it saw (its own effects are not folded in).
-                (
-                    a.view_before(file, (n - 1) as u32)?,
-                    a.context_before(file, (n - 1) as u32)?
-                        .unwrap_or_else(StmtContext::unknown),
-                )
-            } else {
-                (a.view_before(file, 0)?, StmtContext::unknown())
-            }
-        }
-    };
 
     // The marker parse and its scopes, on a big stack (R-M5-25).
     let (probe, scopes_marker) = {
@@ -408,6 +442,9 @@ pub(crate) fn detect_full(
         join_operand: false,
         takes_alias: false,
         enum_column: None,
+        set_returning: false,
+        enum_target: None,
+        unmodelled: false,
     };
 
     let mut expected = probe.expected_at_marker.clone();
@@ -437,6 +474,10 @@ pub(crate) fn detect_full(
     if ctx.roles.is_empty() {
         fallback(&mut ctx, &marked[..usize::from(marker_at)], &dialect);
     }
+    ctx.unmodelled = marker_tok.as_ref().is_none_or(|t| {
+        t.parent_ancestors()
+            .any(|n| n.kind() == SyntaxKind::UNKNOWN_STMT)
+    });
     ctx.statement_start = marked[..usize::from(marker_at)].trim().is_empty();
     ctx.role = ctx.roles.first().copied().unwrap_or(Role::Unknown);
     ctx.keywords = keywords::expected(
@@ -515,27 +556,79 @@ fn scopes_of(
 
 /// The statement holding `at` (touching counts), the one whose trailing trivia `at` stands in
 /// (no `;` between), or a new statement's window.
-fn region_at(a: &Analysis, file: FileId, text: &str, at: TextSize) -> Result<Region, Cancelled> {
+/// The split places the caret (fix round 1, I2): inside `COPY` data or a client command
+/// nothing (`None`); inside a statement's strict range that statement; otherwise the gap after
+/// the last statement, terminator, data block or client command before the caret is lexed (a
+/// caret in a comment there is nowhere), and the previous statement owns it only when nothing
+/// ended it and no line break (outside comments) lies between (SQL-COMPL-01 step 1's "same
+/// line"); else a new statement starts at that gap.
+fn region_at(
+    a: &Analysis,
+    file: FileId,
+    text: &str,
+    at: TextSize,
+    d: &DialectCtx,
+    client: ClientFlavor,
+) -> Result<Option<Region>, Cancelled> {
+    let segments = a.segments(file)?;
+    if segments.iter().any(|s| {
+        matches!(s.kind, SegmentKind::CopyData | SegmentKind::Client)
+            && s.range.start() < at
+            && at <= s.range.end()
+    }) {
+        return Ok(None);
+    }
     let ranges = a.statement_ranges(file)?;
     let i = ranges.partition_point(|r| r.end() < at);
     if let Some(r) = ranges.get(i)
         && r.contains_inclusive(at)
     {
-        return Ok(Region::Stmt(i as u32, *r));
+        return Ok(Some(Region::Stmt(i as u32, *r)));
     }
-    if i > 0 {
-        let prev = ranges[i - 1];
-        let gap = &text[TextRange::new(prev.end(), at)];
-        if !gap.contains(';') && !gap.contains('\n') {
-            return Ok(Region::Stmt((i - 1) as u32, prev));
+    let prev = i.checked_sub(1).map(|j| (j as u32, ranges[j]));
+    let mut start = prev.map_or(TextSize::from(0), |(_, r)| r.end());
+    let mut ended = false;
+    for s in &segments {
+        if s.range.end() <= at && s.range.end() > start {
+            start = s.range.end();
+            ended = true;
         }
-        // A new statement starts after the previous one's terminator.
-        let after = text[usize::from(prev.end())..usize::from(at)]
-            .find(';')
-            .map_or(prev.end(), |p| prev.end() + TextSize::from(p as u32 + 1));
-        return Ok(Region::New(TextRange::new(after.min(at), at)));
     }
-    Ok(Region::New(TextRange::new(TextSize::from(0), at)))
+    let Ok(profile) = sql_dialect::lex_profile(d) else {
+        return Ok(None);
+    };
+    let gap = TextRange::new(start, line_end(text, at).max(start));
+    let lexed =
+        sql_lexer::lex_with_client(&text[gap], profile, d.modes, &LexState::Initial, client);
+    let rel = at - start;
+    let mut line_break = false;
+    for t in 0..lexed.len() {
+        let r = lexed.range(t);
+        if r.start() >= rel {
+            break;
+        }
+        let kind = lexed.kind(t);
+        let open_end = lexed.flags(t).contains(sql_lexer::TokenFlags::UNTERMINATED)
+            || kind == TokenKind::LineComment;
+        let inside = rel < r.end() || (rel == r.end() && open_end);
+        match kind {
+            TokenKind::LineComment
+            | TokenKind::BlockComment
+            | TokenKind::HintComment
+            | TokenKind::ExecutableComment
+            | TokenKind::InlineData
+                if inside =>
+            {
+                return Ok(None);
+            }
+            TokenKind::Newline => line_break = true,
+            _ => {}
+        }
+    }
+    Ok(Some(match prev {
+        Some((j, r)) if !ended && !line_break => Region::Stmt(j, r),
+        _ => Region::New(TextRange::new(start, at)),
+    }))
 }
 
 fn line_end(text: &str, at: TextSize) -> TextSize {
@@ -602,14 +695,15 @@ fn qualifier_before(text: &str, start: TextSize, d: &DialectCtx) -> Vec<NamePart
     let bytes = text.as_bytes();
     loop {
         let mut p = pos;
-        while p > 0 && (bytes[p - 1] == b' ' || bytes[p - 1] == b'\t') {
+        let space = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
+        while p > 0 && space(bytes[p - 1]) {
             p -= 1;
         }
         if p == 0 || bytes[p - 1] != b'.' {
             break;
         }
         p -= 1;
-        while p > 0 && (bytes[p - 1] == b' ' || bytes[p - 1] == b'\t') {
+        while p > 0 && space(bytes[p - 1]) {
             p -= 1;
         }
         if p == 0 {
@@ -706,9 +800,22 @@ fn classify(ctx: &mut CompletionContext, tok: &SyntaxToken, d: &DialectCtx) {
     };
     ctx.clause = clause_of(tok);
     let qualified = !ctx.qualifier.is_empty();
-    if tok.kind() == SyntaxKind::SYSTEM_VAR {
-        set_roles(ctx, &[Role::Setting]);
-        return;
+    match tok.kind() {
+        SyntaxKind::SYSTEM_VAR => {
+            set_roles(ctx, &[Role::Setting]);
+            return;
+        }
+        // A psql `:var`, a MySQL `@var`, a parameter: variables completion has no list of
+        // (and no keyword belongs inside one).
+        SyntaxKind::NAMED_PARAM
+        | SyntaxKind::USER_VAR
+        | SyntaxKind::CLIENT_VAR
+        | SyntaxKind::POSITIONAL_PARAM
+        | SyntaxKind::QUESTION_PARAM => {
+            set_roles(ctx, &[Role::ObjectName]);
+            return;
+        }
+        _ => {}
     }
     match parent.kind() {
         SyntaxKind::NAME_REF => {
@@ -716,6 +823,8 @@ fn classify(ctx: &mut CompletionContext, tok: &SyntaxToken, d: &DialectCtx) {
             match up.kind() {
                 SyntaxKind::QUALIFIED_NAME => name_ref_role(ctx, &up, d, qualified),
                 SyntaxKind::COLUMN_LIST => column_list_role(ctx, &up),
+                // MySQL `@@session.┃`, `@@global.┃`.
+                SyntaxKind::VAR_EXPR => set_roles(ctx, &[Role::Setting]),
                 SyntaxKind::DROP_COLUMN
                 | SyntaxKind::ALTER_COLUMN
                 | SyntaxKind::RENAME_COLUMN
@@ -763,6 +872,8 @@ fn classify(ctx: &mut CompletionContext, tok: &SyntaxToken, d: &DialectCtx) {
                     }
                 }
                 SyntaxKind::USE_STMT => set_roles(ctx, &[Role::Database]),
+                // `GRANT … TO ┃`, `REVOKE … FROM ┃`: a role (no catalog list).
+                SyntaxKind::GRANTEE => set_roles(ctx, &[Role::RoleName]),
                 // MySQL `MODIFY [COLUMN] ┃` / `CHANGE [COLUMN] ┃`: an existing column.
                 SyntaxKind::COLUMN_DEF
                     if up.parent().is_some_and(|m| {
@@ -802,6 +913,9 @@ fn classify(ctx: &mut CompletionContext, tok: &SyntaxToken, d: &DialectCtx) {
                 .is_some_and(|p| p.len() == 1 && p[0].text.eq_ignore_ascii_case("search_path"));
             if is_path {
                 set_roles(ctx, &[Role::Schema, Role::Keyword]);
+            } else if prev_word_is(tok, "ROLE") || prev_word_is(tok, "AUTHORIZATION") {
+                // `SET ROLE ┃`, `SET SESSION AUTHORIZATION ┃`.
+                set_roles(ctx, &[Role::RoleName, Role::Keyword]);
             } else {
                 set_roles(ctx, &[Role::Keyword]);
             }
@@ -833,23 +947,33 @@ fn name_ref_role(ctx: &mut CompletionContext, qn: &SyntaxNode, d: &DialectCtx, q
             let dml = owner.parent().map(|p| p.kind());
             ctx.takes_alias = from_item
                 || match dml {
-                    Some(SyntaxKind::DELETE_STMT | SyntaxKind::UPDATE_STMT) => {
-                        is_pg(d.id) || matches!(d.id, DialectId::Sqlite)
+                    Some(SyntaxKind::UPDATE_STMT) => !matches!(d.id, DialectId::Generic),
+                    // MySQL reads a single-table DELETE alias from 8.0.16; MariaDB's grammar
+                    // is not pinned here, so it gets none.
+                    Some(SyntaxKind::DELETE_STMT) => {
+                        is_pg(d.id)
+                            || d.id == DialectId::Sqlite
+                            || (d.id == DialectId::MySql
+                                && d.version.is_some_and(|v| {
+                                    v >= sql_dialect::ServerVersion::new(8, 0, 16)
+                                }))
                     }
                     _ => false,
                 };
-            if from_item && !qualified {
-                set_roles(
+            ctx.set_returning = from_item;
+            match (from_item, qualified) {
+                (true, false) => set_roles(
                     ctx,
                     &[Role::Relation, Role::Schema, Role::Function, Role::Keyword],
-                );
-            } else {
-                set_roles(ctx, rel_roles);
+                ),
+                (true, true) => set_roles(ctx, &[Role::Relation, Role::Function]),
+                _ => set_roles(ctx, rel_roles),
             }
         }
         SyntaxKind::COLUMN_REF => {
             if qualified {
-                set_roles(ctx, &[Role::Column]);
+                // `t.┃` (an item's columns) or `schema.┃` (its routines).
+                set_roles(ctx, &[Role::Column, Role::Function]);
             } else {
                 set_roles(ctx, &[Role::Column, Role::Function, Role::Keyword]);
             }
@@ -889,8 +1013,44 @@ fn name_ref_role(ctx: &mut CompletionContext, qn: &SyntaxNode, d: &DialectCtx, q
                 }
                 ["SCHEMA"] | ["DATABASE"] if !qualified => set_roles(ctx, &[Role::Schema]),
                 ["TYPE"] | ["DOMAIN"] => set_roles(ctx, &[Role::Type]),
-                _ => set_roles(ctx, &[Role::NewName]),
+                // Indexes, sequences, routines, triggers, …: no catalog list (incomplete).
+                _ => set_roles(ctx, &[Role::ObjectName]),
             }
+        }
+        // The name a definition creates (fix round 1, I3): a new name, nothing offered.
+        SyntaxKind::CREATE_TABLE_STMT
+        | SyntaxKind::CREATE_VIEW_STMT
+        | SyntaxKind::CREATE_FUNCTION_STMT
+        | SyntaxKind::CREATE_PROCEDURE_STMT
+        | SyntaxKind::CREATE_SEQUENCE_STMT
+        | SyntaxKind::CREATE_TYPE_STMT
+        | SyntaxKind::CREATE_DOMAIN_STMT
+        | SyntaxKind::CREATE_TRIGGER_STMT
+        | SyntaxKind::CREATE_POLICY_STMT
+        | SyntaxKind::CREATE_EVENT_STMT
+        | SyntaxKind::CREATE_VIRTUAL_TABLE_STMT
+        | SyntaxKind::CREATE_EXTENSION_STMT
+        | SyntaxKind::CREATE_SCHEMA_STMT
+        | SyntaxKind::CREATE_USER_STMT
+        | SyntaxKind::CREATE_ROLE_STMT => {
+            let first = owner
+                .children()
+                .find(|c| c.kind() == SyntaxKind::QUALIFIED_NAME);
+            if first.as_ref() == Some(qn) {
+                set_roles(ctx, &[Role::NewName]);
+            } else if matches!(
+                owner.kind(),
+                SyntaxKind::CREATE_TRIGGER_STMT | SyntaxKind::CREATE_POLICY_STMT
+            ) {
+                // `CREATE TRIGGER t … ON ┃`, `CREATE POLICY p ON ┃`.
+                set_roles(ctx, rel_roles);
+            } else {
+                set_roles(ctx, &[Role::ObjectName]);
+            }
+        }
+        // `REFERENCES ┃`.
+        SyntaxKind::REFERENCES_CONSTRAINT | SyntaxKind::FOREIGN_KEY_CLAUSE => {
+            set_roles(ctx, rel_roles);
         }
         SyntaxKind::INSERT_STMT
         | SyntaxKind::ALTER_TABLE_STMT
@@ -958,29 +1118,60 @@ fn column_list_role(ctx: &mut CompletionContext, list: &SyntaxNode) {
             let [left, right] = operands.as_slice() else {
                 return;
             };
-            let refs = |n: &SyntaxNode| -> Vec<Vec<NamePart>> {
-                std::iter::once(n.clone())
-                    .chain(n.descendants())
-                    .filter(|d| d.kind() == SyntaxKind::TABLE_REF)
-                    .filter_map(|t| {
-                        t.children()
-                            .find(|c| c.kind() == SyntaxKind::QUALIFIED_NAME)
-                            .map(|q| path_of(&q))
-                    })
-                    .collect()
-            };
-            let Some(right) = refs(right).into_iter().next() else {
-                return;
+            // Each operand's catalog relations, through nested joins and parentheses only (a
+            // derived table's inner relations are not its columns); anything else makes the
+            // answer incomplete (fix round 1, I4).
+            let mut unknown = false;
+            let mut left_refs = Vec::new();
+            operand_relations(left, &mut left_refs, &mut unknown);
+            let mut right_refs = Vec::new();
+            operand_relations(right, &mut right_refs, &mut unknown);
+            let right = match right_refs.as_slice() {
+                [one] => one.clone(),
+                _ => {
+                    unknown = true;
+                    Vec::new()
+                }
             };
             ctx.columns = ColumnSource::Using {
-                left: refs(left),
+                left: left_refs,
                 right,
                 listed,
+                unknown,
             };
             ctx.clause = Clause::Join;
             set_roles(ctx, &[Role::Column]);
         }
         _ => set_roles(ctx, &[Role::NewName]),
+    }
+}
+
+/// The catalog relations a join operand is made of: a `TABLE_REF`'s path, the operands of a
+/// nested join or a parenthesised one; any other item (a derived table, a function, `LATERAL`)
+/// sets `unknown`.
+fn operand_relations(n: &SyntaxNode, out: &mut Vec<Vec<NamePart>>, unknown: &mut bool) {
+    match n.kind() {
+        SyntaxKind::TABLE_REF => match n
+            .children()
+            .find(|c| c.kind() == SyntaxKind::QUALIFIED_NAME)
+        {
+            Some(q) => out.push(path_of(&q)),
+            None => *unknown = true,
+        },
+        SyntaxKind::JOIN_EXPR | SyntaxKind::PAREN_FROM_ITEM => {
+            for c in n.children() {
+                if !matches!(
+                    c.kind(),
+                    SyntaxKind::JOIN_TYPE
+                        | SyntaxKind::USING_CONSTRAINT
+                        | SyntaxKind::ON_CONSTRAINT
+                        | SyntaxKind::ALIAS
+                ) {
+                    operand_relations(&c, out, unknown);
+                }
+            }
+        }
+        _ => *unknown = true,
     }
 }
 
@@ -1069,6 +1260,14 @@ fn fallback(ctx: &mut CompletionContext, before: &str, d: &DialectCtx) {
     let kw = |w: &str| keyword_lookup(d.id, w).map(|e| sql_dialect::keyword_text(e.id));
     let last_kw = kw(last.trim_end_matches(['(', ',']));
     let qualified = !ctx.qualifier.is_empty();
+    // `CREATE [OR REPLACE] <kind> ┃` in a statement the grammar does not read: a new name.
+    let n = words.len();
+    let after_create = (n >= 2 && kw(words[n - 2]) == Some("CREATE"))
+        || (n >= 4 && kw(words[n - 2]) == Some("REPLACE") && kw(words[n - 4]) == Some("CREATE"));
+    if after_create {
+        set_roles(ctx, &[Role::NewName]);
+        return;
+    }
     match last_kw {
         Some("FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE" | "TRUNCATE" | "DESCRIBE" | "COPY") => {
             ctx.takes_alias = matches!(last_kw, Some("FROM" | "JOIN"));
@@ -1083,6 +1282,12 @@ fn fallback(ctx: &mut CompletionContext, before: &str, d: &DialectCtx) {
             | "ELSE",
         ) => set_roles(ctx, &[Role::Column, Role::Function, Role::Keyword]),
         Some("TYPE") => set_roles(ctx, &[Role::Type, Role::Schema]),
+        // `FROM t, LATERAL ge┃`: a set-returning function (or a subquery's `(`).
+        Some("LATERAL") => {
+            ctx.clause = Clause::From;
+            ctx.set_returning = true;
+            set_roles(ctx, &[Role::Function, Role::Keyword]);
+        }
         Some("AS") => set_roles(ctx, &[Role::NewName]),
         Some("USE" | "DATABASE") => set_roles(ctx, &[Role::Database]),
         Some("SCHEMA") => set_roles(ctx, &[Role::Schema]),
@@ -1186,12 +1391,18 @@ fn enum_label_context(
         return Ok(None);
     };
     // `col = '…'`, `col <> '…'`, `col IN ('…', …)`.
+    let target = assignment_target(&lit);
     let cmp = lit.parent().and_then(|p| match p.kind() {
         SyntaxKind::BIN_EXPR => Some(p),
         SyntaxKind::IN_EXPR => Some(p),
         _ => p.parent().filter(|g| g.kind() == SyntaxKind::IN_EXPR),
     });
-    let Some(cmp) = cmp else { return Ok(None) };
+    let cmp = match (cmp, &target) {
+        (Some(c), _) => c,
+        // `SET c = '…'` / `VALUES ('…')`: the column the string is assigned to.
+        (None, Some(_)) => lit.clone(),
+        (None, None) => return Ok(None),
+    };
     if cmp.kind() == SyntaxKind::BIN_EXPR {
         let op = cmp
             .children()
@@ -1201,22 +1412,36 @@ fn enum_label_context(
             return Ok(None);
         }
     }
-    let Some(col) = cmp.children().find(|c| c.kind() == SyntaxKind::COLUMN_REF) else {
+    let col_range = match cmp.children().find(|c| c.kind() == SyntaxKind::COLUMN_REF) {
+        Some(col) => Some(col.text_range() + srange.start()),
+        None if target.is_some() => None,
+        None => return Ok(None),
+    };
+    // The string's own quote (`'…'`, MySQL's `"…"`), after any prefix (`E`, `N`, `_utf8mb4`).
+    let stext = &text[string];
+    let Some((qpos, q)) = stext.char_indices().find(|&(_, c)| c == '\'' || c == '"') else {
         return Ok(None);
     };
-    let col_range = col.text_range() + srange.start();
-    let open = text[usize::from(string.start())..]
-        .find('\'')
-        .map_or(string.start(), |o| {
-            string.start() + TextSize::from(o as u32 + 1)
-        });
+    let open = string.start() + TextSize::from(qpos as u32 + 1);
     if at < open {
         return Ok(None);
     }
-    let close = text[usize::from(at)..usize::from(string.end())]
-        .find('\'')
-        .map_or(string.end(), |o| at + TextSize::from(o as u32));
-    let prefix: Arc<str> = Arc::from(&text[TextRange::new(open, at)]);
+    // The label typed so far stops at the closing quote (a doubled quote is part of it).
+    let tail = &text[usize::from(at)..usize::from(string.end())];
+    let mut close = string.end();
+    let mut chars = tail.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == q {
+            if chars.peek().is_some_and(|&(_, n)| n == q) {
+                chars.next();
+                continue;
+            }
+            close = at + TextSize::from(i as u32);
+            break;
+        }
+    }
+    let prefix: Arc<str> =
+        Arc::from(text[TextRange::new(open, at)].replace(&format!("{q}{q}"), &q.to_string()));
     let _ = d;
     Ok(Some(CompletionContext {
         role: Role::EnumLabel,
@@ -1225,7 +1450,7 @@ fn enum_label_context(
         qualifier: Vec::new(),
         replace_range: TextRange::new(open, close),
         prefix,
-        quote: Some('\''),
+        quote: Some(q),
         scope: None,
         stmt,
         keywords: Vec::new(),
@@ -1234,11 +1459,99 @@ fn enum_label_context(
         alias_for: None,
         join_operand: false,
         takes_alias: false,
-        enum_column: Some(col_range),
+        enum_column: col_range,
+        set_returning: false,
+        enum_target: if col_range.is_some() { None } else { target },
+        unmodelled: false,
     }))
+}
+
+/// The column a string literal is assigned to: `UPDATE t SET c = '…'` (the update target's
+/// `c`), `INSERT INTO t (a, c) VALUES (…, '…')` (by the column list, else by position).
+fn assignment_target(lit: &SyntaxNode) -> Option<(Vec<NamePart>, EnumTarget)> {
+    let parent = lit.parent()?;
+    match parent.kind() {
+        SyntaxKind::SET_ITEM => {
+            let col = parent
+                .children()
+                .find(|c| c.kind() == SyntaxKind::QUALIFIED_NAME)
+                .and_then(|q| path_of(&q).pop())?;
+            Some((update_target(&parent)?, EnumTarget::Name(col)))
+        }
+        SyntaxKind::VALUES_ROW => {
+            let idx = parent.children().position(|c| c == *lit)?;
+            let insert = parent
+                .ancestors()
+                .find(|n| n.kind() == SyntaxKind::INSERT_STMT)?;
+            let table = insert
+                .children()
+                .find(|c| c.kind() == SyntaxKind::QUALIFIED_NAME)
+                .map(|q| path_of(&q))?;
+            match insert
+                .children()
+                .find(|c| c.kind() == SyntaxKind::COLUMN_LIST)
+            {
+                Some(list) => {
+                    let col = list
+                        .children()
+                        .filter(|n| n.kind() == SyntaxKind::NAME_REF)
+                        .nth(idx)
+                        .and_then(|n| n.first_token())
+                        .map(|t| token_part(&t))?;
+                    Some((table, EnumTarget::Name(col)))
+                }
+                None => Some((table, EnumTarget::Ordinal(idx))),
+            }
+        }
+        _ => None,
+    }
 }
 
 /// PostgreSQL and the servers that read its dialect.
 pub(crate) fn is_pg(d: DialectId) -> bool {
     matches!(d, DialectId::Postgres | DialectId::PgWire(_))
+}
+
+/// The statement text with the MySQL/MariaDB executable comments before the part read as the
+/// server reads them (fix round 1): one that runs (or whose gate is unknown) keeps its body and
+/// loses its opener and `*/`; one that does not run becomes spaces. Byte offsets are kept (the
+/// opener and closer are ASCII), so the marker lands where the caret is. `lexed` is the
+/// window's lexing, which starts where `stmt` does.
+fn exec_comments_opened<'t>(
+    stmt: &'t str,
+    wtext: &str,
+    lexed: &sql_lexer::Lexed,
+    before: TextSize,
+    d: &DialectCtx,
+) -> std::borrow::Cow<'t, str> {
+    let mut out: Option<Vec<u8>> = None;
+    for i in 0..lexed.len() {
+        let r = lexed.range(i);
+        if r.end() > before || usize::from(r.end()) > stmt.len() {
+            break;
+        }
+        let Some(c) = sql_lexer::exec_comment(wtext, lexed, i) else {
+            continue;
+        };
+        let bytes = out.get_or_insert_with(|| stmt.as_bytes().to_vec());
+        let blank = |b: &mut Vec<u8>, from: TextSize, to: TextSize| {
+            for x in &mut b[usize::from(from)..usize::from(to)] {
+                *x = b' ';
+            }
+        };
+        match sql_lexer::exec_comment_gate(wtext, lexed, i, d) {
+            sql_lexer::GateStatus::Inactive => blank(bytes, r.start(), r.end()),
+            _ => {
+                blank(bytes, c.opener.start(), c.opener.end());
+                blank(bytes, c.body.end(), r.end());
+            }
+        }
+    }
+    match out {
+        // Only ASCII bytes were replaced by spaces, at character boundaries.
+        Some(b) => {
+            std::borrow::Cow::Owned(String::from_utf8(b).unwrap_or_else(|_| stmt.to_owned()))
+        }
+        None => std::borrow::Cow::Borrowed(stmt),
+    }
 }

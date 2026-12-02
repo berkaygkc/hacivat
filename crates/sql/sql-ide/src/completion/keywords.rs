@@ -60,6 +60,12 @@ const ALTER_TABLE_MYSQL: [&str; 13] = [
 ];
 const ALTER_TABLE_SQLITE: [&str; 3] = ["ADD", "DROP", "RENAME"];
 
+/// After a complete operand in a condition (`WHERE a = 1 AN┃`): the operators the grammar
+/// reads without a recorded test there (fix round 1). The noisy ones need a typed prefix.
+const AFTER_OPERAND: [&str; 9] = [
+    "AND", "OR", "IS", "IN", "NOT", "LIKE", "ILIKE", "BETWEEN", "COLLATE",
+];
+
 /// Statement heads where the probe recorded none (an empty document).
 const STATEMENT_HEADS: [&str; 14] = [
     "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "CREATE", "ALTER", "DROP", "BEGIN", "COMMIT",
@@ -112,6 +118,13 @@ pub(crate) fn expected(
             }
         }
     }
+    if marker.is_some_and(after_operand) {
+        for w in AFTER_OPERAND {
+            if let Some(k) = id(d.id, w) {
+                push(&mut out, k);
+            }
+        }
+    }
     if parent == Some(SyntaxKind::UNKNOWN_ALTER_ACTION) {
         let list: &[&str] = match d.id {
             DialectId::MySql | DialectId::MariaDb => &ALTER_TABLE_MYSQL,
@@ -141,6 +154,55 @@ pub(crate) fn expected(
         out.retain(|k| !NOISY.contains(&sql_dialect::keyword_text(*k)));
     }
     out
+}
+
+/// Whether the marker follows a complete operand of a condition (`WHERE`, `HAVING`, `ON`,
+/// `CASE WHEN`) without being part of it: the previous significant token ends an expression
+/// node that does not hold the marker.
+fn after_operand(marker: &SyntaxToken) -> bool {
+    let mut t = marker.prev_token();
+    while let Some(x) = &t {
+        if !x.kind().is_trivia() {
+            break;
+        }
+        t = x.prev_token();
+    }
+    let Some(prev) = t else {
+        return false;
+    };
+    let expr = prev.parent_ancestors().find(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::COLUMN_REF
+                | SyntaxKind::LITERAL
+                | SyntaxKind::CALL_EXPR
+                | SyntaxKind::PAREN_EXPR
+                | SyntaxKind::BIN_EXPR
+                | SyntaxKind::IS_EXPR
+                | SyntaxKind::IN_EXPR
+                | SyntaxKind::LIKE_EXPR
+                | SyntaxKind::BETWEEN_EXPR
+                | SyntaxKind::CAST_EXPR
+                | SyntaxKind::EXISTS_EXPR
+        )
+    });
+    let Some(expr) = expr else {
+        return false;
+    };
+    if expr.text_range().end() != prev.text_range().end()
+        || marker.parent_ancestors().any(|a| a == expr)
+    {
+        return false;
+    }
+    prev.parent_ancestors().any(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::WHERE_CLAUSE
+                | SyntaxKind::HAVING_CLAUSE
+                | SyntaxKind::ON_CONSTRAINT
+                | SyntaxKind::CASE_WHEN
+        )
+    })
 }
 
 /// The SQLite `PRAGMA` names (SQLite documentation, "PRAGMA Statements"; the deprecated and

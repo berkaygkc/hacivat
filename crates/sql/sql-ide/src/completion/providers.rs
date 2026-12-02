@@ -25,7 +25,7 @@
 //!
 //! **Fail closed.** An `Unknown` answer adds nothing and marks the result incomplete.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sql_catalog::lookup::Lookup;
@@ -41,7 +41,7 @@ use sql_sema::{Analysis, Cancelled, FileId};
 use sql_syntax::DiagArg;
 use sql_text::TextSize;
 
-use super::context::{Clause, ColumnSource, Detected, Role, is_pg};
+use super::context::{Clause, ColumnSource, Detected, EnumTarget, Role, is_pg};
 use super::keywords::SQLITE_PRAGMAS;
 use super::{Candidate, InsertText, ItemKind};
 use crate::Msg;
@@ -67,7 +67,12 @@ struct P<'a> {
     primary: Role,
     /// The first candidate the current provider read from an unverified list.
     unverified_from: Option<usize>,
+    /// A cancellation the loops saw ([`P::push`]).
+    cancelled: Option<Cancelled>,
 }
+
+/// How many candidates a provider adds between two cancellation checks.
+const CHECK_EVERY: usize = 1024;
 
 /// Every candidate of the position (module docs).
 pub(crate) fn provide(a: &Analysis, file: FileId, det: &Detected) -> Result<Provided, Cancelled> {
@@ -82,9 +87,14 @@ pub(crate) fn provide(a: &Analysis, file: FileId, det: &Detected) -> Result<Prov
         incomplete: false,
         primary: det.ctx.role,
         unverified_from: None,
+        cancelled: None,
     };
     let roles = det.ctx.roles.clone();
-    let from_item = roles.first() == Some(&Role::Relation) && roles.contains(&Role::Function);
+    let from_item = det.ctx.set_returning;
+    // A statement the grammar does not read yet: what is offered is never the whole answer.
+    if det.ctx.unmodelled {
+        p.incomplete = true;
+    }
     for role in roles {
         match role {
             Role::Relation => p.relations(),
@@ -98,7 +108,12 @@ pub(crate) fn provide(a: &Analysis, file: FileId, det: &Detected) -> Result<Prov
             Role::Alias => p.alias_names(),
             Role::EnumLabel => p.enum_labels()?,
             Role::Keyword => p.keywords(),
+            // No catalog list of roles, indexes, sequences, variables: never "nothing there".
+            Role::RoleName | Role::ObjectName => p.incomplete = true,
             _ => {}
+        }
+        if let Some(c) = p.cancelled {
+            return Err(c);
         }
         if let Some(from) = p.unverified_from.take() {
             p.mark_unverified(from);
@@ -139,6 +154,19 @@ fn close_of(q: char) -> char {
 }
 
 impl P<'_> {
+    /// Adds a candidate; every [`CHECK_EVERY`] candidates a cancellation point (a read of the
+    /// request's snapshot). `false`: the request was cancelled, the provider stops.
+    fn push(&mut self, c: Candidate) -> bool {
+        self.out.push(c);
+        if self.out.len().is_multiple_of(CHECK_EVERY)
+            && let Err(e) = self.a.is_large(self.file)
+        {
+            self.cancelled = Some(e);
+            return false;
+        }
+        true
+    }
+
     fn role_bonus(&self, role: Role) -> i32 {
         if self.primary == role { 100 } else { 0 }
     }
@@ -259,13 +287,16 @@ impl P<'_> {
                     text.push(' ');
                     text.push_str(&a);
                 }
-                self.out.push(Candidate {
+                if !self.push(Candidate {
                     label: cte.name.text.clone(),
                     kind: ItemKind::Cte,
                     detail: msg("compl.detail.cte", &[]),
                     bonus: bonus_role + 40,
                     insert: self.plain(text),
-                });
+                    defer: None,
+                }) {
+                    return;
+                }
             }
         }
         if self.view().is_none() {
@@ -319,15 +350,14 @@ impl P<'_> {
             }
             _ => self.incomplete = true,
         }
-        let mut seen: Vec<RelRef> = Vec::new();
+        let mut seen: HashSet<RelRef> = HashSet::new();
         for key in schemas {
             match view.relations(&key) {
                 Lookup::Found(list) => {
                     for r in list.iter() {
-                        if seen.contains(&r.name) {
+                        if !seen.insert(r.name.clone()) {
                             continue;
                         }
-                        seen.push(r.name.clone());
                         let kind = match r.kind {
                             RelKind::View | RelKind::MaterializedView => ItemKind::View,
                             _ => ItemKind::Table,
@@ -351,14 +381,21 @@ impl P<'_> {
                         } else if mentioned {
                             bonus += 20;
                         }
-                        let insert = self.relation_insert(&r.name);
-                        self.out.push(Candidate {
+                        // The insertion (a lookup and an alias) is rendered for the kept items
+                        // only, after ranking ([`render_deferred`]).
+                        if !self.push(Candidate {
                             label: r.name.name.clone(),
                             kind,
                             detail: msg("compl.detail.relation", &[&r.name.schema]),
                             bonus,
-                            insert,
-                        });
+                            insert: InsertText {
+                                text: r.name.name.clone(),
+                                caret: None,
+                            },
+                            defer: Some(r.name.clone()),
+                        }) {
+                            return;
+                        }
                     }
                 }
                 Lookup::Unknown(_) => self.incomplete = true,
@@ -474,13 +511,16 @@ impl P<'_> {
                 text.push(' ');
                 text.push_str(&a);
             }
-            self.out.push(Candidate {
+            if !self.push(Candidate {
                 label: n.clone(),
                 kind: ItemKind::Table,
                 detail: msg("compl.detail.file-ddl", &[]),
                 bonus: bonus_role,
                 insert: self.plain(text),
-            });
+                defer: None,
+            }) {
+                return;
+            }
         }
     }
 
@@ -505,13 +545,16 @@ impl P<'_> {
                         bonus -= 40;
                     }
                     let text = self.render_name(&s.name, Position::Relation);
-                    self.out.push(Candidate {
+                    if !self.push(Candidate {
                         label: s.name.clone(),
                         kind: ItemKind::Schema,
                         detail: msg("compl.detail.schema", &[]),
                         bonus,
                         insert: self.plain(text),
-                    });
+                        defer: None,
+                    }) {
+                        return;
+                    }
                 }
             }
             Lookup::Unknown(_) => self.incomplete = true,
@@ -528,13 +571,16 @@ impl P<'_> {
             Lookup::Found(list) => {
                 for n in list.iter() {
                     let text = self.render_name(n, Position::Relation);
-                    self.out.push(Candidate {
+                    if !self.push(Candidate {
                         label: n.clone(),
                         kind: ItemKind::Database,
                         detail: msg("compl.detail.database", &[]),
                         bonus,
                         insert: self.plain(text),
-                    });
+                        defer: None,
+                    }) {
+                        return;
+                    }
                 }
             }
             Lookup::Unknown(_) => self.incomplete = true,
@@ -556,7 +602,15 @@ impl P<'_> {
                 left,
                 right,
                 listed,
-            } => self.using_columns(&left, &right, &listed),
+                unknown,
+            } => {
+                if unknown {
+                    self.incomplete = true;
+                }
+                if !right.is_empty() {
+                    self.using_columns(&left, &right, &listed);
+                }
+            }
         }
     }
 
@@ -614,13 +668,16 @@ impl P<'_> {
                         continue;
                     }
                     let text = self.render_name(alias, Position::Column);
-                    self.out.push(Candidate {
+                    if !self.push(Candidate {
                         label: alias.clone(),
                         kind: ItemKind::Column,
                         detail: msg("compl.detail.output-column", &[]),
                         bonus: bonus_role + 60,
                         insert: self.plain(text),
-                    });
+                        defer: None,
+                    }) {
+                        return;
+                    }
                 }
             }
             for it in &l.items {
@@ -694,13 +751,16 @@ impl P<'_> {
                     } else {
                         msg("compl.detail.column", &[&owner])
                     };
-                    self.out.push(Candidate {
+                    if !self.push(Candidate {
                         label: c.name.clone(),
                         kind: ItemKind::Column,
                         detail,
                         bonus,
                         insert: self.plain(text),
-                    });
+                        defer: None,
+                    }) {
+                        return;
+                    }
                 }
             }
         }
@@ -774,13 +834,16 @@ impl P<'_> {
                 continue;
             }
             let text = self.render_name(&c.name, Position::Column);
-            self.out.push(Candidate {
+            if !self.push(Candidate {
                 label: c.name.clone(),
                 kind: ItemKind::Column,
                 detail: msg("compl.detail.column", &[&rel.name]),
                 bonus,
                 insert: self.plain(text),
-            });
+                defer: None,
+            }) {
+                return;
+            }
         }
     }
 
@@ -812,39 +875,58 @@ impl P<'_> {
                 continue;
             }
             let text = self.render_name(&c.name, Position::Column);
-            self.out.push(Candidate {
+            if !self.push(Candidate {
                 label: c.name.clone(),
                 kind: ItemKind::Column,
                 detail: msg("compl.detail.column", &[&rrel.name]),
                 bonus,
                 insert: self.plain(text),
-            });
+                defer: None,
+            }) {
+                return;
+            }
         }
     }
 
     // --- functions and types -----------------------------------------------------------------
 
     /// The routines of the search path (`set_returning` in a FROM item).
+    /// The routines of the search path, or of the schema written as the qualifier
+    /// (`public.my┃`, `FROM public.ge┃`); `set_returning` in a FROM item.
     fn functions(&mut self, set_returning: bool) {
-        if !self.det.ctx.qualifier.is_empty() {
-            return;
-        }
+        let schemas: Vec<IdentKey> = match self.det.ctx.qualifier.as_slice() {
+            [] => Vec::new(),
+            [s] => match match_key(self.d, &self.ident, &s.text, s.quoted, NameClass::Schema) {
+                Ok(k) => vec![k],
+                Err(_) => {
+                    self.incomplete = true;
+                    return;
+                }
+            },
+            _ => return,
+        };
         let Some(view) = self.listing() else {
             return;
         };
         let path = match self.search_path() {
             Lookup::Found(p) => p,
+            _ if !schemas.is_empty() => Arc::from([]),
             _ => {
                 self.incomplete = true;
                 return;
             }
         };
+        let keys: Vec<IdentKey> = if schemas.is_empty() {
+            path.iter()
+                .filter(|e| !e.relations_only)
+                .map(|e| e.schema.clone())
+                .collect()
+        } else {
+            schemas
+        };
         let bonus_role = self.role_bonus(Role::Function);
-        for e in path.iter() {
-            if e.relations_only {
-                continue;
-            }
-            match view.functions_in(&e.schema) {
+        for key in keys {
+            match view.functions_in(&key) {
                 Lookup::Found(list) => {
                     for f in list.iter() {
                         if f.kind == FnKind::Procedure || (set_returning && !f.returns_set) {
@@ -854,7 +936,7 @@ impl P<'_> {
                         let no_args = f.args.as_ref().is_some_and(Vec::is_empty);
                         let text = format!("{name}()");
                         let caret = (!no_args).then(|| TextSize::of(&text) - TextSize::from(1));
-                        self.out.push(Candidate {
+                        if !self.push(Candidate {
                             label: f.name.clone(),
                             kind: ItemKind::Function,
                             detail: msg("compl.detail.function", &[&f.schema]),
@@ -863,7 +945,10 @@ impl P<'_> {
                                 text: Arc::from(text),
                                 caret,
                             },
-                        });
+                            defer: None,
+                        }) {
+                            return;
+                        }
                     }
                 }
                 Lookup::Unknown(_) => self.incomplete = true,
@@ -901,13 +986,16 @@ impl P<'_> {
                 Lookup::Found(list) => {
                     for t in list.iter() {
                         let text = self.render_name(&t.name, Position::Relation);
-                        self.out.push(Candidate {
+                        if !self.push(Candidate {
                             label: t.name.clone(),
                             kind: ItemKind::Type,
                             detail: msg("compl.detail.type", &[&schema_name]),
                             bonus: bonus_role + self.schema_bonus(&schema_name, &path),
                             insert: self.plain(text),
-                        });
+                            defer: None,
+                        }) {
+                            return;
+                        }
                     }
                 }
                 Lookup::Unknown(_) => self.incomplete = true,
@@ -926,13 +1014,16 @@ impl P<'_> {
         match view.settings() {
             Lookup::Found(list) => {
                 for s in list.iter() {
-                    self.out.push(Candidate {
+                    if !self.push(Candidate {
                         label: s.name.clone(),
                         kind: ItemKind::Setting,
                         detail: msg("compl.detail.setting", &[]),
                         bonus,
                         insert: self.plain(s.name.to_string()),
-                    });
+                        defer: None,
+                    }) {
+                        return;
+                    }
                 }
             }
             Lookup::Unknown(_) => self.incomplete = true,
@@ -943,57 +1034,120 @@ impl P<'_> {
     fn pragmas(&mut self) {
         let bonus = self.role_bonus(Role::Pragma);
         for p in SQLITE_PRAGMAS {
-            self.out.push(Candidate {
+            if !self.push(Candidate {
                 label: Arc::from(p),
                 kind: ItemKind::Setting,
                 detail: msg("compl.detail.pragma", &[]),
                 bonus,
                 insert: self.plain(p.to_owned()),
-            });
+                defer: None,
+            }) {
+                return;
+            }
         }
     }
 
     /// The labels of the enum the string is compared with (`col = '┃'`).
     fn enum_labels(&mut self) -> Result<(), Cancelled> {
+        if let Some((table, col)) = self.det.ctx.enum_target.clone() {
+            // An assignment: the target relation's column, by name or by position.
+            let Some((rel, cols)) = self.columns_of_path(&table) else {
+                return Ok(());
+            };
+            let info = match &col {
+                EnumTarget::Name(n) => cols
+                    .iter()
+                    .find(|c| {
+                        ident_eq(
+                            self.d,
+                            &Ident {
+                                text: c.name.clone(),
+                                quoted: true,
+                            },
+                            n,
+                        )
+                    })
+                    .cloned(),
+                EnumTarget::Ordinal(i) => cols.get(*i).cloned(),
+            };
+            let Some(info) = info else {
+                return Ok(());
+            };
+            return self.enum_labels_of_column(&rel, &info);
+        }
         let Some(col_range) = self.det.ctx.enum_column else {
             return Ok(());
         };
         let Some((idx, _)) = self.det.ctx.stmt else {
             return Ok(());
         };
+        // Fix round 1 (I4): whatever is not known (the column's resolution, its catalog
+        // entry, its type) makes the answer incomplete; only a certain non-enum or a certain
+        // miss is an empty, complete one. The type is read through `listing`, so the labels
+        // are unverified after an unread effect.
         let names = self.a.names(self.file, idx)?;
         let Some(hit) = names.iter().find(|n| col_range.contains_range(n.range)) else {
+            self.incomplete = true;
             return Ok(());
         };
-        let Lookup::Found(res) = &hit.resolution else {
-            return Ok(());
+        let res = match &hit.resolution {
+            Lookup::Found(res) => res,
+            Lookup::Missing(_) => return Ok(()),
+            Lookup::Unknown(_) => {
+                self.incomplete = true;
+                return Ok(());
+            }
         };
         let Resolved::Column { rel, column } = &res.target else {
+            self.incomplete = true;
             return Ok(());
         };
-        let Some(view) = self.a.view_before(self.file, idx)? else {
+        let Some(view) = self.listing() else {
             return Ok(());
         };
-        let Some(info) = view
-            .columns(rel)
-            .found()
-            .and_then(|cs| cs.iter().find(|c| c.name == *column).cloned())
-        else {
+        let info = match view.columns(rel) {
+            Lookup::Found(cs) => cs.iter().find(|c| c.name == *column).cloned(),
+            _ => None,
+        };
+        let Some(info) = info else {
+            self.incomplete = true;
             return Ok(());
         };
-        let labels = enum_labels_of(&view, self.d, &self.ident, rel, &info.type_name);
-        let Some(labels) = labels else {
+        let rel = rel.clone();
+        self.enum_labels_of_column(&rel, &info)
+    }
+
+    /// The labels of `info`'s type, when it is an enum (incomplete when that is not known).
+    fn enum_labels_of_column(&mut self, rel: &RelRef, info: &ColumnInfo) -> Result<(), Cancelled> {
+        let Some(view) = self.listing() else {
             return Ok(());
         };
+        let path = match self.search_path() {
+            Lookup::Found(p) => p,
+            _ => Arc::from([]),
+        };
+        let labels = match enum_labels_of(&*view, self.d, &self.ident, rel, &info.type_name, &path)
+        {
+            EnumAnswer::Labels(l) => l,
+            EnumAnswer::NotEnum => return Ok(()),
+            EnumAnswer::Unknown => {
+                self.incomplete = true;
+                return Ok(());
+            }
+        };
+        let q = self.det.ctx.quote.unwrap_or('\'');
         let bonus = self.role_bonus(Role::EnumLabel);
         for l in labels.iter() {
-            self.out.push(Candidate {
+            if !self.push(Candidate {
                 label: l.clone(),
                 kind: ItemKind::Value,
                 detail: msg("compl.detail.enum-label", &[&info.type_name]),
                 bonus,
-                insert: self.plain(l.replace('\'', "''")),
-            });
+                insert: self.plain(l.replace(q, &format!("{q}{q}"))),
+                defer: None,
+            }) {
+                return Ok(());
+            }
         }
         Ok(())
     }
@@ -1010,12 +1164,14 @@ impl P<'_> {
             .filter(|t| !ident_eq(self.d, t, name))
             .collect();
         if let Some(a) = plain_alias(&name.text, self.d, &taken) {
-            self.out.push(Candidate {
+            // One item: a cancellation it may see is answered after the provider.
+            let _ = self.push(Candidate {
                 label: Arc::from(a.as_str()),
                 kind: ItemKind::Alias,
                 detail: msg("compl.detail.alias", &[&name.text]),
                 bonus: self.role_bonus(Role::Alias),
                 insert: self.plain(a),
+                defer: None,
             });
         }
     }
@@ -1034,32 +1190,132 @@ impl P<'_> {
             } else {
                 label.to_owned()
             };
-            self.out.push(Candidate {
+            if !self.push(Candidate {
                 label: Arc::from(label),
                 kind: ItemKind::Keyword,
                 detail: None,
                 bonus,
                 insert: self.plain(text),
-            });
+                defer: None,
+            }) {
+                return;
+            }
         }
+    }
+}
+
+/// The insertion of a kept candidate whose rendering was deferred (a catalog relation: its
+/// re-resolution, qualification and alias), for the items the ranking keeps.
+pub(crate) fn render_deferred(
+    a: &Analysis,
+    file: FileId,
+    det: &Detected,
+    c: &Candidate,
+) -> InsertText {
+    match &c.defer {
+        Some(rel) => {
+            let p = P {
+                a,
+                file,
+                det,
+                d: det.dialect.id,
+                ident: det.ident_ctx(),
+                qctx: QuoteCtx::default(),
+                out: Vec::new(),
+                incomplete: false,
+                primary: det.ctx.role,
+                unverified_from: None,
+                cancelled: None,
+            };
+            p.relation_insert(rel)
+        }
+        None => c.insert.clone(),
     }
 }
 
 /// The enum labels of a column type: a catalog enum type (PostgreSQL, by its name in the
 /// relation's schema or the search path) or MySQL's `enum('a','b')` / `set(…)` column type.
+/// What a column type says about enum labels.
+enum EnumAnswer {
+    Labels(Arc<[Name]>),
+    /// Certainly not an enum (a built-in type, a catalog type of another kind).
+    NotEnum,
+    Unknown,
+}
+
+/// PostgreSQL's and MySQL's built-in type names (without modifiers or array brackets): never
+/// enums, whatever `pg_catalog` says.
+const BUILTIN_TYPES: [&str; 40] = [
+    "bigint",
+    "int8",
+    "integer",
+    "int",
+    "int4",
+    "smallint",
+    "int2",
+    "tinyint",
+    "mediumint",
+    "numeric",
+    "decimal",
+    "real",
+    "float4",
+    "double precision",
+    "float8",
+    "double",
+    "float",
+    "boolean",
+    "bool",
+    "text",
+    "varchar",
+    "character varying",
+    "char",
+    "character",
+    "bpchar",
+    "bytea",
+    "blob",
+    "date",
+    "time",
+    "timestamp",
+    "timestamp with time zone",
+    "timestamptz",
+    "timestamp without time zone",
+    "interval",
+    "uuid",
+    "json",
+    "jsonb",
+    "binary",
+    "varbinary",
+    "datetime",
+];
+
 fn enum_labels_of(
-    view: &OverlayView,
+    view: &dyn CatalogView,
     d: DialectId,
     ident: &IdentCtx,
     rel: &RelRef,
     type_name: &str,
-) -> Option<Arc<[Name]>> {
-    let lower = type_name.trim_start().to_ascii_lowercase();
-    if matches!(d, DialectId::MySql | DialectId::MariaDb)
-        && (lower.starts_with("enum(") || lower.starts_with("set("))
-    {
-        let open = type_name.find('(')?;
-        let body = type_name.get(open + 1..type_name.rfind(')')?)?;
+    path: &[SearchPathEntry],
+) -> EnumAnswer {
+    let lower = type_name.trim().to_ascii_lowercase();
+    let base = lower
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches("[]")
+        .trim();
+    if BUILTIN_TYPES.contains(&base) || lower.ends_with("[]") {
+        return EnumAnswer::NotEnum;
+    }
+    if matches!(d, DialectId::MySql | DialectId::MariaDb) {
+        if !(lower.starts_with("enum(") || lower.starts_with("set(")) {
+            return EnumAnswer::NotEnum;
+        }
+        let (Some(open), Some(close)) = (type_name.find('('), type_name.rfind(')')) else {
+            return EnumAnswer::Unknown;
+        };
+        let Some(body) = type_name.get(open + 1..close) else {
+            return EnumAnswer::Unknown;
+        };
         let mut labels: Vec<Name> = Vec::new();
         let mut cur = String::new();
         let mut in_q = false;
@@ -1079,21 +1335,40 @@ fn enum_labels_of(
                 _ => {}
             }
         }
-        return Some(labels.into());
+        return EnumAnswer::Labels(labels.into());
     }
     let (schema, name) = match type_name.rsplit_once('.') {
         Some((s, n)) => (Some(s.trim_matches('"')), n.trim_matches('"')),
         None => (None, type_name.trim_matches('"')),
     };
-    let rule = FoldRule::for_names(d, ident, NameClass::Schema)?;
-    let schema_key = rule.key(&Arc::from(schema.unwrap_or(&rel.schema)));
-    let list = view.types(&schema_key).found()?;
-    list.iter()
-        .find(|t| &*t.name == name)
-        .and_then(|t| match &t.kind {
-            TypeKind::Enum { labels } => Some(labels.clone()),
-            _ => None,
-        })
+    let Some(rule) = FoldRule::for_names(d, ident, NameClass::Schema) else {
+        return EnumAnswer::Unknown;
+    };
+    // A qualified type in its schema; else the relation's schema, then the search path.
+    let mut keys = vec![rule.key(&Arc::from(schema.unwrap_or(&rel.schema)))];
+    if schema.is_none() {
+        keys.extend(path.iter().map(|e| e.schema.clone()));
+    }
+    let mut unknown = false;
+    for k in keys {
+        match view.types(&k) {
+            Lookup::Found(list) => {
+                if let Some(t) = list.iter().find(|t| &*t.name == name) {
+                    return match &t.kind {
+                        TypeKind::Enum { labels } => EnumAnswer::Labels(labels.clone()),
+                        _ => EnumAnswer::NotEnum,
+                    };
+                }
+            }
+            Lookup::Unknown(_) => unknown = true,
+            Lookup::Missing(_) => {}
+        }
+    }
+    if unknown {
+        EnumAnswer::Unknown
+    } else {
+        EnumAnswer::NotEnum
+    }
 }
 
 /// A plain alias for `name` (alg/12 SQL-COMPL-03 steps 2-6, the stand-in Task 33b's

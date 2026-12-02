@@ -6395,14 +6395,18 @@ exceptions below. SQL-COMPL-01, SQL-COMPL-03, R-M5-24, R-M5-25, R-M5-82; corpus 
   server's rule cannot compare (`QualMatch::Maybe`) offers the item's columns and marks the list
   incomplete. A certain `Missing` (a schema that does not exist, a target relation that does not
   exist) is an empty, complete answer.
-- **R-M5-82 (the viewport-only tier) and unread effects.** A statement whose context carries
-  `effects_unknown` (every statement but the first above 16,000 statements or 4 MiB, or after a
-  statement nobody could read) has an overlay that lists nothing for certain. Its lists are read
-  from the connection's catalog (`OverlayView::base`, the base view's search path), the items'
-  detail codes get the suffix `-unverified`, the list is incomplete, and an inserted relation is
-  qualified (its re-resolution through the overlay is `Unknown`). Scope columns stay as the scopes
-  found them (the overlay keeps base hits). Test `large_file_answers_from_what_is_available`
-  (`FileConfig::reduced_tier`).
+- **R-M5-82 (the viewport-only tier) and unread effects** (corrected in fix round 1). A
+  statement whose context carries `effects_unknown` has an overlay that lists nothing for certain:
+  in the viewport-only tier (above 16,000 statements or 4 MiB, or the editor's reduced tier) that
+  is every statement with any unit before it, a statement or a client command (`## m5-t25-fr1`
+  I2), and in any tier a statement after one nobody could read. Its lists (relations, schemas,
+  databases, routines, types, settings, enum labels) are read from the connection's catalog
+  (`OverlayView::base`, the base view's search path), the items' detail codes get the suffix
+  `-unverified`, the list is incomplete, and an inserted relation is qualified (its re-resolution
+  through the overlay is `Unknown`). Scope columns get no such fallback: the scopes are built over
+  the overlay, whose relation lookups there are `Unknown`, so a column position offers no catalog
+  column and says it is incomplete. Tests `large_file_answers_from_what_is_available`
+  (`FileConfig::reduced_tier`), `enum_labels_after_an_unread_effect_are_unverified_or_incomplete`.
 - **Threads (R-M5-25) and cancellation.** A request is a parse-pool job with its own `Analysis`
   (Task 36); `detect` asserts a big stack in debug builds once a file is found (an unknown file
   parses nothing and answers the empty, complete list the T1a seam test checks). The marker parse
@@ -6508,3 +6512,80 @@ corpus rows fail it by `sql-testkit`'s `fail_closed_answers_fail_every_runnable_
 - **Task 38:** render the detail codes above (and their `-unverified` forms) through Fluent; show
   "Loading…" while `is_incomplete` comes from an unloaded namespace; keyword case from settings
   (`AsTyped` is the default here).
+
+## m5-t33a-fr1 — review fix round 1 (supersedes the m5-t33a points named below)
+
+(Review of `d3e26e56`; the reviewer's hostile probes are kept as
+`sql-ide/tests/completion_fr1.rs`, 14 tests, one `#[ignore = "perf"]`.)
+
+- **I1: cost and cancellation.** Relations are de-duplicated with a `HashSet` (a `Vec` scan made
+  40,000 relations quadratic). A relation's insertion (its re-resolution, qualification and
+  alias) is no longer rendered for every candidate: the candidate carries its `RelRef`
+  (`Candidate::defer`) and `base_rank` renders the insertion of the items it keeps only
+  (`providers::render_deferred`). Every provider adds candidates through `P::push`, which reads
+  the request's snapshot every 1,024 candidates (a cancellation point inside the loops; a
+  cancelled read stops the provider and the request answers `Err(Cancelled)`). Measured, release:
+  **20,000 relations after `FROM` in 3.4 ms** (`HV-FACT T33a completion_20k_relations_ms`); test
+  `twenty_thousand_relations_complete_under_twenty_ms` asserts < 20 ms in release.
+- **I2: the statement at the caret comes from the split and the lexer** (supersedes m5-t33a's
+  "statement holding the caret" and deviation 5's mechanism; the same-line rule stands). Named
+  exception in Task 25's crate: `Analysis::segments(file) -> Vec<Segment { range, kind:
+  Terminator | CopyData | Client }>`, the editor-mode split's terminators (and lone `;`),
+  `COPY … FROM STDIN` data through its `\.` line, and client commands (`SplitOut::segments`,
+  computed with `split`). `region_at`: inside `COPY` data or a client command nothing; inside a
+  statement's strict range that statement; else the gap after the last statement or segment
+  before the caret is lexed (`lex_with_client`, the file's flavor): a caret in a comment (a line
+  comment's end included) is nowhere, and the previous statement owns the caret only when no
+  segment ended it and no line break outside comments lies between; otherwise a new statement
+  starts at the gap (so `\set x 1\nSEL┃` offers `SELECT`). No raw `;` or `\n` scan is left; the
+  window under the caret is lexed with the client flavor too.
+- **I3: a definition's new name** (`CREATE TABLE|VIEW|MATERIALIZED VIEW|FUNCTION|PROCEDURE|
+  SEQUENCE|TYPE|DOMAIN|TRIGGER|POLICY|EVENT|VIRTUAL TABLE|EXTENSION|SCHEMA|USER|ROLE ┃`, the
+  statement's first `QUALIFIED_NAME`) is `NewName`: nothing offered, keywords only once a prefix
+  is typed. `CREATE TRIGGER … ON ┃` and `CREATE POLICY … ON ┃` stay relation positions, `REFERENCES
+  ┃` is one; `NAME` positions (`CREATE INDEX ┃`, `CREATE SCHEMA ┃`, `ALTER … RENAME TO ┃`, column
+  definitions) were already `NewName`.
+- **I4: never an empty, complete answer where something is unknown.**
+  - Enum labels: an unresolved or `Unknown` column, a column the catalog does not list, a type the
+    lists cannot place are incomplete; a certain miss or a certainly non-enum type (a catalog type
+    of another kind, or one of the built-in names `providers::BUILTIN_TYPES`) is empty and
+    complete. The types are read through `listing` (`-unverified` after an unread effect); the
+    statement's catalog is now in the enum context (it was `None`). Assignments are enum
+    positions too: `UPDATE t SET c = '┃'`, `INSERT INTO t (…, c) VALUES (…, '┃')` and, without a
+    column list, by position (`CompletionContext::enum_target`, `EnumTarget::{Name, Ordinal}`).
+    The string's own quote (`'`, MySQL's `"`) starts the replace range and is doubled in a label.
+  - Schema-qualified routines: a qualified `COLUMN_REF` is `Column, Function` and a qualified FROM
+    item `Relation, Function`; `functions` lists the written schema's routines (`public.my┃`,
+    `FROM public.ge┃`, set-returning only in FROM, `CompletionContext::set_returning`).
+  - New roles `RoleName` (`SET ROLE ┃`, `SET SESSION AUTHORIZATION ┃`, `GRANT … TO ┃`) and
+    `ObjectName` (`DROP INDEX|SEQUENCE|FUNCTION|… ┃`, a psql `:var`, a MySQL `@var`, a
+    parameter): the catalog view has no such list, so the answer is empty and incomplete, with no
+    keyword (supersedes m5-t33a deviation 2's "keywords only").
+  - `JOIN … USING (`: each operand's catalog relations are read through nested joins and
+    parentheses only; a derived table, a function or any other item makes the answer incomplete
+    (`ColumnSource::Using::unknown`); a subquery's inner relations are never taken for its columns.
+  - A marker in an unknown statement (the grammar does not read it yet; MySQL `SHOW ┃`) makes the
+    answer incomplete (`CompletionContext::unmodelled`).
+- **Minors.** `X'…'`/`B'…'` strings and psql `:'var'` complete nothing. The qualifier walk crosses
+  line breaks (`\n`, `\r\n`). After a complete operand of a condition (`WHERE`, `HAVING`, `ON`,
+  `CASE WHEN`; the previous token ends an expression node that does not hold the marker) the
+  operators `AND OR IS IN NOT LIKE ILIKE BETWEEN COLLATE` are expected (the noisy ones need a
+  prefix). MySQL `@@session.┃`/`@@global.┃` offers the system variables. The relation after
+  `UPDATE` takes an alias on MySQL/MariaDB too, and after MySQL's `DELETE FROM` from 8.0.16 (an
+  unknown version and MariaDB take none). Executable comments before the caret are read as the
+  server reads them for the marker parse: a running one (or one whose gate is unknown) keeps its
+  body without its opener and `*/`, one that does not run becomes spaces (offsets kept). `FROM t,
+  LATERAL ge┃` (the parser's `ERROR`) falls back to the set-returning functions.
+- **m5-t33a's R-M5-82 bullet is corrected in place** (that section is unmerged): the viewport
+  tier's unknown fold applies after any unit, client commands included, and scope columns there
+  are `Unknown` (incomplete), not "as the scopes found them".
+
+### Carries (added)
+
+- **Task 43:** one keystroke reparses the whole statement twice at most (the marker parse and, at
+  an alias position, the probe without the part) and rebuilds its scopes: a 50,000-item select
+  list (1.2 MB, one statement) takes about 4.8 s in a debug build. Measure it in release and, if
+  it is over budget, reparse only the node around the marker (alg/12 SQL-COMPL-01's "node-level
+  reparse" for huge statements).
+- **Task 38:** `RoleName`/`ObjectName` positions and unknown statements answer an empty,
+  incomplete list: show "No suggestions available here" rather than "Loading…" for them.

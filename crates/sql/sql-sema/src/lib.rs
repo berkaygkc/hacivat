@@ -108,6 +108,26 @@ pub struct NameAt {
     pub resolution: Lookup<Resolution>,
 }
 
+// ## m5-t33a-fr1 (named exception: Task 25's file)
+/// What a piece of a file's editor-mode split that is not a statement's strict text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SegmentKind {
+    /// A statement's terminator (`;`, a client delimiter, psql `\g`) or a lone `;`.
+    Terminator,
+    /// psql `COPY … FROM STDIN` data rows, through their `\.` line.
+    CopyData,
+    /// A client command (psql `\set`, `\copy … from stdin` with its rows, mysql `DELIMITER`,
+    /// sqlite3 `.mode`, …), to the end of its line.
+    Client,
+}
+
+/// One piece of a file's editor-mode split that is not a statement's strict text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Segment {
+    pub range: TextRange,
+    pub kind: SegmentKind,
+}
+
 /// One statement's parse, at its place in the document.
 #[derive(Debug, Clone)]
 pub struct StmtParse {
@@ -594,6 +614,16 @@ impl Analysis {
             return Ok(0);
         };
         self.with(|db| queries::split(db, f).stmts.len())
+    }
+
+    // ## m5-t33a-fr1 (named exception: Task 25's file)
+    /// The terminators, `COPY` data and client commands of `file`'s editor-mode split, sorted by
+    /// start (completion places the caret with them, never with a raw `;` or line scan).
+    pub fn segments(&self, file: FileId) -> Result<Vec<Segment>, Cancelled> {
+        let Some(f) = self.file(file) else {
+            return Ok(Vec::new());
+        };
+        self.with(|db| queries::split(db, f).segments.clone())
     }
 
     /// The strict ranges of `file`'s statements, in order.
