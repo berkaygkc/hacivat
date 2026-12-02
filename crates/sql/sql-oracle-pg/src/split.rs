@@ -146,11 +146,13 @@ const PG_QUERY_VERSION: &str = "18.1.0";
 /// call's time on the one parser thread to seconds.
 const MAX_TEXT_BYTES: usize = 8 << 20;
 
-const NUL_MESSAGE: &str = "the statement text contains a NUL character";
+// ## m5-t19 (named exception): crate-visible so `summary::summarise` tells a refusal from a
+// syntax error.
+pub(crate) const NUL_MESSAGE: &str = "the statement text contains a NUL character";
 // ## m3b-t09-pg-backend (named exception): crate-visible so `tree::over_a_limit` names them.
 pub(crate) const TOO_LONG: &str = "the statement text is too long for the parser";
 pub(crate) const TOO_DEEP: &str = "brackets nest too deeply for the parser";
-const THREAD_FAILED: &str = "the parser thread failed";
+pub(crate) const THREAD_FAILED: &str = "the parser thread failed";
 const MISMATCH: &str = "the parser's statement ranges do not match its tokens";
 
 /// `"pg_query 18.1.0 (PostgreSQL 18.6)"`. The PostgreSQL version is the one the linked C

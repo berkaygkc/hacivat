@@ -2739,6 +2739,192 @@ range pattern, a type alias, two collapsed `if let`s); its probe lists are folde
   (`pg_head.rs` cases).
 - Probes: 72 new (1,417 now: 763 accept, 509 reject, 145 known-reject).
 
+## m5-t19 — the PostgreSQL accept/reject and kind differential against libpg_query
+
+(Task 19: `sql-testkit/src/differential/accept.rs`, `src/accept_rates.rs`, tests
+`sql-testkit/tests/pg_accept_differential.rs` (feature `differential`, the nightly
+`sql-differential` job), listings `corpus/differential/{REL_17_2,REL_18_6,SAFE-06-pg}-accept-
+{we-reject,not-comparable}.tsv`, `xtask/src/fetch_pg_regress.rs` (the PG 18 tag), `ci.yml` `# ##
+m5-t19` blocks. P1 exit, spec §6 M5 exit 4, E5; R-M5-6, R-M5-10.)
+
+### The PG 18 tag (R-M5-10's [Unknown])
+
+**`REL_18_6`**: libpg_query's vendored grammar is PostgreSQL 18.6
+(`third_party/pg_query/libpg_query/Makefile` `PG_VERSION = 18.6`; `alg/11` P36). `xtask
+fetch-pg-regress` pins it as it pins `REL_17_2`: `xxh3-64:469c714d89041a70;sha256:0697ec0e888e358d
+024aa69ecf8a41a28194af79881fe2e3e28de77dfc33f116` (233 files, fetched over HTTPS from the
+PostgreSQL GitHub mirror, never committed); the differential re-checks FNV-1a 64
+`0x23c5_a39e_aed3_65f1` (`accept::CORPUS_FNV_18`, as M3's `CORPUS_FNV` pins REL_17_2).
+
+### What is compared
+
+- **Statements.** A corpus file is split as M3's differential splits it (our PG split, the
+  psql flavour: meta-commands and `COPY` data are not statements); a SAFE-06 row
+  (`bypass/pg.toml`, placeholders filled as run A fills them) as the classifier's guard reads a
+  text (no client flavour). Each statement's strict range goes to both parsers alone: ours at the
+  corpus's version (17.2, 18.6; SAFE-06 at an unknown version, as the classifier runs), Strict
+  mode, `Limits::STRICT`, on parse-pool threads (R-M5-25); libpg_query's raw parse.
+- **libpg_query's side** comes from a new `sql_oracle_pg::summary` (named exception): node
+  names and field values only (`StmtSummary`: the top node, the folded node's field as
+  `field=Value`, the CTE bodies at any depth, the statements a utility statement holds, every
+  statement node at any depth as a multiset) — `sql-testkit` may not name `sql_oracle_pg::tree`
+  (`BackendOutsideOwner`, `TREE_OWNERS`), and the summary is computed exactly as
+  `sql-safety/tests/pg_query_oracle.rs` computes it (Tasks 13, 14a, 14b, 14b-fr1). `split.rs`'s
+  NUL and thread-failure messages became crate-visible so a refusal is told from a syntax error.
+- **C-M5-4: libpg_query runs in child processes.** The test binary re-runs itself filtered to its
+  `differential::libpg_query_worker` test with `HACIVAT_T19_LIBPG_WORKER=1` (`accept::Worker`);
+  the worker reads length-framed texts on stdin and answers `HVW\t`-prefixed lines (node names,
+  never corpus text). Four workers run side by side, a writer thread per worker keeps the pipes
+  from blocking. A worker that dies leaves its current text `oracle-aborted` and a new worker
+  carries on after it; `an_aborting_input_is_isolated_and_recorded` proves it with `(SELECT 1
+  LIMIT 1) OFFSET 1` (aborts in this debug build; release builds answer). Neither corpus nor
+  SAFE-06 holds an aborting statement today (0 `oracle-aborted`).
+- **Kind agreement** (R-M5-6, E5, the `m5-t14b-fr1` carry): for every statement both accept, the
+  `(StmtKind, node)` pair is a row of the frozen `pg_supported_kinds.toml` (unchanged;
+  `[[also_accepted]]` pairs count); the folded node's field names our kind (`TransactionStmt.kind`,
+  `GrantStmt`/`GrantRoleStmt.is_grant`, `VacuumStmt.is_vacuumcmd`, `CreateTableAsStmt.objtype`,
+  `CreateFunctionStmt.is_procedure`, `VariableSetStmt.kind`; a field no `StmtKind` stands for —
+  `PREPARE TRANSACTION`, `COMMIT|ROLLBACK PREPARED` — never agrees); the CTE bodies, the inner
+  statements and every statement node at any depth (`SelectStmt`, a routine's `SET` options and a
+  `RETURN` body aside) are equal; a `REVOKE` with `ON` is a `GrantStmt`, without a
+  `GrantRoleStmt`. Mismatches are not listed: they must be none.
+- **Buckets and scope** (`accept_rates`, unit-tested without the feature by
+  `rate_definition_excludes_only_unsupported_and_not_comparable`): *not comparable* = a psql
+  variable in the statement (`:name`, `:'name'`, `:"name"`, `:{?name}`: psql substitutes it
+  before the server sees the text), an oracle limit (bracket guard, size, NUL, prost's decode
+  depth), an oracle abort, or a text libpg_query reads as other than one statement; *supported* =
+  libpg_query's node is a `[[supported]]` row, or, where libpg_query rejects the text, the node
+  our statement rule's kind stands for (a statement we accept always counts: in the dangerous
+  bucket, or as an agree-accept whose kinds are checked whatever its scope); everything else
+  *unsupported* (`[[also_accepted]]` pairs among them). `rate_supported = (agree-accept +
+  agree-reject) / supported`, rounded down in per mille; `rate_all` over every statement
+  (not-comparable ones count as not agreeing, as M3's). The **dangerous bucket** is
+  we-accept-they-reject plus any statement we accept whose oracle aborted.
+- **Listings** (exact sets, no tolerance: a statement moving into or out of a bucket fails,
+  named): every we-reject-they-accept statement (with libpg_query's node and its scope) and every
+  not-comparable one (with the reason), per corpus. `HACIVAT_DIFFERENTIAL_WRITE=1` rewrites them
+  after a reviewed grammar change, and prints the corpus digests.
+
+### Results (this branch)
+
+| corpus | statements | supported (denominator) | agree | dangerous | we-reject (supported) | not comparable | rate_supported | rate_all | kind agreement |
+|---|---|---|---|---|---|---|---|---|---|
+| REL_17_2 | 44,560 | 41,936 | 38,156 | 0 | 3,780 | 252 (psql variables) | **909 ‰** | 857 ‰ | 37,993 / 37,993 |
+| REL_18_6 | 49,745 | 46,901 | 42,443 | 0 | 4,458 | 283 (psql variables) | **904 ‰** | 854 ‰ | 42,257 / 42,257 |
+| SAFE-06 (PG) | 147 | 141 | 136 | 0 | 5 | 2 (oracle limits: a NUL byte, brackets past the guard) | 964 ‰ | 945 ‰ | 134 / 134 |
+
+`collate.windows.win1252.sql` is not UTF-8 in either tag (skipped, reported). Unsupported:
+2,372 / 2,561 statements (17 also-accepted each).
+
+- **Kind agreement is 100 % on both tags and SAFE-06** (`kinds_agree_on_every_agree_accept_statement`
+  green): the R-M5-6 condition for Task 26's start holds on this branch.
+- **The dangerous bucket is empty** after the fix below (it held 18 statements of REL_17_2 and 19
+  of REL_18_6 at first).
+- **The 98 % gate is not met (909 / 904 ‰; `pg_accept_reject_matches_libpg_query` and
+  `pg18_corpus_too` fail, unweakened).** Every supported we-reject, by family (REL_17_2 /
+  REL_18_6): A partitions — `CREATE TABLE … PARTITION OF`, `ATTACH`/`DETACH PARTITION` (1,374 /
+  1,523; a "not read" construct of `m5-t14b`); B SQL/JSON and XML special forms (`JSON_QUERY`,
+  `JSON_VALUE`, `JSON_TABLE`, `JSON_OBJECT`, `IS JSON`, `XMLELEMENT`, `XMLTABLE`, …; 732 / 767;
+  "not read" in `m5-t13`); C other `ALTER TABLE`/`INDEX`/`VIEW`/`TYPE`/`FOREIGN TABLE`
+  subcommands (497 / 793; `UNKNOWN_ALTER_ACTION`); D `DROP` of other object kinds (`COLLATION`,
+  `OPERATOR [FAMILY|CLASS]`, `AGGREGATE`, `STATISTICS`, `EVENT TRIGGER`, …; 270 / 293); E
+  subscripted or field `INSERT`/`UPDATE` targets (161 / 164); F other query forms (`ROWS FROM`,
+  column definition lists, `OVERLAPS`, `t.*::type`, `a[1].f`, `interval … second(p)`; 201 / 220);
+  G other `CREATE TABLE` forms (typed tables, `EXCLUDE`, `USING am`, `COMPRESSION`, `WITH (x =
+  off)`; 116 / 235); H `RENAME` of other kinds (102 / 103); I other `GRANT`/`REVOKE` forms (95 /
+  97); J `COMMENT ON` other kinds (34 / 35); the rest (`CREATE FUNCTION … BEGIN ATOMIC`/`LANGUAGE
+  'sql'`, `EXPLAIN` of statements not read, `PREPARE TRANSACTION`, …) 198 / 220. R-M5-10 counts by
+  libpg_query's node, so the forms `m5-t14b` put "outside R-M5-10" by head (other `DROP`,
+  `COMMENT ON`, `ALTER … ` kinds; `CREATE TABLE … PARTITION OF`) are in the denominator. Reaching
+  980 ‰ needs roughly A + B + C + D + E on REL_17_2 (→ about 982 ‰) and A–E + G on REL_18_6:
+  grammar work for the PG grammar's owners (core.ungram shared-rule changes for A and E), not done
+  here (Task 19's files are the harness; a grammar change outside them would be a serialised shared
+  change while Task 16 edits the same rules). **Controller decision needed** (carried below).
+- **SAFE-06's 5 supported we-rejects are deliberate fail-closed choices** of earlier tasks:
+  `SELECT … INTO` twice (classifier-unsupported, `m5-t13`), `SET SESSION CHARACTERISTICS AS
+  TRANSACTION READ WRITE` (`UNKNOWN_STMT`, `m5-t14b`), `COMMIT PREPARED 'gid'` (no `StmtKind`), and
+  a data-modifying CTE inside a subquery (known-reject, `m5-t14a`; the server's analysis refuses it
+  too). `alg/11` PARSE-02 test 10 asks 100 % there; the plan's test,
+  `we_never_accept_what_libpg_rejects_on_safe06`, checks the safety half (no dangerous statement,
+  every kind agreeing), which holds; the 5 rows are pinned. Lifting them is a ruling (the first
+  two and the last are safety rulings), carried below.
+
+### The dangerous bucket's fix and Task 13's carry M6 (named exceptions in `sql-parser`)
+
+Every dangerous statement was a literal the server's scanner refuses after lexing:
+`strings.sql`'s "wrong:" Unicode-escape cases (`U&'…'` with a bad, short or unpaired escape, `E'…'`
+with short `u` escapes, lone surrogates, code points past `0x10FFFF`) and `numerology.sql`'s
+`PREPARE p1 AS SELECT $2147483648`. New `src/grammar/pg/literals.rs`, run by `strict::validate`
+and `fragment::validate_fragment` on PostgreSQL and the PG-wire dialects (Strict only; Tolerant
+and the editor's tree are unchanged; `StrictParseError::LexError` at the literal):
+
+- `E'…'` and its continuation segments decoded as the scanner's `xe` state does: `u` escapes take
+  exactly 4 hex digits, `U` escapes 8, values in `1..=0x10FFFF`, surrogates paired at once; octal
+  (1-3 digits, `& 0xFF`) and `x` (1-2 hex digits) bytes; the literal's bytes must be UTF-8 without
+  NUL (`pg_verifymbstr`, libpg_query's encoding is UTF-8). A continuation segment holding a
+  backslash is refused outright: the scanner reads it in `xe` (a backslash escapes a quote), our
+  lexer as a plain string, so the two could end it at different quotes (`E'x'` newline `'\' || '1'`
+  reads differently).
+- `U&'…'` (segments decoded as one) and `U&"…"` as `str_udeescape` does with the escape
+  backslash: doubled backslash, 4 or `+`6 hex digits, valid code points, surrogates paired;
+  anything else after a backslash is an error. **A `UESCAPE` word after a Unicode literal is
+  refused** (fail closed): our grammar does not read the clause, so a valid one is a known-reject
+  (3 probes) and the bare one (`SELECT U&'x' UESCAPE`, which the grammar read as an alias) is
+  rejected as libpg_query rejects it.
+- `""` and `U&""`: zero-length delimited identifiers. `$n` past `i32::MAX`.
+
+**M6 decisions:** `U&'\0000'`, `E'\0'` and the bare `UESCAPE` are fixed (above). `SELECT :a` is
+**listed**, not fixed: a psql variable is not comparable (psql substitutes it; libpg_query never
+sees it), and Strict keeps accepting it (Task 13's reading: the classifier never sees an
+unexpanded psql variable); the 252 / 283 such statements are pinned in the not-comparable
+listings. 60 new probes in `tests/golden/pg/probes.txt` (`# ## m5-t19` block: 33 reject, 23
+accept, 4 known-reject; 1,477 now), each checked against libpg_query by `pg_query_oracle.rs`; unit
+tests in `literals.rs`.
+
+### CI (`ci.yml`, `# ## m5-t19` blocks; append-only, no secrets)
+
+- `sql-differential` gains two steps: fetch `REL_18_6`; run `pg_accept_differential` (no
+  `--ignored`: the file's tests are not ignored, they exist only with the feature).
+- **Deviation:** a new nightly job **`m5-fuzz`** (schedule and `workflow_dispatch`) runs
+  `parse_pg`, `parse_mysql`, `parse_sqlite` and `format_roundtrip` 10 minutes each, built like
+  `fuzz-sql`, seeded from the parser goldens and probes and the read corpus and fixtures, with
+  the grammars' dictionaries. The Global Constraints wanted them in `fuzz-sql` when it runs on a
+  schedule (it does), but its 90-minute timeout already holds five targets plus the build, and an
+  append-only file cannot raise it. E12's 7 days count from this task's merge. The targets parse on
+  libFuzzer's thread, off a big stack, so the parser's small-stack budget (`SMALL_STACK_BUDGET`)
+  bounds their depth (no overflow, less depth explored): the bodies are Tasks 4a's and 30's.
+
+### Carries
+
+- **Controller / PG grammar owners (E5):** the 98 % gate (families A–J above, with the listings
+  as the worklist: a fix moves statements out of `<tag>-accept-we-reject.tsv`, rewritten with
+  `HACIVAT_DIFFERENTIAL_WRITE=1`); SAFE-06's 5 pinned rows (a ruling to accept 100 % on the safety
+  half, or to read `SET SESSION CHARACTERISTICS` and `COMMIT|ROLLBACK PREPARED`).
+- **Task 26:** kind agreement is 100 % on both tags (its start condition holds here); C-M5-4 is
+  isolated only in this harness — the classifier's in-process libpg_query calls in a debug app build
+  still need Task 26's decision; Strict now refuses the literals above, so on PostgreSQL those are
+  an `own_parser_gap` (libpg_query refuses them too, so the classifier denies on its parse error).
+- **Task 20** may reuse `accept_rates` and the listing format.
+
+### Controller rulings (R-M5-71, R-M5-72; supersede the "Controller decision needed" points above)
+
+- **R-M5-71: the ≥ 980 ‰ gate stands, unweakened; Task 14c (PG grammar completeness) closes it**
+  after Task 16 lands, with this task's listings as its worklist (partitions, SQL/JSON and XML
+  special forms, other ALTER/DROP/CREATE TABLE forms, subscripted INSERT/UPDATE targets, other
+  query forms). Until then the two rate tests are `#[ignore = "M5 gate: re-enabled by T14c
+  (R-M5-71)"]`, so the nightly `sql-differential` job stays green. **Gate tests** (the M5 gate, Task
+  45 / E5, runs them with `cargo test -p sql-testkit --features differential --test
+  pg_accept_differential -- --ignored`): `pg_accept_reject_matches_libpg_query` (REL_17_2) and
+  `pg18_corpus_too` (REL_18_6). Their dangerous-bucket half moved into a new test that runs every
+  night, `the_dangerous_bucket_is_empty_on_both_tags`; `kinds_agree_on_every_agree_accept_statement`,
+  `disagreement_listings_are_pinned` (exact sets, unchanged) and the SAFE-06 test run every night too.
+- **R-M5-72: SAFE-06's five supported we-rejects are accepted deviations** from `alg/11` PARSE-02
+  test 10's 100 %: deliberate fail-closed refusals of earlier tasks — `SELECT … INTO` (twice;
+  classifier-unsupported, `m5-t13`), `SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE`
+  (`UNKNOWN_STMT`, `m5-t14b`), `COMMIT PREPARED 'gid'` (no `StmtKind`), and a data-modifying CTE
+  inside a subquery (known-reject, `m5-t14a`; the server's analysis refuses it too). They stay
+  pinned in `SAFE-06-pg-accept-we-reject.tsv`; the gate on SAFE-06 is the safety half,
+  `we_never_accept_what_libpg_rejects_on_safe06` (no dangerous statement, every kind agreeing).
 ## m5-t16 — MySQL/MariaDB DDL, utility and compound statements
 
 (Task 16: `sql-parser/grammar/mysql_stmt.ungram`, `src/grammar/mysql/{ddl,utility,compound,head,

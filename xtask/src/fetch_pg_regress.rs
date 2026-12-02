@@ -1,7 +1,8 @@
 //! `fetch-pg-regress`: fetches the PostgreSQL regression corpus at a pinned tag into
 //! `target-pg-regress/` (git-ignored; never vendored; third-party content is data; Task 20).
 //!
-//! `cargo xtask fetch-pg-regress [--tag REL_17_2]` downloads the tag's source archive from the
+//! `cargo xtask fetch-pg-regress [--tag REL_17_2]` (## m5-t19: or `--tag REL_18_6`, the PG 18
+//! release of libpg_query's grammar, for Task 19's accept/reject differential) downloads the tag's source archive from the
 //! PostgreSQL repository's GitHub mirror with `curl`, extracts only `src/test/regress/sql/` into
 //! `target-pg-regress/<tag>/sql/` with `tar`, deletes the archive, and checks the files against
 //! the digests pinned here for the tag: XXH3-64 and SHA-256 over the sorted names and bytes
@@ -24,10 +25,19 @@ use anyhow::{Context, Result, bail};
 use twox_hash::XxHash3_64;
 
 /// The tags this command fetches, with the digest of their `sql/` files.
-const PINNED: &[(&str, &str)] = &[(
-    "REL_17_2",
-    "xxh3-64:375fea2d98b2baf6;sha256:9d1283267ecb4ba6d164d12d6c8bc06e050c94b8a905b7a90ca9cf33d6851a91",
-)];
+const PINNED: &[(&str, &str)] = &[
+    (
+        "REL_17_2",
+        "xxh3-64:375fea2d98b2baf6;sha256:9d1283267ecb4ba6d164d12d6c8bc06e050c94b8a905b7a90ca9cf33d6851a91",
+    ),
+    // ## m5-t19: the PG 18 tag of the accept/reject differential (R-M5-10): libpg_query's
+    // vendored grammar is PostgreSQL 18.6 (`third_party/pg_query/libpg_query/Makefile`
+    // `PG_VERSION = 18.6`), so the corpus is that release's.
+    (
+        "REL_18_6",
+        "xxh3-64:469c714d89041a70;sha256:0697ec0e888e358d024aa69ecf8a41a28194af79881fe2e3e28de77dfc33f116",
+    ),
+];
 
 /// The tag the differential reads by default (`alg/10` :171, P0 exit).
 pub const DEFAULT_TAG: &str = "REL_17_2";
@@ -66,8 +76,11 @@ fn pinned(tag: &str) -> Result<&'static str> {
         .find(|(t, _)| *t == tag)
         .map(|(_, d)| *d)
         .with_context(|| {
+            // ## m5-t19: every pinned tag is named.
+            let tags: Vec<&str> = PINNED.iter().map(|(t, _)| *t).collect();
             format!(
-                "tag {tag:?} has no pinned digest (pinned: {DEFAULT_TAG}); add one after review"
+                "tag {tag:?} has no pinned digest (pinned: {}); add one after review",
+                tags.join(", ")
             )
         })
 }
@@ -212,6 +225,12 @@ mod tests {
         assert!(parse_tag(&["--tag".to_string()]).is_err());
         assert!(parse_tag(&["--bogus".to_string()]).is_err());
         assert!(pinned("REL_17_2").unwrap().starts_with("xxh3-64:"));
+        // ## m5-t19: the PG 18 tag of the accept/reject differential (R-M5-10).
+        assert!(
+            pinned("REL_18_6")
+                .unwrap()
+                .starts_with("xxh3-64:469c714d89041a70;")
+        );
         assert!(pinned("REL_16_1").is_err());
     }
 
