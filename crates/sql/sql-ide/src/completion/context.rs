@@ -163,6 +163,14 @@ pub struct CompletionContext {
     /// The relation position takes an alias after it (FROM items, JOIN operands, and the
     /// targets of the DML statements that allow one).
     pub takes_alias: bool,
+    // ## m5-t33a-fr2
+    /// The alias needs `AS` (SQLite's `UPDATE`/`DELETE` targets: `qualified-table-name` reads
+    /// `AS alias` only).
+    pub alias_as: bool,
+    /// Inside an enum-label string: whether a backslash escapes there (`Some(true)`:
+    /// PostgreSQL `E'…'` or `standard_conforming_strings` off; `Some(false)`: it does not;
+    /// `None`: not known, MySQL/MariaDB without the session's `NO_BACKSLASH_ESCAPES`).
+    pub string_backslash: Option<bool>,
     /// The enum labels position: the column the string is compared with (document range of
     /// its name).
     pub enum_column: Option<TextRange>,
@@ -441,6 +449,8 @@ pub(crate) fn detect_full(
         alias_for: None,
         join_operand: false,
         takes_alias: false,
+        alias_as: false,
+        string_backslash: None,
         enum_column: None,
         set_returning: false,
         enum_target: None,
@@ -573,7 +583,7 @@ fn region_at(
     let segments = a.segments(file)?;
     if segments.iter().any(|s| {
         matches!(s.kind, SegmentKind::CopyData | SegmentKind::Client)
-            && s.range.start() < at
+            && s.range.start() <= at
             && at <= s.range.end()
     }) {
         return Ok(None);
@@ -945,6 +955,8 @@ fn name_ref_role(ctx: &mut CompletionContext, qn: &SyntaxNode, d: &DialectCtx, q
                 ctx.clause = Clause::Join;
             }
             let dml = owner.parent().map(|p| p.kind());
+            ctx.alias_as = d.id == DialectId::Sqlite
+                && matches!(dml, Some(SyntaxKind::DELETE_STMT | SyntaxKind::UPDATE_STMT));
             ctx.takes_alias = from_item
                 || match dml {
                     Some(SyntaxKind::UPDATE_STMT) => !matches!(d.id, DialectId::Generic),
@@ -1426,23 +1438,46 @@ fn enum_label_context(
     if at < open {
         return Ok(None);
     }
-    // The label typed so far stops at the closing quote (a doubled quote is part of it).
-    let tail = &text[usize::from(at)..usize::from(string.end())];
+    // Whether a backslash escapes in this string (fix round 2): PostgreSQL `E'…'`, or a plain
+    // string with `standard_conforming_strings` off; MySQL/MariaDB by the session's mode, which
+    // is not known here (the lexer read the string with the profile's default, so a `\` is
+    // read as an escape when scanning, and the insertion refuses what it cannot spell).
+    let string_backslash = match d.id {
+        _ if is_pg(d.id) => {
+            Some(stext[..qpos].eq_ignore_ascii_case("e") || !d.modes.standard_conforming_strings)
+        }
+        DialectId::MySql | DialectId::MariaDb => None,
+        _ => Some(false),
+    };
+    let escapes = string_backslash != Some(false);
+    // The label typed so far (unescaped), and the closing quote (a doubled or escaped quote is
+    // part of the text).
+    let body = &text[usize::from(open)..usize::from(string.end())];
     let mut close = string.end();
-    let mut chars = tail.char_indices().peekable();
+    let mut prefix = String::new();
+    let mut chars = body.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
-        if c == q {
+        let pos = open + TextSize::from(i as u32);
+        let unescaped = if escapes && c == '\\' {
+            chars.next().map(|(_, n)| n)
+        } else if c == q {
             if chars.peek().is_some_and(|&(_, n)| n == q) {
                 chars.next();
-                continue;
+                Some(q)
+            } else {
+                close = pos;
+                break;
             }
-            close = at + TextSize::from(i as u32);
-            break;
+        } else {
+            Some(c)
+        };
+        if pos < at
+            && let Some(u) = unescaped
+        {
+            prefix.push(u);
         }
     }
-    let prefix: Arc<str> =
-        Arc::from(text[TextRange::new(open, at)].replace(&format!("{q}{q}"), &q.to_string()));
-    let _ = d;
+    let prefix: Arc<str> = Arc::from(prefix);
     Ok(Some(CompletionContext {
         role: Role::EnumLabel,
         roles: SmallVec::from_slice(&[Role::EnumLabel]),
@@ -1459,6 +1494,8 @@ fn enum_label_context(
         alias_for: None,
         join_operand: false,
         takes_alias: false,
+        alias_as: false,
+        string_backslash,
         enum_column: col_range,
         set_returning: false,
         enum_target: if col_range.is_some() { None } else { target },

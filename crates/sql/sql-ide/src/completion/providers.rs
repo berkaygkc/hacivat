@@ -457,7 +457,13 @@ impl P<'_> {
         if !self.det.ctx.takes_alias {
             return None;
         }
-        plain_alias(name, self.d, &self.taken_except(name))
+        let a = plain_alias(name, self.d, &self.taken_except(name))?;
+        // SQLite's `UPDATE`/`DELETE` targets read `AS alias` only (fix round 2).
+        Some(if self.det.ctx.alias_as {
+            format!("AS {a}")
+        } else {
+            a
+        })
     }
 
     /// The taken names without the relation's own (an alias is compared with it by step 6).
@@ -1138,12 +1144,17 @@ impl P<'_> {
         let q = self.det.ctx.quote.unwrap_or('\'');
         let bonus = self.role_bonus(Role::EnumLabel);
         for l in labels.iter() {
+            let Some(text) = escape_label(l, q, self.det.ctx.string_backslash) else {
+                // Not spellable without knowing the session's backslash mode.
+                self.incomplete = true;
+                continue;
+            };
             if !self.push(Candidate {
                 label: l.clone(),
                 kind: ItemKind::Value,
                 detail: msg("compl.detail.enum-label", &[&info.type_name]),
                 bonus,
-                insert: self.plain(l.replace(q, &format!("{q}{q}"))),
+                insert: self.plain(text),
                 defer: None,
             }) {
                 return Ok(());
@@ -1235,6 +1246,19 @@ pub(crate) fn render_deferred(
 
 /// The enum labels of a column type: a catalog enum type (PostgreSQL, by its name in the
 /// relation's schema or the search path) or MySQL's `enum('a','b')` / `set(…)` column type.
+/// `label` as the text inside a string quoted with `q` (fix round 2): the quote doubled, and a
+/// backslash doubled where it escapes; `None` where the session's backslash mode is not known
+/// and the label holds a backslash (no spelling is right under both modes).
+fn escape_label(label: &str, q: char, backslash: Option<bool>) -> Option<String> {
+    let quoted = |s: &str| s.replace(q, &format!("{q}{q}"));
+    match backslash {
+        Some(false) => Some(quoted(label)),
+        Some(true) => Some(quoted(&label.replace('\\', "\\\\"))),
+        None if label.contains('\\') => None,
+        None => Some(quoted(label)),
+    }
+}
+
 /// What a column type says about enum labels.
 enum EnumAnswer {
     Labels(Arc<[Name]>),
@@ -1326,6 +1350,12 @@ fn enum_labels_of(
                 (true, '\'') if chars.peek() == Some(&'\'') => {
                     chars.next();
                     cur.push('\'');
+                }
+                // MySQL prints a label's backslash escaped in COLUMN_TYPE (`\\` for `\`).
+                (true, '\\') => {
+                    if let Some(n) = chars.next() {
+                        cur.push(n);
+                    }
                 }
                 (true, '\'') => {
                     in_q = false;

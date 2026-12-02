@@ -6370,8 +6370,8 @@ exceptions below. SQL-COMPL-01, SQL-COMPL-03, R-M5-24, R-M5-25, R-M5-82; corpus 
   opened quote keeps the name quoted and closes it); a column qualified by its item's name when
   another visible item of any level has a same-named column (OnCollisions); a relation qualified
   by its schema unless `CatalogLookup` resolves the unqualified name to it; the relation's alias
-  appended in FROM items, JOIN operands and the PostgreSQL/SQLite `UPDATE`/`DELETE` targets
-  (R-M5-24 Plain) by `plain_alias` (SQL-COMPL-03 steps 2-6: words by `_ - space .`, camel case and
+  appended in FROM items, JOIN operands and the PostgreSQL `UPDATE`/`DELETE` targets (R-M5-24
+  Plain; SQLite's `UPDATE`/`DELETE` targets take `AS alias`, `## m5-t33a-fr2`) by `plain_alias` (SQL-COMPL-03 steps 2-6: words by `_ - space .`, camel case and
   digit runs, `tbl_`/`t_` dropped, ASCII-lowered initials, `t` when not a plain identifier, equal
   to the name → none (checked before the suffix, COMPL-14), keyword or collision with the
   statement's aliases, relations and CTEs → `2..=499`); keywords AsTyped (an all-lower-case
@@ -6589,3 +6589,29 @@ corpus rows fail it by `sql-testkit`'s `fail_closed_answers_fail_every_runnable_
   reparse" for huge statements).
 - **Task 38:** `RoleName`/`ObjectName` positions and unknown statements answer an empty,
   incomplete list: show "No suggestions available here" rather than "Loading…" for them.
+
+## m5-t33a-fr2 — re-review follow-ups (supersedes the m5-t33a-fr1 points named below)
+
+- **SQLite `UPDATE`/`DELETE` targets** (Important): SQLite's `qualified-table-name` reads an
+  alias only after `AS` (`UPDATE orders o SET …` is a syntax error), so the inserted relation is
+  `orders AS o` there (`CompletionContext::alias_as`); FROM items keep the plain form, PostgreSQL
+  and MySQL/MariaDB targets keep `orders o`. Test `sqlite_dml_target_alias_takes_as`.
+- **COPY data and client commands** answer nothing from their first byte on (`start <= caret`):
+  a caret at column 0 of a data line or of a client command is inside it. Test
+  `copy_data_at_a_line_start_completes_nothing`.
+- **Enum labels and backslashes.** MySQL's `COLUMN_TYPE` labels are unescaped when read (`\x`
+  → `x`, a doubled quote → one). The string under the caret says whether a backslash escapes
+  there (`CompletionContext::string_backslash`): PostgreSQL `E'…'` (or `standard_conforming_strings`
+  off) yes, a plain PostgreSQL or SQLite string no, MySQL/MariaDB unknown (the session's
+  `NO_BACKSLASH_ESCAPES` is not known here; `QuoteCtx` never trusts it). The typed prefix is
+  unescaped accordingly (a doubled quote, and a backslash escape where one may apply, so MySQL's
+  `'it\'┃` matches `it's`); the closing quote is found past escaped and doubled quotes. A label
+  is inserted with its quote doubled and, where a backslash escapes, its backslashes doubled;
+  where that is unknown a label holding a backslash is not offered (no spelling is right under
+  both modes) and the list is incomplete. Test `enum_labels_are_escaped_for_their_string`.
+- **An executable comment after the caret** (`SELECT ┃ /*!40101 SQL_NO_CACHE */ FROM t`, or a
+  caret inside one) is not opened for the marker parse (fix round 1 opens those before the
+  part only): the parse keeps it as a token, may leave the rest in an `ERROR`, and the answer is
+  whatever the roles there allow, or the previous-keyword fallback; a caret inside one answers
+  nothing. It fails closed (fewer items, never a wrong insertion); opening the whole statement's
+  executable comments is a carry for Task 38's MySQL rows.

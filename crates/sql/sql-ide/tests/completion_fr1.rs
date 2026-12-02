@@ -485,3 +485,114 @@ fn mysql_variables_aliases_and_executable_comments() {
         labels(&l)
     );
 }
+
+// --- Re-review (fix round 2) ---------------------------------------------------------------
+
+const LITE: &str = r#"{
+  "dialect": "sqlite", "databases": ["main"], "search_path": ["main"],
+  "schemas": [ { "name": "main", "relations": [
+    { "name": "orders", "columns": [ { "name": "id", "type": "INTEGER", "pk": true } ] } ] } ] }"#;
+
+fn lite(text: &str) -> CompletionList {
+    let text = text.to_owned();
+    sql_text::stack::spawn_big_stack("compl-fr2".into(), move || {
+        let at = text.find('┃').expect("a caret");
+        let clean = text.replacen('┃', "", 1);
+        let mut db = SqlDb::new();
+        db.set_catalog(ConnId(0), Arc::new(MemCatalog::from_json(LITE).unwrap()));
+        db.open(
+            FileId(0),
+            Arc::from(clean.as_str()),
+            DialectCtx::new(DialectId::Sqlite, None),
+            ClientFlavor::Sqlite3,
+            &FileConfig {
+                connection: Some(ConnId(0)),
+                ..FileConfig::default()
+            },
+        );
+        completions(
+            &db.analysis(),
+            FileId(0),
+            TextSize::from(at as u32),
+            Trigger::Invoked,
+            &CompletionConfig::default(),
+        )
+        .unwrap()
+    })
+    .unwrap()
+    .join()
+    .unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
+/// SQLite's `UPDATE`/`DELETE` target (`qualified-table-name`) reads an alias only after `AS`
+/// (`UPDATE orders o SET …` is a syntax error); a FROM item takes the plain form.
+#[test]
+fn sqlite_dml_target_alias_takes_as() {
+    assert_eq!(insert_of(&lite("UPDATE ord┃"), "orders"), "orders AS o");
+    assert_eq!(
+        insert_of(&lite("DELETE FROM ord┃"), "orders"),
+        "orders AS o"
+    );
+    assert_eq!(insert_of(&lite("SELECT * FROM ord┃"), "orders"), "orders o");
+    // PostgreSQL and MySQL take the plain alias there.
+    assert_eq!(
+        insert_of(&complete(pg(Some(SEED)), "UPDATE ord┃"), "orders"),
+        "orders o"
+    );
+    assert_eq!(
+        insert_of(&complete(my(), "UPDATE ord┃"), "orders"),
+        "orders o"
+    );
+}
+
+#[test]
+fn copy_data_at_a_line_start_completes_nothing() {
+    for text in [
+        "COPY customers FROM STDIN;\n┃1\tfoo\n\\.\n",
+        "COPY customers FROM STDIN;\n1\tfoo\n┃\\.\n",
+    ] {
+        assert_nothing(&complete(pg(Some(SEED)), text), text);
+    }
+}
+
+/// `mood` holds a label with a quote and one with a backslash.
+const MOODS: &str = r#"{
+  "dialect": "postgres", "encoding": "UTF8", "databases": ["postgres"],
+  "search_path": ["public"],
+  "schemas": [ { "name": "public", "relations": [
+    { "name": "t", "columns": [ { "name": "st", "type": "mood" } ] } ],
+    "types": [ { "name": "mood", "kind": "enum", "labels": ["it's", "x\\y"] } ] } ] }"#;
+
+/// MySQL: the labels as `COLUMN_TYPE` prints them (a backslash escaped, a quote doubled).
+const MY_MOODS: &str = r#"{
+  "dialect": "mysql", "lower_case_table_names": 0, "databases": ["hv"], "search_path": ["hv"],
+  "schemas": [ { "name": "hv", "relations": [
+    { "name": "t", "columns": [ { "name": "st", "type": "enum('it''s','x\\\\y')" } ] } ] } ] }"#;
+
+#[test]
+fn enum_labels_are_escaped_for_their_string() {
+    // PostgreSQL, standard string: the quote doubled, the backslash as is.
+    let l = complete(pg(Some(MOODS)), "SELECT * FROM t WHERE st = '┃'");
+    assert_eq!(insert_of(&l, "it's"), "it''s");
+    assert_eq!(insert_of(&l, "x\\y"), "x\\y");
+    // An `E'…'` string escapes the backslash, and its typed escapes match.
+    let l = complete(pg(Some(MOODS)), "SELECT * FROM t WHERE st = E'x┃'");
+    assert_eq!(insert_of(&l, "x\\y"), "x\\\\y");
+    let l = complete(pg(Some(MOODS)), "SELECT * FROM t WHERE st = E'x\\\\┃'");
+    assert_eq!(labels(&l), vec!["x\\y"]);
+    // MySQL: `COLUMN_TYPE` is unescaped; with the session's backslash mode unknown a label
+    // holding a backslash is not inserted (and the list says it is incomplete).
+    let r = || Req {
+        d: D::My,
+        catalog: Some(MY_MOODS),
+        mode: ResolveMode::Playground,
+        reduced: false,
+    };
+    let l = complete(r(), "SELECT * FROM t WHERE st = '┃'");
+    assert_eq!(labels(&l), vec!["it's"]);
+    assert_eq!(insert_of(&l, "it's"), "it''s");
+    assert!(l.is_incomplete);
+    // A typed `\'` matches the quote.
+    let l = complete(r(), "SELECT * FROM t WHERE st = 'it\\'┃'");
+    assert_eq!(labels(&l), vec!["it's"]);
+}
