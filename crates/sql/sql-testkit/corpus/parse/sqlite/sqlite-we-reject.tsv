@@ -18,25 +18,15 @@ sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	ALTER TABLE t ADD CO
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	ALTER TABLE t ALTER COLUMN a DROP NOT NULL
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	ALTER TABLE t ALTER COLUMN a SET NOT NULL
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	ALTER TABLE t DROP CONSTRAINT hv_t20_c
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	BEGIN TRANSACTION hv_t20_tx
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	COMMIT TRANSACTION hv_t20_tx
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE INDEX main.hv_t20_ix ON t (a)
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE 'hv_t20_q' (a)
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_d (a INT DEFAULT abc)
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_m (a INTEGER, PRIMARY KEY (a AUTOINCREMENT))
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_m (a REFERENCES t (id) MATCH other)
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_n (a NULL ON CONFLICT FAIL)
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_n (a, CHECK (a > 0) ON CONFLICT ABORT)
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_q ('a', "b")
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TABLE hv_t20_r (a REFERENCES t (id) ON INSERT SET NULL)
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	CREATE TRIGGER hv_t20_tg AFTER INSERT ON t BEGIN WITH c AS (SELECT 1) SELECT * FROM c; END
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t 'x'
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t filter
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t over
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t window
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t, u ON t.a = u.a
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT * FROM t, u USING (a)
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT 1 'x'
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT a 'x' FROM t
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT a AS 'x' FROM t
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT a COLLATE 'nocase' FROM t
@@ -44,5 +34,4 @@ sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT count(DISTINC
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	OK [supported]	SELECT string_agg(a, ',' ORDER BY b DESC) FROM t
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse [supported]	CREATE INDEX temp.hv_t20_ix ON t (a)
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse [supported]	SELECT 1 WHERE 1 IN t
-sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse [supported]	SELECT a FROM t WHERE a IN u
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse [supported]	SELECT a FROM t WHERE a NOT IN main.u

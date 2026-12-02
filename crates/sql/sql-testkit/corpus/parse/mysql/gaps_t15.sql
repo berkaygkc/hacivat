@@ -4,7 +4,10 @@
 -- `hacivat-exec/tests/docker_m5_parse_oracle.rs`. A gap is a we-reject-they-accept row of the
 -- pinned listing; an over-acceptance the server's grammar refuses is the dangerous bucket.
 -- One entry per `;` at a line end; `--` lines at the start are comments. Clean room.
+-- R-M5-73: the entries of a `-- section: gaps` block are deliberate gaps, left out of the rate's
+-- denominator (never out of a bucket or a listing); any other `-- section:` line ends the block.
 --
+-- section: gaps
 -- Gaps.
 SELECT * FROM JSON_TABLE('[1, 2]', '$[*]' COLUMNS (a INT PATH '$')) AS jt;
 SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (n FOR ORDINALITY, v VARCHAR(10) PATH '$.v' DEFAULT '0' ON EMPTY)) AS jt;
@@ -53,6 +56,7 @@ DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-01-01 00:00:00';
 SELECT * FROM t FOR UPDATE WAIT 5;
 SELECT * FROM t LOCK IN SHARE MODE WAIT 5;
 SELECT * FROM t FOR SYSTEM_TIME AS OF TIMESTAMP '2020-01-01 00:00:00';
+-- section: over-acceptance
 -- Known over-acceptance (no effect; the server's later checks or its grammar reject).
 SELECT INTERVAL 1 DAY;
 SELECT COUNT (*) FROM t;

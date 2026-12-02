@@ -1,0 +1,9 @@
+# m5-t20 (fix round 1, I2): the hand-checked early answers of the MySQL family, for every MySQL
+# and MariaDB line. A statement we accept whose server answered before its parse ended (the
+# answer and its broken twin's are both other than 1064: an error a grammar action raises, such
+# as LEAVE of an unknown label, a result set in a function, an undeclared condition) is not
+# comparable; the security test (`the_dangerous_bucket_is_empty_on_every_server`) fails on any
+# such statement not listed here. Each row is checked by a human against the server's message
+# (from the `m5-t20-parse-listings` artifact; never by the test) and names the early codes it
+# may answer with on any line.
+# codes (comma-separated)<TAB>statement (`\n`, `\t`, `\\` escaped)

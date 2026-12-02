@@ -13,27 +13,36 @@
 //!   broken literal could never smuggle a second statement), then `DEALLOCATE PREPARE`; a
 //!   prepared statement is never executed. `1064` means the server's grammar rejects the
 //!   text. Any other answer is checked with the statement's **broken twin** (the text plus
-//!   `\n= =`, a syntax error after the last token): if the twin answers `1064`, the server read
-//!   the whole text before it answered, so its grammar accepts it (a `1295`
-//!   `ER_UNSUPPORTED_PS`, a missing table, a privilege refusal); if the twin answers anything
-//!   else, the server answered before its parse ended and the statement is **not comparable**
-//!   (listed with both codes). R-M5-20 as amended by the spike: 1295 counts as an accept where
-//!   the twin check passes, and the 1295 statements are listed per server version. After every
-//!   `PREPARE` a second `DEALLOCATE PREPARE hv_m5_p` must answer `1243`: nothing is left in
-//!   the session.
+//!   `\n= =`, a syntax error after the last token): if the twin answers `1064`, the server's
+//!   parser reached the last token before it answered, so the statement counts as accepted (a
+//!   `1295` `ER_UNSUPPORTED_PS`, a missing table, a privilege refusal); if the twin answers
+//!   anything else, the server answered before its parse ended and the statement is **not
+//!   comparable** (listed with both codes; a `[we accept]` one must be on the hand-checked
+//!   `corpus/parse/mysql/early-answers.tsv`). Task 1d proved the twin for 1295 only: a check a
+//!   grammar action raises on the end-of-input lookahead is not reached by the twin, so every
+//!   accept whose answer is not `OK` or `1295` is pinned in `<line>-accepted-on-error.tsv` for
+//!   review. R-M5-20 as amended by the spike: 1295 counts as an accept where the twin check
+//!   passes, and the 1295 statements are listed per server version. After every `PREPARE` a
+//!   second `DEALLOCATE PREPARE hv_m5_p` must answer `1243`: nothing is left in the session.
+//!   The oracle measures the prepared-statement grammar (a `?` marker is valid there) under the
+//!   servers' default `sql_mode` only.
 //! - **SQLite** (Task 1d (ii), R-M5-40): the parse-position discriminator (D-combo) over
 //!   `sqlite3_prepare_v3` with the text plus `"\n;)"`, run on a fresh empty in-memory database
 //!   and on a fresh seeded one (a syntax error is one on every schema; an early semantic check
 //!   such as "table already exists" or a missing trigger target is not, so the statement
 //!   counts as accepted when either database reads past it). Message text is never read. The
-//!   authorizer counts its calls (D-combo's compound-placement rule) and denies `PRAGMA`, so no
-//!   pragma acts while it is prepared. The FFI is the test-only `unsafe` exception R-M5-40
+//!   authorizer counts its calls (D-combo's compound-placement rule) and denies only the five
+//!   process-wide pragmas (`temp_store_directory`, `data_store_directory`, `soft_heap_limit`,
+//!   `hard_heap_limit`, `threads`); every other pragma may act while prepared, on the fresh
+//!   in-memory database it is prepared on. The FFI is the test-only `unsafe` exception R-M5-40
 //!   grants, confined to the module `sqlite_oracle` below.
 //!
 //! **Buckets** (Task 19's): agree-accept, agree-reject, **we-accept-they-reject (the dangerous
 //! bucket, which must be empty)**, we-reject-they-accept, unsupported (our statement rule
 //! answered no kind: `UNKNOWN_STMT`), not comparable. `rate_supported` is the gate (≥ 980 ‰
-//! per server line), reported with its denominator and `rate_all`. The we-reject,
+//! per server line), reported with its denominator and `rate_all`. R-M5-73: the deliberately
+//! written gap entries (a `gap` probe, an entry of a `-- section: gaps` block of a corpus file)
+//! are left out of the rate only; they stay in every bucket and listing. The we-reject,
 //! not-comparable and 1295 listings are pinned per line under
 //! `sql-testkit/corpus/parse/<engine>/` (exact sets; `HACIVAT_DIFFERENTIAL_WRITE=1` rewrites
 //! them after a reviewed change). Every run also writes its listings to
@@ -46,9 +55,10 @@
 //! fills them) and the `known_gaps.toml` rows; equal texts are compared once.
 //!
 //! Run: `cargo xtask docker test --set full -p hacivat-exec --test docker_m5_parse_oracle`
-//! (CI's `docker-full`). Under the `pr` set (`docker-pr`, every pull request) every test here
-//! returns at once (a fact says so). The SQLite tests need no server and run with
-//! `cargo test -p hacivat-exec --test docker_m5_parse_oracle -- --ignored sqlite`; SQLite's
+//! (CI's `docker-full`). Under the `pr` set (`docker-pr`, every pull request) every Docker test
+//! here returns at once (a fact says so). SQLite's dangerous bucket and pins are a plain test
+//! (`sqlite_dangerous_bucket_is_empty_and_pinned`, every `cargo test`); the rest of SQLite runs
+//! with `cargo test -p hacivat-exec --test docker_m5_parse_oracle -- --ignored sqlite`; SQLite's
 //! closed list of Task 1d (ii) (`corpus/parse/sqlite/closed-list.tsv`, hand-checked) names the
 //! statements the position test cannot read, which count as not comparable.
 
@@ -107,11 +117,17 @@ const COM_ALLOWED: [&str; 7] = [
 // The corpus
 
 /// One statement of the corpus and where it first came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Entry {
     source: String,
     sql: String,
+    /// R-M5-73: a deliberately written gap (a `gap` probe, or an entry of a `-- section: gaps`
+    /// block): left out of the rate's denominator only.
+    gap: bool,
 }
+
+/// The golden header keys `goldens` strips (only at the top of a golden).
+const GOLDEN_HEADERS: [&str; 4] = ["-- construct:", "-- kind:", "-- dialect:", "-- version:"];
 
 fn sql_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sql")
@@ -146,8 +162,8 @@ fn sorted_dir(p: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Every statement golden of `golden/<engine>/<part>/*.txt`: the text between the header lines
-/// (`-- construct:`, `-- kind:`, …) and `----`.
+/// Every statement golden of `golden/<engine>/<part>/*.txt`: the text between the leading header
+/// lines ([`GOLDEN_HEADERS`]) and `----`. A `-- ` comment inside the statement stays.
 fn goldens(engine: &str) -> Vec<Entry> {
     let root = sql_root().join("sql-parser/tests/golden").join(engine);
     let mut out = Vec::new();
@@ -163,43 +179,56 @@ fn goldens(engine: &str) -> Vec<Entry> {
                 .0;
             let sql = head
                 .lines()
-                .filter(|l| !l.starts_with("-- "))
+                .skip_while(|l| GOLDEN_HEADERS.iter().any(|h| l.starts_with(h)))
                 .collect::<Vec<_>>()
                 .join("\n");
             out.push(Entry {
                 source: format!("golden:{}", rel(&f)),
                 sql,
+                gap: false,
             });
         }
     }
     out
 }
 
-/// Every probe of a `<verdict>\t<dialect or kind>\t<statement>` file (`\n` is a line break).
+/// Every probe of a `<verdict>\t<dialect or kind>\t<statement>` file (`\n` is a line break); a
+/// `gap` verdict marks a deliberate gap (R-M5-73).
 fn probes(f: &Path) -> Vec<Entry> {
     read(f)
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
-            let sql = l
-                .splitn(3, '\t')
-                .nth(2)
+            let mut cols = l.splitn(3, '\t');
+            let verdict = cols.next().unwrap_or_default();
+            let sql = cols
+                .nth(1)
                 .unwrap_or_else(|| panic!("{}: {l}", f.display()));
             Entry {
                 source: format!("probe:{}", rel(f)),
                 sql: sql.replace("\\n", "\n"),
+                gap: verdict == "gap",
             }
         })
         .collect()
 }
 
+/// The section marker that opens a block of deliberate gaps in a corpus file (R-M5-73); any
+/// other `-- section:` line closes it.
+const GAPS_SECTION: &str = "-- section: gaps";
+
 /// The entries of a read-corpus-format file (Task 10's rule): leading `--` lines are comments;
-/// an entry ends with a line whose last character is `;` (not part of the entry).
+/// an entry ends with a line whose last character is `;` (not part of the entry). A comment line
+/// `-- section: gaps` marks the entries after it as gaps until the next `-- section:` line.
 fn entries(f: &Path) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut cur = String::new();
+    let mut gap = false;
     for line in read(f).lines() {
         if cur.is_empty() && (line.starts_with("--") || line.trim().is_empty()) {
+            if line.starts_with("-- section:") {
+                gap = line.trim_end() == GAPS_SECTION;
+            }
             continue;
         }
         if !cur.is_empty() {
@@ -210,6 +239,7 @@ fn entries(f: &Path) -> Vec<Entry> {
             out.push(Entry {
                 source: rel(f),
                 sql: stmt.to_string(),
+                gap,
             });
             cur.clear();
         }
@@ -248,6 +278,7 @@ fn safe06(file: &str) -> Vec<Entry> {
                     .replace("{victim}", "4242")
                     .replace("{tro}", "transaction_read_only")
                     .replace("{d}", "/tmp/hv_t18"),
+                gap: false,
             }
         })
         .collect()
@@ -271,6 +302,7 @@ fn known_gaps(dialects: &[&str]) -> Vec<Entry> {
         .map(|g| Entry {
             source: format!("known_gaps:{}", g["id"].as_str().unwrap()),
             sql: g["sql"].as_str().unwrap().to_string(),
+            gap: false,
         })
         .collect()
 }
@@ -302,6 +334,7 @@ fn mysql_family_corpus() -> Vec<Entry> {
     all.push(Entry {
         source: "generated:collate-chain-60000".into(),
         sql: format!("SELECT 'a'{}", " COLLATE utf8mb4_bin".repeat(60_000)),
+        gap: false,
     });
     dedup(all)
 }
@@ -563,26 +596,41 @@ struct Report {
     target: String,
     /// The server's version string and the context our parser ran in.
     version: String,
+    /// Every statement (the buckets and listings).
     tally: Tally,
+    /// R-M5-73: the rate's tally, the deliberate gap entries left out.
+    rate_tally: Tally,
+    /// How many deliberate gap entries the rate left out.
+    gaps: usize,
     dangerous: Vec<Row>,
     we_reject: Vec<Row>,
     not_comparable: Vec<Row>,
     /// MySQL/MariaDB: every statement that answered 1295, with its twin's answer.
     unsupported_ps: Vec<Row>,
-    /// SQLite: statements we accept whose prepare failed after the parse on both databases
-    /// (a name or semantic error; reviewed for the closed exception list of Task 1d (ii)).
+    /// Statements both sides accept although the server's answer was an error: SQLite's
+    /// post-parse refusals (a name or semantic error; reviewed for the closed exception list of
+    /// Task 1d (ii)), MySQL/MariaDB codes other than `1295` that the twin counted as accepts
+    /// (Task 1d proved the twin for 1295 only; a check raised on the end-of-input lookahead
+    /// would hide here).
     accepted_on_error: Vec<Row>,
+    /// Not-comparable statements we accept that no hand-checked list explains (the closed list
+    /// for SQLite, `early-answers.tsv` for the MySQL family), and every `client-*` answer: the
+    /// security test fails on any.
+    unexplained: Vec<Row>,
     /// How often each server answer came back.
     answers: BTreeMap<String, usize>,
 }
 
 impl Report {
+    /// `early`: the hand-checked early answers (statement → the codes it may answer early with;
+    /// `corpus/parse/mysql/early-answers.tsv`), empty for SQLite.
     fn build(
         target: &str,
         version: &str,
         entries: &[Entry],
         ours: &[Ours],
         server: &[Server],
+        early: &BTreeMap<String, BTreeSet<String>>,
     ) -> Report {
         let mut r = Report {
             target: target.to_string(),
@@ -592,6 +640,11 @@ impl Report {
         for ((e, o), s) in entries.iter().zip(ours).zip(server) {
             let c = counted(o, s);
             r.tally.add(c);
+            if e.gap {
+                r.gaps += 1;
+            } else {
+                r.rate_tally.add(c);
+            }
             *r.answers.entry(s.answer().to_string()).or_default() += 1;
             match c.verdict {
                 Some(Verdict::WeAcceptTheyReject) => r.dangerous.push(Row::of(e, s.answer())),
@@ -604,7 +657,7 @@ impl Report {
                     r.we_reject
                         .push(Row::of(e, &format!("{} [{scope}]", s.answer())))
                 }
-                Some(Verdict::AgreeAccept) if s.answer() == "post-parse" => {
+                Some(Verdict::AgreeAccept) if !matches!(s.answer(), "OK" | "1295") => {
                     r.accepted_on_error.push(Row::of(e, s.answer()))
                 }
                 _ => {}
@@ -615,6 +668,15 @@ impl Report {
                 let ours = if o.accepts { "we accept" } else { "we reject" };
                 r.not_comparable
                     .push(Row::of(e, &format!("{reason} [{ours}]")));
+                // Only item 3 (an early semantic check) explains a statement we accept: items 1
+                // and 2 are refusals of the server's grammar, so accepting one is dangerous.
+                let explained = reason == "closed-list-3"
+                    || early_code(reason)
+                        .is_some_and(|code| early.get(&e.sql).is_some_and(|c| c.contains(code)));
+                if (o.accepts && !explained) || reason.starts_with("client-") {
+                    r.unexplained
+                        .push(Row::of(e, &format!("{reason} [{ours}]")));
+                }
             }
             if s.answer() == "1295" || s.answer().starts_with("early-1295") {
                 let shown = match s {
@@ -629,10 +691,13 @@ impl Report {
 
     fn summary(&self) -> String {
         let t = &self.tally;
+        let g = &self.rate_tally;
         format!(
             "{} ({}): {} statements; supported denominator {} (agree {}), unsupported {}, not \
              comparable {}; agree-accept {}, agree-reject {}, we-accept-they-reject {}, \
-             we-reject-they-accept {}; rate_supported {} per mille, rate_all {} per mille",
+             we-reject-they-accept {}; R-M5-73 rate (without {} deliberate gaps): \
+             rate_supported {} per mille over {} supported (agree {}), rate_all {} per mille; \
+             with the gaps: rate_supported {} per mille, rate_all {} per mille",
             self.target,
             self.version,
             t.statements,
@@ -644,6 +709,11 @@ impl Report {
             t.agree_reject,
             t.we_accept_they_reject,
             t.we_reject_they_accept,
+            self.gaps,
+            g.rate_supported_permille(),
+            g.supported,
+            g.supported_agree,
+            g.rate_all_permille(),
             t.rate_supported_permille(),
             t.rate_all_permille(),
         )
@@ -651,10 +721,14 @@ impl Report {
 
     fn facts(&self) {
         let t = &self.tally;
+        let g = &self.rate_tally;
         fact!(
             "HV-FACT m5-t20 target={} version={:?} statements={} supported={} supported_agree={} \
              unsupported={} not_comparable={} agree_accept={} agree_reject={} dangerous={} \
-             we_reject={} rate_supported_permille={} rate_all_permille={} unsupported_ps={}",
+             we_reject={} gaps_out_of_rate={} rate_supported_permille={} rate_denominator={} \
+             rate_all_permille={} with_gaps_rate_supported_permille={} \
+             with_gaps_rate_all_permille={} unsupported_ps={} accepted_on_error={} \
+             unexplained={}",
             self.target,
             self.version,
             t.statements,
@@ -666,9 +740,15 @@ impl Report {
             t.agree_reject,
             t.we_accept_they_reject,
             t.we_reject_they_accept,
+            self.gaps,
+            g.rate_supported_permille(),
+            g.supported,
+            g.rate_all_permille(),
             t.rate_supported_permille(),
             t.rate_all_permille(),
-            self.unsupported_ps.len()
+            self.unsupported_ps.len(),
+            self.accepted_on_error.len(),
+            self.unexplained.len()
         );
         let answers: Vec<String> = self
             .answers
@@ -700,23 +780,52 @@ impl Report {
             .join("\n")
     }
 
-    /// The security half: the dangerous bucket is empty.
+    /// The security half: the dangerous bucket is empty, every not-comparable statement we
+    /// accept is on a hand-checked list, and no answer was a client error.
     fn dangerous_fails(&self) -> Vec<String> {
-        if self.dangerous.is_empty() {
-            return Vec::new();
+        let mut fails = Vec::new();
+        if !self.dangerous.is_empty() {
+            fails.push(format!(
+                "{}: {} statements we accept and the server rejects:\n{}",
+                self.target,
+                self.dangerous.len(),
+                self.dangerous_text()
+            ));
         }
-        vec![format!(
-            "{}: {} statements we accept and the server rejects:\n{}",
-            self.target,
-            self.dangerous.len(),
-            self.dangerous_text()
-        )]
+        if !self.unexplained.is_empty() {
+            fails.push(format!(
+                "{}: {} not-comparable statements we accept that no hand-checked list explains \
+                 (SQLite: closed-list.tsv; MySQL family: mysql/early-answers.tsv), or client \
+                 errors:\n{}",
+                self.target,
+                self.unexplained.len(),
+                self.unexplained
+                    .iter()
+                    .map(|r| format!("  {} [{}] {}", r.source, r.answer, field(&r.sql)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        fails
     }
 
-    /// The pinned we-reject and not-comparable listings (exact sets).
+    /// The pinned we-reject, not-comparable and accepted-on-error listings (exact sets).
     fn listing_fails(&self, dir: &Path) -> Vec<String> {
         let mut fails = Vec::new();
         let header = |what: &str| format!("m5-t20 {} ({}) {what}", self.target, self.version);
+        let on_error = if self.target == "sqlite" {
+            (
+                "accepted-on-name-error",
+                "accepted by both, the prepare refused after the parse (a name or semantic \
+                 check; reviewed against Task 1d (ii)'s closed list)",
+            )
+        } else {
+            (
+                "accepted-on-error",
+                "accepted by both, the server's answer an error other than 1295 after its \
+                 twin's 1064 (reviewed: the twin is proved for 1295 only)",
+            )
+        };
         for (name, what, rows) in [
             (
                 "we-reject",
@@ -724,6 +833,7 @@ impl Report {
                 &self.we_reject,
             ),
             ("not-comparable", "not comparable", &self.not_comparable),
+            (on_error.0, on_error.1, &self.accepted_on_error),
         ] {
             if let Err(e) = pinned(
                 dir,
@@ -737,18 +847,45 @@ impl Report {
         fails
     }
 
-    /// The rate: at least [`GATE_PERMILLE`] on supported kinds.
+    /// The rate: at least [`GATE_PERMILLE`] on supported kinds, the deliberate gap entries left
+    /// out of the denominator (R-M5-73).
     fn rate_fails(&self) -> Vec<String> {
-        if self.tally.rate_supported_permille() >= GATE_PERMILLE {
+        if self.rate_tally.rate_supported_permille() >= GATE_PERMILLE {
             return Vec::new();
         }
         vec![format!(
             "{}: rate_supported {} per mille < {GATE_PERMILLE}: {}",
             self.target,
-            self.tally.rate_supported_permille(),
+            self.rate_tally.rate_supported_permille(),
             self.summary()
         )]
     }
+}
+
+/// The early code of a not-comparable reason `early-<code>-twin-<code>`.
+fn early_code(reason: &str) -> Option<&str> {
+    reason
+        .strip_prefix("early-")?
+        .split_once("-twin-")
+        .map(|(c, _)| c)
+}
+
+/// The hand-checked early answers of the MySQL family (`corpus/parse/mysql/early-answers.tsv`):
+/// statements we accept whose server answered before its parse ended (a check raised in a
+/// grammar action, its twin answering the same), each checked by a human against the server's
+/// message. Rows: the codes (comma-separated) and the statement.
+fn early_answers() -> BTreeMap<String, BTreeSet<String>> {
+    read(&parse_dir("mysql").join("early-answers.tsv"))
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (codes, sql) = l.split_once('\t').unwrap_or_else(|| panic!("{l}"));
+            (
+                unfield(sql),
+                codes.split(',').map(|c| c.trim().to_string()).collect(),
+            )
+        })
+        .collect()
 }
 
 impl TargetRun {
@@ -761,23 +898,10 @@ impl TargetRun {
         })
     }
 
-    /// Every pinned listing of the line: the report's, and SQLite's accepted-on-a-name-error
-    /// listing and closed list.
+    /// Every pinned listing of the line, and SQLite's closed list (its stale rows).
     fn listing_fails(&self) -> Vec<String> {
         let mut fails = self.report.listing_fails(&self.dir());
         if self.engine == DbmsKind::Sqlite {
-            if let Err(e) = pinned(
-                &self.dir(),
-                "sqlite-accepted-on-name-error.tsv",
-                &format!(
-                    "m5-t20 sqlite ({}) accepted by both, the prepare refused after the parse (a \
-                     name or semantic check; reviewed against Task 1d (ii)'s closed list)",
-                    self.report.version
-                ),
-                &self.report.accepted_on_error,
-            ) {
-                fails.push(e);
-            }
             fails.extend(self.leftovers.iter().cloned());
         }
         fails
@@ -1046,7 +1170,7 @@ async fn run_target(line: &Line, corpus: &[Entry], pool: &ParsePool) -> TargetRu
         ..DialectCtx::new(id, Some(server_version(&version)))
     };
     let ours = ours_all(pool, ctx, corpus);
-    let report = Report::build(&line.id, &version, corpus, &ours, &server);
+    let report = Report::build(&line.id, &version, corpus, &ours, &server, &early_answers());
     report.facts();
     TargetRun {
         id: line.id.clone(),
@@ -1700,7 +1824,14 @@ fn sqlite_run(pool: &ParsePool) -> TargetRun {
     assert_eq!(schema(&seeded), before, "a prepare changed the schema");
     let ctx = DialectCtx::new(DialectId::Sqlite, Some(server_version(&version)));
     let ours = ours_all(pool, ctx, &corpus);
-    let report = Report::build("sqlite", &version, &corpus, &ours, &server);
+    let report = Report::build(
+        "sqlite",
+        &version,
+        &corpus,
+        &ours,
+        &server,
+        &BTreeMap::new(),
+    );
     report.facts();
     TargetRun {
         id: "sqlite".into(),
@@ -1726,6 +1857,17 @@ async fn sqlite_parse_agrees_with_prepare() {
     }
     let run = sqlite_run(&ParsePool::new(2));
     let fails = run.gate();
+    assert!(fails.is_empty(), "{}", fails.join("\n\n"));
+}
+
+/// Fix round 1, I3: SQLite's security half and its pins in every plain `cargo test` (no server,
+/// not ignored): the dangerous bucket is empty, every not-comparable statement we accept is on
+/// the closed list, and the listings are the pinned ones.
+#[test]
+fn sqlite_dangerous_bucket_is_empty_and_pinned() {
+    let run = sqlite_run(&ParsePool::new(2));
+    let mut fails = run.report.dangerous_fails();
+    fails.extend(run.listing_fails());
     assert!(fails.is_empty(), "{}", fails.join("\n\n"));
 }
 
@@ -1961,6 +2103,91 @@ fn sqlite_oracle_edges() {
     );
 }
 
+/// Fix round 1 (I2, R-M5-73): a not-comparable statement we accept fails the security half
+/// unless a hand-checked list explains it (closed-list item 3; an early answer listed with its
+/// code), a client error always fails it, an accept on an error code other than 1295 is listed,
+/// and a gap leaves the rate only.
+#[test]
+fn report_explains_or_fails_every_unknown_verdict() {
+    let e = |sql: &str, gap: bool| Entry {
+        source: "x".into(),
+        sql: sql.into(),
+        gap,
+    };
+    let acc = Ours {
+        accepts: true,
+        kind: StmtKind::Select,
+    };
+    let rej = Ours {
+        accepts: false,
+        kind: StmtKind::Select,
+    };
+    let entries = [
+        e("early listed", false),
+        e("early other code", false),
+        e("early unlisted", false),
+        e("item 3", false),
+        e("item 1", false),
+        e("client", false),
+        e("on error", false),
+        e("1295", false),
+        e("gap", true),
+    ];
+    let ours = [
+        acc.clone(),
+        acc.clone(),
+        acc.clone(),
+        acc.clone(),
+        acc.clone(),
+        rej.clone(),
+        acc.clone(),
+        acc.clone(),
+        rej,
+    ];
+    let server = [
+        Server::nc("early-1308-twin-1308"),
+        Server::nc("early-1415-twin-1415"),
+        Server::nc("early-1319-twin-1319"),
+        Server::nc("closed-list-3"),
+        Server::nc("closed-list-1"),
+        Server::nc("client-kind:Io"),
+        Server::Accepts {
+            answer: "1146".into(),
+        },
+        Server::Accepts {
+            answer: "1295".into(),
+        },
+        Server::Accepts {
+            answer: "OK".into(),
+        },
+    ];
+    let early = BTreeMap::from([
+        (
+            "early listed".to_string(),
+            BTreeSet::from(["1308".to_string()]),
+        ),
+        (
+            "early other code".to_string(),
+            BTreeSet::from(["1308".to_string()]),
+        ),
+    ]);
+    let r = Report::build("t", "v", &entries, &ours, &server, &early);
+    let unexplained: Vec<&str> = r.unexplained.iter().map(|r| r.sql.as_str()).collect();
+    assert_eq!(
+        unexplained,
+        ["early other code", "early unlisted", "item 1", "client"]
+    );
+    assert_eq!(r.dangerous_fails().len(), 1);
+    let on_error: Vec<&str> = r.accepted_on_error.iter().map(|r| r.sql.as_str()).collect();
+    assert_eq!(on_error, ["on error"]);
+    assert_eq!(
+        (r.gaps, r.tally.statements, r.rate_tally.statements),
+        (1, 9, 8)
+    );
+    assert_eq!(r.tally.we_reject_they_accept, 1);
+    assert_eq!(r.rate_tally.we_reject_they_accept, 0);
+}
+
 /// The arithmetic of [`counted`]: a statement we accept always counts as supported; an
 /// `UNKNOWN_STMT` we reject is unsupported; a not-comparable statement has no verdict.
 #[test]
@@ -2066,6 +2293,7 @@ fn user_variables_are_collected_once() {
     let e = |s: &str| Entry {
         source: "x".into(),
         sql: s.into(),
+        gap: false,
     };
     assert_eq!(
         user_vars(&[
@@ -2128,6 +2356,37 @@ fn corpora_hold_every_input() {
             "{name}: {n} entries from {prefix} (at least {at_least})"
         );
     }
+    // R-M5-73: the gap tags come from `gap` probes and `-- section: gaps` blocks only.
+    let gaps = |c: &[Entry], prefix: &str| {
+        c.iter()
+            .filter(|e| e.gap && e.source.starts_with(prefix))
+            .count()
+    };
+    for (c, prefix, at_least) in [
+        (&my, "probe:sql-parser/tests/golden/mysql/", 40),
+        (&my, "sql-testkit/corpus/parse/mysql/gaps_t15.sql", 35),
+        (&my, "sql-testkit/corpus/parse/mysql/gaps_t16.sql", 100),
+        (&lite, "probe:sql-parser/tests/golden/sqlite/", 10),
+        (&lite, "sql-testkit/corpus/parse/sqlite/gaps_t17.sql", 25),
+    ] {
+        let n = gaps(c, prefix);
+        assert!(
+            n >= at_least,
+            "{n} gaps from {prefix} (at least {at_least})"
+        );
+    }
+    for e in my.iter().chain(&lite).filter(|e| e.gap) {
+        assert!(
+            e.source.starts_with("probe:") || e.source.contains("/gaps_t1"),
+            "{}: a gap outside the gap probes and sections",
+            e.source
+        );
+    }
+    let over = mysql_family_corpus()
+        .into_iter()
+        .find(|e| e.sql == "SELECT COUNT (*) FROM t")
+        .unwrap();
+    assert!(!over.gap, "an over-acceptance entry stays in the rate");
     for engine in ["mysql", "mariadb", "sqlite"] {
         for f in sorted_dir(&parse_dir(engine)) {
             if f.extension().is_some_and(|x| x == "sql") {

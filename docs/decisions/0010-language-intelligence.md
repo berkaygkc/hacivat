@@ -3789,8 +3789,9 @@ test hooks".
 (Task 20, R-M5-20 as amended by Task 1d, R-M5-40, E7, C-P4. Files:
 `hacivat-exec/tests/docker_m5_parse_oracle.rs`; its block `## m5-t20-parse-oracle` in
 `hacivat-exec/tests/common/mod.rs`; `sql-testkit/corpus/parse/{mysql,mariadb,sqlite}/*.sql`;
-named additions in the same directories: the pinned listings `<line>-*.tsv` and SQLite's
-`closed-list.tsv`; `ci.yml` `# ## m5-t20` block.)
+named additions in the same directories: the pinned listings `<line>-*.tsv`, SQLite's
+`closed-list.tsv` and the MySQL family's `early-answers.tsv`; `ci.yml` `# ## m5-t20` block; fix
+round 1's named exception `xtask/src/docker.rs` `test_args` (`## m5-t20-fr1`).)
 
 ### What is compared
 
@@ -3812,7 +3813,7 @@ reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test w
   the expected verdicts are not written: the servers give them), Task 1d (ii)'s 85 statements,
   the M3 read corpus, SAFE-06 (placeholders as run A fills them) and the `known_gaps.toml` rows,
   plus the generated 60,000-deep `COLLATE` chain (`m5-t15-fr1` carry). MySQL family: 2,019
-  statements, each on every MySQL and MariaDB line; SQLite: 812.
+  statements, each on every MySQL and MariaDB line; SQLite: 811 (fix round 1).
 
 ### MySQL and MariaDB (method T of Task 1d (iii))
 
@@ -3829,10 +3830,22 @@ reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test w
   ⇒ the server read the whole text before it answered ⇒ accepts (a 1295, a missing table, a
   privilege refusal). Twin anything else ⇒ the server answered before its parse ended (an error
   raised in a grammar action: `LEAVE` of an unknown label, a result set in a function, an
-  undeclared condition, …) ⇒ **not comparable** (`early-<code>-twin-<code>`). Task 1d proved
-  the twin for 1295 on 8.4.13; the same reasoning holds for any code, and applying it to all of
-  them can only move a statement from "accepts" to a listed "not comparable", never hide a
-  rejection.
+  undeclared condition, …) ⇒ **not comparable** (`early-<code>-twin-<code>`). **Task 1d proved
+  the twin for 1295 only** (on 8.4.13). For other codes it is weaker: the parser's reductions on
+  the **end-of-input lookahead** differ from those on the twin's `=`, so a check a grammar action
+  raises only when it reduces at the end of the input (an `ER_WRONG_USAGE`-style refusal on the
+  final reduction) is never reached by the twin, whose own syntax error comes first and answers
+  1064 — such a statement would count as accepted although the server's grammar refused it.
+  Hence (fix round 1, I2): every statement both sides accept whose answer is an error other than
+  `1295` is pinned per line in `<line>-accepted-on-error.tsv` and reviewed, as SQLite's
+  `sqlite-accepted-on-name-error.tsv`; and every not-comparable statement **we accept** must be
+  on the hand-checked `corpus/parse/mysql/early-answers.tsv` (codes and statement, checked
+  against the server's message from the listings artifact), or the security test
+  (`the_dangerous_bucket_is_empty_on_every_server`) fails. The list starts empty: the first
+  dispatch names the rows.
+- **What it measures:** the **prepared-statement grammar** (`PREPARE` reads `?` markers, which a
+  plain statement refuses) under each server's **default `sql_mode`** only (no `IGNORE_SPACE`,
+  `ANSI_QUOTES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE` or `ORACLE` pass).
 - **1295** counts as accepts where its twin answers 1064 (R-M5-20 amended), otherwise not
   comparable; both are listed per line (`<line>-unsupported-ps.tsv`).
 - **Nothing left behind**: after every `PREPARE` (statement and twin) a second `DEALLOCATE
@@ -3844,7 +3857,8 @@ reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test w
   `foreign_key_checks`, `unique_checks`, `sql_select_limit`, `max_join_size`); every user
   variable the corpus names (`@name`); object counts of the fixture databases and the rows of
   `hv_probe`/`hv_probe_log`.
-- A NUL byte is not comparable (`nul-byte`); a client error is `client-<kind>`.
+- A NUL byte is not comparable (`nul-byte`). Any other client error (`client-<kind>`) fails the
+  security test (fix round 1): no statement silently leaves the comparison.
 
 ### SQLite (Task 1d (ii)'s discriminator, R-M5-40)
 
@@ -3865,10 +3879,16 @@ reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test w
   Task 19's).
 - **The closed list** (`closed-list.tsv`, hand-checked against the server's messages by a human,
   never by the test): items 1 and 2 read as post-parse though the server refuses them on its
-  final reduction, item 3 reads as a syntax error though it is an early semantic check. The 8
-  rows are not comparable; the test fails when a row stops reading as its item says or leaves
-  the corpus. **E7's SQLite wording: "vs the server's prepare (parse-position discriminator;
-  not-comparable constructs listed)".**
+  final reduction, item 3 reads as a syntax error though it is an early semantic check. The 18
+  rows (8, plus fix round 1's 10 from the hostile review: item 1 `CREATE TABLE … AS`, `INSERT
+  … SELECT`, `CREATE VIEW` compounds; item 2 `WITHOUT rowidx`, `STRICT, FOO`; item 3 `CREATE
+  TEMP TABLE main.x`, two `PRIMARY KEY`s, `DEFAULT` on a generated column, `INSTEAD OF` on a
+  table, `BEFORE` on a view; `corpus/parse/sqlite/closed_list_fr1.sql`) are not comparable; the
+  test fails when a row stops reading as its item says or leaves the corpus. **Only item 3
+  explains a statement we accept**: an item 1 or 2 statement is a refusal of the server's own
+  grammar, so if we ever accept one it fails the security test (today we reject all five).
+  **E7's SQLite wording: "vs the server's prepare (parse-position discriminator; not-comparable
+  constructs listed)".**
 - `sqlite-accepted-on-name-error.tsv` pins every statement both accept whose prepare failed after
   the parse (a name or semantic error): reviewed; none is an item 1 or 2 construct, so no
   server-side syntax refusal hides among the agree-accepts.
@@ -3877,23 +3897,39 @@ reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test w
 
 | line | statements | supported (denominator) | agree | dangerous | we-reject (supported) | not comparable | rate_supported | rate_all |
 |---|---|---|---|---|---|---|---|---|
-| SQLite 3.54.1 (local) | 812 | 796 | 750 | **0** | 46 | 9 (1 NUL, 8 closed list) | **942 ‰** | 932 ‰ |
+| SQLite 3.54.1 (local, fix round 1) | 811 | 785 (740 in the rate) | 750 (738 in the rate) | **0** | 35 | 19 (1 NUL, 18 closed list) | **997 ‰** (R-M5-73; 955 ‰ with the gaps) | 972 ‰ (933 ‰ with the gaps) |
 | mysql80, mysql84, mariadb106, mariadb1011, mariadb114 | 2,019 each | pending the first `docker-full` dispatch (`HV-FACT m5-t20` lines, listings in the `m5-t20-parse-listings` artifact) | | | | | | |
+
+(First run, before fix round 1: SQLite 812 statements, 796 supported, 750 agree, 46 we-reject,
+942 ‰ with every gap in the rate.)
 
 - **SQLite's dangerous bucket is empty.** Before the closed list it held 4 rows, all item 3
   (`CREATE TRIGGER … ON missing`, `DEFAULT (b + 1)`, a duplicate column, `INTEGER PRIMARY KEY
-  DESC AUTOINCREMENT`).
-- **SQLite's 98 % gate is not met (942 ‰; `sqlite_parse_agrees_with_prepare` fails,
-  unweakened).** Every supported we-reject is one of `m5-t17`'s known gaps (the corpus holds them
-  on purpose): string names and aliases (8), `x IN table` (4), `ORDER BY` inside aggregates (3),
-  schema-qualified index names (3), `DEFAULT name` (2), `BEGIN|COMMIT TRANSACTION name` (3),
-  `REFERENCES … ON INSERT` (2), conflict clauses on `NULL` and table `CHECK` (4), `MATCH other`,
-  `AUTOINCREMENT` in a table `PRIMARY KEY`, keyword bare aliases (5), `WITH` in a trigger's
-  `SELECT` (2), `FROM a, b ON|USING` (2), the 3.5x `ALTER TABLE` forms (4: **SQLite 3.54.1
-  accepts `ADD CONSTRAINT … CHECK`, `ALTER COLUMN … SET|DROP NOT NULL` and `DROP CONSTRAINT`**),
-  `COLLATE 'name'`, and SAFE-06 X4 (parentheses past our depth limit; fail closed). 45 of the 46
-  are deliberate gap entries (Task 17's 13 `gap` probes, this task's 32): without them the rate
-  would be 998 ‰, so the number measures how many gaps the corpus names.
+  DESC AUTOINCREMENT`); fix round 1's item 3 statements added 5 more, all item 3 (hand-checked)
+  and now on the closed list.
+- **SQLite's 98 % gate is met under R-M5-73 (997 ‰ over 740; `sqlite_parse_agrees_with_prepare`
+  passes).** The we-rejects are `m5-t17`'s known gaps (the corpus holds them on purpose): string
+  names and aliases, `x IN table`, `ORDER BY` inside aggregates, schema-qualified index names,
+  `DEFAULT name`, `BEGIN|COMMIT TRANSACTION name`, `REFERENCES … ON INSERT`, conflict clauses on
+  `NULL` and table `CHECK`, `MATCH other`, `AUTOINCREMENT` in a table `PRIMARY KEY`, keyword bare
+  aliases, `WITH` in a trigger's `SELECT`, `FROM a, b ON|USING`, the 3.5x `ALTER TABLE` forms
+  (**SQLite 3.54.1 accepts `ADD CONSTRAINT … CHECK`, `ALTER COLUMN … SET|DROP NOT NULL` and `DROP
+  CONSTRAINT`**), `COLLATE 'name'`; and SAFE-06 X4 (parentheses past our depth limit; fail
+  closed), one of the two we-rejects that stay in the rate.
+
+### R-M5-73 (controller ruling, fix round 1): the rate and the deliberate gaps
+
+The deliberately written gap entries — a probe whose verdict is `gap` (Tasks 15–17's
+`probes.txt`/`stmt_probes.txt`) and every entry of a `-- section: gaps` block of a Task 20 corpus
+file (the "Gaps"/"Known gaps" sections of `gaps_t15.sql`, `gaps_t16.sql`, `gaps_t17.sql`; any
+other `-- section:` line ends the block) — are **left out of the rate's denominator**: the harness
+reads the tag (`Entry::gap`), never a hand-kept count. They **stay** in the dangerous bucket and in
+the exact-set listings (a gap that closes or moves still fails), and the reports print both rates
+(`rate_supported_permille` with `rate_denominator` and `gaps_out_of_rate`, and the
+`with_gaps_*` rates). Inferred corpora (`inferred_t1*.sql`, `mariadb.sql`) and the over-acceptance
+sections stay in the rate. Gaps written twice were removed from `gaps_t17.sql` (11 statements
+`probes.txt` already holds as `gap` probes under other names). The 980 ‰ bar is unchanged.
+`corpora_hold_every_input` checks that gap tags come only from gap probes and gap sections.
 - **MySQL/MariaDB, expected from our side alone** (our Strict verdicts on the corpus at 8.0.40,
   8.4.3, 10.6.20, 11.4.4; the server facts come from CI): we accept the `m5-t15` over-acceptance
   rows (`COUNT (*)` with a space, `x'4'`/`X'ABC'`, `ROW_NUMBER()`/`RANK()` without `OVER`,
@@ -3905,8 +3941,9 @@ reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test w
 ### Listings, CI and the `pr` set
 
 - Pinned per line under `corpus/parse/<engine>/`: `<line>-we-reject.tsv` (every we-reject, the
-  scope in brackets), `<line>-not-comparable.tsv`, `<line>-unsupported-ps.tsv` (MySQL family),
-  `sqlite-accepted-on-name-error.tsv`, and later `<line>-sqlparser-gaps.tsv`. Exact sets: a
+  scope in brackets), `<line>-not-comparable.tsv`, `<line>-unsupported-ps.tsv` and
+  `<line>-accepted-on-error.tsv` (MySQL family), `sqlite-accepted-on-name-error.tsv`, and later
+  `<line>-sqlparser-gaps.tsv`. Exact sets: a
   statement moving fails, named. `HACIVAT_DIFFERENTIAL_WRITE=1` rewrites them after a reviewed
   change. **The MySQL-family listings are not pinned yet** (no server here): every run writes its
   listings to `$HACIVAT_DOCKER_ARTIFACTS/m5-t20/`, and `docker-full` uploads them as
@@ -3920,8 +3957,14 @@ reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test w
 - **Deviation: the differential is skipped under the `pr` Docker set** (`docker-pr` runs on every
   pull request; an unpinned or failing gate there would turn every PR red). It runs on the full
   set (`docker-full`: schedule and dispatch) and in a run without a set (local; SQLite needs no
-  server). The SQLite tests are `#[ignore = "docker"]` as the plan writes them, though they need
-  no server: `cargo test -p hacivat-exec --test docker_m5_parse_oracle -- --ignored sqlite`.
+  server). The plan's SQLite test is `#[ignore = "docker"]` as written, though it needs no
+  server: `cargo test -p hacivat-exec --test docker_m5_parse_oracle -- --ignored sqlite`.
+- **Fix round 1, I3:** SQLite's security half and its pins also run in every plain `cargo test`
+  (the `build-test` job on all three OSes): `sqlite_dangerous_bucket_is_empty_and_pinned`, not
+  ignored, no server.
+- **Fix round 1, I1 (named exception in `xtask/src/docker.rs`):** `xtask docker test` passes
+  `--no-fail-fast` (R-C0-11), so a failing Docker test binary no longer stops the binaries after
+  it (`docker_tests_never_stop_at_the_first_failing_binary`).
 - **sqlparser (C-P4):** `second_opinion::opinion` is still Task 1a's fail-closed stub, so
   `sqlparser_gaps_are_listed` asserts the stub denies (parsed = false, every effect) and prints
   `sqlparser_column=pending`; once Task 23's opinion is real, the same test lists the gaps (the
@@ -3930,12 +3973,19 @@ reused as written: `sql-testkit/src/accept_rates.rs` is compiled into the test w
 
 ### Carries
 
-- **Controller:** the 98 % gate on SQLite (942 ‰, the `m5-t17` gaps above) and, after the first
-  dispatch, on each MySQL-family line: a ruling as R-M5-71 (keep the gate, ignore the rate tests
-  in the nightly until the grammar owners close the gaps) or grammar work. The dangerous bucket
-  must reach zero on every line before Task 26: each row is a grammar fix (a version gate, a
-  lexer refusal of an odd-length hex string, `OVER` required, the `ADMIN_STMT` argument forms)
-  in a fix round with the CI evidence.
+- **Controller:** the 98 % gate on each MySQL-family line after the first dispatch (under
+  R-M5-73; SQLite meets it). The dangerous bucket must reach zero on every line before Task 26:
+  each row is a grammar fix (a version gate, a lexer refusal of an odd-length hex string, `OVER`
+  required, the `ADMIN_STMT` argument forms) in a fix round with the CI evidence; the
+  `early-answers.tsv` and `<line>-accepted-on-error.tsv` rows are hand-checked from the same
+  artifact.
+- **Before Task 26 (fix round 1, I3):** the MySQL-family dangerous half
+  (`the_dangerous_bucket_is_empty_on_every_server`) must run on the `pr` set too (mysql84 on
+  every pull request), once its listings are pinned and its bucket is empty: lift the `pr` skip
+  for that test.
+- **Task 26:** only each server's default `sql_mode` is measured; no `IGNORE_SPACE`,
+  `ANSI_QUOTES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE` (or MariaDB `ORACLE`) pass exists, so a
+  classifier verdict under another session mode has no server evidence here.
 - **SQLite grammar owner (Task 17):** the we-reject listing is the worklist; the 3.5x `ALTER
   TABLE` forms are real server syntax at 3.54.1.
 - **Task 23:** the sqlparser column turns on by itself; pin `<line>-sqlparser-gaps.tsv` from the

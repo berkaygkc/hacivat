@@ -5,48 +5,38 @@
 -- `hacivat-exec/tests/docker_m5_parse_oracle.rs`. Names are those of the test's seeded
 -- database (t, u, v, kw, customers, ...); new objects carry fresh names. A trigger body is
 -- written on one line. One entry per `;` at a line end; `--` lines at the start are comments.
+-- R-M5-73: the entries of a `-- section: gaps` block are deliberate gaps, left out of the rate's
+-- denominator (never out of a bucket or a listing); any other `-- section:` line ends the block.
+-- A gap Task 17's `probes.txt` already holds as a `gap` probe is not written again here.
 --
+-- section: gaps
 -- Known gaps.
-SELECT 1 'x';
 SELECT a 'x' FROM t;
 SELECT a AS 'x' FROM t;
 SELECT * FROM t 'x';
-CREATE TABLE 'hv_t20_q' (a);
 CREATE TABLE hv_t20_q ('a', "b");
 SELECT 1 WHERE 1 IN t;
-SELECT a FROM t WHERE a IN u;
 SELECT a FROM t WHERE a NOT IN main.u;
-SELECT group_concat(a ORDER BY b) FROM t;
 SELECT string_agg(a, ',' ORDER BY b DESC) FROM t;
 SELECT count(DISTINCT a ORDER BY a) FROM t;
-CREATE INDEX main.hv_t20_ix ON t (a);
 CREATE INDEX temp.hv_t20_ix ON t (a);
 DROP INDEX main.t_ab;
-CREATE TABLE hv_t20_d (a INT DEFAULT abc);
 CREATE TABLE hv_t20_d (a INT DEFAULT true);
 CREATE TABLE hv_t20_d (a INT DEFAULT current_date);
-BEGIN TRANSACTION hv_t20_tx;
 BEGIN DEFERRED TRANSACTION;
 END TRANSACTION;
 COMMIT TRANSACTION hv_t20_tx;
-CREATE TABLE hv_t20_r (a REFERENCES t (id) ON INSERT SET NULL);
 CREATE TABLE hv_t20_r (a REFERENCES t (id) ON DELETE SET DEFAULT ON UPDATE NO ACTION);
 CREATE TABLE hv_t20_r (a REFERENCES t (id) DEFERRABLE INITIALLY DEFERRED);
-CREATE TABLE hv_t20_n (a NULL ON CONFLICT FAIL);
 CREATE TABLE hv_t20_n (a NOT NULL ON CONFLICT IGNORE);
-CREATE TABLE hv_t20_n (a, CHECK (a > 0) ON CONFLICT ABORT);
 CREATE TABLE hv_t20_n (a CHECK (a > 0) ON CONFLICT ROLLBACK);
 CREATE TABLE hv_t20_m (a REFERENCES t (id) MATCH other);
 CREATE TABLE hv_t20_m (a REFERENCES t (id) MATCH FULL);
 CREATE TABLE hv_t20_m (a INTEGER, PRIMARY KEY (a AUTOINCREMENT));
-CREATE TABLE hv_t20_m (a INTEGER PRIMARY KEY DESC AUTOINCREMENT);
-SELECT a end FROM t;
 SELECT a key FROM t;
 SELECT a action FROM t;
-SELECT * FROM t window;
 SELECT * FROM t over;
 SELECT * FROM t filter;
-CREATE TRIGGER hv_t20_tg AFTER INSERT ON t BEGIN WITH c AS (SELECT 1) SELECT * FROM c; END;
 CREATE TRIGGER hv_t20_tg AFTER INSERT ON t BEGIN WITH c AS (SELECT 1) INSERT INTO log SELECT * FROM c; END;
 SELECT * FROM t, u ON t.a = u.a;
 SELECT * FROM t, u USING (a);
@@ -54,6 +44,7 @@ ALTER TABLE t ADD CONSTRAINT hv_t20_c CHECK (a > 0);
 ALTER TABLE t ALTER COLUMN a SET NOT NULL;
 ALTER TABLE t ALTER COLUMN a DROP NOT NULL;
 ALTER TABLE t DROP CONSTRAINT hv_t20_c;
+-- section: over-acceptance
 -- Known over-acceptance (no effect: the resolver refuses them after the parse).
 SELECT RAISE(IGNORE);
 SELECT RAISE(ABORT, 'x') FROM t;

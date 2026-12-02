@@ -3,7 +3,10 @@
 -- added gaps, checked against every MySQL and MariaDB line by
 -- `hacivat-exec/tests/docker_m5_parse_oracle.rs`. One entry per `;` at a line end; `--` lines at
 -- the start are comments. Clean room: no server source, no vendor manual text.
+-- R-M5-73: the entries of a `-- section: gaps` block are deliberate gaps, left out of the rate's
+-- denominator (never out of a bucket or a listing); any other `-- section:` line ends the block.
 --
+-- section: gaps
 -- Column attributes.
 CREATE TABLE hv_t20_g (a INT KEY);
 CREATE TABLE hv_t20_g (a INT UNIQUE KEY);
@@ -162,6 +165,7 @@ CREATE USER 'hv_t20_u'@'%' IDENTIFIED WITH caching_sha2_password INITIAL AUTHENT
 ALTER USER 'hv_t20_u'@'%' ADD 2FACTOR IDENTIFIED WITH authentication_webauthn;
 ALTER USER 'hv_t20_u'@'%' MODIFY 2FACTOR IDENTIFIED BY 'x';
 ALTER USER 'hv_t20_u'@'%' DROP 2FACTOR;
+-- section: over-acceptance
 -- Known over-acceptance (no effect; the server's later checks reject).
 CREATE PROCEDURE hv_t20_p() BEGIN LEAVE nowhere; END;
 CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN SELECT 1; RETURN 1; END;
