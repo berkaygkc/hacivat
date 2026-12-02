@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use sql_safety::Profile;
 use sql_syntax::Severity;
 
 use crate::engine::RuleMeta;
@@ -87,6 +88,10 @@ pub struct LintConfig {
     /// `STRICT_ALL_TABLES`); `None`: not known (## m5-t31-fr1 I3: a multi-row insert of NULL into
     /// a NOT NULL column is refused only in strict mode).
     pub strict_mode: Option<bool>,
+    // ## m5-t32 (R-M5-84)
+    /// The connection's policy profile, when the app knows it: `suspicious.read-only-side-effect`
+    /// reports only on a read-only one (`None`: silent).
+    pub connection_profile: Option<Profile>,
 }
 
 impl Default for LintConfig {
@@ -98,6 +103,7 @@ impl Default for LintConfig {
             missing_group_by_on_sqlite: true,
             sql_mode_known: false,
             strict_mode: None,
+            connection_profile: None,
         }
     }
 }
@@ -153,6 +159,7 @@ impl LintConfig {
             },
             sql_mode_known: higher.sql_mode_known || lower.sql_mode_known,
             strict_mode: higher.strict_mode.or(lower.strict_mode),
+            connection_profile: higher.connection_profile.or(lower.connection_profile),
         }
     }
 

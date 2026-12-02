@@ -10,6 +10,14 @@
 //!   when T21 resolves `qualifier.column` certainly to one candidate);
 //! - `derived-table-alias.add-alias`: `AS <alias>` after the `)` of a derived table without an
 //!   alias, the alias a plain unreserved name no token of the statement spells.
+//! - ## m5-t32 (named exception, the Task 31 carry): `unused-cte.remove` (the rule's fixes are
+//!   Unsafe: only the user's pick applies it): the deletion of exactly the span
+//!   `rules::suspicious::remove_span` gives for a CTE that `rules::suspicious::cte_unused`
+//!   proves unreferenced again here (scopes rebuilt over [`FixEnv::catalog`], or over no
+//!   catalog), with nothing inserted;
+//! - ## m5-t32: `identifier-needs-quoting.quote`: a bare word the parser reads as a name and
+//!   reports as `ReservedWordAsIdentifier` (in the whole text's parse), replaced by exactly
+//!   `rules::style::quoted_word`'s quoted name.
 //!
 //! Blanks around the inserted words are allowed (one each side); nothing else.
 //!
@@ -44,8 +52,8 @@ use sql_catalog::CatalogView;
 use sql_dialect::DialectCtx;
 use sql_fmt::verify::{SplitShape, check_fix, comments_equal};
 use sql_fmt::{AllowedChanges, VerifyError, verified_edits};
-use sql_parser::{Limits, ParseMode, parse_statement};
-use sql_resolve::StmtContext;
+use sql_parser::{Limits, ParseMode, SyntaxError, parse_statement};
+use sql_resolve::{CatalogLookup, NoCatalog, PinnedSession, StmtContext, build_scopes};
 use sql_syntax::ast::{self, AstNode, Stmt};
 use sql_syntax::{Diag, Fix, SyntaxKind, SyntaxNode, SyntaxToken};
 use sql_text::{TextEdit, TextRange, TextSize};
@@ -57,6 +65,9 @@ pub(crate) const IS_NULL: &str = "null-comparison.is-null";
 pub(crate) const IS_NOT_NULL: &str = "null-comparison.is-not-null";
 pub(crate) const QUALIFY: &str = "ambiguous-column.qualify";
 pub(crate) const ADD_ALIAS: &str = "derived-table-alias.add-alias";
+// ## m5-t32
+pub(crate) const REMOVE_CTE: &str = "unused-cte.remove";
+pub(crate) const QUOTE: &str = "identifier-needs-quoting.quote";
 
 /// The most rounds [`fix_loop`] runs.
 pub const MAX_ROUNDS: usize = 10;
@@ -258,8 +269,10 @@ fn token_at(root: &SyntaxNode, range: TextRange) -> Option<SyntaxToken> {
     (tok.text_range() == range).then_some(tok)
 }
 
+// ## m5-t32: `errors` (the whole text's parse errors) for the quote form.
 fn read_form(
     root: &SyntaxNode,
+    errors: &[SyntaxError],
     text: &str,
     rule_name: &str,
     fix: &Fix,
@@ -267,7 +280,7 @@ fn read_form(
     env: &FixEnv<'_>,
 ) -> Result<Substitution, FixError> {
     let code = &*fix.code;
-    if ![IS_NULL, IS_NOT_NULL, QUALIFY, ADD_ALIAS].contains(&code) {
+    if ![IS_NULL, IS_NOT_NULL, QUALIFY, ADD_ALIAS, REMOVE_CTE, QUOTE].contains(&code) {
         return Err(FixError::UnknownFix);
     }
     // The fix belongs to the diagnostic's rule.
@@ -381,6 +394,57 @@ fn read_form(
             Ok(Substitution {
                 span: tok.text_range(),
                 replacement: format!("{qual}.{}", tok.text()),
+                alias_in: None,
+            })
+        }
+        // ## m5-t32: the deletion of an unused CTE, proven unused again here.
+        REMOVE_CTE => {
+            if !edit.insert.is_empty() || edit.delete.is_empty() {
+                return Err(FixError::NotAllowed);
+            }
+            let cte = root
+                .descendants()
+                .filter_map(ast::CommonTableExpr::cast)
+                .find(|c| crate::rules::suspicious::remove_span(c) == Some(edit.delete))
+                .ok_or(FixError::NotAllowed)?;
+            let stmt = statement_of(cte.syntax())
+                .and_then(Stmt::cast)
+                .ok_or(FixError::NotAllowed)?;
+            let fallback;
+            let ctx = match env.context {
+                Some(c) => c,
+                None => {
+                    fallback = StmtContext::from_session(PinnedSession::unknown());
+                    &fallback
+                }
+            };
+            let scopes = match env.catalog {
+                Some(cat) => build_scopes(&stmt, d, &CatalogLookup::new(cat, ctx)),
+                None => build_scopes(&stmt, d, &NoCatalog::new(d.id)),
+            };
+            if !crate::rules::suspicious::cte_unused(&cte, &scopes, ctx, d.id) {
+                return Err(FixError::Unproven);
+            }
+            Ok(Substitution {
+                span: edit.delete,
+                replacement: String::new(),
+                alias_in: None,
+            })
+        }
+        // ## m5-t32: a reserved word the parser reads as a name, quoted.
+        QUOTE => {
+            let tok = token_at(root, edit.delete).ok_or(FixError::NotAllowed)?;
+            if !crate::rules::style::reserved_at(errors, &tok, d) {
+                return Err(FixError::NotAllowed);
+            }
+            let quoted =
+                crate::rules::style::quoted_word(d.id, &tok).ok_or(FixError::NotAllowed)?;
+            if words != quoted {
+                return Err(FixError::NotAllowed);
+            }
+            Ok(Substitution {
+                span: edit.delete,
+                replacement: quoted,
                 alias_in: None,
             })
         }
@@ -597,7 +661,7 @@ fn apply_picked(
     let mut checked = Vec::with_capacity(picked.len());
     for (dg, fix) in picked {
         let name = rule_name(&dg.code).ok_or(FixError::NotAllowed)?;
-        let sub = read_form(&root, text, name, fix, d, env)?;
+        let sub = read_form(&root, &p.errors, text, name, fix, d, env)?;
         checked.push(Checked {
             priority: priority(&dg.code),
             edit: fix.edits[0].clone(),

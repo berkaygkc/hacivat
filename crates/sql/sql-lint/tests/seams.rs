@@ -1,5 +1,5 @@
 //! M5 Task 1a: the lint seams fail closed (F31) until Tasks 31 and 32 (## m5-t31: the fix seam
-//! now refuses what is not a closed fix form).
+//! now refuses what is not a closed fix form; ## m5-t32: `DELETE FROM t` now reports rule 13).
 
 use std::sync::Arc;
 
@@ -12,15 +12,17 @@ use sql_syntax::ast::{AstNode, Stmt};
 use sql_syntax::{Diag, DiagSource, Fix, Severity, SyntaxNode};
 use sql_text::{TextEdit, TextRange, TextSize};
 
+/// ## m5-t32: the stub's "reports nothing" became the SQL-LINT-01 test case: `DELETE FROM t`
+/// is exactly `destructive.delete-without-where` (rule 13), over the whole statement.
 #[test]
-fn stub_lint_reports_nothing() {
+fn delete_from_t_is_delete_without_where() {
     let d = DialectCtx::new(DialectId::Postgres, None);
     let p = parse_statement("DELETE FROM t", &d, ParseMode::Tolerant, Limits::EDITOR);
     // ## m5-t04a: the parse's root is the file; its one statement is the first child.
     let stmt = SyntaxNode::new_root(p.green.clone())
         .first_child()
         .and_then(Stmt::cast)
-        .expect("the stub's UNKNOWN_STMT");
+        .expect("a statement");
     let cx = LintCtx {
         dialect: &d,
         parse: &p,
@@ -28,7 +30,19 @@ fn stub_lint_reports_nothing() {
         context: &StmtContext::unknown(),
         catalog: None,
     };
-    assert!(lint_statement(&stmt, &cx, &LintConfig::default()).is_empty());
+    let diags = lint_statement(&stmt, &cx, &LintConfig::default());
+    let got: Vec<(&str, TextRange, Severity)> = diags
+        .iter()
+        .map(|x| (&*x.code, x.range, x.severity))
+        .collect();
+    assert_eq!(
+        got,
+        [(
+            "lint.destructive.delete-without-where",
+            TextRange::up_to(TextSize::from(13)),
+            Severity::Warning
+        )]
+    );
 }
 
 /// ## m5-t31: the stub's "never applies" became "never applies a fix outside the closed forms"
