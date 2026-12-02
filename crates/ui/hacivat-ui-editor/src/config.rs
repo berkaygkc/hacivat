@@ -77,11 +77,15 @@ pub struct EditorConfig {
     // ## m5-t07-completion (named item)
     /// When the completion popup opens by itself (`[completion]`; Task 42 maps the settings).
     pub completion: crate::completion::CompletionConfig,
+    // ## m5-t12b (named item; D-071)
+    /// Long lines wrap at the text area's edge (`editor.soft_wrap`; off by default, never in
+    /// Reduced mode). A change sets every editor's switch; `editor.toggle_soft_wrap` flips one.
+    pub soft_wrap: bool,
 }
 
 impl Default for EditorConfig {
     /// 4 spaces per tab, line-wise copy, the system caret blink, the default tiers, a 100-line
-    /// screen-reader window, editable, large pastes refused past 20 MB.
+    /// screen-reader window, editable, large pastes refused past 20 MB, no soft wrap.
     fn default() -> Self {
         EditorConfig {
             tab_size: 4,
@@ -96,6 +100,8 @@ impl Default for EditorConfig {
             confirm_large_paste: false,
             // ## m5-t07-completion
             completion: crate::completion::CompletionConfig::default(),
+            // ## m5-t12b
+            soft_wrap: false,
         }
     }
 }

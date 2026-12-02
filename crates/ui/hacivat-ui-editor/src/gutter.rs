@@ -81,7 +81,9 @@ impl GutterCtx<'_> {
     // ## m3c-t32-fold (named exception)
     /// The bottom of the row `line` is drawn on (a hidden line: its fold's header row).
     pub fn bottom_of(&self, line: u32) -> Pixels {
-        self.top_of(line) + self.line_height
+        // ## m5-t12b (named line): a wrapped line's last visual row.
+        let rows = self.overlay.row_showing(line).map_or(1, |r| r.rows.max(1));
+        self.top_of(line) + self.line_height * rows as f32
     }
 
     /// The top of `line`'s row, in window coordinates (a hidden line: its fold's header row).
@@ -105,6 +107,9 @@ pub struct OverlayRow {
     // ## m3c-t32-fold (named exception)
     /// The last line the row covers (a folded header: the fold's last line).
     pub last: u32,
+    // ## m5-t12b (named item)
+    /// Its visual rows (a wrapped line: more than one; `text_end` is on the last).
+    pub rows: u32,
 }
 
 /// What the gutter, the marks and the end-of-line statuses take from one frame's layout.
@@ -179,10 +184,15 @@ pub fn prepaint(
             line: r.line,
             top: r.top,
             // ## m3c-t32-fold (named exception): a folded header's text ends after its inlay.
+            // ## m5-t12b (named exception): on its last visual row.
             text_end: px((layout.origin_x
-                + f64::from(r.fold.map_or(r.width, |f| f.inlay_x + f.inlay_w)))
-                as f32),
+                + f64::from(r.vx(
+                    r.subs.len().saturating_sub(1),
+                    r.fold.map_or(r.width, |f| f.inlay_x + f.inlay_w),
+                ))) as f32),
             last: r.fold.map_or(r.line, |f| f.last_line),
+            // ## m5-t12b
+            rows: r.rows(),
         })
         .collect();
     Overlay {
@@ -989,12 +999,14 @@ mod tests {
                     top: px(100.0),
                     text_end: px(0.0),
                     last: 3,
+                    rows: 1, // ## m5-t12b (named exception)
                 },
                 OverlayRow {
                     line: 4,
                     top: px(118.0),
                     text_end: px(0.0),
                     last: 4,
+                    rows: 1,
                 },
             ],
             line_height: lh,

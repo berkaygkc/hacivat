@@ -88,6 +88,9 @@ pub struct EditorStatus {
     // ## m3c-t34-editor (named exception): the status bar's "Mixed line endings" (NOTES 17).
     /// The text's lines end in more than one way.
     pub mixed_line_endings: bool,
+    // ## m5-t12b (named item): the soft-wrap segment (Task 41 draws it).
+    /// Whether long lines wrap (`Suspended`: on, but Reduced mode turns it off).
+    pub soft_wrap: crate::wrap::SoftWrap,
 }
 
 // ## m4b-t21-shots (named item, ADR 0007 `## m4b-t21`)
@@ -289,6 +292,8 @@ pub struct EditorView {
     // ## m5-t08-diagnostics (named items): the diagnostics field and the hover card.
     pub(crate) diagnostics: crate::diagnostics::DiagnosticsField,
     pub(crate) hover: crate::hover::HoverState,
+    // ## m5-t12b (named item): soft wrap's state (`wrap.rs`).
+    pub(crate) wrap: crate::wrap::WrapState,
 }
 
 impl std::fmt::Debug for EditorView {
@@ -455,7 +460,11 @@ impl EditorView {
             // ## m5-t08-diagnostics
             diagnostics: crate::diagnostics::DiagnosticsField::default(),
             hover: crate::hover::HoverState::default(),
+            // ## m5-t12b
+            wrap: crate::wrap::WrapState::default(),
         };
+        // ## m5-t12b (named line): the switch starts from the setting (D-071: off).
+        view.wrap.on = view.config.soft_wrap;
         commands::lines_opened(&mut view);
         view
     }
@@ -542,6 +551,11 @@ impl EditorView {
     }
 
     pub fn set_config(&mut self, cfg: EditorConfig, cx: &mut Context<Self>) {
+        // ## m5-t12b (named lines): a changed setting sets the switch (a toggled editor
+        // follows the new setting); an unchanged one keeps what the command made of it.
+        if cfg.soft_wrap != self.config.soft_wrap {
+            crate::wrap::set_on(self, cfg.soft_wrap, cx);
+        }
         self.config = cfg;
         // ## m4b-t11-editor (named item): a T2 preview stays read-only whatever the host's
         // configuration says (it is a cut of a larger file; an edit would be saved over it).
@@ -930,7 +944,21 @@ impl EditorView {
             carets: u32::try_from(sel.ranges().len()).unwrap_or(u32::MAX),
             // ## m3c-t34-editor (named exception): O(1), kept by the fan-out.
             mixed_line_endings: self.commands.lines.mixed,
+            // ## m5-t12b (named item)
+            soft_wrap: crate::wrap::status(self),
         }
+    }
+
+    // ## m5-t12b (named items)
+    /// Whether long lines wrap in this editor (off, on, or on but suspended by Reduced mode).
+    pub fn soft_wrap(&self) -> crate::wrap::SoftWrap {
+        crate::wrap::status(self)
+    }
+
+    /// Turns soft wrap on or off for this editor (what `editor.toggle_soft_wrap` flips; a
+    /// host's View menu calls it). The caret's row keeps its place on screen (R-DF-8).
+    pub fn set_soft_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
+        crate::wrap::set_on(self, on, cx);
     }
 
     /// The B3 probe (`None` removes it).
@@ -1328,6 +1356,9 @@ impl EditorView {
             self.scroll
                 .rebase(&prev.buffer, &snap.buffer, &committed.desc);
         }
+        // ## m5-t12b (named line): the wrapped rows follow the text (only the touched lines are
+        // estimated again).
+        crate::wrap::on_commit(self, &prev, &snap, &committed.desc, text_changed);
         if reveals(&prev, &snap, &committed, text_changed) {
             self.scroll.reveal = true;
         }

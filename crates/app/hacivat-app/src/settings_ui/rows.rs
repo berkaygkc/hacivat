@@ -652,6 +652,8 @@ fn apply_editor_settings(cx: &mut App) {
                 CaretBlinkPref::System => CaretBlink::System,
                 CaretBlinkPref::Off => CaretBlink::Off,
             };
+            // ## m5-t12b (named line): a changed `editor.soft_wrap` sets every editor's switch.
+            cfg.soft_wrap = editor.soft_wrap;
             view.set_config(cfg, cx);
         });
     }

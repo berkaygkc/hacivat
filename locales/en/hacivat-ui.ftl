@@ -5871,3 +5871,11 @@ hv-plan-confirm-body = Hacivat asks the server only for the statement's plan, in
 hv-plan-confirm-cancel = Cancel
 # The question's button that sends the EXPLAIN and shows the plan.
 hv-plan-confirm-ok = Show plan
+
+## m5-t12b
+# Said when soft wrap is turned on in this editor (long lines wrap at its edge).
+hv-editor-soft-wrap-on = Soft wrap on
+# Said when soft wrap is turned off in this editor (long lines scroll sideways).
+hv-editor-soft-wrap-off = Soft wrap off
+# Said when soft wrap is toggled in Reduced mode (a large document), where nothing wraps.
+hv-editor-soft-wrap-reduced = Soft wrap is off in Reduced mode (a large file).

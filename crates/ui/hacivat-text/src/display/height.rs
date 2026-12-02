@@ -10,6 +10,12 @@
 //! with the count of hidden lines before each (a prefix sum), so `y_of` and `line_at_y` are one
 //! binary search each, O(log runs) ≤ O(log n), whatever the document's size. Without a run the
 //! map answers exactly what the uniform map does.
+//!
+//! ## m5-t12b: the [`HeightMap::Wrapped`] variant (UI-EDIT-08 steps 1–2): the chunked map's
+//! hidden runs plus the visible lines of more than one row (soft wrap) with the extra rows
+//! before each (a prefix sum), so `y_of` stays one binary search per list; `line_of_row` is a
+//! binary search over lines on top, O(log² n). A row is still `line_height` tall; a line takes
+//! [`HeightMap::rows_of`] rows.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -31,6 +37,17 @@ pub enum HeightMap {
         hidden: Arc<[Range<u32>]>,
         before: Arc<[u32]>,
     },
+    // ## m5-t12b: rows of `line_height`, the `hidden` runs (as `Chunked`) taking none, and the
+    // visible `tall` lines taking more than one: `extra[i]` is the number of extra rows of
+    // `tall[..i]` (one more entry than `tall`: the last is the total).
+    Wrapped {
+        lines: u32,
+        line_height: f64,
+        hidden: Arc<[Range<u32>]>,
+        before: Arc<[u32]>,
+        tall: Arc<[u32]>,
+        extra: Arc<[u32]>,
+    },
 }
 
 impl HeightMap {
@@ -43,6 +60,54 @@ impl HeightMap {
     /// `lines` rows of `line_height` pixels each, the `hidden` line ranges taking no height
     /// (clamped to the document, sorted and merged here; empty ones dropped).
     pub fn chunked(lines: u32, line_height: f64, hidden: &[Range<u32>]) -> Self {
+        let (hidden, before) = Self::runs(lines, hidden);
+        HeightMap::Chunked {
+            lines,
+            line_height,
+            hidden,
+            before,
+        }
+    }
+
+    // ## m5-t12b
+    /// `lines` rows of `line_height` pixels each but the `tall` lines (line, rows), which take
+    /// their rows, and the `hidden` line ranges, which take none (a tall line inside one too).
+    /// `tall` is sorted by line.
+    pub fn wrapped(
+        lines: u32,
+        line_height: f64,
+        hidden: &[Range<u32>],
+        tall: &[(u32, u32)],
+    ) -> Self {
+        let (hidden, before) = Self::runs(lines, hidden);
+        let mut lines_out = Vec::with_capacity(tall.len());
+        let mut extra = Vec::with_capacity(tall.len() + 1);
+        extra.push(0u32);
+        let mut n = 0u32;
+        for &(line, rows) in tall {
+            if rows <= 1 || line >= lines || lines_out.last().is_some_and(|l| *l >= line) {
+                continue;
+            }
+            let i = hidden.partition_point(|r| r.end <= line);
+            if hidden.get(i).is_some_and(|r| r.start <= line) {
+                continue;
+            }
+            lines_out.push(line);
+            n = n.saturating_add(rows - 1);
+            extra.push(n);
+        }
+        HeightMap::Wrapped {
+            lines,
+            line_height,
+            hidden,
+            before,
+            tall: lines_out.into(),
+            extra: extra.into(),
+        }
+    }
+
+    /// The hidden runs clamped, sorted and merged, and the hidden lines before each.
+    fn runs(lines: u32, hidden: &[Range<u32>]) -> (Arc<[Range<u32>]>, Arc<[u32]>) {
         let mut runs: Vec<Range<u32>> = hidden
             .iter()
             .map(|r| r.start.min(lines)..r.end.min(lines))
@@ -63,26 +128,25 @@ impl HeightMap {
             n += r.end - r.start;
             before.push(n);
         }
-        HeightMap::Chunked {
-            lines,
-            line_height,
-            hidden: merged.into(),
-            before: before.into(),
-        }
+        (merged.into(), before.into())
     }
 
     /// Rows in the document (hidden ones included).
     pub fn lines(&self) -> u32 {
         match self {
-            HeightMap::Uniform { lines, .. } | HeightMap::Chunked { lines, .. } => *lines,
+            HeightMap::Uniform { lines, .. }
+            | HeightMap::Chunked { lines, .. }
+            | HeightMap::Wrapped { lines, .. } => *lines,
         }
     }
 
-    fn line_height(&self) -> f64 {
+    // ## m5-t12b: public (the scroll anchor's wrap row).
+    /// The height of one row.
+    pub fn line_height(&self) -> f64 {
         match self {
-            HeightMap::Uniform { line_height, .. } | HeightMap::Chunked { line_height, .. } => {
-                *line_height
-            }
+            HeightMap::Uniform { line_height, .. }
+            | HeightMap::Chunked { line_height, .. }
+            | HeightMap::Wrapped { line_height, .. } => *line_height,
         }
     }
 
@@ -90,7 +154,7 @@ impl HeightMap {
     pub fn hidden(&self) -> &[Range<u32>] {
         match self {
             HeightMap::Uniform { .. } => &[],
-            HeightMap::Chunked { hidden, .. } => hidden,
+            HeightMap::Chunked { hidden, .. } | HeightMap::Wrapped { hidden, .. } => hidden,
         }
     }
 
@@ -106,7 +170,9 @@ impl HeightMap {
 
     /// Hidden lines before `line`.
     fn hidden_before(&self, line: u32) -> u32 {
-        let HeightMap::Chunked { hidden, before, .. } = self else {
+        let (HeightMap::Chunked { hidden, before, .. } | HeightMap::Wrapped { hidden, before, .. }) =
+            self
+        else {
             return 0;
         };
         match self.run_of(line) {
@@ -115,12 +181,51 @@ impl HeightMap {
         }
     }
 
-    /// The rows the view shows: the lines less the hidden ones.
+    /// The rows the view shows: the lines less the hidden ones (## m5-t12b: plus the extra
+    /// rows of wrapped lines).
     pub fn visible_rows(&self) -> u32 {
         match self {
             HeightMap::Uniform { lines, .. } => *lines,
             HeightMap::Chunked { lines, before, .. } => lines - before.last().copied().unwrap_or(0),
+            HeightMap::Wrapped {
+                lines,
+                before,
+                extra,
+                ..
+            } => (lines - before.last().copied().unwrap_or(0))
+                .saturating_add(extra.last().copied().unwrap_or(0)),
         }
+    }
+
+    // ## m5-t12b
+    /// The extra rows of the wrapped lines before `line`.
+    fn extra_before(&self, line: u32) -> u32 {
+        match self {
+            HeightMap::Wrapped { tall, extra, .. } => extra[tall.partition_point(|t| *t < line)],
+            _ => 0,
+        }
+    }
+
+    // ## m5-t12b
+    /// The rows `line` takes: none when hidden, more than one when wrapped.
+    pub fn rows_of(&self, line: u32) -> u32 {
+        if line >= self.lines() || self.is_hidden(line) {
+            return 0;
+        }
+        match self {
+            HeightMap::Wrapped { tall, extra, .. } => match tall.binary_search(&line) {
+                Ok(i) => 1 + extra[i + 1] - extra[i],
+                Err(_) => 1,
+            },
+            _ => 1,
+        }
+    }
+
+    // ## m5-t12b
+    /// The first row of `line` (a hidden line: the next visible one's), from 0.
+    fn first_row(&self, line: u32) -> u32 {
+        let line = line.min(self.lines());
+        (line - self.hidden_before(line)).saturating_add(self.extra_before(line))
     }
 
     /// `line` is hidden by a fold.
@@ -148,7 +253,8 @@ impl HeightMap {
     /// The visible row `line` is drawn on (its header's for a hidden line), from 0.
     pub fn row_of(&self, line: u32) -> u32 {
         let line = self.visible_line(line.min(self.lines()));
-        line - self.hidden_before(line)
+        // ## m5-t12b: a wrapped line's first row.
+        self.first_row(line)
     }
 
     /// The line drawn on visible row `row`, clamped to the last visible row.
@@ -174,14 +280,28 @@ impl HeightMap {
                 }
                 row + before[lo]
             }
+            // ## m5-t12b: the last line whose first row is at or before `row` (a hidden line
+            // shares its first row with the next visible line, which is later).
+            HeightMap::Wrapped { lines, .. } => {
+                let (mut lo, mut hi) = (0u32, *lines);
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if self.first_row(mid) <= row {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                lo.saturating_sub(1)
+            }
         }
     }
 
     /// The top y of `line` (a hidden line: where the next visible one starts); a line past the
     /// end answers the document's height.
     pub fn y_of(&self, line: u32) -> f64 {
-        let line = line.min(self.lines());
-        f64::from(line - self.hidden_before(line)) * self.line_height()
+        // ## m5-t12b: the wrapped lines' extra rows above it count.
+        f64::from(self.first_row(line)) * self.line_height()
     }
 
     /// The height of the whole document.

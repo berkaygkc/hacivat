@@ -489,7 +489,8 @@ static COMMANDS: [EditorCommand; 85] = [
     command("editor.replace", "hv-cmd-editor-replace", crate::replace::replace_command, false),
     command("editor.replace_all", "hv-cmd-editor-replace-all", crate::replace::replace_all_command, false),
     // Task 12b: soft wrap.
-    stub("editor.toggle_soft_wrap", "hv-cmd-editor-toggle-soft-wrap", not_yet),
+    // ## m5-t12b (named exception): a command now (per editor; it seals nothing).
+    command("editor.toggle_soft_wrap", "hv-cmd-editor-toggle-soft-wrap", crate::wrap::toggle, false),
     // Task 40: format (palette: "Reformat file" and keyword case; mocks, PO-approved).
     stub("editor.reformat", "hv-cmd-editor-reformat", not_yet),
     stub("editor.reformat_file", "hv-cmd-editor-reformat-file", not_yet),

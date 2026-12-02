@@ -109,6 +109,12 @@ impl<'a> Geometry<'a> {
 /// A move of `lines` rows (negative: up) at the goal column, at every range; a folded range
 /// is one row (## m3c-t32-fold, named exception: the move steps over it).
 fn vertical(v: &mut EditorView, lines: isize, extend: bool, cx: &mut Context<EditorView>) {
+    // ## m5-t12b (named lines): with soft wrap on, the move goes by visual rows (UI-EDIT-05
+    // step 7).
+    if let Some(cfg) = crate::wrap::current(v) {
+        crate::wrap::vertical(v, lines, extend, cfg, cx);
+        return;
+    }
     let snap = v.model.snapshot();
     let total = u32::try_from(snap.buffer.len_lines()).unwrap_or(u32::MAX);
     let map = crate::fold_gutter::height_map(v, total, 1.0);

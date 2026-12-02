@@ -5699,3 +5699,11 @@ hv-plan-confirm-body = Hacivat sunucudan yalnızca ifadenin planını, her zaman
 hv-plan-confirm-cancel = İptal
 # Review: PO
 hv-plan-confirm-ok = Planı göster
+
+## m5-t12b
+# Review: PO
+hv-editor-soft-wrap-on = Satır kaydırma açık
+# Review: PO
+hv-editor-soft-wrap-off = Satır kaydırma kapalı
+# Review: PO
+hv-editor-soft-wrap-reduced = Kısıtlı modda satır kaydırma kapalı (büyük dosya).

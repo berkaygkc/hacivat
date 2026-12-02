@@ -102,7 +102,11 @@ pub use diagnostics::{
 pub use hover::HoverCardView;
 // ## m5-t12a
 pub use replace::{ReplaceNote, ReplaceRefused, ReplaceStatus, Replacer};
+// ## m5-t12b
+#[cfg(feature = "test-support")]
+pub use layout_cache::take_painted_numbers;
 pub use service::{
     CatalogFreshness, FixOutcome, FixReply, FormatOutcome, FormatReply, FormatScope,
     LanguageStatus, Reduction, Refusal, RequestId, SkipKind, SkippedUnit,
 };
+pub use wrap::SoftWrap;
