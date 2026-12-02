@@ -276,6 +276,51 @@ fn mysql_delete_targets_resolve_through_aliases() {
     });
 }
 
+/// ## m5-t16b: `JSON_TABLE(…) AS jt` is a relation named by its alias whose columns are its
+/// column list's names (nested ones too), each known by name only (a reference to one is
+/// unknown, never a column of another relation; a name it does not have is missing); its
+/// document sees the items to its left only, and its alias hides a relation of that name
+/// further out.
+#[test]
+fn mysql_json_table_is_a_relation_named_by_its_alias() {
+    big(|| {
+        let cat = catalog(MYSQL);
+        let fx = Fx::new(
+            mysql(),
+            "SELECT jt.v, jt.w, jt.q, z FROM c, JSON_TABLE(c.x, '$[*]' COLUMNS (v INT PATH '$', \
+             NESTED PATH '$.n' COLUMNS (w INT PATH '$'))) AS jt",
+            &cat,
+        );
+        assert_eq!(target(fx.col("c.x", "c.x, '$")), column("shop", "c", "x"));
+        assert!(matches!(fx.col("jt.v", "jt.v"), Lookup::Unknown(_)));
+        assert!(matches!(fx.col("jt.w", "jt.w"), Lookup::Unknown(_)));
+        assert_eq!(
+            fx.col("jt.q", "jt.q"),
+            Lookup::Missing(MissingReason::NotFound)
+        );
+        // `z` is `c`'s only: the JSON_TABLE's names are known, so no doubt.
+        assert_eq!(target(fx.col("z", "z FROM")), column("shop", "c", "z"));
+        // The document does not see an item to its right.
+        let fx = Fx::new(
+            mysql(),
+            "SELECT 1 FROM JSON_TABLE(c.x, '$' COLUMNS (v INT PATH '$')) AS jt, c",
+            &cat,
+        );
+        assert_eq!(
+            fx.col("c.x", "c.x, '$"),
+            Lookup::Missing(MissingReason::NotFound)
+        );
+        // The inner `jt` is the JSON_TABLE, not the outer `c AS jt`.
+        let fx = Fx::new(
+            mysql(),
+            "SELECT (SELECT jt.z FROM JSON_TABLE('[]', '$' COLUMNS (z INT PATH '$')) AS jt) \
+             FROM c AS jt",
+            &cat,
+        );
+        assert!(matches!(fx.col("jt.z", "jt.z"), Lookup::Unknown(_)));
+    });
+}
+
 #[test]
 fn dual_names_no_relation() {
     big(|| {
@@ -682,8 +727,9 @@ fn merged_column_is_ambiguous_with_a_third_table() {
     });
 }
 
-/// Minor: a level whose text holds an error node (PostgreSQL's `(a JOIN b) AS j`, which the
-/// grammar does not read) answers misses with `Unknown`.
+/// Minor: a level whose text holds an error node answers misses with `Unknown`; ## m5-t14c:
+/// PostgreSQL's `(a JOIN b) AS j` is read now, and its alias (not modelled) keeps the level's
+/// misses `Unknown`.
 #[test]
 fn a_level_with_an_error_node_is_uncertain() {
     big(|| {

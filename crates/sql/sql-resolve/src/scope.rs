@@ -64,6 +64,11 @@ pub struct ScopeTree {
     pub(crate) misses_unknown: bool,
     /// The depth guard cut the tree: nothing is self-contained.
     pub(crate) truncated: bool,
+    // ## m5-t28 (named exception: Task 21's file): the query blocks the builder modelled.
+    /// The text of every `SELECT`, `VALUES` and `TABLE` node the builder built as a query block
+    /// (its clauses scanned, its references recorded): a subquery candidate must be one of these
+    /// (`subquery`), since references in text the builder never read are not recorded.
+    pub(crate) modelled: Vec<TextRange>,
 }
 
 /// What kind of block a level is.
@@ -266,6 +271,8 @@ pub(crate) struct CteEnv {
 pub(crate) struct RefRecord {
     pub range: TextRange,
     pub stop: Stop,
+    // ## m5-t28: where its resolution started (the escape walk of `contained_in`).
+    pub scope: u32,
 }
 
 impl ScopeTree {
@@ -384,6 +391,92 @@ pub fn is_self_contained(level: LevelId, scopes: &ScopeTree) -> SelfContained {
     }
 }
 
+// ## m5-t28 (named exception: Task 21's file; R-M5-27)
+/// Whether the text `range` (a query block the builder modelled, `ScopeTree::modelled`) runs on
+/// its own, for the subquery candidate: [`is_self_contained`] over a text range rather than a
+/// level (a set operation's level does not hold its query's `ORDER BY` and `LIMIT`), with one
+/// refinement. A reference left uncertain at a level **inside** the range (an item there whose
+/// columns are not known might hold the name) only makes the answer `Unknown` when the name
+/// could also bind outside it: when some scope its resolution would walk on to, past the
+/// range, could take it (it sees items or merged columns, its level is unknown or holds an
+/// error, its clause shows outer output names or a trigger's rows). Where nothing outside could
+/// take the name, the server binds it inside the range or nowhere, as the statement does, so
+/// the range reads no outer name. Without a catalog, `SELECT id FROM orders` as a derived table
+/// or a CTE body is therefore self-contained, and under `FROM t … IN (SELECT id FROM u)` it is
+/// not (`id` may be `t.id`).
+pub(crate) fn contained_in(scopes: &ScopeTree, range: TextRange) -> SelfContained {
+    if scopes.truncated {
+        return SelfContained::Unknown;
+    }
+    let inside = |l: LevelId| {
+        scopes
+            .level_range(l)
+            .is_some_and(|r| range.contains_range(r))
+    };
+    let mut unknown = false;
+    for r in scopes.refs.iter().filter(|r| range.contains_range(r.range)) {
+        match r.stop {
+            Stop::At(l) | Stop::UnknownAt(l) if !inside(l) => return SelfContained::Correlated,
+            Stop::UnknownAt(_) => unknown |= escapes(scopes, r.scope, &inside),
+            Stop::Unknown => unknown = true,
+            Stop::At(_) | Stop::Missing => {}
+        }
+    }
+    if unknown {
+        return SelfContained::Unknown;
+    }
+    let mut needs = false;
+    for (_, cte) in scopes
+        .cte_uses
+        .iter()
+        .filter(|(at, _)| range.contains_range(*at))
+    {
+        match cte {
+            Some(c) if !range.contains_range(scopes.ctes[*c as usize].range) => needs = true,
+            Some(_) => {}
+            None => return SelfContained::Unknown,
+        }
+    }
+    if needs {
+        SelfContained::NeedsCte
+    } else {
+        SelfContained::Yes
+    }
+}
+
+// ## m5-t28
+/// Whether a name resolved from `scope` could bind at a scope outside the range (`inside` holds
+/// for the levels in it): the walk `resolve` makes from `scope` through its parents, every
+/// scope past the range asked whether it could take any name (fail closed).
+fn escapes(scopes: &ScopeTree, scope: u32, inside: &dyn Fn(LevelId) -> bool) -> bool {
+    let d = scopes.ctx.as_ref().map(|c| c.dialect);
+    let mut cur = Some(scope);
+    while let Some(sid) = cur {
+        let Some(sc) = scopes.scopes.get(sid as usize) else {
+            return true;
+        };
+        if !inside(sc.level) {
+            let Some(lv) = scopes.levels.get(sc.level.0 as usize) else {
+                return true;
+            };
+            let outputs = d.is_none_or(|d| resolve::outer_outputs_visible(d, sc.clause))
+                && (!lv.outputs.names.is_empty() || !lv.outputs.complete || !lv.aliases.is_empty());
+            if !sc.items.is_empty()
+                || !sc.merged.is_empty()
+                || lv.unknown_items
+                || lv.kind == LevelKind::Unknown
+                || sc.extra_unknown
+                || matches!(sc.clause, Clause::TriggerRows | Clause::Opaque)
+                || outputs
+            {
+                return true;
+            }
+        }
+        cur = sc.parent;
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------------------------
 // The builder.
 
@@ -439,6 +532,7 @@ impl<'a> Builder<'a> {
             self.t.refs.push(RefRecord {
                 range: p.range,
                 stop,
+                scope: p.scope,
             });
         }
         self.t
@@ -648,8 +742,15 @@ impl<'a> Builder<'a> {
     fn statement(&mut self, stmt: &Stmt, outer: Option<u32>, env: Option<u32>) -> Option<LevelId> {
         match stmt {
             Stmt::Select(s) => Some(self.select(s, outer, env)),
-            Stmt::Values(v) => Some(self.values(v, v.syntax().text_range(), outer, env)),
-            Stmt::Table(t) => Some(self.table_stmt(t, t.syntax().text_range(), outer, env)),
+            // ## m5-t28: a `VALUES` or `TABLE` statement is a modelled query block.
+            Stmt::Values(v) => {
+                self.t.modelled.push(v.syntax().text_range());
+                Some(self.values(v, v.syntax().text_range(), outer, env))
+            }
+            Stmt::Table(t) => {
+                self.t.modelled.push(t.syntax().text_range());
+                Some(self.table_stmt(t, t.syntax().text_range(), outer, env))
+            }
             Stmt::Insert(i) => Some(self.insert(i, outer, env)),
             Stmt::Update(u) => Some(self.update(u, outer, env)),
             Stmt::Delete(dl) => Some(self.delete(dl, outer, env)),
@@ -692,6 +793,8 @@ impl<'a> Builder<'a> {
             self.t.truncated = true;
             return self.new_level(range, LevelKind::Unknown);
         }
+        // ## m5-t28
+        self.t.modelled.push(range);
         self.depth += 1;
         let env = self.with_clause(s.with_clause(), outer, env);
         let level = match s.body() {
@@ -1293,12 +1396,101 @@ impl<'a> Builder<'a> {
             FromItem::Paren(p) => match p.from_item() {
                 Some(inner) => {
                     self.add_from_item(inner, l, outer, env);
+                    // ## m5-t14c: a parenthesised join's alias (`(a JOIN b) AS j`, read since
+                    // Task 14c) renames the join and hides its tables' names; not modelled:
+                    // misses are uncertain (fail closed).
+                    if p.alias().is_some() {
+                        self.level(l).unknown_items = true;
+                    }
                 }
                 None => self.level(l).unknown_items = true,
             },
             // `FROM DUAL` names no relation.
             FromItem::DualTable(_) => {}
+            // ## m5-t14c (ADR 0010 `m5-t14c`): PostgreSQL's `JSON_TABLE`/`XMLTABLE` are table
+            // functions: their expressions see the items to their left (implicit LATERAL), their
+            // columns stay unknown (fail closed) and the item is named by its alias only.
+            // ## m5-t16b: MySQL/MariaDB read the same `JSON_TABLE` node; there its columns are
+            // its column list's names (`json_table_cols`; MySQL has no column alias list).
+            FromItem::JsonTable(t) => {
+                let cols = if mysql_like(self.d) {
+                    self.json_table_cols(&t)
+                } else {
+                    Cols::Unknown
+                };
+                self.table_function_item(t.syntax(), cols, l, outer, env)
+            }
+            FromItem::XmlTable(t) => {
+                self.table_function_item(t.syntax(), Cols::Unknown, l, outer, env)
+            }
         }
+    }
+
+    /// ## m5-t14c: a `JSON_TABLE`/`XMLTABLE` item (`node`): its expressions are read in a scope
+    /// over the items to its left; its row type is `cols` (## m5-t16b: MySQL's JSON_TABLE names
+    /// its columns; otherwise unknown).
+    fn table_function_item(
+        &mut self,
+        node: &SyntaxNode,
+        cols: Cols,
+        l: LevelId,
+        outer: Option<u32>,
+        env: Option<u32>,
+    ) {
+        let left: Vec<u32> = (0..self.item_count(l)).collect();
+        let sc = self.scope(l, left, outer, Clause::From, env);
+        self.region(node.text_range(), sc);
+        self.scan(node, sc);
+        let mut item = Item {
+            refname: None,
+            aliased: false,
+            written: Vec::new(),
+            source: Source::Function,
+            cols,
+            name_only: false,
+            uncertain: false,
+            keyword: false,
+            layer: SourceLayer::Snapshot,
+        };
+        let alias = node.children().find_map(ast::Alias::cast);
+        // A column alias list over unknown columns stays unknown (`apply_alias`).
+        self.apply_alias(&mut item, alias.as_ref());
+        self.push_item(l, item);
+    }
+
+    /// ## m5-t16b: a `JSON_TABLE`'s columns, nested lists included, in the servers' order
+    /// (depth first); `Cols::Unknown` when a name cannot be read. A column is known by name
+    /// only: its target is no catalog column and no level (`LevelId(u32::MAX)`, so
+    /// `col_target` answers `None` and a reference to it resolves `Maybe`, never as a column
+    /// of another relation).
+    fn json_table_cols(&self, j: &ast::JsonTable) -> Cols {
+        let Some(top) = j.json_table_columns() else {
+            return Cols::Unknown;
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![top.json_table_columns().collect::<Vec<_>>().into_iter()];
+        while let Some(list) = stack.last_mut() {
+            let Some(col) = list.next() else {
+                stack.pop();
+                continue;
+            };
+            if let Some(nested) = col.json_table_columns() {
+                stack.push(nested.json_table_columns().collect::<Vec<_>>().into_iter());
+                continue;
+            }
+            let Some(name) = col.name().and_then(|n| self.name(&n)) else {
+                return Cols::Unknown;
+            };
+            let s = stored(self.d, &name);
+            out.push(Col {
+                name: Some(s.clone()),
+                target: ColTarget::Local {
+                    level: LevelId(u32::MAX),
+                    column: Some(s),
+                },
+            });
+        }
+        Cols::Known(out)
     }
 
     /// A table reference: a visible CTE for a one-part name, else the catalog.
@@ -1452,6 +1644,28 @@ impl<'a> Builder<'a> {
                     });
                     walk.skip_subtree();
                 }
+                // ## m5-t28-fr1 (C3): a qualified star (`t.*`) reads its qualifier's row: a
+                // reference for self-containment (its column `*` is never found, but the walk
+                // stops at the level that holds `t`).
+                SyntaxKind::STAR => {
+                    let path = ast::Star::cast(n.clone())
+                        .and_then(|s| s.qualified_name())
+                        .map(|q| self.path(&q));
+                    if let Some(path) = path {
+                        self.pending.push(Pending {
+                            range: n.text_range(),
+                            scope,
+                            path: path.map(|mut p| {
+                                p.push(Ident {
+                                    text: Arc::from("*"),
+                                    quoted: true,
+                                });
+                                p
+                            }),
+                        });
+                    }
+                    walk.skip_subtree();
+                }
                 SyntaxKind::SELECT_STMT if n != *node => {
                     let s = ast::SelectStmt::cast(n).expect("a SELECT_STMT node");
                     let env = self.env_of(Some(scope));
@@ -1466,6 +1680,19 @@ impl<'a> Builder<'a> {
                 k if n != *node && Stmt::can_cast(k) => walk.skip_subtree(),
                 _ => {}
             }
+        }
+    }
+
+    /// ## m5-t14c: a subscripted or field target: its first part is the column (resolved in
+    /// `target_scope`), its later parts field names; its subscripts are expressions read in
+    /// `value_scope`.
+    fn column_target(&mut self, t: &ast::ColumnTarget, target_scope: u32, value_scope: u32) {
+        if let Some(first) = t.name_refs().next() {
+            self.target_column(&first, target_scope);
+        }
+        for e in t.exprs() {
+            self.region(e.syntax().text_range(), value_scope);
+            self.scan(e.syntax(), value_scope);
         }
     }
 
@@ -1615,6 +1842,14 @@ impl<'a> Builder<'a> {
                     for n in c.name_refs() {
                         self.target_column(&n, target_scope);
                     }
+                    for t in c.syntax().children().filter_map(ast::ColumnTarget::cast) {
+                        self.column_target(&t, target_scope, value_scope);
+                    }
+                }
+                // ## m5-t14c: a subscripted or field target (`a[1]`, `f1[5].q2`).
+                Some(ast::SetTarget::ColumnTarget(t)) => {
+                    self.region(t.syntax().text_range(), target_scope);
+                    self.column_target(&t, target_scope, value_scope);
                 }
                 None => {}
             }
@@ -1646,6 +1881,11 @@ impl<'a> Builder<'a> {
         if let Some(cols) = i.column_list() {
             for n in cols.name_refs() {
                 self.target_column(&n, ts);
+            }
+            // ## m5-t14c: `INSERT INTO t (a[1], b.c)`: the column is the first part; a
+            // subscript sees no other relation (the source is not visible to the target list).
+            for t in cols.syntax().children().filter_map(ast::ColumnTarget::cast) {
+                self.column_target(&t, ts, ts);
             }
         }
         let mut from_query = false;
@@ -2081,7 +2321,14 @@ pub(crate) fn find_cte(
             let cte = &t.ctes[c as usize];
             // A reference before the CTE's own text is a forward reference.
             let forward = node.list && at.start() < cte.range.start();
+            // ## m5-t28-fr1 (C2): with the server's name rule unknown (MySQL's
+            // `lower_case_table_names`), two ASCII names that differ beyond ASCII case still
+            // never match under any rule.
+            let ascii_apart = cte.name.text.is_ascii()
+                && name.text.is_ascii()
+                && !cte.name.text.eq_ignore_ascii_case(&name.text);
             match idents_match(ctx, NameClass::Table, &cte.name, name) {
+                Tri::Maybe if ascii_apart => {}
                 Tri::Yes if !forward || node.forward => return CteHit::Found(c),
                 Tri::Yes => return CteHit::Uncertain(Some(c)),
                 Tri::Maybe => return CteHit::Uncertain(None),

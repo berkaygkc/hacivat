@@ -109,7 +109,7 @@ use smallvec::SmallVec;
 
 use crate::element::{FrameLayout, VisibleRows};
 use crate::marks::MarkStore;
-use crate::service::{ExecAction, ExecAt, ExecPreview, PreviewState, ReachEnd};
+use crate::service::{ExecAction, ExecAt, ExecPreview, PreviewState, ReachEnd, ReachZone};
 use crate::view::EditorView;
 
 /// How long the band waits after a change or a move before it asks (UI-EDIT-21 step 1).
@@ -268,6 +268,11 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
         Refresh::AnalysisLanded | Refresh::ContextChanged => {
             if v.band.pending.is_none() {
                 ask(v);
+                cx.notify();
+            } else if why == Refresh::AnalysisLanded && ask(v) {
+                // ## m5-t28-fr1 (I1 a): what landed answers now (a subquery map a waiting
+                // answer needed); the timer's ask would only repeat it.
+                v.band.pending = None;
                 cx.notify();
             }
         }
@@ -511,6 +516,11 @@ struct Reach {
     /// closing_quotes`); emptied by any deletion since the answer (what closes what is then
     /// unknown).
     closing: SmallVec<[usize; 4]>,
+    // ## m5-t28
+    /// Where in the statement it holds (`CaretReach::zone`), mapped with it; `nowhere`: its
+    /// ranges were not of the text (it holds at no other caret).
+    zone: Option<ReachZone>,
+    nowhere: bool,
 }
 
 /// The longest text the carry reads to vouch for an edit: a longer insertion drops the
@@ -539,6 +549,12 @@ impl Reach {
                 && buf.is_char_boundary(**q)
                 && matches!(char_at(buf, **q), Some('\'' | '"'))
         };
+        // ## m5-t28: a zone off the text holds nowhere (fail closed).
+        let nowhere = r.zone.as_ref().is_some_and(|z| {
+            let ranges: SmallVec<[Range<usize>; 4]> =
+                z.within.iter().chain(&z.except).cloned().collect();
+            !fits(buf, &ranges)
+        });
         Some(Reach {
             start: r.smart.start,
             body,
@@ -546,6 +562,8 @@ impl Reach {
             end: r.end,
             delimiter: r.delimiter.clone(),
             closing: r.closing_quotes.iter().filter(quote).copied().collect(),
+            zone: r.zone.clone(),
+            nowhere,
         })
     }
 
@@ -596,9 +614,34 @@ impl Reach {
                 .iter()
                 .filter_map(|&q| d.map_pos(q, Bias::After, MapMode::TrackAfter))
                 .collect();
+            // ## m5-t28: the zone's ranges grow with text typed at their edges; a deletion may
+            // take a parenthesis with it, so it drops the answer.
+            if let Some(z) = self.zone.as_mut() {
+                if d.replaced().any(|(old, _)| !old.is_empty()) {
+                    return false;
+                }
+                let grow = |r: &mut Range<usize>| {
+                    let start = at(d, r.start, Bias::Before);
+                    let end = at(d, r.end, Bias::After);
+                    *r = start..end.max(start);
+                };
+                z.within.iter_mut().for_each(grow);
+                z.except.iter_mut().for_each(grow);
+            }
         }
         let len = buf.len_bytes();
         body0 = body0.min(len);
+        // ## m5-t28-fr1 (C1): a narrowed answer (a subquery drawn) survives only blanks typed
+        // in its statement: a word may make the subquery correlated, and Run would then send
+        // the whole statement where the band shows the subquery.
+        if self.zone.as_ref().is_some_and(|z| z.narrowed)
+            && inserted.iter().any(|r| {
+                let r = r.start.min(len)..r.end.min(len);
+                r.end >= self.start && r.start <= self.tail.max(body0) && !blank(buf, r)
+            })
+        {
+            return false;
+        }
         self.start = self.start.min(body0);
         // Text inserted before the statement's end (in it, or in what comes before it). Its
         // first word, where its first unit starts (past its leading comments), says what it is
@@ -780,8 +823,23 @@ impl Reach {
         Some((last, true))
     }
 
-    /// Whether Run at `caret` of `buf` means this statement (the type docs).
+    /// Whether Run at `caret` of `buf` means this statement (the type docs), and, with a zone,
+    /// the same part of it (## m5-t28).
     fn holds(&self, buf: &TextBuffer, caret: usize) -> bool {
+        if self.nowhere {
+            return false;
+        }
+        if let Some(z) = &self.zone {
+            let inside = |r: &Range<usize>| r.start <= caret && caret <= r.end;
+            if z.within.as_ref().is_some_and(|w| !inside(w)) || z.except.iter().any(inside) {
+                return false;
+            }
+        }
+        self.holds_statement(buf, caret)
+    }
+
+    /// Whether Run at `caret` of `buf` means this statement.
+    fn holds_statement(&self, buf: &TextBuffer, caret: usize) -> bool {
         // A smart range starts at its first token or comment: blanks typed at its start are
         // not in it.
         let start = first_non_blank(buf, self.start..self.body);
@@ -1329,7 +1387,11 @@ pub(crate) fn layout(
                 line == l1 && u.end < lr.end && !blank_outside(buf, u.end..lr.end, true);
             if !left_out && !right_out {
                 s.rects.push(BandRect {
-                    bounds: Bounds::new(point(area.left(), row.top), size(area.size.width, lh)),
+                    // ## m5-t12b (named line): every visual row of a wrapped line.
+                    bounds: Bounds::new(
+                        point(area.left(), row.top),
+                        size(area.size.width, row.bottom(lh) - row.top),
+                    ),
                     style: plan.style,
                     exact: false,
                     separator: multi && ui > 0 && line == l0,
@@ -1351,12 +1413,12 @@ pub(crate) fn layout(
             if c1 <= c0 {
                 continue;
             }
-            let (Some(x0), Some(x1)) = (layout.x_for_offset(c0), layout.x_for_offset(c1)) else {
-                continue;
-            };
-            if x1 > x0 {
+            // ## m5-t12b (named lines): one exact tint per visual row it covers.
+            for (a, b, top) in layout.spans(row, &(c0..c1), false) {
+                let x0 = px((layout.origin_x + f64::from(a)) as f32);
+                let x1 = px((layout.origin_x + f64::from(b)) as f32);
                 s.rects.push(BandRect {
-                    bounds: Bounds::new(point(x0, row.top), size(x1 - x0, lh)),
+                    bounds: Bounds::new(point(x0, top), size(x1 - x0, lh)),
                     style: plan.style,
                     exact: true,
                     separator: false,
@@ -1798,6 +1860,7 @@ mod tests {
                     end,
                     delimiter: None,
                     closing_quotes: SmallVec::new(),
+                    zone: None,
                 }),
             });
         }

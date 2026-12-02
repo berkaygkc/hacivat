@@ -76,6 +76,8 @@ pub use candidates::{
     Candidate, CandidateKind, CaretOrSelection, LABEL_MAX_CHARS, RangeResolution, SubqueryOracle,
     UnitKind, UnitSpan,
 };
+// ## m5-t28 (R-M5-34): the lexical subquery holds.
+pub use candidates::{QUERY_HOLD_SCAN, in_query_hold, opens_query, query_holds};
 pub use policy::{ExecPolicy, InsidePolicy, OutsidePolicy, SelectionPolicy};
 
 use crate::document::DocSnapshot;
@@ -390,14 +392,50 @@ impl<'a> View<'a> {
         })
     }
 
-    /// The chooser at the statement `stmts[i]` (HV-EXEC-02): candidates in resolve order,
-    /// duplicates removed; one candidate runs directly (D-011).
+    // ## m5-t28-fr1 (interim ruling R-M5-79, PO to confirm)
+    /// The chooser at the statement `stmts[i]` (HV-EXEC-02), with the innermost runnable
+    /// subquery at the caret as a candidate only where it changes nothing else: when the console
+    /// remembers the subquery kind (it is then preselected), or when the chooser opens anyway
+    /// (first, not preselected). Without either, the caret runs what it runs outside every
+    /// subquery: a single statement still runs directly, so crossing a parenthesis never turns
+    /// a direct run into a chooser.
     fn ask(
         &self,
         stmts: &[&'a Stmt],
         i: usize,
         caret: TextSize,
         subq: Option<&dyn SubqueryOracle>,
+        remembered: Option<CandidateKind>,
+    ) -> RangeResolution {
+        let executing = self.mode == SplitMode::Execution;
+        let run = View {
+            mode: SplitMode::Execution,
+            ..*self
+        };
+        if executing && let Some(refused) = run.refusal(&[stmts[i]], None) {
+            return refused;
+        }
+        let sub = self.subquery(stmts[i], caret, subq);
+        if remembered == Some(CandidateKind::Subquery) && sub.is_some() {
+            return self.ask_with(stmts, i, sub, remembered);
+        }
+        // The chooser opens anyway: the same chooser with the subquery first (deduplicated as
+        // every candidate is: a subquery that is the whole statement stays one entry).
+        match self.ask_with(stmts, i, None, remembered) {
+            RangeResolution::Ask { .. } if sub.is_some() => {
+                self.ask_with(stmts, i, sub, remembered)
+            }
+            other => other,
+        }
+    }
+
+    /// The chooser at the statement `stmts[i]` (HV-EXEC-02): candidates in resolve order,
+    /// duplicates removed; one candidate runs directly (D-011). `sub`: the subquery candidate.
+    fn ask_with(
+        &self,
+        stmts: &[&'a Stmt],
+        i: usize,
+        sub: Option<UnitSpan>,
         remembered: Option<CandidateKind>,
     ) -> RangeResolution {
         let text = self.doc.text();
@@ -414,7 +452,7 @@ impl<'a> View<'a> {
         }
         let units = |s: &[&Stmt]| -> Vec<UnitSpan> { s.iter().map(|s| UnitSpan::of(s)).collect() };
         let mut tried = Vec::with_capacity(5);
-        if let Some(u) = self.subquery(stmt, caret, subq) {
+        if let Some(u) = sub {
             tried.push((CandidateKind::Subquery, vec![u]));
         }
         tried.push((CandidateKind::Statement, vec![UnitSpan::of(stmt)]));

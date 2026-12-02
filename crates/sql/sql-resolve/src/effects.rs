@@ -2321,3 +2321,62 @@ pub(crate) mod syn {
             })
     }
 }
+
+// ## m5-t25 (named exception in Task 22's file, ADR 0010 `## m5-t25`): the Script fold one
+// statement at a time, for `sql-sema`'s per-statement contexts. `fold_effects` folds a whole
+// prefix and copies its delta list: asked for every statement of a script it is O(n²) in time
+// and memory (a 2 MB migration script held 37 GB). The fold only ever appends to its delta
+// list, so one pass can hand out each statement's context without its deltas, and the deltas
+// as one shared list.
+
+/// [`fold_effects`] in [`ResolveMode::Script`], one statement at a time.
+pub struct ScriptFold {
+    fold: Fold,
+}
+
+impl ScriptFold {
+    /// The fold of no statement: [`ScriptFold::context_light`] is `start`'s Script context.
+    pub fn new(start: &StmtContext) -> ScriptFold {
+        ScriptFold {
+            fold: Fold::new(start),
+        }
+    }
+
+    /// Folds one more statement's effects.
+    pub fn apply(&mut self, e: &StmtEffects) {
+        self.fold.apply(e);
+    }
+
+    /// The context before the next statement, as `fold_effects` answers it for the statements
+    /// applied so far, **without its deltas**: `deltas` and `delta_paths` are empty; they are the
+    /// first [`ScriptFold::deltas_len`] entries of [`ScriptFold::deltas`] and
+    /// [`ScriptFold::delta_paths`] (the fold only appends to them).
+    pub fn context_light(&self) -> StmtContext {
+        let f = &self.fold;
+        StmtContext {
+            session: crate::context::PinnedSession {
+                search_path: f.effective(),
+                database: f.ctx.session.database.clone(),
+            },
+            deltas: Vec::new(),
+            effects_unknown: f.ctx.effects_unknown,
+            delta_paths: Vec::new(),
+            path_from_file: f.ctx.path_from_file || f.path.by_file || f.temp_lead,
+        }
+    }
+
+    /// How many deltas the context before the next statement holds.
+    pub fn deltas_len(&self) -> usize {
+        self.fold.ctx.deltas.len()
+    }
+
+    /// Every delta folded so far, in order.
+    pub fn deltas(&self) -> &[Arc<DdlDelta>] {
+        &self.fold.ctx.deltas
+    }
+
+    /// The search path each of [`ScriptFold::deltas`] was made under (`None`: the base view's).
+    pub fn delta_paths(&self) -> &[Option<Lookup<Arc<[SearchPathEntry]>>>] {
+        &self.fold.ctx.delta_paths
+    }
+}

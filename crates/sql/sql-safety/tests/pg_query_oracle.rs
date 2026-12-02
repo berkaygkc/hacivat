@@ -284,7 +284,12 @@ fn theirs(sql: &str) -> Option<Verdict<String>> {
         let rest = &text[at + m.len()..];
         let nm = &rest[..rest.find('(').unwrap_or(0)];
         let nested_set = nm == "VariableSetStmt" && kind != "VariableSetStmt";
-        if nm.ends_with("Stmt") && !matches!(nm, "SelectStmt" | "ReturnStmt") && !nested_set {
+        // ## m5-t14c: `ReplicaIdentityStmt` is `ALTER TABLE … REPLICA IDENTITY`'s subcommand
+        // payload, no statement.
+        if nm.ends_with("Stmt")
+            && !matches!(nm, "SelectStmt" | "ReturnStmt" | "ReplicaIdentityStmt")
+            && !nested_set
+        {
             *stmts.entry(nm.to_string()).or_insert(0) += 1;
         }
     }
@@ -1040,6 +1045,372 @@ fn ddl_utility_combinations() -> Vec<String> {
         "CREATE OR REPLACE TRIGGER g INSTEAD OF DELETE ON v REFERENCING OLD TABLE AS o FOR EACH STATEMENT EXECUTE FUNCTION f()",
     ] {
         out.push(s.to_string());
+    }
+    out
+}
+
+// ---------------------------------------------------------------- ## m5-t14c
+
+/// ## m5-t14c (R-M5-71): the DDL forms Task 14c reads, built from parts — partitions and typed
+/// tables (heads × element lists × bounds × tails), every `ALTER TABLE|INDEX|VIEW|MATERIALIZED
+/// VIEW|FOREIGN TABLE|TYPE` subcommand alone and in pairs over each target, table and column
+/// constraints × attribute runs (`processCASbits`' checks), `DROP`/`COMMENT ON`/`ALTER … RENAME`
+/// of every kind × name forms, and the `GRANT`/`REVOKE` forms: every one our Strict accepts,
+/// libpg_query parses as the same kinds, CTE bodies, inner statements and statement nodes.
+#[test]
+fn t14c_ddl_combinations_agree_with_libpg_query() {
+    let statements = t14c_combinations();
+    let mut accepted = 0;
+    let mut kinds = BTreeSet::new();
+    for sql in &statements {
+        if let (Some(k), _) = agree(sql) {
+            accepted += 1;
+            kinds.insert(k);
+        }
+    }
+    println!(
+        "HV-FACT m5-t14c ddl_combinations={} strict_accepted={accepted} kinds={}",
+        statements.len(),
+        kinds.len()
+    );
+    assert!(accepted * 4 > statements.len(), "{accepted}");
+    assert!(kinds.len() >= 8, "{kinds:?}");
+}
+
+/// The statements of [`t14c_ddl_combinations_agree_with_libpg_query`].
+fn t14c_combinations() -> Vec<String> {
+    let mut out = Vec::new();
+    // Partitions and typed tables.
+    let elements = [
+        "",
+        " (a NOT NULL)",
+        " (a WITH OPTIONS DEFAULT 1, CONSTRAINT c CHECK (a > 0) NO INHERIT)",
+        " (PRIMARY KEY (a), UNIQUE (b) DEFERRABLE)",
+        " (a int)",
+        " ()",
+        " (LIKE u)",
+        " (a NOT NULL NO INHERIT, NOT NULL b)",
+    ];
+    let bounds = [
+        " FOR VALUES IN (1, 2)",
+        " FOR VALUES IN ((SELECT 1), f(), 'x' || 'y')",
+        " FOR VALUES IN (DEFAULT)",
+        " FOR VALUES IN ()",
+        " FOR VALUES FROM (MINVALUE) TO (MAXVALUE)",
+        " FOR VALUES FROM (1, minvalue) TO (2, maxvalue + 1)",
+        " FOR VALUES FROM (1) TO",
+        " FOR VALUES WITH (MODULUS 2, REMAINDER 0)",
+        " FOR VALUES WITH (remainder 1, modulus 4)",
+        " FOR VALUES WITH (MODULUS 2)",
+        " FOR VALUES WITH (MODULUS 2, MODULUS 3, REMAINDER 1)",
+        " FOR VALUES WITH (MODULUS 2.5, REMAINDER 1)",
+        " FOR VALUES WITH (MODULUS 2147483648, REMAINDER 1)",
+        " FOR VALUES WITH (modulus 0x10, remainder 0b1)",
+        " DEFAULT",
+        "",
+    ];
+    let tails = [
+        "",
+        " PARTITION BY RANGE (a)",
+        " USING heap",
+        " WITH (fillfactor = 70, toast.autovacuum_enabled = off)",
+        " WITHOUT OIDS",
+        " ON COMMIT DROP",
+        " TABLESPACE ts",
+        " AS SELECT 1",
+        " INHERITS (u)",
+    ];
+    for head in [
+        "CREATE TABLE p PARTITION OF t",
+        "CREATE TEMP TABLE IF NOT EXISTS p PARTITION OF s.t",
+    ] {
+        for e in elements {
+            for b in bounds {
+                out.push(format!("{head}{e}{b}"));
+            }
+            for tail in tails {
+                out.push(format!("{head}{e} FOR VALUES IN (1){tail}"));
+            }
+        }
+    }
+    for e in elements {
+        for tail in tails {
+            out.push(format!("CREATE TABLE t OF ty{e}{tail}"));
+            out.push(format!("CREATE TABLE t OF{e}{tail}"));
+        }
+    }
+    // ALTER subcommands.
+    let actions = [
+        "ATTACH PARTITION p FOR VALUES IN (1)",
+        "ATTACH PARTITION p DEFAULT",
+        "ATTACH PARTITION p",
+        "DETACH PARTITION p",
+        "DETACH PARTITION p CONCURRENTLY",
+        "DETACH PARTITION p FINALIZE",
+        "ENABLE ROW LEVEL SECURITY",
+        "NO FORCE ROW LEVEL SECURITY",
+        "FORCE ROW SECURITY",
+        "ENABLE TRIGGER g",
+        "ENABLE ALWAYS TRIGGER g",
+        "ENABLE REPLICA TRIGGER ALL",
+        "DISABLE TRIGGER USER",
+        "ENABLE RULE r",
+        "DISABLE RULE ALL",
+        "REPLICA IDENTITY FULL",
+        "REPLICA IDENTITY USING INDEX i",
+        "REPLICA IDENTITY i",
+        "SET LOGGED",
+        "SET UNLOGGED",
+        "SET WITHOUT OIDS",
+        "SET WITHOUT CLUSTER",
+        "CLUSTER ON i",
+        "SET ACCESS METHOD heap",
+        "SET ACCESS METHOD DEFAULT",
+        "SET TABLESPACE ts",
+        "SET (fillfactor = 10, toast.x = off, y)",
+        "RESET (a, b.c)",
+        "RESET (a = 1)",
+        "SET (a.b.c = 1)",
+        "INHERIT p",
+        "NO INHERIT s.p",
+        "OF ty",
+        "NOT OF",
+        "VALIDATE CONSTRAINT c",
+        "ALTER CONSTRAINT c DEFERRABLE INITIALLY DEFERRED",
+        "ALTER CONSTRAINT c NOT ENFORCED",
+        "ALTER CONSTRAINT c NOT VALID",
+        "ALTER CONSTRAINT c INHERIT",
+        "ALTER CONSTRAINT c NO INHERIT",
+        "ALTER CONSTRAINT c",
+        "OPTIONS (ADD a 'x', SET b 'y', DROP c)",
+        "OPTIONS (a 'x')",
+        "OPTIONS (DROP a 'x')",
+        "ALTER COLUMN a SET STATISTICS 10",
+        "ALTER COLUMN a SET STATISTICS DEFAULT",
+        "ALTER COLUMN 1 SET STATISTICS 10",
+        "ALTER COLUMN 1 SET STORAGE MAIN",
+        "ALTER a SET STORAGE DEFAULT",
+        "ALTER a SET COMPRESSION lz4",
+        "ALTER a SET (n_distinct = 1)",
+        "ALTER a RESET (n_distinct)",
+        "ALTER a SET EXPRESSION AS (b + 1)",
+        "ALTER a SET EXPRESSION AS b",
+        "ALTER a DROP EXPRESSION IF EXISTS",
+        "ALTER a ADD GENERATED ALWAYS AS IDENTITY",
+        "ALTER a ADD GENERATED BY DEFAULT AS IDENTITY (START 1 INCREMENT 2 CACHE 3)",
+        "ALTER a SET GENERATED ALWAYS",
+        "ALTER a RESTART",
+        "ALTER a RESTART WITH 4 SET MAXVALUE 10 SET NO CYCLE",
+        "ALTER a SET START 1",
+        "ALTER a SET RESTART 1",
+        "ALTER a DROP IDENTITY",
+        "ALTER a OPTIONS (ADD p 'v')",
+        "ADD CONSTRAINT k NOT NULL a",
+        "ADD NOT NULL a NO INHERIT",
+        "ADD PRIMARY KEY USING INDEX i",
+        "ADD UNIQUE USING INDEX i INITIALLY DEFERRED",
+        "ADD EXCLUDE USING gist (a WITH &&, (b) WITH OPERATOR(pg_catalog.=)) WHERE (a > 0)",
+        "ADD EXCLUDE (a WITH &&) WHERE a > 0",
+        "ADD CONSTRAINT k FOREIGN KEY (a, PERIOD b) REFERENCES u (x, PERIOD y)",
+        "ADD COLUMN a text STORAGE PLAIN COMPRESSION pglz",
+        "ADD ATTRIBUTE a int",
+        "DROP ATTRIBUTE IF EXISTS a CASCADE",
+        "ALTER ATTRIBUTE a SET DATA TYPE text COLLATE \"C\" RESTRICT",
+        "ALTER ATTRIBUTE a TYPE int",
+        "OWNER TO r",
+    ];
+    for target in [
+        "TABLE t",
+        "TABLE IF EXISTS ONLY t",
+        "TABLE t *",
+        "INDEX i",
+        "INDEX IF EXISTS i",
+        "VIEW v",
+        "MATERIALIZED VIEW IF EXISTS m",
+        "FOREIGN TABLE f",
+        "FOREIGN TABLE IF EXISTS ONLY f",
+        "TYPE ty",
+        "SEQUENCE s",
+    ] {
+        for (i, a) in actions.iter().enumerate() {
+            out.push(format!("ALTER {target} {a}"));
+            let b = actions[(i * 7 + 3) % actions.len()];
+            out.push(format!("ALTER {target} {a}, {b}"));
+        }
+    }
+    // Constraints and their attributes.
+    let attrs = [
+        "",
+        " DEFERRABLE",
+        " NOT DEFERRABLE",
+        " INITIALLY DEFERRED",
+        " INITIALLY IMMEDIATE",
+        " NOT VALID",
+        " NO INHERIT",
+        " ENFORCED",
+        " NOT ENFORCED",
+        " DEFERRABLE INITIALLY DEFERRED",
+        " NOT DEFERRABLE INITIALLY DEFERRED",
+        " INITIALLY DEFERRED NOT DEFERRABLE",
+        " ENFORCED NOT ENFORCED",
+        " INITIALLY IMMEDIATE INITIALLY DEFERRED",
+        " NOT VALID NO INHERIT",
+        " NO INHERIT DEFERRABLE",
+    ];
+    for c in [
+        "CHECK (a > 0)",
+        "NOT NULL a",
+        "UNIQUE (a)",
+        "PRIMARY KEY (a, b WITHOUT OVERLAPS)",
+        "EXCLUDE (a WITH =)",
+        "FOREIGN KEY (a) REFERENCES u",
+        "UNIQUE USING INDEX i",
+    ] {
+        for at in attrs {
+            out.push(format!("CREATE TABLE t (a int, CONSTRAINT k {c}{at})"));
+            out.push(format!("ALTER TABLE t ADD {c}{at}"));
+        }
+    }
+    for c in [
+        "NOT NULL",
+        "UNIQUE",
+        "PRIMARY KEY",
+        "REFERENCES u",
+        "CHECK (a > 0)",
+        "DEFAULT 1",
+        "GENERATED ALWAYS AS IDENTITY (START WITH 2)",
+    ] {
+        for at in attrs {
+            out.push(format!("CREATE TABLE t (a int {c}{at})"));
+        }
+    }
+    // DROP, COMMENT ON, ALTER … RENAME of every kind.
+    let kinds = [
+        "AGGREGATE",
+        "CAST",
+        "COLLATION",
+        "CONVERSION",
+        "DATABASE",
+        "DOMAIN",
+        "EVENT TRIGGER",
+        "EXTENSION",
+        "FOREIGN DATA WRAPPER",
+        "FOREIGN TABLE",
+        "FUNCTION",
+        "GROUP",
+        "LANGUAGE",
+        "PROCEDURAL LANGUAGE",
+        "LARGE OBJECT",
+        "OPERATOR",
+        "OPERATOR CLASS",
+        "OPERATOR FAMILY",
+        "POLICY",
+        "PROCEDURE",
+        "PUBLICATION",
+        "ROLE",
+        "ROUTINE",
+        "RULE",
+        "SCHEMA",
+        "SERVER",
+        "STATISTICS",
+        "SUBSCRIPTION",
+        "TABLESPACE",
+        "TEXT SEARCH PARSER",
+        "TEXT SEARCH DICTIONARY",
+        "TEXT SEARCH CONFIGURATION",
+        "TRANSFORM",
+        "TRIGGER",
+        "TYPE",
+        "USER",
+        "ACCESS METHOD",
+    ];
+    let names = [
+        "a",
+        "s.a",
+        "a, b",
+        "IF EXISTS a",
+        "a(int)",
+        "a(*)",
+        "a(int ORDER BY text)",
+        "+ (int, int)",
+        "s.=== (NONE, int)",
+        "(int AS text)",
+        "a USING btree",
+        "a ON t",
+        "FOR int LANGUAGE sql",
+        "42",
+        "public",
+        "a.b.c",
+    ];
+    for k in kinds {
+        for n in names {
+            out.push(format!("DROP {k} {n}"));
+            out.push(format!("DROP {k} {n} CASCADE"));
+            out.push(format!("COMMENT ON {k} {n} IS 'x'"));
+            out.push(format!("ALTER {k} {n} RENAME TO z"));
+        }
+    }
+    for r in [
+        "ALTER TYPE t RENAME ATTRIBUTE a TO b CASCADE",
+        "ALTER TYPE t RENAME ATTRIBUTE a TO b",
+        "ALTER DOMAIN d RENAME CONSTRAINT a TO b",
+        "ALTER TABLE t RENAME ATTRIBUTE a TO b",
+        "ALTER FOREIGN TABLE IF EXISTS ONLY f RENAME COLUMN a TO b",
+        "ALTER FOREIGN TABLE f RENAME TO g",
+        "ALTER POLICY IF EXISTS p ON t RENAME TO q",
+        "ALTER ROLE current_user RENAME TO r",
+        "ALTER ROLE r RENAME TO none",
+        "COMMENT ON CONSTRAINT c ON DOMAIN d IS 'x'",
+        "COMMENT ON CONSTRAINT c ON t IS 'x'",
+    ] {
+        out.push(r.to_string());
+    }
+    // GRANT and REVOKE.
+    for on in [
+        " ON FUNCTION f(int, text)",
+        " ON PROCEDURE p()",
+        " ON ROUTINE r(IN a int)",
+        " ON LARGE OBJECT 1, 2",
+        " ON FOREIGN DATA WRAPPER w",
+        " ON FOREIGN SERVER s, t",
+        " ON PARAMETER p",
+    ] {
+        for tail in [
+            "",
+            " WITH GRANT OPTION",
+            " GRANTED BY r",
+            " WITH GRANT OPTION GRANTED BY CURRENT_ROLE",
+        ] {
+            out.push(format!("GRANT ALL{on} TO u{tail}"));
+        }
+        out.push(format!("REVOKE ALL{on} FROM u GRANTED BY r CASCADE"));
+    }
+    for opt in [
+        "",
+        " WITH ADMIN OPTION",
+        " WITH ADMIN TRUE",
+        " WITH INHERIT FALSE, SET TRUE",
+        " WITH GRANT OPTION",
+        " WITH foo OPTION",
+        " WITH ADMIN",
+        " WITH ADMIN 1",
+    ] {
+        out.push(format!("GRANT r TO u{opt}"));
+        out.push(format!("GRANT r TO u{opt} GRANTED BY v"));
+    }
+    for r in [
+        "REVOKE INHERIT OPTION FOR r FROM u",
+        "REVOKE SET OPTION FOR r FROM u GRANTED BY v RESTRICT",
+        "REVOKE GRANT OPTION FOR r FROM u",
+        "REVOKE ADMIN OPTION FOR SELECT ON t FROM u",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE 'sql' AS 'select 1'",
+        "CREATE TABLE t AS EXECUTE p",
+        "CREATE TABLE t AS EXECUTE p (1, f()) WITH NO DATA",
+        "CREATE MATERIALIZED VIEW m USING heap AS SELECT 1",
+        "CREATE INDEX ON t (a opc (k = 1), b) NULLS NOT DISTINCT WITH (x = on)",
+        "CREATE INDEX ON t (a opc (k.j = 1))",
+    ] {
+        out.push(r.to_string());
     }
     out
 }

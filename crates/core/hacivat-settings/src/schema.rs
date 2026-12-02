@@ -651,6 +651,14 @@ pub enum LogicalOperatorStyle {
 /// The options are append-only (ADR 0010 `## m5-t01c`): Task 30 adds the ones its builders need
 /// as new `Option` fields with their `read_format`/`write_m5_keys` lines, without a named
 /// exception; an option is never renamed or removed.
+///
+/// ## m5-t30 (doc only; R-M5-70) What formatting changes: white space, line breaks and the
+/// ASCII case of keywords, nothing else. MySQL, MariaDB and SQLite name an unaliased select
+/// expression after its text (`SELECT a+1` returns a column named `a+1`, `SELECT a + 1` one
+/// named `a + 1`), so there a reformat can rename such a result column; the formatter settings'
+/// help says so (Task 42) and suggests an alias (`SELECT a + 1 AS total`). Task 30 needs no new
+/// option: `sql_fmt::FormatOptions` maps these fields one to one (`literal_case` unset follows
+/// `keyword_case`), plus the presets' layout rule (`ClauseBreak`), which is no setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct FormatSettings {
     /// `format.preset`.

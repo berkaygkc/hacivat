@@ -7,7 +7,10 @@
 //! row fails (F31): the seam leaves every statement verbatim and skipped, which fails every
 //! row. Text-dump goldens (`corpus/datagrip/fmt/*.sql`) are written with `HACIVAT_BLESS=1`.
 
-use sql_fmt::{FormatOptions, KeywordCase, ParsedStmt, format_range, normalize_keywords};
+use sql_fmt::{
+    CommaStyle, FormatOptions, Indent, KeywordCase, LogicalOperatorStyle, ParsedStmt, Preset,
+    format_range, normalize_keywords,
+};
 use sql_parser::{Limits, ParseMode, parse_statement};
 use sql_testkit::golden::ide::{
     CaseKind, FormatOut, IdeCase, Prepared, check_format, pending, run_active, statements,
@@ -31,14 +34,32 @@ fn apply(text: &str, mut edits: Vec<TextEdit>) -> Result<String, String> {
     Ok(out)
 }
 
-/// The formatter options of a row. An option the seam cannot take yet fails the row.
+/// The formatter options of a row (R-M5-55: Hacivat's presets and options): the preset first,
+/// then each option the row changes. An option the seam cannot take fails the row.
 fn options(p: &Prepared) -> Result<FormatOptions, String> {
-    let mut opts = FormatOptions::default();
+    let preset = match p.setting_str("format.preset") {
+        None | Some("default") => Preset::Default,
+        Some("compact") => Preset::Compact,
+        Some("aligned") => Preset::Aligned,
+        Some(other) => return Err(format!("unknown preset {other:?}")),
+    };
+    let mut opts = FormatOptions::preset(preset);
     for (key, value) in &p.settings {
-        match (key.as_str(), value.as_str()) {
-            // Task 30 makes `FormatOptions::default()` R-M5-19's Default preset.
-            ("format.preset", Some("default")) => {}
-            ("format.keyword_case", Some(case)) => opts.keyword_case = keyword_case(case)?,
+        match (key.as_str(), value.as_str(), value.as_integer()) {
+            ("format.preset", _, _) => {}
+            ("format.keyword_case", Some(case), _) => opts.keyword_case = keyword_case(case)?,
+            ("format.comma", Some("leading"), _) => opts.comma = CommaStyle::Leading,
+            ("format.comma", Some("trailing"), _) => opts.comma = CommaStyle::Trailing,
+            ("format.logical_operator", Some("before"), _) => {
+                opts.logical_operator = LogicalOperatorStyle::Before;
+            }
+            ("format.logical_operator", Some("after"), _) => {
+                opts.logical_operator = LogicalOperatorStyle::After;
+            }
+            ("format.indent", Some("tab"), _) => opts.indent = Indent::Tab,
+            ("format.indent", None, Some(n @ (2 | 4))) => {
+                opts.indent = Indent::Spaces(u8::try_from(n).map_err(|e| e.to_string())?);
+            }
             _ => return Err(format!("setting {key} = {value} is not wired yet")),
         }
     }

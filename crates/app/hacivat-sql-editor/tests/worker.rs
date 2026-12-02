@@ -752,6 +752,22 @@ fn passes_in_flight_never_delay_another_documents_analysis(cx: &mut TestAppConte
     }
 }
 
+// ## m5-ci-7
+/// Every service parses on one pool (each console and each DDL view makes a service of its
+/// own): two services with a document open each hold the same pool, so N consoles never start
+/// N pools (the shots run's thread check, CI run 46845177202).
+#[gpui::test]
+fn every_service_parses_on_one_shared_pool(cx: &mut TestAppContext) {
+    let a = Doc::analysed(cx, "SELECT 1;", pg());
+    let b = Doc::analysed(cx, "SELECT 2;", sqlite());
+    let pa = a.svc.parse_pool().expect("a's pool, started at its open");
+    let pb = b.svc.parse_pool().expect("b's pool, started at its open");
+    assert!(
+        std::sync::Arc::ptr_eq(&pa, &pb),
+        "one pool for both services"
+    );
+}
+
 /// A document the editor shows in its reduced tier gets trees only for the viewport the editor
 /// asks statements for (R-M5-16); a scroll parses the new viewport without analysing again, and
 /// a landed syntax repaints nothing.
@@ -804,4 +820,60 @@ fn a_reduced_tier_document_parses_only_the_viewport(cx: &mut TestAppContext) {
     cx.update(|cx| d.svc.set_context(DOC, support::connected(), cx));
     wait_for(cx, "every tree", || parsed(&d).len() == 300);
     assert_eq!(d.svc.analyses(), analyses);
+}
+
+// ## m5-t28 (R-M5-25, R-M5-34; Task 18 carry)
+
+/// The subquery oracle is computed in the worker's passes, on the pool, never on the UI thread:
+/// through edits inside a subquery every pass ran off the UI thread on a big stack, no parse
+/// ever ran on the UI thread (the parser's record of the last parse on this thread stays
+/// empty), and once the map landed the preview, on the UI thread, offers the subquery: Run
+/// (D-011's `Ask`) would open the chooser on the statement with the subquery as a choice.
+#[gpui::test]
+fn oracle_never_runs_on_the_ui_thread(cx: &mut TestAppContext) {
+    assert_eq!(sql_parser::limits::last_parse_stack().entry, 0);
+    let mut d = Doc::open(
+        cx,
+        "SELECT * FROM (SELECT 1 FROM t) s;\nSELECT 2;\n",
+        Some(pg()),
+    );
+    d.svc.trace_syntax();
+    for _ in 0..5 {
+        let at = d.text().find(" FROM t").expect("the subquery");
+        d.edit(cx, at..at, ", 2");
+        cx.run_until_parked();
+    }
+    settle(cx, &d);
+    let ui = std::thread::current().id();
+    let passes = passes(&d);
+    assert!(!passes.is_empty());
+    for (version, thread, big_stack, _) in &passes {
+        assert_ne!(*thread, ui, "version {version} parsed on the UI thread");
+        assert!(big_stack, "version {version} parsed off a big stack");
+    }
+    let map = d.svc.subquery_map(DOC).expect("the subquery map landed");
+    assert_eq!(map.len(), 1, "the one statement with a subquery");
+    let at = d.text().find("2 FROM t").expect("the edited subquery");
+    let p = d
+        .preview(&caret(at), ExecAction::Execute1)
+        .expect("an answer");
+    assert_eq!(p.state, PreviewState::AskPreselected);
+    assert_eq!(
+        d.texts(&p),
+        ["SELECT * FROM (SELECT 1, 2, 2, 2, 2, 2 FROM t) s"]
+    );
+    assert_eq!(
+        p.choices, 3,
+        "the subquery, the statement and the whole script"
+    );
+    // Outside the parentheses: no subquery to offer.
+    let p = d
+        .preview(&caret(2), ExecAction::Execute1)
+        .expect("an answer");
+    assert_eq!(p.choices, 2);
+    assert_eq!(
+        sql_parser::limits::last_parse_stack().entry,
+        0,
+        "a parse ran on the UI thread"
+    );
 }

@@ -91,6 +91,8 @@ pub(crate) fn nth_category(p: &Parser<'_>, n: usize) -> Option<KwCategory> {
 pub(crate) fn nth_name_ok(p: &Parser<'_>, n: usize, pos: Pos) -> bool {
     match p.nth(n) {
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => true,
+        // ## m5-t14c-fr1: a word the server's lexer turns into a look-ahead token is no name.
+        K::WORD if nth_lookahead_token(p, n) => false,
         K::WORD => {
             let cat = nth_category(p, n);
             match pos {
@@ -180,4 +182,44 @@ pub(crate) fn qualified_len(p: &Parser<'_>, n: usize) -> usize {
         len += 2;
     }
     len
+}
+
+/// ## m5-t14c: the server's normalised form of one name token's text (`downcase_identifier`):
+/// an unquoted word in ASCII lower case, a quoted identifier unquoted (`""` → `"`) and kept as it
+/// is; `None` for a Unicode-quoted one (not decoded here: callers fail closed).
+pub(crate) fn folded_name(text: &str) -> Option<String> {
+    if let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        return Some(inner.replace("\"\"", "\""));
+    }
+    if text.starts_with(['U', 'u']) && text[1..].starts_with('&') {
+        return None;
+    }
+    Some(text.to_ascii_lowercase())
+}
+
+/// ## m5-t14c-fr1: whether the word `n` ahead is one the server's lexer replaces with a
+/// look-ahead token (`parser.c` `base_yylex`): `FORMAT` before `JSON` (`FORMAT_LA`), `NOT` before
+/// `BETWEEN|IN|LIKE|ILIKE|SIMILAR` (`NOT_LA`), `NULLS` before `FIRST|LAST` (`NULLS_LA`), `WITH`
+/// before `TIME|ORDINALITY` (`WITH_LA`), `WITHOUT` before `TIME` (`WITHOUT_LA`). No name position
+/// takes those tokens (a quoted next word is an identifier, not the keyword: no look-ahead).
+pub(crate) fn nth_lookahead_token(p: &Parser<'_>, n: usize) -> bool {
+    if p.nth(n) != K::WORD || p.nth(n + 1) != K::WORD {
+        return false;
+    }
+    let next = p.nth_text(n + 1);
+    let is = |w: &str| next.eq_ignore_ascii_case(w);
+    let w = p.nth_text(n);
+    if w.eq_ignore_ascii_case("FORMAT") {
+        is("JSON")
+    } else if w.eq_ignore_ascii_case("NOT") {
+        is("BETWEEN") || is("IN") || is("LIKE") || is("ILIKE") || is("SIMILAR")
+    } else if w.eq_ignore_ascii_case("NULLS") {
+        is("FIRST") || is("LAST")
+    } else if w.eq_ignore_ascii_case("WITH") {
+        is("TIME") || is("ORDINALITY")
+    } else if w.eq_ignore_ascii_case("WITHOUT") {
+        is("TIME")
+    } else {
+        false
+    }
 }

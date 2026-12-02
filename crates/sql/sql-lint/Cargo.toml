@@ -18,6 +18,8 @@ sql-ident.workspace = true
 sql-lexer.workspace = true
 sql-dialect.workspace = true
 sql-text.workspace = true
+# R-M5-76 (named exception, Task 31): lint fixes are verified by the formatter's checks.
+sql-fmt.workspace = true
 rowan.workspace = true
 smallvec.workspace = true
 

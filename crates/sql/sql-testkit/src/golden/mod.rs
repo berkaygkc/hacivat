@@ -36,6 +36,8 @@ use serde::Deserialize;
 
 pub use markers::{Anchor, Marked, Select};
 pub use runner::{Outcome, run};
+// ## m5-t28
+pub use runner::run_with;
 
 /// The policy a case runs under; a missing part is D-011's default.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]

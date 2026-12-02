@@ -19,6 +19,16 @@
 //! Run read. The viewport's statements go first; then the rest, unless the document is large (R-M5-16: viewport only). A newer job
 //! cancels the parsing between two statements. Trees are dropped on big stacks only
 //! (`DropOnPool`, R-M5-54).
+//!
+//! ## m5-t24 (named lines): each pass also reads the version's L2 from its trees, on the pool
+//! (`highlight::syntax_l2`: the roles and parser folds of each statement, reused for a tree the
+//! previous pass had), and publishes it with the syntax; the UI thread walks no tree.
+//!
+//! ## m5-t28 (named lines; R-M5-27, R-M5-34): each pass also brings the subquery oracle's map
+//! up to its syntax (`subquery_map`, on the pool: the runnable subqueries of every parsed
+//! statement with a parenthesised query, read from its tree), published with the syntax; and
+//! each analysis lists its statements' parenthesised queries (`Analysis::holds`), so the Run
+//! preview knows without scanning where no subquery can be named.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -44,9 +54,18 @@ use sql_text::{TextEdit, TextRange, TextSize};
 use tokio::sync::watch;
 
 use crate::chunks::RopeChunks;
+// ## m5-t28
+use sql_resolve::subquery::{
+    RunnableSubquery, SubqueryMap, document_query_holds, subqueries_of_tree,
+};
+use sql_split::exec_range::{QUERY_HOLD_SCAN, query_holds};
+use sql_syntax::SyntaxNode;
 // ## m3b-t24-exec-ui (named exception): under the console's run policy (CHOOSE-06).
 use crate::preview::{PreviewKey, preview_alike};
 use crate::{highlight, statements};
+// ## m5-t24
+use crate::highlight::SyntaxL2;
+use hacivat_text::FoldRange;
 
 /// What to analyse: one editor version under one SQL context.
 #[derive(Debug, Clone)]
@@ -89,6 +108,11 @@ pub(crate) struct Analysis {
     // ## m3c-t32-fold (named exception)
     /// The foldable ranges (`folds::folding_ranges`).
     pub folds: Arc<[hacivat_text::FoldRange]>,
+    // ## m5-t28
+    /// The parenthesised queries of every statement
+    /// (`sql_resolve::subquery::document_query_holds`): a caret in none of them has no
+    /// subquery candidate.
+    pub holds: Arc<[TextRange]>,
 }
 
 // ## m3b-t05-incremental (named lines): the worker keeps its document between jobs and brings
@@ -139,6 +163,8 @@ pub(crate) fn analyse_from(kept: Option<Kept>, job: &Job) -> (Analysis, Kept) {
         statements: statements::spans(&snap),
         // ## m3c-t32-fold (named exception)
         folds: crate::folds::folding_ranges(&snap).into(),
+        // ## m5-t28
+        holds: document_query_holds(&snap).into(),
         doc: snap,
     };
     // ## m3c-t44: the worker's relex timer (feature `bench` only).
@@ -371,6 +397,11 @@ pub(crate) async fn run(
     passes: Passes,
 ) {
     let mut syntax = Arc::new(DropOnPool::new(DocSyntax::default(), passes.pool.clone()));
+    // ## m5-t24: the L2 of `syntax`, and the fold candidates of the last published analysis.
+    let mut l2 = Arc::new(SyntaxL2::default());
+    let mut folds: Arc<[FoldRange]> = Arc::from([]);
+    // ## m5-t28: the subquery oracle's map of the last pass.
+    let mut subqueries = Arc::new(SubqueryMap::default());
     // The version and context generation of the last published analysis.
     let mut analysed: Option<(u64, u64)> = None;
     // ## m3b-t05-incremental: the document kept between jobs (dropped after a panic: the next
@@ -395,6 +426,8 @@ pub(crate) async fn run(
                             kept = Some(doc);
                             count.fetch_add(1, Ordering::Relaxed);
                             let snap = analysis.doc.clone();
+                            // ## m5-t24
+                            folds = analysis.folds.clone();
                             if out.send(Some(Arc::new(analysis))).is_err() {
                                 return;
                             }
@@ -412,7 +445,16 @@ pub(crate) async fn run(
             // ## m5-t18: the syntax, after the analysis. ## m5-t18-fr1 (I1): waited for beside
             // the next job, never blocking this executor thread.
             if let Some(doc) = doc {
-                match passes.run(&mut jobs, &mut syntax, &doc, &job).await {
+                match passes
+                    .run(
+                        &mut jobs,
+                        (&mut syntax, &mut l2, &mut subqueries),
+                        &doc,
+                        &job,
+                        &folds,
+                    )
+                    .await
+                {
                     PassEnd::Done => {}
                     PassEnd::NewJob => woke = true,
                     PassEnd::Closed => return,
@@ -456,15 +498,24 @@ pub(crate) struct Syntax {
     /// ## m5-t18-fr1: the version's last planned pass ran to its end (not cancelled).
     #[cfg_attr(
         not(feature = "test-support"),
-        expect(dead_code, reason = "Task 24 reads it; until then only the tests do")
+        expect(dead_code, reason = "only the tests read it before Task 28")
     )]
     pub complete: bool,
     /// The trees (dropped on the pool, R-M5-54).
     #[cfg_attr(
         not(feature = "test-support"),
-        expect(dead_code, reason = "Task 24 reads it; until then only the tests do")
+        expect(
+            dead_code,
+            reason = "Task 24 reads their L2 (`l2`); the trees are Task 28's"
+        )
     )]
     pub syntax: Arc<DropOnPool<DocSyntax>>,
+    // ## m5-t24
+    /// The trees' L2 (roles and parser folds), read on the pool; it holds no tree.
+    pub l2: Arc<SyntaxL2>,
+    // ## m5-t28
+    /// The subquery oracle's map of the parsed statements (no trees).
+    pub subqueries: Arc<SubqueryMap>,
 }
 
 impl Syntax {
@@ -611,8 +662,53 @@ pub(crate) type Wait = Box<dyn Fn(Duration) -> Task<()> + Send + Sync>;
 pub(crate) const PASS_POLL: Duration = Duration::from_millis(2);
 
 /// What a pass job sends back: the new syntax (dropped on the pool wherever its last holder
-/// lets go) and what the pass did; `None` after a contained panic.
-type PassResult = Option<(Arc<DropOnPool<DocSyntax>>, ReparseStats)>;
+/// lets go), ## m5-t24: its L2, and what the pass did; `None` after a contained panic.
+/// ## m5-t28: and the subquery map of the new syntax.
+type PassResult = Option<(
+    Arc<DropOnPool<DocSyntax>>,
+    Arc<SyntaxL2>,
+    ReparseStats,
+    Arc<SubqueryMap>,
+)>;
+
+// ## m5-t28 (R-M5-27, R-M5-34; the Task 18 carry: the oracle runs in a worker pass on the pool)
+/// The runnable subqueries of every parsed statement of `syntax` (brought up to `doc`) that
+/// has a parenthesised query, or is too long for the preview to scan (`QUERY_HOLD_SCAN`), by
+/// key and text: kept from `prev` for a statement whose text and context are the same, else
+/// read from its tree (syntax only: `sql_resolve::subquery`). Runs on the pool: it walks trees.
+pub(crate) fn subquery_map(
+    doc: &DocSnapshot,
+    syntax: &DocSyntax,
+    prev: &SubqueryMap,
+) -> SubqueryMap {
+    debug_assert!(on_big_stack(), "a tree walk off the big stack (R-M5-25)");
+    let mut map = SubqueryMap::new(*doc.ctx());
+    let same = prev.ctx() == Some(doc.ctx());
+    for it in &syntax.items {
+        let (Some(green), Some(source)) = (&it.green, &it.source) else {
+            continue;
+        };
+        if query_holds(doc, it.range, QUERY_HOLD_SCAN).is_some_and(|h| h.is_empty()) {
+            continue;
+        }
+        if same && let Some((source, subs)) = prev.get(it.key, source) {
+            map.insert(it.key, source, subs);
+            continue;
+        }
+        let root = SyntaxNode::new_root(green.clone());
+        let at = it.range.start();
+        let subs: Arc<[RunnableSubquery]> =
+            subqueries_of_tree(doc, it.range, &root, it.errors.is_empty())
+                .into_iter()
+                .map(|s| RunnableSubquery {
+                    hold: s.hold - at,
+                    unit: s.unit - at,
+                })
+                .collect();
+        map.insert(it.key, source.clone(), subs);
+    }
+    map
+}
 
 impl Passes {
     /// Brings `syntax` up to `doc` (the analysis of `job`) in up to two passes, each published:
@@ -623,12 +719,20 @@ impl Passes {
     /// thread never waits on a parse: a newer job ends the wait at once ([`PassEnd::NewJob`]) and its analysis starts; the pass,
     /// which asks the jobs channel before each parse, stops at its next statement, and its
     /// result is dropped on the pool.
+    ///
+    /// ## m5-t24: `l2` follows `syntax`; `folds` are the analysis's of this version (the token
+    /// rules' candidates the parser's replace statement by statement).
     async fn run(
         &self,
         jobs: &mut watch::Receiver<Option<Job>>,
-        syntax: &mut Arc<DropOnPool<DocSyntax>>,
+        (syntax, l2, subqueries): (
+            &mut Arc<DropOnPool<DocSyntax>>,
+            &mut Arc<SyntaxL2>,
+            &mut Arc<SubqueryMap>,
+        ),
         doc: &DocSnapshot,
         job: &Job,
+        folds: &Arc<[FoldRange]>,
     ) -> PassEnd {
         let len = doc.text().len();
         let viewport = job.viewport.as_ref().map(|r| {
@@ -661,6 +765,10 @@ impl Passes {
             let (tx, rx) = oneshot::channel::<PassResult>();
             let cancel = jobs.clone();
             let old = syntax.clone();
+            // ## m5-t24
+            let (old_l2, folds) = (l2.clone(), folds.clone());
+            // ## m5-t28
+            let old_map = subqueries.clone();
             let (doc, cache) = (doc.clone(), self.green.clone());
             let (parsing, pool) = (self.parsing.clone(), self.pool.clone());
             #[cfg(feature = "test-support")]
@@ -674,11 +782,22 @@ impl Passes {
                     return;
                 }
                 let mut next = DocSyntax::clone(&old);
-                drop(old);
-                let stats = contained(&parsing.faults, || {
+                // ## m5-t24: `old` (its trees alive) until the L2 is read: a kept tree keeps its
+                // L2 by the tree's address.
+                let done = contained(&parsing.faults, || {
                     let cancelled = || cancel.has_changed().unwrap_or(true);
-                    reparse_document(&mut next, &doc, &cache, scope, &cancelled)
+                    let stats = reparse_document(&mut next, &doc, &cache, scope, &cancelled);
+                    let l2 = highlight::syntax_l2(&doc, &next, &old, &old_l2, &folds);
+                    // ## m5-t28: the subquery map, in the same contained step.
+                    let map = subquery_map(&doc, &next, &old_map);
+                    (stats, l2, map)
                 });
+                drop(old);
+                drop(old_l2);
+                let (stats, new_l2) = match done {
+                    Some((stats, l2, map)) => (Some(stats), Some((l2, map))),
+                    None => (None, None),
+                };
                 #[cfg(feature = "test-support")]
                 if let Some(stats) = stats {
                     parsing.note(SyntaxEvent::Pass {
@@ -688,7 +807,14 @@ impl Passes {
                         stats,
                     });
                 }
-                let result = stats.map(|stats| (Arc::new(DropOnPool::new(next, pool)), stats));
+                let result = stats.zip(new_l2).map(|(stats, (l2, map))| {
+                    (
+                        Arc::new(DropOnPool::new(next, pool)),
+                        Arc::new(l2),
+                        stats,
+                        Arc::new(map),
+                    )
+                });
                 // With the worker gone on, the result comes back here and is dropped on this
                 // (big) stack.
                 drop(tx.send(result));
@@ -715,18 +841,32 @@ impl Passes {
                     Err(oneshot::Canceled) => break Err(oneshot::Canceled),
                 }
             };
-            let (next, stats) = match reply {
+            let (next, next_l2, stats, next_map) = match reply {
                 Ok(Some(done)) => done,
                 // A contained panic: nothing is published, and the next pass starts from no
                 // trees.
                 Ok(None) => {
                     *syntax = Arc::new(DropOnPool::new(DocSyntax::default(), self.pool.clone()));
+                    // ## m5-t24
+                    *l2 = Arc::new(SyntaxL2::default());
+                    // ## m5-t28
+                    *subqueries = Arc::new(SubqueryMap::default());
                     return PassEnd::Done;
                 }
                 // The job saw a newer job before it started: the worker takes it next.
                 Err(oneshot::Canceled) => return PassEnd::Done,
             };
             *syntax = next;
+            // ## m5-t24
+            *l2 = next_l2;
+            // ## m5-t28
+            *subqueries = next_map;
+            // ## m5-t24-fr1: a cancelled pass is kept for the next one, never published: its
+            // unparsed statements would drop their roles until the next syntax lands (a newer
+            // job is waiting, whose passes publish).
+            if stats.cancelled {
+                break;
+            }
             let published = Syntax {
                 version: job.version,
                 generation: job.generation,
@@ -734,6 +874,10 @@ impl Passes {
                 viewport: viewport.clone(),
                 complete: i == last && !stats.cancelled,
                 syntax: syntax.clone(),
+                // ## m5-t24
+                l2: l2.clone(),
+                // ## m5-t28
+                subqueries: subqueries.clone(),
             };
             if self.out.send(Some(Arc::new(published))).is_err() {
                 return PassEnd::Closed;

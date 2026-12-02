@@ -1266,6 +1266,17 @@ fn a_dragged_console_tab_keeps_its_editor_and_session(cx: &mut TestAppContext) {
     wait_until(vcx, "the second console", |vcx| {
         active_console(vcx).is_some_and(|c| c != moved)
     });
+    // ## m5-ci-7: the second console's own session is connected before the count is read: on a
+    // slow machine its connect was still under way and landed after the drag, counted as a
+    // reconnect (CI run 46845177202, the Turkish-locale job).
+    let second = active_console(vcx).expect("the second console");
+    let second_session = wait_session(vcx, second);
+    wait_until(vcx, "the second console's session to connect", |_| {
+        matches!(
+            second_session.state().borrow().state,
+            hacivat_session::session::SessionState::Idle
+        )
+    });
     let connects = fake(vcx).connect_calls();
     let tab = vcx
         .cx

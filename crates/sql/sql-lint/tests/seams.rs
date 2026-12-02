@@ -1,4 +1,5 @@
-//! M5 Task 1a: the lint seams fail closed (F31) until Tasks 31 and 32.
+//! M5 Task 1a: the lint seams fail closed (F31) until Tasks 31 and 32 (## m5-t31: the fix seam
+//! now refuses what is not a closed fix form).
 
 use std::sync::Arc;
 
@@ -30,8 +31,10 @@ fn stub_lint_reports_nothing() {
     assert!(lint_statement(&stmt, &cx, &LintConfig::default()).is_empty());
 }
 
+/// ## m5-t31: the stub's "never applies" became "never applies a fix outside the closed forms"
+/// (R-M5-77): a keyword-case fix is no lint fix form, so it is refused and nothing is written.
 #[test]
-fn stub_never_applies_a_fix() {
+fn a_fix_outside_the_closed_forms_is_never_applied() {
     let d = DialectCtx::new(DialectId::Postgres, None);
     let diag = Diag {
         range: TextRange::up_to(TextSize::from(6)),
@@ -47,10 +50,15 @@ fn stub_never_applies_a_fix() {
             }],
         }],
     };
-    for pick in [FixPick::One(0), FixPick::All] {
+    // Picked by the user: refused as no fix form. "All" takes only the safe fixes of known
+    // rules, so it finds nothing to apply.
+    for (pick, why) in [
+        (FixPick::One(0), FixError::UnknownFix),
+        (FixPick::All, FixError::NoFix),
+    ] {
         assert_eq!(
             apply_fixes("select 1", std::slice::from_ref(&diag), pick, &d),
-            Err(FixError::NotImplemented)
+            Err(why)
         );
     }
 }

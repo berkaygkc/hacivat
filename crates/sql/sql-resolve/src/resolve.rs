@@ -406,6 +406,13 @@ fn output_pref(t: &ScopeTree, d: DialectId, sc: &Scope, c: &Probe<'_>) -> Output
     }
 }
 
+// ## m5-t28 (named exception: Task 21's file)
+/// Whether a subquery's name may bind an output name of an outer level whose scope serves
+/// `clause` ([`outer_pref`] is not `Never`).
+pub(crate) fn outer_outputs_visible(d: DialectId, clause: Clause) -> bool {
+    !matches!(outer_pref(d, clause), OutputPref::Never)
+}
+
 /// The output names a subquery sees in an outer level: the outer clause's rule for a name inside
 /// an expression (never the bare-name rule). SQLite's WHERE, GROUP BY, HAVING and ORDER BY
 /// read input columns first; MySQL/MariaDB's HAVING, ORDER BY and GROUP BY, and the select list

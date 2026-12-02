@@ -91,6 +91,29 @@ pub(crate) fn at(sh: &DocShared, version: u64, r: Range<usize>) -> Arc<[Statemen
     if let Some(hit) = sh.cached_statements(&a, version, &r) {
         return hit;
     }
+    let out: Arc<[StatementSpan]> = Arc::from(compute(sh, &a, version, &r));
+    sh.cache_statements(a, version, r, out.clone());
+    out
+}
+
+// ## m5-t24-fr1 (named lines): the caret's statement for the error style's hold, asked every
+// frame, never through the one-entry cache the gutter's viewport query keeps.
+/// [`at`] without its cache.
+pub(crate) fn uncached(sh: &DocShared, version: u64, r: Range<usize>) -> Vec<StatementSpan> {
+    match sh.latest() {
+        Some(a) => compute(sh, &a, version, &r),
+        None => Vec::new(),
+    }
+}
+
+/// The statements of analysis `a` in view of `r` at `version`.
+fn compute(
+    sh: &DocShared,
+    a: &crate::worker::Analysis,
+    version: u64,
+    r: &Range<usize>,
+) -> Vec<StatementSpan> {
+    let r = r.clone();
     // Under an older SQL context nothing is certain.
     let stale = a.generation != sh.generation();
     let demote = |mut s: StatementSpan| {
@@ -128,7 +151,5 @@ pub(crate) fn at(sh: &DocShared, version: u64, r: Range<usize>) -> Arc<[Statemen
         })
         .unwrap_or_default()
     };
-    let out: Arc<[StatementSpan]> = Arc::from(out);
-    sh.cache_statements(a, version, r, out.clone());
     out
 }
