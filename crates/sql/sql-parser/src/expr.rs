@@ -510,6 +510,10 @@ fn is_expr(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> (CompletedMa
     let m = lhs.precede(p);
     p.bump(); // IS
     p.eat_kw(kw::NOT);
+    // ## m5-t14c: PostgreSQL's `IS [NOT] JSON …`, `DOCUMENT`, `[form] NORMALIZED`.
+    if is_pg(p) && pg::special_is_tail(p) {
+        return (m.complete(p, K::IS_EXPR), false);
+    }
     let sqlite = is_sqlite(p);
     let k = p.nth_kw(0);
     // By spelling: SQLite's keyword table has no `TRUE`/`FALSE`.

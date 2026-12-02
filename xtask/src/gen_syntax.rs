@@ -2162,6 +2162,10 @@ mod tests {
             "PartitionSpec",
             // ## m5-t14c: PostgreSQL's typed table (`pg_stmt.ungram`).
             "OfType",
+            // ## m5-t14c: PostgreSQL's expression and table-function nodes (`pg_expr.ungram`).
+            "PgFuncCall",
+            "JsonTable",
+            "XmlTable",
             // ## m5-t15: MySQL/MariaDB `MATCH … AGAINST`, `FROM DUAL` (`mysql_query.ungram`).
             "MatchExpr",
             "DualTable",

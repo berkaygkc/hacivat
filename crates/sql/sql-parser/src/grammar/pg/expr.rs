@@ -36,6 +36,9 @@ use crate::grammar::core::{
 use crate::marker::CompletedMarker;
 use crate::parser::Parser;
 
+// ## m5-t14c: the `IS [NOT] JSON | DOCUMENT | NORMALIZED` tails, for the shared `IS` form.
+pub(crate) use super::special::is_tail as special_is_tail;
+
 /// One primary (PostgreSQL), or `None` when none starts here.
 pub(crate) fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     match p.current() {
@@ -136,6 +139,8 @@ enum WordForm {
     /// A typed literal; `true`: `INTERVAL DAY '1'` (the fields follow the string).
     Typed(bool),
     Plain(usize, usize),
+    /// ## m5-t14c: a SQL/JSON or XML form, `NORMALIZE(x, form)`, `TREAT`, `COLLATION FOR`.
+    PgFunc,
     /// A column-name keyword's own form the tree has no place for (`XMLELEMENT(…)`).
     Unsupported,
     /// Not an expression (a clause, structure or operator word).
@@ -167,6 +172,7 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             typed_literal(p)
         }
         WordForm::Plain(min, max) => plain_call(p, min, max),
+        WordForm::PgFunc => super::special::pg_func_call(p, true),
         WordForm::Unsupported => {
             p.error(E::UnsupportedFeature);
             name_or_call(p)
@@ -230,6 +236,9 @@ fn word_form(p: &Parser<'_>) -> WordForm {
     let multi_word = types::multi_word_len(p) > 0;
     if multi_word || zone || colname_call && types_keyword(w) {
         return WordForm::Typed(is("INTERVAL") && multi_word);
+    }
+    if super::special::at_pg_func(p) {
+        return WordForm::PgFunc;
     }
     if call_follows && let Some(&(_, min, max)) = PLAIN_CALLS.iter().find(|(n, _, _)| is(n)) {
         return WordForm::Plain(min, max);
@@ -414,7 +423,7 @@ pub(crate) fn call_tail(p: &mut Parser<'_>, windowed: bool) {
 }
 
 /// A call's `WITHIN GROUP`, `FILTER` and `OVER` (its own frame, off the argument recursion).
-fn window_tail(p: &mut Parser<'_>, info: ArgInfo) {
+pub(crate) fn window_tail(p: &mut Parser<'_>, info: ArgInfo) {
     if p.at_kw(kw::WITHIN) && p.nth_at_kw(1, kw::GROUP) {
         let w = p.start();
         // The server's checks: no DISTINCT, ORDER BY, VARIADIC or `*` with WITHIN GROUP.

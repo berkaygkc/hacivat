@@ -705,6 +705,12 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         }
         return Some(m.complete(p, kind));
     }
+    // ## m5-t14c: `[LATERAL] JSON_TABLE (…)`, `[LATERAL] XMLTABLE (…)`.
+    if super::special::at_table_function(p, 0)
+        || (p.at_kw(kw::LATERAL) && super::special::at_table_function(p, 1))
+    {
+        return Some(super::special::table_function(p));
+    }
     if p.at_kw(kw::LATERAL) {
         let m = p.start();
         p.bump(); // LATERAL
@@ -784,7 +790,7 @@ fn ordinality(p: &mut Parser<'_>) {
 
 /// A table's `ALIAS { 'AS'? NAME COLUMN_ALIAS_LIST? }`: a `ColId` with or without `AS`, never a
 /// word that can continue the `FROM` clause.
-fn table_alias(p: &mut Parser<'_>) {
+pub(crate) fn table_alias(p: &mut Parser<'_>) {
     let has_as = p.at_kw(kw::AS);
     let bare_ok = match p.current() {
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => true,

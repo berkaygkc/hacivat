@@ -278,7 +278,11 @@ fn conflict_target(p: &mut Parser<'_>) {
 /// (`UnsupportedFeature`).
 pub(crate) fn index_elem(p: &mut Parser<'_>) {
     let named = nth_is_name(p, 0) && !stops_name(p);
-    let lhs = if p.at(K::WORD) && special_function_word(p) {
+    let lhs = if p.at(K::WORD) && super::special::at_pg_func(p) {
+        // ## m5-t14c: the SQL/JSON and XML forms (`func_expr_windowless`: an aggregate's
+        // `FILTER`/`OVER` is not read here).
+        super::special::pg_func_call(p, false)
+    } else if p.at(K::WORD) && special_function_word(p) {
         match super::expr::primary(p) {
             Some(c) => {
                 // These forms take plain arguments (no `FILTER`/`OVER`: what follows is the

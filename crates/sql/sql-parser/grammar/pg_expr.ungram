@@ -1,0 +1,101 @@
+// PostgreSQL's own expression and table-function nodes (M5 Task 14c; SQL-PARSE-03 PG, R-M5-71).
+// Grammar facts from the server's grammar as libpg_query (PG 18) parses it (`gram.y`'s
+// `func_expr_common_subexpr`, `json_aggregate_func`, `xmltable`, `json_table`, `indirection`;
+// Inferred, alg/11 :193); `sql-safety/tests/pg_query_oracle.rs` checks every statement Strict
+// accepts against it.
+//
+// Every value these forms compute or read is an expression node (`Expr`), every subquery a
+// `SelectStmt`, every type a `TypeRef`, every label a `Name`: nothing they evaluate is hidden in
+// tokens. The shared `Expr` and `FromItem` enums, `IsExpr`, `FieldExpr`, `ColumnRef`,
+// `ColumnList`, `SetTarget`, `FunctionRef` name them (## m5-t14c, controller-serialised
+// shared-rule changes).
+
+// The SQL/JSON constructors, query functions and aggregates, the XML functions, and the other
+// function-like forms with a syntax of their own (`NORMALIZE(x, NFC)`, `TREAT(x AS t)`,
+// `COLLATION FOR (x)`): the form's keyword, then its parts in source order.
+PgFuncCall =
+  name:('JSON' | 'JSON_ARRAY' | 'JSON_ARRAYAGG' | 'JSON_EXISTS' | 'JSON_OBJECT' | 'JSON_OBJECTAGG'
+   | 'JSON_QUERY' | 'JSON_SCALAR' | 'JSON_SERIALIZE' | 'JSON_VALUE' | 'XMLCONCAT' | 'XMLELEMENT'
+   | 'XMLEXISTS' | 'XMLFOREST' | 'XMLPARSE' | 'XMLPI' | 'XMLROOT' | 'XMLSERIALIZE' | 'NORMALIZE'
+   | 'TREAT' | 'COLLATION')
+  'FOR'?
+  '('
+  ( Expr | Arg | TypeRef | Name | SelectStmt | OrderByClause | JsonFormat | JsonReturning
+  | JsonKeyValue | JsonBehavior | JsonArgument | XmlAttributeList | XmlAttribute | ','
+  | 'AS' | 'WITH' | 'WITHOUT' | 'UNIQUE' | 'KEYS' | 'NULL' | 'ABSENT' | 'ON' | 'PASSING'
+  | 'CONDITIONAL' | 'UNCONDITIONAL' | 'ARRAY' | 'WRAPPER' | 'KEEP' | 'OMIT' | 'QUOTES' | 'SCALAR'
+  | 'STRING' | 'NAME' | 'CONTENT' | 'DOCUMENT' | 'PRESERVE' | 'STRIP' | 'WHITESPACE' | 'VERSION'
+  | 'NO' | 'VALUE' | 'STANDALONE' | 'YES' | 'INDENT' | 'BY' | 'REF' | 'NFC' | 'NFD' | 'NFKC'
+  | 'NFKD' )*
+  ')'
+  FilterClause?
+  OverClause?
+
+// `FORMAT JSON [ENCODING UTF8|UTF16|UTF32]`.
+JsonFormat =
+  'FORMAT' 'JSON' ('ENCODING' Name)?
+
+// `RETURNING type [FORMAT JSON …]`.
+JsonReturning =
+  'RETURNING' TypeRef JsonFormat?
+
+// A JSON object member: `key : value [FORMAT JSON]` or `key VALUE value [FORMAT JSON]`.
+JsonKeyValue =
+  Expr ('op' | 'VALUE') Expr JsonFormat?
+
+// `DEFAULT e | ERROR | NULL | TRUE | FALSE | UNKNOWN | EMPTY [ARRAY | OBJECT]` `ON EMPTY|ERROR`.
+JsonBehavior =
+  ('DEFAULT' Expr | 'ERROR' | 'NULL' | 'TRUE' | 'FALSE' | 'UNKNOWN' | 'EMPTY' ('ARRAY' | 'OBJECT')?)
+  'ON' ('EMPTY' | 'ERROR')
+
+// A `PASSING` argument: `value [FORMAT JSON] AS name`.
+JsonArgument =
+  Expr JsonFormat? 'AS' Name
+
+// `XMLATTRIBUTES (value [AS name], …)`.
+XmlAttributeList =
+  'XMLATTRIBUTES' '(' XmlAttribute (',' XmlAttribute)* ')'
+
+// An XML attribute or forest element: `value [AS name]`.
+XmlAttribute =
+  Expr ('AS' Name)?
+
+// `[LATERAL] JSON_TABLE (context [FORMAT JSON], path [AS name] [PASSING …] COLUMNS (…)
+// [behavior ON ERROR]) [alias]` in `FROM`.
+JsonTable =
+  'LATERAL'? 'JSON_TABLE' '(' Expr JsonFormat? ',' Expr ('AS' Name)?
+  ('PASSING' JsonArgument (',' JsonArgument)*)? 'COLUMNS' JsonTableColumns JsonBehavior? ')'
+  Alias?
+
+JsonTableColumns =
+  '(' JsonTableColumn (',' JsonTableColumn)* ')'
+
+// `name FOR ORDINALITY`, `name type [FORMAT JSON | EXISTS] [PATH 'p'] [wrapper] [quotes]
+// [behavior ON EMPTY] [behavior ON ERROR]`, or `NESTED [PATH] 'p' [AS name] COLUMNS (…)`.
+JsonTableColumn =
+  Name 'FOR' 'ORDINALITY'
+| Name TypeRef (JsonFormat | 'EXISTS')? ('PATH' 'string')?
+  (('WITH' | 'WITHOUT') ('CONDITIONAL' | 'UNCONDITIONAL')? 'ARRAY'? 'WRAPPER')?
+  (('KEEP' | 'OMIT') 'QUOTES' ('ON' 'SCALAR' 'STRING')?)?
+  JsonBehavior*
+| 'NESTED' 'PATH'? 'string' ('AS' Name)? 'COLUMNS' JsonTableColumns
+
+// `[LATERAL] XMLTABLE ([XMLNAMESPACES (…),] row PASSING [BY REF|VALUE] document [BY REF|VALUE]
+// COLUMNS column, …) [alias]` in `FROM`.
+XmlTable =
+  'LATERAL'? 'XMLTABLE' '(' (XmlNamespaces ',')? Expr 'PASSING' ('BY' ('REF' | 'VALUE'))? Expr
+  ('BY' ('REF' | 'VALUE'))? 'COLUMNS' XmlTableColumn (',' XmlTableColumn)* ')'
+  Alias?
+
+XmlNamespaces =
+  'XMLNAMESPACES' '(' XmlNamespace (',' XmlNamespace)* ')'
+
+XmlNamespace =
+  Expr 'AS' Name
+| 'DEFAULT' Expr
+
+// `name FOR ORDINALITY` or `name type [PATH e] [DEFAULT e] [NOT NULL | NULL]` (a `PATH` option
+// may be spelled as a quoted identifier: the server's `IDENT b_expr`).
+XmlTableColumn =
+  Name 'FOR' 'ORDINALITY'
+| Name TypeRef ('PATH' Expr | 'ident' Expr | 'DEFAULT' Expr | 'NOT' 'NULL' | 'NULL')*
