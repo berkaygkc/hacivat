@@ -1,0 +1,54 @@
+-- construct: CREATE TRIGGER
+-- kind: CreateTrigger
+CREATE TRIGGER tr2 INSTEAD OF DELETE ON v BEGIN SELECT RAISE(IGNORE); REPLACE INTO log VALUES (old.a); END
+----
+SOURCE_FILE
+  CREATE_TRIGGER_STMT
+    WORD "CREATE"
+    WORD "TRIGGER"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "tr2"
+    TRIGGER_TIMING
+      WORD "INSTEAD"
+      WORD "OF"
+    TRIGGER_EVENT
+      WORD "DELETE"
+    WORD "ON"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "v"
+    TRIGGER_ACTION
+      TRIGGER_BODY
+        WORD "BEGIN"
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                RAISE_EXPR
+                  WORD "RAISE"
+                  L_PAREN "("
+                  WORD "IGNORE"
+                  R_PAREN ")"
+        SEMICOLON ";"
+        INSERT_STMT
+          WORD "REPLACE"
+          WORD "INTO"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "log"
+          VALUES_STMT
+            WORD "VALUES"
+            VALUES_ROW
+              L_PAREN "("
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "old"
+                  DOT "."
+                  NAME_REF
+                    IDENT "a"
+              R_PAREN ")"
+        SEMICOLON ";"
+        WORD "END"

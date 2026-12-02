@@ -1,0 +1,34 @@
+-- construct: INDEXED BY
+-- kind: Select
+SELECT * FROM t INDEXED BY t_ab WHERE a = 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+          INDEXED_BY
+            WORD "INDEXED"
+            WORD "BY"
+            NAME
+              IDENT "t_ab"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          BIN_OP
+            OP "="
+          LITERAL
+            NUMBER "1"

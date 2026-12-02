@@ -1,0 +1,183 @@
+# M5 Task 17: SQLite review probes. One per line: `ok<TAB>Kind<TAB>sql` (Strict accepts it as
+# Kind, and the bundled SQLite prepares it) or `err<TAB>-<TAB>sql` (Strict rejects it, and the
+# bundled SQLite does not prepare it). `\n` in the text is a line break. Checked by
+# `sql-parser/tests/sqlite.rs` (our verdict) and `hacivat-exec/tests/sqlite_parse_accept_t17.rs`
+# (`sqlite3_prepare` on an in-memory database holding the tables the probes name).
+#
+# Names: the keywords that fall back to an identifier are names; CAST and RAISE are not at an
+# expression's start (the server's parser has an action for them there).
+ok	Select	SELECT glob, regexp, match, like, over, filter, window, rows, offset, do, if, end, left, indexed FROM kw
+ok	Select	SELECT kw.end, kw.key FROM kw WHERE kw.left = 1
+ok	CreateTable	CREATE TABLE p1 (end INT, glob TEXT, cast, raise, left, indexed, key, action, plan)
+ok	Drop	DROP TABLE IF EXISTS end
+err	-	SELECT cast FROM kw
+err	-	SELECT raise FROM kw
+err	-	CREATE TABLE if (a)
+err	-	CREATE TABLE p2 (select INT)
+# Column definitions: DEFAULT takes a term, so a NOT NULL after it is a constraint.
+ok	CreateTable	CREATE TABLE p3 (a INT DEFAULT 0 NOT NULL, b DEFAULT -1 CHECK (b < 0), c DEFAULT 'x' COLLATE nocase, d DEFAULT TRUE, e DEFAULT x'ff' UNIQUE)
+ok	CreateTable	CREATE TABLE p4 (a VARYING CHARACTER(255), b NATIVE CHARACTER (70), c DOUBLE PRECISION, d INT8 PRIMARY KEY)
+err	-	CREATE TABLE p5 (PRIMARY KEY (a))
+err	-	CREATE TABLE p6 (a, b, PRIMARY KEY (a), c)
+err	-	CREATE TABLE p7 (a INT) ENGINE = InnoDB
+err	-	CREATE TABLE p8 (a INT, b INT
+# PRAGMA forms.
+ok	Pragma	PRAGMA user_version == 8
+ok	Pragma	PRAGMA temp.cache_size(100)
+ok	Pragma	PRAGMA synchronous = FULL
+ok	Pragma	PRAGMA journal_mode = DELETE
+ok	Pragma	PRAGMA secure_delete = ON
+ok	Pragma	PRAGMA encoding = "UTF-8"
+ok	Pragma	PRAGMA wal_checkpoint(TRUNCATE)
+ok	Pragma	PRAGMA mmap_size = +1
+err	-	PRAGMA a.b.c
+err	-	PRAGMA cache_size = 1 + 1
+err	-	PRAGMA cache_size = (1)
+err	-	PRAGMA cache_size = - x
+# DML.
+ok	Update	UPDATE t SET a == 1 WHERE id = 2
+ok	Insert	INSERT INTO t (id, a, b, c) SELECT * FROM u WHERE true ON CONFLICT DO NOTHING
+ok	Insert	INSERT INTO t (a) SELECT a FROM u ORDER BY a ON CONFLICT DO NOTHING
+ok	Delete	DELETE FROM t RETURNING id
+ok	Update	UPDATE t SET (a, b) = (SELECT a, b FROM u WHERE u.id = t.id)
+ok	Insert	INSERT INTO t (a) VALUES (1) UNION ALL SELECT 2
+err	-	INSERT INTO t (a) SELECT a FROM u ON CONFLICT DO NOTHING
+err	-	INSERT INTO t SET a = 1
+err	-	INSERT INTO t (a) VALUES (DEFAULT)
+err	-	INSERT INTO t (a) VALUES ()
+err	-	UPDATE t SET t.a = 1
+err	-	UPDATE t SET a = 1 ORDER BY a LIMIT 1
+err	-	DELETE FROM t ORDER BY a LIMIT 1
+err	-	DELETE FROM t USING u
+err	-	INSERT INTO t (a) VALUES (1) ON CONFLICT DO NOTHING ON CONFLICT (a) DO NOTHING
+# Queries.
+ok	Select	SELECT * FROM t LEFT JOIN u
+ok	Select	SELECT * FROM (SELECT 1 AS a) AS s JOIN (VALUES (1)) AS v2 ON 1
+ok	Select	SELECT * FROM ((t))
+ok	Select	SELECT a FROM t WHERE a IN (SELECT a FROM u UNION SELECT b FROM u)
+ok	Select	SELECT (SELECT 1), EXISTS (SELECT 1 FROM t), a IN () FROM t
+ok	Select	SELECT count(*) OVER (), lag(a, 1, 0) OVER (ORDER BY id) FROM t
+ok	Select	SELECT group_concat(DISTINCT a) FROM t
+ok	Select	SELECT a FROM t ORDER BY a NULLS FIRST LIMIT 1 OFFSET 2
+ok	Select	WITH x(a) AS (VALUES (1)) SELECT a FROM x
+ok	Values	VALUES (1)
+ok	Select	SELECT 1 UNION SELECT 2 UNION ALL SELECT 3 INTERSECT SELECT 3 EXCEPT SELECT 4
+ok	Select	SELECT x.* FROM t AS x
+err	-	SELECT count(t.*) FROM t
+err	-	SELECT count(*, a) FROM t
+err	-	SELECT main.t.* FROM t
+err	-	SELECT a FROM t FOR UPDATE
+err	-	SELECT DISTINCT ON (a) a FROM t
+err	-	SELECT a::int FROM t
+err	-	TABLE t
+err	-	SELECT a FROM t LIMIT ALL
+err	-	SELECT a FROM t OFFSET 1
+err	-	SELECT * FROM t AS
+err	-	SELECT * FROM t JOIN u USING ()
+err	-	SELECT * FROM t AS t2 INDEXED BY t_ab NOT INDEXED
+err	-	(SELECT 1)
+err	-	SELECT 1 UNION (SELECT 2)
+err	-	SELECT a FROM t UNION DISTINCT SELECT a FROM u
+err	-	SELECT a FROM t EXCEPT ALL SELECT a FROM u
+# DDL.
+ok	CreateIndex	CREATE INDEX i1 ON t (a DESC, b ASC)
+ok	CreateView	CREATE VIEW v1 AS WITH q AS (SELECT 1 AS x) SELECT x FROM q
+ok	CreateTrigger	CREATE TRIGGER trg2 BEFORE INSERT ON t BEGIN UPDATE u SET a = 1 FROM t WHERE u.id = t.id; END
+ok	CreateTrigger	CREATE TRIGGER trg3 UPDATE ON t BEGIN SELECT 1; END
+ok	CreateTrigger	CREATE TRIGGER after INSERT ON t BEGIN SELECT 1; END
+ok	CreateTrigger	CREATE TRIGGER trg4 AFTER DELETE ON t WHEN (old.a > 0) BEGIN INSERT INTO log VALUES (old.a); DELETE FROM u WHERE id = old.id; END
+ok	CreateVirtualTable	CREATE VIRTUAL TABLE r1 USING rtree(id, minx, maxx)
+ok	CreateVirtualTable	CREATE VIRTUAL TABLE f1 USING fts5(a, b, content='', tokenize="unicode61 remove_diacritics 2")
+ok	AlterTable	ALTER TABLE t RENAME x TO x2
+ok	AlterTable	ALTER TABLE t ADD y
+ok	Drop	DROP VIEW IF EXISTS v
+ok	Drop	DROP INDEX t_ab
+err	-	CREATE OR REPLACE VIEW v2 AS SELECT 1
+err	-	CREATE TEMP VIRTUAL TABLE r2 USING rtree(id, a, b)
+err	-	CREATE TEMP INDEX i2 ON t (a)
+err	-	CREATE INDEX i3 ON main.t (a)
+err	-	CREATE TRIGGER trg5 AFTER INSERT ON t BEGIN END
+err	-	CREATE TRIGGER trg6 AFTER INSERT ON t BEGIN DELETE FROM main.u; END
+err	-	CREATE TRIGGER trg7 AFTER INSERT ON t BEGIN DELETE FROM u INDEXED BY t_ab; END
+err	-	CREATE TRIGGER trg8 AFTER INSERT ON t BEGIN DELETE FROM u RETURNING *; END
+err	-	CREATE TRIGGER trg9 AFTER INSERT ON t BEGIN PRAGMA foreign_keys; END
+err	-	CREATE TRIGGER trg10 AFTER INSERT OR DELETE ON t BEGIN SELECT 1; END
+err	-	CREATE TRIGGER trg11 AFTER INSERT ON t FOR EACH STATEMENT BEGIN SELECT 1; END
+err	-	CREATE TRIGGER trg12 AFTER INSERT ON t BEGIN WITH q AS (SELECT 1) DELETE FROM u; END
+err	-	CREATE TRIGGER trg13 AFTER INSERT ON t BEGIN SELECT 1 END
+err	-	ALTER TABLE t ADD COLUMN a2 INT, ADD COLUMN b2 INT
+err	-	ALTER TABLE t ALTER COLUMN a TYPE int
+err	-	DROP TABLE t, u
+err	-	DROP TABLE t CASCADE
+err	-	DROP SEQUENCE s
+# Utility.
+ok	Attach	ATTACH 'f.db' AS f KEY 'k'
+ok	Detach	DETACH other
+ok	Vacuum	VACUUM
+ok	Reindex	REINDEX
+ok	Reindex	REINDEX nocase
+ok	Analyze	ANALYZE t
+ok	Begin	BEGIN
+ok	Begin	BEGIN DEFERRED
+ok	Commit	END TRANSACTION
+ok	Rollback	ROLLBACK
+ok	Rollback	ROLLBACK TO sp
+ok	Release	RELEASE sp
+ok	Explain	EXPLAIN PRAGMA foreign_keys
+ok	Explain	EXPLAIN QUERY PLAN WITH q AS (SELECT 1) SELECT * FROM q
+ok	Explain	EXPLAIN CREATE TABLE ex (a)
+err	-	BEGIN WORK
+err	-	START TRANSACTION
+err	-	COMMIT AND CHAIN
+err	-	EXPLAIN ANALYZE SELECT 1
+err	-	EXPLAIN EXPLAIN SELECT 1
+err	-	VACUUM INTO
+err	-	ROLLBACK TO
+err	-	SAVEPOINT
+err	-	ATTACH 'f.db'
+# More names and forms.
+ok	Pragma	PRAGMA foreign_keys = yes
+ok	Select	SELECT json_each.value FROM main.json_each('[1]')
+err	-	SELECT main.abs(1)
+err	-	SELECT * FROM t WHERE a IN ()()
+ok	Select	SELECT * FROM t WHERE a IN (SELECT x FROM log) AND b NOT IN (1)
+# Known gaps (`gap`): the server accepts these, our Strict reader does not yet (fail closed;
+# Task 20's differential counts them).
+gap	-	SELECT 1 'alias'
+gap	-	SELECT * FROM t WHERE a IN log
+gap	-	SELECT group_concat(a ORDER BY b) FROM t
+gap	-	CREATE TABLE 'q1' (a)
+gap	-	CREATE INDEX main.q2 ON t (a)
+gap	-	CREATE TABLE q3 (a INT DEFAULT abc)
+gap	-	BEGIN TRANSACTION tx
+gap	-	CREATE TABLE q4 (a REFERENCES u ON INSERT CASCADE)
+gap	-	CREATE TABLE q5 (a NULL ON CONFLICT IGNORE)
+gap	-	CREATE TABLE q6 (a, CHECK (a > 0) ON CONFLICT FAIL)
+gap	-	SELECT a end FROM t
+gap	-	SELECT a FROM t window
+gap	-	CREATE TRIGGER q7 AFTER INSERT ON t BEGIN WITH q AS (SELECT 1) SELECT * FROM q; END
+# Known semantic-only differences (`over`): the grammar takes these, the server's later checks
+# do not (no effect on what a statement can do).
+over	Select	SELECT RAISE(IGNORE)
+over	Select	SELECT a FROM t WHERE row_number() OVER () > 1
+# Keywords with a parser action at an expression's start are no names there.
+err	-	SELECT current_date() FROM t
+ok	Select	SELECT current_date, current_time, current_timestamp FROM t
+ok	Select	SELECT with FROM kw2
+# Review fix round 1: ORDER BY and LIMIT belong to a select core; a trigger's INSERT takes a
+# select; one collation name; COLUMN is always the keyword in ALTER TABLE; window names.
+err	-	VALUES (1) ORDER BY 1
+err	-	VALUES (1) LIMIT 1
+err	-	INSERT INTO t (a) VALUES (1) ORDER BY 1
+err	-	SELECT 1 UNION VALUES (2) LIMIT 1
+err	-	SELECT a FROM t WHERE a IN (VALUES (1) ORDER BY 1)
+ok	Select	VALUES (1) UNION SELECT 2 ORDER BY 1
+err	-	CREATE TRIGGER trg14 AFTER INSERT ON t BEGIN INSERT INTO log DEFAULT VALUES; END
+err	-	SELECT a COLLATE FROM t
+err	-	SELECT a COLLATE main.nocase FROM t
+err	-	ALTER TABLE t RENAME COLUMN TO x
+err	-	ALTER TABLE t DROP COLUMN
+err	-	SELECT count(*) OVER indexed FROM t
+err	-	SELECT count(*) OVER filter FROM t
+err	-	SELECT count(*) OVER w FROM t WINDOW indexed AS (ORDER BY a)
+ok	Select	SELECT count(*) OVER w FROM t WINDOW w AS (ORDER BY a)

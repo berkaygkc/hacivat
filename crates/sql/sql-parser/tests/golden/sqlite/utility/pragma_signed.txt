@@ -1,0 +1,15 @@
+-- construct: PRAGMA
+-- kind: Pragma
+PRAGMA cache_size = -2000
+----
+SOURCE_FILE
+  PRAGMA_STMT
+    WORD "PRAGMA"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "cache_size"
+    PRAGMA_ASSIGN
+      OP "="
+      PRAGMA_VALUE
+        OP "-"
+        NUMBER "2000"

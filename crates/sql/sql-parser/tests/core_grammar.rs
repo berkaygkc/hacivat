@@ -79,7 +79,6 @@ fn select_core_clauses_parse_in_every_dialect() {
         "SELECT * FROM t WHERE a IN (SELECT b FROM u) AND EXISTS (SELECT 1 FROM v WHERE v.a = t.a)",
         "SELECT t.*, u.c FROM t JOIN u ON t.id = u.id LEFT OUTER JOIN w ON w.x = u.x",
         "SELECT a FROM t CROSS JOIN u NATURAL JOIN v INNER JOIN x USING (id)",
-        "SELECT x.a FROM (SELECT a FROM t) AS x(a)",
         "SELECT a FROM (t JOIN u ON t.a = u.a)",
         "SELECT CASE a WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'many' END FROM t",
         "SELECT CAST(a AS varchar(20)), CAST(b AS decimal(10, 2)) FROM t",
@@ -91,6 +90,13 @@ fn select_core_clauses_parse_in_every_dialect() {
     ] {
         accepts(text, StmtKind::Select, &all());
     }
+    // ## m5-t17 (named exception): SQLite has no derived-table column aliases (Task 17's grammar).
+    accepts(
+        "SELECT x.a FROM (SELECT a FROM t) AS x(a)",
+        StmtKind::Select,
+        &[pg(), mysql(), mariadb()],
+    );
+    rejects("SELECT x.a FROM (SELECT a FROM t) AS x(a)", &[sqlite()]);
     // Parameters: `$n` on PostgreSQL (where `?` is an operator character), `?` elsewhere.
     accepts("SELECT a FROM t WHERE b = $1", StmtKind::Select, &[pg()]);
     accepts(
@@ -158,19 +164,8 @@ fn dml_core_parses_in_every_dialect() {
     for (text, kind) in [
         ("INSERT INTO t VALUES (1, 'a')", StmtKind::Insert),
         (
-            "INSERT INTO s.t (a, b) VALUES (1, DEFAULT), (2, 3)",
-            StmtKind::Insert,
-        ),
-        (
             "INSERT INTO t (a) SELECT b FROM u WHERE c",
             StmtKind::Insert,
-        ),
-        ("INSERT INTO t (SELECT b FROM u)", StmtKind::Insert),
-        // ## m5-t04b-fr1 (review M5): a column list never starts with `(`.
-        ("INSERT INTO t ((SELECT b FROM u))", StmtKind::Insert),
-        (
-            "UPDATE t SET a = 1, b = DEFAULT WHERE c = 2",
-            StmtKind::Update,
         ),
         ("UPDATE t AS x SET a = x.a + 1", StmtKind::Update),
         (
@@ -180,6 +175,24 @@ fn dml_core_parses_in_every_dialect() {
         ("DELETE FROM t", StmtKind::Delete),
     ] {
         accepts(text, kind, &all());
+    }
+    // ## m5-t17 (named exception): SQLite has no `DEFAULT` in `VALUES` or `SET` and no
+    // parenthesised `INSERT` query (Task 17's grammar, as the server's).
+    for (text, kind) in [
+        (
+            "INSERT INTO s.t (a, b) VALUES (1, DEFAULT), (2, 3)",
+            StmtKind::Insert,
+        ),
+        ("INSERT INTO t (SELECT b FROM u)", StmtKind::Insert),
+        // ## m5-t04b-fr1 (review M5): a column list never starts with `(`.
+        ("INSERT INTO t ((SELECT b FROM u))", StmtKind::Insert),
+        (
+            "UPDATE t SET a = 1, b = DEFAULT WHERE c = 2",
+            StmtKind::Update,
+        ),
+    ] {
+        accepts(text, kind, &[pg(), mysql(), mariadb()]);
+        rejects(text, &[sqlite()]);
     }
     accepts(
         "INSERT INTO t DEFAULT VALUES",
@@ -194,9 +207,21 @@ fn dml_core_parses_in_every_dialect() {
 #[test]
 fn strict_rejects_what_the_core_does_not_read() {
     let every = all();
+    // ## m5-t17 (named exception): SQLite's grammar (Task 17) reads these.
+    for text in ["INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING"] {
+        for ctx in &[pg(), mysql(), mariadb()] {
+            let s = strict(text, *ctx);
+            assert!(
+                validate_strict(&s, ctx).is_err(),
+                "{:?} {text}: Strict accepted\n{}",
+                ctx.id,
+                dump(&root(&s))
+            );
+        }
+    }
     for text in [
-        // Dialect clauses (Tasks 13-17).
-        "INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING",
+        // Dialect clauses (Tasks 13-17; SQLite's `RETURNING` and `UPDATE … FROM` are gated on a
+        // known server version, unknown here).
         "INSERT INTO t VALUES (1) RETURNING *",
         "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1",
         "UPDATE t SET a = 1 FROM u",
@@ -224,13 +249,22 @@ fn strict_rejects_what_the_core_does_not_read() {
         }
     }
     // ## m5-t13 (named exception): PostgreSQL's query grammar reads these; the core still does
-    // not, in the other dialects (Tasks 15 and 17).
-    for text in [
-        "SELECT * FROM t FOR UPDATE",
-        "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) y",
-        "SELECT count(*) OVER () FROM t",
+    // not, in the other dialects (Tasks 15 and 17; ## m5-t17: SQLite's grammar reads the CTE
+    // subquery and `OVER`, never `FOR UPDATE`).
+    for (text, sqlite_reads) in [
+        ("SELECT * FROM t FOR UPDATE", false),
+        (
+            "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) y",
+            true,
+        ),
+        ("SELECT count(*) OVER () FROM t", true),
     ] {
-        for ctx in [mysql(), mariadb(), sqlite()] {
+        let ctxs = if sqlite_reads {
+            vec![mysql(), mariadb()]
+        } else {
+            vec![mysql(), mariadb(), sqlite()]
+        };
+        for ctx in ctxs {
             let s = strict(text, ctx);
             assert!(
                 validate_strict(&s, &ctx).is_err(),

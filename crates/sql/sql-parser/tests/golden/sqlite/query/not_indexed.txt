@@ -1,0 +1,56 @@
+-- construct: NOT INDEXED
+-- kind: Select
+SELECT x.* FROM t AS x NOT INDEXED, u y WHERE x.id = y.id
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "x"
+            DOT "."
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "x"
+          INDEXED_BY
+            WORD "NOT"
+            WORD "INDEXED"
+        COMMA ","
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "u"
+          ALIAS
+            NAME
+              IDENT "y"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "x"
+              DOT "."
+              NAME_REF
+                IDENT "id"
+          BIN_OP
+            OP "="
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "y"
+              DOT "."
+              NAME_REF
+                IDENT "id"

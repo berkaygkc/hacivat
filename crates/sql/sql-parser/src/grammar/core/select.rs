@@ -19,6 +19,10 @@ use crate::parser::Parser;
 
 /// `SELECT_STMT { … }` as a node (a subquery, a derived table, an `INSERT … SELECT`).
 pub(crate) fn select_stmt_node(p: &mut Parser<'_>) -> CompletedMarker {
+    // ## m5-t17: every SQLite query (subqueries, `EXISTS`, `IN`) is SQLite's grammar.
+    if super::is_sqlite(p) {
+        return crate::grammar::sqlite::select::select_stmt_node(p);
+    }
     // ## m5-t13: every PostgreSQL query (subqueries, `EXISTS`, `IN`, `INSERT … SELECT`) is
     // PostgreSQL's grammar.
     if is_pg(p) {

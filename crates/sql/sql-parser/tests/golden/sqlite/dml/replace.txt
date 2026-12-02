@@ -1,0 +1,41 @@
+-- construct: REPLACE
+-- kind: Replace
+REPLACE INTO t (a) SELECT a FROM u WHERE a IS NOT NULL
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "REPLACE"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "a"
+      R_PAREN ")"
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+        WHERE_CLAUSE
+          WORD "WHERE"
+          IS_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IS"
+            WORD "NOT"
+            WORD "NULL"

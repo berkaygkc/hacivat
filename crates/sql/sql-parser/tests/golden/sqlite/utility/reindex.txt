@@ -1,0 +1,13 @@
+-- construct: REINDEX
+-- kind: Reindex
+REINDEX main.t_ab
+----
+SOURCE_FILE
+  REINDEX_STMT
+    WORD "REINDEX"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "main"
+      DOT "."
+      NAME_REF
+        IDENT "t_ab"

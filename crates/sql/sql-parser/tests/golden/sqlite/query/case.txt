@@ -1,0 +1,55 @@
+-- construct: CASE
+-- kind: Select
+SELECT CASE a WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'many' END, CASE WHEN b THEN 1 END FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CASE_EXPR
+            WORD "CASE"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            CASE_WHEN
+              WORD "WHEN"
+              LITERAL
+                NUMBER "1"
+              WORD "THEN"
+              LITERAL
+                STRING "'one'"
+            CASE_WHEN
+              WORD "WHEN"
+              LITERAL
+                NUMBER "2"
+              WORD "THEN"
+              LITERAL
+                STRING "'two'"
+            CASE_ELSE
+              WORD "ELSE"
+              LITERAL
+                STRING "'many'"
+            WORD "END"
+        COMMA ","
+        TARGET
+          CASE_EXPR
+            WORD "CASE"
+            CASE_WHEN
+              WORD "WHEN"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+              WORD "THEN"
+              LITERAL
+                NUMBER "1"
+            WORD "END"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

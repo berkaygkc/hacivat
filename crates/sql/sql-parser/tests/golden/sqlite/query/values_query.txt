@@ -1,0 +1,45 @@
+-- construct: VALUES
+-- kind: Select
+VALUES (1), (2) UNION SELECT a FROM t ORDER BY 1 LIMIT 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SET_OPERATION
+      VALUES_STMT
+        WORD "VALUES"
+        VALUES_ROW
+          L_PAREN "("
+          LITERAL
+            NUMBER "1"
+          R_PAREN ")"
+        COMMA ","
+        VALUES_ROW
+          L_PAREN "("
+          LITERAL
+            NUMBER "2"
+          R_PAREN ")"
+      WORD "UNION"
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+    ORDER_BY_CLAUSE
+      WORD "ORDER"
+      WORD "BY"
+      SORT_ITEM
+        LITERAL
+          NUMBER "1"
+    LIMIT_CLAUSE
+      WORD "LIMIT"
+      LITERAL
+        NUMBER "1"

@@ -112,7 +112,8 @@ mod tests {
     /// (named exception): the `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE` rows run the core
     /// grammar (Task 4b) until their dialect task replaces them; they never answer
     /// `NotImplemented` and build their own statement node. ## m5-t13 (named exception): so do
-    /// PostgreSQL's `WITH`, `VALUES` and `TABLE` rows (Task 13's grammar).
+    /// PostgreSQL's `WITH`, `VALUES` and `TABLE` rows (Task 13's grammar). ## m5-t17 (named
+    /// exception): every SQLite row runs Task 17's grammar (none answers `NotImplemented`).
     #[test]
     fn every_row_points_at_unknown_stmt_until_its_grammar_lands() {
         let core: [(&str, StmtKind); 5] = [
@@ -140,6 +141,15 @@ mod tests {
                     Limits::EDITOR,
                     e.parse,
                 );
+                if d == DialectId::Sqlite {
+                    assert!(
+                        !p.errors
+                            .iter()
+                            .any(|e| e.code == ParseErrorCode::NotImplemented),
+                        "{d:?} {e:?}"
+                    );
+                    continue;
+                }
                 let pg_row = pg_rows
                     .iter()
                     .filter(|_| pg)
@@ -339,6 +349,8 @@ mod tests {
             (MY, "DESCRIBE SELECT 1", S::Explain),
             (MY, "DESC SELECT 1", S::Explain),
             (LITE, "WITH x AS (SELECT 1) SELECT * FROM x", S::Select),
+            // ## m5-t17 (named exception): a query continues the SQLite `VALUES` row.
+            (LITE, "VALUES (1) UNION SELECT 2 ORDER BY 1", S::Select),
             (
                 LITE,
                 "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x",

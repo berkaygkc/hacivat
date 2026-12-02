@@ -1,0 +1,9 @@
+-- construct: SAVEPOINT
+-- kind: Savepoint
+SAVEPOINT sp
+----
+SOURCE_FILE
+  SAVEPOINT_STMT
+    WORD "SAVEPOINT"
+    NAME
+      IDENT "sp"

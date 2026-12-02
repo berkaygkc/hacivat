@@ -1,0 +1,52 @@
+-- construct: ALTER TABLE ADD COLUMN
+-- kind: AlterTable
+ALTER TABLE t ADD COLUMN z TEXT NOT NULL DEFAULT 'x' CHECK (length(z) > 0)
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    ADD_COLUMN
+      WORD "ADD"
+      WORD "COLUMN"
+      COLUMN_DEF
+        NAME
+          IDENT "z"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "TEXT"
+        COLUMN_CONSTRAINT
+          NOT_NULL_CONSTRAINT
+            WORD "NOT"
+            WORD "NULL"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            LITERAL
+              STRING "'x'"
+        COLUMN_CONSTRAINT
+          CHECK_CONSTRAINT
+            WORD "CHECK"
+            L_PAREN "("
+            BIN_EXPR
+              CALL_EXPR
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "length"
+                ARG_LIST
+                  L_PAREN "("
+                  ARG
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "z"
+                  R_PAREN ")"
+              BIN_OP
+                OP ">"
+              LITERAL
+                NUMBER "0"
+            R_PAREN ")"

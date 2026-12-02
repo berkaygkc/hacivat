@@ -1,0 +1,33 @@
+-- construct: WITHOUT ROWID
+-- kind: CreateTable
+CREATE TABLE wr (k TEXT PRIMARY KEY, v) WITHOUT ROWID
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "wr"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "k"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "TEXT"
+        COLUMN_CONSTRAINT
+          PRIMARY_KEY_CONSTRAINT
+            WORD "PRIMARY"
+            WORD "KEY"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "v"
+      R_PAREN ")"
+    TABLE_OPTIONS
+      TABLE_OPTION
+        WORD "WITHOUT"
+        WORD "ROWID"

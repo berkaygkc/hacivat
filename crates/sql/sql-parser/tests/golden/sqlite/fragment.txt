@@ -1,0 +1,212 @@
+-- Expr: a GLOB 'x*' AND b -> '$.k' == 1 AND c IS NOT DISTINCT FROM d OR e NOT NULL OR f REGEXP '^g' OR h NOT MATCH 'i' OR j || k * 2 > 3 COLLATE nocase
+SOURCE_FILE
+  EXPR_FRAGMENT
+    BIN_EXPR
+      BIN_EXPR
+        LIKE_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          WORD "GLOB"
+          LITERAL
+            STRING "'x*'"
+        BIN_OP
+          WORD "AND"
+        BIN_EXPR
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+            BIN_OP
+              OP "->"
+            LITERAL
+              STRING "'$.k'"
+          BIN_OP
+            OP "=="
+          LITERAL
+            NUMBER "1"
+        BIN_OP
+          WORD "AND"
+        IS_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "c"
+          WORD "IS"
+          WORD "NOT"
+          WORD "DISTINCT"
+          WORD "FROM"
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "d"
+      BIN_OP
+        WORD "OR"
+      POSTFIX_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "e"
+        WORD "NOT"
+        WORD "NULL"
+      BIN_OP
+        WORD "OR"
+      LIKE_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "f"
+        WORD "REGEXP"
+        LITERAL
+          STRING "'^g'"
+      BIN_OP
+        WORD "OR"
+      LIKE_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "h"
+        WORD "NOT"
+        WORD "MATCH"
+        LITERAL
+          STRING "'i'"
+      BIN_OP
+        WORD "OR"
+      BIN_EXPR
+        BIN_EXPR
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "j"
+            BIN_OP
+              OP "||"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "k"
+          BIN_OP
+            OP "*"
+          LITERAL
+            NUMBER "2"
+        BIN_OP
+          OP ">"
+        COLLATE_EXPR
+          LITERAL
+            NUMBER "3"
+          WORD "COLLATE"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "nocase"
+-- Expr: CASE WHEN x ISNULL THEN json_extract(y, '$.a') ->> 'b' ELSE z END IN () OR w IN (SELECT a FROM t INDEXED BY i)
+SOURCE_FILE
+  EXPR_FRAGMENT
+    BIN_EXPR
+      IN_EXPR
+        CASE_EXPR
+          WORD "CASE"
+          CASE_WHEN
+            WORD "WHEN"
+            POSTFIX_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "x"
+              WORD "ISNULL"
+            WORD "THEN"
+            BIN_EXPR
+              CALL_EXPR
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "json_extract"
+                ARG_LIST
+                  L_PAREN "("
+                  ARG
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "y"
+                  COMMA ","
+                  ARG
+                    LITERAL
+                      STRING "'$.a'"
+                  R_PAREN ")"
+              BIN_OP
+                OP "->>"
+              LITERAL
+                STRING "'b'"
+          CASE_ELSE
+            WORD "ELSE"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "z"
+          WORD "END"
+        WORD "IN"
+        L_PAREN "("
+        R_PAREN ")"
+      BIN_OP
+        WORD "OR"
+      IN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "w"
+        WORD "IN"
+        SUBQUERY_EXPR
+          L_PAREN "("
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "a"
+              FROM_CLAUSE
+                WORD "FROM"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "t"
+                  INDEXED_BY
+                    WORD "INDEXED"
+                    WORD "BY"
+                    NAME
+                      IDENT "i"
+          R_PAREN ")"
+-- SortList: a COLLATE nocase DESC NULLS LAST, b ->> '$.c' ASC, 3
+SOURCE_FILE
+  SORT_LIST_FRAGMENT
+    SORT_ITEM
+      COLLATE_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        WORD "COLLATE"
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "nocase"
+      WORD "DESC"
+      WORD "NULLS"
+      WORD "LAST"
+    COMMA ","
+    SORT_ITEM
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "b"
+        BIN_OP
+          OP "->>"
+        LITERAL
+          STRING "'$.c'"
+      WORD "ASC"
+    COMMA ","
+    SORT_ITEM
+      LITERAL
+        NUMBER "3"

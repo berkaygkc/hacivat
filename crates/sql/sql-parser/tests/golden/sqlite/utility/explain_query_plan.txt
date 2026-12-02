@@ -1,0 +1,33 @@
+-- construct: EXPLAIN QUERY PLAN
+-- kind: Explain
+EXPLAIN QUERY PLAN SELECT * FROM t WHERE a = 1
+----
+SOURCE_FILE
+  EXPLAIN_STMT
+    WORD "EXPLAIN"
+    WORD "QUERY"
+    WORD "PLAN"
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            STAR
+              OP "*"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+        WHERE_CLAUSE
+          WORD "WHERE"
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "="
+            LITERAL
+              NUMBER "1"

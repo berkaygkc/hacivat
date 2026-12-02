@@ -1,0 +1,54 @@
+-- construct: WITH INSERT
+-- kind: Update
+WITH s AS (SELECT 1 AS a) UPDATE t SET a = (SELECT a FROM s)
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "s"
+        WORD "AS"
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                LITERAL
+                  NUMBER "1"
+                ALIAS
+                  WORD "AS"
+                  NAME
+                    IDENT "a"
+        R_PAREN ")"
+    WORD "UPDATE"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+      OP "="
+      SUBQUERY_EXPR
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+            FROM_CLAUSE
+              WORD "FROM"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "s"
+        R_PAREN ")"

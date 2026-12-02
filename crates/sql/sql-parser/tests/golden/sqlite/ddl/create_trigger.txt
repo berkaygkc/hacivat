@@ -1,0 +1,204 @@
+-- construct: CREATE TRIGGER
+-- kind: CreateTrigger
+CREATE TEMP TRIGGER IF NOT EXISTS tr AFTER UPDATE OF a, b ON t FOR EACH ROW WHEN new.a > 1 BEGIN INSERT INTO log (x) VALUES (new.a); UPDATE u SET a = a + 1 WHERE id = old.id; DELETE FROM u WHERE id = old.id; SELECT RAISE(ABORT, 'no') WHERE new.a < 0; INSERT OR REPLACE INTO u (id) SELECT id FROM t WHERE true ON CONFLICT DO NOTHING; END
+----
+SOURCE_FILE
+  CREATE_TRIGGER_STMT
+    WORD "CREATE"
+    WORD "TEMP"
+    WORD "TRIGGER"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "tr"
+    TRIGGER_TIMING
+      WORD "AFTER"
+    TRIGGER_EVENT
+      WORD "UPDATE"
+      WORD "OF"
+      NAME_REF
+        IDENT "a"
+      COMMA ","
+      NAME_REF
+        IDENT "b"
+    WORD "ON"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    WORD "FOR"
+    WORD "EACH"
+    WORD "ROW"
+    WORD "WHEN"
+    BIN_EXPR
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "new"
+          DOT "."
+          NAME_REF
+            IDENT "a"
+      BIN_OP
+        OP ">"
+      LITERAL
+        NUMBER "1"
+    TRIGGER_ACTION
+      TRIGGER_BODY
+        WORD "BEGIN"
+        INSERT_STMT
+          WORD "INSERT"
+          WORD "INTO"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "log"
+          COLUMN_LIST
+            L_PAREN "("
+            NAME_REF
+              IDENT "x"
+            R_PAREN ")"
+          VALUES_STMT
+            WORD "VALUES"
+            VALUES_ROW
+              L_PAREN "("
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "new"
+                  DOT "."
+                  NAME_REF
+                    IDENT "a"
+              R_PAREN ")"
+        SEMICOLON ";"
+        UPDATE_STMT
+          WORD "UPDATE"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+          WORD "SET"
+          SET_ITEM
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+            OP "="
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              BIN_OP
+                OP "+"
+              LITERAL
+                NUMBER "1"
+          WHERE_CLAUSE
+            WORD "WHERE"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "id"
+              BIN_OP
+                OP "="
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "old"
+                  DOT "."
+                  NAME_REF
+                    IDENT "id"
+        SEMICOLON ";"
+        DELETE_STMT
+          WORD "DELETE"
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+          WHERE_CLAUSE
+            WORD "WHERE"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "id"
+              BIN_OP
+                OP "="
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "old"
+                  DOT "."
+                  NAME_REF
+                    IDENT "id"
+        SEMICOLON ";"
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                RAISE_EXPR
+                  WORD "RAISE"
+                  L_PAREN "("
+                  WORD "ABORT"
+                  COMMA ","
+                  LITERAL
+                    STRING "'no'"
+                  R_PAREN ")"
+            WHERE_CLAUSE
+              WORD "WHERE"
+              BIN_EXPR
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "new"
+                    DOT "."
+                    NAME_REF
+                      IDENT "a"
+                BIN_OP
+                  OP "<"
+                LITERAL
+                  NUMBER "0"
+        SEMICOLON ";"
+        INSERT_STMT
+          WORD "INSERT"
+          CONFLICT_RESOLUTION
+            WORD "OR"
+            WORD "REPLACE"
+          WORD "INTO"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "u"
+          COLUMN_LIST
+            L_PAREN "("
+            NAME_REF
+              IDENT "id"
+            R_PAREN ")"
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "id"
+              FROM_CLAUSE
+                WORD "FROM"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "t"
+              WHERE_CLAUSE
+                WORD "WHERE"
+                LITERAL
+                  WORD "true"
+          ON_CONFLICT_CLAUSE
+            WORD "ON"
+            WORD "CONFLICT"
+            WORD "DO"
+            CONFLICT_ACTION
+              WORD "NOTHING"
+        SEMICOLON ";"
+        WORD "END"

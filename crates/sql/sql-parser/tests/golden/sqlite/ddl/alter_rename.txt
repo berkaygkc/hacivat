@@ -1,0 +1,20 @@
+-- construct: ALTER TABLE RENAME
+-- kind: AlterTable
+ALTER TABLE main.t RENAME TO t2
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "main"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    RENAME_TABLE
+      WORD "RENAME"
+      WORD "TO"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t2"

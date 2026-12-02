@@ -1,0 +1,385 @@
+-- construct: SQLite operators
+-- kind: Select
+SELECT a || b * c, doc -> '$.x', doc ->> 'y', a == b, a <> b, a != b, a GLOB 'x*', a NOT GLOB 'y', a NOT LIKE 'w' ESCAPE '!', a IS b, a IS NOT b, ~a, a << 2 & b | 1, a COLLATE nocase, a BETWEEN 1 AND 2, a NOT IN (1, 2), a IN (), +a % -b / 2, NOT EXISTS (SELECT 1), (a, b) = (1, 2), ?1, :p, @q, $r, x'0A', 1e3, 0x10, CAST(a AS UNSIGNED BIG INT), CAST(b AS VARCHAR(10)), CAST(c AS DECIMAL(10, -2)) FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          BIN_EXPR
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              BIN_OP
+                OP "||"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+            BIN_OP
+              OP "*"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "c"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "doc"
+            BIN_OP
+              OP "->"
+            LITERAL
+              STRING "'$.x'"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "doc"
+            BIN_OP
+              OP "->>"
+            LITERAL
+              STRING "'y'"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "=="
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "<>"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "!="
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          LIKE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "GLOB"
+            LITERAL
+              STRING "'x*'"
+        COMMA ","
+        TARGET
+          LIKE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "NOT"
+            WORD "GLOB"
+            LITERAL
+              STRING "'y'"
+        COMMA ","
+        TARGET
+          LIKE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "NOT"
+            WORD "LIKE"
+            LITERAL
+              STRING "'w'"
+            WORD "ESCAPE"
+            LITERAL
+              STRING "'!'"
+        COMMA ","
+        TARGET
+          IS_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IS"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          IS_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IS"
+            WORD "NOT"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          PREFIX_EXPR
+            OP "~"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "<<"
+            LITERAL
+              NUMBER "2"
+            BIN_OP
+              OP "&"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+            BIN_OP
+              OP "|"
+            LITERAL
+              NUMBER "1"
+        COMMA ","
+        TARGET
+          COLLATE_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "COLLATE"
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "nocase"
+        COMMA ","
+        TARGET
+          BETWEEN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "BETWEEN"
+            LITERAL
+              NUMBER "1"
+            WORD "AND"
+            LITERAL
+              NUMBER "2"
+        COMMA ","
+        TARGET
+          IN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "NOT"
+            WORD "IN"
+            L_PAREN "("
+            LITERAL
+              NUMBER "1"
+            COMMA ","
+            LITERAL
+              NUMBER "2"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          IN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IN"
+            L_PAREN "("
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            PREFIX_EXPR
+              OP "+"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            BIN_OP
+              OP "%"
+            PREFIX_EXPR
+              OP "-"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+            BIN_OP
+              OP "/"
+            LITERAL
+              NUMBER "2"
+        COMMA ","
+        TARGET
+          PREFIX_EXPR
+            WORD "NOT"
+            EXISTS_EXPR
+              WORD "EXISTS"
+              L_PAREN "("
+              SELECT_STMT
+                SELECT_CORE
+                  WORD "SELECT"
+                  TARGET_LIST
+                    TARGET
+                      LITERAL
+                        NUMBER "1"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            ROW_EXPR
+              L_PAREN "("
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              COMMA ","
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+              R_PAREN ")"
+            BIN_OP
+              OP "="
+            ROW_EXPR
+              L_PAREN "("
+              LITERAL
+                NUMBER "1"
+              COMMA ","
+              LITERAL
+                NUMBER "2"
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          PARAM_EXPR
+            QUESTION_PARAM "?1"
+        COMMA ","
+        TARGET
+          PARAM_EXPR
+            NAMED_PARAM ":p"
+        COMMA ","
+        TARGET
+          PARAM_EXPR
+            NAMED_PARAM "@q"
+        COMMA ","
+        TARGET
+          PARAM_EXPR
+            NAMED_PARAM "$r"
+        COMMA ","
+        TARGET
+          LITERAL
+            HEX_STRING "x'0A'"
+        COMMA ","
+        TARGET
+          LITERAL
+            NUMBER "1e3"
+        COMMA ","
+        TARGET
+          LITERAL
+            NUMBER "0x10"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "AS"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "UNSIGNED"
+              IDENT "BIG"
+              IDENT "INT"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+            WORD "AS"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "VARCHAR"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "10"
+                R_PAREN ")"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            WORD "CAST"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "c"
+            WORD "AS"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "DECIMAL"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "10"
+                COMMA ","
+                PREFIX_EXPR
+                  OP "-"
+                  LITERAL
+                    NUMBER "2"
+                R_PAREN ")"
+            R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

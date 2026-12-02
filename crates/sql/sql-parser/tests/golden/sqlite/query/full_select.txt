@@ -1,0 +1,158 @@
+-- construct: full SELECT
+-- kind: Select
+SELECT DISTINCT t.a AS x, count(*) cnt, u.* FROM main.t AS t LEFT OUTER JOIN u ON u.id = t.id WHERE t.a > 1 GROUP BY t.a, t.b HAVING count(*) > 1 ORDER BY 1 DESC NULLS LAST, x LIMIT 10 OFFSET 5
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      DISTINCT_CLAUSE
+        WORD "DISTINCT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+              DOT "."
+              NAME_REF
+                IDENT "a"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "x"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "count"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                STAR
+                  OP "*"
+              R_PAREN ")"
+          ALIAS
+            NAME
+              IDENT "cnt"
+        COMMA ","
+        TARGET
+          STAR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+            DOT "."
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        JOIN_EXPR
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "main"
+              DOT "."
+              NAME_REF
+                IDENT "t"
+            ALIAS
+              WORD "AS"
+              NAME
+                IDENT "t"
+          JOIN_TYPE
+            WORD "LEFT"
+            WORD "OUTER"
+            WORD "JOIN"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+          ON_CONSTRAINT
+            WORD "ON"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "u"
+                  DOT "."
+                  NAME_REF
+                    IDENT "id"
+              BIN_OP
+                OP "="
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "t"
+                  DOT "."
+                  NAME_REF
+                    IDENT "id"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+              DOT "."
+              NAME_REF
+                IDENT "a"
+          BIN_OP
+            OP ">"
+          LITERAL
+            NUMBER "1"
+      GROUP_BY_CLAUSE
+        WORD "GROUP"
+        WORD "BY"
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+            DOT "."
+            NAME_REF
+              IDENT "a"
+        COMMA ","
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+            DOT "."
+            NAME_REF
+              IDENT "b"
+      HAVING_CLAUSE
+        WORD "HAVING"
+        BIN_EXPR
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "count"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                STAR
+                  OP "*"
+              R_PAREN ")"
+          BIN_OP
+            OP ">"
+          LITERAL
+            NUMBER "1"
+    ORDER_BY_CLAUSE
+      WORD "ORDER"
+      WORD "BY"
+      SORT_ITEM
+        LITERAL
+          NUMBER "1"
+        WORD "DESC"
+        WORD "NULLS"
+        WORD "LAST"
+      COMMA ","
+      SORT_ITEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "x"
+    LIMIT_CLAUSE
+      WORD "LIMIT"
+      LITERAL
+        NUMBER "10"
+      WORD "OFFSET"
+      LITERAL
+        NUMBER "5"

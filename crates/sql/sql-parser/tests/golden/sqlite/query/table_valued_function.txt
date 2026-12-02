@@ -1,0 +1,71 @@
+-- construct: table-valued function
+-- kind: Select
+SELECT j.key, j.value FROM t, json_each(t.doc, '$.items') AS j WHERE j.type = 'integer'
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "j"
+              DOT "."
+              NAME_REF
+                IDENT "key"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "j"
+              DOT "."
+              NAME_REF
+                IDENT "value"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+        COMMA ","
+        FUNCTION_REF
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "json_each"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "t"
+                    DOT "."
+                    NAME_REF
+                      IDENT "doc"
+              COMMA ","
+              ARG
+                LITERAL
+                  STRING "'$.items'"
+              R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "j"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "j"
+              DOT "."
+              NAME_REF
+                IDENT "type"
+          BIN_OP
+            OP "="
+          LITERAL
+            STRING "'integer'"
