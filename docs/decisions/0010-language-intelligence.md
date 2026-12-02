@@ -6464,3 +6464,28 @@ FTL block `## m5-t32-lint` in `locales/{en,tr}/hacivat-core.ftl`; tests
   argument order. Fix labels are `lint-fix-<code>`.
 - **T42:** the rule table can list `rules::registry()` with each `lint-<id>.title`.
 
+
+## m5-t32-fu — one source per unknown name in sema (R-M5-85); the sema tests' lint budget
+
+After merging m5 332de35e (T25), seven `sql-sema` tests failed on plain m5 too (T25 meets T31):
+`analyse` reported each unknown name twice, as `resolve.missing-*` and as lint rule 2's
+`correctness.unknown-column`.
+
+- **R-M5-85 (controller; named exception in T25's `sql-sema/src/queries.rs`).**
+  - `resolve.missing-*` (the certain misses of `diagnostics`) is the one source of truth for
+    an unknown name.
+  - Sema's `lint` query drops `lint.correctness.unknown-relation` / `.unknown-column` when a
+    `resolve.missing-*` diagnostic of the same statement has the same range and the same name
+    (white space ignored).
+  - It reads `diagnostics` only when such a lint finding exists.
+  - The rules stay in `sql-lint` for direct callers (the INSP corpus, Karagöz later).
+  - The seven tests pass as written; `tests/lint_dedupe.rs` pins the rule, and other lint
+    findings are kept.
+  - **Carry → T35** (hover and diagnostics aggregation): keep this one-source rule when
+    aggregating.
+- **The sema tests' lint budget.**
+  - `review_fr1::incremental_equals_fresh_under_random_edits` flaked: under machine load a
+    wall-clock `meta.rule-budget` note (5 ms) appeared in one run and not in the other.
+  - `tests/support::base()` now gives every sema test file configuration a 10 s budget, as
+    `sql-lint`'s tests do; `engine.rs` tests the budget itself deterministically.
+  - **Carry → T43:** measure the per-rule budget in thread CPU time, not wall clock.
