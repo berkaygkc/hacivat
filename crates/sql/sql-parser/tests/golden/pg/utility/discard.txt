@@ -1,0 +1,8 @@
+-- construct: DISCARD
+-- kind: Discard
+DISCARD TEMP
+----
+SOURCE_FILE
+  DISCARD_STMT
+    WORD "DISCARD"
+    WORD "TEMP"

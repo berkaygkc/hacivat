@@ -1,0 +1,20 @@
+-- construct: TRUNCATE
+-- kind: Truncate
+TRUNCATE TABLE ONLY a, b * RESTART IDENTITY CASCADE
+----
+SOURCE_FILE
+  TRUNCATE_STMT
+    WORD "TRUNCATE"
+    WORD "TABLE"
+    WORD "ONLY"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "a"
+    COMMA ","
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "b"
+    OP "*"
+    WORD "RESTART"
+    WORD "IDENTITY"
+    WORD "CASCADE"

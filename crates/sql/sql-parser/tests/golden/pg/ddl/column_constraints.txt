@@ -1,0 +1,170 @@
+-- construct: column constraints
+-- kind: CreateTable
+CREATE TEMP TABLE t (
+  a int CONSTRAINT a_pk PRIMARY KEY,
+  b text COLLATE "C" UNIQUE NULLS NOT DISTINCT,
+  c int DEFAULT nextval('s') CHECK (c > 0) NO INHERIT,
+  d int GENERATED ALWAYS AS IDENTITY,
+  e int GENERATED ALWAYS AS (c * 2) STORED,
+  f int REFERENCES u (x) ON DELETE SET NULL (f) DEFERRABLE INITIALLY DEFERRED
+) ON COMMIT DROP
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TEMP"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+        COLUMN_CONSTRAINT
+          WORD "CONSTRAINT"
+          NAME
+            IDENT "a_pk"
+          PRIMARY_KEY_CONSTRAINT
+            WORD "PRIMARY"
+            WORD "KEY"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "text"
+        COLUMN_CONSTRAINT
+          COLLATE_CONSTRAINT
+            WORD "COLLATE"
+            QUALIFIED_NAME
+              NAME_REF
+                QUOTED_IDENT "\"C\""
+        COLUMN_CONSTRAINT
+          UNIQUE_CONSTRAINT
+            WORD "UNIQUE"
+            WORD "NULLS"
+            WORD "NOT"
+            WORD "DISTINCT"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "c"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            CALL_EXPR
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "nextval"
+              ARG_LIST
+                L_PAREN "("
+                ARG
+                  LITERAL
+                    STRING "'s'"
+                R_PAREN ")"
+        COLUMN_CONSTRAINT
+          CHECK_CONSTRAINT
+            WORD "CHECK"
+            L_PAREN "("
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+              BIN_OP
+                OP ">"
+              LITERAL
+                NUMBER "0"
+            R_PAREN ")"
+            WORD "NO"
+            WORD "INHERIT"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "d"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+        COLUMN_CONSTRAINT
+          GENERATED_CONSTRAINT
+            WORD "GENERATED"
+            WORD "ALWAYS"
+            WORD "AS"
+            WORD "IDENTITY"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "e"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+        COLUMN_CONSTRAINT
+          GENERATED_CONSTRAINT
+            WORD "GENERATED"
+            WORD "ALWAYS"
+            WORD "AS"
+            L_PAREN "("
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+              BIN_OP
+                OP "*"
+              LITERAL
+                NUMBER "2"
+            R_PAREN ")"
+            WORD "STORED"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "f"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+        COLUMN_CONSTRAINT
+          REFERENCES_CONSTRAINT
+            FOREIGN_KEY_CLAUSE
+              WORD "REFERENCES"
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "u"
+              COLUMN_LIST
+                L_PAREN "("
+                NAME_REF
+                  IDENT "x"
+                R_PAREN ")"
+              REFERENTIAL_ACTION
+                WORD "ON"
+                WORD "DELETE"
+                WORD "SET"
+                WORD "NULL"
+                COLUMN_LIST
+                  L_PAREN "("
+                  NAME_REF
+                    IDENT "f"
+                  R_PAREN ")"
+              DEFERRABLE
+                WORD "DEFERRABLE"
+                WORD "INITIALLY"
+                WORD "DEFERRED"
+      R_PAREN ")"
+    ON_COMMIT_CLAUSE
+      WORD "ON"
+      WORD "COMMIT"
+      WORD "DROP"

@@ -1,0 +1,11 @@
+-- construct: ROLLBACK
+-- kind: Rollback
+ROLLBACK TO SAVEPOINT sp
+----
+SOURCE_FILE
+  ROLLBACK_STMT
+    WORD "ROLLBACK"
+    WORD "TO"
+    WORD "SAVEPOINT"
+    NAME
+      IDENT "sp"

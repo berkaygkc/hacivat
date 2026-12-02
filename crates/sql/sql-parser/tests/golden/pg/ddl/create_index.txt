@@ -1,0 +1,71 @@
+-- construct: CREATE INDEX
+-- kind: CreateIndex
+CREATE UNIQUE INDEX i ON ONLY t USING btree (a DESC NULLS LAST, (lower(b)), c COLLATE "C" text_ops) WHERE a > 0
+----
+SOURCE_FILE
+  CREATE_INDEX_STMT
+    WORD "CREATE"
+    WORD "UNIQUE"
+    WORD "INDEX"
+    NAME
+      IDENT "i"
+    WORD "ON"
+    WORD "ONLY"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    WORD "USING"
+    NAME
+      IDENT "btree"
+    INDEX_COLUMN_LIST
+      L_PAREN "("
+      INDEX_COLUMN
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        WORD "DESC"
+        WORD "NULLS"
+        WORD "LAST"
+      COMMA ","
+      INDEX_COLUMN
+        PAREN_EXPR
+          L_PAREN "("
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "lower"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "b"
+              R_PAREN ")"
+          R_PAREN ")"
+      COMMA ","
+      INDEX_COLUMN
+        COLLATE_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "c"
+          WORD "COLLATE"
+          QUALIFIED_NAME
+            NAME_REF
+              QUOTED_IDENT "\"C\""
+        NAME_REF
+          IDENT "text_ops"
+      R_PAREN ")"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        BIN_OP
+          OP ">"
+        LITERAL
+          NUMBER "0"

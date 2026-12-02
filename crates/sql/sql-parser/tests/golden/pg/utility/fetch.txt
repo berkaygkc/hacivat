@@ -1,0 +1,14 @@
+-- construct: FETCH
+-- kind: Fetch
+FETCH FORWARD 10 FROM c
+----
+SOURCE_FILE
+  FETCH_STMT
+    WORD "FETCH"
+    FETCH_DIRECTION
+      WORD "FORWARD"
+      SIGNED_NUMBER
+        NUMBER "10"
+    WORD "FROM"
+    NAME_REF
+      IDENT "c"

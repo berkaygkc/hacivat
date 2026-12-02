@@ -1,0 +1,73 @@
+-- construct: CREATE TRIGGER
+-- kind: CreateTrigger
+CREATE OR REPLACE TRIGGER g AFTER INSERT OR UPDATE OF a ON s.t REFERENCING NEW TABLE AS n FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION audit('t', 1)
+----
+SOURCE_FILE
+  CREATE_TRIGGER_STMT
+    WORD "CREATE"
+    OR_REPLACE
+      WORD "OR"
+      WORD "REPLACE"
+    WORD "TRIGGER"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "g"
+    TRIGGER_TIMING
+      WORD "AFTER"
+    TRIGGER_EVENT
+      WORD "INSERT"
+    WORD "OR"
+    TRIGGER_EVENT
+      WORD "UPDATE"
+      WORD "OF"
+      NAME_REF
+        IDENT "a"
+    WORD "ON"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "s"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    REFERENCING_CLAUSE
+      WORD "REFERENCING"
+      WORD "NEW"
+      WORD "TABLE"
+      WORD "AS"
+      NAME
+        IDENT "n"
+    WORD "FOR"
+    WORD "EACH"
+    WORD "STATEMENT"
+    WORD "WHEN"
+    L_PAREN "("
+    BIN_EXPR
+      CALL_EXPR
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "pg_trigger_depth"
+        ARG_LIST
+          L_PAREN "("
+          R_PAREN ")"
+      BIN_OP
+        OP "="
+      LITERAL
+        NUMBER "0"
+    R_PAREN ")"
+    TRIGGER_ACTION
+      WORD "EXECUTE"
+      WORD "FUNCTION"
+      CALL_EXPR
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "audit"
+        ARG_LIST
+          L_PAREN "("
+          ARG
+            LITERAL
+              STRING "'t'"
+          COMMA ","
+          ARG
+            LITERAL
+              NUMBER "1"
+          R_PAREN ")"

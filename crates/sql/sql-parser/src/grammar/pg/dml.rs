@@ -94,7 +94,7 @@ pub(crate) fn merge_statement(p: &mut Parser<'_>) -> StmtKind {
 
 /// The PostgreSQL server's version (`None`: unknown, or a PG-wire product whose version is its
 /// own).
-fn pg_version(p: &Parser<'_>) -> Option<ServerVersion> {
+pub(crate) fn pg_version(p: &Parser<'_>) -> Option<ServerVersion> {
     if p.ctx().id == DialectId::Postgres {
         p.ctx().version
     } else {
@@ -104,7 +104,7 @@ fn pg_version(p: &Parser<'_>) -> Option<ServerVersion> {
 
 /// A construct from `since` on, at the current token: a known older server is
 /// `UnsupportedFeature`; an unknown version reads it (the server decides).
-fn since(p: &mut Parser<'_>, since: ServerVersion) {
+pub(crate) fn since(p: &mut Parser<'_>, since: ServerVersion) {
     if pg_version(p).is_some_and(|v| v < since) {
         p.error(E::UnsupportedFeature);
     }
@@ -252,6 +252,10 @@ fn conflict_target(p: &mut Parser<'_>) {
             p.bump(); // (
             loop {
                 index_elem(p);
+                if nth_is_name(p, 0) {
+                    // An opclass, `ASC`/`DESC`, `NULLS FIRST|LAST`.
+                    p.error(E::UnsupportedFeature);
+                }
                 if !p.eat(K::COMMA) {
                     break;
                 }
@@ -265,13 +269,34 @@ fn conflict_target(p: &mut Parser<'_>) {
     m.complete(p, K::CONFLICT_TARGET);
 }
 
-/// One `index_elem` of a conflict target: a column (`COLUMN_REF` of one `ColId`), a call without
-/// `FILTER`/`OVER`/`WITHIN GROUP` (`func_expr_windowless`) or a parenthesised expression
-/// (`PAREN_EXPR`), then at most one `COLLATE` (`COLLATE_EXPR`). An opclass, `ASC`/`DESC` or
-/// `NULLS` has no place in the tree: `UnsupportedFeature`.
-fn index_elem(p: &mut Parser<'_>) {
+/// One `index_elem` of a conflict target (and, ## m5-t14b, of `CREATE INDEX` and a partition
+/// key): a column (`COLUMN_REF` of one `ColId`), a call without `FILTER`/`OVER`/`WITHIN GROUP`
+/// (`func_expr_windowless`, the special forms `COALESCE`, `CAST`, `EXTRACT`, `current_date`,
+/// … included: ## m5-t14b, the T14a review's carry) or a parenthesised expression
+/// (`PAREN_EXPR`), then at most one `COLLATE` (`COLLATE_EXPR`). What may follow (an opclass,
+/// `ASC`/`DESC`, `NULLS`) is the caller's: a conflict target has no place for it
+/// (`UnsupportedFeature`).
+pub(crate) fn index_elem(p: &mut Parser<'_>) {
     let named = nth_is_name(p, 0) && !stops_name(p);
-    let lhs = if p.at(K::L_PAREN) {
+    let lhs = if p.at(K::WORD) && special_function_word(p) {
+        match super::expr::primary(p) {
+            Some(c) => {
+                // These forms take plain arguments (no `FILTER`/`OVER`: what follows is the
+                // caller's).
+                if !matches!(
+                    c.kind(),
+                    K::CALL_EXPR | K::CAST_EXPR | K::SPECIAL_FORM_CALL | K::LITERAL
+                ) {
+                    p.error(E::UnexpectedToken);
+                }
+                c
+            }
+            None => {
+                missing_expr(p);
+                return;
+            }
+        }
+    } else if p.at(K::L_PAREN) {
         let c = super::expr::paren(p);
         if c.kind() != K::PAREN_EXPR {
             // A subquery or a row is not `'(' a_expr ')'`.
@@ -304,10 +329,40 @@ fn index_elem(p: &mut Parser<'_>) {
         }
         m.complete(p, K::COLLATE_EXPR);
     }
-    if nth_is_name(p, 0) {
-        // An opclass, `ASC`/`DESC`, `NULLS FIRST|LAST`.
-        p.error(E::UnsupportedFeature);
-    }
+}
+
+/// ## m5-t14b: whether the current word starts one of `func_expr_common_subexpr`'s forms that
+/// `func_expr_windowless` takes (the column-name keywords with a call form of their own, the
+/// special forms and the SQL value functions).
+fn special_function_word(p: &Parser<'_>) -> bool {
+    const WORDS: &[&str] = &[
+        "COALESCE",
+        "GREATEST",
+        "LEAST",
+        "NULLIF",
+        "NORMALIZE",
+        "MERGE_ACTION",
+        "CAST",
+        "EXTRACT",
+        "SUBSTRING",
+        "TRIM",
+        "POSITION",
+        "OVERLAY",
+        "CURRENT_DATE",
+        "CURRENT_TIME",
+        "CURRENT_TIMESTAMP",
+        "LOCALTIME",
+        "LOCALTIMESTAMP",
+        "CURRENT_ROLE",
+        "CURRENT_USER",
+        "SESSION_USER",
+        "SYSTEM_USER",
+        "USER",
+        "CURRENT_CATALOG",
+        "CURRENT_SCHEMA",
+    ];
+    let w = p.current_text();
+    WORDS.iter().any(|x| x.eq_ignore_ascii_case(w))
 }
 
 // ---------------------------------------------------------------- UPDATE and DELETE
@@ -389,7 +444,9 @@ fn target_alias(p: &mut Parser<'_>) {
     let a = p.start();
     if has_as {
         p.bump(); // AS
-        if nth_is_name(p, 0) && !(p.current() == K::WORD && stops_name(p)) {
+        // ## m5-t14b (the T14a review's carry): after `AS` any `ColId` is the alias, a clause
+        // word included (`UPDATE t AS set SET …`, as the server reads `relation_expr AS ColId`).
+        if nth_is_name(p, 0) && nth_name_ok(p, 0, Pos::ColId) {
             names::name_node(p, K::NAME, Pos::ColId);
         } else {
             p.error(E::ExpectedIdentifier);
