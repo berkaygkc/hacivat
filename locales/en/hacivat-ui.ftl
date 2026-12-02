@@ -5877,5 +5877,5 @@ hv-plan-confirm-ok = Show plan
 hv-editor-soft-wrap-on = Soft wrap on
 # Said when soft wrap is turned off in this editor (long lines scroll sideways).
 hv-editor-soft-wrap-off = Soft wrap off
-# Said when soft wrap is toggled in Reduced mode (a large document), where nothing wraps.
-hv-editor-soft-wrap-reduced = Soft wrap is off in Reduced mode (a large file).
+# Said when soft wrap is toggled in Reduced mode (a large document): nothing wraps there and the toggle changed nothing.
+hv-editor-soft-wrap-reduced = Soft wrap is not available in Reduced mode (a large file); nothing changed.

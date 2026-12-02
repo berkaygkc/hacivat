@@ -253,12 +253,17 @@ pub(crate) fn set_on(v: &mut EditorView, on: bool, cx: &mut Context<EditorView>)
 }
 
 /// `editor.toggle_soft_wrap`: flips this editor's switch and says what it is now (in Reduced
-/// mode, that nothing wraps there).
+/// mode it changes nothing and says that nothing wraps there).
+// ## m5-t12b fix round 1 (minor): in Reduced mode the switch does not move (nothing would
+// show it) and the message says so.
 pub(crate) fn toggle(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+    if v.tier.tier != Tier::Full {
+        let text = message(cx, "hv-editor-soft-wrap-reduced", &[]);
+        say(v, text, cx);
+        return;
+    }
     set_on(v, !v.wrap.on, cx);
-    let id = if v.tier.tier != Tier::Full {
-        "hv-editor-soft-wrap-reduced"
-    } else if v.wrap.on {
+    let id = if v.wrap.on {
         "hv-editor-soft-wrap-on"
     } else {
         "hv-editor-soft-wrap-off"
@@ -324,13 +329,15 @@ pub(crate) fn vertical(
         .map(|l| l.advance)
         .filter(|a| *a > 0.0)
         .unwrap_or(1.0);
-    let wraps: std::cell::RefCell<Vec<(u32, Arc<LineWrap>)>> = std::cell::RefCell::default();
+    // ## m5-t12b fix round 1 (minor): the lines' rows by line (a page passes many).
+    let wraps: std::cell::RefCell<std::collections::HashMap<u32, Arc<LineWrap>>> =
+        std::cell::RefCell::default();
     let wrap_of = |line: u32| -> Arc<LineWrap> {
-        if let Some((_, w)) = wraps.borrow().iter().find(|(l, _)| *l == line) {
+        if let Some(w) = wraps.borrow().get(&line) {
             return w.clone();
         }
         let w = Arc::new(wrap_line(&buf, line, &cfg));
-        wraps.borrow_mut().push((line, w.clone()));
+        wraps.borrow_mut().insert(line, w.clone());
         w
     };
     // The x of `at` from its row's left edge (its hanging indent included).

@@ -45,8 +45,6 @@ pub const UNWRAPPED_LINE_BYTES: usize = 64 << 10;
 pub const UNWRAPPED_LINE_COLUMNS: usize = 10_000;
 /// The hanging indent's cap, in percent of the width.
 pub const HANGING_CAP_PERCENT: u32 = 40;
-/// Edits of one change past this many are re-estimated as one range.
-const EDITS_ONE_BY_ONE: usize = 64;
 
 /// How lines wrap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -331,6 +329,45 @@ fn leading_cells(chars: impl Iterator<Item = char>, tab_size: u8) -> u32 {
     col
 }
 
+// ## m5-t12b fix round 1: shared by `build` and `apply`.
+/// Estimates the lines of `buf`'s bytes `range` (which starts at line `first`'s start and
+/// ends at a line's end) in one pass, pushing the ones of more than one row onto `out`.
+fn scan_lines(
+    buf: &TextBuffer,
+    range: Range<usize>,
+    first: u32,
+    cfg: &WrapConfig,
+    out: &mut Vec<(u32, u32)>,
+) {
+    let tab = u32::from(cfg.tab_size.max(1));
+    let mut scan = LineScan::default();
+    let mut line = first;
+    let mut after_cr = false;
+    for chunk in buf.chunks_in(range) {
+        for &b in chunk.as_bytes() {
+            if b == b'\n' && after_cr {
+                // The LF of a CRLF: the CR ended the line.
+                after_cr = false;
+                continue;
+            }
+            after_cr = false;
+            if b == b'\n' || b == b'\r' {
+                if let Some(rows) = scan.rows(cfg) {
+                    out.push((line, rows));
+                }
+                scan = LineScan::default();
+                line += 1;
+                after_cr = b == b'\r';
+                continue;
+            }
+            scan.push(b, tab);
+        }
+    }
+    if let Some(rows) = scan.rows(cfg) {
+        out.push((line, rows));
+    }
+}
+
 /// One line's counts while [`WrapMap::build`] scans the bytes.
 #[derive(Debug, Default)]
 struct LineScan {
@@ -398,33 +435,7 @@ impl WrapMap {
             tall: Vec::new(),
             generation: 0,
         };
-        let tab = u32::from(cfg.tab_size.max(1));
-        let mut scan = LineScan::default();
-        let mut line = 0u32;
-        let mut after_cr = false;
-        for chunk in buf.chunks_in(0..buf.len_bytes()) {
-            for &b in chunk.as_bytes() {
-                if b == b'\n' && after_cr {
-                    // The LF of a CRLF: the CR ended the line.
-                    after_cr = false;
-                    continue;
-                }
-                after_cr = false;
-                if b == b'\n' || b == b'\r' {
-                    if let Some(rows) = scan.rows(&cfg) {
-                        map.tall.push((line, rows));
-                    }
-                    scan = LineScan::default();
-                    line += 1;
-                    after_cr = b == b'\r';
-                    continue;
-                }
-                scan.push(b, tab);
-            }
-        }
-        if let Some(rows) = scan.rows(&cfg) {
-            map.tall.push((line, rows));
-        }
+        scan_lines(buf, 0..buf.len_bytes(), 0, &cfg, &mut map.tall);
         map
     }
 
@@ -499,41 +510,54 @@ impl WrapMap {
 
     /// Follows `change` from `old` to `new`: the lines each edit touched are estimated again,
     /// the others keep their rows and shift with the text.
+    // ## m5-t12b fix round 1 (minor): one pass for any number of edits. The edits are grouped
+    // by the old lines they touch; the lines of each group are estimated again from one scan
+    // of their new bytes (no rope lookup per line); every row outside the groups (a layout's
+    // measure included) is kept and shifted, and the list is rebuilt once.
     pub fn apply(&mut self, old: &TextBuffer, new: &TextBuffer, change: &ChangeDesc) {
-        let edits: Vec<(Range<usize>, Range<usize>)> =
-            if change.replaced().count() > EDITS_ONE_BY_ONE {
-                match (change.changed_old_range(), change.changed_range()) {
-                    (Some(o), Some(n)) => vec![(o, n)],
-                    _ => Vec::new(),
-                }
-            } else {
-                change.replaced().collect()
-            };
-        // Last edit first: the lines before an edit are still the old text's.
-        for (o, n) in edits.into_iter().rev() {
+        // (old first line, old last line, new first line, new last line) per group.
+        let mut groups: Vec<(u32, u32, u32, u32)> = Vec::new();
+        for (o, n) in change.replaced() {
             let l0 = old.byte_to_line(o.start) as u32;
             let l1 = old.byte_to_line(o.end) as u32;
             let n0 = new.byte_to_line(n.start) as u32;
             let n1 = new.byte_to_line(n.end) as u32;
-            let delta = i64::from(n1 - n0) - i64::from(l1 - l0);
-            let from = self.tall.partition_point(|(l, _)| *l < l0);
-            let to = self.tall.partition_point(|(l, _)| *l <= l1);
-            let fresh: Vec<(u32, u32)> = (0..=n1 - n0)
-                .filter_map(|k| {
-                    let rows = Self::estimate(new, n0 + k, &self.cfg);
-                    (rows > 1).then_some((l0 + k, rows))
-                })
-                .collect();
-            let tail: Vec<(u32, u32)> = self.tall[to..]
-                .iter()
-                .map(|&(l, r)| ((i64::from(l) + delta) as u32, r))
-                .collect();
-            self.tall.truncate(from);
-            self.tall.extend(fresh);
-            self.tall.extend(tail);
+            match groups.last_mut() {
+                Some(g) if l0 <= g.1 => {
+                    g.1 = g.1.max(l1);
+                    g.3 = g.3.max(n1);
+                }
+                _ => groups.push((l0, l1, n0, n1)),
+            }
+        }
+        // The rows before the first edited line stay where they are; only the rest is rebuilt.
+        let first = groups.first().map_or(u32::MAX, |g| g.0);
+        let keep = self.tall.partition_point(|(l, _)| *l < first);
+        let old_tall = self.tall.split_off(keep);
+        let mut tall = std::mem::take(&mut self.tall);
+        tall.reserve(old_tall.len() + 8);
+        let mut i = 0;
+        let mut delta: i64 = 0;
+        for (l0, l1, n0, n1) in groups {
+            while i < old_tall.len() && old_tall[i].0 < l0 {
+                let (l, r) = old_tall[i];
+                tall.push(((i64::from(l) + delta) as u32, r));
+                i += 1;
+            }
+            while i < old_tall.len() && old_tall[i].0 <= l1 {
+                i += 1;
+            }
+            let from = new.line_to_byte(n0 as usize);
+            let to = new.line_range(n1 as usize, false).end;
+            scan_lines(new, from..to, n0, &self.cfg, &mut tall);
+            delta = i64::from(n1) - i64::from(l1);
+        }
+        for &(l, r) in &old_tall[i..] {
+            tall.push(((i64::from(l) + delta) as u32, r));
         }
         self.lines = u32::try_from(new.len_lines()).unwrap_or(u32::MAX);
-        self.tall.retain(|(l, _)| *l < self.lines);
+        tall.retain(|(l, _)| *l < self.lines);
+        self.tall = tall;
         self.generation += 1;
     }
 

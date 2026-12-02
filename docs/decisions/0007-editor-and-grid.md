@@ -2856,8 +2856,10 @@ exceptions); FTL block `## m5-t12b`; two app lines (`console/view.rs::editor_con
   the line breaks and estimates only the lines longer than the width: `1 + ⌈(chars − cols) /
   (cols − hanging)⌉` from the character count and the indentation (no shaping, no scan of the
   text past its indentation). Layout measures every line it lays out and the map keeps the
-  measure (`WrapMap::measure`); an edit re-estimates only the lines it touched (per edit, last
-  first; more than 64 edits as one range) and shifts the others. alg/25 names no number for
+  measure (`WrapMap::measure`); an edit re-estimates only the lines it touched (fix round 1:
+  the edits grouped by the old lines they touch, each group's new lines estimated from one scan
+  of their bytes, the list rebuilt once for any number of edits) and shifts the others, a
+  layout's measures between the edits kept (`many_edits_keep_the_measures_between_them`). alg/25 names no number for
   "bounded error"; Task 12b's bound: for a line of one-cell characters without tabs, laid-out
   rows ≤ 2 × estimate + 2 (any two consecutive rows hold more than a continuation row's
   width, and the hanging indent is at most 40 %). Tabs, wide characters and long hanging
@@ -2881,18 +2883,32 @@ exceptions); FTL block `## m5-t12b`; two app lines (`console/view.rs::editor_con
   except the height map's prefix sum over the wrapped lines (O(wrapped lines)). Measured
   (`wrap_upkeep_at_four_megabytes_stays_cheap`, release, `HACIVAT_PERF=1`; 4 MB, all 51,782
   lines wrapped at 40 columns): `HV-FACT m5-t12b wrap_build_4mb_ms=3.54
-  keystroke_worst_us=174` (apply plus the height map). A first version that looked each long
+  keystroke_worst_us=174` (apply plus the height map). Fix round 1 (the grouped apply, the
+  rows before the first edit kept in place), median of 200 keystrokes over three runs at load
+  ~30: `apply_p50_us=28`, `height_map_p50_us=109` (worsts 70–84 and 154–576 µs: load); the
+  test now bounds the median keystroke at 1 ms. A first version that looked each long
   line up in the rope took 45 ms there; the single pass replaced it, and a test pins that the
   pass and the per-line estimate an edit uses agree (`the_build_agrees_with_the_per_line_estimate`).
-- **Known limit of estimates.** Scrolling up into lines no frame has laid out lands the anchor
-  by their estimates; the frame then measures the anchor's line, and an estimate that was high
-  moves the view by the difference once (the anchor's wrap row is clamped). Scrolling down,
-  toggling, resizing and every reveal measure first and do not move.
+- **Estimates never place the anchor** (fix round 1, C1; the first version's "known limit" was
+  wrong). The estimate is a lower bound for words that pack badly, so placing the anchor by it
+  (`from_y`) lands inside a line the frame then measures longer, and the content jumped by the
+  difference once per line (the review counted 21 jumps of 166 px on 4 px wheel steps).
+  Every scroll up (`EditorView::scroll_by`: the wheel, the drag past the top edge, Page Up)
+  first measures the anchor's line and the rows the move passes (`⌈|dy| / lh⌉ + 1` rows above
+  it); a frame whose wrap changed measures the view and one more above the anchor before it is
+  placed; reveals and the R-DF-8 pin measure a view above the caret. Scrolling down lands in
+  lines the view already measured. Test: `rv_wheel_up_into_unmeasured_lines_moves_by_the_delta`
+  (1,500 steps of 4 px, every one moving the content 4 px). A scrollbar drag to an absolute
+  position still places by the estimates (a jump anyway); the thumb can move a little while
+  lines are measured (known; it never moves the content).
 - **The Still Focus Rule** (R-DF-8). A frame whose wrap differs from the last frame's (the
   command, the setting, a resized pane, a tier change) measures the lines above the caret and
   puts the caret's row back at the y the last frame drew it at, when it drew it
-  (`wrap::pin_of`, `ScrollState::pin_row`); otherwise the top line stays and its wrap row
-  resets to 0 (UI-EDIT-08's soft-wrap-toggle edge case). A new wrap also starts from the text's
+  (`wrap::pin_of`, `ScrollState::pin_row`). When the caret was not drawn (fix round 1, I1): a
+  new width keeps the top row's text at the top (the anchor's row start mapped through the new
+  wrap, `wrap_index = new.row_of(old.starts()[wrap_index])`, its offset kept;
+  `rv_resize_with_the_caret_out_of_view_keeps_the_text_still`); only a toggle resets the wrap
+  row to 0 (UI-EDIT-08's soft-wrap-toggle edge case). A new wrap also starts from the text's
   left edge (`scroll_x` 0). Tests toggle on and off and resize 420 → 360 → 520 → 300 → 420 px
   with the caret's y asserted equal every frame.
 - **No sideways scroll for wrapped rows.** While wrap is on the horizontal reveal keeps no margin
@@ -2918,15 +2934,38 @@ exceptions); FTL block `## m5-t12b`; two app lines (`console/view.rs::editor_con
 - **The switch.** `EditorConfig::soft_wrap` (D-071: false) starts each editor; a changed setting
   sets every open console's editor (`apply_editor_settings`), an unchanged one keeps what the
   command made of it; `editor.toggle_soft_wrap` (⌥⌘Z / Alt+Z, R-M5-18) flips one editor and says
-  "Soft wrap on/off", or in Reduced mode "Soft wrap is off in Reduced mode (a large file)."
-  (`hv-editor-soft-wrap-*`). `EditorStatus::soft_wrap` is `Off`/`On`/`Suspended` (on, but the
+  "Soft wrap on/off"; in Reduced mode it flips nothing (fix round 1: a silent flip nobody could
+  see) and says "Soft wrap is not available in Reduced mode (a large file); nothing changed."
+  (`hv-editor-soft-wrap-*`). Turkish copy says "satır sarma" (fix round 1, controller's call,
+  PO may override): "kaydır" already means scroll in the Turkish file; the command's title
+  (`hv-cmd-editor-toggle-soft-wrap`, Task 1b's row) follows, a named exception. The DDL viewer's
+  read-only editor follows `editor.soft_wrap` too (created with it; `apply_editor_settings`
+  updates the open ones through `ddl_view::editors`). `EditorStatus::soft_wrap` is `Off`/`On`/`Suspended` (on, but the
   tier forbids it) for Task 41's status segment; `EditorView::{soft_wrap, set_soft_wrap}` for a
   host's View menu. The Settings row is Task 42's (`every_m5_key_has_a_row_and_a_search_hit`);
   the View menu item and the status segment are Task 41's.
+- **Fix round 1 (review of 8ccd0f45).** The reviewer's hostile tests are kept as
+  `hacivat-ui-editor/tests/wrap_review.rs`. Besides C1 and I1 above:
+  - *I2, paint cost.* Each visual row used to paint the whole shaped line under a clip mask, and
+    every row did so, on screen or not (a 9,500-character line: 5.87 ms a frame in release,
+    140 ms in debug). A wrapped line's pieces now end at its row starts (`RowBuild::build`
+    flushes there), so a row paints its own glyphs only, and a row outside the text area paints
+    nothing (no mask needed). `rv_long_wrappable_line_frame_cost` bounds a wrapped frame at 4 ×
+    the unwrapped one + 20 ms (debug: 12.8 ms vs 2.7 ms, 245 rows).
+  - *I3, a caret in hanging whitespace.* Whitespace keeps hanging past the edge (a break inside
+    a run of spaces would start rows with blanks and move text when a space is typed), and every
+    x drawn on a wrapped layout (carets, selections, the IME's bounds, the anchors) is clamped
+    to the row's right edge, the track's and a caret's room kept (`FrameLayout::cx`,
+    `wrap_right`): typing spaces at a wrap point keeps the caret visible at the edge until the
+    next character starts the next row (`rv_caret_in_hanging_whitespace_stays_visible`). A long
+    line's window, which scrolls sideways, is not clamped.
+  - *Minors.* `wrap::vertical` caches the passed lines' rows in a map.
 - **Carries.** T41: the status segment from `EditorStatus::soft_wrap` and a View-menu item
   calling `set_soft_wrap`. T42: the `editor.soft_wrap` Settings row. T43: P11 (typing p95 and
   the long-line keystroke with wrap on). Multi-cursor "add caret above/below" by visual rows and
-  Home/End on a visual row (VS Code's) are not done.
+  Home/End on a visual row (VS Code's) are not done. Rows are sliced by x on one shaped line,
+  so right-to-left runs and glyphs whose fallback font is not two cells wide can be cut at a
+  row's edge or overflow it (carry: per-row shaping for bidi text, with the i18n pass).
 
 ## m5-t46 — the band's string-prefix rule reads token info (controller carry C-M5-2)
 

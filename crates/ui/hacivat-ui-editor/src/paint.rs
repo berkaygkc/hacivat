@@ -141,26 +141,25 @@ fn text(layout: &FrameLayout, theme: &EditorTheme, window: &mut Window, cx: &mut
     let lh = layout.rows().line_height;
     let mut failed = 0;
     for row in &layout.lines {
-        // ## m5-t12b (named exception): a wrapped line paints its text once per visual row,
-        // clipped to the row's part of the line and moved onto the row.
+        // ## m5-t12b (named exception; fix round 1 I2): a wrapped line's pieces end at its row
+        // starts (`RowBuild::build`): each visual row in view paints its own pieces, moved onto
+        // the row; a row outside the text area paints nothing.
         if row.subs.len() > 1 {
+            let mut i = 0;
             for k in 0..row.subs.len() {
-                let s = row.subs[k];
-                let end_x = row.sub_end_x(k);
+                let bytes = row.sub_bytes(k);
                 let top = row.sub_top(k, lh);
-                let clip = Bounds::from_corners(
-                    point(px(wx(layout, s.shift)), top),
-                    point(px(wx(layout, row.vx(k, end_x))), top + lh),
-                );
-                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                    for piece in &row.pieces {
-                        if piece.x + piece.width <= s.x0 || piece.x >= end_x {
-                            continue;
-                        }
+                let shown = top + lh > area.top() && top < area.bottom();
+                while let Some(piece) = row.pieces.get(i) {
+                    if piece.bytes.start >= bytes.end && k + 1 < row.subs.len() {
+                        break;
+                    }
+                    i += 1;
+                    if shown {
                         let x = wx(layout, row.vx(k, piece.x));
                         failed += paint_piece(piece, x, top, lh, area, theme, window, cx);
                     }
-                });
+                }
             }
             continue;
         }

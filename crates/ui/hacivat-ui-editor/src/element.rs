@@ -238,6 +238,9 @@ pub struct FrameLayout {
     pub(crate) bounds: Bounds<Pixels>,
     // ## m5-t12b (named item): the soft wrap the frame laid out with (`None`: off).
     pub(crate) wrap: Option<WrapConfig>,
+    // ## m5-t12b fix round 1 (I3; named item): while wrap is on, the content x no caret or
+    // selection is drawn past (whitespace hanging at a wrap point runs past the edge).
+    pub(crate) wrap_right: f32,
 }
 
 impl FrameLayout {
@@ -287,8 +290,20 @@ impl FrameLayout {
         let line = u32::try_from(self.buffer.byte_to_line(offset)).ok()?;
         let row = self.row(line)?;
         // ## m5-t12b (named line): on its visual row.
-        let x = row.vx(row.sub_of(offset), self.row_x(row, offset));
+        let x = self.cx(row, row.vx(row.sub_of(offset), self.row_x(row, offset)));
         Some(px((self.origin_x + f64::from(x)) as f32))
+    }
+
+    // ## m5-t12b fix round 1 (I3; named item)
+    /// Content x `x` on `row` kept inside the text area while wrap is on (a row's hanging
+    /// whitespace runs past the edge; a caret or a selection in it stays at the edge). A long
+    /// line's window, which scrolls sideways, is never clamped.
+    pub(crate) fn cx(&self, row: &RowLayout, x: f32) -> f32 {
+        if self.wrap.is_some() && row.shaped == row.line_bytes {
+            x.min(self.wrap_right)
+        } else {
+            x
+        }
     }
 
     // ## m5-t12b (named items)
@@ -317,7 +332,7 @@ impl FrameLayout {
         let line = u32::try_from(self.buffer.byte_to_line(offset)).ok()?;
         let row = self.row(line)?;
         let k = row.sub_of(offset);
-        let x = row.vx(k, self.row_x(row, offset));
+        let x = self.cx(row, row.vx(k, self.row_x(row, offset)));
         Some(point(
             px((self.origin_x + f64::from(x)) as f32),
             row.sub_top(k, self.rows.line_height),
@@ -365,7 +380,7 @@ impl FrameLayout {
             } else {
                 row.width
             };
-            let (a, b) = (row.vx(k, x0), row.vx(k, x1));
+            let (a, b) = (self.cx(row, row.vx(k, x0)), self.cx(row, row.vx(k, x1)));
             if b > a {
                 out.push((a, b, row.sub_top(k, lh)));
             }
@@ -414,11 +429,11 @@ impl FrameLayout {
         // ## m5-t12b (named lines): on the visual row of its start, to that row's end.
         let k = row.sub_of(start);
         let sub = row.sub_bytes(k);
-        let x0 = row.vx(k, self.row_x(row, start));
+        let x0 = self.cx(row, row.vx(k, self.row_x(row, start)));
         // ## m3a-t27-ime-clipboard (named exception, review M6): `start` may sit between the
         // CR and the LF of a CRLF, past the line's content; no `clamp` panic then.
         let end = r.end.max(start).min(sub.end.max(start));
-        let x1 = row.vx(k, self.row_x(row, end)).max(x0);
+        let x1 = self.cx(row, row.vx(k, self.row_x(row, end))).max(x0);
         Some(Bounds::new(
             point(
                 px((self.origin_x + f64::from(x0)) as f32),
@@ -1036,17 +1051,51 @@ impl RowBuild<'_> {
                 let mut piece = TextPiece::default();
                 // The byte the next fragment starts at (a tab carries no byte of its own).
                 let mut cursor = plan.bytes.start;
+                // ## m5-t12b fix round 1 (I2): a wrapped line's pieces end at its row starts,
+                // so each visual row paints only its own glyphs (`paint::text`).
+                let breaks: &[usize] = plan.wrap.as_ref().map_or(&[], |w| &w.starts()[1..]);
+                let mut next_break = 0usize;
                 for f in &vl.fragments {
                     match f {
                         Fragment::Text { bytes } => {
-                            self.append_text(&mut piece, shaped_range.start, bytes.clone());
+                            let mut from = bytes.start;
+                            while let Some(&b) = breaks.get(next_break) {
+                                if b >= bytes.end {
+                                    break;
+                                }
+                                next_break += 1;
+                                if b < from {
+                                    continue;
+                                }
+                                self.append_text(&mut piece, shaped_range.start, from..b);
+                                x = self.flush(std::mem::take(&mut piece), &mut pieces, x, (0, 0));
+                                from = b;
+                            }
+                            self.append_text(&mut piece, shaped_range.start, from..bytes.end);
                             cursor = bytes.end;
                         }
                         Fragment::Tab { width } => {
+                            while let Some(&b) = breaks.get(next_break) {
+                                if b > cursor {
+                                    break;
+                                }
+                                next_break += 1;
+                                if b == cursor {
+                                    x = self.flush(
+                                        std::mem::take(&mut piece),
+                                        &mut pieces,
+                                        x,
+                                        (0, 0),
+                                    );
+                                }
+                            }
                             self.append_tab(&mut piece, shaped_range.start, cursor, *width);
                             cursor += 1;
                         }
                         Fragment::Control { byte, .. } => {
+                            while breaks.get(next_break).is_some_and(|&b| b <= *byte) {
+                                next_break += 1;
+                            }
                             x = self.flush(std::mem::take(&mut piece), &mut pieces, x, (0, 0));
                             if let Some(c) = self.char_at(*byte, plan.bytes.end) {
                                 x = self.chip(&mut pieces, x, *byte, c);
@@ -1186,6 +1235,11 @@ pub(crate) fn prepaint_frame(
     // the anchor's and the caret's lines measured before anything is placed.
     let wrap = crate::wrap::prepare(v, crate::wrap::cols_for(view_w as f32, advance));
     let pin = crate::wrap::pin_of(v, wrap);
+    // ## m5-t12b fix round 1 (I3): the content x a caret or a selection stops at while
+    // wrapping (the track's and a caret's room kept).
+    let wrap_right = (view_w as f32 - TRACK_WIDTH - crate::paint::CARET_WIDTH).max(0.0);
+    // ## m5-t12b fix round 1 (I1): the wrap the last frame drew with.
+    let old_wrap = v.wrap.laid.flatten();
     v.wrap.laid = Some(wrap);
     let caret_k = crate::wrap::line_wrap(&buf, caret_line, wrap.as_ref(), v.config.tab_size)
         .row_of(main.head);
@@ -1207,6 +1261,15 @@ pub(crate) fn prepaint_frame(
     let view_rows = (view_h / f64::from(lh)).ceil().max(1.0) as u32;
     if wrap.is_some() && (reveal || matches!(pin, Some(Some(_)))) {
         crate::wrap::measure_above(v, &buf, &map, caret_line, view_rows);
+    }
+    // ## m5-t12b fix round 1 (C1): a new wrap measured nothing yet; the view and one more
+    // above the anchor are measured before it is placed, so scrolling up from here moves by
+    // exact rows.
+    if wrap.is_some() && pin.is_some() {
+        let anchor = v.scroll.anchor.line;
+        crate::wrap::measure_above(v, &buf, &map, anchor, view_rows * 2);
+    }
+    if wrap.is_some() && (reveal || pin.is_some()) {
         map = crate::fold_gutter::height_map(v, total_lines, f64::from(lh));
         v.scroll.anchor.snap_visible(&map);
     }
@@ -1220,7 +1283,19 @@ pub(crate) fn prepaint_frame(
             v.scroll
                 .pin_row(&map, caret_line, caret_k, f64::from(dy), view_h);
         }
-        Some(None) => v.scroll.anchor.wrap_index = 0,
+        // ## m5-t12b fix round 1 (I1; R-DF-8): the caret is not in view. A new width keeps the
+        // top row's text at the top (the anchor's row start mapped through the new wrap, its
+        // offset kept); a toggle resets the wrap row (UI-EDIT-08's edge case).
+        Some(None) => match (old_wrap, wrap) {
+            (Some(old), Some(new)) => {
+                let line = v.scroll.anchor.line;
+                let k = u32::from(v.scroll.anchor.wrap_index);
+                let start = wrap_line(&buf, line, &old).row_range(k).start;
+                let now = wrap_line(&buf, line, &new).row_of(start);
+                v.scroll.anchor.wrap_index = u16::try_from(now).unwrap_or(u16::MAX);
+            }
+            _ => v.scroll.anchor.wrap_index = 0,
+        },
         None => {}
     }
     if reveal && !matches!(pin, Some(Some(_))) {
@@ -1337,6 +1412,7 @@ pub(crate) fn prepaint_frame(
         bounds,
         // ## m5-t12b
         wrap,
+        wrap_right,
     };
     let text_left = f64::from(f32::from(text_area.left()) + TEXT_INSET);
     if reveal {
@@ -1402,6 +1478,7 @@ pub(crate) fn prepaint_frame(
         bounds,
         // ## m5-t12b
         wrap,
+        wrap_right,
     });
     // ## m5-t07-completion (named line): the popup's first frame places it (its side, once).
     crate::completion::state::after_layout(v, window, cx);

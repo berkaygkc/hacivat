@@ -1292,7 +1292,18 @@ impl EditorView {
         // ## m3c-t32-fold (named exception): folded lines take no height.
         let lh = f64::from(f32::from(rows.line_height));
         let view_h = f64::from(f32::from(rows.bounds.size.height));
-        let map = fold_gutter::height_map(self, lines, lh);
+        let mut map = fold_gutter::height_map(self, lines, lh);
+        // ## m5-t12b fix round 1 (C1; named lines): scrolling up with wrap on lands on lines
+        // no frame has laid out, whose rows are estimates (low, for words that pack badly):
+        // the rows the move passes are measured first, so the content moves by `dy` exactly.
+        if dy < 0.0 && crate::wrap::current(self).is_some() && lh > 0.0 {
+            let buf = self.model.buffer().clone();
+            let line = self.scroll.anchor.line;
+            crate::wrap::measure_line(self, &buf, line);
+            let rows = (-dy / lh).ceil() as u32 + 1;
+            crate::wrap::measure_above(self, &buf, &map, line, rows);
+            map = fold_gutter::height_map(self, lines, lh);
+        }
         self.scroll.scroll_by(&map, dy, view_h);
     }
 

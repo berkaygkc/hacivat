@@ -657,6 +657,15 @@ fn apply_editor_settings(cx: &mut App) {
             view.set_config(cfg, cx);
         });
     }
+    // ## m5-t12b fix round 1 (named lines): the DDL viewers' read-only editors take the soft
+    // wrap setting only (they keep their own configuration otherwise).
+    for view in crate::ddl_view::editors(cx) {
+        view.update(cx, |view, cx| {
+            let mut cfg = *view.config();
+            cfg.soft_wrap = editor.soft_wrap;
+            view.set_config(cfg, cx);
+        });
+    }
 }
 
 /// (chord as the platform shows it, character typed) for each collision.

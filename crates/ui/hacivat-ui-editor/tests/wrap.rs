@@ -277,13 +277,13 @@ fn wrap_is_disabled_in_large_file_tier_one(cx: &mut TestAppContext) {
     let said = o.vcx.read(|cx| commands::status_message(o.editor.read(cx)));
     assert_eq!(said.as_deref(), Some("hv-editor-soft-wrap-reduced"));
     assert_eq!(starts(&o, 0), vec![0]);
+    // ## m5-t12b fix round 1: the command changes nothing there (and says so).
     let status = o.vcx.read(|cx| o.editor.read(cx).status());
     assert_eq!(
         status.soft_wrap,
-        SoftWrap::Off,
-        "the editor's switch flipped"
+        SoftWrap::Suspended,
+        "the editor's switch did not move"
     );
-    run(&mut o, "editor.toggle_soft_wrap");
     // Shrinking the text under 80 % of the limit returns to tier 0, and wrap with it.
     o.editor.update(o.vcx, |v, cx| v.set_text(LONG, cx));
     draw(o.vcx);

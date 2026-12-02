@@ -285,6 +285,59 @@ fn an_edit_keeps_the_measured_rows_elsewhere() {
     assert_eq!(map.lines(), newer.len_lines() as u32);
 }
 
+/// Fix round 1 (minor): a change of many edits (multi-cursor typing, past the old 64-edit
+/// cut-over) re-estimates only the lines the edits touch; a measure between two edits is kept,
+/// and the result is the fresh build's rows elsewhere.
+#[test]
+fn many_edits_keep_the_measures_between_them() {
+    let long = "SELECT aaaa, bbbb, cccc, dddd, eeee, ffff, gggg, hhhh, iiii FROM t";
+    let text: Vec<String> = (0..300)
+        .map(|i| {
+            if i % 3 == 0 {
+                long.to_string()
+            } else {
+                format!("x{i}")
+            }
+        })
+        .collect();
+    let old = TextBuffer::from_str(&text.join("\n"));
+    let cfg = WrapConfig::new(20, 4);
+    let mut map = WrapMap::build(&old, cfg);
+    // Line 150 is not edited (the edits go to the lines ≡ 1 mod 3): measured.
+    let kept = 150u32;
+    map.measure(kept, 9);
+    // 100 edits: each line ≡ 1 (mod 3) grows long; line 1 also gets a line break.
+    let edits: Vec<_> = (0..100u32)
+        .map(|k| {
+            let l = (3 * k + 1) as usize;
+            let at = old.line_range(l, false).end;
+            let ins = if k == 0 {
+                format!(" {long}\nnew")
+            } else {
+                format!(" {long}")
+            };
+            (at..at, Arc::from(ins.as_str()))
+        })
+        .collect();
+    let cs = ChangeSet::from_edits(old.len_bytes(), edits).unwrap();
+    let mut new = old.clone();
+    cs.apply(&mut new);
+    map.apply(&old, &new, &cs.desc());
+    let fresh = WrapMap::build(&new, cfg);
+    assert_eq!(map.lines(), fresh.lines());
+    for l in 0..new.len_lines() as u32 {
+        if l == kept + 1 {
+            assert_eq!(
+                map.rows_of(l),
+                9,
+                "the measure moved one line down and was kept"
+            );
+        } else {
+            assert_eq!(map.rows_of(l), fresh.rows_of(l), "line {l}");
+        }
+    }
+}
+
 /// The one-pass build estimates every line as the per-line estimate an edit uses does, over
 /// LF, CRLF and lone CR breaks, indentation by spaces and tabs, and multi-byte text.
 #[test]
@@ -357,7 +410,9 @@ fn wrap_upkeep_at_four_megabytes_stays_cheap() {
     let mut map = WrapMap::build(&buf, cfg);
     let build = start.elapsed();
     let lines = buf.len_lines();
-    let mut worst = Duration::ZERO;
+    // ## fix round 1: the apply and the height map apart, median and worst (the worst of 200
+    // is the machine's load as much as the code's).
+    let (mut applies, mut maps) = (Vec::new(), Vec::new());
     for k in 0..200 {
         let at = buf.line_to_byte(lines / 2 + k) + 7;
         let cs = ChangeSet::from_edits(buf.len_bytes(), [(at..at, Arc::from("x"))]).unwrap();
@@ -365,14 +420,29 @@ fn wrap_upkeep_at_four_megabytes_stays_cheap() {
         cs.apply(&mut buf);
         let start = Instant::now();
         map.apply(&old, &buf, &cs.desc());
+        applies.push(start.elapsed());
+        let start = Instant::now();
         let hm = map.height_map(18.0, &[]);
-        worst = worst.max(start.elapsed());
+        maps.push(start.elapsed());
         assert!(hm.visible_rows() > lines as u32);
     }
+    applies.sort();
+    maps.sort();
+    let total: Vec<Duration> = (0..200).map(|i| applies[i] + maps[i]).collect();
+    let worst = applies[199] + maps[199];
     eprintln!(
-        "HV-FACT m5-t12b wrap_build_4mb_ms={:.2} lines={lines} keystroke_worst_us={}",
+        "HV-FACT m5-t12b wrap_build_4mb_ms={:.2} lines={lines} apply_p50_us={} apply_worst_us={} \
+         height_map_p50_us={} height_map_worst_us={}",
         build.as_secs_f64() * 1e3,
-        worst.as_micros()
+        applies[100].as_micros(),
+        applies[199].as_micros(),
+        maps[100].as_micros(),
+        maps[199].as_micros(),
+    );
+    assert!(
+        total[100] < Duration::from_millis(1),
+        "a keystroke's median upkeep {:?}",
+        total[100]
     );
     assert!(build < Duration::from_millis(100), "build took {build:?}");
     assert!(
