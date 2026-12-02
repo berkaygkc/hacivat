@@ -1876,7 +1876,9 @@ fn range_items(level: &SyntaxNode) -> Vec<SyntaxNode> {
             continue;
         }
         match n.kind() {
-            K::TABLE_REF | K::SUBQUERY_REF | K::FUNCTION_REF => {
+            // ## m5-t16b: a `JSON_TABLE` is a range item named by its alias (it shadows a
+            // relation of that name further out) and names no table: never a written target.
+            K::TABLE_REF | K::SUBQUERY_REF | K::FUNCTION_REF | K::JSON_TABLE_REF => {
                 out.push(n);
                 walk.skip_subtree();
             }

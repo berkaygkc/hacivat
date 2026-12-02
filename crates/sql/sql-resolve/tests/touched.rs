@@ -181,6 +181,44 @@ fn write_targets() {
     assert!(t.external);
 }
 
+/// ## m5-t16b: a `JSON_TABLE` names no table: in a read it touches only what its document
+/// touches (a call there is a call), and in an UPDATE's or DELETE's table list it is never a
+/// written target (the server refuses to change it).
+#[test]
+fn json_table_names_no_table() {
+    for d in [mysql(), mariadb()] {
+        let t = touched(
+            "SELECT jt.v FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (v INT PATH '$', \
+             NESTED PATH '$.n' COLUMNS (w INT PATH '$'))) AS jt",
+            d,
+        );
+        assert_eq!((reads(&t), writes(&t)), (vec!["t".into()], vec![]), "{t:?}");
+        assert!(calls(&t).is_empty(), "{t:?}");
+        assert!(t.is_complete(), "{t:?}");
+        let t = touched(
+            "SELECT * FROM JSON_TABLE(GET_LOCK('a', 1), '$' COLUMNS (v INT PATH '$')) AS jt",
+            d,
+        );
+        assert_eq!(calls(&t), ["GET_LOCK"], "{t:?}");
+        assert!(reads(&t).is_empty() && writes(&t).is_empty(), "{t:?}");
+        let t = touched(
+            "SELECT * FROM JSON_TABLE((SELECT doc FROM u), '$' COLUMNS (v INT PATH '$')) AS jt",
+            d,
+        );
+        assert_eq!(reads(&t), ["u"], "{t:?}");
+        let t = touched(
+            "UPDATE t, JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt SET t.a = jt.v",
+            d,
+        );
+        assert_eq!(writes(&t), ["t"], "{t:?}");
+        let t = touched(
+            "DELETE jt FROM t, JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt",
+            d,
+        );
+        assert!(!writes(&t).contains(&"jt".to_string()), "{t:?}");
+    }
+}
+
 /// `EXPLAIN` without ANALYZE plans its statement (`explain_only`); with ANALYZE it runs it.
 #[test]
 fn explain_marks_planned_statements() {

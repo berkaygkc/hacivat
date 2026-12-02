@@ -1298,7 +1298,66 @@ impl<'a> Builder<'a> {
             },
             // `FROM DUAL` names no relation.
             FromItem::DualTable(_) => {}
+            FromItem::JsonTableRef(j) => {
+                // ## m5-t16b: MySQL/MariaDB `JSON_TABLE(doc, 'path' COLUMNS (…)) AS jt`: a
+                // relation named by its alias, whose columns are its column list's names; its
+                // document sees the items to its left (the servers' implicit lateral
+                // reference). Only the document holds column references (paths and defaults
+                // are string literals; column names and types are no references).
+                let left: Vec<u32> = (0..self.item_count(l)).collect();
+                let sc = self.scope(l, left, outer, Clause::From, env);
+                self.region(j.syntax().text_range(), sc);
+                self.scan(j.syntax(), sc);
+                let mut item = Item {
+                    refname: None,
+                    aliased: false,
+                    written: Vec::new(),
+                    source: Source::Function,
+                    cols: self.json_table_cols(&j),
+                    name_only: false,
+                    uncertain: false,
+                    keyword: false,
+                    layer: SourceLayer::Local,
+                };
+                self.apply_alias(&mut item, j.alias().as_ref());
+                self.push_item(l, item);
+            }
         }
+    }
+
+    /// ## m5-t16b: a `JSON_TABLE`'s columns, nested lists included, in the servers' order
+    /// (depth first); `Cols::Unknown` when a name cannot be read. A column is known by name
+    /// only: its target is no catalog column and no level (`LevelId(u32::MAX)`, so
+    /// `col_target` answers `None` and a reference to it resolves `Maybe`, never as a column
+    /// of another relation).
+    fn json_table_cols(&self, j: &ast::JsonTableRef) -> Cols {
+        let Some(top) = j.json_table_columns() else {
+            return Cols::Unknown;
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![top.json_table_columns().collect::<Vec<_>>().into_iter()];
+        while let Some(list) = stack.last_mut() {
+            let Some(col) = list.next() else {
+                stack.pop();
+                continue;
+            };
+            if let Some(nested) = col.json_table_columns() {
+                stack.push(nested.json_table_columns().collect::<Vec<_>>().into_iter());
+                continue;
+            }
+            let Some(name) = col.name().and_then(|n| self.name(&n)) else {
+                return Cols::Unknown;
+            };
+            let s = stored(self.d, &name);
+            out.push(Col {
+                name: Some(s.clone()),
+                target: ColTarget::Local {
+                    level: LevelId(u32::MAX),
+                    column: Some(s),
+                },
+            });
+        }
+        Cols::Known(out)
     }
 
     /// A table reference: a visible CTE for a one-part name, else the catalog.

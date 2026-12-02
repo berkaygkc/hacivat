@@ -4677,3 +4677,36 @@ parse/mysql/*`) is not on `m5` (1fe849f1): no rows were added there; Task 20 sho
 - **Task 21:** a `JSON_TABLE_REF` is a relation named by its alias whose columns are every
   `JSON_TABLE_COLUMN`'s `NAME`, nested ones included; its document may name the tables before it
   in the same `FROM` (an implicit lateral reference).
+
+## m5-t16b-fu — the follow-up after merging m5 00c73266 (Tasks 21, 22, 23)
+
+(The controller's follow-up round. The three carries above are applied here, and Task 23's
+pinned rows are removed. `gen-syntax --check` was fresh after the merge.)
+
+- **Own backend** (`sql-safety/src/backend/own.rs`, named lines `## m5-t16b`): the
+  `VisitExhaustive` walk places every new kind. `JSON_TABLE_REF`, `JSON_TABLE_COLUMNS`,
+  `JSON_TABLE_COLUMN`, `JSON_TABLE_RESPONSE` and `SHOW_COUNT` are all `Structure`, and the walk
+  enters their children. So the document's calls, subqueries and `:=` carry their own rules (a
+  `GET_LOCK` there is `Call`'s: `ADVISORY_LOCK`, denied read-only). `SHOW COUNT(*) …` and MariaDB
+  `SHOW AUTHORS|CONTRIBUTORS|LOCALES` are the `Show` row's `READ` (no `own_kinds.toml` change).
+  `sql-safety/tests/own_backend.rs`: `OWN_READ_GAPS` keeps only the two SQLite errata, and
+  `read_corpus_has_no_false_denial_own` passes. New `json_table_documents_and_new_show_forms_own`
+  (reads stay reads; `GET_LOCK` and `@d :=` in the document are not reads; a query in a `DEFAULT`
+  is a Strict refusal; MySQL `SHOW AUTHORS` is not a read).
+- **Task 21** (`sql-resolve/src/scope.rs`, `single_item`): `FromItem::JsonTableRef` is a relation
+  named by its alias (`Source::Function`, `SourceLayer::Local`). Its columns are its column
+  list's names, nested ones too, depth first. Each is known by name only (`ColTarget::Local`
+  with no level, the CTE-column sentinel, which `col_target` answers `None`). So a reference to
+  one resolves `Unknown`, a name it lacks is `Missing`, and another item's column is not made
+  doubtful by it. Its scope holds the items to its left (the implicit lateral reference), like a
+  table function. Test `dialect_deltas.rs` `mysql_json_table_is_a_relation_named_by_its_alias`
+  (also: its alias hides an outer relation of that name). **Still open (Task 27 or later):** the
+  columns have no typed target (no `Resolved` variant for a table function's column).
+- **Task 22** (`sql-resolve/src/touched.rs`, `range_items`): `JSON_TABLE_REF` is a range item
+  (named by its alias, so it shadows an outer relation of that name). It holds no
+  `QUALIFIED_NAME` of its own, so it is never a read, written or locked table. A JSON_TABLE in an
+  UPDATE's or DELETE's table list names no writable table. Test `touched.rs`
+  `json_table_names_no_table` (reads only what the document reads, a call there is a call, the
+  UPDATE writes only `t`, `DELETE jt FROM …` writes no `jt`).
+- **Controller:** nothing left to remove after the merge. Task 26 still owns the
+  `own_parser_gap`/plan switch.
