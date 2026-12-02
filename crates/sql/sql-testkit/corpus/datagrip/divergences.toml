@@ -5,8 +5,15 @@
 [[divergence]]
 id = "CHOOSE-01"
 what = "The chooser offers [statement, whole script]: no subquery candidate for the innermost SELECT."
-reason = "The subquery references the outer row (c.id) and the CTE, so it cannot run alone; running a correlated subquery alone is rejected. M3a also has no parse tree: the subquery candidate needs the SubqueryOracle (M5)."
-sources = ["alg/10 SQL-SPLIT-04 test cases (FX-CARET-01)", "alg/10 SQL-SPLIT-04 decision (rejected: executing correlated subqueries alone)", "plan M3a Task 13"]
+reason = "The subquery references the outer row (c.id) and the CTE, so it cannot run alone; running a correlated subquery alone is rejected. ## m5-t28: with the parse tree (M5's SubqueryOracle) the subquery is still no candidate: it is correlated and reads a CTE defined outside it (R-M5-27)."
+sources = ["alg/10 SQL-SPLIT-04 test cases (FX-CARET-01)", "alg/10 SQL-SPLIT-04 decision (rejected: executing correlated subqueries alone)", "plan M3a Task 13", "plan M5 Task 28", "R-M5-27"]
+
+# ## m5-t28 (R-M5-27): SPLIT-04 step 4's composed CTE candidate is deferred.
+[[divergence]]
+id = "CARET-03"
+what = "A subquery or CTE body that reads a CTE defined outside it is no subquery candidate: the caret falls through to the statement."
+reason = "SPLIT-04 step 4 says to include the needed WITH items in the candidate. That composed text is not one contiguous range of the document: it would change what Run sends (the payload, the band's truth and the SubqueryOracle seam) for a rare case. The candidate stays one contiguous range; running one CTE body that uses another runs the whole statement (R-M5-27, PO question 15). CARET-03's subquery is also correlated (c.id)."
+sources = ["alg/10 SQL-SPLIT-04 step 4 (CTE body only if it references no sibling CTE, else include the needed WITH items)", "R-M5-27", "plan M5 Task 28 (subquery_needing_a_cte_falls_back_to_the_statement)"]
 
 [[divergence]]
 id = "SEL-07"

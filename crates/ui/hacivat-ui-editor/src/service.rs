@@ -255,6 +255,27 @@ pub struct CaretReach {
     /// module docs). The SQL service lists those within [`CLOSING_QUOTE_WINDOW`] bytes of the
     /// caret.
     pub closing_quotes: SmallVec<[usize; 4]>,
+    // ## m5-t28 (R-M5-34; ADR 0007 `## m5-t28`)
+    /// Where inside the statement the answer holds, when it depends on more than the statement
+    /// (for SQL, the caret's innermost runnable subquery); `None`: everywhere the rest of the
+    /// reach says.
+    pub zone: Option<ReachZone>,
+}
+
+// ## m5-t28 (R-M5-34; ADR 0007 `## m5-t28`)
+/// The part of a statement where an answer at a caret holds ([`CaretReach::zone`]): inside
+/// `within` (`None`: the whole statement) and inside none of `except`, ends included. The band
+/// carries the ranges through edits as it carries the units (text typed at their edges is
+/// inside them), and drops the answer on any deletion (what the ranges enclose may change).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ReachZone {
+    pub within: Option<Range<usize>>,
+    pub except: SmallVec<[Range<usize>; 2]>,
+    // ## m5-t28-fr1 (C1)
+    /// The answer draws a part of the statement (for SQL, a subquery): any text but blanks
+    /// typed in the statement drops it, since what it may change (a subquery made correlated,
+    /// so Run sends the whole statement) is not read here.
+    pub narrowed: bool,
 }
 
 // ## m5-t46 (C-M5-2)

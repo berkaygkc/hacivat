@@ -3281,3 +3281,64 @@ timer clean and the underline layering correct; one Important finding, N1. Merge
     token's ink) and Task 8's parse-error squiggle (red wavy) can both draw. Task 39, which
     feeds the parse errors to the diagnostics field, decides which one wins there (or whether
     the underline steps aside where a squiggle is drawn).
+
+## m5-t28 — the band with the subquery oracle (R-DF-11, R-M5-34)
+
+(ADR 0010 `## m5-t28` holds the oracle. `hacivat-ui-editor/src/{service,preview,lib}.rs` named
+lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
+
+- **What changed for the band.** Under D-011's `Ask` the answer at a caret now depends on the
+  caret's innermost runnable subquery, not only on its statement: the chooser offers the subquery
+  first (so "N choices" can differ by one inside and outside a subquery), and with the subquery
+  remembered the band draws the subquery. The band truth rule (R-DF-11) still holds: the band
+  draws only what Run sends for the exact text, Run and the band asking with the same oracle.
+- **`CaretReach::zone` / `ReachZone`.** A caret answer names where inside its statement it holds:
+  `within` (the interior of the innermost parenthesised query holding the caret, or the whole
+  statement) and `except` (the outermost parenthesised queries inside that), ends included. Both
+  come from the lexical holds alone (`exec_range::query_holds`; every subquery candidate's
+  parentheses are one of them), so every caret of the zone has the caret's innermost runnable
+  subquery, and the zone is the same however the answer was found (the map, Run's parse, or the
+  same-frame copy outside every hold): the answers compare equal, zone included. The
+  band carries a zone with its answer: `Reach::holds` checks it, `Reach::carry` maps its ranges as
+  container ranges (text typed at their edges is inside them) and drops the answer on any deletion
+  (a deleted parenthesis would change what they enclose). An answer inside a subquery is closed at
+  the statement's end (`ReachEnd::Closed`). A zone with more than `CARRY_MAX_UNITS` excepted ranges
+  is pinned to the caret (`within` = the caret, grown by what is typed there). A zone off the text
+  holds at no other caret. Without a zone the reach is M4b's.
+- **No flicker between statement and subquery (PO).** The band never jumps on a keystroke while the
+  syntax is pending: where no map answers, the service gives no answer (`None`), and the band
+  keeps its carried answer (M4b demofix-3 F13); the map's landing asks again. Outside every
+  parenthesised query (a lexical check, `exec_range::query_holds`) the same-frame copy answers in
+  the keystroke's frame as before, so typing the closing `)` of a subquery or anywhere outside one
+  never blinks.
+- **The cost (R-M5-34, accepted).** Inside a parenthesised query, an edit the carry cannot vouch
+  for (a quote, a parenthesis, a deletion) leaves no band until the worker's map of the new text
+  lands (the 50 ms ask, or the map's landing). Words and blanks typed inside a subquery are
+  carried (M4b's rule: a word that changes what the text is, here one that makes the subquery
+  correlated, is carried until the next answer).
+- **Tests** (`hacivat-sql-editor/tests/preview_truth.rs` block `## m5-t28`):
+  `an_oracle_answer_is_drawn_at_another_caret_only_where_run_answers_the_same` (full equality,
+  every remembered kind), `a_carried_oracle_answer_is_drawn_after_edits_only_where_run_answers_the_same`,
+  `typing_a_subquery_keeps_the_band_true_in_every_frame` (frame by frame: nothing or Run's answer
+  in every frame, the band back after the 50 ms ask, a caret moved into the subquery answered in
+  its own frame), and the three M4b band tests, now through a service whose oracle is on.
+
+## m5-t28-fr1 — the band with the subquery oracle, review fix round 1 (supersedes the m5-t28 points named below)
+
+- **A drawn subquery is not carried through words** (`ReachZone::narrowed`). A narrowed answer
+  draws a part of its statement (for SQL, a subquery). Any text but blanks typed in that
+  statement drops it: a word can make the subquery correlated, and Run would then send the whole
+  statement (a `DELETE`) where the band showed the subquery. This supersedes `m5-t28`'s "words and
+  blanks typed inside a subquery are carried" for narrowed answers. Statement answers keep
+  M4b's carry.
+- **A landing re-asks at once.** `Refresh::AnalysisLanded` (an analysis, or the subquery map the
+  SQL service was waiting for) asks even while the 50 ms timer is pending; an answer then
+  replaces the timer.
+- **No `Units` ↔ `AskPreselected` flip at a parenthesis** (R-M5-79, ADR 0010 `## m5-t28-fr1`):
+  - the subquery is a chooser row only when remembered, or when the chooser opens anyway;
+  - without the map, the SQL service still answers a caret whose subquery is not remembered, with
+    the chooser count left out (no hint) until the map lands.
+- **Measured blanks:**
+  - nothing remembered: none, in any frame;
+  - subquery remembered: one keystroke (its frame and the one after the analysis) after a
+    correlating paste, until the map lands.

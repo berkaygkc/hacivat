@@ -5291,3 +5291,241 @@ kind agreement 100 %, the listings unchanged. The stack shapes are as `m5-t14c-f
 
 Measured on this branch (macOS arm64): the binding shape is still `json-object-value-pg`, 6,750,160
 bytes at max depth in debug (589,872 under the 7 MiB guard), 3,282,577 in release; unchanged.
+
+## m5-t28 — the subquery candidate and the syntax-only `SubqueryOracle`
+
+(SQL-SPLIT-04 P2; R-M5-4, R-M5-27, R-M5-34, R-M5-43. `sql-resolve/src/subquery.rs`,
+`sql-split/src/exec_range/candidates.rs`, `hacivat-sql-editor/src/{preview,worker}.rs` and
+`service.rs` (named lines); named exceptions listed below.)
+
+### What a candidate is (`sql_resolve::subquery`)
+
+- **Syntax only.** The statement's own tree (Tolerant, `Limits::EDITOR`, the worker's parse) and
+  scopes built over `NoCatalog`. No catalog, no salsa: the answer depends only on the statement's
+  text and the SQL context, so the worker's map and Run's own parse give the same answer.
+- **Candidates** (`runnable_subqueries`): a `SELECT`, `VALUES` or `TABLE` node directly between a
+  `(` and a `)` among its siblings (derived table, scalar/`IN`/`EXISTS`/`ANY`/`ARRAY` subquery,
+  CTE body, parenthesised set-operation operand), that the scope builder modelled
+  (`ScopeTree::modelled`: references in text the builder never read are not recorded, so MySQL
+  compound bodies and other unmodelled text never offer one), and:
+  - self-contained by `scope::contained_in` (below): `Yes` only; `Correlated`, `NeedsCte` and
+    `Unknown` fall back to the statement;
+  - not the body of a `WITH RECURSIVE` CTE (SPLIT-04: never);
+  - holding no `INTO` clause, no statement node other than a query (a data-modifying CTE), no
+    `ERROR`/`UNKNOWN_STMT` node and no token `COPY` (run alone it must do no more than the
+    statement; `COPY` is the F1-a rule for a range without a splitter head).
+  A parse with an error, a limit hit, or more than one statement node has none.
+- **Unit and hold.** The unit is the node's first to last significant token (no parentheses):
+  one contiguous range of the document (the seam `innermost_runnable_subquery(…) -> Option<TextRange>`
+  is unchanged). The hold is the parentheses' interior, ends included: the carets the candidate
+  answers at. The innermost runnable subquery at a caret is the candidate with the smallest hold
+  holding it (SPLIT-04 "walk up to the first … independently executable"): a correlated inner
+  subquery gives way to a runnable outer one.
+- **Checked against the document's lexing.** Every candidate's hold is one of
+  `exec_range::query_holds` (a `(` whose next significant token is `SELECT`/`WITH`/`VALUES`/`TABLE`,
+  matched by the lexer's own parenthesis tokens; strings, comments, dollar bodies and executable
+  comments are single tokens), and its unit starts with that word. So the lexical holds are a
+  superset of the candidates' holds: a caret in none of them has no candidate, without a parse.
+- **R-M5-27.** A CTE body that reads a sibling CTE (or any CTE defined outside the candidate) is
+  `NeedsCte`: the caret falls through. SPLIT-04's "include the needed `WITH` items" is a
+  `divergences.toml` row (`CARET-03`). A CTE defined inside the candidate is part of it.
+
+### Self-containment over a range (`scope::contained_in`; deviation from the T21 carry)
+
+T21's carry said that with `NoCatalog` an unqualified column inside a subquery is `Unknown` and
+the candidate falls back. The plan's fixed goldens contradict it: CARET-05 (a CTE body over
+`orders`), CARET-26 (`(SELECT max(sku) FROM order_items)` in an `INSERT … VALUES` row) and CARET-27
+(a derived table over `orders`) expect the subquery with no catalog. `contained_in` therefore:
+- works over the candidate's **text range**, not a level (a set operation's level does not hold
+  its query's `ORDER BY`/`LIMIT`); `is_self_contained` is unchanged;
+- refines a reference left uncertain at a level **inside** the range: it is `Unknown` only when
+  the name could also bind outside it, i.e. when some scope its resolution walks on to past the
+  range (the `parent` chain from the reference's own scope, `RefRecord::scope`) sees items or
+  merged columns, has an unknown level or error items, is `Opaque`/`TriggerRows`, or shows
+  outer output names to a subquery in that clause (`resolve::outer_outputs_visible`). Where
+  nothing outside can take the name, the server binds it inside or nowhere, exactly as in the
+  statement. `IN (SELECT id FROM u)` under `FROM t` stays `Unknown` (`id` may be `t.id`).
+- Everything else is T21's: a stop at an outer level is `Correlated`, a CTE outside is `NeedsCte`,
+  an uncertain CTE comparison or a truncated tree is `Unknown`.
+
+### Where it runs (R-M5-25, R-M5-34)
+
+- **The worker** (`worker::subquery_map`, named lines): each parse pass, on the pool and inside the
+  pass's contained step, reads the runnable subqueries of every parsed statement with a lexical
+  hold (or too long to scan, `QUERY_HOLD_SCAN` = 8,192 tokens) from its tree, keyed by `StmtKey`,
+  its text (compared byte for byte) and the `DialectCtx`; an unchanged statement keeps its entry
+  from the previous map (no walk). The map (`SubqueryMap`, no trees) is published with the syntax.
+  Each analysis also lists every statement's lexical holds (`Analysis::holds`, off the UI
+  thread), so the preview never scans a long statement.
+- **The preview** (`preview_with_oracle`, `MapOracle::new(map, false)`): a caret outside every
+  lexical hold of its statement needs no map (no candidate is possible); inside one, the newest map
+  answers when it has the statement's exact text under the same context; otherwise the oracle
+  records a miss and `exec_preview` answers `None` for that ask (R-M5-34, both from the worker's
+  analysis and from the same-frame copy). Nothing on the UI thread parses: the map is a lookup,
+  the same-frame copy scans at most 8,192 tokens of a ≤ 6 KiB document.
+- **The map's landing** tells the editor only when a preview went unanswered for want of it
+  (`DocShared::wants_subqueries`), so Task 18's "a landed syntax repaints nothing" still holds
+  otherwise. The band then asks again (`Refresh::AnalysisLanded`).
+- **Run** (`orchestrator::resolve_for_run_subquery`, `hacivat_exec::resolve_units_with_subquery`):
+  `MapOracle::new(map, true)`: the same map, and for a statement it lacks, the statement's own
+  parse on a scoped big-stack thread (Run resolves off the UI thread, once per press). Run's gate
+  preview asks with the same oracle object, so `agrees` compares like with like. Run's answer is
+  the band's wherever the band answered: the map and the parse read the same text under the same
+  context (`map_answers_equal_tree_answers`, property `random_texts_answer_alike`).
+- **Deviation: an unknown SQL context asks without the oracle**, Run and band alike (the
+  readings' documents have no map; Run's per-reading parse could disagree with a band that cannot
+  check every reading). Fail-closed direction: such a console offers no subquery candidate.
+- **Deviation: Explain keeps resolving without the oracle** (`resolve_for_run_with` unchanged):
+  Explain needs exactly one unit, and a chooser at a caret inside a subquery would refuse it.
+- **Deviation: no named lines in `fast.rs`.** The R-M5-34 "do not answer" check lives where the
+  question is answered (`service.rs` `exec_preview`, through the oracle's miss), for the worker's
+  analysis and the same-frame copy alike; `FastState` is untouched.
+- **`TreeSubqueryOracle`** stays a unit struct (Run's own, parse every time) and checks the lexical
+  holds first.
+
+### `hacivat_exec` (named exception, `units.rs`)
+
+`resolve_units_in` delegates to `resolve_units_with_subquery(…, None)`. A `Subquery` unit whose
+range holds the word `COPY` is refused like a `COPY` stream (the m3a-f1-followups M2 rule; the
+oracle never names one). `Subquery` units are never suspendable cursors (unchanged).
+
+### Tests
+
+- `sql-resolve/tests/subquery.rs`: `caret_goldens_with_cst` (the 9 CARET cases run with the tree
+  oracle and their `expect`; "ran without a CST" 0; every other CARET/SEL/CHOOSE case still holds
+  with the oracle on: 28), `correlated_subquery_is_never_a_candidate` (CHOOSE-01's chooser stays
+  [statement, whole script]), `subquery_needing_a_cte_falls_back_to_the_statement`,
+  `independent_cte_body_is_a_candidate`, `parse_errors_fall_back_to_the_statement`,
+  `hostile_subqueries_are_never_candidates` (`INTO`, a data-modifying CTE, strings, comments, a
+  dollar body, the word `COPY`, a MySQL procedure body), `map_answers_equal_tree_answers`,
+  `innermost_takes_the_smallest_hold`, property `random_texts_answer_alike`. `seams.rs`: the stub
+  test is replaced by `subquery_oracle_names_the_derived_table`.
+- `sql-split/tests/exec_range.rs`: `query_holds_follow_the_document_s_tokens`,
+  `a_subquery_answer_is_one_subquery_unit_inside_the_statement`.
+- `hacivat-sql-editor/tests/worker.rs`: `oracle_never_runs_on_the_ui_thread`.
+- `hacivat-sql-editor/tests/preview_truth.rs` (block `## m5-t28`):
+  `preview_truth_with_the_subquery_oracle` (the real service after the map landed, every caret,
+  every remembered kind; then the M3 property with the oracle on),
+  `fast_preview_never_claims_a_statement_the_oracle_would_narrow` (both oracle policies),
+  `fast_path_never_parses`, `an_oracle_answer_is_drawn_at_another_caret_only_where_run_answers_the_same`,
+  `a_carried_oracle_answer_is_drawn_after_edits_only_where_run_answers_the_same`,
+  `typing_a_subquery_keeps_the_band_true_in_every_frame`. The M4b band tests run through the real
+  service, whose oracle is now on.
+- **The parse counter** of `fast_path_never_parses` and `oracle_never_runs_on_the_ui_thread` is the
+  parser's thread-local record of the last parse (`sql_parser::limits::last_parse_stack`): it stays
+  empty on the test thread, which is GPUI's UI thread and background executor (no manifest or
+  parser change).
+
+### Named exceptions (files outside Task 28's list)
+
+- `sql-resolve/src/scope.rs`: `ScopeTree::modelled`, `RefRecord::scope`, `contained_in`,
+  `escapes`; `sql-resolve/src/resolve.rs`: `outer_outputs_visible`.
+- `sql-testkit/src/golden/{runner,mod}.rs`: `run_with` (a case resolved with an oracle; a `cst` case
+  then holds its `expect`). Plan's test placement deviates: `caret_goldens_with_cst` lives in
+  `sql-resolve` (`sql-split` has no edge to the parser or the resolver, manifests frozen);
+  `sql-split`'s `d011_goldens` keeps counting the fallback runs.
+- `hacivat-exec/src/{units,lib}.rs`: `resolve_units_with_subquery`, the `COPY` refusal.
+- `hacivat-app/src/exec_ui/orchestrator.rs`: `resolve_for_run_subquery`, the map handed to Run.
+- `hacivat-ui-editor/src/{service,preview,lib}.rs`: `CaretReach::zone`, `ReachZone` (ADR 0007
+  `## m5-t28`).
+- `hacivat-sql-editor/src/lib.rs`: the `preview_with_oracle` re-export.
+
+### Carries
+
+- **Task 36:** the app's pool replaces Run's scoped big-stack thread for the oracle's parse
+  (`sql_resolve::subquery` hops with `scoped_big_stack` today).
+- **Task 43:** measure `subquery_map` on the 50,000-statement document (a `query_holds` scan of
+  every parsed statement per pass, `build_scopes` for the changed ones with a hold).
+- **PO question 15 (R-M5-27)** stands: one CTE body that uses another runs the whole statement.
+
+## m5-t28-fr1 — review fix round 1 (supersedes the m5-t28 points named below)
+
+(Hostile review of `379919c8`. `m5` at `70026d01` merged first: T24's L2 and T28's subquery map
+travel in the same pass and the same `Syntax`; the ADR appends of both sides are kept.)
+
+- **C1: a drawn subquery never outlives a change of what Run sends.** Under the m5-t28 carry, a
+  band drawing a subquery (the remembered subquery kind) was carried through words typed into
+  it; a word that made it correlated (`delete … where id in (select u.id from u where u.x = 1)`,
+  then ` AND t.y = 2`) left the band on the subquery while Run sent the whole `DELETE`. Now
+  `ReachZone::narrowed` marks an answer that draws a part of its statement, and any text but
+  blanks typed in the statement drops it (ADR 0007 `## m5-t28-fr1`). The band then waits for the
+  map of the new text, whose landing asks again at once (I1 a).
+  Test `a_subquery_band_never_hides_the_statement_run_sends`: a really runnable subquery
+  (qualified names) in a `DELETE`, typed key by key, the caret moved in, the correlating paste
+  and more typing; in every frame the band is nothing or exactly Run's answer (range, state,
+  chooser count), the whole `DELETE` once the subquery is correlated.
+  **Run against the drawn band:** the frame tests compare the band the editor draws
+  (`preview::current` and the answer's state) with Run's resolution through the same oracle
+  (`preview_with_oracle` with a parsing `MapOracle`, the function Run's gate asks); the gate
+  itself (`orchestrator::agrees`) stays Run against its own preview.
+- **C2: MySQL/MariaDB CTE names.** The oracle's scopes are built with `lower_case_table_names`
+  unknown (`NoCatalog::with_ctx(unpinned_ident_ctx)`, named exception in `lookup.rs`): a
+  reference that matches a CTE only under another case rule is `CteHit::Uncertain(None)`, so the
+  candidate is `Unknown` (`WITH u AS (…) SELECT * FROM (SELECT * FROM U) s` is not offered). So
+  that every MySQL table reference does not become uncertain, `find_cte` keeps "no match" for
+  two ASCII names that differ beyond ASCII case (no rule makes them equal). Test
+  `a_cte_named_in_another_case_is_uncertain_on_mysql`.
+- **C3: qualified stars are references.** `t.*` (a target, `count(t.*)`, `IN (SELECT t.*)`)
+  records a reference to its qualifier's row (column `*`, never found): the walk stops at the
+  level holding `t`, so an outer `t` makes the subquery correlated. Test
+  `a_qualified_star_of_an_outer_table_is_correlated`.
+- **R-M5-78 (ruling): only statements that run their query offer a subquery.** Candidates come
+  only from a query (`SELECT`, `VALUES`, `TABLE`), DML and `MERGE`, `COPY (query) TO`,
+  `CREATE TABLE … AS` and `CREATE MATERIALIZED VIEW` with data, and `EXPLAIN` with `ANALYZE` (a
+  flag, or an option not turned off). Never under `EXPLAIN` without `ANALYZE`, `PREPARE`,
+  `DECLARE … CURSOR`, `CREATE VIEW`, `… WITH NO DATA`, `CREATE POLICY`, `CREATE INDEX … WHERE`,
+  SQLite `CREATE TRIGGER`/`CREATE VIEW` bodies, or any other kind (`executes_its_query`). Test
+  `only_statements_that_run_their_query_offer_a_subquery`.
+- **R-M5-79 (interim ruling, pending the PO): no chooser just because the caret is in a
+  subquery.** This supersedes `m5-t28`'s D-011 reading (the subquery as a chooser row
+  everywhere). Under `Ask`, the subquery joins the candidates only:
+  - when the console remembers the subquery kind (then it is preselected), or
+  - when the chooser opens anyway (first, not preselected; deduplicated as every candidate is).
+
+  A single statement at a caret inside a runnable subquery runs the statement directly (`Units`)
+  unless the subquery is remembered. So the band never flips between `Units` and
+  `AskPreselected` when the caret crosses a parenthesis. In a console with several statements the
+  chooser's count may differ by one inside a subquery. Test
+  `the_subquery_never_turns_a_direct_run_into_a_chooser` (`sql-split`). Only the remembered kind
+  or the chooser of a multi-statement console reaches the subquery; a command to run it directly
+  is left to the PO's answer.
+- **I1 (the band's blanks).**
+  - (a) The editor re-asks when an analysis or the subquery map lands, even while the 50 ms
+    timer is pending (an answer then replaces the timer).
+  - (b) In the uncertain branch (Run refuses), the neutral ranges are drawn without the oracle;
+    a miss never withholds them.
+  - (c) When the map lacks the caret's statement and the subquery is not remembered, the preview
+    answers without it. R-M5-79 makes the ranges and the state those of the oracle's answer; the
+    chooser's count is left out (`choices = 0`, no hint) until the map lands. Only a remembered
+    subquery waits for the map (`None`).
+  - **Measured** on the frame tests (66 steps, the keystroke frame / after the analysis / after
+    the 50 ms ask):
+    - nothing remembered: blank frames 0 / 0 / 0, on the typed `DELETE` and the paste;
+    - subquery remembered: 1 / 1 / 0, the correlating paste, until its map landed.
+  - `typing_a_subquery_keeps_the_band_true_in_every_frame` now requires no blank frame at all
+    with nothing remembered. The property `fast_preview_never_claims_…` allows a neutral count
+    (0) and nothing else.
+- **Minor: one decision for the band and Run.** `hacivat_sql_editor::subquery_oracle_on(other
+  readings)`: the service passes its unknown context's readings, Run the same distinct readings
+  of `context::variants`.
+- **Minors noted, not changed:**
+  - Run's parse hops to a scoped big-stack thread, not ci-7's `shared_pool()` (private to the
+    service; Task 36 carry stands).
+  - Explain still resolves without the oracle.
+
+Named exceptions added: `sql-resolve/src/lookup.rs` (`NoCatalog::with_ctx`); `scope.rs`
+(`find_cte`'s ASCII rule, the qualified-star reference); `sql-split/src/exec_range/mod.rs`
+(`ask`/`ask_with`); `hacivat-ui-editor/src/{service,preview}.rs` (`ReachZone::narrowed`, the
+landing re-ask).
+
+## m5-t28-fr2 — re-review follow-ups
+
+- **The chooser count fills in.** `exec_preview` marks the document as waiting for the subquery
+  map on every oracle miss, also when it answered with the count left out (`m5-t28-fr1` I1 c),
+  so the map's landing asks again and the "N choices" hint becomes Run's count. Test
+  `the_choices_hint_fills_in_when_the_map_lands` (two statements, parse passes held until the
+  caret is in the subquery: no count, then Run's 3 once the map lands, with no caret move or
+  timer).
+- **A quoted `ANALYZE` value.** `explain_analyzes` strips `'` and `"` before comparing the value:
+  `EXPLAIN (ANALYZE 'off')`, `('false')`, `("false")`, `('0')` run nothing and offer no subquery;
+  `('on')` does. Test `a_quoted_analyze_off_is_off`.

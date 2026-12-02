@@ -83,6 +83,12 @@ impl NoCatalog {
             ctx: IdentCtx::new(dialect),
         }
     }
+
+    // ## m5-t28-fr1 (named exception: Task 21's file)
+    /// The empty lookup under `ctx` (the subquery oracle's: `lower_case_table_names` unknown).
+    pub fn with_ctx(ctx: IdentCtx) -> Self {
+        NoCatalog { ctx }
+    }
 }
 
 impl RelationLookup for NoCatalog {
