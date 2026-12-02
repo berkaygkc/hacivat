@@ -472,7 +472,8 @@ async fn detach_and_reattach_follow_the_user_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_busy_user_connection_keeps_the_last_known_attachments() {
     let l = lite("CREATE TABLE t(a)").await;
-    let aux = l.file("aux.db", "CREATE TABLE x(a)").await;
+    // ## m5-ci-7: never `aux.db`: AUX is a DOS device name, so Windows creates no such file.
+    let aux = l.file("extra.db", "CREATE TABLE x(a)").await;
     l.attach(&aux, "aux").await;
     let known = SqliteIntrospector::default().with_readers(l.readers());
     let mut c = l.reader().await;
@@ -500,7 +501,8 @@ async fn a_busy_user_connection_keeps_the_last_known_attachments() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_long_run_on_the_user_connection_holds_a_listing_up_two_seconds_at_most() {
     let l = lite("CREATE TABLE t(a)").await;
-    let aux = l.file("aux.db", "CREATE TABLE x(a)").await;
+    // ## m5-ci-7: never `aux.db`: AUX is a DOS device name, so Windows creates no such file.
+    let aux = l.file("extra.db", "CREATE TABLE x(a)").await;
     l.attach(&aux, "aux").await;
     let known = SqliteIntrospector::default().with_readers(l.readers());
     let mut c = l.reader().await;
@@ -714,6 +716,11 @@ fn paths_a_reader_never_attaches() {
     ] {
         assert!(!attachable_file(&refused), "{}", refused.display());
     }
+    // ## m5-ci-7: a DOS device name names a device on Windows, refused by its name; no such
+    // file exists here on any other OS.
+    for device in ["aux.db", "CON.sqlite", "nul", "com1.db", "LPT2"] {
+        assert!(!attachable_file(&dir.path().join(device)), "{device}");
+    }
     #[cfg(unix)]
     {
         let dangling = dir.path().join("dangling.db");
@@ -738,7 +745,8 @@ fn paths_a_reader_never_attaches() {
     }
 }
 
-/// A file that cannot be read any more (removed after the `ATTACH`; replaced by text) fails
+/// A file that cannot be read any more (removed after the `ATTACH`; its header written over
+/// with text) fails
 /// closed, and no error names the file: the path is the user's data.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn errors_never_carry_the_attached_path() {
@@ -749,12 +757,25 @@ async fn errors_never_carry_the_attached_path() {
     let junk = file_with(&secret_dir, "junk.db", "CREATE TABLE j(a)").await;
     l.attach(&gone, "gone").await;
     l.attach(&junk, "junk").await;
-    std::fs::remove_file(&gone).unwrap();
-    std::fs::write(&junk, b"plain text, not a database file at all.......").unwrap();
+    // ## m5-ci-7: Windows deletes no file a connection holds open (OS error 32; the user's
+    // connection holds both), so a file gone under its `ATTACH` happens on Unix only; the junk
+    // is written over the header in place (no truncation, no new file), on every OS.
+    let broken: &[&str] = if cfg!(windows) {
+        &["junk"]
+    } else {
+        std::fs::remove_file(&gone).unwrap();
+        &["gone", "junk"]
+    };
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().write(true).open(&junk).unwrap();
+        f.write_all(b"plain text, not a database file at all.......")
+            .unwrap();
+    }
     let i = SqliteIntrospector::default().with_readers(l.readers());
     let mut c = l.reader().await;
     keys(&i, &mut c).await;
-    for name in ["gone", "junk"] {
+    for &name in broken {
         let got = pass(&i, &mut c, &schema(name), None).await;
         let text = format!("{got:?}");
         assert!(got.is_err(), "{name}: {text}");

@@ -586,7 +586,15 @@ fn in_frame(v: &EditorView, layout: &FrameLayout, at: usize) -> Option<usize> {
 fn estimate(layout: &FrameLayout, buf: &TextBuffer, at: usize) -> Bounds<Pixels> {
     let rows = layout.rows();
     let line = buf.byte_to_line(at);
-    let delta = line as f64 - f64::from(rows.first_line);
+    // ## m5-t12b (named lines): through the frame's height map (wrapped lines take several
+    // rows; uniform rows without wrap or folds, as before).
+    let map = layout.height_map();
+    let line32 = u32::try_from(line).unwrap_or(u32::MAX);
+    let delta = if map.lines() as usize == buf.len_lines() {
+        (map.y_of(line32) - map.y_of(rows.first_line)) / map.line_height().max(f64::EPSILON)
+    } else {
+        line as f64 - f64::from(rows.first_line)
+    };
     let top = f64::from(f32::from(rows.first_y)) + delta * f64::from(f32::from(rows.line_height));
     let col = buf.byte_to_utf16(at) - buf.byte_to_utf16(buf.line_to_byte(line));
     let x = layout.origin_x + col as f64 * f64::from(layout.advance);

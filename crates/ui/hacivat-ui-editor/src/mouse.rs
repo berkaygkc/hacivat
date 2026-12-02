@@ -36,7 +36,7 @@ use hacivat_text::{
 };
 use hacivat_ui_core::gpui_surface::{
     Context, CursorStyle, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window,
+    MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window, point, px,
 };
 
 use crate::element::FramePrepaint;
@@ -392,7 +392,21 @@ pub(crate) fn drag(v: &mut EditorView, position: Point<Pixels>, cx: &mut Context
     } else {
         0.0
     };
-    let Some(at) = layout.clamped_offset_for_point(position) else {
+    // ## m5-t12b fix round 2 (D1; named lines): past the top or the bottom the pointer selects
+    // on the edge row in view (its x kept); the overshoot only sets the scroll's speed. A point
+    // far above the view no longer selects a row the view must then jump to (with wrap on
+    // its estimate is not even exact). Below the text's end it is still the document's end.
+    let probe = if over != 0.0 {
+        point(
+            position.x,
+            position
+                .y
+                .clamp(area.top(), (area.bottom() - px(1.0)).max(area.top())),
+        )
+    } else {
+        position
+    };
+    let Some(at) = layout.clamped_offset_for_point(probe) else {
         return;
     };
     if over != 0.0 {

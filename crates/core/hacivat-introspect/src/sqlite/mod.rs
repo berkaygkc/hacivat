@@ -131,6 +131,11 @@ pub fn attachable_file(file: &Path) -> bool {
     if sqlite_path_refusal(file).is_some() {
         return false;
     }
+    // ## m5-ci-7: on Windows a DOS device name (`aux.db`, `CON`, `nul`) names a device in every
+    // folder: refused by its name, before anything opens it.
+    if cfg!(windows) && file.file_name().is_some_and(dos_device_name) {
+        return false;
+    }
     let Ok(canonical) = std::fs::canonicalize(file) else {
         return false;
     };
@@ -138,6 +143,34 @@ pub fn attachable_file(file: &Path) -> bool {
         return false;
     }
     std::fs::metadata(&canonical).is_ok_and(|m| m.is_file())
+}
+
+// ## m5-ci-7
+/// Whether file name `name` is a Windows DOS device name: `CON`, `PRN`, `AUX`, `NUL`,
+/// `COM0`–`COM9`, `LPT0`–`LPT9` (and the superscript `¹²³` forms), any case, before the first
+/// dot and any trailing spaces (`aux.db` and `Nul .txt` name the device too).
+fn dos_device_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let Some(tail) = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    let mut chars = tail.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('0'..='9' | '¹' | '²' | '³'), None)
+    )
 }
 
 /// Whether SQLite schema `ns` lives only as long as the user's connection: `temp` and every
@@ -1367,6 +1400,43 @@ impl Introspector for SqliteIntrospector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ## m5-ci-7
+    /// DOS device names, as Windows reads them: the stem before the first dot, any case, its
+    /// trailing spaces dropped; a longer or a different stem is an ordinary name.
+    #[test]
+    fn dos_device_names_are_told_by_their_stem() {
+        for device in [
+            "aux.db",
+            "AUX",
+            "con.sqlite",
+            "Nul",
+            "nul .txt",
+            "prn.a.b",
+            "COM1.db",
+            "lpt9",
+            "com0",
+            "COM¹.db",
+            "LPT³",
+        ] {
+            assert!(dos_device_name(device.as_ref()), "{device}");
+        }
+        for plain in [
+            "auxiliary.db",
+            "aux_.db",
+            "xaux.db",
+            "main.db",
+            "COM10.db",
+            "LPT.db",
+            "com",
+            "",
+            ".aux",
+            "conn.db",
+            "COMA",
+        ] {
+            assert!(!dos_device_name(plain.as_ref()), "{plain}");
+        }
+    }
 
     fn row(ty: &str, name: &str, sql: Option<&str>) -> ObjRow {
         ObjRow {

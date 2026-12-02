@@ -6,8 +6,8 @@
 //! [`syntax_roles`] and [`folding`] (Task 24).
 //!
 //! **Fail closed until then (F31):** [`completions`] answers an empty, complete list;
-//! [`hover`] answers `None`; [`diagnostics`] answers nothing; [`syntax_roles`] and
-//! [`folding_ranges`] answer nothing (the lexical L1 highlight and M3's folds stay).
+//! [`hover`] answers `None`; [`diagnostics`] answers nothing. ## m5-t24: [`syntax_roles`] and
+//! [`folding_ranges`] read the statement's tree (L2 roles and parser fold candidates).
 
 use std::sync::Arc;
 
@@ -25,9 +25,9 @@ pub use completion::{
     MatchTier, Trigger, ValidFor, completions,
 };
 pub use diagnostics::diagnostics;
-pub use folding::{FoldCandidate, FoldCandidateKind, folding_ranges};
+pub use folding::{FoldCandidate, FoldCandidateKind, folding_ranges, folding_ranges_in};
 pub use hover::{HoverInfo, hover};
-pub use syntax_roles::{SyntaxRole, syntax_roles};
+pub use syntax_roles::{SyntaxRole, syntax_roles, syntax_roles_in};
 
 /// A machine message: a code (`compl.detail.column`, …) and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

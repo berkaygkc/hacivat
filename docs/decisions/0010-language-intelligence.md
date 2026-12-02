@@ -4249,6 +4249,652 @@ Owners: Task 20 checks acceptance on the servers; the grammar tasks' rules fix t
 - SQLite `x op ALL|ANY (subquery)` is refused, rightly (the server has no quantified comparison);
   the M3 read corpus holds two such entries that sqlparser over-accepts.
 
+## m5-t22 — statement effects, resolve modes, touched objects and the M8 facade
+
+(Task 22: `crates/sql/sql-resolve/src/{effects,context,touched,facade}.rs`, `lib.rs` exports
+(named); tests `sql-resolve/tests/{effects,context,touched,facade}.rs` with `tests/t22/mod.rs`,
+`tests/seams.rs` (the two T22 stub tests replaced, below), and
+`sql-safety/tests/touched_cross_check.rs` (deviation 1). SQL-SEM-02, SQL-RES-04, SQL-RES-05 own
+tree, P-4.)
+
+### What is built
+
+- **`stmt_effects(stmt, d)` / `stmt_effects_in(stmt, d, ident)`** read one statement's tree
+  (never its `StmtKind`) into `StmtEffects { delta, undo, session, txn, unknown }`:
+  - catalog ops per the T5 producer rules: `CREATE TABLE` (columns: stored names, PostgreSQL
+    folded; type text; `NOT NULL`/primary key/default/identity/generated), `CREATE TABLE … AS`
+    and PostgreSQL `SELECT … INTO` (columns from the query's output names: an alias or a plain
+    column reference only, else `None`), views and materialized views (column list, then output
+    names), `CREATE SCHEMA` (PostgreSQL schema elements land in it), routines (name only),
+    sequences, types/domains, SQLite virtual tables (columns `None`), `ALTER TABLE` (add/drop
+    column, column type, rename, `SET SCHEMA`), `ALTER … SET SCHEMA`, MySQL `ALTER VIEW`,
+    `RENAME`/`RENAME TABLE`, `DROP` (by the kind words; `CASCADE` adds `UnknownScope { None }`),
+    `COMMENT ON` a relation; `EXPLAIN` adds its statement's effects only when it runs it (below);
+  - `undo`: what a rollback leaves (every touched name `Drop` + `UnknownScope`, T5's rule), built
+    at read time because the fold has no identifier context to key a renamed name;
+  - `session`: PostgreSQL `SET [SESSION|LOCAL] search_path` / `SET SCHEMA` (listed schemas, a
+    string read with the server's list syntax), `SearchPathUnknown` for `TO DEFAULT`, `RESET
+    search_path|role|SESSION AUTHORIZATION`, `SET ROLE`, `SET role = …`, `SET SESSION
+    AUTHORIZATION`, `$user`, `FROM CURRENT`, a `set_config` or `pg_reload_conf` call; MySQL
+    `USE`; SQLite `ATTACH`/`DETACH`; `TempSchemaUsed` for a PostgreSQL temporary create;
+  - `txn`: `BEGIN`, `COMMIT` (`AND CHAIN` begins again), `ROLLBACK`, `SAVEPOINT`, `ROLLBACK TO`,
+    `RELEASE`, each with the dialect's rule (`undoes_ddl`: PostgreSQL, SQLite; never
+    MySQL/MariaDB, whose DDL commits implicitly; `undoes_settings`: PostgreSQL);
+  - **unknown** (`unknown: true` and `UnknownScope { None }`): a tree with an `ERROR`,
+    `UNKNOWN_STMT`, `UNKNOWN_ALTER_ACTION`, `MISSING_EXPR` or lexer-error node or a node that
+    misses a required child (Strict's second line: Tolerant repairs leave no node), PostgreSQL
+    `DO`, `CALL`, `EXECUTE`, `CREATE EXTENSION`, `DROP EXTENSION|SERVER|…`, `CREATE|ALTER EVENT`,
+    compound and procedural statements, admin statements, `DISCARD ALL|TEMP`, `RESET ALL`, `SET
+    standard_conforming_strings`, MySQL `SET … sql_mode` (they change how later statements lex),
+    an unreadable `EXPLAIN` option, and every statement node the reader does not list.
+- **`client_command_effects(text, flavor)`**: psql/mysql/sqlite3 commands that only print,
+  format, set client variables, change the delimiter or end a statement change nothing; every
+  other one (`\c`, `\i`, `\gexec`, `source`, `.open`, `.read`, …) is unknown.
+- **`fold_effects(start, before, mode)`**: Playground answers `start`; Script folds deltas (each
+  with the search path in force when it ran, `StmtContext::delta_paths`), the search path and
+  current database, `effects_unknown`, and transactions (a rollback appends the `undo` of every
+  delta since its `BEGIN`/savepoint; settings roll back to the `BEGIN`/savepoint state; `SET
+  LOCAL` ends at the transaction's end and does nothing outside one; SQLite `ATTACH` inside a
+  transaction makes the path unknown; an attached schema is an `UnknownScope`, never empty).
+  PostgreSQL's listed path is built as the server does: the session's temporary schema first
+  unless listed, `pg_catalog` next unless listed (`must_exist`), then the listed schemas; an
+  unknown current path makes it unknown.
+- **`overlay_view(base, ctx)`** builds the `OverlayView` with each delta placed under its own
+  path and answers `ctx`'s path when the file set it (`StmtContext::path_from_file`).
+- **`touched_objects(stmt, d, pinned, cat)`** (module docs of `touched.rs`): `TouchedObjects {
+  objects (access Read/Write/Ddl/Call, kind, name as written, resolved through the pinned
+  session, range, certain), columns (qualifier, name or `*`, role), incomplete (why, where),
+  reads_other_tables_in_write, explain_only, external }`; `unknown()` is incomplete; there is no
+  `Default`.
+- **`touched_objects_for_text(text, d, pinned, cat, pool)`**: split (Execution, no client
+  flavor), Strict parse per statement on `ParsePool::run_blocking`, one entry per statement.
+
+### Decisions
+
+- **Effects are for resolution, not safety.** DML and queries rename nothing (SEM-02 step 5); a
+  user function, trigger, rule or event may do DDL or `SET` anything and is not followed: the
+  classifier answers for what a statement may do. The facade is stricter (below).
+- **Unknown keeps hits.** The T5 overlay keeps a base relation's hits after a marker; an effect
+  that changes a relation in a way the op set cannot say (`ALTER COLUMN … SET DEFAULT|NOT NULL`,
+  `MODIFY`, `CHANGE`, `RENAME COLUMN`, an unknown action, `ON COMMIT DROP`, `IF NOT EXISTS` over a
+  table the fold cannot see) makes **that** relation unknown with `Drop` + `UnknownScope`
+  (column order and nullability feed `QueryShape` and lint, so a guess is worse than `Unknown`).
+  Constraints, owners and table options change no name and are not ops (the overlay already
+  answers a file-created relation's foreign keys `Unknown`); a dropped extension's or a `CASCADE`
+  drop's members may stay `Found` (no op can name them: completion may offer a dropped name; no
+  `Missing` is ever wrong).
+- **Keys need the connection's `IdentCtx`.** `stmt_effects(stmt, d)` keeps the plan's signature
+  and keys with a context that pins nothing server-dependent (MySQL/MariaDB
+  `lower_case_table_names` unknown, no PostgreSQL encoding): a MySQL table or database name and a
+  non-ASCII PostgreSQL name become `UnknownScope`. `stmt_effects_in` takes the catalog's.
+- **A `ROLLBACK` or `COMMIT` with no `BEGIN` in the file** may end a transaction the session
+  opened before it: PostgreSQL and SQLite undo every file delta (`Unknown`), and PostgreSQL makes
+  the path unknown unless the file set it (a pinned `SET LOCAL` may end there).
+- **Touched objects fail closed.** Every node is visited; every `QUALIFIED_NAME` is classified by
+  its parent, and an unclassified one is a read that makes the list incomplete. Opaque clauses
+  (admin statements, partition bounds, exclusion constraints, SQLite module arguments, identity
+  options, `ALTER COLUMN` option runs, `SUPPORT f`), dynamic SQL (`DO`, `EXECUTE`, `PREPARE …
+  FROM`), cursors (`FETCH`, `MOVE`, `OPEN`), unparsed or repaired nodes, unreadable names
+  (`U&"…"`), names of four parts or more, MySQL/MariaDB executable comments, and statements that
+  touch unnamed objects (`CREATE EXTENSION`, `DROP … CASCADE`, `DROP EXTENSION|SERVER|…`,
+  `TRUNCATE … CASCADE`, `VACUUM`/`ANALYZE`/`REINDEX` without targets, SQLite `PRAGMA`) make it
+  incomplete. Write targets include every table before `SET` (MySQL multi-table), every table
+  after `DELETE … FROM` (a MySQL target that is an alias names the table already written),
+  `LOCK`, and every table of a query with a locking clause (`FOR UPDATE|SHARE` need the UPDATE
+  privilege). DDL targets written as plain names are DDL objects too (`CREATE SCHEMA s`, the
+  schema of `… SET SCHEMA s`, the new name of `RENAME TO n`, an index's name, MySQL `ALTER
+  DATABASE d`); objects are listed in text order. Routine, trigger and event bodies are walked (a
+  superset). CTE names are scoped
+  lexically and conservatively: a write target is never a CTE, a body sees only earlier siblings
+  (and itself under `RECURSIVE`), PostgreSQL folds both names and other dialects need identical
+  text; a doubtful name is a table.
+- **PostgreSQL attribute notation (T21 C1).** `q.f` is a call of `f` unless the catalog proves
+  `f` a column of the one table `q` names at the nearest query level (`certain: false` without
+  that proof; `certain: true` when the relation is known and has no such column); `(x).f` and
+  three-part references are uncertain calls. The grammar's own `pg_catalog` calls (`TRIM` →
+  `btrim|ltrim|rtrim`, `EXTRACT`, `POSITION`, `SUBSTRING … FROM`, `OVERLAY … PLACING`, `AT TIME
+  ZONE` → `timezone`, `LIKE … ESCAPE` → `like_escape`, `SIMILAR TO` → `similar_to_escape`, `IS
+  NORMALIZED`) are calls; `OPERATOR(s.op)` and a `TABLESAMPLE` method are calls.
+- **Resolution** (no Task 21): the pinned session's path, else (MySQL/MariaDB) its database,
+  else the view's; the first `Found` wins only when no earlier entry answered `Unknown`, with
+  T21's PostgreSQL exemption (a name not starting with `pg_` is never in `pg_catalog`); qualified
+  names through `probe_relation`; a PostgreSQL three-part name only in the pinned database.
+  Functions: a qualified call by lookup; an unqualified PostgreSQL call is `Found` only when
+  exactly one schema of the path has candidates and none answered `Unknown` (overloads compete
+  across the path); elsewhere `Unknown`.
+- **The facade never lets the text steer resolution.** After a statement that may change the
+  session or the catalog (its effects are not `leaves_context_unchanged`, it calls anything, or
+  it was not read), every later statement resolves nothing and is incomplete
+  (`ContextChanged`). A text past `Limits::STRICT.max_bytes` is `Err(TooComplex)`; an executable
+  comment outside every statement makes every entry unknown. `TouchedError` is now
+  `{TooComplex, PoolFailed}` (`NotImplemented` and `ParseError` went with the stub: a statement
+  that does not parse is an unknown entry, never an error of the whole text).
+- **`explain_only`** marks an `EXPLAIN` that does not run its statement (ANALYZE absent or
+  `false|off|0|no`); a quoted option name (`("ANALYZE")`) is compared ASCII-caselessly (T14b
+  carry), and an unreadable value counts as running it.
+
+### Deviations
+
+1. **The cross-check test lives in `sql-safety`** (`tests/touched_cross_check.rs`, the plan's
+   name `own_tree_touched_is_a_superset_of_the_pg_path`): `sql-resolve` cannot reach libpg_query
+   or `sql-safety`, dev edges included (`ResolveBelowSafety`). On the SAFE-06 PostgreSQL rows and
+   the PostgreSQL read corpus: 435 statements compared, 414 read in full by the own tree, no
+   PG-path object missing (`HV-FACT T22 touched_cross_check compared=435 complete=414`). Its
+   first run found the grammar's `pg_catalog` calls (`btrim`, `extract`, `position`,
+   `substring`, `like_escape`), now recorded.
+2. **`StmtContext` gained `delta_paths` and `path_from_file`** (context.rs, two fields):
+   placing unqualified ops under the path in force needs them; Task 21's lookups read
+   `session.search_path` unchanged.
+3. **`StmtEffects` gained `undo`, `session`, `txn`, and `TouchedObjects` was reshaped** (no
+   consumer outside the crate): T1a's `objects`/`complete` became RES-05's shape, with
+   `incomplete` reasons.
+4. **The plan's "→ Found" for COMPL-49** is checked through the overlay (`touched_objects` over
+   `overlay_view`, then `probe_column`): `resolve_name` is Task 21's, not on `m5` yet.
+
+### Carries
+
+- **Task 25:** call `stmt_effects_in` with the snapshot's `IdentCtx`; build the overlay with
+  `overlay_view(base, &ctx)`; fold client commands with `client_command_effects`. A
+  catalog-aware fold could keep `CREATE TABLE IF NOT EXISTS` over a missing table as a create
+  (today `Unknown`).
+- **Task 26/27 (classifier):** `touched_objects` lists what is written in the statement; stored
+  code (triggers, defaults, checks, index expressions, view bodies, rules, `ON DELETE CASCADE`)
+  is not listed, and user operators and casts are not calls here (SAFE-03, catalog-resolved).
+- **M8:** deny (or treat as touching anything) on `!is_complete()`, on an unresolved object under
+  an object-scoped rule, on any call it has not vetted (`certain: false` included), and on
+  `external`; call the facade only with the session's real lexing modes. Columns carry roles and
+  written qualifiers; their relation comes from Task 21's resolver (`QueryShape` for `*`).
+- **Task 41:** the result tab's single read relation is `reads()` of the statement.
+
+## m5-t22-fr1 — review fix round 1 (supersedes the m5-t22 points named below)
+
+(Hostile review of `e1c3ca3a`: REQUEST CHANGES. Tests: `sql-resolve/tests/review_fr1.rs`; each
+critical test failed before its fix.)
+
+- **C1: an unreadable setting name is unknown.** `SET U&"search_p\0061th" = …`, `SET
+  U&"r\006fle" = …`, `RESET U&"…"`: the name may be `search_path`, `role` or `client_encoding`,
+  so the effects are unknown (the facade unpins every later statement) and the statement is
+  incomplete. `touched.rs` no longer skips an unreadable name in any position (it was silent
+  where the position was not an object: `SET`/`RESET` targets, types, `*` qualifiers).
+- **C2: a client-encoding change is a context change.** MySQL/MariaDB `SET NAMES`, `SET
+  CHARACTER SET|CHARSET`, `character_set_client` in any form (`@@`, `@@session.`), PostgreSQL
+  `client_encoding` (`SET`, `RESET`, `SET NAMES`) and any `set_config` call make the effects
+  unknown: after it the server re-lexes the rest of the text in the new encoding (a gbk/SJIS
+  0x5C trailing byte ends a string early, `SET NAMES gbk; SELECT '丁\'; DROP TABLE orders; -- '`),
+  so every later statement of the facade is unresolved and incomplete. **Carry C-M5-6 (Task 26,
+  the execution splitter and Run):** after a client-encoding change in the same text, Hacivat's
+  lexing of the later statements is not the server's; the classifier must treat the remainder
+  as unknown and high risk, and Run must not split or send it on Hacivat's reading.
+- **C3: MySQL multi-table DELETE targets resolve through their references.** `DELETE FROM a
+  USING orders AS a, …` writes `orders` (the target names a `USING` reference by alias or table
+  name, exact text); `DELETE x FROM t AS x …` names a reference after `FROM` (by alias or by the
+  table's name), all of them written already. A target that names no reference is incomplete
+  (`UnresolvedTarget`). PostgreSQL's `DELETE FROM a USING b` is unchanged (`a` is the table).
+  `every_parser_golden_walks` now checks that each DML target (INSERT, UPDATE before `SET`,
+  DELETE through MySQL's aliases, MERGE, TRUNCATE), read independently of the walker, is
+  written; a mutation (DELETE targets read as reads) fails it.
+- **C4:** a field access, a `TABLESAMPLE` method, a column list, a `*` qualifier or an
+  operator's schema that cannot be read makes the list incomplete.
+- **C5:** MySQL privilege levels: `db.*` is a DDL target (the schema `db`); `*.*` and `*` are
+  incomplete (`ImplicitObjects`).
+- **I1: locking clauses** cover every table of their query level, derived tables and `LATERAL`
+  subqueries included, and every operand of a set operation (MySQL `… UNION … FOR UPDATE`);
+  `OF x` covers only the item `x` (a table, or the derived table holding the table). A scalar
+  subquery is not covered. (Supersedes m5-t22's "the query's own FROM items".)
+- **I2: ruling R-M5-74.** In the facade, a statement that may run stored code (a write, whose
+  triggers and rules run; a read of a view, a foreign table or a relation whose kind is not
+  known; a call; a type used; anything incomplete) may have moved the search path from inside a
+  body: every later statement's **unqualified** names are unresolved and the list incomplete
+  (`ContextChanged`); qualified names stay resolved. A change of the session or the catalog
+  (non-trivial effects) still unpins everything. This replaces m5-t22's "any call unpins
+  everything". `TouchedObject::relation_kind` carries the catalog's kind of a resolved relation.
+  Facade only: the editor's resolution is unaffected.
+- **I3: types are objects** (PostgreSQL): every `TYPE_REF` name (casts, column and parameter
+  types, a domain's base, typed literals) is a `Use` of a `Type`, resolved through the catalog
+  (qualified in its schema, else the first schema of the search path that has it, no earlier
+  entry unknown); one that does not resolve makes the list incomplete (`UnresolvedType`). A
+  closed list of `pg_catalog` built-ins (`is_pg_builtin_type`, unqualified or `pg_catalog.`) is
+  exempt. MySQL/MariaDB and SQLite type names are the server's own and are not objects.
+- **I4: sequence functions.** PostgreSQL `nextval('s')`/`setval('s', …)` write and
+  `currval('s')` reads the sequence named by a literal (`'s'` or `'s'::regclass`, read with the
+  server's name syntax); MariaDB `NEXTVAL(s)`/`SETVAL(s, …)` write, `LASTVAL(s)` and `PREVIOUS
+  VALUE FOR s` read. A non-literal sequence and PostgreSQL `lastval()` are incomplete
+  (`UnknownSequence`).
+- **I5: principals.** Role grants (`GRANT|REVOKE` without `ON`), `CREATE USER|ROLE`, `ALTER USER`
+  (and a grantee with `IDENTIFIED …`), `DROP USER|ROLE|GROUP`, `RENAME USER`, `SET PASSWORD` are
+  incomplete (`Principal`); **M8 gates them by statement kind**, never by the object list.
+- **Minors.** PostgreSQL Script fold: `SET LOCAL` with no `BEGIN` in the file, and a `ROLLBACK
+  TO` a savepoint the file opened without `BEGIN`, make the search path unknown (the session may
+  or may not have a transaction open), as `COMMIT`/`ROLLBACK` without `BEGIN` did (supersedes
+  m5-t22's "`SET LOCAL` outside a transaction does nothing"). `GRANT … ON t` (no kind word) is a
+  table (the kind words are read up to the first object). `NOTIFY`/`LISTEN`/`UNLISTEN` are
+  incomplete (`SideEffect`). The cross-check excuses a PG-path read only for a name the own tree
+  reads as a CTE reference in scope (`cte_references`, doc-hidden); 435 compared, 408 complete
+  (the new type, sequence and side-effect rules make 6 more incomplete). Tests pin
+  `TouchedError::PoolFailed` (a catalog that panics inside the job) and a per-statement limit
+  (`TooComplex`, the statements around it still read).
+- **PostgreSQL `SELECT … INTO t`** is `classifier_unsupported` in Strict (Task 13's grammar), so
+  the facade answers it unknown; the editor's tolerant tree reads it (effects and touched
+  objects as m5-t22 says). m5-t22's list of what the facade reads is corrected accordingly; no
+  grammar change.
+
+## m5-t22-fr2 — review fix round 2 (supersedes the m5-t22-fr1 points named below)
+
+(Re-review of `0f1a0d1e`: two critical findings left through the facade rule. Tests:
+`sql-resolve/tests/review_fr2.rs`; R1, R2 and I-a failed before their fixes.)
+
+- **R-M5-74, amended (controller).** In the facade, after any statement that is **incomplete**
+  or **may run stored code** (a write, whose triggers and rules run; a read of a view, a foreign
+  table or a relation whose kind is not known; any call; a type used that is not exempt), every
+  later statement is unresolved and incomplete (`ContextChanged`), **qualified names
+  included**: stored code can change `client_encoding` (the rest of the text then lexes
+  differently, C-M5-6), not only `search_path`. This supersedes fr1's "later unqualified names
+  only"; the `UnqualifiedUnknown` pinning is gone. A plain table read (a table, a partitioned
+  table, a materialized view) still leaves the next statement pinned.
+- **R1.** A call whose name cannot be read (`U&"set_c\006fnfig"(…)`) may be `set_config`: its
+  effects are unknown, and an incomplete statement ends the pinning (above). `FETCH`/`MOVE` run
+  a cursor's query nobody can see here: unknown effects (they were "no effect").
+- **R2.** A write to `pg_settings` (any qualification) sets a setting, `client_encoding` and
+  `search_path` included: unknown effects. Calls end the pinning (R-M5-74 above), so `SELECT
+  public.fmt(null); <attack>` and MySQL `SELECT app.f(); <attack>` leave the attack text
+  incomplete.
+- **I-a: the type exemption** (supersedes fr1's closed list of built-ins). Exempt are only the
+  grammar's keyword types, unquoted (`int`, `integer`, `smallint`, `bigint`, `real`, `float`,
+  `decimal`, `dec`, `numeric`, `boolean`, `bit`, `char`, `character`, `varchar`, `nchar`,
+  `time`, `timestamp`; PostgreSQL maps them to `pg_catalog` itself, and the multi-word forms
+  `double precision`, `character varying`, `interval` hold no name), and names qualified with
+  `pg_catalog`. A plain name (`text`, `json`, `bool`, `date`, `regclass`, a quoted `"int"`)
+  resolves through the pinned path like any type (an earlier schema or `pg_temp` can shadow
+  it: with the path `public, pg_catalog` and a domain `public.text`, `'x'::text` is
+  `public.text`); unresolved, it makes the list incomplete. Over the seed's unloaded
+  `pg_catalog` plain built-in names are therefore unknown: the cross-check now reads 435
+  statements, 399 complete.
+- **Minor.** PostgreSQL `SET NAMES` and MySQL `SET CHARACTER SET DEFAULT` are refused by Strict
+  today (so the facade already answers unknown, and the editor's tolerant tree reads them as
+  unknown effects); `encoding_forms_strict_refuses_stay_context_changes` pins that they stay
+  context changes whatever the grammar later reads.
+- `lib.rs`'s crate doc no longer describes Task 22 as a stub (stale after the T21 merge).
+
+## m5-t22-review-carry (controller, from the Task 22 hostile review)
+
+- **Row-level security (carry C-M5-8 → Task 25, M8, catalog introspection):** R-M5-74 keeps a plain table read pinned, which assumes the read runs no session-changing stored code. In PostgreSQL a read of a table with row-level security enabled (reader not the owner, no BYPASSRLS) runs the policy's USING expression, which may call a function that runs `set_config('client_encoding' | 'search_path', …, false)`. `RelInfo` does not record `relrowsecurity`/`relforcerowsecurity` today, so an RLS table can't be told from a plain one. Required: record both flags in `RelInfo`; treat a read of a table with RLS enabled, or with RLS status unknown, as stored code (R-M5-74's `Pinning::Nothing` for later statements). Until then the facade assumes no session-changing policy functions on plain reads.
+- **Operator shadowing (with SAFE-03):** if the pinned path puts a user schema before `pg_catalog`, a user operator (`=`, `~`, …) can run on a plain read; the same rule applies once operators are resolved.
+- User base types' output functions run when a column of that type is read (C only in practice); foreign-table partitions or inheritance children run FDW code (postgres_fdw restores the GUCs it changes). Both are noted, not acted on in M5.
+
+## m5-t24 — syntax roles and parser fold candidates in `sql-ide`
+
+(UI-EDIT-11 step 2, UI-EDIT-10 step 1. The editor side, the flicker rule and the repaint are in
+ADR 0007 `## m5-t24`.)
+
+- **`syntax_roles(p, ctx, range)`** (signature change: the `DialectCtx` is new, the keyword
+  table is the dialect's) and **`syntax_roles_in(root, ctx, range)`** over a tree the caller
+  holds (the editor's statement trees). One pre-order walk (`rowan`'s event iterator,
+  iterative), the `ERROR` depth counted on the way, a token's role from at most three ancestors:
+  O(tokens). Roles: `Error` (any significant token inside an `ERROR` node; wins), `Function` (the
+  last `NameRef` of a `CallExpr`'s name), `Type` (names and keywords straight under a `TypeRef`,
+  not its modifiers), `Cte`, `Alias` (`Alias`/`RowAlias` names, an alias's column names),
+  `Label` (`BlockLabel`, `LEAVE`/`ITERATE`, `END LOOP l1`), then `KeywordAsIdentifier` /
+  `Name` for any other unquoted word the tree reads as a name (`IDENT`), by
+  `keywords::keyword_lookup_at(ctx.id, ctx.version, …)`. New variants `Cte`, `Label`, `Error`,
+  `Name` (the enum is `non_exhaustive`); `Table`, `Column`, `Parameter` stay L3's.
+- **`folding_ranges(p)`** and **`folding_ranges_in(root)`**: parenthesised groups among one
+  node's own children (`(` to the start of its `)`; `Subquery` when a query follows the `(`,
+  `ColumnList` for column, alias and table-element lists, new `Parens` otherwise), `CASE … END`
+  (`CaseExpr`), `BEGIN … END` among a node's children and `IF`/`LOOP`/`WHILE`/`REPEAT`
+  (`Block`), a `VALUES` list of two rows or more (`ValuesRows`). Structural only: whether a
+  candidate spans enough lines is the editor's rule (`MIN_FOLD_LINES`), so `sql-ide` needs no
+  editor crate. Walk: `descendants()`, O(nodes).
+- **F31:** the Task 1a stub test `stub_roles_and_folds_are_empty` is replaced by
+  `roles_and_folds_of_a_bare_statement_are_empty` (`SELECT 1` has no role and no candidate); the
+  behaviour is pinned by `tests/syntax_roles.rs` (4) and `tests/folding.rs` (3), which fail
+  against the stub bodies.
+- Both run on a parser stack (the worker's pass, R-M5-25); `hacivat-sql-editor`'s
+  `highlight::syntax_l2` asserts it.
+
+## m5-ci-7 — one parse pool per process; two CI races
+
+CI run 46845177202 (m5 3eaef5fd) failed in three jobs. Fixed on `m5-ci-7`.
+
+- **Shots thread leak (Linux and macOS pseudo-screens).** `shots.rs`' thread check: "50 live
+  threads after 527 shots, 16 after the first" (Linux), "37 after 1052, 4 after the first"
+  (macOS). The growth was the pool size times the console shots: 2 a shot on the 4-core Linux
+  runner (17 console shots, +34), 1 on the 3-core macOS runner (32 shots, +33), 4 locally
+  (14 cores: 8 → 43 threads after 10 console shots). Cause: Task 18 fix round 1 gave each
+  `SqlLanguageService` its own `ParsePool` (`min(4, cores / 2)` `hacivat-parse-N` threads), on
+  the reading that the service is one per app. The app makes one per console view and one per
+  DDL view, so N consoles started N pools. Each shot's app also left its pool's threads
+  running: some holder of the pool outlives the shot in the harness. This fix does not find
+  which one. With one shared pool, such a holder keeps the single pool alive and no new
+  threads start.
+  - **Fix.** `service::shared_pool()`: one pool per process, held through a `static
+    Mutex<Weak<ParsePool>>`. Every service takes it at its first `open`; its threads end when the
+    last holder drops it, and the next `open` starts a new one. There is never more than one
+    pool at a time, and it is still `min(4, cores / 2)` threads. Task 36 still hands the app's
+    pool over and replaces this.
+  - `THREAD_SLACK` is unchanged.
+  - Tests: `every_service_parses_on_one_shared_pool` (`tests/worker.rs`, through the
+    `test-support` hook `SqlLanguageService::parse_pool`) and the unit test
+    `the_shared_pool_is_one_and_ends_with_its_last_holder`.
+  - Local runs (macOS, 14 cores): the 128 console shots went from 8 to 9 threads. Each full
+    shard (`--shard 1/2` and `2/2`, 3,022 shots each) went from 4 threads after the first shot
+    to 9 after the last.
+- **SQLite attach tests on Windows (Task 49).** This is ADR 0008 `## m5-ci-7`.
+- **Turkish-locale job: `a_dragged_console_tab_keeps_its_editor_and_session`, "no reconnect"
+  (left 2, right 1).** Verdict: **a test race, not a regression.** The test read the driver's
+  connect count right after the second console appeared. The just-passed `the same session`
+  assertion shows the dragged console kept its session. Locally the count is already 2 at that
+  point: the first console's session plus the second console's. On the loaded CI runner it read
+  1, because the second console's own connect had not started yet; the fake counts a connect
+  when it starts. That connect then landed after the drag and was counted as a reconnect. The
+  locale plays no part. The job's `setlocale` warnings show `tr_TR.UTF-8` was not even
+  installed for the first steps. The test now waits until the second console's session is
+  `Idle` before it reads the count. The console suite passed 41/41 four times, once under
+  `LANG=LC_ALL=tr_TR.UTF-8`.
+
+## m5-t30 — the PostgreSQL and MySQL/MariaDB builders, presets and alignment
+
+Task 30 (SQL-FMT-01 steps 1-5; R-M5-19, R-M5-29, R-M5-55, R-M5-69, R-M5-70). `format_range`
+is no longer Task 1a's stub: it formats PostgreSQL (and PG-wire), MySQL and MariaDB statements;
+every other dialect gets the keyword-case normaliser (SQLite in v1, SQL-FMT-03).
+
+### The pipeline (`build/mod.rs`; binding: `## m5-t29` carry)
+
+Per statement that the range touches, fail closed, any error leaving it verbatim with its
+`SkipReason` (the enumerated list R-M5-29 counts: `ParseError`, `VerifyFailed`, `Unsupported`,
+`OracleUnavailable`, new `FormatOff` and `CommentUnplaceable`; `NotImplemented` stays in the
+append-only enum but is no longer returned):
+
+1. A `-- hacivat-format: off` … `on` region overlapping it → `FormatOff` (the marker is a line
+   comment, `--` or `#`, body `hacivat-format: off|on`, ASCII case and blanks ignored; an `off`
+   without `on` runs to the end).
+2. The parse must be of the statement's text (`SyntaxNode::text() == text[range]`), else
+   `Unsupported`; then **Strict**: `validate_strict` Ok (no `ERROR`/`UNKNOWN_STMT`, no parse or
+   lexer error, no classifier-unsupported construct), else `ParseError` (`Unsupported` for a
+   grammar not written yet).
+3. Build (below); a comment before the statement node's first code token or after its last, or
+   an emitted-comment count that differs from the statement's comments → `CommentUnplaceable`.
+4. Print with the file's dominant EOL.
+5. `verify::idempotent` with a reparse (Tolerant parse + Strict validation + build + print) per
+   pass; a pass that fails to parse or build → `VerifyFailed` (never applied).
+6. `verified_edits(original, stable, KeywordCaseOnly)`: tokens, comments, MySQL call and dot
+   spacing, client-command lines, PostgreSQL's fingerprint of the text **as Run sends it**
+   (R-M5-69: placeholders rewritten by `scan_params`; "both rejected" passes only for
+   keyword-case-and-trailing-blank changes, so a statement libpg_query rejects is never laid
+   out), continuations. Any error → `skip_reason()`.
+
+**Between statements** (step 7): only a gap between two *adjacent, both formatted* statements
+that lexes as blanks around at most one `;` is rewritten, to `;` + EOL × (blank lines + 1)
+(`semicolon_newline`: EOL `;` …); a gap holding a comment, a custom delimiter or a client command,
+and any gap next to a verbatim statement, is left alone; a `;` is never added. These edits are
+checked once more over the whole text (same tokens, same comments) and dropped if that fails.
+`final_newline` (off in every preset) adds one EOL after the last statement's terminator when
+the text ends right there.
+
+**Edits never touch** (found here): `minimal_edits` (Task 29) can return an insertion at offset
+X next to a re-casing at X..Y; an applier that sorts by start descending (the corpus runner, a
+naive editor) applies them in the wrong order and garbles the keyword. `format_range` merges
+touching edits into one (`coalesced`), so any application order gives the same text. **Carry
+(Tasks 31, 40):** `verified_edits` itself still returns touching edits; a lint fix applier must
+merge them the same way or apply strictly in reverse order of `(start, end)` with insertions
+after the replacement that starts at the same offset.
+
+**Threading.** Parsing and PostgreSQL's fingerprints block: `format_range` runs on the parse
+pool (R-M5-25), never on the UI thread; each fingerprint is a `Format` job (R-M5-28), one per
+text, so a classification overtakes a long reformat between statements. Task 40 calls it from a
+pool job (carry, with N11: the pool job waits on the oracle queue).
+
+### The builders (`build/core.rs`, `pg.rs`, `mysql.rs`, `align.rs`, `comments.rs`)
+
+- **Elements and gaps.** A node is laid out as its elements (child nodes and code tokens). Every
+  comment lies in the gap between two code tokens and is emitted by the shallowest node in which
+  it separates two elements: a comment before a node's first code token (or after its last)
+  belongs to the parent's gap (alg/13's "deepest enclosing node whose boundaries are adjacent"
+  becomes "the node whose two elements it separates": the same placement in the output, and
+  each comment is emitted exactly once). Trailing (same line as the element before, up to the
+  first own-line comment): a line comment is a `LineSuffix` + `BreakParent` and forces the next
+  separator to a line break (unless the next element is `,` `)` `]`, which follow it before the
+  break); a block comment stays inline. Leading (from the first own-line comment): each on its
+  own line before the element, one blank line before it kept. Optimizer hints are always inline
+  after the element before them (they stay next to their keyword). Dangling (`f(/* c */)`) is a
+  gap between brackets.
+- **Token emission** (step 4): a `WORD` token (the parser's keyword; a word read as a name is an
+  `IDENT`) is re-cased only where `verify::check` allows its case to change, computed from the
+  same lexer reading (PostgreSQL: any lexer keyword; MySQL/MariaDB/Generic: reserved in every
+  server line the context may mean, not next to a `.`). So **non-reserved MySQL keywords stay
+  as typed** (`SHOW status`, `ON duplicate KEY UPDATE`, `begin … end IF`): the binding T29 carry,
+  no declared-keyword allowance added. Spacing between two tokens on one line is `Sep::Auto`:
+  glued before `,` `)` `]` `;`, after `(` `[`, around `.` and `::`, `[` after its operand, a
+  prefix operator to its operand, a call's or type modifier's `(` to its name; a space before
+  the `(` of `IN`, `EXISTS`, `ANY`, `VALUES`, a column list, a subquery; otherwise as written
+  for an unknown `(`; else one space. **MySQL keeps as written** (whatever the layout asks): a
+  word and its `(`, a `.` and its neighbours, an executable comment's edges, a label's `:`.
+  `needs_space`/`needs_newline` (Task 29) still guard every pair at print time.
+- **Verbatim.** Opaque clauses (`PARTITION_OPTIONS`, `ADMIN_STMT`, `PARTITION_BOUND`,
+  `MODULE_ARG_LIST`) and, in any node, a run of direct tokens starting at an `IDENT` that is no
+  name (the T16 carry: partition clauses, admin arguments, `SHOW STATUS`, `ISOLATION LEVEL read
+  committed`) are their source text; so is a variable reference (`VAR_EXPR`: the printer's
+  `needs_space` reads `@@session` + `.` as one variable, so it cannot reprint
+  `@@session.sql_mode` glued and verification would refuse the statement). Dollar bodies,
+  strings, executable comments are single tokens, printed verbatim.
+- **Layouts** (step 3). A statement is a group of clause lines; a statement clause is
+  `Group(keywords Indent(Line body))`; the select list (and an `UPDATE … SET` list) with two or
+  more items has its line breaks in the **statement's** group (each item on its own line when
+  the statement breaks; alg/13's width-20 case `a,`/`b`); an `AND`/`OR` chain that is a clause's
+  whole body breaks with the clause (alg/13: "`AND` on its own line"), elsewhere it is its own
+  group, operators before (or after) the line break, continuation lines at the chain's
+  indentation; `( … )` spans are `Group("(" Indent(SoftLine …) SoftLine ")")`; each `JOIN`
+  starts a line at clause level with its `ON`/`USING` on the next line, indented (both in the
+  statement's group); `CASE` is one line if it fits, else `WHEN`/`ELSE` indented below `CASE`
+  and `END` under it; `IN (…)` lists are a `Fill` (a trailing comma counts in its item's width);
+  set operators on their own lines, each operand its own group; `WITH`'s first CTE on the
+  keyword's line, the others on lines of their own; `CREATE TABLE`'s element list one per line
+  when broken; MySQL stored-program blocks (`BEGIN`, `IF`, `CASE`, `LOOP`, `WHILE`, `REPEAT`):
+  each `stmt;` on its own line indented, branches and closing words at the block's level, the
+  block's `;` glued to its statement (T16 carry). Any other node: its tokens on one line, a list
+  of it breaking at its commas with continuation lines indented.
+- **Dialect split.** PostgreSQL's and MySQL's trees share the core node kinds, so the layouts
+  are one (`core.rs`); `pg.rs` holds `::` and `[`, `mysql.rs` the kept spacing and the blocks.
+  **Deviation:** `build/core.rs` is a file beyond the Files line (`build/{mod,pg,mysql}`): the
+  shared builder would otherwise live in `mod.rs` beside the pipeline.
+
+### Options and presets (`options.rs`, `presets.rs`; R-M5-19, R-M5-55)
+
+`FormatOptions` has one field per `hacivat-settings` `[format]` option (Task 1c's 16; no
+settings option was added: the append-only list needed nothing) plus `preset`, `clause_break`
+(the presets' layout rule, no setting) and `max_align_width` (40). Numbers are clamped where they
+are read (`line_width()` 20..=1000, `indent_style()` 1..=8 spaces, `blank_lines()` 1..=2), so no
+value can upset the printer. `literal_case: None` follows `keyword_case` (FMT-07 lower-cases
+`null`). Presets: **Default** (R-M5-19: UPPER, 4 spaces, width 100, trailing commas, `AND`/`OR`
+before, one blank line, VALUES matrix on, type and function names as written, final newline
+off); **Compact** (tab indent, `ClauseBreak::Always`: every statement broken and each statement
+clause keyword on its own line with its body one tab below, alg/13's DBeaver scenario byte for
+byte; a clause inside an expression or a DDL statement only when it does not fit); **Aligned**
+(Default + aliases, column definitions and `SET` assignments aligned).
+
+**R-M5-70** is documented where users and the app read it: `sql_fmt::options` (module docs),
+`build/mod.rs`, and `hacivat-settings`' `FormatSettings` doc comment (doc-only edit, named).
+**Carry (Task 42):** the formatter settings' help text says it (MySQL/MariaDB/SQLite result
+column names of unaliased expressions follow their text; alias them).
+
+### Alignment (`align.rs`; step 5)
+
+The printer measures (Task 29); this task decides. **"Rows that don't fit" (this task's
+rule):** alignment applies only where its rows are on lines of their own: the VALUES matrix
+forces one row per line; aliases, `SET` assignments and column definitions use their aligned
+form only when the list is broken (`IfBreak` on the list's group), so a list that fits on one
+line is never padded; a padded row that then passes the width overflows (alg/13: overflow
+allowed), a cell over 40 columns leaves its row out (Task 29's rule). Column definitions force
+the list to break when two or more columns are aligned (alg/13's `CREATE TABLE t (id int primary
+key, name text not null)` test is short and still aligned). The VALUES matrix: 2..=1,000 rows,
+each row `(` cells `)` with a cell = value + comma; above 1,000 rows (FMT-13) or with one row a
+plain list (one row per line when broken, unpadded, linear); MySQL `VALUES(` glued as written
+gets no matrix. With leading commas the first aligned row is indented by two columns so its
+cells line up with the `, ` rows.
+
+### Open layout choices the goldens settle (R-M5-55; T10-fr1 list)
+
+- Where a clause body breaks: on the keyword's line when the whole clause fits, else the
+  keyword alone and the body indented below (Compact: always the latter).
+- `JOIN … ON`: the join on its own line at clause level, `ON` on the next line indented, when
+  the statement breaks (alg/13 "with ON indented"); a short statement stays on one line.
+- `name (` vs `name(`: a space before the column list of `INSERT INTO t (…)` and
+  `CREATE TABLE t (…)`, `UNIQUE (…)`, `IN (…)`, `VALUES (…)`; glued for calls and type
+  modifiers (`count(*)`, `varchar(100)`); MySQL keeps every word-`(` pair as written.
+- Compact: tab indent; every statement clause keyword alone on its line.
+- Aligned: alias column, column definitions (name, type, rest), `SET` `=` column.
+- VALUES matrix: `VALUES` alone on its line, rows indented one unit, cells left-aligned
+  (numbers are not right-aligned).
+- Type-name case: as written (`type_case` Preserve; most type names are names to the grammar);
+  function names as written (`function_case` Preserve); `NULL`/`TRUE`/`FALSE` follow the
+  keyword case.
+- The select list: one item per line when the statement breaks (two or more items); one item
+  stays on the keyword's line when it fits.
+
+### The corpus (Task 10 flip list; R-M5-55)
+
+FMT-01..07, -09, -11..-14 flipped to `active` (the 12 rows T30 owns; FMT-08/-10 were T29's). The
+runner (`sql-fmt/tests/corpus.rs`) maps `format.preset`, `keyword_case`, `comma`,
+`logical_operator` and `indent` onto `FormatOptions`. The eight text-dump goldens
+(`corpus/datagrip/fmt/FMT-0{1..7}.sql`, `FMT-14.sql`) were written with `HACIVAT_BLESS=1` and
+checked line by line against SQL-FMT-01 step 3 and R-M5-19 (the T10 carry): keywords upper
+(FMT-07 lower, `null` included), identifiers and literals as written, 4 spaces (FMT-06: 2, FMT-02:
+tabs), width ≤ 100, trailing commas (FMT-04 leading, the matrix's first row lifted by two),
+`AND`/`OR` before (FMT-05: no chain of FX-FMT-01 breaks at width 100, so its golden equals
+FMT-01's; the after-style is pinned by `presets.rs`), one blank line between statements, the
+VALUES matrix padded (`1,  12.5`), the dollar body of FMT-14 byte for byte; every spec-fixed
+property of the rows is still asserted by the runner.
+
+### Tests and facts
+
+`sql-fmt/tests/{pg,mysql,presets,regress_idempotent}.rs` (plan names: `short_select_stays_on_one_line`,
+`narrow_width_breaks_per_clause`, `trailing_line_comment_stays_on_its_line`,
+`aligned_column_defs`, `error_statement_is_left_verbatim`, `turkish_identifier_untouched`,
+`values_matrix_off_above_1000_rows`, `compact_preset_matches_dbeaver_like_goldens`,
+`pg_regress_formats_idempotently`, `mysql_corpus_formats_idempotently`; Global Constraint 4:
+`minus_minus_never_becomes_a_comment` (PG and MySQL), `continuation_newline_is_kept`; review
+probes: comments between every token, a line comment before `;`, MySQL `1--1`, a hint on the
+next line; plus the oracle-unavailable fail-closed path, a parse of another text, format-off
+regions, CRLF, ranges). `tests/seams.rs`: the stub test is replaced by the seam contract.
+
+- **R-M5-29 / E4** (REL_17_2, release, `--ignored`): **38,190 Strict-accepted statements, 38,190
+  formatted (100.0 %), 0 skipped, 0 verification failures**; 21,877 of them changed by the
+  Default preset. The same corpus with Compact and Aligned at width 60 (far more breaking and
+  aligning): 0 skipped, 0 failures (31,557 and 24,862 changed). The test formats each statement
+  alone, re-checks it with `verify::check` (fingerprint included) and formats the output again
+  (no edit). About 50 s in release for the three runs.
+- **MySQL corpora** (read corpora, the DDL-effects corpus under MySQL and MariaDB, the five
+  FX-SPLIT-MY fixtures; all three presets): 757 of 781 statements formatted with Default
+  (read/mysql 322/324, read/mariadb 328/334, DDL 49/52 under each), every skip a parse error,
+  each output verified against its input and idempotent. The fixtures' low counts (8/19) are
+  the test harness's split, which has no mysql-client reading of `DELIMITER` (the editor's
+  split has it); the misread statements are refused by Strict, as they must be. The T20 parse corpus
+  (`corpus/parse/`) is not in `m5` yet: **carry (Task 20 or the controller)** to add it to
+  `mysql_corpus_formats_idempotently`.
+
+**Deviation:** `pg_regress_formats_idempotently` is `#[ignore]`d rather than
+`#[cfg(feature = "differential")]`: `sql-fmt` has no such feature and Task 30 makes no manifest
+edit (a `cfg` on an undeclared feature is also an `unexpected_cfgs` warning). It needs the
+fetched corpus (`cargo xtask fetch-pg-regress`), checks its FNV digest, and runs in the gate's
+`--ignored` line (release) and belongs in the nightly `sql-differential` job (**carry,
+controller:** add `cargo test --release -p sql-fmt --test regress_idempotent -- --ignored` there).
+
+## m5-t30-fr1 — review fix round 1 (supersedes the m5-t30 points named below)
+
+Hostile review of `c7c553f4` (the PG regress figures reproduced; literals, operators, DELIMITER,
+`\g`, BEGIN ATOMIC, the edit merging, the fingerprint, the stack and the sizes held). Two
+critical findings, one important, minors. Tests: `sql-fmt/tests/review_t30_fr1.rs`.
+
+- **C1 (controller ruling) — the split is kept.** A gap rewrite turned `copy t from stdin;
+  select 1;` into COPY data (`SELECT 1;` moved to the data line). `format_range` now splits the
+  edited text again with the dialect's client (`verify::client_for`: psql, the mysql client) in
+  both `SplitMode::Execution` and `Editor` and compares, per statement, its code (white space
+  dropped, ASCII lower case), its terminator, its confidence (Exact/Heuristic) and its `COPY`
+  data, and the client commands. A difference refuses the formatted statements overlapping
+  the first differing statement and the one before it (new `SkipReason::SplitChanged`) and
+  checks again, at most 8 rounds; then no edit at all. The gap after a statement with `COPY`
+  data (`COPY … FROM STDIN`) is never edited. Supersedes "Between statements" in `## m5-t30`
+  where it implied the gap check alone was enough.
+- **Important — `WITH … INSERT … SELECT`, `CREATE VIEW v AS WITH … SELECT`.** The editor
+  split's line-start `SELECT` heuristic cuts the formatted statement in two; the C1 check
+  refuses it (`SplitChanged`, verbatim). On REL_17_2 that is 5 statements of 38,190 with
+  Default (15 Compact-60, 12 Aligned-60); in the MySQL read corpus Compact's `REPLACE(` at a
+  line start is one. **Carry C-M5-7 (sql-split owner):** the Editor heuristic should not start
+  a statement at a line-start `SELECT`/`REPLACE` inside an open `WITH … INSERT`/`CREATE VIEW …
+  AS` or a select list; sql-split is not changed here.
+- **C2 (controller ruling) — hints stay read or ignored.** A hint after a comment
+  (`select -- c\n/*+ SET_VAR(…) */ …`, ignored by the server) was printed in front of the
+  comment (read). Now comments and hints never change order within a gap: only a hint first
+  in its gap (read) is pulled inline after its keyword; a hint after a comment keeps its place
+  after it, on its own line when it started one (supersedes "Optimizer hints are always inline"
+  in `## m5-t30`). And `verify::check` (named edit, T29's file) refuses any change in whether a
+  hint is read: a hint is read when nothing but white space lies between it and the code token
+  before it (new `VerifyError::HintMoved { at }`). Tested for SELECT, UPDATE, INSERT, DELETE,
+  REPLACE with `--`, `#` and `/* */` comments, MySQL and MariaDB.
+- **Minors.**
+  - The normaliser-only dialects (SQLite) honour `-- hacivat-format: off/on` (`FormatOff`).
+  - `ParsedStmt.range` is documented as the editor split's **strict** range, the parse of
+    exactly that text; statements out of order or overlapping are refused (`Unsupported`), and
+    `coalesced` asserts (debug) that it merges only touching edits.
+  - `semicolon_newline` after a gap holding a comment: the gap is left as written (the `;` stays
+    after the comment's line), tested.
+  - One blank line between own-line comments is kept: a `NEWLINE` token can hold several line
+    breaks; `comments::between` counts the breaks, not the tokens.
+  - `f(/* none */)`: a block comment right after `(` is glued to it; a block comment is never
+    glued to the token after it (`f(/* c */ a)`). PostgreSQL slices: `:` glued, and a slice
+    written glued (`e[1:2]`) is one text (the printer's `needs_space` would space `:2` as a psql
+    sigil).
+  - **Size guard (my call):** the VALUES matrix is also off above `MAX_MATRIX_CELLS` (100,000
+    values); such a statement is formatted as a plain list. The cost of formatting is linear
+    elsewhere (FMT-13's timing test); the matrix is the only place where one statement's cells
+    each become an alignment cell, and a matrix that wide is not readable anyway. No skip
+    reason: the statement is still formatted. Cancellation stays with the caller (Task 40 runs
+    one `format_range` per range on the parse pool and can drop a stale result).
+  - **Carry (Task 40):** psql variables (`:v`, `:'v'`, `:"v"`) are fingerprinted as Run sends
+    them (R-M5-69), but no Strict-accepted statement with one is formatted end to end yet (the
+    PG grammar rejects them in these positions); exercise that path once the editor passes such
+    statements.
+- **Test harness and corpus split (Minor 2).** `sql_testkit::golden::ide::statements` (named
+  edit, T10's file) and the `sql-fmt` test harness split with the dialect's client, as the
+  editor does.
+- **Facts.** REL_17_2 (release, `--ignored`): 38,185 of 38,190 Strict-accepted statements
+  formatted (99.99 %), 5 `SplitChanged`, 0 verification failures (Compact-60: 38,175, 15;
+  Aligned-60: 38,178, 12). The reviewer's whole-file probe over the 222 regression scripts
+  (Default and Compact with `semicolon_newline`, `final_newline`, two blank lines, width 40):
+  0 files whose Execution or Editor split changed.
+
+## m5-t30-fu — re-review minors (supersedes the m5-t30-fr1 points named below)
+
+Re-review of the fix round (APPROVE, merged as `70026d01`); its minors refused too much, all
+fail-safe. Tests: the follow-up section of `sql-fmt/tests/review_t30_fr1.rs`.
+
+- **The split check compares code tokens** (supersedes "its code (white space dropped, ASCII
+  lower case)" in `## m5-t30-fr1` C1). Each statement's code is its lexed code tokens (hints and
+  executable comments included, comments and white space not), ASCII lower case; client
+  commands likewise. A layout that prints a trailing line comment after the `,`, `)` or `]`
+  that followed it (`select 1 -- c␤, 2`, `create table t (a int -- c␤, b int)`) is no split
+  change any more; comments stay `verify`'s (multiset, line-comment breaks, hints).
+- **Every differing statement is blamed in one round** (supersedes "the first differing
+  statement … at most 8 rounds" there). Each original statement's range is mapped through the
+  unmerged edits into the edited text; a statement whose image is not a statement of the new
+  split with the same facts is refused, with the one before it (whose gap edit may be the
+  cause); a client command that differs, or a statement that appears between two that kept
+  their images, refuses everything. Twelve `WITH … INSERT … SELECT` statements and a
+  `select 1` now refuse the twelve and format the `select` (`twelve_refused_statements_…`). The
+  8-round bound stays for refusals that uncover further differences.
+- **Cost (carry, Task 43).** Each round splits the whole edited text in both modes and lexes
+  every statement (both texts); one round is the norm. Measure it with the 2 MB file (P13).
+- **Cosmetics.** A PostgreSQL slice keeps its spacing on both sides: glued as one text
+  (`e[1:2]`, `e[:2]`, `e[1:]`), spaced on both sides when written spaced (`e[1 : 2]`; before,
+  the printer's `needs_space` gave `1: 2`). A comment that breaks an inline gap
+  (`UPDATE -- c␤/*+ … */ t`, `INSERT /*+ X */ -- c␤INTO …`) indents the break and what follows
+  one unit (`UPDATE -- c␤    /*+ … */ t`). A node that is one `( … )` span (an argument list,
+  a column list) is no longer wrapped in a second indented group: a broken argument list
+  indents its arguments once (`argument_lists_indent_once`; before, eight columns).
+- **Noted, not changed.** A trailing line comment is a line suffix, so a block comment or hint
+  in the next gap on the same line prints before it (`a -- c␤, /*+ X */ b` → `a, /*+ X */ --
+  c`): the comments are in two gaps, `verify` sees the same comments and the same hint
+  attachment (a hint after `,` is in no hint position anyway).
+
 ## m5-t14c — PostgreSQL grammar completeness (R-M5-71: the ≥ 980 ‰ gate)
 
 (Task 14c, a controller-ruled task (R-M5-71) after Task 19: `src/grammar/pg/{ddl,utility,names,

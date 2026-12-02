@@ -137,10 +137,13 @@ const M5_EDITOR_COMMANDS: [&str; 14] = [
 // card; their tests: `diagnostics_view.rs`, `hover_card.rs`).
 const FILLED_BY_T7: usize = 6;
 const FILLED_BY_T8: usize = 4;
+// ## m5-t12b (named exception): Task 12b filled `editor.toggle_soft_wrap` (its tests:
+// `wrap.rs`).
+const FILLED_BY_T12B: usize = 1;
 
 #[test]
 fn m5_editor_commands_are_stub_rows() {
-    let filled = FILLED_BY_T7 + FILLED_BY_T8;
+    let filled = FILLED_BY_T7 + FILLED_BY_T8 + FILLED_BY_T12B;
     let stubs: Vec<&str> = commands().iter().filter(|c| c.stub).map(|c| c.id).collect();
     assert_eq!(stubs, M5_EDITOR_COMMANDS[filled..]);
     for id in &M5_EDITOR_COMMANDS[..filled] {

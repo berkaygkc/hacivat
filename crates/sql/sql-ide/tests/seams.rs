@@ -1,4 +1,5 @@
 //! M5 Task 1a: the IDE seams fail closed (F31) until Tasks 24, 33a-35.
+//! ## m5-t24: roles and folds are Task 24's (the last test).
 
 use sql_dialect::{DialectCtx, DialectId};
 use sql_ide::{
@@ -33,14 +34,12 @@ fn stub_hover_and_diagnostics_answer_nothing() {
     );
 }
 
+// ## m5-t24: the roles and fold seams are implemented (`tests/{syntax_roles,folding}.rs`); a
+// statement with nothing to say still answers nothing.
 #[test]
-fn stub_roles_and_folds_are_empty() {
-    let p = parse_statement(
-        "SELECT a FROM t",
-        &DialectCtx::new(DialectId::Postgres, None),
-        ParseMode::Tolerant,
-        Limits::EDITOR,
-    );
-    assert!(syntax_roles(&p, TextRange::up_to(TextSize::from(15))).is_empty());
+fn roles_and_folds_of_a_bare_statement_are_empty() {
+    let ctx = DialectCtx::new(DialectId::Postgres, None);
+    let p = parse_statement("SELECT 1", &ctx, ParseMode::Tolerant, Limits::EDITOR);
+    assert!(syntax_roles(&p, &ctx, TextRange::up_to(TextSize::from(8))).is_empty());
     assert!(folding_ranges(&p).is_empty());
 }
