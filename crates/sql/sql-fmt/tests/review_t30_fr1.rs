@@ -212,3 +212,84 @@ fn a_huge_matrix_is_a_plain_list() {
         "padded"
     );
 }
+
+// ---- Follow-up (m5-t30-fu): the re-review's minors
+
+#[test]
+fn comments_moved_past_a_closer_still_format() {
+    // The split check compares code tokens only: a line comment printed after the `,` or `)`
+    // that followed it is no split change (comments are `verify`'s).
+    assert_eq!(
+        formats("select 1 -- c\n, 2 from t", pg(), &width(20)),
+        "SELECT\n    1, -- c\n    2\nFROM t"
+    );
+    assert_eq!(
+        formats("create table t (a int -- c\n, b int)", pg(), &width(20)),
+        "CREATE TABLE t (\n    a int, -- c\n    b int\n)"
+    );
+    assert_eq!(
+        formats("select f(a -- c\n) from t", mysql(), &width(20)),
+        "SELECT\n    f(\n        a -- c\n    )\nFROM t"
+    );
+}
+
+#[test]
+fn twelve_refused_statements_leave_the_others_formatted() {
+    // Every statement whose split changes is refused in one round: the harmless one formats.
+    let mut text = String::new();
+    for i in 0..12 {
+        text.push_str(&format!(
+            "with r{i} as (select {i}) insert into a (x) select * from r{i};\n"
+        ));
+    }
+    text.push_str("select   1;");
+    let f = format_in(&text, pg(), &width(40));
+    let refused: Vec<(usize, SkipReason)> =
+        (0..12).map(|i| (i, SkipReason::SplitChanged)).collect();
+    assert_eq!(f.skipped, refused);
+    assert!(f.output.ends_with("from r11;\nSELECT 1;"), "{:?}", f.output);
+}
+
+#[test]
+fn slices_keep_their_spacing() {
+    assert_eq!(
+        formats(
+            "select e[1:2], e[1 : 2], e[:2], e[1:] from t",
+            pg(),
+            &width(100)
+        ),
+        "SELECT e[1:2], e[1 : 2], e[:2], e[1:] FROM t"
+    );
+}
+
+#[test]
+fn a_comment_breaking_an_inline_gap_indents_what_follows() {
+    assert_eq!(
+        formats(
+            "update -- c\n/*+ MAX_EXECUTION_TIME(1) */ t set a = 1",
+            mysql(),
+            &width(20)
+        ),
+        "UPDATE -- c\n    /*+ MAX_EXECUTION_TIME(1) */ t\nSET a = 1"
+    );
+    assert_eq!(
+        formats(
+            "insert /*+ X */ -- c\ninto t (a) values (1)",
+            mysql(),
+            &width(40)
+        ),
+        "INSERT /*+ X */ -- c\n    INTO t (a)\nVALUES (1)"
+    );
+}
+
+#[test]
+fn argument_lists_indent_once() {
+    assert_eq!(
+        formats(
+            "select f(aaaaaaaaaa, bbbbbbbbbb, cccccccccc) from t",
+            pg(),
+            &width(20)
+        ),
+        "SELECT\n    f(\n        aaaaaaaaaa,\n        bbbbbbbbbb,\n        cccccccccc\n    )\nFROM t"
+    );
+}

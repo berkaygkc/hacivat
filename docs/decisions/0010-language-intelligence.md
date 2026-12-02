@@ -4861,3 +4861,36 @@ critical findings, one important, minors. Tests: `sql-fmt/tests/review_t30_fr1.r
   Aligned-60: 38,178, 12). The reviewer's whole-file probe over the 222 regression scripts
   (Default and Compact with `semicolon_newline`, `final_newline`, two blank lines, width 40):
   0 files whose Execution or Editor split changed.
+
+## m5-t30-fu — re-review minors (supersedes the m5-t30-fr1 points named below)
+
+Re-review of the fix round (APPROVE, merged as `70026d01`); its minors refused too much, all
+fail-safe. Tests: the follow-up section of `sql-fmt/tests/review_t30_fr1.rs`.
+
+- **The split check compares code tokens** (supersedes "its code (white space dropped, ASCII
+  lower case)" in `## m5-t30-fr1` C1). Each statement's code is its lexed code tokens (hints and
+  executable comments included, comments and white space not), ASCII lower case; client
+  commands likewise. A layout that prints a trailing line comment after the `,`, `)` or `]`
+  that followed it (`select 1 -- c␤, 2`, `create table t (a int -- c␤, b int)`) is no split
+  change any more; comments stay `verify`'s (multiset, line-comment breaks, hints).
+- **Every differing statement is blamed in one round** (supersedes "the first differing
+  statement … at most 8 rounds" there). Each original statement's range is mapped through the
+  unmerged edits into the edited text; a statement whose image is not a statement of the new
+  split with the same facts is refused, with the one before it (whose gap edit may be the
+  cause); a client command that differs, or a statement that appears between two that kept
+  their images, refuses everything. Twelve `WITH … INSERT … SELECT` statements and a
+  `select 1` now refuse the twelve and format the `select` (`twelve_refused_statements_…`). The
+  8-round bound stays for refusals that uncover further differences.
+- **Cost (carry, Task 43).** Each round splits the whole edited text in both modes and lexes
+  every statement (both texts); one round is the norm. Measure it with the 2 MB file (P13).
+- **Cosmetics.** A PostgreSQL slice keeps its spacing on both sides: glued as one text
+  (`e[1:2]`, `e[:2]`, `e[1:]`), spaced on both sides when written spaced (`e[1 : 2]`; before,
+  the printer's `needs_space` gave `1: 2`). A comment that breaks an inline gap
+  (`UPDATE -- c␤/*+ … */ t`, `INSERT /*+ X */ -- c␤INTO …`) indents the break and what follows
+  one unit (`UPDATE -- c␤    /*+ … */ t`). A node that is one `( … )` span (an argument list,
+  a column list) is no longer wrapped in a second indented group: a broken argument list
+  indents its arguments once (`argument_lists_indent_once`; before, eight columns).
+- **Noted, not changed.** A trailing line comment is a line suffix, so a block comment or hint
+  in the next gap on the same line prints before it (`a -- c␤, /*+ X */ b` → `a, /*+ X */ --
+  c`): the comments are in two gaps, `verify` sees the same comments and the same hint
+  attachment (a hint after `,` is in no hint position anyway).

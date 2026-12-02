@@ -489,10 +489,14 @@ impl<'a> Builder<'a> {
             }
         }
         let closer = next.is_token() && matches!(next.kind(), K::COMMA | K::R_PAREN | K::R_BRACK);
+        // A comment that breaks an inline gap (`UPDATE -- c␤t`) continues the line it broke:
+        // the break and the comments after it are indented one unit (## m5-t30-fu).
+        let mut continued = false;
         if ((line_comment && !closer) || !leading.is_empty())
             && matches!(sep, Sep::Glue | Sep::Space | Sep::Auto)
         {
             sep = Sep::HardLine;
+            continued = true;
         }
         if !trailing.is_empty() && !line_comment && !closer {
             // A block comment is never glued to the next token (`(/* c */ a`).
@@ -502,18 +506,24 @@ impl<'a> Builder<'a> {
                 s => s,
             };
         }
-        parts.push(self.sep_doc(sep));
+        let mut broken = vec![self.sep_doc(sep)];
         for c in leading {
             self.emitted += 1;
             if c.blank_before {
-                parts.push(self.doc.hard_line());
+                broken.push(self.doc.hard_line());
             }
-            parts.push(self.doc.text(c.token.text()));
+            broken.push(self.doc.text(c.token.text()));
             if c.is_line() || c.newline_after {
-                parts.push(self.doc.hard_line());
+                broken.push(self.doc.hard_line());
             } else {
-                parts.push(self.doc.space());
+                broken.push(self.doc.space());
             }
+        }
+        if continued {
+            let inner = self.doc.concat(broken);
+            parts.push(self.doc.indent(inner));
+        } else {
+            parts.extend(broken);
         }
         self.doc.concat(parts)
     }
@@ -630,7 +640,12 @@ impl<'a> Builder<'a> {
     /// breaking at its commas (continuation lines indented), opaque `IDENT` runs verbatim.
     pub fn generic(&mut self, n: &SyntaxNode) -> DocId {
         let els = elems(n);
-        let commas = els.iter().any(|e| e.is_tok(K::COMMA));
+        // A node that is one `( … )` span (an argument list, a column list) is that span's
+        // group alone: its commas are inside the span, already indented (## m5-t30-fu: no
+        // second indentation).
+        let one_span = els.first().is_some_and(|e| e.is_tok(K::L_PAREN))
+            && Self::matching(&els, 0) == Some(els.len() - 1);
+        let commas = !one_span && els.iter().any(|e| e.is_tok(K::COMMA));
         let body = self.seq(&els);
         if commas {
             let ind = self.doc.indent(body);
