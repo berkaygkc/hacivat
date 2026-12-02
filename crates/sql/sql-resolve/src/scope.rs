@@ -1293,12 +1293,53 @@ impl<'a> Builder<'a> {
             FromItem::Paren(p) => match p.from_item() {
                 Some(inner) => {
                     self.add_from_item(inner, l, outer, env);
+                    // ## m5-t14c: a parenthesised join's alias (`(a JOIN b) AS j`, read since
+                    // Task 14c) renames the join and hides its tables' names; not modelled:
+                    // misses are uncertain (fail closed).
+                    if p.alias().is_some() {
+                        self.level(l).unknown_items = true;
+                    }
                 }
                 None => self.level(l).unknown_items = true,
             },
             // `FROM DUAL` names no relation.
             FromItem::DualTable(_) => {}
+            // ## m5-t14c (ADR 0010 `m5-t14c`): PostgreSQL's `JSON_TABLE`/`XMLTABLE` are table
+            // functions: their expressions see the items to their left (implicit LATERAL), their
+            // columns stay unknown (fail closed) and the item is named by its alias only.
+            FromItem::JsonTable(t) => self.table_function_item(t.syntax(), l, outer, env),
+            FromItem::XmlTable(t) => self.table_function_item(t.syntax(), l, outer, env),
         }
+    }
+
+    /// ## m5-t14c: a `JSON_TABLE`/`XMLTABLE` item (`node`): its expressions are read in a scope
+    /// over the items to its left; its row type is unknown.
+    fn table_function_item(
+        &mut self,
+        node: &SyntaxNode,
+        l: LevelId,
+        outer: Option<u32>,
+        env: Option<u32>,
+    ) {
+        let left: Vec<u32> = (0..self.item_count(l)).collect();
+        let sc = self.scope(l, left, outer, Clause::From, env);
+        self.region(node.text_range(), sc);
+        self.scan(node, sc);
+        let mut item = Item {
+            refname: None,
+            aliased: false,
+            written: Vec::new(),
+            source: Source::Function,
+            cols: Cols::Unknown,
+            name_only: false,
+            uncertain: false,
+            keyword: false,
+            layer: SourceLayer::Snapshot,
+        };
+        let alias = node.children().find_map(ast::Alias::cast);
+        self.apply_alias(&mut item, alias.as_ref());
+        item.cols = Cols::Unknown;
+        self.push_item(l, item);
     }
 
     /// A table reference: a visible CTE for a one-part name, else the catalog.
@@ -1469,6 +1510,19 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// ## m5-t14c: a subscripted or field target: its first part is the column (resolved in
+    /// `target_scope`), its later parts field names; its subscripts are expressions read in
+    /// `value_scope`.
+    fn column_target(&mut self, t: &ast::ColumnTarget, target_scope: u32, value_scope: u32) {
+        if let Some(first) = t.name_refs().next() {
+            self.target_column(&first, target_scope);
+        }
+        for e in t.exprs() {
+            self.region(e.syntax().text_range(), value_scope);
+            self.scan(e.syntax(), value_scope);
+        }
+    }
+
     /// Records a column name that resolves in `scope` (an INSERT column, a SET target).
     fn target_column(&mut self, n: &ast::NameRef, scope: u32) {
         let path = self.name_ref(n).map(|i| vec![i]);
@@ -1615,6 +1669,14 @@ impl<'a> Builder<'a> {
                     for n in c.name_refs() {
                         self.target_column(&n, target_scope);
                     }
+                    for t in c.syntax().children().filter_map(ast::ColumnTarget::cast) {
+                        self.column_target(&t, target_scope, value_scope);
+                    }
+                }
+                // ## m5-t14c: a subscripted or field target (`a[1]`, `f1[5].q2`).
+                Some(ast::SetTarget::ColumnTarget(t)) => {
+                    self.region(t.syntax().text_range(), target_scope);
+                    self.column_target(&t, target_scope, value_scope);
                 }
                 None => {}
             }
@@ -1646,6 +1708,11 @@ impl<'a> Builder<'a> {
         if let Some(cols) = i.column_list() {
             for n in cols.name_refs() {
                 self.target_column(&n, ts);
+            }
+            // ## m5-t14c: `INSERT INTO t (a[1], b.c)`: the column is the first part; a
+            // subscript sees no other relation (the source is not visible to the target list).
+            for t in cols.syntax().children().filter_map(ast::ColumnTarget::cast) {
+                self.column_target(&t, ts, ts);
             }
         }
         let mut from_query = false;

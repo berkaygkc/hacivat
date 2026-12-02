@@ -159,10 +159,13 @@ SOURCE_FILE
                   NAME_REF
                     IDENT "f"
                   R_PAREN ")"
-              DEFERRABLE
-                WORD "DEFERRABLE"
-                WORD "INITIALLY"
-                WORD "DEFERRED"
+        COLUMN_CONSTRAINT
+          CONSTRAINT_ATTRIBUTE
+            WORD "DEFERRABLE"
+        COLUMN_CONSTRAINT
+          CONSTRAINT_ATTRIBUTE
+            WORD "INITIALLY"
+            WORD "DEFERRED"
       R_PAREN ")"
     ON_COMMIT_CLAUSE
       WORD "ON"

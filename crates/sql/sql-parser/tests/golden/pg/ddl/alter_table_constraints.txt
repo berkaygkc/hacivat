@@ -29,8 +29,9 @@ SOURCE_FILE
               LITERAL
                 NUMBER "0"
             R_PAREN ")"
-      WORD "NOT"
-      WORD "VALID"
+        CONSTRAINT_ATTRIBUTE
+          WORD "NOT"
+          WORD "VALID"
     COMMA ","
     DROP_CONSTRAINT
       WORD "DROP"

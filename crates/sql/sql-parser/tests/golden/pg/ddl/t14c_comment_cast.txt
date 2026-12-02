@@ -1,0 +1,24 @@
+-- construct: COMMENT ON CAST
+-- kind: Comment
+COMMENT ON CAST (text AS int) IS 'x'
+----
+SOURCE_FILE
+  COMMENT_STMT
+    WORD "COMMENT"
+    WORD "ON"
+    OBJECT_KIND
+      IDENT "CAST"
+    OBJECT_SIGNATURE
+      L_PAREN "("
+      TYPE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "text"
+      WORD "AS"
+      TYPE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "int"
+      R_PAREN ")"
+    WORD "IS"
+    STRING "'x'"
