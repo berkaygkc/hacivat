@@ -52,10 +52,10 @@ use crate::statements;
 use crate::words::TokenWords;
 use crate::worker::{self, Analysis, Faults, Job, PreviewJob};
 // ## m5-t18
-use crate::worker::{Parsing, Syntax, SyntaxEvent, SyntaxSummary};
+use crate::worker::{Parsing, Syntax};
 use hacivat_ui_editor::Tier;
 use sql_parser::incremental::GreenCache;
-use sql_parser::pool::DropOnPool;
+use sql_parser::pool::{DropOnPool, ParsePool};
 // ## m4b-demofix-6 fix round 2 (R-DF-11)
 use crate::fast::{FAST_BUDGET, FastState, Under};
 
@@ -398,6 +398,11 @@ pub struct SqlLanguageService {
     parsing: Arc<Parsing>,
     /// The app's shared green cache (R-M5-5): every document's statement parses.
     green: SharedGreen,
+    // ## m5-t18-fr1 (I1)
+    /// The service's parse pool (`min(4, cores / 2)` big-stack threads, started at the first
+    /// `open`), shared by every document's worker: bounded parallelism when many documents
+    /// open at once. Task 36 hands the app's pool over.
+    pool: std::cell::OnceCell<Arc<ParsePool>>,
 }
 
 // ## m5-t18
@@ -614,41 +619,62 @@ impl SqlLanguageService {
         self.fast_budget.get().unwrap_or(FAST_BUDGET)
     }
 
-    // ## m5-t18
+    // ## m5-t18; fix round 1: the hooks are `test-support` only (m4b-demofix-6 m7 precedent).
     /// Test hook: the next parse pass panics (contained; nothing is published for it).
-    #[doc(hidden)]
+    #[cfg(feature = "test-support")]
     pub fn inject_parse_panic(&self) {
         self.parsing.faults.inject.store(true, Ordering::Relaxed);
     }
 
-    // ## m5-t18
-    /// How many parse-pass panics were contained.
-    #[doc(hidden)]
+    /// How many parse-pass panics were contained (feature `test-support`).
+    #[cfg(feature = "test-support")]
     pub fn parse_panics(&self) -> usize {
         self.parsing.faults.panics.load(Ordering::Relaxed)
     }
 
-    // ## m5-t18
     /// Test hook: from now on the workers record what they do ([`Self::syntax_trace`]).
-    #[doc(hidden)]
+    #[cfg(feature = "test-support")]
     pub fn trace_syntax(&self) {
         self.parsing.trace();
     }
 
-    // ## m5-t18
-    /// What the workers did since [`Self::trace_syntax`], in order.
-    #[doc(hidden)]
-    pub fn syntax_trace(&self) -> Vec<SyntaxEvent> {
+    /// What the workers did since [`Self::trace_syntax`], in order (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn syntax_trace(&self) -> Vec<crate::worker::SyntaxEvent> {
         self.parsing.events()
     }
 
-    // ## m5-t18
-    /// The syntax that landed for `doc`, without its trees (tests).
-    #[doc(hidden)]
-    pub fn syntax_summary(&self, doc: DocId) -> Option<SyntaxSummary> {
+    /// The syntax that landed for `doc`, without its trees (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn syntax_summary(&self, doc: DocId) -> Option<crate::worker::SyntaxSummary> {
         let docs = self.docs.borrow();
         let s = docs.get(&doc)?.shared.syntax.borrow().clone()?;
         Some(s.summary())
+    }
+
+    // ## m5-t18-fr1 (I1)
+    /// Whether `doc`'s syntax landed for the editor's version under the current SQL context
+    /// and its last pass ran to its end: tests wait for it, as parses run on the pool's own
+    /// threads (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn syntax_settled(&self, doc: DocId) -> bool {
+        let docs = self.docs.borrow();
+        let Some(e) = docs.get(&doc) else {
+            return false;
+        };
+        let sh = &e.shared;
+        sh.syntax.borrow().as_ref().is_some_and(|s| {
+            s.complete
+                && s.version == sh.editor_version.get()
+                && s.generation == sh.generation.get()
+        })
+    }
+
+    // ## m5-t18-fr1 (I1)
+    /// Test hook: holds every parse pass at its start (`true`) until released (`false`).
+    #[cfg(feature = "test-support")]
+    pub fn hold_parse_passes(&self, on: bool) {
+        self.parsing.hold(on);
     }
 
     /// How many documents the service holds state for (tests: none after `close`).
@@ -731,14 +757,24 @@ impl LanguageService for SqlLanguageService {
         let (out, results) = watch::channel(None);
         // ## m5-t18: the worker's syntax, landed by its own foreground task.
         let (syntax_out, syntax_results) = watch::channel(None);
+        let executor = cx.background_executor().clone();
+        let passes = worker::Passes {
+            out: syntax_out,
+            parsing: self.parsing.clone(),
+            green: self.green.0.clone(),
+            // ## m5-t18-fr1 (I1): started once, at the service's first `open`.
+            pool: self
+                .pool
+                .get_or_init(|| Arc::new(ParsePool::new(worker::pool_threads())))
+                .clone(),
+            wait: Box::new(move |d| executor.timer(d)),
+        };
         let analysis = cx.background_executor().spawn(worker::run(
             job_rx,
             out,
             self.analyses.clone(),
             self.faults.clone(),
-            syntax_out,
-            self.parsing.clone(),
-            self.green.0.clone(),
+            passes,
         ));
         let (previews, preview_rx) = watch::channel(None);
         let (preview_out, preview_results) = watch::channel(None);

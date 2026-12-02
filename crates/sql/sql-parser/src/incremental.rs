@@ -4,9 +4,10 @@
 //! order: its `StmtKey`, its strict range, its tree once parsed and its errors.
 //! [`reparse_document`] brings it up to a new [`DocSnapshot`] (the M3 worker's, after
 //! `SqlDocument::apply` resplit it, SPLIT-05):
-//! 1. A statement whose `StmtKey` the previous syntax already has keeps that tree and its errors
-//!    (`moved` and unchanged statements: green trees and the errors are relative to the
-//!    statement's start, so they hold wherever it stands; alg/11 PARSE-04 step 1).
+//! 1. A statement whose `StmtKey` and bytes the previous syntax already has keeps that tree and
+//!    its errors (`moved` and unchanged statements: green trees and the errors are relative to
+//!    the statement's start, so they hold wherever it stands; alg/11 PARSE-04 step 1). The bytes
+//!    are compared too (## m5-t18-fr1): a key collision never keeps another statement's tree.
 //! 2. Any other statement in scope is looked up in the shared [`GreenCache`] (identical text
 //!    elsewhere, or an undo; step 2a), else parsed alone (statement level, step 2d) and cached.
 //! 3. Error merge (step 3) is per statement: a statement's errors travel with its tree; a
@@ -28,6 +29,7 @@
 //! [`reparse_document`]: callers run it on the parse pool.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use sql_dialect::DialectCtx;
 use sql_split::{DocSnapshot, StmtKey};
@@ -63,6 +65,9 @@ pub struct StmtSyntax {
     pub green: Option<GreenNode>,
     /// The parse's errors, relative to `range.start()` (empty until parsed).
     pub errors: Vec<SyntaxError>,
+    /// The text `green` parsed (with it; `None` without a tree). A tree is kept for a later
+    /// statement only when its text is these bytes (## m5-t18-fr1, I4; as the cache, N2).
+    pub source: Option<Arc<str>>,
 }
 
 impl StmtSyntax {
@@ -155,11 +160,11 @@ pub fn reparse_document(
     let ctx = *doc.ctx();
     let old = std::mem::take(&mut syntax.items);
     // A tree parsed under another context (dialect, server version, lex modes) is never kept.
-    let mut trees: HashMap<StmtKey, (GreenNode, Vec<SyntaxError>)> = HashMap::new();
+    let mut trees: HashMap<StmtKey, (GreenNode, Vec<SyntaxError>, Arc<str>)> = HashMap::new();
     if syntax.ctx == Some(ctx) {
         for it in old {
-            if let Some(g) = it.green {
-                trees.entry(it.key).or_insert((g, it.errors));
+            if let (Some(g), Some(src)) = (it.green, it.source) {
+                trees.entry(it.key).or_insert((g, it.errors, src));
             }
         }
     }
@@ -169,25 +174,26 @@ pub fn reparse_document(
     let mut items = Vec::with_capacity(trees.len().max(8));
     for st in doc.editor_split().statements() {
         let range = st.strict;
+        let source = &text[usize::from(range.start())..usize::from(range.end())];
         let mut item = StmtSyntax {
             key: st.key,
             range,
             green: None,
             errors: Vec::new(),
+            source: None,
         };
-        if let Some((g, errors)) = trees
-            .get(&st.key)
-            .filter(|(g, _)| g.text_len() == range.len())
-        {
+        // Same key and the same bytes (a 128-bit key collision is a miss, as in the cache).
+        if let Some((g, errors, src)) = trees.get(&st.key).filter(|t| &*t.2 == source) {
             item.green = Some(g.clone());
             item.errors = errors.clone();
+            item.source = Some(src.clone());
             stats.kept += 1;
         } else if scope.holds(range) {
-            let source = &text[usize::from(range.start())..usize::from(range.end())];
             let key = GreenKey::new(&ctx, ParseMode::Tolerant, Limits::EDITOR, source);
             if let Some(p) = cache.get(&key, source) {
                 item.green = Some(p.green);
                 item.errors = p.errors;
+                item.source = Some(Arc::from(source));
                 stats.cache_hits += 1;
             } else if stats.cancelled || cancel() {
                 stats.cancelled = true;
@@ -196,6 +202,7 @@ pub fn reparse_document(
                 let p = parse_statement(source, &ctx, ParseMode::Tolerant, Limits::EDITOR);
                 item.green = Some(p.green.clone());
                 item.errors = p.errors.clone();
+                item.source = Some(Arc::from(source));
                 cache.insert(key, source, p);
                 stats.parsed += 1;
             }

@@ -62,12 +62,17 @@ impl Syn {
 
     /// Replaces `r` with `insert`, then reparses every statement.
     fn edit(&mut self, r: std::ops::Range<usize>, insert: &str) -> ReparseStats {
+        self.apply(r, insert);
+        self.pass(ParseScope::All)
+    }
+
+    /// Replaces `r` with `insert` in the document only.
+    fn apply(&mut self, r: std::ops::Range<usize>, insert: &str) {
         let edit = TextEdit {
             delete: TextRange::new(at(r.start), at(r.end)),
             insert: insert.to_owned(),
         };
         self.doc.apply(&[edit]).unwrap();
-        self.pass(ParseScope::All)
     }
 
     fn syntax(&self) -> &DocSyntax {
@@ -335,8 +340,10 @@ fn probe_parses_skip_the_cache() {
     assert_eq!(cache.get(&tolerant, "SELECT "), Some(p));
 }
 
-/// A random edit sequence: after every pass each item's tree and errors equal a fresh parse of
-/// its statement, and the items follow the split.
+/// A random edit sequence, with SQL context changes and passes over random viewports mixed with
+/// whole passes (## m5-t18-fr1): after every pass each item follows the split, every tree and
+/// its errors equal a fresh parse of the item's text under the current context, every
+/// statement in scope has a tree, and a new context keeps no tree.
 #[test]
 fn incremental_equals_a_fresh_parse_after_random_edits() {
     const PIECES: &[&str] = &[
@@ -352,6 +359,12 @@ fn incremental_equals_a_fresh_parse_after_random_edits() {
         "--",
         "SELECT a FROM t;",
     ];
+    let v18 = DialectCtx::new(DialectId::Postgres, Some(ServerVersion::new(18, 0, 0)));
+    let contexts = [
+        (pg(), ClientFlavor::Psql),
+        (v18, ClientFlavor::Psql),
+        (mysql(), ClientFlavor::MySqlCli),
+    ];
     let mut s = Syn::new("SELECT a FROM t;\nSELECT 1;\n", pg());
     s.pass(ParseScope::All);
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
@@ -361,26 +374,76 @@ fn incremental_equals_a_fresh_parse_after_random_edits() {
         seed ^= seed << 17;
         (seed % n.max(1) as u64) as usize
     };
-    for _ in 0..300 {
+    let mut current = 0;
+    let mut switches = 0;
+    for _ in 0..400 {
         let text = s.snap().text().to_owned();
         let a = next(text.len() + 1);
         let b = (a + next(6)).min(text.len());
         let insert = PIECES[next(PIECES.len())];
-        s.edit(a..b, insert);
+        s.apply(a..b, insert);
+        let switched = next(20) == 0;
+        if switched {
+            current = (current + 1 + next(2)) % contexts.len();
+            let (ctx, flavor) = contexts[current];
+            s.doc = SqlDocument::new(s.snap().text().to_owned(), ctx, flavor);
+            switches += 1;
+        }
+        let len = s.snap().text().len();
+        let scope = if next(2) == 0 {
+            ParseScope::All
+        } else {
+            let from = next(len + 1);
+            let to = (from + next(40)).min(len);
+            ParseScope::Within(TextRange::new(at(from), at(to)))
+        };
+        let stats = s.pass(scope);
+        if switched {
+            assert_eq!(stats.kept, 0, "a new context keeps no tree");
+        }
         let (syntax, doc) = (s.syntax().clone(), s.snap());
         big(move || {
             let ctx = *doc.ctx();
+            assert_eq!(syntax.ctx, Some(ctx));
             let strict: Vec<_> = doc.editor_split().statements().copied().collect();
             assert_eq!(syntax.items.len(), strict.len());
             for (it, st) in syntax.items.iter().zip(&strict) {
                 assert_eq!((it.key, it.range), (st.key, st.strict));
-                let src = &doc.text()[usize::from(st.strict.start())..usize::from(st.strict.end())];
+                let r = st.strict;
+                let src = &doc.text()[usize::from(r.start())..usize::from(r.end())];
+                let in_scope = match scope {
+                    ParseScope::All => true,
+                    ParseScope::Within(v) => r.start() <= v.end() && v.start() <= r.end(),
+                    ParseScope::Nothing => false,
+                };
+                assert!(!in_scope || it.green.is_some(), "{src:?} in {scope:?}");
+                let Some(green) = &it.green else {
+                    assert!(it.errors.is_empty() && it.source.is_none());
+                    continue;
+                };
+                assert_eq!(it.source.as_deref(), Some(src));
                 let fresh = parse_statement(src, &ctx, ParseMode::Tolerant, Limits::EDITOR);
-                assert_eq!(it.green.as_ref(), Some(&fresh.green), "{src:?}");
+                assert_eq!(green, &fresh.green, "{src:?}");
                 assert_eq!(it.errors, fresh.errors, "{src:?}");
             }
         });
     }
+    assert!(switches >= 5, "{switches} context changes");
+}
+
+/// A `StmtKey` collision (forced) keeps no tree: the bytes differ, so the statement is parsed
+/// (## m5-t18-fr1, I4).
+#[test]
+fn a_key_collision_keeps_no_tree() {
+    let mut s = Syn::new("SELECT 1;\n", pg());
+    s.pass(ParseScope::All);
+    s.apply(7..8, "2");
+    // The previous tree under the new statement's key: a 128-bit collision.
+    let key = s.snap().editor_split().statements().next().unwrap().key;
+    s.syntax.as_mut().unwrap().items[0].key = key;
+    let stats = s.pass(ParseScope::All);
+    assert_eq!((stats.kept, stats.parsed), (0, 1));
+    assert_eq!(s.tree_texts(), vec![Some("SELECT 2".to_owned())]);
 }
 
 /// R-M5-54: a value holding trees, dropped on a small stack, is dropped on a big one.

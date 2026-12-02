@@ -2906,3 +2906,86 @@ salsa `parse` reads the same one.
 - **Task 43:** measure a pass on 50,000 statements. The key map and the item vector are O(n) per
   pass, and a pass delays the next analysis only until its next statement boundary. The worker's
   syntax side is not in the B3 bench yet.
+
+## m5-t18-fr1 — review fix round 1 (supersedes the m5-t18 points named below)
+
+(The opus review of `3dbc2bd0` found no parse outside the pool; band truth, big-stack drops and
+the cache rules held. One Important finding, I1, plus four requests.)
+
+### I1: no GPUI executor thread waits on a parse
+
+This supersedes `m5-t18`'s "The pool" and "Which pool" points: `ParsePool::run` blocking the
+executor thread, and one pool per document.
+
+- **How a pass runs now.** `ParsePool::spawn` queues the pass. Its reply goes into a
+  `futures::channel::oneshot`. The worker waits on the next job (`jobs.changed()`) and, in the
+  same `select`, on a `PASS_POLL` (2 ms) timer of its executor. At each tick it looks at the
+  reply with `try_recv`.
+- **A newer job ends the wait at once**, and its analysis starts. The pass asks the jobs channel
+  at its start (a pass a newer job has overtaken does nothing) and before each parse.
+- **Where a stale result is dropped.** A result nobody takes is dropped on the pool thread when
+  the send fails. If the worker has already moved on, it sits in the dropped channel slot as an
+  `Arc<DropOnPool<DocSyntax>>`, which also drops on the pool. No executor thread waits on a
+  parse, so a held or slow pass never delays any document's analysis.
+- **Deviation from "await the oneshot": the reply is polled, never awaited.** An awaited reply
+  registers a waker that the pool thread then wakes.
+  - GPUI's test scheduler refuses a wake from a thread it does not drive: `assert_correct_thread`
+    (`scheduler/src/test_scheduler.rs:570`) records a non-determinism error, and `end_test` panics
+    with it, unless the test called `allow_parking`. That is what the first try of this round hit.
+  - `hacivat-app`'s tests use this crate without `test-support`, and manifests are frozen. So
+    every app test that opens a console would fail.
+  - `try_recv` registers no waker. The cost is that a pass's syntax lands up to 2 ms late, and
+    that one timer per document runs while its pass is in flight. In tests the timer is fake time:
+    syntax lands only when a test moves the clock (`wait_for` in `tests/worker.rs`). App tests
+    never read syntax.
+- **One pool per `SqlLanguageService`.** It has `min(4, cores / 2)` big-stack threads (at least
+  one, `worker::pool_threads`). It starts at the service's first `open` (`OnceCell`) and every
+  document's worker shares it, so restoring many tabs runs a bounded number of passes at once.
+  Task 36 hands the app's pool over.
+- **Test:** `passes_in_flight_never_delay_another_documents_analysis`.
+  - Every pass is held at its start (`hold_parse_passes`). Eight 2,000-statement documents (more
+    than the pool's threads) and the edited document all wait.
+  - Each of five edits to the edited document is analysed, lands, and the over-the-cap band
+    answers, while no syntax lands.
+  - Released, every document's syntax settles.
+  - A worker that waited on its pass would hold the test's thread there.
+
+### The test hooks are `test-support` only
+
+This follows the m4b-demofix-6 m7 precedent and supersedes the `m5-t18` named exception "hidden
+test hooks".
+- The gated hooks: `inject_parse_panic`, `parse_panics`, `trace_syntax`, `syntax_trace`,
+  `syntax_summary`, and the `SyntaxEvent`, `SyntaxSummary`, `SyntaxItemSummary` and
+  `TRACE_LIMIT` re-exports.
+- New hooks: `syntax_settled(doc)`, true when the syntax landed for the editor's version and
+  context generation and its last pass ran to its end (`Syntax.complete`, which is not
+  test-only); and `hold_parse_passes(on)`, a gate at the start of every pass that gives up after
+  a minute.
+- The trace keeps at most `TRACE_LIMIT` (100,000) events.
+
+### Kept trees compare bytes (as the cache, N2)
+
+- `StmtSyntax.source: Option<Arc<str>>` is the text a tree parsed. It is set exactly when
+  `green` is.
+- A tree is kept for a statement only when the key, the `DialectCtx` and these bytes all match.
+  A 128-bit `StmtKey` collision now parses again instead of keeping another statement's tree,
+  which Task 28 could otherwise turn into a different Run range.
+- **Cost:** one more copy of the parsed statements' text, and one `memcmp` per kept statement
+  per pass.
+- **Tests:**
+  - `a_key_collision_keeps_no_tree` (forced key).
+  - The property test now also changes the SQL context, to another PostgreSQL server version or
+    to MySQL (a new context keeps no tree). It mixes `Within` passes over random viewports with
+    whole passes, and checks every tree against a fresh parse and its `source`.
+
+### Notes for later tasks
+
+- **Task 24:** syntax can land before its version's analysis. The analysis and the syntax are
+  landed by two foreground tasks, and their order is not fixed. Check both versions before
+  pairing them.
+- **Task 24:** `job.viewport` is the range the gutter asked for in the frame before the job, in
+  that frame's offsets. It can be one edit behind the version it is applied to, which is enough
+  for a scheduling hint.
+- **Task 43:** a pass makes two O(n) copies: `DocSyntax::clone` of the published syntax inside
+  the job, and the key map plus the new item vector. It also compares each kept statement's
+  bytes. Measure them with the 50,000-statement document.
