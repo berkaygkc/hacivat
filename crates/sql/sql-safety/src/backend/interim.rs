@@ -32,8 +32,6 @@
 //!
 //! No `sqlparser` type leaves this module: the public items take and give `sql-safety` types.
 
-use std::collections::HashSet;
-
 use smallvec::smallvec;
 use sql_dialect::{DialectId, lex_profile};
 use sql_lexer::{LexState, Lexed, TokenKind, lex};
@@ -44,18 +42,17 @@ use sqlparser::parser::ParserError;
 use sqlparser::tokenizer::Tokenizer;
 
 use super::Backend;
-use super::prescan::{self, Acc, Describe, Toks, range_of};
+use super::prescan::{self, Acc, Describe, Toks};
 use crate::classify::{ClassifyCtx, Expect};
-use crate::destructive::DestructiveReason;
-use crate::effects::{CoarseClass, EffectSet, class_of};
-use crate::gate_class::gate_class;
-use crate::policy::{Group, ReasonRule, reason_rule};
+use crate::effects::EffectSet;
 use crate::reason::{Reason, ReasonCode};
-use crate::report::{BackendVersion, Confidence, SafetyReport, StmtKind, StmtReport, merge};
+use crate::report::{BackendVersion, SafetyReport, StmtKind, StmtReport, merge};
 // ## m5-t23: the `sqlparser` reading and the threshold views, moved out of this module (C2).
 pub(crate) use super::second_opinion::SQLPARSER;
 use super::second_opinion::{Walk, agreement, mysql_dml_as_parsed, parse, sql_dialect_for};
 use crate::views::{MAX_READING_BYTES, blank, statement_views, supported};
+// ## m5-t23: the statement report both orchestrations build, moved to `own` (C2).
+use super::own::{finalize, mark_unknown};
 
 /// The lexer pre-scan's version (`prescan`), recorded in `SafetyReport.backends`.
 pub(crate) const PRESCAN: BackendVersion = BackendVersion {
@@ -158,21 +155,6 @@ fn classify_interim_here(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
         classified_hash: crate::fingerprint::classified_hash(sql),
         dialect: Some(ctx.dialect.id),
     }
-}
-
-fn mark_unknown(item: &mut StmtReport, code: ReasonCode) {
-    item.effects |= EffectSet::UNKNOWN;
-    item.class = CoarseClass::Unknown;
-    let reason = Reason {
-        code,
-        range: Some(item.range),
-        arg: None,
-    };
-    if !item.reasons.contains(&reason) {
-        item.reasons.push(reason);
-    }
-    // ## m4-t06-ddl-effects: `UNKNOWN` may change what the statement names.
-    crate::ddl_effects::refresh(item);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -403,134 +385,6 @@ fn count_statements(t: &Toks<'_>) -> usize {
     count
 }
 
-// ---------------------------------------------------------------------------------------------
-// The statement's report
-
-fn finalize(range: TextRange, text: &str, base: Acc, outs: Vec<Acc>) -> StmtReport {
-    let shift = range.start();
-    let mut views: Vec<Acc> = outs;
-    let any = views.iter().any(|v| {
-        v.kind.is_some() || v.kind_hint.is_some() || !v.effects.is_empty() || !v.reasons.is_empty()
-    });
-    // The kind of the most critical reading.
-    let mut best: Option<(crate::gate_class::GateClass, StmtKind)> = None;
-    for v in &views {
-        // A reading with no statement (an inactive comment alone) names no kind.
-        if v.kind.is_none() && v.kind_hint.is_none() && v.effects.is_empty() && v.reasons.is_empty()
-        {
-            continue;
-        }
-        let kind = v.kind.or(v.kind_hint).unwrap_or(StmtKind::Other);
-        let probe = StmtReport {
-            range,
-            kind,
-            effects: v.effects,
-            flags: v.flags,
-            class: class_of(v.effects),
-            touched: Default::default(),
-            reasons: v.reasons.clone(),
-            destructive: v.destructive.clone(),
-            confidence: Confidence::Exact,
-            set_targets: Vec::new(),
-            // ## m4-t01c-core: a probe for `gate_class`, which never reads `ddl`.
-            ddl: Vec::new(),
-        };
-        let g = gate_class(&probe);
-        if best.is_none_or(|(bg, _)| g > bg) {
-            best = Some((g, kind));
-        }
-    }
-    let mut acc = base;
-    let kind = best.map(|(_, k)| k).unwrap_or(StmtKind::Other);
-    for v in views.drain(..) {
-        acc.absorb(v);
-    }
-    let whole = Some(range_of(0, text.len()));
-    if !any && !acc.effects.contains(EffectSet::UNKNOWN) {
-        acc.doubt(ReasonCode::NoStatement, whole);
-    }
-    if acc.effects.is_empty() {
-        acc.doubt(ReasonCode::EffectsUnknown, whole);
-    }
-    let doubt = acc.reasons.iter().any(|r| {
-        matches!(
-            reason_rule(r.code),
-            ReasonRule::DenyAlways | ReasonRule::Group(Group::Unknown)
-        )
-    });
-    if doubt {
-        acc.effects |= EffectSet::UNKNOWN;
-    }
-    let mut class = class_of(acc.effects);
-    if doubt || acc.effects.contains(EffectSet::UNKNOWN) {
-        class = CoarseClass::Unknown;
-    }
-    let move_range = |r: TextRange| TextRange::new(r.start() + shift, r.end() + shift);
-    let mut reasons: Vec<Reason> = Vec::new();
-    for mut r in acc.reasons {
-        r.range = r.range.map(move_range);
-        // One reason per code, argument and range; the pre-scan's call reason (at the name)
-        // and the walk's (at the statement) for the same name are one.
-        let nested = |a: Option<TextRange>, b: Option<TextRange>| match (a, b) {
-            (Some(a), Some(b)) => a.contains_range(b) || b.contains_range(a),
-            (a, b) => a == b,
-        };
-        let dup = reasons.iter().any(|x| {
-            x.code == r.code
-                && x.arg == r.arg
-                && (x.range == r.range || (r.arg.is_some() && nested(x.range, r.range)))
-        });
-        if !dup {
-            reasons.push(r);
-        }
-    }
-    let mut destructive: Vec<DestructiveReason> = Vec::new();
-    for mut d in acc.destructive {
-        d.range = move_range(d.range);
-        if !destructive.contains(&d) {
-            destructive.push(d);
-        }
-    }
-    // One target per name range (each reading names the same bytes); readings that disagree on
-    // the value leave it unknown (`None`, never more permissive). Each target has exactly one
-    // `SessionState` reason at its range, so the two lists match (the T4 contract).
-    let mut by_range: Vec<(TextRange, crate::report::SetTarget)> = Vec::new();
-    for (t, r) in acc.set_targets {
-        match by_range.iter_mut().find(|(x, _)| *x == r) {
-            Some((_, seen)) if seen.value != t.value => seen.value = None,
-            Some(_) => {}
-            None => by_range.push((r, t)),
-        }
-    }
-    let set_targets: Vec<crate::report::SetTarget> = by_range.into_iter().map(|(_, t)| t).collect();
-    let mut touched = acc.touched;
-    for list in [&mut touched.reads, &mut touched.writes, &mut touched.calls] {
-        let mut seen = HashSet::new();
-        list.retain(|o| seen.insert(o.clone()));
-    }
-    let mut report = StmtReport {
-        range,
-        kind,
-        effects: acc.effects,
-        flags: acc.flags,
-        class,
-        touched,
-        reasons,
-        destructive,
-        confidence: if acc.conservative {
-            Confidence::Conservative
-        } else {
-            Confidence::Exact
-        },
-        set_targets,
-        // ## m4-t01c-core / ## m4-t06-ddl-effects: what every reading's parse named, then the
-        // opaque rule (`refresh`).
-        ddl: acc.ddl,
-    };
-    crate::ddl_effects::refresh(&mut report);
-    report
-}
-
 #[cfg(test)]
 mod tests {
     // ## m5-t23: the names the moved blocks imported.
@@ -539,7 +393,7 @@ mod tests {
 
     use super::*;
     use crate::destructive::DestructiveKind;
-    use crate::effects::RiskFlags;
+    use crate::effects::{CoarseClass, RiskFlags};
     use crate::report::ObjectKind;
 
     // ## m3b-t28-matrix (named exception, T28 review M1 ruling)
