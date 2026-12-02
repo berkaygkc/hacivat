@@ -68,6 +68,33 @@ Stmt =
 | ReindexStmt
 | AnalyzeStmt
 | CreateVirtualTableStmt
+// ## m5-t14b (shared-rule change): PostgreSQL's statements (`pg_stmt.ungram`), so a root, an
+// `EXPLAIN`, a `PREPARE`, a `COPY (…)` and a schema's elements accept them.
+| CreateSequenceStmt
+| AlterSequenceStmt
+| CreateTypeStmt
+| CreateDomainStmt
+| CreateExtensionStmt
+| CreatePolicyStmt
+| AlterStmt
+| RenameStmt
+| CommentStmt
+| ResetStmt
+| CopyStmt
+| CallStmt
+| DoStmt
+| LockStmt
+| PrepareStmt
+| ExecuteStmt
+| DeallocateStmt
+| DeclareCursorStmt
+| FetchStmt
+| CloseStmt
+| ListenStmt
+| UnlistenStmt
+| NotifyStmt
+| DiscardStmt
+| RefreshMatviewStmt
 | UnknownStmt
 
 // Tolerant mode's statement for an unknown or not-yet-supported head: every token up to `;` or
@@ -832,7 +859,8 @@ CreateTableStmt =
   TableElementList?
   LikeTable?
   InheritsClause?
-  PartitionByClause?
+  // ## m5-t14b (shared-rule change): PostgreSQL's `PARTITION BY RANGE|LIST|HASH (…)`.
+  (PartitionByClause | PartitionSpec)?
   TableOptions?
   OnCommitClause?
   TablespaceClause?
@@ -1120,11 +1148,15 @@ ReturnsClause =
 // PG `LANGUAGE`, volatility, `SECURITY DEFINER`, `SET`, `COST`, `ROWS`, `STRICT`, `PARALLEL`;
 // MySQL `DETERMINISTIC`, `CONTAINS SQL`, `READS SQL DATA`, `MODIFIES SQL DATA`, `SQL SECURITY`,
 // `COMMENT`. Opaque: a keyword run with its arguments.
+// ## m5-t14b (shared-rule change): PostgreSQL's `SET param = value | FROM CURRENT` and `COST n`,
+// `ROWS n`.
 RoutineOption =
   'LANGUAGE' Name
 | SqlSecurity
 | 'COMMENT' 'string'
 | 'ident' 'op'*
+| 'SET' SetAssignment
+| ('COST' | 'ROWS') 'number'
 
 // PG `AS 'body'` / `AS $$…$$` / `BEGIN ATOMIC … END`, `RETURN e`; MySQL a statement or a
 // compound `BEGIN … END` (Task 16's `CompoundStmt` in its fragment).
@@ -1305,8 +1337,9 @@ CommitStmt =
   ('COMMIT' | 'END') ('WORK' | 'TRANSACTION')? ('AND' 'NO'? 'CHAIN')? ('NO'? 'RELEASE')?
 
 // `ROLLBACK [WORK|TRANSACTION] [TO [SAVEPOINT] s] [AND [NO] CHAIN]`.
+// ## m5-t14b (shared-rule change): PostgreSQL's `ABORT` spelling.
 RollbackStmt =
-  'ROLLBACK' ('WORK' | 'TRANSACTION')? ('TO' 'SAVEPOINT'? Name)? ('AND' 'NO'? 'CHAIN')?
+  ('ROLLBACK' | 'ABORT') ('WORK' | 'TRANSACTION')? ('TO' 'SAVEPOINT'? Name)? ('AND' 'NO'? 'CHAIN')?
 
 SavepointStmt =
   'SAVEPOINT' Name
@@ -1326,10 +1359,16 @@ SetAssignment =
 | 'TIME' 'ZONE' SetValue
 | 'TRANSACTION' TransactionMode (',' TransactionMode)*
 | VarExpr 'op' Expr
+// ## m5-t14b (shared-rule change): PostgreSQL's `SET [SESSION|LOCAL] ROLE r | SCHEMA 's' |
+// SESSION AUTHORIZATION u` and `SET name FROM CURRENT`.
+| ('SESSION' | 'LOCAL')? ('ROLE' | 'SCHEMA' | 'SESSION' 'AUTHORIZATION') SetValue
+| ('SESSION' | 'LOCAL')? SetTarget 'FROM' 'CURRENT'
 
+// ## m5-t14b (shared-rule change): a PostgreSQL value may be a word (`SET search_path TO a, b`,
+// `SET TIME ZONE LOCAL`) or `ON` (the server's `var_value`), not only an expression.
 SetValue =
   'DEFAULT'
-| Expr (',' Expr)*
+| ('ident' | 'ON' | Expr) (',' ('ident' | 'ON' | Expr))*
 
 // `SHOW x`, PG `SHOW ALL`; MySQL's many forms are one node with a kind (Task 16).
 ShowStmt =
@@ -1344,13 +1383,17 @@ ExplainOptions =
   '(' (ExplainOption (',' ExplainOption)*)? ')'
 | ExplainFlag ExplainFlag*
 
+// ## m5-t14b (shared-rule change): PostgreSQL's `ANALYSE` spelling; an option's value may be a
+// word (`FORMAT json`, `ANALYZE yes`) or `ON` (the server's `opt_boolean_or_string`), not only a
+// constant.
 ExplainFlag =
   'ANALYZE'
+| 'ANALYSE'
 | 'VERBOSE'
 | 'FORMAT' 'op'? Name
 
 ExplainOption =
-  Name Expr?
+  Name ('ident' | 'ON' | Expr)?
 
 // `GRANT privs ON [kind] objects TO grantees [WITH GRANT OPTION]`, role grants (`GRANT r TO
 // u`).

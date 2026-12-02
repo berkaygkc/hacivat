@@ -1,0 +1,25 @@
+-- construct: LOCK
+-- kind: Lock
+LOCK TABLE ONLY a, b IN SHARE ROW EXCLUSIVE MODE NOWAIT
+----
+SOURCE_FILE
+  LOCK_STMT
+    WORD "LOCK"
+    WORD "TABLE"
+    TABLE_REF
+      WORD "ONLY"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+    COMMA ","
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "b"
+    LOCK_MODE
+      WORD "IN"
+      IDENT "SHARE"
+      IDENT "ROW"
+      IDENT "EXCLUSIVE"
+      WORD "MODE"
+    WORD "NOWAIT"

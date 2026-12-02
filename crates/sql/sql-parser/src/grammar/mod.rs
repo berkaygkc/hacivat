@@ -155,6 +155,22 @@ mod tests {
                     Limits::EDITOR,
                     e.parse,
                 );
+                // ## m5-t14b (named exception): every PostgreSQL row runs Task 13's, 14a's or
+                // 14b's grammar, but the four heads outside R-M5-10's list (`CREATE ROLE`,
+                // `CREATE USER`, `REINDEX`, `CHECKPOINT`), which stay the fail-closed stub.
+                let pg_stub = matches!(
+                    (e.first, e.second),
+                    ("CREATE", Some("ROLE" | "USER")) | ("REINDEX" | "CHECKPOINT", None)
+                );
+                if pg && !pg_stub {
+                    assert!(
+                        !p.errors
+                            .iter()
+                            .any(|e| e.code == ParseErrorCode::NotImplemented),
+                        "{d:?} {e:?}"
+                    );
+                    continue;
+                }
                 if d == DialectId::Sqlite {
                     assert!(
                         !p.errors
@@ -295,6 +311,9 @@ mod tests {
             (PG, "ALTER SEQUENCE s RENAME TO u", S::Rename),
             (PG, "ALTER INDEX i SET TABLESPACE x", S::AlterTable),
             (PG, "ALTER VIEW v RENAME TO w", S::Rename),
+            // ## m5-t14b (named exception): `SET SCHEMA` is `AlterObjectSchemaStmt`.
+            (PG, "ALTER TABLE t SET SCHEMA s", S::AlterOther),
+            (PG, "ALTER SEQUENCE s SET SCHEMA x", S::AlterOther),
             (PG, "GRANT r TO u", S::GrantRole),
             // ## m5-t13 (named exception): a query continues the PG `VALUES` and `TABLE` rows.
             (PG, "VALUES (1) ORDER BY 1", S::Select),

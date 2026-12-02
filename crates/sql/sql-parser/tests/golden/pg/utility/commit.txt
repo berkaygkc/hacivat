@@ -1,0 +1,10 @@
+-- construct: COMMIT
+-- kind: Commit
+COMMIT AND NO CHAIN
+----
+SOURCE_FILE
+  COMMIT_STMT
+    WORD "COMMIT"
+    WORD "AND"
+    WORD "NO"
+    WORD "CHAIN"

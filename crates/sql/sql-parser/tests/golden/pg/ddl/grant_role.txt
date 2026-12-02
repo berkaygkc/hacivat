@@ -1,0 +1,21 @@
+-- construct: GRANT role
+-- kind: GrantRole
+GRANT admin TO alice, bob WITH ADMIN OPTION
+----
+SOURCE_FILE
+  GRANT_STMT
+    WORD "GRANT"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "admin"
+    WORD "TO"
+    GRANTEE
+      NAME
+        IDENT "alice"
+    COMMA ","
+    GRANTEE
+      NAME
+        IDENT "bob"
+    WORD "WITH"
+    WORD "ADMIN"
+    WORD "OPTION"

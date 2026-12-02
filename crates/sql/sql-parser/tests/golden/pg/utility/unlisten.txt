@@ -1,0 +1,8 @@
+-- construct: UNLISTEN
+-- kind: Unlisten
+UNLISTEN *
+----
+SOURCE_FILE
+  UNLISTEN_STMT
+    WORD "UNLISTEN"
+    OP "*"

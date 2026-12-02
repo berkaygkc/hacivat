@@ -1,0 +1,59 @@
+-- construct: PARTITION BY
+-- kind: CreateTable
+CREATE TABLE m (at timestamptz, v text) PARTITION BY RANGE (at, (lower(v)) text_pattern_ops)
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "m"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "at"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "timestamptz"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "v"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "text"
+      R_PAREN ")"
+    PARTITION_SPEC
+      WORD "PARTITION"
+      WORD "BY"
+      IDENT "RANGE"
+      L_PAREN "("
+      PARTITION_ELEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "at"
+      COMMA ","
+      PARTITION_ELEM
+        PAREN_EXPR
+          L_PAREN "("
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "lower"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "v"
+              R_PAREN ")"
+          R_PAREN ")"
+        NAME_REF
+          IDENT "text_pattern_ops"
+      R_PAREN ")"

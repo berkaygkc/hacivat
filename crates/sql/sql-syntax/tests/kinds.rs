@@ -208,7 +208,8 @@ fn required_children_are_listed_for_strict() {
         SyntaxKind::WORD,
         SyntaxKind::ERROR,
         SyntaxKind::EXPR,
-        SyntaxKind::COPY_STMT,
+        // ## m5-t14b (named exception): `COPY_STMT` has its rule (`pg_stmt.ungram`).
+        SyntaxKind::CHECKPOINT_STMT,
     ] {
         assert!(required_children(k).is_empty(), "{k:?}");
     }

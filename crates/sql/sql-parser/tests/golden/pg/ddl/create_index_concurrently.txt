@@ -1,0 +1,56 @@
+-- construct: CREATE INDEX CONCURRENTLY
+-- kind: CreateIndex
+CREATE INDEX CONCURRENTLY IF NOT EXISTS i ON t (coalesce(a, 0)) INCLUDE (b) WITH (fillfactor = 90)
+----
+SOURCE_FILE
+  CREATE_INDEX_STMT
+    WORD "CREATE"
+    WORD "INDEX"
+    WORD "CONCURRENTLY"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    NAME
+      IDENT "i"
+    WORD "ON"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    INDEX_COLUMN_LIST
+      L_PAREN "("
+      INDEX_COLUMN
+        CALL_EXPR
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "coalesce"
+          ARG_LIST
+            L_PAREN "("
+            ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            COMMA ","
+            ARG
+              LITERAL
+                NUMBER "0"
+            R_PAREN ")"
+      R_PAREN ")"
+    INDEX_PARAMETERS
+      INCLUDE_CLAUSE
+        WORD "INCLUDE"
+        COLUMN_LIST
+          L_PAREN "("
+          NAME_REF
+            IDENT "b"
+          R_PAREN ")"
+      TABLE_OPTION
+        WORD "WITH"
+        L_PAREN "("
+        NAME
+          IDENT "fillfactor"
+        OP "="
+        LITERAL
+          NUMBER "90"
+        R_PAREN ")"

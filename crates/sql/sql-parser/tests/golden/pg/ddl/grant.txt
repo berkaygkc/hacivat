@@ -1,0 +1,38 @@
+-- construct: GRANT
+-- kind: Grant
+GRANT SELECT (a, b), UPDATE ON TABLE t TO r, GROUP g WITH GRANT OPTION
+----
+SOURCE_FILE
+  GRANT_STMT
+    WORD "GRANT"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "SELECT"
+        COLUMN_LIST
+          L_PAREN "("
+          NAME_REF
+            IDENT "a"
+          COMMA ","
+          NAME_REF
+            IDENT "b"
+          R_PAREN ")"
+      COMMA ","
+      PRIVILEGE
+        IDENT "UPDATE"
+    WORD "ON"
+    IDENT "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    WORD "TO"
+    GRANTEE
+      NAME
+        IDENT "r"
+    COMMA ","
+    GRANTEE
+      WORD "GROUP"
+      NAME
+        IDENT "g"
+    WORD "WITH"
+    WORD "GRANT"
+    WORD "OPTION"
