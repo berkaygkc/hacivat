@@ -7058,7 +7058,8 @@ still names T33b, which renders `name() OVER (┃)`). Named exceptions below.)
 JOIN-01..05, -07, -09, -14 (JOIN-06, -08 and COMPL-28/-32 pin the alias, the heuristic switch
 and the tiers). `huge_catalog_prefilters`: 16,000 relations of 10 columns (160,000 columns),
 `FROM ` with no prefix: 200 items, incomplete, five equal answers; release time asserted
-< 5 ms (`HV-FACT T34 completion_160k_columns_ms`, below).
+< 5 ms: measured **2.79 ms** in release, warm (`HV-FACT T34 completion_160k_columns_ms=2.79`;
+Task 33a's 20,000 relations: 3.10 ms on the same run).
 
 ### Carries
 
