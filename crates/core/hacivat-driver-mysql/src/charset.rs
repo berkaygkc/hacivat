@@ -37,7 +37,8 @@
 //!   its `SET NAMES` changes the set later results come in. So [`PROBE_SQL`] reads all three
 //!   variables and pins unless every one is UTF-8; a `CALL` marks; and a result whose text
 //!   columns come in another set (`decode::result_charset`) is kept as bytes, never read as
-//!   UTF-8 text (`execute` refuses it), and marks (`typed.rs`, `exec.rs`).
+//!   UTF-8 text (`execute` refuses it), and marks (`typed.rs`, `exec.rs`). The definitions
+//!   are always fresh: MariaDB's metadata cache is not asked for (`mysql_async` patch §8).
 //! - **Why not after every statement.** The read is a statement: it resets `ROW_COUNT()`,
 //!   `FOUND_ROWS()` and the diagnostics area, and it would take a one-shot `SET TRANSACTION`'s
 //!   characteristics for its own autocommit transaction. Only text that may have changed the

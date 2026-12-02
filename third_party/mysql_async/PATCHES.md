@@ -173,3 +173,24 @@ MariaDB 10.6/10.11/11.4).
 - Upstream PR text: "Add `Conn::abandon`: drop a connection without reading a pending result or
   sending `COM_QUIT`, for callers that know the connection is unusable or must not wait for the
   rest of a result."
+
+## §8 No `MARIADB_CLIENT_CACHE_METADATA` (M5 m5-sec1, CI follow-up)
+
+- `src/opts/mod.rs` (`get_mariadb_capabilities`, fenced): the client no longer asks MariaDB for
+  `MARIADB_CLIENT_CACHE_METADATA`. `STMT_BULK_OPERATIONS` and `BULK_UNIT_RESULTS` stay.
+- Why: with the capability, MariaDB answers `COM_STMT_EXECUTE` of a statement whose metadata it
+  deems unchanged with a column count followed by `0x00` (no definitions), and the client reuses
+  the definitions cached on the statement (`conn/routines/helpers.rs`, `metadata_skip_possible`).
+  A session whose `character_set_results` changed in between (a stored function's `SET NAMES`,
+  which MariaDB does not undo on return) then gets rows in the new character set under
+  definitions that name the old one, and Hacivat read gbk bytes as UTF-8 text (CI run
+  46904930404, mariadb106: `SELECT '丁'` after such a function came back as `Lossy([B6 A1])`).
+  Hacivat decides how to read a text column by the character set its definition names
+  (ADR 0005 `## m5-sec1`), so every execute must carry fresh definitions. Cost: the column
+  definitions of every prepared execution on MariaDB (a few dozen bytes per column).
+- Test: `crates/core/hacivat-driver-mysql/tests/patches.rs`
+  `mariadb_metadata_caching_is_never_asked_for` (the MariaDB handshake response's extended
+  capabilities carry the bulk bits and never the cache bit).
+- Upstream PR text: "Make `MARIADB_CLIENT_CACHE_METADATA` configurable: a server that skips
+  metadata after a `character_set_results` change leaves the client with stale column
+  character sets."

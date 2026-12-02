@@ -2445,6 +2445,15 @@ production is not consulted for this) nor in the run context (read lazily, only 
    (`Col::Bytes`, never read as UTF-8 text), `execute` refuses such a summary
    (`Unsupported`: Hacivat's own reads then fail closed), and the connection is unverified, so
    the next send pins. The user sees at most one result as bytes, never other text.
+   **MariaDB's metadata cache (CI run 46904930404, mariadb106).** With
+   `MARIADB_CLIENT_CACHE_METADATA`, MariaDB omits a prepared statement's column definitions on
+   execute when it deems them unchanged, and `mysql_async` reuses the cached ones; a changed
+   `character_set_results` does not count, so after a function's `SET NAMES gbk` a re-executed
+   `SELECT '丁'` came back as gbk bytes under definitions naming utf8mb4 (`Lossy([B6 A1])`).
+   `mysql_async` patch §8 (`third_party/mysql_async/PATCHES.md`) no longer asks for the
+   capability: every execute carries fresh definitions, so the check above sees the real set
+   (test `patches.rs` `mariadb_metadata_caching_is_never_asked_for`; the Docker test's decoding
+   check is unchanged: text `丁` or the raw gbk bytes, never `Lossy` text).
 2. **PostgreSQL: the server's own report, checked before a send that could be read otherwise**
    (`hacivat-driver-pg` `wire.rs`, `exec.rs`). The wire observer keeps the last
    `ParameterStatus` of `client_encoding` (the server reports every change of it, including a
