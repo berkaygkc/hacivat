@@ -1,5 +1,6 @@
-//! M5 Task 1a: the oracle's M5 seams: job priorities in R-M5-28's order (the queue stays FIFO
-//! until Task 29), and the PG refinement oracle answers `Unavailable` until Task 46.
+//! M5 Task 1a: the oracle's M5 seams: job priorities in R-M5-28's order (Task 29 made the queue
+//! a priority queue: `tests/priority.rs`), and the PG refinement oracle answers `Unavailable` until
+//! Task 46.
 
 use sql_oracle_pg::OraclePriority;
 use sql_oracle_pg::split_check::PgSplitOracle;

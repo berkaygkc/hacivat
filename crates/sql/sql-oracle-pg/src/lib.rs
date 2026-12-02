@@ -17,10 +17,13 @@ pub mod split;
 pub mod stack;
 
 pub use split::split_with_parser;
-pub use stack::{MAX_ORACLE_NESTING, on_parser_stack};
+pub use stack::{MAX_ORACLE_NESTING, on_parser_stack, on_parser_stack_at};
 // ## m5-t01a-seams: job priorities (R-M5-28; Task 29) and the editor refinement oracle
 // (Task 46; fail-closed stub).
 pub use stack::OraclePriority;
+// ## m5-t29: the fingerprint check at a job priority, for `sql-fmt`'s verification (no crate
+// but the oracle and `sql-safety` names `tree`, `BackendOutsideOwner`).
+pub use tree::{fingerprint_at, is_unavailable, over_a_limit};
 pub mod split_check;
 
 // ## m3a-t09-oracle-pg: Task 1a's items, moved into their modules.

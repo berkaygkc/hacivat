@@ -22,7 +22,8 @@
 use sql_text::TextRange;
 
 use crate::error::{self, PgError, size};
-use crate::split::{Tok, guarded, kind};
+use crate::split::{Tok, guarded, guarded_at, kind};
+use crate::stack::OraclePriority;
 
 pub use pg_query::protobuf as pb;
 
@@ -74,11 +75,25 @@ pub fn scan_tokens(sql: &str) -> Result<Vec<(TextRange, ScanKind)>, PgError> {
 /// for texts that differ only in constants, whitespace and comments. A syntax error is an
 /// `Err`.
 pub fn fingerprint(sql: &str) -> Result<u64, PgError> {
-    guarded(sql, |text, _| {
+    fingerprint_at(sql, OraclePriority::Classify)
+}
+
+// ## m5-t29 (forced edit, ADR 0010 `## m5-t29`): the formatter's fingerprint check runs as a
+// format job (R-M5-28), and fails closed when the parser thread is gone.
+
+/// [`fingerprint`] as a job of `priority` (the formatter's verification: `Format`).
+pub fn fingerprint_at(sql: &str, priority: OraclePriority) -> Result<u64, PgError> {
+    guarded_at(sql, priority, |text, _| {
         pg_query::fingerprint(text, 0, 0)
             .map(|f| f.value)
             .map_err(|e| error::from_pg(text, e))
     })
+}
+
+/// Whether `e` says the parser thread could not run the call (it could not be started, or the
+/// job panicked): nothing was parsed, so the call proves nothing about the text.
+pub fn is_unavailable(e: &PgError) -> bool {
+    e.message == crate::split::THREAD_FAILED
 }
 
 // ## m3b-t20-differential (named exception in Task 9's file; T14 perf carry)
