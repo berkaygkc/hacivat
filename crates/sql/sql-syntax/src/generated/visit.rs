@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:250d17bc8e8df9c1
+// grammar-digest: fnv1a-64:e4fdc29cb3439a02
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1707,6 +1707,101 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_pg_func_call(&mut self, node: &ast::PgFuncCall) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_format(&mut self, node: &ast::JsonFormat) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_returning(&mut self, node: &ast::JsonReturning) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_key_value(&mut self, node: &ast::JsonKeyValue) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_behavior(&mut self, node: &ast::JsonBehavior) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_argument(&mut self, node: &ast::JsonArgument) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_xml_attribute_list(&mut self, node: &ast::XmlAttributeList) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_xml_attribute(&mut self, node: &ast::XmlAttribute) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_table(&mut self, node: &ast::JsonTable) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_table_columns(&mut self, node: &ast::JsonTableColumns) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_json_table_column(&mut self, node: &ast::JsonTableColumn) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_xml_table(&mut self, node: &ast::XmlTable) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_xml_namespaces(&mut self, node: &ast::XmlNamespaces) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_xml_namespace(&mut self, node: &ast::XmlNamespace) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_xml_table_column(&mut self, node: &ast::XmlTableColumn) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_overlaps_expr(&mut self, node: &ast::OverlapsExpr) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_column_target(&mut self, node: &ast::ColumnTarget) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_rows_from(&mut self, node: &ast::RowsFrom) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_rows_from_item(&mut self, node: &ast::RowsFromItem) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk {
         let _ = node;
         Walk::Children
@@ -2850,6 +2945,63 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::LOCK_TABLES_ITEM => v.visit_lock_tables_item(&ast::LockTablesItem {
             syntax: node.clone(),
         }),
+        K::PG_FUNC_CALL => v.visit_pg_func_call(&ast::PgFuncCall {
+            syntax: node.clone(),
+        }),
+        K::JSON_FORMAT => v.visit_json_format(&ast::JsonFormat {
+            syntax: node.clone(),
+        }),
+        K::JSON_RETURNING => v.visit_json_returning(&ast::JsonReturning {
+            syntax: node.clone(),
+        }),
+        K::JSON_KEY_VALUE => v.visit_json_key_value(&ast::JsonKeyValue {
+            syntax: node.clone(),
+        }),
+        K::JSON_BEHAVIOR => v.visit_json_behavior(&ast::JsonBehavior {
+            syntax: node.clone(),
+        }),
+        K::JSON_ARGUMENT => v.visit_json_argument(&ast::JsonArgument {
+            syntax: node.clone(),
+        }),
+        K::XML_ATTRIBUTE_LIST => v.visit_xml_attribute_list(&ast::XmlAttributeList {
+            syntax: node.clone(),
+        }),
+        K::XML_ATTRIBUTE => v.visit_xml_attribute(&ast::XmlAttribute {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE => v.visit_json_table(&ast::JsonTable {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_COLUMNS => v.visit_json_table_columns(&ast::JsonTableColumns {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_COLUMN => v.visit_json_table_column(&ast::JsonTableColumn {
+            syntax: node.clone(),
+        }),
+        K::XML_TABLE => v.visit_xml_table(&ast::XmlTable {
+            syntax: node.clone(),
+        }),
+        K::XML_NAMESPACES => v.visit_xml_namespaces(&ast::XmlNamespaces {
+            syntax: node.clone(),
+        }),
+        K::XML_NAMESPACE => v.visit_xml_namespace(&ast::XmlNamespace {
+            syntax: node.clone(),
+        }),
+        K::XML_TABLE_COLUMN => v.visit_xml_table_column(&ast::XmlTableColumn {
+            syntax: node.clone(),
+        }),
+        K::OVERLAPS_EXPR => v.visit_overlaps_expr(&ast::OverlapsExpr {
+            syntax: node.clone(),
+        }),
+        K::COLUMN_TARGET => v.visit_column_target(&ast::ColumnTarget {
+            syntax: node.clone(),
+        }),
+        K::ROWS_FROM => v.visit_rows_from(&ast::RowsFrom {
+            syntax: node.clone(),
+        }),
+        K::ROWS_FROM_ITEM => v.visit_rows_from_item(&ast::RowsFromItem {
+            syntax: node.clone(),
+        }),
         K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {
             syntax: node.clone(),
         }),
@@ -3626,6 +3778,44 @@ pub trait VisitExhaustive {
     fn visit_rename_pair(&mut self, node: &ast::RenamePair) -> Walk;
 
     fn visit_lock_tables_item(&mut self, node: &ast::LockTablesItem) -> Walk;
+
+    fn visit_pg_func_call(&mut self, node: &ast::PgFuncCall) -> Walk;
+
+    fn visit_json_format(&mut self, node: &ast::JsonFormat) -> Walk;
+
+    fn visit_json_returning(&mut self, node: &ast::JsonReturning) -> Walk;
+
+    fn visit_json_key_value(&mut self, node: &ast::JsonKeyValue) -> Walk;
+
+    fn visit_json_behavior(&mut self, node: &ast::JsonBehavior) -> Walk;
+
+    fn visit_json_argument(&mut self, node: &ast::JsonArgument) -> Walk;
+
+    fn visit_xml_attribute_list(&mut self, node: &ast::XmlAttributeList) -> Walk;
+
+    fn visit_xml_attribute(&mut self, node: &ast::XmlAttribute) -> Walk;
+
+    fn visit_json_table(&mut self, node: &ast::JsonTable) -> Walk;
+
+    fn visit_json_table_columns(&mut self, node: &ast::JsonTableColumns) -> Walk;
+
+    fn visit_json_table_column(&mut self, node: &ast::JsonTableColumn) -> Walk;
+
+    fn visit_xml_table(&mut self, node: &ast::XmlTable) -> Walk;
+
+    fn visit_xml_namespaces(&mut self, node: &ast::XmlNamespaces) -> Walk;
+
+    fn visit_xml_namespace(&mut self, node: &ast::XmlNamespace) -> Walk;
+
+    fn visit_xml_table_column(&mut self, node: &ast::XmlTableColumn) -> Walk;
+
+    fn visit_overlaps_expr(&mut self, node: &ast::OverlapsExpr) -> Walk;
+
+    fn visit_column_target(&mut self, node: &ast::ColumnTarget) -> Walk;
+
+    fn visit_rows_from(&mut self, node: &ast::RowsFrom) -> Walk;
+
+    fn visit_rows_from_item(&mut self, node: &ast::RowsFromItem) -> Walk;
 
     fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk;
 
@@ -4684,6 +4874,63 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::LOCK_TABLES_ITEM => v.visit_lock_tables_item(&ast::LockTablesItem {
+            syntax: node.clone(),
+        }),
+        K::PG_FUNC_CALL => v.visit_pg_func_call(&ast::PgFuncCall {
+            syntax: node.clone(),
+        }),
+        K::JSON_FORMAT => v.visit_json_format(&ast::JsonFormat {
+            syntax: node.clone(),
+        }),
+        K::JSON_RETURNING => v.visit_json_returning(&ast::JsonReturning {
+            syntax: node.clone(),
+        }),
+        K::JSON_KEY_VALUE => v.visit_json_key_value(&ast::JsonKeyValue {
+            syntax: node.clone(),
+        }),
+        K::JSON_BEHAVIOR => v.visit_json_behavior(&ast::JsonBehavior {
+            syntax: node.clone(),
+        }),
+        K::JSON_ARGUMENT => v.visit_json_argument(&ast::JsonArgument {
+            syntax: node.clone(),
+        }),
+        K::XML_ATTRIBUTE_LIST => v.visit_xml_attribute_list(&ast::XmlAttributeList {
+            syntax: node.clone(),
+        }),
+        K::XML_ATTRIBUTE => v.visit_xml_attribute(&ast::XmlAttribute {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE => v.visit_json_table(&ast::JsonTable {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_COLUMNS => v.visit_json_table_columns(&ast::JsonTableColumns {
+            syntax: node.clone(),
+        }),
+        K::JSON_TABLE_COLUMN => v.visit_json_table_column(&ast::JsonTableColumn {
+            syntax: node.clone(),
+        }),
+        K::XML_TABLE => v.visit_xml_table(&ast::XmlTable {
+            syntax: node.clone(),
+        }),
+        K::XML_NAMESPACES => v.visit_xml_namespaces(&ast::XmlNamespaces {
+            syntax: node.clone(),
+        }),
+        K::XML_NAMESPACE => v.visit_xml_namespace(&ast::XmlNamespace {
+            syntax: node.clone(),
+        }),
+        K::XML_TABLE_COLUMN => v.visit_xml_table_column(&ast::XmlTableColumn {
+            syntax: node.clone(),
+        }),
+        K::OVERLAPS_EXPR => v.visit_overlaps_expr(&ast::OverlapsExpr {
+            syntax: node.clone(),
+        }),
+        K::COLUMN_TARGET => v.visit_column_target(&ast::ColumnTarget {
+            syntax: node.clone(),
+        }),
+        K::ROWS_FROM => v.visit_rows_from(&ast::RowsFrom {
+            syntax: node.clone(),
+        }),
+        K::ROWS_FROM_ITEM => v.visit_rows_from_item(&ast::RowsFromItem {
             syntax: node.clone(),
         }),
         K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {

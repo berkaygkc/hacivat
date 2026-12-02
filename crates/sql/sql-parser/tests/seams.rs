@@ -642,7 +642,7 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "DiscardStmt",
     "RefreshMatviewStmt",
     "PartitionSpec",
-    // ## m5-t14c: PostgreSQL's typed table (`pg_stmt.ungram`).
+    // ## m5-t14c: PostgreSQL's DDL nodes core names (`pg_stmt.ungram`).
     "OfType",
     "ConstraintAttribute",
     "TableNotNull",
@@ -653,6 +653,13 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "RelOptions",
     "ObjectSignature",
     "SignedNumber",
+    // ## m5-t14c: PostgreSQL's expression and table-function nodes (`pg_expr.ungram`).
+    "PgFuncCall",
+    "JsonTable",
+    "XmlTable",
+    "OverlapsExpr",
+    "ColumnTarget",
+    "RowsFrom",
     // ## m5-t15 (named exception): `mysql_query.ungram`'s `MatchExpr`, `DualTable`.
     "MatchExpr",
     "DualTable",
@@ -699,6 +706,8 @@ fn every_core_rule_is_referenced_or_a_root_and_defined_before_use() {
         "../grammar/mysql_query.ungram",
         // ## m5-t14b (named exception).
         "../grammar/pg_stmt.ungram",
+        // ## m5-t14c (named exception).
+        "../grammar/pg_expr.ungram",
         // ## m5-t16 (named exception).
         "../grammar/mysql_stmt.ungram",
     ]

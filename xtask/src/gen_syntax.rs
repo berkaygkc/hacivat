@@ -2160,7 +2160,7 @@ mod tests {
             "DiscardStmt",
             "RefreshMatviewStmt",
             "PartitionSpec",
-            // ## m5-t14c: PostgreSQL's typed table (`pg_stmt.ungram`).
+            // ## m5-t14c: PostgreSQL's DDL nodes core names (`pg_stmt.ungram`).
             "OfType",
             "ConstraintAttribute",
             "TableNotNull",
@@ -2171,6 +2171,13 @@ mod tests {
             "RelOptions",
             "ObjectSignature",
             "SignedNumber",
+            // ## m5-t14c: PostgreSQL's expression and table-function nodes (`pg_expr.ungram`).
+            "PgFuncCall",
+            "JsonTable",
+            "XmlTable",
+            "OverlapsExpr",
+            "ColumnTarget",
+            "RowsFrom",
             // ## m5-t15: MySQL/MariaDB `MATCH … AGAINST`, `FROM DUAL` (`mysql_query.ungram`).
             "MatchExpr",
             "DualTable",

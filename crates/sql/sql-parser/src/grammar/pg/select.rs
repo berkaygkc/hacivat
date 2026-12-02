@@ -484,7 +484,9 @@ fn distinct_clause(p: &mut Parser<'_>) -> bool {
 /// `TARGET_LIST { TARGET (',' TARGET)* }`; none at all is allowed unless `DISTINCT` came first
 /// (`SELECT FROM t`, `SELECT;`). A comma before the end of the list is `TrailingComma`.
 pub(crate) fn target_list(p: &mut Parser<'_>, required: bool) {
-    if at_clause_end(p) || p.at_kw(kw::INTO) {
+    // ## m5-t14c: `INSERT … SELECT RETURNING …` (an empty target list before the INSERT's
+    // `RETURNING`, a reserved word).
+    if at_clause_end(p) || p.at_kw(kw::INTO) || p.at_kw(kw::RETURNING) {
         if required {
             p.error(E::ExpectedExpression);
         }
@@ -507,7 +509,7 @@ pub(crate) fn target_list(p: &mut Parser<'_>, required: bool) {
 /// `TARGET { STAR | Expr ALIAS? }`: `AS` any word (`ColLabel`), or a bare label.
 fn target(p: &mut Parser<'_>) {
     let m = p.start();
-    if atom::star_ahead(p) {
+    if atom::star_ahead(p) && !super::expr::qualified_star_in_expr(p) {
         star(p);
     } else {
         expr_or_missing(p);
@@ -615,12 +617,33 @@ fn at_join(p: &Parser<'_>) -> bool {
 /// A `FromItem` with its joins: `JOIN_EXPR { lhs JOIN_TYPE rhs JoinConstraint? }`, left-deep;
 /// every join but `CROSS` and `NATURAL` needs `ON` or `USING`, and those two take none.
 pub(crate) fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
-    let mut lhs = from_primary(p)?;
+    from_item_flagged(p).map(|(m, _)| m)
+}
+
+/// [`from_item`], also answering whether the item is a parenthesised join with an alias and no
+/// join after it (the server's `table_ref`, never a `joined_table`).
+fn from_item_flagged(p: &mut Parser<'_>) -> Option<(CompletedMarker, bool)> {
+    let (lhs, aliased) = from_primary(p)?;
+    if !at_join(p) {
+        return Some((lhs, aliased));
+    }
+    Some((joins(p, lhs), false))
+}
+
+/// The joins after `lhs`, left-deep. ## m5-t14c: a qualified join whose right side is followed
+/// by another join before its `ON`/`USING` nests that join on the right (`a JOIN b JOIN c ON x
+/// ON y` is `a JOIN (b JOIN c ON x) ON y`, the server's `table_ref: joined_table`), one nesting
+/// level each.
+fn joins(p: &mut Parser<'_>, mut lhs: CompletedMarker) -> CompletedMarker {
     while at_join(p) {
         let m = lhs.precede(p);
         let unconstrained = join_type(p);
-        if from_primary(p).is_none() {
-            p.error(E::ExpectedIdentifier);
+        match from_primary(p) {
+            Some((rhs, _)) if !unconstrained && at_join(p) => {
+                let _ = p.nest(|p| joins(p, rhs));
+            }
+            Some(_) => {}
+            None => p.error(E::ExpectedIdentifier),
         }
         if !unconstrained {
             if p.at_kw(kw::ON) {
@@ -647,7 +670,7 @@ pub(crate) fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         }
         lhs = m.complete(p, K::JOIN_EXPR);
     }
-    Some(lhs)
+    lhs
 }
 
 /// `JOIN_TYPE { 'NATURAL'? ('INNER' | 'CROSS' | ('LEFT' | 'RIGHT' | 'FULL') 'OUTER'?)? 'JOIN'
@@ -667,15 +690,24 @@ fn join_type(p: &mut Parser<'_>) -> bool {
 }
 
 /// One table source: `TABLE_REF`, `FUNCTION_REF`, `SUBQUERY_REF` or `PAREN_FROM_ITEM` (a
-/// parenthesised join: the server's grammar has no parenthesised single table).
-fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+/// parenthesised join: the server's grammar has no parenthesised single table); answers whether
+/// it is a parenthesised join with an alias (## m5-t14c).
+fn from_primary(p: &mut Parser<'_>) -> Option<(CompletedMarker, bool)> {
+    let mut aliased = false;
+    let m = from_primary_inner(p, &mut aliased)?;
+    Some((m, aliased))
+}
+
+fn from_primary_inner(p: &mut Parser<'_>, aliased: &mut bool) -> Option<CompletedMarker> {
     if p.at(K::L_PAREN) {
         // A derived table when a query starts after the run of `(` (a bounded look ahead).
         let mut n = 1;
         while n < 32 && p.nth(n) == K::L_PAREN {
             n += 1;
         }
-        let query = nth_starts_query(p, n);
+        // ## m5-t14c: `((SELECT …) a JOIN …)` is a parenthesised join whose first item is a
+        // derived table, not a derived table.
+        let query = nth_starts_query(p, n) && !(n > 1 && paren_join_after_group(p));
         let m = p.start();
         let inside = |p: &mut Parser<'_>| {
             p.bump(); // (
@@ -684,8 +716,11 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 expect_r_paren(p);
                 K::SUBQUERY_REF
             } else {
-                match from_item(p) {
-                    Some(inner) if matches!(inner.kind(), K::JOIN_EXPR | K::PAREN_FROM_ITEM) => {}
+                match from_item_flagged(p) {
+                    // ## m5-t14c: an aliased parenthesised join is a `table_ref`, not a
+                    // `joined_table` (`((a JOIN b) x)` is an error).
+                    Some((inner, false))
+                        if matches!(inner.kind(), K::JOIN_EXPR | K::PAREN_FROM_ITEM) => {}
                     Some(_) => p.error(E::UnexpectedToken),
                     None => p.error(E::ExpectedIdentifier),
                 }
@@ -702,8 +737,18 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         let kind = kind.unwrap_or(K::PAREN_FROM_ITEM);
         if kind == K::SUBQUERY_REF {
             table_alias(p);
+        } else if at_table_alias(p) {
+            // ## m5-t14c: `'(' joined_table ')' alias_clause`.
+            table_alias(p);
+            *aliased = true;
         }
         return Some(m.complete(p, kind));
+    }
+    // ## m5-t14c: `[LATERAL] JSON_TABLE (…)`, `[LATERAL] XMLTABLE (…)`.
+    if super::special::at_table_function(p, 0)
+        || (p.at_kw(kw::LATERAL) && super::special::at_table_function(p, 1))
+    {
+        return Some(super::special::table_function(p));
     }
     if p.at_kw(kw::LATERAL) {
         let m = p.start();
@@ -718,19 +763,28 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             table_alias(p);
             return Some(m.complete(p, K::SUBQUERY_REF));
         }
+        if p.at_kw(kw::ROWS) && p.nth_at_kw(1, kw::FROM) && p.nth(2) == K::L_PAREN {
+            rows_from(p);
+            ordinality(p);
+            func_alias(p);
+            return Some(m.complete(p, K::FUNCTION_REF));
+        }
         if nth_is_name(p, 0) && p.nth(qualified_len(p, 0)) == K::L_PAREN {
             function_call(p);
             ordinality(p);
-            table_alias(p);
+            func_alias(p);
             return Some(m.complete(p, K::FUNCTION_REF));
         }
         p.error(E::UnexpectedToken);
         return Some(m.complete(p, K::SUBQUERY_REF));
     }
-    if p.at_kw(kw::ROWS) && p.nth_at_kw(1, kw::FROM) {
-        // `ROWS FROM (f(), g())` has no place in the tree.
-        p.error(E::UnsupportedFeature);
-        return None;
+    if p.at_kw(kw::ROWS) && p.nth_at_kw(1, kw::FROM) && p.nth(2) == K::L_PAREN {
+        // ## m5-t14c: `ROWS FROM (f(…) [AS (…)], …) [WITH ORDINALITY] [alias]`.
+        let m = p.start();
+        rows_from(p);
+        ordinality(p);
+        func_alias(p);
+        return Some(m.complete(p, K::FUNCTION_REF));
     }
     if p.at_kw(kw::ONLY) {
         let m = p.start();
@@ -749,7 +803,7 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             let m = p.start();
             function_call(p);
             ordinality(p);
-            table_alias(p);
+            func_alias(p);
             return Some(m.complete(p, K::FUNCTION_REF));
         }
         let m = p.start();
@@ -782,9 +836,152 @@ fn ordinality(p: &mut Parser<'_>) {
     }
 }
 
+/// ## m5-t14c: whether the group the token 1 ahead opens (a `(`) is followed by an alias or a
+/// join inside the current `(`: then that `(` holds a join (a bounded look ahead of 4,096).
+fn paren_join_after_group(p: &Parser<'_>) -> bool {
+    let mut level = 0u32;
+    let mut n = 1;
+    while n < 4096 {
+        match p.nth(n) {
+            K::EOF | K::SEMICOLON => return false,
+            K::L_PAREN => level += 1,
+            K::R_PAREN => {
+                level -= 1;
+                if level == 0 {
+                    let after = n + 1;
+                    return p.nth_at_kw(after, kw::AS)
+                        || p.nth_at_kw(after, kw::JOIN)
+                        || p.nth_at_kw(after, kw::INNER)
+                        || p.nth_at_kw(after, kw::LEFT)
+                        || p.nth_at_kw(after, kw::RIGHT)
+                        || p.nth_at_kw(after, kw::FULL)
+                        || p.nth_at_kw(after, kw::CROSS)
+                        || p.nth_at_kw(after, kw::NATURAL)
+                        || (nth_is_name(p, after)
+                            && nth_name_ok(p, after, Pos::ColId)
+                            && !p.nth_at_kw(after, kw::UNION)
+                            && !p.nth_at_kw(after, kw::EXCEPT)
+                            && !p.nth_at_kw(after, kw::INTERSECT)
+                            && !p.nth_at_kw(after, kw::ORDER)
+                            && !p.nth_at_kw(after, kw::LIMIT)
+                            && !p.nth_at_kw(after, kw::OFFSET)
+                            && !p.nth_at_kw(after, kw::FETCH)
+                            && !p.nth_at_kw(after, kw::FOR)
+                            && !p.nth_at_kw(after, kw::WITH));
+                }
+            }
+            _ => {}
+        }
+        n += 1;
+    }
+    false
+}
+
+/// ## m5-t14c: `ROWS_FROM { 'ROWS' 'FROM' '(' ROWS_FROM_ITEM (',' …)* ')' }`, each
+/// `ROWS_FROM_ITEM { CALL_EXPR ('AS' TABLE_ELEMENT_LIST)? }` (`rowsfrom_item: func_expr_windowless
+/// opt_col_def_list`), at `ROWS FROM (`; one nesting level.
+fn rows_from(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // ROWS
+    p.bump(); // FROM
+    let _ = p.nest(|p| {
+        p.bump(); // (
+        loop {
+            let i = p.start();
+            if nth_is_name(p, 0) && p.nth(qualified_len(p, 0)) == K::L_PAREN {
+                function_call(p);
+            } else {
+                p.error(E::ExpectedIdentifier);
+            }
+            if p.at_kw(kw::AS) && p.nth(1) == K::L_PAREN {
+                p.bump(); // AS
+                column_defs(p);
+            }
+            i.complete(p, K::ROWS_FROM_ITEM);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+        expect_r_paren(p);
+    });
+    m.complete(p, K::ROWS_FROM);
+}
+
+/// ## m5-t14c: a function's `func_alias_clause`: a table alias, `AS (column definitions)`, or an
+/// alias with column definitions (`AS t (a int, b text)`, `t (a int)`) as a `TABLE_ELEMENT_LIST`
+/// after the `ALIAS`.
+fn func_alias(p: &mut Parser<'_>) {
+    if p.at_kw(kw::AS) && p.nth(1) == K::L_PAREN {
+        p.bump(); // AS
+        column_defs(p);
+        return;
+    }
+    table_alias_with(p, true);
+}
+
+/// Whether the `(` at the token `n` ahead opens column definitions (`(a int, …)`), not names.
+fn column_defs_at(p: &Parser<'_>, n: usize) -> bool {
+    p.nth(n) == K::L_PAREN
+        && nth_is_name(p, n + 1)
+        && !matches!(p.nth(n + 2), K::COMMA | K::R_PAREN)
+}
+
+/// `TABLE_ELEMENT_LIST { '(' COLUMN_DEF (',' COLUMN_DEF)* ')' }` of `name type [COLLATE c]`
+/// (`TableFuncElementList`), at `(`, one nesting level.
+fn column_defs(p: &mut Parser<'_>) {
+    let m = p.start();
+    let _ = p.nest(|p| {
+        p.bump(); // (
+        loop {
+            let c = p.start();
+            if nth_is_name(p, 0) && nth_name_ok(p, 0, Pos::ColId) {
+                names::name_node(p, K::NAME, Pos::ColId);
+            } else {
+                p.error(E::ExpectedIdentifier);
+            }
+            super::types::type_ref(p);
+            if p.at_kw(kw::COLLATE) {
+                let k = p.start();
+                let cc = p.start();
+                p.bump(); // COLLATE
+                if nth_is_name(p, 0) && nth_name_ok(p, 0, Pos::ColId) {
+                    names::qualified_name(p, Pos::ColId);
+                } else {
+                    p.error(E::ExpectedIdentifier);
+                }
+                cc.complete(p, K::COLLATE_CONSTRAINT);
+                k.complete(p, K::COLUMN_CONSTRAINT);
+            }
+            c.complete(p, K::COLUMN_DEF);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+        expect_r_paren(p);
+    });
+    m.complete(p, K::TABLE_ELEMENT_LIST);
+}
+
+/// ## m5-t14c: whether a table alias starts here (`AS`, or a bare `ColId` that does not continue
+/// the `FROM` clause).
+fn at_table_alias(p: &Parser<'_>) -> bool {
+    p.at_kw(kw::AS)
+        || match p.current() {
+            K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => true,
+            K::WORD => nth_name_ok(p, 0, Pos::ColId) && !stops_name(p),
+            _ => false,
+        }
+}
+
 /// A table's `ALIAS { 'AS'? NAME COLUMN_ALIAS_LIST? }`: a `ColId` with or without `AS`, never a
 /// word that can continue the `FROM` clause.
-fn table_alias(p: &mut Parser<'_>) {
+pub(crate) fn table_alias(p: &mut Parser<'_>) {
+    table_alias_with(p, false);
+}
+
+/// [`table_alias`]; `coldefs`: a `(` that opens column definitions ends the `ALIAS` and is read
+/// as a `TABLE_ELEMENT_LIST` after it (a function's alias).
+fn table_alias_with(p: &mut Parser<'_>, coldefs: bool) {
     let has_as = p.at_kw(kw::AS);
     let bare_ok = match p.current() {
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => true,
@@ -804,6 +1001,11 @@ fn table_alias(p: &mut Parser<'_>) {
         }
     } else {
         names::name_node(p, K::NAME, Pos::ColId);
+    }
+    if coldefs && column_defs_at(p, 0) {
+        m.complete(p, K::ALIAS);
+        column_defs(p);
+        return;
     }
     if p.at(K::L_PAREN) {
         name_list(p, K::COLUMN_ALIAS_LIST, K::NAME);

@@ -254,7 +254,8 @@ fn pratt(p: &mut Parser<'_>, min_bp: u8, lhs: Option<CompletedMarker>) -> Option
                 (at_time_zone(p, lhs, op, local), !local)
             }
             Form::Field => {
-                if lhs.kind() != K::PAREN_EXPR {
+                // ## m5-t14c: PostgreSQL selects a field after a subscript too (`a[1].f`).
+                if !field_base(p, lhs.kind()) {
                     break;
                 }
                 (field(p, lhs), false)
@@ -266,6 +267,13 @@ fn pratt(p: &mut Parser<'_>, min_bp: u8, lhs: Option<CompletedMarker>) -> Option
         last_rank = Some(op.rank());
     }
     Some(lhs)
+}
+
+/// ## m5-t14c: whether a node of `kind` may take a field selection: a parenthesised expression,
+/// or (PostgreSQL) a subscript (`a[1].f`). Its own frame, off [`pratt`]'s.
+#[inline(never)]
+fn field_base(p: &Parser<'_>, kind: K) -> bool {
+    kind == K::PAREN_EXPR || (kind == K::INDEX_EXPR && is_pg(p))
 }
 
 /// A prefix operator with its operand, or a primary (its own function: its frame is off the
@@ -510,6 +518,10 @@ fn is_expr(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> (CompletedMa
     let m = lhs.precede(p);
     p.bump(); // IS
     p.eat_kw(kw::NOT);
+    // ## m5-t14c: PostgreSQL's `IS [NOT] JSON …`, `DOCUMENT`, `[form] NORMALIZED`.
+    if is_pg(p) && pg::special_is_tail(p) {
+        return (m.complete(p, K::IS_EXPR), false);
+    }
     let sqlite = is_sqlite(p);
     let k = p.nth_kw(0);
     // By spelling: SQLite's keyword table has no `TRUE`/`FALSE`.
