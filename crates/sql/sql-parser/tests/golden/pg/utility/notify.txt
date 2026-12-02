@@ -1,0 +1,11 @@
+-- construct: NOTIFY
+-- kind: Notify
+NOTIFY events, 'payload'
+----
+SOURCE_FILE
+  NOTIFY_STMT
+    WORD "NOTIFY"
+    NAME
+      IDENT "events"
+    COMMA ","
+    STRING "'payload'"

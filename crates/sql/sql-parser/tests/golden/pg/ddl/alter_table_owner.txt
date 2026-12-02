@@ -1,0 +1,16 @@
+-- construct: ALTER TABLE OWNER
+-- kind: AlterTable
+ALTER TABLE t OWNER TO CURRENT_USER
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    OWNER_TO
+      WORD "OWNER"
+      WORD "TO"
+      NAME
+        IDENT "CURRENT_USER"

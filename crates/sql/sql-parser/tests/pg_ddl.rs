@@ -1,0 +1,934 @@
+//! M5 Task 14b: the PostgreSQL DDL grammar (SQL-PARSE-02 PG, R-M5-10's DDL heads: CREATE
+//! TABLE/VIEW/MATERIALIZED VIEW/INDEX/SCHEMA/SEQUENCE/TYPE/DOMAIN/EXTENSION/POLICY/FUNCTION/
+//! PROCEDURE/TRIGGER, ALTER TABLE, ALTER SEQUENCE, RENAME, SET SCHEMA, DROP, TRUNCATE, COMMENT,
+//! GRANT, REVOKE), as goldens (`tests/golden/pg/ddl/*.txt`) and as the plan's cases. The review
+//! probes are in `tests/golden/pg/probes.txt` (checked by `pg_query.rs` and, against
+//! libpg_query, by `sql-safety/tests/pg_query_oracle.rs`).
+
+#[path = "support/core.rs"]
+mod core;
+#[path = "support/pg_stmt.rs"]
+mod pg_stmt;
+
+use core::*;
+use pg_stmt::*;
+use sql_parser::{ParseErrorCode as E, validate_strict};
+use sql_syntax::{StmtKind, SyntaxKind as K};
+
+#[test]
+fn ddl_goldens_match_their_trees() {
+    let n = check_goldens("ddl");
+    assert!(n >= 25, "{n} goldens");
+}
+
+/// The DDL heads of R-M5-10's list and Task 14b's scope: each has a golden.
+#[test]
+fn every_pg_ddl_construct_has_a_golden() {
+    every_construct_has_a_golden(
+        "ddl",
+        &[
+            "CREATE TABLE",
+            "column constraints",
+            "table constraints",
+            "PARTITION BY",
+            "INHERITS",
+            "LIKE",
+            "CREATE TABLE AS",
+            "CREATE VIEW",
+            "CREATE MATERIALIZED VIEW",
+            "CREATE INDEX",
+            "CREATE INDEX CONCURRENTLY",
+            "CREATE SCHEMA with elements",
+            "CREATE SEQUENCE",
+            "ALTER SEQUENCE",
+            "CREATE TYPE AS ENUM",
+            "CREATE TYPE AS composite",
+            "CREATE DOMAIN",
+            "CREATE FUNCTION",
+            "CREATE PROCEDURE",
+            "CREATE TRIGGER",
+            "CREATE EXTENSION",
+            "CREATE POLICY",
+            "ALTER TABLE ADD/DROP/ALTER COLUMN",
+            "ALTER TABLE ADD/DROP CONSTRAINT",
+            "ALTER TABLE RENAME",
+            "ALTER TABLE SET SCHEMA",
+            "ALTER TABLE OWNER",
+            "DROP",
+            "TRUNCATE",
+            "COMMENT",
+            "GRANT",
+            "GRANT role",
+            "REVOKE",
+        ],
+    );
+}
+
+// ---------------------------------------------------------------- the plan's cases
+
+/// FX-SPLIT-PG-02: a function whose body is a named dollar string holding `$$…$$` and `;`: the
+/// body is one `DOLLAR_STRING` token of the `ROUTINE_BODY` (D-04), and Strict accepts the
+/// statement as `CreateFunction`.
+#[test]
+fn function_body_is_one_string_token() {
+    let fixture = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sql-testkit/corpus/fixtures/FX-SPLIT-PG-02.sql"),
+    )
+    .unwrap();
+    // The fixture's first statement: everything up to the `;` after the closing `$body$`.
+    let start = fixture.find("CREATE").unwrap();
+    let end = fixture.find("$body$;").unwrap() + "$body$".len();
+    let text = &fixture[start..end];
+    assert!(text.contains("$$x;y$$") && text.contains("RETURN s || ';'"));
+    accepts(text, StmtKind::CreateFunction);
+    let s = stmt(text);
+    let body = find(&s, K::ROUTINE_BODY).unwrap();
+    let strings: Vec<_> = body
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| t.kind() == K::DOLLAR_STRING)
+        .collect();
+    assert_eq!(strings.len(), 1);
+    assert!(strings[0].text().starts_with("$body$") && strings[0].text().ends_with("$body$"));
+    // Nothing of the body is a node: the body token holds every statement of it.
+    assert!(
+        s.descendants()
+            .all(|n| !n.text_range().contains_range(strings[0].text_range())
+                || n.kind() != K::SELECT_STMT)
+    );
+    // A single-quoted body and an `AS 'obj', 'symbol'` pair are one string token each.
+    accepts(
+        "CREATE FUNCTION f(int) RETURNS int AS 'select $1; select 2' LANGUAGE sql",
+        StmtKind::CreateFunction,
+    );
+    accepts(
+        "CREATE FUNCTION f(int) RETURNS int AS 'lib', 'sym' LANGUAGE c STRICT",
+        StmtKind::CreateFunction,
+    );
+    // `BEGIN ATOMIC … END` has statements, not a string: no place in the tree (fail closed).
+    rejects("CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END");
+}
+
+// ---------------------------------------------------------------- accepted forms
+
+#[test]
+fn create_table_forms_follow_the_server() {
+    for text in [
+        "CREATE TABLE t (a int)",
+        "CREATE TABLE t ()",
+        "CREATE TEMP TABLE IF NOT EXISTS s.t (a int NOT NULL, b text DEFAULT 'x')",
+        "CREATE UNLOGGED TABLE t (a int)",
+        "CREATE TEMPORARY TABLE t (a int) ON COMMIT DROP",
+        "CREATE TEMP TABLE t (a int) ON COMMIT DELETE ROWS",
+        "CREATE TABLE t (a int PRIMARY KEY, b int UNIQUE, c int REFERENCES u (a) ON DELETE CASCADE)",
+        "CREATE TABLE t (a int CONSTRAINT k CHECK (a > 0) NO INHERIT, b int NULL)",
+        "CREATE TABLE t (a int GENERATED ALWAYS AS IDENTITY, b int GENERATED BY DEFAULT AS IDENTITY)",
+        "CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a * 2) STORED)",
+        "CREATE TABLE t (a text COLLATE \"C\", b int UNIQUE NULLS NOT DISTINCT)",
+        "CREATE TABLE t (a int REFERENCES u MATCH FULL ON UPDATE SET NULL ON DELETE SET DEFAULT (a) DEFERRABLE INITIALLY DEFERRED)",
+        "CREATE TABLE t (a int, b int, PRIMARY KEY (a, b), UNIQUE (b) INCLUDE (a), CONSTRAINT f FOREIGN KEY (a) REFERENCES u (x))",
+        "CREATE TABLE t (a int, CHECK (a > (SELECT 1)), UNIQUE NULLS DISTINCT (a) WITH (fillfactor = 70) USING INDEX TABLESPACE ts)",
+        "CREATE TABLE t (LIKE u INCLUDING ALL EXCLUDING INDEXES, c int)",
+        "CREATE TABLE t (a int) INHERITS (u, s.v)",
+        "CREATE TABLE t (a int, b text) PARTITION BY RANGE (a, (lower(b)), b COLLATE \"C\" text_ops)",
+        "CREATE TABLE t (a int) PARTITION BY LIST (a)",
+        "CREATE TABLE t (a int) PARTITION BY HASH (coalesce(a, 0))",
+        "CREATE TABLE t (a int) WITH (fillfactor = 70, autovacuum_enabled = false) TABLESPACE ts",
+        "CREATE TABLE t (a int DEFAULT nextval('s'), b timestamptz DEFAULT now() NOT NULL)",
+        "CREATE TABLE t (a int DEFAULT 1 + 2 CHECK (a < 10))",
+        "CREATE TABLE \"T\" (\"A\" int[], b numeric(10, 2), c double precision, d varchar(20))",
+        "CREATE TABLE t (a int, b int, c int GENERATED ALWAYS AS (a + b))",
+        "CREATE TABLE t (a int CHECK (a > 0) NOT ENFORCED)",
+    ] {
+        accepts(text, StmtKind::CreateTable);
+    }
+    for text in [
+        "CREATE TABLE t AS SELECT 1",
+        "CREATE TABLE IF NOT EXISTS t (a, b) AS SELECT 1, 2 WITH NO DATA",
+        "CREATE TEMP TABLE t WITH (fillfactor = 50) ON COMMIT PRESERVE ROWS AS VALUES (1)",
+        "CREATE TABLE t AS TABLE u",
+        "CREATE TABLE t AS (SELECT 1) WITH DATA",
+        "CREATE UNLOGGED TABLE t TABLESPACE ts AS WITH x AS (SELECT 1) SELECT * FROM x",
+        // The server runs a CTAS's query at the top level: a data-modifying CTE is allowed.
+        "CREATE TABLE t AS WITH d AS (DELETE FROM u RETURNING *) SELECT * FROM d",
+    ] {
+        accepts(text, StmtKind::CreateTableAs);
+    }
+}
+
+#[test]
+fn create_table_forms_the_tree_has_no_place_for_are_rejected() {
+    for text in [
+        // A plain table's column needs a type; a CTAS's column list is names only.
+        "CREATE TABLE t (a)",
+        "CREATE TABLE t (a int) AS SELECT 1",
+        "CREATE TABLE t () AS SELECT 1",
+        // Typed tables, partitions, access methods, EXCLUDE, identity options.
+        "CREATE TABLE t OF ty",
+        "CREATE TABLE p PARTITION OF t FOR VALUES IN (1)",
+        "CREATE TABLE t (a int) USING heap",
+        "CREATE TABLE t (a int, EXCLUDE USING gist (a WITH =))",
+        "CREATE TABLE t (a int GENERATED ALWAYS AS IDENTITY (START WITH 10))",
+        // An expression column is ALWAYS; DEFAULT is a b_expr.
+        "CREATE TABLE t (a int GENERATED BY DEFAULT AS (1) STORED)",
+        "CREATE TABLE t (a int DEFAULT 1 IS NULL)",
+        // CONSTRAINT name before COLLATE; partition strategies; a CTAS without a query.
+        "CREATE TABLE t (a text CONSTRAINT c COLLATE \"C\")",
+        "CREATE TABLE t (a int) PARTITION BY ROUND (a)",
+        "CREATE TABLE t AS EXECUTE p",
+        "CREATE TABLE t",
+        "CREATE TABLE t (a int UNIQUE DEFERRABLE)",
+        "CREATE TABLE t (a int, PRIMARY KEY (a) DEFERRABLE)",
+        "CREATE TABLE t (a int REFERENCES u INITIALLY DEFERRED)",
+        "CREATE TABLE t (a int, b text) WITH (toast.autovacuum_enabled = false)",
+        "CREATE TABLE t (a int REFERENCES u ON UPDATE SET NULL (a))",
+    ] {
+        rejects(text);
+    }
+    for text in [
+        "CREATE OR REPLACE TABLE t (a int)",
+        "CREATE TEMP FUNCTION f() RETURNS int AS 'x'",
+    ] {
+        assert_eq!(kind_of(text), StmtKind::Unknown, "{text}");
+        strict_rejects(text);
+    }
+    // A version gate: a virtual column and `[NOT] ENFORCED` are PostgreSQL 18's.
+    rejects_in(
+        "CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a))",
+        pg_at(17),
+    );
+    rejects_in(
+        "CREATE TABLE t (a int CHECK (a > 0) NOT ENFORCED)",
+        pg_at(17),
+    );
+    accepts_in(
+        "CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a) STORED)",
+        pg_at(17),
+        StmtKind::CreateTable,
+    );
+}
+
+#[test]
+fn views_and_materialized_views() {
+    for text in [
+        "CREATE VIEW v AS SELECT 1",
+        "CREATE OR REPLACE TEMP VIEW s.v (a, b) WITH (security_barrier) AS SELECT 1, 2 WITH LOCAL CHECK OPTION",
+        "CREATE RECURSIVE VIEW v (n) AS VALUES (1) UNION ALL SELECT n + 1 FROM v WHERE n < 5",
+        "CREATE VIEW v AS WITH x AS (SELECT 1) SELECT * FROM x WITH CHECK OPTION",
+        "CREATE TEMPORARY VIEW v AS TABLE t",
+    ] {
+        accepts(text, StmtKind::CreateView);
+    }
+    for text in [
+        "CREATE MATERIALIZED VIEW m AS SELECT 1",
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS m (a) WITH (fillfactor = 70) AS SELECT 1 WITH NO DATA",
+    ] {
+        accepts(text, StmtKind::CreateMaterializedView);
+    }
+    for text in [
+        // A view's query never holds a data-modifying CTE (the server's analysis refuses it).
+        "CREATE VIEW v AS WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+        "CREATE MATERIALIZED VIEW m AS WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+        "CREATE RECURSIVE VIEW v AS SELECT 1",
+        "CREATE VIEW v AS DELETE FROM t",
+        "CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1",
+        "CREATE MATERIALIZED VIEW m TABLESPACE ts AS SELECT 1",
+        "CREATE UNLOGGED VIEW v AS SELECT 1",
+    ] {
+        strict_rejects(text);
+    }
+}
+
+#[test]
+fn indexes_schemas_sequences_types_domains() {
+    for text in [
+        "CREATE INDEX ON t (a)",
+        "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS i ON ONLY s.t USING btree (a DESC NULLS LAST, (lower(b)) text_pattern_ops, c COLLATE \"C\") INCLUDE (d) WITH (fillfactor = 90) TABLESPACE ts WHERE a > 0",
+        "CREATE INDEX i ON t (coalesce(a, b), (a + b), f(a))",
+    ] {
+        accepts(text, StmtKind::CreateIndex);
+    }
+    for text in [
+        "CREATE SCHEMA s",
+        "CREATE SCHEMA IF NOT EXISTS s AUTHORIZATION r",
+        "CREATE SCHEMA AUTHORIZATION CURRENT_USER",
+        "CREATE SCHEMA s CREATE TABLE t (a int) CREATE VIEW v AS SELECT * FROM t CREATE INDEX ON t (a) CREATE SEQUENCE q GRANT SELECT ON t TO PUBLIC",
+    ] {
+        accepts(text, StmtKind::CreateSchema);
+    }
+    for text in [
+        "CREATE SEQUENCE s",
+        "CREATE TEMP SEQUENCE IF NOT EXISTS s AS bigint INCREMENT BY -1 MINVALUE -100 NO MAXVALUE START WITH -1 CACHE 10 CYCLE OWNED BY t.a",
+        "CREATE UNLOGGED SEQUENCE s OWNED BY NONE",
+    ] {
+        accepts(text, StmtKind::CreateSequence);
+    }
+    for text in [
+        "ALTER SEQUENCE s RESTART",
+        "ALTER SEQUENCE IF EXISTS s RESTART WITH 5 NO CYCLE INCREMENT 2",
+    ] {
+        accepts(text, StmtKind::AlterSequence);
+    }
+    accepts(
+        "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+        StmtKind::CreateEnumType,
+    );
+    accepts("CREATE TYPE s.e AS ENUM ()", StmtKind::CreateEnumType);
+    accepts(
+        "CREATE TYPE c AS (a int, b text COLLATE \"C\")",
+        StmtKind::CreateCompositeType,
+    );
+    accepts("CREATE TYPE c AS ()", StmtKind::CreateCompositeType);
+    for text in [
+        "CREATE DOMAIN d AS int",
+        "CREATE DOMAIN d text COLLATE \"C\" DEFAULT 'x' CONSTRAINT k CHECK (VALUE <> '') NOT NULL",
+    ] {
+        accepts(text, StmtKind::CreateDomain);
+    }
+    for text in [
+        "CREATE SCHEMA IF NOT EXISTS s CREATE TABLE t (a int)",
+        "CREATE SCHEMA s CREATE TABLE t AS SELECT 1",
+        "CREATE SCHEMA s CREATE FUNCTION f() RETURNS int AS 'select 1' LANGUAGE sql",
+        "CREATE INDEX IF NOT EXISTS ON t (a)",
+        "CREATE INDEX ON t (a) NULLS NOT DISTINCT",
+        "CREATE INDEX ON t (a opclass(k = 1))",
+        "CREATE SEQUENCE s SEQUENCE NAME x",
+        "CREATE TYPE e AS ENUM (a)",
+        "CREATE DOMAIN d int UNIQUE",
+    ] {
+        rejects(text);
+    }
+    // Other `CREATE TYPE` forms and `ALTER SEQUENCE … OWNER TO` are other statements.
+    for text in [
+        "CREATE TYPE r AS RANGE (subtype = int)",
+        "CREATE TYPE shell",
+        "ALTER SEQUENCE s OWNER TO r",
+        "ALTER SEQUENCE s",
+    ] {
+        assert_eq!(kind_of(text), StmtKind::Unknown, "{text}");
+        strict_rejects(text);
+    }
+}
+
+#[test]
+fn routines_triggers_extensions_policies() {
+    for text in [
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$",
+        "CREATE OR REPLACE FUNCTION s.f(a int, OUT b text, INOUT c int DEFAULT 1, VARIADIC d int[]) RETURNS SETOF record LANGUAGE plpgsql STABLE STRICT SECURITY DEFINER PARALLEL SAFE COST 10 ROWS 5 SET search_path = s, public AS $$ BEGIN END $$",
+        "CREATE FUNCTION f(int, text) RETURNS TABLE (a int, b text) AS 'x' LANGUAGE sql IMMUTABLE LEAKPROOF",
+        "CREATE FUNCTION f(a int = 1) RETURNS int LANGUAGE sql RETURN a + 1",
+        "CREATE FUNCTION f(double precision, timestamp with time zone, character varying) RETURNS trigger AS 'x' LANGUAGE plpgsql",
+        "CREATE FUNCTION f(a IN int) RETURNS void LANGUAGE sql CALLED ON NULL INPUT VOLATILE NOT LEAKPROOF AS ''",
+        "CREATE FUNCTION f() RETURNS int SET work_mem FROM CURRENT EXTERNAL SECURITY INVOKER RETURNS NULL ON NULL INPUT WINDOW AS 'x' LANGUAGE c",
+    ] {
+        accepts(text, StmtKind::CreateFunction);
+    }
+    for text in [
+        "CREATE PROCEDURE p() LANGUAGE sql AS $$ INSERT INTO t VALUES (1) $$",
+        "CREATE OR REPLACE PROCEDURE p(IN a int, OUT b int) AS 'x' LANGUAGE plpgsql",
+    ] {
+        accepts(text, StmtKind::CreateProcedure);
+    }
+    for text in [
+        "CREATE TRIGGER g BEFORE INSERT OR UPDATE OF a, b ON t FOR EACH ROW EXECUTE FUNCTION f()",
+        "CREATE OR REPLACE TRIGGER g AFTER DELETE OR TRUNCATE ON s.t REFERENCING OLD TABLE AS o FOR EACH STATEMENT WHEN (pg_trigger_depth() < 1) EXECUTE PROCEDURE s.f(1, 'x', y, 2.5)",
+        "CREATE TRIGGER g INSTEAD OF UPDATE ON v FOR EACH ROW EXECUTE FUNCTION f()",
+        "CREATE CONSTRAINT TRIGGER g AFTER INSERT ON t FROM u DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION f()",
+    ] {
+        accepts(text, StmtKind::CreateTrigger);
+    }
+    for text in [
+        "CREATE EXTENSION hstore",
+        "CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\" WITH SCHEMA s VERSION '1.1' CASCADE",
+    ] {
+        accepts(text, StmtKind::CreateExtension);
+    }
+    for text in [
+        "CREATE POLICY p ON t",
+        "CREATE POLICY p ON s.t AS RESTRICTIVE FOR SELECT TO r, PUBLIC USING (a = current_user) WITH CHECK (b > 0)",
+    ] {
+        accepts(text, StmtKind::CreatePolicy);
+    }
+    for text in [
+        "CREATE FUNCTION f(a t.c%TYPE) RETURNS int AS 'x' LANGUAGE sql",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE 'sql' AS 'x'",
+        "CREATE FUNCTION f() RETURNS int TRANSFORM FOR TYPE int AS 'x'",
+        "CREATE PROCEDURE p() RETURNS int AS 'x'",
+        "CREATE FUNCTION f(int int) RETURNS int AS 'x'",
+        "CREATE TRIGGER g AFTER INSERT ON t EXECUTE FUNCTION f(1 + 2)",
+        "CREATE TRIGGER g BEFORE INSERT ON t FROM u EXECUTE FUNCTION f()",
+        "CREATE CONSTRAINT TRIGGER g BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()",
+        "CREATE CONSTRAINT TRIGGER g AFTER INSERT ON t EXECUTE FUNCTION f()",
+        "CREATE TRIGGER g AFTER INSERT ON t REFERENCING NEW ROW AS n EXECUTE FUNCTION f()",
+        "CREATE TRIGGER s.g AFTER INSERT ON t EXECUTE FUNCTION f()",
+        "CREATE POLICY p ON t AS SOMETIMES",
+    ] {
+        rejects(text);
+    }
+    // `OR REPLACE` objects outside the list are other statements.
+    for text in [
+        "CREATE OR REPLACE RULE r AS ON INSERT TO t DO NOTHING",
+        "CREATE OR REPLACE AGGREGATE a (int) (sfunc = f, stype = int)",
+        "CREATE OR REPLACE LANGUAGE plpgsql",
+    ] {
+        assert_eq!(kind_of(text), StmtKind::Unknown, "{text}");
+        strict_rejects(text);
+    }
+}
+
+#[test]
+fn alter_table_and_rename_and_set_schema() {
+    for text in [
+        "ALTER TABLE t ADD COLUMN a int",
+        "ALTER TABLE IF EXISTS ONLY s.t ADD IF NOT EXISTS a int NOT NULL DEFAULT 0, DROP COLUMN IF EXISTS b CASCADE, DROP c",
+        "ALTER TABLE t ALTER COLUMN a TYPE bigint USING a::bigint, ALTER b SET DATA TYPE text COLLATE \"C\"",
+        "ALTER TABLE t ALTER a SET DEFAULT now(), ALTER b DROP DEFAULT, ALTER c SET NOT NULL, ALTER d DROP NOT NULL",
+        "ALTER TABLE t ADD CONSTRAINT k CHECK (a > 0) NOT VALID, ADD UNIQUE (a), ADD FOREIGN KEY (a) REFERENCES u",
+        "ALTER TABLE t DROP CONSTRAINT IF EXISTS k RESTRICT",
+        "ALTER TABLE t * OWNER TO CURRENT_USER",
+        "ALTER TABLE t ADD COLUMN a int DEFAULT f() CHECK (a > (SELECT 0))",
+    ] {
+        accepts(text, StmtKind::AlterTable);
+    }
+    for text in [
+        "ALTER TABLE t RENAME TO u",
+        "ALTER TABLE IF EXISTS ONLY t RENAME COLUMN a TO b",
+        "ALTER TABLE t RENAME a TO b",
+        "ALTER TABLE t RENAME CONSTRAINT k TO l",
+        "ALTER SEQUENCE s RENAME TO u",
+        "ALTER VIEW v RENAME COLUMN a TO b",
+        "ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n",
+        "ALTER INDEX i RENAME TO j",
+        "ALTER SCHEMA s RENAME TO t",
+        "ALTER TYPE ty RENAME TO tz",
+    ] {
+        accepts(text, StmtKind::Rename);
+    }
+    for text in [
+        "ALTER TABLE t SET SCHEMA s",
+        "ALTER TABLE IF EXISTS t SET SCHEMA s",
+        "ALTER SEQUENCE s SET SCHEMA x",
+        "ALTER VIEW v SET SCHEMA x",
+        "ALTER TYPE ty SET SCHEMA x",
+    ] {
+        accepts(text, StmtKind::AlterOther);
+    }
+    for text in [
+        // Subcommands outside the list: `UNKNOWN_ALTER_ACTION`, which Strict rejects.
+        "ALTER TABLE t SET TABLESPACE ts",
+        "ALTER TABLE t ADD COLUMN a int, ENABLE TRIGGER g",
+        "ALTER TABLE t ALTER COLUMN a SET STATISTICS 10",
+        "ALTER TABLE ONLY t SET SCHEMA s",
+    ] {
+        strict_rejects(text);
+    }
+    for text in [
+        "ALTER SEQUENCE s RENAME COLUMN a TO b",
+        "ALTER VIEW v RENAME CONSTRAINT k TO l",
+        "ALTER TABLE t ADD COLUMN a",
+    ] {
+        rejects(text);
+    }
+    for text in [
+        "ALTER ROLE r SET search_path = s",
+        "ALTER TABLE ALL IN TABLESPACE a SET TABLESPACE b",
+        "ALTER TYPE ty RENAME VALUE 'a' TO 'b'",
+        "ALTER SCHEMA s OWNER TO r",
+        "ALTER INDEX i SET TABLESPACE ts",
+        "ALTER SCHEMA IF EXISTS s RENAME TO t",
+    ] {
+        assert_eq!(kind_of(text), StmtKind::Unknown, "{text}");
+        strict_rejects(text);
+    }
+}
+
+#[test]
+fn drop_truncate_comment() {
+    for text in [
+        "DROP TABLE t",
+        "DROP TABLE IF EXISTS a, s.b CASCADE",
+        "DROP MATERIALIZED VIEW m RESTRICT",
+        "DROP INDEX CONCURRENTLY IF EXISTS i",
+        "DROP SCHEMA IF EXISTS a, b CASCADE",
+        "DROP FUNCTION f, s.g(int, text), h(IN a int, OUT b text)",
+        "DROP PROCEDURE p()",
+        "DROP TRIGGER IF EXISTS g ON t CASCADE",
+        "DROP POLICY p ON s.t",
+        "DROP TYPE ty, s.tz",
+        "DROP EXTENSION hstore",
+    ] {
+        accepts(text, StmtKind::Drop);
+    }
+    for text in [
+        "DROP INDEX CONCURRENTLY a, b",
+        "DROP INDEX CONCURRENTLY a CASCADE",
+        "DROP SCHEMA a.b",
+        "DROP TRIGGER g",
+    ] {
+        rejects(text);
+    }
+    for text in ["DROP DATABASE d", "DROP ROLE r", "DROP OWNED BY r"] {
+        assert_eq!(kind_of(text), StmtKind::Unknown, "{text}");
+        strict_rejects(text);
+    }
+    for text in [
+        "TRUNCATE t",
+        "TRUNCATE TABLE ONLY a, b * RESTART IDENTITY CASCADE",
+        "TRUNCATE a, s.b CONTINUE IDENTITY RESTRICT",
+    ] {
+        accepts(text, StmtKind::Truncate);
+    }
+    rejects("TRUNCATE ONLY t *");
+    for text in [
+        "COMMENT ON TABLE t IS 'x'",
+        "COMMENT ON COLUMN s.t.a IS NULL",
+        "COMMENT ON MATERIALIZED VIEW m IS 'x'",
+        "COMMENT ON FUNCTION f(int) IS 'x'",
+        "COMMENT ON TRIGGER g ON t IS 'x'",
+        "COMMENT ON CONSTRAINT k ON t IS 'x'",
+        "COMMENT ON SCHEMA s IS 'x'",
+        "COMMENT ON EXTENSION e IS 'x'",
+    ] {
+        accepts(text, StmtKind::Comment);
+    }
+    rejects("COMMENT ON TABLE t IS 1");
+    assert_eq!(
+        kind_of("COMMENT ON CAST (int AS text) IS 'x'"),
+        StmtKind::Unknown
+    );
+}
+
+#[test]
+fn grant_and_revoke() {
+    for text in [
+        "GRANT SELECT ON t TO u",
+        "GRANT SELECT (a, b), INSERT, UPDATE ON TABLE s.t, u TO r, GROUP g, PUBLIC WITH GRANT OPTION",
+        "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA s TO r",
+        "GRANT USAGE, CREATE ON SCHEMA s TO r",
+        "GRANT EXECUTE ON FUNCTION f TO r",
+        "GRANT CONNECT, TEMP ON DATABASE d TO CURRENT_ROLE",
+    ] {
+        accepts(text, StmtKind::Grant);
+    }
+    for text in ["GRANT admin TO bob", "GRANT a, b TO c, d WITH ADMIN OPTION"] {
+        accepts(text, StmtKind::GrantRole);
+    }
+    for text in [
+        "REVOKE SELECT ON t FROM u",
+        "REVOKE GRANT OPTION FOR ALL ON SEQUENCE s FROM r CASCADE",
+        "REVOKE admin FROM bob",
+        "REVOKE ADMIN OPTION FOR a FROM b RESTRICT",
+    ] {
+        accepts(text, StmtKind::Revoke);
+    }
+    for text in [
+        "GRANT ALL TO r",
+        "GRANT SELECT ON t TO u WITH ADMIN OPTION",
+        "GRANT a TO b WITH GRANT OPTION",
+        "GRANT EXECUTE ON FUNCTION f(int) TO r",
+        "GRANT SELECT ON t TO u GRANTED BY v",
+        "GRANT SELECT ON LARGE OBJECT 1 TO u",
+        "REVOKE ADMIN OPTION FOR SELECT ON t FROM u",
+    ] {
+        rejects(text);
+    }
+}
+
+/// The kind the dispatch answered for a one-statement Tolerant parse.
+fn kind_of(text: &str) -> StmtKind {
+    let p = tolerant(text, pg());
+    assert_eq!(p.stmt_kinds.len(), 1, "{text}");
+    p.stmt_kinds[0]
+}
+
+/// Every head of R-M5-10's DDL rows answers its kind with its own statement node, Tolerant and
+/// Strict agree on the tree, and Strict derives a shared node's kind from the tree.
+#[test]
+fn ddl_rows_answer_their_kinds() {
+    for (text, kind) in [
+        ("CREATE TABLE t (a int)", StmtKind::CreateTable),
+        ("CREATE TABLE t AS SELECT 1", StmtKind::CreateTableAs),
+        (
+            "CREATE MATERIALIZED VIEW m AS SELECT 1",
+            StmtKind::CreateMaterializedView,
+        ),
+        ("CREATE VIEW v AS SELECT 1", StmtKind::CreateView),
+        ("CREATE TYPE e AS ENUM ('a')", StmtKind::CreateEnumType),
+        ("CREATE TYPE c AS (a int)", StmtKind::CreateCompositeType),
+        ("GRANT r TO u", StmtKind::GrantRole),
+        ("GRANT SELECT ON t TO u", StmtKind::Grant),
+    ] {
+        assert_eq!(kind_of(text), kind, "{text}");
+        let s = strict(text, pg());
+        assert_eq!(validate_strict(&s, &pg()), Ok(kind), "{text}");
+        assert_eq!(
+            root(&s).first_child().map(|n| n.kind()),
+            Some(kind.node_kind()),
+            "{text}"
+        );
+    }
+    // A missing trigger name keeps an empty `QUALIFIED_NAME`, so the table is never read as
+    // the name (T3 carry M3). (`CREATE TRIGGER AFTER INSERT …` names a trigger `after`, as on
+    // the server, and then misses its timing.)
+    rejects("CREATE TRIGGER AFTER INSERT ON t EXECUTE FUNCTION f()");
+    let p = tolerant(
+        "CREATE TRIGGER 1 AFTER INSERT ON t EXECUTE FUNCTION f()",
+        pg(),
+    );
+    assert!(has_error(&p, E::ExpectedIdentifier));
+    let s = root(&p).first_child().unwrap();
+    let names: Vec<_> = s
+        .children()
+        .filter(|c| c.kind() == K::QUALIFIED_NAME)
+        .collect();
+    assert!(!names.is_empty());
+    assert_eq!(names[0].text().to_string(), "");
+    assert!(
+        names
+            .iter()
+            .skip(1)
+            .all(|n| n.text() != "t" || n.text_range().start() > names[0].text_range().start())
+    );
+}
+
+// ---------------------------------------------------------------- stack (R-M5-25, R-M5-64, R-M5-65)
+
+/// A DDL or utility recursion shape: the statement's head (and the depth units it spends before
+/// the first unit: a table's element list, a `CHECK`'s or a `USING`'s parentheses, `COPY`'s
+/// query level), the text that opens one unit, the text that closes it, the statement's tail,
+/// and the depth units a unit takes.
+struct Shape {
+    name: &'static str,
+    base: usize,
+    head: &'static str,
+    open: &'static str,
+    close: &'static str,
+    tail: &'static str,
+    nests: usize,
+}
+
+fn shape_text(s: &Shape, units: usize) -> String {
+    format!(
+        "{}{}1{}{}",
+        s.head,
+        s.open.repeat(units),
+        s.close.repeat(units),
+        s.tail
+    )
+}
+
+/// The heavy PostgreSQL ladder (Task 13's, R-M5-65: a query level and every precedence level
+/// in it) and the one with set operations.
+const LADDER: &str = "(SELECT 1 FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h \
+                      * i ^ j AT TIME ZONE ";
+const SET_LADDER: &str = "(SELECT 1 UNION SELECT 1 INTERSECT SELECT 1 FROM t WHERE a OR b AND c \
+                          IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ";
+/// The one-unit ladders (Task 13's binding shapes: a parenthesis or a call's argument a unit).
+const PAREN_LADDER: &str =
+    "(a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ";
+const NAMED_ARG_LADDER: &str =
+    "f(x => a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ";
+
+/// Task 14b's heavy DDL and utility shapes: CHECK constraints and DEFAULT expressions with
+/// subqueries, CREATE TABLE AS with nested queries, EXPLAIN option lists over a query ladder,
+/// the statements that run another (COPY, PREPARE, EXPLAIN of a CTAS with CTE bodies), and the
+/// other expression slots of the DDL (`USING`, `WHEN`, index and partition expressions,
+/// parameter defaults, domain checks, schema elements).
+fn shapes() -> Vec<Shape> {
+    vec![
+        Shape {
+            name: "check-constraint-subqueries",
+            base: 2,
+            head: "CREATE TABLE t (a int CHECK (",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: "))",
+            nests: 2,
+        },
+        Shape {
+            name: "table-check-set-operations",
+            base: 2,
+            head: "CREATE TABLE t (a int, CONSTRAINT k CHECK (",
+            open: SET_LADDER,
+            close: " LIMIT 1)",
+            tail: ") NO INHERIT)",
+            nests: 2,
+        },
+        Shape {
+            name: "default-expression",
+            base: 1,
+            head: "CREATE TABLE t (a int DEFAULT ",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: " NOT NULL)",
+            nests: 2,
+        },
+        Shape {
+            name: "ctas-nested-queries",
+            base: 0,
+            head: "CREATE TABLE n (a) WITH (fillfactor = 70) AS SELECT ",
+            open: SET_LADDER,
+            close: " LIMIT 1)",
+            tail: " WITH NO DATA",
+            nests: 2,
+        },
+        Shape {
+            name: "explain-options-ladder",
+            base: 0,
+            head: "EXPLAIN (ANALYZE true, VERBOSE on, COSTS 0, FORMAT json, SETTINGS) SELECT ",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: "",
+            nests: 2,
+        },
+        Shape {
+            name: "explain-analyze-ctas-cte-bodies",
+            base: 0,
+            head: "EXPLAIN ANALYZE CREATE TABLE n AS SELECT ",
+            open: "(WITH q AS (DELETE FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || \
+                   g + h * i ^ j AT TIME ZONE ",
+            close: ") SELECT 1)",
+            tail: "",
+            nests: 4,
+        },
+        Shape {
+            name: "copy-query",
+            base: 2,
+            head: "COPY (SELECT ",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: ") TO STDOUT WITH (FORMAT csv, HEADER)",
+            nests: 2,
+        },
+        Shape {
+            name: "prepare-update",
+            base: 0,
+            head: "PREPARE p (int) AS UPDATE t SET a = ",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: " RETURNING *",
+            nests: 2,
+        },
+        Shape {
+            name: "alter-column-using",
+            base: 0,
+            head: "ALTER TABLE t ADD b int DEFAULT 0, ALTER COLUMN a TYPE int USING ",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: "",
+            nests: 2,
+        },
+        Shape {
+            name: "policy-using",
+            base: 1,
+            head: "CREATE POLICY p ON t USING (",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: ") WITH CHECK (true)",
+            nests: 2,
+        },
+        Shape {
+            name: "trigger-when",
+            base: 1,
+            head: "CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW WHEN (",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: ") EXECUTE FUNCTION f()",
+            nests: 2,
+        },
+        Shape {
+            name: "index-expression",
+            base: 2,
+            head: "CREATE INDEX ON t ((",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: ")) WHERE a > 0",
+            nests: 2,
+        },
+        Shape {
+            name: "partition-key-expression",
+            base: 2,
+            head: "CREATE TABLE t (a int) PARTITION BY RANGE ((",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: "))",
+            nests: 2,
+        },
+        Shape {
+            name: "parameter-default",
+            base: 1,
+            head: "CREATE FUNCTION f(a int DEFAULT ",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: ") RETURNS int AS 'x' LANGUAGE sql",
+            nests: 2,
+        },
+        Shape {
+            name: "domain-check",
+            base: 1,
+            head: "CREATE DOMAIN d int CHECK (",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: ")",
+            nests: 2,
+        },
+        Shape {
+            name: "schema-element-view",
+            base: 0,
+            head: "CREATE SCHEMA s CREATE TABLE t (a int) CREATE VIEW v AS SELECT ",
+            open: SET_LADDER,
+            close: " LIMIT 1)",
+            tail: " GRANT SELECT ON t TO PUBLIC",
+            nests: 2,
+        },
+        Shape {
+            name: "check-named-arg-ladder",
+            base: 2,
+            head: "CREATE TABLE t (a int CHECK (",
+            open: NAMED_ARG_LADDER,
+            close: ")",
+            tail: "))",
+            nests: 1,
+        },
+        Shape {
+            name: "default-paren-ladder",
+            base: 1,
+            head: "CREATE TABLE t (a int DEFAULT ",
+            open: PAREN_LADDER,
+            close: ")",
+            tail: ")",
+            nests: 1,
+        },
+        Shape {
+            name: "explain-named-arg-ladder",
+            base: 0,
+            head: "EXPLAIN (ANALYZE, FORMAT json) SELECT ",
+            open: NAMED_ARG_LADDER,
+            close: ")",
+            tail: "",
+            nests: 1,
+        },
+        Shape {
+            name: "index-named-arg-ladder",
+            base: 2,
+            head: "CREATE INDEX ON t ((",
+            open: NAMED_ARG_LADDER,
+            close: ")",
+            tail: "))",
+            nests: 1,
+        },
+        Shape {
+            name: "copy-named-arg-ladder",
+            base: 2,
+            head: "COPY (SELECT ",
+            open: NAMED_ARG_LADDER,
+            close: ")",
+            tail: ") TO STDOUT",
+            nests: 1,
+        },
+        Shape {
+            name: "trigger-when-paren-ladder",
+            base: 1,
+            head: "CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW WHEN (",
+            open: PAREN_LADDER,
+            close: ")",
+            tail: ") EXECUTE FUNCTION f()",
+            nests: 1,
+        },
+        Shape {
+            name: "declare-cursor",
+            base: 0,
+            head: "DECLARE c CURSOR WITH HOLD FOR SELECT ",
+            open: LADDER,
+            close: " LIMIT 1)",
+            tail: "",
+            nests: 2,
+        },
+    ]
+}
+
+/// R-M5-25, R-M5-64, R-M5-65 for Task 14b's shapes: at the most units that stay within
+/// `Limits::EDITOR.max_depth` a PostgreSQL parse uses at most half the parser stack from the
+/// pool job's entry, the stack guard never fires and at least 512 KiB stay under its budget,
+/// and two units more is `TooDeep` from the depth guard. Debug and release; the bytes a unit
+/// are printed as `HV-FACT m5-t14b` lines for ADR 0010 `m5-t14b`.
+#[test]
+fn pg_ddl_shapes_fit_half_the_parser_stack() {
+    use sql_parser::limits::{STACK_BUDGET, last_parse_stack};
+    use sql_parser::pool::{PARSER_STACK_BYTES, ParsePool};
+    use sql_parser::{LimitKind, Limits, ParseMode, parse_statement};
+
+    #[inline(always)]
+    fn stack_here() -> usize {
+        let x = 0u8;
+        std::hint::black_box(&raw const x).addr()
+    }
+
+    let pool = ParsePool::new(1);
+    let max = Limits::EDITOR.max_depth as usize;
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    for s in shapes() {
+        let measure = |units: usize| {
+            let text = shape_text(&s, units);
+            pool.run(move || {
+                let entry = stack_here();
+                let p = parse_statement(&text, &pg(), ParseMode::Tolerant, Limits::EDITOR);
+                let used = last_parse_stack();
+                assert!(used.entry <= entry);
+                let aborted = root(&p).children().any(|c| c.kind() == K::ERROR);
+                (p.limits_hit, aborted, entry - used.deepest, used.bytes())
+            })
+            .unwrap()
+        };
+        // The most units the head's own levels leave room for (the composite ladders reach
+        // the tree cap first, so `limits_hit` is `TooDeep` either way: ADR 0010 `m5-t04b`).
+        let units = (max - s.base) / s.nests;
+        let (_, aborted, from_job, at_max) = measure(units);
+        assert!(!aborted, "{}: the stack guard stopped the parse", s.name);
+        assert!(
+            from_job <= PARSER_STACK_BYTES / 2,
+            "{}: a max-depth parse used {from_job} bytes of the {PARSER_STACK_BYTES}-byte stack",
+            s.name
+        );
+        assert!(
+            at_max + (512 << 10) <= STACK_BUDGET,
+            "{}: {at_max} bytes at max depth leave less than 512 KiB under {STACK_BUDGET}",
+            s.name
+        );
+        let (hit, aborted, _, _) = measure(units + 2);
+        assert_eq!(hit, Some(LimitKind::TooDeep), "{}", s.name);
+        assert!(!aborted, "{}: the stack guard, not the depth guard", s.name);
+        let (_, _, _, at_100) = measure(100 / s.nests);
+        let per_unit = (at_max - at_100) / (units - 100 / s.nests);
+        println!(
+            "HV-FACT m5-t14b {profile} {} nests_per_unit={} bytes_per_unit={per_unit} \
+             bytes_at_max_depth={at_max} from_job={from_job}",
+            s.name, s.nests
+        );
+    }
+}
+
+/// 10,000 units of each shape: `TooDeep` from the depth guard (never the stack guard, never a
+/// crash), lossless, and Strict rejects.
+#[test]
+fn deep_pg_ddl_shapes_are_too_deep_not_a_crash() {
+    use sql_parser::LimitKind;
+    for s in shapes() {
+        let text = shape_text(&s, 10_000);
+        let p = tolerant(&text, pg());
+        assert_eq!(p.limits_hit, Some(LimitKind::TooDeep), "{}", s.name);
+        assert_lossless(&p, &text);
+        assert!(
+            !root(&p).children().any(|c| c.kind() == K::ERROR),
+            "{}: the stack guard stopped the parse",
+            s.name
+        );
+        let st = strict(&text, pg());
+        assert!(validate_strict(&st, &pg()).is_err(), "{}", s.name);
+    }
+}

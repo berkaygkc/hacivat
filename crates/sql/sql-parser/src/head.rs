@@ -3,7 +3,7 @@
 //!
 //! **Stub (Task 1a):** `None` for the dialects whose rows have not landed, so M7 keeps its
 //! token-head scanner for them (fail closed). ## m5-t17: SQLite's rows
-//! (`grammar::sqlite::head`).
+//! (`grammar::sqlite::head`). ## m5-t14b: PostgreSQL's (`grammar::pg::head`).
 
 use sql_dialect::DialectCtx;
 use sql_ident::QualifiedName;
@@ -47,6 +47,10 @@ pub fn statement_head(text: &str, ctx: &DialectCtx) -> Option<StmtHead> {
     match ctx.id {
         // ## m5-t17
         sql_dialect::DialectId::Sqlite => crate::grammar::sqlite::head::statement_head(text, ctx),
+        // ## m5-t14b
+        sql_dialect::DialectId::Postgres | sql_dialect::DialectId::PgWire(_) => {
+            crate::grammar::pg::head::statement_head(text, ctx)
+        }
         _ => None,
     }
 }

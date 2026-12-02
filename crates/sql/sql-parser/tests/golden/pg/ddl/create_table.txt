@@ -1,0 +1,57 @@
+-- construct: CREATE TABLE
+-- kind: CreateTable
+CREATE TABLE IF NOT EXISTS s.t (
+  id bigint,
+  name text NOT NULL
+) WITH (fillfactor = 70) TABLESPACE ts
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "s"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "id"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "bigint"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "name"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "text"
+        COLUMN_CONSTRAINT
+          NOT_NULL_CONSTRAINT
+            WORD "NOT"
+            WORD "NULL"
+      R_PAREN ")"
+    TABLE_OPTIONS
+      TABLE_OPTION
+        WORD "WITH"
+        L_PAREN "("
+        NAME
+          IDENT "fillfactor"
+        OP "="
+        LITERAL
+          NUMBER "70"
+        R_PAREN ")"
+    TABLESPACE_CLAUSE
+      WORD "TABLESPACE"
+      NAME
+        IDENT "ts"

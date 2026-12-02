@@ -2396,3 +2396,345 @@ CI run 46772792946 (m5 39cc0034). `build-test (windows-2022)` aborted `sql-parse
   - `h5` stays on 512 KiB everywhere. It passed on Windows and is the meaningful check for parses on unmarked threads.
   - What the CI rerun should show: `hostile_review` 8/8 and `limits` 15/15 on windows-2022, with `HOSTILE h3 op=… pre=128KiB thread=1024KiB` in h3's output. macOS and Linux are unchanged (thread=512KiB).
   - If `==` or hash still overflows on Windows, its frames are more than about 850 B/level. The next step would be to measure that cycle the same way, not to shrink the cap.
+
+## m5-t14b — PostgreSQL DDL, utility statements, supported kinds and statement heads
+
+(Task 14b: `grammar/pg_stmt.ungram`, `src/grammar/pg/{ddl,utility,head}.rs`, the other PG dispatch
+rows, `sql-testkit/corpus/differential/pg_supported_kinds.toml`; tests
+`sql-parser/tests/{pg_ddl,pg_utility,pg_head}.rs` with `tests/support/pg_stmt.rs`, goldens
+`tests/golden/pg/{ddl,utility}/*.txt` (33 + 35), 325 new probes in `tests/golden/pg/probes.txt`
+(1,345 now: 742 accept, 467 reject, 136 known-reject), `sql-safety/tests/pg_query_oracle.rs`
+extended, `sql-safety/tests/hostile_t14a_review.rs` adopted. SQL-PARSE-02 PG, R-M5-10, D-04, P-3.)
+
+### What the grammar reads (as libpg_query's PG 18 grammar does)
+
+- **CREATE TABLE** `[TEMP|TEMPORARY|UNLOGGED] TABLE [IF NOT EXISTS] t (columns, constraints, LIKE
+  u [INCLUDING|EXCLUDING …]) [INHERITS (…)] [PARTITION BY RANGE|LIST|HASH (elem [opclass], …)]
+  [WITH (name [= constant], …)] [ON COMMIT …] [TABLESPACE t]`; column constraints `[CONSTRAINT
+  n] NOT NULL | NULL | CHECK (e) [NO INHERIT] [[NOT] ENFORCED] | DEFAULT b_expr | GENERATED
+  {ALWAYS|BY DEFAULT} AS IDENTITY | GENERATED ALWAYS AS (e) [STORED|VIRTUAL] | UNIQUE [NULLS [NOT]
+  DISTINCT] | PRIMARY KEY | REFERENCES t [(c)] [MATCH …] [ON DELETE|UPDATE …] [[NOT] DEFERRABLE
+  [INITIALLY …]] | COLLATE c`; table constraints `CHECK`, `UNIQUE|PRIMARY KEY (cols) [INCLUDE …]
+  [WITH (…)] [USING INDEX TABLESPACE t]`, `FOREIGN KEY (cols) REFERENCES …`. **CTAS** `… [(names)]
+  [WITH …] [ON COMMIT …] [TABLESPACE …] AS query [WITH [NO] DATA]` (`CreateTableAs`, a
+  `CREATE_TABLE_AS` child; the column list names only, a plain table's columns typed; a lookahead
+  over the options only decides which it is).
+- **Views** `CREATE [OR REPLACE] [TEMP] [RECURSIVE] VIEW v [(cols)] [WITH (…)] AS query [WITH
+  [CASCADED|LOCAL] CHECK OPTION]`; `CREATE MATERIALIZED VIEW [IF NOT EXISTS] m [(cols)] [WITH (…)]
+  AS query [WITH [NO] DATA]`. **Indexes** `CREATE [UNIQUE] INDEX [CONCURRENTLY] [[IF NOT EXISTS]
+  name] ON [ONLY] t [USING m] (index_elem [opclass] [ASC|DESC] [NULLS FIRST|LAST], …) [INCLUDE
+  (…)] [WITH (…)] [TABLESPACE t] [WHERE e]`. **Schemas** `CREATE SCHEMA [IF NOT EXISTS] {name
+  [AUTHORIZATION r] | AUTHORIZATION r} [elements]`, each element (`CREATE TABLE|VIEW|INDEX|
+  SEQUENCE|TRIGGER`, `GRANT … ON`) a child statement node read without a `;`. **Sequences**
+  `CREATE [TEMP|UNLOGGED] SEQUENCE …` / `ALTER SEQUENCE … option+` (`SequenceOption`: `AS`,
+  `INCREMENT [BY]`, `MINVALUE`/`MAXVALUE`/`NO …`, `START [WITH]`, `RESTART [[WITH] n]`, `CACHE`,
+  `[NO] CYCLE`, `OWNED BY`). **Types** `CREATE TYPE t AS ENUM ('a', …)` / `AS (attr type [COLLATE
+  c], …)`; **domains** `CREATE DOMAIN d [AS] type [COLLATE] [DEFAULT] [[CONSTRAINT n] NOT NULL |
+  NULL | CHECK (e)]…`; **extensions**, **policies** (`AS PERMISSIVE|RESTRICTIVE`, `FOR …`, `TO
+  roles`, `POLICY_USING`, `POLICY_CHECK`).
+- **Routines** `CREATE [OR REPLACE] FUNCTION|PROCEDURE name ([mode] [name] type [DEFAULT e | = e],
+  …) [RETURNS [SETOF] type | RETURNS TABLE (…)] {option | AS 'body' [, 'link'] | RETURN e}…`: the
+  body is **one string token** (`AS $$…$$`, `AS '…'`; D-04: FX-SPLIT-PG-02's named-dollar body with
+  `$$x;y$$` and `;` in it is one `DOLLAR_STRING`); options `LANGUAGE word`, volatility,
+  `[NOT] LEAKPROOF`, `CALLED ON NULL INPUT`, `RETURNS NULL ON NULL INPUT`, `STRICT`, `[EXTERNAL]
+  SECURITY DEFINER|INVOKER`, `PARALLEL x`, `COST n`, `ROWS n`, `SUPPORT f`, `WINDOW`, `SET … |
+  FROM CURRENT`, `RESET …`, in any order around the body (Strict's ordered-subsequence check
+  admits that). A parameter name is a `type_function_name` followed by a type's first word or a
+  mode word; `double precision`, `character varying`, `timestamp with time zone` and kin are one
+  type. **Triggers** `CREATE [OR REPLACE] [CONSTRAINT] TRIGGER name BEFORE|AFTER|INSTEAD OF event
+  [OR …] ON t [FROM t] [deferrable] [REFERENCING {OLD|NEW} TABLE [AS] n …] [FOR [EACH] ROW|
+  STATEMENT] [WHEN (e)] EXECUTE FUNCTION|PROCEDURE f(args)`; a constraint trigger is `AFTER … FOR
+  EACH ROW` with no `REFERENCING`, a plain one has no `FROM` or deferrable clause; the arguments
+  are constants or `ColLabel` words (`TriggerFuncArgs`; a word is a `COLUMN_REF`-shaped name,
+  never a column: Task 21 carry); a missing name keeps an empty `QUALIFIED_NAME` (T3 carry M3).
+- **ALTER TABLE** `[IF EXISTS] [ONLY] t [*]` with `ADD [COLUMN] [IF NOT EXISTS] coldef`, `ADD
+  table_constraint [NOT VALID]`, `DROP [COLUMN] [IF EXISTS] c [CASCADE|RESTRICT]`, `DROP
+  CONSTRAINT …`, `ALTER [COLUMN] c [SET DATA] TYPE t [COLLATE] [USING e] | SET DEFAULT e | DROP
+  DEFAULT | SET|DROP NOT NULL`, `OWNER TO role`; any other subcommand is an `UNKNOWN_ALTER_ACTION`
+  (no Tolerant error: the editor does not mark valid SQL; Strict rejects the placeholder).
+  `ALTER TABLE|VIEW|MATERIALIZED VIEW|INDEX|SEQUENCE|SCHEMA|TYPE|DOMAIN … RENAME …` is
+  `RENAME_STMT` (`Rename`; a column only for tables and views, a constraint for tables);
+  `ALTER TABLE|VIEW|MATERIALIZED VIEW|SEQUENCE|TYPE|DOMAIN … SET SCHEMA s` is `ALTER_STMT`
+  (`AlterOther`: libpg_query's `AlterObjectSchemaStmt`, outside R-M5-10's list).
+- **DROP** `TABLE|VIEW|MATERIALIZED VIEW|INDEX [CONCURRENTLY]|SEQUENCE|TYPE|DOMAIN` (any_name),
+  `SCHEMA|EXTENSION` (one name), `FUNCTION|PROCEDURE|ROUTINE` (with argument types),
+  `TRIGGER|POLICY|RULE name ON t`; `TRUNCATE`; `COMMENT ON` the same kinds plus `COLUMN`,
+  `CONSTRAINT … ON`, `DATABASE`, `ROLE`; `GRANT|REVOKE privileges ON [TABLE|SEQUENCE|DATABASE|
+  SCHEMA|DOMAIN|TYPE|LANGUAGE|TABLESPACE|FUNCTION|PROCEDURE|ROUTINE (no argument types)|ALL …
+  IN SCHEMA] … TO|FROM grantees` (`Grant`/`Revoke`, an `ON` token) and role grants (`GrantRole`/
+  `Revoke`; a role grant names plain `ColId` roles only, `WITH ADMIN OPTION`).
+- **Utility**: `SET [SESSION|LOCAL] name TO|= value, … | DEFAULT`, `… FROM CURRENT`, `TIME ZONE
+  …`, `ROLE r`, `SESSION AUTHORIZATION u|DEFAULT`, `SCHEMA 's'`, `NAMES 's'`, `TRANSACTION modes`
+  (one assignment); `RESET`; `SHOW`; `BEGIN`/`START TRANSACTION` with modes, `COMMIT`/`END`,
+  `ROLLBACK`/`ABORT [AND [NO] CHAIN]`, `ROLLBACK TO [SAVEPOINT]`, `SAVEPOINT`, `RELEASE`;
+  `EXPLAIN [ANALYZE|ANALYSE [VERBOSE] | VERBOSE | (option [value], …)] statement` (a `(` that
+  opens a query, `EXPLAIN (SELECT 1)`, is the statement, not an option list); `COPY t
+  [(cols)] FROM|TO 'file' | PROGRAM 'cmd' | STDIN | STDOUT [[WITH] (options) | old options] [WHERE
+  e]` and `COPY (query) TO …`; `CALL f(args)`; `DO [LANGUAGE l] 'code'` (one string token);
+  `LOCK [TABLE] [ONLY] t [*], … [IN mode MODE] [NOWAIT]`; `VACUUM [FULL] [FREEZE] [VERBOSE]
+  [ANALYZE] | (options) [rel [(cols)], …]`, `ANALYZE|ANALYSE [VERBOSE | (options)] […]`;
+  `PREPARE name [(types)] AS statement`, `EXECUTE name [(args)]`, `DEALLOCATE [PREPARE] name|ALL`;
+  `DECLARE name [options] CURSOR [WITH|WITHOUT HOLD] FOR query`, `FETCH|MOVE [direction]
+  [FROM|IN] cursor` (a direction word is one only when something follows it: `FETCH next` reads
+  a cursor named `next`, as the server does), `CLOSE name|ALL`; `LISTEN`, `UNLISTEN name|*`,
+  `NOTIFY name [, 'payload']`; `DISCARD ALL|PLANS|SEQUENCES|TEMP|TEMPORARY`; `REFRESH
+  MATERIALIZED VIEW [CONCURRENTLY] m [WITH [NO] DATA]`.
+- **The server grammar's own checks** are errors here too (each a `reject` probe): `CREATE
+  SCHEMA IF NOT EXISTS` with elements; a role grant as a schema element; `CREATE POLICY … AS`
+  another word; `NOT VALID` on a constraint other than CHECK or FOREIGN KEY; a duplicate trigger
+  event (`INSERT OR INSERT`, two `UPDATE OF`); `NOT DEFERRABLE INITIALLY DEFERRED`; two `COLLATE`
+  clauses on a column or domain; `CREATE OR REPLACE CONSTRAINT TRIGGER`; `GENERATED BY DEFAULT AS
+  (e)`; `CREATE TABLE t (a int) AS …`.
+- **Not read (an error, Strict rejects; known-reject probes; F31):** typed tables, `PARTITION
+  OF`, `USING` access methods, `WITHOUT OIDS`, `EXCLUDE`, identity options, `NOT NULL NO
+  INHERIT`, deferrable `UNIQUE`/`PRIMARY KEY`, a column FK's lone `INITIALLY`, qualified or
+  parameterised operator classes, `CREATE INDEX … NULLS NOT DISTINCT`, a materialized view's
+  `TABLESPACE`, `UNLOGGED MATERIALIZED VIEW`, `%TYPE` and `SETOF` parameter types, `LANGUAGE
+  'string'`, `TRANSFORM`, `BEGIN ATOMIC`, `SEQUENCE NAME`/`LOGGED` options, `REFERENCING … ROW`,
+  `GRANTED BY`, PG 16's role-grant options, `GRANT … ON FUNCTION f(args)`/`FOREIGN …`/`LARGE
+  OBJECT`, `SET XML OPTION`, `SET … SNAPSHOT`, string continuations in `SET` values, `SHOW a.b`,
+  `COPY BINARY t`, `USING DELIMITERS`, `FORCE …` old options, a string in a COPY option list, PG
+  18's `VACUUM|ANALYZE ONLY t`, two `DO` bodies or languages, `CREATE TABLE … AS EXECUTE`.
+- **Outside R-M5-10 (an `UNKNOWN_STMT`, no Tolerant error):** every other head (`CREATE
+  SUBSCRIPTION`, `ALTER SYSTEM`, `SECURITY LABEL`, `IMPORT FOREIGN SCHEMA`, `CREATE DATABASE`, …)
+  and the other forms of a listed head, decided before anything is read: `CREATE OR REPLACE
+  RULE|AGGREGATE|LANGUAGE|TRANSFORM` (**deviation from the `m5-t04a-fr2` carry**, which mapped
+  them to `CreateTrigger`/`CreateFunction`: libpg_query calls them `RuleStmt`/`DefineStmt`, so
+  that mapping would be a kind disagreement), other `CREATE TYPE` forms, `ALTER SEQUENCE …
+  OWNER TO|SET LOGGED` (libpg_query's `AlterTableStmt`), `ALTER TABLE ALL IN TABLESPACE`, other
+  `ALTER` kinds, `DROP DATABASE|ROLE|OWNED …`, other `COMMENT ON` kinds, `SET CONSTRAINTS`, `SET
+  SESSION CHARACTERISTICS`, `PREPARE TRANSACTION`, `COMMIT|ROLLBACK PREPARED`, `REFRESH
+  COLLATION`. The four heads Task 1a gave rows outside R-M5-10 — `CREATE ROLE`, `CREATE USER`,
+  `REINDEX`, `CHECKPOINT` — stay the fail-closed stub (`NotImplemented`).
+
+### The statements that run another one (Task 14a's carry: the data-modifying CTE rule)
+
+`EXPLAIN`'s, `PREPARE … AS`'s and `COPY (…)`'s statement is a **child statement node** read by its
+own dispatch row (checked against the row's kinds and the parent's allowed set: `ExplainableStmt`
+= SELECT/VALUES/TABLE, INSERT, UPDATE, DELETE, MERGE, DECLARE, CTAS, CREATE MATERIALIZED VIEW,
+REFRESH, EXECUTE; `PreparableStmt` = the queries and DML), so the classifier sees what `EXPLAIN
+ANALYZE` runs; a CTAS's, a view's and a cursor's query is a `SELECT_STMT` child. Named exception
+in `parser.rs`: `Parser::{modifying_cte_base, set_modifying_cte_base}` (`Option<u32>`, default
+`Some(0)`), read by Task 13's `cte_body` (`select.rs`, named line) instead of the fixed depth 0:
+a data-modifying CTE body is allowed only at `base + QUERY_DEPTH_UNITS`, never when the base is
+`None`. The server's analysis, read from its sources (libpg_query has no analysis):
+- `EXPLAIN` (`transformExplainStmt` analyses the query in the same, top-level parse state),
+  `PREPARE … AS` (its own `parse_analyze`), `CREATE TABLE … AS` (`transformCreateTableAsStmt`,
+  same state) run their statement at the top level: **allowed** (depth 0; `EXPLAIN [ANALYZE]
+  WITH d AS (DELETE …) SELECT …` and `PREPARE p AS WITH …` are Strict-accepted).
+- `COPY (query)` (`BeginCopyTo`: `pg_analyze_and_rewrite` of the query as its own top-level
+  statement): **allowed** inside the parentheses (the base is the query level's depth). Its
+  "COPY query must have a RETURNING clause" for DML is analysis, not grammar: Strict accepts
+  `COPY (DELETE FROM t) TO STDOUT` as libpg_query does (Task 26 carry). MERGE in `COPY (…)` and
+  `PREPARE … AS MERGE` is PG 17's `PreparableStmt` (`UnsupportedFeature` on a known 15/16).
+- `CREATE VIEW` ("views must not contain data-modifying statements in WITH"), `CREATE
+  MATERIALIZED VIEW` ("… must not use data-modifying statements in WITH") and `DECLARE`
+  ("DECLARE CURSOR must not contain data-modifying statements in WITH") refuse one: base `None`
+  (`UnsupportedFeature`; known-reject probes), schema elements and `EXPLAIN` around them
+  included.
+
+### Task 14a's review carries
+
+- A DML target's alias after an explicit `AS` is any `ColId` (`UPDATE t AS set SET …`,
+  `relation_expr AS ColId`); without `AS` the alias-stop list stays (`dml.rs`, named lines).
+- A conflict target's element may be one of `func_expr_windowless`'s special forms
+  (`coalesce(a, b)`, `CAST(a AS int)`, `current_date`, `extract(…)`, `nullif`, `greatest`, …),
+  read by Task 13's `primary`; the same `index_elem` now serves `CREATE INDEX` and partition keys
+  (made `pub(crate)`; what follows it is the caller's: a conflict target still refuses an
+  opclass or an ordering).
+- **A parenthesised top-level writing CTE `(WITH d AS (DELETE …) SELECT …)` stays rejected**
+  (known-reject; the server accepts it): the adopted hostile test (`hostile_t14a_review.rs`)
+  counts a CTE under a parenthesised query as nested and fails on its acceptance, and failing
+  closed costs nothing the classifier needs. A ruling may lift it later (Task 19 counts it).
+- The review's hostile test is adopted as `sql-safety/tests/hostile_t14a_review.rs` (rustfmt and
+  two clippy fixes, noted in its header): 6,000 fuzzed statements, no finding.
+
+### Shared-rule changes (controller-serialised named exceptions; regenerated with `cargo xtask gen-syntax`)
+
+`core.ungram`: `Stmt` gains the 25 PostgreSQL statements of `pg_stmt.ungram`; `CreateTableStmt`'s
+`PartitionByClause?` becomes `(PartitionByClause | PartitionSpec)?`; `ExplainFlag` gains
+`'ANALYSE'`; `ExplainOption` is `Name ('ident' | 'ON' | Expr)?` (a word or `ON` as a value: `FORMAT
+json`, `ANALYZE yes|on`); `RollbackStmt` takes `'ABORT'`; `SetAssignment` gains `('SESSION' |
+'LOCAL')? ('ROLE' | 'SCHEMA' | 'SESSION' 'AUTHORIZATION') SetValue` and `… SetTarget 'FROM'
+'CURRENT'`; `SetValue`'s items are `'ident' | 'ON' | Expr` (`SET search_path TO a, b`, `SET x =
+on`); `RoutineOption` gains `'SET' SetAssignment` and `('COST' | 'ROWS') 'number'`.
+`sqlite_stmt.ungram` (Task 17's): `VacuumStmt` and `AnalyzeStmt` gain PostgreSQL alternatives
+(flags or an `ExplainOptions` list — the server's `utility_option_list` is EXPLAIN's — and
+`VacuumTarget`s). Both `FRAGMENT_RULES_NAMED_BY_CORE` lists (`xtask/src/gen_syntax.rs`,
+`sql-parser/tests/seams.rs`, which also reads `pg_stmt.ungram` now) name the 25 statements and
+`PartitionSpec`. Option values that are words are `IDENT` tokens, never a `COLUMN_REF`: they name
+no column (Task 21).
+
+### R-M5-10: `pg_supported_kinds.toml` (frozen at this task's review, E5)
+
+One `[[supported]]` row per R-M5-10 node in its order (46), each with the `StmtKind`s that stand
+for it, and one `[[also_accepted]]` row (`AlterObjectSchemaStmt` ↔ `AlterOther`): many-to-many,
+because libpg_query folds what `StmtKind` tells apart (`SelectStmt` ↔ `Select`/`Values`/`Table`;
+`CreateTableAsStmt` ↔ `CreateTableAs`/`CreateMaterializedView`; `CreateFunctionStmt` ↔
+`CreateFunction`/`CreateProcedure`; `GrantStmt` ↔ `Grant`/`Revoke`; `GrantRoleStmt` ↔
+`GrantRole`/`Revoke`; `VariableSetStmt` ↔ `Set`/`Reset`; `TransactionStmt` ↔ `Begin`/`Commit`/
+`Rollback`/`Savepoint`/`Release`; `VacuumStmt` ↔ `Vacuum`/`Analyze`; `FetchStmt` ↔ `Fetch` for
+`FETCH` and `MOVE`). **Kind agreement** for Task 19 (R-M5-6, E5) is "our kind and their node form
+a pair of the file". `pg_utility.rs` `supported_kinds_table_matches_stmt_kinds` pins the 46 nodes
+in R-M5-10's order, that every kind a PostgreSQL row answers is mapped (the four stubs aside) and
+every mapped kind is answered, and the folded pairs above. The ALTER TABLE and ALTER SEQUENCE
+rows' kinds gain `AlterOther` (`SET SCHEMA`; examples in `every_rows_kinds_cover_what_its_head_can_
+produce`, named lines in `grammar/mod.rs`).
+
+### statement_head (P-3)
+
+`CREATE [OR REPLACE] [TEMP] [RECURSIVE] VIEW`, `CREATE [OR REPLACE] FUNCTION|PROCEDURE name(args)
+[RETURNS …]` and `CREATE [OR REPLACE] [CONSTRAINT] TRIGGER … ON table` (`grammar/pg/head.rs`,
+dispatched from `src/head.rs` for PostgreSQL and the PG-wire dialects): `or_replace`, the name
+(quoted parts unquoted; a Unicode-quoted part gives `None`), each parameter's name, mode (`IN`,
+`OUT`, `INOUT`/`IN OUT`, `VARIADIC`) and type range, the `RETURNS` clause's range, the trigger's
+table (never the constraint trigger's `FROM` table). The text must be exactly one such statement,
+lexed cleanly, with no limit hit and no error before the body (a view's `AS`, a routine's first
+option or body, a trigger's `EXECUTE`). `seams.rs` `stub_statement_head_is_none` now expects a
+PostgreSQL head (named exception).
+
+### The libpg_query check (review probe: a supported kind whose `StmtKind` differs from libpg_query's node)
+
+`pg_query_oracle.rs` now compares, for every statement Strict accepts: the kind pair (the TOML
+file), the CTE body kinds (Task 14a's), and the **inner statements** (`ExplainStmt.query`,
+`PrepareStmt.query`, `CopyStmt.query`, `CreateTableAsStmt.query`, `ViewStmt.query`,
+`DeclareCursorStmt.query`, `CreateSchemaStmt.schema_elts` in order, against our child statement
+nodes); a `REVOKE` must be `GrantStmt` with `ON`, `GrantRoleStmt` without. (The server's grammar
+rewrites `CREATE RECURSIVE VIEW v (cols) AS q` into a view over `WITH RECURSIVE v (cols) AS (q)`,
+so libpg_query's tree holds one more CTE body; the check counts it.) It reads the DDL and
+utility goldens, and `ddl_utility_combinations_agree_with_libpg_query` builds 1,787 statements
+from parts (every option form of EXPLAIN over every query kind and the other explainable
+statements; PREPARE, COPY (…), CTAS, views, materialized views, cursors and schema elements over
+queries with writing CTEs and DML; COPY of tables with options; CREATE TABLE elements × options;
+ALTER TABLE actions; ALTER/DROP/COMMENT kinds; GRANT/REVOKE combinations; SET, transaction,
+cursor and utility forms): `HV-FACT m5-t14b ddl_utility_combinations=1787 strict_accepted=1043
+kinds=51`, no disagreement. `read_corpus_pg_strict_accepted` is 303/304 (was 293). No statement
+holds `LIMIT`/`OFFSET` (C-M5-4). Six statements Strict accepted and libpg_query refuses were
+found while writing the probes — every one a check in the server's grammar actions (the list
+above), fixed and kept as `reject` probes; a throwaway mutation fuzz afterwards (210,000
+mutations of the goldens and accept probes, 13,362 Strict accepts, not committed) found none, and
+every accepted statement's kinds formed a pair of the TOML file.
+
+### Stack (R-M5-25, R-M5-64, R-M5-65)
+
+`pg_ddl.rs` `pg_ddl_shapes_fit_half_the_parser_stack` (23 shapes, each with the depth units its
+head spends before the first unit) and `deep_pg_ddl_shapes_are_too_deep_not_a_crash` (10,000
+units each: `TooDeep` from the depth guard, lossless, Strict rejects). The DDL and utility rules
+are not recursive (`EXPLAIN`, `PREPARE`, `COPY` and schema elements run another rule once, never
+themselves), so a shape is Task 13's ladder below a head: measured (macOS arm64; bytes a unit, bytes
+at max depth from the parse's entry):
+
+| shape | units | debug | debug at max | release | release at max |
+|---|---|---|---|---|---|
+| `check-constraint-subqueries` | 2 | 9,088 | 3,484,976 | 4,192 | 1,607,553 |
+| `table-check-set-operations` | 2 | 9,504 | 3,644,288 | 4,576 | 1,754,433 |
+| `default-expression` | 2 | 9,088 | 3,484,752 | 4,192 | 1,607,425 |
+| `ctas-nested-queries` | 2 | 9,504 | 3,653,808 | 4,576 | 1,759,057 |
+| `explain-options-ladder` | 2 | 9,088 | 3,494,080 | 4,192 | 1,611,553 |
+| `explain-analyze-ctas-cte-bodies` | 4 | 9,328 | 1,795,520 | 4,528 | 871,457 |
+| `copy-query` | 2 | 9,088 | 3,485,120 | 4,192 | 1,607,617 |
+| `prepare-update` | 2 | 9,088 | 3,493,584 | 4,192 | 1,611,281 |
+| `alter-column-using` | 2 | 9,088 | 3,493,744 | 4,192 | 1,610,977 |
+| `policy-using` | 2 | 9,088 | 3,484,320 | 4,192 | 1,606,929 |
+| `trigger-when` | 2 | 9,088 | 3,484,672 | 4,192 | 1,606,929 |
+| `index-expression` | 2 | 9,061 | 3,475,488 | 4,179 | 1,602,689 |
+| `partition-key-expression` | 2 | 9,061 | 3,475,536 | 4,179 | 1,602,689 |
+| `parameter-default` | 2 | 9,088 | 3,484,448 | 4,192 | 1,606,993 |
+| `domain-check` | 2 | 9,088 | 3,484,560 | 4,192 | 1,607,041 |
+| `schema-element-view` | 2 | 9,504 | 3,653,968 | 4,576 | 1,759,217 |
+| `check-named-arg-ladder` | 1 | 8,784 | 6,732,816 | 4,144 | 3,176,321 |
+| `default-paren-ladder` | 1 | 8,432 | 6,471,392 | 3,888 | 2,983,985 |
+| `explain-named-arg-ladder` | 1 | 8,784 | 6,750,400 | 4,144 | 3,184,417 |
+| `index-named-arg-ladder` | 1 | 8,784 | 6,732,640 | 4,144 | 3,175,985 |
+| `copy-named-arg-ladder` | 1 | 8,784 | 6,732,960 | 4,144 | 3,176,385 |
+| `trigger-when-paren-ladder` | 1 | 8,432 | 6,471,312 | 3,888 | 2,983,489 |
+| `declare-cursor` | 2 | 9,088 | 3,493,888 | 4,192 | 1,611,489 |
+
+The worst, `explain-named-arg-ladder`, is 320 bytes over Task 13's named-argument ladder
+(6,750,080): 589,632 bytes stay under the 7 MiB guard (≥ 512 KiB, R-M5-65); `Limits::EDITOR.
+max_depth` stays 768.
+
+### Named exceptions (files outside Task 14b's list)
+
+`core.ungram`, `sqlite_stmt.ungram` and the regenerated `sql-syntax/src/generated/**`;
+`xtask/src/gen_syntax.rs` (the fragment list); `src/parser.rs` (`modifying_cte_base`);
+`src/grammar/pg/select.rs` (`cte_body`'s base); `src/grammar/pg/dml.rs` (`index_elem` special forms
+and `pub(crate)`, the `AS` alias, `pg_version`/`since` made `pub(crate)`); `src/head.rs` (the PG
+dispatch); `src/grammar/mod.rs` (the T4a row test: PG rows but the four stubs are written; the
+`SET SCHEMA` examples); tests `sql-parser/tests/{seams,core_grammar}.rs` (`CHECKPOINT` is the
+stub head now), `sql-syntax/tests/{kinds,required}.rs` (`CHECKPOINT_STMT` replaces `COPY_STMT` as
+the declared-ahead statement without a rule), `probes.txt`; `fuzz/dictionaries/parse_pg.dict`
+(DDL and utility tokens).
+
+### Carries
+
+- **Task 19:** the TOML file is frozen (a change is a ruling); `AlterObjectSchemaStmt` is
+  `also_accepted` (excluded from the 98 %, kind agreement still 100 %); the known-reject list
+  above and the parenthesised top-level writing CTE count as we-reject-they-accept; C-M5-4 stands.
+- **Task 21:** option and setting values that are words (`EXPLAIN (FORMAT json)`, `SET
+  search_path TO a`, `COPY … (FORMAT csv)`) are `IDENT` tokens; a trigger function's word
+  argument is a `COLUMN_REF`-shaped `ColLabel`, not a column; a domain's `CHECK` names `VALUE`.
+- **Task 26 (classifier), effects the tree exposes but `StmtKind` does not:** `EXPLAIN ANALYZE`
+  (or an `ANALYZE` option whose value is anything but a false spelling: `false`, `off`, `0`,
+  `no`) runs its child statement; `CREATE TABLE … AS` runs its query (writing CTEs included);
+  `COPY … PROGRAM` runs a server-side command, `COPY … TO 'file'`/`FROM 'file'` touch server
+  files, `COPY (DML)` writes (even without `RETURNING`, which the server would refuse); `DO` and
+  routine bodies are opaque strings (a `CREATE FUNCTION` runs nothing; `CALL`, `DO` and
+  `EXECUTE` do); `ALTER TABLE … ADD COLUMN … DEFAULT f()` and `ALTER COLUMN … USING e` evaluate
+  their expressions over existing rows, as `CREATE INDEX` does its expressions and `ADD CHECK` its
+  condition; `SET ROLE`/`SET SESSION AUTHORIZATION` change the session's privileges; `LOCK`,
+  `VACUUM FULL`, `REFRESH MATERIALIZED VIEW`, `TRUNCATE … CASCADE`, `DROP … CASCADE` and `GRANT|
+  REVOKE` need their own effects; schema elements are child statements.
+- **Task 16 (MySQL/MariaDB):** the shared rules above changed (`SetAssignment`, `SetValue`,
+  `ExplainOption`, `ExplainFlag`, `RollbackStmt`, `RoutineOption`, `CreateTableStmt`'s partition
+  slot); MySQL's trees may use the new alternatives or ignore them.
+
+## m5-t14b-fr1 — review fix round 1 (supersedes the m5-t14b points named below)
+
+(The opus hostile review of `1eb21357`: no hidden execution, the TOML rows correct, 3 Important.
+The review's tests are adopted: `sql-safety/tests/m5_t14b_review_hostile.rs` (a grammar-aware
+fuzz against libpg_query with kind, sub-kind, any-depth statement, EXPLAIN-option and COPY checks;
+fixed default seed 1, `RV14B_SEED`/`RV14B_N` override), `sql-parser/tests/m5_t14b_review_head.rs`
+and `m5_t14b_review_depth.rs`, unchanged but for rustfmt and four clippy fixes in the first (a
+range pattern, a type alias, two collapsed `if let`s); its probe lists are folded into
+`probes.txt`.)
+
+- **I1: five shapes Strict accepted and libpg_query refuses** (each a check in the server's
+  grammar), now errors and `reject` probes: `CREATE RECURSIVE VIEW … WITH [CASCADED|LOCAL] CHECK
+  OPTION`; `OUT`/`INOUT`/`IN OUT` parameters with `RETURNS TABLE (…)` (`VARIADIC` stays
+  allowed); `ALTER TABLE [IF EXISTS] ONLY t * …` on both the subcommand and the `RENAME` paths;
+  `GRANT … WITH <word> OPTION` where the word is not `GRANT` (privileges) or `ADMIN` (roles); `SET
+  TIME ZONE INTERVAL 'v' <fields>` with fields other than `HOUR` or `HOUR TO MINUTE`.
+  **Correction:** `m5-t14b` said the throwaway mutation fuzz "found none"; it did not reach these
+  shapes (token mutations of the goldens never formed them), so that claim held for its inputs
+  only. The review's grammar-aware fuzz now runs with them filtered out as fixed, and finds
+  nothing over 19,599 + 2 × 58,000 statements (seeds 1-3; 15,974 Strict accepts, 58 kinds).
+- **I2: the oracle compares sub-kinds and statements at any depth.** For the nodes libpg_query
+  folds, `pg_query_oracle.rs` reads the discriminating field and requires our kind to be the one
+  it names: `TransactionStmt.kind` (`BEGIN`/`START` → `Begin`, `COMMIT` → `Commit`, `ROLLBACK`
+  and `ROLLBACK TO` → `Rollback`, `SAVEPOINT`, `RELEASE`), `GrantStmt.is_grant` and
+  `GrantRoleStmt.is_grant` (`Grant`/`GrantRole` or `Revoke`), `VacuumStmt.is_vacuumcmd`
+  (`Vacuum`/`Analyze`), `CreateTableAsStmt.objtype` (`CreateTableAs`/`CreateMaterializedView`),
+  `CreateFunctionStmt.is_procedure`, `VariableSetStmt.kind` (`VAR_RESET[_ALL]` → `Reset`, else
+  `Set`). Every statement node of both trees, at any depth, is compared as a multiset of
+  libpg_query node names (`SelectStmt` aside: set operations and subqueries make those counts
+  differ; a routine's `SET` options are `VariableSetStmt`s and a `RETURN e` body a `ReturnStmt` in
+  libpg_query's tree, neither a statement in ours). **Carry for Task 19:** kind agreement is the
+  TOML pair **and** this sub-kind rule. **`pg_supported_kinds.toml` is unchanged and frozen from
+  this round (controller-approved, E5): a change is a ruling.**
+- **I3: Task 26 carries, completed** (adds to `m5-t14b`'s list):
+  - EXPLAIN option names are compared after identifier normalisation, as the server does: a
+    quoted `"analyze"` and a Unicode-quoted `U&"analyz\0065"` are `ANALYZE`; `"ANALYZE"` and
+    `"analyse"` are not (a quoted name keeps its case; only the bare keyword `ANALYSE` is the
+    other spelling); the last repeat of an option wins (`(analyze, analyze false)` does not run).
+  - `SET role = …`, `SET "role" TO …`, `SET session_authorization = …`, `RESET ROLE` and `RESET
+    SESSION AUTHORIZATION` change the session's privileges like `SET ROLE`/`SET SESSION
+    AUTHORIZATION` (the generic `name = value` and `RESET name` forms carry the same names).
+  - `FETCH`/`MOVE` run the cursor's query (rows are produced, functions in it run);
+    `DECLARE … WITH HOLD` materialises the query at commit; `ANALYZE` evaluates expression-index
+    and extended-statistics expressions.
+- **Minors (`statement_head`):** an error at the body's first token (a view's `AS`) hides the head
+  (`≤`, was `<`); junk after the body with no `;` (a leftover `ERROR` after the view's query, the
+  routine's body or the trigger's action) makes the text not one statement: `None`
+  (`pg_head.rs` cases).
+- Probes: 72 new (1,417 now: 763 accept, 509 reject, 145 known-reject).

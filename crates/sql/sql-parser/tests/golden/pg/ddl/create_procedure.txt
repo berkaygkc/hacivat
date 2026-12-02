@@ -1,0 +1,29 @@
+-- construct: CREATE PROCEDURE
+-- kind: CreateProcedure
+CREATE PROCEDURE p(IN a int) LANGUAGE sql AS 'INSERT INTO t VALUES (a)'
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      PARAM
+        WORD "IN"
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+      R_PAREN ")"
+    ROUTINE_OPTION
+      WORD "LANGUAGE"
+      NAME
+        IDENT "sql"
+    ROUTINE_BODY
+      WORD "AS"
+      STRING "'INSERT INTO t VALUES (a)'"

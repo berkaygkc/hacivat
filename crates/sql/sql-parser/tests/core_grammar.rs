@@ -307,9 +307,10 @@ fn strict_rejects_what_the_core_does_not_read() {
         }
     }
     assert_eq!(
-        validate_strict(&strict("SELECT 1; DROP TABLE t", pg()), &pg()),
+        // ## m5-t14b (named exception): `DROP` is written; `CHECKPOINT` is still the stub.
+        validate_strict(&strict("SELECT 1; CHECKPOINT", pg()), &pg()),
         Err(StrictParseError::NotImplemented),
-        "the DROP head is not written yet"
+        "the CHECKPOINT head is not written"
     );
     assert_eq!(
         validate_strict(&strict("SELECT 1; SELECT 2", pg()), &pg()),

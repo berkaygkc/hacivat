@@ -1,0 +1,8 @@
+-- construct: CLOSE
+-- kind: ClosePortal
+CLOSE ALL
+----
+SOURCE_FILE
+  CLOSE_STMT
+    WORD "CLOSE"
+    WORD "ALL"

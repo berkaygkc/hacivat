@@ -1,0 +1,21 @@
+-- construct: CREATE TYPE AS ENUM
+-- kind: CreateEnumType
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')
+----
+SOURCE_FILE
+  CREATE_TYPE_STMT
+    WORD "CREATE"
+    WORD "TYPE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "mood"
+    WORD "AS"
+    WORD "ENUM"
+    ENUM_VALUE_LIST
+      L_PAREN "("
+      STRING "'sad'"
+      COMMA ","
+      STRING "'ok'"
+      COMMA ","
+      STRING "'happy'"
+      R_PAREN ")"

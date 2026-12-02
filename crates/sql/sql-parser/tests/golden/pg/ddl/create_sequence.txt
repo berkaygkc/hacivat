@@ -1,0 +1,56 @@
+-- construct: CREATE SEQUENCE
+-- kind: CreateSequence
+CREATE SEQUENCE IF NOT EXISTS s AS int INCREMENT BY -1 MINVALUE -10 NO MAXVALUE START WITH -1 CACHE 5 CYCLE OWNED BY t.a
+----
+SOURCE_FILE
+  CREATE_SEQUENCE_STMT
+    WORD "CREATE"
+    WORD "SEQUENCE"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "s"
+    SEQUENCE_OPTION
+      WORD "AS"
+      TYPE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "int"
+    SEQUENCE_OPTION
+      WORD "INCREMENT"
+      WORD "BY"
+      SIGNED_NUMBER
+        OP "-"
+        NUMBER "1"
+    SEQUENCE_OPTION
+      WORD "MINVALUE"
+      SIGNED_NUMBER
+        OP "-"
+        NUMBER "10"
+    SEQUENCE_OPTION
+      WORD "NO"
+      WORD "MAXVALUE"
+    SEQUENCE_OPTION
+      WORD "START"
+      WORD "WITH"
+      SIGNED_NUMBER
+        OP "-"
+        NUMBER "1"
+    SEQUENCE_OPTION
+      WORD "CACHE"
+      SIGNED_NUMBER
+        NUMBER "5"
+    SEQUENCE_OPTION
+      WORD "CYCLE"
+    SEQUENCE_OPTION
+      WORD "OWNED"
+      WORD "BY"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+        DOT "."
+        NAME_REF
+          IDENT "a"
