@@ -29,8 +29,12 @@
 
 use std::ops::Range;
 
-use hacivat_ui_editor::{CaretReach, ExecAction, ExecAt, ExecPreview, PreviewState, ReachEnd};
+use hacivat_ui_editor::{
+    CLOSING_QUOTE_WINDOW, CaretReach, ExecAction, ExecAt, ExecPreview, PreviewState, ReachEnd,
+};
 use smallvec::SmallVec;
+use sql_dialect::lex_profile;
+use sql_lexer::{LexState, TokenFlags, TokenKind, lex};
 use sql_split::exec_range::{
     CandidateKind, CaretOrSelection, ExecPolicy, RangeResolution, StatementEnd, TextRange,
     TextSize, UnitKind, UnitSpan, caret_statement, resolve,
@@ -363,7 +367,73 @@ fn reach_of(doc: &DocSnapshot, at: &ExecAt, policy: &ExecPolicy) -> Option<Caret
             StatementEnd::LineComment => ReachEnd::LineComment,
         },
         delimiter: s.delimiter,
+        closing_quotes: closing_quotes(doc, s.smart, *one),
     })
+}
+
+// ## m5-t46 (C-M5-2)
+/// The bytes of `smart` (a statement's smart range in `doc`) within
+/// [`CLOSING_QUOTE_WINDOW`] of `caret` that hold a `'` or `"` closing a quoted token (a string
+/// of any prefix, a quoted identifier), as the splitter reads the statement: lexed from its
+/// start, which must be in the initial state, with no client command and no `COPY` data in
+/// it (where the splitter's reading restarts). Empty otherwise: the band then drops its
+/// carried answer before every quote, as before.
+fn closing_quotes(doc: &DocSnapshot, smart: TextRange, caret: usize) -> SmallVec<[usize; 4]> {
+    let mut out = SmallVec::new();
+    let split = doc.editor_split();
+    let restarts_inside = split.client.iter().any(|c| {
+        c.range.start() < smart.end()
+            && smart.start() < c.range.end().max(c.range.start() + size(1))
+    }) || split.statements().any(|st| {
+        st.smart.start() < smart.end() && smart.start() < st.smart.end() && st.copy_data.is_some()
+    });
+    if restarts_inside || doc.split_start_at(smart.start()).lex != LexState::Initial {
+        return out;
+    }
+    let Ok(profile) = lex_profile(doc.ctx()) else {
+        return out;
+    };
+    let (start, end) = (usize::from(smart.start()), usize::from(smart.end()));
+    let lo = caret.saturating_sub(CLOSING_QUOTE_WINDOW).max(start);
+    let hi = caret.saturating_add(CLOSING_QUOTE_WINDOW).min(end);
+    if lo >= hi {
+        return out;
+    }
+    let text = doc.text();
+    // Lexed a little past the window's end, so a quote's lookahead (a doubled `''`) is read;
+    // only tokens ending inside the window are listed.
+    let mut cut = hi.saturating_add(64).min(end);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let lexed = lex(
+        &text[start..cut],
+        profile,
+        doc.ctx().modes,
+        &LexState::Initial,
+    );
+    for i in 0..lexed.len() {
+        let quoted = matches!(
+            lexed.kind(i),
+            TokenKind::String
+                | TokenKind::QuotedIdent
+                | TokenKind::UnicodeQuotedIdent
+                | TokenKind::BitString
+                | TokenKind::HexString
+        );
+        if !quoted || lexed.flags(i).contains(TokenFlags::UNTERMINATED) {
+            continue;
+        }
+        let r = lexed.range(i);
+        let (a, b) = (start + usize::from(r.start()), start + usize::from(r.end()));
+        if b < a + 2 || b - 1 < lo || b > hi || (b == cut && cut < end) {
+            continue;
+        }
+        if matches!(text.as_bytes()[b - 1], b'\'' | b'"') {
+            out.push(b - 1);
+        }
+    }
+    out
 }
 
 // ## m5-t00a (PF-6; R-M3-8, the band truth rule; M4b demofix-6 re-review ticket)

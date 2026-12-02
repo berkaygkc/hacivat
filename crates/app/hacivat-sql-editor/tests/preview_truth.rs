@@ -1502,6 +1502,52 @@ fn a_letter_typed_before_a_quote_drops_the_carried_band(cx: &mut TestAppContext)
     );
 }
 
+// ## m5-t46 (C-M5-2)
+/// Over the cap, a letter typed right before a string's **closing** quote is inside the
+/// string: the carried band stays in that keystroke's frame, grown over the letter (no flicker),
+/// and the worker's answer agrees. Before the **opening** quote a letter may make a prefix
+/// (`E'…'`), so the carried band is still dropped there.
+#[gpui::test]
+#[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+fn a_letter_typed_before_a_closing_quote_keeps_the_carried_band(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_ui_editor::preview::current;
+    let (ctx, flavor) = pg();
+    let (_, editor, vcx) = service_editor(cx, std::time::Duration::MAX, move |svc, cx| {
+        svc.set_sql_context(DOC, ctx, flavor, cx)
+    });
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let text = over_the_cap("select 'ab' from t;");
+    editor.update(vcx, |v, cx| v.set_text(&text, cx));
+    vcx.run_until_parked();
+    editor.update(vcx, |v, cx| v.select_range(10..10, cx));
+    wait_for(vcx, |vcx| units(vcx).is_some());
+    assert_eq!(units(vcx), Some(vec![0..18]));
+    for (i, letter) in ["c", "d"].into_iter().enumerate() {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, letter, window, cx);
+        });
+        assert_eq!(
+            units(vcx),
+            Some(vec![0..19 + i]),
+            "{letter:?}: the carried band stays in the keystroke's frame"
+        );
+    }
+    wait_for(vcx, |vcx| units(vcx) == Some(vec![0..20]));
+    editor.update(vcx, |v, cx| v.select_range(7..7, cx));
+    wait_for(vcx, |vcx| units(vcx).is_some());
+    editor.update_in(vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "E", window, cx);
+    });
+    assert_eq!(
+        units(vcx),
+        None,
+        "before the opening quote: dropped in the keystroke's frame"
+    );
+}
+
 /// Fix round 2 (m): several readings whose summed same-frame work goes over the budget demote
 /// the document to the worker path: typing keeps a band once one is in (the carried answer,
 /// then the worker's), and the worker's answer lands.

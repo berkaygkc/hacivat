@@ -2541,3 +2541,39 @@ rows become commands; `seed` crate-visible), `lib.rs`, the stub-row tests
     the same way; the input is now its own Tab stop and the wrapper tracks nothing (named
     exception). `results_find.rs` `shift_tab_leaves_the_grid_find_field_backwards` fails with the
     old wrapper (checked) and passes now.
+
+## m5-t46 — the band's string-prefix rule reads token info (controller carry C-M5-2)
+
+`m5-t00a` fix round 2 made a letter (or `&`) typed right before a quote drop the carried Run
+preview band, because it may make a string's prefix (`E'…'`, `B'`, `X'`, `N'`, `U&'`,
+`_utf8mb4'`) and change how the string reads. The rule read characters only, so it also fired
+before a string's **closing** quote: typing inside a string (`'ab|'`) on a document over the
+same-frame cap dropped the band on every keystroke until the worker's answer (a flicker; the
+truth rule held, the stillness did not).
+
+- **Token info in the answer.** `CaretReach` gains `closing_quotes`: the bytes of its smart range,
+  within `CLOSING_QUOTE_WINDOW` (4 KiB) of the caret, holding a `'` or `"` that closes a quoted
+  token (a string of any prefix, bit and hex strings, quoted identifiers). The SQL service
+  (`hacivat-sql-editor/src/preview.rs`, `reach_of`) reads them the way the splitter reads the
+  statement: lexed from the statement's start, which must be in the initial state
+  (`split_start_at`), and only when no client command and no `COPY` data lies in it (where the
+  splitter's lexing restarts); a little past the window is lexed so a doubled `''` is seen, and
+  only tokens that end inside the window count. Otherwise the list is empty.
+- **The band** (`hacivat-ui-editor/src/preview.rs`): `Reach` carries the list, mapped with every
+  edit (a quote moves with text typed before it and goes with its own deletion, `TrackAfter`);
+  **any deletion since the answer empties it** (what closes what is then unknown). The prefix
+  rule (`moves_token`, through `moves_boundary_in`) is skipped only when the quote right after
+  the typed text is one of them. Everything else is unchanged: a letter before an opening quote,
+  before any quote of a service that names none, after a `\` or next to a `$`, and every other
+  boundary-moving character still drop the carried band; the edits after a statement's end use
+  the old rule.
+- **Unknown context** (`preview_alike`): the list is part of `CaretReach`, and the reach is kept
+  only when every reading names the same one, so readings that disagree about which quote closes
+  a string (backslash escapes) carry nothing.
+- **Tests.** `a_letter_before_a_closing_quote_makes_no_prefix` (unit, `hacivat-ui-editor`: the
+  rule with and without token info; every prefix before an opening quote still moves a
+  boundary); `a_letter_typed_before_a_closing_quote_keeps_the_carried_band` (`preview_truth`,
+  over the cap: two letters before `'ab'`'s closing quote keep the band in each keystroke's
+  frame and the worker agrees; `E` before the opening quote still drops it); the existing
+  `a_letter_typed_before_a_quote_drops_the_carried_band` and the carry property
+  `a_carried_answer_is_drawn_after_edits_only_where_run_answers_the_same` stay green.

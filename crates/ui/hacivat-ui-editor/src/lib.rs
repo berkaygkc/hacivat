@@ -67,6 +67,8 @@ pub use service::{
     ExecRequest, FailClosedService, InvalidateFn, LanguageService, NoTokens, PreviewState,
     ReachEnd, SourceId, StatementSpan,
 };
+// ## m5-t46 (C-M5-2): how far from the caret a reach lists closing quotes.
+pub use service::CLOSING_QUOTE_WINDOW;
 pub use view::{EditorEvent, EditorStatus, EditorView, FocusedEditor};
 // ## m4b-t21-shots fix round 1 (m6): a host names the banner hook's type.
 pub use view::HostBanner;
