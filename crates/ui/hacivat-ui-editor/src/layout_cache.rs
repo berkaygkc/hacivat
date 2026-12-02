@@ -309,9 +309,21 @@ pub(crate) struct DigitCache {
     pub shapes: u64,
     /// Digit paints GPUI reported as failed (counted, never with their text).
     pub paint_errors: u64,
+    // ## m5-t12b (named item, `test-support`): the numbers painted and their rows' tops, for
+    // the soft-wrap tests (continuation rows carry none).
+    #[cfg(feature = "test-support")]
+    pub numbers: Vec<(u32, Pixels)>,
 }
 
 impl Global for DigitCache {}
+
+// ## m5-t12b (named item, `test-support`)
+/// The line numbers the gutters painted since the last call, with their rows' tops (in paint
+/// order); the record starts empty again.
+#[cfg(feature = "test-support")]
+pub fn take_painted_numbers(cx: &mut App) -> Vec<(u32, Pixels)> {
+    std::mem::take(&mut cx.default_global::<DigitCache>().numbers)
+}
 
 /// Paints the line number `n` right-aligned at `right` on the row whose top is `top`, in
 /// `color`, from the digit cache; returns its width. For Task 28's gutter.
@@ -381,6 +393,16 @@ pub(crate) fn paint_line_number(
         if rest == 0 {
             break;
         }
+    }
+    // ## m5-t12b (named line, `test-support`)
+    #[cfg(feature = "test-support")]
+    {
+        let numbers = &mut cx.default_global::<DigitCache>().numbers;
+        // Bounded when no test reads it.
+        if numbers.len() >= 4096 {
+            numbers.clear();
+        }
+        numbers.push((n, top));
     }
     right - x
 }

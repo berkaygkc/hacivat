@@ -22,6 +22,14 @@
 //! 10,000 columns or 64 KB) is shaped only through a window of 512 columns around the viewport
 //! (`layout_cache::column_window`), placed at the window's column × the monospace advance; x
 //! outside the window is that estimate.
+//!
+//! ## m5-t12b: **wrapped rows** (soft wrap, `wrap.rs`). A line is still shaped as one line; with
+//! wrap on it is cut into visual rows at the wrap map's points ([`RowLayout`]'s `subs`): row `k`
+//! shows the line's x range from its start to the next row's start, moved left to the row's
+//! edge plus its hanging indent, one line height lower per row. Every position goes through
+//! that: the carets, the selection, the IME's bounds, hit-testing, the squiggles, the find
+//! outlines, the band, the fold inlay. A wrap point belongs to the row it starts. Without wrap
+//! a line has one row and nothing changes.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -30,6 +38,8 @@ use hacivat_text::display::{
     Decoration, Fragment, HeightMap, RangeSet, ScrollAnchor, compose_line, control_name,
     is_visible_control,
 };
+// ## m5-t12b (named exception): soft wrap.
+use hacivat_text::display::{LineWrap, WrapConfig, wrap_line};
 // ## m3c-t32-fold (named exception): folded headers.
 use hacivat_text::display::{PlaceholderId, compose_folded};
 use hacivat_text::units::snap_to_grapheme;
@@ -123,6 +133,77 @@ pub(crate) struct RowLayout {
     // ## m3c-t32-fold (named exception)
     /// A folded header: the fold's last line and its inlay.
     pub fold: Option<FoldRow>,
+    // ## m5-t12b (named item)
+    /// Its visual rows (one without wrap), in order.
+    pub subs: SmallVec<[SubRow; 1]>,
+}
+
+// ## m5-t12b (named item)
+/// One visual row of a painted line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SubRow {
+    /// The buffer byte it starts at (the first row: the line's start).
+    pub start: usize,
+    /// The line x of its start (before horizontal scrolling).
+    pub x0: f32,
+    /// Its hanging indent, in pixels (the first row: none).
+    pub shift: f32,
+}
+
+// ## m5-t12b (named items)
+impl RowLayout {
+    /// Its visual rows (one without wrap).
+    pub(crate) fn rows(&self) -> u32 {
+        self.subs.len().max(1) as u32
+    }
+
+    /// The visual row holding `offset`: a wrap point belongs to the row it starts.
+    pub(crate) fn sub_of(&self, offset: usize) -> usize {
+        self.subs.partition_point(|s| s.start <= offset).max(1) - 1
+    }
+
+    /// The bytes of visual row `k`: to the next row's start, the last to the line's end.
+    pub(crate) fn sub_bytes(&self, k: usize) -> Range<usize> {
+        let start = self.subs.get(k).map_or(self.line_bytes.start, |s| s.start);
+        let end = self
+            .subs
+            .get(k + 1)
+            .map_or(self.line_bytes.end, |s| s.start);
+        start..end
+    }
+
+    /// The line x where visual row `k` ends (the next row's start; the line's width).
+    pub(crate) fn sub_end_x(&self, k: usize) -> f32 {
+        self.subs.get(k + 1).map_or(self.width, |s| s.x0)
+    }
+
+    /// Line x `x` drawn on visual row `k`, as a content x (from the text's left edge).
+    pub(crate) fn vx(&self, k: usize, x: f32) -> f32 {
+        match self.subs.get(k) {
+            Some(s) => x - s.x0 + s.shift,
+            None => x,
+        }
+    }
+
+    /// The top of visual row `k`.
+    pub(crate) fn sub_top(&self, k: usize, lh: Pixels) -> Pixels {
+        self.top + lh * k as f32
+    }
+
+    /// The bottom of its last visual row.
+    pub(crate) fn bottom(&self, lh: Pixels) -> Pixels {
+        self.top + lh * self.rows() as f32
+    }
+
+    /// The width of its widest visual row (its width without wrap).
+    pub(crate) fn visual_width(&self) -> f32 {
+        if self.subs.len() <= 1 {
+            return self.width;
+        }
+        (0..self.subs.len())
+            .map(|k| self.vx(k, self.sub_end_x(k)))
+            .fold(0.0, f32::max)
+    }
 }
 
 // ## m3c-t32-fold (named exception)
@@ -155,6 +236,11 @@ pub struct FrameLayout {
     /// The whole element (the gutter and the text area), in window coordinates: the narrow
     /// forms of the placeholder and the banner read its width.
     pub(crate) bounds: Bounds<Pixels>,
+    // ## m5-t12b (named item): the soft wrap the frame laid out with (`None`: off).
+    pub(crate) wrap: Option<WrapConfig>,
+    // ## m5-t12b fix round 1 (I3; named item): while wrap is on, the content x no caret or
+    // selection is drawn past (whitespace hanging at a wrap point runs past the edge).
+    pub(crate) wrap_right: f32,
 }
 
 impl FrameLayout {
@@ -203,9 +289,135 @@ impl FrameLayout {
         }
         let line = u32::try_from(self.buffer.byte_to_line(offset)).ok()?;
         let row = self.row(line)?;
-        Some(px(
-            (self.origin_x + f64::from(self.row_x(row, offset))) as f32
+        // ## m5-t12b (named line): on its visual row.
+        let x = self.cx(row, row.vx(row.sub_of(offset), self.row_x(row, offset)));
+        Some(px((self.origin_x + f64::from(x)) as f32))
+    }
+
+    // ## m5-t12b fix round 1 (I3; named item)
+    /// Content x `x` on `row` kept inside the text area while wrap is on (a row's hanging
+    /// whitespace runs past the edge; a caret or a selection in it stays at the edge). A long
+    /// line's window, which scrolls sideways, is never clamped.
+    pub(crate) fn cx(&self, row: &RowLayout, x: f32) -> f32 {
+        if self.wrap.is_some() && row.shaped == row.line_bytes {
+            x.min(self.wrap_right)
+        } else {
+            x
+        }
+    }
+
+    // ## m5-t12b (named items)
+    /// The soft wrap this frame laid out with (`None`: off).
+    pub fn wrap_config(&self) -> Option<WrapConfig> {
+        self.wrap
+    }
+
+    /// Where each visual row of painted line `line` starts (one row without wrap).
+    pub fn row_starts(&self, line: u32) -> Option<Vec<usize>> {
+        let row = self.row(line)?;
+        Some(row.subs.iter().map(|s| s.start).collect())
+    }
+
+    /// The frame's height map (rows per line, folds and wrap included).
+    pub fn height_map(&self) -> &HeightMap {
+        &self.map
+    }
+
+    /// The window point of byte `offset`'s boundary: its x and the top of its visual row;
+    /// `None` off the painted lines.
+    pub fn point_for_offset(&self, offset: usize) -> Option<Point<Pixels>> {
+        if offset > self.buffer.len_bytes() {
+            return None;
+        }
+        let line = u32::try_from(self.buffer.byte_to_line(offset)).ok()?;
+        let row = self.row(line)?;
+        let k = row.sub_of(offset);
+        let x = self.cx(row, row.vx(k, self.row_x(row, offset)));
+        Some(point(
+            px((self.origin_x + f64::from(x)) as f32),
+            row.sub_top(k, self.rows.line_height),
         ))
+    }
+
+    /// The content x spans of `r` on `row`, one per visual row it covers, with that row's
+    /// top: a range running past a row's end reaches the row's end, past the line's end half
+    /// an advance more when `eol` (the selected line break).
+    pub(crate) fn spans(
+        &self,
+        row: &RowLayout,
+        r: &Range<usize>,
+        eol: bool,
+    ) -> SmallVec<[(f32, f32, Pixels); 2]> {
+        let mut out = SmallVec::new();
+        let lb = &row.line_bytes;
+        if r.start > lb.end || r.end < lb.start {
+            return out;
+        }
+        let lh = self.rows.line_height;
+        let n = row.subs.len().max(1);
+        for k in 0..n {
+            let sb = row.sub_bytes(k);
+            let last = k + 1 == n;
+            if (!last && r.start >= sb.end) || (k > 0 && r.end <= sb.start) {
+                continue;
+            }
+            let start_x = row.subs.get(k).map_or(0.0, |s| s.x0);
+            let x0 = if r.start >= sb.start {
+                self.row_x(row, r.start)
+            } else {
+                start_x
+            };
+            let x1 = if !last {
+                if r.end < sb.end {
+                    self.row_x(row, r.end)
+                } else {
+                    row.sub_end_x(k)
+                }
+            } else if r.end <= lb.end {
+                self.row_x(row, r.end)
+            } else if eol {
+                row.width + self.advance / 2.0
+            } else {
+                row.width
+            };
+            let (a, b) = (self.cx(row, row.vx(k, x0)), self.cx(row, row.vx(k, x1)));
+            if b > a {
+                out.push((a, b, row.sub_top(k, lh)));
+            }
+        }
+        out
+    }
+
+    /// The window rectangles of `r` on the painted rows, one per visual row it covers (the
+    /// line breaks inside it not drawn).
+    pub(crate) fn rects_for_range(&self, r: &Range<usize>) -> SmallVec<[Bounds<Pixels>; 2]> {
+        let mut out = SmallVec::new();
+        let len = self.buffer.len_bytes();
+        let (Ok(first), Ok(last)) = (
+            u32::try_from(self.buffer.byte_to_line(r.start.min(len))),
+            u32::try_from(self.buffer.byte_to_line(r.end.min(len))),
+        ) else {
+            return out;
+        };
+        let lh = self.rows.line_height;
+        for row in self.rows_in(first, last) {
+            for (a, b, top) in self.spans(row, r, false) {
+                out.push(Bounds::new(
+                    point(px((self.origin_x + f64::from(a)) as f32), top),
+                    size(px(b - a), lh),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The offset nearest to content x `x` on visual row `k` of painted line `line` (`None`
+    /// when the line was not painted).
+    pub(crate) fn offset_on_row(&self, line: u32, k: usize, x: f32) -> Option<usize> {
+        let row = self.row(line)?;
+        let k = k.min(row.subs.len().saturating_sub(1));
+        let wx = px((self.origin_x + f64::from(x)) as f32);
+        Some(self.offset_in_sub(row, k, wx))
     }
 
     /// The bounds of `r` on the row of its start (to that row's end when `r` runs past it), in
@@ -214,13 +426,19 @@ impl FrameLayout {
         let start = r.start.min(self.buffer.len_bytes());
         let line = u32::try_from(self.buffer.byte_to_line(start)).ok()?;
         let row = self.row(line)?;
-        let x0 = self.row_x(row, start);
+        // ## m5-t12b (named lines): on the visual row of its start, to that row's end.
+        let k = row.sub_of(start);
+        let sub = row.sub_bytes(k);
+        let x0 = self.cx(row, row.vx(k, self.row_x(row, start)));
         // ## m3a-t27-ime-clipboard (named exception, review M6): `start` may sit between the
         // CR and the LF of a CRLF, past the line's content; no `clamp` panic then.
-        let end = r.end.max(start).min(row.line_bytes.end.max(start));
-        let x1 = self.row_x(row, end).max(x0);
+        let end = r.end.max(start).min(sub.end.max(start));
+        let x1 = self.cx(row, row.vx(k, self.row_x(row, end))).max(x0);
         Some(Bounds::new(
-            point(px((self.origin_x + f64::from(x0)) as f32), row.top),
+            point(
+                px((self.origin_x + f64::from(x0)) as f32),
+                row.sub_top(k, self.rows.line_height),
+            ),
             size(px(x1 - x0), self.rows.line_height),
         ))
     }
@@ -231,11 +449,24 @@ impl FrameLayout {
         if p.x < b.left() || p.x > b.right() {
             return None;
         }
+        // ## m5-t12b (named lines): the visual row under `p`.
+        let lh = self.rows.line_height;
         let row = self
             .lines
             .iter()
-            .find(|r| p.y >= r.top && p.y < r.top + self.rows.line_height)?;
-        Some(self.offset_in_row(row, p.x))
+            .find(|r| p.y >= r.top && p.y < r.bottom(lh))?;
+        Some(self.offset_in_sub(row, self.sub_at_y(row, p.y), p.x))
+    }
+
+    // ## m5-t12b (named item)
+    /// The visual row of `row` at window y `y` (clamped to its rows).
+    fn sub_at_y(&self, row: &RowLayout, y: Pixels) -> usize {
+        let lh = f32::from(self.rows.line_height);
+        if lh <= 0.0 {
+            return 0;
+        }
+        let k = (f32::from(y - row.top) / lh).floor().max(0.0) as usize;
+        k.min(row.subs.len().saturating_sub(1))
     }
 
     /// The byte offset nearest to `p`: above the painted rows the first, below them the last
@@ -244,46 +475,54 @@ impl FrameLayout {
     pub(crate) fn clamped_offset_for_point(&self, p: Point<Pixels>) -> Option<usize> {
         let first = self.lines.first()?;
         let last = self.lines.last()?;
+        // ## m5-t12b (named lines): rows of wrapped lines are several lines tall.
+        let lh = self.rows.line_height;
         if p.y < first.top {
-            return Some(self.offset_in_row(first, p.x));
+            return Some(self.offset_in_sub(first, 0, p.x));
         }
-        if p.y >= last.top + self.rows.line_height {
+        if p.y >= last.bottom(lh) {
             // ## m3c-t32-fold (named exception): below a folded last row, its header (the
             // document's end is hidden).
             if last.fold.is_none() && last.line as usize + 1 >= self.buffer.len_lines() {
                 return Some(self.buffer.len_bytes());
             }
-            return Some(self.offset_in_row(last, p.x));
+            return Some(self.offset_in_sub(last, last.subs.len().saturating_sub(1), p.x));
         }
         let row = self
             .lines
             .iter()
-            .find(|r| p.y < r.top + self.rows.line_height)
+            .find(|r| p.y < r.bottom(lh))
             .unwrap_or(last);
-        Some(self.offset_in_row(row, p.x))
+        Some(self.offset_in_sub(row, self.sub_at_y(row, p.y), p.x))
     }
 
-    /// The offset nearest to window x `x` on `row`, on a grapheme boundary.
-    fn offset_in_row(&self, row: &RowLayout, x: Pixels) -> usize {
+    /// The offset nearest to window x `x` on visual row `k` of `row`, on a grapheme boundary.
+    // ## m5-t12b (named exception): on a visual row. A row that is not the line's last keeps
+    // its end on itself: the last boundary before the next row's start.
+    fn offset_in_sub(&self, row: &RowLayout, k: usize, x: Pixels) -> usize {
         let rel = (f64::from(f32::from(x)) - self.origin_x) as f32;
-        let raw = self.row_offset_at(row, rel);
+        let (x0, shift) = row.subs.get(k).map_or((0.0, 0.0), |s| (s.x0, s.shift));
+        let lx = rel - shift + x0;
+        let sub = row.sub_bytes(k);
+        let lo = sub.start;
+        let hi = if k + 1 < row.subs.len() {
+            snap_to_grapheme(&self.buffer, sub.end.saturating_sub(1), Bias::Before).max(lo)
+        } else {
+            row.line_bytes.end
+        };
+        let raw = self.row_offset_at(row, lx).clamp(lo, hi.max(lo));
         // The nearer of the two cluster boundaries around it.
         let before = snap_to_grapheme(&self.buffer, raw, Bias::Before);
-        let after = snap_to_grapheme(&self.buffer, raw, Bias::After).min(row.line_bytes.end);
-        if before == after || before < row.line_bytes.start {
-            return after.max(row.line_bytes.start);
+        let after = snap_to_grapheme(&self.buffer, raw, Bias::After).min(hi);
+        if before == after || before < lo {
+            return after.max(lo);
         }
         let (xb, xa) = (self.row_x(row, before), self.row_x(row, after));
-        if (rel - xb).abs() <= (xa - rel).abs() {
+        if (lx - xb).abs() <= (xa - lx).abs() {
             before
         } else {
             after
         }
-    }
-
-    /// The column (UTF-16 units from the line's start) of `offset`, for the estimates.
-    fn col_of(&self, row: &RowLayout, offset: usize) -> usize {
-        self.buffer.byte_to_utf16(offset) - self.buffer.byte_to_utf16(row.line_bytes.start)
     }
 
     /// The byte at column `col` (UTF-16 units from the line's start), clamped to the line.
@@ -296,13 +535,23 @@ impl FrameLayout {
 
     /// The x of `offset` from `row`'s line start (before horizontal scrolling).
     pub(crate) fn row_x(&self, row: &RowLayout, offset: usize) -> f32 {
+        // ## m5-t12b (named exception): shared with the row's build (`line_x`).
+        line_x(&self.buffer, self.advance, row, offset)
+    }
+}
+
+// ## m5-t12b (named exception): `FrameLayout::row_x`'s body, which the row's build reads too.
+/// The x of `offset` from `row`'s line start (before horizontal scrolling).
+fn line_x(buffer: &TextBuffer, advance: f32, row: &RowLayout, offset: usize) -> f32 {
+    {
         let offset = offset.clamp(row.line_bytes.start, row.line_bytes.end);
         let outside = (offset < row.shaped.start) || (offset > row.shaped.end);
         if outside || row.pieces.is_empty() {
             if row.shaped.start == row.line_bytes.start && row.shaped.end == row.line_bytes.end {
                 return 0.0; // an empty line
             }
-            return self.col_of(row, offset) as f32 * self.advance;
+            let col = buffer.byte_to_utf16(offset) - buffer.byte_to_utf16(row.line_bytes.start);
+            return col as f32 * advance;
         }
         let piece = row
             .pieces
@@ -334,7 +583,9 @@ impl FrameLayout {
             }
         }
     }
+}
 
+impl FrameLayout {
     /// The offset at `x` from `row`'s line start (not yet snapped to a cluster).
     fn row_offset_at(&self, row: &RowLayout, x: f32) -> usize {
         let (Some(first), Some(last)) = (row.pieces.first(), row.pieces.last()) else {
@@ -500,6 +751,9 @@ struct RowPlan {
     // ## m3c-t32-fold (named exception)
     /// A folded header: the fold's last line.
     fold: Option<u32>,
+    // ## m5-t12b (named item)
+    /// A wrapped line's rows (`None`: one row).
+    wrap: Option<LineWrap>,
 }
 
 impl RowPlan {
@@ -538,6 +792,8 @@ fn plan_row(
         bytes,
         window,
         fold: None,
+        // ## m5-t12b
+        wrap: None,
     }
 }
 
@@ -820,17 +1076,51 @@ impl RowBuild<'_> {
                 let mut piece = TextPiece::default();
                 // The byte the next fragment starts at (a tab carries no byte of its own).
                 let mut cursor = plan.bytes.start;
+                // ## m5-t12b fix round 1 (I2): a wrapped line's pieces end at its row starts,
+                // so each visual row paints only its own glyphs (`paint::text`).
+                let breaks: &[usize] = plan.wrap.as_ref().map_or(&[], |w| &w.starts()[1..]);
+                let mut next_break = 0usize;
                 for f in &vl.fragments {
                     match f {
                         Fragment::Text { bytes } => {
-                            self.append_text(&mut piece, shaped_range.start, bytes.clone());
+                            let mut from = bytes.start;
+                            while let Some(&b) = breaks.get(next_break) {
+                                if b >= bytes.end {
+                                    break;
+                                }
+                                next_break += 1;
+                                if b < from {
+                                    continue;
+                                }
+                                self.append_text(&mut piece, shaped_range.start, from..b);
+                                x = self.flush(std::mem::take(&mut piece), &mut pieces, x, (0, 0));
+                                from = b;
+                            }
+                            self.append_text(&mut piece, shaped_range.start, from..bytes.end);
                             cursor = bytes.end;
                         }
                         Fragment::Tab { width } => {
+                            while let Some(&b) = breaks.get(next_break) {
+                                if b > cursor {
+                                    break;
+                                }
+                                next_break += 1;
+                                if b == cursor {
+                                    x = self.flush(
+                                        std::mem::take(&mut piece),
+                                        &mut pieces,
+                                        x,
+                                        (0, 0),
+                                    );
+                                }
+                            }
                             self.append_tab(&mut piece, shaped_range.start, cursor, *width);
                             cursor += 1;
                         }
                         Fragment::Control { byte, .. } => {
+                            while breaks.get(next_break).is_some_and(|&b| b <= *byte) {
+                                next_break += 1;
+                            }
                             x = self.flush(std::mem::take(&mut piece), &mut pieces, x, (0, 0));
                             if let Some(c) = self.char_at(*byte, plan.bytes.end) {
                                 x = self.chip(&mut pieces, x, *byte, c);
@@ -887,7 +1177,7 @@ impl RowBuild<'_> {
                 cols_total as f32 * self.advance
             }
         };
-        RowLayout {
+        let mut row = RowLayout {
             line: plan.line,
             top: plan.top,
             line_bytes: plan.bytes.clone(),
@@ -901,7 +1191,24 @@ impl RowBuild<'_> {
                 inlay_x: inlay_x.unwrap_or(width),
                 inlay_w: 0.0,
             }),
+            // ## m5-t12b
+            subs: smallvec::smallvec![SubRow {
+                start: plan.bytes.start,
+                x0: 0.0,
+                shift: 0.0,
+            }],
+        };
+        // ## m5-t12b (named lines): a wrapped line's visual rows, at the shaped x of each
+        // row's start; continuation rows hang by the wrap's indent.
+        if let Some(lw) = &plan.wrap {
+            let shift = lw.indent() as f32 * self.advance;
+            let starts = lw.starts()[1..].to_vec();
+            for start in starts {
+                let x0 = line_x(self.buffer, self.advance, &row, start);
+                row.subs.push(SubRow { start, x0, shift });
+            }
         }
+        row
     }
 }
 
@@ -943,25 +1250,88 @@ pub(crate) fn prepaint_frame(
         ),
         size(px(TRACK_WIDTH), bounds.size.height),
     );
-    // ## m3c-t32-fold (named exception): folded lines take no height; an anchor a new fold hid
-    // re-pins onto its header.
-    let map = crate::fold_gutter::height_map(v, total_lines, f64::from(lh));
-    v.scroll.anchor.snap_visible(&map);
     let view_h = f64::from(f32::from(text_area.size.height));
     let view_w = f64::from((f32::from(text_area.size.width) - TEXT_INSET).max(0.0));
     let visible_cols = (view_w / f64::from(advance)).ceil().max(1.0) as usize;
     let main = *snapshot.selection.main();
     let caret_line = u32::try_from(buf.byte_to_line(main.head)).unwrap_or(u32::MAX);
+    // ## m5-t12b (named lines): soft wrap. The rows for this width (built at a new width),
+    // the caret's row kept where the last frame drew it when the wrap changed (R-DF-8), and
+    // the anchor's and the caret's lines measured before anything is placed.
+    let wrap = crate::wrap::prepare(v, crate::wrap::cols_for(view_w as f32, advance));
+    let pin = crate::wrap::pin_of(v, wrap);
+    // ## m5-t12b fix round 1 (I3): the content x a caret or a selection stops at while
+    // wrapping (the track's and a caret's room kept).
+    let wrap_right = (view_w as f32 - TRACK_WIDTH - crate::paint::CARET_WIDTH).max(0.0);
+    // ## m5-t12b fix round 1 (I1): the wrap the last frame drew with.
+    let old_wrap = v.wrap.laid.flatten();
+    v.wrap.laid = Some(wrap);
+    let caret_k = crate::wrap::line_wrap(&buf, caret_line, wrap.as_ref(), v.config.tab_size)
+        .row_of(main.head);
+    // ## m5-t12b fix round 1 (I1; R-DF-8), moved here in fix round 2: the caret is not in
+    // view and the width changed. The top row's text stays at the top: the anchor's row start
+    // is mapped through the new wrap (its offset kept) before anything reads the anchor with
+    // the new rows (`snap_visible` would clamp its row to the line's new count first, and a
+    // wider pane then moved the text). A toggle resets the row below (UI-EDIT-08).
+    if let (Some(None), Some(old), Some(new)) = (pin, old_wrap, wrap) {
+        let line = v.scroll.anchor.line;
+        if (line as usize) < buf.len_lines() {
+            let k = u32::from(v.scroll.anchor.wrap_index);
+            let start = wrap_line(&buf, line, &old).row_range(k).start;
+            let now = wrap_line(&buf, line, &new).row_of(start);
+            v.scroll.anchor.wrap_index = u16::try_from(now).unwrap_or(u16::MAX);
+        }
+    }
+    if wrap.is_some() {
+        crate::wrap::measure_line(v, &buf, v.scroll.anchor.line);
+        crate::wrap::measure_line(v, &buf, caret_line);
+    }
+    // ## m3c-t32-fold (named exception): folded lines take no height; an anchor a new fold hid
+    // re-pins onto its header.
+    let mut map = crate::fold_gutter::height_map(v, total_lines, f64::from(lh));
+    v.scroll.anchor.snap_visible(&map);
 
     v.scroll.clamp(&map, view_h);
     let reveal = std::mem::take(&mut v.scroll.reveal);
     // ## m5-t08-diagnostics (named lines): `editor.next_problem` centres a line out of view.
     let center = std::mem::take(&mut v.scroll.center);
-    if reveal {
+    // ## m5-t12b (named lines): the rows above the caret a placement reaches are measured
+    // first, so it lands where the frame then draws.
+    let view_rows = (view_h / f64::from(lh)).ceil().max(1.0) as u32;
+    if wrap.is_some() && (reveal || matches!(pin, Some(Some(_)))) {
+        crate::wrap::measure_above(v, &buf, &map, caret_line, view_rows);
+    }
+    // ## m5-t12b fix round 1 (C1): a new wrap measured nothing yet; the view and one more
+    // above the anchor are measured before it is placed, so scrolling up from here moves by
+    // exact rows.
+    if wrap.is_some() && pin.is_some() {
+        let anchor = v.scroll.anchor.line;
+        crate::wrap::measure_above(v, &buf, &map, anchor, view_rows * 2);
+    }
+    if wrap.is_some() && (reveal || pin.is_some()) {
+        map = crate::fold_gutter::height_map(v, total_lines, f64::from(lh));
+        v.scroll.anchor.snap_visible(&map);
+    }
+    // ## m5-t12b (named lines): a new wrap starts from the text's left edge.
+    if pin.is_some() {
+        v.scroll.known_width = 0.0;
+        v.scroll.scroll_x = 0.0;
+    }
+    match pin {
+        Some(Some(dy)) => {
+            v.scroll
+                .pin_row(&map, caret_line, caret_k, f64::from(dy), view_h);
+        }
+        // ## m5-t12b fix round 1 (I1; R-DF-8): the caret is not in view. A new width was
+        // mapped above (fix round 2); a toggle resets the wrap row (UI-EDIT-08's edge case).
+        Some(None) if old_wrap.is_none() || wrap.is_none() => v.scroll.anchor.wrap_index = 0,
+        Some(None) | None => {}
+    }
+    if reveal && !matches!(pin, Some(Some(_))) {
         if center {
-            v.scroll.center_line(&map, caret_line, view_h);
+            v.scroll.center_line(&map, caret_line, caret_k, view_h);
         } else {
-            v.scroll.reveal_line(&map, caret_line, view_h);
+            v.scroll.reveal_line(&map, caret_line, caret_k, view_h);
         }
     }
 
@@ -977,12 +1347,17 @@ pub(crate) fn prepaint_frame(
         classes: Vec::new(),
         wells: SmallVec::new(),
     };
-    let rows_for = |build: &mut RowBuild<'_>, scroll: &ScrollState| -> Vec<RowLayout> {
+    // ## m5-t12b (named item): the lines whose laid-out rows differ from the map's estimate.
+    let mut measured: Vec<(u32, u32)> = Vec::new();
+    let mut rows_for = |build: &mut RowBuild<'_>, scroll: &ScrollState| -> Vec<RowLayout> {
         let first = scroll.first_line(&map);
         let mut plans = Vec::new();
         let mut line = first;
+        // ## m5-t12b (named item): the rows laid out above `line` in this frame beyond what
+        // the map gave them (none without wrap): each row's top follows them.
+        let mut extra: f32 = 0.0;
         while line < total_lines {
-            let top = text_area.origin.y + px(scroll.row_offset(&map, line));
+            let top = text_area.origin.y + px(scroll.row_offset(&map, line) + extra * lh);
             if top >= text_area.bottom() {
                 break;
             }
@@ -992,6 +1367,23 @@ pub(crate) fn prepaint_frame(
             let next = map.next_visible(line + 1);
             if next > line + 1 {
                 plan.fold = Some(next - 1);
+            }
+            // ## m5-t12b (named lines): a wrapped line's rows (a long line's window never
+            // wraps); what the map estimated is corrected after the frame.
+            let rows = match (&wrap, &plan.window) {
+                (Some(cfg), None) => {
+                    let lw = wrap_line(&buf, line, cfg);
+                    let n = lw.rows();
+                    if n > 1 {
+                        plan.wrap = Some(lw);
+                    }
+                    n
+                }
+                _ => 1,
+            };
+            if wrap.is_some() && map.rows_of(line) != rows {
+                measured.push((line, rows));
+                extra += rows as f32 - map.rows_of(line).max(1) as f32;
             }
             plans.push(plan);
             line = next;
@@ -1024,7 +1416,13 @@ pub(crate) fn prepaint_frame(
     };
     let mut lines = rows_for(&mut build, &v.scroll);
 
-    let margin = f64::from(REVEAL_MARGIN_COLS * advance);
+    // ## m5-t12b (named exception): wrapped rows fit the view, so no reveal margin pushes the
+    // text sideways while wrap is on (a long line's window still scrolls).
+    let margin = if wrap.is_some() {
+        0.0
+    } else {
+        f64::from(REVEAL_MARGIN_COLS * advance)
+    };
     let probe_layout = |lines: Vec<RowLayout>, origin_x: f64| FrameLayout {
         rows: VisibleRows {
             bounds: text_area,
@@ -1041,13 +1439,17 @@ pub(crate) fn prepaint_frame(
         map: map.clone(),
         // ## m3c-narrow
         bounds,
+        // ## m5-t12b
+        wrap,
+        wrap_right,
     };
     let text_left = f64::from(f32::from(text_area.left()) + TEXT_INSET);
     if reveal {
         let layout = probe_layout(lines, text_left - v.scroll.scroll_x);
+        // ## m5-t12b (named line): the caret's x on its visual row.
         let caret_x = layout
             .row(caret_line)
-            .map(|row| f64::from(layout.row_x(row, main.head)));
+            .map(|row| f64::from(row.vx(row.sub_of(main.head), layout.row_x(row, main.head))));
         lines = layout.lines;
         if let Some(x) = caret_x {
             let before = v.scroll.scroll_x;
@@ -1058,13 +1460,30 @@ pub(crate) fn prepaint_frame(
             }
         }
     }
-    let content_width = lines.iter().map(|r| f64::from(r.width)).fold(0.0, f64::max);
+    // ## m5-t12b (named lines): a wrapped line's widest row, its hanging whitespace past the
+    // view's edge not counted.
+    let content_width = lines
+        .iter()
+        .map(|r| {
+            let w = f64::from(r.visual_width());
+            if r.subs.len() > 1 { w.min(view_w) } else { w }
+        })
+        .fold(0.0, f64::max);
     let before = v.scroll.scroll_x;
     v.scroll.clamp_x(content_width, margin, view_w);
     if v.scroll.scroll_x != before && lines.iter().any(|r| r.shaped != r.line_bytes) {
         lines = rows_for(&mut build, &v.scroll);
     }
     let content_width = v.scroll.known_width;
+    // ## m5-t12b (named lines): the rows the frame laid out correct the map (the scrollbar and
+    // the next frame read them); the content in view does not move (the anchor is a row).
+    drop(build);
+    if !measured.is_empty() {
+        for (line, rows) in std::mem::take(&mut measured) {
+            crate::wrap::measure(v, line, rows);
+        }
+        map = crate::fold_gutter::height_map(v, total_lines, f64::from(lh));
+    }
 
     let first_line = lines.first().map_or(0, |r| r.line);
     let last_line = lines.last().map_or(0, |r| r.line);
@@ -1086,6 +1505,9 @@ pub(crate) fn prepaint_frame(
         map: map.clone(),
         // ## m3c-narrow
         bounds,
+        // ## m5-t12b
+        wrap,
+        wrap_right,
     });
     // ## m5-t07-completion (named line): the popup's first frame places it (its side, once).
     crate::completion::state::after_layout(v, window, cx);

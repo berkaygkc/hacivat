@@ -18,6 +18,11 @@ pub(crate) use compose::cluster_cells;
 pub use height::HeightMap;
 pub use rangeset::{QueryStats, RangeSet};
 pub use scroll::ScrollAnchor;
+// ## m5-t12b
+pub use wrap::{
+    HANGING_CAP_PERCENT, LineWrap, UNWRAPPED_LINE_BYTES, UNWRAPPED_LINE_COLUMNS, WrapConfig,
+    WrapMap, is_unwrapped, wrap_line, wrap_str,
+};
 
 /// A text style of a decoration source (the adapter's highlight classes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
