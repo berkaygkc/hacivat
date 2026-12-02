@@ -191,8 +191,12 @@ pub(crate) fn split_search_path(setting: &str) -> Vec<String> {
 }
 
 /// The first keywords after which the schema context may have changed.
-const REPROBE_KEYWORDS: [&str; 10] = [
+// ## m5-t49-attach (named exception): SQLite `ATTACH` and `DETACH` change the schemas
+// `PRAGMA database_list` reports, which are SQLite's search order after `temp` and `main`
+// (`SchemaCtx::search_path`, ADR 0008 `## m5-t49`). No other engine starts a statement so.
+const REPROBE_KEYWORDS: [&str; 12] = [
     "SET", "RESET", "USE", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "DISCARD",
+    "ATTACH", "DETACH",
 ];
 
 /// Whether `sql` may have changed the schema context: its first keyword (ASCII-folded, after

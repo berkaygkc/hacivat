@@ -5549,3 +5549,7 @@ hv-replace-unchanged = Değiştirilecek bir şey yok: hiçbir eşleşme değişm
 hv-replace-failed = Hiçbir şey değiştirilmedi: değişiklikler uygulanamadı.
 # Review: PO
 hv-replace-gave-up = Hiçbir şey değiştirilmedi: metin değişmeye devam etti. Tümünü değiştir'i yeniden deneyin.
+
+## m5-t49-attach
+# Review: PO
+hv-explorer-attached-tip = { $name }, bu bağlantıya eklenmiş bir veritabanı dosyası. Ayrılana ya da bağlantı kapanana kadar burada kalır.

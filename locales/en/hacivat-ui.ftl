@@ -5681,3 +5681,10 @@ hv-replace-unchanged = Nothing to replace: no match would change.
 hv-replace-failed = Nothing was replaced: the changes could not be applied.
 # Shown in the replace row, and said politely, when Replace all stopped because the text kept changing while it ran (it tried again several times); nothing was replaced.
 hv-replace-gave-up = Nothing was replaced: the text kept changing. Try Replace all again.
+
+## m5-t49-attach
+# Surface 1 (Explorer tree): the tooltip of a SQLite schema that is a database file attached to
+# the connection (in a console), shown after the main and temp schemas.
+# Variables:
+#   $name (String) - the schema name the file was attached as, verbatim, e.g. "arşiv".
+hv-explorer-attached-tip = { $name } is a database file attached to this connection. It stays here until it is detached or the connection closes.

@@ -446,6 +446,12 @@ impl Planner<'_> {
         self.push(Target::Namespace(self.session.current.clone()));
         if s.kind == StmtKind::Other {
             self.push(Target::ScopeRefresh);
+            // ## m5-t49-attach (named exception): SQLite's `Other` statements include `ATTACH`
+            // and `DETACH`, after which a loaded schema name may stand for another file: every
+            // loaded schema is checked again (a local digest compare each; ADR 0008 `## m5-t49`).
+            if self.dbms == DbmsKind::Sqlite {
+                self.push(Target::Database(self.db()));
+            }
         }
         let named: Vec<NsKey> = s
             .names

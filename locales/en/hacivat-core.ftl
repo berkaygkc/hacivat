@@ -1865,3 +1865,14 @@ exec-error-tx-already-ended = Not rolled back: that transaction has already ende
 ## m5-t00b-stream-bounds
 # Run as script, pass 1 with the connection's lexing modes unknown: the file is read once per possible setting, and those readings share one size bound. A reading passed its share (too much text with no statement boundary), so the file was refused before the readings held more (M5 T0b, the T12 re-review's n4).
 exec-script-modes-unknown-held = Nothing in the file was run: Hacivat couldn't read the connection's settings for quotes and escapes, and the file has more text without a statement boundary than can be checked under every setting this server may have (8 MiB on MariaDB, 16 MiB on MySQL, 32 MiB on PostgreSQL). Split the file, or open it and use Run.
+
+## m5-t49-attach
+# Kind label (schema-sqlite-attached): a SQLite database file attached to the connection,
+# shown as a schema of its own in the explorer (its accessible description). The label alone,
+# never joined to a number in code; the count only selects the form.
+# Variables:
+#   $count (Number) - how many objects the label names, e.g. 2.
+model-kind-schema-sqlite-attached = { $count ->
+        [one] attached database
+       *[other] attached databases
+    }

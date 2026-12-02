@@ -2986,3 +2986,72 @@ The core-only T33 carries, done before the gate while Task 32 holds the app crat
   - `IntroHandle::ready()` is documented as an actor-order barrier, and progress as
     consistent at step ends only (a ticket can resolve a moment before progress drops its
     task).
+
+## m5-t49 — SQLite attached databases in the catalog
+
+M5 Task 49 (PF-13; M4 R-W4-2, carried as "pass the session's attachments to the reader
+(`attach_read_only` with a path check)", `docs/benchmarks/m4.md:394`). Before it, the hub's
+SQLite reader (R-M4-38's separate `mode=ro` connection) listed only its own `main` and `temp`,
+so a database the user `ATTACH`ed in a console never reached the catalog, and an attached
+schema the catalog did list could not be read ("not loaded", R-W4-2).
+
+- **Where the attachments come from.** The user's own connection: with the engine's metadata
+  source (`SqliteIntrospector::with_readers`, R-W3-10) `list_namespaces` also reads
+  `pragma_database_list` on the user's idle connection, the one `temp` is read on
+  (`MetaConnSpec { database: Some("temp") }`; `database_list` is one of the pragmas the user
+  authorizer allows, R-M4-38). The attached schemas follow `main` and `temp` in attach order
+  (`seq`). The wait is bounded (`USER_LIST_WAIT`, 2 s): a busy connection (an open transaction
+  answers `Busy` at once; a long run waits) lists the attachments read last, which stay right
+  because SQLite refuses `ATTACH` and `DETACH` inside a transaction. `Unavailable` (no session)
+  and `ConnectionLost` clear the list: attachments are per connection and a reconnect has none.
+  The list lives in the introspector (shared by its clones), never in the snapshot.
+  *Rejected:* teaching the session to carry `(name, file)` pairs to the hub (a `SchemaCtx`
+  field and a new hub input for one engine), and attaching on the reader every file the user
+  ever attached (one reader per schema stays, R-W3-10).
+- **Reading one.** An attached schema the reader does not list is looked up in that list (read
+  again once when the name is not there) and read on a reader of its own under the fixed alias
+  `hacivat_attached`, as M4 did for files the reader listed. The reader stays read-only: SQLite
+  opens an attached file with the main file's flags.
+- **The path check (B26, ADR 0003 `m2b-t12`).** Before any reader opens it, the listed file
+  must pass `sqlite::attachable_file`: a full local path (`sqlite_path_refusal`: no `file:`
+  URI, share, device, `~user` or relative path) that canonicalises (no dangling link, no
+  missing file) to a regular file that is no share either. A FIFO, a device or a folder is
+  refused from its metadata and never opened (a FIFO would hang the reader). An in-memory or
+  temporary attached database (empty file name) is listed, because it exists for name
+  resolution, but never read: `Meta(Unavailable)`, "Couldn't read" in the explorer. The check
+  runs on the blocking pool. The approved roots of an untrusted profile are not applied: the
+  file is one the user's own statement attached on the user's own connection, which already
+  opened it; the reader adds a read-only open of the same file and never creates one. The
+  check-then-use window of ADR 0003 is accepted as there (the reader opens the listed path
+  again).
+- **Paths are user data.** A refused path or a failed `ATTACH` on the reader answers
+  `Meta(Unavailable)`, never the engine's message ("unable to open database: <path>"); a busy
+  file and a cancel keep their own errors (the busy retry stays). `Debug` of the introspector
+  prints the number of attachments, never a file. Nothing in this task logs; `LoadState::Failed`
+  carries only an `IntroErrorCode`.
+- **Refresh after `ATTACH`/`DETACH` (no reconnect).** Both classify as kind `Other`, which T21
+  already plans as a scope refresh (the schema list is read again, so the new schema appears and
+  a detached one goes). A named exception in `ddl_effects.rs` adds, for SQLite only, a
+  `Target::Database` (every loaded schema, `temp` included): after `DETACH x; ATTACH 'y.db' AS
+  x` the name `x` stands for another file, and the incremental pass sees the file's new
+  identity, compares the digest and reads it again. Both statements run in autocommit only, so
+  the plan is `now`. With `metadata.refresh_after_ddl = "ask"`/`"never"` the existing Ask
+  toast and stale badges apply unchanged.
+- **Search order (Task 5's `SearchPathEntry`, Task 21's resolver).** SQLite resolves an
+  unqualified name in `temp`, then `main`, then the attached schemas in attach order
+  (`hacivat_meta::search_path::SearchPath::for_sqlite`, M4). The order comes from the session:
+  a named exception in `hacivat-session` (`session/schema.rs`) adds `ATTACH` and `DETACH` to the
+  statements after which the actor probes its schema context again, so `SchemaCtx::search_path`
+  (`PRAGMA database_list`, `seq` order) follows them. Through `CatalogView::search_path` the
+  order is three `SearchPathEntry`s with `relations_only` and `must_exist` false; the
+  `OverlayView` passes it through unchanged (its temporary-schema rule is PostgreSQL's
+  `pg_temp` only), so it is expressible there as it is. An attached schema listed but not yet
+  loaded makes a later miss `Unknown(NotLoaded)`, never `Missing` (plan line 1250).
+- **Explorer.** An attached schema row reads "attached database" (`model-kind-schema-sqlite-
+  attached`) in its accessible description and has a tooltip saying it is a file attached to
+  this connection until detached or closed (`hv-explorer-attached-tip`; TR `# Review: PO`).
+  Rows stay `main`, `temp`, then the attached schemas by name (the explorer's collation):
+  the snapshot keeps no attach order, and the tree is not the resolution order.
+- **Out of scope.** Scripts nodes under attached databases (R-M4b-32; open point 5) stay later.
+  An attached file on the user's connection of a `:memory:` profile, whose metadata reader is
+  the user's session, still cannot be attached under the alias (`Unavailable`, as in M4).
