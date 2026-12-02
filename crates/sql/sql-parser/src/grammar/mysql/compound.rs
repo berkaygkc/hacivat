@@ -48,7 +48,9 @@ pub(crate) fn sp_body_statement(p: &mut Parser<'_>) {
         p.error(E::ExpectedKeyword);
         return;
     }
-    sp_statement(p, None);
+    // ## m5-t16-fr1: a body is one nesting level (`CREATE PROCEDURE p() CREATE PROCEDURE …`,
+    // `ALTER EVENT e DO ALTER EVENT …` chain through it, so the depth guard bounds them).
+    let _ = p.nest(|p| sp_statement(p, None));
 }
 
 /// The `BEGIN` row: `BEGIN [WORK]` (a transaction, `BEGIN_STMT`), or MariaDB's `BEGIN NOT
@@ -270,6 +272,10 @@ const NEVER_IN_A_FUNCTION: &[StmtKind] = &[
     StmtKind::Prepare,
     StmtKind::Execute,
     StmtKind::Deallocate,
+    // ## m5-t16-fr1: `ANALYZE TABLE` commits implicitly; `HANDLER` is refused in functions and
+    // triggers (ER_SP_BADSTATEMENT).
+    StmtKind::Analyze,
+    StmtKind::Handler,
 ];
 
 /// An ordinary statement inside a body, read by its own dispatch row's rule as a child statement
@@ -287,6 +293,8 @@ fn child_statement(p: &mut Parser<'_>) {
         ""
     };
     let row = find_row(&STMT_TABLE, first, second);
+    // ## m5-t16-fr1: `FLUSH` and `RESET` (admin heads) are refused in functions and triggers.
+    let flush_or_reset = first.eq_ignore_ascii_case("FLUSH") || first.eq_ignore_ascii_case("RESET");
     let m = p.start();
     let Some(row) = row else {
         p.error(E::UnexpectedToken);
@@ -305,6 +313,7 @@ fn child_statement(p: &mut Parser<'_>) {
         && row.kinds.contains(&kind)
         && !NEVER_IN_A_BODY.contains(&kind)
         && !(function_like && NEVER_IN_A_FUNCTION.contains(&kind))
+        && !(function_like && kind == StmtKind::Admin && flush_or_reset)
     {
         m.complete(p, kind.node_kind());
     } else {

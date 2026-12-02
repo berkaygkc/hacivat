@@ -72,7 +72,10 @@ pub(crate) fn set_statement(p: &mut Parser<'_>) -> StmtKind {
     }
     p.bump(); // SET
     if p.at_kw(kw::PASSWORD)
-        && (at_op_n(p, 1, "=") || p.nth_at_kw(1, kw::FOR) || p.nth_at_kw(1, kw::TO))
+        && (at_op_n(p, 1, "=")
+            || at_op_n(p, 1, ":=")
+            || p.nth_at_kw(1, kw::FOR)
+            || p.nth_at_kw(1, kw::TO))
     {
         let m = p.start();
         set_password(p);
@@ -112,7 +115,8 @@ fn set_password(p: &mut Parser<'_>) {
         p.bump();
         user_name(p);
     }
-    if at_op(p, "=") {
+    // ## m5-t16-fr1 (I2): `:=` too (the server's `SET PASSWORD` takes either).
+    if at_op(p, "=") || at_op(p, ":=") {
         p.bump();
         secret_value(p);
     } else if p.at_kw(kw::TO) && at_word_n(p, 1, "RANDOM") {
@@ -142,6 +146,17 @@ fn at_word_n(p: &Parser<'_>, n: usize, w: &str) -> bool {
 /// PERSIST | PERSIST_ONLY] name = value` (a system variable, or a stored program's local one).
 fn set_assignment(p: &mut Parser<'_>) {
     let m = p.start();
+    if password_item_ahead(p) {
+        // ## m5-t16-fr1 (I2): `PASSWORD = …` later in a list is a password change, never a
+        // variable: MariaDB reads it as one (its secret a `SECRET_VALUE`); MySQL takes `SET
+        // PASSWORD` alone (an error, the secret still marked).
+        if !is_mariadb(p) {
+            p.error(E::UnsupportedFeature);
+        }
+        set_password(p);
+        m.complete(p, K::SET_ASSIGNMENT);
+        return;
+    }
     if at_word(p, "NAMES") {
         p.bump();
         charset_value(p);
@@ -175,19 +190,33 @@ fn set_assignment(p: &mut Parser<'_>) {
     } else if p.at(K::USER_VAR) || p.at(K::SYSTEM_VAR) {
         // `VAR_EXPR '=' Expr`.
         let v = p.start();
-        let scoped = p.at(K::SYSTEM_VAR)
-            && p.is_joint(0)
-            && p.nth(1) == K::DOT
-            && p.is_joint(1)
-            && nth_is_name(p, 2);
+        let system = p.at(K::SYSTEM_VAR);
+        let scoped =
+            system && p.is_joint(0) && p.nth(1) == K::DOT && p.is_joint(1) && nth_is_name(p, 2);
+        // The system variable's name: `@@x` or `@@scope.x`.
+        let var = if scoped {
+            p.nth_text(2).to_string()
+        } else {
+            p.current_text().trim_start_matches('@').to_string()
+        };
         p.bump();
         if scoped {
             p.bump();
             name_node(p, K::NAME_REF, false);
         }
         v.complete(p, K::VAR_EXPR);
+        let password = system && unquoted(&var).eq_ignore_ascii_case("password");
+        if system {
+            check_set_variable(p, &var);
+        }
         assign_op(p);
-        set_expr(p);
+        if password {
+            // ## m5-t16-fr1 (I2): `@@password = …`: never a variable (an error), its value
+            // marked as a secret.
+            secret_value(p);
+        } else {
+            set_expr(p);
+        }
     } else {
         let mysql_only = p.at_kw(kw::PERSIST) || at_word(p, "PERSIST_ONLY");
         if p.at_kw(kw::GLOBAL) || p.at_kw(kw::SESSION) || p.at_kw(kw::LOCAL) || mysql_only {
@@ -196,8 +225,18 @@ fn set_assignment(p: &mut Parser<'_>) {
             }
             p.bump();
         }
+        if p.at_kw(kw::PASSWORD) && password_item_ahead(p) {
+            // ## m5-t16-fr1 (I2): `SET SESSION PASSWORD = …`: not a variable (an error), its
+            // secret still marked.
+            p.error(E::UnsupportedFeature);
+            set_password(p);
+            m.complete(p, K::SET_ASSIGNMENT);
+            return;
+        }
         if nth_is_name(p, 0) && !stops_name(p) {
+            let name = p.current_text().to_string();
             super::qualified_name(p, 2, false);
+            check_set_variable(p, &name);
         } else {
             p.error(E::ExpectedIdentifier);
         }
@@ -207,6 +246,39 @@ fn set_assignment(p: &mut Parser<'_>) {
         v.complete(p, K::SET_VALUE);
     }
     m.complete(p, K::SET_ASSIGNMENT);
+}
+
+/// ## m5-t16-fr1 (I2): whether `PASSWORD` here starts a password change (`PASSWORD =`, `:=`,
+/// `FOR`, `TO RANDOM`).
+fn password_item_ahead(p: &Parser<'_>) -> bool {
+    p.at_kw(kw::PASSWORD)
+        && (at_op_n(p, 1, "=")
+            || at_op_n(p, 1, ":=")
+            || p.nth_at_kw(1, kw::FOR)
+            || p.nth_at_kw(1, kw::TO))
+}
+
+/// A name without its backquotes.
+fn unquoted(s: &str) -> &str {
+    s.strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .unwrap_or(s)
+}
+
+/// ## m5-t16-fr1: a variable the server refuses to set here: `password` as a variable (it is
+/// `SET PASSWORD`), `autocommit` in a stored function or trigger ("Not allowed to set
+/// autocommit from a stored function or trigger").
+fn check_set_variable(p: &mut Parser<'_>, name: &str) {
+    let name = unquoted(name);
+    let in_function = matches!(
+        p.stored_program(),
+        Some(crate::parser::StoredProgram::Function | crate::parser::StoredProgram::Trigger)
+    );
+    if name.eq_ignore_ascii_case("password")
+        || (in_function && name.eq_ignore_ascii_case("autocommit"))
+    {
+        p.error(E::UnsupportedFeature);
+    }
 }
 
 /// `=` or `:=`.
@@ -811,6 +883,9 @@ pub(crate) fn use_statement(p: &mut Parser<'_>) -> StmtKind {
     StmtKind::Use
 }
 
+/// ## m5-t16-fr1: the statements `EXPLAIN ANALYZE` takes here.
+const ANALYZABLE: &[StmtKind] = &[StmtKind::Select, StmtKind::Table];
+
 /// The statements `EXPLAIN` takes (`explainable_stmt`).
 const EXPLAINABLE: &[StmtKind] = &[
     StmtKind::Select,
@@ -831,6 +906,7 @@ pub(crate) fn explain_statement(p: &mut Parser<'_>) -> StmtKind {
     }
     p.bump(); // EXPLAIN | DESCRIBE | DESC
     let options = p.at_kw(kw::ANALYZE) || (at_word(p, "FORMAT") && at_op_n(p, 1, "="));
+    let analyze = p.at_kw(kw::ANALYZE);
     if options {
         let o = p.start();
         if p.at_kw(kw::ANALYZE) {
@@ -883,7 +959,9 @@ pub(crate) fn explain_statement(p: &mut Parser<'_>) -> StmtKind {
         .iter()
         .any(|k| p.at_kw(*k));
     let kind = if statement {
-        child_statement(p, EXPLAINABLE);
+        // ## m5-t16-fr1: `EXPLAIN ANALYZE` runs a query only (`SELECT`, `TABLE`; MySQL's
+        // multi-table UPDATE/DELETE forms are not read: fail closed).
+        child_statement(p, if analyze { ANALYZABLE } else { EXPLAINABLE });
         StmtKind::Explain
     } else {
         if options {
@@ -1229,11 +1307,19 @@ pub(crate) fn admin_statement(p: &mut Parser<'_>) -> StmtKind {
     }
     p.bump(); // the head
     let mut n = 0usize;
+    let mut after_paren = false;
     loop {
+        let paren = p.at(K::L_PAREN);
         match p.current() {
             K::WORD => {
-                if p.at_kw(kw::SELECT) {
-                    // A query would be hidden in the opaque run (`KILL (SELECT …)`): fail closed.
+                // A query would be hidden in the opaque run (`KILL (SELECT …)`, `KILL (TABLE
+                // u)`): fail closed. ## m5-t16-fr1 (I1): `SELECT` and `VALUES` anywhere, `TABLE`
+                // and `WITH` where a query starts (after `(`; `FLUSH TABLE t` and `FLUSH TABLES
+                // WITH READ LOCK` stay readable).
+                if p.at_kw(kw::SELECT)
+                    || p.at_kw(kw::VALUES)
+                    || (after_paren && (p.at_kw(kw::TABLE) || p.at_kw(kw::WITH)))
+                {
                     p.error(E::UnsupportedFeature);
                 }
                 p.bump_remap(K::IDENT);
@@ -1253,6 +1339,7 @@ pub(crate) fn admin_statement(p: &mut Parser<'_>) -> StmtKind {
             | K::R_PAREN => p.bump(),
             _ => break,
         }
+        after_paren = paren;
         n += 1;
     }
     if n == 0 {

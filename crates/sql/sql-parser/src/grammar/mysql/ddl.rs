@@ -316,6 +316,11 @@ fn by_value(p: &mut Parser<'_>) {
     } else if p.at_kw(kw::PASSWORD) && p.nth(1) == K::STRING {
         p.bump();
         secret_value(p);
+    } else if p.at_kw(kw::PASSWORD) && p.nth(1) == K::L_PAREN {
+        // ## m5-t16-fr1: `IDENTIFIED BY PASSWORD('pw')` is no syntax (a hash follows `BY
+        // PASSWORD`); the secret stays marked.
+        p.error(E::UnexpectedToken);
+        secret_value(p);
     } else {
         secret_value(p);
     }
@@ -1406,11 +1411,15 @@ fn partition_options(p: &mut Parser<'_>) {
     p.bump(); // PARTITION
     p.bump(); // BY
     let mut level = 0u32;
+    // ## m5-t16-fr1: whether the last token was a word (`HASH(`, `KEY(`, `RANGE (`: the `(` is
+    // the partitioning function's, never a query's).
+    let mut after_word = false;
     loop {
+        let word = p.at(K::WORD);
         match p.current() {
             K::EOF | K::SEMICOLON => break,
             K::L_PAREN => {
-                if level == 0 && query_in_parens(p) {
+                if level == 0 && !after_word && query_in_parens(p) {
                     break;
                 }
                 level += 1;
@@ -1430,14 +1439,23 @@ fn partition_options(p: &mut Parser<'_>) {
                         || p.at_kw(kw::WITH)
                         || p.at_kw(kw::IGNORE)
                         || p.at_kw(kw::REPLACE)
-                        || p.at_kw(kw::VALUES) && !p.nth_at(1, K::WORD)
+                        // ## m5-t16-fr1 (I1): a partition definition's `VALUES LESS THAN` /
+                        // `VALUES IN` only stands inside its parentheses: at the outer level
+                        // `VALUES` always starts the query (`… HASH(a) VALUES ROW(…)` is a CTAS).
+                        || p.at_kw(kw::VALUES)
                         || p.at_kw(kw::TABLE))
                 {
                     break;
                 }
-                if p.at_kw(kw::SELECT) || p.at_kw(kw::WITH) {
+                if p.at_kw(kw::SELECT)
+                    || p.at_kw(kw::WITH)
+                    || p.at_kw(kw::TABLE)
+                    || (p.at_kw(kw::VALUES)
+                        && !(p.nth_at_kw(1, kw::LESS) || p.nth_at_kw(1, kw::IN)))
+                {
                     // A query inside the opaque clause would be hidden from the tree: the server
-                    // takes none in a partitioning expression (fail closed).
+                    // takes none in a partitioning expression (fail closed). ## m5-t16-fr1: `TABLE`,
+                    // and `VALUES` but a definition's `VALUES LESS THAN|IN`, too.
                     p.error(E::UnsupportedFeature);
                 }
                 p.bump_remap(K::IDENT);
@@ -1445,6 +1463,7 @@ fn partition_options(p: &mut Parser<'_>) {
             K::QUOTED_IDENT | K::STRING | K::NUMBER | K::OP | K::COMMA | K::DOT => p.bump(),
             _ => break,
         }
+        after_word = word;
     }
     if level > 0 {
         p.error(E::MissingRParen);
@@ -2281,6 +2300,10 @@ pub(crate) fn alter_statement(p: &mut Parser<'_>) -> StmtKind {
         sql_security(p);
     }
     if p.at_kw(kw::VIEW) {
+        if p.stored_program().is_some() {
+            // ## m5-t16-fr1: "ALTER VIEW is not allowed in stored procedures".
+            p.error(E::UnsupportedFeature);
+        }
         p.bump();
         object_name(p, 2);
         if p.at(K::L_PAREN) {
@@ -2308,6 +2331,11 @@ pub(crate) fn alter_statement(p: &mut Parser<'_>) -> StmtKind {
         }
         event_options(p);
         if p.at_kw(kw::DO) {
+            if p.stored_program().is_some() {
+                // ## m5-t16-fr1: an event body inside a stored program ("Recursion of EVENT DDL
+                // statements is forbidden when body is present").
+                p.error(E::UnsupportedFeature);
+            }
             p.bump();
             let saved = p.stored_program();
             p.set_stored_program(Some(StoredProgram::Event));

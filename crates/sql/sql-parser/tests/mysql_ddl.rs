@@ -222,6 +222,21 @@ fn partition_clause_is_opaque_and_bounded() {
     let part = find(&n, K::PARTITION_OPTIONS).unwrap();
     assert!(part.children().next().is_none(), "{}", dump(&part));
     assert!(find(&n, K::CREATE_TABLE_AS).is_some());
+    // ## m5-t16-fr1 (I1): `VALUES` at the clause's outer level starts the query (a CTAS whose
+    // query is a node); a query word inside the clause is an error.
+    let text = "CREATE TABLE t (a INT) PARTITION BY HASH(a) VALUES ROW(LOAD_FILE('/etc/passwd'))";
+    accepts_in(text, mysql(), S::CreateTableAs);
+    let n = stmt(text, mysql());
+    let ctas = find(&n, K::CREATE_TABLE_AS).unwrap();
+    assert!(find(&ctas, K::CALL_EXPR).is_some(), "{}", dump(&n));
+    assert!(find(&find(&n, K::PARTITION_OPTIONS).unwrap(), K::CALL_EXPR).is_none());
+    for text in [
+        "CREATE TABLE t (a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN ((TABLE u)))",
+        "CREATE TABLE t (a INT) PARTITION BY HASH(a + (VALUES ROW(1)))",
+        "CREATE TABLE t (a INT) PARTITION BY HASH((WITH x AS (SELECT 1) SELECT 1))",
+    ] {
+        rejects(text);
+    }
     rejects("CREATE TABLE t (a INT) PARTITION BY HASH(a) PARTITIONS 4 {x}");
     rejects("CREATE TABLE t (a INT) PARTITION BY HASH(a (b)");
 }

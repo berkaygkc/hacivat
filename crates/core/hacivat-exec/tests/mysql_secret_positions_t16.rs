@@ -74,6 +74,11 @@ fn every_secret_literal_is_masked_by_the_history_scan() {
             maria,
             2,
         ),
+        // ## m5-t16-fr1 (I2): `:=`, and MariaDB's password change later in a `SET` list.
+        (format!("SET PASSWORD := '{a}'"), my, 1),
+        (format!("SET PASSWORD := PASSWORD('{a}')"), maria, 1),
+        (format!("SET @x = 1, PASSWORD = PASSWORD('{a}')"), maria, 1),
+        (format!("SET NAMES utf8, PASSWORD FOR u = '{b}'"), maria, 1),
     ];
     for (text, ctx, n) in cases {
         let p = parse_statement(&text, &ctx, ParseMode::Strict, Limits::STRICT);

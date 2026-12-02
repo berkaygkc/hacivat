@@ -3234,3 +3234,40 @@ variables; condition names not declared.
   (parameters without modes), procedures (`IN`/`OUT`/`INOUT`, `None` when unwritten), triggers
   with their table; an error inside the body does not hide the head, one before it (or junk
   after a view's query) does.
+
+## m5-t16-fr1 — review fix round 1 (supersedes the m5-t16 points named below)
+
+(The opus hostile review of `e980e504`: compound bodies, splitting and PostgreSQL/SQLite held;
+2 Important, several Minor. The reviewer's tests are adopted unchanged:
+`sql-parser/tests/zz_hostile_t16.rs`, `hacivat-exec/tests/zz_hostile_t16_redact.rs`.)
+
+- **I1: no query hides in an opaque run.** Supersedes `m5-t16`'s partition-clause end rule:
+  at the clause's outer level `VALUES` always ends `PARTITION BY …` (a definition's `VALUES LESS
+  THAN` / `VALUES IN` stands only inside its parentheses), so `CREATE TABLE t (a INT) PARTITION
+  BY HASH(a) VALUES ROW(LOAD_FILE('/etc/passwd'))` is a CTAS (`CreateTableAs`) whose query is a
+  node, never `IDENT`s of the clause. Inside the clause `SELECT`, `WITH`, `TABLE` and `VALUES`
+  (but `VALUES LESS|IN`) are `UnsupportedFeature`. In `ADMIN_STMT` arguments `SELECT` and
+  `VALUES` anywhere, and `TABLE`/`WITH` right after `(`, are `UnsupportedFeature` (`KILL (TABLE
+  u)`; `FLUSH TABLE t` and `FLUSH TABLES WITH READ LOCK` stay readable). Tests:
+  `partition_clause_is_opaque_and_bounded`, probes.
+- **I2: every password change marks its secret.** `SET PASSWORD := …` is read (`set_statement`,
+  `set_password`); a `PASSWORD = | := | FOR` item later in a `SET` list is a password change
+  (`SET_PASSWORD` with its `SECRET_VALUE`): read on MariaDB, an error on MySQL (the secret still
+  marked); `SET [SESSION|GLOBAL|LOCAL] PASSWORD = …` and `SET @@[scope.]password = …` are errors
+  whose value is a `SECRET_VALUE` (never a variable assignment). `mysql_secret_positions_t16.rs`
+  gained the `:=` and list forms (16 now): the history scan masks each.
+- **Minor:** functions and triggers refuse `FLUSH`, `RESET`, `ANALYZE TABLE`, `HANDLER` and `SET
+  [@@]autocommit`; every stored program refuses `ALTER VIEW` and `ALTER EVENT … DO` ("Recursion
+  of EVENT DDL statements is forbidden when body is present"); `EXPLAIN ANALYZE` takes
+  `SELECT`/`TABLE` only (MySQL's multi-table UPDATE/DELETE forms are a gap: fail closed);
+  MariaDB's `IDENTIFIED BY PASSWORD('x')` is an error (a hash follows `BY PASSWORD`; the secret
+  stays marked); a routine's, trigger's or event's body (and `ALTER EVENT … DO`) is one
+  `Parser::nest` level, so `CREATE PROCEDURE p() CREATE PROCEDURE …` and `ALTER EVENT e DO ALTER
+  EVENT …` chains are bounded by the depth guard (`TooDeep`, Strict rejects).
+- **Gaps added (fail closed):** MySQL's multi-factor authentication (`IDENTIFIED … AND
+  IDENTIFIED …`, `INITIAL AUTHENTICATION IDENTIFIED …`, `ALTER USER … ADD|MODIFY|DROP 2FACTOR
+  …`); `EXPLAIN ANALYZE` of UPDATE/DELETE.
+- **Carry (Task 26):** `ADMIN_STMT` arguments are opaque and can hide function calls (`KILL
+  f()`, `PURGE BINARY LOGS BEFORE f()`, `INSTALL COMPONENT … SET GLOBAL x = f()`): keep `Admin`
+  deny/ask whatever its arguments.
+- Probes: 37 new (`stmt_probes.txt`).
