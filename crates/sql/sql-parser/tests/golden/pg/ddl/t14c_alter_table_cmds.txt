@@ -1,0 +1,67 @@
+-- construct: ALTER TABLE other subcommands
+-- kind: AlterTable
+ALTER TABLE t ENABLE ALWAYS TRIGGER g, REPLICA IDENTITY USING INDEX i, SET (fillfactor = 10, toast.x = off), INHERIT p, VALIDATE CONSTRAINT c, ALTER CONSTRAINT d DEFERRABLE INITIALLY DEFERRED
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    ALTER_TABLE_CMD
+      WORD "ENABLE"
+      WORD "ALWAYS"
+      WORD "TRIGGER"
+      NAME_REF
+        IDENT "g"
+    COMMA ","
+    ALTER_TABLE_CMD
+      WORD "REPLICA"
+      WORD "IDENTITY"
+      WORD "USING"
+      WORD "INDEX"
+      NAME_REF
+        IDENT "i"
+    COMMA ","
+    ALTER_TABLE_CMD
+      WORD "SET"
+      REL_OPTIONS
+        L_PAREN "("
+        NAME
+          IDENT "fillfactor"
+        OP "="
+        LITERAL
+          NUMBER "10"
+        COMMA ","
+        NAME
+          IDENT "toast"
+        DOT "."
+        NAME
+          IDENT "x"
+        OP "="
+        IDENT "off"
+        R_PAREN ")"
+    COMMA ","
+    ALTER_TABLE_CMD
+      WORD "INHERIT"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "p"
+    COMMA ","
+    ALTER_TABLE_CMD
+      WORD "VALIDATE"
+      WORD "CONSTRAINT"
+      NAME_REF
+        IDENT "c"
+    COMMA ","
+    ALTER_TABLE_CMD
+      WORD "ALTER"
+      WORD "CONSTRAINT"
+      NAME_REF
+        IDENT "d"
+      CONSTRAINT_ATTRIBUTE
+        WORD "DEFERRABLE"
+      CONSTRAINT_ATTRIBUTE
+        WORD "INITIALLY"
+        WORD "DEFERRED"

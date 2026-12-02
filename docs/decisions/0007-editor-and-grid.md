@@ -2809,6 +2809,186 @@ PO). The plan comes from `exec_ui::explain` (ADR 0006 `## m5-t47b`).
   left to the task that adds the toolbar's Format button, or to a controller ruling, with
   `exec_ui::explain::explain(console, mode, cx)` as its action.
 
+## m5-t12b — soft wrap (UI-EDIT-07; UI-EDIT-05 step 7; UI-EDIT-08 step 2; D-071)
+
+M5 Task 12b. Tests: `hacivat-text/tests/wrap_map.rs` (the plan's `wrap_map_round_trips_offsets`,
+`ui_edit_07_test_4_breaks_after_the_comma`, `height_estimate_error_is_bounded`, plus
+`an_edit_keeps_the_measured_rows_elsewhere`, `folds_hide_every_row_of_wrapped_lines`) and
+`hacivat-ui-editor/tests/wrap.rs` (the plan's seven gpui tests, plus
+`toggling_wrap_keeps_the_caret_row_still`, `resizing_the_pane_keeps_the_caret_row_still` and,
+under `scene-check`, `marks_across_a_wrap_point_paint_on_both_rows`). Code:
+`hacivat-text/src/display/wrap.rs` (new bodies), `hacivat-ui-editor/src/wrap.rs` (new bodies);
+named lines in `hacivat-text/src/display/{height,scroll,mod}.rs` (the `Wrapped` height map, the
+anchor's wrap row) and `selection.rs` (`SelectionRange::moved_to_goal`), and in
+`hacivat-ui-editor/src/{element,paint,scroll,gutter,fold_gutter,layout_cache,marks,preview,
+diagnostics,find,hover,ime,view,config,lib}.rs`, `completion/popup.rs`,
+`commands/{mod,movement}.rs`; the stub-row tests (`tests/{seams_m5,m3b_seams}.rs`, named
+exceptions); FTL block `## m5-t12b`; two app lines (`console/view.rs::editor_config`,
+`settings_ui/rows.rs::apply_editor_settings`) map `editor.soft_wrap` into `EditorConfig`.
+
+- **The model.** Wrapping is a display concern over one shaped line per buffer line: the wrap
+  map (`hacivat_text::display::wrap_line`) cuts a line into visual rows by display width (East
+  Asian wide 2, combining 0, tabs to their stop on the logical line, a visible control its
+  chip's name + 1); the element shapes the line once, as before, and draws visual row `k`
+  as the line's x range from row `k`'s start to row `k + 1`'s, clipped and moved onto the row
+  (`RowLayout::subs`; `paint::text` paints the pieces once per row under a content mask). No
+  layered wrap/fold map over the whole document (UI-EDIT-07's decision): the rows of lines
+  never laid out are estimates.
+- **Break rules** (UI-EDIT-07 step 6): after whitespace, after `,`/`;`, before and after an
+  operator run, around a wide character; whitespace hangs past the edge (it never starts a
+  row); a token longer than the row breaks between graphemes. Continuation rows hang one
+  indent unit (the tab size) past the line's indentation, at most 40 % of the width. Lines over
+  64 KB or 10,000 UTF-16 columns never wrap (UI-EDIT-09 step 6: the long-line window stays,
+  so P11's 100k-character line keeps the M3 window path). The row width is the text area less
+  the 8 px inset, the 8 px track and one cell for the caret.
+- **UI-EDIT-07 test 4.** At 20 columns `SELECT customer_id, order_id FROM t` breaks after
+  `customer_id,` (the space hangs; the comma is column 19). alg/25's sentence also says "and
+  before `FROM`": its 35-character example cannot need a second break at 20 columns (the rest,
+  15 cells, fits a 16-cell continuation row), so the test shows the second break with
+  `SELECT customer_id, order_id, amount FROM orders` instead. The plan's value (the break after
+  the comma) is kept as written.
+- **A wrap point belongs to the row it starts** (the carry of `## m5-t08`): a caret, a
+  zero-length diagnostic and an IME position at it draw at the continuation row's start (after
+  its indent). A click past the end of a row that is not the line's last stays on it (the
+  boundary before its last grapheme), so the caret never jumps to the next row's start. Home
+  and End stay logical-line moves (M3a's), a deliberate simplification.
+- **Estimates and their bound** (UI-EDIT-08 step 2). `WrapMap::build` scans the bytes once for
+  the line breaks and estimates only the lines longer than the width: `1 + ⌈(chars − cols) /
+  (cols − hanging)⌉` from the character count and the indentation (no shaping, no scan of the
+  text past its indentation). Layout measures every line it lays out and the map keeps the
+  measure (`WrapMap::measure`); an edit re-estimates only the lines it touched (fix round 1:
+  the edits grouped by the old lines they touch, each group's new lines estimated from one scan
+  of their bytes, the list rebuilt once for any number of edits) and shifts the others, a
+  layout's measures between the edits kept (`many_edits_keep_the_measures_between_them`). alg/25 names no number for
+  "bounded error"; Task 12b's bound: for a line of one-cell characters without tabs, laid-out
+  rows ≤ 2 × estimate + 2 (any two consecutive rows hold more than a continuation row's
+  width, and the hanging indent is at most 40 %). Tabs, wide characters and long hanging
+  whitespace can make the estimate low or high; those lines are exact once laid out, and an
+  estimate only ever moves the scrollbar thumb: the scroll anchor is a row (line, wrap row,
+  offset), so a correction above the view moves no content (UI-EDIT-08 test 3, in
+  `height_estimate_error_is_bounded`). After the whole file has been scrolled through, the map's
+  height is the laid-out height exactly.
+- **Height map.** `HeightMap::Wrapped` = the chunked map's hidden runs plus the visible lines of
+  more than one row with a prefix sum of their extra rows: `y_of` stays O(log n);
+  `line_of_row` is a binary search over lines on top (O(log² n)); `rows_of(line)` is 0 for a
+  hidden line. Folds hide whole logical lines, wrapped or not; a folded header wraps like any
+  line and its inlay and underline sit on its last row. `ScrollAnchor::wrap_index` (always 0
+  before) is now the anchor's row inside its line; `from_y`, `y` and `snap_visible` read it.
+- **Threading and cost.** All on the UI thread, bounded: soft wrap is off in every tier above
+  0 (R-M5-42; T0 is ≤ 4 MB with no line over 64 KB), so the one O(n) pass (`build`: one scan of
+  the bytes counting each line's bytes, characters, UTF-16 units and indentation, no rope
+  lookup per line) happens when wrap turns on, the width changes (every frame of a live
+  resize) or the text is replaced, and a frame wraps only the lines it lays out plus, for a
+  reveal or a pin, the lines one view above the caret. Nothing per keystroke is O(document)
+  except the height map's prefix sum over the wrapped lines (O(wrapped lines)). Measured
+  (`wrap_upkeep_at_four_megabytes_stays_cheap`, release, `HACIVAT_PERF=1`; 4 MB, all 51,782
+  lines wrapped at 40 columns): `HV-FACT m5-t12b wrap_build_4mb_ms=3.54
+  keystroke_worst_us=174` (apply plus the height map). Fix round 1 (the grouped apply, the
+  rows before the first edit kept in place), median of 200 keystrokes over three runs at load
+  ~30: `apply_p50_us=28`, `height_map_p50_us=109` (worsts 70–84 and 154–576 µs: load); the
+  test now bounds the median keystroke at 1 ms. A first version that looked each long
+  line up in the rope took 45 ms there; the single pass replaced it, and a test pins that the
+  pass and the per-line estimate an edit uses agree (`the_build_agrees_with_the_per_line_estimate`).
+- **Estimates never place the anchor** (fix round 1, C1; the first version's "known limit" was
+  wrong). The estimate is a lower bound for words that pack badly, so placing the anchor by it
+  (`from_y`) lands inside a line the frame then measures longer, and the content jumped by the
+  difference once per line (the review counted 21 jumps of 166 px on 4 px wheel steps).
+  Every scroll up (`EditorView::scroll_by`: the wheel, the drag past the top edge, Page Up)
+  first measures the anchor's line and the rows the move passes (`⌈|dy| / lh⌉ + 1` rows above
+  it); a frame whose wrap changed measures the view and one more above the anchor before it is
+  placed; reveals and the R-DF-8 pin measure a view above the caret. Scrolling down lands in
+  lines the view already measured. Test: `rv_wheel_up_into_unmeasured_lines_moves_by_the_delta`
+  (1,500 steps of 4 px, every one moving the content 4 px). A scrollbar drag to an absolute
+  position still places by the estimates (a jump anyway); the thumb can move a little while
+  lines are measured (known; it never moves the content).
+- **The Still Focus Rule** (R-DF-8). A frame whose wrap differs from the last frame's (the
+  command, the setting, a resized pane, a tier change) measures the lines above the caret and
+  puts the caret's row back at the y the last frame drew it at, when it drew it
+  (`wrap::pin_of`, `ScrollState::pin_row`). When the caret was not drawn (fix round 1, I1): a
+  new width keeps the top row's text at the top (the anchor's row start mapped through the new
+  wrap, `wrap_index = new.row_of(old.starts()[wrap_index])`, its offset kept;
+  `rv_resize_with_the_caret_out_of_view_keeps_the_text_still`); only a toggle resets the wrap
+  row to 0 (UI-EDIT-08's soft-wrap-toggle edge case). A new wrap also starts from the text's
+  left edge (`scroll_x` 0). Tests toggle on and off and resize 420 → 360 → 520 → 300 → 420 px
+  with the caret's y asserted equal every frame.
+- **No sideways scroll for wrapped rows.** While wrap is on the horizontal reveal keeps no margin
+  and a wrapped row's width counts at most the view's, so a caret near the right edge never
+  scrolls the text sideways (found by the click test: the M3 8-column margin pushed the rows
+  under the gutter). An unwrapped long line still scrolls as before.
+- **Vertical moves** go by visual rows (`wrap::vertical`, through `SelectionRange::moved_to_goal`:
+  the goal x is the x on the visual row, hanging indent included). The rows of the lines passed
+  are wrapped from the text (so a line never laid out moves exactly too); a fold is one step;
+  the text's edges as before. Page Up/Down move by visual rows. `editor.add_caret_above/below`
+  still go by logical lines (a carry: multi-cursor creation by visual rows, UI-EDIT-05 step 4).
+- **Everything that draws at a position goes through the row**: carets
+  (`FrameLayout::point_for_offset`), the selection, the IME underline and the wells
+  (`FrameLayout::spans`, one span per visual row), `bounds_for_range` (the IME candidate window:
+  the row of the range's start, to that row's end), hit-testing (`offset_for_point`,
+  `clamped_offset_for_point`, `offset_on_row`), the squiggles (each item on every row it covers,
+  a zero-length one on the row its offset starts), the find outlines and the band's exact tint
+  (`rects_for_range`), the band's full-row tint (all the line's rows), the hover card's and the
+  completion popup's anchors (the caret's row), the end-of-line statuses (the last row), the
+  gutter's bars (`GutterCtx::bottom_of` to the last row). The gutter numbers a line on its first
+  row only (`OverlayRow::rows`; `continuation_rows_have_no_line_number` reads the numbers the
+  gutter painted, recorded under `test-support`: `take_painted_numbers`).
+- **The switch.** `EditorConfig::soft_wrap` (D-071: false) starts each editor; a changed setting
+  sets every open console's editor (`apply_editor_settings`), an unchanged one keeps what the
+  command made of it; `editor.toggle_soft_wrap` (⌥⌘Z / Alt+Z, R-M5-18) flips one editor and says
+  "Soft wrap on/off"; in Reduced mode it flips nothing (fix round 1: a silent flip nobody could
+  see) and says "Soft wrap is not available in Reduced mode (a large file); nothing changed."
+  (`hv-editor-soft-wrap-*`). Turkish copy says "satır sarma" (fix round 1, controller's call,
+  PO may override): "kaydır" already means scroll in the Turkish file; the command's title
+  (`hv-cmd-editor-toggle-soft-wrap`, Task 1b's row) follows, a named exception. The DDL viewer's
+  read-only editor follows `editor.soft_wrap` too (created with it; `apply_editor_settings`
+  updates the open ones through `ddl_view::editors`). `EditorStatus::soft_wrap` is `Off`/`On`/`Suspended` (on, but the
+  tier forbids it) for Task 41's status segment; `EditorView::{soft_wrap, set_soft_wrap}` for a
+  host's View menu. The Settings row is Task 42's (`every_m5_key_has_a_row_and_a_search_hit`);
+  the View menu item and the status segment are Task 41's.
+- **Fix round 1 (review of 8ccd0f45).** The reviewer's hostile tests are kept as
+  `hacivat-ui-editor/tests/wrap_review.rs`. Besides C1 and I1 above:
+  - *I2, paint cost.* Each visual row used to paint the whole shaped line under a clip mask, and
+    every row did so, on screen or not (a 9,500-character line: 5.87 ms a frame in release,
+    140 ms in debug). A wrapped line's pieces now end at its row starts (`RowBuild::build`
+    flushes there), so a row paints its own glyphs only, and a row outside the text area paints
+    nothing (no mask needed). `rv_long_wrappable_line_frame_cost` bounds a wrapped frame at 4 ×
+    the unwrapped one + 20 ms (debug: 12.8 ms vs 2.7 ms, 245 rows).
+  - *I3, a caret in hanging whitespace.* Whitespace keeps hanging past the edge (a break inside
+    a run of spaces would start rows with blanks and move text when a space is typed), and every
+    x drawn on a wrapped layout (carets, selections, the IME's bounds, the anchors) is clamped
+    to the row's right edge, the track's and a caret's room kept (`FrameLayout::cx`,
+    `wrap_right`): typing spaces at a wrap point keeps the caret visible at the edge until the
+    next character starts the next row (`rv_caret_in_hanging_whitespace_stays_visible`). A long
+    line's window, which scrolls sideways, is not clamped.
+  - *Minors.* `wrap::vertical` caches the passed lines' rows in a map.
+- **Fix round 2 (re-review of 580e9bea).** The reviewer's tests are kept as
+  `hacivat-ui-editor/tests/wrap_review_fr1.rs`.
+  - *I1, residual.* A wider pane with the caret out of view still moved the top text:
+    `snap_visible` clamped the anchor's wrap row to the line's new (smaller) row count with the
+    new map before the remap ran. The remap (the anchor's row start through the new wrap, its
+    offset kept) now runs right after `wrap::pin_of`, before the anchor's line is measured or
+    snapped; the later remap is gone, and only a toggle resets the row. Tests: 420 → 800 px
+    (`fr1_widen_with_the_anchor_deep_in_a_line`) and a live drag 420 → 300 → 760 → 420 px in
+    4 and 8 px steps (`fr1_resize_drag_caret_out_of_view`: the top text never moves more than
+    one row, what rewrapping itself can do).
+  - *D1, drag-select past the top.* `mouse::drag` hit-tested the pointer where it was, so a
+    pointer 400 px above the text selected a row far above the view, and the caret's reveal
+    jumped there. Past the top or the bottom the pointer is now hit-tested on the edge row in
+    view (its y clamped to the text area, its x kept); the overshoot still sets the autoscroll's
+    speed, and below the text's end the selection still reaches the document's end
+    (`fr1_drag_select_upward_at_speed`: 0 jumps over 600 moves, each move scrolling 3 rows).
+- **Carries.** T41: the status segment from `EditorStatus::soft_wrap` and a View-menu item
+  calling `set_soft_wrap`. T42: the `editor.soft_wrap` Settings row. T43: P11 (typing p95 and
+  the long-line keystroke with wrap on). Multi-cursor "add caret above/below" by visual rows and
+  Home/End on a visual row (VS Code's) are not done. Fix round 2: each visual row has its own
+  shaped pieces (cut at the wrap map's starts, fix round 1 I2), so nothing is clipped at a
+  row's edge any more: a glyph whose fallback font is wider than the cells the wrap map gave it
+  (an emoji or CJK glyph from a fallback font) draws past the row's end into the room kept
+  right of it (8 px and one cell) and, past that, is cut only by the text area's edge. That is
+  accepted: the overflow is a fraction of a cell, on the row's own y (never over another
+  row's text), and the caret and selection stop at the edge (I3). A right-to-left run that
+  crosses a wrap point is cut in logical order, each row shaped as GPUI shapes any piece
+  (carry: bidi line breaking, UAX #9 per paragraph, with the i18n pass).
+
 ## m5-t46 — the band's string-prefix rule reads token info (controller carry C-M5-2)
 
 `m5-t00a` fix round 2 made a letter (or `&`) typed right before a quote drop the carried Run
@@ -3101,3 +3281,64 @@ timer clean and the underline layering correct; one Important finding, N1. Merge
     token's ink) and Task 8's parse-error squiggle (red wavy) can both draw. Task 39, which
     feeds the parse errors to the diagnostics field, decides which one wins there (or whether
     the underline steps aside where a squiggle is drawn).
+
+## m5-t28 — the band with the subquery oracle (R-DF-11, R-M5-34)
+
+(ADR 0010 `## m5-t28` holds the oracle. `hacivat-ui-editor/src/{service,preview,lib}.rs` named
+lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
+
+- **What changed for the band.** Under D-011's `Ask` the answer at a caret now depends on the
+  caret's innermost runnable subquery, not only on its statement: the chooser offers the subquery
+  first (so "N choices" can differ by one inside and outside a subquery), and with the subquery
+  remembered the band draws the subquery. The band truth rule (R-DF-11) still holds: the band
+  draws only what Run sends for the exact text, Run and the band asking with the same oracle.
+- **`CaretReach::zone` / `ReachZone`.** A caret answer names where inside its statement it holds:
+  `within` (the interior of the innermost parenthesised query holding the caret, or the whole
+  statement) and `except` (the outermost parenthesised queries inside that), ends included. Both
+  come from the lexical holds alone (`exec_range::query_holds`; every subquery candidate's
+  parentheses are one of them), so every caret of the zone has the caret's innermost runnable
+  subquery, and the zone is the same however the answer was found (the map, Run's parse, or the
+  same-frame copy outside every hold): the answers compare equal, zone included. The
+  band carries a zone with its answer: `Reach::holds` checks it, `Reach::carry` maps its ranges as
+  container ranges (text typed at their edges is inside them) and drops the answer on any deletion
+  (a deleted parenthesis would change what they enclose). An answer inside a subquery is closed at
+  the statement's end (`ReachEnd::Closed`). A zone with more than `CARRY_MAX_UNITS` excepted ranges
+  is pinned to the caret (`within` = the caret, grown by what is typed there). A zone off the text
+  holds at no other caret. Without a zone the reach is M4b's.
+- **No flicker between statement and subquery (PO).** The band never jumps on a keystroke while the
+  syntax is pending: where no map answers, the service gives no answer (`None`), and the band
+  keeps its carried answer (M4b demofix-3 F13); the map's landing asks again. Outside every
+  parenthesised query (a lexical check, `exec_range::query_holds`) the same-frame copy answers in
+  the keystroke's frame as before, so typing the closing `)` of a subquery or anywhere outside one
+  never blinks.
+- **The cost (R-M5-34, accepted).** Inside a parenthesised query, an edit the carry cannot vouch
+  for (a quote, a parenthesis, a deletion) leaves no band until the worker's map of the new text
+  lands (the 50 ms ask, or the map's landing). Words and blanks typed inside a subquery are
+  carried (M4b's rule: a word that changes what the text is, here one that makes the subquery
+  correlated, is carried until the next answer).
+- **Tests** (`hacivat-sql-editor/tests/preview_truth.rs` block `## m5-t28`):
+  `an_oracle_answer_is_drawn_at_another_caret_only_where_run_answers_the_same` (full equality,
+  every remembered kind), `a_carried_oracle_answer_is_drawn_after_edits_only_where_run_answers_the_same`,
+  `typing_a_subquery_keeps_the_band_true_in_every_frame` (frame by frame: nothing or Run's answer
+  in every frame, the band back after the 50 ms ask, a caret moved into the subquery answered in
+  its own frame), and the three M4b band tests, now through a service whose oracle is on.
+
+## m5-t28-fr1 — the band with the subquery oracle, review fix round 1 (supersedes the m5-t28 points named below)
+
+- **A drawn subquery is not carried through words** (`ReachZone::narrowed`). A narrowed answer
+  draws a part of its statement (for SQL, a subquery). Any text but blanks typed in that
+  statement drops it: a word can make the subquery correlated, and Run would then send the whole
+  statement (a `DELETE`) where the band showed the subquery. This supersedes `m5-t28`'s "words and
+  blanks typed inside a subquery are carried" for narrowed answers. Statement answers keep
+  M4b's carry.
+- **A landing re-asks at once.** `Refresh::AnalysisLanded` (an analysis, or the subquery map the
+  SQL service was waiting for) asks even while the 50 ms timer is pending; an answer then
+  replaces the timer.
+- **No `Units` ↔ `AskPreselected` flip at a parenthesis** (R-M5-79, ADR 0010 `## m5-t28-fr1`):
+  - the subquery is a chooser row only when remembered, or when the chooser opens anyway;
+  - without the map, the SQL service still answers a caret whose subquery is not remembered, with
+    the chooser count left out (no hint) until the map lands.
+- **Measured blanks:**
+  - nothing remembered: none, in any frame;
+  - subquery remembered: one keystroke (its frame and the one after the analysis) after a
+    correlating paste, until the map lands.

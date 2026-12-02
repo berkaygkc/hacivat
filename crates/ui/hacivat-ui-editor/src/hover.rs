@@ -636,15 +636,15 @@ fn line_of(v: &EditorView, offset: usize) -> Option<(Pixels, Pixels, Pixels)> {
     if offset > layout.buffer.len_bytes() {
         return None;
     }
-    let line = u32::try_from(layout.buffer.byte_to_line(offset)).ok()?;
-    let row = layout.row(line)?;
-    let x = layout.x_for_offset(offset)?;
+    // ## m5-t12b (named lines): the visual row of `offset` (a wrapped line's continuation row).
+    let p = layout.point_for_offset(offset)?;
+    let (top, x) = (p.y, p.x);
     let lh = layout.rows().line_height;
     let area = layout.rows().bounds;
-    if row.top + lh <= area.top() || row.top >= area.bottom() {
+    if top + lh <= area.top() || top >= area.bottom() {
         return None;
     }
-    Some((row.top, row.top + lh, x))
+    Some((top, top + lh, x))
 }
 
 /// After the element laid the frame out: places a new card (its side, once: it is measured

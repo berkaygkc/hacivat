@@ -1,0 +1,24 @@
+-- construct: GRANT role options
+-- kind: GrantRole
+GRANT a TO b WITH ADMIN TRUE, INHERIT FALSE GRANTED BY c
+----
+SOURCE_FILE
+  GRANT_STMT
+    WORD "GRANT"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "a"
+    WORD "TO"
+    GRANTEE
+      NAME
+        IDENT "b"
+    WORD "WITH"
+    WORD "ADMIN"
+    WORD "TRUE"
+    COMMA ","
+    IDENT "INHERIT"
+    WORD "FALSE"
+    WORD "GRANTED"
+    WORD "BY"
+    NAME
+      IDENT "c"

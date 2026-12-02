@@ -108,6 +108,84 @@ pub trait SubqueryOracle: Send + Sync {
     ) -> Option<TextRange>;
 }
 
+// ## m5-t28 (R-M5-27, R-M5-34)
+/// The words that open a parenthesised query: every subquery candidate's text starts with one,
+/// right after its `(`.
+pub fn opens_query(word: &str) -> bool {
+    ["SELECT", "WITH", "VALUES", "TABLE"]
+        .iter()
+        .any(|k| word.eq_ignore_ascii_case(k))
+}
+
+// ## m5-t28 (R-M5-34)
+/// The most tokens [`query_holds`] reads where it must stay cheap (the Run preview on the UI
+/// thread): past it the statement's holds are not known.
+pub const QUERY_HOLD_SCAN: usize = 8192;
+
+// ## m5-t28 (R-M5-34)
+/// The parenthesised queries of the statement whose strict range is `strict`, as the
+/// document's own lexing shows them: for every `(` whose next significant token is the word
+/// `SELECT`, `WITH`, `VALUES` or `TABLE` ([`opens_query`]), its interior, from the `(`'s end to
+/// its matching `)`'s start (or to the statement's end when it is not closed), in text order
+/// (outer before inner). Strings, comments, dollar bodies and executable comments are single
+/// tokens, so nothing inside them counts.
+///
+/// Every candidate a [`SubqueryOracle`] may name has one of these as its interior (the oracle
+/// checks it against these very tokens), so a caret in none of them ([`in_query_hold`]) is a
+/// caret where no oracle names a subquery: the Run preview answers it without one (R-M5-34).
+/// `None` when the statement has more than `max_tokens` tokens (not read).
+pub fn query_holds(
+    doc: &DocSnapshot,
+    strict: TextRange,
+    max_tokens: usize,
+) -> Option<Vec<TextRange>> {
+    let (lexed, text) = (doc.lexed(), doc.text());
+    let tokens = lexed.tokens_in(strict);
+    if tokens.len() > max_tokens {
+        return None;
+    }
+    let inside = |i: usize| strict.contains_range(lexed.range(i));
+    let mut open: Vec<(TextSize, bool)> = Vec::new();
+    let mut holds = Vec::new();
+    for i in tokens.clone().filter(|&i| inside(i)) {
+        match lexed.kind(i) {
+            sql_lexer::TokenKind::LParen => {
+                let next = (i + 1..tokens.end)
+                    .filter(|&j| inside(j))
+                    .find(|&j| !lexed.is_trivia(j));
+                let query = next.is_some_and(|j| {
+                    lexed.kind(j) == sql_lexer::TokenKind::Word
+                        && text.get(range_of(lexed.range(j))).is_some_and(opens_query)
+                });
+                open.push((lexed.range(i).end(), query));
+            }
+            sql_lexer::TokenKind::RParen => {
+                if let Some((from, true)) = open.pop() {
+                    holds.push(TextRange::new(from, lexed.range(i).start()));
+                }
+            }
+            _ => {}
+        }
+    }
+    holds.extend(
+        open.into_iter()
+            .filter(|(_, query)| *query)
+            .map(|(from, _)| TextRange::new(from, strict.end().max(from))),
+    );
+    holds.sort_by_key(|h| (h.start(), std::cmp::Reverse(h.end())));
+    Some(holds)
+}
+
+fn range_of(r: TextRange) -> std::ops::Range<usize> {
+    usize::from(r.start())..usize::from(r.end())
+}
+
+// ## m5-t28 (R-M5-34)
+/// Whether `at` lies in one of `holds` ([`query_holds`]), its ends included.
+pub fn in_query_hold(holds: &[TextRange], at: TextSize) -> bool {
+    holds.iter().any(|h| h.contains_inclusive(at))
+}
+
 /// The most characters a label holds. A popup shows far fewer and truncates with its own
 /// ellipsis; the bound keeps a whole-script label from copying a large document.
 pub const LABEL_MAX_CHARS: usize = 1024;

@@ -1,0 +1,50 @@
+-- construct: ALTER INDEX/TYPE subcommands
+-- kind: AlterTable
+ALTER TYPE ty ADD ATTRIBUTE a int COLLATE "C" CASCADE, DROP ATTRIBUTE IF EXISTS b, ALTER ATTRIBUTE c SET DATA TYPE text
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TYPE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "ty"
+    ALTER_TABLE_CMD
+      WORD "ADD"
+      WORD "ATTRIBUTE"
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+        COLUMN_CONSTRAINT
+          COLLATE_CONSTRAINT
+            WORD "COLLATE"
+            QUALIFIED_NAME
+              NAME_REF
+                QUOTED_IDENT "\"C\""
+      WORD "CASCADE"
+    COMMA ","
+    ALTER_TABLE_CMD
+      WORD "DROP"
+      WORD "ATTRIBUTE"
+      IF_EXISTS
+        WORD "IF"
+        WORD "EXISTS"
+      NAME_REF
+        IDENT "b"
+    COMMA ","
+    ALTER_TABLE_CMD
+      WORD "ALTER"
+      WORD "ATTRIBUTE"
+      NAME_REF
+        IDENT "c"
+      WORD "SET"
+      WORD "DATA"
+      WORD "TYPE"
+      TYPE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "text"

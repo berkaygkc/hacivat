@@ -1,0 +1,28 @@
+-- construct: PARTITION OF hash bound
+-- kind: CreateTable
+CREATE TABLE p PARTITION OF t FOR VALUES WITH (MODULUS 4, REMAINDER 1)
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARTITION_OF
+      WORD "PARTITION"
+      WORD "OF"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      PARTITION_BOUND
+        WORD "FOR"
+        WORD "VALUES"
+        WORD "WITH"
+        L_PAREN "("
+        IDENT "MODULUS"
+        NUMBER "4"
+        COMMA ","
+        IDENT "REMAINDER"
+        NUMBER "1"
+        R_PAREN ")"

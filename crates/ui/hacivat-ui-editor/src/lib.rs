@@ -67,7 +67,7 @@ pub use scrollbar::ScrollbarCtx;
 pub use service::{
     CaretReach, CommentTokens, Confidence, DecorationSource, ExecAction, ExecAt, ExecPreview,
     ExecRequest, FailClosedService, InvalidateFn, LanguageService, NoTokens, PreviewState,
-    ReachEnd, SourceId, StatementSpan,
+    ReachEnd, ReachZone, SourceId, StatementSpan,
 };
 // ## m5-t46 (C-M5-2): how far from the caret a reach lists closing quotes.
 pub use service::CLOSING_QUOTE_WINDOW;
@@ -106,7 +106,11 @@ pub use diagnostics::{
 pub use hover::HoverCardView;
 // ## m5-t12a
 pub use replace::{ReplaceNote, ReplaceRefused, ReplaceStatus, Replacer};
+// ## m5-t12b
+#[cfg(feature = "test-support")]
+pub use layout_cache::take_painted_numbers;
 pub use service::{
     CatalogFreshness, FixOutcome, FixReply, FormatOutcome, FormatReply, FormatScope,
     LanguageStatus, Reduction, Refusal, RequestId, SkipKind, SkippedUnit,
 };
+pub use wrap::SoftWrap;

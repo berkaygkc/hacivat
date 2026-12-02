@@ -1575,6 +1575,27 @@ fn check_place(
                     assert!(band.ranges.contains(&u.doc_range));
                 }
             }
+            // ## m5-t28: with the subquery oracle on (no map: Run parses), Run is gated by a
+            // band asked with the same oracle, and never refuses for a disagreement.
+            let custom = hacivat_sql_editor::RunPolicy::default();
+            let oracle = sql_resolve::subquery::MapOracle::new(None, true);
+            let band = hacivat_sql_editor::preview_with_oracle(
+                doc, at, action, true, remembered, &custom, &oracle,
+            )
+            .expect("an oracle that parses always answers");
+            let run = hacivat_app::exec_ui::orchestrator::resolve_for_run_subquery(
+                doc,
+                at,
+                action,
+                remembered,
+                &custom,
+                Some(None),
+            );
+            assert!(
+                hacivat_app::exec_ui::agrees(&band, &run),
+                "Run and its preview disagree with the oracle at {at:?} {action:?} {remembered:?} in {:?}:\n band {band:?}\n run {run:?}",
+                doc.text()
+            );
         }
     }
 }

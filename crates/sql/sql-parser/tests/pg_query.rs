@@ -362,16 +362,23 @@ fn lateral_derived_and_function_items() {
     // alg/12 RES-01: `SELECT * FROM t, LATERAL (SELECT t.x) s` resolves; without LATERAL it is a
     // plain derived table (the resolver reports the reference).
     accepts("SELECT * FROM t, (SELECT t.x) s", StmtKind::Select);
-    // A call in FROM takes no window; a parenthesised table alone is no join; ROWS FROM and
-    // column definition lists have no place in the tree.
+    // A call in FROM takes no window; a parenthesised table alone is no join.
     for text in [
         "SELECT * FROM f(1) FILTER (WHERE true)",
         "SELECT * FROM (t)",
-        "SELECT * FROM ROWS FROM (f(), g())",
-        "SELECT * FROM f() AS x(a int)",
+        "SELECT * FROM t AS x(a int)",
         "SELECT * FROM LATERAL t",
     ] {
         rejects(text);
+    }
+    // ## m5-t14c: ROWS FROM and column definition lists (`func_alias_clause`).
+    for text in [
+        "SELECT * FROM ROWS FROM (f(), g() AS (b text)) WITH ORDINALITY AS z(a, b, o)",
+        "SELECT * FROM f() AS x(a int, b text COLLATE \"C\")",
+        "SELECT * FROM f() AS (a int)",
+        "SELECT * FROM LATERAL f() x(a int[])",
+    ] {
+        accepts(text, StmtKind::Select);
     }
     accepts("SELECT * FROM (a JOIN b ON true)", StmtKind::Select);
 }
@@ -689,12 +696,12 @@ fn special_forms_and_value_functions() {
         "SELECT coalesce(a) OVER ()",
         "SELECT coalesce()",
         "SELECT nullif(1)",
-        "SELECT normalize(a, nfc)",
         "SELECT current_date()",
         "SELECT current_timestamp(a)",
         "SELECT user()",
-        "SELECT xmlelement(name a)",
-        "SELECT treat(a AS int)",
+        "SELECT normalize(a, foo)",
+        "SELECT xmlelement(a)",
+        "SELECT treat(a)",
         "SELECT a BETWEEN b COLLATE \"C\" AND c",
     ] {
         rejects(text);
