@@ -1,5 +1,8 @@
 //! Throwaway hostile review test (M5 Task 14b). Not for commit.
 //!
+//! ## m5-t14b-fr1: adopted by Task 14b's fix round (rustfmt and four clippy fixes: a range
+//! pattern, a type alias, two collapsed `if let`s; nothing else changed).
+//!
 //! For every generated/mutated DDL or utility statement Strict accepts:
 //! 1. libpg_query parses it, its top node pairs with our kind in pg_supported_kinds.toml;
 //! 2. the multiset of every non-SELECT statement node at ANY depth (CTE bodies, EXPLAIN /
@@ -210,7 +213,7 @@ fn stmt(r: &mut R, depth: u32) -> String {
         }
     };
     match r.n(46) {
-        0 | 1 | 2 => format!("EXPLAIN {}{}", explain_opts(r), sub(r)),
+        0..=2 => format!("EXPLAIN {}{}", explain_opts(r), sub(r)),
         3 => format!(
             "EXPLAIN {}{}",
             explain_opts(r),
@@ -778,7 +781,9 @@ fn mutate(r: &mut R, s: &str) -> String {
     toks.join(" ")
 }
 
-fn kind_table() -> (BTreeSet<(String, String)>, BTreeMap<String, Vec<String>>) {
+type KindTable = (BTreeSet<(String, String)>, BTreeMap<String, Vec<String>>);
+
+fn kind_table() -> KindTable {
     #[derive(serde::Deserialize)]
     struct Row {
         node: String,
@@ -845,10 +850,10 @@ fn our_node_name(n: &SyntaxNode, by_kind: &BTreeMap<String, Vec<String>>) -> Str
         k => {
             let mut names: BTreeSet<String> = BTreeSet::new();
             for sk in StmtKind::ALL {
-                if sk.node_kind() == k {
-                    if let Some(v) = by_kind.get(sk.name()) {
-                        names.extend(v.iter().cloned());
-                    }
+                if sk.node_kind() == k
+                    && let Some(v) = by_kind.get(sk.name())
+                {
+                    names.extend(v.iter().cloned());
                 }
             }
             if names.len() == 1 {
@@ -1039,10 +1044,10 @@ fn check(
     if !pairs.contains(&(o.kind.name().to_string(), t.top.clone())) {
         findings.push(format!("KIND {:?} vs {} :: {sql}", o.kind, t.top));
     }
-    if let Some(sub) = t.sub {
-        if o.kind.name() != sub {
-            findings.push(format!("SUBKIND ours {:?} theirs {sub} :: {sql}", o.kind));
-        }
+    if let Some(sub) = t.sub
+        && o.kind.name() != sub
+    {
+        findings.push(format!("SUBKIND ours {:?} theirs {sub} :: {sql}", o.kind));
     }
     if o.stmts != t.stmts {
         findings.push(format!(

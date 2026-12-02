@@ -2695,7 +2695,9 @@ the declared-ahead statement without a rule), `probes.txt`; `fuzz/dictionaries/p
 The review's tests are adopted: `sql-safety/tests/m5_t14b_review_hostile.rs` (a grammar-aware
 fuzz against libpg_query with kind, sub-kind, any-depth statement, EXPLAIN-option and COPY checks;
 fixed default seed 1, `RV14B_SEED`/`RV14B_N` override), `sql-parser/tests/m5_t14b_review_head.rs`
-and `m5_t14b_review_depth.rs`, unchanged; its probe lists are folded into `probes.txt`.)
+and `m5_t14b_review_depth.rs`, unchanged but for rustfmt and four clippy fixes in the first (a
+range pattern, a type alias, two collapsed `if let`s); its probe lists are folded into
+`probes.txt`.)
 
 - **I1: five shapes Strict accepted and libpg_query refuses** (each a check in the server's
   grammar), now errors and `reject` probes: `CREATE RECURSIVE VIEW … WITH [CASCADED|LOCAL] CHECK
