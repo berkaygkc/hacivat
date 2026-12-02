@@ -7755,3 +7755,47 @@ parts of `sql-ide/tests/{diagnostics,hover}.rs`.)
   3.33 are gated). This is safe because Hacivat ships the bundled SQLite 3.54.1 (`rusqlite`
   `bundled`), so the server version is always new enough. **Carry:** if a non-bundled (system)
   SQLite is ever supported, gate the newer constructs by version (SQLite's release history).
+
+## m5-t42 — Settings keys, the formatter preview and the lint seams
+
+The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
+
+- **Three keys added to `hacivat-settings`' append-only list** (named exception; ADR `## m5-t33b`'s
+  carry, R-M5-55; `## m5-t31`'s R-M5-80 switch):
+  - `completion.suggest_scope`: `"search_path"` (default) or `"all_schemas"` (`SuggestScope`,
+    `sql_ide`'s `InsertConfig::suggest_scope`).
+  - `completion.custom_aliases`: a table of `table = "alias"` (`CustomAliases`), written as one
+    inline table. Validated constructors: `AliasTable::new` (1–128 bytes, no control character,
+    no `=` or `,`, no blank at either end; `name` or `schema.name`) and `AliasWord::new` (1–64
+    bytes, a letter or `_` first, then letters, digits, `_`, `$`); at most 200 entries. An entry
+    the file holds that is not valid is left out with `settings-invalid-value`
+    (`completion.custom_aliases.<name>`) and stays in the file until the user changes the setting
+    (`Pref::from_item` reads strictly, so an unreadable file value is never "already meant").
+    Whether the dialect reads an alias as one word, a keyword or a taken name is still decided
+    where it is inserted (`sql_ide::completion::alias::generate_alias`), so a word valid here
+    and not there is not used. `CompletionSettings` is no longer `Copy`.
+  - `lint.missing_group_by_on_sqlite` (bool, default `true`; `LintSettings` has a hand-written
+    `Default` now), `sql_lint::LintConfig::missing_group_by_on_sqlite`.
+- **`[format]` → `FormatOptions`**: `hacivat_sql_editor::format_preview::format_options` (the
+  preset's options, then every option the user set; `identifier_case` has its one value).
+  **Carry (Task 40):** the reformat commands use this mapping, so the preview and the commands
+  never disagree.
+- **The preview runs on a big stack** (R-M5-25): `format_preview::PreviewRunner` starts one
+  `spawn_big_stack` thread per request (16 MiB, as `ParsePool::spawn`'s one-off fallback does; a
+  request is one click or one committed field, never a stream): split as the editor splits
+  (psql), parse each statement Tolerant, `format_range`, apply the edits, lex the result into
+  painted pieces; the answer comes back on a `futures` oneshot. No parse or format work runs on
+  the UI thread or the GPUI executor. **Deviation:** not the parse pool. On `m5` the pool is
+  `service::shared_pool` (private) and Task 36 moves it into the analysis host
+  (`AnalysisHost::shared().pool()`); a runner that holds neither leaves both untouched and
+  starts no pool or host while only the Settings page is open. The sample formats whole in
+  every preset (`the_sample_formats_whole_with_every_preset`).
+- **R-M5-70** is said in the Settings help, under the preview (`hv-settings-fmt-result-names`).
+- **The project lint file** (R-M5-35): Task 42 adds no reader; it shows what Task 40 hands it
+  (`settings_ui::lint::set_project_lint`), with `sql_lint::LintConfig`'s key rule (rule id >
+  group > `all`). `LintConfig::connection_profile` stays Task 40's (`## m5-t32`'s carry).
+- **Completion usage** (R-M5-15, R-M5-47): "Clear completion history" calls
+  `history::usage::clear(store, None)`; deleting a profile calls `usage::clear(store,
+  Some(profile))` (`## m5-t01c`'s carry). With the history off, the file is opened for that
+  clear only (no retention) and closed, as M4's "Clear query history" does. Until Task 36's
+  bodies merge, `usage::clear` is the stub and the two tests that count rows stay red.

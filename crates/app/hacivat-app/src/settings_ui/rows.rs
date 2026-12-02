@@ -8,6 +8,8 @@ use hacivat_settings::{
     CaretBlinkPref, FindTolerancePref, KeymapPreset, LanguagePref, RefreshAfterDdl, Settings,
     TabSize, TextRenderingPref, ThemePref,
 };
+// ## m5-t42-settings
+use hacivat_settings::ResolveModeSetting;
 use hacivat_ui::toast::{Toast, ToastKind, ToastQueue};
 use hacivat_ui_core::gpui_surface::{App, SharedString};
 use hacivat_ui_core::keymap::{Collision, display_chord, parse_chord};
@@ -43,6 +45,10 @@ pub const CACHE_PER_PROFILE: &str = "metadata.cache_mb_per_profile";
 pub const CACHE_TOTAL: &str = "metadata.cache_mb_total";
 /// "Clear cached metadata…" (a button, not a stored value).
 pub const CLEAR_CACHE: &str = "metadata.clear_cache";
+// ## m5-t42-settings: the Editor section's M5 rows (ADR 0007 `## m5-t12b`, D-055).
+pub const SOFT_WRAP: &str = "editor.soft_wrap";
+pub const RESOLVE_CONSOLE: &str = "editor.resolve_mode.console";
+pub const RESOLVE_FILE: &str = "editor.resolve_mode.file";
 
 /// The value of the choice that follows the operating system.
 pub const SYSTEM: &str = "system";
@@ -70,11 +76,15 @@ pub enum Section {
     Metadata,
     // ## m4b-t16-attach (named line): Settings › Script libraries (its own content, no rows).
     Scripts,
+    // ## m5-t42-settings (design/m5-language surface 7: after Script libraries)
+    Completion,
+    Formatting,
+    Lint,
 }
 
 impl Section {
-    // ## m4b-t16-attach (named line): 9 with Script libraries.
-    pub const ALL: [Section; 9] = [
+    // ## m4b-t16-attach (named line): 9 with Script libraries. ## m5-t42-settings: 12.
+    pub const ALL: [Section; 12] = [
         Section::General,
         Section::Appearance,
         Section::Keyboard,
@@ -87,6 +97,10 @@ impl Section {
         Section::Metadata,
         // ## m4b-t16-attach (named line)
         Section::Scripts,
+        // ## m5-t42-settings
+        Section::Completion,
+        Section::Formatting,
+        Section::Lint,
     ];
 
     /// The navigation label (and the section a search result names).
@@ -104,6 +118,10 @@ impl Section {
             Section::Metadata => ids::hv::SETTINGS_NAV_METADATA,
             // ## m4b-t16-attach (named line)
             Section::Scripts => ids::hv::SETTINGS_NAV_SCRIPTS,
+            // ## m5-t42-settings
+            Section::Completion => ids::hv::SETTINGS_NAV_COMPLETION,
+            Section::Formatting => ids::hv::SETTINGS_NAV_FORMATTING,
+            Section::Lint => ids::hv::SETTINGS_NAV_LINT,
         }
     }
 }
@@ -124,6 +142,10 @@ impl Section {
             Section::Metadata => ids::hv::SETTINGS_SECTION_METADATA,
             // ## m4b-t16-attach (named line)
             Section::Scripts => ids::hv::SETTINGS_SECTION_SCRIPTS,
+            // ## m5-t42-settings
+            Section::Completion => ids::hv::SETTINGS_SECTION_COMPLETION,
+            Section::Formatting => ids::hv::SETTINGS_SECTION_FORMATTING,
+            Section::Lint => ids::hv::SETTINGS_SECTION_LINT,
         }
     }
 }
@@ -133,6 +155,9 @@ impl Section {
 pub struct SettingRow {
     pub key: &'static str,
     pub title: MsgRef<NoArgs>,
+    // ## m5-t42-settings: a lint rule's title is its message's `.title` attribute (T32 carry:
+    // `lint-<id>.title`, in `hacivat-core.ftl`); `None`: the message itself.
+    pub attr: Option<&'static str>,
 }
 
 // ## m3b-t42-settings
@@ -162,17 +187,33 @@ macro_rules! row {
             row: SettingRow {
                 key: $key,
                 title: $title,
+                attr: None,
             },
             note: $note,
             title_id: concat!("settings-row-title-", $key),
             note_id: concat!("settings-row-note-", $key),
         }
     };
+    // ## m5-t42-settings: a lint rule's row, titled by `lint-<id>.title`.
+    (@rule $id:literal, $msg:literal) => {
+        RowSpec {
+            section: Section::Lint,
+            row: SettingRow {
+                key: concat!("lint.rules.", $id),
+                title: MsgRef::new($msg),
+                attr: Some("title"),
+            },
+            note: None,
+            title_id: concat!("settings-row-title-lint.rules.", $id),
+            note_id: concat!("settings-row-note-lint.rules.", $id),
+        }
+    };
 }
 
 /// Every row with its section, in page order. The text rendering row exists on macOS only (the
 /// other platforms have no such setting to change).
-const ALL_ROWS: [RowSpec; 21] = [
+// ## m5-t42-settings: a slice (no count to keep in step).
+const ALL_ROWS: &[RowSpec] = &[
     row!(General, "ui.language", ids::hv::SETTINGS_LANGUAGE),
     row!(
         General,
@@ -211,6 +252,24 @@ const ALL_ROWS: [RowSpec; 21] = [
         "editor.find_turkish_tolerant",
         ids::hv::SETTINGS_FIND_TOLERANT,
         ids::hv::SETTINGS_FIND_TOLERANT_NOTE
+    ),
+    // ## m5-t42-settings (ADR 0007 `## m5-t12b`, D-055)
+    row!(
+        Editor,
+        "editor.soft_wrap",
+        ids::hv::SETTINGS_SOFT_WRAP,
+        ids::hv::SETTINGS_SOFT_WRAP_NOTE
+    ),
+    row!(
+        Editor,
+        "editor.resolve_mode.console",
+        ids::hv::SETTINGS_RESOLVE_CONSOLE
+    ),
+    row!(
+        Editor,
+        "editor.resolve_mode.file",
+        ids::hv::SETTINGS_RESOLVE_FILE,
+        ids::hv::SETTINGS_RESOLVE_NOTE
     ),
     row!(
         Execution,
@@ -271,6 +330,187 @@ const ALL_ROWS: [RowSpec; 21] = [
         "metadata.clear_cache",
         ids::hv::METADATA_SET_CLEAR
     ),
+    // ## m5-t42-settings: Settings › Completion (design/m5-language surface 7).
+    row!(
+        Completion,
+        "completion.auto_popup",
+        ids::hv::SETTINGS_COMPL_AUTO
+    ),
+    row!(
+        Completion,
+        "completion.after_relation_keyword",
+        ids::hv::SETTINGS_COMPL_AFTER,
+        ids::hv::SETTINGS_COMPL_AFTER_NOTE
+    ),
+    row!(
+        Completion,
+        "completion.aliases",
+        ids::hv::SETTINGS_COMPL_ALIAS,
+        ids::hv::SETTINGS_COMPL_ALIAS_NOTE
+    ),
+    row!(
+        Completion,
+        "completion.custom_aliases",
+        ids::hv::SETTINGS_COMPL_CUSTOM,
+        ids::hv::SETTINGS_COMPL_CUSTOM_NOTE
+    ),
+    row!(
+        Completion,
+        "completion.suggest_scope",
+        ids::hv::SETTINGS_COMPL_SCOPE
+    ),
+    row!(
+        Completion,
+        "completion.qualify.database",
+        ids::hv::SETTINGS_COMPL_QUAL_DB
+    ),
+    row!(
+        Completion,
+        "completion.qualify.schema",
+        ids::hv::SETTINGS_COMPL_QUAL_SCHEMA
+    ),
+    row!(
+        Completion,
+        "completion.qualify.table",
+        ids::hv::SETTINGS_COMPL_QUAL_TABLE,
+        ids::hv::SETTINGS_COMPL_QUAL_NOTE
+    ),
+    row!(
+        Completion,
+        "completion.keyword_case",
+        ids::hv::SETTINGS_COMPL_KWCASE
+    ),
+    row!(
+        Completion,
+        "completion.join_operand_order",
+        ids::hv::SETTINGS_COMPL_JOIN_ORDER,
+        ids::hv::SETTINGS_COMPL_JOIN_ORDER_NOTE
+    ),
+    row!(
+        Completion,
+        "completion.name_heuristics",
+        ids::hv::SETTINGS_COMPL_HEUR,
+        ids::hv::SETTINGS_COMPL_HEUR_NOTE
+    ),
+    row!(
+        Completion,
+        "completion.usage_ranking",
+        ids::hv::SETTINGS_COMPL_USAGE,
+        ids::hv::SETTINGS_COMPL_USAGE_NOTE
+    ),
+    row!(
+        Completion,
+        "completion.clear_history",
+        ids::hv::SETTINGS_COMPL_HISTORY
+    ),
+    // ## m5-t42-settings: Settings › Formatting; the rows from `format.type_case` on are behind
+    // the "N more options" button (`formatting::ADVANCED`).
+    row!(Formatting, "format.preset", ids::hv::SETTINGS_FMT_PRESET),
+    row!(
+        Formatting,
+        "format.keyword_case",
+        ids::hv::SETTINGS_FMT_KWCASE
+    ),
+    row!(
+        Formatting,
+        "format.identifier_case",
+        ids::hv::SETTINGS_FMT_NAMES
+    ),
+    row!(Formatting, "format.indent", ids::hv::SETTINGS_FMT_INDENT),
+    row!(Formatting, "format.line_width", ids::hv::SETTINGS_FMT_WIDTH),
+    row!(Formatting, "format.comma", ids::hv::SETTINGS_FMT_COMMAS),
+    row!(
+        Formatting,
+        "format.logical_operator",
+        ids::hv::SETTINGS_FMT_ANDOR
+    ),
+    row!(
+        Formatting,
+        "format.blank_lines_between_statements",
+        ids::hv::SETTINGS_FMT_BLANK
+    ),
+    row!(
+        Formatting,
+        "format.values_matrix",
+        ids::hv::SETTINGS_FMT_VALUES,
+        ids::hv::SETTINGS_FMT_VALUES_NOTE
+    ),
+    row!(
+        Formatting,
+        "format.align_aliases",
+        ids::hv::SETTINGS_FMT_ALIASES
+    ),
+    row!(
+        Formatting,
+        "format.on_save",
+        ids::hv::SETTINGS_FMT_ON_SAVE,
+        ids::hv::SETTINGS_FMT_ON_SAVE_NOTE
+    ),
+    row!(
+        Formatting,
+        "format.type_case",
+        ids::hv::SETTINGS_FMT_TYPE_CASE,
+        ids::hv::SETTINGS_FMT_TYPE_CASE_NOTE
+    ),
+    row!(
+        Formatting,
+        "format.function_case",
+        ids::hv::SETTINGS_FMT_FUNCTION_CASE,
+        ids::hv::SETTINGS_FMT_FUNCTION_CASE_NOTE
+    ),
+    row!(
+        Formatting,
+        "format.literal_case",
+        ids::hv::SETTINGS_FMT_LITERAL_CASE
+    ),
+    row!(
+        Formatting,
+        "format.align_column_defs",
+        ids::hv::SETTINGS_FMT_COLDEFS
+    ),
+    row!(
+        Formatting,
+        "format.align_assignments",
+        ids::hv::SETTINGS_FMT_ASSIGNMENTS
+    ),
+    row!(
+        Formatting,
+        "format.semicolon_newline",
+        ids::hv::SETTINGS_FMT_SEMICOLON
+    ),
+    row!(
+        Formatting,
+        "format.final_newline",
+        ids::hv::SETTINGS_FMT_FINAL_NEWLINE
+    ),
+    // ## m5-t42-settings: Settings › Lint, the rule table (`sql_lint::rules::registry()` order,
+    // which `hacivat_settings::LINT_RULE_IDS` repeats; a test keeps the three in step).
+    row!(@rule "correctness.unknown-relation", "lint-correctness-unknown-relation"),
+    row!(@rule "correctness.unknown-column", "lint-correctness-unknown-column"),
+    row!(@rule "correctness.ambiguous-column", "lint-correctness-ambiguous-column"),
+    row!(@rule "correctness.null-comparison", "lint-correctness-null-comparison"),
+    row!(@rule "correctness.insert-values-count", "lint-correctness-insert-values-count"),
+    row!(@rule "correctness.null-into-not-null", "lint-correctness-null-into-not-null"),
+    row!(@rule "correctness.insert-into-generated", "lint-correctness-insert-into-generated"),
+    row!(@rule "correctness.missing-group-by", "lint-correctness-missing-group-by"),
+    row!(
+        Lint,
+        "lint.missing_group_by_on_sqlite",
+        ids::hv::SETTINGS_LINT_SQLITE,
+        ids::hv::SETTINGS_LINT_SQLITE_NOTE
+    ),
+    row!(@rule "correctness.derived-table-alias", "lint-correctness-derived-table-alias"),
+    row!(@rule "correctness.set-op-column-count", "lint-correctness-set-op-column-count"),
+    row!(@rule "correctness.alias-in-where", "lint-correctness-alias-in-where"),
+    row!(@rule "correctness.identifier-too-long", "lint-correctness-identifier-too-long"),
+    row!(@rule "destructive.delete-without-where", "lint-destructive-delete-without-where"),
+    row!(@rule "destructive.update-without-where", "lint-destructive-update-without-where"),
+    row!(@rule "destructive.always-true-where", "lint-destructive-always-true-where"),
+    row!(@rule "destructive.join-without-on", "lint-destructive-join-without-on"),
+    row!(@rule "suspicious.read-only-side-effect", "lint-suspicious-read-only-side-effect"),
+    row!(@rule "suspicious.unused-cte", "lint-suspicious-unused-cte"),
+    row!(@rule "suspicious.implicit-cross-join", "lint-suspicious-implicit-cross-join"),
+    row!(@rule "style.identifier-needs-quoting", "lint-style-identifier-needs-quoting"),
 ];
 
 fn spec(key: &str) -> Option<&'static RowSpec> {
@@ -307,9 +547,28 @@ pub fn row_ids(key: &str) -> Option<(&'static str, &'static str)> {
     spec(key).map(|r| (r.title_id, r.note_id))
 }
 
-/// Whether row `key` shows its choices in the monospace face (the tab sizes, NOTES surface 25).
+/// Whether row `key` shows its choices in the monospace face (the tab sizes, NOTES surface 25;
+/// ## m5-t42-settings: the JOIN condition orders, which are SQL).
 pub fn is_mono(key: &str) -> bool {
-    key == TAB_SIZE
+    key == TAB_SIZE || key == super::completion::JOIN_ORDER
+}
+
+// ## m5-t42-settings
+/// Row `row`'s title as drawn: its Fluent message, or the message's attribute (a lint rule's
+/// `.title`); the key when no localization is installed.
+pub fn title_of(cx: &App, row: &SettingRow) -> SharedString {
+    match row.attr {
+        None => tr(cx, row.title, NoArgs),
+        Some(attr) => cx
+            .try_global::<L10nGlobal>()
+            .and_then(|g| g.l10n.t_attr(row.title, attr, NoArgs))
+            .map_or_else(|| SharedString::new_static(row.key), SharedString::from),
+    }
+}
+
+/// The title of row `key` as drawn (tests read it).
+pub fn row_title_text(cx: &App, key: &str) -> Option<SharedString> {
+    spec(key).map(|r| title_of(cx, &r.row))
 }
 
 // ## m3c-t42 fix round 1 (review I1)
@@ -339,14 +598,14 @@ pub struct Choice {
     pub label: ChoiceLabel,
 }
 
-fn msg(value: &str, id: MsgRef<NoArgs>) -> Choice {
+pub(super) fn msg(value: &str, id: MsgRef<NoArgs>) -> Choice {
     Choice {
         value: value.to_string(),
         label: ChoiceLabel::Msg(id),
     }
 }
 
-fn data(value: &str, label: &str) -> Choice {
+pub(super) fn data(value: &str, label: &str) -> Choice {
     Choice {
         value: value.to_string(),
         label: ChoiceLabel::Data(label.to_string().into()),
@@ -423,8 +682,38 @@ pub fn choices(cx: &App, key: &str) -> Vec<Choice> {
             msg(ON, ids::hv::SETTINGS_ON),
             msg(OFF, ids::hv::SETTINGS_OFF),
         ],
-        _ => Vec::new(),
+        // ## m5-t42-settings
+        SOFT_WRAP => on_off_choices(),
+        RESOLVE_CONSOLE | RESOLVE_FILE => vec![
+            msg(PLAYGROUND, ids::hv::SETTINGS_RESOLVE_PLAYGROUND),
+            msg(SCRIPT, ids::hv::SETTINGS_RESOLVE_SCRIPT),
+        ],
+        _ => super::completion::choices(key)
+            .or_else(|| super::formatting::choices(key))
+            .or_else(|| super::lint::choices(cx, key))
+            .unwrap_or_default(),
     }
+}
+
+// ## m5-t42-settings
+/// The two values of `editor.resolve_mode.*` (D-055).
+const PLAYGROUND: &str = "playground";
+const SCRIPT: &str = "script";
+
+/// On and Off, in that order.
+pub(super) fn on_off_choices() -> Vec<Choice> {
+    vec![
+        msg(ON, ids::hv::SETTINGS_ON),
+        msg(OFF, ids::hv::SETTINGS_OFF),
+    ]
+}
+
+fn resolve_value(m: ResolveModeSetting) -> String {
+    match m {
+        ResolveModeSetting::Playground => PLAYGROUND,
+        ResolveModeSetting::Script => SCRIPT,
+    }
+    .to_string()
 }
 
 fn pref_value(pref: &LanguagePref) -> String {
@@ -435,7 +724,7 @@ fn pref_value(pref: &LanguagePref) -> String {
 }
 
 // ## m3b-t42-settings
-fn on_off(on: bool) -> String {
+pub(super) fn on_off(on: bool) -> String {
     if on { ON } else { OFF }.to_string()
 }
 
@@ -490,7 +779,14 @@ pub fn current_value(settings: &Settings, key: &str) -> String {
         CACHE_TOTAL => settings.metadata.cache_mb_total.get().to_string(),
         // ## m4-t32-shots (named exception; PO R-W5-14 a)
         super::time_zone::TIME_ZONE => super::time_zone::value(&settings.ui.time_zone),
-        _ => String::new(),
+        // ## m5-t42-settings
+        SOFT_WRAP => on_off(settings.editor.soft_wrap),
+        RESOLVE_CONSOLE => resolve_value(settings.editor.resolve_mode.console),
+        RESOLVE_FILE => resolve_value(settings.editor.resolve_mode.file),
+        _ => super::completion::current(settings, key)
+            .or_else(|| super::formatting::current(settings, key))
+            .or_else(|| super::lint::current(settings, key))
+            .unwrap_or_default(),
     }
 }
 
@@ -627,15 +923,46 @@ pub fn apply_choice(cx: &mut App, key: &str, value: &str) {
         VALIDATE_INTERVAL => super::metadata::apply_interval(value, cx),
         // ## m4-t32-shots (named exception; PO R-W5-14 a)
         super::time_zone::TIME_ZONE => super::time_zone::apply(value, cx),
-        _ => {}
+        // ## m5-t42-settings: soft wrap reaches the open editors (ADR 0007 `## m5-t12b`); a
+        // resolve mode is where new documents start (D-055: the status bar switches one).
+        SOFT_WRAP => {
+            update_settings(cx, |s| s.editor.soft_wrap = value == ON);
+            apply_editor_settings(cx);
+        }
+        RESOLVE_CONSOLE | RESOLVE_FILE => {
+            let mode = if value == SCRIPT {
+                ResolveModeSetting::Script
+            } else {
+                ResolveModeSetting::Playground
+            };
+            update_settings(cx, |s| {
+                if key == RESOLVE_CONSOLE {
+                    s.editor.resolve_mode.console = mode;
+                } else {
+                    s.editor.resolve_mode.file = mode;
+                }
+            });
+        }
+        _ => {
+            let _ = super::completion::apply(cx, key, value)
+                || super::formatting::apply(cx, key, value)
+                || super::lint::apply(cx, key, value);
+        }
     }
 }
 
 // ## m3b-t42-settings
 /// Hands the `[editor]` settings to every open console's editor, keeping what the console set
 /// itself (read-only, the tiers, the screen-reader window).
-fn apply_editor_settings(cx: &mut App) {
-    let Some(editor) = cx.try_global::<AppState>().map(|s| s.settings.editor) else {
+// ## m5-t42-settings: also `completion.auto_popup` and `completion.after_relation_keyword`
+// (ADR 0007 `## m5-t07`: `EditorConfig.completion`).
+pub(super) fn apply_editor_settings(cx: &mut App) {
+    let Some((editor, completion)) = cx.try_global::<AppState>().map(|s| {
+        (
+            s.settings.editor,
+            crate::console::view::completion_config(&s.settings),
+        )
+    }) else {
         return;
     };
     let views: Vec<_> = Consoles::ids(cx)
@@ -654,6 +981,8 @@ fn apply_editor_settings(cx: &mut App) {
             };
             // ## m5-t12b (named line): a changed `editor.soft_wrap` sets every editor's switch.
             cfg.soft_wrap = editor.soft_wrap;
+            // ## m5-t42-settings (named line)
+            cfg.completion = completion;
             view.set_config(cfg, cx);
         });
     }

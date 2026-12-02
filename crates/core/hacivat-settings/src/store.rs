@@ -24,6 +24,8 @@ use crate::schema::{
 };
 // ## m5-t01c fix round 1 (M4)
 use crate::schema::{BlankLines, IdentifierCase, LineWidth};
+// ## m5-t42 (named exception: the append-only key list)
+use crate::schema::{AliasTable, AliasWord, CustomAliases, SuggestScope};
 
 /// A problem found while loading; Task 13 shows each code as a toast.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,10 +162,18 @@ pub fn load(path: &Path) -> LoadOutcome {
     if let Some(fm) = section(root, "format", d) {
         read_format(fm, &mut s.format, d);
     }
-    if let Some(rules) =
-        section(root, "lint", d).and_then(|li| subsection(li, "lint.rules", "rules", d))
-    {
-        read_lint_rules(rules, "", &mut s.lint, d);
+    // ## m5-t42 (named lines): `lint.missing_group_by_on_sqlite` beside `[lint.rules]`.
+    if let Some(li) = section(root, "lint", d) {
+        s.lint.missing_group_by_on_sqlite = read_key_or(
+            li,
+            "lint",
+            "missing_group_by_on_sqlite",
+            s.lint.missing_group_by_on_sqlite,
+            d,
+        );
+        if let Some(rules) = subsection(li, "lint.rules", "rules", d) {
+            read_lint_rules(rules, "", &mut s.lint, d);
+        }
     }
     out
 }
@@ -208,6 +218,32 @@ fn read_completion(co: &dyn TableLike, c: &mut CompletionSettings, d: &mut Vec<S
     c.join_operand_order = read_key(co, SEC, "join_operand_order", d);
     c.name_heuristics = read_key_or(co, SEC, "name_heuristics", def.name_heuristics, d);
     c.usage_ranking = read_key_or(co, SEC, "usage_ranking", def.usage_ranking, d);
+    // ## m5-t42 (named lines)
+    c.suggest_scope = read_key(co, SEC, "suggest_scope", d);
+    if let Some(item) = co.get("custom_aliases") {
+        c.custom_aliases = read_custom_aliases(item, d);
+    }
+}
+
+// ## m5-t42
+/// `completion.custom_aliases`: a table (inline or not) of strings. An entry that is not a valid
+/// [`AliasTable`] = [`AliasWord`] pair, or past [`CustomAliases::MAX_ENTRIES`], is left out with
+/// a diagnostic; anything but a table is no aliases, with a diagnostic.
+fn read_custom_aliases(item: &Item, d: &mut Vec<SettingsDiag>) -> CustomAliases {
+    const KEY: &str = "completion.custom_aliases";
+    let mut out = CustomAliases::default();
+    let Some(table) = item.as_table_like() else {
+        d.push(diag("settings-invalid-value", KEY));
+        return out;
+    };
+    for (name, value) in table.iter() {
+        let pair = AliasTable::new(name).zip(value.as_str().and_then(AliasWord::new));
+        let added = pair.is_some_and(|(t, a)| out.insert(t, a));
+        if !added {
+            d.push(diag("settings-invalid-value", &format!("{KEY}.{name}")));
+        }
+    }
+    out
 }
 
 fn read_format(fm: &dyn TableLike, f: &mut FormatSettings, d: &mut Vec<SettingsDiag>) {
@@ -495,6 +531,9 @@ fn write_m5_keys(w: &mut Writer<'_>) {
     changed!(w, &co, "join_operand_order", completion.join_operand_order; &def.join_operand_order);
     changed!(w, &co, "name_heuristics", completion.name_heuristics; &def.name_heuristics);
     changed!(w, &co, "usage_ranking", completion.usage_ranking; &def.usage_ranking);
+    // ## m5-t42 (named lines)
+    changed!(w, &co, "suggest_scope", completion.suggest_scope; &def.suggest_scope);
+    changed!(w, &co, "custom_aliases", completion.custom_aliases; &def.custom_aliases);
 
     let fm = ["format"];
     changed!(w, &fm, "preset", format.preset; &FormatPreset::default());
@@ -521,6 +560,11 @@ fn write_m5_keys(w: &mut Writer<'_>) {
     changed_opt!(w, &fm, "semicolon_newline", format.semicolon_newline);
     changed_opt!(w, &fm, "final_newline", format.final_newline);
 
+    // ## m5-t42 (named line)
+    changed!(
+        w, &["lint"], "missing_group_by_on_sqlite", lint.missing_group_by_on_sqlite;
+        &true
+    );
     write_lint_rules(w);
 }
 
@@ -1151,6 +1195,41 @@ impl Pref for BlankLines {
 
 text_pref!(IdentifierCase { Preserve => "preserve" });
 
+// ## m5-t42 (named exception: the append-only key list)
+text_pref!(SuggestScope { SearchPath => "search_path", AllSchemas => "all_schemas" });
+
+/// `completion.custom_aliases`: written as one inline table (`{ customers = "cu" }`), which
+/// replaces a `[completion.custom_aliases]` table the file held; read entry by entry
+/// (`read_custom_aliases`). `from_item` (whether the file already means the value) reads
+/// strictly: one unreadable entry is not the user's value.
+impl Pref for CustomAliases {
+    fn parse(_text: &str) -> Option<Self> {
+        None
+    }
+    fn as_text(&self) -> String {
+        self.to_text()
+    }
+    fn from_item(item: &Item) -> Option<Self> {
+        let table = item.as_table_like()?;
+        let mut out = CustomAliases::default();
+        for (name, value) in table.iter() {
+            let t = AliasTable::new(name)?;
+            let a = value.as_str().and_then(AliasWord::new)?;
+            if !out.insert(t, a) {
+                return None;
+            }
+        }
+        Some(out)
+    }
+    fn to_value(&self) -> Value {
+        let mut t = toml_edit::InlineTable::new();
+        for (name, alias) in self.iter() {
+            t.insert(name, Value::from(alias));
+        }
+        Value::InlineTable(t)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1594,5 +1673,116 @@ mod tests {
         );
         std::fs::write(&path, "[metadata]\nvalidate_interval_min = 15\n").unwrap();
         assert_eq!(load(&path).diags[0].key, "metadata.validate_interval_min");
+    }
+
+    // ## m5-t42 (named exception: the append-only key list)
+    #[test]
+    fn m5_t42_keys_round_trip_and_write_only_what_changed() {
+        use crate::schema::{AliasTable, AliasWord, CustomAliases, SuggestScope};
+        let p = write_tmp("version = 1\n# mine\n[completion]\nauto_popup = false\n");
+        let mut s = load(&p).settings;
+        assert_eq!(s.completion.suggest_scope, SuggestScope::SearchPath);
+        assert!(s.completion.custom_aliases.is_empty());
+        assert!(s.lint.missing_group_by_on_sqlite);
+        s.completion.suggest_scope = SuggestScope::AllSchemas;
+        let mut aliases = CustomAliases::default();
+        aliases.insert(
+            AliasTable::new("customers").unwrap(),
+            AliasWord::new("cu").unwrap(),
+        );
+        aliases.insert(
+            AliasTable::new("sales.orders").unwrap(),
+            AliasWord::new("so").unwrap(),
+        );
+        s.completion.custom_aliases = aliases;
+        s.lint.missing_group_by_on_sqlite = false;
+        save(&p, &s);
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            t.contains("# mine\n[completion]\nauto_popup = false\n"),
+            "{t}"
+        );
+        assert!(t.contains("suggest_scope = \"all_schemas\""), "{t}");
+        assert!(
+            t.contains("custom_aliases = { customers = \"cu\", \"sales.orders\" = \"so\" }"),
+            "{t}"
+        );
+        assert!(
+            t.contains("[lint]\nmissing_group_by_on_sqlite = false"),
+            "{t}"
+        );
+        let o = load(&p);
+        assert_eq!(o.diags, vec![]);
+        assert_eq!(o.settings, s);
+        // Back to the defaults: written (the user changed them) and read back equal.
+        let mut d = o.settings.clone();
+        d.completion.suggest_scope = SuggestScope::SearchPath;
+        d.completion.custom_aliases = CustomAliases::default();
+        d.lint.missing_group_by_on_sqlite = true;
+        save(&p, &d);
+        assert_eq!(load(&p).settings, d);
+    }
+
+    // ## m5-t42
+    #[test]
+    fn m5_t42_custom_aliases_validate_each_entry() {
+        use crate::schema::{AliasTable, AliasWord, CustomAliasError, CustomAliases};
+        // A `[completion.custom_aliases]` table: bad entries are left out with a diagnostic.
+        let p = write_tmp(
+            "[completion.custom_aliases]\ncustomers = \"cu\"\nbad = \"two words\"\n\
+             \"x=y\" = \"z\"\nnum = 3\n\"ödeme\" = \"ö\"\n",
+        );
+        let o = load(&p);
+        let got: Vec<(&str, &str)> = o.settings.completion.custom_aliases.iter().collect();
+        assert_eq!(got, [("customers", "cu"), ("ödeme", "ö")]);
+        let keys: Vec<&str> = o.diags.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "completion.custom_aliases.bad",
+                "completion.custom_aliases.x=y",
+                "completion.custom_aliases.num"
+            ]
+        );
+        // Not a table at all.
+        std::fs::write(&p, "[completion]\ncustom_aliases = \"cu\"\n").unwrap();
+        let o = load(&p);
+        assert!(o.settings.completion.custom_aliases.is_empty());
+        assert_eq!(o.diags[0].key, "completion.custom_aliases");
+        // The validated constructors.
+        assert_eq!(AliasWord::new("1a"), None);
+        assert_eq!(AliasWord::new(""), None);
+        assert_eq!(AliasWord::new("a-b"), None);
+        assert!(AliasWord::new("_a$1").is_some());
+        assert!(AliasWord::new(&"a".repeat(65)).is_none());
+        assert_eq!(AliasTable::new(" t"), None);
+        assert_eq!(AliasTable::new("a,b"), None);
+        assert!(AliasTable::new("Order Details").is_some());
+        // The Settings field's text.
+        let parsed = CustomAliases::parse(" customers = cu ,, sales.orders=so ").unwrap();
+        assert_eq!(parsed.to_text(), "customers = cu, sales.orders = so");
+        assert_eq!(CustomAliases::parse(""), Ok(CustomAliases::default()));
+        assert_eq!(
+            CustomAliases::parse("customers = cu, orders o"),
+            Err(CustomAliasError::Pair("orders o".into()))
+        );
+        let many: Vec<String> = (0..=CustomAliases::MAX_ENTRIES)
+            .map(|i| format!("t{i} = a{i}"))
+            .collect();
+        assert_eq!(
+            CustomAliases::parse(&many.join(",")),
+            Err(CustomAliasError::TooMany)
+        );
+    }
+
+    // ## m5-t42
+    #[test]
+    fn m5_t42_a_bad_lint_switch_is_its_default() {
+        let p =
+            write_tmp("[lint]\nmissing_group_by_on_sqlite = \"no\"\n[lint.rules]\nall = \"off\"\n");
+        let o = load(&p);
+        assert!(o.settings.lint.missing_group_by_on_sqlite);
+        let keys: Vec<&str> = o.diags.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(keys, ["lint.missing_group_by_on_sqlite", "lint.rules.all"]);
     }
 }

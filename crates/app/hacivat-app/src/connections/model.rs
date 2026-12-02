@@ -535,6 +535,8 @@ impl ConnectionsModel {
         id: ProfileId,
         secrets_done: Option<Result<(), SecretError>>,
     ) -> Task<Result<(), SaveError>> {
+        // ## m5-t42-settings (named line; R-M5-47): its completion usage counts go with it.
+        crate::history::clear::clear_completion_usage(Some(id), cx).detach();
         let m = cx.global_mut::<ConnectionsModel>();
         m.manager.forget(id);
         m.profiles.retain(|p| p.id != id);

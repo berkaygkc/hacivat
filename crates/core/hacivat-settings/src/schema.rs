@@ -8,7 +8,9 @@
 //! `metadata.refresh_after_ddl`, `metadata.validate_interval_min`,
 //! `metadata.cache_mb_per_profile`, `metadata.cache_mb_total`; since M5 (Task 1c)
 //! `editor.soft_wrap`, `editor.resolve_mode.{console,file}`, the `[completion]` keys (with
-//! `completion.qualify.{database,schema,table}`), the `[format]` keys and `lint.rules.<rule id>`.
+//! `completion.qualify.{database,schema,table}`), the `[format]` keys and `lint.rules.<rule id>`;
+//! since M5 Task 42 `completion.suggest_scope`, `completion.custom_aliases` and
+//! `lint.missing_group_by_on_sqlite`.
 //! Values: `"system"`,
 //! `"dark"`, `"light"`, `"crisp"`, `"standard"`, `"hacivat"`, `"datagrip"`, or a BCP-47 tag or IANA zone. Reading and writing
 //! (with per-key validation) land in Task 7.
@@ -495,9 +497,145 @@ pub enum JoinOperandOrder {
     NewFirst,
 }
 
+// ## m5-t42 (named exception: the append-only key list, ADR 0010 `## m5-t33b` carry, R-M5-55)
+
+/// `completion.suggest_scope` (SQL-COMPL-04 step 2's "suggestion scope"): an unqualified
+/// relation position lists the relations of the search path (`"search_path"`, default) or of
+/// every schema the catalog lists (`"all_schemas"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SuggestScope {
+    #[default]
+    SearchPath,
+    AllSchemas,
+}
+
+/// A `completion.custom_aliases` key: the relation's name as the catalog spells it, `name` or
+/// `schema.name` (`alg/12` SQL-COMPL-03 step 1). 1 to [`AliasTable::MAX_BYTES`] bytes, no
+/// control character, no `=` or `,` (the Settings field's separators), no blank at either end.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AliasTable(String);
+
+impl AliasTable {
+    pub const MAX_BYTES: usize = 128;
+
+    /// `text` when it is a valid key.
+    pub fn new(text: &str) -> Option<Self> {
+        let ok = !text.is_empty()
+            && text.len() <= Self::MAX_BYTES
+            && text.trim() == text
+            && !text.chars().any(|c| c.is_control() || c == '=' || c == ',');
+        ok.then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A `completion.custom_aliases` value: one bare word, 1 to [`AliasWord::MAX_BYTES`] bytes, a
+/// letter or `_` first, then letters, digits, `_` or `$`. Whether the dialect reads it as one
+/// word (and whether it is a keyword or taken) is checked again where it is inserted
+/// (`sql_ide::completion::alias`): a word that fails there is not used.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AliasWord(String);
+
+impl AliasWord {
+    pub const MAX_BYTES: usize = 64;
+
+    /// `text` when it is a valid alias.
+    pub fn new(text: &str) -> Option<Self> {
+        let mut chars = text.chars();
+        let first = chars.next()?;
+        let ok = text.len() <= Self::MAX_BYTES
+            && (first.is_alphabetic() || first == '_')
+            && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+        ok.then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// `completion.custom_aliases`: the user's own aliases (`customers = "cu"`), at most
+/// [`CustomAliases::MAX_ENTRIES`], each key once. In the file an inline table
+/// (`custom_aliases = { customers = "cu", "sales.orders" = "so" }`) or a `[completion.custom_aliases]`
+/// table; an entry this build cannot read is left out with a diagnostic and stays in the file
+/// until the user changes the setting.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct CustomAliases(std::collections::BTreeMap<AliasTable, AliasWord>);
+
+/// Why the Settings field's text is not a list of aliases ([`CustomAliases::parse`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CustomAliasError {
+    /// The pair (as typed, trimmed) is not `table = alias`, or one side is not valid.
+    Pair(String),
+    /// More than [`CustomAliases::MAX_ENTRIES`] pairs.
+    TooMany,
+}
+
+impl CustomAliases {
+    pub const MAX_ENTRIES: usize = 200;
+
+    /// Adds (or replaces) `table`'s alias; `false` (nothing added) when the table is full.
+    pub fn insert(&mut self, table: AliasTable, alias: AliasWord) -> bool {
+        if self.0.len() >= Self::MAX_ENTRIES && !self.0.contains_key(&table) {
+            return false;
+        }
+        self.0.insert(table, alias);
+        true
+    }
+
+    /// The alias of exactly `table` (`name` or `schema.name`).
+    pub fn get(&self, table: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, _)| k.as_str() == table)
+            .map(|(_, a)| a.as_str())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, a)| (k.as_str(), a.as_str()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The Settings field's text: `table = alias` pairs separated by commas (blanks around
+    /// either side and empty pairs ignored). A later pair for the same table wins.
+    pub fn parse(text: &str) -> Result<Self, CustomAliasError> {
+        let mut out = CustomAliases::default();
+        for pair in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let bad = || CustomAliasError::Pair(pair.to_owned());
+            let (table, alias) = pair.split_once('=').ok_or_else(bad)?;
+            let table = AliasTable::new(table.trim()).ok_or_else(bad)?;
+            let alias = AliasWord::new(alias.trim()).ok_or_else(bad)?;
+            if !out.insert(table, alias) {
+                return Err(CustomAliasError::TooMany);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The Settings field's text for these aliases (what [`CustomAliases::parse`] reads back).
+    pub fn to_text(&self) -> String {
+        self.iter()
+            .map(|(t, a)| format!("{t} = {a}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 /// The `[completion]` table (SQL-COMPL-01..05; Settings-UI rows in Task 42). The virtual-FK
 /// rules are per profile, in `profiles/<uuid>.toml` (`crate::completion_data`, R-M5-11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// ## m5-t42: no longer `Copy` (`custom_aliases` is a map).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CompletionSettings {
     /// `completion.auto_popup`: the list opens while typing (default `true`).
     pub auto_popup: bool,
@@ -518,6 +656,11 @@ pub struct CompletionSettings {
     /// (R-M5-15; default `true`; nothing is counted while history is off or the console is
     /// private).
     pub usage_ranking: bool,
+    // ## m5-t42 (named exception: the append-only key list)
+    /// `completion.suggest_scope`.
+    pub suggest_scope: SuggestScope,
+    /// `completion.custom_aliases`.
+    pub custom_aliases: CustomAliases,
 }
 
 impl Default for CompletionSettings {
@@ -531,6 +674,9 @@ impl Default for CompletionSettings {
             join_operand_order: JoinOperandOrder::default(),
             name_heuristics: true,
             usage_ranking: true,
+            // ## m5-t42
+            suggest_scope: SuggestScope::default(),
+            custom_aliases: CustomAliases::default(),
         }
     }
 }
@@ -743,9 +889,23 @@ pub const LINT_RULE_IDS: &[&str] = &[
 /// The `[lint]` table. `rules` holds the rows the user set; a rule that is absent is
 /// [`LintLevel::Default`]. In the file a row is `lint.rules.<rule id>`: a dotted key under
 /// `[lint.rules]` (`correctness.null-comparison = "off"`) or one quoted key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LintSettings {
     pub rules: std::collections::BTreeMap<String, LintLevel>,
+    // ## m5-t42 (named exception: the append-only key list; ADR 0010 `## m5-t31` R-M5-80)
+    /// `lint.missing_group_by_on_sqlite`: `correctness.missing-group-by` also reports a bare
+    /// column beside an aggregate on SQLite, which runs such a query (default `true`; a PO
+    /// question, R-M5-80).
+    pub missing_group_by_on_sqlite: bool,
+}
+
+impl Default for LintSettings {
+    fn default() -> Self {
+        Self {
+            rules: std::collections::BTreeMap::new(),
+            missing_group_by_on_sqlite: true,
+        }
+    }
 }
 
 impl LintSettings {

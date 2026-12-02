@@ -3342,3 +3342,86 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   - nothing remembered: none, in any frame;
   - subquery remembered: one keystroke (its frame and the one after the analysis) after a
     correlating paste, until the map lands.
+
+## m5-t42 — Settings › Completion, Formatting and Lint (`design/m5-language` surface 7)
+
+- **Pages.** Three sections follow Script libraries in the navigation (`Section::{Completion,
+  Formatting, Lint}`, "Tamamlama", "Biçimlendirme", "Denetim"); the Editor section gains
+  `editor.soft_wrap` ("Soft wrap" / "Satır sarma", ADR `## m5-t12b`'s carry) and
+  `editor.resolve_mode.{console,file}` (Playground · Script, D-055; where new documents start, the
+  status bar switches one). Every M5 key has a row (`settings_ui::rows::ALL_ROWS`, now a slice),
+  and every row is in the search index with D-074's Turkish-tolerant folding:
+  `every_m5_key_has_a_row_and_a_search_hit` collects the keys the store writes for a settings
+  file with every M5 key changed (54), checks each has a row in its section, finds each through
+  its Turkish title typed without Turkish letters and through its English title in a Turkish UI,
+  and types each English title into the page's search field.
+- **Lint rule titles** are their message's `.title` attribute (`lint-<id>.title`, T32's carry):
+  `SettingRow::attr`; `rows::title_of` renders it, `SearchRow::of` searches it, its English
+  layer through `L10n::t_english_attr` (a named item in `hacivat-l10n`) plus the rule id, so
+  `null-comparison` finds the rule in either language.
+- **Controls.** Rows are Segmented (as M3b/M4) except: the custom-alias field and the "Clear
+  completion history" button (Completion), the line width field and the names' fixed value
+  (Formatting), and the **Select rows** (`settings_ui::select_rows`, 200 px): the three
+  qualification rows, the alias form, the JOIN condition order, the literal case and every lint
+  rule's severity (NOTES draws the latter as a Select). Their labels ("Adlar çakışınca",
+  `o.customer_id = c.id`, "Anahtar sözcükler gibi", a pseudo-locale "Warning") overflowed the
+  control column as Segmented at 960 px (the shots' (b) check in `en-XA`/`tr-XT`, and
+  `the_m5_pages_fit_960x600_in_tr`, which now holds every M5 control inside the page). A field
+  saves on Enter or when the focus leaves it, as the M3b/M4 fields do; Escape puts the saved
+  value back.
+  - A rule's own severity is chosen while the user set none (Error · Warning · Info · Off); a
+    hand-edited `weak_warning` adds Hint while it is set.
+  - **Deviation:** "Custom" is not a segment of the preset row (a segment that does nothing when
+    pressed). The preview panel says "Custom: N options differ from the preset. Choosing a preset
+    resets them." under the sample. A note under the preset row would push every option down the
+    first time one changes (a layout jump the test caught); in the preview panel it moves
+    nothing.
+  - The "N more options" button (7 rows: type, function and literal case, column definitions
+    and `SET` alignment, the semicolon line, the final line break; the design's 19 included
+    options the formatter does not have) hides them on the page; a search shows them anyway.
+    Hiding them moves the focus to the button (a focused segment never disappears under the
+    keyboard).
+- **The formatter preview** formats a fixed PostgreSQL sample (the PO's Q2 query and a three-row
+  `VALUES` list) with the options in effect, off the UI thread (ADR 0010 `## m5-t42`). The
+  page asks once per change of `[format]` (`FormatControls::follow`); the old text stays until the
+  new one arrives, so no frame is blank. The sample is drawn as mono labels in the syntax
+  colours (`syn_keyword`, `syn_string`, `syn_number`, `syn_comment`), tabs as four spaces. The
+  panel sits beside the options from 1,600 px, under them below (**deviation:** NOTES says
+  1,100 px, but with the explorer, the 176 px navigation and the 200 px title column the
+  options' controls keep their room beside a 440 px preview only from about 1,600 px); its least
+  height is 14 lines, so the Default layout's changes keep its height. **Still Focus (R-DF-8):** nothing a change
+  of option does moves an option row (`formatter_preview_updates_on_option_change` compares the
+  rows' offsets before and after keyword case, comma, width and preset changes). R-M5-70 (ADR
+  0010 `## m5-t30`'s carry) is said under the preview.
+- **The lint table**: grouped Correctness / Destructive / Suspicious / Style, each rule with its
+  id in `mono_micro` `text-3` under its name and its fix ("Safe fix" / "Fix, not one-click");
+  the SQLite switch of rule 8 (`lint.missing_group_by_on_sqlite`, R-M5-80, on) sits under that
+  rule; the `-- hacivat-lint: off rule-id` footnote ends the page. **The project file:**
+  `settings_ui::lint::set_project_lint(Some(ProjectLint { file, library, levels }))` hands the
+  page the `.hacivat/sql.toml` levels of the library in front; rules it covers (a rule id, a
+  group or `all`, most specific first, as `sql_lint::LintConfig` reads a layer) show "Off · set in
+  .hacivat/sql.toml" and no choices, and a notice says how many rules the file sets and that
+  Hacivat never writes it (R-M5-35). **Carry (Task 40):** read the file (untrusted library
+  content, `hacivat-scripts`' `fileio`) and call `set_project_lint` for the tab in front.
+- **Completion → the editor.** `completion.auto_popup` and `completion.after_relation_keyword`
+  reach `EditorConfig.completion` (ADR `## m5-t07`'s carry): at console creation
+  (`console::view::completion_config`, named item) and on change (`apply_editor_settings`).
+- **Clear completion history** clears every profile's usage counts
+  (`history::clear::clear_completion_usage(None)`, named item: on the core runtime; with the
+  history off, the file is opened for the clear only), then toasts how many names went (0: "There
+  was no completion history to clear."). Profile deletion calls it for the deleted profile
+  (`ConnectionsModel::delete_now`, named line; ADR 0010 `## m5-t01c`'s carry, R-M5-47).
+- **Tests** (`hacivat-app/tests/settings_m5.rs`): the plan's `every_m5_key_has_a_row_and_a_search_hit`,
+  `formatter_preview_updates_on_option_change`, `clear_completion_history_empties_the_table`;
+  and `deleting_a_profile_clears_its_completion_usage`,
+  `lint_rows_write_levels_and_show_the_project_file`,
+  `completion_rows_and_the_alias_field_write_through_update_settings`,
+  `the_m5_pages_fit_960x600_in_tr`. The two usage tests record through
+  `history::usage::record` and read `top`: on `m5` before Task 36 those are stubs, so the tests
+  are red until Task 36 merges (verified green on a throwaway local merge with `m5-t36` at
+  8fc53392; with the profile-deletion line removed, the deletion test fails there). The settings
+  shots' self-checks pass (`shots -- --include-ignored settings`, 184 shots, after the Select
+  rows). The tab shares the window with the results pane (292 px at 1440 × 900), so the
+  tests scroll a row into the page before clicking it, as a wheel does. Named exception:
+  `settings_ui.rs` `search_finds_rows_in_tr` lists the M5 rows its queries now also find
+  ("Girinti", "Tamamlama geçmişi", the WHERE rules).

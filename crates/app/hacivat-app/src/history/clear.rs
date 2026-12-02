@@ -380,3 +380,38 @@ fn clear_with(
         }
     })
 }
+
+// ## m5-t42-settings (named item; R-M5-15, R-M5-47)
+/// Deletes the completion usage counts of `profile`, or of every profile with `None` (Settings,
+/// "Clear completion history"); answers how many rows went. As [`clear`]: on the core runtime;
+/// with the history off (no store open) the file is opened for this clear only (no file:
+/// nothing to clear), with no retention, then closed. Profile deletion calls it for the deleted
+/// profile (`ConnectionsModel::delete`).
+pub fn clear_completion_usage(
+    profile: Option<ProfileId>,
+    cx: &mut App,
+) -> Task<Result<u64, HistoryError>> {
+    let Some(path) = history_path(cx) else {
+        return Task::ready(Err(HistoryError::Disabled));
+    };
+    let work = match super::store(cx) {
+        Some(store) => hacivat_exec::history::usage::clear(&store, profile),
+        None => async move {
+            if !path.exists() {
+                return Ok(0);
+            }
+            let no_retention = HistoryConfig {
+                per_source: 0,
+                max_age_days: 0,
+                ..HistoryConfig::default()
+            };
+            let store = HistoryStore::open(path, no_retention).await?;
+            let cleared = hacivat_exec::history::usage::clear(&store, profile).await;
+            store.shutdown(CLOSE_GRACE).await;
+            cleared
+        }
+        .boxed(),
+    };
+    let work = super::on_core(work, cx);
+    cx.spawn(async move |_| work.await)
+}
