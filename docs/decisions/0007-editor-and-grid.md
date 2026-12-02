@@ -3322,3 +3322,23 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   `typing_a_subquery_keeps_the_band_true_in_every_frame` (frame by frame: nothing or Run's answer
   in every frame, the band back after the 50 ms ask, a caret moved into the subquery answered in
   its own frame), and the three M4b band tests, now through a service whose oracle is on.
+
+## m5-t28-fr1 — the band with the subquery oracle, review fix round 1 (supersedes the m5-t28 points named below)
+
+- **A drawn subquery is not carried through words** (`ReachZone::narrowed`). A narrowed answer
+  draws a part of its statement (for SQL, a subquery). Any text but blanks typed in that
+  statement drops it: a word can make the subquery correlated, and Run would then send the whole
+  statement (a `DELETE`) where the band showed the subquery. This supersedes `m5-t28`'s "words and
+  blanks typed inside a subquery are carried" for narrowed answers. Statement answers keep
+  M4b's carry.
+- **A landing re-asks at once.** `Refresh::AnalysisLanded` (an analysis, or the subquery map the
+  SQL service was waiting for) asks even while the 50 ms timer is pending; an answer then
+  replaces the timer.
+- **No `Units` ↔ `AskPreselected` flip at a parenthesis** (R-M5-79, ADR 0010 `## m5-t28-fr1`):
+  - the subquery is a chooser row only when remembered, or when the chooser opens anyway;
+  - without the map, the SQL service still answers a caret whose subquery is not remembered, with
+    the chooser count left out (no hint) until the map lands.
+- **Measured blanks:**
+  - nothing remembered: none, in any frame;
+  - subquery remembered: one keystroke (its frame and the one after the analysis) after a
+    correlating paste, until the map lands.

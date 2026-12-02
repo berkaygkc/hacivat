@@ -271,6 +271,11 @@ pub struct CaretReach {
 pub struct ReachZone {
     pub within: Option<Range<usize>>,
     pub except: SmallVec<[Range<usize>; 2]>,
+    // ## m5-t28-fr1 (C1)
+    /// The answer draws a part of the statement (for SQL, a subquery): any text but blanks
+    /// typed in the statement drops it, since what it may change (a subquery made correlated,
+    /// so Run sends the whole statement) is not read here.
+    pub narrowed: bool,
 }
 
 // ## m5-t46 (C-M5-2)

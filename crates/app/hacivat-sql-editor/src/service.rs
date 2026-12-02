@@ -1171,9 +1171,9 @@ impl LanguageService for SqlLanguageService {
             // ## m3b-t24-exec-ui (named exception): under the console's run policy.
             // ## m5-t00a (PF-6): and alike under every reading of an unknown context.
             // ## m5-t28 (R-M5-34): with the subquery oracle over the newest map when Run asks
-            // with it (a known context); an answer the map it lacks would change
+            // with it (`preview::subquery_oracle_on`); an answer the map it lacks would change
             // is not given (the band keeps its carried one until the map lands).
-            let p = if variants.is_empty() {
+            let p = if crate::preview::subquery_oracle_on(variants.len()) {
                 let map = sh.subqueries.borrow().clone();
                 let oracle = MapOracle::new(map.as_deref(), false);
                 let oracle = match &holds {

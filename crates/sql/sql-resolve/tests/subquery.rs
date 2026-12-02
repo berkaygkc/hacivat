@@ -360,3 +360,85 @@ proptest! {
         check_every_caret(&text);
     }
 }
+
+// ## m5-t28-fr1
+
+/// R-M5-78: a subquery is a candidate only inside a statement that runs its queries.
+#[test]
+fn only_statements_that_run_their_query_offer_a_subquery() {
+    for marked in [
+        "SELECT * FROM (SELECT 1┃) s;",
+        "INSERT INTO t SELECT * FROM (SELECT 1┃) s;",
+        "UPDATE t SET a = (SELECT 1┃);",
+        "DELETE FROM t WHERE a IN (SELECT u.a FROM u┃);",
+        "COPY (SELECT * FROM (SELECT 1┃) s) TO STDOUT;",
+        "CREATE TABLE n AS SELECT * FROM (SELECT 1┃) s;",
+        "CREATE MATERIALIZED VIEW m AS SELECT * FROM (SELECT 1┃) s;",
+        "EXPLAIN ANALYZE SELECT * FROM (SELECT 1┃) s;",
+        "EXPLAIN (ANALYZE) SELECT * FROM (SELECT 1┃) s;",
+    ] {
+        assert!(subquery(marked).is_some(), "{marked}");
+    }
+    for marked in [
+        "EXPLAIN SELECT * FROM (SELECT 1┃) s;",
+        "EXPLAIN (ANALYZE false) SELECT * FROM (SELECT 1┃) s;",
+        "PREPARE p AS SELECT * FROM (SELECT 1┃) s;",
+        "DECLARE c CURSOR FOR SELECT * FROM (SELECT 1┃) s;",
+        "CREATE VIEW v AS SELECT * FROM (SELECT 1┃) s;",
+        "CREATE TABLE n AS SELECT * FROM (SELECT 1┃) s WITH NO DATA;",
+        "CREATE MATERIALIZED VIEW m AS SELECT * FROM (SELECT 1┃) s WITH NO DATA;",
+        "CREATE POLICY p ON t USING (a IN (SELECT 1┃));",
+        "CREATE INDEX i ON t (a) WHERE a IN (SELECT 1┃);",
+    ] {
+        assert_eq!(subquery(marked), None, "{marked}");
+    }
+    let sqlite = DialectCtx::new(DialectId::Sqlite, None);
+    for marked in [
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM u WHERE a IN (SELECT 1┃); END;",
+        "CREATE VIEW v AS SELECT * FROM (SELECT 1┃) s;",
+    ] {
+        assert_eq!(subquery_in(sqlite, marked), None, "{marked}");
+    }
+}
+
+/// C2: MySQL/MariaDB compare a CTE name by `lower_case_table_names`, which the oracle does not
+/// know: a reference in another case may be the CTE, so the subquery is not offered.
+#[test]
+fn a_cte_named_in_another_case_is_uncertain_on_mysql() {
+    for id in [DialectId::MySql, DialectId::MariaDb] {
+        let ctx = DialectCtx::new(id, None);
+        assert_eq!(
+            subquery_in(
+                ctx,
+                "WITH u AS (SELECT 1 AS a) SELECT * FROM (SELECT * FROM U┃) s;"
+            ),
+            None,
+            "{id:?}"
+        );
+        assert_eq!(
+            subquery_in(
+                ctx,
+                "WITH u AS (SELECT 1 AS a) SELECT * FROM (SELECT * FROM v┃) s;"
+            ),
+            sub("SELECT * FROM v"),
+            "{id:?}"
+        );
+    }
+}
+
+/// C3: a qualified star reads its qualifier's row: `t.*` of an outer table makes the subquery
+/// correlated, wherever it stands.
+#[test]
+fn a_qualified_star_of_an_outer_table_is_correlated() {
+    for marked in [
+        "SELECT * FROM t WHERE EXISTS (SELECT t.*┃ FROM u);",
+        "SELECT * FROM t WHERE EXISTS (SELECT count(t.*)┃ FROM u);",
+        "SELECT * FROM t WHERE (1) IN (SELECT t.*┃);",
+    ] {
+        assert_eq!(subquery(marked), None, "{marked}");
+    }
+    assert_eq!(
+        subquery("SELECT * FROM t WHERE EXISTS (SELECT u.*┃ FROM u);"),
+        sub("SELECT u.* FROM u")
+    );
+}

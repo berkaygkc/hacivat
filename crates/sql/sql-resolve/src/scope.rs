@@ -1555,6 +1555,28 @@ impl<'a> Builder<'a> {
                     });
                     walk.skip_subtree();
                 }
+                // ## m5-t28-fr1 (C3): a qualified star (`t.*`) reads its qualifier's row: a
+                // reference for self-containment (its column `*` is never found, but the walk
+                // stops at the level that holds `t`).
+                SyntaxKind::STAR => {
+                    let path = ast::Star::cast(n.clone())
+                        .and_then(|s| s.qualified_name())
+                        .map(|q| self.path(&q));
+                    if let Some(path) = path {
+                        self.pending.push(Pending {
+                            range: n.text_range(),
+                            scope,
+                            path: path.map(|mut p| {
+                                p.push(Ident {
+                                    text: Arc::from("*"),
+                                    quoted: true,
+                                });
+                                p
+                            }),
+                        });
+                    }
+                    walk.skip_subtree();
+                }
                 SyntaxKind::SELECT_STMT if n != *node => {
                     let s = ast::SelectStmt::cast(n).expect("a SELECT_STMT node");
                     let env = self.env_of(Some(scope));
@@ -2184,7 +2206,14 @@ pub(crate) fn find_cte(
             let cte = &t.ctes[c as usize];
             // A reference before the CTE's own text is a forward reference.
             let forward = node.list && at.start() < cte.range.start();
+            // ## m5-t28-fr1 (C2): with the server's name rule unknown (MySQL's
+            // `lower_case_table_names`), two ASCII names that differ beyond ASCII case still
+            // never match under any rule.
+            let ascii_apart = cte.name.text.is_ascii()
+                && name.text.is_ascii()
+                && !cte.name.text.eq_ignore_ascii_case(&name.text);
             match idents_match(ctx, NameClass::Table, &cte.name, name) {
+                Tri::Maybe if ascii_apart => {}
                 Tri::Yes if !forward || node.forward => return CteHit::Found(c),
                 Tri::Yes => return CteHit::Uncertain(Some(c)),
                 Tri::Maybe => return CteHit::Uncertain(None),

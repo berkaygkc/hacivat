@@ -88,13 +88,20 @@ pub fn runnable_subqueries(root: &SyntaxNode, d: &DialectCtx) -> Vec<RunnableSub
     let Some(stmt) = AstStmt::cast(node.clone()) else {
         return Vec::new();
     };
+    // ## m5-t28-fr1 (R-M5-78)
+    if !executes_its_query(&node) {
+        return Vec::new();
+    }
     if node
         .descendants()
         .any(|n| matches!(n.kind(), SyntaxKind::ERROR | SyntaxKind::UNKNOWN_STMT))
     {
         return Vec::new();
     }
-    let scopes = build_scopes(&stmt, d, &NoCatalog::new(d.id));
+    // ## m5-t28-fr1 (C2): names compared as no server pins them (MySQL/MariaDB's
+    // `lower_case_table_names` unknown): a CTE named in another case is uncertain, never a table.
+    let look = NoCatalog::with_ctx(crate::effects::unpinned_ident_ctx(d.id));
+    let scopes = build_scopes(&stmt, d, &look);
     let mut out = Vec::new();
     for n in node.descendants().filter(|n| *n != node) {
         if !matches!(
@@ -127,6 +134,72 @@ pub fn runnable_subqueries(root: &SyntaxNode, d: &DialectCtx) -> Vec<RunnableSub
     }
     out.sort_by_key(|s| (s.hold.start(), std::cmp::Reverse(s.hold.end())));
     out
+}
+
+// ## m5-t28-fr1 (R-M5-78)
+/// Whether the statement `node` runs the queries it holds, so that one of them run alone reads
+/// what the statement would read: a query (`SELECT`, `VALUES`, `TABLE`), DML and `MERGE`,
+/// `COPY (query) TO`, `CREATE TABLE … AS` and `CREATE MATERIALIZED VIEW` with their data, and
+/// `EXPLAIN ANALYZE`. Never a statement that only stores, plans or declares a query (`EXPLAIN`
+/// without `ANALYZE`, `PREPARE`, `DECLARE … CURSOR`, `CREATE VIEW`, `… WITH NO DATA`), one whose
+/// query is a condition or a body (`CREATE POLICY`, `CREATE INDEX … WHERE`, a trigger, a
+/// routine), nor any other kind.
+fn executes_its_query(node: &SyntaxNode) -> bool {
+    let word = |n: &SyntaxNode, w: &str| {
+        n.children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .any(|t| t.text().eq_ignore_ascii_case(w))
+    };
+    let no_data = |n: &SyntaxNode| word(n, "NO") && word(n, "DATA");
+    match node.kind() {
+        SyntaxKind::SELECT_STMT
+        | SyntaxKind::VALUES_STMT
+        | SyntaxKind::TABLE_STMT
+        | SyntaxKind::INSERT_STMT
+        | SyntaxKind::UPDATE_STMT
+        | SyntaxKind::DELETE_STMT
+        | SyntaxKind::MERGE_STMT => true,
+        SyntaxKind::COPY_STMT => word(node, "TO") && !word(node, "FROM"),
+        SyntaxKind::CREATE_TABLE_STMT => node
+            .children()
+            .find(|c| c.kind() == SyntaxKind::CREATE_TABLE_AS)
+            .is_some_and(|a| !no_data(&a)),
+        SyntaxKind::CREATE_VIEW_STMT => word(node, "MATERIALIZED") && !no_data(node),
+        SyntaxKind::EXPLAIN_STMT => explain_analyzes(node),
+        _ => false,
+    }
+}
+
+// ## m5-t28-fr1 (R-M5-78)
+/// `EXPLAIN` runs its statement: an `ANALYZE`/`ANALYSE` flag, or a parenthesised `ANALYZE`
+/// option that is not turned off.
+fn explain_analyzes(node: &SyntaxNode) -> bool {
+    let Some(options) = node
+        .children()
+        .find(|c| c.kind() == SyntaxKind::EXPLAIN_OPTIONS)
+    else {
+        return false;
+    };
+    let analyze = |t: &str| t.eq_ignore_ascii_case("ANALYZE") || t.eq_ignore_ascii_case("ANALYSE");
+    options.descendants().any(|n| {
+        let tokens: Vec<SyntaxToken> = n
+            .descendants_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|t| !t.kind().is_trivia())
+            .collect();
+        match n.kind() {
+            SyntaxKind::EXPLAIN_FLAG => tokens.first().is_some_and(|t| analyze(t.text())),
+            SyntaxKind::EXPLAIN_OPTION => {
+                tokens.first().is_some_and(|t| analyze(t.text()))
+                    && tokens.get(1).is_none_or(|v| {
+                        !["false", "off", "0", "no"]
+                            .iter()
+                            .any(|f| v.text().eq_ignore_ascii_case(f))
+                    })
+            }
+            _ => false,
+        }
+    })
 }
 
 #[derive(Clone, Copy)]

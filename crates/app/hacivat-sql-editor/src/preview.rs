@@ -268,7 +268,31 @@ pub fn preview_with_oracle(
     subq: &MapOracle<'_>,
 ) -> Option<ExecPreview> {
     let p = preview_and_run(doc, at, action, connected, remembered, custom, Some(subq)).0;
-    (!subq.missed()).then_some(p)
+    if !subq.missed() {
+        return Some(p);
+    }
+    // ## m5-t28-fr1 (I1 c): the map lacks the caret's statement. Only a remembered subquery
+    // draws it (R-M5-79), so otherwise the answer without the oracle draws the same ranges in
+    // the same state; only the chooser's count may lack the subquery: the hint is left out
+    // (neutral) until the map lands. Its zone is the lexical one (no map needed).
+    if remembered == Some(CandidateKind::Subquery) {
+        return None;
+    }
+    let (mut p, _) = preview_and_run(doc, at, action, connected, remembered, custom, None);
+    p.choices = 0;
+    if p.state != PreviewState::Nothing {
+        let policy = run_policy(action, custom);
+        p.reach = reach_of(doc, at, &policy, Some(subq), false);
+    }
+    Some(p)
+}
+
+// ## m5-t28-fr1 (minor: one decision for the band and Run)
+/// Whether Run and its band ask with the subquery oracle: only for a known SQL context (no
+/// other reading of its lexing modes, `other_readings` = 0). An unknown context's readings have
+/// no subquery map, and Run sends only what every reading resolves alike.
+pub fn subquery_oracle_on(other_readings: usize) -> bool {
+    other_readings == 0
 }
 
 // ## m5-t00a fix round 1 (m): [`preview_with`] with Run's own resolution, which
@@ -318,7 +342,9 @@ fn preview_and_run(
             (PreviewState::Uncertain, drawn(&run))
         }
         RangeResolution::Ambiguous(_) | RangeResolution::UnsupportedClientCommand { .. } => {
-            let editor = resolve(doc, &points, &policy, SplitMode::Editor, oracle, remembered);
+            // ## m5-t28-fr1 (I1 b): Run refuses here, whatever the oracle says: the neutral
+            // ranges are drawn without it (a miss never withholds them).
+            let editor = resolve(doc, &points, &policy, SplitMode::Editor, None, remembered);
             (PreviewState::Uncertain, drawn(&editor))
         }
     };
@@ -363,7 +389,18 @@ fn preview_and_run(
     let reach = if state == PreviewState::Nothing {
         None
     } else {
-        reach_of(doc, at, &policy, subq)
+        // ## m5-t28-fr1 (C1): whether the band draws a subquery (not its whole statement).
+        let narrowed = match &run {
+            RangeResolution::Units(u) => u.iter().any(|u| u.kind == UnitKind::Subquery),
+            RangeResolution::Ask {
+                candidates,
+                preselect,
+            } => candidates
+                .get(*preselect)
+                .is_some_and(|c| c.kind == CandidateKind::Subquery),
+            _ => false,
+        };
+        reach_of(doc, at, &policy, subq, narrowed)
     };
     (
         ExecPreview {
@@ -392,6 +429,7 @@ fn reach_of(
     at: &ExecAt,
     policy: &ExecPolicy,
     subq: Option<&MapOracle<'_>>,
+    narrowed: bool,
 ) -> Option<CaretReach> {
     let asks = matches!(
         policy.inside,
@@ -410,7 +448,8 @@ fn reach_of(
     let zone = match subq.filter(|_| asks) {
         Some(o) => {
             let stmt = statement_at(doc, s.smart)?;
-            o.zone(doc, stmt, size(*one)).map(|z| reach_zone(z, *one))
+            o.zone(doc, stmt, size(*one))
+                .map(|z| reach_zone(z, *one, narrowed))
         }
         None => None,
     };
@@ -446,16 +485,19 @@ fn statement_at(doc: &DocSnapshot, smart: TextRange) -> Option<&sql_split::Stmt>
 // ## m5-t28
 /// The band's zone for `z` (`hacivat_ui_editor::CARRY_MAX_UNITS` holds at most: more pin the
 /// answer to the caret `at`, kept through what is typed there).
-fn reach_zone(z: sql_resolve::subquery::SubqueryZone, at: usize) -> ReachZone {
+// ## m5-t28-fr1 (C1): `narrowed`, the answer draws a subquery.
+fn reach_zone(z: sql_resolve::subquery::SubqueryZone, at: usize, narrowed: bool) -> ReachZone {
     if z.except.len() > hacivat_ui_editor::preview::CARRY_MAX_UNITS {
         return ReachZone {
             within: Some(at..at),
             except: SmallVec::new(),
+            narrowed,
         };
     }
     ReachZone {
         within: z.within.map(to_range),
         except: z.except.into_iter().map(to_range).collect(),
+        narrowed,
     }
 }
 
@@ -546,7 +588,7 @@ pub fn preview_alike(
         if let Some(mut reach) = p.reach.take() {
             let alike = variants
                 .iter()
-                .all(|v| match reach_of(v, at, &policy, None) {
+                .all(|v| match reach_of(v, at, &policy, None, false) {
                     Some(other) if same_statement(&reach, &other) => {
                         reach
                             .closing_quotes

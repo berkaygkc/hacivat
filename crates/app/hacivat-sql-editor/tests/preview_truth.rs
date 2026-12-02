@@ -2419,7 +2419,13 @@ proptest! {
                     &fast,
                 ) {
                     answered += 1;
-                    prop_assert_eq!(p, oracle_preview(&doc, &at, remembered), "{:?} at {}", text, c);
+                    // ## m5-t28-fr1 (I1 c): without the map the chooser's count may be left
+                    // out (0, no hint), never wrong; everything else is the oracle's answer.
+                    let mut want = oracle_preview(&doc, &at, remembered);
+                    if p.choices == 0 {
+                        want.choices = 0;
+                    }
+                    prop_assert_eq!(p, want, "{:?} at {}", text, c);
                 }
             }
             let points = [CaretOrSelection::Caret(TextSize::from(c as u32))];
@@ -2590,6 +2596,14 @@ fn typing_a_subquery_keeps_the_band_true_in_every_frame(cx: &mut TestAppContext)
                     }
                     _ => {}
                 }
+                // ## m5-t28-fr1: a remembered subquery waits for the map of the new text (the
+                // pool runs in real time, the clock is fake): then the band is back.
+                if frame == "the 50 ms ask" && remembered.is_some() {
+                    let (text, _) = truth(vcx);
+                    if band(vcx, &text).is_none() {
+                        settle_syntax(vcx, &svc);
+                    }
+                }
                 let (text, want) = truth(vcx);
                 match band(vcx, &text) {
                     Some(drawn) => {
@@ -2597,13 +2611,16 @@ fn typing_a_subquery_keeps_the_band_true_in_every_frame(cx: &mut TestAppContext)
                         started = true;
                     }
                     None => assert!(
-                        !started || frame != "the 50 ms ask",
+                        !started || (remembered.is_some() && frame != "the 50 ms ask"),
                         "{what}: no band after the 50 ms ask"
                     ),
                 }
             }
         }
         assert!(started);
+        // ## m5-t28-fr1: the map of the last version landed (the pool's threads run in real
+        // time).
+        settle_syntax(vcx, &svc);
         // Into the subquery, and out of it: the answer in the move's own frame.
         let inner = line.find("id from t").expect("the subquery");
         for at in [inner, 3, inner + 5, line.len() - 2] {
@@ -2612,5 +2629,176 @@ fn typing_a_subquery_keeps_the_band_true_in_every_frame(cx: &mut TestAppContext)
             assert!(want.is_some());
             assert_eq!(band(vcx, &text), want, "{remembered:?}: moved to {at}");
         }
+    }
+}
+
+// ## m5-t28-fr1 (C1, I1, I3)
+
+/// Lets the worker's syntax (and its subquery map) of the editor's version land: the pool's
+/// threads run in real time while the test's clock is fake (at most a minute).
+fn settle_syntax(vcx: &mut gpui::VisualTestContext, svc: &hacivat_sql_editor::SqlLanguageService) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !svc.syntax_settled(DOC) {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(2));
+        vcx.run_until_parked();
+        assert!(std::time::Instant::now() < until, "the syntax settles");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// What the band draws over the editor's text: its style, its units (as Run reads them), the
+/// state of the answer drawn and its chooser count; `None`: no band.
+#[allow(clippy::type_complexity)]
+fn drawn_band(
+    editor: &gpui::Entity<hacivat_ui_editor::EditorView>,
+    vcx: &mut gpui::VisualTestContext,
+    text: &str,
+) -> Option<(
+    hacivat_ui_editor::preview::BandStyle,
+    Vec<std::ops::Range<usize>>,
+    PreviewState,
+    u32,
+)> {
+    use hacivat_ui_editor::preview::{current, state};
+    editor.read_with(vcx, |v, _| {
+        let plan = current(v)?;
+        let st = state(v).last.as_ref().map(|p| p.state)?;
+        let units = plan.units.iter().map(|r| trimmed(text, r)).collect();
+        Some((plan.style, units, st, plan.choices))
+    })
+}
+
+/// Run's answer at the editor's text and caret (the oracle parsing what it needs), as the band
+/// would draw it.
+#[allow(clippy::type_complexity)]
+fn run_answer(
+    editor: &gpui::Entity<hacivat_ui_editor::EditorView>,
+    vcx: &mut gpui::VisualTestContext,
+    remembered: Option<CandidateKind>,
+) -> (
+    String,
+    Option<(
+        hacivat_ui_editor::preview::BandStyle,
+        Vec<std::ops::Range<usize>>,
+        PreviewState,
+        u32,
+    )>,
+) {
+    use hacivat_ui_editor::preview::BandStyle;
+    let (text, at) = editor.read_with(vcx, |v, _| {
+        let s = v.snapshot();
+        (s.buffer.to_string_with_bom(), s.selection.main().head)
+    });
+    let doc = SqlDocument::new(text.clone(), pg().0, pg().1).snapshot();
+    let p = oracle_preview(&doc, &caret(at), remembered);
+    let style = match p.state {
+        PreviewState::Units | PreviewState::AskPreselected => Some(BandStyle::Run),
+        PreviewState::Uncertain => Some(BandStyle::Uncertain),
+        PreviewState::NoConnection => Some(BandStyle::Offline),
+        PreviewState::Nothing => None,
+    };
+    let units: Vec<_> = p
+        .ranges
+        .iter()
+        .filter(|r| !r.is_empty())
+        .map(|r| trimmed(&text, r))
+        .collect();
+    let choices = if p.state == PreviewState::AskPreselected {
+        p.choices
+    } else {
+        0
+    };
+    let answer = style.map(|s| (s, units, p.state, choices));
+    (text, answer)
+}
+
+/// C1 frame by frame, with a subquery that really runs alone (qualified names) in a `DELETE`:
+/// typed key by key, the caret moved into the subquery, then ` AND t.y = 2` pasted into it (it
+/// becomes correlated: Run then sends the whole `DELETE`, at once, without a chooser) and more
+/// typed. In every frame the band draws nothing or exactly what Run does there (range, state,
+/// chooser count), so it never shows the subquery while Run would delete. With nothing
+/// remembered (R-M5-79) no frame is blank once the band started; with the subquery remembered
+/// the band is back by the 50 ms ask. The blank frames are counted (the report).
+#[gpui::test]
+fn a_subquery_band_never_hides_the_statement_run_sends(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_ui_editor::preview::PREVIEW_DELAY;
+    let frames = ["the keystroke", "the analysis landed", "the 50 ms ask"];
+    for remembered in [None, Some(CandidateKind::Subquery)] {
+        let (editor, vcx, svc) = real_editor(cx, "");
+        vcx.update(|_, cx| svc.set_remembered_kind(DOC, remembered, cx));
+        vcx.run_until_parked();
+        let mut blanks = [0usize; 3];
+        let mut late = 0usize;
+        let mut steps = 0;
+        let mut started = false;
+        let mut subquery_drawn = false;
+        let mut check = |vcx: &mut gpui::VisualTestContext, what: &str| {
+            steps += 1;
+            for (f, frame) in frames.iter().enumerate() {
+                match f {
+                    1 => vcx.run_until_parked(),
+                    2 => {
+                        vcx.executor().advance_clock(PREVIEW_DELAY);
+                        vcx.run_until_parked();
+                        // The pool runs in real time, the clock is fake: a remembered subquery
+                        // waits for the map of the new text (counted as a late frame).
+                        let (text, _) = run_answer(&editor, vcx, remembered);
+                        if remembered.is_some() && drawn_band(&editor, vcx, &text).is_none() {
+                            late += 1;
+                            settle_syntax(vcx, &svc);
+                        }
+                    }
+                    _ => {}
+                }
+                let (text, want) = run_answer(&editor, vcx, remembered);
+                match drawn_band(&editor, vcx, &text) {
+                    Some(drawn) => {
+                        assert_eq!(Some(drawn.clone()), want, "{what}: the band at {frame}");
+                        started = true;
+                        subquery_drawn |= drawn.1.first().is_some_and(|r| r.start > 0);
+                    }
+                    None if started => {
+                        blanks[f] += 1;
+                        assert!(
+                            remembered.is_some() && f < 2,
+                            "{remembered:?} {what}: no band at {frame}"
+                        );
+                    }
+                    None => {}
+                }
+            }
+        };
+        let line = "delete from t where id in (select u.id from u where u.x = 1);";
+        for (i, ch) in line.char_indices() {
+            editor.update_in(vcx, |v, window, cx| {
+                v.replace_text_in_range(None, &ch.to_string(), window, cx);
+            });
+            check(vcx, &format!("{:?}", &line[..i + ch.len_utf8()]));
+        }
+        settle_syntax(vcx, &svc);
+        let inside = line.find(" = 1").expect("the subquery") + 4;
+        editor.update(vcx, |v, cx| v.select_range(inside..inside, cx));
+        check(vcx, "the caret moved into the subquery");
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, " AND t.y = 2", window, cx);
+        });
+        check(vcx, "pasted ` AND t.y = 2`");
+        for ch in [" ", "+", "1"] {
+            editor.update_in(vcx, |v, window, cx| {
+                v.replace_text_in_range(None, ch, window, cx);
+            });
+            check(vcx, &format!("typed {ch:?} after the paste"));
+        }
+        assert!(started);
+        assert_eq!(
+            subquery_drawn,
+            remembered == Some(CandidateKind::Subquery),
+            "{remembered:?}: the subquery drawn only when remembered"
+        );
+        println!(
+            "{remembered:?}: blank frames {blanks:?} (late at the 50 ms ask: {late}) of {steps} steps"
+        );
     }
 }

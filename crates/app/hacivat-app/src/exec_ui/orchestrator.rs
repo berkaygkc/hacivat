@@ -505,7 +505,17 @@ fn on_execute(console: ConsoleId, req: ExecRequest, cx: &mut App) {
         // ## m3b-t24-exec-ui: under the console's run policy (CHOOSE-06).
         // ## m5-t28: the subquery oracle on for a known context (an unknown one asks without
         // it, as the band does).
-        let subq = (!unknown).then_some(map.as_deref());
+        // ## m5-t28-fr1 (minor): the band's own decision (`subquery_oracle_on`), over the
+        // other readings the service was given (`set_sql_context_unknown`'s distinct ones).
+        let mut others: Vec<DialectCtx> = Vec::new();
+        if unknown {
+            for v in context::variants(&ctx) {
+                if v != ctx && !others.contains(&v) {
+                    others.push(v);
+                }
+            }
+        }
+        let subq = hacivat_sql_editor::subquery_oracle_on(others.len()).then_some(map.as_deref());
         let r = resolve_for_run_subquery(&doc, &at, action, remembered, &custom, subq);
         // ## m3b-t24-exec-ui: an uncertain boundary offers "Run as one" over its region
         // (R-M3-60), never preselected. Its region is read from this reading; with unknown modes

@@ -2071,3 +2071,76 @@ fn a_subquery_answer_is_one_subquery_unit_inside_the_statement() {
         }
     }
 }
+
+// ## m5-t28-fr1 (interim ruling R-M5-79)
+
+/// Under D-011's `Ask` the subquery joins the chooser only when the console remembers the
+/// subquery kind (preselected) or the chooser opens anyway (first, not preselected): a single
+/// statement still runs directly at a caret inside a runnable subquery.
+#[test]
+fn the_subquery_never_turns_a_direct_run_into_a_chooser() {
+    struct Fixed(TextRange);
+    impl SubqueryOracle for Fixed {
+        fn innermost_runnable_subquery(
+            &self,
+            _: &DocSnapshot,
+            _: &Stmt,
+            _: TextSize,
+        ) -> Option<TextRange> {
+            Some(self.0)
+        }
+    }
+    let one = "SELECT * FROM (SELECT 1) s";
+    let fixed = Fixed(TextRange::new(at(15), at(23)));
+    let ask = |sql: &str, remembered| {
+        resolve(
+            &pg(sql),
+            &caret(16),
+            &ExecPolicy::default(),
+            SplitMode::Execution,
+            Some(&fixed),
+            remembered,
+        )
+    };
+    match ask(one, None) {
+        RangeResolution::Units(u) => assert_eq!(u[0].kind, UnitKind::Statement),
+        other => panic!("{other:?}"),
+    }
+    for remembered in [None, Some(CandidateKind::FromCaret)] {
+        match ask(one, remembered) {
+            RangeResolution::Units(u) => assert_eq!(&one[u[0].range], one),
+            other => panic!("{remembered:?}: {other:?}"),
+        }
+    }
+    match ask(one, Some(CandidateKind::Subquery)) {
+        RangeResolution::Ask {
+            candidates,
+            preselect,
+        } => {
+            let kinds: Vec<CandidateKind> = candidates.iter().map(|c| c.kind).collect();
+            assert_eq!(kinds, [CandidateKind::Subquery, CandidateKind::Statement]);
+            assert_eq!(preselect, 0);
+        }
+        other => panic!("{other:?}"),
+    }
+    let two = "SELECT * FROM (SELECT 1) s; SELECT 2;";
+    match ask(two, None) {
+        RangeResolution::Ask {
+            candidates,
+            preselect,
+        } => {
+            let kinds: Vec<CandidateKind> = candidates.iter().map(|c| c.kind).collect();
+            assert_eq!(
+                kinds,
+                [
+                    CandidateKind::Subquery,
+                    CandidateKind::Statement,
+                    CandidateKind::WholeScript
+                ]
+            );
+            assert_eq!(candidates[preselect].kind, CandidateKind::Statement);
+            assert_eq!(candidates[0].label, "SELECT 1");
+        }
+        other => panic!("{other:?}"),
+    }
+}

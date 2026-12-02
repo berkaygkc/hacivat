@@ -269,6 +269,11 @@ pub fn on_update(v: &mut EditorView, why: Refresh, cx: &mut Context<EditorView>)
             if v.band.pending.is_none() {
                 ask(v);
                 cx.notify();
+            } else if why == Refresh::AnalysisLanded && ask(v) {
+                // ## m5-t28-fr1 (I1 a): what landed answers now (a subquery map a waiting
+                // answer needed); the timer's ask would only repeat it.
+                v.band.pending = None;
+                cx.notify();
             }
         }
     }
@@ -626,6 +631,17 @@ impl Reach {
         }
         let len = buf.len_bytes();
         body0 = body0.min(len);
+        // ## m5-t28-fr1 (C1): a narrowed answer (a subquery drawn) survives only blanks typed
+        // in its statement: a word may make the subquery correlated, and Run would then send
+        // the whole statement where the band shows the subquery.
+        if self.zone.as_ref().is_some_and(|z| z.narrowed)
+            && inserted.iter().any(|r| {
+                let r = r.start.min(len)..r.end.min(len);
+                r.end >= self.start && r.start <= self.tail.max(body0) && !blank(buf, r)
+            })
+        {
+            return false;
+        }
         self.start = self.start.min(body0);
         // Text inserted before the statement's end (in it, or in what comes before it). Its
         // first word, where its first unit starts (past its leading comments), says what it is

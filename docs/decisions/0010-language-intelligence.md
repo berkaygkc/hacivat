@@ -5007,3 +5007,83 @@ oracle never names one). `Subquery` units are never suspendable cursors (unchang
 - **Task 43:** measure `subquery_map` on the 50,000-statement document (a `query_holds` scan of
   every parsed statement per pass, `build_scopes` for the changed ones with a hold).
 - **PO question 15 (R-M5-27)** stands: one CTE body that uses another runs the whole statement.
+
+## m5-t28-fr1 — review fix round 1 (supersedes the m5-t28 points named below)
+
+(Hostile review of `379919c8`. `m5` at `70026d01` merged first: T24's L2 and T28's subquery map
+travel in the same pass and the same `Syntax`; the ADR appends of both sides are kept.)
+
+- **C1: a drawn subquery never outlives a change of what Run sends.** Under the m5-t28 carry, a
+  band drawing a subquery (the remembered subquery kind) was carried through words typed into
+  it; a word that made it correlated (`delete … where id in (select u.id from u where u.x = 1)`,
+  then ` AND t.y = 2`) left the band on the subquery while Run sent the whole `DELETE`. Now
+  `ReachZone::narrowed` marks an answer that draws a part of its statement, and any text but
+  blanks typed in the statement drops it (ADR 0007 `## m5-t28-fr1`). The band then waits for the
+  map of the new text, whose landing asks again at once (I1 a).
+  Test `a_subquery_band_never_hides_the_statement_run_sends`: a really runnable subquery
+  (qualified names) in a `DELETE`, typed key by key, the caret moved in, the correlating paste
+  and more typing; in every frame the band is nothing or exactly Run's answer (range, state,
+  chooser count), the whole `DELETE` once the subquery is correlated.
+  **Run against the drawn band:** the frame tests compare the band the editor draws
+  (`preview::current` and the answer's state) with Run's resolution through the same oracle
+  (`preview_with_oracle` with a parsing `MapOracle`, the function Run's gate asks); the gate
+  itself (`orchestrator::agrees`) stays Run against its own preview.
+- **C2: MySQL/MariaDB CTE names.** The oracle's scopes are built with `lower_case_table_names`
+  unknown (`NoCatalog::with_ctx(unpinned_ident_ctx)`, named exception in `lookup.rs`): a
+  reference that matches a CTE only under another case rule is `CteHit::Uncertain(None)`, so the
+  candidate is `Unknown` (`WITH u AS (…) SELECT * FROM (SELECT * FROM U) s` is not offered). So
+  that every MySQL table reference does not become uncertain, `find_cte` keeps "no match" for
+  two ASCII names that differ beyond ASCII case (no rule makes them equal). Test
+  `a_cte_named_in_another_case_is_uncertain_on_mysql`.
+- **C3: qualified stars are references.** `t.*` (a target, `count(t.*)`, `IN (SELECT t.*)`)
+  records a reference to its qualifier's row (column `*`, never found): the walk stops at the
+  level holding `t`, so an outer `t` makes the subquery correlated. Test
+  `a_qualified_star_of_an_outer_table_is_correlated`.
+- **R-M5-78 (ruling): only statements that run their query offer a subquery.** Candidates come
+  only from a query (`SELECT`, `VALUES`, `TABLE`), DML and `MERGE`, `COPY (query) TO`,
+  `CREATE TABLE … AS` and `CREATE MATERIALIZED VIEW` with data, and `EXPLAIN` with `ANALYZE` (a
+  flag, or an option not turned off). Never under `EXPLAIN` without `ANALYZE`, `PREPARE`,
+  `DECLARE … CURSOR`, `CREATE VIEW`, `… WITH NO DATA`, `CREATE POLICY`, `CREATE INDEX … WHERE`,
+  SQLite `CREATE TRIGGER`/`CREATE VIEW` bodies, or any other kind (`executes_its_query`). Test
+  `only_statements_that_run_their_query_offer_a_subquery`.
+- **R-M5-79 (interim ruling, pending the PO): no chooser just because the caret is in a
+  subquery.** This supersedes `m5-t28`'s D-011 reading (the subquery as a chooser row
+  everywhere). Under `Ask`, the subquery joins the candidates only:
+  - when the console remembers the subquery kind (then it is preselected), or
+  - when the chooser opens anyway (first, not preselected; deduplicated as every candidate is).
+
+  A single statement at a caret inside a runnable subquery runs the statement directly (`Units`)
+  unless the subquery is remembered. So the band never flips between `Units` and
+  `AskPreselected` when the caret crosses a parenthesis. In a console with several statements the
+  chooser's count may differ by one inside a subquery. Test
+  `the_subquery_never_turns_a_direct_run_into_a_chooser` (`sql-split`). Only the remembered kind
+  or the chooser of a multi-statement console reaches the subquery; a command to run it directly
+  is left to the PO's answer.
+- **I1 (the band's blanks).**
+  - (a) The editor re-asks when an analysis or the subquery map lands, even while the 50 ms
+    timer is pending (an answer then replaces the timer).
+  - (b) In the uncertain branch (Run refuses), the neutral ranges are drawn without the oracle;
+    a miss never withholds them.
+  - (c) When the map lacks the caret's statement and the subquery is not remembered, the preview
+    answers without it. R-M5-79 makes the ranges and the state those of the oracle's answer; the
+    chooser's count is left out (`choices = 0`, no hint) until the map lands. Only a remembered
+    subquery waits for the map (`None`).
+  - **Measured** on the frame tests (66 steps, the keystroke frame / after the analysis / after
+    the 50 ms ask):
+    - nothing remembered: blank frames 0 / 0 / 0, on the typed `DELETE` and the paste;
+    - subquery remembered: 1 / 1 / 0, the correlating paste, until its map landed.
+  - `typing_a_subquery_keeps_the_band_true_in_every_frame` now requires no blank frame at all
+    with nothing remembered. The property `fast_preview_never_claims_…` allows a neutral count
+    (0) and nothing else.
+- **Minor: one decision for the band and Run.** `hacivat_sql_editor::subquery_oracle_on(other
+  readings)`: the service passes its unknown context's readings, Run the same distinct readings
+  of `context::variants`.
+- **Minors noted, not changed:**
+  - Run's parse hops to a scoped big-stack thread, not ci-7's `shared_pool()` (private to the
+    service; Task 36 carry stands).
+  - Explain still resolves without the oracle.
+
+Named exceptions added: `sql-resolve/src/lookup.rs` (`NoCatalog::with_ctx`); `scope.rs`
+(`find_cte`'s ASCII rule, the qualified-star reference); `sql-split/src/exec_range/mod.rs`
+(`ask`/`ask_with`); `hacivat-ui-editor/src/{service,preview}.rs` (`ReachZone::narrowed`, the
+landing re-ask).
