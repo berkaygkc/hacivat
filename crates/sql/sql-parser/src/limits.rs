@@ -57,7 +57,8 @@ pub const QUERY_DEPTH_UNITS: u32 = 2;
 /// set-operation and dot chains flat (R-M5-53), so only genuinely nested shapes count. rowan
 /// drops, hashes and compares a tree recursively wherever that happens (dropping measured on
 /// `m5-t04a` at about 365 bytes a level in debug and 78 in release); a tree this deep is dropped,
-/// hashed and compared on a 512 KiB thread that already used 256 KiB (`tests/limits.rs`).
+/// hashed and compared on a 512 KiB thread that already used 256 KiB (`tests/limits.rs`; 1 MiB
+/// on Windows, the smallest GPUI thread there, whose MSVC frames are larger: ADR 0010 `m5-ci-5`).
 pub const MAX_TREE_DEPTH: usize = 1024;
 
 /// Where the last parse on this thread started and the deepest frame its guards saw (stack

@@ -432,17 +432,20 @@ fn replace_whole(out: &str, s: &str, m5: bool) -> Option<String> {
 /// ## m5-t48-redact (fix round 1)
 /// With `m5`, a Unicode space ([`unicode_space_len`]) next to the occurrence is no word
 /// character (`near 's3cret\u{a0}'`).
+///
+/// ## m5-ci-5
+/// With `m5`, overlapping whole occurrences are found too and merged into one range: the
+/// leftmost occurrence alone can start before the secret itself (`password=password=` read in
+/// `password=password=password=` starts at the key), and the secret's tail then stayed after
+/// it. They are found in one pass ([`all_occurrences`]), so the scrub stays linear.
 fn whole_occurrences(out: &str, s: &str, m5: bool) -> Vec<Range<usize>> {
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
     let (b, sb) = (out.as_bytes(), s.as_bytes());
-    let mut found = Vec::new();
+    let mut found: Vec<Range<usize>> = Vec::new();
     let (Some(&first), Some(&last)) = (sb.first(), sb.last()) else {
         return found;
     };
-    let mut from = 0;
-    while let Some(p) = out[from..].find(s) {
-        let i = from + p;
-        let j = i + s.len();
+    let whole = |i: usize, j: usize| {
         let open = i == 0
             || !word(first)
             || !word(b[i - 1])
@@ -452,7 +455,27 @@ fn whole_occurrences(out: &str, s: &str, m5: bool) -> Vec<Range<usize>> {
         let close =
             j == b.len() || !word(last) || !word(b[j]) || (m5 && unicode_space_len(b, j).is_some());
         tick(1);
-        if open && close {
+        open && close
+    };
+    // ## m5-ci-5
+    if m5 {
+        for i in all_occurrences(b, sb) {
+            let j = i + sb.len();
+            if !whole(i, j) {
+                continue;
+            }
+            match found.last_mut() {
+                Some(prev) if i < prev.end => prev.end = j,
+                _ => found.push(i..j),
+            }
+        }
+        return found;
+    }
+    let mut from = 0;
+    while let Some(p) = out[from..].find(s) {
+        let i = from + p;
+        let j = i + s.len();
+        if whole(i, j) {
             found.push(i..j);
             from = j;
         } else {
@@ -460,6 +483,40 @@ fn whole_occurrences(out: &str, s: &str, m5: bool) -> Vec<Range<usize>> {
         }
     }
     found
+}
+
+// ## m5-ci-5
+/// The start of every occurrence of `needle` (not empty) in `hay`, overlapping ones too, left to
+/// right, in `O(hay + needle)` (Knuth–Morris–Pratt). On UTF-8 text a match of a UTF-8 needle
+/// always starts and ends on character boundaries.
+fn all_occurrences(hay: &[u8], needle: &[u8]) -> Vec<usize> {
+    // `border[k]`: the length of the longest proper border of `needle[..=k]`.
+    let mut border = vec![0usize; needle.len()];
+    let mut k = 0;
+    for q in 1..needle.len() {
+        while k > 0 && needle[q] != needle[k] {
+            k = border[k - 1];
+        }
+        if needle[q] == needle[k] {
+            k += 1;
+        }
+        border[q] = k;
+    }
+    let mut starts = Vec::new();
+    let mut k = 0;
+    for (e, &c) in hay.iter().enumerate() {
+        while k > 0 && c != needle[k] {
+            k = border[k - 1];
+        }
+        if c == needle[k] {
+            k += 1;
+        }
+        if k == needle.len() {
+            starts.push(e + 1 - k);
+            k = border[k - 1];
+        }
+    }
+    starts
 }
 
 fn psql() -> DialectCtx {
@@ -3628,12 +3685,46 @@ mod m4b_t06_tests {
         let (old_err, _) = super::m3_base::scrub(&error, &old.secrets);
         let (new_err, _) = scrub(&error, &new.secrets);
         for s in old.secrets.iter().chain(given) {
-            if s.len() >= MIN_SCRUB && !old_err.contains(s.as_str()) && new_err.contains(s.as_str())
+            if s.len() >= MIN_SCRUB
+                && !old_err.contains(s.as_str())
+                && new_err.contains(s.as_str())
+                && !echo_loss(&error, s, &old.secrets, &new_err)
             {
                 return Err(format!("{t:?}: the scrub keeps {s:?}: {new_err:?}"));
             }
         }
         Ok(())
+    }
+
+    // ## m5-ci-5
+    /// Whether every occurrence of `s` that the scrubbed `new_err` keeps can be one the
+    /// documented echo loss allows (`same_as_m3`, fix round 1, I2): `s` is an inner value of
+    /// one of M3's secrets (`password=` in `password=password=`), which M5 no longer reads as
+    /// a secret of its own, and the kept occurrences are no more than those of `s` in `error`
+    /// that lie outside every occurrence of the secrets around it (overlapping ones
+    /// included). An occurrence inside one of them is part of a secret's echo and must go: the
+    /// proptest found the scrub keeping the tail of `password=password=` echoed in
+    /// `password=password=password=` (CI, seed `4d2668f6…`), while the key `password=` of
+    /// `password=\u{200b}password=password=` may stay.
+    fn echo_loss(error: &str, s: &str, old_secrets: &[String], new_err: &str) -> bool {
+        let outer: Vec<&String> = old_secrets
+            .iter()
+            .filter(|o| o.as_str() != s && o.contains(s))
+            .collect();
+        if outer.is_empty() {
+            return false;
+        }
+        let mut covered = vec![false; error.len()];
+        for o in outer {
+            for i in all_occurrences(error.as_bytes(), o.as_bytes()) {
+                covered[i..i + o.len()].fill(true);
+            }
+        }
+        let free = error
+            .match_indices(s)
+            .filter(|(i, _)| !covered[*i..*i + s.len()].iter().any(|&c| c))
+            .count();
+        new_err.matches(s).count() <= free
     }
 
     // ## m4b-t06-secrets (fix round 2, n3)

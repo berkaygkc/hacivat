@@ -420,3 +420,39 @@ proptest::proptest! {
     }
 }
 // ## m5-t48-redact
+
+// ## m5-ci-5
+/// The proptest's CI failure (turkey-test, seed `4d2668f6…`; the GitHub log masked the
+/// `password=` runs as `***`): M5 reads one secret, `password=password=`, in
+/// `'password=password=password=\r` (M3 also read the inner `password=`). The error scrub
+/// took the leftmost whole occurrence of it in the echo (the key and the first half of the
+/// value) and went on after it, so the value's tail `password=` stayed in the scrubbed error.
+/// Overlapping occurrences are now masked as one.
+#[test]
+fn m5_ci5_a_secret_overlapping_its_own_echo_is_scrubbed_whole() {
+    let t = "'password=password=password=\r";
+    super::m4b_t06_tests::same_as_m3(t).unwrap();
+    let r = redact(t);
+    let (echo, changed) = scrub(&format!("ERROR near '{t}' at line 1"), &r.secrets);
+    assert!(changed);
+    assert!(!echo.contains("password="), "{echo:?}");
+    // The same with a given secret that overlaps itself, outside any SQL reading.
+    let s = ["ab=", "ab="].concat();
+    let (echo, _) = scrub("near 'ab=ab=ab=' at line 1", std::slice::from_ref(&s));
+    assert_eq!(echo, "near '***' at line 1");
+}
+
+// ## m5-ci-5
+/// What the same seed shrank to once the scrub was fixed: M3 hid the key `password=` too,
+/// because it also read the inner `password=` as a secret, which M5 no longer does (the
+/// documented echo loss). The key is no part of the secret's echo, so it may stay; the secret
+/// (`\u{200b}password=password=`, and `password=password=` after the separator) may not.
+#[test]
+fn m5_ci5_an_inner_value_outside_its_secret_is_the_documented_echo_loss() {
+    let t = "'password=\u{200b}password=password=\r";
+    super::m4b_t06_tests::same_as_m3(t).unwrap();
+    let r = redact(t);
+    let (echo, _) = scrub(&format!("ERROR near '{t}' at line 1"), &r.secrets);
+    assert_eq!(echo, "ERROR near ''password=***\r'***'");
+}
+// ## m5-ci-5

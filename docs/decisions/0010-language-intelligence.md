@@ -2083,6 +2083,30 @@ in `core.ungram` (Task 1a's `InsertStmt`, `OnConflictClause`, `ConflictTarget`, 
   safety summary (`m5-t04a-fr2`): the classifier walks INSERT sources, `ON CONFLICT DO UPDATE`,
   `UPDATE … FROM`, `DELETE … USING`, every MERGE branch and the CTE bodies.
 
+## m5-ci-5
+
+CI run 46772792946 (m5 39cc0034). `build-test (windows-2022)` aborted `sql-parser`'s `hostile_review` and `limits` with `STATUS_STACK_OVERFLOW` on an unnamed thread. Verdict: **a test sizing artefact, no product risk**. Tests only; the redaction failure of the same run is ADR 0009 `## m5-ci-5`.
+
+- **What overflowed.** The unnamed thread is the 512 KiB `std::thread::Builder` thread of `h3_capped_tree_on_a_512k_thread` and of `a_tree_at_the_cap_drops_hashes_and_compares_on_a_half_used_512_kib_thread`: rowan's recursive drop, `==` and hash of a `MAX_TREE_DEPTH` (1,024) tree after 128 KiB burned (debug). It is not a parse. The parse tests that finished before the abort passed on Windows: `h5` (a parse on a plain 512 KiB thread with 256 KiB used, under `SMALL_STACK_BUDGET`) and all of `stack_depth.rs` (max depth fits half the parser stack). `h4`, `h6` and the other `limits` tests had not reported when the process died. The parser's stack guard measures by addresses, so larger frames move where it stops, not whether it stops.
+- **Why only Windows.** rowan's drop cycle (`Arc::drop_slow` → drop glue → `GreenChild` → `ThinArc::drop` → …), read from `--emit asm` of `rowan 0.17.0` for each target (frame allocation, pushes and return address of each function in the cycle):
+
+  | target | debug | release |
+  |---|---|---|
+  | aarch64-apple-darwin | 352 B/level | 80 B/level |
+  | x86_64-pc-windows-msvc | 664 B/level | 256 B/level |
+
+  The aarch64 debug figure matches the 365 B/level measured on `m5-t04a`. At 1,024 levels the Windows debug drop alone needs about 664 KiB. That is more than the whole 512 KiB thread, whatever the test burns first. A Windows thread also holds less than its size: `CreateThread` reserves it with `STACK_SIZE_PARAM_IS_A_RESERVATION`, and the guard page and std's `SetThreadStackGuarantee(0x5000)` (20 KiB, every thread) come out of that reservation. On macOS the pthread guard page is outside the size.
+- **Why it is no product risk.**
+  - The 512 KiB thread models the macOS GCD worker that runs GPUI's executor (524 KiB). Windows has no thread that small. `gpui_windows`' dispatcher runs background work on the process thread pool (`TrySubmitThreadpoolCallback`, default environment), and the foreground on the main thread. Both get the executable's stack reserve: 1 MiB, because `hacivat` sets no `/STACK`. std threads are 2 MiB; parse threads are 16 MiB.
+  - On 1 MiB, a capped tree costs about 256 KiB in release and about 664 KiB in debug.
+  - Debug residual: a debug build on Windows that drops a capped tree on the main thread with more than about 330 KiB already in use would overflow. Release builds are not affected.
+- **`stack_room` on Windows is right.** `mark()` records a local at the thread's start, so `stack_room()` overstates the real room by the frames above it plus about 24 KiB (the guarantee and the guard page). `STACK_MARGIN` (512 KiB) covers that. The stack grows down on x64 Windows, so the address-based `burn` helpers and the guard read it the right way. `burn` adds 2 KiB of slack per call and assumes no page size.
+- **Fix (tests).** Both tree tests now run on `SMALL_THREAD`: 512 KiB, and 1 MiB on Windows (`cfg!(windows)`). Each test file defines it with the reasons above. The burn is unchanged: 128 KiB in debug, 256 KiB in release.
+  - Expected Windows debug headroom: 1,024 − 24 − 128 − 664 ≈ 208 KiB for the drop. For `==` and hash, extrapolated from macOS: they pass there with 128 KiB burned and fail with 192 KiB, so at most 384 B/level; times 1.9 is about 730 B/level, which leaves about 140 KiB.
+  - `h5` stays on 512 KiB everywhere. It passed on Windows and is the meaningful check for parses on unmarked threads.
+  - What the CI rerun should show: `hostile_review` 8/8 and `limits` 15/15 on windows-2022, with `HOSTILE h3 op=… pre=128KiB thread=1024KiB` in h3's output. macOS and Linux are unchanged (thread=512KiB).
+  - If `==` or hash still overflows on Windows, its frames are more than about 850 B/level. The next step would be to measure that cycle the same way, not to shrink the cap.
+
 ## m5-t14b — PostgreSQL DDL, utility statements, supported kinds and statement heads
 
 (Task 14b: `grammar/pg_stmt.ungram`, `src/grammar/pg/{ddl,utility,head}.rs`, the other PG dispatch

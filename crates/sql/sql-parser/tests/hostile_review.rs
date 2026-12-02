@@ -25,6 +25,14 @@ fn big<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
         .unwrap()
 }
 
+// ## m5-ci-5
+/// The smallest thread the product drops, hashes or compares a tree on: 512 KiB (a GCD worker on
+/// macOS), 1 MiB on Windows, whose GPUI threads (the process thread pool, the main thread) have
+/// the executable's 1 MiB reserve and whose MSVC x64 frames are larger (`tests/limits.rs`
+/// `SMALL_THREAD`; ADR 0010 `m5-ci-5`). `h5` keeps 512 KiB everywhere: it parses, and the
+/// parse's stack guard measures by addresses.
+const SMALL_THREAD: usize = if cfg!(windows) { 1 << 20 } else { 512 << 10 };
+
 #[inline(never)]
 fn here() -> usize {
     let x = 0u8;
@@ -128,7 +136,8 @@ fn h2_a_rule_answering_the_wrong_kind_is_rejected_by_strict() {
 /// (3) Drop / Eq / Hash / Debug of a tree at MAX_TREE_DEPTH on a 512 KiB thread with some of
 /// it already used (a GPUI executor thread is 524 KiB on macOS). Adopted: every op, with 256 KiB
 /// used in release and 128 KiB in debug (R-M5-54; debug's rowan frames are larger, see
-/// `tests/limits.rs`); `HOSTILE_OP`/`HOSTILE_PRE_KIB` still pick one by hand.
+/// `tests/limits.rs`); `HOSTILE_OP`/`HOSTILE_PRE_KIB` still pick one by hand. On Windows the
+/// thread is 1 MiB ([`SMALL_THREAD`]).
 #[test]
 fn h3_capped_tree_on_a_512k_thread() {
     let ops: Vec<String> = match std::env::var("HOSTILE_OP") {
@@ -152,9 +161,13 @@ fn h3_one(what: String) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(if cfg!(debug_assertions) { 128 } else { 256 })
         << 10;
-    println!("HOSTILE h3 op={what} pre={}KiB", pre >> 10);
+    println!(
+        "HOSTILE h3 op={what} pre={}KiB thread={}KiB",
+        pre >> 10,
+        SMALL_THREAD >> 10
+    );
     std::thread::Builder::new()
-        .stack_size(512 << 10)
+        .stack_size(SMALL_THREAD)
         .spawn(move || {
             // `slot` holds the only reference to tree A; `b` is an independently built tree.
             let mut slot = Some(a);
