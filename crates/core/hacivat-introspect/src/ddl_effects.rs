@@ -55,6 +55,10 @@
 //!   inside a transaction (PostgreSQL `CREATE INDEX CONCURRENTLY`, `CREATE`/`DROP DATABASE`;
 //!   `ALTER DATABASE … RENAME`, `COMMENT ON DATABASE` and database grants do wait);
 //!   otherwise `pending` until the transaction ends (PostgreSQL and SQLite, R-M4-42).
+//!   ## m5-t49-attach: SQLite `ATTACH` and `DETACH` are not transactional (a `ROLLBACK` keeps
+//!   what they did): their targets are `now` in a transaction too, and also
+//!   [`RefreshPlan::at_end`], read again when the transaction ends whatever its outcome (until
+//!   then the user's connection answers the attachment list `Busy`; ADR 0008 `## m5-t49`).
 //!
 //! Targets name namespaces that may not be loaded; [`lower`] (the coordinator, at the time it
 //! refreshes) keeps only those the catalog holds or is loading, so a refresh never loads a
@@ -71,7 +75,7 @@ use hacivat_proto::DbmsKind;
 use smallvec::SmallVec;
 use sql_dialect::DialectId;
 use sql_ident::{Ident, QualifiedName};
-use sql_safety::{DdlAction, DdlEffect, DdlKind, StmtKind, StmtReport};
+use sql_safety::{DdlAction, DdlEffect, DdlKind, EffectSet, StmtKind, StmtReport};
 
 use crate::introspector::IntroCaps;
 
@@ -91,6 +95,10 @@ pub struct ExecutedStmt {
     /// `false` when the classifier gave no report for the statement (a script over 1 MiB, an
     /// ambiguous boundary): the run is opaque as a whole (T6 review carry).
     pub analysed: bool,
+    // ## m5-t49-attach
+    /// The classifier found a session-state effect (`EffectSet::SESSION_STATE`). With kind
+    /// `Other` on SQLite it is `ATTACH` or `DETACH`, which a `ROLLBACK` does not undo.
+    pub session_state: bool,
 }
 
 // ## m4-t21-refresh
@@ -110,6 +118,7 @@ impl ExecutedStmt {
             ddl: report.ddl.clone(),
             names,
             analysed: true,
+            session_state: report.effects.contains(EffectSet::SESSION_STATE),
         }
     }
 
@@ -120,6 +129,7 @@ impl ExecutedStmt {
             ddl: Vec::new(),
             names: Vec::new(),
             analysed: false,
+            session_state: false,
         }
     }
 }
@@ -219,6 +229,11 @@ pub struct RefreshPlan {
     /// Refresh on `COMMIT`, drop on `ROLLBACK` (R-M4-42; the coordinator keeps them per
     /// session, R-M4-11).
     pub pending: Vec<Target>,
+    // ## m5-t49-attach
+    /// Refresh again when the transaction ends, whatever its outcome: what a statement did that
+    /// a `ROLLBACK` does not undo (SQLite `ATTACH`/`DETACH` inside a transaction), whose read
+    /// during the transaction may have been answered `Busy`. These are also in `now`.
+    pub at_end: Vec<Target>,
 }
 
 /// Plans the refresh after `stmts` (alg/02 HV-INTRO-12 steps 1–4; the module docs) without a
@@ -253,7 +268,16 @@ pub fn plan_refresh_in(
         p.out.clear();
         let immediate = p.statement(stmt);
         let targets = std::mem::take(&mut p.out);
-        let waits = txn == TxnState::InTransaction && caps.transactional_ddl && !immediate;
+        // ## m5-t49-attach: SQLite `ATTACH`/`DETACH` survive a `ROLLBACK`.
+        let survives = caps.dbms == DbmsKind::Sqlite
+            && stmt.analysed
+            && stmt.kind == StmtKind::Other
+            && stmt.session_state;
+        let in_tx = txn == TxnState::InTransaction;
+        if survives && in_tx {
+            plan.at_end.extend(targets.iter().cloned());
+        }
+        let waits = in_tx && caps.transactional_ddl && !immediate && !survives;
         if waits {
             plan.pending.extend(targets);
         } else {
@@ -262,6 +286,7 @@ pub fn plan_refresh_in(
     }
     plan.now = normalize(plan.now);
     plan.pending = normalize(plan.pending);
+    plan.at_end = normalize(plan.at_end);
     plan
 }
 
@@ -446,6 +471,13 @@ impl Planner<'_> {
         self.push(Target::Namespace(self.session.current.clone()));
         if s.kind == StmtKind::Other {
             self.push(Target::ScopeRefresh);
+            // ## m5-t49-attach (named exception): SQLite's `Other` statements include `ATTACH`
+            // and `DETACH`, after which a loaded schema name may stand for another file: every
+            // loaded schema is checked again (a local digest compare each; ADR 0008 `## m5-t49`).
+            // Neither is transactional: their timing is `plan_refresh_in`'s.
+            if self.dbms == DbmsKind::Sqlite {
+                self.push(Target::Database(self.db()));
+            }
         }
         let named: Vec<NsKey> = s
             .names

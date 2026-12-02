@@ -1,7 +1,7 @@
 //! libpg_query as the editor's boundary-refinement oracle for PostgreSQL (SPLIT-03 steps 4-5,
 //! R-M5-30; Task 46): `split_with_parser` on the fragment and its pieces, as one job of the
-//! parser thread at [`crate::OraclePriority::Diagnostics`], coalesced per statement and dropped
-//! when stale. Editor mode only: execution never reads it.
+//! parser thread at [`OraclePriority::Diagnostics`], coalesced per statement (the fragment's
+//! start) and dropped when stale (Task 29's `stack::submit_coalesced`). Editor mode only: execution never reads it.
 //!
 //! A text "parses" when `split_with_parser` finds exactly one statement in it. The oracle's own
 //! refusals (a NUL, over 8 MiB, brackets nested past `MAX_ORACLE_NESTING`, the parser thread
@@ -14,6 +14,7 @@ use sql_split::refine::{DocVersion, FragmentOracle, FragmentVerdict};
 use sql_text::{TextRange, TextSize};
 
 use crate::split::{is_own_error, split_with_parser};
+use crate::stack::{CoalesceKey, OraclePriority, VersionGate, submit, submit_coalesced};
 
 /// Checks a PG fragment and its pieces with libpg_query.
 #[derive(Debug, Default)]
@@ -84,33 +85,28 @@ impl FragmentOracle for PgSplitOracle {
     }
 }
 
-// ## m5-t46 (seam for Task 29's queue, R-M5-28): Task 29 (`m5-t29`, in review) adds
-// `stack::submit_coalesced(CoalesceKey { document, statement }, VersionGate::new(current,
-// version), job)` at `OraclePriority::Diagnostics`, which replaces a queued job of the same
-// statement and drops a stale one unrun. It is not in `m5` yet, so until it is this runs the
-// job on the parser thread through `on_parser_stack` (the FIFO every M3 call uses) and drops
-// it unrun when the version is stale before it is queued or when its turn comes. Nothing calls
-// it outside tests before Task 39 wires refinement. When Task 29 merges, the body becomes:
-//
-// ```text
-// if version.as_ref().is_some_and(DocVersion::is_stale) { return None; }
-// let gate = version.map_or_else(|| VersionGate::new(Arc::new(AtomicU64::new(0)), 0),
-//     |v| VersionGate::new(v.current, v.version));
-// stack::submit_coalesced(CoalesceKey { document, statement }, gate, job).wait().ok()
-// ```
-/// Runs a refinement `job` for `statement` of `document` on the parser thread; `None` when it
-/// did not run (stale, the thread unavailable, a panic).
+// ## m5-t46: Task 29's queue (R-M5-28; this was a seam over the FIFO until `m5-t29` merged).
+/// Runs a refinement `job` for `statement` of `document` on the parser thread at
+/// [`OraclePriority::Diagnostics`]: with a version, coalesced per statement (a newer job for the
+/// same statement replaces a queued one) and dropped unrun once stale; without one, queued at
+/// that priority. `None` when it did not run (superseded, stale, the thread unavailable, a
+/// panic).
 fn refine_job<R: Send + 'static>(
     document: u64,
     statement: u64,
     version: Option<DocVersion>,
     job: impl FnOnce() -> R + Send + 'static,
 ) -> Option<R> {
-    let _ = (document, statement);
-    let stale = |v: &Option<DocVersion>| v.as_ref().is_some_and(DocVersion::is_stale);
-    if stale(&version) {
-        return None;
-    }
-    crate::stack::on_parser_stack(move || if stale(&version) { None } else { Some(job()) })
-        .flatten()
+    let pending = match version {
+        Some(v) => submit_coalesced(
+            CoalesceKey {
+                document,
+                statement,
+            },
+            VersionGate::new(v.current, v.version),
+            job,
+        ),
+        None => submit(OraclePriority::Diagnostics, job),
+    };
+    pending.wait().ok()
 }

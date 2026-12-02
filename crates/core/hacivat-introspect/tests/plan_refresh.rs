@@ -1370,6 +1370,8 @@ async fn ask_preference_asks_then_refreshes_on_yes() {
         RefreshPlan {
             now: vec![Target::Object(kid("public.t", 501))],
             pending: Vec::new(),
+            // ## m5-t49-attach (named exception): the field Task 49 added.
+            at_end: Vec::new(),
         },
     ))
     .await
@@ -1547,6 +1549,8 @@ async fn an_unanswered_question_is_folded_into_the_next() {
             RefreshPlan {
                 now: vec![Target::Object(key)],
                 pending: Vec::new(),
+                // ## m5-t49-attach (named exception): the field Task 49 added.
+                at_end: Vec::new(),
             },
         ))
         .await

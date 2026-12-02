@@ -188,6 +188,8 @@ pub fn catalog_opened(profile: ProfileId, handle: IntroHandle, dbms: DbmsKind, c
             RefreshPlan {
                 now: Vec::new(),
                 pending: pending.clone(),
+                // ## m5-t49-attach (named exception): nothing carried waits for the end alone.
+                at_end: Vec::new(),
             },
         ));
     }
