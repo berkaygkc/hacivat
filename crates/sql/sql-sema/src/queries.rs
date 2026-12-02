@@ -114,6 +114,9 @@ pub(crate) struct SplitOut {
     /// For each statement (in order), its index in `units`.
     pub(crate) stmts: Vec<u32>,
     pub(crate) bytes: usize,
+    // ## m5-t33a-fr1 (named exception: Task 25's file): the pieces of the split that are not a
+    // statement's strict text, for completion's statement-at-caret rule.
+    pub(crate) segments: Vec<crate::Segment>,
 }
 
 /// The editor-mode split (SQL-SPLIT-02) of a file: what the M3 worker's `DocSnapshot` splits,
@@ -156,9 +159,39 @@ pub(crate) fn split(db: &dyn SemaDb, file: SourceFile) -> Arc<SplitOut> {
             text: piece(c.range),
         });
     }
+    let mut segments = Vec::new();
+    for item in &split.items {
+        match item {
+            sql_split::Item::Empty { range } => segments.push(crate::Segment {
+                range: *range,
+                kind: crate::SegmentKind::Terminator,
+            }),
+            sql_split::Item::Statement(st) => {
+                if let Some(t) = st.terminator {
+                    segments.push(crate::Segment {
+                        range: t,
+                        kind: crate::SegmentKind::Terminator,
+                    });
+                }
+                if let Some(d) = st.copy_data {
+                    let end = d.end.map_or(d.rows.end(), |e| e.end());
+                    segments.push(crate::Segment {
+                        range: TextRange::new(d.rows.start(), end.max(d.rows.start())),
+                        kind: crate::SegmentKind::CopyData,
+                    });
+                }
+            }
+        }
+    }
+    segments.extend(split.client.iter().map(|c| crate::Segment {
+        range: c.range,
+        kind: crate::SegmentKind::Client,
+    }));
+    segments.sort_by_key(|s| (s.range.start(), s.range.end()));
     Arc::new(SplitOut {
         units,
         stmts,
+        segments,
         bytes: text.len(),
     })
 }

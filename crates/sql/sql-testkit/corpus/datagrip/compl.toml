@@ -43,7 +43,7 @@
 [[case]]
 id = "COMPL-01"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT ┃ FROM customers c"
 expect.top = ["id", "city", "email"]
@@ -54,7 +54,7 @@ sources = ["alg/12 SQL-COMPL-01 test case 1 (columns of the FROM relation first)
 [[case]]
 id = "COMPL-02"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT c.┃ FROM customers c"
 expect.exactly = ["id", "email", "full_name", "city", "referred_by", "created_at", "is_active", "external_ref"]
@@ -65,7 +65,7 @@ sources = ["alg/12 SQL-COMPL-01 step 3 and test case 4 (a qualifier: that relati
 [[case]]
 id = "COMPL-03"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM ┃"
 expect.top = ["orders", "select", "visits"]
@@ -78,7 +78,7 @@ note = "The schema item `public` scores 802 (SchemaName is not the primary role 
 [[case]]
 id = "COMPL-04"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM cus┃"
 expect.top = ["customers"]
@@ -121,7 +121,7 @@ sources = ["datagrip/13 §3.11 COMPL-07", "divergences.toml COMPL-07"]
 [[case]]
 id = "COMPL-08"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "INSERT INTO orders (┃)"
 expect.exactly = ["customer_id", "status", "ordered_at", "note"]
@@ -134,7 +134,7 @@ sources = ["alg/12 SQL-COMPL-01 step 5 and test case 6 (INSERT INTO t ( → t's 
 [[case]]
 id = "COMPL-09"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "INSERT INTO orders (customer_id, ┃)"
 expect.exactly = ["status", "ordered_at", "note"]
@@ -152,7 +152,7 @@ sources = ["datagrip/13 §3.11 COMPL-10", "divergences.toml COMPL-10"]
 [[case]]
 id = "COMPL-11"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "UPDATE customers SET ┃"
 expect.top = ["id", "city", "email"]
@@ -163,7 +163,7 @@ sources = ["alg/12 SQL-COMPL-01 test case 7 (UPDATE t SET → columns)", "alg/12
 [[case]]
 id = "COMPL-12"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT full_name AS n FROM customers ORDER BY ┃"
 expect.top = ["n", "id", "city"]
@@ -173,7 +173,7 @@ sources = ["alg/12 SQL-RES-01 step 1e and dialect table (a select alias is visib
 [[case]]
 id = "COMPL-13"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT city, count(*) FROM customers GROUP BY ┃"
 expect.top = ["id", "city", "email"]
@@ -184,7 +184,7 @@ note = "No \"complete list of fields\" item: alg/12 has none. The hint's `city` 
 [[case]]
 id = "COMPL-14"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "WITH r AS (SELECT 1 x) SELECT * FROM ┃"
 expect.top = ["r", "orders", "select"]
@@ -195,7 +195,7 @@ sources = ["alg/12 SQL-COMPL-05 step 3 (CTE +40: r 940, relations 911, A4), step
 [[case]]
 id = "COMPL-15"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = ┃)"
 expect.top = ["id", "status", "ordered_at"]
@@ -206,7 +206,7 @@ sources = ["alg/12 SQL-COMPL-01 test case 15 (outer `c.id` present and marked ou
 [[case]]
 id = "COMPL-16"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM customers c, LATERAL (SELECT * FROM orders o WHERE o.customer_id = c.┃) x"
 expect.exactly = ["id", "email", "full_name", "city", "referred_by", "created_at", "is_active", "external_ref"]
@@ -224,7 +224,7 @@ sources = ["datagrip/13 §3.11 COMPL-17", "divergences.toml COMPL-17"]
 [[case]]
 id = "COMPL-18"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT CAST(1 AS ┃)"
 expect.top = ["order_status"]
@@ -235,7 +235,7 @@ note = "Only `order_status` is fixed: the seed does not load pg_catalog (A4), so
 [[case]]
 id = "COMPL-19"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT 1::┃"
 expect.top = ["order_status"]
@@ -246,7 +246,7 @@ note = "As COMPL-18."
 [[case]]
 id = "COMPL-20"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM customers WHERE ┃"
 expect.top = ["id", "email", "full_name"]
@@ -259,7 +259,7 @@ sources = ["alg/12 SQL-COMPL-05 test case (empty prefix after WHERE: columns, th
 [[case]]
 id = "COMPL-21"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM customers ┃"
 expect.top = ["c"]
@@ -279,7 +279,7 @@ sources = ["datagrip/13 §3.11 COMPL-22", "divergences.toml COMPL-22"]
 [[case]]
 id = "COMPL-23"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM public.┃"
 expect.exactly = ["customers", "products", "orders", "order_items", "audit_log", "warehouses", "visits", "numbers", "shipments", "şehir", "MixedCase", "select", "in_stock", "Order Details", "şube_kayıtları"]
@@ -290,7 +290,7 @@ sources = ["alg/12 SQL-COMPL-01 test case 3 (`public.` → relations in public o
 [[case]]
 id = "COMPL-24"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM \"Cust┃"
 expect.top = ["customers"]
@@ -313,7 +313,7 @@ note = "The seed holds the table the corpus creates first (Task 5)."
 [[case]]
 id = "COMPL-26"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT row_number() ┃"
 expect.includes = ["OVER", "FROM"]
@@ -346,7 +346,7 @@ sources = ["plan Task 10 fixed value (COMPL-28 → order_items first)", "alg/12 
 [[case]]
 id = "COMPL-29"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM customers WHERE full_name LIKE 'Ad┃'"
 expect.empty = true
@@ -356,7 +356,7 @@ sources = ["alg/12 SQL-COMPL-01 step 1 (inside a string only enum labels or path
 [[case]]
 id = "COMPL-30"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SET search_path TO ┃"
 expect.top = ["public"]
@@ -367,7 +367,7 @@ note = "Preselection is not fixed: pg_catalog's lead gap is 42 if it is listed, 
 [[case]]
 id = "COMPL-31"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SHOW ┃"
 expect.includes = ["ALL"]
@@ -389,7 +389,7 @@ note = "No FROM, so no column is in scope and no relation is offered. The Turkis
 [[case]]
 id = "COMPL-33"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "select * from CUSTOMERS┃"
 expect.top = ["customers"]
@@ -400,7 +400,7 @@ sources = ["alg/12 SQL-COMPL-05 step 2 (folded labels: Exact)", "alg/12 SQL-COMP
 [[case]]
 id = "COMPL-34"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT * FROM customers JOIN orders USING (┃)"
 expect.exactly = ["id"]
@@ -411,7 +411,7 @@ sources = ["alg/12 SQL-COMPL-01 step 5 (`USING (` → columns common to both sid
 [[case]]
 id = "COMPL-35"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "DELETE FROM ┃"
 expect.top = ["orders", "select", "visits"]
@@ -421,7 +421,7 @@ sources = ["alg/12 SQL-COMPL-01 step 5 (DELETE FROM → RelationRef)", "alg/12 S
 [[case]]
 id = "COMPL-36"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "ALTER TABLE customers ┃"
 expect.includes = ["ADD", "ALTER", "DROP", "RENAME", "OWNER", "SET"]
@@ -432,7 +432,7 @@ note = "The keywords' order is not fixed (the expected set)."
 [[case]]
 id = "COMPL-37"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "ALTER TABLE customers DROP COLUMN ┃"
 expect.top = ["id", "city", "email"]
@@ -443,7 +443,7 @@ sources = ["alg/12 SQL-COMPL-01 step 5 (a column of the ALTER TABLE target)", "a
 [[case]]
 id = "COMPL-38"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "CREATE INDEX ON customers (┃)"
 expect.top = ["id", "city", "email"]
@@ -463,7 +463,7 @@ sources = ["R-M5-56 (COMPL-39 → c; the plan's fixed value is amended)", "alg/1
 [[case]]
 id = "COMPL-40"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 input = "SELECT ┃"
 expect.includes = ["DISTINCT"]
@@ -474,7 +474,7 @@ note = "The order of keywords and functions is not fixed (A4: the functions are 
 [[case]]
 id = "COMPL-41"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 dialect = "mysql"
 version = "8.4.0"
@@ -488,7 +488,7 @@ note = "Needs `corpus/catalog/seed-mysql.json`: database `hv` with the eight tab
 [[case]]
 id = "COMPL-42"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 dialect = "mysql"
 version = "8.4.0"
@@ -528,7 +528,7 @@ sources = ["R-M5-9 (skips: COMPL-45 dialect:oracle)"]
 [[case]]
 id = "COMPL-46"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 dialect = "sqlite"
 catalog = "none"
@@ -558,7 +558,7 @@ sources = ["datagrip/13 §3.11 COMPL-48", "divergences.toml COMPL-48"]
 [[case]]
 id = "COMPL-49"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 mode = "script"
 input = "CREATE TABLE tmp_x(a int);\nSELECT ┃ FROM tmp_x;"
@@ -570,7 +570,7 @@ sources = ["alg/12 SQL-RES-04 (Script mode applies the file's DDL to the overlay
 [[case]]
 id = "COMPL-50"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33a"
 mode = "playground"
 input = "CREATE TABLE tmp_x(a int);\nSELECT ┃ FROM tmp_x;"
