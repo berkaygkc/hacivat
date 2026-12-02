@@ -1320,6 +1320,39 @@ const ALIAS_CASES: &[AliasCase] = &[
     },
 ];
 
+/// ## m5-t37-fr1: rows checked on the bundled SQLite only (their `want` columns for the other
+/// dialects are not checked; `sql-resolve`'s `set_operation_order_by_never_reads_an_outer_query`
+/// pins PostgreSQL and MySQL at `Unknown` for the first). A set operation's ORDER BY never
+/// reads the outer query (I1), while a plain subquery's GROUP BY does (the GROUP BY twin of
+/// fr1-9).
+const SQLITE_ONLY_CASES: &[AliasCase] = &[
+    AliasCase {
+        id: "fr1-i1 set-operation ORDER BY naming an outer column",
+        sql: "SELECT (SELECT k FROM {u} UNION SELECT 2 ORDER BY t.a) FROM {t}",
+        name: "t.a",
+        at: "ORDER BY t.a",
+        data: &[("t", T_ROWS), ("u", U_ROWS)],
+        output: None,
+        input: None,
+        sort: true,
+        want: [Want::Unknown, Want::Unknown, Want::Error],
+    },
+    AliasCase {
+        id: "fr1-9g subquery GROUP BY an outer column",
+        sql: "SELECT (SELECT count(*) FROM {u} GROUP BY a) FROM {t}",
+        name: "a",
+        at: "GROUP BY a",
+        data: &[("t", T_ROWS), ("u", U_ROWS)],
+        output: None,
+        input: Some((
+            "t.a",
+            "SELECT (SELECT count(*) FROM {u} GROUP BY t.a) FROM {t}",
+        )),
+        sort: true,
+        want: [Want::Col("t.a"), Want::Col("t.a"), Want::Col("t.a")],
+    },
+];
+
 /// The resolver's text: the placeholders are the catalog's tables.
 fn catalog_text(sql: &str) -> String {
     sql.replace("{t}", "t")
@@ -1386,11 +1419,16 @@ fn name_node(root: &SyntaxNode, text: &str, at: &str, name: &str) -> SyntaxNode 
 
 /// The resolver's reading of each row's name in dialect `d`, in row order.
 fn resolver_readings(d: DialectCtx) -> Vec<Reading> {
+    resolver_readings_of(d, ALIAS_CASES)
+}
+
+/// The resolver's reading of each of `cases`' names in dialect `d`, in row order.
+fn resolver_readings_of(d: DialectCtx, cases: &'static [AliasCase]) -> Vec<Reading> {
     big(move || {
         let cat = alias_catalog(d.id);
         let ctx = StmtContext::from_session(PinnedSession::unknown());
         let look = CatalogLookup::new(&cat, &ctx);
-        ALIAS_CASES
+        cases
             .iter()
             .map(|c| {
                 let text = catalog_text(c.sql);
@@ -1451,12 +1489,16 @@ const MYSQL_FAMILY: usize = 1;
 const SQLITE: usize = 2;
 
 /// Whether `a` is the family's undefined-column error (MySQL also answers a forward reference
-/// in the select list with 1247, "Reference … not supported").
+/// in the select list with 1247, "Reference … not supported"; SQLite a compound's ORDER BY term
+/// that names no result column with "1st ORDER BY term does not match any column …").
 fn undefined_column(family: usize, a: &Answer) -> bool {
     match (family, a) {
         (PG, Err(code)) => code == "42703",
         (MYSQL_FAMILY, Err(code)) => code == "1054" || code == "1247",
-        (SQLITE, Err(msg)) => msg.starts_with("no such column"),
+        (SQLITE, Err(msg)) => {
+            msg.starts_with("no such column")
+                || msg.contains("ORDER BY term does not match any column")
+        }
         _ => false,
     }
 }
@@ -1601,8 +1643,10 @@ fn resolver_readings_are_the_adr_matrix() {
 fn sqlite_select_alias_visibility_matrix() {
     let db = rusqlite::Connection::open_in_memory().expect("an in-memory database");
     let line = format!("sqlite-{}", rusqlite::version());
-    let ours = resolver_readings(DialectCtx::new(DialectId::Sqlite, None));
-    for (c, r) in ALIAS_CASES.iter().zip(&ours) {
+    let d = DialectCtx::new(DialectId::Sqlite, None);
+    let mut ours = resolver_readings(d);
+    ours.extend(resolver_readings_of(d, SQLITE_ONLY_CASES));
+    for (c, r) in ALIAS_CASES.iter().chain(SQLITE_ONLY_CASES).zip(&ours) {
         let run = |sql: &str| server_text(sql, c.data);
         let answers = AliasAnswers {
             e: sqlite_answer(&db, &run(c.sql), c.sort),
@@ -1957,10 +2001,16 @@ async fn pg_error_position_is_in_characters() {
     assert_ne!(chars, bytes, "the text must tell characters from bytes");
     for line in server_lines().into_iter().filter(Line::is_pg) {
         let mut c = Conn::read_only(&line).await;
+        // `P` counts characters of the server encoding (## m5-t37-fr1 I3): on a UTF8 database
+        // they are Unicode characters; under SQL_ASCII every byte is one. The fixture
+        // databases are UTF8, which this fact pins.
+        let encoding = c.value("SHOW server_encoding").await;
+        assert_eq!(encoding, "UTF8", "{}: server_encoding", line.id);
         for protocol in [Protocol::Simple, Protocol::Extended] {
             let m = c.error_of(text, protocol).await;
             fact!(
-                "pg_position line={} protocol={protocol:?} P={:?} chars={chars} bytes={bytes}",
+                "pg_position line={} server_encoding={encoding} protocol={protocol:?} P={:?} \
+                 chars={chars} bytes={bytes}",
                 line.id,
                 m.position
             );
@@ -1978,19 +2028,25 @@ async fn pg_error_position_is_in_characters() {
 
 // =============================================================================================
 // C-P3: PostgreSQL utility statements take no protocol-level parameters (`alg/11` §3, spec
-// §8 item 15). M3 pinned no Docker test of it: Hacivat refuses placeholders in DDL
-// (`ParamDiag::ParamInDdl`, M3 Task 6) and binds them elsewhere; these rows show the server
-// never runs such a statement with a parameter.
+// §8 item 15). M3 pinned no Docker test of it. Hacivat refuses placeholders in DDL
+// (`ParamDiag::ParamInDdl`, M3 Task 6) and binds them elsewhere. The answers are pinned (CI
+// 46878545646, ## m5-t37-fr1 I2): `SET`/`SHOW`/`COMMENT … $1` are syntax errors at the
+// server's Parse (42601); for the DDL rows the server's Parse succeeds but describes no
+// parameter, so the driver refuses the bind before anything executes (`kind:Unsupported`), and
+// the DDL had no effect.
 
-/// A utility statement with `$1`, its value, and whether it needs the test account inside a
-/// rolled-back transaction (DDL; `hv_ro` may not create anything).
+/// A utility statement with `$1`, its value, the pinned answer, and whether it needs the test
+/// account inside a rolled-back transaction (DDL; `hv_ro` may not create anything).
 struct UtilityCase {
     sql: &'static str,
     bind: &'static str,
     int: bool,
     ddl: bool,
-    /// A temporary object the DDL would create or change (absent after the attempt).
-    object: Option<&'static str>,
+    /// The pinned answer: the server's SQLSTATE, or `kind:<the driver's error kind>`.
+    answer: &'static str,
+    /// After the attempt, inside the transaction: a query and its answer showing the statement
+    /// had no effect.
+    effect: Option<(&'static str, &'static str)>,
 }
 
 const UTILITY_CASES: &[UtilityCase] = &[
@@ -1999,42 +2055,53 @@ const UTILITY_CASES: &[UtilityCase] = &[
         bind: "public",
         int: false,
         ddl: false,
-        object: None,
+        answer: "42601",
+        effect: None,
     },
     UtilityCase {
         sql: "SET statement_timeout = $1",
         bind: "1000",
         int: true,
         ddl: false,
-        object: None,
+        answer: "42601",
+        effect: None,
     },
     UtilityCase {
         sql: "SHOW $1",
         bind: "search_path",
         int: false,
         ddl: false,
-        object: None,
+        answer: "42601",
+        effect: None,
     },
     UtilityCase {
         sql: "COMMENT ON TABLE hv_probe IS $1",
         bind: "t37",
         int: false,
         ddl: false,
-        object: None,
+        answer: "42601",
+        effect: None,
     },
     UtilityCase {
         sql: "CREATE TEMP TABLE hv_t37_p (a int DEFAULT $1)",
         bind: "1",
         int: true,
         ddl: true,
-        object: Some("pg_temp.hv_t37_p"),
+        answer: "kind:Unsupported",
+        // The table was not created.
+        effect: Some(("SELECT to_regclass('pg_temp.hv_t37_p') IS NULL", "t")),
     },
     UtilityCase {
         sql: "ALTER TABLE hv_t37_q ALTER COLUMN a SET DEFAULT $1",
         bind: "1",
         int: true,
         ddl: true,
-        object: None,
+        answer: "kind:Unsupported",
+        // The column still has no default.
+        effect: Some((
+            "SELECT count(*) FROM pg_attrdef WHERE adrelid = to_regclass('pg_temp.hv_t37_q')",
+            "0",
+        )),
     },
 ];
 
@@ -2072,51 +2139,43 @@ async fn pg_utility_statements_reject_protocol_parameters() {
             let scan = scan_params(u.sql, &pg, &StmtHead::default(), &ParamSettings::default());
             let refused = scan.diags.iter().any(|(_, d)| *d == ParamDiag::ParamInDdl);
             let binds = [bind_of(u)];
-            let (result, absent) = if u.ddl {
+            let (result, effect) = if u.ddl {
                 admin.run("BEGIN").await;
                 admin.run("CREATE TEMP TABLE hv_t37_q (a int)").await;
                 let r = admin.with_binds(u.sql, &binds).await;
-                // Inside the transaction (when the error left it usable): nothing was made.
-                let absent = match u.object {
-                    Some(o) => match admin
-                        .answer(
-                            &format!("SELECT to_regclass('{o}') IS NULL"),
-                            false,
-                            Protocol::Simple,
-                        )
-                        .await
-                    {
-                        Ok(rows) => rows
-                            .first()
-                            .and_then(|r| r.first())
-                            .is_some_and(|v| v == "t"),
-                        // An aborted transaction (25P02): the statement failed on the server.
-                        Err(code) => code == "25P02",
-                    },
-                    None => true,
+                let effect = match u.effect {
+                    Some((sql, _)) => Some(admin.answer(sql, false, Protocol::Simple).await),
+                    None => None,
                 };
                 admin.run("ROLLBACK").await;
-                (r, absent)
+                (r, effect)
             } else {
-                (ro.with_binds(u.sql, &binds).await, true)
+                (ro.with_binds(u.sql, &binds).await, None)
             };
             fact!(
-                "utility_param line={id} sql=\"{}\" server={result:?} hacivat_refuses={refused}",
+                "utility_param line={id} sql=\"{}\" server={result:?} effect={effect:?} \
+                 hacivat_refuses={refused}",
                 u.sql
             );
-            assert!(
-                result.is_err(),
-                "{id}: `{}` ran with a protocol parameter",
+            assert_eq!(
+                result,
+                Err(u.answer.to_string()),
+                "{id}: `{}` with a protocol parameter",
                 u.sql
             );
-            assert!(absent, "{id}: `{}` left its object", u.sql);
-            if u.ddl {
-                assert!(
-                    refused,
-                    "{id}: Hacivat binds a placeholder in DDL: `{}`",
+            if let (Some((sql, want)), Some(got)) = (u.effect, effect) {
+                assert_eq!(
+                    got,
+                    Ok(vec![vec![want.to_string()]]),
+                    "{id}: `{}` had an effect (`{sql}`)",
                     u.sql
                 );
             }
+            assert_eq!(
+                refused, u.ddl,
+                "{id}: Hacivat's own scan of `{}` (refuses placeholders in DDL only)",
+                u.sql
+            );
         }
         ro.close().await;
         admin.close().await;

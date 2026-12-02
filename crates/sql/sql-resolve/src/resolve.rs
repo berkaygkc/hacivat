@@ -777,6 +777,18 @@ fn qualified(
             }
         }
         if hits.is_empty() && !maybe {
+            // ## m5-t37-fr1 (I1): a set operation's (or VALUES') ORDER BY names its result
+            // columns and never reads an outer query: SQLite refuses any other term ("1st ORDER
+            // BY term does not match any column in the result set", bundled 3.54.1), PostgreSQL
+            // too (0A000). A qualified name written there is a miss on SQLite, and not certain
+            // elsewhere (or when the walk came from a subquery inside the clause).
+            if matches!(sc.clause, Clause::OrderBy { .. }) && lv.kind != LevelKind::Core {
+                return if d == DialectId::Sqlite && sid == scope {
+                    (missing(), Stop::Missing)
+                } else {
+                    (unknown(), Stop::UnknownAt(sc.level))
+                };
+            }
             cur = sc.parent;
             continue;
         }

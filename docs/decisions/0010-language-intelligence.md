@@ -7489,6 +7489,8 @@ search_path|mariadb_column|mariadb_table|ddl_rollback|pg_position|utility_param 
 
 ### Rows not checked (with the reason the coverage check holds)
 
+(Superseded for `my-03n` and `my-04c` by `## m5-t37-rulings`: they now have cases.)
+
 - `my-03n`, `my-04c`: need `sql_mode` `HIGH_NOT_PRECEDENCE`/`PIPES_AS_CONCAT`, a session change
   the read-only oracle never sends (controller rule: nothing beyond `SELECT`). A ruling may allow
   `SET SESSION sql_mode` on `hv_ro` (session only, no object) and add the two cases.
@@ -7570,3 +7572,45 @@ the resolver's matrix, never the test (R-M5-17).
   before it matched (including the `sql_mode` rows `my-03n`, `my-04c`); `my-02c`'s other
   grouping answered 1, not an error, which still tells it apart. The MySQL 8.4 and MariaDB
   precedence rows had not run yet.
+
+## m5-t37-ci2 — the second docker-full run (CI 46923421439, on 14afab16)
+
+All seven Docker tests passed on the full set (PostgreSQL 14-18, MySQL 8.0/8.4, MariaDB
+10.6/10.11/11.4): every precedence case (the fixed `my-10m` included), every C-R1 row, C-R2,
+C-R4, C-P2, the error position and C-P3.
+
+## m5-t37-fr1 — review fix round 1 (supersedes the m5-t37 points named below)
+
+(Review of `14afab16`: the resolver change is correct and fail-closed for Task 28's subquery
+oracle. The reviewer's test `sql-resolve/tests/subquery.rs`
+`sqlite_order_and_group_by_outer_names_are_correlated` is adopted: a subquery whose ORDER BY or
+GROUP BY names an outer item is correlated and never offered alone.)
+
+- **I1: a set operation's ORDER BY never reads an outer query.** With the closed rule gone, a
+  qualified name in a set operation's (or `VALUES`') ORDER BY walked out to the outer query:
+  `SELECT (SELECT o.id FROM orders o UNION SELECT 2 ORDER BY c.email) FROM customers c` found
+  `customers.email`, while SQLite 3.54.1 refuses it ("1st ORDER BY term does not match any
+  column in the result set") and PostgreSQL too (0A000). `resolve.rs` `qualified` now stops
+  there: `Missing` on SQLite when the name is written in that clause, `Unknown` elsewhere and
+  when the walk came from a subquery inside it (block `## m5-t37-fr1`; unqualified names there
+  were already `Unknown`). Tests: `sql-resolve` `dialect_deltas.rs`
+  `set_operation_order_by_never_reads_an_outer_query` (SQLite `Missing`, PostgreSQL and MySQL
+  `Unknown`, a plain SELECT's ORDER BY still outer), and two SQLite-only C-R1 rows
+  (`SQLITE_ONLY_CASES`, run on the bundled library): the set-operation ORDER BY (error; the
+  compound's "ORDER BY term does not match" message counts as SQLite's undefined-name error)
+  and the GROUP BY twin of fr1-9 (`GROUP BY a` reads the outer `t.a`).
+- **I2: C-P3's answers are pinned** (supersedes `m5-t37`'s "never run (syntax error, or a
+  statement with no parameter …)"): `SET`/`SHOW`/`COMMENT … $1` answer 42601 at the server's
+  Parse; for `CREATE TEMP TABLE … DEFAULT $1` and `ALTER TABLE … SET DEFAULT $1` the server's
+  Parse succeeds but describes no parameter, so the driver refuses the bind before anything
+  executes (`kind:Unsupported`). Each DDL row's effect is checked inside its transaction: the
+  table is absent, the column has no default (`pg_attrdef`). Hacivat's own scan refuses the DDL
+  rows (`ParamInDdl`) and binds the others (asserted both ways).
+- **I3: the error position's encoding.** `pg_error_position_is_in_characters` reads and asserts
+  `SHOW server_encoding` = `UTF8` and prints it with the `P` fact. Supersedes the Task 39 carry:
+  **`P` counts characters in the server encoding (Unicode characters on UTF8; bytes under
+  SQL_ASCII)**; Task 39 converts with the session's `server_encoding` and treats `SQL_ASCII`
+  as bytes.
+- **Minors:** `dialect_deltas.rs`'s stale doc comment on
+  `sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows` is corrected; `m5-t37`'s "Rows not
+  checked" points to `## m5-t37-rulings`; CI run 46923421439 is recorded above.
