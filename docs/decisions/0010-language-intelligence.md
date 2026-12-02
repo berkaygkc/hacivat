@@ -4514,3 +4514,9 @@ critical test failed before its fix.)
   unknown effects); `encoding_forms_strict_refuses_stay_context_changes` pins that they stay
   context changes whatever the grammar later reads.
 - `lib.rs`'s crate doc no longer describes Task 22 as a stub (stale after the T21 merge).
+
+## m5-t22-review-carry (controller, from the Task 22 hostile review)
+
+- **Row-level security (carry C-M5-8 → Task 25, M8, catalog introspection):** R-M5-74 keeps a plain table read pinned, which assumes the read runs no session-changing stored code. In PostgreSQL a read of a table with row-level security enabled (reader not the owner, no BYPASSRLS) runs the policy's USING expression, which may call a function that runs `set_config('client_encoding' | 'search_path', …, false)`. `RelInfo` does not record `relrowsecurity`/`relforcerowsecurity` today, so an RLS table can't be told from a plain one. Required: record both flags in `RelInfo`; treat a read of a table with RLS enabled, or with RLS status unknown, as stored code (R-M5-74's `Pinning::Nothing` for later statements). Until then the facade assumes no session-changing policy functions on plain reads.
+- **Operator shadowing (with SAFE-03):** if the pinned path puts a user schema before `pg_catalog`, a user operator (`=`, `~`, …) can run on a plain read; the same rule applies once operators are resolved.
+- User base types' output functions run when a column of that type is read (C only in practice); foreign-table partitions or inheritance children run FDW code (postgres_fdw restores the GUCs it changes). Both are noted, not acted on in M5.
