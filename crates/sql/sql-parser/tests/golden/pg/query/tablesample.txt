@@ -1,0 +1,35 @@
+-- construct: TABLESAMPLE
+-- kind: Select
+SELECT * FROM t AS x TABLESAMPLE bernoulli (10) REPEATABLE (42)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "x"
+          TABLE_SAMPLE
+            WORD "TABLESAMPLE"
+            NAME_REF
+              IDENT "bernoulli"
+            L_PAREN "("
+            LITERAL
+              NUMBER "10"
+            R_PAREN ")"
+            WORD "REPEATABLE"
+            L_PAREN "("
+            LITERAL
+              NUMBER "42"
+            R_PAREN ")"

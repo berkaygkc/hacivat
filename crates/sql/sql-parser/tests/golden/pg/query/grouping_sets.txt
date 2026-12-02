@@ -1,0 +1,96 @@
+-- construct: GROUPING SETS/ROLLUP/CUBE
+-- kind: Select
+SELECT a, b FROM t GROUP BY DISTINCT ROLLUP (a, b), CUBE ((a, b), c), GROUPING SETS ((a), (), b, ROLLUP (c))
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      GROUP_BY_CLAUSE
+        WORD "GROUP"
+        WORD "BY"
+        WORD "DISTINCT"
+        GROUPING_SETS
+          WORD "ROLLUP"
+          L_PAREN "("
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          COMMA ","
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+          R_PAREN ")"
+        COMMA ","
+        GROUPING_SETS
+          WORD "CUBE"
+          L_PAREN "("
+          ROW_EXPR
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            COMMA ","
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+            R_PAREN ")"
+          COMMA ","
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "c"
+          R_PAREN ")"
+        COMMA ","
+        GROUPING_SETS
+          WORD "GROUPING"
+          WORD "SETS"
+          L_PAREN "("
+          PAREN_EXPR
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            R_PAREN ")"
+          COMMA ","
+          EMPTY_GROUPING_SET
+            L_PAREN "("
+            R_PAREN ")"
+          COMMA ","
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+          COMMA ","
+          GROUPING_SETS
+            WORD "ROLLUP"
+            L_PAREN "("
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "c"
+            R_PAREN ")"
+          R_PAREN ")"

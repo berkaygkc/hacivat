@@ -135,7 +135,8 @@ fn a_marker_the_parser_never_tested_is_none() {
     let cases: [(&str, u32); 4] = [
         ("FOO hacivat_c0mpl3t10n_mark", 4),
         // ## m5-t04b: a head still on the stub (the core grammar now tests at `SELECT`'s end).
-        ("VALUES", 3),
+        // ## m5-t13: `VALUES` is Task 13's grammar; `CHECKPOINT` is still the stub.
+        ("CHECKPOINT", 3),
         ("SELECT 1", 30),
         ("", 3),
     ];

@@ -1,0 +1,46 @@
+-- construct: ROW
+-- kind: Select
+SELECT ROW(1, 'a'), ROW(), (1, 2) = (3, 4)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          ROW_EXPR
+            WORD "ROW"
+            L_PAREN "("
+            LITERAL
+              NUMBER "1"
+            COMMA ","
+            LITERAL
+              STRING "'a'"
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          ROW_EXPR
+            WORD "ROW"
+            L_PAREN "("
+            R_PAREN ")"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            ROW_EXPR
+              L_PAREN "("
+              LITERAL
+                NUMBER "1"
+              COMMA ","
+              LITERAL
+                NUMBER "2"
+              R_PAREN ")"
+            BIN_OP
+              OP "="
+            ROW_EXPR
+              L_PAREN "("
+              LITERAL
+                NUMBER "3"
+              COMMA ","
+              LITERAL
+                NUMBER "4"
+              R_PAREN ")"

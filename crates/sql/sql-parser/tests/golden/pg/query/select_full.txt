@@ -1,0 +1,122 @@
+-- construct: full SELECT
+-- kind: Select
+SELECT DISTINCT ON (a) a, b AS c, t.*
+FROM s.t
+WHERE a > 1
+GROUP BY a, b
+HAVING count(*) > 1
+ORDER BY a DESC NULLS LAST, b
+LIMIT 10 OFFSET 5
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      DISTINCT_CLAUSE
+        WORD "DISTINCT"
+        DISTINCT_ON
+          WORD "ON"
+          L_PAREN "("
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          R_PAREN ")"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "c"
+        COMMA ","
+        TARGET
+          STAR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+            DOT "."
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "s"
+            DOT "."
+            NAME_REF
+              IDENT "t"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          BIN_OP
+            OP ">"
+          LITERAL
+            NUMBER "1"
+      GROUP_BY_CLAUSE
+        WORD "GROUP"
+        WORD "BY"
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        COMMA ","
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "b"
+      HAVING_CLAUSE
+        WORD "HAVING"
+        BIN_EXPR
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "count"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                STAR
+                  OP "*"
+              R_PAREN ")"
+          BIN_OP
+            OP ">"
+          LITERAL
+            NUMBER "1"
+    ORDER_BY_CLAUSE
+      WORD "ORDER"
+      WORD "BY"
+      SORT_ITEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        WORD "DESC"
+        WORD "NULLS"
+        WORD "LAST"
+      COMMA ","
+      SORT_ITEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "b"
+    LIMIT_CLAUSE
+      WORD "LIMIT"
+      LITERAL
+        NUMBER "10"
+    OFFSET_CLAUSE
+      WORD "OFFSET"
+      LITERAL
+        NUMBER "5"

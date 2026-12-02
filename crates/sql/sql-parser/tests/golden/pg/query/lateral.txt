@@ -1,0 +1,94 @@
+-- construct: LATERAL
+-- kind: Select
+SELECT *
+FROM t,
+  LATERAL (SELECT t.x) AS s,
+  LATERAL f(t.x) AS g(y)
+  JOIN LATERAL h(t.x) ON true
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+        COMMA ","
+        SUBQUERY_REF
+          WORD "LATERAL"
+          L_PAREN "("
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "t"
+                      DOT "."
+                      NAME_REF
+                        IDENT "x"
+          R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "s"
+        COMMA ","
+        JOIN_EXPR
+          FUNCTION_REF
+            WORD "LATERAL"
+            CALL_EXPR
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "f"
+              ARG_LIST
+                L_PAREN "("
+                ARG
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "t"
+                      DOT "."
+                      NAME_REF
+                        IDENT "x"
+                R_PAREN ")"
+            ALIAS
+              WORD "AS"
+              NAME
+                IDENT "g"
+              COLUMN_ALIAS_LIST
+                L_PAREN "("
+                NAME
+                  IDENT "y"
+                R_PAREN ")"
+          JOIN_TYPE
+            WORD "JOIN"
+          FUNCTION_REF
+            WORD "LATERAL"
+            CALL_EXPR
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "h"
+              ARG_LIST
+                L_PAREN "("
+                ARG
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "t"
+                      DOT "."
+                      NAME_REF
+                        IDENT "x"
+                R_PAREN ")"
+          ON_CONSTRAINT
+            WORD "ON"
+            LITERAL
+              WORD "true"

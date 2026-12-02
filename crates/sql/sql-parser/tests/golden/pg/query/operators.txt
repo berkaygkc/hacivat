@@ -1,0 +1,121 @@
+-- construct: custom and JSON operators
+-- kind: Select
+SELECT a OPERATOR(pg_catalog.+) b, OPERATOR(pg_catalog.-) c, j -> 'k', j ->> 0, j #> '{a}', j @> '{}', j ? 'k', @ -1, a || b
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OPERATOR_NAME
+                WORD "OPERATOR"
+                L_PAREN "("
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "pg_catalog"
+                DOT "."
+                OP "+"
+                R_PAREN ")"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          PREFIX_EXPR
+            OPERATOR_NAME
+              WORD "OPERATOR"
+              L_PAREN "("
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "pg_catalog"
+              DOT "."
+              OP "-"
+              R_PAREN ")"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "c"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "j"
+            BIN_OP
+              OP "->"
+            LITERAL
+              STRING "'k'"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "j"
+            BIN_OP
+              OP "->>"
+            LITERAL
+              NUMBER "0"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "j"
+            BIN_OP
+              OP "#>"
+            LITERAL
+              STRING "'{a}'"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "j"
+            BIN_OP
+              OP "@>"
+            LITERAL
+              STRING "'{}'"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "j"
+            BIN_OP
+              OP "?"
+            LITERAL
+              STRING "'k'"
+        COMMA ","
+        TARGET
+          PREFIX_EXPR
+            OP "@"
+            PREFIX_EXPR
+              OP "-"
+              LITERAL
+                NUMBER "1"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "||"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"

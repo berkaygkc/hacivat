@@ -1,0 +1,161 @@
+-- construct: casts and subscripts
+-- kind: Select
+SELECT x::int, a[1], a[1:2], a[:2], a[1:], a[1]::text, '{1}'::int[3][4], (a).b, (a).*, (f(x))[1], $1[1]
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "x"
+            OP "::"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "int"
+        COMMA ","
+        TARGET
+          INDEX_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            L_BRACK "["
+            LITERAL
+              NUMBER "1"
+            R_BRACK "]"
+        COMMA ","
+        TARGET
+          INDEX_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            L_BRACK "["
+            LITERAL
+              NUMBER "1"
+            OP ":"
+            LITERAL
+              NUMBER "2"
+            R_BRACK "]"
+        COMMA ","
+        TARGET
+          INDEX_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            L_BRACK "["
+            OP ":"
+            LITERAL
+              NUMBER "2"
+            R_BRACK "]"
+        COMMA ","
+        TARGET
+          INDEX_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            L_BRACK "["
+            LITERAL
+              NUMBER "1"
+            OP ":"
+            R_BRACK "]"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            INDEX_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              L_BRACK "["
+              LITERAL
+                NUMBER "1"
+              R_BRACK "]"
+            OP "::"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "text"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            LITERAL
+              STRING "'{1}'"
+            OP "::"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "int"
+              ARRAY_BOUNDS
+                L_BRACK "["
+                NUMBER "3"
+                R_BRACK "]"
+              ARRAY_BOUNDS
+                L_BRACK "["
+                NUMBER "4"
+                R_BRACK "]"
+        COMMA ","
+        TARGET
+          FIELD_EXPR
+            PAREN_EXPR
+              L_PAREN "("
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              R_PAREN ")"
+            DOT "."
+            NAME_REF
+              IDENT "b"
+        COMMA ","
+        TARGET
+          FIELD_EXPR
+            PAREN_EXPR
+              L_PAREN "("
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              R_PAREN ")"
+            DOT "."
+            STAR
+              OP "*"
+        COMMA ","
+        TARGET
+          INDEX_EXPR
+            PAREN_EXPR
+              L_PAREN "("
+              CALL_EXPR
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "f"
+                ARG_LIST
+                  L_PAREN "("
+                  ARG
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "x"
+                  R_PAREN ")"
+              R_PAREN ")"
+            L_BRACK "["
+            LITERAL
+              NUMBER "1"
+            R_BRACK "]"
+        COMMA ","
+        TARGET
+          INDEX_EXPR
+            PARAM_EXPR
+              POSITIONAL_PARAM "$1"
+            L_BRACK "["
+            LITERAL
+              NUMBER "1"
+            R_BRACK "]"

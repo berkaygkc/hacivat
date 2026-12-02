@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use core::*;
 use sql_dialect::{DialectCtx, DialectId, ServerVersion};
-use sql_parser::limits::last_parse_stack;
+use sql_parser::limits::{STACK_BUDGET, last_parse_stack};
 use sql_parser::pool::{PARSER_STACK_BYTES, ParsePool};
 use sql_parser::{
     Fragment, LimitKind, Limits, ParseErrorCode as E, ParseMode, StrictParseError, parse_statement,
@@ -1034,7 +1034,8 @@ fn stack_here() -> usize {
 }
 
 /// A SQLite recursion shape: `head`, then `units` × `open`, `1`, `units` × `close`, then
-/// `tail`; `nests` `Parser::nest` levels a unit.
+/// `tail`; `nests` depth units a unit (R-M5-65: a `Parser::nest` level is one, a query level,
+/// `Parser::nest_query`, two).
 struct Shape {
     name: &'static str,
     head: &'static str,
@@ -1054,7 +1055,7 @@ fn shapes() -> Vec<Shape> {
             open: ladder,
             close: " LIMIT 1)",
             tail: "",
-            nests: 1,
+            nests: 2,
         },
         Shape {
             name: "sqlite-case-in-window-args-in-subqueries",
@@ -1062,7 +1063,7 @@ fn shapes() -> Vec<Shape> {
             open: "(SELECT f(CASE WHEN ",
             close: " THEN 1 END) OVER (PARTITION BY a ORDER BY b ROWS 1 PRECEDING))",
             tail: "",
-            nests: 3,
+            nests: 4,
         },
         Shape {
             name: "sqlite-exists-in-subqueries",
@@ -1070,7 +1071,7 @@ fn shapes() -> Vec<Shape> {
             open: "(SELECT 1 WHERE EXISTS (SELECT 1 WHERE a IN (SELECT ",
             close: ")))",
             tail: "",
-            nests: 3,
+            nests: 6,
         },
         Shape {
             name: "sqlite-ladder-in-a-trigger-body",
@@ -1078,7 +1079,7 @@ fn shapes() -> Vec<Shape> {
             open: ladder,
             close: " LIMIT 1)",
             tail: " FROM w WHERE x NOT NULL RETURNING 1; END",
-            nests: 1,
+            nests: 2,
         },
         Shape {
             name: "sqlite-ladder-in-upsert",
@@ -1086,7 +1087,7 @@ fn shapes() -> Vec<Shape> {
             open: ladder,
             close: " LIMIT 1)",
             tail: " WHERE b RETURNING 1",
-            nests: 1,
+            nests: 2,
         },
     ]
 }
@@ -1133,6 +1134,12 @@ fn sqlite_shapes_fit_half_the_parser_stack() {
         assert!(
             from_job <= PARSER_STACK_BYTES / 2,
             "{}: a max-depth parse used {from_job} bytes of the {PARSER_STACK_BYTES}-byte stack",
+            s.name
+        );
+        // R-M5-65: at least 512 KiB under the stack guard's budget.
+        assert!(
+            at_max + (512 << 10) <= STACK_BUDGET,
+            "{}: {at_max} bytes at max depth leave less than 512 KiB under {STACK_BUDGET}",
             s.name
         );
         let (hit, aborted, _, _) = measure(units_at_max + 2);

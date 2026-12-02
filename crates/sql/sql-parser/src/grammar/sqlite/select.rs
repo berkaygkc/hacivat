@@ -391,7 +391,8 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         let query =
             p.nth_at_kw(1, kw::SELECT) || p.nth_at_kw(1, kw::VALUES) || p.nth_at_kw(1, kw::WITH);
         let m = p.start();
-        let _ = p.nest(|p| {
+        // A derived table opens a query: two depth units (R-M5-65, `nest_query`).
+        let inside = |p: &mut Parser<'_>| {
             p.bump(); // (
             if query {
                 select_stmt_node(p);
@@ -399,7 +400,12 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 p.error(E::ExpectedIdentifier);
             }
             expect_r_paren(p);
-        });
+        };
+        let _ = if query {
+            p.nest_query(inside)
+        } else {
+            p.nest(inside)
+        };
         if query {
             opt_alias(p, false);
             return Some(m.complete(p, K::SUBQUERY_REF));
@@ -534,7 +540,8 @@ pub(crate) fn with_clause(p: &mut Parser<'_>) {
             mm.complete(p, K::MATERIALIZED);
         }
         if p.at(K::L_PAREN) {
-            let _ = p.nest(|p| {
+            // A CTE body opens a query (R-M5-65).
+            let _ = p.nest_query(|p| {
                 p.bump(); // (
                 select_stmt_node(p);
                 expect_r_paren(p);

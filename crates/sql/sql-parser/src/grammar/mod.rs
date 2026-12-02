@@ -23,9 +23,17 @@ pub(crate) use crate::parser::StmtFn;
 
 /// The rule of a head whose grammar is not written yet (fail closed, F31): `NotImplemented` on
 /// the head, then the statement as an `UNKNOWN_STMT` (Strict answers `NotImplemented`).
+///
+/// ## m5-t13: reached from inside a group (a data-modifying CTE body runs its dispatch row's rule
+/// one `Parser::nest` level deep: `WITH t AS (MERGE …) SELECT …`), the statement ends at the `)`
+/// that closes the group, never past it.
 pub(crate) fn unknown_stmt(p: &mut Parser<'_>) -> StmtKind {
     p.error(ParseErrorCode::NotImplemented);
-    p.skip_unknown_statement();
+    if p.depth() == 0 {
+        p.skip_unknown_statement();
+    } else {
+        core::finish_group(p);
+    }
     StmtKind::Unknown
 }
 
@@ -103,8 +111,9 @@ mod tests {
     /// its grammar lands (each row's rule run through the engine on its own head). ## m5-t04b
     /// (named exception): the `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE` rows run the core
     /// grammar (Task 4b) until their dialect task replaces them; they never answer
-    /// `NotImplemented` and build their own statement node. ## m5-t17 (named exception): every
-    /// SQLite row runs Task 17's grammar (none answers `NotImplemented`).
+    /// `NotImplemented` and build their own statement node. ## m5-t13 (named exception): so do
+    /// PostgreSQL's `WITH`, `VALUES` and `TABLE` rows (Task 13's grammar). ## m5-t17 (named
+    /// exception): every SQLite row runs Task 17's grammar (none answers `NotImplemented`).
     #[test]
     fn every_row_points_at_unknown_stmt_until_its_grammar_lands() {
         let core: [(&str, StmtKind); 5] = [
@@ -114,9 +123,15 @@ mod tests {
             ("UPDATE", StmtKind::Update),
             ("DELETE", StmtKind::Delete),
         ];
+        let pg_rows: [(&str, StmtKind); 3] = [
+            ("WITH", StmtKind::Select),
+            ("VALUES", StmtKind::Values),
+            ("TABLE", StmtKind::Table),
+        ];
         for d in DIALECTS {
             assert!(!stmt_table(d).is_empty(), "{d:?}");
             let ctx = DialectCtx::new(d, None);
+            let pg = matches!(d, DialectId::Postgres | DialectId::PgWire(_));
             for e in stmt_table(d) {
                 let text = format!("{} {} x", e.first, e.second.unwrap_or(""));
                 let p = crate::parser::parse_with(
@@ -135,9 +150,14 @@ mod tests {
                     );
                     continue;
                 }
+                let pg_row = pg_rows
+                    .iter()
+                    .filter(|_| pg)
+                    .find(|(h, _)| e.second.is_none() && *h == e.first);
                 if let Some((_, kind)) = core
                     .iter()
                     .find(|(h, _)| e.second.is_none() && *h == e.first)
+                    .or(pg_row)
                 {
                     assert_eq!(p.stmt_kinds, [*kind], "{d:?} {e:?}");
                     let root = SyntaxNode::new_root(p.green);
@@ -260,6 +280,9 @@ mod tests {
             (PG, "ALTER INDEX i SET TABLESPACE x", S::AlterTable),
             (PG, "ALTER VIEW v RENAME TO w", S::Rename),
             (PG, "GRANT r TO u", S::GrantRole),
+            // ## m5-t13 (named exception): a query continues the PG `VALUES` and `TABLE` rows.
+            (PG, "VALUES (1) ORDER BY 1", S::Select),
+            (PG, "TABLE t UNION TABLE u", S::Select),
             (MY, "WITH x AS (SELECT 1) SELECT * FROM x", S::Select),
             (
                 MY,

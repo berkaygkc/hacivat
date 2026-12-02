@@ -1,6 +1,6 @@
 //! The dialect-parameterised Pratt expression parser (alg/11 SQL-PARSE-03; M5 Task 4b).
 //!
-//! [`expr_bp`] reads a prefix operator or a primary (`grammar::core::atom`), then loops over
+//! [`pratt`] reads a prefix operator or a primary (`grammar::core::atom`), then loops over
 //! the infix and postfix operators the dialect's table (`sql_dialect::prec`) names, under the
 //! session's modes (MySQL `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE`):
 //!
@@ -30,14 +30,17 @@ use sql_syntax::SyntaxKind as K;
 
 use crate::ParseErrorCode as E;
 use crate::grammar::core::atom;
-use crate::grammar::core::{is_sqlite, missing_expr, name_token, nth_is_name, qualified_name};
+use crate::grammar::core::{
+    is_pg, is_sqlite, missing_expr, name_token, nth_is_name, qualified_name,
+};
+use crate::grammar::pg::expr as pg;
 use crate::marker::CompletedMarker;
 use crate::parser::Parser;
 
 /// One expression, or `None` when none starts here (nothing consumed; the caller reports the
 /// missing expression).
 pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
-    expr_bp(p, 0)
+    pratt(p, 0, None)
 }
 
 /// Whether `word` is an operator word of the dialect (it never starts a name in an expression).
@@ -75,6 +78,13 @@ fn named_anywhere(t: &PrecTable, text: &str, p: &Parser<'_>) -> bool {
         .any(|r| r.ops.iter().any(|o| o != OTHER && o == text))
 }
 
+/// ## m5-t13: PostgreSQL spellings that are never an operator: `:` is no operator character,
+/// and the server's lexer reads `:=`, `=>` (named arguments only) and `..` (## m5-t13-fr1,
+/// review M1: no expression's) as tokens of their own.
+fn pg_not_an_operator(p: &Parser<'_>, text: &str) -> bool {
+    is_pg(p) && matches!(text, ":" | ":=" | "=>" | "..")
+}
+
 /// The infix or postfix operator at the current token, if the table has one.
 fn peek_infix<'t>(p: &Parser<'_>, t: &'t PrecTable) -> Option<Op<'t>> {
     let modes = p.ctx().modes;
@@ -85,11 +95,19 @@ fn peek_infix<'t>(p: &Parser<'_>, t: &'t PrecTable) -> Option<Op<'t>> {
             if let Some(m) = t.infix(text, None, modes) {
                 return found(m);
             }
-            if named_anywhere(t, text, p) {
+            if named_anywhere(t, text, p) || pg_not_an_operator(p, text) {
                 return None;
             }
             let row = t.other(false, modes)?;
             found(OpMatch { row, tokens: 1 })
+        }
+        // ## m5-t13: PostgreSQL's `OPERATOR(schema.op)` at the "any other operator" level.
+        K::WORD if is_pg(p) && p.nth_kw(0) == Some(kw::OPERATOR) => {
+            let tokens = pg::operator_name_len(p, 0)?;
+            found(OpMatch {
+                row: t.other(false, modes)?,
+                tokens,
+            })
         }
         K::L_BRACK => found(t.infix("[", None, modes)?),
         K::DOT => found(t.infix(".", None, modes)?),
@@ -127,11 +145,19 @@ fn peek_prefix<'t>(p: &Parser<'_>, t: &'t PrecTable) -> Option<OpMatch<'t>> {
             if let Some(m) = t.prefix(text, None, modes) {
                 return Some(m);
             }
-            if named_anywhere(t, text, p) {
+            if named_anywhere(t, text, p) || pg_not_an_operator(p, text) {
                 return None;
             }
             let row = t.other(true, modes)?;
             Some(OpMatch { row, tokens: 1 })
+        }
+        // ## m5-t13: PostgreSQL's prefix `OPERATOR(schema.op) x`.
+        K::WORD if is_pg(p) && p.nth_kw(0) == Some(kw::OPERATOR) => {
+            let tokens = pg::operator_name_len(p, 0)?;
+            Some(OpMatch {
+                row: t.other(true, modes)?,
+                tokens,
+            })
         }
         K::WORD => {
             let m = t.prefix(p.current_text(), None, modes)?;
@@ -143,20 +169,36 @@ fn peek_prefix<'t>(p: &Parser<'_>, t: &'t PrecTable) -> Option<OpMatch<'t>> {
     }
 }
 
-/// An expression whose operators bind at least as tight as `min_bp`.
-pub(crate) fn expr_bp(p: &mut Parser<'_>, min_bp: u8) -> Option<CompletedMarker> {
-    let table = prec_table(p.ctx().id);
-    let mut lhs = match table.and_then(|t| peek_prefix(p, t)) {
-        Some(op) => prefix(p, op),
-        None => atom::primary(p)?,
+/// ## m5-t13: the infix and postfix loop of [`pratt`] after an operand already read (a
+/// parenthesised subquery that did not continue as a query, `((SELECT 1) + 1)`).
+pub(crate) fn expr_bp_from(
+    p: &mut Parser<'_>,
+    lhs: CompletedMarker,
+    min_bp: u8,
+) -> Option<CompletedMarker> {
+    pratt(p, min_bp, Some(lhs))
+}
+
+/// The Pratt parser proper, an expression whose operators bind at least as tight as `min_bp`
+/// (## m5-t13: `expr_bp` before): a prefix operator or a primary (unless `lhs` was read
+/// already), then the infix and postfix loop. One function, so a nested operand costs one frame a
+/// precedence level (the recursion inside this file calls it directly; R-M5-64's measurement).
+fn pratt(p: &mut Parser<'_>, min_bp: u8, lhs: Option<CompletedMarker>) -> Option<CompletedMarker> {
+    let mut lhs = match lhs {
+        Some(lhs) => lhs,
+        None => operand(p)?,
     };
+    let table = prec_table(p.ctx().id);
     let Some(t) = table else { return Some(lhs) };
     // The rank of the last non-associative operator whose last part was an expression, and
     // the rank of the last operator of this loop (MySQL's predicates never chain).
     let mut nonassoc: Option<u8> = None;
     let mut last_rank: Option<u8> = None;
     while let Some(op) = peek_infix(p, t) {
-        if op.bp() < min_bp || op.form() == Form::Escape {
+        if op.bp() < min_bp
+            || op.form() == Form::Escape
+            || (p.restricted() && restricted_out(p, op))
+        {
             break;
         }
         if nonassoc == Some(op.rank())
@@ -180,6 +222,22 @@ pub(crate) fn expr_bp(p: &mut Parser<'_>, min_bp: u8) -> Option<CompletedMarker>
             ),
             Form::Collate => (collate(p, lhs), false),
             Form::Cast => (cast(p, lhs), false),
+            // ## m5-t13: PostgreSQL subscripts only a name, a parameter, a parenthesised
+            // expression or subquery, or a field selection (`f(x)[1]` and `ARRAY[1][1]` are
+            // errors; `(f(x))[1]` is not).
+            Form::Subscript
+                if is_pg(p)
+                    && !matches!(
+                        lhs.kind(),
+                        K::COLUMN_REF
+                            | K::PARAM_EXPR
+                            | K::PAREN_EXPR
+                            | K::SUBQUERY_EXPR
+                            | K::FIELD_EXPR
+                    ) =>
+            {
+                break;
+            }
             Form::Subscript => (subscript(p, lhs), false),
             Form::AtTimeZone => {
                 let local = p.nth_at_kw(1, kw::LOCAL);
@@ -204,18 +262,68 @@ pub(crate) fn expr_bp(p: &mut Parser<'_>, min_bp: u8) -> Option<CompletedMarker>
     Some(lhs)
 }
 
+/// A prefix operator with its operand, or a primary (its own function: its frame is off the
+/// stack while the loop of [`pratt`] recurses into tighter levels; R-M5-64's measurement).
+fn operand(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+    let table = prec_table(p.ctx().id);
+    // ## m5-t13: a restricted expression (PostgreSQL's `b_expr`) has no prefix `NOT`.
+    let prefix_op = table
+        .and_then(|t| peek_prefix(p, t))
+        .filter(|_| !(p.restricted() && p.current() == K::WORD));
+    match prefix_op {
+        Some(op) => Some(prefix(p, op)),
+        // ## m5-t13: PostgreSQL's primaries directly.
+        None if is_pg(p) => pg::primary(p),
+        None => atom::primary(p),
+    }
+}
+
 /// The operand of a prefix form or a right-associative operator: one nesting level deeper, at
-/// binding power `bp`; a missing operand is an empty slot.
+/// binding power `bp`; a missing operand is an empty slot. A restricted expression's operand is
+/// restricted too (## m5-t13).
 fn nested_operand(p: &mut Parser<'_>, bp: u8) {
-    if let Some(None) = p.nest(|p| expr_bp(p, bp)) {
+    let restricted = p.restricted();
+    if let Some(None) = p.nest(|p| {
+        p.set_restricted(restricted);
+        pratt(p, bp, None)
+    }) {
         missing_expr(p);
     }
+}
+
+/// ## m5-t13: whether a restricted expression (PostgreSQL's `b_expr`) stops before `op`: it has
+/// arithmetic, comparison and other operators, `::`, subscripts, field selection and `IS [NOT]
+/// DISTINCT FROM`, nothing else.
+fn restricted_out(p: &Parser<'_>, op: Op<'_>) -> bool {
+    match op.form() {
+        Form::Binary => p.current() == K::WORD && !p.at_kw(kw::OPERATOR),
+        Form::Is => {
+            let not = usize::from(p.nth_kw(1) == Some(kw::NOT));
+            p.nth_kw(1 + not) != Some(kw::DISTINCT)
+        }
+        Form::Cast | Form::Subscript | Form::Field => false,
+        _ => true,
+    }
+}
+
+/// ## m5-t13: an expression read restricted (PostgreSQL's `b_expr`: `POSITION(a IN b)`'s
+/// operands, `BETWEEN`'s lower bound), at binding power `bp`.
+pub(crate) fn restricted_expr_bp(p: &mut Parser<'_>, bp: u8) -> Option<CompletedMarker> {
+    let saved = p.restricted();
+    p.set_restricted(true);
+    let e = pratt(p, bp, None);
+    p.set_restricted(saved);
+    e
 }
 
 /// `PREFIX_EXPR { op Expr }` or MySQL `INTERVAL_EXPR { 'INTERVAL' Expr INTERVAL_UNIT }`.
 fn prefix(p: &mut Parser<'_>, op: OpMatch<'_>) -> CompletedMarker {
     let m = p.start();
-    p.bump(); // the operator
+    if is_pg(p) && p.at_kw(kw::OPERATOR) {
+        pg::operator_name(p); // ## m5-t13
+    } else {
+        p.bump(); // the operator
+    }
     if op.row.form == Form::Interval {
         nested_operand(p, 0);
         // `INTERVAL_UNIT { 'ident' ('TO' 'ident')? }`: `DAY`, `HOUR_MINUTE`, …
@@ -239,8 +347,13 @@ fn prefix(p: &mut Parser<'_>, op: OpMatch<'_>) -> CompletedMarker {
 /// The operator's tokens as a `BIN_OP` node.
 fn bin_op(p: &mut Parser<'_>, tokens: usize) {
     let m = p.start();
-    for _ in 0..tokens {
-        p.bump();
+    if is_pg(p) && p.at_kw(kw::OPERATOR) {
+        // ## m5-t13: `BIN_OP { OPERATOR_NAME }`.
+        pg::operator_name(p);
+    } else {
+        for _ in 0..tokens {
+            p.bump();
+        }
     }
     m.complete(p, K::BIN_OP);
 }
@@ -255,7 +368,7 @@ fn binary<'t>(
     mut op: Op<'t>,
 ) -> CompletedMarker {
     let m = lhs.precede(p);
-    if atom::quantifier_ahead(p, op.tokens()) {
+    if !p.restricted() && atom::quantifier_ahead(p, op.tokens()) {
         bin_op(p, op.tokens());
         p.bump(); // ANY | ALL | SOME
         atom::quantified_operand(p);
@@ -269,7 +382,7 @@ fn binary<'t>(
             nested_operand(p, op.bp());
             break;
         }
-        if expr_bp(p, op.bp() + 1).is_none() {
+        if pratt(p, op.bp() + 1, None).is_none() {
             missing_expr(p);
         }
         match peek_infix(p, t) {
@@ -299,7 +412,7 @@ fn form_tokens(p: &mut Parser<'_>, op: Op<'_>) {
 /// An operand of a special form: an expression of a tighter level than the form, or the empty
 /// slot.
 fn tighter_operand(p: &mut Parser<'_>, op: Op<'_>) {
-    if expr_bp(p, op.bp() + 1).is_none() {
+    if pratt(p, op.bp() + 1, None).is_none() {
         missing_expr(p);
     }
 }
@@ -315,7 +428,7 @@ fn last_operand(p: &mut Parser<'_>, t: &PrecTable, op: Op<'_>) {
         nested_operand(p, bp);
         return;
     }
-    if expr_bp(p, bp).is_none() {
+    if pratt(p, bp, None).is_none() {
         missing_expr(p);
     }
     if bp > op.bp() + 1
@@ -332,7 +445,14 @@ fn between(p: &mut Parser<'_>, t: &PrecTable, lhs: CompletedMarker, op: Op<'_>) 
     if crate::grammar::core::is_pg(p) && p.at_kw(kw::SYMMETRIC) {
         p.bump();
     }
-    tighter_operand(p, op);
+    if is_pg(p) {
+        // ## m5-t13: PostgreSQL's lower bound is a `b_expr`.
+        if restricted_expr_bp(p, op.bp() + 1).is_none() {
+            missing_expr(p);
+        }
+    } else {
+        tighter_operand(p, op);
+    }
     if p.expect_kw(kw::AND) {
         last_operand(p, t, op);
     } else {
@@ -352,7 +472,21 @@ fn in_expr(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> CompletedMar
 /// `LIKE_EXPR { Expr 'NOT'? ('LIKE' | …) Expr ('ESCAPE' Expr)? }`.
 fn like(p: &mut Parser<'_>, t: &PrecTable, lhs: CompletedMarker, op: Op<'_>) -> CompletedMarker {
     let m = lhs.precede(p);
+    let similar = p.nth_kw(usize::from(op.negated)) == Some(kw::SIMILAR);
     form_tokens(p, op);
+    // ## m5-t13: PostgreSQL `LIKE|ILIKE ANY|ALL|SOME (array or subquery)` (not `SIMILAR TO`,
+    // and without `ESCAPE`).
+    if is_pg(p)
+        && (p.at_kw(kw::ANY) || p.at_kw(kw::ALL) || p.at_kw(kw::SOME))
+        && p.nth(1) == K::L_PAREN
+    {
+        if similar {
+            p.error(E::UnexpectedToken);
+        }
+        p.bump(); // ANY | ALL | SOME
+        pg::like_quantified_operand(p);
+        return m.complete(p, K::LIKE_EXPR);
+    }
     last_operand(p, t, op);
     if p.at_kw(kw::ESCAPE) {
         p.bump();
@@ -417,7 +551,11 @@ fn collate(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
     let m = lhs.precede(p);
     while p.at_kw(kw::COLLATE) {
         p.bump();
-        if nth_is_name(p, 0) {
+        if nth_is_name(p, 0) && is_pg(p) {
+            // ## m5-t13-fr1 (review M2): PostgreSQL's collation is an `any_name` (a `ColId`
+            // first: `COLLATE all` is an error).
+            crate::grammar::pg::names::qualified_name(p, crate::grammar::pg::names::Pos::ColId);
+        } else if nth_is_name(p, 0) {
             qualified_name(p, false);
         } else {
             p.error(E::ExpectedIdentifier);
@@ -444,8 +582,19 @@ fn subscript(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
         let _ = p.nest(|p| {
             p.bump(); // [
             let colon = |p: &Parser<'_>| p.at(K::OP) && p.current_text() == ":";
+            if is_pg(p) {
+                // ## m5-t13: `a[]` is an error; `a[1:b]` lexes `:b` as a psql variable, which
+                // has no place in a slice (an error: write `a[1 : b]`).
+                if p.at(K::R_BRACK) {
+                    p.error(E::ExpectedExpression);
+                }
+                pg_psql_variable_in_slice(p);
+            }
             if !colon(p) && !p.at(K::R_BRACK) {
                 expr_or_nothing(p);
+            }
+            if is_pg(p) {
+                pg_psql_variable_in_slice(p);
             }
             if colon(p) {
                 p.bump();
@@ -459,6 +608,13 @@ fn subscript(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
         });
     }
     m.complete(p, K::INDEX_EXPR)
+}
+
+/// ## m5-t13: a psql variable (`:b`) where a slice's `:` would be: an error over the token.
+fn pg_psql_variable_in_slice(p: &mut Parser<'_>) {
+    if p.at(K::NAMED_PARAM) && p.current_text().starts_with(':') {
+        p.err_and_bump(E::UnexpectedToken);
+    }
 }
 
 fn expr_or_nothing(p: &mut Parser<'_>) {

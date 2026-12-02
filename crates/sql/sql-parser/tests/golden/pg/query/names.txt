@@ -1,0 +1,54 @@
+-- construct: keyword positions
+-- kind: Select
+SELECT t.select, int, "MixedCase", 1 AS from, 2 all FROM t AS int
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+              DOT "."
+              NAME_REF
+                IDENT "select"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "int"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                QUOTED_IDENT "\"MixedCase\""
+        COMMA ","
+        TARGET
+          LITERAL
+            NUMBER "1"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "from"
+        COMMA ","
+        TARGET
+          LITERAL
+            NUMBER "2"
+          ALIAS
+            NAME
+              IDENT "all"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "int"

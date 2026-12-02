@@ -1,0 +1,162 @@
+-- construct: type names
+-- kind: Select
+SELECT a::double precision, a::character varying(10), a::national char varying, a::bit varying(3),
+  a::timestamp without time zone, a::time(3) with time zone[], a::interval day to second(3),
+  a::int ARRAY[2], a::s.custom(1, 'x')
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              WORD "double"
+              WORD "precision"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              WORD "character"
+              WORD "varying"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "10"
+                R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              WORD "national"
+              WORD "char"
+              WORD "varying"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              WORD "bit"
+              WORD "varying"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "3"
+                R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "timestamp"
+              WORD "without"
+              WORD "time"
+              WORD "zone"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "time"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "3"
+                R_PAREN ")"
+              WORD "with"
+              WORD "time"
+              WORD "zone"
+              ARRAY_BOUNDS
+                L_BRACK "["
+                R_BRACK "]"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              WORD "interval"
+              INTERVAL_UNIT
+                IDENT "day"
+                WORD "to"
+                IDENT "second"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "3"
+                R_PAREN ")"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "int"
+              ARRAY_BOUNDS
+                WORD "ARRAY"
+                L_BRACK "["
+                NUMBER "2"
+                R_BRACK "]"
+        COMMA ","
+        TARGET
+          CAST_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            OP "::"
+            TYPE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "s"
+                DOT "."
+                NAME_REF
+                  IDENT "custom"
+              TYPE_MODIFIERS
+                L_PAREN "("
+                LITERAL
+                  NUMBER "1"
+                COMMA ","
+                LITERAL
+                  STRING "'x'"
+                R_PAREN ")"

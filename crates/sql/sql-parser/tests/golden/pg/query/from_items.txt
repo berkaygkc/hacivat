@@ -1,0 +1,91 @@
+-- construct: FROM items
+-- kind: Select
+SELECT *
+FROM ONLY t, u *, generate_series(1, 3) WITH ORDINALITY AS s(v, n), (SELECT 1) AS d(x), (VALUES (1)) v
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          WORD "ONLY"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+        COMMA ","
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "u"
+          OP "*"
+        COMMA ","
+        FUNCTION_REF
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "generate_series"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                LITERAL
+                  NUMBER "1"
+              COMMA ","
+              ARG
+                LITERAL
+                  NUMBER "3"
+              R_PAREN ")"
+          WORD "WITH"
+          WORD "ORDINALITY"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "s"
+            COLUMN_ALIAS_LIST
+              L_PAREN "("
+              NAME
+                IDENT "v"
+              COMMA ","
+              NAME
+                IDENT "n"
+              R_PAREN ")"
+        COMMA ","
+        SUBQUERY_REF
+          L_PAREN "("
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  LITERAL
+                    NUMBER "1"
+          R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "d"
+            COLUMN_ALIAS_LIST
+              L_PAREN "("
+              NAME
+                IDENT "x"
+              R_PAREN ")"
+        COMMA ","
+        SUBQUERY_REF
+          L_PAREN "("
+          SELECT_STMT
+            VALUES_STMT
+              WORD "VALUES"
+              VALUES_ROW
+                L_PAREN "("
+                LITERAL
+                  NUMBER "1"
+                R_PAREN ")"
+          R_PAREN ")"
+          ALIAS
+            NAME
+              IDENT "v"

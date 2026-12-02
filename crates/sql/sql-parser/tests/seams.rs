@@ -31,18 +31,18 @@ fn sqlite() -> DialectCtx {
 
 #[test]
 fn stub_parse_is_lossless_unknown() {
-    // ## m5-t04b (named exception): `SELECT` runs Task 4b's core grammar now; PostgreSQL's
-    // `VALUES` row is still the stub until Task 13.
-    let p = parse_statement("VALUES (1)", &pg(), ParseMode::Tolerant, Limits::EDITOR);
+    // ## m5-t04b (named exception): `SELECT` runs Task 4b's core grammar now. ## m5-t13 (named
+    // exception): PostgreSQL's `VALUES` row is Task 13's grammar; `CHECKPOINT` is still the stub.
+    let p = parse_statement("CHECKPOINT (1)", &pg(), ParseMode::Tolerant, Limits::EDITOR);
     let root = SyntaxNode::new_root(p.green.clone());
-    assert_eq!(root.text().to_string(), "VALUES (1)");
+    assert_eq!(root.text().to_string(), "CHECKPOINT (1)");
     // ## m5-t04a: the engine's root is the file; the one statement is still `UNKNOWN_STMT`
     // (every dispatch row but the core's is the stub until Tasks 13-17).
     assert_eq!(root.kind(), SyntaxKind::SOURCE_FILE);
     let stmts: Vec<_> = root.children().collect();
     assert_eq!(stmts.len(), 1);
     assert_eq!(stmts[0].kind(), SyntaxKind::UNKNOWN_STMT);
-    assert_eq!(stmts[0].text().to_string(), "VALUES (1)");
+    assert_eq!(stmts[0].text().to_string(), "CHECKPOINT (1)");
     assert!(
         p.errors
             .iter()
@@ -95,8 +95,8 @@ fn stub_parse_is_lossless_for_hostile_input_in_every_dialect_and_mode() {
 
 #[test]
 fn stub_strict_rejects() {
-    // ## m5-t04b (named exception): a head still on the stub.
-    let p = parse_statement("VALUES (1)", &pg(), ParseMode::Strict, Limits::STRICT);
+    // ## m5-t04b (named exception): a head still on the stub (## m5-t13: `CHECKPOINT`).
+    let p = parse_statement("CHECKPOINT", &pg(), ParseMode::Strict, Limits::STRICT);
     assert_eq!(
         validate_strict(&p, &pg()),
         Err(StrictParseError::NotImplemented)

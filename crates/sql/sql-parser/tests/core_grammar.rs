@@ -208,11 +208,7 @@ fn dml_core_parses_in_every_dialect() {
 fn strict_rejects_what_the_core_does_not_read() {
     let every = all();
     // ## m5-t17 (named exception): SQLite's grammar (Task 17) reads these.
-    for text in [
-        "INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING",
-        "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) y",
-        "SELECT count(*) OVER () FROM t",
-    ] {
+    for text in ["INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING"] {
         for ctx in &[pg(), mysql(), mariadb()] {
             let s = strict(text, *ctx);
             assert!(
@@ -233,8 +229,8 @@ fn strict_rejects_what_the_core_does_not_read() {
         "DELETE FROM t USING u WHERE t.a = u.a",
         "DELETE FROM t RETURNING *",
         "DELETE t FROM t JOIN u ON t.a = u.a",
+        // `SELECT … INTO` creates a table: classifier-unsupported in PostgreSQL (## m5-t13).
         "SELECT * INTO new_t FROM t",
-        "SELECT * FROM t FOR UPDATE",
         "UPDATE t JOIN u ON t.a = u.a SET t.b = 1",
         // A second statement is a second node: never one statement.
         "SELECT 1; DROP TABLE t",
@@ -246,6 +242,32 @@ fn strict_rejects_what_the_core_does_not_read() {
             let s = strict(text, *ctx);
             assert!(
                 validate_strict(&s, ctx).is_err(),
+                "{:?} {text}: Strict accepted\n{}",
+                ctx.id,
+                dump(&root(&s))
+            );
+        }
+    }
+    // ## m5-t13 (named exception): PostgreSQL's query grammar reads these; the core still does
+    // not, in the other dialects (Tasks 15 and 17; ## m5-t17: SQLite's grammar reads the CTE
+    // subquery and `OVER`, never `FOR UPDATE`).
+    for (text, sqlite_reads) in [
+        ("SELECT * FROM t FOR UPDATE", false),
+        (
+            "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) y",
+            true,
+        ),
+        ("SELECT count(*) OVER () FROM t", true),
+    ] {
+        let ctxs = if sqlite_reads {
+            vec![mysql(), mariadb()]
+        } else {
+            vec![mysql(), mariadb(), sqlite()]
+        };
+        for ctx in ctxs {
+            let s = strict(text, ctx);
+            assert!(
+                validate_strict(&s, &ctx).is_err(),
                 "{:?} {text}: Strict accepted\n{}",
                 ctx.id,
                 dump(&root(&s))

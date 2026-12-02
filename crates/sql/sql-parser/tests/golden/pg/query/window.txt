@@ -1,0 +1,145 @@
+-- construct: WINDOW
+-- kind: Select
+SELECT row_number() OVER w,
+  sum(a) OVER (PARTITION BY b ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+  avg(a) OVER (w RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES)
+FROM t
+WINDOW w AS (PARTITION BY d), w2 AS (w ORDER BY e)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "row_number"
+            ARG_LIST
+              L_PAREN "("
+              R_PAREN ")"
+            OVER_CLAUSE
+              WORD "OVER"
+              NAME_REF
+                IDENT "w"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "sum"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+              R_PAREN ")"
+            OVER_CLAUSE
+              WORD "OVER"
+              WINDOW_SPEC
+                L_PAREN "("
+                PARTITION_BY_CLAUSE
+                  WORD "PARTITION"
+                  WORD "BY"
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "b"
+                ORDER_BY_CLAUSE
+                  WORD "ORDER"
+                  WORD "BY"
+                  SORT_ITEM
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "c"
+                FRAME_CLAUSE
+                  WORD "ROWS"
+                  WORD "BETWEEN"
+                  FRAME_BOUND
+                    WORD "UNBOUNDED"
+                    WORD "PRECEDING"
+                  WORD "AND"
+                  FRAME_BOUND
+                    WORD "CURRENT"
+                    WORD "ROW"
+                R_PAREN ")"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "avg"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+              R_PAREN ")"
+            OVER_CLAUSE
+              WORD "OVER"
+              WINDOW_SPEC
+                L_PAREN "("
+                NAME_REF
+                  IDENT "w"
+                FRAME_CLAUSE
+                  WORD "RANGE"
+                  WORD "BETWEEN"
+                  FRAME_BOUND
+                    LITERAL
+                      NUMBER "1"
+                    WORD "PRECEDING"
+                  WORD "AND"
+                  FRAME_BOUND
+                    LITERAL
+                      NUMBER "1"
+                    WORD "FOLLOWING"
+                  FRAME_EXCLUSION
+                    WORD "EXCLUDE"
+                    WORD "TIES"
+                R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      WINDOW_CLAUSE
+        WORD "WINDOW"
+        NAMED_WINDOW
+          NAME
+            IDENT "w"
+          WORD "AS"
+          WINDOW_SPEC
+            L_PAREN "("
+            PARTITION_BY_CLAUSE
+              WORD "PARTITION"
+              WORD "BY"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "d"
+            R_PAREN ")"
+        COMMA ","
+        NAMED_WINDOW
+          NAME
+            IDENT "w2"
+          WORD "AS"
+          WINDOW_SPEC
+            L_PAREN "("
+            NAME_REF
+              IDENT "w"
+            ORDER_BY_CLAUSE
+              WORD "ORDER"
+              WORD "BY"
+              SORT_ITEM
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "e"
+            R_PAREN ")"

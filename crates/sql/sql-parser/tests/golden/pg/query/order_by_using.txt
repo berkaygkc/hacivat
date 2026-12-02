@@ -1,0 +1,38 @@
+-- construct: ORDER BY USING
+-- kind: Select
+SELECT * FROM t ORDER BY a USING >, b USING ~<~ NULLS FIRST
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+    ORDER_BY_CLAUSE
+      WORD "ORDER"
+      WORD "BY"
+      SORT_ITEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        WORD "USING"
+        OP ">"
+      COMMA ","
+      SORT_ITEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "b"
+        WORD "USING"
+        OP "~<~"
+        WORD "NULLS"
+        WORD "FIRST"

@@ -1,0 +1,21 @@
+-- construct: string continuation
+-- kind: Select
+SELECT 'a'
+'b', E'c'
+  -- a note
+'d'
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          LITERAL
+            STRING "'a'"
+            STRING "'b'"
+        COMMA ","
+        TARGET
+          LITERAL
+            STRING "E'c'"
+            STRING "'d'"
