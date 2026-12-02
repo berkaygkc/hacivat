@@ -65,3 +65,11 @@ mod usage;
 pub use origin::DocOrigin;
 // ## m5-t01b-seams (T1a fix round N6): the usage seam `hacivat-app` implements.
 pub use usage::{NoUsage, UsageEntry, UsageScore, UsageSink};
+// ## m5-t36: the analysis host, the catalog bridge's source and the service's host-side API.
+pub use catalog_bridge::CatalogSource;
+pub use host::{AnalysisHost, pool_threads};
+#[doc(hidden)]
+pub use host::{CompletionReader, DiagnosticsReader, HoverReader, ReaderProbe, Readers};
+pub use service::{
+    CompletionAnswer, CompletionAnswerReply, ConnectionBinding, HoverAnswer, HoverAnswerReply,
+};

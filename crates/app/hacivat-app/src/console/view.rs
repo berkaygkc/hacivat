@@ -154,6 +154,23 @@ fn hosts_of(cx: &App, profile: ProfileId) -> Vec<Entity<ConsoleHost>> {
         .unwrap_or_default()
 }
 
+// ## m5-t36 (named exception; ADR 0010 `## m5-ci-7` carry)
+/// The app's analysis host (one per process, `AnalysisHost::shared`), kept for the app's life.
+struct LanguageHost(std::sync::Arc<hacivat_sql_editor::AnalysisHost>);
+
+impl hacivat_ui_core::gpui_surface::Global for LanguageHost {}
+
+/// The app's analysis host: every SQL editor's service, the DDL views' and Run's subquery
+/// oracle use its one parse pool (`min(4, cores / 2)` threads) and its green cache.
+pub(crate) fn language_host(cx: &mut App) -> std::sync::Arc<hacivat_sql_editor::AnalysisHost> {
+    if let Some(h) = cx.try_global::<LanguageHost>() {
+        return h.0.clone();
+    }
+    let host = hacivat_sql_editor::AnalysisHost::shared();
+    cx.set_global(LanguageHost(host.clone()));
+    host
+}
+
 /// The app-wide parts of the console host: the hosts' registry, the size text of the editor's
 /// banner, the read-only rule's observer and the autosave at quit. Called once from
 /// `commands::register` (Task 1b's `console::install`).
@@ -917,7 +934,9 @@ impl ConsoleHost {
         let slot = binding.map_or(0, |(_, slot)| slot);
         let profile = binding.and_then(|(p, _)| profile_of(cx, p));
         let doc = DocId(u64::from(self.tab.0));
-        let service = SqlLanguageService::new();
+        // ## m5-t36 (named exception): the app's one analysis host (its parse pool and green
+        // cache) is handed to every service.
+        let service = SqlLanguageService::with_host(language_host(cx));
         let language: Rc<dyn LanguageService> = service.clone();
         // ## m4b-t14-tabs (named exception): a script editor is named by its tab's title.
         let label = a11y::label(match &self.script {
@@ -925,7 +944,26 @@ impl ConsoleHost {
             None => self.title(cx),
         });
         let cfg = editor_config(cx);
+        // ## m5-t36 (named exception, R-M5-35, D-055): the resolve modes from Settings, before
+        // the editor opens the document.
+        if let Some(state) = cx.try_global::<AppState>() {
+            service.set_resolve_defaults(state.settings.editor.resolve_mode, cx);
+        }
         let editor = cx.new(|cx| EditorView::new(doc, &text, cfg, language, label, window, cx));
+        // ## m5-t36 (named exception, R-M5-35): the document's origin, after `open` (a console,
+        // or a script tab's library file).
+        let origin = match &self.script {
+            Some(script) => crate::scripts::tabs::spec(script.read(cx).id, cx).map(|t| {
+                hacivat_sql_editor::DocOrigin::LibraryFile {
+                    library: t.library,
+                    rel: t.rel,
+                }
+            }),
+            None => Some(hacivat_sql_editor::DocOrigin::Console),
+        };
+        if let Some(origin) = origin {
+            service.set_origin(doc, origin);
+        }
         let log = hacivat_exec::SessionLog::new();
         let results = cx.new(|_| ConsoleResults::new(log.clone()));
         // ## m4b-t14-tabs (named exception): slot 0 (a script tab's own session) is never the

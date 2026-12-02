@@ -6030,3 +6030,226 @@ fail closed. The reviewer's probes are kept as `sql-sema/tests/review_fr1.rs`, 7
   edit that changes a statement's text: one memo hit per statement, a parse per changed one) and
   `contexts` (re-run on every edit that changes an effect: `O(n + k)` fold and overlay builds,
   then every statement's `scopes` re-runs and backdates) on a 16,000-statement Script file.
+
+## m5-t36 — the analysis host and the versioned, cancellable language service
+
+(Task 36: `hacivat-sql-editor/src/{host,catalog_bridge,service}.rs` (service named items),
+`usage.rs` (the seam stays; `hacivat-exec` `history/usage.rs` gets its bodies); tests
+`hacivat-sql-editor/tests/{host,bridge,service_m5}.rs` with `tests/support/lang.rs`. UI-EDIT-15;
+R-M5-5, R-M5-15, R-M5-16, R-M5-25, R-M5-35, R-M5-47, R-M5-82.)
+
+### One host per process (supersedes `## m5-ci-7`'s `shared_pool()`)
+
+- `AnalysisHost` owns the salsa `SqlDb` on its own thread (`hacivat-analysis-host`, started
+  with `spawn_big_stack`), the `ParsePool` (`min(4, cores / 2)` threads) and the green cache
+  (`DropOnPool::without_pool`), so the worker's `DocSyntax` and salsa's `parse` share entries
+  (the `## m5-t18` and `## m5-t25` carries).
+- `AnalysisHost::shared()` is the process's host, held through a `static Mutex<Weak<_>>` (the
+  ci-7 pattern): never two at a time. The app takes it once into a GPUI global
+  (`console::view::language_host`) and hands it to every service
+  (`SqlLanguageService::with_host`: consoles, script tabs, DDL views). A service made with
+  `new()` takes the shared one at its first `open`.
+  - **Deviation from "one service per app":** the app makes a service per console and per DDL
+    view (ci-7), so "one per app" holds for the host, not the service.
+- **Lifecycle:** jobs hold the host's channel weakly. With the last holder gone the host thread
+  sees its channel closed, abandons its queued reads, and drops the database on its own big
+  stack; the pool's threads end with it. `THREAD_SLACK` is unchanged.
+  `the_shared_pool_is_one_and_ends_with_its_last_holder` now proves the host's pool goes too.
+- **The worker's pool and cache** are the host's (`Passes.pool`, `Passes.green`). `SharedGreen`
+  and `shared_pool()` are gone. Two worker tests now count parses plus cache hits, because the
+  cache is shared by every test of the binary (`worker_parses_only_on_a_big_stack`,
+  `worker_never_parses_on_the_ui_thread`; named exception, the property is unchanged).
+
+### What the host is told
+
+- **Commands** on a std channel: `Open`, `Text`, `Dialect`, `Config`, `Close`, `Bind`, `Unbind`,
+  `Session`, `Poll`, `Read`, `Finished`. The host drains everything pending, then applies it in
+  order. A `Text` that a later `Text` of the same file supersedes (with no `Open`/`Close`
+  between) is skipped.
+- **Texts come from `change`, not from the worker (deviation).** `change` sends the same O(1)
+  rope clone the worker gets, and the host makes the string on its own thread. Waiting for the
+  worker's analysis would delay every read by an analysis. The UI thread still only records the
+  edit.
+- **Configuration** (`FileConfig`): the connection of the document's binding; the resolve mode
+  (the status-bar choice, else the origin's default from `editor.resolve_mode`: a console
+  Playground, a library file Script, D-055; `DocOrigin` comes from the app after `open`); the
+  reduced tier from `DocContext.tier`; lint at its defaults until Task 40.
+
+### Reads
+
+- **A read is a job on the parse pool.** It owns its own `Analysis` (taken by the host when it
+  dispatches) and drops it before it reports. No reader runs on the host thread, the UI thread
+  or a GPUI executor thread, and the host never holds a snapshot while it writes (rule 2).
+- **Lanes (UI-EDIT-15 step 3).**
+  - `Immediate`: completion and hover, dispatched at once.
+  - `Background`: diagnostics passes, at most `threads - 1` at a time. A pass waiting on
+    libpg_query (Task 35's first error) therefore never holds every pool thread an immediate
+    read needs (`## m5-t29` carry N11; the classifier has its own pool).
+- **One in flight per kind per document.** A newer request replaces the older: its ticket is
+  cancelled (a flag the host and the job read, plus the snapshot's `CancelHandle`, so salsa
+  stops it with `Local`) and its poller is dropped, so its reply is never called.
+  `LanguageService::cancel` does the same by id.
+- **Cancellation by writes.** A read that gets `PendingWrite` is issued again (at most 5 times).
+  `Local` ends silently. `PropagatedPanic` and any panic (`catch_unwind` at the bridge) give an
+  empty result, counted and logged once.
+- **Point reads** (completion, hover) read exactly the request's version. If the host's text
+  moved on before the job ran, the outcome is `Stale` and is dropped (the editor asks again).
+- **Diagnostics passes (R-M5-82, `## m5-t25-fr1` carries).**
+  - The whole file is read in chunks of at most 2,000 statements, with `sweep()` between chunks
+    and after a pass over more than 512 statements (the LRU size). A smaller pass does not
+    sweep: a sweep cancels every reader in flight.
+  - In sema's viewport-only tier (above 16,000 statements or 4 MiB, or the editor's reduced
+    tier) only the editor's viewport is read. The caret's statement is not known to the
+    service; completion and hover read at their own offsets.
+  - A chunk read under a newer text starts the pass over.
+  - Two stages: `Parse` (the own parser's errors) is asked at once after each edit; `Semantic`
+    (everything else) 150 ms after the last edit. A context change (SQL context, connection,
+    resolve mode, tier, `refresh`) asks both at once.
+- **No parse is added to the UI thread.** `exec_preview`, `fast.rs` and `preview_now` are
+  untouched (R-DF-11).
+
+### Replies (no GPUI wake from a foreign thread)
+
+- **Outcomes are polled.** A job puts its outcome into a `Slot`. A foreground task looks every
+  2 ms (`READ_POLL`, fake time in tests) and stops at the timeout: completion 2 s (an empty
+  answer with `timed_out`, "No suggestions (timed out)"), everything else 5 s (dropped
+  silently). This is the `## m5-t18-fr1` I1 reason: a pool thread waking a GPUI task fails the
+  test scheduler, and `hacivat-app` tests use this crate without `test-support`.
+- **Acceptance by version.**
+  - **Completion:** the answer is applied at its version. It is mapped to the editor's version
+    when every edit since was one insertion of identifier characters at the end of its replace
+    range (UI-EDIT-16 step 6). Otherwise it is dropped.
+  - **Hover:** mapped (`RangeKind::Content`) or dropped.
+  - **Diagnostics** are stored per stage with their version. `analysis_diagnostics(doc,
+    version, range)` maps them through the change log with `RangeKind::Content`: an item whose
+    text was edited inside is dropped (UI-EDIT-15 case 2), the others shift (case 1). A mapped
+    item carries **no fixes** until it is computed again (the C-M5-9 hazard: a stale fix must
+    never be applied).
+  - `DocShared`'s change log now keeps the changes since the oldest of the analysis, the syntax
+    and the stored diagnostics (`DocShared::floor`).
+- **API (in `sql-ide` types; the editor's trait methods stay declined until Tasks 38/39 render
+  them with Fluent).**
+  - Requests: `complete`, `hover_info`, `analysis_diagnostics`, `on_diagnostics` (a listener for
+    Task 39; **the editor's `on_update` notifier is never called for diagnostics**, so they never
+    ask the band again).
+  - Context: `set_connection(ConnectionBinding)`, `set_session`, `refresh`,
+    `set_resolve_mode`, `set_resolve_defaults`, `resolve_mode`, `set_completion_config`.
+  - Usage: `set_usage_sink`, `set_usage_recording`, `record_accepted`, `usage_top`.
+  - The trait's `status()` is implemented: the mode as a Fluent id (`hv-status-resolve-playground`
+    / `-script`, FTL block `## m5-t36-status`); `Reduced` in the editor's reduced tier,
+    `ReducedAnalysis` when sema found the file large; catalog freshness `None` without a
+    binding, `Loading` before the first non-empty generation, else `Read { age_secs }`. The
+    trait's `cancel` is implemented.
+- **Folding (300 ms) is not a host read:** the worker's passes already deliver parser folds
+  (Task 24).
+- **`DropOnPool` for reader results:** none of them holds a tree (completion and hover answers
+  are messages, diagnostics are `Diag`s), so none needs it. Every tree stays on the pool or the
+  host (`## m5-t04a` carry M-f: nothing parses on a GPUI thread; the readers assert a big
+  stack).
+
+### The catalog bridge (M4-1, A-10, A-22)
+
+- **Binding.** `ConnectionBinding { profile, source, session }`.
+  - `CatalogSource::Live { catalog, hooks, search_path }` (M4's `Catalog`, the engine's
+    `lookup_hooks()`, the session's `SearchPath`) or `Fixed(view)` (offline, tests).
+  - Each binding gets its own `ConnId` (reused after `Unbind`). Two consoles on different
+    connections never share a context, even with the same statement text.
+- **On the host thread.** The bridge subscribes before it reads `current()` and writes
+  `SnapshotView::new(current)` (with the hooks and the path) as the connection's
+  `CatalogSnapshot` (HIGH).
+  - It drains its receiver on every loop turn, and every 100 ms while a connection is bound:
+    `Published` and `NamespaceReplaced` write `current()`, `PendingConfirmation` writes nothing,
+    `Lagged` re-reads `current()`.
+  - It never blocks on I/O, and no thread is added.
+  - `Unbind` writes an empty view, so the snapshot is released.
+- **Loads come from the base view's hooks** (`## m5-t05` note). An unloaded namespace is
+  `Unknown`, and `LookupHooks` enqueues one load per namespace per generation.
+
+### Usage (R-M5-15, R-M5-47)
+
+- **Deviation (where the D-061 rule lives).** `UsageEntry` carries only a profile, so the app's
+  sink cannot tell a private console from another. The service keeps the per-document rule:
+  - `set_usage_recording(doc, on)` is **off until the app says so** (fail closed);
+  - nothing is recorded without a bound connection.
+  - The app's sink also refuses when history is off: the store is not opened, and `record`
+    drops a private `HistoryMeta`.
+- **`hacivat-exec` `history::usage` bodies:**
+  - one row per (profile, kind, name), names byte-exact;
+  - `score` is the decayed count as of `last_used_ts`, with a 14-day half-life computed in Rust;
+    out-of-order uses give the same result;
+  - writes go through the store's single writer in one `BEGIN IMMEDIATE`;
+  - a private console or a do-not-record profile records nothing;
+  - `clear` checkpoints the log.
+  - `HistoryStore::clear` deletes the profile's usage rows **in the same transaction** as its
+    history rows. It still answers the count of history entries.
+  - Named exception: `history/writer.rs` (the writer's `Cmd` and `Db::clear`).
+  - The stub test `usage_stub_records_nothing` is replaced by behaviour tests (F31; 14 tests in
+    `tests/{usage_stub,usage}.rs`).
+
+### Run's oracle on the app's pool (`## m5-t28` carry)
+
+`MapOracle::with_pool` (named exception, `sql-resolve/src/subquery.rs`) parses a statement the
+map lacks as an owned job on the pool (the document snapshot is an O(1) clone), not on a scoped
+big-stack thread per question. `orchestrator::resolve_for_run_subquery` hands it the process's
+host's pool. Test: `run_oracle_parses_on_the_pool_with_the_same_answers`.
+
+### Tests
+
+- `host.rs` (5):
+  - `readers_run_on_the_parse_pool`
+  - `no_analysis_work_on_the_ui_thread`
+  - `deep_nesting_through_a_reader_does_not_overflow` (the real request path; `(` × 10,000 and
+    `(SELECT f(CASE WHEN` × 10,000)
+  - `host_panic_keeps_the_editor_usable`
+  - `a_whole_file_pass_runs_in_chunks_with_sweeps` (4,500 statements)
+- `bridge.rs` (5):
+  - `catalog_publish_cancels_and_recomputes`
+  - `pending_confirmation_writes_nothing`
+  - `lagged_subscription_rereads_the_current_snapshot`
+  - `unloaded_schema_is_unknown_and_enqueues_one_load`
+  - `connection_switch_refreshes_within_200ms`
+- `service_m5.rs` (7):
+  - `semantic_result_is_mapped_through_later_edits`
+  - `token_edited_inside_drops_that_item_only`
+  - `older_completion_is_dropped_after_a_non_prefix_edit` (and the prefix-typing map)
+  - `requests_are_cancelled_and_time_out`
+  - `console_defaults_to_playground_file_to_script`
+  - `private_console_records_no_usage`
+  - `m3_preview_truth_and_d011_unchanged`
+- **Same-wave stubs.** `sql_ide::{completions, hover, diagnostics}` are Task 1a's stubs until
+  Tasks 33a-35 merge. The tests swap the readers (`set_readers`, `test-support`) for fakes over
+  `sql-sema`'s real `Analysis` (`names`, `diagnostics`, `parse`, `scopes`). The defaults are
+  `sql-ide`'s; proven end to end in Tasks 38/39.
+- **Mutations checked:** a `Container` mapping instead of `Content` fails
+  `token_edited_inside_drops_that_item_only`; no re-issue after `PendingWrite` fails
+  `catalog_publish_cancels_and_recomputes`.
+
+### Carries
+
+- **Task 38:**
+  - Wire the trait's `request_completion` to `complete`: map `CompletionList` to `PopupItem`s
+    with Fluent, and a `timed_out` answer to "No suggestions (timed out)".
+  - Call `record_accepted` on accept.
+  - In the app, bind each console's connection:
+    - `set_connection` from the profile's `ProfileCatalog` (`live::handle(..).lookup_hooks()`,
+      the session's `SearchPath`);
+    - `refresh` when the explorer's `CatalogHost` reports a publish;
+    - `set_usage_recording` from `settings.history.enabled` and the console's private flag;
+    - `set_usage_sink` over the history store (`top` must not block: cache it).
+  - Not wired here because nothing reads names before completion. Until then every catalog name
+    is `Unknown`, as before.
+- **Task 39:**
+  - Render `analysis_diagnostics` into `EditorDiagnostic`s, register `on_diagnostics`, and
+    keep the band unasked.
+  - Wire the trait's `hover` to `hover_info`.
+  - Replace the stub readers' `Stage` split if Task 35 tags sources differently (the parse
+    stage keeps `DiagSource::Parse`).
+- **Task 40:** `FileConfig.lint` from the settings and `.hacivat/sql.toml`. Fixes come only
+  from a fresh (unmapped) diagnostic.
+- **Task 41:** `status()` is ready (mode id, reduction, freshness); the toggle calls
+  `set_resolve_mode`.
+- **Task 42:** call `usage::clear(store, Some(profile))` from profile deletion (R-M5-47).
+- **Task 43:**
+  - measure a keystroke with the host writing the text, the 2,000-statement chunking, and the
+    rope-to-string copy per edit (O(n) on the host thread, coalesced);
+  - consider handing the worker's split to salsa (the `## m5-t25` carry).

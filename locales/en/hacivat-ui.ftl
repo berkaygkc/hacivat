@@ -5879,3 +5879,9 @@ hv-editor-soft-wrap-on = Soft wrap on
 hv-editor-soft-wrap-off = Soft wrap off
 # Said when soft wrap is toggled in Reduced mode (a large document): nothing wraps there and the toggle changed nothing.
 hv-editor-soft-wrap-reduced = Soft wrap is not available in Reduced mode (a large file); nothing changed.
+
+## m5-t36-status
+# The status bar's resolve-mode segment (D-055): each statement is checked against the live schema alone.
+hv-status-resolve-playground = Playground
+# The status bar's resolve-mode segment (D-055): statements also see what the statements above them create in this file.
+hv-status-resolve-script = Script

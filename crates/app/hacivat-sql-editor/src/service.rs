@@ -59,13 +59,26 @@ use crate::worker::{self, Analysis, Faults, Job, PreviewJob};
 // ## m5-t18
 use crate::worker::{Parsing, Syntax};
 use hacivat_ui_editor::Tier;
-use sql_parser::incremental::GreenCache;
-use sql_parser::pool::{DropOnPool, ParsePool};
 // ## m4b-demofix-6 fix round 2 (R-DF-11)
 use crate::fast::{FAST_BUDGET, FastState, Under};
 // ## m5-t28
 use crate::preview::preview_with_oracle;
 use sql_resolve::subquery::{MapOracle, SubqueryMap};
+// ## m5-t36
+use crate::catalog_bridge::{CatalogSource, ConnState};
+use crate::host::{
+    AnalysisHost, Cmd, DiagAnswer, DiagPass, Outcome, PointRead, Readers, Slot, Stage, Ticket,
+};
+use crate::usage::{NoUsage, UsageEntry, UsageScore, UsageSink};
+use hacivat_settings::schema::{ResolveModeSetting, ResolveModeSettings};
+use hacivat_text::TextBuffer;
+use hacivat_text::change::RangeKind;
+use hacivat_ui_editor::{CatalogFreshness, LanguageStatus, Reduction, RequestId};
+use sql_ide::{CompletionConfig, CompletionList, HoverInfo, Trigger};
+use sql_resolve::{PinnedSession, ResolveMode};
+use sql_sema::{ConnId, FileConfig, FileId};
+use sql_syntax::Diag;
+use sql_text::{TextRange, TextSize};
 
 /// The client flavor a document is analysed with: the dialect's own client whenever it has one
 /// (`alg/10` SPLIT-01: PostgreSQL and its wire-compatible servers → psql, MySQL/MariaDB →
@@ -140,6 +153,67 @@ pub(crate) struct DocShared {
     /// A preview went unanswered for want of the map: the next map that lands tells the
     /// editor.
     wants_subqueries: Cell<bool>,
+    // ## m5-t36
+    /// The language side of the document (the analysis host's file, requests, diagnostics).
+    lang: RefCell<Lang>,
+}
+
+// ## m5-t36
+/// One document's state on the analysis host's side (UI thread).
+#[derive(Default)]
+struct Lang {
+    /// The host's file (`None`: not opened yet).
+    file: Option<FileId>,
+    /// The editor's newest text (an O(1) rope clone: completion's prefix check reads it).
+    buffer: Option<TextBuffer>,
+    /// The requests in flight, at most one per kind (a newer one cancels the older).
+    inflight: HashMap<ReqKind, InFlight>,
+    /// The newest diagnostics of each stage, with the version they were computed for.
+    diags: HashMap<Stage, (u64, Arc<[Diag]>)>,
+    /// Told when diagnostics land (Task 39 wires it; the editor's notifier is never called for
+    /// them, so the band is never asked again by a diagnostic).
+    on_diagnostics: Option<InvalidateFn>,
+    /// The semantic stage's 150 ms debounce.
+    semantic_timer: Option<Task<()>>,
+    /// sema's viewport-only tier (R-M5-16, R-M5-82), as the last diagnostics pass found it.
+    large: bool,
+    /// The resolve mode chosen for this document (the status-bar toggle); `None`: by origin.
+    mode: Option<ResolveMode>,
+    /// The connection bound (`set_connection`).
+    binding: Option<Bound>,
+    /// Accepted completions of this document may be counted (`set_usage_recording`: the app
+    /// says so for a console with history on that is not private, D-061). Off until told.
+    record_usage: bool,
+}
+
+/// A bound connection.
+struct Bound {
+    conn: ConnId,
+    profile: Arc<str>,
+    state: Arc<ConnState>,
+    live: bool,
+}
+
+/// What a request is for (one in flight per kind per document, UI-EDIT-15 step 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ReqKind {
+    Completion,
+    Hover,
+    Diagnostics(Stage),
+}
+
+/// A request in flight: cancelling the ticket stops its read; dropping the task drops its
+/// reply.
+struct InFlight {
+    id: RequestId,
+    ticket: Arc<Ticket>,
+    _poll: Task<()>,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.ticket.cancel();
+    }
 }
 
 struct StatementsCache {
@@ -180,7 +254,26 @@ impl DocShared {
             // ## m5-t28
             subqueries: RefCell::new(None),
             wants_subqueries: Cell::new(false),
+            // ## m5-t36
+            lang: RefCell::new(Lang::default()),
         }
+    }
+
+    // ## m5-t36
+    /// The oldest version whose changes must stay known: the analysis', the syntax's and the
+    /// stored diagnostics' (each is mapped through the changes after it).
+    fn floor(&self, newest: u64) -> u64 {
+        let mut floor = newest;
+        if let Some(a) = self.latest.borrow().as_ref() {
+            floor = floor.min(a.version);
+        }
+        if let Some(s) = self.syntax.borrow().as_ref() {
+            floor = floor.min(s.version);
+        }
+        for (v, _) in self.lang.borrow().diags.values() {
+            floor = floor.min(*v);
+        }
+        floor
     }
 
     // ## m5-t24-fr1
@@ -254,7 +347,8 @@ impl DocShared {
         *slot = Some(s);
         drop(slot);
         // ## m5-t24: the changes since the older of the analysis and the syntax stay known.
-        let floor = self.latest().map_or(version, |a| a.version.min(version));
+        // ## m5-t36: and since the stored diagnostics.
+        let floor = self.floor(version);
         self.pending.borrow_mut().retain(|(v, _)| *v > floor);
         let repaint = if changed {
             self.repaint.borrow().clone()
@@ -377,14 +471,11 @@ impl DocShared {
             return None;
         }
         // ## m5-t24: the changes since the older of the analysis and the syntax stay known (the
-        // syntax's folds are mapped through them).
-        let floor = self
-            .syntax
-            .borrow()
-            .as_ref()
-            .map_or(a.version, |s| s.version.min(a.version));
-        self.pending.borrow_mut().retain(|(v, _)| *v > floor);
+        // syntax's folds are mapped through them). ## m5-t36: and the stored diagnostics'.
+        let version = a.version;
         *self.latest.borrow_mut() = Some(a);
+        let floor = self.floor(version);
+        self.pending.borrow_mut().retain(|(v, _)| *v > floor);
         *self.statements.borrow_mut() = None;
         self.notify.borrow().clone()
     }
@@ -517,7 +608,6 @@ impl DocEntry {
 }
 
 /// The SQL language service: one per app, every console's documents.
-#[derive(Default)]
 pub struct SqlLanguageService {
     docs: RefCell<HashMap<DocId, DocEntry>>,
     /// Documents closed and not opened again: calls for them are ignored (review M6).
@@ -535,43 +625,87 @@ pub struct SqlLanguageService {
     // ## m5-t18
     /// The parse side's contained panics and test trace.
     parsing: Arc<Parsing>,
-    /// The app's shared green cache (R-M5-5): every document's statement parses.
-    green: SharedGreen,
-    // ## m5-t18-fr1 (I1)
-    /// The service's parse pool (`min(4, cores / 2)` big-stack threads, taken at the first
-    /// `open`), shared by every document's worker: bounded parallelism when many documents
-    /// open at once. Task 36 hands the app's pool over. ## m5-ci-7: the process's pool
-    /// ([`shared_pool`]), shared with every other service.
-    pool: std::cell::OnceCell<Arc<ParsePool>>,
+    // ## m5-t36 (replaces `## m5-t18`'s `green` and `## m5-t18-fr1`/`## m5-ci-7`'s `pool`, the
+    // process-wide `shared_pool()`): the app's analysis host, handed over
+    // ([`SqlLanguageService::with_host`]) or, for a service made with `new`, the process's
+    // ([`AnalysisHost::shared`], taken at the first `open`). Its parse pool runs every
+    // document's worker passes and every reader; its green cache is the one the workers and
+    // salsa share (R-M5-5).
+    host: std::cell::OnceCell<Arc<AnalysisHost>>,
+    /// The `sql-ide` entries the readers call (tests swap them).
+    readers: Cell<Readers>,
+    /// The last request id given out (ids start at 1).
+    requests: Cell<u64>,
+    /// Where accepted completions are counted (R-M5-15; `NoUsage` until the app hands its).
+    usage: RefCell<Rc<dyn UsageSink>>,
+    /// The resolve mode a document starts in by its origin (`editor.resolve_mode`, D-055).
+    resolve_defaults: Cell<ResolveModeSettings>,
+    /// What completion reads of the settings.
+    completion: RefCell<CompletionConfig>,
 }
 
-// ## m5-ci-7
-/// The parse pool every service shares. The app makes a service per console and per DDL view,
-/// so a pool per service started `min(4, cores / 2)` threads for each one (CI run 46845177202:
-/// the shots run's live threads grew by the pool's size with every console shot). The first
-/// service to open a document starts it; it stops (its threads end) when its last holder
-/// drops it, and the next `open` starts a new one. Never more than one at a time.
-fn shared_pool() -> Arc<ParsePool> {
-    static SHARED: std::sync::Mutex<std::sync::Weak<ParsePool>> =
-        std::sync::Mutex::new(std::sync::Weak::new());
-    let mut shared = SHARED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(pool) = shared.upgrade() {
-        return pool;
-    }
-    let pool = Arc::new(ParsePool::new(worker::pool_threads()));
-    *shared = Arc::downgrade(&pool);
-    pool
+// ## m5-t36
+/// How often a request's poller looks for its outcome (fake time in tests). Nothing on the
+/// pool wakes a GPUI task (ADR 0010 `m5-t18-fr1` I1), so the reply lands at most this late.
+pub(crate) const READ_POLL: std::time::Duration = std::time::Duration::from_millis(2);
+/// UI-EDIT-15 step 6: completion gives up after 2 s ("No suggestions (timed out)").
+pub(crate) const COMPLETION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// UI-EDIT-15 step 6: every other request is dropped silently after 5 s.
+pub(crate) const OTHER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// UI-EDIT-15 step 3: semantic diagnostics wait 150 ms after the last edit.
+pub(crate) const SEMANTIC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+
+// ## m5-t36
+/// A completion answer of the analysis host (`sql-ide`'s list, offsets in `version`'s text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionAnswer {
+    pub version: u64,
+    pub list: CompletionList,
+    /// No answer within 2 s (UI-EDIT-15 step 6): the list is empty.
+    pub timed_out: bool,
 }
 
-// ## m5-t18
-/// The service's [`GreenCache`], dropped on a big stack (R-M5-54).
-struct SharedGreen(Arc<DropOnPool<GreenCache>>);
+/// A hover answer of the analysis host (offsets in `version`'s text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverAnswer {
+    pub version: u64,
+    pub info: HoverInfo,
+}
 
-impl Default for SharedGreen {
+/// The reply to [`SqlLanguageService::complete`] (at most once, on the UI thread, from a
+/// later task).
+pub type CompletionAnswerReply = Box<dyn FnOnce(CompletionAnswer, &mut App)>;
+/// The reply to [`SqlLanguageService::hover_info`].
+pub type HoverAnswerReply = Box<dyn FnOnce(HoverAnswer, &mut App)>;
+
+/// A connection a document resolves against.
+#[derive(Debug, Clone)]
+pub struct ConnectionBinding {
+    /// The connection profile, as the app names it (the usage counts' key, R-M5-15).
+    pub profile: Arc<str>,
+    pub source: CatalogSource,
+    /// The session's pinned state (search path, current database); `None`: unknown.
+    pub session: Option<PinnedSession>,
+}
+
+impl Default for SqlLanguageService {
     fn default() -> Self {
-        SharedGreen(Arc::new(DropOnPool::without_pool(GreenCache::default())))
+        SqlLanguageService {
+            docs: RefCell::default(),
+            closed: RefCell::default(),
+            analyses: Arc::default(),
+            faults: Arc::default(),
+            fast_faults: Faults::default(),
+            fast_budget: Cell::default(),
+            origins: RefCell::default(),
+            parsing: Arc::default(),
+            host: std::cell::OnceCell::new(),
+            readers: Cell::new(Readers::default()),
+            requests: Cell::new(0),
+            usage: RefCell::new(Rc::new(NoUsage)),
+            resolve_defaults: Cell::new(ResolveModeSettings::default()),
+            completion: RefCell::new(CompletionConfig::default()),
+        }
     }
 }
 
@@ -589,6 +723,19 @@ impl SqlLanguageService {
         Rc::new(SqlLanguageService::default())
     }
 
+    // ## m5-t36
+    /// A service over `host` (the app hands every service its one host, ADR 0010 `## m5-t36`).
+    pub fn with_host(host: Arc<AnalysisHost>) -> Rc<Self> {
+        let s = SqlLanguageService::default();
+        let _ = s.host.set(host);
+        Rc::new(s)
+    }
+
+    /// The analysis host (the process's, at the first use, when none was handed over).
+    pub fn host(&self) -> &Arc<AnalysisHost> {
+        self.host.get_or_init(AnalysisHost::shared)
+    }
+
     // ## m5-t01b-seams (R-M5-35)
     /// Records where `doc`'s text comes from (a console or a library file); the app tells it
     /// when it opens the document (Task 36 wires the call). Nothing reads it before Task 36 and
@@ -602,7 +749,13 @@ impl SqlLanguageService {
         if self.closed.borrow().contains(&doc) {
             return;
         }
-        self.origins.borrow_mut().insert(doc, origin);
+        // ## m5-t36: the origin chooses the resolve mode (D-055); an open document's host file
+        // is reconfigured (its diagnostics follow on the next edit or refresh).
+        let changed = self.origins.borrow_mut().insert(doc, origin.clone()) != Some(origin);
+        let sh = self.docs.borrow().get(&doc).map(|e| e.shared.clone());
+        if changed && let Some(sh) = sh {
+            self.send_config(doc, &sh);
+        }
     }
 
     // ## m5-t01b-seams (R-M5-35)
@@ -696,6 +849,15 @@ impl SqlLanguageService {
                     job.variants = variants;
                 }
             });
+        }
+        // ## m5-t36: the host's file reads under the new context; its diagnostics are asked
+        // again at once (a context change, UI-EDIT-15 step 5).
+        let file = e.shared.lang.borrow().file;
+        if let (Some(file), Some(host)) = (file, self.host.get()) {
+            host.send(Cmd::Dialect { file, ctx, flavor });
+            let sh = e.shared.clone();
+            drop(docs);
+            self.diagnose(doc, &sh, true, cx);
         }
     }
 
@@ -840,8 +1002,9 @@ impl SqlLanguageService {
     // ## m5-ci-7
     /// Test hook: the parse pool this service's workers use (`None` before its first `open`).
     #[cfg(feature = "test-support")]
-    pub fn parse_pool(&self) -> Option<Arc<ParsePool>> {
-        self.pool.get().cloned()
+    pub fn parse_pool(&self) -> Option<Arc<sql_parser::pool::ParsePool>> {
+        // ## m5-t36: the host's pool.
+        self.host.get().map(|h| h.pool().clone())
     }
 
     /// How many documents the service holds state for (tests: none after `close`).
@@ -866,6 +1029,676 @@ impl SqlLanguageService {
         let a = sh.latest()?;
         (sh.sql_set.get() && a.version == version && a.generation == sh.generation.get())
             .then(|| a.doc.clone())
+    }
+}
+
+// ## m5-t36: the analysis host's side of the service (UI-EDIT-15).
+impl SqlLanguageService {
+    fn next_id(&self) -> RequestId {
+        let n = self.requests.get() + 1;
+        self.requests.set(n);
+        RequestId::new(n)
+    }
+
+    fn shared_of(&self, doc: DocId) -> Option<Rc<DocShared>> {
+        self.docs.borrow().get(&doc).map(|e| e.shared.clone())
+    }
+
+    /// The resolve mode `doc` reads in: the one chosen for it, else its origin's default
+    /// (D-055: a console Playground, a library file Script, per `editor.resolve_mode`).
+    pub fn resolve_mode(&self, doc: DocId) -> ResolveMode {
+        match self.shared_of(doc) {
+            Some(sh) => self.mode_of(doc, &sh),
+            None => self.default_mode(doc),
+        }
+    }
+
+    fn default_mode(&self, doc: DocId) -> ResolveMode {
+        let d = self.resolve_defaults.get();
+        let setting = match self.origins.borrow().get(&doc) {
+            Some(crate::DocOrigin::LibraryFile { .. }) => d.file,
+            Some(crate::DocOrigin::Console) | None => d.console,
+        };
+        match setting {
+            ResolveModeSetting::Playground => ResolveMode::Playground,
+            ResolveModeSetting::Script => ResolveMode::Script,
+        }
+    }
+
+    fn mode_of(&self, doc: DocId, sh: &DocShared) -> ResolveMode {
+        let chosen = sh.lang.borrow().mode;
+        chosen.unwrap_or_else(|| self.default_mode(doc))
+    }
+
+    /// The modes new documents start in (`editor.resolve_mode`, D-055); open documents
+    /// without a chosen mode follow.
+    pub fn set_resolve_defaults(&self, defaults: ResolveModeSettings, cx: &mut App) {
+        if self.resolve_defaults.replace(defaults) == defaults {
+            return;
+        }
+        let open: Vec<(DocId, Rc<DocShared>)> = self
+            .docs
+            .borrow()
+            .iter()
+            .map(|(d, e)| (*d, e.shared.clone()))
+            .collect();
+        for (doc, sh) in open {
+            self.reconfigure(doc, &sh, cx);
+        }
+    }
+
+    /// Chooses `doc`'s resolve mode (the status-bar toggle, Task 41); `None`: by its origin.
+    pub fn set_resolve_mode(&self, doc: DocId, mode: Option<ResolveMode>, cx: &mut App) {
+        let Some(sh) = self.shared_of(doc) else {
+            return;
+        };
+        let old = std::mem::replace(&mut sh.lang.borrow_mut().mode, mode);
+        if old != mode {
+            self.reconfigure(doc, &sh, cx);
+        }
+    }
+
+    /// What completion reads of the settings (`[completion]`).
+    pub fn set_completion_config(&self, config: CompletionConfig) {
+        *self.completion.borrow_mut() = config;
+    }
+
+    fn send_config(&self, doc: DocId, sh: &DocShared) {
+        let file = sh.lang.borrow().file;
+        if let (Some(file), Some(host)) = (file, self.host.get()) {
+            let config = config_of(sh, self.mode_of(doc, sh));
+            host.send(Cmd::Config { file, config });
+        }
+    }
+
+    /// A configuration change: the host's file is reconfigured and its diagnostics asked again
+    /// at once (UI-EDIT-15 step 5).
+    fn reconfigure(&self, doc: DocId, sh: &Rc<DocShared>, cx: &mut App) {
+        self.send_config(doc, sh);
+        self.diagnose(doc, sh, true, cx);
+    }
+
+    /// Binds `doc` to a connection (`None`: no connection, every catalog name `Unknown`): its
+    /// catalog through the bridge, its session, its profile for usage counts. The document's
+    /// diagnostics are asked again at once (a connection switch, UI-EDIT-15 case 4). May be
+    /// called before `open`; ignored for a closed document.
+    pub fn set_connection(&self, doc: DocId, binding: Option<ConnectionBinding>, cx: &mut App) {
+        if self.closed.borrow().contains(&doc) {
+            return;
+        }
+        let sh = {
+            let mut docs = self.docs.borrow_mut();
+            docs.entry(doc).or_insert_with(DocEntry::new).shared.clone()
+        };
+        let host = self.host().clone();
+        let old = sh.lang.borrow_mut().binding.take();
+        if let Some(b) = old {
+            host.unbind(b.conn);
+        }
+        if let Some(b) = binding {
+            let conn = host.conn_id();
+            let state = Arc::new(ConnState::default());
+            let live = matches!(b.source, CatalogSource::Live { .. });
+            host.send(Cmd::Bind {
+                conn,
+                source: b.source,
+                state: state.clone(),
+            });
+            if let Some(session) = b.session {
+                host.send(Cmd::Session { conn, session });
+            }
+            sh.lang.borrow_mut().binding = Some(Bound {
+                conn,
+                profile: b.profile,
+                state,
+                live,
+            });
+        }
+        self.reconfigure(doc, &sh, cx);
+    }
+
+    /// The bound connection's session changed (a `SET search_path`, a `USE`).
+    pub fn set_session(&self, doc: DocId, session: PinnedSession, cx: &mut App) {
+        let Some(sh) = self.shared_of(doc) else {
+            return;
+        };
+        let conn = sh.lang.borrow().binding.as_ref().map(|b| b.conn);
+        if let (Some(conn), Some(host)) = (conn, self.host.get()) {
+            host.send(Cmd::Session { conn, session });
+            self.diagnose(doc, &sh, true, cx);
+        }
+    }
+
+    /// The app saw a catalog change for `doc`'s connection (or wants its results again): the
+    /// host drains its bridges first, then the diagnostics are asked again at once.
+    pub fn refresh(&self, doc: DocId, cx: &mut App) {
+        let Some(sh) = self.shared_of(doc) else {
+            return;
+        };
+        if let Some(host) = self.host.get() {
+            host.send(Cmd::Poll);
+        }
+        self.diagnose(doc, &sh, true, cx);
+    }
+
+    /// Asks the diagnostics of `doc` again: the parse stage at once, the semantic stage after
+    /// 150 ms of no edit (at once with `now`). A newer pass of a stage cancels the older.
+    fn diagnose(&self, doc: DocId, sh: &Rc<DocShared>, now: bool, cx: &mut App) {
+        let _ = doc;
+        let Some(host) = self.host.get().cloned() else {
+            return;
+        };
+        if sh.lang.borrow().file.is_none() {
+            return;
+        }
+        let readers = self.readers.get();
+        request_diagnostics(sh, &host, readers, Stage::Parse, cx);
+        if now {
+            sh.lang.borrow_mut().semantic_timer = None;
+            request_diagnostics(sh, &host, readers, Stage::Semantic, cx);
+            return;
+        }
+        let timer = cx.background_executor().timer(SEMANTIC_DEBOUNCE);
+        let weak = Rc::downgrade(sh);
+        let task = cx.spawn(async move |cx| {
+            timer.await;
+            let Some(sh) = weak.upgrade() else {
+                return;
+            };
+            cx.update(|cx| request_diagnostics(&sh, &host, readers, Stage::Semantic, cx));
+        });
+        // The older timer is dropped (cancelled) here, after the borrow.
+        let old = sh.lang.borrow_mut().semantic_timer.replace(task);
+        drop(old);
+    }
+
+    /// The diagnostics of `doc` that touch `range`, as of the editor's `version`: each stage's
+    /// newest, mapped through the edits since it was computed (an item whose text was edited
+    /// inside is dropped, UI-EDIT-15 case 2; a mapped item offers no fix until it is computed
+    /// again). Document offsets; `(code, args)` only.
+    pub fn analysis_diagnostics(&self, doc: DocId, version: u64, range: Range<usize>) -> Vec<Diag> {
+        let Some(sh) = self.shared_of(doc) else {
+            return Vec::new();
+        };
+        if version != sh.editor_version.get() {
+            return Vec::new();
+        }
+        let lang = sh.lang.borrow();
+        let mut out: Vec<Diag> = Vec::new();
+        for stage in [Stage::Parse, Stage::Semantic] {
+            let Some((at, diags)) = lang.diags.get(&stage) else {
+                continue;
+            };
+            if *at == version {
+                out.extend(diags.iter().cloned());
+                continue;
+            }
+            let mapped = sh.with_descs(*at, version, |descs| {
+                diags
+                    .iter()
+                    .filter_map(|d| {
+                        let mut r = usize::from(d.range.start())..usize::from(d.range.end());
+                        for c in descs {
+                            r = c.map_range(r, RangeKind::Content)?;
+                        }
+                        let mut d = d.clone();
+                        d.range = text_range(&r);
+                        d.fixes.clear();
+                        Some(d)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            out.extend(mapped.unwrap_or_default());
+        }
+        out.retain(|d| {
+            usize::from(d.range.start()) <= range.end && range.start <= usize::from(d.range.end())
+        });
+        out.sort_by_key(|d| (d.range.start(), d.range.end()));
+        out
+    }
+
+    /// Calls `listener` (from a later task, never inside a call) whenever diagnostics of `doc`
+    /// land. The editor's own notifier is never called for them (the band is not asked).
+    pub fn on_diagnostics(&self, doc: DocId, listener: InvalidateFn) {
+        if let Some(sh) = self.shared_of(doc) {
+            sh.lang.borrow_mut().on_diagnostics = Some(listener);
+        }
+    }
+
+    /// Asks the completions at `offset` of `doc` at the editor's `version` (immediate lane; a
+    /// newer completion request of the document cancels this one). `reply` is called at most
+    /// once, from a later task: with the list (at the editor's version, or mapped to it when
+    /// only identifier characters were typed at its end since, UI-EDIT-16 step 6), with an
+    /// empty list after a contained panic, or empty and `timed_out` after 2 s. An answer for an
+    /// older version after any other edit is dropped (the editor asks again). Declined
+    /// (`RequestId::NONE`) for a document that is not open or a version that is not the
+    /// editor's.
+    pub fn complete(
+        &self,
+        doc: DocId,
+        version: u64,
+        offset: usize,
+        trigger: Trigger,
+        reply: CompletionAnswerReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let Some((sh, host, file)) = self.readable(doc, version) else {
+            return RequestId::NONE;
+        };
+        let id = self.next_id();
+        let readers = self.readers.get();
+        let cfg = self.completion.borrow().clone();
+        let at = TextSize::from(u32::try_from(offset).unwrap_or(u32::MAX));
+        let slot = Slot::new();
+        let ticket = Arc::new(Ticket::default());
+        host.send(Cmd::Read(Box::new(PointRead {
+            file,
+            version,
+            entry: "completions",
+            read: Box::new(move |a, f| (readers.completion)(a, f, at, trigger, &cfg)),
+            slot: slot.clone(),
+            ticket: ticket.clone(),
+            stats: host.stats.clone(),
+            tries: 0,
+        })));
+        let weak = Rc::downgrade(&sh);
+        let ex = cx.background_executor().clone();
+        let t = ticket.clone();
+        let poll = cx.spawn(async move |cx| {
+            let wait = move |d| ex.timer(d);
+            let answer = match wait_outcome(&slot, COMPLETION_TIMEOUT, &wait).await {
+                None => {
+                    t.cancel();
+                    Some(CompletionAnswer {
+                        version,
+                        list: empty_list(at),
+                        timed_out: true,
+                    })
+                }
+                Some(Outcome::Ready { version: v, value }) => {
+                    let Some(sh) = weak.upgrade() else {
+                        return;
+                    };
+                    accept_completion(&sh, v, value)
+                }
+                Some(Outcome::Empty) => Some(CompletionAnswer {
+                    version,
+                    list: empty_list(at),
+                    timed_out: false,
+                }),
+                Some(Outcome::Stale) => None,
+            };
+            if let Some(answer) = answer {
+                cx.update(|cx| reply(answer, cx));
+            }
+        });
+        let old = sh.lang.borrow_mut().inflight.insert(
+            ReqKind::Completion,
+            InFlight {
+                id,
+                ticket,
+                _poll: poll,
+            },
+        );
+        drop(old);
+        id
+    }
+
+    /// Asks what the text at `offset` of `doc` is (immediate lane; a newer hover request
+    /// cancels this one). `reply` is called at most once, from a later task, with the answer
+    /// (mapped to the editor's version when the edits since did not touch its range); never
+    /// after a panic, a drop or 5 s.
+    pub fn hover_info(
+        &self,
+        doc: DocId,
+        version: u64,
+        offset: usize,
+        reply: HoverAnswerReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let Some((sh, host, file)) = self.readable(doc, version) else {
+            return RequestId::NONE;
+        };
+        let id = self.next_id();
+        let readers = self.readers.get();
+        let at = TextSize::from(u32::try_from(offset).unwrap_or(u32::MAX));
+        let slot = Slot::new();
+        let ticket = Arc::new(Ticket::default());
+        host.send(Cmd::Read(Box::new(PointRead {
+            file,
+            version,
+            entry: "hover",
+            read: Box::new(move |a, f| (readers.hover)(a, f, at)),
+            slot: slot.clone(),
+            ticket: ticket.clone(),
+            stats: host.stats.clone(),
+            tries: 0,
+        })));
+        let weak = Rc::downgrade(&sh);
+        let ex = cx.background_executor().clone();
+        let t = ticket.clone();
+        let poll = cx.spawn(async move |cx| {
+            let wait = move |d| ex.timer(d);
+            let Some(outcome) = wait_outcome(&slot, OTHER_TIMEOUT, &wait).await else {
+                t.cancel();
+                return;
+            };
+            let Outcome::Ready {
+                version: v,
+                value: Some(info),
+            } = outcome
+            else {
+                return;
+            };
+            let Some(sh) = weak.upgrade() else {
+                return;
+            };
+            let answer = accept_hover(&sh, v, info);
+            drop(sh);
+            if let Some(answer) = answer {
+                cx.update(|cx| reply(answer, cx));
+            }
+        });
+        let old = sh.lang.borrow_mut().inflight.insert(
+            ReqKind::Hover,
+            InFlight {
+                id,
+                ticket,
+                _poll: poll,
+            },
+        );
+        drop(old);
+        id
+    }
+
+    /// The document, its host and its file when a read at `version` can be asked.
+    fn readable(
+        &self,
+        doc: DocId,
+        version: u64,
+    ) -> Option<(Rc<DocShared>, Arc<AnalysisHost>, FileId)> {
+        if self.closed.borrow().contains(&doc) {
+            return None;
+        }
+        let sh = self.shared_of(doc)?;
+        if version != sh.editor_version.get() {
+            return None;
+        }
+        let file = sh.lang.borrow().file?;
+        let host = self.host.get()?.clone();
+        Some((sh, host, file))
+    }
+
+    // ## m5-t36: usage (R-M5-15). The app's sink owns "nothing when history is disabled or the
+    // console is private" (D-061).
+    /// Where accepted completions are counted (the app's history-backed sink).
+    pub fn set_usage_sink(&self, sink: Rc<dyn UsageSink>) {
+        *self.usage.borrow_mut() = sink;
+    }
+
+    /// Whether accepted completions of `doc` may be counted: the app turns it on for a
+    /// document whose history is on and that is not a private console (R-M5-15, D-061), and
+    /// off again when either changes. Off until told (fail closed): the sink only sees a
+    /// profile, so the per-console rule is kept here, where the document is known.
+    pub fn set_usage_recording(&self, doc: DocId, on: bool) {
+        if let Some(sh) = self.shared_of(doc) {
+            sh.lang.borrow_mut().record_usage = on;
+        }
+    }
+
+    /// Counts an accepted completion item of `doc` under its connection's profile (nothing
+    /// without a bound connection, or while recording is off for it).
+    pub fn record_accepted(&self, doc: DocId, kind: hacivat_ui_editor::ItemKind, name: &str) {
+        let Some(sh) = self.shared_of(doc) else {
+            return;
+        };
+        let profile = {
+            let lang = sh.lang.borrow();
+            lang.binding
+                .as_ref()
+                .filter(|_| lang.record_usage)
+                .map(|b| b.profile.clone())
+        };
+        if let Some(profile) = profile {
+            let sink = self.usage.borrow().clone();
+            sink.record(UsageEntry {
+                profile,
+                kind,
+                name: Arc::from(name),
+            });
+        }
+    }
+
+    /// The best-used names of `doc`'s profile, best first (none without a bound connection).
+    pub fn usage_top(&self, doc: DocId, limit: usize) -> Vec<UsageScore> {
+        let Some(sh) = self.shared_of(doc) else {
+            return Vec::new();
+        };
+        let profile = sh.lang.borrow().binding.as_ref().map(|b| b.profile.clone());
+        let sink = self.usage.borrow().clone();
+        profile.map_or_else(Vec::new, |p| sink.top(&p, limit))
+    }
+
+    /// Test hook: the `sql-ide` entries the readers call (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn set_readers(&self, readers: Readers) {
+        self.readers.set(readers);
+    }
+
+    /// The catalog generation the host wrote for `doc`'s connection (`None`: not bound). A
+    /// test hook.
+    #[doc(hidden)]
+    pub fn catalog_generation(&self, doc: DocId) -> Option<u64> {
+        let sh = self.shared_of(doc)?;
+        let lang = sh.lang.borrow();
+        let b = lang.binding.as_ref()?;
+        Some(b.state.generation.load(Ordering::Relaxed))
+    }
+
+    /// How many snapshots the bridge wrote for `doc`'s connection (`None`: not bound). A test
+    /// hook.
+    #[doc(hidden)]
+    pub fn catalog_writes(&self, doc: DocId) -> Option<u64> {
+        let sh = self.shared_of(doc)?;
+        let lang = sh.lang.borrow();
+        let b = lang.binding.as_ref()?;
+        Some(b.state.writes.load(Ordering::Relaxed))
+    }
+
+    /// Test hook: the host's file of `doc` (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn host_file(&self, doc: DocId) -> Option<FileId> {
+        self.shared_of(doc)?.lang.borrow().file
+    }
+}
+
+// ## m5-t36
+/// The host configuration of a document.
+fn config_of(sh: &DocShared, mode: ResolveMode) -> FileConfig {
+    FileConfig {
+        connection: sh.lang.borrow().binding.as_ref().map(|b| b.conn),
+        mode,
+        reduced_tier: sh.doc_ctx.get().tier != Tier::Full,
+        ..FileConfig::default()
+    }
+}
+
+fn text_range(r: &Range<usize>) -> TextRange {
+    let n = |x: usize| TextSize::from(u32::try_from(x).unwrap_or(u32::MAX));
+    TextRange::new(n(r.start), n(r.end))
+}
+
+fn empty_list(at: TextSize) -> CompletionList {
+    CompletionList {
+        items: Vec::new(),
+        replace_range: TextRange::empty(at),
+        valid_for: sql_ide::ValidFor::Nothing,
+        is_incomplete: false,
+    }
+}
+
+/// Waits for a read's outcome, looking every [`READ_POLL`]; `None` after `timeout`.
+async fn wait_outcome<T>(
+    slot: &Slot<T>,
+    timeout: std::time::Duration,
+    wait: &dyn Fn(std::time::Duration) -> Task<()>,
+) -> Option<Outcome<T>> {
+    let mut waited = std::time::Duration::ZERO;
+    loop {
+        if let Some(o) = slot.take() {
+            return Some(o);
+        }
+        if waited >= timeout {
+            return None;
+        }
+        wait(READ_POLL).await;
+        waited += READ_POLL;
+    }
+}
+
+/// Starts a diagnostics pass of `stage` over `sh`'s file at the editor's version; it replaces
+/// (cancels) the stage's pass in flight. Its outcome is stored when it lands.
+fn request_diagnostics(
+    sh: &Rc<DocShared>,
+    host: &Arc<AnalysisHost>,
+    readers: Readers,
+    stage: Stage,
+    cx: &mut App,
+) {
+    let Some(file) = sh.lang.borrow().file else {
+        return;
+    };
+    let version = sh.editor_version.get();
+    let viewport = sh.viewport.borrow().as_ref().map(text_range);
+    let slot = Slot::new();
+    let ticket = Arc::new(Ticket::default());
+    host.send(Cmd::Read(Box::new(DiagPass {
+        file,
+        stage,
+        read: readers.diagnostics,
+        viewport,
+        slot: slot.clone(),
+        ticket: ticket.clone(),
+        stats: host.stats.clone(),
+        tries: 0,
+        at: None,
+        next: 0,
+        acc: Vec::new(),
+    })));
+    let weak = Rc::downgrade(sh);
+    let ex = cx.background_executor().clone();
+    let t = ticket.clone();
+    let poll = cx.spawn(async move |cx| {
+        let wait = move |d| ex.timer(d);
+        // Silently dropped after 5 s (UI-EDIT-15 step 6): the next edit asks again.
+        let Some(outcome) = wait_outcome(&slot, OTHER_TIMEOUT, &wait).await else {
+            t.cancel();
+            return;
+        };
+        let Some(sh) = weak.upgrade() else {
+            return;
+        };
+        let listener = sh.land_diagnostics(stage, version, outcome);
+        drop(sh);
+        if let Some(listener) = listener {
+            cx.update(|cx| listener(cx));
+        }
+    });
+    let old = sh.lang.borrow_mut().inflight.insert(
+        ReqKind::Diagnostics(stage),
+        InFlight {
+            id: RequestId::NONE,
+            ticket,
+            _poll: poll,
+        },
+    );
+    drop(old);
+}
+
+/// A completion answer for `v` accepted at the editor's version: as it is when `v` is the
+/// editor's; mapped when every edit since typed identifier characters at the end of its
+/// replace range (UI-EDIT-16 step 6); `None` (dropped) otherwise.
+fn accept_completion(sh: &DocShared, v: u64, mut list: CompletionList) -> Option<CompletionAnswer> {
+    let cur = sh.editor_version.get();
+    if v == cur {
+        return Some(CompletionAnswer {
+            version: v,
+            list,
+            timed_out: false,
+        });
+    }
+    let buffer = sh.lang.borrow().buffer.clone()?;
+    let start = usize::from(list.replace_range.end());
+    let end = sh
+        .with_descs(v, cur, |descs| {
+            let mut end = start;
+            for d in descs {
+                let mut edits = d.replaced();
+                let (old, new) = edits.next()?;
+                if edits.next().is_some() || !old.is_empty() || old.start != end {
+                    return None;
+                }
+                end += new.len();
+            }
+            Some(end)
+        })
+        .flatten()?;
+    let typed = buffer.slice(start..end);
+    if !typed
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
+        return None;
+    }
+    list.replace_range = TextRange::new(list.replace_range.start(), text_range(&(0..end)).end());
+    Some(CompletionAnswer {
+        version: cur,
+        list,
+        timed_out: false,
+    })
+}
+
+/// A hover answer for `v` at the editor's version: mapped through the edits since when none
+/// touched its range, dropped otherwise.
+fn accept_hover(sh: &DocShared, v: u64, mut info: HoverInfo) -> Option<HoverAnswer> {
+    let cur = sh.editor_version.get();
+    if v != cur {
+        let r = usize::from(info.range.start())..usize::from(info.range.end());
+        let r = sh
+            .with_descs(v, cur, |descs| {
+                descs
+                    .iter()
+                    .try_fold(r, |r, c| c.map_range(r, RangeKind::Content))
+            })
+            .flatten()?;
+        info.range = text_range(&r);
+    }
+    Some(HoverAnswer { version: cur, info })
+}
+
+impl DocShared {
+    // ## m5-t36
+    /// Stores a landed diagnostics pass of `stage` (never older than the stored one); an empty
+    /// outcome (a panic, a pass that gave up) stores nothing found at the asked version. Returns
+    /// the listener to call.
+    fn land_diagnostics(
+        &self,
+        stage: Stage,
+        asked: u64,
+        outcome: Outcome<DiagAnswer>,
+    ) -> Option<InvalidateFn> {
+        let (version, answer) = match outcome {
+            Outcome::Ready { version, value } => (version, value),
+            Outcome::Empty => (asked, DiagAnswer::default()),
+            Outcome::Stale => return None,
+        };
+        let mut lang = self.lang.borrow_mut();
+        if lang.diags.get(&stage).is_some_and(|(v, _)| *v > version) {
+            return None;
+        }
+        lang.large = answer.large;
+        lang.diags.insert(stage, (version, Arc::from(answer.diags)));
+        lang.on_diagnostics.clone()
     }
 }
 
@@ -938,13 +1771,13 @@ impl LanguageService for SqlLanguageService {
         // ## m5-t18: the worker's syntax, landed by its own foreground task.
         let (syntax_out, syntax_results) = watch::channel(None);
         let executor = cx.background_executor().clone();
+        // ## m5-t36: the host's green cache and parse pool (the app's, handed over).
+        let host = self.host().clone();
         let passes = worker::Passes {
             out: syntax_out,
             parsing: self.parsing.clone(),
-            green: self.green.0.clone(),
-            // ## m5-t18-fr1 (I1): taken once, at the service's first `open`. ## m5-ci-7: the
-            // process's shared pool.
-            pool: self.pool.get_or_init(shared_pool).clone(),
+            green: host.green().clone(),
+            pool: host.pool().clone(),
             wait: Box::new(move |d| executor.timer(d)),
         };
         let analysis = cx.background_executor().spawn(worker::run(
@@ -1002,12 +1835,42 @@ impl LanguageService for SqlLanguageService {
             previews,
             _tasks: [analysis, preview, landing, preview_landing, syntax_landing],
         });
+        // ## m5-t36: the analysis host opens the file (its text is made there), and the
+        // diagnostics passes start.
+        let mode = self.mode_of(doc, sh);
+        let file = {
+            let mut lang = sh.lang.borrow_mut();
+            for (_, f) in lang.inflight.drain() {
+                drop(f);
+            }
+            lang.diags.clear();
+            lang.semantic_timer = None;
+            lang.large = false;
+            lang.buffer = Some(snap.buffer.clone());
+            *lang.file.get_or_insert_with(|| host.file_id())
+        };
+        let config = config_of(sh, mode);
+        host.send(Cmd::Open {
+            file,
+            buffer: snap.buffer.clone(),
+            version: snap.version,
+            ctx: e.ctx,
+            flavor: e.flavor,
+            config,
+        });
+        let sh = sh.clone();
+        drop(docs);
+        self.diagnose(doc, &sh, true, cx);
     }
 
     fn set_context(&self, doc: DocId, ctx: DocContext, cx: &mut App) {
-        let _ = cx;
+        // ## m5-t36: a tier change is a configuration change of the host's file.
+        let mut tier_changed = None;
         if let Some(e) = self.docs.borrow().get(&doc) {
             let old = e.shared.doc_ctx.replace(ctx);
+            if old.tier != ctx.tier {
+                tier_changed = Some(e.shared.clone());
+            }
             // ## m5-t18: a new tier changes what is parsed (R-M5-16); the worker parses again
             // without analysing (the version is the same).
             let reduced = ctx.tier != Tier::Full;
@@ -1020,6 +1883,10 @@ impl LanguageService for SqlLanguageService {
                     }
                 });
             }
+        }
+        // ## m5-t36
+        if let Some(sh) = tier_changed {
+            self.reconfigure(doc, &sh, cx);
         }
     }
 
@@ -1046,6 +1913,24 @@ impl LanguageService for SqlLanguageService {
         );
         // The worker takes the newest job when it is free (latest wins).
         w.jobs.send_replace(Some(e.job(snap)));
+        // ## m5-t36: the host gets the text (an O(1) rope clone; the string is made on the
+        // host thread), and the diagnostics passes follow (parse at once, the rest after
+        // 150 ms). Nothing else happens here: no lex, no parse, no read.
+        let file = {
+            let mut lang = e.shared.lang.borrow_mut();
+            lang.buffer = Some(snap.buffer.clone());
+            lang.file
+        };
+        if let (Some(file), Some(host)) = (file, self.host.get()) {
+            host.send(Cmd::Text {
+                file,
+                buffer: snap.buffer.clone(),
+                version: snap.version,
+            });
+        }
+        let sh = e.shared.clone();
+        drop(docs);
+        self.diagnose(doc, &sh, false, cx);
     }
 
     fn close(&self, doc: DocId) {
@@ -1067,6 +1952,18 @@ impl LanguageService for SqlLanguageService {
             *e.shared.repaint.borrow_mut() = None;
             // ## m5-t24-fr1
             *e.shared.idle_task.borrow_mut() = None;
+            // ## m5-t36: every request in flight is cancelled (its reply is never called), the
+            // host closes the file and the connection's binding ends.
+            let lang = std::mem::take(&mut *e.shared.lang.borrow_mut());
+            if let Some(host) = self.host.get() {
+                if let Some(file) = lang.file {
+                    host.send(Cmd::Close { file });
+                }
+                if let Some(b) = &lang.binding {
+                    host.unbind(b.conn);
+                }
+            }
+            drop(lang);
             drop(e);
         }
     }
@@ -1300,6 +2197,63 @@ impl LanguageService for SqlLanguageService {
         }
         out
     }
+
+    // ## m5-t36
+    fn cancel(&self, doc: DocId, id: RequestId) {
+        if id == RequestId::NONE {
+            return;
+        }
+        let Some(sh) = self.shared_of(doc) else {
+            return;
+        };
+        let gone = {
+            let mut lang = sh.lang.borrow_mut();
+            let kind = lang
+                .inflight
+                .iter()
+                .find(|(_, f)| f.id == id)
+                .map(|(k, _)| *k);
+            kind.and_then(|k| lang.inflight.remove(&k))
+        };
+        // Its ticket is cancelled and its reply dropped, after the borrow.
+        drop(gone);
+    }
+
+    // ## m5-t36
+    fn status(&self, doc: DocId) -> LanguageStatus {
+        let Some(sh) = self.shared_of(doc) else {
+            return LanguageStatus::default();
+        };
+        let mode = match self.mode_of(doc, &sh) {
+            ResolveMode::Playground => "hv-status-resolve-playground",
+            ResolveMode::Script => "hv-status-resolve-script",
+        };
+        let lang = sh.lang.borrow();
+        let reduction = if sh.doc_ctx.get().tier != Tier::Full {
+            Reduction::Reduced
+        } else if lang.large {
+            Reduction::ReducedAnalysis
+        } else {
+            Reduction::Full
+        };
+        let catalog = match &lang.binding {
+            None => CatalogFreshness::None,
+            Some(b) => {
+                let generation = b.state.generation.load(Ordering::Relaxed);
+                match b.state.age_secs() {
+                    Some(age_secs) if !(b.live && generation == 0) => {
+                        CatalogFreshness::Read { age_secs }
+                    }
+                    _ => CatalogFreshness::Loading,
+                }
+            }
+        };
+        LanguageStatus {
+            mode: Some(mode),
+            reduction,
+            catalog,
+        }
+    }
 }
 
 // ## m5-ci-7
@@ -1309,18 +2263,36 @@ mod tests {
 
     /// Every caller gets the one pool while anyone holds it; with its last holder gone it is
     /// dropped (its threads end) and the next caller starts a new one. (No other test of this
-    /// binary takes the shared pool.)
+    /// binary takes the shared pool.) ## m5-t36: the pool is the shared analysis host's
+    /// (`shared_pool()` is gone); the host's thread holds it too, so its end also proves that
+    /// the host thread ended.
     #[test]
     fn the_shared_pool_is_one_and_ends_with_its_last_holder() {
-        let a = shared_pool();
-        let b = shared_pool();
-        assert!(Arc::ptr_eq(&a, &b), "one pool while it is held");
-        assert!(a.threads() >= 1);
-        let gone = Arc::downgrade(&a);
+        let a = AnalysisHost::shared();
+        let b = AnalysisHost::shared();
+        assert!(Arc::ptr_eq(&a, &b), "one host while it is held");
+        assert!(Arc::ptr_eq(a.pool(), b.pool()), "one pool while it is held");
+        assert!(a.pool().threads() >= 1);
+        let gone = Arc::downgrade(a.pool());
+        let host = Arc::downgrade(&a);
         drop((a, b));
-        assert!(gone.upgrade().is_none(), "dropped with its last holder");
-        let c = shared_pool();
-        assert!(c.threads() >= 1, "a new pool, with threads of its own");
-        assert_eq!(c.run(|| 7), Ok(7));
+        assert!(
+            host.upgrade().is_none(),
+            "the host dropped with its last holder"
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while gone.upgrade().is_some() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the pool goes when the host thread ends"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let c = AnalysisHost::shared();
+        assert!(
+            c.pool().threads() >= 1,
+            "a new pool, with threads of its own"
+        );
+        assert_eq!(c.pool().run(|| 7), Ok(7));
     }
 }

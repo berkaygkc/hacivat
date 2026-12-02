@@ -1,5 +1,1019 @@
 // ## m5-t01b-seams
 //! The analysis host (UI-EDIT-15; R-M5-5, R-M5-25; Task 36): the salsa writer thread on a
 //! 16 MiB stack, the owner of the parse pool, and the `LanguageService` methods M5 adds
-//! (completion, hover, diagnostics, format, fixes, status). Until Task 36 the service answers
-//! them with the trait's fail-closed defaults.
+//! (completion, hover, diagnostics, format, fixes, status). (## m5-t36: the host is written;
+//! the trait's completion, hover, diagnostics, format and fix methods still decline until
+//! Tasks 38-40 render the host's answers.)
+// ## m5-t36-host
+//!
+//! **One host per process** ([`AnalysisHost::shared`]; ADR 0010 `## m5-t36`). The app makes a
+//! [`crate::SqlLanguageService`] per console and per DDL view; every one of them is handed the
+//! app's host, so there is one salsa [`SqlDb`], one [`ParsePool`] (`min(4, cores / 2)` big-stack
+//! threads) and one green cache, whatever the number of editors (the `## m5-ci-7` thread-leak
+//! lesson). The host's thread and the pool's threads end when the last holder lets go.
+//!
+//! **The host thread** (`hacivat-analysis-host`, started with `spawn_big_stack`) is the single
+//! writer (spec §5.4). It takes [`Cmd`]s from a std channel: the editors' texts (an O(1) rope
+//! clone from `change`; the host makes the string, never the UI thread), SQL contexts, file
+//! configurations, catalog bindings and reads. Pending texts of one file coalesce: only the
+//! newest is written. It never holds an [`Analysis`] while it writes (ADR 0010 `m5-t01a` rule 2):
+//! every read is a job on the parse pool that owns its own snapshot and drops it when it ends.
+//!
+//! **Reads** ([`ReadJob`]) run on the pool in two lanes: `Immediate` (completion, hover: always
+//! dispatched) and `Background` (diagnostics passes: at most `threads - 1` at a time, so a slow
+//! pass, e.g. one waiting on libpg_query, never holds every pool thread an immediate read
+//! needs; ADR 0010 `m5-t29` carry N11). A read cancelled by a write (`PendingWrite`) is issued
+//! again (at most [`MAX_RETRIES`] times); a whole-file pass runs in chunks of at most
+//! [`CHUNK_STATEMENTS`] statements with `sweep()` between them and after the last one
+//! (R-M5-82, ADR 0010 `m5-t25-fr1`).
+//!
+//! **The catalog bridge** ([`crate::catalog_bridge`]) runs on this thread too: each bound
+//! connection's `Catalog::subscribe()` receiver is drained on every turn of the loop (and every
+//! [`BRIDGE_POLL`] while one is bound), so no thread blocks on catalog I/O and no extra thread
+//! is started.
+
+use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use hacivat_text::TextBuffer;
+use sql_dialect::{ClientFlavor, DialectCtx};
+use sql_ide::{CompletionConfig, CompletionList, HoverInfo, Trigger};
+use sql_parser::incremental::GreenCache;
+use sql_parser::pool::{DropOnPool, ParsePool};
+use sql_resolve::PinnedSession;
+use sql_sema::{Analysis, CancelHandle, Cancelled, ConnId, FileConfig, FileId, SqlDb};
+use sql_syntax::Diag;
+use sql_text::{TextRange, TextSize};
+
+use crate::catalog_bridge::{Bridge, CatalogSource, ConnState};
+
+/// How often the host drains the catalog bridges while a connection is bound and nothing else
+/// wakes it (an app catalog change also wakes it at once through `Cmd::Poll`).
+pub(crate) const BRIDGE_POLL: Duration = Duration::from_millis(100);
+
+/// A whole-file pass reads at most this many statements per snapshot, with `sweep()` between
+/// chunks (R-M5-82: peak ≈ held + 11 MB).
+pub(crate) const CHUNK_STATEMENTS: usize = 2_000;
+
+/// The LRU size of `sql-sema`'s per-statement queries: a pass over more statements than this
+/// sweeps when it ends (ADR 0010 `m5-t25`: "sweep() after a whole-file pass").
+pub(crate) const LRU_STATEMENTS: usize = 512;
+
+/// How often a read cancelled by a write (`PendingWrite`) is issued again before it gives up.
+pub(crate) const MAX_RETRIES: u8 = 5;
+
+/// Which lane a read runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Lane {
+    /// Completion and hover: dispatched at once.
+    Immediate,
+    /// Diagnostics passes: at most `threads - 1` at a time.
+    Background,
+}
+
+/// What a read job asks the host to do when it ends.
+pub(crate) enum Next {
+    /// Nothing more.
+    Done,
+    /// Issue it again over a fresh snapshot (it got `PendingWrite`).
+    Retry(Box<dyn ReadJob>),
+    /// Sweep (`SqlDb::sweep`), then go on with the job when there is one (the next chunk of a
+    /// whole-file pass).
+    SweepThen(Option<Box<dyn ReadJob>>),
+}
+
+/// One read over a snapshot of the database, run on the parse pool.
+pub(crate) trait ReadJob: Send + 'static {
+    fn file(&self) -> FileId;
+    fn lane(&self) -> Lane;
+    /// The request was cancelled or replaced: the host drops it without reading.
+    fn cancelled(&self) -> bool;
+    /// Reads `a` (the file's text at `version`); runs on a pool thread. Drops `a` before it
+    /// returns.
+    fn run(self: Box<Self>, a: Analysis, version: u64) -> Next;
+    /// The host could not run it (the file is not open, no thread could start).
+    fn abandon(self: Box<Self>);
+}
+
+/// What the host is told.
+pub(crate) enum Cmd {
+    Open {
+        file: FileId,
+        buffer: TextBuffer,
+        version: u64,
+        ctx: DialectCtx,
+        flavor: ClientFlavor,
+        config: FileConfig,
+    },
+    Text {
+        file: FileId,
+        buffer: TextBuffer,
+        version: u64,
+    },
+    Dialect {
+        file: FileId,
+        ctx: DialectCtx,
+        flavor: ClientFlavor,
+    },
+    Config {
+        file: FileId,
+        config: FileConfig,
+    },
+    Close {
+        file: FileId,
+    },
+    Bind {
+        conn: ConnId,
+        source: CatalogSource,
+        state: Arc<ConnState>,
+    },
+    Unbind {
+        conn: ConnId,
+    },
+    /// The connection's pinned session (search path, current database; MEDIUM).
+    Session {
+        conn: ConnId,
+        session: PinnedSession,
+    },
+    /// Drain the bridges now (the app saw a catalog change).
+    Poll,
+    Read(Box<dyn ReadJob>),
+    /// A pool job ended: its lane's slot is free; what it asks next.
+    Finished {
+        lane: Lane,
+        next: Next,
+    },
+}
+
+// ## m5-t36-host: test hooks (some without `test-support`: `hacivat-app`'s tests use this crate
+// without it, and manifests are frozen).
+/// Where a reader's `sql-ide` entry ran (a probe).
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReaderProbe {
+    pub entry: &'static str,
+    pub thread: std::thread::ThreadId,
+    pub thread_name: Option<String>,
+    pub big_stack: bool,
+}
+
+/// What the host did (counters and probes for tests and the status bar).
+#[derive(Default)]
+pub(crate) struct HostStats {
+    /// Input writes (text, dialect, config, catalog, close).
+    pub writes: AtomicU64,
+    pub sweeps: AtomicU64,
+    /// Reads dispatched to the pool.
+    pub reads: AtomicU64,
+    /// Reads issued again after `PendingWrite`.
+    pub retries: AtomicU64,
+    /// Panics contained in a reader (and `PropagatedPanic`s).
+    pub panics: AtomicU64,
+    /// The first contained panic was logged.
+    pub logged: AtomicBool,
+    /// Probes are recorded.
+    pub probing: AtomicBool,
+    pub probes: Mutex<Vec<ReaderProbe>>,
+    /// Readers wait at their start while held.
+    pub hold: Mutex<bool>,
+    pub hold_cv: Condvar,
+    /// How many background reads run now (tests).
+    pub background: AtomicUsize,
+}
+
+impl HostStats {
+    /// Records where `entry` runs (when probing).
+    pub(crate) fn probe(&self, entry: &'static str) {
+        if !self.probing.load(Ordering::Relaxed) {
+            return;
+        }
+        let t = std::thread::current();
+        let p = ReaderProbe {
+            entry,
+            thread: t.id(),
+            thread_name: t.name().map(str::to_owned),
+            big_stack: sql_text::stack::on_big_stack(),
+        };
+        self.probes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(p);
+    }
+
+    /// Waits while readers are held (at most a minute).
+    pub(crate) fn wait_released(&self) {
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut held = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        while *held {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            held = self
+                .hold_cv
+                .wait_timeout(held, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// A reader panicked (or met a propagated panic): counted, logged once.
+    pub(crate) fn panicked(&self, what: &str) {
+        self.panics.fetch_add(1, Ordering::Relaxed);
+        if !self.logged.swap(true, Ordering::Relaxed) {
+            tracing::error!(
+                "a language request panicked ({what}); it answers empty, the editor goes on"
+            );
+        }
+    }
+}
+
+/// The analysis host: one per process (module docs).
+pub struct AnalysisHost {
+    /// The channel to the host thread. Jobs hold it weakly, so the thread ends with the last
+    /// holder of the host.
+    tx: Arc<Sender<Cmd>>,
+    pool: Arc<ParsePool>,
+    green: Arc<DropOnPool<GreenCache>>,
+    next_file: AtomicU32,
+    next_conn: AtomicU32,
+    /// Connection ids whose binding ended (their `Unbind` was sent first), for the next bind.
+    free_conns: Mutex<Vec<ConnId>>,
+    pub(crate) stats: Arc<HostStats>,
+}
+
+impl std::fmt::Debug for AnalysisHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnalysisHost")
+            .field("threads", &self.pool.threads())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The host thread's end of the channel, held weakly by jobs.
+pub(crate) type HostTx = Weak<Sender<Cmd>>;
+
+/// The pool's size in the app: `min(4, cores / 2)`, at least one.
+pub fn pool_threads() -> usize {
+    crate::worker::pool_threads()
+}
+
+impl AnalysisHost {
+    /// The process's host: every caller gets the same one while anyone holds it; with its last
+    /// holder gone its threads end and the next call starts a new one (never two at a time).
+    /// The app takes it once and hands it to every service (`SqlLanguageService::with_host`).
+    pub fn shared() -> Arc<AnalysisHost> {
+        static SHARED: Mutex<Weak<AnalysisHost>> = Mutex::new(Weak::new());
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(host) = shared.upgrade() {
+            return host;
+        }
+        let host = Arc::new(AnalysisHost::new(pool_threads()));
+        *shared = Arc::downgrade(&host);
+        host
+    }
+
+    /// A host of its own with a pool of `threads` threads (tests; the app uses
+    /// [`AnalysisHost::shared`]).
+    pub fn new(threads: usize) -> AnalysisHost {
+        let pool = Arc::new(ParsePool::new(threads));
+        // The cache is dropped on a big stack (R-M5-54), never on the UI thread.
+        let green = Arc::new(DropOnPool::without_pool(GreenCache::default()));
+        let (tx, rx) = mpsc::channel();
+        let tx = Arc::new(tx);
+        let stats = Arc::new(HostStats::default());
+        let thread = HostThread {
+            rx,
+            me: Arc::downgrade(&tx),
+            pool: pool.clone(),
+            green: green.clone(),
+            stats: stats.clone(),
+        };
+        // A host whose thread cannot start answers nothing: every read is abandoned (its
+        // request times out or is dropped), and nothing parses anywhere else.
+        if let Err(e) =
+            sql_text::stack::spawn_big_stack("hacivat-analysis-host".into(), move || thread.run())
+        {
+            tracing::error!("the analysis host could not start: {e}");
+        }
+        AnalysisHost {
+            tx,
+            pool,
+            green,
+            next_file: AtomicU32::new(1),
+            next_conn: AtomicU32::new(1),
+            free_conns: Mutex::new(Vec::new()),
+            stats,
+        }
+    }
+
+    /// The parse pool (the M3 workers' passes, the readers, Run's subquery oracle).
+    pub fn pool(&self) -> &Arc<ParsePool> {
+        &self.pool
+    }
+
+    /// The shared green cache (the workers' `DocSyntax` and salsa's `parse`, R-M5-5).
+    pub(crate) fn green(&self) -> &Arc<DropOnPool<GreenCache>> {
+        &self.green
+    }
+
+    pub(crate) fn file_id(&self) -> FileId {
+        FileId(self.next_file.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// A connection id for a new binding (a released one first).
+    pub(crate) fn conn_id(&self) -> ConnId {
+        let free = self
+            .free_conns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        free.unwrap_or_else(|| ConnId(self.next_conn.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    /// Ends the binding of `conn` (its snapshot is released); the id is reused afterwards.
+    pub(crate) fn unbind(&self, conn: ConnId) {
+        self.send(Cmd::Unbind { conn });
+        self.free_conns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(conn);
+    }
+
+    pub(crate) fn send(&self, cmd: Cmd) {
+        // The host thread is gone only if it could not start: the command is dropped (a read
+        // in it is abandoned by its drop).
+        let _ = self.tx.send(cmd);
+    }
+
+    /// How many input writes the host has made (a test hook).
+    #[doc(hidden)]
+    pub fn writes(&self) -> u64 {
+        self.stats.writes.load(Ordering::Relaxed)
+    }
+
+    /// How many sweeps the host has made (a test hook).
+    #[doc(hidden)]
+    pub fn sweeps(&self) -> u64 {
+        self.stats.sweeps.load(Ordering::Relaxed)
+    }
+
+    /// How many reads the host dispatched, and how many it issued again (test hooks).
+    #[doc(hidden)]
+    pub fn reads(&self) -> (u64, u64) {
+        (
+            self.stats.reads.load(Ordering::Relaxed),
+            self.stats.retries.load(Ordering::Relaxed),
+        )
+    }
+
+    /// How many reader panics were contained (a test hook).
+    #[doc(hidden)]
+    pub fn reader_panics(&self) -> u64 {
+        self.stats.panics.load(Ordering::Relaxed)
+    }
+
+    /// Starts recording where readers run, and returns what was recorded so far (test hooks).
+    #[doc(hidden)]
+    pub fn probe_readers(&self, on: bool) {
+        self.stats.probing.store(on, Ordering::Relaxed);
+    }
+
+    #[doc(hidden)]
+    pub fn reader_probes(&self) -> Vec<ReaderProbe> {
+        std::mem::take(
+            &mut *self
+                .stats
+                .probes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// Holds every reader at its start (`true`) until released (`false`), at most a minute
+    /// (a test hook). A held reader holds its snapshot: a write waits for its release.
+    #[doc(hidden)]
+    pub fn hold_readers(&self, on: bool) {
+        *self
+            .stats
+            .hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = on;
+        self.stats.hold_cv.notify_all();
+    }
+}
+
+impl Drop for AnalysisHost {
+    fn drop(&mut self) {
+        // Readers wait no longer: the host is going.
+        self.hold_readers(false);
+    }
+}
+
+/// What the host knows of an open file.
+struct FileState {
+    /// The editor version of the text written last.
+    version: u64,
+}
+
+/// The host thread's state.
+struct HostThread {
+    rx: Receiver<Cmd>,
+    me: HostTx,
+    pool: Arc<ParsePool>,
+    green: Arc<DropOnPool<GreenCache>>,
+    stats: Arc<HostStats>,
+}
+
+struct HostState {
+    db: SqlDb,
+    files: HashMap<FileId, FileState>,
+    bridges: HashMap<ConnId, Bridge>,
+    /// Reads waiting for a pool slot (background lane) or for the next turn.
+    queue: VecDeque<Box<dyn ReadJob>>,
+    background: usize,
+    background_limit: usize,
+    me: HostTx,
+    pool: Arc<ParsePool>,
+    stats: Arc<HostStats>,
+}
+
+impl HostThread {
+    fn run(self) {
+        debug_assert!(
+            sql_text::stack::on_big_stack(),
+            "the host runs on a big stack"
+        );
+        let HostThread {
+            rx,
+            me,
+            pool,
+            green,
+            stats,
+        } = self;
+        let mut st = HostState {
+            db: SqlDb::with_green_cache(green),
+            files: HashMap::new(),
+            bridges: HashMap::new(),
+            queue: VecDeque::new(),
+            background: 0,
+            background_limit: pool.threads().saturating_sub(1).max(1),
+            me,
+            pool,
+            stats,
+        };
+        loop {
+            let first = if st.bridges.is_empty() {
+                match rx.recv() {
+                    Ok(c) => Some(c),
+                    Err(_) => break,
+                }
+            } else {
+                match rx.recv_timeout(BRIDGE_POLL) {
+                    Ok(c) => Some(c),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            };
+            let mut batch: Vec<Cmd> = first.into_iter().collect();
+            while let Ok(c) = rx.try_recv() {
+                batch.push(c);
+            }
+            st.apply(batch);
+            st.poll_bridges();
+            st.dispatch();
+        }
+        // Every holder is gone. Queued reads are abandoned; the database (and its trees) is
+        // dropped here, on this big stack.
+        for job in st.queue.drain(..) {
+            job.abandon();
+        }
+        st.bridges.clear();
+        drop(st);
+    }
+}
+
+impl HostState {
+    fn wrote(&self, before: u64) {
+        let after = self.db.revision();
+        self.stats
+            .writes
+            .fetch_add(after.saturating_sub(before), Ordering::Relaxed);
+    }
+
+    /// Applies a batch in order; a text superseded by a later text of the same file (with no
+    /// open or close of it between) is skipped: only the newest is made and written.
+    fn apply(&mut self, batch: Vec<Cmd>) {
+        let n = batch.len();
+        let mut superseded = vec![false; n];
+        let mut later_text: HashMap<FileId, usize> = HashMap::new();
+        for (i, c) in batch.iter().enumerate().rev() {
+            match c {
+                Cmd::Text { file, .. } => {
+                    if later_text.contains_key(file) {
+                        superseded[i] = true;
+                    }
+                    later_text.insert(*file, i);
+                }
+                Cmd::Open { file, .. } | Cmd::Close { file } => {
+                    later_text.remove(file);
+                }
+                _ => {}
+            }
+        }
+        for (i, c) in batch.into_iter().enumerate() {
+            if superseded[i] {
+                // Its version still counts: the newer text is what that version became.
+                continue;
+            }
+            self.apply_one(c);
+        }
+    }
+
+    fn apply_one(&mut self, c: Cmd) {
+        let before = self.db.revision();
+        match c {
+            Cmd::Open {
+                file,
+                buffer,
+                version,
+                ctx,
+                flavor,
+                config,
+            } => {
+                let text = text_of(&buffer);
+                drop(buffer);
+                self.db.open(file, text, ctx, flavor, &config);
+                self.files.insert(file, FileState { version });
+            }
+            Cmd::Text {
+                file,
+                buffer,
+                version,
+            } => {
+                let Some(f) = self.files.get_mut(&file) else {
+                    return;
+                };
+                f.version = version;
+                let text = text_of(&buffer);
+                drop(buffer);
+                self.db.set_text(file, text);
+            }
+            Cmd::Dialect { file, ctx, flavor } => self.db.set_dialect(file, ctx, flavor),
+            Cmd::Config { file, config } => self.db.set_config(file, &config),
+            Cmd::Close { file } => {
+                self.files.remove(&file);
+                self.db.close(file);
+            }
+            Cmd::Bind {
+                conn,
+                source,
+                state,
+            } => {
+                let mut b = Bridge::new(conn, source, state);
+                b.write_current(&mut self.db);
+                self.bridges.insert(conn, b);
+            }
+            Cmd::Unbind { conn } => {
+                if let Some(mut b) = self.bridges.remove(&conn) {
+                    // The snapshot it wrote is released (an empty view of the same rules).
+                    b.release(&mut self.db);
+                }
+            }
+            Cmd::Session { conn, session } => self.db.set_session(conn, session),
+            Cmd::Poll => {}
+            Cmd::Read(job) => self.queue.push_back(job),
+            Cmd::Finished { lane, next } => {
+                if lane == Lane::Background {
+                    self.background = self.background.saturating_sub(1);
+                    self.stats
+                        .background
+                        .store(self.background, Ordering::Relaxed);
+                }
+                match next {
+                    Next::Done => {}
+                    Next::Retry(job) => {
+                        self.stats.retries.fetch_add(1, Ordering::Relaxed);
+                        self.queue.push_back(job);
+                    }
+                    Next::SweepThen(job) => {
+                        self.db.sweep();
+                        self.stats.sweeps.fetch_add(1, Ordering::Relaxed);
+                        if let Some(job) = job {
+                            self.queue.push_back(job);
+                        }
+                    }
+                }
+            }
+        }
+        self.wrote(before);
+    }
+
+    fn poll_bridges(&mut self) {
+        let before = self.db.revision();
+        for b in self.bridges.values_mut() {
+            b.poll(&mut self.db);
+        }
+        self.wrote(before);
+    }
+
+    /// Sends what can run to the pool; a background read waits for a free slot.
+    fn dispatch(&mut self) {
+        let mut waiting = VecDeque::new();
+        while let Some(job) = self.queue.pop_front() {
+            if job.cancelled() {
+                continue;
+            }
+            let Some(version) = self.files.get(&job.file()).map(|f| f.version) else {
+                job.abandon();
+                continue;
+            };
+            let lane = job.lane();
+            if lane == Lane::Background {
+                if self.background >= self.background_limit {
+                    waiting.push_back(job);
+                    continue;
+                }
+                self.background += 1;
+                self.stats
+                    .background
+                    .store(self.background, Ordering::Relaxed);
+            }
+            self.stats.reads.fetch_add(1, Ordering::Relaxed);
+            let a = self.db.analysis();
+            let me = self.me.clone();
+            let stats = self.stats.clone();
+            let spawned = self.pool.spawn(Box::new(move || {
+                stats.wait_released();
+                let next = job.run(a, version);
+                // The host is gone only when every holder let go: nothing to tell then.
+                if let Some(tx) = me.upgrade() {
+                    let _ = tx.send(Cmd::Finished { lane, next });
+                }
+            }));
+            if spawned.is_err() && lane == Lane::Background {
+                self.background = self.background.saturating_sub(1);
+            }
+        }
+        self.queue = waiting;
+    }
+}
+
+/// The text of `buffer` as the editor's offsets count it (without a byte-order mark), made on
+/// the host thread.
+fn text_of(buffer: &TextBuffer) -> Arc<str> {
+    let len = buffer.len_bytes();
+    let mut s = String::with_capacity(len);
+    for c in buffer.chunks_in(0..len) {
+        s.push_str(c);
+    }
+    Arc::from(s)
+}
+
+// ---- the readers -----------------------------------------------------------------------------
+
+/// The `sql-ide` entries the readers call: completion, hover and the diagnostics aggregation
+/// (Tasks 33a-35; same-wave stubs until they land, ADR 0010 `## m5-t36`). Tests swap them for
+/// fakes (`SqlLanguageService::set_readers`, feature `test-support`).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Readers {
+    pub completion: CompletionReader,
+    pub hover: HoverReader,
+    pub diagnostics: DiagnosticsReader,
+}
+
+/// `sql_ide::completions`' shape.
+pub type CompletionReader = fn(
+    &Analysis,
+    FileId,
+    TextSize,
+    Trigger,
+    &CompletionConfig,
+) -> Result<CompletionList, Cancelled>;
+/// `sql_ide::hover`'s shape.
+pub type HoverReader = fn(&Analysis, FileId, TextSize) -> Result<Option<HoverInfo>, Cancelled>;
+/// `sql_ide::diagnostics`' shape.
+pub type DiagnosticsReader = fn(&Analysis, FileId, TextRange) -> Result<Vec<Diag>, Cancelled>;
+
+impl Default for Readers {
+    fn default() -> Self {
+        Readers {
+            completion: sql_ide::completions,
+            hover: sql_ide::hover,
+            diagnostics: sql_ide::diagnostics,
+        }
+    }
+}
+
+impl std::fmt::Debug for Readers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Readers").finish_non_exhaustive()
+    }
+}
+
+/// What a read gave.
+#[derive(Debug)]
+pub(crate) enum Outcome<T> {
+    /// The answer for the file's text at `version`.
+    Ready { version: u64, value: T },
+    /// The host's text was at another version than the request's (more edits came first): the
+    /// request's offsets mean nothing there.
+    Stale,
+    /// A contained panic, a propagated panic, or a read cancelled by writes more often than
+    /// [`MAX_RETRIES`]: an empty result.
+    Empty,
+}
+
+/// Where a pool job puts its outcome for the UI thread's poller (which looks every
+/// `READ_POLL`; nothing on the pool wakes a GPUI task, ADR 0010 `m5-t18-fr1` I1).
+pub(crate) struct Slot<T>(Mutex<Option<Outcome<T>>>);
+
+impl<T> Slot<T> {
+    pub(crate) fn new() -> Arc<Slot<T>> {
+        Arc::new(Slot(Mutex::new(None)))
+    }
+
+    fn put(&self, o: Outcome<T>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(o);
+    }
+
+    pub(crate) fn take(&self) -> Option<Outcome<T>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// One request's cancellation: a flag the host and the job read, and the salsa handle of the
+/// snapshot it reads now (a newer request of the same kind cancels the older at once,
+/// `Cancelled::Local`).
+#[derive(Default)]
+pub(crate) struct Ticket {
+    cancelled: AtomicBool,
+    handle: Mutex<Option<CancelHandle>>,
+}
+
+impl Ticket {
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        if let Some(h) = self
+            .handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            h.cancel();
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Registers the snapshot a job reads; `false` when the request is already cancelled.
+    fn reading(&self, a: &Analysis) -> bool {
+        *self.handle.lock().unwrap_or_else(PoisonError::into_inner) = Some(a.cancel_handle());
+        !self.is_cancelled()
+    }
+
+    fn done(&self) {
+        *self.handle.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+type PointFn<T> = Box<dyn Fn(&Analysis, FileId) -> Result<T, Cancelled> + Send>;
+
+/// A read at one place of the document (completion, hover): immediate lane, for exactly the
+/// request's version.
+pub(crate) struct PointRead<T: Send + 'static> {
+    pub file: FileId,
+    pub version: u64,
+    pub entry: &'static str,
+    pub read: PointFn<T>,
+    pub slot: Arc<Slot<T>>,
+    pub ticket: Arc<Ticket>,
+    pub stats: Arc<HostStats>,
+    pub tries: u8,
+}
+
+impl<T: Send + 'static> ReadJob for PointRead<T> {
+    fn file(&self) -> FileId {
+        self.file
+    }
+
+    fn lane(&self) -> Lane {
+        Lane::Immediate
+    }
+
+    fn cancelled(&self) -> bool {
+        self.ticket.is_cancelled()
+    }
+
+    fn run(mut self: Box<Self>, a: Analysis, version: u64) -> Next {
+        debug_assert!(
+            sql_text::stack::on_big_stack(),
+            "a reader off the big stack"
+        );
+        if version != self.version {
+            drop(a);
+            self.slot.put(Outcome::Stale);
+            return Next::Done;
+        }
+        if !self.ticket.reading(&a) {
+            drop(a);
+            return Next::Done;
+        }
+        self.stats.probe(self.entry);
+        let r = catch_unwind(AssertUnwindSafe(|| (self.read)(&a, self.file)));
+        // The snapshot goes before anything else: the host may be waiting to write.
+        drop(a);
+        self.ticket.done();
+        match r {
+            Ok(Ok(value)) => self.slot.put(Outcome::Ready { version, value }),
+            Ok(Err(Cancelled::PendingWrite)) => {
+                if self.tries < MAX_RETRIES && !self.ticket.is_cancelled() {
+                    self.tries += 1;
+                    return Next::Retry(self);
+                }
+                self.slot.put(Outcome::Empty);
+            }
+            Ok(Err(Cancelled::PropagatedPanic)) | Err(_) => {
+                self.stats.panicked(self.entry);
+                self.slot.put(Outcome::Empty);
+            }
+            // Cancelled by its own ticket: nobody waits for it.
+            Ok(Err(_)) => {}
+        }
+        Next::Done
+    }
+
+    fn abandon(self: Box<Self>) {
+        self.slot.put(Outcome::Empty);
+    }
+}
+
+/// Which diagnostics a pass keeps (UI-EDIT-15 step 3: parse diagnostics at once, the others
+/// 150 ms after the last edit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Stage {
+    /// The own parser's errors.
+    Parse,
+    /// Everything else (resolution, libpg_query's first error, lint).
+    Semantic,
+}
+
+impl Stage {
+    fn keeps(self, d: &Diag) -> bool {
+        (d.source == sql_syntax::DiagSource::Parse) == (self == Stage::Parse)
+    }
+}
+
+/// A diagnostics pass's answer: the diagnostics (document offsets) and whether the file is in
+/// sema's viewport-only tier (R-M5-16, R-M5-82).
+#[derive(Debug, Default)]
+pub(crate) struct DiagAnswer {
+    pub diags: Vec<Diag>,
+    pub large: bool,
+}
+
+/// A diagnostics pass over the whole file in chunks of [`CHUNK_STATEMENTS`] statements with a
+/// sweep between them, or over the viewport only in the viewport-only tier (background lane).
+pub(crate) struct DiagPass {
+    pub file: FileId,
+    pub stage: Stage,
+    pub read: DiagnosticsReader,
+    /// The editor's viewport (its statements are read in the viewport-only tier).
+    pub viewport: Option<TextRange>,
+    pub slot: Arc<Slot<DiagAnswer>>,
+    pub ticket: Arc<Ticket>,
+    pub stats: Arc<HostStats>,
+    pub tries: u8,
+    /// The version the chunks so far read (a new text starts over).
+    pub at: Option<u64>,
+    /// The first statement of the next chunk.
+    pub next: usize,
+    pub acc: Vec<Diag>,
+}
+
+/// One step of a pass.
+enum Step {
+    Chunk,
+    End { large: bool, statements: usize },
+}
+
+impl DiagPass {
+    fn step(&mut self, a: &Analysis) -> Result<Step, Cancelled> {
+        let large = a.is_large(self.file)?;
+        if large {
+            if let Some(v) = self.viewport {
+                let mut got = (self.read)(a, self.file, v)?;
+                got.retain(|d| self.stage.keeps(d));
+                self.acc = got;
+            }
+            return Ok(Step::End {
+                large,
+                statements: 0,
+            });
+        }
+        let ranges = a.statement_ranges(self.file)?;
+        let n = ranges.len();
+        if self.next >= n {
+            return Ok(Step::End {
+                large,
+                statements: n,
+            });
+        }
+        let to = (self.next + CHUNK_STATEMENTS).min(n);
+        let range = TextRange::new(ranges[self.next].start(), ranges[to - 1].end());
+        let got = (self.read)(a, self.file, range)?;
+        for d in got {
+            let seen = self
+                .acc
+                .iter()
+                .any(|o| o.range == d.range && o.code == d.code);
+            if self.stage.keeps(&d) && !seen {
+                self.acc.push(d);
+            }
+        }
+        self.next = to;
+        Ok(if to < n {
+            Step::Chunk
+        } else {
+            Step::End {
+                large,
+                statements: n,
+            }
+        })
+    }
+}
+
+impl ReadJob for DiagPass {
+    fn file(&self) -> FileId {
+        self.file
+    }
+
+    fn lane(&self) -> Lane {
+        Lane::Background
+    }
+
+    fn cancelled(&self) -> bool {
+        self.ticket.is_cancelled()
+    }
+
+    fn run(mut self: Box<Self>, a: Analysis, version: u64) -> Next {
+        debug_assert!(
+            sql_text::stack::on_big_stack(),
+            "a reader off the big stack"
+        );
+        if self.at != Some(version) {
+            // The first chunk, or the text changed between chunks: start over.
+            self.at = Some(version);
+            self.next = 0;
+            self.acc.clear();
+        }
+        if !self.ticket.reading(&a) {
+            drop(a);
+            return Next::Done;
+        }
+        self.stats.probe("diagnostics");
+        let r = catch_unwind(AssertUnwindSafe(|| self.step(&a)));
+        drop(a);
+        self.ticket.done();
+        match r {
+            Ok(Ok(Step::Chunk)) => Next::SweepThen(Some(self)),
+            Ok(Ok(Step::End { large, statements })) => {
+                let diags = std::mem::take(&mut self.acc);
+                self.slot.put(Outcome::Ready {
+                    version,
+                    value: DiagAnswer { diags, large },
+                });
+                if statements > LRU_STATEMENTS {
+                    Next::SweepThen(None)
+                } else {
+                    Next::Done
+                }
+            }
+            Ok(Err(Cancelled::PendingWrite)) => {
+                if self.tries < MAX_RETRIES && !self.ticket.is_cancelled() {
+                    self.tries += 1;
+                    return Next::Retry(self);
+                }
+                self.slot.put(Outcome::Empty);
+                Next::Done
+            }
+            Ok(Err(Cancelled::PropagatedPanic)) | Err(_) => {
+                self.stats.panicked("diagnostics");
+                self.slot.put(Outcome::Empty);
+                Next::Done
+            }
+            Ok(Err(_)) => Next::Done,
+        }
+    }
+
+    fn abandon(self: Box<Self>) {
+        self.slot.put(Outcome::Empty);
+    }
+}

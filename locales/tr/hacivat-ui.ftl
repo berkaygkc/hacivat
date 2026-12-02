@@ -5707,3 +5707,9 @@ hv-editor-soft-wrap-on = Satır sarma açık
 hv-editor-soft-wrap-off = Satır sarma kapalı
 # Review: PO
 hv-editor-soft-wrap-reduced = Kısıtlı modda satırlar sarılmaz (büyük dosya); hiçbir şey değişmedi.
+
+## m5-t36-status
+# Review: PO
+hv-status-resolve-playground = Deneme
+# Review: PO
+hv-status-resolve-script = Betik

@@ -227,7 +227,8 @@ impl DdlView {
             .and_then(|m| m.get(profile))
             .map_or(DbmsKind::Postgres, |p| p.engine);
         let doc = DocId(DOC_BASE + object.0);
-        let service = SqlLanguageService::new();
+        // ## m5-t36 (named exception): the app's one analysis host.
+        let service = SqlLanguageService::with_host(crate::console::view::language_host(cx));
         service.set_sql_context(
             doc,
             DialectCtx::new(live::dialect_of(dbms), None),
