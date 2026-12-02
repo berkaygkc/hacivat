@@ -5467,3 +5467,59 @@ stale scopes reused after a comment edit, `resolve` reading the full context —
 - **Task 43:** measure a keystroke in a 50,000-statement Script file (`split` and
   `script_effects` run per keystroke and are `O(n)`; the documented fallback is to hand the
   worker's split to salsa as inputs), and the dense memory case above.
+
+## m5-t25-fr1 — review fix round 1 (supersedes the m5-t25 points named below)
+
+(Review of `19c6216a`: no stale answer under a 200-seed × 40-step edit differential, eviction
+pressure and cancellation; the one-pass fold is equivalent; trivia backdating and `IF NOT EXISTS`
+fail closed. The reviewer's probes are kept as `sql-sema/tests/review_fr1.rs`, 7 tests.)
+
+- **I1: memory after close (supersedes m5-t25's "Close" point and the `StmtSlot` line of "Inputs
+  and durability").** `StmtSlot`, interned from `Analysis` (outside any query), had durability
+  `MAX`: salsa never reuses such a key, so every place's memos lived forever (the dense file held
+  72.9 MB after close, +42 MB per open/close cycle). Now:
+  - `StmtSlot` is a **tracked struct** created only by the per-file query `slots(file)` (which
+    reads the projection `stmt_count`): a place past the end of the file (an edit that removes
+    statements, a close) is deleted when `slots` runs again, and salsa drops every memo keyed by
+    it (`delete_entity` clears the memo table). Places that stay keep their identity and memos.
+  - `close` empties the inputs and runs `slots`, `script_effects` and `contexts` over the empty
+    text on the host thread, so the file-level memos hold nothing of it; the inputs go to a free
+    list that the next `open` reuses (salsa cannot delete an input).
+  - **What stays after close** is keyed by statement text: the interned `StmtText` (with its
+    text), its evicted `parse` memo and its `stmt_effects` memo, about 0.6 KB a statement, until
+    salsa reuses those keys (after three revisions without a read, one key per new key interned;
+    salsa has no API to reclaim stale interned keys eagerly), plus the service's green cache
+    (bounded, 2,048 parses). Measured (release, the dense file, 29,556 statements): 45.3 MB open
+    → **21.6 MB after close** (17.3 MB of it without the green cache); cycles 21.6 → 23.3 → 23.3 MB
+    (no growth after the first reopen). Test `closing_a_file_frees_its_memory`
+    (`#[ignore = "perf"]`). **Not "a few MB"**: reaching that needs a content-keyed `parse` outside
+    salsa (the plan lists it as a tracked query) or an eager interned-key reclaim salsa does not
+    have; left for the controller.
+- **I2: a large file's statement 0 after a client command** (supersedes m5-t25's "Large files"
+  point). In the viewport-only tier a statement sees the start context only when **no unit**
+  precedes it (`split_shape.stmts[idx] == 0`); after any statement or client command (psql `\c`,
+  mysql `source`, sqlite3 `.open`, …) it sees the unknown fold. Test
+  `large_file_statement_zero_after_client_command` (three flavors, both tiers, with and without
+  the command).
+- **Ruling R-M5-82 (memory bound).** Sema works in the viewport-only tier above **16,000
+  statements** (`queries::SEMA_LARGE_STATEMENTS`) or above 4 MiB (or the editor's reduced tier),
+  whichever comes first. The held-memory estimate `6.8 MB + 1.79 KB × statements + 6.4 × bytes`
+  is 62.3 MB at the tier corner (16,000 statements, 4 MiB). `memory_for_a_2mb_file_is_under_64mb`
+  now asserts the corner estimate, the reference document (37.5 MB held, estimate 37.3 MB, within
+  10 %) and the dense document (now viewport-only: **45.5 MB held**, peak 193 MB when every
+  statement is asked for in one revision) under 64 MB. This supersedes m5-t25's memory table row
+  "dense … recorded, not bounded".
+- **Minors.** `sweep()` cancels every reader in flight (`Err(PendingWrite)`), documented.
+  `revision()` counts input writes, one per changed input field (`close` counts each of its
+  writes; creating an input is not a write), documented.
+
+### Carries (added)
+
+- **Task 36:** run a whole-file pass in chunks of at most 2,000 statements with `sweep()` between
+  chunks (peak ≈ held + 11 MB) and re-issue a read that got `PendingWrite` from a sweep; in the
+  viewport-only tier (above 16,000 statements or 4 MiB) ask for the viewport's and the caret's
+  statements only.
+- **Task 43:** besides `split` (`O(n)` per keystroke), measure `script_effects` (re-run on every
+  edit that changes a statement's text: one memo hit per statement, a parse per changed one) and
+  `contexts` (re-run on every edit that changes an effect: `O(n + k)` fold and overlay builds,
+  then every statement's `scopes` re-runs and backdates) on a 16,000-statement Script file.

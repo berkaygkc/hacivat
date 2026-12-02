@@ -191,9 +191,12 @@ pub(crate) struct StmtText<'db> {
     pub(crate) text: Arc<str>,
 }
 
-/// A statement's place in a file: the key of every context-dependent query (one interned table
-/// for all of them).
-#[salsa::interned]
+/// A statement's place in a file: the key of every context-dependent query. A tracked struct
+/// that only `queries::slots` creates (## m5-t25-fr1, I1): when a file loses statements (an
+/// edit, a close) the places past its end are deleted and **their memos are dropped with
+/// them**. (Interned outside a query, as the first version did, a key is immortal and keeps its
+/// memos forever.)
+#[salsa::tracked]
 pub(crate) struct StmtSlot<'db> {
     #[returns(copy)]
     pub(crate) file: SourceFile,

@@ -24,10 +24,10 @@
 //! **Stacks (R-M5-25).** Queries parse and walk trees, and dropping a database drops trees: the
 //! host writes and drops [`SqlDb`] on its big-stack thread, readers run on the parse pool.
 //!
-//! **Large files (R-M5-16).** [`Analysis::is_large`] is the editor's reduced tier, more than
-//! 4 MiB or more than 50,000 statements (`sql_parser::incremental::viewport_only`). Readers then
-//! ask for the viewport's and the caret's statements only, and a Script context reads no earlier
-//! statement (every lookup that could depend on one is `Unknown`).
+//! **Large files (R-M5-16, R-M5-82).** [`Analysis::is_large`] is the editor's reduced tier,
+//! more than 4 MiB, or more than 16,000 statements (R-M5-82: the memory budget). Readers then
+//! ask for the viewport's and the caret's statements only, and a Script context reads no unit
+//! before the statement (every lookup that could depend on one is `Unknown`).
 
 mod db;
 mod queries;
@@ -140,6 +140,9 @@ pub struct SqlDb {
     connections: HashMap<ConnId, Connection>,
     /// Sessions set before their connection's catalog.
     pending_sessions: HashMap<ConnId, PinnedSession>,
+    /// The inputs of closed files, emptied, for the next `open` (## m5-t25-fr1, I1): salsa
+    /// cannot delete an input, so a closed file's inputs are reused instead of piling up.
+    free: Vec<FileInputs>,
     revision: u64,
 }
 
@@ -174,6 +177,7 @@ impl SqlDb {
             files: Arc::new(HashMap::new()),
             connections: HashMap::new(),
             pending_sessions: HashMap::new(),
+            free: Vec::new(),
             revision: 0,
         }
     }
@@ -188,7 +192,9 @@ impl SqlDb {
         }
     }
 
-    /// The number of input writes so far: a reader's results are for this revision.
+    /// How many input values this database has written (one per changed input field; creating
+    /// an input is not a write): a snapshot's results are for the count it was taken at, and a
+    /// write that changes nothing does not count.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -284,6 +290,25 @@ impl SqlDb {
             return;
         }
         let connection = self.connection_of(config);
+        if let Some(f) = self.free.pop() {
+            // A closed file's inputs: its places are gone (its text is empty), so every memo
+            // keyed by them was dropped; the writes below make it the new document.
+            if f.file.id(&self.db) != file {
+                f.file.set_id(&mut self.db).to(file);
+                self.bump();
+            }
+            Arc::make_mut(&mut self.files).insert(
+                file,
+                FileInputs {
+                    conn: config.connection,
+                    ..f
+                },
+            );
+            self.set_dialect(file, ctx, flavor);
+            self.set_config(file, config);
+            self.set_text(file, text);
+            return;
+        }
         let settings = FileSettings::builder(
             connection,
             config.mode,
@@ -374,24 +399,42 @@ impl SqlDb {
         }
     }
 
-    /// Closes `file`: its inputs are emptied (no text, no connection), so nothing of it stays
-    /// reachable from a query that is asked again, and salsa's interned-value collection
-    /// frees its statements' memos; the id is forgotten.
+    /// Closes `file` (## m5-t25-fr1, I1). Its inputs are emptied (no text, no connection) and
+    /// the file-level queries run once over the empty text, so they hold nothing of it: its
+    /// statement places are deleted with every memo keyed by them, and its split, effects and
+    /// contexts become empty. The inputs go to a free list that the next `open` reuses. What
+    /// stays is keyed by statement text (`parse`, `stmt_effects`: evicted trees, small headers)
+    /// until salsa reuses those keys (after three revisions without a read). Like a write, it
+    /// waits until every [`Analysis`] is dropped.
     pub fn close(&mut self, file: FileId) {
         let Some(f) = self.files.get(&file).copied() else {
             return;
         };
-        f.file.set_text(&mut self.db).to(Arc::from(""));
-        f.settings.set_connection(&mut self.db).to(None);
-        self.bump();
         Arc::make_mut(&mut self.files).remove(&file);
+        if !f.file.text(&self.db).is_empty() {
+            f.file.set_text(&mut self.db).to(Arc::from(""));
+            self.bump();
+        }
+        if f.settings.connection(&self.db).is_some() {
+            f.settings.set_connection(&mut self.db).to(None);
+            self.bump();
+        }
+        // Run the file-level queries over the empty text (on the host thread: no snapshot is
+        // held while it writes, and an empty file parses nothing).
+        let db: &Db = &self.db;
+        let _ = queries::slots(db, f.file);
+        let _ = queries::script_effects(db, f.file);
+        let _ = queries::contexts(db, f.file);
+        self.free.push(f);
     }
 
     /// Lets the queries with an LRU limit (`parse`, `ast_shape`, `scopes`, `resolve`: 512
     /// statements each) drop what they hold beyond it. salsa evicts
     /// only at a new revision (Task 1d (i)), so every input write does it too; the host calls
-    /// this when it goes idle after analysing a large document. Like a write, it waits until
-    /// every [`Analysis`] is dropped.
+    /// this when it goes idle after analysing a large document. Like a write, it **cancels every
+    /// reader in flight** (`Err(Cancelled::PendingWrite)`) and waits until every [`Analysis`] is
+    /// dropped: the host sweeps between reader passes and re-issues a read that got
+    /// `PendingWrite` from a sweep.
     pub fn sweep(&mut self) {
         use salsa::Database as _;
         self.db.trigger_lru_eviction();

@@ -163,10 +163,22 @@ fn analysed(name: &str, text: &str) -> (isize, isize) {
     (held, peak)
 }
 
+/// The held-memory estimate of ruling R-M5-82: `6.8 MB + 1.79 KB × statements + 6.4 × bytes`.
+fn estimate(statements: usize, bytes: usize) -> f64 {
+    6.8e6 + 1.79e3 * statements as f64 + 6.4 * bytes as f64
+}
+
+const BUDGET: isize = 64 << 20;
+
 #[test]
 #[ignore = "perf"]
 fn memory_for_a_2mb_file_is_under_64mb() {
     big(|| {
+        // R-M5-82: sema's full tier ends at 16,000 statements or 4 MiB; the estimate at that
+        // corner is inside the budget.
+        let corner = estimate(16_000, 4 << 20);
+        println!("HV-FACT T25 memory_estimate_at_tier_corner={corner:.0}");
+        assert!(corner < BUDGET as f64, "{corner}");
         let text = reference_2mb();
         assert!(
             text.lines().count() >= 45_000,
@@ -174,8 +186,85 @@ fn memory_for_a_2mb_file_is_under_64mb() {
             text.lines().count()
         );
         let (held, _) = analysed("2mb", &text);
-        assert!(held < 64 << 20, "{held} bytes held for a 2 MB script");
-        // Recorded, not bounded (see `dense_2mb`).
-        let _ = analysed("2mb_dense", &dense_2mb());
+        assert!(held < BUDGET, "{held} bytes held for a 2 MB script");
+        // The full tier follows the estimate (within 10 %).
+        let est = estimate(text.matches(';').count(), text.len());
+        println!("HV-FACT T25 memory_2mb_estimate={est:.0}");
+        assert!(
+            (held as f64) < est * 1.1,
+            "{held} bytes held, estimate {est:.0}"
+        );
+        // The dense case (about 29,500 statements): over 16,000 statements, so the
+        // viewport-only tier (R-M5-82), and inside the budget even when every statement is
+        // asked for.
+        let dense = dense_2mb();
+        let (held, _) = analysed("2mb_dense", &dense);
+        assert!(held < BUDGET, "{held} bytes held for the dense 2 MB script");
+    });
+}
+
+/// I1 (## m5-t25-fr1): closing a file frees what its places and file-level queries held, and
+/// open/close cycles do not grow.
+#[test]
+#[ignore = "perf"]
+fn closing_a_file_frees_its_memory() {
+    big(|| {
+        let dense = dense_2mb();
+        let mut db = SqlDb::new();
+        db.set_catalog(C, Arc::new(seed()));
+        let other = sql_sema::FileId(9);
+        db.open(
+            other,
+            Arc::from("SELECT 1;"),
+            pg(),
+            ClientFlavor::None,
+            &script(),
+        );
+        let base = LIVE.load(Ordering::Relaxed);
+        let mut after_close = Vec::new();
+        for round in 0..3u32 {
+            db.open(
+                F,
+                Arc::from(dense.as_str()),
+                pg(),
+                ClientFlavor::None,
+                &script(),
+            );
+            let a = db.analysis();
+            let _ = a.diagnostics(F, everything()).expect("ok");
+            let _ = a.lint(F, everything()).expect("ok");
+            drop(a);
+            db.sweep();
+            let open = LIVE.load(Ordering::Relaxed) - base;
+            db.close(F);
+            // A few more revisions: reads of another file.
+            for k in 0..6 {
+                db.set_text(other, Arc::from(format!("SELECT {k};")));
+                let a = db.analysis();
+                let _ = a.diagnostics(other, everything()).expect("ok");
+                drop(a);
+                db.sweep();
+            }
+            let closed = LIVE.load(Ordering::Relaxed) - base;
+            println!("HV-FACT T25 close round={round} open_held={open} closed_held={closed}");
+            after_close.push(closed);
+        }
+        // What the file's places, split, effects and contexts held is gone. What stays is keyed
+        // by statement text until salsa reuses those keys (the interned `StmtText`, its evicted
+        // `parse` memo, the text: about 0.6 KB a statement) and the shared green cache (2,048
+        // parses at most): ADR 0010 `## m5-t25-fr1`.
+        let statements = dense.matches(';').count() as isize;
+        let residue = 1024 * statements + (6 << 20);
+        assert!(
+            after_close[0] < residue,
+            "{} bytes held after closing the dense file (bound {residue})",
+            after_close[0]
+        );
+        // Open/close cycles do not grow (the first reopen settles the free lists).
+        assert!(
+            after_close[1] <= after_close[0] + (4 << 20)
+                && after_close[2] <= after_close[1] + (1 << 20),
+            "open/close cycles grow: {after_close:?}"
+        );
     });
 }

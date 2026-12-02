@@ -3,8 +3,9 @@
 //! **Keys.** Context-free per-statement queries are keyed by the interned [`StmtText`] (dialect,
 //! server version, lex modes and text), so identical statements share them across positions and
 //! files: [`parse`], [`stmt_effects`] (plus the connection's `IdentCtx`), [`safety`]. **Every
-//! context-dependent query is keyed by the statement's place in a file** (the interned
-//! [`StmtSlot`]: file and index) and reads its context explicitly, through [`contexts`]:
+//! context-dependent query is keyed by the statement's place in a file** (the tracked
+//! [`StmtSlot`]: file and index, created by [`slots`] and deleted with its memos when the file
+//! loses that statement) and reads its context explicitly, through [`contexts`]:
 //! [`scopes`], [`resolve`], [`diagnostics`], [`lint`] (and [`ast_shape`], a projection). No
 //! query that reads a catalog, a session or the file's earlier statements is keyed by statement
 //! text alone, so two files (two connections, two dialects, Script and Playground) never share
@@ -189,12 +190,44 @@ pub(crate) fn stmt_at<'db>(db: &'db dyn SemaDb, slot: StmtSlot<'db>) -> Option<S
     Some(StmtText::new(db, file.dialect(db), text.clone()))
 }
 
-/// Whether the file is large (R-M5-16): the editor's reduced tier, more than 4 MiB, or more than
-/// 50,000 statements (`sql_parser::incremental::viewport_only`).
+/// Above this many statements sema works in the viewport-only tier (R-M5-82, which tightens
+/// R-M5-16's 50,000 for analysis: salsa's bookkeeping is about 1.8 KB a statement, and the
+/// alg/25 §2.1 budget is 64 MB).
+pub(crate) const SEMA_LARGE_STATEMENTS: usize = 16_000;
+
+/// Whether the file is large (R-M5-16, R-M5-82): the editor's reduced tier, more than 4 MiB
+/// (`sql_parser::incremental::viewport_only`), or more than [`SEMA_LARGE_STATEMENTS`].
 #[salsa::tracked(returns(copy))]
 pub(crate) fn is_large(db: &dyn SemaDb, file: SourceFile) -> bool {
     let s = split(db, file);
     viewport_only(s.bytes, s.stmts.len(), file.settings(db).reduced_tier(db))
+        || s.stmts.len() > SEMA_LARGE_STATEMENTS
+}
+
+/// How many statements the file has (a projection: an edit inside a statement keeps it).
+#[salsa::tracked(returns(copy))]
+pub(crate) fn stmt_count(db: &dyn SemaDb, file: SourceFile) -> u32 {
+    split_shape(db, file).stmts.len() as u32
+}
+
+/// Every statement place of the file ([`StmtSlot`]), created here and only here: a place past
+/// the end of the file (after an edit that removed statements, or a close) is deleted with its
+/// memos when this runs again (## m5-t25-fr1, I1). Runs again only when the count changes; the
+/// places that stay keep their identity (and memos).
+#[salsa::tracked(returns(ref))]
+pub(crate) fn slots<'db>(db: &'db dyn SemaDb, file: SourceFile) -> Vec<StmtSlot<'db>> {
+    (0..stmt_count(db, file))
+        .map(|idx| StmtSlot::new(db, file, idx))
+        .collect()
+}
+
+/// The place of statement `idx` (`None` past the end).
+pub(crate) fn slot_of<'db>(
+    db: &'db dyn SemaDb,
+    file: SourceFile,
+    idx: u32,
+) -> Option<StmtSlot<'db>> {
+    slots(db, file).get(idx as usize).copied()
 }
 
 // ------------------------------------------------------------------------------------------
@@ -513,7 +546,7 @@ pub(crate) struct CtxEntry {
 ///   answers as `fold_effects`); the views share structure (persistent overlays). A file of `n`
 ///   statements, `k` of them DDL, costs `O(n + k)` (the whole-prefix fold per statement was
 ///   `O(n·k)` in time and memory, ADR 0010 `## m5-t25`).
-/// - Large files (R-M5-16): no earlier statement is read; entry 1 folds one unknown effect.
+/// - Large files (R-M5-16, R-M5-82): no earlier unit is read; entry 1 folds one unknown effect.
 pub(crate) struct Contexts {
     pub(crate) entries: Vec<CtxEntry>,
     pub(crate) deltas: Vec<Arc<sql_catalog::DdlDelta>>,
@@ -614,7 +647,12 @@ pub(crate) fn contexts(db: &dyn SemaDb, file: SourceFile) -> Arc<Contexts> {
 pub(crate) fn ctx_index(db: &dyn SemaDb, file: SourceFile, idx: u32) -> u32 {
     match file.settings(db).mode(db) {
         ResolveMode::Playground => 0,
-        ResolveMode::Script if is_large(db, file) => u32::from(idx > 0),
+        // Any unit before the statement (an earlier statement, or a client command such as
+        // psql `\c`, mysql `source`, sqlite3 `.open`) is not read: entry 1 (## m5-t25-fr1, I2).
+        ResolveMode::Script if is_large(db, file) => {
+            let shape = split_shape(db, file);
+            u32::from(shape.stmts.get(idx as usize).is_none_or(|&u| u > 0))
+        }
         ResolveMode::Script => {
             let eff = script_effects(db, file);
             let unit = eff.stmts.get(idx as usize).copied().unwrap_or(u32::MAX);
@@ -923,7 +961,8 @@ pub(crate) fn safety<'db>(db: &'db dyn SemaDb, s: StmtText<'db>) -> Arc<SafetyRe
     Arc::new(classify(&s.text(db), &ctx))
 }
 
-/// The per-place queries by file and statement index (their key is the interned [`StmtSlot`]).
+/// The per-place queries by file and statement index: through [`slots`] (a place past the end
+/// answers what an empty statement would).
 pub(crate) mod at {
     use super::*;
 
@@ -932,30 +971,30 @@ pub(crate) mod at {
         file: SourceFile,
         idx: u32,
     ) -> Option<StmtText<'db>> {
-        super::stmt_at(db, StmtSlot::new(db, file, idx))
+        slot_of(db, file, idx).and_then(|s| super::stmt_at(db, s))
     }
 
     pub(crate) fn ast_shape(db: &dyn SemaDb, file: SourceFile, idx: u32) -> Option<AstShape> {
-        super::ast_shape(db, StmtSlot::new(db, file, idx))
+        slot_of(db, file, idx).and_then(|s| super::ast_shape(db, s))
     }
 
     pub(crate) fn effects_unknown_at(db: &dyn SemaDb, file: SourceFile, idx: u32) -> bool {
-        super::effects_unknown_at(db, StmtSlot::new(db, file, idx))
+        slot_of(db, file, idx).is_none_or(|s| super::effects_unknown_at(db, s))
     }
 
     pub(crate) fn scopes(db: &dyn SemaDb, file: SourceFile, idx: u32) -> Arc<ScopeTree> {
-        super::scopes(db, StmtSlot::new(db, file, idx))
+        slot_of(db, file, idx).map_or_else(Arc::default, |s| super::scopes(db, s))
     }
 
     pub(crate) fn resolve(db: &dyn SemaDb, file: SourceFile, idx: u32) -> Arc<[ResolvedName]> {
-        super::resolve(db, StmtSlot::new(db, file, idx))
+        slot_of(db, file, idx).map_or_else(|| Arc::from(Vec::new()), |s| super::resolve(db, s))
     }
 
     pub(crate) fn diagnostics(db: &dyn SemaDb, file: SourceFile, idx: u32) -> Arc<[Diag]> {
-        super::diagnostics(db, StmtSlot::new(db, file, idx))
+        slot_of(db, file, idx).map_or_else(no_diags, |s| super::diagnostics(db, s))
     }
 
     pub(crate) fn lint(db: &dyn SemaDb, file: SourceFile, idx: u32) -> Arc<[Diag]> {
-        super::lint(db, StmtSlot::new(db, file, idx))
+        slot_of(db, file, idx).map_or_else(no_diags, |s| super::lint(db, s))
     }
 }
