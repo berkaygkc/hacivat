@@ -53,6 +53,7 @@ fn pg_alias(name: &str, taken: &[Ident]) -> Option<String> {
         name,
         taken,
         custom: &custom,
+        required: false,
     })
 }
 
@@ -98,6 +99,7 @@ fn custom_alias_comes_first() {
             name: "customers",
             taken,
             custom: &custom,
+            required: false,
         })
     };
     assert_eq!(req("public", &[]).as_deref(), Some("cu"));
@@ -137,6 +139,7 @@ fn pg_non_ascii_alias_needs_a_known_multibyte_encoding() {
         name: "şube_kayıtları",
         taken: &[],
         custom: &custom,
+        required: false,
     });
     assert_eq!(a.as_deref(), Some("t"));
 }
@@ -162,6 +165,7 @@ fn collisions_follow_the_server_rule_and_unknown_is_colliding() {
             name,
             taken,
             custom: &custom,
+            required: false,
         })
     };
     assert_eq!(alias(0, "orders", &[bare("O")]).as_deref(), Some("o"));
@@ -175,6 +179,53 @@ fn collisions_follow_the_server_rule_and_unknown_is_colliding() {
     // PostgreSQL folds ASCII only: `ı` never meets `I` (which folds to `i`).
     assert_eq!(pg_alias("ılık", &[bare("I")]).as_deref(), Some("ı"));
     assert_eq!(pg_alias("items", &[bare("I")]).as_deref(), Some("i2"));
+}
+
+// ## m5-t33b-fr1
+
+/// Step 6 after the suffix: a numbered alias equal to the name tries the next number; a
+/// required alias (a self-join) numbers even a name equal to its initials.
+#[test]
+fn a_numbered_alias_equal_to_the_name_takes_the_next_number() {
+    let (d, ident, q) = (pg(), pg_ident(), utf8());
+    let mut custom = CustomAliases::default();
+    custom.insert("c2", "c");
+    let req = |name, taken: &[Ident], required| {
+        generate_alias(&AliasRequest {
+            dialect: &d,
+            ident: &ident,
+            quote: &q,
+            schema: None,
+            name,
+            taken,
+            custom: &custom,
+            required,
+        })
+    };
+    assert_eq!(req("c2", &[bare("c")], false).as_deref(), Some("c3"));
+    assert_eq!(req("t", &[], false), None);
+    assert_eq!(req("t", &[], true).as_deref(), Some("t2"));
+}
+
+/// MySQL 8.0.32 deprecates unquoted names starting with `$`: such a custom alias is not used.
+#[test]
+fn mysql_custom_alias_starting_with_a_dollar_is_refused() {
+    let d = DialectCtx::new(DialectId::MySql, Some(ServerVersion::new(8, 4, 0)));
+    let ident = IdentCtx::new(DialectId::MySql);
+    let q = QuoteCtx::default();
+    let mut custom = CustomAliases::default();
+    custom.insert("orders", "$o");
+    let a = generate_alias(&AliasRequest {
+        dialect: &d,
+        ident: &ident,
+        quote: &q,
+        schema: Some("hv"),
+        name: "orders",
+        taken: &[],
+        custom: &custom,
+        required: false,
+    });
+    assert_eq!(a.as_deref(), Some("o"));
 }
 
 // --- through completion -------------------------------------------------------------------

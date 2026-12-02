@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use sql_catalog::MemCatalog;
 use sql_dialect::{ClientFlavor, DialectCtx, DialectId, ServerVersion};
-use sql_ide::completion::insert::{InsertConfig, KeywordCase, QualifyPolicy, SuggestScope};
+use sql_ide::completion::insert::{
+    AliasMode, InsertConfig, KeywordCase, QualifyPolicy, SuggestScope,
+};
 use sql_ide::{CompletionConfig, CompletionItem, CompletionList, Trigger, completions};
 use sql_resolve::ResolveMode;
 use sql_sema::{ConnId, FileConfig, FileId, SqlDb};
@@ -275,6 +277,14 @@ fn row_number_gets_over() {
         "SELECT row_num┃",
     );
     assert_eq!(&*first(&l).insert.text, "row_number() over ()");
+    // As typed (default): the case of the keywords the statement writes, not the name's prefix.
+    let l = complete(FUNCS, d(), "select row_num┃");
+    assert_eq!(&*first(&l).insert.text, "row_number() over ()");
+    let with_as = || cfg(|c| c.aliases = AliasMode::WithAs);
+    let l = complete(TWO_USERS, with_as(), "select * from users┃");
+    assert_eq!(inserts(&l, "users"), vec!["users as u"]);
+    let l = complete(TWO_USERS, with_as(), "SELECT * FROM users┃");
+    assert_eq!(inserts(&l, "users"), vec!["users AS u"]);
 }
 
 /// COMPL-25: `"MixedCase"` is quoted (bare it would fold to `mixedcase`), alias `mc`.
@@ -434,4 +444,164 @@ fn keywords_follow_the_keyword_case_setting() {
     assert_eq!(kw(KeywordCase::AsTyped, "Sel┃").as_deref(), Some("SELECT"));
     assert_eq!(kw(KeywordCase::Upper, "sel┃").as_deref(), Some("SELECT"));
     assert_eq!(kw(KeywordCase::Lower, "SEL┃").as_deref(), Some("select"));
+}
+
+// ## m5-t33b-fr1 ------------------------------------------------------------------------------
+
+/// I1: a column text must bind to *this* item's column at its own level. The outer `x` (a CTE)
+/// is hidden by the inner `x` (users): `x.id` and `id` bind the inner one, so the outer CTE's
+/// `id` has no text here and is not offered; the inner one is.
+#[test]
+fn a_column_hidden_by_an_inner_item_of_the_same_name_is_not_offered() {
+    let text = "WITH c AS (SELECT 1 AS id) \
+                SELECT * FROM c x WHERE EXISTS (SELECT 1 FROM users x WHERE ┃)";
+    let l = complete(TWO_USERS, CompletionConfig::default(), text);
+    assert_eq!(inserts(&l, "id"), vec!["x.id"]);
+    let id = l.items.iter().find(|i| &*i.label == "id").expect("id");
+    assert_eq!(
+        id.detail.as_ref().map(|m| &*m.code),
+        Some("compl.detail.column")
+    );
+    // The same relation at both levels: the target alone (`users.id`) cannot tell the items
+    // apart, the level does. The outer `x`'s columns have no text here.
+    let text = "SELECT * FROM users x WHERE EXISTS (SELECT 1 FROM users x WHERE ┃)";
+    let l = complete(TWO_USERS, CompletionConfig::default(), text);
+    assert_eq!(inserts(&l, "id"), vec!["x.id"]);
+    assert_eq!(inserts(&l, "name"), vec!["x.name"]);
+    // A table function's columns (MySQL's JSON_TABLE names them): the resolver cannot tie a
+    // binding to the item, so the column is offered unverified.
+    let my = DialectCtx::new(DialectId::MySql, Some(ServerVersion::new(8, 4, 0)));
+    let (l, _) = complete_in(
+        my,
+        MYSQL_LCTN1,
+        CompletionConfig::default(),
+        "SELECT ┃ FROM JSON_TABLE('[1]', '$[*]' COLUMNS (n INT PATH '$')) AS j",
+    );
+    let n = l.items.iter().find(|i| &*i.label == "n").expect("n");
+    assert_eq!(&*n.insert.text, "n");
+    assert_eq!(
+        n.detail.as_ref().map(|m| &*m.code),
+        Some("compl.detail.column-unverified")
+    );
+    // A pseudo row (`excluded`): its columns bind as the target relation's, which does not
+    // tell the row apart from the target item, so they are unverified too.
+    let l = complete(
+        TWO_USERS,
+        CompletionConfig::default(),
+        "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = excluded.na┃",
+    );
+    let name = l.items.iter().find(|i| &*i.label == "name").expect("name");
+    assert_eq!(&*name.insert.text, "name");
+    assert_eq!(
+        name.detail.as_ref().map(|m| &*m.code),
+        Some("compl.detail.column-unverified")
+    );
+}
+
+/// I2: a text that certainly binds elsewhere is refused, never offered as unverified. The outer
+/// `users x`'s `id` is reachable by no text (`x.id` and `id` both bind `posts x`); its `name`
+/// is, bare (posts has none), although `x.name` would miss.
+#[test]
+fn a_column_that_binds_elsewhere_is_refused() {
+    let text = "SELECT * FROM users x WHERE EXISTS (SELECT 1 FROM posts x WHERE ┃)";
+    let l = complete(TWO_USERS, CompletionConfig::default(), text);
+    assert_eq!(inserts(&l, "id"), vec!["x.id"]);
+    assert_eq!(inserts(&l, "name"), vec!["name"]);
+    let always = cfg(|c| c.qualify.table = QualifyPolicy::Always);
+    let l = complete(TWO_USERS, always, text);
+    assert_eq!(inserts(&l, "name"), vec!["name"]);
+    assert!(
+        l.items.iter().all(|i| i
+            .detail
+            .as_ref()
+            .is_none_or(|m| !m.code.ends_with("-unverified"))),
+        "{:?}",
+        l.items
+    );
+    // An unaliased derived table's `id` is captured by the inner `users`.
+    let text = "SELECT * FROM (SELECT 1 AS id) WHERE EXISTS (SELECT 1 FROM users WHERE ┃)";
+    let l = complete(TWO_USERS, CompletionConfig::default(), text);
+    assert_eq!(inserts(&l, "id"), vec!["users.id"]);
+}
+
+/// A dropped item's slot is refilled from the items after it.
+#[test]
+fn a_dropped_item_is_replaced_by_the_next() {
+    let text = "SELECT * FROM users x WHERE EXISTS (SELECT 1 FROM posts x WHERE ┃)";
+    let four = CompletionConfig {
+        max_items: 4,
+        ..CompletionConfig::default()
+    };
+    let l = complete(TWO_USERS, four, text);
+    let labels: Vec<&str> = l.items.iter().map(|i| &*i.label).collect();
+    assert_eq!(labels, vec!["id", "title", "user_id", "name"]);
+    assert!(l.is_incomplete);
+}
+
+/// An unverified insertion is never preselected.
+#[test]
+fn an_unverified_item_is_not_preselected() {
+    let lite = DialectCtx::new(DialectId::Sqlite, None);
+    let (l, _) = complete_in(
+        lite,
+        SQLITE,
+        CompletionConfig::default(),
+        "SELECT a┃ FROM t",
+    );
+    assert_eq!(&*first(&l).label, "a");
+    assert!(first(&l).preselect);
+    let (l, _) = complete_in(
+        lite,
+        SQLITE,
+        CompletionConfig::default(),
+        "SELECT a┃ FROM t, aux.t",
+    );
+    let a = first(&l);
+    assert_eq!(&*a.label, "a");
+    assert_eq!(
+        a.detail.as_ref().map(|m| &*m.code),
+        Some("compl.detail.column-unverified")
+    );
+    assert!(!a.preselect);
+}
+
+/// I3: an inserted alias never rebinds a name already written. The block that owns the new
+/// item writes `customers.` as a qualifier, so the relation keeps its name; a self-join needs
+/// an alias only against an item of the same FROM level (with aliases off too).
+#[test]
+fn an_alias_never_rebinds_written_names() {
+    let d = CompletionConfig::default;
+    let text = "SELECT * FROM customers WHERE EXISTS \
+                (SELECT 1 FROM custom┃ WHERE customers.city = 'x')";
+    let l = complete(SEED, d(), text);
+    assert_eq!(inserts(&l, "customers"), vec!["customers"]);
+    let l = complete(SEED, d(), "SELECT customers.city FROM custom┃");
+    assert_eq!(inserts(&l, "customers"), vec!["customers"]);
+    let l = complete(SEED, d(), "SELECT c.city FROM custom┃");
+    assert_eq!(inserts(&l, "customers"), vec!["customers c"]);
+    // Aliases off: an item of an outer level is no self-join; one of the same level is.
+    let off = || cfg(|c| c.aliases = AliasMode::Off);
+    let l = complete(
+        SEED,
+        off(),
+        "SELECT * FROM customers WHERE EXISTS (SELECT 1 FROM custom┃)",
+    );
+    assert_eq!(inserts(&l, "customers"), vec!["customers"]);
+    let l = complete(SEED, off(), "SELECT * FROM customers JOIN custom┃");
+    assert_eq!(inserts(&l, "customers"), vec!["customers c"]);
+    // A table whose initials are its name gets `t2` in a self-join, and nothing alone.
+    let l = complete(FUNCS, d(), "SELECT * FROM t JOIN t┃");
+    assert_eq!(inserts(&l, "t"), vec!["t t2"]);
+    let l = complete(FUNCS, d(), "SELECT * FROM t┃");
+    assert_eq!(inserts(&l, "t"), vec!["t"]);
+}
+
+/// I4: a FROM item that already has an alias takes no other.
+#[test]
+fn an_aliased_from_item_takes_no_new_alias() {
+    let d = CompletionConfig::default;
+    let l = complete(SEED, d(), "SELECT * FROM custom┃ x");
+    assert_eq!(inserts(&l, "customers"), vec!["customers"]);
+    let l = complete(SEED, d(), "SELECT * FROM orders o JOIN custom┃ c ON true");
+    assert_eq!(inserts(&l, "customers"), vec!["customers"]);
 }

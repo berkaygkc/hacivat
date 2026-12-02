@@ -14,7 +14,8 @@
 //!    PostgreSQL a non-ASCII letter only where the server encoding is known to be multibyte,
 //!    R-M5-52, as `sql_ident::quote` rules), else `t`;
 //! 6. equal to the relation's name (the server's key rule) → no alias (checked before the
-//!    suffix and after it, as Task 33a's stand-in did: COMPL-14);
+//!    suffix, COMPL-14), unless the position requires one (a self-join: `t` → `t2`); a
+//!    suffixed alias equal to the name tries the next number;
 //! 5. a keyword of the dialect (any category), a word PostgreSQL would need quoted at an alias
 //!    position (`set`), or a collision with a name in scope → the suffix `2`, `3`, … `499`, then
 //!    no alias.
@@ -89,6 +90,10 @@ pub struct AliasRequest<'a> {
     /// and CTEs (the relation's own name excluded: step 6 compares with it).
     pub taken: &'a [Ident],
     pub custom: &'a CustomAliases,
+    // ## m5-t33b-fr1
+    /// The position needs an alias (another item of the same FROM level already answers to the
+    /// name): step 6's "equal to the name → none" gives way to a numeric suffix (`t` → `t2`).
+    pub required: bool,
 }
 
 /// The highest numeric suffix tried (step 5).
@@ -117,8 +122,9 @@ pub fn generate_alias(r: &AliasRequest<'_>) -> Option<String> {
         quoted: true,
     };
     let is_own = |s: &str| collides(r.dialect.id, r.ident, &bare(s), &own);
-    // Step 6 before the suffix (COMPL-14: `t` for a table named `t` is no alias, not `t2`).
-    if is_own(&cand) {
+    // Step 6 before the suffix (COMPL-14: `t` for a table named `t` is no alias, not `t2`),
+    // unless an alias is required.
+    if is_own(&cand) && !r.required {
         return None;
     }
     let clashes = |s: &str| {
@@ -129,14 +135,14 @@ pub fn generate_alias(r: &AliasRequest<'_>) -> Option<String> {
                 .iter()
                 .any(|t| collides(r.dialect.id, r.ident, &bare(s), t))
     };
-    let alias = if clashes(&cand) {
-        (2..=MAX_SUFFIX)
-            .map(|n| format!("{cand}{n}"))
-            .find(|s| !clashes(s))?
-    } else {
-        cand
-    };
-    (!is_own(&alias)).then_some(alias)
+    // A suffixed alias equal to the name tries the next number (## m5-t33b-fr1).
+    let free = |s: &str| !clashes(s) && !is_own(s);
+    if free(&cand) {
+        return Some(cand);
+    }
+    (2..=MAX_SUFFIX)
+        .map(|n| format!("{cand}{n}"))
+        .find(|s| free(s))
 }
 
 fn bare(s: &str) -> Ident {
@@ -217,6 +223,10 @@ pub(crate) fn valid_word(d: &DialectCtx, q: &QuoteCtx, s: &str) -> bool {
         return false;
     };
     if first.is_ascii_digit() || s.contains('\0') {
+        return false;
+    }
+    // MySQL 8.0.32 deprecates unquoted names that start with `$` (## m5-t33b-fr1).
+    if first == '$' && matches!(d.id, DialectId::MySql | DialectId::MariaDb) {
         return false;
     }
     let Ok(profile) = sql_dialect::lex_profile(d) else {

@@ -262,7 +262,8 @@ fn kind_order(k: ItemKind) -> u8 {
 /// folded label, label, kind)`, preselect the first item when its tier is Exact or Prefix and
 /// it leads the second by 50 or is alone, keep `max` items. Answers whether items were cut.
 /// `render` gives each kept item its insertion (a deferred one is rendered only here); `false`
-/// drops the item (## m5-t33b: no text names it at the caret, SQL-COMPL-04 step 4).
+/// drops the item (## m5-t33b: no text names it at the caret, SQL-COMPL-04 step 4) and the
+/// next one takes its slot; an item whose detail is `-unverified` is never preselected.
 pub(crate) fn base_rank(
     prefix: &str,
     cands: Vec<Candidate>,
@@ -291,24 +292,33 @@ pub(crate) fn base_rank(
         _ => None,
     };
     let preselect = lead.is_some_and(|t| t <= MatchTier::Prefix);
-    let cut = ranked.len() > max;
-    ranked.truncate(max);
-    let items = ranked
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, (score, tier, key, mut c))| {
-            render(&mut c).then(|| CompletionItem {
-                insert: c.insert,
-                sort_score: score,
-                label: c.label,
-                kind: c.kind,
-                detail: c.detail,
-                tier,
-                preselect: i == 0 && preselect,
-                filter_key: key,
-            })
-        })
-        .collect();
+    // ## m5-t33b-fr1: a dropped item's slot is refilled from the ones after it; an unverified
+    // insertion (`-unverified` detail) is never preselected.
+    let mut items = Vec::with_capacity(max.min(ranked.len()));
+    let mut cut = false;
+    for (i, (score, tier, key, mut c)) in ranked.into_iter().enumerate() {
+        if items.len() == max {
+            cut = true;
+            break;
+        }
+        if !render(&mut c) {
+            continue;
+        }
+        let unverified = c
+            .detail
+            .as_ref()
+            .is_some_and(|m| m.code.ends_with("-unverified"));
+        items.push(CompletionItem {
+            insert: c.insert,
+            sort_score: score,
+            label: c.label,
+            kind: c.kind,
+            detail: c.detail,
+            tier,
+            preselect: i == 0 && preselect && !unverified,
+            filter_key: key,
+        });
+    }
     (items, cut)
 }
 

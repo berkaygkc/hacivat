@@ -22,14 +22,18 @@
 //!    at the caret: a column through the scopes the position sees
 //!    (`sql_resolve::visible::resolve_column_at`, the resolver's own column rule), a relation
 //!    through the visible CTEs (a CTE of the name shadows it) and the layered catalog lookup
-//!    (SQL-RES-03). A text that resolves elsewhere, is ambiguous, or is missing escalates one
-//!    qualification level and is tried again (at most three levels). A column whose intended
-//!    target cannot be proven (an uncertain level) is offered as the policy writes it, its
-//!    detail code marked `-unverified`; one that resolves elsewhere at every level is not
-//!    offered. A relation no lookup can prove (an unloaded namespace, a server-dependent key)
-//!    is inserted schema-qualified and marked the same way.
-//! 5. **Keywords** in `completion.keyword_case`: `AsTyped` (default: lower case when the typed
-//!    prefix is all lower case, else upper), `Upper` or `Lower`; ASCII only.
+//!    (SQL-RES-03). A column binds to **its own item** only when the resolution is
+//!    unambiguous, at the item's level (`ColumnAt::level`), and to that item's column (a
+//!    catalog relation's, a derived table's or a CTE's body's; other sources cannot be proven).
+//!    A text that certainly binds elsewhere, is ambiguous or misses escalates one level and is
+//!    tried again (at most three; a column also tries the levels below the policy's, since an
+//!    inner item may capture its qualifier but not its bare name). Only an **unknown** binding
+//!    (an uncertain level, an unprovable source, an unknown lookup) is offered, as the policy
+//!    writes it (a relation schema-qualified), its detail code marked `-unverified` (never
+//!    preselected); a text that binds elsewhere at every level is not offered (fix round 1).
+//! 5. **Keywords** in `completion.keyword_case`: `AsTyped` (default: a keyword item in the case
+//!    of the typed prefix, a keyword inside another item's text, `AS`/`OVER`, in the case of
+//!    the statement's own keywords), `Upper` or `Lower`; ASCII only.
 //! 6. **Functions**: `name(┃)`; a call that takes no argument `name()┃`; a window-only function
 //!    `name() OVER (┃)` (`name(┃) OVER ()` when it takes arguments); aggregates `name(┃)`.
 //!
@@ -59,11 +63,11 @@ use sql_ident::quote::{PgEncodingClass, Position, QuoteCtx, quote_at};
 use sql_ident::{Ident, fold::fold, ident_eq};
 use sql_lexer::{LexState, TokenKind};
 use sql_resolve::visible::{VisibleColumn, VisibleCte, VisibleItem, VisibleSource};
-use sql_resolve::{CatalogLookup, NamePart, RelationLookup, Resolved};
+use sql_resolve::{CatalogLookup, LevelId, NamePart, RelationLookup, Resolved};
 use sql_text::TextSize;
 
 use super::InsertText;
-use super::alias::{AliasRequest, CustomAliases, generate_alias};
+use super::alias::{AliasRequest, CustomAliases, collides, generate_alias};
 use super::context::{Detected, is_pg};
 
 // --- settings -------------------------------------------------------------------------------
@@ -146,6 +150,8 @@ pub(crate) enum Target<'t> {
         item: &'t VisibleItem,
         column: &'t VisibleColumn,
         collides: bool,
+        /// The query block the item belongs to (`VisibleLevel::level`).
+        level: LevelId,
     },
     /// A bare name at `pos` (a target column list, a schema, a type, an output alias).
     Name(&'t str, Position),
@@ -225,10 +231,11 @@ pub(crate) fn render_deferred(det: &Detected, c: &mut super::Candidate) -> bool 
             collides,
         }) => {
             let found = det.visible.as_ref().and_then(|v| {
-                let it = v.levels.get(*level)?.items.get(*item)?;
-                Some((it, it.columns.as_ref()?.get(*column)?))
+                let lv = v.levels.get(*level)?;
+                let it = lv.items.get(*item)?;
+                Some((lv.level, it, it.columns.as_ref()?.get(*column)?))
             });
-            let Some((it, col)) = found else {
+            let Some((lv, it, col)) = found else {
                 return false;
             };
             render_insertion(
@@ -237,6 +244,7 @@ pub(crate) fn render_deferred(det: &Detected, c: &mut super::Candidate) -> bool 
                     item: it,
                     column: col,
                     collides: *collides,
+                    level: lv,
                 },
             )
         }
@@ -267,7 +275,8 @@ pub(crate) fn render_insertion(det: &Detected, target: Target<'_>) -> Rendered {
             item,
             column,
             collides,
-        } => r.column(item, column, collides),
+            level,
+        } => r.column(item, column, collides, level),
         Target::Name(name, pos) => r.name(name, pos),
         Target::Function(f) => r.function(f),
         Target::Keyword(k) => Rendered::Proven(plain(r.keyword(k))),
@@ -281,7 +290,13 @@ pub(crate) fn alias_suggestion(
     schema: Option<&str>,
     written: &Ident,
 ) -> Option<String> {
-    Renderer::new(det).alias(schema, &written.text, written)
+    let r = Renderer::new(det);
+    r.alias(
+        schema,
+        &written.text,
+        written,
+        r.named_in_level(written, None),
+    )
 }
 
 fn plain(text: String) -> InsertText {
@@ -418,7 +433,7 @@ impl<'a> Renderer<'a> {
         let Some(name) = self.last_part(&rel.name, Position::Relation) else {
             return Rendered::Refused;
         };
-        let alias = self.alias_text(Some(&rel.schema), &rel.name);
+        let alias = self.alias_text(Some(&rel.schema), &rel.name, Some(rel));
         let with_alias = |t: String| {
             let mut t = t;
             if let Some(a) = &alias {
@@ -443,10 +458,12 @@ impl<'a> Renderer<'a> {
                 return Rendered::Refused;
             }
             path.extend(parts);
-            let text = plain(with_alias(name));
+            let text = with_alias(name);
             return match found(&path) {
-                Lookup::Found(hit) if hit.info.name == *rel => Rendered::Proven(text),
-                _ => Rendered::Unproven(text),
+                Lookup::Found(hit) if hit.info.name == *rel => Rendered::Proven(plain(text)),
+                // Certainly another relation, or none (## m5-t33b-fr1 I2).
+                Lookup::Found(_) | Lookup::Missing(_) => Rendered::Refused,
+                Lookup::Unknown(_) => self.unproven(text),
             };
         }
         // The levels: bare, schema, PostgreSQL's database.
@@ -494,7 +511,10 @@ impl<'a> Renderer<'a> {
         if self.cfg.qualify.database == QualifyPolicy::Always && levels.len() > 2 && !system {
             start = 2;
         }
-        for (text, names) in &levels[start..] {
+        // Each level from the policy's: proven, certainly something else (a CTE of the name, another
+        // relation, none: escalate), or unknown (## m5-t33b-fr1 I2: only that is unverified).
+        let mut unknown: Option<usize> = None;
+        for (i, (text, names)) in levels.iter().enumerate().skip(start) {
             let Some(parts) = self.lex_path(text) else {
                 continue;
             };
@@ -504,20 +524,22 @@ impl<'a> Renderer<'a> {
             if parts.len() == 1 && self.cte_shadows(&parts[0]).is_some() {
                 continue;
             }
-            if let Lookup::Found(hit) = found(&parts)
-                && hit.info.name == *rel
-            {
-                return Rendered::Proven(plain(with_alias(text.clone())));
+            match found(&parts) {
+                Lookup::Found(hit) if hit.info.name == *rel => {
+                    return Rendered::Proven(plain(with_alias(text.clone())));
+                }
+                Lookup::Found(_) | Lookup::Missing(_) => {}
+                // The schema-qualified text is preferred over a bare one nobody can prove.
+                Lookup::Unknown(_) => {
+                    if unknown.is_none_or(|u| u == 0) {
+                        unknown = Some(i);
+                    }
+                }
             }
         }
-        // Not proven (an unknown lookup): schema-qualified (the database too only by policy),
-        // if the text spells the relation at all.
-        let (text, names) = &levels[start.max(1).min(levels.len() - 1)];
-        match self.lex_path(text) {
-            Some(parts) if self.spells_all(&parts, names) => {
-                self.unproven(with_alias(text.clone()))
-            }
-            _ => Rendered::Refused,
+        match unknown {
+            Some(i) => self.unproven(with_alias(levels[i].0.clone())),
+            None => Rendered::Refused,
         }
     }
 
@@ -620,7 +642,7 @@ impl<'a> Renderer<'a> {
             return Rendered::Refused;
         }
         let mut text = text;
-        if let Some(a) = self.alias_text(None, &cte.name.text) {
+        if let Some(a) = self.alias_text(None, &cte.name.text, None) {
             text.push_str(&a);
         }
         Rendered::Proven(plain(text))
@@ -635,7 +657,7 @@ impl<'a> Renderer<'a> {
             Some(parts) if self.spells_all(&parts, &[name]) => {}
             _ => return Rendered::Refused,
         }
-        if let Some(a) = self.alias_text(None, name) {
+        if let Some(a) = self.alias_text(None, name, None) {
             text.push_str(&a);
         }
         self.unproven(text)
@@ -653,8 +675,15 @@ impl<'a> Renderer<'a> {
 
     // --- aliases -----------------------------------------------------------------------------
 
-    /// The text after an inserted relation where the position takes an alias: ` a`, ` AS a`.
-    fn alias_text(&self, schema: Option<&str>, name: &str) -> Option<String> {
+    /// The text after an inserted relation where the position takes an alias: ` a`, ` AS a`
+    /// (## m5-t33b-fr1 I3: an alias never changes how a name already written binds).
+    /// - Another item of the same FROM level answers to the name (a self-join): an alias is
+    ///   required, whatever the mode.
+    /// - Otherwise, when the statement block the new item belongs to writes the name as a
+    ///   qualifier (`SELECT users.name FROM use┃`, `… FROM use┃ WHERE users.id = 1`), no alias:
+    ///   it would hide the name those qualifiers mean.
+    /// - Otherwise per `completion.aliases`.
+    fn alias_text(&self, schema: Option<&str>, name: &str, rel: Option<&RelRef>) -> Option<String> {
         if !self.det.ctx.takes_alias {
             return None;
         }
@@ -662,13 +691,22 @@ impl<'a> Renderer<'a> {
             text: Arc::from(name),
             quoted: true,
         };
-        let self_join = self.det.mentioned.iter().any(|m| ident_eq(self.d, m, &own));
+        let required = self.named_in_level(&own, rel);
+        if !required
+            && self
+                .det
+                .owner_qualifiers
+                .iter()
+                .any(|q| collides(self.d, &self.ident, q, &own))
+        {
+            return None;
+        }
         let mode = match self.cfg.aliases {
-            AliasMode::Off if self_join => AliasMode::Plain,
+            AliasMode::Off if required => AliasMode::Plain,
             AliasMode::Off => return None,
             m => m,
         };
-        let a = self.alias(schema, name, &own)?;
+        let a = self.alias(schema, name, &own, required)?;
         Some(if self.det.ctx.alias_as || mode == AliasMode::WithAs {
             format!(" {} {a}", self.inner_keyword("AS"))
         } else {
@@ -676,9 +714,31 @@ impl<'a> Renderer<'a> {
         })
     }
 
+    /// Whether another item of the caret's own level (its FROM list) answers to `own`, the name
+    /// an unaliased new item would be referenced by (two items may not share one).
+    fn named_in_level(&self, own: &Ident, _rel: Option<&RelRef>) -> bool {
+        let Some(level) = self.det.visible.as_ref().and_then(|v| v.levels.first()) else {
+            return false;
+        };
+        level.depth == 0
+            && level.items.iter().any(|it| {
+                it.refname.as_ref().is_some_and(|r| {
+                    !r.text.contains(super::context::MARKER)
+                        && collides(self.d, &self.ident, r, own)
+                })
+            })
+    }
+
     /// SQL-COMPL-03's alias of `name` against the statement's names (`own`, the relation's own
-    /// name as written, is compared by step 6, not as a taken name).
-    fn alias(&self, schema: Option<&str>, name: &str, own: &Ident) -> Option<String> {
+    /// name as written, is compared by step 6, not as a taken name); `required` where the
+    /// position needs one (a self-join).
+    fn alias(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        own: &Ident,
+        required: bool,
+    ) -> Option<String> {
         let taken: Vec<NamePart> = self
             .taken_names()
             .into_iter()
@@ -692,6 +752,7 @@ impl<'a> Renderer<'a> {
             name,
             taken: &taken,
             custom: &self.cfg.custom_aliases,
+            required,
         })
     }
 
@@ -707,37 +768,42 @@ impl<'a> Renderer<'a> {
 
     // --- columns -----------------------------------------------------------------------------
 
-    fn column(&self, item: &VisibleItem, col: &VisibleColumn, collides: bool) -> Rendered {
+    fn column(
+        &self,
+        item: &VisibleItem,
+        col: &VisibleColumn,
+        collides: bool,
+        level: LevelId,
+    ) -> Rendered {
         let Some(name) = self.last_part(&col.name, Position::Column) else {
             return Rendered::Refused;
-        };
-        let at = self.det.scope_at;
-        let resolve = |text: &str| -> Option<Lookup<sql_resolve::Resolution>> {
-            let mut path = self.det.ctx.qualifier.clone();
-            path.extend(self.lex_path(text)?);
-            Some(sql_resolve::visible::resolve_column_at(
-                &self.det.scopes,
-                at,
-                &path,
-                &self.det.stmt_ctx,
-            ))
         };
         // The written name must spell the column.
         match self.lex_path(&name) {
             Some(parts) if self.spells_all(&parts, &[&*col.name]) => {}
             _ => return Rendered::Refused,
         }
-        let unproven = |text: String| self.unproven(text);
+        // How `text` (after the typed qualifier, if any) binds at the caret.
+        let proof = |text: &str| -> Proof {
+            let mut path = self.det.ctx.qualifier.clone();
+            let Some(parts) = self.lex_path(text) else {
+                return Proof::Other;
+            };
+            path.extend(parts);
+            let at = sql_resolve::visible::resolve_column_at(
+                &self.det.scopes,
+                self.det.scope_at,
+                &path,
+                &self.det.stmt_ctx,
+            );
+            prove(item, col, level, &at)
+        };
         // A qualifier typed before the part: the name only.
         if !self.det.ctx.qualifier.is_empty() {
-            return match resolve(&name) {
-                Some(Lookup::Found(r))
-                    if r.ambiguous.is_empty() && intended(item, col, &r.target) =>
-                {
-                    Rendered::Proven(plain(name))
-                }
-                Some(Lookup::Found(_)) => Rendered::Refused,
-                _ => unproven(name),
+            return match proof(&name) {
+                Proof::Is => Rendered::Proven(plain(name)),
+                Proof::Other => Rendered::Refused,
+                Proof::Unknown => self.unproven(name),
             };
         }
         let qualified = item.refname.as_ref().and_then(|r| {
@@ -753,13 +819,8 @@ impl<'a> Renderer<'a> {
             };
             Some(format!("{q}.{name}"))
         });
-        // The intended target: the item's own column through its qualifier.
-        let anchor = qualified.as_deref().and_then(|t| match resolve(t)? {
-            Lookup::Found(r) if r.ambiguous.is_empty() && intended(item, col, &r.target) => {
-                Some(r.target)
-            }
-            _ => None,
-        });
+        // The table policy (one key for a table and an alias: `completion.qualify.table`, the
+        // spec's `table_or_alias`).
         let start = match self.cfg.qualify.table {
             QualifyPolicy::Always => 1,
             QualifyPolicy::Never => 0,
@@ -767,18 +828,25 @@ impl<'a> Renderer<'a> {
         };
         let levels: Vec<String> = std::iter::once(name).chain(qualified).collect();
         let start = start.min(levels.len() - 1);
-        let Some(anchor) = anchor else {
-            return unproven(levels[start].clone());
-        };
-        for text in &levels[start..] {
-            if let Some(Lookup::Found(r)) = resolve(text)
-                && r.ambiguous.is_empty()
-                && r.target == anchor
-            {
-                return Rendered::Proven(plain(text.clone()));
+        // From the policy's level up, then down (a qualifier an inner item of the same name
+        // captures leaves the bare name: `… users x … (… posts x WHERE name┃)`).
+        let order: Vec<usize> = (start..levels.len()).chain((0..start).rev()).collect();
+        let mut unknown: Option<usize> = None;
+        for &i in &order {
+            match proof(&levels[i]) {
+                Proof::Is => return Rendered::Proven(plain(levels[i].clone())),
+                Proof::Unknown => {
+                    unknown.get_or_insert(i);
+                }
+                Proof::Other => {}
             }
         }
-        Rendered::Refused
+        // ## m5-t33b-fr1 I2: a text that certainly binds elsewhere is never offered; only an
+        // unknown binding is (marked).
+        match unknown {
+            Some(i) => self.unproven(levels[i].clone()),
+            None => Rendered::Refused,
+        }
     }
 
     // --- other names -------------------------------------------------------------------------
@@ -854,10 +922,16 @@ impl<'a> Renderer<'a> {
     // --- keywords ----------------------------------------------------------------------------
 
     /// A keyword written inside another item's text (`AS` before an alias, `OVER`): the
-    /// configured case, upper case for `AsTyped` (the typed prefix is the name's, not the
-    /// keyword's).
+    /// configured case; for `AsTyped` the case of the keywords the statement already writes
+    /// (the last one before the caret; upper case when there is none): the typed prefix is the
+    /// name's, not the keyword's.
     fn inner_keyword(&self, upper: &str) -> String {
-        if self.cfg.keyword_case == KeywordCase::Lower {
+        let lower = match self.cfg.keyword_case {
+            KeywordCase::Lower => true,
+            KeywordCase::Upper => false,
+            KeywordCase::AsTyped => self.det.keywords_lower == Some(true),
+        };
+        if lower {
             upper.to_ascii_lowercase()
         } else {
             upper.to_ascii_uppercase()
@@ -883,23 +957,55 @@ impl<'a> Renderer<'a> {
     }
 }
 
-/// Whether `target` is the item's own column (a catalog column of its relation, a column of its
-/// derived table); any target for items whose rows the resolver names otherwise.
-fn intended(item: &VisibleItem, col: &VisibleColumn, target: &Resolved) -> bool {
-    match (&item.source, target) {
-        (VisibleSource::Relation(rel), Resolved::Column { rel: r, column }) => {
-            r == rel
-                && match &col.catalog {
-                    Some((_, c)) => c == column,
-                    None => *column == col.name,
-                }
+/// How an inserted column text binds (## m5-t33b-fr1 I1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    /// To the item's own column.
+    Is,
+    /// Certainly to something else: another item or level, an ambiguity, nothing.
+    Other,
+    /// Not known (an uncertain level, a source whose columns the resolver cannot tie to it).
+    Unknown,
+}
+
+/// How `at` relates to the column `col` of `item` (in the query block `level`): the binding must
+/// be unambiguous, at the item's own level, and to its own column: a catalog relation's column
+/// (`Resolved::Column` of its relation), a derived table's (`LocalColumn` of its body), a CTE
+/// reference's (`LocalColumn` of the CTE's body). Any other source (a function, a pseudo row,
+/// an unknown or missing relation, a CTE whose body is not read) cannot be proven: a binding at
+/// its level is `Unknown`, one elsewhere `Other`.
+fn prove(
+    item: &VisibleItem,
+    col: &VisibleColumn,
+    level: LevelId,
+    at: &sql_resolve::visible::ColumnAt,
+) -> Proof {
+    let r = match &at.resolution {
+        Lookup::Found(r) => r,
+        Lookup::Missing(_) => return Proof::Other,
+        Lookup::Unknown(_) => return Proof::Unknown,
+    };
+    if !r.ambiguous.is_empty() || at.level != Some(level) {
+        return Proof::Other;
+    }
+    let own = |yes: bool| if yes { Proof::Is } else { Proof::Other };
+    match (&item.source, &r.target) {
+        (VisibleSource::Relation(rel), Resolved::Column { rel: t, column }) => own(t == rel
+            && match &col.catalog {
+                Some((_, c)) => c == column,
+                None => *column == col.name,
+            }),
+        (VisibleSource::Derived(body), Resolved::LocalColumn { level: l, column }) => {
+            own(l == body && *column == col.name)
         }
-        (VisibleSource::Relation(_), _) => false,
-        (VisibleSource::Derived(level), Resolved::LocalColumn { level: l, column }) => {
-            l == level && *column == col.name
+        (VisibleSource::Cte(_), Resolved::LocalColumn { level: l, column })
+            if item.cte_body.is_some() =>
+        {
+            own(item.cte_body == Some(*l) && *column == col.name)
         }
-        (VisibleSource::Derived(_), _) => false,
-        _ => true,
+        (VisibleSource::Relation(_) | VisibleSource::Derived(_), _) => Proof::Other,
+        (VisibleSource::Cte(_), _) if item.cte_body.is_some() => Proof::Other,
+        _ => Proof::Unknown,
     }
 }
 

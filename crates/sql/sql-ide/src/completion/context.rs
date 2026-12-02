@@ -220,6 +220,14 @@ pub(crate) struct Detected {
     /// Per request: how many schemas of the suggestion scope hold each relation name (built on
     /// first use by `insert`, SQL-COMPL-04 step 2's "exists in more than one schema").
     pub(crate) name_schemas: std::cell::OnceCell<super::insert::NameSchemas>,
+    // ## m5-t33b-fr1
+    /// The qualifiers written in the statement (query block) that owns the marker, nested
+    /// subqueries included (`users` of `WHERE users.name = 'x'`): an alias for an inserted
+    /// relation of that name would rebind them.
+    pub owner_qualifiers: Vec<NamePart>,
+    /// The case of the last keyword written before the marker (`Some(true)`: lower case), for
+    /// keywords inside an inserted text (`AS`, `OVER`) under `KeywordCase::AsTyped`.
+    pub keywords_lower: Option<bool>,
 }
 
 impl Detected {
@@ -383,6 +391,8 @@ pub(crate) fn detect_full(
                     scope_at: TextRange::empty(at),
                     insertion: Default::default(),
                     name_schemas: Default::default(),
+                    owner_qualifiers: Vec::new(),
+                    keywords_lower: None,
                 },
             ),
         );
@@ -545,7 +555,62 @@ pub(crate) fn detect_full(
         scope_at,
         insertion: Default::default(),
         name_schemas: Default::default(),
+        owner_qualifiers: owner_qualifiers(marker_tok.as_ref()),
+        keywords_lower: keywords_lower(&root, marker_at),
     }))
+}
+
+// ## m5-t33b-fr1
+
+/// The qualifiers (every part but the last of a name path outside a FROM item) written in the
+/// statement or query block that owns the marker, nested subqueries included.
+fn owner_qualifiers(marker: Option<&SyntaxToken>) -> Vec<NamePart> {
+    let Some(owner) = marker.and_then(|t| {
+        t.parent_ancestors().find(|n| {
+            matches!(
+                n.kind(),
+                SyntaxKind::SELECT_STMT
+                    | SyntaxKind::UPDATE_STMT
+                    | SyntaxKind::DELETE_STMT
+                    | SyntaxKind::INSERT_STMT
+                    | SyntaxKind::MERGE_STMT
+            )
+        })
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for qn in owner
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::QUALIFIED_NAME)
+    {
+        if qn
+            .parent()
+            .is_some_and(|p| p.kind() == SyntaxKind::TABLE_REF)
+        {
+            continue;
+        }
+        let mut parts = path_of(&qn);
+        if parts.pop().is_none() {
+            continue;
+        }
+        out.extend(parts.into_iter().filter(|p| !p.text.contains(MARKER)));
+    }
+    out
+}
+
+/// The case of the last keyword (a word the parser kept as a word) before `at`: `Some(true)`
+/// when it is all lower case.
+fn keywords_lower(root: &SyntaxNode, at: TextSize) -> Option<bool> {
+    root.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .take_while(|t| t.text_range().end() <= at)
+        .filter(|t| t.kind() == SyntaxKind::WORD)
+        .last()
+        .map(|t| {
+            let s = t.text();
+            s.bytes().any(|b| b.is_ascii_lowercase()) && !s.bytes().any(|b| b.is_ascii_uppercase())
+        })
 }
 
 /// Runs `f` on a big stack: in place on a parse-pool (or other big-stack) thread, else on a
@@ -976,21 +1041,24 @@ fn name_ref_role(ctx: &mut CompletionContext, qn: &SyntaxNode, d: &DialectCtx, q
             let dml = owner.parent().map(|p| p.kind());
             ctx.alias_as = d.id == DialectId::Sqlite
                 && matches!(dml, Some(SyntaxKind::DELETE_STMT | SyntaxKind::UPDATE_STMT));
-            ctx.takes_alias = from_item
-                || match dml {
-                    Some(SyntaxKind::UPDATE_STMT) => !matches!(d.id, DialectId::Generic),
-                    // MySQL reads a single-table DELETE alias from 8.0.16; MariaDB's grammar
-                    // is not pinned here, so it gets none.
-                    Some(SyntaxKind::DELETE_STMT) => {
-                        is_pg(d.id)
-                            || d.id == DialectId::Sqlite
-                            || (d.id == DialectId::MySql
-                                && d.version.is_some_and(|v| {
-                                    v >= sql_dialect::ServerVersion::new(8, 0, 16)
-                                }))
-                    }
-                    _ => false,
-                };
+            // ## m5-t33b-fr1: an item that already has an alias (`FROM use┃ u`) takes no other.
+            let aliased = owner.children().any(|c| c.kind() == SyntaxKind::ALIAS);
+            ctx.takes_alias = !aliased
+                && (from_item
+                    || match dml {
+                        Some(SyntaxKind::UPDATE_STMT) => !matches!(d.id, DialectId::Generic),
+                        // MySQL reads a single-table DELETE alias from 8.0.16; MariaDB's grammar
+                        // is not pinned here, so it gets none.
+                        Some(SyntaxKind::DELETE_STMT) => {
+                            is_pg(d.id)
+                                || d.id == DialectId::Sqlite
+                                || (d.id == DialectId::MySql
+                                    && d.version.is_some_and(|v| {
+                                        v >= sql_dialect::ServerVersion::new(8, 0, 16)
+                                    }))
+                        }
+                        _ => false,
+                    });
             ctx.set_returning = from_item;
             match (from_item, qualified) {
                 (true, false) => set_roles(

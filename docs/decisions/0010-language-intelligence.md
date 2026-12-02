@@ -7048,3 +7048,66 @@ dropping the relation re-resolution fails `insertion_reresolves_to_the_target`.
   `CompletionConfig::insertion`; render the `-unverified` detail codes above.
 - **Task 42:** `completion.custom_aliases` and `completion.suggest_scope` have no Settings key
   yet (R-M5-55); `InsertConfig` takes them.
+
+## m5-t33b-fr1 — review fix round 1 (supersedes the m5-t33b points named below)
+
+(Review of `b27c781e`.)
+
+- **I1: a column must bind to its own item.** `sql_resolve::visible::resolve_column_at` now
+  answers `ColumnAt { resolution, level }`, the level whose item the name bound to (Task 21's
+  `Stop::At`), and `VisibleItem::cte_body` is a CTE reference's body level (named exception, the
+  same module). A binding proves the item's column only when it is unambiguous, at the item's
+  own level, and to its own column: `Column` of its catalog relation, `LocalColumn` of its derived
+  table's body or of its CTE's body. Any other source (a function, a pseudo row such as
+  `excluded`, an unknown or missing relation, a CTE whose body is not read) cannot be proven: a
+  binding at its level is unknown (offered `-unverified`), one elsewhere is not its column.
+  Supersedes m5-t33b's `intended` (`_ => true`): `WITH c AS (…) SELECT * FROM c x WHERE EXISTS
+  (SELECT 1 FROM users x WHERE ┃)` no longer offers the outer `x`'s `id` as `x.id`, and the
+  same relation at two levels is told apart by the level.
+- **I2: only an unknown binding is unverified.** A text that certainly binds elsewhere (another
+  item or level, an ambiguity, a miss) escalates and, at the last level, is **not offered**
+  (supersedes m5-t33b's "Unproven … offered as the policy writes it" for that case). Columns also
+  try the levels below the policy's: in `… users x … (SELECT 1 FROM posts x WHERE ┃)` the outer
+  `name` is inserted bare (posts has none) although `x.name` would miss, and the outer `id` has
+  no text at all. Relations likewise: a typed qualifier whose path finds another relation or none
+  is refused; levels that all find another relation (or a shadowing CTE) are refused; an unknown
+  lookup gives the schema-qualified text, marked.
+- **I3: an alias never rebinds a written name.** An alias is **required** only when another item
+  of the caret's own FROM level answers to the relation's name (its refname, compared by
+  `alias::collides`; supersedes m5-t33b's "the statement names the relation anywhere"). Without
+  that, when the statement or query block that owns the new item (nested subqueries included)
+  writes the name as a qualifier (`Detected::owner_qualifiers`: every part but the last of a
+  name path outside a FROM item), **no alias** is added: `SELECT users.name FROM use┃` and
+  `… EXISTS (SELECT 1 FROM use┃ WHERE users.name = 'x')` insert `users`.
+- **I4:** a FROM item that already has an alias (`FROM use┃ u`, `JOIN use┃ u ON …`) takes none
+  (`takes_alias` is false when the `TABLE_REF` has an `ALIAS` child).
+- **Minors.**
+  - An item whose detail is `-unverified` is never preselected; a dropped item's slot is refilled
+    from the items after it (`base_rank`).
+  - `generate_alias`: a numbered alias equal to the name tries the next number;
+    `AliasRequest::required` (a self-join) numbers even a name equal to its initials (`t` →
+    `t2`); a MySQL/MariaDB alias starting with `$` is not valid (deprecated from 8.0.32; a
+    custom `$o` falls back to the generated alias).
+  - `AsTyped` for a keyword inside an inserted text (`AS`, `OVER`) follows the case of the
+    keywords the statement already writes (the last one before the caret, `Detected::
+    keywords_lower`; upper case when there is none). The typed prefix is the name's, so it
+    cannot decide; this keeps the plan's COMPL-27 value (`SELECT row_num┃` →
+    `row_number() OVER (┃)`) and gives `select row_num┃` → `row_number() over ()`. Supersedes
+    m5-t33b's "upper case unless `Lower`".
+  - **Deviation (recorded): one column policy.** SQL-COMPL-04 step 1 names an alias policy for an
+    aliased item and a table policy otherwise; Task 1c's settings have one key,
+    `completion.qualify.table` ("a column qualified by its table or alias", the spec's
+    `table_or_alias` input), so both use it.
+  - **Carry → Task 34:** `row_number() OVER ()` is offered in `WHERE` too (window functions are
+    refused there and in `GROUP BY`/`HAVING`/`ON`); the function provider's ranking or filter
+    should drop or demote window-only functions outside a select list and `ORDER BY`.
+- **Tests** (`insertion.rs`, new): `a_column_hidden_by_an_inner_item_of_the_same_name_is_not_offered`
+  (the CTE case, the same relation at two levels, a JSON_TABLE column and an `excluded` column
+  unverified), `a_column_that_binds_elsewhere_is_refused` (incl. PostgreSQL 16's unaliased
+  derived table under an inner `users`), `a_dropped_item_is_replaced_by_the_next`,
+  `an_unverified_item_is_not_preselected`, `an_alias_never_rebinds_written_names`,
+  `an_aliased_from_item_takes_no_new_alias`; `row_number_gets_over` gains the statement-case
+  rows. `alias.rs`: `a_numbered_alias_equal_to_the_name_takes_the_next_number`,
+  `mysql_custom_alias_starting_with_a_dollar_is_refused`. Each fix was reverted in turn (level
+  check, unprovable sources, refusal, downward levels, owner qualifiers, same-level self-join,
+  `ALIAS` child, refill, preselection, statement keyword case): every mutation fails a test.
