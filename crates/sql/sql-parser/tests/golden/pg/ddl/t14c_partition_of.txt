@@ -1,0 +1,91 @@
+-- construct: PARTITION OF
+-- kind: CreateTable
+CREATE TABLE p PARTITION OF t (a NOT NULL, CONSTRAINT c CHECK (a > 0)) FOR VALUES FROM (MINVALUE, (SELECT 1)) TO (10, f()) PARTITION BY LIST (a) USING heap
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARTITION_OF
+      WORD "PARTITION"
+      WORD "OF"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      TABLE_ELEMENT_LIST
+        L_PAREN "("
+        COLUMN_DEF
+          NAME
+            IDENT "a"
+          COLUMN_CONSTRAINT
+            NOT_NULL_CONSTRAINT
+              WORD "NOT"
+              WORD "NULL"
+        COMMA ","
+        TABLE_CONSTRAINT
+          WORD "CONSTRAINT"
+          NAME
+            IDENT "c"
+          TABLE_CHECK
+            CHECK_CONSTRAINT
+              WORD "CHECK"
+              L_PAREN "("
+              BIN_EXPR
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+                BIN_OP
+                  OP ">"
+                LITERAL
+                  NUMBER "0"
+              R_PAREN ")"
+        R_PAREN ")"
+      PARTITION_BOUND
+        WORD "FOR"
+        WORD "VALUES"
+        WORD "FROM"
+        L_PAREN "("
+        WORD "MINVALUE"
+        COMMA ","
+        SUBQUERY_EXPR
+          L_PAREN "("
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  LITERAL
+                    NUMBER "1"
+          R_PAREN ")"
+        R_PAREN ")"
+        WORD "TO"
+        L_PAREN "("
+        LITERAL
+          NUMBER "10"
+        COMMA ","
+        CALL_EXPR
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "f"
+          ARG_LIST
+            L_PAREN "("
+            R_PAREN ")"
+        R_PAREN ")"
+    PARTITION_SPEC
+      WORD "PARTITION"
+      WORD "BY"
+      IDENT "LIST"
+      L_PAREN "("
+      PARTITION_ELEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+      R_PAREN ")"
+    WORD "USING"
+    NAME
+      IDENT "heap"

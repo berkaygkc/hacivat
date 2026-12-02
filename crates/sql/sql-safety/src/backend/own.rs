@@ -1482,6 +1482,39 @@ own_walk_rules! {
     visit_set_schema(SetSchema) => Structure;
     visit_owner_to(OwnerTo) => Structure;
     visit_unknown_alter_action(UnknownAlterAction) => Unknown;
+    // ## m5-t14c (ADR 0010 `m5-t14c`): PostgreSQL's DDL nodes are structure (their statement's
+    // kind carries the effect; every expression and query in them is a child the walk reads);
+    // the SQL/JSON and XML function call has no qualified name the deny lists could judge: `Call`
+    // (an unknown function, a doubt: fail closed until Task 26 reads them).
+    visit_of_type(OfType) => Structure;
+    visit_constraint_attribute(ConstraintAttribute) => Structure;
+    visit_table_not_null(TableNotNull) => Structure;
+    visit_exclude_elem(ExcludeElem) => Structure;
+    visit_alter_table_cmd(AlterTableCmd) => Structure;
+    visit_alter_column_cmd(AlterColumnCmd) => Structure;
+    visit_identity_alter_option(IdentityAlterOption) => Structure;
+    visit_generic_options(GenericOptions) => Structure;
+    visit_rel_options(RelOptions) => Structure;
+    visit_object_signature(ObjectSignature) => Structure;
+    visit_pg_func_call(PgFuncCall) => Call;
+    visit_json_format(JsonFormat) => Structure;
+    visit_json_returning(JsonReturning) => Structure;
+    visit_json_key_value(JsonKeyValue) => Structure;
+    visit_json_behavior(JsonBehavior) => Structure;
+    visit_json_argument(JsonArgument) => Structure;
+    visit_xml_attribute_list(XmlAttributeList) => Structure;
+    visit_xml_attribute(XmlAttribute) => Structure;
+    visit_json_table(JsonTable) => Structure;
+    visit_json_table_columns(JsonTableColumns) => Structure;
+    visit_json_table_column(JsonTableColumn) => Structure;
+    visit_xml_table(XmlTable) => Structure;
+    visit_xml_namespaces(XmlNamespaces) => Structure;
+    visit_xml_namespace(XmlNamespace) => Structure;
+    visit_xml_table_column(XmlTableColumn) => Structure;
+    visit_overlaps_expr(OverlapsExpr) => Structure;
+    visit_column_target(ColumnTarget) => Structure;
+    visit_rows_from(RowsFrom) => Structure;
+    visit_rows_from_item(RowsFromItem) => Structure;
     visit_drop_stmt(DropStmt) => Statement;
     visit_object_kind(ObjectKind) => Structure;
     visit_drop_target(DropTarget) => Structure;

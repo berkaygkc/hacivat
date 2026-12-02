@@ -445,8 +445,8 @@ fn on_conflict_do_update_sees_excluded() {
         "INSERT INTO t VALUES (1) ON CONFLICT (t.a) DO NOTHING",
         "INSERT INTO t VALUES (1) ON CONFLICT ((SELECT 1)) DO NOTHING",
         "INSERT INTO t VALUES (1) ON CONFLICT (f() OVER ()) DO NOTHING",
-        "INSERT INTO t VALUES (1) ON CONFLICT (a text_pattern_ops) DO NOTHING",
         "INSERT INTO t VALUES (1) ON CONFLICT (a DESC) DO NOTHING",
+        "INSERT INTO t VALUES (1) ON CONFLICT (a s.ops) DO NOTHING",
         "INSERT INTO t VALUES (1) ON CONFLICT (a) DO",
         "INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE b = 1",
         "INSERT INTO t VALUES (1) ON CONFLICT (a) DO NOTHING ON CONFLICT (b) DO NOTHING",
@@ -560,12 +560,25 @@ fn insert_forms_follow_the_server() {
         "INSERT INTO t OVERRIDING SYSTEM VALUES (1)",
         "INSERT INTO t VALUES (1) RETURNING",
         "INSERT INTO t",
-        "INSERT INTO t (a.b) VALUES (1)",
-        "INSERT INTO t (a[1]) VALUES (1)",
+        "INSERT INTO t (a[]) VALUES (1)",
+        "INSERT INTO t (a.*) VALUES (1)",
         "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1",
     ] {
         rejects(text);
     }
+    // ## m5-t14c: field and subscript targets (`insert_column_item: ColId opt_indirection`), and
+    // a conflict target's operator class.
+    for text in [
+        "INSERT INTO t (a.b) VALUES (1)",
+        "INSERT INTO t (a[1], b[1:2][3], c.d[4].e) VALUES (1, 2, 3)",
+        "INSERT INTO t VALUES (1) ON CONFLICT (a text_pattern_ops) DO NOTHING",
+    ] {
+        accepts(text, StmtKind::Insert);
+    }
+    let s = stmt("INSERT INTO t (a[1:2], b) VALUES (1, 2)", pg());
+    let list = find(&s, K::COLUMN_LIST).unwrap();
+    let kinds: Vec<K> = list.children().map(|c| c.kind()).collect();
+    assert_eq!(kinds, [K::COLUMN_TARGET, K::NAME_REF]);
 }
 
 /// SET items: one column (with field names) or a column list, `DEFAULT` only for a single
@@ -586,9 +599,16 @@ fn set_items_follow_the_server() {
     let item = find(&s, K::SET_ITEM).unwrap();
     let kinds: Vec<K> = item.children().map(|c| c.kind()).collect();
     assert_eq!(kinds, [K::COLUMN_LIST, K::SUBQUERY_EXPR]);
+    // ## m5-t14c: subscripted and field targets (`set_target: ColId opt_indirection`).
     for text in [
         "UPDATE t SET a[1] = 2",
-        "UPDATE t SET (a.b, c) = (1, 2)",
+        "UPDATE t SET a[1:2] = DEFAULT, f[5].q2 = 3",
+        "UPDATE t SET (a.b, c[1]) = (1, 2)",
+    ] {
+        accepts(text, StmtKind::Update);
+    }
+    for text in [
+        "UPDATE t SET a[] = 2",
         "UPDATE t SET (a, b) = (DEFAULT, 1)",
         "UPDATE t SET (a, b) = DEFAULT",
         "UPDATE t SET a == 1",

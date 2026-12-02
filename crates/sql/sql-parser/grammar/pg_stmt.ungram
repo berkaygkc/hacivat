@@ -96,14 +96,21 @@ AlterStmt =
 // `ALTER TABLE|VIEW|MATERIALIZED VIEW|INDEX|SEQUENCE|SCHEMA|TYPE [IF EXISTS] [ONLY] name [*]
 // RENAME [[COLUMN] a | CONSTRAINT a] TO b` (`RenameStmt`).
 // ## m5-t16 (shared-rule change): MySQL's `RENAME TABLE a TO b, …` and `RENAME USER a TO b, …`.
+// ## m5-t14c: every kind of the server's `RenameStmt` (routines with their argument types,
+// aggregates and operator classes by their `ObjectSignature`, `name ON table`, roles, a type's
+// `RENAME ATTRIBUTE a TO b [CASCADE|RESTRICT]`, a domain's `RENAME CONSTRAINT`).
 RenameStmt =
-  'ALTER' ObjectKind IfExists? 'ONLY'? QualifiedName 'op'?
-  'RENAME' ('COLUMN' | 'CONSTRAINT')? NameRef? 'TO' Name
+  'ALTER' ObjectKind IfExists? 'ONLY'? (QualifiedName ParamList? | ObjectSignature) 'op'?
+  ('ON' QualifiedName)? 'RENAME' ('COLUMN' | 'CONSTRAINT' | 'ATTRIBUTE')? NameRef? 'TO' Name
+  ('CASCADE' | 'RESTRICT')?
 | 'RENAME' ('TABLE' | 'TABLES' | 'USER') RenamePair (',' RenamePair)*
 
 // `COMMENT ON kind name [(arg types)] [ON table] IS 'text' | NULL` (`CommentStmt`).
+// ## m5-t14c: every kind of the server's `CommentStmt` (`ObjectSignature`s, `LARGE OBJECT n`,
+// `CONSTRAINT c ON DOMAIN d`).
 CommentStmt =
-  'COMMENT' 'ON' ObjectKind QualifiedName ParamList? ('ON' QualifiedName)? 'IS' ('string' | 'NULL')
+  'COMMENT' 'ON' ObjectKind (QualifiedName ParamList? | ObjectSignature | SignedNumber)
+  ('ON' 'DOMAIN'? QualifiedName)? 'IS' ('string' | 'NULL')
 
 // `RESET name | ALL | TIME ZONE | SESSION AUTHORIZATION | TRANSACTION ISOLATION LEVEL` (the
 // server's `VariableSetStmt` with `VAR_RESET`).
@@ -228,3 +235,90 @@ PartitionElem =
 // One relation of `VACUUM`/`ANALYZE` with its columns (`vacuum_relation`).
 VacuumTarget =
   QualifiedName ColumnList?
+
+// ---------------------------------------------------------------- ## m5-t14c
+
+// A typed table `CREATE TABLE t OF type [(column options, constraints)]` (the server's `OF
+// any_name OptTypedTableElementList`).
+OfType =
+  'OF' QualifiedName TableElementList?
+
+// A constraint attribute (the server's `ConstraintAttributeElem` / `ConstraintAttr`).
+ConstraintAttribute =
+  'NOT'? 'DEFERRABLE'
+| 'INITIALLY' ('DEFERRED' | 'IMMEDIATE')
+| 'NOT' 'VALID'
+| 'NO' 'INHERIT'
+| 'NOT'? 'ENFORCED'
+
+// PostgreSQL 18's table constraint `NOT NULL col`.
+TableNotNull =
+  'NOT' 'NULL' NameRef
+
+// One element of an exclusion constraint: `index_elem WITH operator`.
+ExcludeElem =
+  IndexColumn 'WITH' ('op' | OperatorName)
+
+// The other subcommands of `ALTER TABLE|INDEX|VIEW|MATERIALIZED VIEW|FOREIGN TABLE|TYPE` (the
+// server's `alter_table_cmd`, `partition_cmd`, `index_partition_cmd`, `alter_type_cmd`): keywords
+// as tokens, names and values as nodes; a partition bound's values are expressions.
+AlterTableCmd =
+  'ATTACH' 'PARTITION' QualifiedName PartitionBound?
+| 'DETACH' 'PARTITION' QualifiedName ('CONCURRENTLY' | 'FINALIZE')?
+| ('ENABLE' | 'DISABLE' | 'FORCE' | 'NO' 'FORCE') 'ROW' 'LEVEL' 'SECURITY'
+| 'ENABLE' ('ALWAYS' | 'REPLICA')? ('TRIGGER' | 'RULE') (NameRef | 'ALL' | 'USER')
+| 'DISABLE' ('TRIGGER' | 'RULE') (NameRef | 'ALL' | 'USER')
+| 'REPLICA' 'IDENTITY' ('NOTHING' | 'FULL' | 'DEFAULT' | 'USING' 'INDEX' NameRef)
+| 'SET' ('LOGGED' | 'UNLOGGED')
+| 'SET' 'WITHOUT' ('OIDS' | 'CLUSTER')
+| 'SET' 'ACCESS' 'METHOD' (Name | 'DEFAULT')
+| 'SET' 'TABLESPACE' Name
+| ('SET' | 'RESET') RelOptions
+| 'CLUSTER' 'ON' NameRef
+| 'NO'? 'INHERIT' QualifiedName
+| 'OF' QualifiedName
+| 'NOT' 'OF'
+| 'VALIDATE' 'CONSTRAINT' NameRef
+| 'ALTER' 'CONSTRAINT' NameRef ('INHERIT' | ConstraintAttribute*)
+| 'OPTIONS' GenericOptions
+| 'ADD' 'ATTRIBUTE' ColumnDef ('CASCADE' | 'RESTRICT')?
+| 'DROP' 'ATTRIBUTE' IfExists? NameRef ('CASCADE' | 'RESTRICT')?
+| 'ALTER' 'ATTRIBUTE' NameRef ('SET' 'DATA')? 'TYPE' TypeRef CollateConstraint? ('CASCADE' | 'RESTRICT')?
+
+// The other `ALTER [COLUMN] c` subcommands (the server's `alter_table_cmd` column forms).
+AlterColumnCmd =
+  'SET' 'EXPRESSION' 'AS' '(' Expr ')'
+| 'DROP' 'EXPRESSION' IfExists?
+| 'SET' 'STATISTICS' (SignedNumber | 'DEFAULT')
+| ('SET' | 'RESET') RelOptions
+| 'SET' ('STORAGE' | 'COMPRESSION') ('ident' | 'DEFAULT')
+| 'ADD' 'GENERATED' ('ALWAYS' | 'BY' 'DEFAULT') 'AS' 'IDENTITY' IdentityOptions?
+| IdentityAlterOption IdentityAlterOption*
+| 'DROP' 'IDENTITY' IfExists?
+| 'OPTIONS' GenericOptions
+
+// `SET GENERATED ALWAYS|BY DEFAULT`, `RESTART [[WITH] n]`, `SET sequence_option`
+// (`alter_identity_column_option`).
+IdentityAlterOption =
+  'SET' 'GENERATED' ('ALWAYS' | 'BY' 'DEFAULT')
+| 'RESTART' ('WITH'? SignedNumber)?
+| 'SET' SequenceOption
+
+// A foreign object's options `OPTIONS ([ADD|SET|DROP] name ['value'], …)`.
+GenericOptions =
+  '(' ('ADD' | 'SET' | 'DROP')? Name 'string'? (',' ('ADD' | 'SET' | 'DROP')? Name 'string'?)* ')'
+
+// Storage parameters or operator class options `(name [= value], …)` (the server's `reloptions`;
+// a value is a constant or a word, `def_arg`).
+RelOptions =
+  '(' Name ('.' Name)? ('op' (Expr | 'ident'))? (',' Name ('.' Name)? ('op' (Expr | 'ident'))?)* ')'
+
+// An object named by its signature (`DROP`, `COMMENT ON`, `ALTER … RENAME`): an operator with its
+// argument types (`NONE` for a missing one), a cast, an aggregate with its arguments (`*`, `ORDER
+// BY`), an operator class or family with its access method, a transform.
+ObjectSignature =
+  (NameRef '.')* 'op' '(' ('NONE' | TypeRef) ',' ('NONE' | TypeRef) ')'
+| '(' TypeRef 'AS' TypeRef ')'
+| QualifiedName '(' ('op' | Param (',' Param)* ('ORDER' 'BY' Param (',' Param)*)? | 'ORDER' 'BY' Param (',' Param)*) ')'
+| QualifiedName 'USING' Name
+| 'FOR' TypeRef 'LANGUAGE' Name
