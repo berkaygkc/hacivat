@@ -1,0 +1,45 @@
+-- construct: INSERT
+-- kind: Insert
+INSERT INTO s.t AS x (a, b) VALUES (1, DEFAULT), (2, 3)
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "s"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    ALIAS
+      WORD "AS"
+      NAME
+        IDENT "x"
+    COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "a"
+      COMMA ","
+      NAME_REF
+        IDENT "b"
+      R_PAREN ")"
+    VALUES_STMT
+      WORD "VALUES"
+      VALUES_ROW
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        COMMA ","
+        DEFAULT_EXPR
+          WORD "DEFAULT"
+        R_PAREN ")"
+      COMMA ","
+      VALUES_ROW
+        L_PAREN "("
+        LITERAL
+          NUMBER "2"
+        COMMA ","
+        LITERAL
+          NUMBER "3"
+        R_PAREN ")"

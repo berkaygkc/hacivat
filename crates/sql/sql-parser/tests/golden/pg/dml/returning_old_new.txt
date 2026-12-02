@@ -1,0 +1,55 @@
+-- construct: RETURNING OLD/NEW
+-- kind: Update
+-- version: 18
+UPDATE t SET a = a + 1 RETURNING old.a, new.a, new.*
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WORD "UPDATE"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+      OP "="
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        BIN_OP
+          OP "+"
+        LITERAL
+          NUMBER "1"
+    RETURNING_CLAUSE
+      WORD "RETURNING"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "old"
+              DOT "."
+              NAME_REF
+                IDENT "a"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "new"
+              DOT "."
+              NAME_REF
+                IDENT "a"
+        COMMA ","
+        TARGET
+          STAR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "new"
+            DOT "."
+            OP "*"

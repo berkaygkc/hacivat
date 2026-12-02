@@ -1,0 +1,74 @@
+-- construct: WITH before DML
+-- kind: Update
+WITH s AS (SELECT 1 AS id) UPDATE t SET a = 2 FROM s WHERE t.id = s.id RETURNING t.a
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "s"
+        WORD "AS"
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                LITERAL
+                  NUMBER "1"
+                ALIAS
+                  WORD "AS"
+                  NAME
+                    IDENT "id"
+        R_PAREN ")"
+    WORD "UPDATE"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+      OP "="
+      LITERAL
+        NUMBER "2"
+    FROM_CLAUSE
+      WORD "FROM"
+      TABLE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "s"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+            DOT "."
+            NAME_REF
+              IDENT "id"
+        BIN_OP
+          OP "="
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "s"
+            DOT "."
+            NAME_REF
+              IDENT "id"
+    RETURNING_CLAUSE
+      WORD "RETURNING"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+              DOT "."
+              NAME_REF
+                IDENT "a"

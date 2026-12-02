@@ -1,0 +1,77 @@
+-- construct: DELETE USING
+-- kind: Delete
+DELETE FROM ONLY t x USING u, v WHERE x.id = u.id AND u.k = v.k RETURNING x.id
+----
+SOURCE_FILE
+  DELETE_STMT
+    WORD "DELETE"
+    WORD "FROM"
+    TABLE_REF
+      WORD "ONLY"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      ALIAS
+        NAME
+          IDENT "x"
+    DELETE_USING
+      WORD "USING"
+      TABLE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "u"
+      COMMA ","
+      TABLE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "v"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "x"
+              DOT "."
+              NAME_REF
+                IDENT "id"
+          BIN_OP
+            OP "="
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+              DOT "."
+              NAME_REF
+                IDENT "id"
+        BIN_OP
+          WORD "AND"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+              DOT "."
+              NAME_REF
+                IDENT "k"
+          BIN_OP
+            OP "="
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "v"
+              DOT "."
+              NAME_REF
+                IDENT "k"
+    RETURNING_CLAUSE
+      WORD "RETURNING"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "x"
+              DOT "."
+              NAME_REF
+                IDENT "id"

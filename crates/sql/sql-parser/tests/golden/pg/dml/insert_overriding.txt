@@ -1,0 +1,33 @@
+-- construct: OVERRIDING
+-- kind: Insert
+INSERT INTO t (id, a) OVERRIDING SYSTEM VALUE VALUES (1, 'a')
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "id"
+      COMMA ","
+      NAME_REF
+        IDENT "a"
+      R_PAREN ")"
+    OVERRIDING_CLAUSE
+      WORD "OVERRIDING"
+      WORD "SYSTEM"
+      WORD "VALUE"
+    VALUES_STMT
+      WORD "VALUES"
+      VALUES_ROW
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        COMMA ","
+        LITERAL
+          STRING "'a'"
+        R_PAREN ")"

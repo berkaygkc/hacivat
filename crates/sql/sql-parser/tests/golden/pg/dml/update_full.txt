@@ -1,0 +1,76 @@
+-- construct: UPDATE
+-- kind: Update
+UPDATE ONLY t AS x SET a = 1, b = DEFAULT, (c, d) = (1, 2), e.f = 3 WHERE x.id = 1
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WORD "UPDATE"
+    TABLE_REF
+      WORD "ONLY"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      ALIAS
+        WORD "AS"
+        NAME
+          IDENT "x"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+      OP "="
+      LITERAL
+        NUMBER "1"
+    COMMA ","
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "b"
+      OP "="
+      DEFAULT_EXPR
+        WORD "DEFAULT"
+    COMMA ","
+    SET_ITEM
+      COLUMN_LIST
+        L_PAREN "("
+        NAME_REF
+          IDENT "c"
+        COMMA ","
+        NAME_REF
+          IDENT "d"
+        R_PAREN ")"
+      OP "="
+      ROW_EXPR
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        COMMA ","
+        LITERAL
+          NUMBER "2"
+        R_PAREN ")"
+    COMMA ","
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "e"
+        DOT "."
+        NAME_REF
+          IDENT "f"
+      OP "="
+      LITERAL
+        NUMBER "3"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "x"
+            DOT "."
+            NAME_REF
+              IDENT "id"
+        BIN_OP
+          OP "="
+        LITERAL
+          NUMBER "1"

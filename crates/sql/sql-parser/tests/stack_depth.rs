@@ -288,6 +288,56 @@ fn nested_shapes_count_depth() {
             pg(),
             format!("SELECT {}1", "((SELECT ".repeat(n)),
         ),
+        // ## m5-t14a: PostgreSQL DML shapes.
+        (
+            "MERGE USING subqueries",
+            pg(),
+            format!(
+                "SELECT {}1",
+                "(WITH a AS (MERGE INTO t USING (SELECT ".repeat(n)
+            ),
+        ),
+        (
+            "MERGE conditions",
+            pg(),
+            format!(
+                "SELECT {}1",
+                "(WITH a AS (MERGE INTO t USING s ON true WHEN MATCHED AND ".repeat(n)
+            ),
+        ),
+        (
+            "ON CONFLICT targets",
+            pg(),
+            format!(
+                "SELECT {}1",
+                "(WITH a AS (INSERT INTO t VALUES (1) ON CONFLICT ((".repeat(n)
+            ),
+        ),
+        (
+            "ON CONFLICT SET subqueries",
+            pg(),
+            format!(
+                "SELECT {}1",
+                "(WITH a AS (INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET (a) = (SELECT "
+                    .repeat(n)
+            ),
+        ),
+        (
+            "RETURNING subqueries",
+            pg(),
+            format!(
+                "SELECT {}1",
+                "(WITH a AS (DELETE FROM t RETURNING (SELECT old.a, ".repeat(n)
+            ),
+        ),
+        (
+            "MERGE VALUES rows",
+            pg(),
+            format!(
+                "MERGE INTO t USING s ON true WHEN NOT MATCHED THEN INSERT VALUES {}1",
+                "(".repeat(n)
+            ),
+        ),
     ];
     for (what, ctx, text) in shapes {
         let t = text.clone();
@@ -540,6 +590,59 @@ fn shapes() -> Vec<Shape> {
             ctx: pg(),
             open: "(WITH q AS (DELETE FROM t WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
             close: ") SELECT 1)",
+            nests: 4,
+        },
+        // ## m5-t14a: PostgreSQL DML in CTE bodies (each body a query level, R-M5-65): MERGE with
+        // nested subqueries, ON CONFLICT … DO UPDATE SET (…) = (SELECT …), RETURNING
+        // expressions, a MERGE branch condition and SET value, UPDATE … FROM … JOIN … ON.
+        Shape {
+            name: "merge-using-subquery-pg",
+            ctx: pg(),
+            open: "(WITH q AS (MERGE INTO t USING (SELECT 1 FROM u WHERE a OR b AND c IS DISTINCT \
+                   FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: " LIMIT 1) s ON true WHEN MATCHED THEN DELETE) SELECT 1)",
+            nests: 6,
+        },
+        Shape {
+            name: "merge-on-ladder-pg",
+            ctx: pg(),
+            open: "(WITH q AS (MERGE INTO t USING (SELECT 1) s ON a OR b AND c IS DISTINCT FROM d \
+                   = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: " WHEN MATCHED AND x THEN UPDATE SET a = 1 RETURNING 1) SELECT 1)",
+            nests: 4,
+        },
+        Shape {
+            name: "merge-when-and-set-pg",
+            ctx: pg(),
+            open: "(WITH q AS (MERGE INTO t USING s ON true WHEN MATCHED AND x THEN UPDATE SET (a, \
+                   b) = (SELECT 1, a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT \
+                   TIME ZONE ",
+            close: ") WHEN NOT MATCHED THEN INSERT VALUES (1)) SELECT 1)",
+            nests: 6,
+        },
+        Shape {
+            name: "on-conflict-set-subquery-pg",
+            ctx: pg(),
+            open: "(WITH q AS (INSERT INTO t VALUES (1) ON CONFLICT (a) WHERE b DO UPDATE SET (a, \
+                   b) = (SELECT 1 FROM u WHERE a OR b AND c IS DISTINCT FROM d = e LIKE f || g + h \
+                   * i ^ j AT TIME ZONE ",
+            close: " LIMIT 1) WHERE x RETURNING 1) SELECT 1)",
+            nests: 6,
+        },
+        Shape {
+            name: "returning-expressions-pg",
+            ctx: pg(),
+            open: "(WITH q AS (DELETE FROM t USING u WHERE x RETURNING a, f(b) AS c, a OR b AND c \
+                   IS DISTINCT FROM d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: ") SELECT 1)",
+            nests: 4,
+        },
+        Shape {
+            name: "update-from-join-on-pg",
+            ctx: pg(),
+            open: "(WITH q AS (UPDATE t SET a = 1 FROM u JOIN v ON a OR b AND c IS DISTINCT FROM \
+                   d = e LIKE f || g + h * i ^ j AT TIME ZONE ",
+            close: " WHERE CURRENT OF c RETURNING old.a) SELECT 1)",
             nests: 4,
         },
         Shape {

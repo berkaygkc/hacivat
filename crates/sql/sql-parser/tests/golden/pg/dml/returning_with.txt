@@ -1,0 +1,46 @@
+-- construct: RETURNING WITH
+-- kind: Delete
+-- version: 18
+DELETE FROM t RETURNING WITH (OLD AS o, NEW AS n) o.a, n.a
+----
+SOURCE_FILE
+  DELETE_STMT
+    WORD "DELETE"
+    WORD "FROM"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    RETURNING_CLAUSE
+      WORD "RETURNING"
+      RETURNING_WITH
+        WORD "WITH"
+        L_PAREN "("
+        WORD "OLD"
+        WORD "AS"
+        NAME
+          IDENT "o"
+        COMMA ","
+        WORD "NEW"
+        WORD "AS"
+        NAME
+          IDENT "n"
+        R_PAREN ")"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "o"
+              DOT "."
+              NAME_REF
+                IDENT "a"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "n"
+              DOT "."
+              NAME_REF
+                IDENT "a"

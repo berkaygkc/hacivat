@@ -20,7 +20,7 @@
 //!   `ORDER BY … USING op`;
 //! - `WITH [RECURSIVE]` with `[NOT] MATERIALIZED`, `SEARCH` and `CYCLE`, and data-modifying
 //!   CTE bodies: an `INSERT`, `UPDATE`, `DELETE` or `MERGE` body runs **its dispatch row's rule**
-//!   (Task 14a's, the core's until then), so it is parsed exactly as the statement would be.
+//!   (Task 14a's, `dml.rs`), so it is parsed exactly as the statement would be.
 //!
 //! Every nested query, parenthesised query and grouping set goes through `Parser::nest`.
 
@@ -92,7 +92,7 @@ pub(crate) fn table_statement(p: &mut Parser<'_>) -> StmtKind {
 
 /// After a `VALUES_STMT`/`TABLE_STMT` that a query continues: the set operations and clauses,
 /// the statement's children (its node is `SELECT_STMT`).
-fn continue_body(p: &mut Parser<'_>, lhs: CompletedMarker) {
+pub(crate) fn continue_body(p: &mut Parser<'_>, lhs: CompletedMarker) {
     query_expr(p, u8::MAX, Some(lhs), &mut Clauses::default());
     trailing(p, Clauses::default(), false);
 }
@@ -120,7 +120,7 @@ fn with_then_statement(p: &mut Parser<'_>) -> StmtKind {
 }
 
 /// The dispatch row's rule of a data-modifying statement at the current token (`INSERT`,
-/// `UPDATE`, `DELETE`, `MERGE`): Task 14a replaces those rows; a CTE body and a statement after
+/// `UPDATE`, `DELETE`, `MERGE`: Task 14a's `dml.rs`); a CTE body and a statement after
 /// `WITH` reach them through the table, never through a rule of their own.
 fn dml_head(p: &Parser<'_>) -> Option<crate::parser::StmtFn> {
     // `at_kw`: Probe mode offers the heads after a WITH clause.
@@ -368,7 +368,7 @@ fn paren_query(p: &mut Parser<'_>, inner: &mut Clauses) -> CompletedMarker {
 
 /// `'VALUES' VALUES_ROW (',' VALUES_ROW)*`, each row `VALUES_ROW { '(' Expr (',' Expr)* ')' }`
 /// (one nesting level; `DEFAULT` allowed; an empty row is an error).
-fn values_children(p: &mut Parser<'_>) {
+pub(crate) fn values_children(p: &mut Parser<'_>) {
     p.bump(); // VALUES
     loop {
         let r = p.start();
@@ -408,7 +408,7 @@ fn table_children(p: &mut Parser<'_>) {
 }
 
 /// A relation's `QUALIFIED_NAME` (a `ColId` first), or `ExpectedIdentifier`.
-fn relation_name(p: &mut Parser<'_>) -> bool {
+pub(crate) fn relation_name(p: &mut Parser<'_>) -> bool {
     if nth_is_name(p, 0) && !stops_name(p) {
         relation_qualified_name(p);
         true
@@ -483,7 +483,7 @@ fn distinct_clause(p: &mut Parser<'_>) -> bool {
 
 /// `TARGET_LIST { TARGET (',' TARGET)* }`; none at all is allowed unless `DISTINCT` came first
 /// (`SELECT FROM t`, `SELECT;`). A comma before the end of the list is `TrailingComma`.
-fn target_list(p: &mut Parser<'_>, required: bool) {
+pub(crate) fn target_list(p: &mut Parser<'_>, required: bool) {
     if at_clause_end(p) || p.at_kw(kw::INTO) {
         if required {
             p.error(E::ExpectedExpression);
@@ -586,7 +586,7 @@ pub(crate) fn expr_clause(p: &mut Parser<'_>, kind: K) {
 // ---------------------------------------------------------------- FROM
 
 /// `FROM_CLAUSE { 'FROM' FromItem (',' FromItem)* }`.
-fn from_clause(p: &mut Parser<'_>) {
+pub(crate) fn from_clause(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // FROM
     loop {
@@ -614,7 +614,7 @@ fn at_join(p: &Parser<'_>) -> bool {
 
 /// A `FromItem` with its joins: `JOIN_EXPR { lhs JOIN_TYPE rhs JoinConstraint? }`, left-deep;
 /// every join but `CROSS` and `NATURAL` needs `ON` or `USING`, and those two take none.
-fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+pub(crate) fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let mut lhs = from_primary(p)?;
     while at_join(p) {
         let m = lhs.precede(p);
@@ -813,7 +813,7 @@ fn table_alias(p: &mut Parser<'_>) {
 
 /// `kind { '(' item (',' item)* ')' }` of `ColId` names (`COLUMN_LIST` of `NAME_REF`s,
 /// `COLUMN_ALIAS_LIST` of `NAME`s), at `(`; an empty list is an error.
-fn name_list(p: &mut Parser<'_>, kind: K, item: K) {
+pub(crate) fn name_list(p: &mut Parser<'_>, kind: K, item: K) {
     let m = p.start();
     p.bump(); // (
     loop {
@@ -1216,9 +1216,21 @@ fn cte_body(p: &mut Parser<'_>) {
         p.expect_kw(kw::SELECT);
         return;
     }
+    // ## m5-t14a: a data-modifying body only in the WITH clause of a statement at the top level
+    // (a CTE body costs `QUERY_DEPTH_UNITS`): in a subquery, a nested WITH or an expression the
+    // server's analysis rejects it ("WITH clause containing a data-modifying statement must be
+    // at the top level"), so Strict does too (fail closed; libpg_query's raw parse accepts it).
+    let nested = p.depth() > crate::limits::QUERY_DEPTH_UNITS;
+    if nested && dml_head(p).is_some() {
+        p.error(E::UnsupportedFeature);
+    }
     let m = p.start();
     let kind = if p.at_kw(kw::WITH) {
-        with_then_statement(p)
+        let kind = with_then_statement(p);
+        if nested && kind != StmtKind::Select {
+            p.error(E::UnsupportedFeature);
+        }
+        kind
     } else if starts_query_body(p) {
         select_stmt_children(p);
         StmtKind::Select

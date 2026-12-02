@@ -1686,3 +1686,147 @@ overrides) and a `stack_depth.rs` shape. This block supersedes `m5-t13`'s "Stack
     abort the process (`TRAP: failed Assert`); release builds are unaffected. T19 must isolate
     such inputs in its differential; T26 decides whether to pre-screen them or run libpg_query
     out of process in debug builds.
+
+## m5-t14a — PostgreSQL DML
+
+(Task 14a: `src/grammar/pg/dml.rs`, the PG `INSERT`, `UPDATE`, `DELETE` and `MERGE` rows; tests
+`sql-parser/tests/pg_dml.rs`, goldens `tests/golden/pg/dml/*.txt` (22; an optional `-- version:
+N` line after `-- kind:` parses the golden at that server major version), 200 new probes in
+`tests/golden/pg/probes.txt` (1,020 now), `sql-safety/tests/pg_query_oracle.rs` extended.
+SQL-PARSE-02 PG, alg/11's DML row.)
+
+### Scope and shapes (the server's `InsertStmt`, `UpdateStmt`, `DeleteStmt`, `MergeStmt`, PG 18)
+
+- **INSERT** `INSERT_STMT { WITH_CLAUSE? 'INSERT' 'INTO' QUALIFIED_NAME ALIAS? COLUMN_LIST?
+  OVERRIDING_CLAUSE? (SELECT_STMT | VALUES_STMT | DEFAULT_VALUES) ON_CONFLICT_CLAUSE?
+  RETURNING_CLAUSE? }`: the alias only after `AS` (`insert_target`); the source a whole query
+  (a plain `VALUES` list is a `VALUES_STMT`, one a set operation or a query clause continues a
+  `SELECT_STMT` over it; `(SELECT …)`, `TABLE t`, `WITH …`); `DEFAULT VALUES` alone (no column
+  list, no `OVERRIDING`); one `ON CONFLICT`.
+- **ON CONFLICT** `ON_CONFLICT_CLAUSE { 'ON' 'CONFLICT' CONFLICT_TARGET? 'DO' CONFLICT_ACTION
+  }`: the target `(index_elem, …) [WHERE …]` or `ON CONSTRAINT name`; an `index_elem` is a
+  one-word `ColId` column (`COLUMN_REF`), a windowless call (`CALL_EXPR`, `func_expr_windowless`)
+  or a parenthesised expression (`PAREN_EXPR`; a subquery or a row is an error), then at most one
+  `COLLATE` (`COLLATE_EXPR`). `DO NOTHING` or `DO UPDATE SET … [WHERE …]`; `excluded.col` is a
+  plain `COLUMN_REF` (Task 21 gives `excluded` its pseudo-relation). `ON CONFLICT DO UPDATE`
+  without a target is read (the server's analysis rejects it; its raw parse does not).
+- **UPDATE** `UPDATE_STMT { WITH_CLAUSE? 'UPDATE' TABLE_REF 'SET' SET_ITEM (',' SET_ITEM)*
+  FROM_CLAUSE? (WHERE_CLAUSE | WHERE_CURRENT_OF)? RETURNING_CLAUSE? }` and **DELETE**
+  `DELETE_STMT { WITH_CLAUSE? 'DELETE' 'FROM' TABLE_REF DELETE_USING? (WHERE_CLAUSE |
+  WHERE_CURRENT_OF)? RETURNING_CLAUSE? }`. The target (`relation_expr_opt_alias`) is `TABLE_REF {
+  'ONLY'? QUALIFIED_NAME '*'? ALIAS? }` (`ONLY` inside the `TABLE_REF`, as Task 13's `FROM`;
+  `ONLY t *`, a column alias list and a bare alias that continues the statement — `SET`,
+  `USING`, `WHERE`, `RETURNING`, Task 4b's `ALIAS_STOP` — are not read). `FROM`/`USING` take
+  Task 13's from-item list (joins, `LATERAL`, derived tables). `WHERE CURRENT OF c` is
+  `WHERE_CURRENT_OF` whenever `WHERE CURRENT OF` starts the clause (as in gram.y); `WHERE current
+  = 1` is a `WHERE_CLAUSE`.
+- **SET items** `SET_ITEM { QUALIFIED_NAME '=' Expr }` (a `ColId` column, later parts field
+  names) or `SET_ITEM { COLUMN_LIST '=' Expr }`; `DEFAULT` is a value only for a single target.
+- **MERGE** `MERGE_STMT { WITH_CLAUSE? 'MERGE' 'INTO' 'ONLY'? QUALIFIED_NAME ALIAS? 'USING'
+  FromItem 'ON' Expr MERGE_WHEN+ RETURNING_CLAUSE? }` (core.ungram's shape: the target is a
+  name, so `MERGE INTO t *` is not read), `MERGE_WHEN { 'WHEN' 'NOT'? 'MATCHED' ('BY' ('SOURCE' |
+  'TARGET'))? ('AND' Expr)? 'THEN' MERGE_ACTION }`: a matched branch (`MATCHED`, `NOT MATCHED BY
+  SOURCE`) takes `UPDATE SET`, `DELETE` or `DO NOTHING`, a not-matched one (`NOT MATCHED [BY
+  TARGET]`) `INSERT` or `DO NOTHING`; `WHEN MATCHED BY …` is an error; `INSERT [(cols)]
+  [OVERRIDING …] VALUES (one row)` or `INSERT DEFAULT VALUES` alone. At least one branch.
+- **RETURNING** `RETURNING_CLAUSE { 'RETURNING' RETURNING_WITH? TARGET_LIST }` (Task 13's target
+  list, at least one target) on all four; `RETURNING_WITH { 'WITH' '(' ('OLD' | 'NEW') 'AS' NAME
+  (',' …)* ')' }`.
+- **Not read (an error, Strict rejects; known-reject probes):** subscripted or field-indirected
+  INSERT columns and SET targets (`a[1]`, `INSERT INTO t (a.b)`, `SET (a.b, c)`), opclasses and
+  `ASC`/`DESC`/`NULLS` in a conflict target, `ONLY (t)`, `MERGE INTO t *`, `DEFAULT` inside a
+  multi-column SET value (`SET (a, b) = (DEFAULT, 1)`), bare DML aliases in `ALIAS_STOP`
+  (`DELETE FROM t filter …`).
+
+### Version gates (a PostgreSQL server only; a PG-wire product's version counts as unknown)
+
+A known older server is `UnsupportedFeature` at the construct's keyword: `MERGE` (15), `WHEN NOT
+MATCHED BY SOURCE|TARGET`, a MERGE's `RETURNING` and a MERGE CTE body (17), `RETURNING WITH (…)`
+(18). An unknown version reads 15/17 constructs (the server decides). **PG 18's `OLD`/`NEW`
+(the brief: unknown version → Strict rejects):** the `WITH (OLD|NEW AS …)` clause, and every
+qualified name in a RETURNING list whose first part is `old` or `new` (any case; the quoted
+`"old"`/`"new"`; any Unicode-quoted name, not decoded: fail closed) at any depth of the list,
+are marked classifier-unsupported when the version is unknown: before 18 the same words name a
+relation (`UPDATE t AS old … RETURNING old.a`), so the statement's meaning depends on the
+version. On a known 17 `old.a` is that relation reference (read, no error; the resolver
+decides); on 18 it is the row. A later name part (`t.old`), a label (`AS old`) and a string are
+never marked. Named exception in `parser.rs`: `Parser::{old_new_refs, set_old_new_refs}`, a
+flag the RETURNING rule sets around its list (kept through nesting levels; restored after), read
+by `names::qualified_name` (`grammar/pg/names.rs`). (A first cut scanned the list ahead with
+`nth`; nested RETURNINGs made that quadratic, so the flag replaced it.)
+
+### Data-modifying CTE bodies (Task 13's carry) and a stricter rule
+
+- Every row rule ends with `core::finish_statement`, so a body stops at its CTE's `)`; leftovers
+  are an `ERROR` inside the body (`cte_bodies_with_returning_end_at_their_parenthesis`).
+  RETURNING and MERGE now parse in a body (a MERGE body is 17+).
+- **New (named exception in Task 13's `select.rs` `cte_body`):** a data-modifying body (INSERT,
+  UPDATE, DELETE, MERGE, directly or after a nested WITH) is `UnsupportedFeature` unless its WITH
+  clause belongs to a statement at depth 0 (`p.depth() > QUERY_DEPTH_UNITS` in the body): in a
+  subquery, an expression, a nested WITH or a fragment the server's analysis rejects it ("WITH
+  clause containing a data-modifying statement must be at the top level"), libpg_query's raw
+  parse does not (known-reject). Fail closed: a classifier never sees a writing CTE hidden in an
+  expression. Found by `hostile_review_t04b.rs` `h2_fragments` (`a = (WITH x AS (DELETE FROM t
+  RETURNING 1) SELECT 1)` became readable once RETURNING was); one T13 probe flipped to
+  known-reject (`SELECT EXISTS (WITH a AS (DELETE FROM t) SELECT 1)`). Not exact in the
+  permissive direction: `INSERT INTO t WITH d AS (DELETE …) SELECT …` (an INSERT's source is a
+  sub-query to the server) is still read.
+
+### The libpg_query check (review probe: a writing CTE body with another kind)
+
+`pg_query_oracle.rs` now compares, besides the top-level statement, the **multiset of CTE body
+kinds** of the whole tree (ours: each `COMMON_TABLE_EXPR`'s statement child; libpg_query's:
+every `CommonTableExpr.ctequery` node in the tree's derived `Debug` text), reads the DML goldens
+at their versions, and adds `dml_combinations_agree_with_libpg_query`: 5,449 DML statements
+built from parts (valid and invalid heads, targets, sources, conflict clauses, SET items,
+`FROM`/`USING`, `WHERE [CURRENT OF]`, `RETURNING`, MERGE branch pairs), each alone, as a CTE body
+and after a WITH clause: `HV-FACT m5-t14a dml_combinations=16347 strict_accepted=5112
+as_cte_body=1704`, 0 disagreements. Probes: 565 accept, 369 reject, 86 known-reject, none we
+accept and libpg_query rejects. No probe holds a C-M5-4 abort input.
+
+### Stack (R-M5-25, R-M5-64, R-M5-65)
+
+`stack_depth.rs` gained six DML shapes (`max_depth_fits_half_the_parser_stack`; units a unit,
+bytes a unit, bytes at max depth, macOS arm64) and six 10,000-deep ones
+(`nested_shapes_count_depth`: MERGE USING subqueries, MERGE conditions, ON CONFLICT targets and
+SET subqueries, RETURNING subqueries, MERGE VALUES rows):
+
+| shape | units | debug | debug at 768 | release | release at 768 |
+|---|---|---|---|---|---|
+| `MERGE … USING (SELECT … WHERE ladder` in CTE bodies | 6 | 10,496 | 1,347,456 | 5,264 | 675,401 |
+| `MERGE … ON ladder` in CTE bodies | 4 | 9,122 | 1,756,720 | 4,492 | 864,633 |
+| `MERGE … WHEN MATCHED … UPDATE SET (a, b) = (SELECT 1, ladder` | 6 | 11,120 | 1,427,328 | 5,856 | 751,177 |
+| `ON CONFLICT … DO UPDATE SET (a, b) = (SELECT … WHERE ladder` | 6 | 11,008 | 1,412,992 | 5,696 | 730,697 |
+| `DELETE … RETURNING …, ladder` in CTE bodies | 4 | 9,408 | 1,810,304 | 4,736 | 910,921 |
+| `UPDATE … FROM u JOIN v ON ladder` in CTE bodies | 4 | 9,392 | 1,807,280 | 4,576 | 880,201 |
+
+The DML shapes are far from the guard (a CTE body is a 2-unit query level, so a DML level costs
+4-6 units); the binding shape is still Task 13's named-argument ladder (6,750,080 bytes in debug,
+589,952 under the 7 MiB guard), unchanged here.
+
+### Named exceptions (files outside Task 14a's list)
+
+`src/parser.rs` (`old_new_refs`, above); `src/grammar/pg/names.rs` (the `old`/`new` mark in
+`qualified_name`); `src/grammar/pg/select.rs` (`cte_body`'s top-level rule; `continue_body`,
+`values_children`, `relation_name`, `target_list`, `from_clause`, `from_item`, `name_list` made
+`pub(crate)`; doc lines); `src/grammar/mod.rs` (the T4a row test: the PG `MERGE` row is no
+longer a stub); tests `core_grammar.rs` (`strict_rejects_what_the_core_does_not_read` skips the
+five clauses PostgreSQL now reads), `pg_query.rs` (`data_modifying_cte_bodies_run_their_dispatch_rows`:
+RETURNING and MERGE bodies are read), `stack_depth.rs`, `probes.txt` (4 T13 tags flipped: three
+known-reject → accept, one accept → known-reject, above); `fuzz/dictionaries/parse_pg.dict` (DML
+tokens). **No `grammar/pg_dml.ungram` (deviation, as Task 13):** every DML construct has its node
+in `core.ungram` (Task 1a's `InsertStmt`, `OnConflictClause`, `ConflictTarget`, `ReturningWith`,
+`MergeWhen`, …), so no fragment, no regeneration and no shared-rule change.
+
+### Carries
+
+- **Task 14b:** the depth rule above rejects a data-modifying CTE in any statement run one
+  nesting level deep. `EXPLAIN [ANALYZE] WITH d AS (DELETE …) SELECT …` and `PREPARE p AS WITH …`
+  are valid on the server: run the inner statement at depth 0 (as the WITH row does), or adjust
+  `cte_body`'s rule. `DECLARE` rejects such a CTE on the server; check `COPY (…)` against it.
+- **Task 21:** `excluded` (ON CONFLICT DO UPDATE), `old`/`new` (PG 18 RETURNING, or the aliases a
+  `RETURNING WITH (…)` gives) are pseudo-relations; on a known 17 `old.a` is a relation
+  reference.
+- **Task 26:** Strict accepts a DML statement with every clause above; `StmtKind` is not a
+  safety summary (`m5-t04a-fr2`): the classifier walks INSERT sources, `ON CONFLICT DO UPDATE`,
+  `UPDATE … FROM`, `DELETE … USING`, every MERGE branch and the CTE bodies.

@@ -238,6 +238,11 @@ pub struct Parser<'t> {
     /// `IS` but `IS DISTINCT FROM`, `COLLATE`, `AT TIME ZONE`, `NOT`, `AND`, `OR`, quantified
     /// comparisons) at this nesting level; [`Parser::nest`] clears it for what a bracket holds.
     restricted: bool,
+    /// ## m5-t14a: inside a PostgreSQL `RETURNING` list read at an unknown server version: a
+    /// qualified name whose first part is `old` or `new` (PG 18's row references) is marked
+    /// classifier-unsupported. Kept through nesting levels (a subquery in the list sees the
+    /// rows too); the RETURNING rule sets it and restores it.
+    old_new_refs: bool,
 }
 
 /// Events allowed per significant token, and in all (fix round 1, M3).
@@ -277,6 +282,7 @@ impl<'t> Parser<'t> {
             unsupported: Vec::new(),
             stmt_mismatch: false,
             restricted: false,
+            old_new_refs: false,
             max_events: input
                 .sig_len()
                 .saturating_add(1)
@@ -381,6 +387,16 @@ impl<'t> Parser<'t> {
     /// it reads and restores it after).
     pub fn set_restricted(&mut self, on: bool) {
         self.restricted = on;
+    }
+
+    /// ## m5-t14a: whether `old`/`new` row references are marked here (see the field).
+    pub fn old_new_refs(&self) -> bool {
+        self.old_new_refs
+    }
+
+    /// ## m5-t14a: sets the marking (the PostgreSQL RETURNING rule, around its list).
+    pub fn set_old_new_refs(&mut self, on: bool) {
+        self.old_new_refs = on;
     }
 
     fn too_deep(&mut self) {

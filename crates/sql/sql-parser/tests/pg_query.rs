@@ -545,35 +545,30 @@ fn data_modifying_cte_bodies_run_their_dispatch_rows() {
         "WITH a AS (WITH b AS (SELECT 1) INSERT INTO t SELECT * FROM b) SELECT 1",
         StmtKind::Select,
     );
-    // What the DML rows do not read yet (Task 14a) stays inside the CTE body: an error there,
+    // ## m5-t14a (named exception): Task 14a's rows read RETURNING and MERGE, in a body too
+    // (`tests/pg_dml.rs`); what a row does not read stays inside the CTE body: an error there,
     // and the outer statement still parses.
-    let text = "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d";
+    accepts(
+        "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+        StmtKind::Select,
+    );
+    let text = "WITH d AS (DELETE FROM t RETURNING * junk) SELECT * FROM d";
     let p = tolerant(text, pg());
     assert_lossless(&p, text);
     let body = find(&root(&p), K::DELETE_STMT).unwrap();
     assert!(body.children().any(|c| c.kind() == K::ERROR));
     assert!(find(&root(&p), K::FROM_CLAUSE).is_some());
     rejects(text);
-    // MERGE is still the stub: NotImplemented, inside the body.
     let text = "WITH m AS (MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE) SELECT 1";
     let p = tolerant(text, pg());
-    assert!(has_error(&p, E::NotImplemented));
+    assert!(!has_error(&p, E::NotImplemented));
     let cte = find(&root(&p), K::COMMON_TABLE_EXPR).unwrap();
-    assert!(cte.children().any(|c| c.kind() == K::UNKNOWN_STMT));
+    assert!(cte.children().any(|c| c.kind() == K::MERGE_STMT));
     assert!(find(&root(&p), K::SELECT_CORE).is_some());
-    assert_eq!(
-        validate_strict(&strict(text, pg()), &pg()),
-        Err(StrictParseError::NotImplemented)
-    );
-    assert_eq!(
-        validate_strict(
-            &strict(
-                "WITH x AS (SELECT 1) MERGE INTO t USING x ON true WHEN MATCHED THEN DELETE",
-                pg()
-            ),
-            &pg()
-        ),
-        Err(StrictParseError::NotImplemented)
+    accepts(text, StmtKind::Select);
+    accepts(
+        "WITH x AS (SELECT 1) MERGE INTO t USING x ON true WHEN MATCHED THEN DELETE",
+        StmtKind::Merge,
     );
     // Not a statement a CTE may hold, and a data-modifying statement where only a query may be.
     for text in [

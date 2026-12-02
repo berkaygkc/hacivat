@@ -1,0 +1,86 @@
+-- construct: MERGE BY SOURCE/TARGET
+-- kind: Merge
+-- version: 17
+MERGE INTO t USING s ON t.id = s.id
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+WHEN NOT MATCHED BY TARGET THEN INSERT DEFAULT VALUES
+WHEN MATCHED THEN DO NOTHING
+RETURNING merge_action(), t.*
+----
+SOURCE_FILE
+  MERGE_STMT
+    WORD "MERGE"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    WORD "USING"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "s"
+    WORD "ON"
+    BIN_EXPR
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "t"
+          DOT "."
+          NAME_REF
+            IDENT "id"
+      BIN_OP
+        OP "="
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "s"
+          DOT "."
+          NAME_REF
+            IDENT "id"
+    MERGE_WHEN
+      WORD "WHEN"
+      WORD "NOT"
+      WORD "MATCHED"
+      WORD "BY"
+      WORD "SOURCE"
+      WORD "THEN"
+      MERGE_ACTION
+        WORD "DELETE"
+    MERGE_WHEN
+      WORD "WHEN"
+      WORD "NOT"
+      WORD "MATCHED"
+      WORD "BY"
+      WORD "TARGET"
+      WORD "THEN"
+      MERGE_ACTION
+        WORD "INSERT"
+        DEFAULT_VALUES
+          WORD "DEFAULT"
+          WORD "VALUES"
+    MERGE_WHEN
+      WORD "WHEN"
+      WORD "MATCHED"
+      WORD "THEN"
+      MERGE_ACTION
+        WORD "DO"
+        WORD "NOTHING"
+    RETURNING_CLAUSE
+      WORD "RETURNING"
+      TARGET_LIST
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "merge_action"
+            ARG_LIST
+              L_PAREN "("
+              R_PAREN ")"
+        COMMA ","
+        TARGET
+          STAR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+            DOT "."
+            OP "*"
