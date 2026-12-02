@@ -1,0 +1,15 @@
+-- construct: DO
+-- kind: Do
+DO LANGUAGE plpgsql $$
+BEGIN
+  PERFORM 1;
+END
+$$
+----
+SOURCE_FILE
+  DO_STMT
+    WORD "DO"
+    WORD "LANGUAGE"
+    NAME
+      IDENT "plpgsql"
+    DOLLAR_STRING "$$\nBEGIN\n  PERFORM 1;\nEND\n$$"

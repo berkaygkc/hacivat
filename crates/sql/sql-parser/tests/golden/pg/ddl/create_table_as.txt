@@ -1,0 +1,37 @@
+-- construct: CREATE TABLE AS
+-- kind: CreateTableAs
+CREATE TABLE t (a, b) AS SELECT 1, 2 WITH NO DATA
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "b"
+      R_PAREN ")"
+    CREATE_TABLE_AS
+      WORD "AS"
+      SELECT_STMT
+        SELECT_CORE
+          WORD "SELECT"
+          TARGET_LIST
+            TARGET
+              LITERAL
+                NUMBER "1"
+            COMMA ","
+            TARGET
+              LITERAL
+                NUMBER "2"
+      WORD "WITH"
+      WORD "NO"
+      WORD "DATA"

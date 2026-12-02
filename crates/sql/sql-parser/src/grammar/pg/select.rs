@@ -1220,7 +1220,11 @@ fn cte_body(p: &mut Parser<'_>) {
     // (a CTE body costs `QUERY_DEPTH_UNITS`): in a subquery, a nested WITH or an expression the
     // server's analysis rejects it ("WITH clause containing a data-modifying statement must be
     // at the top level"), so Strict does too (fail closed; libpg_query's raw parse accepts it).
-    let nested = p.depth() > crate::limits::QUERY_DEPTH_UNITS;
+    // ## m5-t14b: the top level is the parser's base (a `COPY (…)` query is analysed as a
+    // top-level statement; a view's, a materialized view's or a cursor's query never takes one).
+    let nested = p
+        .modifying_cte_base()
+        .is_none_or(|base| p.depth() > base + crate::limits::QUERY_DEPTH_UNITS);
     if nested && dml_head(p).is_some() {
         p.error(E::UnsupportedFeature);
     }

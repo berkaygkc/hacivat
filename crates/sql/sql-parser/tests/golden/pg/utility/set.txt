@@ -1,0 +1,19 @@
+-- construct: SET
+-- kind: Set
+SET LOCAL search_path TO app, "$user", public
+----
+SOURCE_FILE
+  SET_STMT
+    WORD "SET"
+    SET_ASSIGNMENT
+      WORD "LOCAL"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "search_path"
+      WORD "TO"
+      SET_VALUE
+        IDENT "app"
+        COMMA ","
+        QUOTED_IDENT "\"$user\""
+        COMMA ","
+        IDENT "public"

@@ -1,0 +1,12 @@
+-- construct: SET ROLE
+-- kind: Set
+SET SESSION ROLE admin
+----
+SOURCE_FILE
+  SET_STMT
+    WORD "SET"
+    SET_ASSIGNMENT
+      WORD "SESSION"
+      WORD "ROLE"
+      SET_VALUE
+        IDENT "admin"

@@ -1,0 +1,15 @@
+-- construct: MOVE
+-- kind: Fetch
+MOVE ABSOLUTE -1 IN c
+----
+SOURCE_FILE
+  FETCH_STMT
+    WORD "MOVE"
+    FETCH_DIRECTION
+      WORD "ABSOLUTE"
+      SIGNED_NUMBER
+        OP "-"
+        NUMBER "1"
+    WORD "IN"
+    NAME_REF
+      IDENT "c"

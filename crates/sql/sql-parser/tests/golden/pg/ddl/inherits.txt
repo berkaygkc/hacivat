@@ -1,0 +1,36 @@
+-- construct: INHERITS
+-- kind: CreateTable
+CREATE UNLOGGED TABLE c (extra int) INHERITS (p, s.q)
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "UNLOGGED"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "c"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "extra"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+      R_PAREN ")"
+    INHERITS_CLAUSE
+      WORD "INHERITS"
+      L_PAREN "("
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "p"
+      COMMA ","
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "s"
+        DOT "."
+        NAME_REF
+          IDENT "q"
+      R_PAREN ")"

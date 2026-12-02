@@ -1,0 +1,20 @@
+-- construct: ALTER TABLE SET SCHEMA
+-- kind: AlterOther
+ALTER TABLE IF EXISTS t SET SCHEMA archive
+----
+SOURCE_FILE
+  ALTER_STMT
+    WORD "ALTER"
+    OBJECT_KIND
+      IDENT "TABLE"
+    IF_EXISTS
+      WORD "IF"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    SET_SCHEMA
+      WORD "SET"
+      WORD "SCHEMA"
+      NAME
+        IDENT "archive"
