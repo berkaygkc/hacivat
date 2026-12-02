@@ -214,6 +214,9 @@ pub(crate) enum Clause {
     /// A name the builder cannot place (MySQL's DELETE target named like a visible CTE):
     /// relation lookups are `Unknown`.
     Opaque,
+    /// A trigger's `NEW`/`OLD` rows: visible from every name context of its body (SQLite's
+    /// closed ORDER BY/GROUP BY included).
+    TriggerRows,
     Other,
 }
 
@@ -898,17 +901,18 @@ impl<'a> Builder<'a> {
             let bare = self.scope(l, all.clone(), outer, Clause::GroupBy { bare: true }, env);
             self.region(g.syntax().text_range(), sc);
             for e in g.grouping_elements() {
+                // MySQL matches GROUP BY columns by field name, qualified or not; an element
+                // that is no column reference is recorded as unreadable.
+                let name = match &e {
+                    ast::GroupingElement::Expr(Expr::ColumnRef(c)) => c
+                        .qualified_name()
+                        .and_then(|q| self.path(&q))
+                        .and_then(|p| p.last().cloned()),
+                    _ => None,
+                };
+                self.level(l).group_names.push(name);
                 match e {
-                    ast::GroupingElement::Expr(e) => {
-                        if let Expr::ColumnRef(c) = &e
-                            && let Some(q) = c.qualified_name()
-                            && q.parts().count() == 1
-                        {
-                            let name = self.path(&q).and_then(|p| p.into_iter().next());
-                            self.level(l).group_names.push(name);
-                        }
-                        self.bare_or_expr(&e, bare, sc)
-                    }
+                    ast::GroupingElement::Expr(e) => self.bare_or_expr(&e, bare, sc),
                     other => self.scan(other.syntax(), sc),
                 }
             }
@@ -2033,7 +2037,7 @@ impl<'a> Builder<'a> {
                 rows.push(self.pseudo(l, t, name, !all, true));
             }
         }
-        let sc = self.scope(l, rows, None, Clause::Dml, None);
+        let sc = self.scope(l, rows, None, Clause::TriggerRows, None);
         if let Some(when) = c.syntax().children().find(|n| Expr::can_cast(n.kind())) {
             self.region(when.text_range(), sc);
             self.scan(&when, sc);

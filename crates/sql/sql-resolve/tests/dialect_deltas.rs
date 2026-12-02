@@ -765,3 +765,106 @@ fn an_uncertain_cte_reference_is_not_self_contained() {
         );
     });
 }
+
+// ## m5-t21-fr2: review fix round 2.
+
+const SQLITE_BU: &str = r#"{ "dialect": "sqlite", "search_path": ["temp", "main"],
+    "schemas": [ { "name": "main", "relations": [
+          { "name": "b", "columns": [ { "name": "x", "type": "INTEGER" },
+                                     { "name": "y", "type": "INTEGER" } ] },
+          { "name": "u", "columns": [ { "name": "k", "type": "INTEGER" } ] } ] },
+      { "name": "temp", "relations": [] } ] }"#;
+
+/// N1: a subquery reads the outer level's aliases by the outer clause's rule (as an
+/// expression): SQLite WHERE/HAVING/ORDER BY input columns first; MySQL HAVING/ORDER BY not
+/// pinned (`Unknown` when both match).
+#[test]
+fn subqueries_read_outer_aliases_by_the_outer_clause() {
+    big(|| {
+        let cat = catalog(SQLITE_BU);
+        let fx = Fx::new(
+            sqlite(),
+            "SELECT x AS q FROM b WHERE EXISTS (SELECT 1 FROM u WHERE k = q)",
+            &cat,
+        );
+        let level = fx.level_of("SELECT x AS q");
+        let q = Resolved::OutputColumn {
+            level,
+            column: Name::from("q"),
+        };
+        assert_eq!(target(fx.col("q", "q)")), q);
+        let fx = Fx::new(
+            sqlite(),
+            "SELECT x AS q FROM b GROUP BY x HAVING (SELECT q) > 1",
+            &cat,
+        );
+        assert_eq!(target(fx.col("q", "q)")), q);
+        // SQLite: an input column of the outer level wins.
+        let fx = Fx::new(
+            sqlite(),
+            "SELECT x AS y FROM b WHERE EXISTS (SELECT 1 FROM u WHERE k = y)",
+            &cat,
+        );
+        assert_eq!(target(fx.col("y", "y)")), column("main", "b", "y"));
+
+        let my = catalog(MYSQL);
+        let fx = Fx::new(mysql(), "SELECT x AS q FROM b HAVING (SELECT q) > 1", &my);
+        let level = fx.level_of("SELECT x AS q");
+        let q = Resolved::OutputColumn {
+            level,
+            column: Name::from("q"),
+        };
+        assert_eq!(target(fx.col("q", "q)")), q);
+        let fx = Fx::new(mysql(), "SELECT x AS q FROM b ORDER BY (SELECT q)", &my);
+        assert_eq!(target(fx.col("q", "q)")), q);
+        // Both an alias and an input column: the order is not pinned.
+        let fx = Fx::new(mysql(), "SELECT x AS y FROM b ORDER BY (SELECT y)", &my);
+        assert!(matches!(fx.col("y", "y)"), Lookup::Unknown(_)));
+        // MySQL's WHERE never sees aliases, from a subquery either.
+        let fx = Fx::new(
+            mysql(),
+            "SELECT x AS q FROM b WHERE EXISTS (SELECT 1 FROM c WHERE z = q)",
+            &my,
+        );
+        assert_eq!(fx.col("q", "q)"), Lookup::Missing(MissingReason::NotFound));
+    });
+}
+
+/// N2: MySQL matches GROUP BY columns by field name, qualified or not.
+#[test]
+fn mysql_having_reads_qualified_group_columns() {
+    big(|| {
+        let my = catalog(MYSQL);
+        let fx = Fx::new(
+            mysql(),
+            "SELECT x AS y FROM b GROUP BY b.y HAVING y < 15",
+            &my,
+        );
+        assert_eq!(target(fx.col("y", "y < 15")), column("shop", "b", "y"));
+        // A grouping element that is no column name leaves the order open.
+        let fx = Fx::new(
+            mysql(),
+            "SELECT x AS y FROM b GROUP BY x + 1 HAVING y < 15",
+            &my,
+        );
+        assert!(matches!(fx.col("y", "y < 15"), Lookup::Unknown(_)));
+    });
+}
+
+/// Minor: SQLite's ORDER BY does not read outer queries, but a trigger's NEW/OLD rows stay
+/// visible there.
+#[test]
+fn sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows() {
+    big(|| {
+        let fx = Fx::new(
+            sqlite(),
+            "CREATE TRIGGER tr AFTER INSERT ON customers BEGIN \
+             INSERT INTO orders (id) SELECT id FROM orders ORDER BY NEW.id; END",
+            &catalog(SQLITE),
+        );
+        assert_eq!(
+            target(fx.col("NEW.id", "NEW.id")),
+            column("main", "customers", "id")
+        );
+    });
+}

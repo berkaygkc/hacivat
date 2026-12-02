@@ -4040,3 +4040,42 @@ the `xx.x1` it asserts on, so the function lookup C1 needs exists.)
 - **SQLite triggers:** a non-TEMP trigger's body resolves unqualified names in the trigger's own
   schema, not the connection's `temp, main, …` order; the builder uses the search order (a carry
   for the trigger-aware lookup).
+
+## m5-t21-fr2 — review fix round 2 (supersedes the m5-t21-fr1 points named below)
+
+(Re-review of `c2fc3c0d`. Tests in `sql-resolve/tests/dialect_deltas.rs`.)
+
+- **N1 (regression): subqueries reading outer aliases.** Fix round 1 applied the clause rule to
+  the first scope only, so a subquery reading an alias of an outer level was `Missing` on valid
+  SQL. An outer scope now applies its clause's rule **for a name inside an expression** (never
+  the bare-name rule): SQLite WHERE, GROUP BY, HAVING and ORDER BY read the input columns first,
+  then the aliases; MySQL/MariaDB HAVING, ORDER BY and GROUP BY, and the select list (earlier
+  aliases only), are not pinned for a subquery: a name that is both an alias and an input column
+  is `Unknown`, an alias alone is the output; MySQL's WHERE never shows aliases; PostgreSQL never
+  shows output names to a subquery. Test `subqueries_read_outer_aliases_by_the_outer_clause`
+  (SQLite `WHERE EXISTS (… k = q)`, `HAVING (SELECT q)`, MySQL `HAVING (SELECT q)` and `ORDER BY
+  (SELECT q)`, the reviewer's MySQL 8.4 cases).
+- **Correction of `m5-t21-fr1` I2 (c):** SQLite's ORDER BY and GROUP BY never read an **outer
+  query**: a name written directly there that is neither an input column nor an alias of the
+  level is `Missing`; reached from a subquery inside them it is `Unknown`. A trigger's
+  `NEW`/`OLD` rows are not an outer query: they stay visible there (minor below).
+- **N2: MySQL HAVING and qualified GROUP BY columns.** MySQL matches GROUP BY columns by field
+  name, so the HAVING order reads the last part of every column-reference grouping element
+  (`GROUP BY b.y` groups `y`); any grouping element that is no column reference makes the order
+  unpinned (`Unknown` on a double match). Supersedes fr1 I2 (d)'s "a bare GROUP BY name". Test
+  `mysql_having_reads_qualified_group_columns`.
+- **Minor: trigger rows in SQLite's closed clauses.** `CREATE TRIGGER … BEGIN INSERT INTO u
+  SELECT k FROM u ORDER BY NEW.x; END` is valid (NEW/OLD resolve at the first name context): a
+  qualified name that misses in a closed ORDER BY/GROUP BY goes on to the trigger's rows (a new
+  `Clause::TriggerRows` scope). Test `sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows`.
+
+### Task 37 C-R1 rows added (subqueries reading outer aliases; tables `b(x, y)`, `u(k)`)
+
+| Statement | MySQL/MariaDB | SQLite | PostgreSQL |
+|---|---|---|---|
+| `SELECT x AS q FROM b WHERE EXISTS (SELECT 1 FROM u WHERE k = q)` | error | output `q` | error |
+| `SELECT x AS y FROM b WHERE EXISTS (SELECT 1 FROM u WHERE k = y)` | input `b.y` | input `b.y` | input `b.y` |
+| `SELECT x AS q FROM b GROUP BY x HAVING (SELECT q) > 1` | output `q` (verified, 8.4) | output `q` | error |
+| `SELECT x AS q FROM b ORDER BY (SELECT q)` | output `q` (verified) | output `q` | error |
+| `SELECT x AS y FROM b ORDER BY (SELECT y)` | not pinned (resolver: `Unknown`) | input `b.y` | input `b.y` |
+| `SELECT x AS y FROM b GROUP BY b.y HAVING y < 15` | input `b.y` (verified) | input `b.y` | input `b.y` |

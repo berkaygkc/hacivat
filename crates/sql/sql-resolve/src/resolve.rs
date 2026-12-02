@@ -406,6 +406,40 @@ fn output_pref(t: &ScopeTree, d: DialectId, sc: &Scope, c: &Probe<'_>) -> Output
     }
 }
 
+/// The output names a subquery sees in an outer level: the outer clause's rule for a name inside
+/// an expression (never the bare-name rule). SQLite's WHERE, GROUP BY, HAVING and ORDER BY
+/// read input columns first; MySQL/MariaDB's HAVING, ORDER BY and GROUP BY, and the select list
+/// (earlier aliases only), are not pinned for a subquery: a name that is both is `Unknown`.
+/// PostgreSQL's output names are never visible to a subquery.
+fn outer_pref(d: DialectId, clause: Clause) -> OutputPref {
+    if has_pg_rule(d) {
+        return OutputPref::Never;
+    }
+    match (d, clause) {
+        (
+            DialectId::Sqlite,
+            Clause::Where | Clause::Having | Clause::OrderBy { .. } | Clause::GroupBy { .. },
+        ) => OutputPref::AfterLocal,
+        (
+            DialectId::MySql | DialectId::MariaDb,
+            Clause::Having | Clause::OrderBy { .. } | Clause::GroupBy { .. } | Clause::Select,
+        ) => OutputPref::Either,
+        _ => OutputPref::Never,
+    }
+}
+
+/// The nearest scope at or above `sid` holding a trigger's rows.
+fn trigger_rows(t: &ScopeTree, sid: u32) -> Option<u32> {
+    let mut cur = t.scopes[sid as usize].parent;
+    while let Some(s) = cur {
+        if t.scopes[s as usize].clause == Clause::TriggerRows {
+            return Some(s);
+        }
+        cur = t.scopes[s as usize].parent;
+    }
+    None
+}
+
 /// System columns the catalog view does not list but the server accepts on a table.
 fn is_system_column(d: DialectId, name: &Ident) -> bool {
     if has_pg_rule(d) {
@@ -645,14 +679,11 @@ fn unqualified(
             OutputPref::Never
         } else if first {
             output_pref(t, d, sc, &probe)
-        } else if mysql && sc.clause == Clause::Select {
-            // A MySQL select-list subquery reads the earlier aliases of the outer select list;
-            // which wins over an input column is not pinned.
-            OutputPref::Either
         } else {
-            OutputPref::Never
+            outer_pref(d, sc.clause)
         };
-        let before = (!first && pref == OutputPref::Either).then_some(at.start());
+        // A MySQL select-list subquery reads only the earlier aliases of the outer list.
+        let before = (!first && mysql && sc.clause == Clause::Select).then_some(at.start());
         let step = match pref {
             OutputPref::First => match outputs(t, level, &probe, None) {
                 Step::No => local(t, ctx, sid, &probe),
@@ -762,6 +793,12 @@ fn qualified(
         }
         if hits.is_empty() && !maybe {
             if closed(d, sc.clause) {
+                // Outer queries are closed, a trigger's rows are not.
+                if let Some(rows) = trigger_rows(t, sid) {
+                    first = false;
+                    cur = Some(rows);
+                    continue;
+                }
                 return if first {
                     (missing(), Stop::Missing)
                 } else {
