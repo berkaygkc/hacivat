@@ -3783,3 +3783,118 @@ test hooks".
 - **Task 43:** a pass makes two O(n) copies: `DocSyntax::clone` of the published syntax inside
   the job, and the key map plus the new item vector. It also compares each kept statement's
   bytes. Measure them with the 50,000-statement document.
+
+## m5-t46 — editor statement-boundary refinement (SPLIT-03 steps 4-5, R-M5-30)
+
+`sql_split::refine::refine(snap, version, oracle)` replaces Task 1a's stub (which returned the
+items unchanged); `sql_oracle_pg::split_check::PgSplitOracle` (libpg_query) and
+`sql_parser::split_check::OwnStrictOracle` (MySQL, MariaDB, SQLite Strict, on the parse pool)
+replace the two stub oracles (which answered `Unavailable`). Nothing calls it outside tests: the
+worker wiring, the version check and the `MissingSemicolonSuspected` hint are Task 39's.
+
+- **What is judged.** A *run* is the editor statements joined by heuristic cuts: both
+  `Heuristic`, the first without a terminator, the second starting at the start word a
+  `MissingSemicolonSuspected` diagnostic names. The stability rule's provisional items (after an
+  unterminated construct) carry no such diagnostic and are never joined; nor is anything across a
+  `;`, a delimiter or an empty item. An item holding a blank line but no cut is never asked
+  about: blank lines alone never split (D-05), and refinement only **removes** boundaries or
+  confirms them, it never adds one. (`alg/10` step 4's "every item that contains a blank line"
+  reads, with D-05, as "every item whose blank line the start-word rule cut".)
+- **Verdicts.** Two pieces: the oracle's answer on the whole fragment and its pieces is final:
+  `WholeParses` merges, `WholeFailsPiecesParse` keeps and confirms, `Neither` (the whole and a
+  piece fail: a statement being typed) and `Unavailable` keep the provisional split unconfirmed.
+  The plan's "otherwise merge back" is read as "merge back when the whole parses": merging on
+  `Neither` would join a half-typed statement to the one above it on no evidence, and `alg/10`
+  step 4 keeps the split when the whole fails (its "or"). **Three to eight pieces**
+  (`MAX_RUN_PIECES`): after the whole check, every proper segment is asked whether it parses
+  (at most 35 more checks; only for a fragment of at most 64 KiB, `MAX_PARTS_BYTES`, so judging
+  one run by its parts parses at most about 36 × 64 KiB), and the run is cut into the fewest
+  segments such that every segment of several pieces parses as one statement (the longest first
+  segment on a tie): `EXPLAIN`↵`WITH
+  x AS (SELECT 1)`↵`SELECT * FROM x`↵`SELECT 2` gives two. A kept boundary is confirmed when both
+  sides parse and their union does not. Any `Unavailable` keeps the whole run provisional. Longer
+  or larger runs are judged whole only.
+- **Never toward execution.** Every refined item keeps its confidence: a merged run stays
+  `Heuristic`, so R-M3-8 holds (when a whole statement merges, its strict range and key equal the
+  execution statement's, which is `Heuristic` too); `ambiguous` is not part of the answer and the
+  execution split is not read. `refine` is a pure function of a `DocSnapshot`; `exec_range::
+  resolve`, `caret_statement`, the same-frame copy (`fast.rs`, which lexes and splits only) and
+  D-011 never see its items (tests `execution_mode_items_are_unchanged_by_refinement`,
+  `refined_items_never_reach_the_preview_or_the_fast_copy`, and the goldens' execution check).
+- **Versions.** `Refined` carries the caller's document version; `Refined::if_current` drops it
+  once the document moved on. Both oracles take a `refine::DocVersion` (the version asked and the
+  document's current-version counter) and answer `Unavailable` without parsing once it is stale,
+  before the hop and again on the parse thread.
+- **Parameters** (`refine::normalise_params`, applied to the fragment before any oracle, the
+  pieces moved with it): PostgreSQL and its wire dialects `$1`, `$2`, … in text order for `:name`,
+  psql `:'name'`/`:"name"`/`:{?name}`, a `?` the lexer reads as a parameter, and `$name` (a lone
+  `$` to the server, so `select $name` alone is a syntax error and the confirmation is lost
+  without it); `?` elsewhere for `:name` (MySQL's lexer reads `:` as an operator, so the `:`
+  before an adjacent word is taken) and client variables. A replacement next to an identifier
+  byte gets a space. Strings, comments and dollar bodies are left as written.
+- **What "parses" means.** PG: `split_with_parser` finds exactly one statement. Its own refusals
+  (NUL, over 8 MiB, brackets past `MAX_ORACLE_NESTING`, the thread failing, ranges that do not
+  match the scanner; `split::is_own_error`, a named addition) prove nothing: `Unavailable`. Own
+  Strict: `validate_strict` accepts the Strict parse (`Limits::STRICT`) as one statement;
+  `NotImplemented` (MySQL `EXPLAIN`, `CREATE VIEW`… until Task 16), a limit and
+  `ClassifierUnsupported` are `Unavailable`; a piece range outside the fragment too. Any other
+  dialect answers `Unavailable` from the own oracle.
+- **Coalescing and priority (deviation: the trait's `at`).** The trait gained `at: TextSize` (the
+  fragment's start in the document) so a PG job can be coalesced per statement. A PG check is one
+  job of Task 29's queue (`split_check::refine_job`): with a `DocVersion`,
+  `stack::submit_coalesced(CoalesceKey { document, statement: at }, VersionGate, job)` at
+  `Diagnostics` (a newer check of the same statement supersedes a queued one, which answers
+  `Unavailable`; a stale one is dropped unrun); without one, `submit` at `Diagnostics`. Inside the
+  job `split_with_parser` runs inline. (The task started before `m5-t29` merged and built against a
+  seam over the FIFO; `m5` was merged in once it landed and the seam replaced: test
+  `a_refinement_job_is_coalesced_and_queues_after_classify`.)
+- **The plan's merge goldens.** The splitter's head rules already continue one start word after
+  `INSERT`, `WITH`, `CREATE`, `EXPLAIN` (`SplitProfile::head_continuations`), so the plan's
+  `WITH x AS (SELECT 1)`↵↵`SELECT * FROM x` and MySQL's `INSERT INTO t`↵↵`SELECT * FROM s` are one
+  statement before refinement; their tests keep those values and add the shapes the splitter does
+  cut and the oracle merges (two start words: `INSERT INTO t`↵↵`WITH …`↵↵`SELECT …`, `WITH … INSERT
+  INTO t`↵`SELECT …`, `EXPLAIN`↵`INSERT INTO t`↵`SELECT 1`, `CREATE VIEW v AS`↵`WITH …`↵`SELECT
+  …`, `CREATE SCHEMA s`↵`CREATE TABLE …`↵`CREATE TABLE …`).
+- **Tests.** `sql-split/tests/refine.rs` (the SPLIT-03 cases over libpg_query, a dev edge of
+  `sql-split`, and the rules with scripted oracles; 9 of its 16 tests fail against the stub);
+  `sql-parser/tests/seams.rs` (`own_strict_oracle_judges_fragments`,
+  `mysql_insert_then_blank_line_select_merges_with_own_strict`; Task 1a's stub test replaced);
+  `sql-oracle-pg/tests/seams_m5.rs` (`pg_split_oracle_judges_fragments`; stub test replaced);
+  `sql-testkit/tests/split03_goldens.rs`, 19 rows over all four dialects' real oracles, behind the
+  `differential` feature like the PG regression differential (the plain loops never build the
+  oracles through `sql-testkit`): `cargo test -p sql-testkit --features differential --test
+  split03_goldens`. `sql-split/tests/refine_seam.rs` (Task 1a's stub test) is removed.
+- **Controller carry C-M5-2** (the band's string-prefix rule fired before closing quotes too) is
+  done in this task: ADR 0007 `## m5-t46`.
+
+## m5-t46-fr1 — review fix round 1 (supersedes the m5-t46 points named below)
+
+(The opus hostile review of `5db8612c`: no correctness hole, Run untouched, 3,500 hostile caret
+sequences pass the truth test; one Important, six minors. `m5` merged at `3eaef5fd` first: Task
+16's MySQL `EXPLAIN` grammar now answers, so `own_strict_oracle_judges_fragments` expects
+`WholeParses` there and proves `Unavailable` with a fragment over `Limits::STRICT`'s 1 MiB.)
+
+- **I1 (C-M5-2) is ADR 0007 `## m5-t46-fr1`:** the band's closing quotes are read from the
+  snapshot's lexing, never lexed again on the UI thread. `sql_split::DocSnapshot` gains
+  `split_reads_lexed_before(at)` (a named addition: whether the splitter lexed again before
+  `at`, O(1)).
+- **m3 (supersedes "Parameters").** On PostgreSQL `normalise_params` no longer rewrites `:name`,
+  `:'name'` or `:"name"`: `split_with_parser` normalises them itself and only where they cannot
+  be an array slice, so `arr[1:n]` stays a slice (it became a syntax error). `$name`, psql
+  `:{?name}` and a `?` the lexer reads as a parameter are still rewritten.
+- **m5 (adds to "What is judged").** A run whose text holds a client command (a psql `\echo`
+  line between its lines) is never refined: no oracle reads it as SQL (`binary search` over the
+  split's client segments).
+- **m6 (supersedes the budget in "Verdicts").** A check whose single piece is the whole fragment
+  parses once (both oracles), and a run of more than eight pieces is only asked whether it
+  parses whole (one parse: merged if so, kept unconfirmed otherwise; it was the whole plus one
+  parse per piece, unbounded). Parses per run: two pieces 3; three to eight at most 1 + n + 35 =
+  44, each of at most 64 KiB when judged by parts; more than eight 1 (`MAX_RUN_PIECES`,
+  `MAX_PARTS_BYTES` docs). (The m5-t46 text's "36 checks" was right for checks, but a check is up
+  to 1 + n parses: about 79 in the worst case before this round.)
+- **m4 (carry for Task 39).** libpg_query reads strings with `standard_conforming_strings` on; on a
+  connection where it is off (`'a\'b'` is one string there) `PgSplitOracle`'s verdicts may not be
+  the editor's. Task 39 does not ask it then (it answers the run `Unavailable` itself).
+- Tests: `a_run_holding_a_client_command_is_never_refined`; `named_params_are_normalised_before_
+  libpg_query` (slices kept, `select arr[1:n] from t`↵↵`select 1` confirmed);
+  `a_long_run_is_judged_whole_only` (one whole-only check, merged when it parses).
