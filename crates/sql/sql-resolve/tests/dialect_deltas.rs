@@ -499,10 +499,12 @@ fn order_by_expressions_prefer_input_columns() {
     });
 }
 
-/// I2 (b, c): SQLite's output names are its explicit aliases only, and its ORDER BY and GROUP
-/// BY never read an outer query.
+/// I2 (b): SQLite's output names are its explicit aliases only. ## m5-t37 (named exception,
+/// C-R1): I2 (c) ("ORDER BY and GROUP BY never read an outer query") is SQLite 3.51's answer;
+/// the bundled SQLite (3.54.1) reads the outer query there, as `docker_m5_conformance`'s
+/// `sqlite_select_alias_visibility_matrix` shows, and a name neither level holds stays a miss.
 #[test]
-fn sqlite_order_and_group_by_read_aliases_and_their_own_level_only() {
+fn sqlite_order_and_group_by_read_aliases_and_outer_queries() {
     big(|| {
         let cat = catalog(SQLITE);
         let fx = Fx::new(
@@ -511,8 +513,8 @@ fn sqlite_order_and_group_by_read_aliases_and_their_own_level_only() {
             &cat,
         );
         assert_eq!(
-            fx.col("email", "email)"),
-            Lookup::Missing(MissingReason::NotFound)
+            target(fx.col("email", "email)")),
+            column("main", "customers", "email")
         );
         let fx = Fx::new(
             sqlite(),
@@ -520,7 +522,16 @@ fn sqlite_order_and_group_by_read_aliases_and_their_own_level_only() {
             &cat,
         );
         assert_eq!(
-            fx.col("email", "email)"),
+            target(fx.col("email", "email)")),
+            column("main", "customers", "email")
+        );
+        let fx = Fx::new(
+            sqlite(),
+            "SELECT (SELECT count(*) FROM orders o GROUP BY zzz) FROM customers c",
+            &cat,
+        );
+        assert_eq!(
+            fx.col("zzz", "zzz)"),
             Lookup::Missing(MissingReason::NotFound)
         );
         // PostgreSQL reads the outer query there.

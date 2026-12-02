@@ -428,18 +428,6 @@ fn outer_pref(d: DialectId, clause: Clause) -> OutputPref {
     }
 }
 
-/// The nearest scope at or above `sid` holding a trigger's rows.
-fn trigger_rows(t: &ScopeTree, sid: u32) -> Option<u32> {
-    let mut cur = t.scopes[sid as usize].parent;
-    while let Some(s) = cur {
-        if t.scopes[s as usize].clause == Clause::TriggerRows {
-            return Some(s);
-        }
-        cur = t.scopes[s as usize].parent;
-    }
-    None
-}
-
 /// System columns the catalog view does not list but the server accepts on a table.
 fn is_system_column(d: DialectId, name: &Ident) -> bool {
     if has_pg_rule(d) {
@@ -655,10 +643,11 @@ pub(crate) fn column_in(
     }
 }
 
-/// SQLite's ORDER BY and GROUP BY read their own level only (never an outer query).
-fn closed(d: DialectId, clause: Clause) -> bool {
-    d == DialectId::Sqlite && matches!(clause, Clause::OrderBy { .. } | Clause::GroupBy { .. })
-}
+// ## m5-t37 (named exception, C-R1): `m5-t21-fr1` I2 (c) made SQLite's ORDER BY and GROUP BY
+// "closed" (never reading an outer query), as SQLite 3.51 answers. The SQLite Hacivat runs (the
+// bundled library, 3.54.1) reads the outer query there like the other dialects
+// (`hacivat-exec/tests/docker_m5_conformance.rs` `sqlite_select_alias_visibility_matrix`, row
+// fr1-9), so the rule is gone: a name an ORDER BY or GROUP BY does not hold goes on outward.
 
 fn unqualified(
     t: &ScopeTree,
@@ -708,13 +697,6 @@ fn unqualified(
             Step::Maybe => return (unknown(), Stop::UnknownAt(level)),
             Step::No => {}
         }
-        if closed(d, sc.clause) {
-            return if first {
-                (missing(), Stop::Missing)
-            } else {
-                (unknown(), Stop::UnknownAt(level))
-            };
-        }
         first = false;
         cur = sc.parent;
     }
@@ -747,9 +729,6 @@ fn unqualified(
                     Tri::No => {}
                 }
             }
-            if closed(d, sc.clause) {
-                break;
-            }
             cur = sc.parent;
         }
     }
@@ -778,7 +757,6 @@ fn qualified(
     let probe = Probe::new(ctx, NameClass::Column, c);
     let d = ctx.dialect;
     let mut cur = Some(scope);
-    let mut first = true;
     while let Some(sid) = cur {
         let sc = &t.scopes[sid as usize];
         let lv = &t.levels[sc.level.0 as usize];
@@ -792,20 +770,6 @@ fn qualified(
             }
         }
         if hits.is_empty() && !maybe {
-            if closed(d, sc.clause) {
-                // Outer queries are closed, a trigger's rows are not.
-                if let Some(rows) = trigger_rows(t, sid) {
-                    first = false;
-                    cur = Some(rows);
-                    continue;
-                }
-                return if first {
-                    (missing(), Stop::Missing)
-                } else {
-                    (unknown(), Stop::UnknownAt(sc.level))
-                };
-            }
-            first = false;
             cur = sc.parent;
             continue;
         }

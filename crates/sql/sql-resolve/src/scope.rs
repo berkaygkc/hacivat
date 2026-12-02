@@ -215,7 +215,7 @@ pub(crate) enum Clause {
     /// relation lookups are `Unknown`.
     Opaque,
     /// A trigger's `NEW`/`OLD` rows: visible from every name context of its body (SQLite's
-    /// closed ORDER BY/GROUP BY included).
+    /// ORDER BY/GROUP BY included; ## m5-t37: they are no longer closed to outer scopes).
     TriggerRows,
     Other,
 }
