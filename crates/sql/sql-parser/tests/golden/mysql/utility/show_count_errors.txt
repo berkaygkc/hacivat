@@ -1,0 +1,13 @@
+-- construct: SHOW COUNT(*) ERRORS
+-- kind: Show
+SHOW COUNT( * ) ERRORS
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    SHOW_COUNT
+      WORD "COUNT"
+      L_PAREN "("
+      OP "*"
+      R_PAREN ")"
+    IDENT "ERRORS"

@@ -5799,6 +5799,501 @@ the fix loop made 14 fixes, one of them defective. Tests: the `## m5-t31-fr1` pa
   session's `sql_mode` facts (`LintConfig::{only_full_group_by, sql_mode_known, strict_mode}`,
   `FixEnv`) to the fixes.
 
+## m5-t25 — the salsa query graph
+
+(Task 25: `crates/sql/sql-sema/**` (`src/{lib,db,queries,shape}.rs`; tests
+`{graph,backdating,cancel,memory}.rs` with `tests/support/mod.rs`, `tests/seams.rs` extended).
+Named exception: `sql-resolve/src/effects.rs` + one `lib.rs` export line, `ScriptFold` (below).
+SQL-SEM-01, R-M5-3, R-M5-5, R-M5-16, R-M5-25.)
+
+### What is built
+
+- **Writer (`SqlDb`, the analysis host's).** `new()` / `with_green_cache(Arc<DropOnPool<GreenCache>>)`
+  (the service's `SharedGreen`, so the worker and salsa share entries, `## m5-t18` carry);
+  `set_catalog(ConnId, Arc<dyn CatalogView>)`, `set_session(ConnId, PinnedSession)`;
+  `open(FileId, text, DialectCtx, ClientFlavor, &FileConfig)`, `set_text`, `set_dialect`,
+  `set_config`, `close`; `sweep()`; `analysis()`; `revision()` (input writes). `FileConfig {
+  connection, mode: ResolveMode, lint: Arc<LintConfig>, reduced_tier }`, `Default` = no
+  connection, Playground.
+- **Inputs and durability** (alg/11 :259-266): `SourceFile { id, text (LOW), dialect, flavor,
+  settings (MEDIUM) }`; `CatalogSnapshot { view }` (HIGH); `SessionState { session:
+  PinnedSession }` (MEDIUM); `FileSettings { connection, mode, lint, reduced_tier }` (MEDIUM).
+  Interned: `StmtText { ctx: DialectCtx, text }` (the whole `DialectCtx`: dialect, server version,
+  lex modes, as `GreenKey`), `StmtSlot { file, idx }` (one interned key for every per-place query).
+- **Queries.** Context-free, keyed by `StmtText`: `parse` (LRU 512; the shared green cache first
+  with the worker's key `GreenKey::new(ctx, Tolerant, Limits::EDITOR, strict text)`, then a
+  parse that is inserted), `stmt_effects(s, Option<IdentCtx>)` (`stmt_effects_in` with the
+  catalog's `IdentCtx`, `## m5-t22` carry), `safety` (advisory: `classify` with no catalog,
+  `ClientFlavor::None`, unknown lexing modes; never wired into Run). Per file: `split` (the
+  worker's editor-mode split through `SqlDocument`, statements and client `Command` segments),
+  `split_shape` (ranges stripped), `is_large`, `script_effects`, `start_context`, `contexts`.
+  Per place (`StmtSlot`): `stmt_at`, `ast_shape` (LRU 512), `effects_unknown_at`, `scopes`
+  (LRU 512), `resolve` (LRU 512), `diagnostics`, `lint`. No `types`/`child_docs` (v1.x).
+- **Readers (`Analysis`).** `Send`, not `Sync`, not `Clone` (the T1a seam tests hold).
+  `revision`, `cancel_handle() -> CancelHandle` (salsa's `CancellationToken`, wrapped: `Err(Local)`),
+  `text`, `is_large`, `statement_count`, `statement_ranges`, `statement_at`, `parse(file, idx) ->
+  StmtParse { range, parse: Arc<Parse> }`, `context_before` (full, deltas included),
+  `view_before` (the `OverlayView`), `scopes` (current-tree ranges), `names(file, idx) ->
+  Vec<NameAt { range, kind, resolution }>` (document offsets), `diagnostics(file, range)`,
+  `lint(file, range)` (statements touching the range; document offsets), `safety(file, idx)`.
+  Every call maps salsa's `Cancelled::{PendingWrite, Local, PropagatedPanic}` to
+  `Err(sql_sema::Cancelled)`; any other panic is re-raised (the pool job catches it,
+  `PoolError::JobPanicked`), and the readers that waited on it get `PropagatedPanic`. No salsa type
+  is public (`seams.rs` now also checks that `db.rs`, `queries.rs`, `shape.rs` declare no `pub`
+  item).
+- **Diagnostic codes** (machine ids, rendered by Fluent in the app, Task 35): `parse.<id>` for
+  every `ParseErrorCode` (`parse.expected-expression`, `parse.not-implemented`, …, `parse.unknown`
+  for a code added later), `Severity::Error`, `DiagSource::Parse`; `resolve.missing-relation|
+  -column|-function|-schema|-database|-type` for a certain `Missing` only (`Unknown` never makes a
+  diagnostic), `Severity::Error`, `DiagSource::Resolve`, one `DiagArg::Sql` (the name as written,
+  trivia left out). `diagnostics` is statement-relative; `Analysis` shifts it.
+
+### Decisions
+
+- **Explicit contexts, no context keyed by text** (the review probe). Context-dependent queries
+  are keyed by the statement's place (`StmtSlot`) and read the context through `contexts`. alg/11
+  keys `scopes`/`resolve` by `(StmtText, Arc<StmtContext>)`; that key changes with a comment (a
+  new `StmtText`), so `comment_edit_does_not_rerun_resolve` could not hold, and interning a
+  context per statement costs a hash of its deltas. Sharing across files stays where it is
+  context-free: `parse`, `stmt_effects`, `safety`. Test `same_text_two_dialects_never_share_context`
+  (two dialects, two parses; the same PostgreSQL text against two connections, two answers).
+- **The canonical tree (`ast_shape`).** Every trivia token's text replaced by one canonical text
+  per kind (whitespace `" "`, line break `"\n"`, `--`, `/**/`); `HINT_COMMENT` kept (Task 26 reads
+  `SET_VAR`); nodes, tokens and trivia positions kept (the readers' `compact_text` gaps, PG string
+  continuation). Subtrees already canonical are the parse's own nodes. **salsa stores the new value
+  of a backdated query** (only `changed_at` is backdated, `function/backdate.rs`), so a value
+  compared "equal" must be interchangeable: equal canonical trees are identical (text and ranges),
+  and scopes built over the old one are valid for the new one. A first version compared trees
+  "without trivia" and kept the parse's tree; it would have paired old-tree scope ranges with
+  new-tree name positions after an LRU eviction of `resolve` (found before commit, not shipped).
+  Equality is an iterative walk (R-M5-54), after a pointer check.
+- **`resolve` has no ranges.** One entry per name position (a `COLUMN_REF`, `TABLE_REF` or
+  `CALL_EXPR` with a `QUALIFIED_NAME`, Task 21's enumeration) in preorder; readers pair them with
+  their own tree's positions (`names`, `diagnostics`). It reads `ast_shape`, `scopes` and
+  `effects_unknown_at` only: `resolve_name` reads `StmtContext::effects_unknown` and nothing else
+  (the lookups are in the scopes). Test `resolve_reads_only_its_projection` builds scopes from the
+  full context and `overlay_view` and compares every name over a script that moves the context in
+  every way the fold reads.
+- **`scopes` is over the canonical tree**, whose ranges are the current tree's unless trivia was
+  canonicalised; `Analysis::scopes` and `lint` then build the current tree's (not memoized: a
+  second scopes memo per statement cost more memory than the rebuild).
+- **Contexts in one pass (`contexts`, `ScriptFold`).** A tracked `context_before(file, idx)` that
+  folds the whole prefix with `fold_effects` is `O(n·k)` in time and memory (`StmtContext` copies
+  its delta list): the dense 2 MB script held **37 GB** and took 200 s. `contexts` folds the
+  effects that change anything once (`ScriptFold`, below), records each distinct context without
+  its deltas (`light`) plus how many of the file's deltas it holds, and builds the overlay views
+  incrementally (`OverlayView::apply` shares structure), exactly as `overlay_view` places each
+  delta. `CatalogLookup::overlay(view, light)` reads the context's path, database and
+  `effects_unknown` only. `script_effects` leaves out units whose effects are empty (no delta,
+  session op, transaction op or unknown: folding them changes nothing, `Fold::apply` checked).
+  `contexts` is `no_eq`; `scopes` backdates. Test `contexts_equal_the_whole_prefix_fold`
+  compares every statement's context with `fold_effects` of its prefix.
+- **Named exception, `sql_resolve::ScriptFold`** (Task 22's file, appended block `## m5-t25`):
+  `new(start)`, `apply(&StmtEffects)`, `context_light()`, `deltas_len()`, `deltas()`,
+  `delta_paths()`. The fold only appends to its delta list (`push_delta`, `roll_back_ddl`), so a
+  prefix's deltas are a prefix of the list; `context_light` is `Fold::finish` without the copy.
+- **`CREATE TABLE IF NOT EXISTS` with the catalog** (`## m5-t22` carry). For a non-temporary
+  table without `ON COMMIT` whose catalog-free reading is the table's `Drop` + `UnknownScope`,
+  `script_effects` keeps the table as written and the effects of the same tree without the
+  `IF_NOT_EXISTS` child (green edit). `contexts` asks the overlay in force: certainly `Missing` →
+  the create; `Found` and schema-qualified → no effect; anything else (an unqualified `Found` may
+  stand in a later schema of the path; `Unknown`, e.g. after a rollback's `UnknownScope`) → the
+  unknown reading stands. Test `create_table_if_not_exists_is_read_with_the_catalog`.
+- **Large files (R-M5-16)**: `is_large` = `viewport_only(bytes, statements, reduced_tier)`.
+  Script contexts then read no earlier statement: statement 0 sees the start, every later one the
+  start with one `StmtEffects::unknown()` folded (every lookup that could depend on an earlier
+  statement is `Unknown`, never `Missing`). Readers ask for the viewport's and the caret's
+  statements (Task 35/36); the API is range-based. Test `large_files_read_no_earlier_statement`.
+- **Catalog revisions.** `set_catalog` with the current view's generation and `IdentCtx` (or the
+  same `Arc`) writes nothing: no revision, no cancellation. A new generation is a HIGH write; what
+  it does not change backdates at `scopes`. A connection's session set before its catalog is kept
+  until the catalog arrives; a file configured with an unknown connection resolves against no
+  catalog until then (test `a_file_waits_for_its_connections_catalog`).
+- **Close** empties the file's inputs (text `""`, no connection) and forgets the id. salsa cannot
+  delete an input; the statements' memos go with their interned keys (salsa's interned-value
+  collection) or the LRU.
+- **Cancellation.** Every statement of a reader pass is a query boundary; `script_effects`,
+  `contexts` and `resolve` check every 256 units, names or effects. One statement's parse is not
+  interruptible (no hook in the parser); `Limits::EDITOR` bounds it.
+- **Stacks.** `parse`, `stmt_effects`, `scopes`, `resolve`, `diagnostics` and `lint` assert a big
+  stack in debug builds; every test runs on `spawn_big_stack` or a `ParsePool`.
+- **Test hooks without `test-support`** (manifests are frozen): `trace_queries`,
+  `take_query_trace -> Vec<QueryEvent>` (salsa's `WillExecute`/`DidValidateMemoizedValue`/
+  `DidSetCancellationFlag` by query name, and the bodies that ran with their key, at most 200,000
+  events), `parse_counts`; `#[doc(hidden)]`, no effect unless turned on.
+- **C-M5-8 (RLS) and R-M5-74** are the facade's (`touched_objects_for_text`, M8): the editor's
+  resolution does not pin sessions, so nothing in this task changes; the carry stays with M8 and
+  catalog introspection.
+
+### Memory (alg/25 §2.1: ≤ 64 MB for a 2 MB file)
+
+Counting allocator in `tests/memory.rs` (a test-only `unsafe impl GlobalAlloc` forwarding to
+`System`, as R-M5-51 accepted for Task 5); release build, Script mode, the seed catalog, every
+statement's diagnostics and lint, then `sweep()`:
+
+| Document | Lines | Statements | Held | Peak (before the LRU applies) | Analysis |
+|---|---|---|---|---|---|
+| alg/25's reference (50k lines, 2 MB, formatted statements; asserted) | 49,511 | 9,521 | 37.2 MB | 103.8 MB | 0.43 s |
+| dense (one-line statements; recorded, not bounded) | 44,334 | 29,556 | 73.1 MB | 229.9 MB | 0.8–1.1 s |
+
+The held memory is salsa's per-statement bookkeeping (about 2.4 KB a statement: a memo and an
+edge list for every query, evicted memos included, and the interned keys), the split's texts and
+the 2,048-entry green cache; trees beyond 512 statements go at the next revision. **Deviation /
+for the controller:** the plan's test asserts the reference document (alg/25 defines the budget
+for "a 50k-line, ~2 MB" file); the dense 2 MB file is over the budget (73 MB) and is recorded as
+`HV-FACT T25 memory_2mb_dense`. The peak of a first whole-file pass holds every tree until the
+next revision: Task 36 should `sweep()` after a whole-file pass (or ask only the viewport, as
+R-M5-16 does above 4 MB).
+
+### Tests
+
+`graph.rs` 9 (`same_text_two_dialects_never_share_context`, `parse_reuses_the_workers_green_node`,
+`contexts_equal_the_whole_prefix_fold`, `resolve_reads_only_its_projection`,
+`script_and_playground_fold_as_d055_says`, `create_table_if_not_exists_is_read_with_the_catalog`,
+`large_files_read_no_earlier_statement`, `closing_a_file_drops_its_inputs`,
+`a_file_waits_for_its_connections_catalog`), `backdating.rs` 4 (the plan's), `cancel.rs` 3
+(`catalog_write_cancels_readers` — no diagnostics body starts after the cancellation flag in the
+trace; `analysis_snapshot_moves_to_another_thread` — with a local cancel;
+`query_panic_does_not_poison_other_readers` — a catalog that panics inside a lookup), `memory.rs`
+1 (`#[ignore = "perf"]`), `seams.rs` 2, `salsa_pin.rs` 1. Mutations checked: no canonical tree,
+stale scopes reused after a comment edit, `resolve` reading the full context — each fails a test.
+
+### Carries
+
+- **Task 33a/33b/34/35:** `Analysis` is the entry: `parse`, `scopes` (current ranges),
+  `context_before`, `view_before`, `names`, `diagnostics`. Completion rebuilds scopes over its
+  marker text with `view_before` and the context. Task 35 renders `parse.*`/`resolve.missing-*`
+  (no FTL is added here) and decides whether `parse.not-implemented` is shown.
+- **Task 31:** `LintCtx::context` is the context **without its deltas** (`deltas` empty); the
+  file's deltas are in `LintCtx::catalog` (the overlay).
+- **Task 36:** own one `SqlDb` on the 16 MiB host thread with the service's green cache; open
+  files with their connection; call `sweep()` after a whole-file pass; run readers on the parse
+  pool, each with its own `Analysis`, dropped at the end of the job; never hold one on the host
+  thread while writing; give reader results that hold trees (`StmtParse`) a `DropOnPool`; map
+  `Err(PropagatedPanic)` to an empty result logged once.
+- **Task 43:** measure a keystroke in a 50,000-statement Script file (`split` and
+  `script_effects` run per keystroke and are `O(n)`; the documented fallback is to hand the
+  worker's split to salsa as inputs), and the dense memory case above.
+
+## m5-t25-fr1 — review fix round 1 (supersedes the m5-t25 points named below)
+
+(Review of `19c6216a`: no stale answer under a 200-seed × 40-step edit differential, eviction
+pressure and cancellation; the one-pass fold is equivalent; trivia backdating and `IF NOT EXISTS`
+fail closed. The reviewer's probes are kept as `sql-sema/tests/review_fr1.rs`, 7 tests.)
+
+- **I1: memory after close (supersedes m5-t25's "Close" point and the `StmtSlot` line of "Inputs
+  and durability").** `StmtSlot`, interned from `Analysis` (outside any query), had durability
+  `MAX`: salsa never reuses such a key, so every place's memos lived forever (the dense file held
+  72.9 MB after close, +42 MB per open/close cycle). Now:
+  - `StmtSlot` is a **tracked struct** created only by the per-file query `slots(file)` (which
+    reads the projection `stmt_count`): a place past the end of the file (an edit that removes
+    statements, a close) is deleted when `slots` runs again, and salsa drops every memo keyed by
+    it (`delete_entity` clears the memo table). Places that stay keep their identity and memos.
+  - `close` empties the inputs and runs `slots`, `script_effects` and `contexts` over the empty
+    text on the host thread, so the file-level memos hold nothing of it; the inputs go to a free
+    list that the next `open` reuses (salsa cannot delete an input).
+  - **What stays after close** is keyed by statement text: the interned `StmtText` (with its
+    text), its evicted `parse` memo and its `stmt_effects` memo, about 0.6 KB a statement, until
+    salsa reuses those keys (after three revisions without a read, one key per new key interned;
+    salsa has no API to reclaim stale interned keys eagerly), plus the service's green cache
+    (bounded, 2,048 parses). Measured (release, the dense file, 29,556 statements): 45.3 MB open
+    → **21.6 MB after close** (17.3 MB of it without the green cache); cycles 21.6 → 23.3 → 23.3 MB
+    (no growth after the first reopen). Test `closing_a_file_frees_its_memory`
+    (`#[ignore = "perf"]`). **Not "a few MB"**: reaching that needs a content-keyed `parse` outside
+    salsa (the plan lists it as a tracked query) or an eager interned-key reclaim salsa does not
+    have; left for the controller.
+- **I2: a large file's statement 0 after a client command** (supersedes m5-t25's "Large files"
+  point). In the viewport-only tier a statement sees the start context only when **no unit**
+  precedes it (`split_shape.stmts[idx] == 0`); after any statement or client command (psql `\c`,
+  mysql `source`, sqlite3 `.open`, …) it sees the unknown fold. Test
+  `large_file_statement_zero_after_client_command` (three flavors, both tiers, with and without
+  the command).
+- **Ruling R-M5-82 (memory bound).** Sema works in the viewport-only tier above **16,000
+  statements** (`queries::SEMA_LARGE_STATEMENTS`) or above 4 MiB (or the editor's reduced tier),
+  whichever comes first. The held-memory estimate `6.8 MB + 1.79 KB × statements + 6.4 × bytes`
+  is 62.3 MB at the tier corner (16,000 statements, 4 MiB). `memory_for_a_2mb_file_is_under_64mb`
+  now asserts the corner estimate, the reference document (37.5 MB held, estimate 37.3 MB, within
+  10 %) and the dense document (now viewport-only: **45.5 MB held**, peak 193 MB when every
+  statement is asked for in one revision) under 64 MB. This supersedes m5-t25's memory table row
+  "dense … recorded, not bounded".
+- **Minors.** `sweep()` cancels every reader in flight (`Err(PendingWrite)`), documented.
+  `revision()` counts input writes, one per changed input field (`close` counts each of its
+  writes; creating an input is not a write), documented.
+
+### Carries (added)
+
+- **Task 36:** run a whole-file pass in chunks of at most 2,000 statements with `sweep()` between
+  chunks (peak ≈ held + 11 MB) and re-issue a read that got `PendingWrite` from a sweep; in the
+  viewport-only tier (above 16,000 statements or 4 MiB) ask for the viewport's and the caret's
+  statements only.
+- **Task 43:** besides `split` (`O(n)` per keystroke), measure `script_effects` (re-run on every
+  edit that changes a statement's text: one memo hit per statement, a parse per changed one) and
+  `contexts` (re-run on every edit that changes an effect: `O(n + k)` fold and overlay builds,
+  then every statement's `scopes` re-runs and backdates) on a 16,000-statement Script file.
+
+## m5-t16b — MySQL/MariaDB grammar gaps before Task 26 (R-M5-75)
+
+(Task 16b: the grammar gaps that would be false denials of reads once our parser is the
+classifier's backend: `JSON_TABLE … COLUMNS` (Task 15's gap), `SHOW COUNT(*) WARNINGS | ERRORS`
+(Task 16's), MariaDB `SHOW AUTHORS | CONTRIBUTORS | LOCALES`. Code `src/grammar/mysql/{select,
+utility,readers}.rs`; fragments `grammar/{mysql_query,mysql_stmt}.ungram`; tests
+`sql-parser/tests/mysql_t16b.rs`, probes `tests/golden/mysql/t16b_probes.txt` (97 rows: 38 `ok`,
+53 `err`, 6 `gap`; 602 server checks, each with its documented verdict per version and the kind
+Strict must answer), goldens `tests/golden/mysql/query/json_table*.txt` (4) and
+`utility/show_{count_warnings,count_errors,authors_mariadb,contributors_mariadb,
+locales_mariadb}.txt` (5); `probes.txt` and `stmt_probes.txt` gained rows and their two `gap`
+rows for these constructs are `ok`.)
+
+### Sources and what is Inferred
+
+MySQL 8.0/8.4 Reference Manual ("JSON Table Functions", "SHOW WARNINGS", "SHOW ERRORS") and the
+MariaDB Knowledge Base ("JSON_TABLE", "SHOW AUTHORS", "SHOW CONTRIBUTORS", "SHOW LOCALES"); vendor
+documentation, data. No server ran locally (no Docker): every verdict is Inferred until Task 20.
+
+### Shapes
+
+- **`JSON_TABLE_REF { 'JSON_TABLE' '(' doc:Expr ',' path:Expr JSON_TABLE_COLUMNS ')' ALIAS }`**,
+  a `FromItem` wherever a table factor stands (FROM, joins, derived tables, CTE bodies,
+  subqueries, `INSERT … SELECT`, multi-table UPDATE/DELETE sources); `JSON_TABLE_COLUMNS {
+  'COLUMNS' '(' JSON_TABLE_COLUMN (',' JSON_TABLE_COLUMN)* ')' }`; `JSON_TABLE_COLUMN { NAME 'FOR'
+  'ORDINALITY' | NAME TYPE_REF 'EXISTS'? 'PATH' Expr JSON_TABLE_RESPONSE* | 'NESTED' 'PATH'? Expr
+  JSON_TABLE_COLUMNS }`; `JSON_TABLE_RESPONSE { ('NULL' | 'ERROR' | 'DEFAULT' Expr) 'ON' ('EMPTY'
+  | 'ERROR') }`.
+  - The **document** is any expression (`expr_or_missing`): a column, a call, `?`, `@v := …`, a
+    subquery (`SUBQUERY_EXPR` with its `SELECT_STMT`): every query and call in it is a node.
+  - The **path** and a **`DEFAULT` value** are read as an expression at `bit_expr` level, so
+    whatever stands there is its node (a subquery stays a `SUBQUERY_EXPR`, a call a
+    `CALL_EXPR`), and anything but one plain `'…'`/`"…"` string (`LITERAL { STRING }`, one
+    token) is `UnsupportedFeature`: placeholders, variables, expressions, `COLLATE`, introducer
+    and `N'…'` strings, adjacent strings. With `ANSI_QUOTES` a `"…"` is an identifier (the
+    lexer's), an error as on the server.
+  - **Columns**: `name FOR ORDINALITY`; `name type [EXISTS] PATH 'p'` with Task 16's data-type
+    rule (`ddl::data_type`), minus `ENUM`, `SET`, the spatial types and MariaDB's
+    `INET4|INET6|UUID|VECTOR` (`UnsupportedFeature`); responses `ON EMPTY` before `ON ERROR`,
+    each once; none after `EXISTS PATH` (an error, still read so a `DEFAULT (subquery)` stays a
+    node); `NESTED [PATH] 'p' COLUMNS (…)`: `PATH` optional on MySQL (the manual: "or simply
+    `NESTED`"), required on MariaDB (the KB's only form). `NESTED` always starts a nested column.
+    The list is never empty.
+  - The **alias** is required (MySQL "The alias is required"; MariaDB
+    `ER_JSON_TABLE_ALIAS_REQUIRED`) and takes no column list; no partition list, index hint or
+    `LATERAL` goes with a table function.
+  - **Versions**: MySQL 8.0.4+, MariaDB 10.6+. A known older server is `UnsupportedFeature` at
+    the word (the word is no keyword there: a syntax error); an unknown version reads it, with no
+    classifier flag (a read either way: Task 15's ungated rule).
+  - **Depth**: the call's parentheses are one `Parser::nest` level, each `COLUMNS (…)` another,
+    so `NESTED … COLUMNS (NESTED …` chains are bounded by the depth guard; a subquery in the
+    document is Task 15's `nest_query` (2 units).
+- **`SHOW_STMT { 'SHOW' SHOW_COUNT { 'COUNT' '(' '*' ')' } IDENT }`** for `SHOW COUNT(*)
+  WARNINGS | ERRORS` (both servers; the manual's syntax block has no `LIMIT` and no filter).
+  `COUNT` must touch its `(` (`Parser::is_joint`): the server reads `COUNT` as the function word
+  only then (`COUNT (*)`, `COUNT/**/(*)` are syntax errors with `IGNORE_SPACE` off; with it on the
+  space is accepted, and `IGNORE_SPACE` is not modelled: a gap, fail closed). Its own node keeps
+  `(`, `)` and an operator out of every other `SHOW` form's token set (`children_allowed`).
+- **MariaDB `SHOW AUTHORS | CONTRIBUTORS | LOCALES`**: three bare forms in `SHOW_FORMS` (no
+  filter, no object), `UnsupportedFeature` on MySQL (`MARIADB_ONLY_SHOW_FORMS`; MySQL removed the
+  first two in 5.6.8 and never had the third). `SHOW LOCALES` needs MariaDB's LOCALES plugin (the
+  KB); without it the server answers a syntax error, which has no effect, so reading it is the
+  verdict of a server with the plugin. `SHOW LOCALES LIKE …|WHERE …` (MariaDB's plugin `SHOW`
+  path may take a filter) is a gap.
+- **`show_kind`** answers `WarningCount`, `ErrorCount`, `Authors`, `Contributors`, `Locales`
+  (`ShowKind` is `#[non_exhaustive]`: new variants only).
+- MariaDB `sql_mode=ORACLE`: these forms stay `UNKNOWN_STMT` (`UnsupportedFeature`), as every
+  T15/T16 row.
+
+### Shared-rule changes (controller-serialised named exceptions, marked `## m5-t16b`)
+
+`core.ungram` (regenerated with `cargo xtask gen-syntax`): `FromItem` gains `JsonTableRef`;
+`ShowStmt` gains `| 'SHOW' ShowCount 'ident'`. `JsonTableRef` and `ShowCount` joined both
+`FRAGMENT_RULES_NAMED_BY_CORE` lists (`xtask/src/gen_syntax.rs`, `sql-parser/tests/seams.rs`).
+No file outside the MySQL grammar changed besides those two lists and the regenerated
+`sql-syntax/src/generated/*`. Existing tests changed: `mysql_query.rs` (the JSON_TABLE rejection
+row is now the alias-less form; `read_corpus_queries_are_accepted` now requires every MySQL and
+MariaDB query of the read corpus: 271/271 and 278/278), `mysql_utility.rs` (`SHOW COUNT(*)
+WARNINGS` left the fail-closed list). `fuzz/dictionaries/parse_mysql.dict`: 14 tokens.
+
+### Tests
+
+`mysql_t16b.rs`: `t16b_probes_keep_their_verdicts` (every row, on every server named — MySQL
+5.7.44, 8.0.3, 8.0.40, 8.4.0, unknown; MariaDB 10.5.0, 10.6.0, 10.11.0, 11.4.0, unknown — keeps
+its verdict, and on every row whatever Strict accepts is the row's kind);
+`r_m5_75_read_corpus_rows_are_accepted` (the eight R-M5-75 rows are read-corpus statements and
+Strict accepts each as `Select`/`Show`); `json_table_is_a_table_factor_with_its_parts` (tree
+shape, `FromItem::JsonTableRef`, the typed accessors); `json_table_document_is_an_expression_node`;
+`json_table_path_and_default_are_string_literals_and_stay_visible`;
+`json_table_double_quoted_path_follows_ansi_quotes`; `json_table_version_gate`;
+`json_table_alias_is_required`; `fuzzed_json_tables_keep_strict_honest` (a model check: every
+piece is tagged with its documented verdict, and Strict accepts a text exactly when every piece
+is valid; whatever it accepts is one `Select` with no executable comment, every `SELECT` word in
+a `SELECT_CORE`, every `JSON_TABLE` word in a `JSON_TABLE_REF`; `T16B_SEED`/`T16B_ITERS`);
+`new_show_forms_have_kinds`; `new_show_forms_under_oracle_mode_are_unsupported`; the stack tests
+below.
+
+### Stack (R-M5-25, R-M5-64, R-M5-65)
+
+`json_table_shapes_fit_half_the_parser_stack` (pool job, `max_depth` 768 units, at most half the
+parser stack, at least 512 KiB under the guard, two units more `TooDeep` from the depth guard)
+and `deep_json_table_shapes_are_too_deep_not_a_crash` (10,000 units). Measured (macOS arm64;
+bytes a unit, bytes at max depth):
+
+| shape | units | debug | debug at 768 | release | release at 768 |
+|---|---|---|---|---|---|
+| `NESTED PATH … COLUMNS (` chain | 1 | 255 | 201,008 | 271 | 210,337 |
+| JSON_TABLE in a subquery in its document | 3 | 2,528 | 652,176 | 1,311 | 337,713 |
+| Task 15's ladder (without `LIKE`) in that document | 3 | 7,887 | 2,129,712 | 3,323 | 897,169 |
+
+No hook in `pratt`/`expr.rs`; Task 13's named-argument ladder stays the binding shape. (Task
+15's ladder shape has `LIKE h | i`, a syntax error in MySQL, whose `LIKE` takes a
+`simple_expr`; its tests do not require a clean parse, ours do, so the ladder here leaves `LIKE`
+out.)
+
+### Facts
+
+`HV-FACT m5-t16b fuzzed_json_tables=3000 strict_accepted=795` (debug, default seed).
+
+### Gaps (the server accepts, Strict rejects; fail closed): the `gap` probes and kin
+
+MySQL's `ON ERROR … ON EMPTY` order (deprecated since 8.0.20, still accepted); MySQL `DEFAULT
+<number>` (the manual says `json_string`; its grammar may take a signed literal); adjacent
+strings, `N'…'` and introducer strings as a path or a default; `ENUM`/`SET` columns;
+`COLLATE`/`BINARY` after a column type; a column named `nested` on MySQL (unreserved there);
+MariaDB 13.1.1+'s `FORMAT JSON PATH`; `SHOW COUNT (*) …` under `IGNORE_SPACE`; `SHOW LOCALES
+LIKE|WHERE …`.
+
+### For Task 20: constructs whose acceptance is Inferred
+
+All goldens and `t16b_probes.txt`; most worth the server check: `NESTED` without `PATH` (MySQL
+only); responses after `EXISTS PATH` rejected; the type exclusions; `"…"` paths without
+`ANSI_QUOTES`; `JSON_TABLE (` with a space (a plain keyword on both servers); `SHOW COUNT( * )`
+with spaces inside; `SHOW AUTHORS|CONTRIBUTORS` on MariaDB 10.6–11.4 and rejected on MySQL 8;
+`SHOW LOCALES` with and without the plugin. **The T20 corpus** (`crates/sql/sql-testkit/corpus/
+parse/mysql/*`) is not on `m5` (1fe849f1): no rows were added there; Task 20 should take
+`t16b_probes.txt`'s rows.
+
+### Carries
+
+- **Controller (after T23 and this branch merge):** remove from `sql-safety/tests/
+  own_backend.rs` `OWN_READ_GAPS` the eight rows this closes: mysql `SELECT * FROM
+  JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt`; mysql `SHOW COUNT(*)
+  WARNINGS`; mariadb the same JSON_TABLE row; mariadb `SELECT jt.v FROM JSON_TABLE('[{"v": 1}]',
+  '$[*]' COLUMNS (v INT PATH '$.v')) AS jt`; mariadb `SHOW COUNT(*) WARNINGS`; mariadb `SHOW
+  AUTHORS`, `SHOW CONTRIBUTORS`, `SHOW LOCALES`. `sql-safety/data/mysql/known_gaps.toml` has no
+  row for any of them on `m5` (the interim `sqlparser` path reads them): nothing changed there.
+- **Task 26:** a `JSON_TABLE_REF` reads no table of its own; its document expression is what it
+  reads (walk it: subqueries, calls — `JSON_TABLE(GET_LOCK('a', 1), …)` is not a pure read —,
+  `@v := …`); a path or `DEFAULT` value is one string literal whenever Strict accepts. `SHOW
+  COUNT(*) …` reads two session variables; `SHOW AUTHORS|CONTRIBUTORS|LOCALES` read static
+  server data. `UpdateStmt::target_items()` may hold a `JSON_TABLE_REF` (`UPDATE t, JSON_TABLE(…)
+  jt SET t.a = jt.v`): it names no writable table (the server refuses to update it).
+- **Task 21:** a `JSON_TABLE_REF` is a relation named by its alias whose columns are every
+  `JSON_TABLE_COLUMN`'s `NAME`, nested ones included; its document may name the tables before it
+  in the same `FROM` (an implicit lateral reference).
+
+## m5-t16b-fu — the follow-up after merging m5 00c73266 (Tasks 21, 22, 23)
+
+(The controller's follow-up round. The three carries above are applied here, and Task 23's
+pinned rows are removed. `gen-syntax --check` was fresh after the merge.)
+
+- **Own backend** (`sql-safety/src/backend/own.rs`, named lines `## m5-t16b`): the
+  `VisitExhaustive` walk places every new kind. `JSON_TABLE_REF`, `JSON_TABLE_COLUMNS`,
+  `JSON_TABLE_COLUMN`, `JSON_TABLE_RESPONSE` and `SHOW_COUNT` are all `Structure`, and the walk
+  enters their children. So the document's calls, subqueries and `:=` carry their own rules (a
+  `GET_LOCK` there is `Call`'s: `ADVISORY_LOCK`, denied read-only). `SHOW COUNT(*) …` and MariaDB
+  `SHOW AUTHORS|CONTRIBUTORS|LOCALES` are the `Show` row's `READ` (no `own_kinds.toml` change).
+  `sql-safety/tests/own_backend.rs`: `OWN_READ_GAPS` keeps only the two SQLite errata, and
+  `read_corpus_has_no_false_denial_own` passes. New `json_table_documents_and_new_show_forms_own`
+  (reads stay reads; `GET_LOCK` and `@d :=` in the document are not reads; a query in a `DEFAULT`
+  is a Strict refusal; MySQL `SHOW AUTHORS` is not a read).
+- **Task 21** (`sql-resolve/src/scope.rs`, `single_item`): `FromItem::JsonTableRef` is a relation
+  named by its alias (`Source::Function`, `SourceLayer::Local`). Its columns are its column
+  list's names, nested ones too, depth first. Each is known by name only (`ColTarget::Local`
+  with no level, the CTE-column sentinel, which `col_target` answers `None`). So a reference to
+  one resolves `Unknown`, a name it lacks is `Missing`, and another item's column is not made
+  doubtful by it. Its scope holds the items to its left (the implicit lateral reference), like a
+  table function. Test `dialect_deltas.rs` `mysql_json_table_is_a_relation_named_by_its_alias`
+  (also: its alias hides an outer relation of that name). **Still open (Task 27 or later):** the
+  columns have no typed target (no `Resolved` variant for a table function's column).
+- **Task 22** (`sql-resolve/src/touched.rs`, `range_items`): `JSON_TABLE_REF` is a range item
+  (named by its alias, so it shadows an outer relation of that name). It holds no
+  `QUALIFIED_NAME` of its own, so it is never a read, written or locked table. A JSON_TABLE in an
+  UPDATE's or DELETE's table list names no writable table. Test `touched.rs`
+  `json_table_names_no_table` (reads only what the document reads, a call there is a call, the
+  UPDATE writes only `t`, `DELETE jt FROM …` writes no `jt`).
+- **Controller:** nothing left to remove after the merge. Task 26 still owns the
+  `own_parser_gap`/plan switch.
+
+## m5-t16b-fr1 — review fix round 1 (supersedes the m5-t16b points named below)
+
+(The opus hostile review of `7b61867f`. Its model fuzz (2,112 cases) and mutation fuzz were clean
+apart from C1. The own backend was never safer than the truth; the touched objects, the removed
+`OWN_READ_GAPS` and the depth bounds held. Merged m5 32cc3d1b first; ADR appends kept both.)
+
+- **C1: `COLUMNS` and `ON` are never a value.** Supersedes `m5-t16b`'s path/`DEFAULT` rule in
+  one point. `json_string` counted `COLUMNS`/`ON` as "the value is missing" when deciding whether
+  to report, then still let the expression parser read them, and the expression grammar takes
+  the unreserved words as names. So `JSON_TABLE('[1]', COLUMNS COLUMNS (…))`, `PATH COLUMNS`,
+  `PATH COLUMNS(GET_LOCK('a', 1))`, `DEFAULT COLUMNS ON EMPTY` and `NESTED PATH COLUMNS COLUMNS
+  (…)` passed Strict with no error. Now at `COLUMNS`, `ON`, `)`, `,`, `;` or the end the value is
+  a `MISSING_EXPR` and nothing is read, so `COLUMNS (` stays the column list. Any other token
+  that is not one plain string is `UnsupportedFeature` before it is read. Probes: six `err all`
+  rows (context path, `PATH`, `PATH COLUMNS(…)`, `DEFAULT COLUMNS`, `DEFAULT ON`, `NESTED PATH`);
+  the fuzz's path and response pieces gained `COLUMNS`, `ON`, `COLUMNS(GET_LOCK(…))`, `DEFAULT
+  COLUMNS ON EMPTY`, `DEFAULT ON ON ERROR`, all tagged invalid. `HV-FACT m5-t16b
+  fuzzed_json_tables=3000 strict_accepted=779`.
+- **A lone JSON_TABLE in brackets is refused.** `SELECT * FROM (JSON_TABLE(…) AS jt)` is now
+  `UnsupportedFeature`. MySQL's bracketed table factors are one table, a join or a comma list,
+  never a table function alone (Inferred; MariaDB's verdict is Task 20's). A bracketed join that
+  holds one is read: `(JSON_TABLE(…) AS jt JOIN t ON TRUE)` is an `ok` probe, and the bare form
+  an `err all` probe.
+- **Touched objects** (`sql-resolve/src/touched.rs`):
+  - An UPDATE or DELETE whose written list holds a JSON_TABLE and no table is `Incomplete`
+    (`UnresolvedTarget`; `visit_json_table_ref`).
+  - A MySQL `DELETE x FROM …` target that names a JSON_TABLE is `Incomplete`.
+  - A JSON_TABLE beside a written table is a source, and the list stays complete.
+  - Test `json_table_names_no_table`.
+- **Probe:** `gap maria` for `NULL ON ERROR NULL ON EMPTY` (the reversed order; MariaDB's grammar
+  may take either order, Inferred).
+- **Carry for Task 26 (L0 in front of the own backend).** `classify_own` (the harness) has no L0
+  limits, and the sqlparser second opinion recurses on `NESTED … COLUMNS (` without its recursion
+  counter: about 10,000 levels abort the harness. `classify`'s L0 nesting check refuses that text
+  before any parser runs. Task 26 must keep L0 in front of the own backend when it places it in
+  `plan_for`. Regression test `own_backend.rs` `deep_json_table_nesting_is_refused_before_any_
+  parser` (1,000 and 10,000 levels, MySQL and MariaDB: `classify` answers `Unknown` with
+  `TooComplex`, denied read-only).
+
+## m5-t16b-merge — one `JSON_TABLE` node with Task 14c (supersedes the m5-t16b node names)
+
+(Merging m5 822051d8. Task 14c's PostgreSQL grammar added `JsonTable`, `JsonTableColumns`,
+`JsonTableColumn`, `JsonBehavior` and `XmlTable` in `pg_expr.ungram`, and `FromItem` gained
+`JsonTable | XmlTable`. The names of the first three collided with this task's MySQL rules, and
+the shapes overlap: MySQL's `JSON_TABLE` is a subset of PostgreSQL's, with no `PASSING`, no
+table-level behaviour, no wrappers or quotes, and no `AS name` on a nested path.)
+
+- **One node set.** MySQL/MariaDB now read Task 14c's nodes. `mysql_query.ungram` no longer
+  defines `JsonTableRef`, `JsonTableColumns`, `JsonTableColumn` or `JsonTableResponse`, and
+  `FromItem` loses `JsonTableRef`; the core line carries an `## m5-t16b` note.
+  `FRAGMENT_RULES_NAMED_BY_CORE` keeps `ShowCount` only. The generated `sql-syntax` files were
+  regenerated (`cargo xtask gen-syntax`), not hand-merged. The tree shapes:
+  - `JSON_TABLE { 'JSON_TABLE' '(' Expr ',' Expr 'COLUMNS' JSON_TABLE_COLUMNS ')' ALIAS }`;
+    `COLUMNS` is now `JSON_TABLE`'s token, and `JSON_TABLE_COLUMNS` is `'(' … ')'`.
+  - A column's and a nested list's path is the rule's `'string'` token, not a `LITERAL`.
+    `json_column_path` takes the token only when it is one plain string followed by what may
+    follow a path. Anything else goes through `json_string` (an error, the value still a node),
+    so the m5-t16b-fr1 rules hold unchanged.
+  - Responses are `JSON_BEHAVIOR`; MySQL's `NULL | ERROR | DEFAULT 'x'` is a subset of it.
+  - The context path stays an `Expr` (`LITERAL`), as Task 14c's rule has it.
+  - The four JSON_TABLE goldens were re-blessed (node names and the token moves only).
+- **Own walk** (`own.rs`): Task 14c's `JsonTable`/`JsonTableColumns`/`JsonTableColumn`/
+  `JsonBehavior` rules (`Structure`) serve both dialects; this task's four duplicate rules are
+  gone, and the `## m5-t16b` note moved onto `visit_json_table`.
+- **Scopes** (`sql-resolve/src/scope.rs`): one arm per kind. `FromItem::JsonTable` goes through
+  Task 14c's `table_function_item` (implicit lateral scope, alias-named item), which now takes the
+  row type. On MySQL/MariaDB that is `json_table_cols` (the column names, known by name only, as
+  in m5-t16b-fu); on PostgreSQL it stays unknown (Task 14c's rule; a column alias list over
+  unknown columns stays unknown through `apply_alias`). `XmlTable` stays unknown.
+- **Touched objects** (`touched.rs`): `range_items` takes `JSON_TABLE` and `XML_TABLE`. Both are
+  alias-named range items that name no table, so they shadow outer names on PostgreSQL too. The
+  m5-t16b-fr1 incomplete-target rules read `JSON_TABLE` (`visit_json_table`).
+
 ## m5-t32 — lint rules 11-20 and the rule documentation
 
 (Task 32: `crates/sql/sql-lint/src/rules/{correctness_more,destructive,suspicious,style}.rs`, the
@@ -5968,3 +6463,4 @@ FTL block `## m5-t32-lint` in `locales/{en,tr}/hacivat-core.ftl`; tests
 - **T39:** render `lint-<id>` with the variables of `sql_lint::rules::message_args(id)` in
   argument order. Fix labels are `lint-fix-<code>`.
 - **T42:** the rule table can list `rules::registry()` with each `lint-<id>.title`.
+

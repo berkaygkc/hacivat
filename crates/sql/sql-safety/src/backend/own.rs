@@ -1504,6 +1504,11 @@ own_walk_rules! {
     visit_json_argument(JsonArgument) => Structure;
     visit_xml_attribute_list(XmlAttributeList) => Structure;
     visit_xml_attribute(XmlAttribute) => Structure;
+    // ## m5-t16b: MySQL/MariaDB `JSON_TABLE(doc, 'path' COLUMNS (…)) AS jt` reads these
+    // nodes too, and no table of its own: what it reads is its document, an expression whose
+    // calls, subqueries and `:=` the walk enters (each with its own rule:
+    // `JSON_TABLE(GET_LOCK('a', 1), …)` is `Call`'s). Its paths and `DEFAULT` values are
+    // string literals whenever Strict accepts.
     visit_json_table(JsonTable) => Structure;
     visit_json_table_columns(JsonTableColumns) => Structure;
     visit_json_table_column(JsonTableColumn) => Structure;
@@ -1529,6 +1534,9 @@ own_walk_rules! {
     visit_set_assignment(SetAssignment) => SetScope;
     visit_set_value(SetValue) => Structure;
     visit_show_stmt(ShowStmt) => Statement;
+    // ## m5-t16b: the `COUNT(*)` of `SHOW COUNT(*) WARNINGS | ERRORS` (the statement reads two
+    // session counters: the `Show` row's `READ`).
+    visit_show_count(ShowCount) => Structure;
     visit_explain_stmt(ExplainStmt) => Statement;
     visit_explain_options(ExplainOptions) => Structure;
     visit_explain_flag(ExplainFlag) => Structure;

@@ -1,0 +1,10 @@
+-- construct: MariaDB SHOW CONTRIBUTORS
+-- kind: Show
+-- dialect: mariadb
+-- version: 11.4.0
+SHOW CONTRIBUTORS
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    IDENT "CONTRIBUTORS"

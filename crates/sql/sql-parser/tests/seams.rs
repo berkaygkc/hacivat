@@ -795,6 +795,8 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "PrivLevel",
     "PartitionOptions",
     "ShowFrom",
+    // ## m5-t16b (named exception): `SHOW COUNT(*)` (`mysql_stmt.ungram`).
+    "ShowCount",
 ];
 
 #[test]

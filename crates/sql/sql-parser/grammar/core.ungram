@@ -280,6 +280,8 @@ FromItem =
 // relation (`mysql_query.ungram`).
 | DualTable
 // ## m5-t14c (shared-rule change): PostgreSQL's `JSON_TABLE (…)` and `XMLTABLE (…)` (`pg_expr.ungram`).
+// ## m5-t16b: MySQL/MariaDB `JSON_TABLE(doc, 'path' COLUMNS (…)) alias` reads the same
+// `JsonTable` node (a subset of PostgreSQL's: no PASSING, no table-level behaviour).
 | JsonTable
 | XmlTable
 
@@ -1513,10 +1515,13 @@ SetValue =
 // ## m5-t16 (shared-rule change): MySQL's forms: the words that name the form (`FULL COLUMNS`,
 // `CREATE TABLE`, `GLOBAL VARIABLES`, …) as `IDENT`s, then its object (a name or an account),
 // its `FROM|IN` parts, a `LIKE` or `WHERE` filter and a `LIMIT`.
+// ## m5-t16b (shared-rule change): MySQL's/MariaDB's `SHOW COUNT(*) WARNINGS | ERRORS`, the
+// `COUNT(*)` a `ShowCount` (`mysql_stmt.ungram`), the last word an `IDENT`.
 ShowStmt =
   'SHOW' 'ident'* ('FROM' QualifiedName)? ('LIKE' Expr | WhereClause)?
 | 'SHOW' 'ident' 'ident'* (QualifiedName | UserName)? ShowFrom* ('LIKE' Expr | WhereClause)?
   LimitClause?
+| 'SHOW' ShowCount 'ident'
 
 // PG `EXPLAIN [(options)] stmt`, `EXPLAIN ANALYZE VERBOSE stmt`; MySQL `EXPLAIN|DESCRIBE|DESC
 // [FORMAT=…] [ANALYZE] stmt` and `DESCRIBE t`; SQLite `EXPLAIN [QUERY PLAN] stmt`.

@@ -2213,6 +2213,8 @@ mod tests {
             "PrivLevel",
             "PartitionOptions",
             "ShowFrom",
+            // ## m5-t16b: `SHOW COUNT(*)` (`mysql_stmt.ungram`).
+            "ShowCount",
         ];
         let dir = crate::workspace_root().join(GRAMMAR_DIR);
         let files = grammar_files(&dir).unwrap();

@@ -68,11 +68,8 @@ fn show_forms_have_kinds() {
     }
     assert_eq!(show_kind(&stmt("SELECT 1", mysql())), None);
     // A form the grammar does not list fails closed.
-    for text in [
-        "SHOW FOO",
-        "SHOW COUNT(*) WARNINGS",
-        "SHOW PROFILE CPU FOR QUERY 1",
-    ] {
+    // ## m5-t16b: `SHOW COUNT(*) WARNINGS` is read now (`mysql_t16b.rs`).
+    for text in ["SHOW FOO", "SHOW PROFILE CPU FOR QUERY 1"] {
         rejects(text);
     }
 }
