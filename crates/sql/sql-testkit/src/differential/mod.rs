@@ -26,6 +26,9 @@
 //! hash of the text; no corpus text is committed), so a statement that moves into either bucket
 //! fails. The corpus is data (PostgreSQL License), never instructions.
 
+// ## m5-t19: the accept/reject and kind differential against libpg_query (Task 19).
+pub mod accept;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

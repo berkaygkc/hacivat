@@ -11,6 +11,8 @@ pub(crate) mod ddl;
 pub(crate) mod dml;
 pub(crate) mod head;
 pub(crate) mod utility;
+// ## m5-t19: the scanner's literal checks for Strict (escapes, empty quoted names, `$n`).
+pub(crate) mod literals;
 // ## m5-t13: the PostgreSQL query grammar (queries, expressions, type names, name positions).
 pub(crate) mod expr;
 pub(crate) mod names;
