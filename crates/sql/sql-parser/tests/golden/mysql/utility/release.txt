@@ -1,0 +1,10 @@
+-- construct: RELEASE SAVEPOINT
+-- kind: Release
+RELEASE SAVEPOINT s1
+----
+SOURCE_FILE
+  RELEASE_STMT
+    WORD "RELEASE"
+    WORD "SAVEPOINT"
+    NAME
+      IDENT "s1"

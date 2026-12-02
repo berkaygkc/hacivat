@@ -1,0 +1,19 @@
+-- construct: ANALYZE TABLE
+-- kind: Analyze
+ANALYZE NO_WRITE_TO_BINLOG TABLE t, db.u
+----
+SOURCE_FILE
+  ANALYZE_STMT
+    WORD "ANALYZE"
+    WORD "NO_WRITE_TO_BINLOG"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    COMMA ","
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "u"

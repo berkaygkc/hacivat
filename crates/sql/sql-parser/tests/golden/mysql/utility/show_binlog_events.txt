@@ -1,0 +1,19 @@
+-- construct: SHOW BINLOG EVENTS IN … FROM … LIMIT
+-- kind: Show
+SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 10
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    IDENT "BINLOG"
+    IDENT "EVENTS"
+    SHOW_FROM
+      WORD "IN"
+      STRING "'binlog.000001'"
+    SHOW_FROM
+      WORD "FROM"
+      NUMBER "4"
+    LIMIT_CLAUSE
+      WORD "LIMIT"
+      LITERAL
+        NUMBER "10"

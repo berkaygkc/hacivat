@@ -1,0 +1,56 @@
+-- construct: MariaDB CREATE OR REPLACE TABLE … PERSISTENT
+-- kind: CreateTable
+-- dialect: mariadb
+CREATE OR REPLACE TABLE t (a INT, b INT AS (a + 1) PERSISTENT, c INET6)
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    OR_REPLACE
+      WORD "OR"
+      WORD "REPLACE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+        COLUMN_CONSTRAINT
+          GENERATED_CONSTRAINT
+            WORD "AS"
+            L_PAREN "("
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              BIN_OP
+                OP "+"
+              LITERAL
+                NUMBER "1"
+            R_PAREN ")"
+            WORD "PERSISTENT"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "c"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INET6"
+      R_PAREN ")"

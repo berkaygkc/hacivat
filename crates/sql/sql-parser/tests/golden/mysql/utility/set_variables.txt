@@ -1,0 +1,51 @@
+-- construct: SET at every scope
+-- kind: Set
+SET @a = 1, @@session.sql_mode = 'ANSI', GLOBAL max_connections = DEFAULT, SESSION autocommit = ON, x := 2
+----
+SOURCE_FILE
+  SET_STMT
+    WORD "SET"
+    SET_ASSIGNMENT
+      VAR_EXPR
+        USER_VAR "@a"
+      OP "="
+      LITERAL
+        NUMBER "1"
+    COMMA ","
+    SET_ASSIGNMENT
+      VAR_EXPR
+        SYSTEM_VAR "@@session"
+        DOT "."
+        NAME_REF
+          IDENT "sql_mode"
+      OP "="
+      LITERAL
+        STRING "'ANSI'"
+    COMMA ","
+    SET_ASSIGNMENT
+      WORD "GLOBAL"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "max_connections"
+      OP "="
+      SET_VALUE
+        DEFAULT_EXPR
+          WORD "DEFAULT"
+    COMMA ","
+    SET_ASSIGNMENT
+      WORD "SESSION"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "autocommit"
+      OP "="
+      SET_VALUE
+        WORD "ON"
+    COMMA ","
+    SET_ASSIGNMENT
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "x"
+      OP ":="
+      SET_VALUE
+        LITERAL
+          NUMBER "2"

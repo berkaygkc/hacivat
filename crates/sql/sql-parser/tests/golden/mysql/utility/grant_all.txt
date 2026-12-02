@@ -1,0 +1,21 @@
+-- construct: GRANT ALL ON *.*
+-- kind: Grant
+GRANT ALL PRIVILEGES ON *.* TO admin
+----
+SOURCE_FILE
+  GRANT_STMT
+    WORD "GRANT"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "ALL"
+        IDENT "PRIVILEGES"
+    WORD "ON"
+    PRIV_LEVEL
+      OP "*"
+      DOT "."
+      OP "*"
+    WORD "TO"
+    GRANTEE
+      USER_SPEC
+        USER_NAME
+          IDENT "admin"

@@ -1,0 +1,15 @@
+-- construct: DESCRIBE table column
+-- kind: Describe
+DESCRIBE db.t a
+----
+SOURCE_FILE
+  EXPLAIN_STMT
+    WORD "DESCRIBE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    NAME_REF
+      IDENT "a"

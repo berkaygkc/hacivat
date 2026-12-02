@@ -1,0 +1,11 @@
+-- construct: PREPARE … FROM
+-- kind: Prepare
+PREPARE s FROM 'SELECT * FROM t WHERE a = ?'
+----
+SOURCE_FILE
+  PREPARE_STMT
+    WORD "PREPARE"
+    NAME
+      IDENT "s"
+    WORD "FROM"
+    STRING "'SELECT * FROM t WHERE a = ?'"

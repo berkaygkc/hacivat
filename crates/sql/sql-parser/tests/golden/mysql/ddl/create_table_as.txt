@@ -1,0 +1,49 @@
+-- construct: CREATE TABLE … SELECT
+-- kind: CreateTableAs
+CREATE TABLE t (a INT) IGNORE SELECT a FROM u WHERE b = 1
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      R_PAREN ")"
+    CREATE_TABLE_AS
+      WORD "IGNORE"
+      SELECT_STMT
+        SELECT_CORE
+          WORD "SELECT"
+          TARGET_LIST
+            TARGET
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+          FROM_CLAUSE
+            WORD "FROM"
+            TABLE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "u"
+          WHERE_CLAUSE
+            WORD "WHERE"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+              BIN_OP
+                OP "="
+              LITERAL
+                NUMBER "1"

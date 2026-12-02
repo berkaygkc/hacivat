@@ -1,0 +1,24 @@
+-- construct: ALTER USER with REPLACE and RETAIN
+-- kind: AlterOther
+ALTER USER 'u'@'%' IDENTIFIED BY 'new' REPLACE 'old' RETAIN CURRENT PASSWORD
+----
+SOURCE_FILE
+  ALTER_STMT
+    WORD "ALTER"
+    WORD "USER"
+    USER_SPEC
+      USER_NAME
+        STRING "'u'"
+        OP "@"
+        STRING "'%'"
+      AUTH_OPTION
+        WORD "IDENTIFIED"
+        WORD "BY"
+        SECRET_VALUE
+          STRING "'new'"
+        WORD "REPLACE"
+        SECRET_VALUE
+          STRING "'old'"
+        WORD "RETAIN"
+        WORD "CURRENT"
+        WORD "PASSWORD"

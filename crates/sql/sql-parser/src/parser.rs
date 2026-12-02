@@ -249,6 +249,21 @@ pub struct Parser<'t> {
     /// as a top-level statement), `None` where the server refuses one at any level (a view's,
     /// a materialized view's or a cursor's query).
     modifying_cte_base: Option<u32>,
+    /// ## m5-t16: the MySQL/MariaDB stored program whose body is being read (`None` outside
+    /// one): a body's `SELECT … INTO` takes local variables (names), and `RETURN` belongs to a
+    /// function only.
+    stored_program: Option<StoredProgram>,
+}
+
+/// ## m5-t16: the kind of MySQL/MariaDB stored program a body belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredProgram {
+    Procedure,
+    Function,
+    Trigger,
+    Event,
+    /// MariaDB's `BEGIN NOT ATOMIC … END` at the top level.
+    Anonymous,
 }
 
 /// Events allowed per significant token, and in all (fix round 1, M3).
@@ -290,6 +305,7 @@ impl<'t> Parser<'t> {
             restricted: false,
             old_new_refs: false,
             modifying_cte_base: Some(0),
+            stored_program: None,
             max_events: input
                 .sig_len()
                 .saturating_add(1)
@@ -415,6 +431,16 @@ impl<'t> Parser<'t> {
     /// ## m5-t14b: sets the base (a rule sets it around the query it reads and restores it).
     pub fn set_modifying_cte_base(&mut self, base: Option<u32>) {
         self.modifying_cte_base = base;
+    }
+
+    /// ## m5-t16: the MySQL/MariaDB stored program whose body is being read (see the field).
+    pub fn stored_program(&self) -> Option<StoredProgram> {
+        self.stored_program
+    }
+
+    /// ## m5-t16: sets it (a routine, trigger or event rule, around its body; restored after).
+    pub fn set_stored_program(&mut self, sp: Option<StoredProgram>) {
+        self.stored_program = sp;
     }
 
     fn too_deep(&mut self) {

@@ -1,0 +1,8 @@
+-- construct: SHOW TABLES
+-- kind: Show
+SHOW TABLES
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    IDENT "TABLES"

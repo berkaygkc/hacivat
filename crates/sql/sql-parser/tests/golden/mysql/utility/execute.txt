@@ -1,0 +1,13 @@
+-- construct: EXECUTE … USING
+-- kind: Execute
+EXECUTE s USING @a, @b
+----
+SOURCE_FILE
+  EXECUTE_STMT
+    WORD "EXECUTE"
+    NAME
+      IDENT "s"
+    WORD "USING"
+    USER_VAR "@a"
+    COMMA ","
+    USER_VAR "@b"

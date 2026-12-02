@@ -1,0 +1,31 @@
+-- construct: RENAME TABLE
+-- kind: Rename
+RENAME TABLE a TO b, db.c TO db.d
+----
+SOURCE_FILE
+  RENAME_STMT
+    WORD "RENAME"
+    WORD "TABLE"
+    RENAME_PAIR
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+      WORD "TO"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "b"
+    COMMA ","
+    RENAME_PAIR
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "db"
+        DOT "."
+        NAME_REF
+          IDENT "c"
+      WORD "TO"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "db"
+        DOT "."
+        NAME_REF
+          IDENT "d"

@@ -1,0 +1,50 @@
+-- construct: CREATE EVENT with a compound body
+-- kind: CreateEvent
+CREATE EVENT e ON SCHEDULE AT '2030-01-01 00:00:00' DO BEGIN INSERT INTO log VALUES (NOW()); CALL cleanup(); END
+----
+SOURCE_FILE
+  CREATE_EVENT_STMT
+    WORD "CREATE"
+    WORD "EVENT"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "e"
+    WORD "ON"
+    WORD "SCHEDULE"
+    EVENT_SCHEDULE
+      WORD "AT"
+      LITERAL
+        STRING "'2030-01-01 00:00:00'"
+    WORD "DO"
+    COMPOUND_STMT
+      WORD "BEGIN"
+      INSERT_STMT
+        WORD "INSERT"
+        WORD "INTO"
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "log"
+        VALUES_STMT
+          WORD "VALUES"
+          VALUES_ROW
+            L_PAREN "("
+            CALL_EXPR
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "NOW"
+              ARG_LIST
+                L_PAREN "("
+                R_PAREN ")"
+            R_PAREN ")"
+      SEMICOLON ";"
+      CALL_STMT
+        WORD "CALL"
+        CALL_EXPR
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "cleanup"
+          ARG_LIST
+            L_PAREN "("
+            R_PAREN ")"
+      SEMICOLON ";"
+      WORD "END"

@@ -1,0 +1,10 @@
+-- construct: DROP PREPARE
+-- kind: Deallocate
+DROP PREPARE s
+----
+SOURCE_FILE
+  DEALLOCATE_STMT
+    WORD "DROP"
+    WORD "PREPARE"
+    NAME
+      IDENT "s"

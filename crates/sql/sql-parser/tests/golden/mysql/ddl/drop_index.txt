@@ -1,0 +1,20 @@
+-- construct: DROP INDEX … ON
+-- kind: Drop
+DROP INDEX i ON db.t
+----
+SOURCE_FILE
+  DROP_STMT
+    WORD "DROP"
+    OBJECT_KIND
+      IDENT "INDEX"
+    DROP_TARGET
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "i"
+    WORD "ON"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"

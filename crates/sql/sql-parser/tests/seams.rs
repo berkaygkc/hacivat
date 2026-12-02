@@ -140,7 +140,16 @@ fn limits_are_the_alg11_values() {
 
 #[test]
 fn stub_statement_head_is_none() {
-    assert!(statement_head("CREATE VIEW v AS SELECT 1", &mysql()).is_none());
+    // ## m5-t16 (named exception): MySQL's/MariaDB's rows answer (`tests/mysql_head.rs`); a
+    // dialect without a grammar stays the stub.
+    assert!(statement_head("CREATE VIEW v AS SELECT 1", &mysql()).is_some());
+    assert!(
+        statement_head(
+            "CREATE VIEW v AS SELECT 1",
+            &sql_dialect::DialectCtx::new(sql_dialect::DialectId::SqlServer, None)
+        )
+        .is_none()
+    );
     // ## m5-t14b (named exception): PostgreSQL's rows answer (`tests/pg_head.rs`).
     assert!(statement_head("CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ $$", &pg()).is_some());
     // ## m5-t17 (named exception): SQLite's rows answer (`tests/sqlite_head.rs`).
@@ -636,6 +645,38 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     // ## m5-t15 (named exception): `mysql_query.ungram`'s `MatchExpr`, `DualTable`.
     "MatchExpr",
     "DualTable",
+    // ## m5-t16: MySQL's/MariaDB's statements and the parts core names (`mysql_stmt.ungram`).
+    "CreateEventStmt",
+    "CreateUserStmt",
+    "CreateRoleStmt",
+    "UseStmt",
+    "XaStmt",
+    "LoadDataStmt",
+    "UnlockStmt",
+    "HandlerStmt",
+    "AdminStmt",
+    "CompoundStmt",
+    "IfStmt",
+    "CaseStmt",
+    "LoopStmt",
+    "WhileStmt",
+    "RepeatStmt",
+    "LeaveStmt",
+    "IterateStmt",
+    "ReturnStmt",
+    "DeclareStmt",
+    "DeclareHandlerStmt",
+    "OpenStmt",
+    "FetchCursorStmt",
+    "CloseCursorStmt",
+    "SignalStmt",
+    "GetDiagnosticsStmt",
+    "UserName",
+    "UserSpec",
+    "SetPassword",
+    "PrivLevel",
+    "PartitionOptions",
+    "ShowFrom",
 ];
 
 #[test]
@@ -647,6 +688,8 @@ fn every_core_rule_is_referenced_or_a_root_and_defined_before_use() {
         "../grammar/mysql_query.ungram",
         // ## m5-t14b (named exception).
         "../grammar/pg_stmt.ungram",
+        // ## m5-t16 (named exception).
+        "../grammar/mysql_stmt.ungram",
     ]
     .iter()
     .map(|f| {

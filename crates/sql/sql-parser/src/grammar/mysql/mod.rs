@@ -8,16 +8,21 @@
 use sql_dialect::{DialectId, KwCategory, ServerVersion, keywords::keyword_lookup_at};
 use sql_syntax::{StmtKind, SyntaxKind as K};
 
-use super::{StmtEntry, unknown_stmt};
+use super::StmtEntry;
 use crate::ParseErrorCode as E;
 use crate::grammar::core::{name_node, nth_is_name, stops_name};
 use crate::marker::CompletedMarker;
 use crate::parser::Parser;
 
+pub(crate) mod compound;
+pub(crate) mod ddl;
 pub(crate) mod dml;
 pub(crate) mod expr;
+pub(crate) mod head;
 pub mod hints;
+pub mod readers;
 pub(crate) mod select;
+pub(crate) mod utility;
 
 pub(crate) static STMT_TABLE: [StmtEntry; 67] = [
     StmtEntry {
@@ -93,22 +98,26 @@ pub(crate) static STMT_TABLE: [StmtEntry; 67] = [
         second: Some("TABLE"),
         kind: StmtKind::CreateTable,
         kinds: &[StmtKind::CreateTable, StmtKind::CreateTableAs],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("TEMPORARY"),
         kind: StmtKind::CreateTable,
-        kinds: &[StmtKind::CreateTable, StmtKind::CreateTableAs],
-        parse: unknown_stmt,
-    }, // T16
+        kinds: &[
+            StmtKind::CreateTable,
+            StmtKind::CreateTableAs,
+            StmtKind::CreateSequence, // ## m5-t16: MariaDB `CREATE TEMPORARY SEQUENCE`
+        ],
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("VIEW"),
         kind: StmtKind::CreateView,
         kinds: &[StmtKind::CreateView],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("OR"),
@@ -127,15 +136,15 @@ pub(crate) static STMT_TABLE: [StmtEntry; 67] = [
             StmtKind::CreateUser,
             StmtKind::CreateRole,
         ],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("ALGORITHM"),
         kind: StmtKind::CreateView,
         kinds: &[StmtKind::CreateView],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("DEFINER"),
@@ -147,372 +156,372 @@ pub(crate) static STMT_TABLE: [StmtEntry; 67] = [
             StmtKind::CreateTrigger,
             StmtKind::CreateEvent,
         ],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("SQL"),
         kind: StmtKind::CreateView,
         kinds: &[StmtKind::CreateView],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("INDEX"),
         kind: StmtKind::CreateIndex,
         kinds: &[StmtKind::CreateIndex],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("UNIQUE"),
         kind: StmtKind::CreateIndex,
         kinds: &[StmtKind::CreateIndex],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("FULLTEXT"),
         kind: StmtKind::CreateIndex,
         kinds: &[StmtKind::CreateIndex],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("SPATIAL"),
         kind: StmtKind::CreateIndex,
         kinds: &[StmtKind::CreateIndex],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("DATABASE"),
         kind: StmtKind::CreateSchema,
         kinds: &[StmtKind::CreateSchema],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("SCHEMA"),
         kind: StmtKind::CreateSchema,
         kinds: &[StmtKind::CreateSchema],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("FUNCTION"),
         kind: StmtKind::CreateFunction,
         kinds: &[StmtKind::CreateFunction],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("AGGREGATE"),
         kind: StmtKind::CreateFunction,
         kinds: &[StmtKind::CreateFunction],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("PROCEDURE"),
         kind: StmtKind::CreateProcedure,
         kinds: &[StmtKind::CreateProcedure],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("TRIGGER"),
         kind: StmtKind::CreateTrigger,
         kinds: &[StmtKind::CreateTrigger],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("EVENT"),
         kind: StmtKind::CreateEvent,
         kinds: &[StmtKind::CreateEvent],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("SEQUENCE"),
         kind: StmtKind::CreateSequence,
         kinds: &[StmtKind::CreateSequence],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("USER"),
         kind: StmtKind::CreateUser,
         kinds: &[StmtKind::CreateUser],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CREATE",
         second: Some("ROLE"),
         kind: StmtKind::CreateRole,
         kinds: &[StmtKind::CreateRole],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::create_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "ALTER",
         second: Some("TABLE"),
         kind: StmtKind::AlterTable,
         kinds: &[StmtKind::AlterTable],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::alter_table_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "ALTER",
         second: Some("SEQUENCE"),
         kind: StmtKind::AlterSequence,
         kinds: &[StmtKind::AlterSequence],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::alter_sequence_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "ALTER",
         second: None,
         kind: StmtKind::AlterOther,
         kinds: &[StmtKind::AlterOther],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::alter_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "RENAME",
         second: None,
         kind: StmtKind::Rename,
         kinds: &[StmtKind::Rename],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::rename_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "DROP",
         second: None,
         kind: StmtKind::Drop,
-        kinds: &[StmtKind::Drop],
-        parse: unknown_stmt,
-    }, // T16
+        kinds: &[StmtKind::Drop, StmtKind::Deallocate], // ## m5-t16: `DROP PREPARE s`
+        parse: ddl::drop_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "TRUNCATE",
         second: None,
         kind: StmtKind::Truncate,
         kinds: &[StmtKind::Truncate],
-        parse: unknown_stmt,
-    }, // T16
+        parse: ddl::truncate_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "GRANT",
         second: None,
         kind: StmtKind::Grant,
-        kinds: &[StmtKind::Grant],
-        parse: unknown_stmt,
-    }, // T16
+        kinds: &[StmtKind::Grant, StmtKind::GrantRole], // ## m5-t16: `GRANT role TO u`
+        parse: utility::grant_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "REVOKE",
         second: None,
         kind: StmtKind::Revoke,
         kinds: &[StmtKind::Revoke],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::revoke_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "SET",
         second: None,
         kind: StmtKind::Set,
         kinds: &[StmtKind::Set],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::set_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "RESET",
         second: None,
         kind: StmtKind::Admin,
         kinds: &[StmtKind::Admin],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::admin_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "SHOW",
         second: None,
         kind: StmtKind::Show,
         kinds: &[StmtKind::Show],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::show_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "USE",
         second: None,
         kind: StmtKind::Use,
         kinds: &[StmtKind::Use],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::use_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "BEGIN",
         second: None,
         kind: StmtKind::Begin,
         kinds: &[StmtKind::Begin, StmtKind::Compound],
-        parse: unknown_stmt,
-    }, // T16
+        parse: compound::begin_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "START",
         second: None,
         kind: StmtKind::Begin,
         kinds: &[StmtKind::Begin],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::start_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "COMMIT",
         second: None,
         kind: StmtKind::Commit,
         kinds: &[StmtKind::Commit],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::commit_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "ROLLBACK",
         second: None,
         kind: StmtKind::Rollback,
         kinds: &[StmtKind::Rollback],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::rollback_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "SAVEPOINT",
         second: None,
         kind: StmtKind::Savepoint,
         kinds: &[StmtKind::Savepoint],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::savepoint_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "RELEASE",
         second: None,
         kind: StmtKind::Release,
         kinds: &[StmtKind::Release],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::release_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "XA",
         second: None,
         kind: StmtKind::Xa,
         kinds: &[StmtKind::Xa],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::xa_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "EXPLAIN",
         second: None,
         kind: StmtKind::Explain,
         kinds: &[StmtKind::Explain, StmtKind::Describe],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::explain_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "DESCRIBE",
         second: None,
         kind: StmtKind::Describe,
         kinds: &[StmtKind::Describe, StmtKind::Explain],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::explain_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "DESC",
         second: None,
         kind: StmtKind::Describe,
         kinds: &[StmtKind::Describe, StmtKind::Explain],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::explain_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "LOCK",
         second: None,
         kind: StmtKind::Lock,
         kinds: &[StmtKind::Lock],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::lock_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "UNLOCK",
         second: None,
         kind: StmtKind::Unlock,
         kinds: &[StmtKind::Unlock],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::unlock_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "HANDLER",
         second: None,
         kind: StmtKind::Handler,
         kinds: &[StmtKind::Handler],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::handler_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "PREPARE",
         second: None,
         kind: StmtKind::Prepare,
         kinds: &[StmtKind::Prepare],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::prepare_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "EXECUTE",
         second: None,
         kind: StmtKind::Execute,
         kinds: &[StmtKind::Execute],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::execute_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "DEALLOCATE",
         second: None,
         kind: StmtKind::Deallocate,
         kinds: &[StmtKind::Deallocate],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::deallocate_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "CALL",
         second: None,
         kind: StmtKind::Call,
         kinds: &[StmtKind::Call],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::call_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "DO",
         second: None,
         kind: StmtKind::Do,
         kinds: &[StmtKind::Do],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::do_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "LOAD",
         second: None,
         kind: StmtKind::LoadData,
         kinds: &[StmtKind::LoadData],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::load_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "ANALYZE",
         second: None,
         kind: StmtKind::Analyze,
         kinds: &[StmtKind::Analyze],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::analyze_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "KILL",
         second: None,
         kind: StmtKind::Admin,
         kinds: &[StmtKind::Admin],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::admin_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "FLUSH",
         second: None,
         kind: StmtKind::Admin,
         kinds: &[StmtKind::Admin],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::admin_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "PURGE",
         second: None,
         kind: StmtKind::Admin,
         kinds: &[StmtKind::Admin],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::admin_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "INSTALL",
         second: None,
         kind: StmtKind::Admin,
         kinds: &[StmtKind::Admin],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::admin_statement,
+    }, // T16 (## m5-t16)
     StmtEntry {
         first: "UNINSTALL",
         second: None,
         kind: StmtKind::Admin,
         kinds: &[StmtKind::Admin],
-        parse: unknown_stmt,
-    }, // T16
+        parse: utility::admin_statement,
+    }, // T16 (## m5-t16)
 ];
 
 // ---------------------------------------------------------------- ## m5-t15: shared rules

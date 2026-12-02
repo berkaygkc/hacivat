@@ -159,7 +159,8 @@ pub(crate) fn insert_children(p: &mut Parser<'_>) -> StmtKind {
 
 /// `SET_ITEM (',' SET_ITEM)*`, each `SET_ITEM { QUALIFIED_NAME ('=' | ':=') Expr }` (a column,
 /// at most `db.t.c`; `DEFAULT` allowed as the value).
-fn set_items(p: &mut Parser<'_>) {
+// ## m5-t16: `pub(crate)` (`LOAD DATA … SET`).
+pub(crate) fn set_items(p: &mut Parser<'_>) {
     loop {
         let m = p.start();
         expect_qualified_name(p, 3);

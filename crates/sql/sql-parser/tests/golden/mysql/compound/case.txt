@@ -1,0 +1,53 @@
+-- construct: CASE statement
+-- kind: CreateProcedure
+CREATE PROCEDURE p(x INT) BEGIN CASE x WHEN 1 THEN DELETE FROM t; ELSE BEGIN END; END CASE; END
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      PARAM
+        NAME
+          IDENT "x"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      R_PAREN ")"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        CASE_STMT
+          WORD "CASE"
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "x"
+          CASE_STMT_WHEN
+            WORD "WHEN"
+            LITERAL
+              NUMBER "1"
+            WORD "THEN"
+            DELETE_STMT
+              WORD "DELETE"
+              WORD "FROM"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "t"
+            SEMICOLON ";"
+          ELSE_BRANCH
+            WORD "ELSE"
+            COMPOUND_STMT
+              WORD "BEGIN"
+              WORD "END"
+            SEMICOLON ";"
+          WORD "END"
+          WORD "CASE"
+        SEMICOLON ";"
+        WORD "END"

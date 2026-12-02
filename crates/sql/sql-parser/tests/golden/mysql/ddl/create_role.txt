@@ -1,0 +1,19 @@
+-- construct: CREATE ROLE
+-- kind: CreateRole
+CREATE ROLE IF NOT EXISTS reader, 'writer'@'%'
+----
+SOURCE_FILE
+  CREATE_ROLE_STMT
+    WORD "CREATE"
+    WORD "ROLE"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    USER_NAME
+      IDENT "reader"
+    COMMA ","
+    USER_NAME
+      STRING "'writer'"
+      OP "@"
+      STRING "'%'"
