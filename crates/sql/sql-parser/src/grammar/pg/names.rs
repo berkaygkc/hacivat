@@ -135,6 +135,11 @@ pub(crate) fn name_node(p: &mut Parser<'_>, kind: K, pos: Pos) -> CompletedMarke
 /// `first`, the later ones `ColLabel` (any word). Stops before a `.` that leads to `*` (the
 /// caller's `Star`); a `.` with no name after it stays in the node with `ExpectedIdentifier`.
 pub(crate) fn qualified_name(p: &mut Parser<'_>, first: Pos) -> CompletedMarker {
+    // ## m5-t14a: in a RETURNING list at an unknown server version, a name starting with `old`
+    // or `new` may be PG 18's row reference or (before 18) a relation: classifier-unsupported.
+    if p.old_new_refs() && at_old_or_new(p) {
+        p.flag_classifier_unsupported();
+    }
     let m = p.start();
     name_node(p, K::NAME_REF, first);
     while p.at(K::DOT) && !(p.nth(1) == K::OP && p.nth_text(1) == "*") {
@@ -147,6 +152,21 @@ pub(crate) fn qualified_name(p: &mut Parser<'_>, first: Pos) -> CompletedMarker 
         }
     }
     m.complete(p, K::QUALIFIED_NAME)
+}
+
+/// ## m5-t14a: whether the current token names PG 18's `old`/`new` row: the word `old` or `new`
+/// (any case), the quoted `"old"`/`"new"`, or any Unicode-quoted name (not decoded here: fail
+/// closed).
+fn at_old_or_new(p: &Parser<'_>) -> bool {
+    match p.current() {
+        K::WORD => {
+            let w = p.current_text();
+            w.eq_ignore_ascii_case("old") || w.eq_ignore_ascii_case("new")
+        }
+        K::QUOTED_IDENT => matches!(p.current_text(), "\"old\"" | "\"new\""),
+        K::UNICODE_QUOTED_IDENT => true,
+        _ => false,
+    }
 }
 
 /// The number of tokens of a qualified name at the token `n` ahead (`a`, `a.b`, …; at most 32

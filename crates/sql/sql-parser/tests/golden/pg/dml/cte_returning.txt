@@ -1,0 +1,89 @@
+-- construct: data-modifying CTE with RETURNING
+-- kind: Select
+WITH d AS (DELETE FROM t WHERE a RETURNING *),
+i AS (INSERT INTO log SELECT * FROM d RETURNING id)
+SELECT count(*) FROM i
+----
+SOURCE_FILE
+  SELECT_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "d"
+        WORD "AS"
+        L_PAREN "("
+        DELETE_STMT
+          WORD "DELETE"
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+          WHERE_CLAUSE
+            WORD "WHERE"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+          RETURNING_CLAUSE
+            WORD "RETURNING"
+            TARGET_LIST
+              TARGET
+                STAR
+                  OP "*"
+        R_PAREN ")"
+      COMMA ","
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "i"
+        WORD "AS"
+        L_PAREN "("
+        INSERT_STMT
+          WORD "INSERT"
+          WORD "INTO"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "log"
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  STAR
+                    OP "*"
+              FROM_CLAUSE
+                WORD "FROM"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "d"
+          RETURNING_CLAUSE
+            WORD "RETURNING"
+            TARGET_LIST
+              TARGET
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "id"
+        R_PAREN ")"
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "count"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                STAR
+                  OP "*"
+              R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "i"

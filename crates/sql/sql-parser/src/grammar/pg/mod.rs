@@ -5,6 +5,8 @@ use sql_syntax::StmtKind;
 
 use super::{StmtEntry, unknown_stmt};
 
+// ## m5-t14a: the PostgreSQL DML grammar (INSERT, UPDATE, DELETE, MERGE).
+pub(crate) mod dml;
 // ## m5-t13: the PostgreSQL query grammar (queries, expressions, type names, name positions).
 pub(crate) mod expr;
 pub(crate) mod names;
@@ -58,29 +60,29 @@ pub(crate) static STMT_TABLE: [StmtEntry; 72] = [
         second: None,
         kind: StmtKind::Insert,
         kinds: &[StmtKind::Insert],
-        parse: super::core::insert_statement,
-    }, // T14a (## m5-t04b: the core grammar until T14a)
+        parse: dml::insert_statement,
+    }, // T14a (## m5-t14a)
     StmtEntry {
         first: "UPDATE",
         second: None,
         kind: StmtKind::Update,
         kinds: &[StmtKind::Update],
-        parse: super::core::update_statement,
-    }, // T14a (## m5-t04b: the core grammar until T14a)
+        parse: dml::update_statement,
+    }, // T14a (## m5-t14a)
     StmtEntry {
         first: "DELETE",
         second: None,
         kind: StmtKind::Delete,
         kinds: &[StmtKind::Delete],
-        parse: super::core::delete_statement,
-    }, // T14a (## m5-t04b: the core grammar until T14a)
+        parse: dml::delete_statement,
+    }, // T14a (## m5-t14a)
     StmtEntry {
         first: "MERGE",
         second: None,
         kind: StmtKind::Merge,
         kinds: &[StmtKind::Merge],
-        parse: unknown_stmt,
-    }, // T14a
+        parse: dml::merge_statement,
+    }, // T14a (## m5-t14a)
     StmtEntry {
         first: "CREATE",
         second: Some("TABLE"),

@@ -1,0 +1,29 @@
+-- construct: ON CONFLICT DO NOTHING
+-- kind: Insert
+INSERT INTO t VALUES (1) ON CONFLICT ON CONSTRAINT t_pkey DO NOTHING
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    VALUES_STMT
+      WORD "VALUES"
+      VALUES_ROW
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        R_PAREN ")"
+    ON_CONFLICT_CLAUSE
+      WORD "ON"
+      WORD "CONFLICT"
+      CONFLICT_TARGET
+        WORD "ON"
+        WORD "CONSTRAINT"
+        NAME_REF
+          IDENT "t_pkey"
+      WORD "DO"
+      CONFLICT_ACTION
+        WORD "NOTHING"

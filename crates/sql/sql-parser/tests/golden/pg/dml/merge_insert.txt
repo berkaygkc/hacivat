@@ -1,0 +1,58 @@
+-- construct: MERGE INSERT
+-- kind: Merge
+MERGE INTO ONLY t USING s ON true
+WHEN NOT MATCHED AND s.a THEN DO NOTHING
+WHEN NOT MATCHED THEN INSERT OVERRIDING USER VALUE VALUES (DEFAULT, 1)
+----
+SOURCE_FILE
+  MERGE_STMT
+    WORD "MERGE"
+    WORD "INTO"
+    WORD "ONLY"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    WORD "USING"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "s"
+    WORD "ON"
+    LITERAL
+      WORD "true"
+    MERGE_WHEN
+      WORD "WHEN"
+      WORD "NOT"
+      WORD "MATCHED"
+      WORD "AND"
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "s"
+          DOT "."
+          NAME_REF
+            IDENT "a"
+      WORD "THEN"
+      MERGE_ACTION
+        WORD "DO"
+        WORD "NOTHING"
+    MERGE_WHEN
+      WORD "WHEN"
+      WORD "NOT"
+      WORD "MATCHED"
+      WORD "THEN"
+      MERGE_ACTION
+        WORD "INSERT"
+        OVERRIDING_CLAUSE
+          WORD "OVERRIDING"
+          WORD "USER"
+          WORD "VALUE"
+        WORD "VALUES"
+        VALUES_ROW
+          L_PAREN "("
+          DEFAULT_EXPR
+            WORD "DEFAULT"
+          COMMA ","
+          LITERAL
+            NUMBER "1"
+          R_PAREN ")"

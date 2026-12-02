@@ -112,7 +112,9 @@ mod tests {
     /// (named exception): the `SELECT`, `(`, `INSERT`, `UPDATE` and `DELETE` rows run the core
     /// grammar (Task 4b) until their dialect task replaces them; they never answer
     /// `NotImplemented` and build their own statement node. ## m5-t13 (named exception): so do
-    /// PostgreSQL's `WITH`, `VALUES` and `TABLE` rows (Task 13's grammar). ## m5-t17 (named
+    /// PostgreSQL's `WITH`, `VALUES` and `TABLE` rows (Task 13's grammar). ## m5-t14a (named
+    /// exception): and PostgreSQL's `MERGE` row (Task 14a's grammar; its `INSERT`, `UPDATE`
+    /// and `DELETE` rows run Task 14a's rules, checked as the core rows are). ## m5-t17 (named
     /// exception): every SQLite row runs Task 17's grammar (none answers `NotImplemented`).
     #[test]
     fn every_row_points_at_unknown_stmt_until_its_grammar_lands() {
@@ -123,10 +125,11 @@ mod tests {
             ("UPDATE", StmtKind::Update),
             ("DELETE", StmtKind::Delete),
         ];
-        let pg_rows: [(&str, StmtKind); 3] = [
+        let pg_rows: [(&str, StmtKind); 4] = [
             ("WITH", StmtKind::Select),
             ("VALUES", StmtKind::Values),
             ("TABLE", StmtKind::Table),
+            ("MERGE", StmtKind::Merge),
         ];
         for d in DIALECTS {
             assert!(!stmt_table(d).is_empty(), "{d:?}");

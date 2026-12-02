@@ -1,0 +1,39 @@
+-- construct: DELETE
+-- kind: Delete
+DELETE FROM t * WHERE a IN (SELECT a FROM u)
+----
+SOURCE_FILE
+  DELETE_STMT
+    WORD "DELETE"
+    WORD "FROM"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      OP "*"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      IN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        WORD "IN"
+        SUBQUERY_EXPR
+          L_PAREN "("
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "a"
+              FROM_CLAUSE
+                WORD "FROM"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "u"
+          R_PAREN ")"

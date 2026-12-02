@@ -1,0 +1,139 @@
+-- construct: ON CONFLICT DO UPDATE
+-- kind: Insert
+INSERT INTO t AS x (id, n) VALUES (1, 2)
+ON CONFLICT (id, lower(name) COLLATE "C") WHERE active
+DO UPDATE SET n = excluded.n + x.n, (a, b) = (SELECT excluded.a, 1) WHERE x.n < 10
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    ALIAS
+      WORD "AS"
+      NAME
+        IDENT "x"
+    COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "id"
+      COMMA ","
+      NAME_REF
+        IDENT "n"
+      R_PAREN ")"
+    VALUES_STMT
+      WORD "VALUES"
+      VALUES_ROW
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        COMMA ","
+        LITERAL
+          NUMBER "2"
+        R_PAREN ")"
+    ON_CONFLICT_CLAUSE
+      WORD "ON"
+      WORD "CONFLICT"
+      CONFLICT_TARGET
+        L_PAREN "("
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "id"
+        COMMA ","
+        COLLATE_EXPR
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "lower"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "name"
+              R_PAREN ")"
+          WORD "COLLATE"
+          QUALIFIED_NAME
+            NAME_REF
+              QUOTED_IDENT "\"C\""
+        R_PAREN ")"
+        WHERE_CLAUSE
+          WORD "WHERE"
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "active"
+      WORD "DO"
+      CONFLICT_ACTION
+        WORD "UPDATE"
+        WORD "SET"
+        SET_ITEM
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "n"
+          OP "="
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "excluded"
+                DOT "."
+                NAME_REF
+                  IDENT "n"
+            BIN_OP
+              OP "+"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "x"
+                DOT "."
+                NAME_REF
+                  IDENT "n"
+        COMMA ","
+        SET_ITEM
+          COLUMN_LIST
+            L_PAREN "("
+            NAME_REF
+              IDENT "a"
+            COMMA ","
+            NAME_REF
+              IDENT "b"
+            R_PAREN ")"
+          OP "="
+          SUBQUERY_EXPR
+            L_PAREN "("
+            SELECT_STMT
+              SELECT_CORE
+                WORD "SELECT"
+                TARGET_LIST
+                  TARGET
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "excluded"
+                        DOT "."
+                        NAME_REF
+                          IDENT "a"
+                  COMMA ","
+                  TARGET
+                    LITERAL
+                      NUMBER "1"
+            R_PAREN ")"
+        WHERE_CLAUSE
+          WORD "WHERE"
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "x"
+                DOT "."
+                NAME_REF
+                  IDENT "n"
+            BIN_OP
+              OP "<"
+            LITERAL
+              NUMBER "10"

@@ -1,0 +1,49 @@
+-- construct: INSERT SELECT
+-- kind: Insert
+INSERT INTO t (a) SELECT b FROM u WHERE c ORDER BY b LIMIT 10
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "a"
+      R_PAREN ")"
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+        WHERE_CLAUSE
+          WORD "WHERE"
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "c"
+      ORDER_BY_CLAUSE
+        WORD "ORDER"
+        WORD "BY"
+        SORT_ITEM
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+      LIMIT_CLAUSE
+        WORD "LIMIT"
+        LITERAL
+          NUMBER "10"

@@ -1,0 +1,80 @@
+-- construct: WITH before DML
+-- kind: Merge
+WITH s AS (SELECT 1 AS id) MERGE INTO t USING s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET (a, b) = ROW(1, 2)
+----
+SOURCE_FILE
+  MERGE_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "s"
+        WORD "AS"
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                LITERAL
+                  NUMBER "1"
+                ALIAS
+                  WORD "AS"
+                  NAME
+                    IDENT "id"
+        R_PAREN ")"
+    WORD "MERGE"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    WORD "USING"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "s"
+    WORD "ON"
+    BIN_EXPR
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "t"
+          DOT "."
+          NAME_REF
+            IDENT "id"
+      BIN_OP
+        OP "="
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "s"
+          DOT "."
+          NAME_REF
+            IDENT "id"
+    MERGE_WHEN
+      WORD "WHEN"
+      WORD "MATCHED"
+      WORD "THEN"
+      MERGE_ACTION
+        WORD "UPDATE"
+        WORD "SET"
+        SET_ITEM
+          COLUMN_LIST
+            L_PAREN "("
+            NAME_REF
+              IDENT "a"
+            COMMA ","
+            NAME_REF
+              IDENT "b"
+            R_PAREN ")"
+          OP "="
+          ROW_EXPR
+            WORD "ROW"
+            L_PAREN "("
+            LITERAL
+              NUMBER "1"
+            COMMA ","
+            LITERAL
+              NUMBER "2"
+            R_PAREN ")"

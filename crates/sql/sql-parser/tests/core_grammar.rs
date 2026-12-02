@@ -202,14 +202,23 @@ fn dml_core_parses_in_every_dialect() {
     rejects("INSERT INTO t DEFAULT VALUES", &[mysql()]);
 }
 
+/// ## m5-t14a: the dialect clauses below that PostgreSQL's DML grammar reads.
+const PG_DML_READS: [&str; 4] = [
+    "INSERT INTO t VALUES (1) RETURNING *",
+    "UPDATE t SET a = 1 FROM u",
+    "DELETE FROM t USING u WHERE t.a = u.a",
+    "DELETE FROM t RETURNING *",
+];
+
 /// The core reads only the core: a dialect clause, a second statement or an executable comment
 /// is an error Tolerant repairs and Strict rejects (the classifier's input fails closed).
 #[test]
 fn strict_rejects_what_the_core_does_not_read() {
     let every = all();
-    // ## m5-t17 (named exception): SQLite's grammar (Task 17) reads these.
+    // ## m5-t17 (named exception): SQLite's grammar (Task 17) reads these; ## m5-t14a:
+    // PostgreSQL's too (`PG_DML_READS`).
     for text in ["INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING"] {
-        for ctx in &[pg(), mysql(), mariadb()] {
+        for ctx in &[mysql(), mariadb()] {
             let s = strict(text, *ctx);
             assert!(
                 validate_strict(&s, ctx).is_err(),
@@ -239,6 +248,12 @@ fn strict_rejects_what_the_core_does_not_read() {
         "DELETE FROM t WHERE a = 1 OR",
     ] {
         for ctx in &every {
+            // ## m5-t14a (named exception): PostgreSQL's DML grammar (Task 14a) reads its
+            // `ON CONFLICT`, `RETURNING`, `UPDATE … FROM` and `DELETE … USING`
+            // (`tests/pg_dml.rs`); the other dialects' cores still do not.
+            if ctx.id == sql_dialect::DialectId::Postgres && PG_DML_READS.contains(&text) {
+                continue;
+            }
             let s = strict(text, *ctx);
             assert!(
                 validate_strict(&s, ctx).is_err(),

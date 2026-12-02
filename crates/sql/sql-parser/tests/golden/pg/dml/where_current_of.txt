@@ -1,0 +1,25 @@
+-- construct: WHERE CURRENT OF
+-- kind: Update
+UPDATE t SET a = 1 WHERE CURRENT OF c
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WORD "UPDATE"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+      OP "="
+      LITERAL
+        NUMBER "1"
+    WHERE_CURRENT_OF
+      WORD "WHERE"
+      WORD "CURRENT"
+      WORD "OF"
+      NAME_REF
+        IDENT "c"
