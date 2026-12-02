@@ -76,6 +76,10 @@ pub struct VisibleItem {
     /// name-only when no qualifier was given).
     pub qualifier: QualMatch,
     pub layer: SourceLayer,
+    // ## m5-t33b-fr1
+    /// A CTE reference's body level (its columns resolve to `Resolved::LocalColumn` there);
+    /// `None` for other sources and a CTE whose body the tree cannot read.
+    pub cte_body: Option<LevelId>,
 }
 
 /// One level (query block) of what a position sees, innermost first.
@@ -208,6 +212,10 @@ pub fn visible_at(scopes: &ScopeTree, at: TextRange, qualifier: &[Ident]) -> Opt
                 name_only: item.name_only,
                 qualifier: qualifier_match,
                 layer: item.layer,
+                cte_body: match &item.source {
+                    Source::Cte(id) => scopes.ctes[*id as usize].body,
+                    _ => None,
+                },
             });
         }
         cur = sc.parent;
@@ -268,5 +276,54 @@ fn aliases_visible(d: DialectId, clause: Clause) -> bool {
             Clause::OrderBy { .. } | Clause::GroupBy { .. } | Clause::Having | Clause::Where
         ),
         _ => false,
+    }
+}
+
+// ## m5-t33b (named exception: Task 33a's module of Task 21's crate, SQL-COMPL-04 step 4)
+
+/// A column path re-resolved at a position ([`resolve_column_at`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnAt {
+    pub resolution: sql_catalog::Lookup<crate::Resolution>,
+    /// The level (query block) whose item the name bound to, for a `Found` resolution (## m5-t33b-fr1:
+    /// two items of different levels can give the same target, so completion proves the
+    /// binding to its own item by the level too).
+    pub level: Option<LevelId>,
+}
+
+/// The column `path` re-resolved at the position `at` (a range of the tree `scopes` was built
+/// from): completion's verified insertion checks that the text it inserts names the column it
+/// offered. The same answer as [`crate::resolve_name`] for [`crate::NameKind::Column`] at a node
+/// covering `at` (a certain miss is `Unknown` where an earlier effect was not read), for a
+/// position that is a range rather than a node (the marker's, or the caret's in the original
+/// tree, as [`visible_at`] reads it), with the level it bound at. `Unknown` outside every
+/// modelled scope.
+pub fn resolve_column_at(
+    scopes: &ScopeTree,
+    at: TextRange,
+    path: &[Ident],
+    ctx: &crate::StmtContext,
+) -> ColumnAt {
+    use sql_catalog::{Lookup, UnknownReason};
+    let unknown = || ColumnAt {
+        resolution: Lookup::Unknown(UnknownReason::NotLoaded),
+        level: None,
+    };
+    if path.is_empty() || scopes.ctx.is_none() {
+        return unknown();
+    }
+    let Some(scope) = scopes.scope_at(at) else {
+        return unknown();
+    };
+    let (resolution, stop) = crate::resolve::column_in(scopes, scope, path, at);
+    match resolution {
+        Lookup::Missing(_) if ctx.effects_unknown || scopes.misses_unknown => unknown(),
+        resolution => ColumnAt {
+            level: match (&resolution, stop) {
+                (Lookup::Found(_), crate::resolve::Stop::At(l)) => Some(l),
+                _ => None,
+            },
+            resolution,
+        },
     }
 }

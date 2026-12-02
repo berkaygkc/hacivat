@@ -301,7 +301,7 @@ sources = ["alg/12 SQL-COMPL-01 step 2 and test case 9 (the quote is kept; the r
 [[case]]
 id = "COMPL-25"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM mixed┃"
 expect.top = ["MixedCase"]
@@ -453,7 +453,7 @@ sources = ["alg/12 SQL-COMPL-01 step 5 (the indexed relation's columns)", "alg/1
 [[case]]
 id = "COMPL-39"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT * FROM customers c1 JOIN customers ┃"
 expect.top = ["c"]

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use sql_catalog::MemCatalog;
 use sql_dialect::ClientFlavor;
+use sql_ide::completion::insert::{AliasMode, QualifyPolicy, SuggestScope};
 use sql_ide::completion::joins::OperandOrder;
 use sql_ide::{CompletionConfig, CompletionItem, ItemKind, Trigger, completions};
 use sql_resolve::ResolveMode;
@@ -27,24 +28,65 @@ const FAMILIES: [&str; 4] = ["compl", "join", "alias", "qual"];
 fn config(p: &Prepared) -> Result<CompletionConfig, String> {
     let mut cfg = CompletionConfig::default();
     for (key, value) in &p.settings {
-        // ## m5-t34: the JOIN settings (Task 1c's keys).
-        let v = value.to_string();
-        match (key.as_str(), v.trim_matches('"')) {
-            ("completion.name_heuristics", "true") => cfg.joins.name_heuristics = true,
-            ("completion.name_heuristics", "false") => cfg.joins.name_heuristics = false,
-            ("completion.join_operand_order", "existing_first") => {
-                cfg.joins.operand_order = OperandOrder::ExistingFirst;
+        // ## m5-t33b: SQL-COMPL-03/04's settings; ## m5-t34: the JOIN settings (Task 1c's keys).
+        let ins = &mut cfg.insertion;
+        let text = || {
+            value
+                .as_str()
+                .ok_or_else(|| format!("setting {key}: not a string: {value}"))
+        };
+        let policy = || match text()? {
+            "always" => Ok(QualifyPolicy::Always),
+            "on_collisions" => Ok(QualifyPolicy::OnCollisions),
+            "never" => Ok(QualifyPolicy::Never),
+            other => Err(format!("setting {key}: unknown value {other:?}")),
+        };
+        match key.as_str() {
+            "completion.qualify.database" => ins.qualify.database = policy()?,
+            "completion.qualify.schema" => ins.qualify.schema = policy()?,
+            "completion.qualify.table" => ins.qualify.table = policy()?,
+            "completion.aliases" => {
+                ins.aliases = match text()? {
+                    "off" | "none" => AliasMode::Off,
+                    "plain" => AliasMode::Plain,
+                    "with_as" => AliasMode::WithAs,
+                    other => return Err(format!("setting {key}: unknown value {other:?}")),
+                };
+                cfg.joins.use_aliases = ins.aliases != AliasMode::Off;
             }
-            ("completion.join_operand_order", "new_first") => {
-                cfg.joins.operand_order = OperandOrder::NewFirst;
+            "completion.suggest_scope" => {
+                ins.suggest_scope = match text()? {
+                    "search_path" => SuggestScope::SearchPath,
+                    "all_schemas" => SuggestScope::AllSchemas,
+                    other => return Err(format!("setting {key}: unknown value {other:?}")),
+                }
             }
-            // `completion.aliases`: the JOIN items follow it (Task 33b wires the relation
-            // items' alias mode).
-            ("completion.aliases", "none" | "off") => cfg.joins.use_aliases = false,
-            ("completion.aliases", "plain" | "with_as") => cfg.joins.use_aliases = true,
+            "completion.custom_aliases" => {
+                let table = value
+                    .as_table()
+                    .ok_or_else(|| format!("setting {key}: not a table: {value}"))?;
+                for (name, alias) in table {
+                    let alias = alias
+                        .as_str()
+                        .ok_or_else(|| format!("setting {key}.{name}: not a string"))?;
+                    ins.custom_aliases.insert(name, alias);
+                }
+            }
+            "completion.name_heuristics" => {
+                cfg.joins.name_heuristics = value
+                    .as_bool()
+                    .ok_or_else(|| format!("setting {key}: not a boolean: {value}"))?;
+            }
+            "completion.join_operand_order" => {
+                cfg.joins.operand_order = match text()? {
+                    "existing_first" => OperandOrder::ExistingFirst,
+                    "new_first" => OperandOrder::NewFirst,
+                    other => return Err(format!("setting {key}: unknown value {other:?}")),
+                }
+            }
             _ => {
                 return Err(format!(
-                    "setting {key} = {v} is not wired into CompletionConfig yet"
+                    "setting {key} is not wired into CompletionConfig yet"
                 ));
             }
         }

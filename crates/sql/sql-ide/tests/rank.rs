@@ -115,8 +115,10 @@ fn rank_us_puts_users_first_and_pg_user_last() {
     // `pg_user` is last of every item matched in an ASCII tier (keywords and schemas included).
     let last = l.items.iter().rev().find(|i| i.tier != MatchTier::Folded);
     assert_eq!(last.map(|i| &*i.label), Some("pg_user"));
-    // The two `users` are told apart by their insertion (the auth one is qualified).
-    assert_eq!(&*l.items[0].insert.text, "users u");
+    // The two `users` are told apart by their insertion. ## m5-t33b: `users` is in two schemas
+    // of the suggestion scope (the search path holds `public` and `auth`), so OnCollisions
+    // qualifies both (SQL-COMPL-04 step 2, QUAL-01).
+    assert_eq!(&*l.items[0].insert.text, "public.users u");
     assert_eq!(&*l.items[2].insert.text, "auth.users u");
 }
 

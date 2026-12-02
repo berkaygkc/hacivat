@@ -10,7 +10,7 @@
 [[case]]
 id = "QUAL-01"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 mode = "script"
 input = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM cust┃"
@@ -23,7 +23,7 @@ sources = ["plan Task 10 fixed value (QUAL-01 → public.customers)", "alg/12 SQ
 [[case]]
 id = "QUAL-02"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 mode = "script"
 input = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM cust┃"
@@ -35,7 +35,7 @@ sources = ["plan Task 10 fixed value (QUAL-02 → public.customers)", "alg/12 SQ
 [[case]]
 id = "QUAL-03"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 mode = "script"
 input = "CREATE SCHEMA s2;\nCREATE TABLE s2.customers(id int);\nSELECT * FROM cust┃"
@@ -47,7 +47,7 @@ sources = ["plan Task 10 fixed value (QUAL-03 → customers)", "alg/12 SQL-COMPL
 [[case]]
 id = "QUAL-04"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT ┃ FROM customers c JOIN orders o ON o.customer_id = c.id"
 expect.top = ["id", "id", "city"]
@@ -58,7 +58,7 @@ note = "Which `id` comes first is not fixed (equal labels and scores), so no `in
 [[case]]
 id = "QUAL-05"
 kind = "completion"
-status = "pending"
+status = "active"
 flip = "T33b"
 input = "SELECT ┃ FROM customers c"
 settings = { "completion.qualify.table" = "always" }

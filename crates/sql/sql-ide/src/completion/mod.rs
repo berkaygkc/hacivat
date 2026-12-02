@@ -61,6 +61,11 @@ pub struct CompletionConfig {
     pub after_relation_keyword: bool,
     /// The most items returned (the rest makes the list incomplete).
     pub max_items: usize,
+    // ## m5-t33b
+    /// How an accepted item is written: qualification, aliases, keyword case, the relations'
+    /// suggestion scope (`completion.qualify.*`, `completion.aliases`,
+    /// `completion.keyword_case`; SQL-COMPL-03/04).
+    pub insertion: insert::InsertConfig,
     // ## m5-t34
     /// JOIN and ON inference (`completion.join_operand_order`, `completion.name_heuristics`,
     /// the alias mode, the profile's `[completion]` virtual-FK rules).
@@ -75,6 +80,7 @@ impl Default for CompletionConfig {
         CompletionConfig {
             after_relation_keyword: true,
             max_items: 200,
+            insertion: insert::InsertConfig::default(),
             joins: joins::JoinSettings::default(),
             usage: rank::UsageStats::default(),
         }
@@ -171,8 +177,9 @@ pub(crate) struct Candidate {
     /// The step 3 score beyond the match tier's base (role fit, scope, schema, …).
     pub bonus: i32,
     pub insert: InsertText,
-    /// A catalog relation whose insertion is rendered only if the ranking keeps the item.
-    pub defer: Option<sql_catalog::RelRef>,
+    /// An insertion rendered only if the ranking keeps the item (## m5-t33b: a catalog relation
+    /// or a scope column, whose re-resolution at the caret is the costly part).
+    pub defer: Option<insert::Deferred>,
 }
 
 /// The completion items at `at` in `file` (module docs).
@@ -189,9 +196,11 @@ pub fn completions(
         valid_for: ValidFor::Nothing,
         is_incomplete: false,
     };
-    let Some(det) = context::detect_full(a, file, at, trigger)? else {
+    let Some(mut det) = context::detect_full(a, file, at, trigger)? else {
         return Ok(none);
     };
+    // ## m5-t33b: how accepted items are written (`insert`, `alias`).
+    det.insertion = cfg.insertion.clone();
     if trigger == Trigger::Character(' ')
         && !cfg.after_relation_keyword
         && det.ctx.role == context::Role::Relation
@@ -209,7 +218,7 @@ pub fn completions(
         cfg.max_items,
         &cfg.usage,
         || a.is_large(file).map(|_| ()),
-        |c| providers::render_deferred(a, file, &det, c),
+        |c| providers::render_deferred(&det, c),
     )?;
     let is_incomplete = out.incomplete || cut;
     Ok(CompletionList {
