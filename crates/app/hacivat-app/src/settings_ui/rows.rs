@@ -652,6 +652,17 @@ fn apply_editor_settings(cx: &mut App) {
                 CaretBlinkPref::System => CaretBlink::System,
                 CaretBlinkPref::Off => CaretBlink::Off,
             };
+            // ## m5-t12b (named line): a changed `editor.soft_wrap` sets every editor's switch.
+            cfg.soft_wrap = editor.soft_wrap;
+            view.set_config(cfg, cx);
+        });
+    }
+    // ## m5-t12b fix round 1 (named lines): the DDL viewers' read-only editors take the soft
+    // wrap setting only (they keep their own configuration otherwise).
+    for view in crate::ddl_view::editors(cx) {
+        view.update(cx, |view, cx| {
+            let mut cfg = *view.config();
+            cfg.soft_wrap = editor.soft_wrap;
             view.set_config(cfg, cx);
         });
     }

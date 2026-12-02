@@ -340,13 +340,25 @@ impl Prepared {
 }
 
 /// The byte ranges of `text`'s statements in `ctx` (`sql-split`, editor mode), without their
-/// terminators.
+/// terminators. ## m5-t30-fr1 (named): split with the dialect's client (psql for PostgreSQL and
+/// PG-wire, the mysql client for MySQL/MariaDB), as the editor does, so `COPY … FROM STDIN`
+/// data, `\g` and `DELIMITER` read as they do there.
 pub fn statements(text: &str, ctx: &DialectCtx) -> Vec<Range<usize>> {
-    let lexed = lex_in(ctx, text);
-    sql_split::split(text, &lexed, ctx, ClientFlavor::None, SplitMode::Editor)
-        .statements()
-        .map(|s| usize::from(s.strict.start())..usize::from(s.strict.end()))
-        .collect()
+    let client = match ctx.id {
+        DialectId::Postgres | DialectId::PgWire(_) => ClientFlavor::Psql,
+        DialectId::MySql | DialectId::MariaDb => ClientFlavor::MySqlCli,
+        _ => ClientFlavor::None,
+    };
+    sql_split::split_from(
+        text,
+        ctx,
+        client,
+        SplitMode::Editor,
+        &sql_split::SplitStart::default(),
+    )
+    .statements()
+    .map(|s| usize::from(s.strict.start())..usize::from(s.strict.end()))
+    .collect()
 }
 
 fn generated(g: &Generate) -> String {

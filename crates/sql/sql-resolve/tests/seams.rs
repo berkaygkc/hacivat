@@ -87,41 +87,32 @@ fn empty_scopes_and_unloaded_catalogs_answer_unknown_never_missing() {
     assert!(matches!(range_vars[0].relation, Lookup::Unknown(_)));
 }
 
+// ## m5-t22: the effects and touched-object stubs are replaced by Task 22's readings; what
+// stays pinned here is their fail-closed side: an unread statement folds to an unknown context
+// (Script), and an unparsed statement is an incomplete list, never an empty complete one.
 #[test]
-fn stub_effects_are_unknown_and_fold_to_an_unknown_context() {
-    let s = stmt("SET search_path = app");
+fn unread_effects_fold_unknown_and_unparsed_statements_are_incomplete() {
+    let s = stmt("SELEC 1 FROM t");
     let e = stmt_effects(&s, &pg());
     assert!(e.unknown);
     let start = StmtContext::from_session(PinnedSession::unknown());
-    for mode in [ResolveMode::Playground, ResolveMode::Script] {
-        let known = StmtEffects {
-            delta: sql_catalog::DdlDelta::default(),
-            unknown: false,
-        };
-        let before = [Arc::new(e.clone()), Arc::new(known)];
-        let folded = fold_effects(&start, &before, mode);
-        assert!(folded.effects_unknown, "{mode:?}");
-    }
-}
-
-#[test]
-fn stub_touched_facade_is_not_implemented() {
+    let folded = fold_effects(&start, &[Arc::new(e)], ResolveMode::Script);
+    assert!(folded.effects_unknown && folded.path_from_file);
+    let unknown = StmtEffects::unknown();
+    assert!(unknown.unknown && !unknown.leaves_context_unchanged());
+    let t = touched_objects(&s, &pg(), &PinnedSession::unknown(), None);
+    assert!(!t.is_complete());
     let pool = ParsePool::new(1);
     let r = touched_objects_for_text(
-        "DELETE FROM t; SELECT 1",
+        "SELEC 1 FROM t",
         &pg(),
         &PinnedSession::unknown(),
         None,
         &pool,
-    );
-    assert_eq!(r, Err(TouchedError::NotImplemented));
-    let t = touched_objects(
-        &stmt("DELETE FROM t"),
-        &pg(),
-        &PinnedSession::unknown(),
-        None,
-    );
-    assert!(!t.complete && t.objects.is_empty());
+    )
+    .expect("an answer");
+    assert!(r.len() == 1 && !r[0].is_complete() && r[0].objects.is_empty());
+    let _: Option<TouchedError> = None;
 }
 
 // ## m5-t28: the stub (names nothing) is replaced by the oracle; `tests/subquery.rs` holds the

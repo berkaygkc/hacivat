@@ -752,6 +752,22 @@ fn passes_in_flight_never_delay_another_documents_analysis(cx: &mut TestAppConte
     }
 }
 
+// ## m5-ci-7
+/// Every service parses on one pool (each console and each DDL view makes a service of its
+/// own): two services with a document open each hold the same pool, so N consoles never start
+/// N pools (the shots run's thread check, CI run 46845177202).
+#[gpui::test]
+fn every_service_parses_on_one_shared_pool(cx: &mut TestAppContext) {
+    let a = Doc::analysed(cx, "SELECT 1;", pg());
+    let b = Doc::analysed(cx, "SELECT 2;", sqlite());
+    let pa = a.svc.parse_pool().expect("a's pool, started at its open");
+    let pb = b.svc.parse_pool().expect("b's pool, started at its open");
+    assert!(
+        std::sync::Arc::ptr_eq(&pa, &pb),
+        "one pool for both services"
+    );
+}
+
 /// A document the editor shows in its reduced tier gets trees only for the viewport the editor
 /// asks statements for (R-M5-16); a scroll parses the new viewport without analysing again, and
 /// a landed syntax repaints nothing.

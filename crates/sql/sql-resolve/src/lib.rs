@@ -9,9 +9,10 @@
 //!
 //! **Fail closed.** Task 21 resolves through scopes and the catalog layers, and anything
 //! uncertain is `Unknown`, never a wrong `Found` or `Missing` (the classifier, lint and
-//! completion rely on it). Until Task 22: a statement's effects are unknown (so later lookups stay
-//! `Unknown`, never `Missing`), and `touched_objects_for_text` is
-//! `Err(TouchedError::NotImplemented)`.
+//! completion rely on it). Task 22 reads a statement's effects from its tree, and whatever it
+//! cannot read is unknown (later lookups stay `Unknown`, never `Missing`); touched objects are
+//! incomplete, never empty, wherever the tree cannot vouch for the list, and the facade never
+//! lets a text's own statements steer resolution (ADR 0010 `## m5-t22`, `-fr1`, `-fr2`).
 //!
 //! Salsa-free (`sql-sema` wraps it), tokio-free, l10n-free. Never depends on `sql-safety`
 //! (`ResolveBelowSafety`, R-M5-32).
@@ -28,10 +29,16 @@ pub mod subquery;
 mod touched;
 
 pub use context::{PinnedSession, ResolveMode, StmtContext};
-pub use effects::{StmtEffects, fold_effects, stmt_effects};
+pub use effects::{
+    SessionOp, StmtEffects, TxnOp, client_command_effects, fold_effects, overlay_view,
+    stmt_effects, stmt_effects_in,
+};
 pub use facade::{TouchedError, touched_objects_for_text};
 pub use lookup::{CatalogLookup, FnHit, NoCatalog, RelHit, RelationLookup};
 pub use resolve::{NameKind, NamePart, Resolution, Resolved, SourceLayer, resolve_name};
 pub use scope::{LevelId, ScopeTree, SelfContained, build_scopes, is_self_contained};
 pub use shape::{ColumnRef, QueryShape, RangeVar, SelectItem, SelectItemKind, query_shape};
-pub use touched::{TouchedAccess, TouchedObject, TouchedObjects, touched_objects};
+pub use touched::{
+    ColumnRole, Incomplete, IncompleteWhy, TouchedAccess, TouchedColumn, TouchedKind,
+    TouchedObject, TouchedObjects, cte_references, touched_objects,
+};

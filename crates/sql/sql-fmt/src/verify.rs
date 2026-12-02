@@ -18,7 +18,9 @@
 //! 4. **Whitespace that means something:** a text ending in a line comment keeps the line break
 //!    after it; a client command keeps its own line; in MySQL, MariaDB and Generic a name and
 //!    the `(` after it stay glued or apart as they were (`sum (x)` is no call to the built-in),
-//!    and so do a `.` and its neighbours (`t.select` is a column, `t. select` is not).
+//!    and so do a `.` and its neighbours (`t.select` is a column, `t. select` is not). An
+//!    optimizer hint stays read or ignored as it was: the server reads one only with nothing
+//!    but white space between it and the token before it (## m5-t30-fr1, C2).
 //! 5. **PostgreSQL fingerprint** (PostgreSQL and PG-wire dialects): libpg_query's fingerprint
 //!    of both texts **as Run sends them** (named parameters and psql variables rewritten to
 //!    `$n` by `sql_split::scan_params`, R-M5-69), as [`OraclePriority::Format`] jobs. Equal
@@ -75,6 +77,10 @@ pub enum VerifyError {
     /// MySQL/MariaDB: the blank before or after a `.` appeared or went away (`t.select` names a
     /// column, `t. select` does not); `at` is the dot's offset in the original.
     DotSpacingChanged { at: u32 },
+    /// ## m5-t30-fr1 (C2): an optimizer hint became read or ignored. The server reads a hint
+    /// only right after its keyword, nothing but white space between; a comment between them
+    /// turns it off. `at` is the hint's offset in the original.
+    HintMoved { at: u32 },
     /// libpg_query's fingerprints (or verdicts) differ.
     FingerprintChanged,
     /// Two PostgreSQL string literals were joined into one or split apart.
@@ -286,6 +292,9 @@ struct Code<'t> {
     /// A string-like token PostgreSQL may continue across a line break: a string, a bit or hex
     /// string, psql's quoted `:'var'` (interpolated as a quoted literal).
     stringlike: bool,
+    /// An optimizer hint with only white space between it and the code token before it (the
+    /// server reads it); `false` for every other token.
+    hint_attached: bool,
 }
 
 struct Lexical<'t> {
@@ -310,6 +319,7 @@ impl<'t> Lexical<'t> {
         let mut newline = true;
         let mut block = false;
         let mut trivia = true;
+        let mut commented = false;
         let mut ends_in_line_comment = false;
         for i in 0..lexed.len() {
             let r = lexed.range(i);
@@ -324,6 +334,7 @@ impl<'t> Lexical<'t> {
                     TokenKind::Newline => newline = true,
                     TokenKind::LineComment => {
                         comments.push(t.trim_end_matches([' ', '\t', '\r']).to_owned());
+                        commented = true;
                     }
                     TokenKind::BlockComment => {
                         let lines: Vec<&str> = t
@@ -332,6 +343,7 @@ impl<'t> Lexical<'t> {
                             .collect();
                         comments.push(lines.join("\n"));
                         block = true;
+                        commented = true;
                         newline |= t.contains('\n');
                     }
                     _ => {}
@@ -350,10 +362,12 @@ impl<'t> Lexical<'t> {
                     kind,
                     TokenKind::String | TokenKind::BitString | TokenKind::HexString
                 ) || (kind == TokenKind::ClientVar && t.starts_with(":'")),
+                hint_attached: kind == TokenKind::HintComment && !commented,
             });
             newline = false;
             block = false;
             trivia = false;
+            commented = false;
         }
         comments.sort();
         Ok(Lexical {
@@ -456,6 +470,12 @@ fn whitespace_kept(a: &Lexical<'_>, b: &Lexical<'_>, ctx: &DialectCtx) -> Result
             if (dot_before && x.glued != y.glued) || (dot_after && next_glued(a) != next_glued(b)) {
                 return Err(VerifyError::DotSpacingChanged { at: x.start });
             }
+        }
+    }
+    // ## m5-t30-fr1 (C2): a hint the server reads stays read, one it ignores stays ignored.
+    for (x, y) in a.code.iter().zip(&b.code) {
+        if x.kind == TokenKind::HintComment && x.hint_attached != y.hint_attached {
+            return Err(VerifyError::HintMoved { at: x.start });
         }
     }
     if b.ends_in_line_comment && !a.ends_in_line_comment {

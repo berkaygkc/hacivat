@@ -61,7 +61,7 @@ pub mod pragmas;
 pub use pragmas::sqlite_read_pragmas;
 
 // ## m5-t01a-seams: the second opinion (the only way other crates reach `sqlparser`) and the
-// statement views (Task 23 moves them out of `interim.rs`); both fail closed until Task 23.
+// statement views (## m5-t23: moved out of `interim.rs`).
 pub mod second_opinion;
 pub mod views;
 
@@ -69,6 +69,10 @@ pub mod views;
 // test hook, not an API; it takes and gives this crate's types only.
 #[doc(hidden)]
 pub use backend::own::classify_own as own_backend_classify;
+// ## m5-t23: the own backend's test hooks (the combiner's stub, the walk's record, the PG
+// cross-check). Hidden: not an API; no `sqlparser` type crosses them.
+#[doc(hidden)]
+pub use backend::own::hooks as own_backend_hooks;
 
 // ## m3b-t10-interim (named exception in T1a's file): the interim backend's harness entry, for
 // Task 10's tests and read corpus until Task 14's `classify` runs the backend. It takes and

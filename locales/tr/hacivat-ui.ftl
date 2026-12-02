@@ -5482,7 +5482,7 @@ hv-cmd-editor-replace = Değiştir
 # Review: PO
 hv-cmd-editor-replace-all = Tümünü değiştir
 # Review: PO
-hv-cmd-editor-toggle-soft-wrap = Satır kaydırmayı aç/kapat
+hv-cmd-editor-toggle-soft-wrap = Satır sarmayı aç/kapat
 # Review: PO
 hv-cmd-editor-reformat = SQL'i biçimlendir
 # Review: PO
@@ -5699,3 +5699,11 @@ hv-plan-confirm-body = Hacivat sunucudan yalnızca ifadenin planını, her zaman
 hv-plan-confirm-cancel = İptal
 # Review: PO
 hv-plan-confirm-ok = Planı göster
+
+## m5-t12b
+# Review: PO
+hv-editor-soft-wrap-on = Satır sarma açık
+# Review: PO
+hv-editor-soft-wrap-off = Satır sarma kapalı
+# Review: PO
+hv-editor-soft-wrap-reduced = Kısıtlı modda satırlar sarılmaz (büyük dosya); hiçbir şey değişmedi.
