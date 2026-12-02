@@ -4520,3 +4520,33 @@ critical test failed before its fix.)
 - **Row-level security (carry C-M5-8 → Task 25, M8, catalog introspection):** R-M5-74 keeps a plain table read pinned, which assumes the read runs no session-changing stored code. In PostgreSQL a read of a table with row-level security enabled (reader not the owner, no BYPASSRLS) runs the policy's USING expression, which may call a function that runs `set_config('client_encoding' | 'search_path', …, false)`. `RelInfo` does not record `relrowsecurity`/`relforcerowsecurity` today, so an RLS table can't be told from a plain one. Required: record both flags in `RelInfo`; treat a read of a table with RLS enabled, or with RLS status unknown, as stored code (R-M5-74's `Pinning::Nothing` for later statements). Until then the facade assumes no session-changing policy functions on plain reads.
 - **Operator shadowing (with SAFE-03):** if the pinned path puts a user schema before `pg_catalog`, a user operator (`=`, `~`, …) can run on a plain read; the same rule applies once operators are resolved.
 - User base types' output functions run when a column of that type is read (C only in practice); foreign-table partitions or inheritance children run FDW code (postgres_fdw restores the GUCs it changes). Both are noted, not acted on in M5.
+
+## m5-t24 — syntax roles and parser fold candidates in `sql-ide`
+
+(UI-EDIT-11 step 2, UI-EDIT-10 step 1. The editor side, the flicker rule and the repaint are in
+ADR 0007 `## m5-t24`.)
+
+- **`syntax_roles(p, ctx, range)`** (signature change: the `DialectCtx` is new, the keyword
+  table is the dialect's) and **`syntax_roles_in(root, ctx, range)`** over a tree the caller
+  holds (the editor's statement trees). One pre-order walk (`rowan`'s event iterator,
+  iterative), the `ERROR` depth counted on the way, a token's role from at most three ancestors:
+  O(tokens). Roles: `Error` (any significant token inside an `ERROR` node; wins), `Function` (the
+  last `NameRef` of a `CallExpr`'s name), `Type` (names and keywords straight under a `TypeRef`,
+  not its modifiers), `Cte`, `Alias` (`Alias`/`RowAlias` names, an alias's column names),
+  `Label` (`BlockLabel`, `LEAVE`/`ITERATE`, `END LOOP l1`), then `KeywordAsIdentifier` /
+  `Name` for any other unquoted word the tree reads as a name (`IDENT`), by
+  `keywords::keyword_lookup_at(ctx.id, ctx.version, …)`. New variants `Cte`, `Label`, `Error`,
+  `Name` (the enum is `non_exhaustive`); `Table`, `Column`, `Parameter` stay L3's.
+- **`folding_ranges(p)`** and **`folding_ranges_in(root)`**: parenthesised groups among one
+  node's own children (`(` to the start of its `)`; `Subquery` when a query follows the `(`,
+  `ColumnList` for column, alias and table-element lists, new `Parens` otherwise), `CASE … END`
+  (`CaseExpr`), `BEGIN … END` among a node's children and `IF`/`LOOP`/`WHILE`/`REPEAT`
+  (`Block`), a `VALUES` list of two rows or more (`ValuesRows`). Structural only: whether a
+  candidate spans enough lines is the editor's rule (`MIN_FOLD_LINES`), so `sql-ide` needs no
+  editor crate. Walk: `descendants()`, O(nodes).
+- **F31:** the Task 1a stub test `stub_roles_and_folds_are_empty` is replaced by
+  `roles_and_folds_of_a_bare_statement_are_empty` (`SELECT 1` has no role and no candidate); the
+  behaviour is pinned by `tests/syntax_roles.rs` (4) and `tests/folding.rs` (3), which fail
+  against the stub bodies.
+- Both run on a parser stack (the worker's pass, R-M5-25); `hacivat-sql-editor`'s
+  `highlight::syntax_l2` asserts it.

@@ -338,6 +338,19 @@ fn analysis_landed(weak: WeakEntity<EditorView>) -> crate::service::InvalidateFn
     })
 }
 
+// ## m5-t24 (named exception)
+/// The repaint hook a service calls when a fresh syntax of the editor's document lands (L2
+/// highlighting, parser folds): the foldable ranges are asked again and the frame repaints. The
+/// Run preview is not asked (R-DF-11): a tree never moves the band.
+fn syntax_landed(weak: WeakEntity<EditorView>) -> crate::service::InvalidateFn {
+    Rc::new(move |cx: &mut App| {
+        let _ = weak.update(cx, |v, cx| {
+            fold_gutter::on_analysis(v);
+            cx.notify();
+        });
+    })
+}
+
 /// The longest line of `text`, in bytes (the tier's long-line rule).
 fn longest_line(text: &str) -> u64 {
     text.split(['\n', '\r']).map(str::len).max().unwrap_or(0) as u64
@@ -372,6 +385,8 @@ impl EditorView {
         // ## m5-t07-completion fix round 1 (named lines): the hook is shared with
         // `set_language_service`.
         service.on_update(doc, analysis_landed(cx.entity().downgrade()));
+        // ## m5-t24 (named exception): a fresh syntax repaints without asking the preview.
+        service.on_repaint(doc, syntax_landed(cx.entity().downgrade()));
         let focus = cx.focus_handle();
         let subscriptions = vec![
             // ## m4b-refresh-fix: focus listeners run while the window draws (a notify is
@@ -748,6 +763,8 @@ impl EditorView {
         let snap = self.model.snapshot();
         service.open(self.doc, &snap, self.ctx, cx);
         service.on_update(self.doc, analysis_landed(cx.entity().downgrade()));
+        // ## m5-t24 (named exception)
+        service.on_repaint(self.doc, syntax_landed(cx.entity().downgrade()));
         self.sources = service.decoration_sources(self.doc);
         self.service = service;
         cx.notify();

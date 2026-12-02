@@ -564,14 +564,21 @@ impl TextPiece {
             r.len += len;
             return;
         }
-        let ink: &ClassInk = theme.ink(HighlightClass::ALL[usize::from(class).min(15)]);
+        let ink: &ClassInk =
+            theme.ink(HighlightClass::ALL[usize::from(class & !UNDERLINED).min(15)]);
+        // ## m5-t24-fr1: the error-token underline over the class's own ink.
+        let underline = if class & UNDERLINED != 0 {
+            theme.ink(HighlightClass::ErrorToken).underline
+        } else {
+            ink.underline
+        };
         self.runs.push(TextRun {
             len,
             font: theme.font_for(ink).clone(),
             color: ink.color,
             // The well is painted by the element (`paint::wells`), never as a run background.
             background_color: None,
-            underline: ink.underline.map(|c| UnderlineStyle {
+            underline: underline.map(|c| UnderlineStyle {
                 thickness: px(1.0),
                 color: Some(c),
                 wavy: false,
@@ -581,6 +588,11 @@ impl TextPiece {
         self.last = Some(class);
     }
 }
+
+// ## m5-t24-fr1 (named exception)
+/// The bit of a byte's class that says an [`crate::decor::ERROR_UNDERLINE`] mark covers it: the
+/// byte keeps its class's ink and takes the error token's underline.
+pub(crate) const UNDERLINED: u8 = 0x80;
 
 /// The class of every byte of `range` from the decorations (sets in priority order: a later
 /// one wins), into `classes`, and the range's wells into `wells` (sorted, merged). A well class
@@ -598,12 +610,11 @@ pub(crate) fn resolve_classes(
     classes.resize(range.len(), HighlightClass::Plain as u8);
     wells.clear();
     let mut well_ink: SmallVec<[(Range<usize>, u8); 1]> = SmallVec::new();
+    // ## m5-t24-fr1
+    let mut underlined: SmallVec<[Range<usize>; 2]> = SmallVec::new();
     for (_, set) in sets {
         for (r, d) in set.query(range.clone()) {
             let Decoration::Mark { style } = d else {
-                continue;
-            };
-            let Some(class) = HighlightClass::from_style(*style) else {
                 continue;
             };
             let s = r.start.clamp(range.start, range.end) - range.start;
@@ -611,6 +622,14 @@ pub(crate) fn resolve_classes(
             if e <= s {
                 continue;
             }
+            // ## m5-t24-fr1: an underline over whatever class the bytes have.
+            if *style == crate::decor::ERROR_UNDERLINE {
+                underlined.push(s..e);
+                continue;
+            }
+            let Some(class) = HighlightClass::from_style(*style) else {
+                continue;
+            };
             if theme.ink(class).well {
                 wells.push(range.start + s..range.start + e);
                 well_ink.push((s..e, class as u8));
@@ -625,6 +644,12 @@ pub(crate) fn resolve_classes(
             if *c == plain {
                 *c = class;
             }
+        }
+    }
+    // ## m5-t24-fr1
+    for r in underlined {
+        for c in &mut classes[r] {
+            *c |= UNDERLINED;
         }
     }
     wells.sort_by_key(|r| r.start);
@@ -1416,5 +1441,42 @@ mod tests {
         let (mut classes, mut wells) = (Vec::new(), SmallVec::new());
         resolve_classes(&mut classes, &mut wells, &theme, &(0..30), &[(0, two)]);
         assert_eq!(wells.as_slice(), &[2..12, 20..30]);
+    }
+
+    // ## m5-t24-fr1
+    /// The error-token underline keeps the bytes' class and ink (a keyword stays a keyword's
+    /// colour) and adds only the error token's underline, whichever source comes first.
+    #[test]
+    fn the_error_underline_keeps_the_ink_and_adds_the_underline() {
+        let theme = EditorTheme::of(&Theme::new(ThemeMode::Dark));
+        let tokens = set(&[
+            (0..5, HighlightClass::Keyword),
+            (6..9, HighlightClass::Ident),
+        ]);
+        let under = Arc::new(RangeSet::from_sorted(vec![(
+            0..5,
+            Decoration::Mark {
+                style: crate::decor::ERROR_UNDERLINE,
+            },
+        )]));
+        for sets in [
+            vec![(0, tokens.clone()), (1, under.clone())],
+            vec![(0, under.clone()), (1, tokens.clone())],
+        ] {
+            let (mut classes, mut wells) = (Vec::new(), SmallVec::new());
+            resolve_classes(&mut classes, &mut wells, &theme, &(0..10), &sets);
+            assert_eq!(classes[2], HighlightClass::Keyword as u8 | UNDERLINED);
+            assert_eq!(classes[7], HighlightClass::Ident as u8);
+            let mut piece = TextPiece::default();
+            piece.push_run(&theme, classes[2], 5);
+            piece.push_run(&theme, classes[7], 3);
+            let keyword = theme.ink(HighlightClass::Keyword);
+            assert_eq!(piece.runs[0].color, keyword.color, "the keyword's own ink");
+            assert_eq!(
+                piece.runs[0].underline.and_then(|u| u.color),
+                theme.ink(HighlightClass::ErrorToken).underline
+            );
+            assert!(piece.runs[1].underline.is_none());
+        }
     }
 }
