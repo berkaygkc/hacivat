@@ -2412,17 +2412,21 @@ scripts, the playground, metadata reads, the read-only guard), not in the gate (
 production is not consulted for this) nor in the run context (read lazily, only for runs).
 
 1. **MySQL/MariaDB: pinned at connect, checked before the next send** (`hacivat-driver-mysql`
-   `charset.rs`). Every connection's `setup` starts with `SET NAMES utf8mb4` (`mysql_async` runs
-   it after the handshake and after every `COM_RESET_CONNECTION`). Text sent over `COM_QUERY`
+   `charset.rs`). Every connection's setup runs `SET NAMES utf8mb4` first (`mysql_async` runs
+   the setup after the handshake and after every `COM_RESET_CONNECTION`, popping
+   `Opts::setup` from its end, so the list is built in run order and reversed:
+   `connect.rs` `setup_in_run_order`). The connection is unverified while a reset runs and stays
+   so unless the reset's replay succeeded. Text sent over `COM_QUERY`
    (the `SET` route, Run as one, the 1295 fallback, `batch`) that `may_change` the character set
    (a byte outside ASCII, or `NAMES`, `CHARSET`, `CHARACTER`, `COLLATION`, `EXECUTE` anywhere;
    the pin itself excepted) leaves the connection unverified; the next `execute`, `batch` or
    typed `query` first reads `SELECT @@SESSION.character_set_client` and, unless it is
-   `utf8mb4`/`utf8mb3`/`utf8`, sends `SET NAMES utf8mb4` before its own statement. A failed
-   read or pin is that send's error, nothing of it sent. Why words suffice: the text goes out
-   while the session lexes as UTF-8, so the server reads exactly its bytes; a change names its variable or runs text built elsewhere
-   (`EXECUTE`); keywords and variable names cannot be escaped; a routine runs in its creation
-   character set and restores the caller's. The prepared route never marks (every `SET` goes as
+   `utf8mb4`/`utf8mb3`/`utf8`, sends `SET NAMES utf8mb4` before its own statement. A read the
+   server refuses is answered by the pin, which decides by itself; a refused pin (or a broken
+   connection) is that send's error, nothing of it sent. Why words suffice: the text goes out
+   while the session lexes as UTF-8, so the server reads exactly its bytes; a change names its
+   variable or runs text built elsewhere (`EXECUTE`); keywords and variable names cannot be
+   escaped; a routine runs in its creation character set and restores the caller's. The prepared route never marks (every `SET` goes as
    text; `EXECUTE` and compound statements cannot be prepared). Why not a read after every
    statement: the read resets `ROW_COUNT()`, `FOUND_ROWS()` and the diagnostics area and would
    consume a one-shot `SET TRANSACTION`'s characteristics in its own autocommit transaction.
@@ -2496,8 +2500,9 @@ keeps its items) and the updated `classify::a_context_change_makes_every_later_i
 (named exception: its MySQL scripts after `sql_mode`, `SET NAMES` or `EXECUTE` are now
 pre-decided, stricter than an `Unknown` item); `hacivat-driver-mysql` `charset` unit tests,
 `charset_sec1` (scripted server: the setup pin, the read and pin before the next send on every
-route, no read after other text, a refused read refuses the send) and `unit.rs` (setup now
-starts with the pin; two fake-server matchers narrowed to the test's own `SET @`);
+route, no read after other text, a refused read answered by the pin, a refused pin refusing the
+send, the pin running first and a failed reset replay staying unverified) and `unit.rs` (the
+setup's run order: the pin first; two fake-server matchers narrowed to the test's own `SET @`);
 `hacivat-driver-pg` `wire.rs` (the observer's encoding, the pin before non-ASCII text, a pin that
 does not take refuses the send on `execute`, `batch` and the typed path). Docker (CI only,
 `#[ignore = "docker"]`): `hacivat-exec --test docker_sec1_client_encoding` (development and
@@ -2517,5 +2522,20 @@ not). The MySQL-family Docker test also checks the routine-restore claim (above)
 - **C-SEC1-1 (PO):** whether the off-production gate should ask for `DenyAlways` items
   (`LexModeChange`, `PrivilegeChange`), and whether a pin the driver had to repeat deserves a log
   line.
+- **C-SEC1-3 (PostgreSQL behind a pooler or proxy):** 2 trusts the server's `ParameterStatus`
+  reports. A pooler or proxy that drops later reports of `client_encoding` (one that forwards
+  only the startup's) makes 2 fail open. Carry: on a connection known to be proxied, read
+  `SHOW client_encoding` before a send with a byte outside ASCII (PgBouncer forwards the
+  report; a custom proxy is not checked).
+- **C-SEC1-4 (MySQL, persistent refusal):** a server that refuses the pin itself on every try
+  (a hostile `init_connect`-style setup cannot do that; a broken one could) refuses every send
+  until a reset or reconnect: fail closed, by design.
+- **Dumps run as one, off production:** a mysqldump-style text (`/*!40101 SET NAMES utf8mb4 */;`
+  then the `CREATE`/`INSERT`s) run as one is now `AmbiguousBoundary` (3); off production the
+  gate asks once, never suppressible, when its words write (every dump's do). Intended: the
+  server lexes the rest in whatever the comment set.
+- **Introducers:** `_gbk'…'` names the literal's character set after lexing; the pinned session
+  lexes the text as UTF-8 either way. `docker_sec1_client_encoding` checks it with a control
+  (`SELECT _gbk'丁\'; DROP TABLE …; -- '` run as one keeps the table).
 - **C-SEC1-2 (optional hardening):** a vendored `COM_SET_OPTION` so a read-write MySQL connection
   carries `CLIENT_MULTI_STATEMENTS` only while a Run as one is sent.

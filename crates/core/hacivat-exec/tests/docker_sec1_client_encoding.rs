@@ -277,6 +277,26 @@ async fn development_consoles_never_split_a_literal() {
         } else {
             None
         };
+        if line.is_mysql_family() {
+            // Control: a `_gbk` introducer names the literal's character set after lexing; the
+            // pinned session still lexes the text as UTF-8, so the literal is not cut short.
+            let introduced = c
+                .plan_units(
+                    c.as_one(&format!("SELECT _gbk'丁\\'; DROP TABLE {victim}; -- '")),
+                    &[],
+                    true,
+                )
+                .await;
+            assert_eq!(introduced.shapes(), ["run"], "{id}: `_gbk'…'` is a read");
+            // The server may refuse the literal's bytes as `gbk` (an error is fine); it never
+            // runs the `DROP`.
+            let _ = send(&c, &introduced).await;
+            assert_eq!(
+                a.count(&format!("SELECT count(*) FROM {victim}")).await,
+                3,
+                "{id}: an introducer does not change how the text is lexed"
+            );
+        }
         let change = if line.is_pg() {
             "SET client_encoding = 'SJIS'"
         } else {

@@ -9,8 +9,9 @@
 //! statement over a multi-statement `COM_QUERY`, or more of the same statement). `swe7` reads
 //! even some ASCII bytes as letters. So:
 //!
-//! - **Pinned at connect.** Every connection's `setup` sends [`PIN_SQL`] (`mysql_async` runs it
-//!   after the handshake and again after `COM_RESET_CONNECTION`): a server that ignores the
+//! - **Pinned at connect.** Every connection's setup runs [`PIN_SQL`] first (`mysql_async` runs
+//!   the setup after the handshake and again after `COM_RESET_CONNECTION`; the connection is
+//!   unverified while a reset runs and until its replay succeeded): a server that ignores the
 //!   handshake's character set (`character_set_client_handshake = OFF`, an `init_connect`)
 //!   still lexes as Hacivat does.
 //! - **Checked again before the next send after text that may have changed it.** A text the
@@ -19,7 +20,8 @@
 //!   needs) leaves the connection *unverified*; the next `execute`, `batch`
 //!   or typed `query` first reads [`PROBE_SQL`], and a character set that does not lex as UTF-8
 //!   ([`lexes_as_utf8`]) is pinned again with [`PIN_SQL`] before anything of its own is sent.
-//!   A failed read or pin refuses the send (its error); nothing of the statement goes out.
+//!   A read the server refuses is answered by the pin too; a failed pin (or a broken
+//!   connection) refuses the send (its error), and nothing of the statement goes out.
 //! - **Why the words are enough.** Every text goes out while the session lexes as UTF-8, so the
 //!   server reads exactly its bytes. A statement that changes `character_set_client` names it
 //!   (`SET NAMES`, `SET CHARSET`, `SET CHARACTER SET`, `character_set_client`,
@@ -86,11 +88,16 @@ pub(crate) async fn ensure(
     if !*unverified {
         return Ok(());
     }
-    // A row, never a typed conversion (`from_row` panics on a value out of shape).
-    let row: Option<mysql_async::Row> = conn.query_first(PROBE_SQL).await?;
-    let read = match row.as_ref().and_then(|r| r.as_ref(0)) {
-        Some(mysql_async::Value::Bytes(b)) => Some(String::from_utf8_lossy(b).into_owned()),
-        _ => None,
+    // A row, never a typed conversion (`from_row` panics on a value out of shape). A read the
+    // server refuses is answered by the pin, which decides by itself; only a broken
+    // connection's error ends the check here.
+    let read = match conn.query_first::<mysql_async::Row, _>(PROBE_SQL).await {
+        Ok(row) => match row.as_ref().and_then(|r| r.as_ref(0)) {
+            Some(mysql_async::Value::Bytes(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+            _ => None,
+        },
+        Err(mysql_async::Error::Server(_)) => None,
+        Err(e) => return Err(e),
     };
     if !read.as_deref().is_some_and(lexes_as_utf8) {
         conn.query_drop(PIN_SQL).await?;

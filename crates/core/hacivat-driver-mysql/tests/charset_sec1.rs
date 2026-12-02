@@ -10,7 +10,7 @@
 //!   `query` reads `@@SESSION.character_set_client` first and pins it again unless it lexes as
 //!   UTF-8, before anything of its own is sent. Other text, and every prepared statement, leave
 //!   it verified (no read: it would reset `ROW_COUNT()` and the diagnostics, and take a one-shot
-//!   `SET TRANSACTION`). A failed read refuses the send.
+//!   `SET TRANSACTION`). A refused read is answered by the pin; a refused pin refuses the send.
 
 #![allow(
     clippy::result_large_err,
@@ -18,6 +18,9 @@
 )]
 
 mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use hacivat_driver::{ExecOpts, Protocol, QueryEvent, RawConn, RawErrorKind};
 use hacivat_driver_mysql::MySqlConn;
@@ -231,19 +234,45 @@ async fn batch_checks_and_marks() {
     );
 }
 
-/// A read the server refuses refuses the send: the statement never goes out, and the next
-/// send reads again.
+/// A read the server refuses is answered by the pin, which decides by itself: the statement
+/// goes out after it. A pin the server refuses too refuses the send: the statement never goes
+/// out, and the next send checks again.
 #[tokio::test]
-async fn a_failed_read_refuses_the_send() {
+async fn a_refused_read_is_answered_by_the_pin() {
     let (mut c, server, _) = server(None).await;
+    c.execute("SET NAMES gbk", extended()).await.unwrap();
+    let at = server.count();
+    c.execute("SELECT 1", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), q(PIN_SQL), p("SELECT 1"), "X".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_pin_refuses_the_send() {
+    let armed = Arc::new(AtomicBool::new(false));
+    let refuse = armed.clone();
+    let (mut c, server, _) =
+        scripted(false, move |cmd| match cmd.code {
+            COM_QUERY if cmd.text() == PROBE_SQL => Some(charset_row("gbk")),
+            COM_QUERY if cmd.text() == PIN_SQL && refuse.load(Ordering::SeqCst) => Some(packets(
+                vec![err_packet(1115, "42000", "Unknown character set")],
+            )),
+            COM_STMT_PREPARE => Some(prepare_ok(&[], 0)),
+            COM_STMT_EXECUTE => Some(packets(vec![ok_packet(0, AUTOCOMMIT, 0)])),
+            _ => None,
+        })
+        .await;
+    armed.store(true, Ordering::SeqCst);
     c.execute("SET NAMES gbk", extended()).await.unwrap();
     let at = server.count();
     let e = c.execute("SELECT 1", extended()).await.unwrap_err();
     assert_eq!(e.kind, RawErrorKind::Db);
-    assert_eq!(vendor(&e), Some(1227));
+    assert_eq!(vendor(&e), Some(1115));
     assert_eq!(
         sent(&server, at),
-        [q(PROBE_SQL)],
+        [q(PROBE_SQL), q(PIN_SQL)],
         "the SELECT never went out"
     );
     let at = server.count();
@@ -251,10 +280,63 @@ async fn a_failed_read_refuses_the_send() {
         c.query(spec("SELECT 1", false, 10)).await.unwrap_err().kind,
         RawErrorKind::Db
     );
-    assert_eq!(sent(&server, at), [q(PROBE_SQL)]);
+    assert_eq!(sent(&server, at), [q(PROBE_SQL), q(PIN_SQL)]);
     let at = server.count();
     assert!(c.batch("COMMIT").await.is_err());
-    assert_eq!(sent(&server, at), [q(PROBE_SQL)]);
+    assert_eq!(sent(&server, at), [q(PROBE_SQL), q(PIN_SQL)]);
+}
+
+/// The setup runs the pin first (before `SET SESSION TRANSACTION READ ONLY`), at connect and
+/// in a reset's replay; a reset whose replay fails leaves the connection unverified, so the
+/// next send checks.
+#[tokio::test]
+async fn the_pin_runs_first_and_a_failed_replay_stays_unverified() {
+    let armed = Arc::new(AtomicBool::new(false));
+    let refuse = armed.clone();
+    let (mut c, server, _) = scripted(true, move |cmd| match cmd.code {
+        COM_QUERY if cmd.text() == PROBE_SQL => Some(charset_row("utf8mb4")),
+        COM_QUERY
+            if cmd.text() == "SET SESSION TRANSACTION READ ONLY"
+                && refuse.load(Ordering::SeqCst) =>
+        {
+            Some(packets(vec![err_packet(1227, "42000", "Access denied")]))
+        }
+        COM_STMT_PREPARE => Some(prepare_ok(&[], 0)),
+        COM_STMT_EXECUTE => Some(packets(vec![ok_packet(0, AUTOCOMMIT, 0)])),
+        _ => None,
+    })
+    .await;
+    let setup: Vec<String> = sent(&server, 0)
+        .into_iter()
+        .filter(|s| s.starts_with("Q:SET "))
+        .collect();
+    assert_eq!(
+        setup,
+        [q(PIN_SQL), q("SET SESSION TRANSACTION READ ONLY")],
+        "the pin runs first"
+    );
+    let at = server.count();
+    c.reset().await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [
+            "R".to_string(),
+            q(PIN_SQL),
+            q("SET SESSION TRANSACTION READ ONLY")
+        ]
+    );
+    let at = server.count();
+    c.execute("SELECT 1", extended()).await.unwrap();
+    assert_eq!(sent(&server, at), [p("SELECT 1"), "X".to_string()]);
+    armed.store(true, Ordering::SeqCst);
+    assert!(c.reset().await.is_err(), "the replay failed");
+    let at = server.count();
+    c.execute("SELECT 2", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), p("SELECT 2"), "X".to_string()],
+        "unverified after a failed replay"
+    );
 }
 
 /// `EXECUTE` (a prepared `SET NAMES`, say) cannot be prepared: its text fallback marks.

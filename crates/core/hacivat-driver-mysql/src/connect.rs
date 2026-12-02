@@ -109,12 +109,10 @@ fn forwarded_dial(port: u16) -> Dial {
 /// straight to `Conn::new` (P49).
 fn build_opts(req: &DriverConnect, dial: Dial, tls: Option<&TlsParams>) -> Opts {
     // ## m5-sec1: every connection lexes as UTF-8 (`crate::charset`), whatever the server's
-    // own character set, `init_connect` or `character_set_client_handshake` say.
-    let setup: Vec<&str> = if req.read_only {
-        vec![crate::charset::PIN_SQL, READ_ONLY_SESSION]
-    } else {
-        vec![crate::charset::PIN_SQL]
-    };
+    // own character set, `init_connect` or `character_set_client_handshake` say: the pin runs
+    // first (`setup_in_run_order`).
+    let mut setup = setup_in_run_order(req);
+    setup.reverse();
     OptsBuilder::default()
         .ip_or_hostname(dial.host)
         .tcp_port(dial.port)
@@ -133,6 +131,20 @@ fn build_opts(req: &DriverConnect, dial: Dial, tls: Option<&TlsParams>) -> Opts 
         .setup(setup)
         .connect_attribute("program_name", req.application_name.clone())
         .into()
+}
+
+// ## m5-sec1
+/// The connection's setup statements in the order the server runs them: the client character
+/// set pinned first (`charset::PIN_SQL`), then `SET SESSION TRANSACTION READ ONLY` on a
+/// read-only connection. `mysql_async` pops `Opts::setup` from its end
+/// (`run_setup_commands`), so the `Opts` hold them reversed.
+#[doc(hidden)]
+pub fn setup_in_run_order(req: &DriverConnect) -> Vec<&'static str> {
+    if req.read_only {
+        vec![crate::charset::PIN_SQL, READ_ONLY_SESSION]
+    } else {
+        vec![crate::charset::PIN_SQL]
+    }
 }
 
 /// The `Opts` the driver would connect with: the Direct ones for a TCP target, else the
@@ -661,8 +673,11 @@ impl RawConn for MySqlConn {
             let Some(conn) = self.conn.as_mut() else {
                 return Err(err(RawErrorKind::Io(io::ErrorKind::NotConnected)));
             };
+            // ## m5-sec1: unverified while the reset runs; verified again only when
+            // `mysql_async` re-ran `setup` (the pin first) after `COM_RESET_CONNECTION`: a
+            // server without the command (`Ok(false)`) or a failed replay leaves it unverified.
+            self.typed.charset_unverified = true;
             let r = exec::reset(conn, &mut self.tx).await;
-            // ## m5-sec1: `mysql_async` ran `setup` (with `charset::PIN_SQL`) again.
             if r.is_ok() {
                 self.typed.charset_unverified = false;
             }

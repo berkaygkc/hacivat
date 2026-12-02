@@ -113,13 +113,18 @@ fn disable_sends_no_ssl_request() {
 
 #[test]
 fn read_only_sets_the_session_transaction_mode() {
-    // ## m5-sec1: every connection pins the client character set first (`charset::PIN_SQL`).
+    // ## m5-sec1: every connection pins the client character set first (`charset::PIN_SQL`);
+    // `mysql_async` pops the setup from its end, so the `Opts` hold the run order reversed.
     let mut req = req_any();
     assert_eq!(opts_for(&req).setup(), ["SET NAMES utf8mb4"]);
     req.read_only = true;
     assert_eq!(
-        opts_for(&req).setup(),
+        hacivat_driver_mysql::setup_in_run_order(&req),
         ["SET NAMES utf8mb4", "SET SESSION TRANSACTION READ ONLY"]
+    );
+    assert_eq!(
+        opts_for(&req).setup(),
+        ["SET SESSION TRANSACTION READ ONLY", "SET NAMES utf8mb4"]
     );
 }
 
@@ -137,8 +142,9 @@ fn every_connection_pins_the_client_character_set_first() {
             opts_for(&req),
             hacivat_driver_mysql::opts_for_forwarded(&req, 40_000),
         ] {
+            // The last entry is the first to run (`run_setup_commands` pops).
             assert_eq!(
-                opts.setup().first().map(String::as_str),
+                opts.setup().last().map(String::as_str),
                 Some(hacivat_driver_mysql::charset::PIN_SQL),
                 "read_only={read_only}"
             );
