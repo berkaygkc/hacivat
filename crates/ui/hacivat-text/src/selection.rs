@@ -114,6 +114,25 @@ impl SelectionRange {
         }
     }
 
+    // ## m5-t12b (named item; UI-EDIT-05 steps 7 and 10)
+    /// A vertical move by visual rows (soft wrap): the head goes where `target` puts the goal
+    /// x (the goal of the first vertical move, else `x_of(head)`), and the goal is kept.
+    pub fn moved_to_goal(
+        &self,
+        extend: bool,
+        x_of: impl Fn(usize) -> f32,
+        target: impl FnOnce(f32) -> usize,
+    ) -> Self {
+        let goal = self.goal_x.unwrap_or_else(|| x_of(self.head));
+        let head = target(goal);
+        SelectionRange {
+            anchor: if extend { self.anchor } else { head },
+            head,
+            goal_x: Some(goal),
+            assoc: self.assoc,
+        }
+    }
+
     /// This range mapped through the change `m` walks (positions at or after the last query).
     fn mapped(&self, m: &mut Mapper<'_>, reset_goal: bool) -> Self {
         let r = self.range();

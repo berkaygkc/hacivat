@@ -3087,3 +3087,28 @@ schema the catalog did list could not be read ("not loaded", R-W4-2).
     another session resolves its own attachments through its own `SchemaCtx`. (d) A coordinator
     replaced mid-transaction (Clear cache, a profile Save) does not carry `at_end` targets; the
     next engine lists the schemas again on connect.
+
+## m5-ci-7 — Windows: DOS device names and open files in the attach tests
+
+CI run 46845177202 (`build-test (windows-2022)`), `tests/sqlite_attach.rs`:
+
+- **`aux.db`.** Two fixtures were named `aux.db`. `AUX` is a DOS device name, so Windows
+  creates no such file ("unable to open database file", vendor code 14). The fixtures are now
+  `extra.db`; the schema is still attached as `aux`.
+- **OS error 32 in `errors_never_carry_the_attached_path`.** The test deleted an attached file
+  while the user's connection held it open, and Windows does not delete a file that is held
+  open. A file vanishing under its `ATTACH` therefore happens only on Unix, so the "gone" case
+  runs only there. The "junk" case now writes over the header in place (no truncation, no new
+  file) and runs on every OS.
+- **Product check.** The reader attaches only paths that the user's connection already has
+  attached, and only after `attachable_file`. An `ATTACH` the user types that Windows refuses
+  comes back as that statement's own engine error, not a panic. On Windows a device name
+  (`aux.db`, `CON`, `nul`) would only be refused by its metadata, through what
+  `canonicalize`/`metadata` happen to say about a device. `attachable_file` now refuses a DOS
+  device name by its name on Windows, before anything opens it (`dos_device_name`: the stem
+  before the first dot, without trailing spaces, in any case: `CON`, `PRN`, `AUX`, `NUL`,
+  `COM0`–`COM9`, `LPT0`–`LPT9`, and the superscript `¹²³` forms). Other OSes are unchanged:
+  `aux.db` is an ordinary file there. The refusal answers `Unavailable`, like every other one,
+  and never names the path.
+  - Tests: `dos_device_names_are_told_by_their_stem` (unit);
+    `paths_a_reader_never_attaches` adds five device names.

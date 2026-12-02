@@ -509,6 +509,15 @@ fn rule_8_missing_group_by() {
         only_full_group_by: Some(false),
         ..LintConfig::default()
     };
+    // SQLite: on by default (SQL-LINT-02 "all"), one switch turns it off (PO question).
+    let quiet_sqlite = LintConfig {
+        missing_group_by_on_sqlite: false,
+        ..LintConfig::default()
+    };
+    check(
+        &[g(sqlite, Cat::Small, "SELECT a, max(b) FROM t", &[])],
+        &quiet_sqlite,
+    );
     check(
         &[g(mysql, Cat::Small, "SELECT a, count(*) FROM t", &[])],
         &loose,

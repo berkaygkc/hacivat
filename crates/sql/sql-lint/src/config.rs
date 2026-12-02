@@ -75,6 +75,10 @@ pub struct LintConfig {
     /// MySQL/MariaDB: whether the session's `sql_mode` holds `ONLY_FULL_GROUP_BY` (`None`: not
     /// known, so `correctness.missing-group-by` stays silent there).
     pub only_full_group_by: Option<bool>,
+    /// SQLite: whether `correctness.missing-group-by` reports a bare column beside an
+    /// aggregate (SQLite defines the query; SQL-LINT-02 lists the rule for every dialect, so on
+    /// by default). A PO question (R-M5-80 ruling): one switch to turn it off.
+    pub missing_group_by_on_sqlite: bool,
 }
 
 impl Default for LintConfig {
@@ -83,6 +87,7 @@ impl Default for LintConfig {
             levels: BTreeMap::new(),
             budget: RULE_BUDGET,
             only_full_group_by: None,
+            missing_group_by_on_sqlite: true,
         }
     }
 }
@@ -129,6 +134,13 @@ impl LintConfig {
                 lower.budget
             },
             only_full_group_by: higher.only_full_group_by.or(lower.only_full_group_by),
+            missing_group_by_on_sqlite: if higher.missing_group_by_on_sqlite
+                != base.missing_group_by_on_sqlite
+            {
+                higher.missing_group_by_on_sqlite
+            } else {
+                lower.missing_group_by_on_sqlite
+            },
         }
     }
 

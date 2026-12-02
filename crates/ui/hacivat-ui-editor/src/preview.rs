@@ -1329,7 +1329,11 @@ pub(crate) fn layout(
                 line == l1 && u.end < lr.end && !blank_outside(buf, u.end..lr.end, true);
             if !left_out && !right_out {
                 s.rects.push(BandRect {
-                    bounds: Bounds::new(point(area.left(), row.top), size(area.size.width, lh)),
+                    // ## m5-t12b (named line): every visual row of a wrapped line.
+                    bounds: Bounds::new(
+                        point(area.left(), row.top),
+                        size(area.size.width, row.bottom(lh) - row.top),
+                    ),
                     style: plan.style,
                     exact: false,
                     separator: multi && ui > 0 && line == l0,
@@ -1351,12 +1355,12 @@ pub(crate) fn layout(
             if c1 <= c0 {
                 continue;
             }
-            let (Some(x0), Some(x1)) = (layout.x_for_offset(c0), layout.x_for_offset(c1)) else {
-                continue;
-            };
-            if x1 > x0 {
+            // ## m5-t12b (named lines): one exact tint per visual row it covers.
+            for (a, b, top) in layout.spans(row, &(c0..c1), false) {
+                let x0 = px((layout.origin_x + f64::from(a)) as f32);
+                let x1 = px((layout.origin_x + f64::from(b)) as f32);
                 s.rects.push(BandRect {
-                    bounds: Bounds::new(point(x0, row.top), size(x1 - x0, lh)),
+                    bounds: Bounds::new(point(x0, top), size(x1 - x0, lh)),
                     style: plan.style,
                     exact: true,
                     separator: false,

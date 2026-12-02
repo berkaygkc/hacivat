@@ -21,10 +21,14 @@
 //!    split), same comments, white space that means something kept, PostgreSQL's fingerprint
 //!    equal (R-M5-28).
 //! 2. `sql_fmt::verify::comments_equal(original, fixed)`.
-//! 3. Statement boundaries (the `## m5-t30-fr1` C1 reading): split again with the dialect's
-//!    client in the execution and the editor modes (`sql_fmt::verify::split_kept`), the fixed
-//!    text has the original's statements (terminators, confidence, `COPY` data, client
-//!    commands) and, statement by statement, the reference's code; the parser reads the same
+//! 3. Statement boundaries, with the formatter's own check (`sql_fmt::verify::SplitShape`,
+//!    the `## m5-t30-fr1` C1 / `## m5-t30-fu` reading, R-M5-80): split again with the dialect's
+//!    client in the execution and the editor modes, every statement of the reference maps
+//!    through the whitespace edits onto a statement of the fixed text with the same code tokens,
+//!    terminator, confidence and `COPY` data, and the client commands agree
+//!    (`SplitShape::differences` is empty); and the fixed text has the original's statements
+//!    (count, terminators, confidence, `COPY` data, client commands; `same_boundaries`), the
+//!    code aside since the declared substitution changes it. The parser also reads the same
 //!    statements (count and kind) in all three texts.
 //! 4. No new parse error.
 //! 5. The fixed text is rebuilt from the reference through `sql_fmt::verified_edits`, with
@@ -37,7 +41,7 @@
 use std::sync::Arc;
 
 use sql_dialect::DialectCtx;
-use sql_fmt::verify::{check_fix, comments_equal, split_kept};
+use sql_fmt::verify::{SplitShape, check_fix, comments_equal};
 use sql_fmt::{AllowedChanges, VerifyError, verified_edits};
 use sql_parser::{Limits, ParseMode, parse_statement};
 use sql_syntax::ast::{self, AstNode, Stmt};
@@ -449,7 +453,16 @@ fn verify_and_apply(text: &str, fixes: &[Checked], d: &DialectCtx) -> Result<Str
     .ok_or(FixError::NotAllowed)?;
     check_fix(&reference, &fixed, d, AllowedChanges::WhitespaceOnly).map_err(verify_error)?;
     comments_equal(text, &fixed, d).map_err(verify_error)?;
-    if !split_kept(text, &fixed, d, false) || !split_kept(&reference, &fixed, d, true) {
+    let edits = verified_edits(&reference, &fixed, d, AllowedChanges::WhitespaceOnly)
+        .map_err(verify_error)?;
+    let fixed_shape = SplitShape::of(&fixed, d);
+    let mut raw = edits.clone();
+    raw.sort_by_key(|e| (e.delete.start(), e.delete.end()));
+    if !SplitShape::of(&reference, d)
+        .differences(&fixed_shape, &raw)
+        .is_empty()
+        || !SplitShape::of(text, d).same_boundaries(&fixed_shape)
+    {
         return Err(FixError::BoundaryChanged);
     }
     let (orig, orig_errors) = statements(text, d).ok_or(FixError::VerifyFailed)?;
@@ -462,8 +475,6 @@ fn verify_and_apply(text: &str, fixes: &[Checked], d: &DialectCtx) -> Result<Str
     if new_errors > orig_errors {
         return Err(FixError::NewParseErrors);
     }
-    let edits = verified_edits(&reference, &fixed, d, AllowedChanges::WhitespaceOnly)
-        .map_err(verify_error)?;
     let rebuilt =
         applied(&reference, &coalesced(&reference, edits)).ok_or(FixError::VerifyFailed)?;
     if rebuilt != fixed {

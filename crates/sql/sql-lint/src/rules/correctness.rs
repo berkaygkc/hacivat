@@ -834,6 +834,10 @@ impl Rule for MissingGroupBy {
         if mysql_like(cx.dialect.id) && cfg.only_full_group_by != Some(true) {
             return;
         }
+        // SQLite defines bare columns beside aggregates: one switch turns the rule off there.
+        if cx.dialect.id == DialectId::Sqlite && !cfg.missing_group_by_on_sqlite {
+            return;
+        }
         let Some(stmt) = ast::Stmt::cast(node.clone()) else {
             return;
         };
