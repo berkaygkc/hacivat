@@ -245,3 +245,103 @@ fn token_case_edits_are_minimal() {
         .is_empty()
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 1 (hostile review of d0fb93b9).
+
+fn range(a: usize, b: usize) -> TextRange {
+    TextRange::new(size(a), size(b))
+}
+
+#[test]
+fn token_case_reads_the_range_in_its_context() {
+    // I1: the reviewer's four cases. A range inside a string literal recases nothing.
+    let text = "SELECT 'select a from b' FROM t";
+    let s = text.find("select a").unwrap();
+    for d in [DialectId::Postgres, DialectId::MySql] {
+        let e = normalize_keywords(text, range(s, s + 15), KeywordCase::Upper, &ctx(d));
+        assert!(e.is_empty(), "{d:?}: {e:?}");
+    }
+    // A range inside a dollar-quoted body.
+    let text = "CREATE FUNCTION f() RETURNS int AS $$ select 1 from t $$ LANGUAGE sql";
+    let s = text.find("select 1").unwrap();
+    let e = normalize_keywords(
+        text,
+        range(s, s + 15),
+        KeywordCase::Upper,
+        &ctx(DialectId::Postgres),
+    );
+    assert!(e.is_empty(), "{e:?}");
+    // Blanks at a line end inside a multi-line string are string content.
+    let text = "SELECT 'a   \nb'";
+    let e = normalize_keywords(
+        text,
+        range(8, 14),
+        KeywordCase::Upper,
+        &ctx(DialectId::MySql),
+    );
+    assert!(e.is_empty(), "{e:?}");
+    // A range starting inside a word.
+    let text = "SELECT xselect FROM t";
+    let e = normalize_keywords(
+        text,
+        range(8, 14),
+        KeywordCase::Upper,
+        &ctx(DialectId::MySql),
+    );
+    assert!(e.is_empty(), "{e:?}");
+    // A range ending inside a word leaves that word alone and recases the rest.
+    let text = "select a from t";
+    let e = normalize_keywords(
+        text,
+        range(0, 11),
+        KeywordCase::Upper,
+        &ctx(DialectId::Postgres),
+    );
+    assert_eq!(apply(text, e), "SELECT a from t");
+}
+
+#[test]
+fn token_case_keeps_client_commands_and_their_state() {
+    // psql: a command line is one token; the statement after it is recased.
+    let text = "\\set x select\nselect 1;\n";
+    assert_eq!(upper(text), "\\set x select\nSELECT 1;\n");
+    // mysql client: the DELIMITER lines stay, the body is recased.
+    let text = "DELIMITER //\nselect 1//\nDELIMITER ;\n";
+    assert_eq!(
+        norm(text, KeywordCase::Upper, DialectId::MySql),
+        "DELIMITER //\nSELECT 1//\nDELIMITER ;\n"
+    );
+}
+
+#[test]
+fn token_case_verifies_per_statement() {
+    // A statement that does not lex cleanly keeps its words; the others are recased.
+    let text = "select 1;\nselect 'x";
+    assert_eq!(upper(text), "SELECT 1;\nselect 'x");
+}
+
+#[test]
+fn token_case_is_version_safe() {
+    // I3: `rank` names a table on MySQL 5.7 and when the version is unknown.
+    let t = "select * from rank";
+    assert_eq!(
+        norm(t, KeywordCase::Upper, DialectId::MySql),
+        "SELECT * FROM rank"
+    );
+    let my57 = DialectCtx::new(
+        DialectId::MySql,
+        Some(sql_dialect::ServerVersion::new(5, 7, 0)),
+    );
+    let e = normalize_keywords(t, range(0, t.len()), KeywordCase::Upper, &my57);
+    assert_eq!(apply(t, e), "SELECT * FROM rank");
+    // Generic: only words every dialect reserves.
+    for (from, to) in [
+        ("select * from action", "SELECT * FROM action"),
+        ("select * from key", "SELECT * FROM key"),
+        ("select * from user", "SELECT * FROM user"),
+        ("select * from status", "SELECT * FROM status"),
+    ] {
+        assert_eq!(norm(from, KeywordCase::Upper, DialectId::Generic), to);
+    }
+}

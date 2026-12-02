@@ -15,7 +15,7 @@
 use std::rc::Rc;
 
 use sql_dialect::{DialectCtx, DialectId, LexDialect, lex_profile};
-use sql_lexer::{LexState, TokenKind, lex};
+use sql_lexer::{LexState, TokenKind, lex_with_client};
 use unicode_width::UnicodeWidthStr;
 
 use crate::doc::{Doc, DocId, DocNode};
@@ -259,39 +259,65 @@ pub fn needs_space(prev: &str, next: &str, ctx: &DialectCtx) -> bool {
     NEEDS_SPACE.iter().any(|r| r.applies(prev, next, ctx.id))
 }
 
-/// The kinds of the first and last non-whitespace tokens of `text`, lexed in `profile`.
-fn edge_kinds(
+/// Whether a token is string-like for PostgreSQL's continuation rule: a string, a bit or hex
+/// string, psql's quoted `:'var'` (interpolated as a quoted literal).
+fn stringlike(kind: TokenKind, text: &str) -> bool {
+    matches!(
+        kind,
+        TokenKind::String | TokenKind::BitString | TokenKind::HexString
+    ) || (kind == TokenKind::ClientVar && text.starts_with(":'"))
+}
+
+/// Whether the first (`last == false`) or last non-whitespace token of `text`, lexed as
+/// `verify` lexes (the dialect's client commands included), passes `test`.
+fn edge_is(
     text: &str,
     ctx: &DialectCtx,
     profile: &LexDialect,
-) -> (Option<TokenKind>, Option<TokenKind>) {
-    let lexed = lex(text, profile, ctx.modes, &LexState::Initial);
+    last: bool,
+    test: impl Fn(TokenKind, &str) -> bool,
+) -> bool {
+    let lexed = lex_with_client(
+        text,
+        profile,
+        ctx.modes,
+        &LexState::Initial,
+        crate::verify::client_for(ctx.id),
+    );
     let code = |i: &usize| !matches!(lexed.kind(*i), TokenKind::Whitespace | TokenKind::Newline);
-    let first = (0..lexed.len()).find(code).map(|i| lexed.kind(i));
-    let last = (0..lexed.len()).rev().find(code).map(|i| lexed.kind(i));
-    (first, last)
+    let at = if last {
+        (0..lexed.len()).rev().find(code)
+    } else {
+        (0..lexed.len()).find(code)
+    };
+    at.is_some_and(|i| {
+        let r = lexed.range(i);
+        test(
+            lexed.kind(i),
+            &text[usize::from(r.start())..usize::from(r.end())],
+        )
+    })
 }
 
 /// Whether `next`, printed after `prev` on the same line, must go to a new line instead:
-/// after a line comment (it would swallow `next`), and between two PostgreSQL string literals
-/// (only a line break between them makes them one continued literal, as they were).
+/// after a line comment (it would swallow `next`), and between two PostgreSQL string-like
+/// tokens (strings, bit and hex strings, psql's `:'var'`: only a line break between them makes
+/// them one continued literal, as they were).
 pub fn needs_newline(prev: &str, next: &str, ctx: &DialectCtx) -> bool {
     let Ok(profile) = lex_profile(ctx) else {
         // No lexer: anything that may hold a line comment ends its line.
         return prev.contains("--") || prev.contains('#') || prev.contains("//");
     };
-    if prev.contains('-') || prev.contains('#') || prev.contains('/') {
-        let (_, last) = edge_kinds(prev, ctx, profile);
-        if last == Some(TokenKind::LineComment) {
-            return true;
-        }
+    if (prev.contains('-') || prev.contains('#') || prev.contains('/'))
+        && edge_is(prev, ctx, profile, true, |k, _| k == TokenKind::LineComment)
+    {
+        return true;
     }
-    if is_pg(ctx.id) && prev.ends_with('\'') && next.contains('\'') {
-        let (_, last) = edge_kinds(prev, ctx, profile);
-        let (first, _) = edge_kinds(next, ctx, profile);
-        return last == Some(TokenKind::String) && first == Some(TokenKind::String);
-    }
-    false
+    is_pg(ctx.id)
+        && prev.ends_with('\'')
+        && next.contains('\'')
+        && edge_is(prev, ctx, profile, true, stringlike)
+        && edge_is(next, ctx, profile, false, stringlike)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -328,6 +354,11 @@ struct Cmd {
     mode: Mode,
     item: Item,
 }
+
+/// `fits` walks at most this many nodes per column of the remaining width (plus
+/// [`FITS_STEPS_BASE`]).
+const FITS_STEPS_PER_COLUMN: usize = 16;
+const FITS_STEPS_BASE: usize = 256;
 
 /// Prints `root` of `doc`.
 pub fn print(doc: &Doc, root: DocId, opts: &PrintOptions) -> String {
@@ -647,7 +678,21 @@ impl<'a> Printer<'a> {
     ) -> bool {
         let mut rest_idx = rest.len();
         let wide = |w: usize| isize::try_from(w).unwrap_or(isize::MAX);
+        // Zero-width nodes (empty texts, flat soft lines, wrappers) use up no width: the walk is
+        // also bounded in steps (## m5-t29-fr1). Running out answers "does not fit", which only
+        // breaks a line (safe).
+        let mut steps = FITS_STEPS_PER_COLUMN
+            .saturating_mul(
+                usize::try_from(width.max(0))
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(1),
+            )
+            .saturating_add(FITS_STEPS_BASE);
         while width >= 0 {
+            if steps == 0 {
+                return false;
+            }
+            steps -= 1;
             let (mode, item) = match next.pop() {
                 Some(x) => x,
                 None => {

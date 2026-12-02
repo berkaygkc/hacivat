@@ -22,7 +22,7 @@ pub mod token_case;
 pub mod verify;
 
 pub use build::{FormatResult, ParsedStmt, SkipReason, format_range};
-pub use edits::{minimal_edits, verified_edits};
+pub use edits::verified_edits;
 pub use options::{FormatOptions, KeywordCase};
 pub use token_case::normalize_keywords;
 pub use verify::{AllowedChanges, VerifyError};

@@ -26,9 +26,10 @@ pub fn verified_edits(
 }
 
 /// The edits (offsets into `original`, in order, not overlapping) that turn `original` into
-/// `formatted`. `formatted` must hold the same code tokens up to keyword case ([`check`] says
-/// whether that is safe); otherwise [`VerifyError::NotTokenEquivalent`].
-pub fn minimal_edits(
+/// `formatted`. `formatted` must hold the same code tokens up to keyword case; otherwise
+/// [`VerifyError::NotTokenEquivalent`]. Crate-private (## m5-t29-fr1): callers go through
+/// [`verified_edits`], so no edit is made from a text [`check`] has not proven.
+pub(crate) fn minimal_edits(
     original: &str,
     formatted: &str,
     ctx: &DialectCtx,

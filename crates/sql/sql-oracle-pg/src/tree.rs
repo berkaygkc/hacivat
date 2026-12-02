@@ -96,6 +96,14 @@ pub fn is_unavailable(e: &PgError) -> bool {
     e.message == crate::split::THREAD_FAILED
 }
 
+/// Whether `e` is a refusal of the oracle's guard rather than libpg_query's verdict: the thread
+/// could not run the call ([`is_unavailable`]), the text holds a NUL byte, or it is over a limit
+/// ([`over_a_limit`]). libpg_query never saw (all of) the text, so the call proves nothing
+/// about it (## m5-t29-fr1, R-M5-69).
+pub fn refused_by_guard(e: &PgError) -> bool {
+    is_unavailable(e) || over_a_limit(e) || e.message == crate::split::NUL_MESSAGE
+}
+
 // ## m3b-t20-differential (named exception in Task 9's file; T14 perf carry)
 
 /// Everything [`parse_tree`], [`scan_tokens`] and [`fingerprint`] answer for one text, from one

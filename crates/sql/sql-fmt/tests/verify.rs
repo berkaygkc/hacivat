@@ -6,8 +6,10 @@
 use sql_dialect::{DialectCtx, DialectId};
 use sql_fmt::doc::Doc;
 use sql_fmt::print::{PrintOptions, print};
-use sql_fmt::verify::{MAX_IDEMPOTENCY_PASSES, check, check_at, idempotent};
-use sql_fmt::{AllowedChanges, VerifyError, minimal_edits, verified_edits};
+use sql_fmt::verify::{
+    MAX_IDEMPOTENCY_PASSES, check, check_at, fingerprint_equal, idempotent, token_equivalent,
+};
+use sql_fmt::{AllowedChanges, VerifyError, verified_edits};
 use sql_oracle_pg::stack::simulate_unavailable_on_this_thread;
 
 use AllowedChanges::{KeywordCaseOnly, WhitespaceOnly};
@@ -108,10 +110,10 @@ fn continuation_newline_is_kept() {
         ),
         Ok(())
     );
-    // When libpg_query rejects both texts, the lexical check still holds the newline.
+    // When libpg_query rejects both texts, a layout change is not proven (R-M5-69 (c)).
     assert_eq!(
         check("SELEC 'a'\n'b'", "SELEC 'a' 'b'", &pg(), WhitespaceOnly),
-        Err(VerifyError::ContinuationChanged)
+        Err(VerifyError::FingerprintChanged)
     );
     // A newline added between two literals makes a syntax error a valid statement.
     assert_eq!(
@@ -373,9 +375,27 @@ fn texts_the_oracle_cannot_take_fail_closed() {
 }
 
 #[test]
-fn both_rejected_needs_the_same_error() {
-    // Both rejected the same way: the fingerprint has nothing to compare.
-    assert_eq!(check("SELEC 1", "SELEC  1", &pg(), WhitespaceOnly), Ok(()));
+fn both_rejected_passes_only_for_keyword_case_and_trailing_blanks() {
+    // R-M5-69 (c): both rejected the same way, and the change is no more than the keyword-case
+    // normaliser makes: the server rejects both, nothing to change.
+    assert_eq!(
+        check(
+            "selec 1  \nfrom t",
+            "selec 1\nfrom t",
+            &pg(),
+            WhitespaceOnly
+        ),
+        Ok(())
+    );
+    // Any other layout change libpg_query cannot see is refused.
+    assert_eq!(
+        check("SELEC 1", "SELEC  1", &pg(), WhitespaceOnly),
+        Err(VerifyError::FingerprintChanged)
+    );
+    assert_eq!(
+        check("SELEC 1 FROM t", "SELEC 1\nFROM t", &pg(), KeywordCaseOnly),
+        Err(VerifyError::FingerprintChanged)
+    );
     // libpg_query names the token it stopped at; its case is the keyword case allowed.
     assert_eq!(
         check(
@@ -460,15 +480,16 @@ fn needs_space_keeps_every_hazard_token_equivalent() {
             Ok(()),
             "{d:?} {tokens:?}: the example itself does not verify"
         );
-        // The hazard is real: joined, the tokens change.
+        // The hazard is real: joined, the tokens change. (Token equivalence, step 2: most
+        // examples are no valid statement, and libpg_query refusing both proves nothing.)
         assert!(
-            check(&spaced, &joined, &ctx(*d), WhitespaceOnly).is_err(),
+            token_equivalent(&spaced, &joined, &ctx(*d), WhitespaceOnly).is_err(),
             "{d:?} {tokens:?}: joining is no hazard"
         );
         // The printer keeps them apart.
         let out = printed(*d, tokens);
         assert_eq!(
-            check(&spaced, &out, &ctx(*d), WhitespaceOnly),
+            token_equivalent(&spaced, &out, &ctx(*d), WhitespaceOnly),
             Ok(()),
             "{d:?} {tokens:?} printed as {out:?}"
         );
@@ -505,10 +526,10 @@ fn needs_space_leaves_safe_neighbours_glued() {
 #[test]
 fn needs_newline_ends_line_comments_and_keeps_continuations() {
     // A line comment emitted as text is always followed by a line break.
-    let out = printed(DialectId::Postgres, &["1", "-- c", ","]);
-    assert_eq!(out, "SELECT 1-- c\n,");
+    let out = printed(DialectId::Postgres, &["1", "-- c", ",", "2"]);
+    assert_eq!(out, "SELECT 1-- c\n,2");
     assert_eq!(
-        check("SELECT 1 -- c\n,", &out, &pg(), WhitespaceOnly),
+        check("SELECT 1 -- c\n, 2", &out, &pg(), WhitespaceOnly),
         Ok(())
     );
     let out = printed(DialectId::MySql, &["1", "# c", ","]);
@@ -567,7 +588,7 @@ fn minimal_edits_move_a_comment_as_one_stretch() {
         ("  SELECT 1  ", "SELECT 1"),
         ("SELECT\r\n  1", "SELECT 1"),
     ] {
-        let edits = minimal_edits(original, formatted, &pg()).unwrap();
+        let edits = verified_edits(original, formatted, &pg(), WhitespaceOnly).unwrap();
         assert_eq!(apply(original, &edits), formatted, "{original:?}");
     }
 }
@@ -578,7 +599,7 @@ fn verified_edits_refuse_what_check_refuses() {
         verified_edits("SELECT 1 - -1", "SELECT 1 --1", &pg(), KeywordCaseOnly),
         Err(VerifyError::NotTokenEquivalent { .. })
     ));
-    assert!(minimal_edits("SELECT a", "SELECT b", &pg()).is_err());
+    assert!(verified_edits("SELECT a", "SELECT b", &pg(), KeywordCaseOnly).is_err());
     simulate_unavailable_on_this_thread(true);
     let r = verified_edits("SELECT 1", "SELECT  1", &pg(), WhitespaceOnly);
     simulate_unavailable_on_this_thread(false);
@@ -591,4 +612,251 @@ fn verified_edits_refuse_what_check_refuses() {
         VerifyError::FingerprintChanged.skip_reason(),
         sql_fmt::SkipReason::VerifyFailed
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 1 (hostile review of d0fb93b9).
+
+#[test]
+fn the_fingerprint_reads_the_text_as_run_sends_it() {
+    // R-M5-69 (a): named parameters and psql variables become `$n` before libpg_query reads
+    // the text, so it parses and a layout change is proven.
+    assert_eq!(
+        check(
+            "SELECT :id FROM t",
+            "SELECT :id\nFROM t",
+            &pg(),
+            WhitespaceOnly
+        ),
+        Ok(())
+    );
+    // The reviewer's continuation pairs: with the variable rewritten, joining or splitting a
+    // continued literal changes the fingerprint; without a parse it is not proven.
+    for (from, to) in [
+        ("SELECT :v, B'01'\n'1'", "SELECT :v, B'01' '1'"),
+        ("SELECT :v, B'01' '1'", "SELECT :v, B'01'\n'1'"),
+        ("SELECT :v, X'1F' '2'", "SELECT :v, X'1F'\n'2'"),
+        ("SELECT :v, E'a' 'b'", "SELECT :v, E'a'\n'b'"),
+        ("SELECT :v, U&'a' 'b'", "SELECT :v, U&'a'\n'b'"),
+        ("SELECT :v, 'a' 'b'", "SELECT :v, 'a'\n'b'"),
+        ("SELECT :'v' 'b'", "SELECT :'v'\n'b'"),
+        ("SELECT B'01'\n'1'", "SELECT B'01' '1'"),
+        ("SELECT X'1F'\n'2'", "SELECT X'1F' '2'"),
+        ("SELECT E'a'\n'b'", "SELECT E'a' 'b'"),
+        ("SELECT 'a'\r'b'", "SELECT 'a' 'b'"),
+        ("SELECT 'a' -- c\n'b'", "SELECT 'a' /* */ -- c\n'b'"),
+        ("SELECT B'01' '1'", "SELECT B'01'\n'1'"),
+        ("SELECT :v, $$a$$ 'b'", "SELECT :v, $$a$$\n'b'"),
+    ] {
+        assert!(
+            check(from, to, &pg(), WhitespaceOnly).is_err(),
+            "{from:?} -> {to:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pg_wire_statement_libpg_query_rejects_is_not_reformatted() {
+    let crdb = ctx(DialectId::PgWire(sql_dialect::PgWireFlavor::Cockroach));
+    for (from, to) in [
+        (
+            "UPSERT INTO t VALUES (1 || -1)",
+            "UPSERT INTO t VALUES (1||-1)",
+        ),
+        ("SELECT * FROM t@idx", "SELECT * FROM t @ idx"),
+        ("UPSERT INTO t VALUES (1)", "UPSERT INTO t\nVALUES (1)"),
+    ] {
+        assert!(
+            check(from, to, &crdb, WhitespaceOnly).is_err(),
+            "{from:?} -> {to:?}"
+        );
+    }
+    // Keyword case alone stays allowed (the normaliser).
+    assert_eq!(
+        check(
+            "upsert into t values (1)",
+            "upsert INTO t VALUES (1)",
+            &crdb,
+            KeywordCaseOnly
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn guard_refusals_fail_closed() {
+    assert_eq!(
+        fingerprint_equal(
+            "SELECT 'a\0b'",
+            "SELECT  'a\0b'",
+            &pg(),
+            sql_oracle_pg::OraclePriority::Format
+        ),
+        Err(VerifyError::OracleUnavailable)
+    );
+    assert!(check("SELECT 'a\0b'", "SELECT  'a\0b'", &pg(), WhitespaceOnly).is_err());
+}
+
+#[test]
+fn mysql_dot_spacing_is_kept() {
+    let my = mysql();
+    assert_eq!(
+        check(
+            "SELECT t.select FROM t",
+            "SELECT t. select FROM t",
+            &my,
+            WhitespaceOnly
+        ),
+        Err(VerifyError::DotSpacingChanged { at: 8 })
+    );
+    assert!(
+        check(
+            "SELECT t.select FROM t",
+            "SELECT t\n.select FROM t",
+            &my,
+            WhitespaceOnly
+        )
+        .is_err()
+    );
+    assert!(
+        check(
+            "SELECT t.1e1 FROM t",
+            "SELECT t .1e1 FROM t",
+            &my,
+            WhitespaceOnly
+        )
+        .is_err()
+    );
+    assert_eq!(
+        check(
+            "SELECT t.a  FROM t",
+            "SELECT t.a\nFROM t",
+            &my,
+            WhitespaceOnly
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn sqlite_keeps_the_case_of_names() {
+    // SQLite keeps the written case in result-column names and the stored schema (I2).
+    let lite = ctx(DialectId::Sqlite);
+    for (from, to) in [
+        ("SELECT 1 AS Key", "SELECT 1 AS KEY"),
+        ("CREATE TABLE t (Action INT)", "CREATE TABLE t (ACTION INT)"),
+        ("SELECT a Key FROM t", "SELECT a KEY FROM t"),
+        ("SELECT t.select FROM t", "SELECT t.SELECT FROM t"),
+    ] {
+        assert!(check(from, to, &lite, KeywordCaseOnly).is_err(), "{to}");
+    }
+    assert_eq!(
+        check("select 1 from t", "SELECT 1 FROM t", &lite, KeywordCaseOnly),
+        Ok(())
+    );
+}
+
+#[test]
+fn reserved_words_are_read_across_every_server_line() {
+    use sql_dialect::ServerVersion;
+    use sql_fmt::token_case::reserved_for_case;
+    let at = |d: DialectId, v: Option<ServerVersion>| DialectCtx::new(d, v);
+    let my = at(DialectId::MySql, None);
+    let my57 = at(DialectId::MySql, Some(ServerVersion::new(5, 7, 0)));
+    let my8030 = at(DialectId::MySql, Some(ServerVersion::new(8, 0, 30)));
+    let my84 = at(DialectId::MySql, Some(ServerVersion::new(8, 4, 0)));
+    for w in [
+        "RANK", "SYSTEM", "GROUPS", "LATERAL", "WINDOW", "OF", "QUALIFY",
+    ] {
+        assert!(!reserved_for_case(&my, w), "{w} unknown version");
+        assert!(!reserved_for_case(&my57, w), "{w} 5.7");
+        assert!(!reserved_for_case(&my8030, w), "{w} 8.0.30");
+    }
+    for w in ["RANK", "WINDOW", "QUALIFY"] {
+        assert!(reserved_for_case(&my84, w), "{w} 8.4");
+    }
+    for c in [&my, &my57, &my84] {
+        assert!(reserved_for_case(c, "select"));
+        assert!(!reserved_for_case(c, "status"));
+    }
+    let maria = at(DialectId::MariaDb, None);
+    assert!(reserved_for_case(&maria, "select"));
+    assert!(
+        !reserved_for_case(&maria, "offset"),
+        "OFFSET is reserved from 10.6 only"
+    );
+    let maria114 = at(DialectId::MariaDb, Some(ServerVersion::new(11, 4, 0)));
+    assert!(reserved_for_case(&maria114, "offset"));
+    let generic = at(DialectId::Generic, None);
+    assert!(reserved_for_case(&generic, "select"));
+    for w in ["action", "key", "user", "status", "data", "rank"] {
+        assert!(!reserved_for_case(&generic, w), "Generic {w}");
+    }
+    // The case check reads the same rule.
+    for c in [&my, &my57] {
+        assert!(
+            check(
+                "select * from rank",
+                "select * from RANK",
+                c,
+                KeywordCaseOnly
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        check(
+            "select * from key",
+            "select * from KEY",
+            &generic,
+            KeywordCaseOnly
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn comment_trailing_unicode_blanks_are_kept() {
+    // Only ASCII spaces and tabs are trailing blanks; a no-break space is comment text.
+    assert_eq!(
+        check(
+            "SELECT 1 -- c\u{a0}\n",
+            "SELECT 1 -- c\n",
+            &pg(),
+            WhitespaceOnly
+        ),
+        Err(VerifyError::CommentLost)
+    );
+}
+
+#[test]
+fn printer_continues_bit_hex_and_quoted_variable_literals() {
+    for tokens in [
+        &["B'01'", "'1'"][..],
+        &["X'1F'", "'2'"],
+        &["E'a'", "'b'"],
+        &[":'v'", "'b'"],
+    ] {
+        let out = printed(DialectId::Postgres, tokens);
+        assert_eq!(out, format!("SELECT {}\n{}", tokens[0], tokens[1]));
+    }
+}
+
+#[test]
+fn fits_is_bounded_on_zero_width_nodes() {
+    // 20,000 groups of an empty text and a soft line: each group's `fits` would otherwise walk
+    // every later group (quadratic).
+    let mut d = Doc::new();
+    let mut parts = Vec::new();
+    for _ in 0..20_000 {
+        let e = d.text("");
+        let s = d.soft_line();
+        let body = d.concat([e, s]);
+        let g = d.group(body);
+        parts.push(g);
+    }
+    let root = d.concat(parts);
+    let start = std::time::Instant::now();
+    let _ = print(&d, root, &PrintOptions::new(pg()));
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }

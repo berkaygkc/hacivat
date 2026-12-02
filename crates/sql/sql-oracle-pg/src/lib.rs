@@ -23,7 +23,7 @@ pub use stack::{MAX_ORACLE_NESTING, on_parser_stack, on_parser_stack_at};
 pub use stack::OraclePriority;
 // ## m5-t29: the fingerprint check at a job priority, for `sql-fmt`'s verification (no crate
 // but the oracle and `sql-safety` names `tree`, `BackendOutsideOwner`).
-pub use tree::{fingerprint_at, is_unavailable, over_a_limit};
+pub use tree::{fingerprint_at, is_unavailable, over_a_limit, refused_by_guard};
 pub mod split_check;
 
 // ## m3a-t09-oracle-pg: Task 1a's items, moved into their modules.

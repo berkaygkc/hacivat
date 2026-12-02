@@ -2929,3 +2929,72 @@ middle), else replaced whole (a moved comment). `verified_edits` = `check` + `mi
 - **Task 46:** `PgSplitOracle` submits through `submit_coalesced` (statement key, document
   version).
 - **Task 40:** `editor.keyword_case` calls `normalize_keywords` on the parse pool.
+
+## m5-t29-fr1 — review fix round 1 (supersedes the m5-t29 points named below)
+
+Hostile review of `d0fb93b9`: the `needs_space` ablation, the fail-closed paths, PG/MySQL lexer
+fidelity, call spacing and the queue held; four Important findings, two controller rulings,
+minors. The reviewer's probes are adopted as `sql-fmt/tests/hostile_t29.rs` (they print a
+verdict table).
+
+- **I1 — the normaliser reads its range in context** (supersedes "The keyword-case normaliser"
+  bullets on lexing). `normalize_keywords` lexes the **whole text** (psql commands, `DELIMITER`
+  lines included) and touches only tokens lying wholly inside the range: a range inside a
+  string, a dollar body, a comment or a word changes nothing there, and blanks inside a
+  multi-line string are never "trailing". Each edit is verified with its **enclosing
+  statement** (the editor split, terminator included), before and after; an edit outside every
+  statement (a trailing blank on a comment line) with its line. A unit that does not verify
+  keeps none of its edits; other units keep theirs.
+- **I2 — SQLite keeps written case** in result-column names (`SELECT 1 AS Key`) and the stored
+  schema (`CREATE TABLE t (Action INT)`), so `check` gives SQLite the reserved-only case rule
+  (supersedes "PostgreSQL, PG-wire, SQLite: always" in step 2; PostgreSQL and PG-wire alone fold
+  unquoted names).
+- **I3 — reserved across every server line** (`token_case::reserved_for_case`, used by `check`
+  and the normaliser; supersedes "`sql_parser::is_reserved_word`" as the case rule). MySQL: at a
+  known version from 8.0.31 on, the parser's reading; below that (5.7, early 8.0) or unknown,
+  reserved in the 8.0 table and the newest table and not one of MySQL 8.0's 25 new reserved words
+  (the 8.0 manual's list: `RANK`, `SYSTEM`, `GROUPS`, `LATERAL`, `WINDOW`, `OF`, `CUBE`,
+  `FUNCTION`, `INTERSECT`, …; 8.4-only words such as `QUALIFY` drop out through the 8.0 table).
+  MariaDB: a known version reads the parser's version-gated list; unknown requires reserved both
+  in the newest line and below every gate (`OFFSET` from 10.6 does not count). Generic: reserved
+  in PostgreSQL, MySQL, MariaDB and SQLite, each read as unknown (`action`, `key`, `user`,
+  `status`, `data`, `rank` stay as typed).
+- **I4 — R-M5-69 (controller).** (a) The fingerprint reads each text **as Run sends it**:
+  `sql_split::scan_params` with the default settings rewrites `:name` and psql `:'name'` to
+  `$n` exactly as Run does (a text whose placeholders do not all bind is never sent and is
+  fingerprinted as written). (b) Step 6 and the printer's `needs_newline` treat bit strings, hex
+  strings and psql's quoted `:'var'` as string-like (PostgreSQL continues them across a line
+  break; the printer lexes with the dialect's client too). (c) Both texts rejected with the same
+  message passes **only** when `formatted` is `original` up to ASCII case and blanks before
+  line breaks (what the normaliser makes); any other change libpg_query cannot see is
+  `FingerprintChanged` (supersedes step 5's "both rejected … passes"). Guard refusals (a NUL
+  byte, over a limit, the thread unavailable: `sql_oracle_pg::refused_by_guard`) are
+  `OracleUnavailable`. Consequence: step 6 is now a backstop that no PostgreSQL text reaches
+  through `check` alone (a continuation change either changes the fingerprint or is refused),
+  kept for future callers of the lexical steps.
+- **R-M5-70 (controller), accepted exception, no fix.** MySQL and SQLite name an unaliased
+  select expression after its text (`SELECT a+1` gives a column named `a+1`; `SELECT a + 1`
+  gives `a + 1`), so formatting can change result-column names, which a client reading columns
+  by name would see. No check can prevent it short of refusing every layout change inside a
+  select list. Carry: Task 30's and Task 42's user-facing formatter documentation say so.
+- **Minors.**
+  - MySQL/MariaDB/Generic **dot spacing**: a `.` (or a token starting or ending with one, such as
+    the number `.1e1` in `t.1e1`) keeps whether it is glued to its neighbours
+    (`DotSpacingChanged { at }`): `t.select` → `t. select` and `t.1e1` → `t .1e1` are refused.
+  - `minimal_edits` is crate-private; callers use `verified_edits`.
+  - `fits` is bounded in steps too (`16 × (width + 1) + 256` nodes), so zero-width nodes (empty
+    texts, flat soft lines, wrappers) cannot make it quadratic; running out answers "does not
+    fit" (a line break, safe). Test: 20,000 groups of an empty text and a soft line.
+  - Comment comparison trims ASCII spaces and tabs (and a line comment's `\r`) only; a trailing
+    no-break space is comment text.
+  - **Diagnostics starvation.** Under sustained classify, fix-verify or format load the
+    diagnostics lane waits indefinitely (strict priority, no aging). Accepted for now: classify
+    jobs come from Run and are bursty, and diagnostics are coalesced and dropped when stale, so
+    a starved diagnostics job is later superseded rather than piled up. If Task 43's measures
+    show diagnostics stalling while the user only types (format-on-type, many fix verifies),
+    add aging (a diagnostics job older than a bound runs before format jobs, never before
+    classify).
+- **Slot incident.** After merging m5, the first builds of this round ran in `ext-2` without a
+  claim (the previous round's slot, released in its report) while `m5-t18-fr1` held it. Stopped
+  on discovery; the round continued in `ext-5`. `m5-t18-fr1` may see stale artefacts of this
+  worktree's path in `ext-2` (clean its members once if a build misbehaves).

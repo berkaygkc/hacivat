@@ -146,7 +146,7 @@ const PG_QUERY_VERSION: &str = "18.1.0";
 /// call's time on the one parser thread to seconds.
 const MAX_TEXT_BYTES: usize = 8 << 20;
 
-const NUL_MESSAGE: &str = "the statement text contains a NUL character";
+pub(crate) const NUL_MESSAGE: &str = "the statement text contains a NUL character";
 // ## m3b-t09-pg-backend (named exception): crate-visible so `tree::over_a_limit` names them.
 pub(crate) const TOO_LONG: &str = "the statement text is too long for the parser";
 pub(crate) const TOO_DEEP: &str = "brackets nest too deeply for the parser";
