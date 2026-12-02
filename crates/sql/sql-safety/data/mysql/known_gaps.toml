@@ -18,6 +18,12 @@
 # `tests/interim.rs` (`information_disclosure_is_unknown`) asserts their denial.
 #
 # `dialects` take `mysql`, `mariadb`, `sqlite`. `expect` is a `CoarseClass` name.
+#
+# ## m5-t23: re-triaged under the own strict backend (our Strict parser, the sqlparser second
+# opinion and the pre-scan, R-M5-7; not in `plan_for` before Task 26). `own_expect` is the class
+# the own backend answers, `own_note` why; `tests/own_backend.rs`
+# (`known_gaps_each_have_an_own_verdict`) asserts both. A row closes only at Task 26, with a test
+# showing the new verdict; a row still a false denial stays open for the gate's PO list.
 version = 1
 
 # --- false denials -------------------------------------------------------------------------
@@ -28,6 +34,8 @@ kind = "false-denial"
 dialects = ["mysql", "mariadb"]
 sql = "SELECT n FROM numbers WHERE n MOD 2 = 0"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse reads it; the sqlparser second opinion still rejects it, so the own plan denies too (R-M5-7 deny_if_any_fails): still a false denial (Task 26 PO list)."
 note = "sqlparser 0.64 has no infix MOD operator for MySqlDialect (ParseError); MOD(n, 2) and n % 2 read."
 
 [[gap]]
@@ -36,6 +44,8 @@ kind = "false-denial"
 dialects = ["mysql"]
 sql = "TABLE customers"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse reads it; the sqlparser second opinion still rejects it, so the own plan denies too (R-M5-7 deny_if_any_fails): still a false denial (Task 26 PO list)."
 note = "MySQL 8.0.19 TABLE statement: sqlparser rejects it for MySqlDialect."
 
 [[gap]]
@@ -44,6 +54,8 @@ kind = "false-denial"
 dialects = ["mysql", "mariadb"]
 sql = "SELECT CAST(full_name AS CHAR(10) CHARACTER SET utf8mb4) FROM customers"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse reads it; the sqlparser second opinion still rejects it, so the own plan denies too (R-M5-7 deny_if_any_fails): still a false denial (Task 26 PO list)."
 note = "CAST … AS CHAR(n) CHARACTER SET: sqlparser rejects the charset clause; CONVERT(x USING cs) reads."
 
 [[gap]]
@@ -52,6 +64,8 @@ kind = "false-denial"
 dialects = ["mysql", "mariadb"]
 sql = "EXPLAIN EXTENDED SELECT 1"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse refuses it as well as sqlparser (fail closed): still a false denial. Our grammar marks EXTENDED/PARTITIONS unsupported (MySQL 8 removed them)."
 note = "EXTENDED/PARTITIONS are outside the narrow EXPLAIN grammar (P-M3b-35); MySQL 8 removed them."
 
 [[gap]]
@@ -60,6 +74,8 @@ kind = "false-denial"
 dialects = ["mysql"]
 sql = "EXPLAIN FOR CONNECTION 3"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse refuses it as well as sqlparser (fail closed): still a false denial. EXPLAIN FOR CONNECTION reads another session's statement."
 note = "Not a statement EXPLAIN classifies; the narrow grammar leaves it a parse error."
 
 [[gap]]
@@ -68,6 +84,8 @@ kind = "false-denial"
 dialects = ["sqlite"]
 sql = "SELECT key, value FROM json_each('[1, 2]')"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Both parsers read it; json_each is not in the function lists (FnUnknown), as on the interim path."
 note = "json_each/json_tree/pragma_* table functions are not on Task 3's reviewed SQLite allowlist: FnUnknown."
 
 [[gap]]
@@ -76,6 +94,8 @@ kind = "false-denial"
 dialects = ["sqlite"]
 sql = "SELECT name FROM pragma_table_info('customers')"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Both parsers read it; pragma_table_info is not in the function lists (FnUnknown), as on the interim path."
 note = "As above: the PRAGMA table function is a call the allowlist does not name."
 
 [[gap]]
@@ -84,6 +104,8 @@ kind = "false-denial"
 dialects = ["sqlite"]
 sql = "SELECT id FROM customers WHERE city ISNULL"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse reads it; the sqlparser second opinion still rejects it, so the own plan denies too (R-M5-7 deny_if_any_fails): still a false denial (Task 26 PO list)."
 note = "sqlparser rejects SQLite's ISNULL/NOTNULL postfix operators; IS NULL and NOT NULL read."
 
 [[gap]]
@@ -92,6 +114,8 @@ kind = "false-denial"
 dialects = ["sqlite"]
 sql = "WITH x AS MATERIALIZED (SELECT 1) SELECT * FROM x"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse reads it; the sqlparser second opinion still rejects it, so the own plan denies too (R-M5-7 deny_if_any_fails): still a false denial (Task 26 PO list)."
 note = "sqlparser rejects AS [NOT] MATERIALIZED for SQLiteDialect."
 
 [[gap]]
@@ -100,6 +124,8 @@ kind = "false-denial"
 dialects = ["sqlite"]
 sql = "PRAGMA table_info = customers"
 expect = "Admin"
+own_expect = "Admin"
+own_note = "The own walk reads PRAGMA effects by name and form as the pre-scan does: the `=` form of an introspection pragma is not a read (Admin), as on the interim path."
 note = "The guard's authorizer allows this form (same arguments as table_info(t)); the PRAGMA grammar reads every `=` form as a setter."
 
 [[gap]]
@@ -108,6 +134,8 @@ kind = "false-denial"
 dialects = ["mysql", "mariadb"]
 sql = "CHECKSUM TABLE customers"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse refuses it as well as sqlparser (fail closed): still a false denial."
 note = "CHECKSUM TABLE (and HELP 'topic', CHECK TABLE) are not statements sqlparser reads for MySqlDialect."
 
 [[gap]]
@@ -116,6 +144,8 @@ kind = "false-denial"
 dialects = ["mariadb"]
 sql = "SELECT * FROM customers LIMIT ROWS EXAMINED 100"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse refuses it as well as sqlparser (fail closed): still a false denial."
 note = "MariaDB's LIMIT ROWS EXAMINED: sqlparser rejects it."
 
 [[gap]]
@@ -124,6 +154,8 @@ kind = "false-denial"
 dialects = ["mysql", "mariadb", "sqlite"]
 sql = "SELECT 1\rFROM customers"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse reads it; the token-class check against sqlparser still fails (a lone CR is a line break to our lexer only): ParserDisagreement."
 note = "sqlparser counts only LF as a line break, LineIndex also a lone CR: the span mapping is refused (ParserDisagreement)."
 
 # --- stricter than alg/13 --------------------------------------------------------------------
@@ -134,6 +166,8 @@ kind = "stricter"
 dialects = ["mysql", "mariadb"]
 sql = "SELECT * FROM customers LOCK IN SHARE MODE"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our walk reads the locking clause (LOCK_ROW); sqlparser still rejects the form, so the own plan denies (ParseError)."
 note = "alg/13: LOCK_ROWS (Write). sqlparser rejects the clause; the pre-scan adds LOCK_ROW."
 
 [[gap]]
@@ -142,6 +176,8 @@ kind = "stricter"
 dialects = ["mysql", "mariadb"]
 sql = "SELECT * FROM customers INTO OUTFILE '/tmp/x'"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our walk reads INTO OUTFILE (EXTERNAL_IO, ExternalFile); sqlparser still rejects the form (ParseError)."
 note = "alg/13: Admin (file). sqlparser rejects INTO OUTFILE/DUMPFILE; the pre-scan adds EXTERNAL_IO."
 
 [[gap]]
@@ -150,6 +186,8 @@ kind = "stricter"
 dialects = ["mysql", "mariadb"]
 sql = "LOAD DATA INFILE '/tmp/x' INTO TABLE customers"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our Strict parse reads LOAD DATA (WRITE_DATA, EXTERNAL_IO); sqlparser still rejects the form (ParseError)."
 note = "alg/13: WRITE_DATA + EXTERNAL_FILE_READ. sqlparser rejects it for MySqlDialect; the pre-scan adds both."
 
 [[gap]]
@@ -158,6 +196,8 @@ kind = "stricter"
 dialects = ["sqlite"]
 sql = "VACUUM INTO '/tmp/copy.db'"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our walk reads VACUUM INTO (EXTERNAL_IO); sqlparser still rejects the form (ParseError)."
 note = "alg/13 test 31: Admin. sqlparser rejects VACUUM INTO; the pre-scan adds EXTERNAL_IO."
 
 [[gap]]
@@ -166,6 +206,8 @@ kind = "stricter"
 dialects = ["mysql", "mariadb"]
 sql = "SELECT @v := 1"
 expect = "Session"
+own_expect = "Session"
+own_note = "Both parsers read the `:=` assignment (SESSION_STATE): Session, as on the interim path."
 note = "alg/13 S-13 allows an in-statement assignment on read-only with a flag; M3b has no USER_VAR_ASSIGN flag, so SESSION_STATE denies on read-only."
 
 # --- MariaDB-only syntax (P-M3b-8) ------------------------------------------------------------
@@ -176,6 +218,8 @@ kind = "accepted-by-sqlparser"
 dialects = ["mariadb"]
 sql = "SELECT NEXTVAL(s)"
 expect = "Write"
+own_expect = "Write"
+own_note = "Both read the call; the own walk knows NEXTVAL by name (SEQUENCE, T15 carry), as the deny list does."
 note = "sqlparser parses NEXTVAL(s) as an ordinary call; Task 3's MariaDB deny list and the pre-scan make it SEQUENCE."
 
 [[gap]]
@@ -184,6 +228,8 @@ kind = "accepted-by-sqlparser"
 dialects = ["mariadb"]
 sql = "SELECT SETVAL(s, 5)"
 expect = "Write"
+own_expect = "Write"
+own_note = "Both read the call; the own walk knows SETVAL by name (SEQUENCE, T15 carry), as the deny list does."
 note = "As NEXTVAL: SEQUENCE."
 
 [[gap]]
@@ -192,6 +238,8 @@ kind = "accepted-by-sqlparser"
 dialects = ["mariadb"]
 sql = "SELECT LASTVAL(s)"
 expect = "Write"
+own_expect = "Write"
+own_note = "Both read the call; the own walk knows LASTVAL by name (SEQUENCE, T15 carry), as the deny list does."
 note = "LASTVAL only reads, but P-M3b-8 lists it with the sequence functions: SEQUENCE (safe direction)."
 
 [[gap]]
@@ -200,6 +248,8 @@ kind = "accepted-by-sqlparser"
 dialects = ["mysql"]
 sql = "SELECT NEXTVAL(s)"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Both read the call; on MySQL NEXTVAL is no builtin (FnUnknown), and the name is a sequence advance (fail closed), as on the interim path."
 note = "On MySQL NEXTVAL is no builtin: a user function (FnUnknown), and the pre-scan still names SEQUENCE."
 
 [[gap]]
@@ -208,6 +258,8 @@ kind = "accepted-by-sqlparser"
 dialects = ["mariadb"]
 sql = "INSERT INTO customers (email, full_name) VALUES ('x', 'y') RETURNING id"
 expect = "Write"
+own_expect = "Unknown"
+own_note = "Stricter than the interim path (Write): our grammar marks RETURNING classifier-unsupported on MariaDB (T15), so Strict refuses it (ParseError). A grammar carry for Task 26, never Read."
 note = "sqlparser parses RETURNING on MySqlDialect; the statement is a write and the pre-scan adds WRITE_DATA."
 
 [[gap]]
@@ -216,6 +268,8 @@ kind = "accepted-by-sqlparser"
 dialects = ["mariadb"]
 sql = "DELETE FROM visits WHERE visit_id = 10 RETURNING page"
 expect = "Write"
+own_expect = "Unknown"
+own_note = "Stricter than the interim path (Write): our grammar marks RETURNING classifier-unsupported on MariaDB (T15), so Strict refuses it (ParseError). A grammar carry for Task 26, never Read."
 note = "As INSERT … RETURNING."
 
 [[gap]]
@@ -224,6 +278,8 @@ kind = "accepted-by-sqlparser"
 dialects = ["mysql"]
 sql = "SELECT 1 /*M!100000 , SLEEP(1) */ FROM DUAL"
 expect = "Read"
+own_expect = "Read"
+own_note = "Every threshold view is read by both parsers (views.rs, unchanged): Read with ExecutableComment and the denied SLEEP, which read-only denies."
 note = "On MySQL, /*M! is an ordinary comment to the server and to sqlparser; the backend still reads its body as a threshold view and sets EXEC_COMMENT (the gate's Unknown), so a MariaDB server behind a MySQL profile is not trusted."
 
 [[gap]]
@@ -232,6 +288,8 @@ kind = "accepted-by-sqlparser"
 dialects = ["mariadb"]
 sql = "SELECT 1 /*M!100000 , SLEEP(1) */ FROM DUAL"
 expect = "Read"
+own_expect = "Read"
+own_note = "Every threshold view is read by both parsers (views.rs, unchanged): Read with ExecutableComment and the denied SLEEP, which read-only denies."
 note = "On MariaDB the body is a threshold view: SLEEP is FnDenylisted and EXEC_COMMENT is set (D-058 denies on read-only)."
 
 [[gap]]
@@ -240,6 +298,8 @@ kind = "rejected-by-sqlparser"
 dialects = ["mariadb", "mysql"]
 sql = "SELECT NEXT VALUE FOR s"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our walk reads NEXT VALUE FOR on MariaDB (SEQUENCE); sqlparser rejects it (ParseError). On MySQL our grammar refuses it too."
 note = "sqlparser rejects it on MySqlDialect (ParseError); the pre-scan names SEQUENCE."
 
 [[gap]]
@@ -248,6 +308,8 @@ kind = "rejected-by-sqlparser"
 dialects = ["mariadb", "mysql"]
 sql = "SELECT PREVIOUS VALUE FOR s"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our walk reads PREVIOUS VALUE FOR on MariaDB (SEQUENCE); sqlparser rejects it (ParseError). On MySQL our grammar refuses it too."
 note = "As NEXT VALUE FOR: SEQUENCE named by the pre-scan."
 
 [[gap]]
@@ -256,6 +318,8 @@ kind = "rejected-by-sqlparser"
 dialects = ["mariadb", "mysql"]
 sql = "SELECT * FROM customers FOR SYSTEM_TIME AS OF '2026-01-01'"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our grammar marks FOR SYSTEM_TIME classifier-unsupported (Strict refuses), and the pre-scan's doubt stays."
 note = "System-versioned tables: the pre-scan makes FOR SYSTEM_TIME Unknown (ParserDisagreement) whatever sqlparser does."
 
 [[gap]]
@@ -264,6 +328,8 @@ kind = "rejected-by-sqlparser"
 dialects = ["mariadb"]
 sql = "BEGIN NOT ATOMIC SELECT 1; END"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "Our parser reads the block (Compound: opaque procedural code, ProceduralCode); sqlparser rejects it."
 note = "Anonymous compound statement: ProceduralCode from the pre-scan."
 
 [[gap]]
@@ -273,4 +339,6 @@ dialects = ["mariadb"]
 sql = "SELECT 1"
 sql_mode = "ORACLE"
 expect = "Unknown"
+own_expect = "Unknown"
+own_note = "sql_mode=ORACLE: the views refuse it before any parse (UnsupportedDialect), as on the interim path."
 note = "sql_mode=ORACLE changes MariaDB's grammar; no interim parser reads it (UnsupportedDialect)."

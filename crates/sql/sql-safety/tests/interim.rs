@@ -545,6 +545,11 @@ struct Gap {
     sql_mode: Option<String>,
     expect: String,
     note: String,
+    // ## m5-t23 (named exception): the own backend's verdicts (`tests/own_backend.rs` reads them).
+    #[allow(dead_code, reason = "read by tests/own_backend.rs")]
+    own_expect: String,
+    #[allow(dead_code, reason = "read by tests/own_backend.rs")]
+    own_note: String,
 }
 
 fn class_named(s: &str) -> CoarseClass {
@@ -1040,9 +1045,24 @@ fn no_sqlparser_type_in_the_interim_public_api() {
                 ["pub fn classify_interim(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {"]
             );
         } else if file == "backend/own.rs" {
+            // ## m5-t23 (named exception): the harness and its hidden hooks module, this
+            // crate's and `sql_syntax`'s types only.
             assert_eq!(
                 public,
-                ["pub fn classify_own(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {"]
+                [
+                    "pub fn classify_own(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {",
+                    "pub mod hooks {",
+                    "pub struct OwnWalkStub {",
+                    "pub kind: Option<StmtKind>,",
+                    "pub effects: Option<EffectSet>,",
+                    "pub flags: Option<RiskFlags>,",
+                    "pub fn classify_own_stubbed(sql: &str, ctx: &ClassifyCtx, stub: &OwnWalkStub) -> SafetyReport {",
+                    "pub fn own_walk_record(text: &str, ctx: &ClassifyCtx) -> Option<Vec<(String, String)>> {",
+                    "pub fn own_kind_row(",
+                    "pub enum PgCrossCheck {",
+                    "pub fn pg_cross_check(text: &str, d: &DialectCtx, libpg: StmtKind) -> PgCrossCheck {",
+                    "pub fn apply_pg_cross_check(item: &mut StmtReport, check: PgCrossCheck) {",
+                ]
             );
         } else {
             assert!(public.is_empty(), "{file}: {public:?}");
@@ -1057,6 +1077,8 @@ fn no_sqlparser_type_in_the_interim_public_api() {
         [
             // ## m5-t01a-seams (named exception): the own backend's hidden harness entry.
             "pub use backend::own::classify_own as own_backend_classify;",
+            // ## m5-t23 (named exception): the own backend's hidden test hooks.
+            "pub use backend::own::hooks as own_backend_hooks;",
             "pub use backend::interim::classify_interim;",
             "pub use backend::pg::hooks as pg_backend_hooks;"
         ]
