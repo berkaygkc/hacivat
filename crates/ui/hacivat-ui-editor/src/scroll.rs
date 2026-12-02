@@ -98,8 +98,12 @@ impl ScrollState {
 
     /// The top of row `line`, relative to the view's top, in pixels: exact for any document
     /// size, because only the difference to the anchor's line is turned into `f32`.
+    // ## m5-t12b (named lines): the anchor's wrap row counts (`ScrollAnchor::y`).
     pub fn row_offset(&self, map: &HeightMap, line: u32) -> f32 {
-        (map.y_of(line) - map.y_of(self.anchor.line) - f64::from(self.anchor.offset_in_row)) as f32
+        (map.y_of(line)
+            - map.y_of(self.anchor.line)
+            - f64::from(self.anchor.wrap_index) * map.line_height()
+            - f64::from(self.anchor.offset_in_row)) as f32
     }
 
     /// The first row the view shows (partly, perhaps).
@@ -112,17 +116,18 @@ impl ScrollState {
     }
 
     /// Scrolls the least so that row `line` is fully inside a view `view_h` tall.
-    pub fn reveal_line(&mut self, map: &HeightMap, line: u32, view_h: f64) {
-        let row_top = map.y_of(line);
-        let row_bottom = map.y_of(line.saturating_add(1));
+    // ## m5-t12b (named exception): visual row `k` of `line` (0 without wrap).
+    pub fn reveal_line(&mut self, map: &HeightMap, line: u32, k: u32, view_h: f64) {
+        let (row_top, row_bottom) = row_span(map, line, k);
         let top = self.top(map);
-        // The first and last lines reveal their padding too.
-        let want_top = if line == 0 {
+        // The first and last lines reveal their padding too (their first and last rows).
+        let want_top = if line == 0 && k == 0 {
             row_top - f64::from(TOP_PAD)
         } else {
             row_top
         };
-        let want_bottom = if line + 1 >= map.lines() {
+        let last_row = k + 1 >= map.rows_of(line).max(1);
+        let want_bottom = if line + 1 >= map.lines() && last_row {
             row_bottom + f64::from(TOP_PAD)
         } else {
             row_bottom
@@ -137,15 +142,23 @@ impl ScrollState {
     // ## m5-t08-diagnostics (named item)
     /// Centres row `line` in a view `view_h` tall when it is not fully inside it; leaves the
     /// view as it is otherwise (the Still Focus Rule: no jump for a line already in view).
-    pub fn center_line(&mut self, map: &HeightMap, line: u32, view_h: f64) {
-        let row_top = map.y_of(line);
-        let row_bottom = map.y_of(line.saturating_add(1));
+    // ## m5-t12b (named exception): visual row `k` of `line` (0 without wrap).
+    pub fn center_line(&mut self, map: &HeightMap, line: u32, k: u32, view_h: f64) {
+        let (row_top, row_bottom) = row_span(map, line, k);
         let top = self.top(map);
         if row_top >= top && row_bottom <= top + view_h {
             return;
         }
         let mid = (row_top + row_bottom) / 2.0;
         self.set_top(map, mid - view_h / 2.0, view_h);
+    }
+
+    // ## m5-t12b (named item; R-DF-8)
+    /// Scrolls so that visual row `k` of `line` has its top `dy` below the view's top (the
+    /// caret's row kept where the last frame drew it), clamped.
+    pub fn pin_row(&mut self, map: &HeightMap, line: u32, k: u32, dy: f64, view_h: f64) {
+        let (row_top, _) = row_span(map, line, k);
+        self.set_top(map, row_top - dy, view_h);
     }
 
     /// Scrolls the least so that the content x `x` (from the text's left edge) sits at least
@@ -183,6 +196,19 @@ impl ScrollState {
             self.anchor.line = self.anchor.line.min(last);
         }
     }
+}
+
+// ## m5-t12b (named item)
+/// The content y span of visual row `k` of `line` (a line's only row without wrap: up to the
+/// next visible line).
+fn row_span(map: &HeightMap, line: u32, k: u32) -> (f64, f64) {
+    let rows = map.rows_of(line).max(1);
+    if rows <= 1 {
+        return (map.y_of(line), map.y_of(line.saturating_add(1)));
+    }
+    let lh = map.line_height();
+    let top = map.y_of(line) + f64::from(k.min(rows - 1)) * lh;
+    (top, top + lh)
 }
 
 #[cfg(test)]
@@ -225,17 +251,17 @@ mod tests {
     fn reveal_scrolls_the_least() {
         let map = HeightMap::uniform(1_000, LH);
         let mut s = ScrollState::default();
-        s.reveal_line(&map, 5, 180.0);
+        s.reveal_line(&map, 5, 0, 180.0);
         assert_eq!(s.top(&map), -6.0, "already visible");
-        s.reveal_line(&map, 50, 180.0);
+        s.reveal_line(&map, 50, 0, 180.0);
         assert_eq!(
             s.top(&map),
             51.0 * LH - 180.0,
             "the row's bottom at the view's bottom"
         );
-        s.reveal_line(&map, 10, 180.0);
+        s.reveal_line(&map, 10, 0, 180.0);
         assert_eq!(s.top(&map), 10.0 * LH, "the row's top at the view's top");
-        s.reveal_line(&map, 0, 180.0);
+        s.reveal_line(&map, 0, 0, 180.0);
         assert_eq!(s.top(&map), -6.0, "the first line shows its padding");
         s.reveal_x(1_000.0, 400.0, 60.0);
         assert_eq!(s.scroll_x, 1_000.0 - 400.0 + 60.0);

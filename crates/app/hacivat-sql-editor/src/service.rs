@@ -106,12 +106,25 @@ pub(crate) struct DocShared {
     /// The same-frame preview's UI-thread copy (`fast`), under the cap.
     fast: RefCell<FastState>,
     // ## m5-t18
-    /// The newest syntax that landed (read by Task 24; landing it repaints nothing).
+    /// The newest syntax that landed. ## m5-t24: highlighting paints its L2 and the folds read
+    /// its candidates; landing it calls `repaint` (never the analysis notifier).
     syntax: RefCell<Option<Arc<Syntax>>>,
     /// The range the editor last asked statements for (its viewport).
     viewport: RefCell<Option<Range<usize>>>,
     /// The viewport last handed to the worker for a large document (asked once).
     asked_viewport: RefCell<Option<Range<usize>>>,
+    // ## m5-t24
+    /// The editor's repaint for a landed syntax (`LanguageService::on_repaint`).
+    repaint: RefCell<Option<InvalidateFn>>,
+    // ## m5-t24-fr1 (I1, I2): R-M5-13's timing for the error style (`highlight::ErrorHold`).
+    /// The text changed since the document opened.
+    edited: Cell<bool>,
+    /// `PARSE_IDLE` passed since the last edit.
+    idle: Cell<bool>,
+    /// Some error span waits (the idle timer then repaints).
+    any_held: Cell<bool>,
+    /// The idle timer, re-armed by every edit.
+    idle_task: RefCell<Option<Task<()>>>,
 }
 
 struct StatementsCache {
@@ -142,22 +155,91 @@ impl DocShared {
             syntax: RefCell::new(None),
             viewport: RefCell::new(None),
             asked_viewport: RefCell::new(None),
+            // ## m5-t24
+            repaint: RefCell::new(None),
+            // ## m5-t24-fr1
+            edited: Cell::new(false),
+            idle: Cell::new(false),
+            any_held: Cell::new(false),
+            idle_task: RefCell::new(None),
         }
+    }
+
+    // ## m5-t24-fr1
+    /// Nothing waits: no edit since the document opened, or `PARSE_IDLE` passed since the last.
+    pub(crate) fn errors_free(&self) -> bool {
+        !self.edited.get() || self.idle.get()
+    }
+
+    /// Whether some error span waits (the idle timer repaints only then).
+    pub(crate) fn note_held(&self, held: bool) {
+        self.any_held.set(held);
+    }
+
+    /// An edit: the error style's idle release waits `PARSE_IDLE` again, then repaints when
+    /// something waits.
+    fn arm_idle(self: &Rc<Self>, cx: &mut App) {
+        self.edited.set(true);
+        self.idle.set(false);
+        let timer = cx
+            .background_executor()
+            .timer(hacivat_ui_editor::diagnostics::PARSE_IDLE);
+        let weak = Rc::downgrade(self);
+        *self.idle_task.borrow_mut() = Some(cx.spawn(async move |cx| {
+            timer.await;
+            let Some(sh) = weak.upgrade() else {
+                return;
+            };
+            sh.idle.set(true);
+            let repaint = sh
+                .any_held
+                .get()
+                .then(|| sh.repaint.borrow().clone())
+                .flatten();
+            drop(sh);
+            if let Some(repaint) = repaint {
+                cx.update(|cx| repaint(cx));
+            }
+        }));
     }
 
     // ## m5-t18
     /// Stores a landed syntax (never an older version's, or an older context generation's, than
-    /// stored). Nothing reads it before Task 24, so it repaints nothing.
-    fn land_syntax(&self, s: Arc<Syntax>) {
+    /// stored). ## m5-t24: returns the editor's repaint (`on_repaint`, never the analysis
+    /// notifier: the band is not asked, R-DF-11) when what it paints may change: a new version
+    /// or context, other fold candidates, or other L2 in the editor's viewport (a later pass of
+    /// the same version that only parsed statements out of view repaints nothing).
+    fn land_syntax(&self, s: Arc<Syntax>) -> Option<InvalidateFn> {
         let mut slot = self.syntax.borrow_mut();
         if slot
             .as_ref()
             .is_some_and(|old| (old.version, old.generation) > (s.version, s.generation))
         {
-            return;
+            return None;
         }
+        let changed = slot.as_ref().is_none_or(|old| {
+            (old.version, old.generation) != (s.version, s.generation)
+                || !Arc::ptr_eq(&old.l2.folds, &s.l2.folds)
+                || visible_l2_differs(&old.l2, &s.l2, self.viewport.borrow().as_ref())
+        });
+        let version = s.version;
         // The one it replaces is dropped here; its trees go to the pool (`DropOnPool`).
         *slot = Some(s);
+        drop(slot);
+        // ## m5-t24: the changes since the older of the analysis and the syntax stay known.
+        let floor = self.latest().map_or(version, |a| a.version.min(version));
+        self.pending.borrow_mut().retain(|(v, _)| *v > floor);
+        if changed {
+            self.repaint.borrow().clone()
+        } else {
+            None
+        }
+    }
+
+    // ## m5-t24
+    /// The newest landed syntax (its L2: highlighting and folds).
+    pub(crate) fn syntax(&self) -> Option<Arc<Syntax>> {
+        self.syntax.borrow().clone()
     }
 
     fn notifier(&self) -> Option<InvalidateFn> {
@@ -266,11 +348,40 @@ impl DocShared {
         {
             return None;
         }
-        self.pending.borrow_mut().retain(|(v, _)| *v > a.version);
+        // ## m5-t24: the changes since the older of the analysis and the syntax stay known (the
+        // syntax's folds are mapped through them).
+        let floor = self
+            .syntax
+            .borrow()
+            .as_ref()
+            .map_or(a.version, |s| s.version.min(a.version));
+        self.pending.borrow_mut().retain(|(v, _)| *v > floor);
         *self.latest.borrow_mut() = Some(a);
         *self.statements.borrow_mut() = None;
         self.notify.borrow().clone()
     }
+}
+
+// ## m5-t24
+/// Whether the L2 of the statements touching `viewport` (the editor's, in its offsets of the
+/// frame before) differs between `old` and `new`: other ranges, or another statement L2.
+fn visible_l2_differs(
+    old: &crate::highlight::SyntaxL2,
+    new: &crate::highlight::SyntaxL2,
+    viewport: Option<&Range<usize>>,
+) -> bool {
+    let Some(v) = viewport else {
+        return true;
+    };
+    let shown = |l2: &crate::highlight::SyntaxL2| {
+        let from = l2.items.partition_point(|(r, _)| r.end < v.start);
+        let to = l2.items.partition_point(|(r, _)| r.start <= v.end);
+        l2.items[from..to.max(from)]
+            .iter()
+            .map(|(r, l2)| (r.clone(), l2.as_ref().map(Arc::as_ptr)))
+            .collect::<Vec<_>>()
+    };
+    shown(old) != shown(new)
 }
 
 /// The running worker of an open document.
@@ -399,10 +510,31 @@ pub struct SqlLanguageService {
     /// The app's shared green cache (R-M5-5): every document's statement parses.
     green: SharedGreen,
     // ## m5-t18-fr1 (I1)
-    /// The service's parse pool (`min(4, cores / 2)` big-stack threads, started at the first
+    /// The service's parse pool (`min(4, cores / 2)` big-stack threads, taken at the first
     /// `open`), shared by every document's worker: bounded parallelism when many documents
-    /// open at once. Task 36 hands the app's pool over.
+    /// open at once. Task 36 hands the app's pool over. ## m5-ci-7: the process's pool
+    /// ([`shared_pool`]), shared with every other service.
     pool: std::cell::OnceCell<Arc<ParsePool>>,
+}
+
+// ## m5-ci-7
+/// The parse pool every service shares. The app makes a service per console and per DDL view,
+/// so a pool per service started `min(4, cores / 2)` threads for each one (CI run 46845177202:
+/// the shots run's live threads grew by the pool's size with every console shot). The first
+/// service to open a document starts it; it stops (its threads end) when its last holder
+/// drops it, and the next `open` starts a new one. Never more than one at a time.
+fn shared_pool() -> Arc<ParsePool> {
+    static SHARED: std::sync::Mutex<std::sync::Weak<ParsePool>> =
+        std::sync::Mutex::new(std::sync::Weak::new());
+    let mut shared = SHARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pool) = shared.upgrade() {
+        return pool;
+    }
+    let pool = Arc::new(ParsePool::new(worker::pool_threads()));
+    *shared = Arc::downgrade(&pool);
+    pool
 }
 
 // ## m5-t18
@@ -677,6 +809,13 @@ impl SqlLanguageService {
         self.parsing.hold(on);
     }
 
+    // ## m5-ci-7
+    /// Test hook: the parse pool this service's workers use (`None` before its first `open`).
+    #[cfg(feature = "test-support")]
+    pub fn parse_pool(&self) -> Option<Arc<ParsePool>> {
+        self.pool.get().cloned()
+    }
+
     /// How many documents the service holds state for (tests: none after `close`).
     #[doc(hidden)]
     pub fn open_documents(&self) -> usize {
@@ -720,18 +859,15 @@ async fn next_preview(
 
 // ## m5-t18
 /// The next syntax the worker publishes, stored. `None` when the worker or the document is
-/// gone.
+/// gone. ## m5-t24: and the repaint to call for it.
 async fn next_syntax(
     results: &mut watch::Receiver<Option<Arc<Syntax>>>,
     shared: &Weak<DocShared>,
-) -> Option<()> {
+) -> Option<Option<InvalidateFn>> {
     results.changed().await.ok()?;
     let s = results.borrow_and_update().clone();
     let sh = shared.upgrade()?;
-    if let Some(s) = s {
-        sh.land_syntax(s);
-    }
-    Some(())
+    Some(s.and_then(|s| sh.land_syntax(s)))
 }
 
 impl LanguageService for SqlLanguageService {
@@ -753,6 +889,10 @@ impl LanguageService for SqlLanguageService {
         // ## m5-t18
         *sh.syntax.borrow_mut() = None;
         *sh.asked_viewport.borrow_mut() = None;
+        // ## m5-t24-fr1: an opened document's errors show at once.
+        sh.edited.set(false);
+        sh.idle.set(false);
+        *sh.idle_task.borrow_mut() = None;
         let (jobs, job_rx) = watch::channel(Some(e.job(snap)));
         let (out, results) = watch::channel(None);
         // ## m5-t18: the worker's syntax, landed by its own foreground task.
@@ -762,11 +902,9 @@ impl LanguageService for SqlLanguageService {
             out: syntax_out,
             parsing: self.parsing.clone(),
             green: self.green.0.clone(),
-            // ## m5-t18-fr1 (I1): started once, at the service's first `open`.
-            pool: self
-                .pool
-                .get_or_init(|| Arc::new(ParsePool::new(worker::pool_threads())))
-                .clone(),
+            // ## m5-t18-fr1 (I1): taken once, at the service's first `open`. ## m5-ci-7: the
+            // process's shared pool.
+            pool: self.pool.get_or_init(shared_pool).clone(),
             wait: Box::new(move |d| executor.timer(d)),
         };
         let analysis = cx.background_executor().spawn(worker::run(
@@ -803,15 +941,18 @@ impl LanguageService for SqlLanguageService {
                 }
             }
         });
-        // ## m5-t18: a landed syntax repaints nothing (nothing draws it before Task 24).
+        // ## m5-t18: the syntax lands on its own task. ## m5-t24: it calls the editor's repaint
+        // (`on_repaint`, never the analysis notifier, so the band is not asked), from this
+        // task, outside every borrow.
         let weak = Rc::downgrade(sh);
         let mut syntax_results = syntax_results;
-        let syntax_landing =
-            cx.spawn(
-                async move |_cx| {
-                    while next_syntax(&mut syntax_results, &weak).await.is_some() {}
-                },
-            );
+        let syntax_landing = cx.spawn(async move |cx| {
+            while let Some(repaint) = next_syntax(&mut syntax_results, &weak).await {
+                if let Some(repaint) = repaint {
+                    cx.update(|cx| repaint(cx));
+                }
+            }
+        });
         e.worker = Some(Worker {
             jobs,
             previews,
@@ -839,7 +980,6 @@ impl LanguageService for SqlLanguageService {
     }
 
     fn change(&self, doc: DocId, snap: &Snapshot, changes: &ChangeDesc, cx: &mut App) {
-        let _ = cx;
         let docs = self.docs.borrow();
         let Some(e) = docs.get(&doc) else {
             return;
@@ -848,6 +988,8 @@ impl LanguageService for SqlLanguageService {
             return;
         };
         e.shared.record(snap.version, changes);
+        // ## m5-t24-fr1: the error style's idle release (R-M5-13).
+        e.shared.arm_idle(cx);
         // ## m4b-demofix-6 fix round 2 (R-DF-11): the same-frame copy, in the commit path.
         // ## m5-t00a fix round 1 (I2): every reading's copy.
         e.shared.fast.borrow_mut().change_all(
@@ -875,6 +1017,10 @@ impl LanguageService for SqlLanguageService {
             e.shared.fast.borrow_mut().close();
             // ## m5-t18: its trees go to the pool (`DropOnPool`).
             *e.shared.syntax.borrow_mut() = None;
+            // ## m5-t24
+            *e.shared.repaint.borrow_mut() = None;
+            // ## m5-t24-fr1
+            *e.shared.idle_task.borrow_mut() = None;
             drop(e);
         }
     }
@@ -886,6 +1032,16 @@ impl LanguageService for SqlLanguageService {
         let mut docs = self.docs.borrow_mut();
         let e = docs.entry(doc).or_insert_with(DocEntry::new);
         *e.shared.notify.borrow_mut() = Some(notify);
+    }
+
+    // ## m5-t24
+    fn on_repaint(&self, doc: DocId, repaint: InvalidateFn) {
+        if self.closed.borrow().contains(&doc) {
+            return;
+        }
+        let mut docs = self.docs.borrow_mut();
+        let e = docs.entry(doc).or_insert_with(DocEntry::new);
+        *e.shared.repaint.borrow_mut() = Some(repaint);
     }
 
     fn statements(&self, doc: DocId, version: u64, range: Range<usize>) -> Arc<[StatementSpan]> {
@@ -1058,5 +1214,28 @@ impl LanguageService for SqlLanguageService {
             out.push(e.highlight.clone());
         }
         out
+    }
+}
+
+// ## m5-ci-7
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every caller gets the one pool while anyone holds it; with its last holder gone it is
+    /// dropped (its threads end) and the next caller starts a new one. (No other test of this
+    /// binary takes the shared pool.)
+    #[test]
+    fn the_shared_pool_is_one_and_ends_with_its_last_holder() {
+        let a = shared_pool();
+        let b = shared_pool();
+        assert!(Arc::ptr_eq(&a, &b), "one pool while it is held");
+        assert!(a.threads() >= 1);
+        let gone = Arc::downgrade(&a);
+        drop((a, b));
+        assert!(gone.upgrade().is_none(), "dropped with its last holder");
+        let c = shared_pool();
+        assert!(c.threads() >= 1, "a new pool, with threads of its own");
+        assert_eq!(c.run(|| 7), Ok(7));
     }
 }

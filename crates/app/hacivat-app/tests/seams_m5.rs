@@ -347,15 +347,18 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
     // ## m5-t12a (named exception): Task 12a filled `editor.replace` and `editor.replace_all`.
     // ## m5-t08-diagnostics (named exception): Task 8 filled the problem rows and the hover
     // card's (`hacivat-ui-editor/tests/{diagnostics_view,hover_card}.rs`).
-    const FILLED: [&str; 6] = [
+    // ## m5-t12b (named exception): Task 12b filled `editor.toggle_soft_wrap`
+    // (`hacivat-ui-editor/tests/wrap.rs`).
+    const FILLED: [&str; 7] = [
         "editor.replace",
         "editor.replace_all",
         "editor.next_problem",
         "editor.prev_problem",
         "editor.show_info",
         "editor.show_problem",
+        "editor.toggle_soft_wrap",
     ];
-    assert_eq!(stubs.len(), 6);
+    assert_eq!(stubs.len(), 5);
     for r in M5_ROWS {
         let filled = r.id.starts_with("editor.complete") || FILLED.contains(&r.id);
         assert_eq!(stubs.contains(&r.id), !filled, "{} is a stub", r.id);

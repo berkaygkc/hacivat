@@ -28,7 +28,7 @@
 [[case]]
 id = "FMT-01"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-FMT-01"
 settings = { "format.preset" = "default" }
@@ -43,7 +43,7 @@ sources = ["alg/13 SQL-FMT-01 test cases (FX-FMT-01 → golden output per preset
 [[case]]
 id = "FMT-02"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-FMT-01"
 settings = { "format.preset" = "compact" }
@@ -58,7 +58,7 @@ note = "DataGrip's \"Modern\" scheme has no Hacivat counterpart; the row runs Ha
 [[case]]
 id = "FMT-03"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-FMT-01"
 settings = { "format.preset" = "aligned" }
@@ -73,7 +73,7 @@ note = "DataGrip's \"Joe Celko\" scheme has no Hacivat counterpart; the row runs
 [[case]]
 id = "FMT-04"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-FMT-01"
 settings = { "format.preset" = "default", "format.comma" = "leading" }
@@ -90,7 +90,7 @@ note = "DataGrip's \"Allman\" scheme has no Hacivat counterpart; the row runs De
 [[case]]
 id = "FMT-05"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-FMT-01"
 settings = { "format.preset" = "default", "format.logical_operator" = "after" }
@@ -107,7 +107,7 @@ note = "DataGrip's \"Whitesmiths\" scheme has no Hacivat counterpart; the row ru
 [[case]]
 id = "FMT-06"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-FMT-01"
 settings = { "format.preset" = "default", "format.indent" = 2 }
@@ -124,7 +124,7 @@ note = "DataGrip's \"Egypt\" scheme has no Hacivat counterpart; the row runs Def
 [[case]]
 id = "FMT-07"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-FMT-01"
 settings = { "format.preset" = "default", "format.keyword_case" = "lower" }
@@ -159,7 +159,7 @@ note = "\"Keywords to upper\" without a reformat is Hacivat's keyword-case comma
 [[case]]
 id = "FMT-09"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 input = "select ıd from customers"
 settings = { "format.preset" = "default" }
@@ -182,7 +182,7 @@ note = "The locale half runs in CI's turkey-test job (the whole suite under tr_T
 [[case]]
 id = "FMT-11"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-FMT-01"
 settings = { "format.preset" = "default" }
@@ -198,7 +198,7 @@ note = "The same input and preset as FMT-01, so the same golden."
 [[case]]
 id = "FMT-12"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 input = "select 1 +;\n\nselect id from customers;\n"
 settings = { "format.preset" = "default" }
@@ -209,7 +209,7 @@ sources = ["plan Task 10 fixed value (FMT-12 → only the good statement changes
 [[case]]
 id = "FMT-13"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 generate = { insert_values_rows = 1200 }
 settings = { "format.preset" = "default" }
@@ -223,7 +223,7 @@ note = "Row numbers 1..1200 differ in width, so an aligned matrix would pad them
 [[case]]
 id = "FMT-14"
 kind = "format"
-status = "pending"
+status = "active"
 flip = "T30"
 fixture = "FX-SPLIT-PG-02"
 settings = { "format.preset" = "default" }

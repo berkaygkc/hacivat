@@ -239,6 +239,10 @@ impl DdlView {
         let cfg = EditorConfig {
             read_only: true,
             copy_line_without_selection: false,
+            // ## m5-t12b fix round 1 (named line): the DDL viewer follows `editor.soft_wrap`.
+            soft_wrap: cx
+                .try_global::<crate::AppState>()
+                .is_some_and(|s| s.settings.editor.soft_wrap),
             ..EditorConfig::default()
         };
         let editor = cx.new(|cx| EditorView::new(doc, "", cfg, service, title, window, cx));

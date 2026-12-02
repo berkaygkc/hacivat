@@ -16,13 +16,23 @@
 //! - **Regions:** `-- region <name>` to its `-- endregion` (`#region` too), nested; one left
 //!   open folds nothing.
 //!
-//! Not folded (carried to the M5 lexer work): `INSERT … VALUES` rows, and a MySQL procedure's
-//! `BEGIN … END` under a client `DELIMITER` (the whole-text lexing reads `END$$` as a dollar
-//! string's start).
+//! Not folded by these token rules: `INSERT … VALUES` rows, and a MySQL procedure's
+//! `BEGIN … END` under a client `DELIMITER` (the whole-text lexing reads `END$$` as one word).
+//! ## m5-t24: the parser folds them ([`merge`]).
 //!
 //! Each spans at least [`MIN_FOLD_LINES`] lines and hides one (PO ruling R-DF-9: two lines, as
 //! in VS Code; it replaced NOTES ruling M3c-43's three). Sorted by start, the outer one first on
 //! a shared start; a range found twice is kept once.
+//!
+//! ## m5-t24: **parser folds (UI-EDIT-10 candidates).** A statement the worker's parse pass has
+//! a tree for takes its blocks from the tree (`sql_ide::folding_ranges_in`: parenthesised
+//! groups, `CASE … END`, compound `BEGIN … END`, `IF`/`LOOP`/`WHILE`/`REPEAT`, `INSERT … VALUES`
+//! rows, a MySQL procedure under `DELIMITER`) instead of the token rules above; its comments,
+//! its regions, its statement fold and its dollar-quoted bodies (and the PL/pgSQL blocks inside
+//! them, which the tree does not read) stay the token rules'. A statement without a tree keeps
+//! the token rules' blocks. The same [`MIN_FOLD_LINES`] rule holds. The editor maps the folded
+//! ranges as before (`map_fold`, `FoldSet::prune`): a candidate list that lands late never
+//! folds, unfolds or restores anything, so it never moves the caret or the view (R-DF-8).
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -345,23 +355,139 @@ pub fn folding_ranges(doc: &DocSnapshot) -> Vec<FoldRange> {
     out
 }
 
+// ## m5-t24
+/// The candidates of a statement's tree that fold, relative to its start: the tree's blocks
+/// that span [`MIN_FOLD_LINES`] lines of `source` (the statement's text) and hide one. Parse
+/// pool only (it walks the tree).
+pub(crate) fn stmt_folds(
+    root: &sql_syntax::SyntaxNode,
+    source: &str,
+) -> Box<[(Range<u32>, FoldKind)]> {
+    sql_ide::folding_ranges_in(root)
+        .into_iter()
+        .filter_map(|c| {
+            let r = range(c.range);
+            tall(source, &r).then(|| {
+                (
+                    u32::from(c.range.start())..u32::from(c.range.end()),
+                    FoldKind::Block,
+                )
+            })
+        })
+        .collect()
+}
+
+// ## m5-t24
+/// The fold candidates of a version with parser folds: `token` (the analysis's, sorted as
+/// [`folding_ranges`] sorts them) without the blocks that start inside a statement with a tree
+/// (other than inside a dollar-quoted string, which the tree does not read), with that
+/// statement's own blocks from its tree in their place.
+pub(crate) fn merge(
+    token: &[FoldRange],
+    doc: &DocSnapshot,
+    items: &[crate::highlight::L2Item],
+) -> Vec<FoldRange> {
+    /// A parsed statement: its range, its L2, the dollar-quoted strings inside it.
+    type Parsed<'a> = (
+        &'a Range<usize>,
+        &'a crate::highlight::StmtL2,
+        Vec<Range<usize>>,
+    );
+    let lexed = doc.lexed();
+    let parsed: Vec<Parsed<'_>> = items
+        .iter()
+        .filter_map(|(r, l2)| {
+            let l2 = l2.as_deref()?;
+            let tr = sql_text::TextRange::new(size(r.start), size(r.end));
+            let dollars = if lexed.is_empty() {
+                Vec::new()
+            } else {
+                lexed
+                    .tokens_in(tr)
+                    .filter(|&i| lexed.kind(i) == TokenKind::DollarString)
+                    .map(|i| range(lexed.range(i)))
+                    .collect()
+            };
+            Some((r, l2, dollars))
+        })
+        .collect();
+    let mut out: Vec<FoldRange> = token
+        .iter()
+        .filter(|f| {
+            if f.kind != FoldKind::Block {
+                return true;
+            }
+            let at = parsed.partition_point(|(r, _, _)| r.end <= f.range.start);
+            match parsed.get(at) {
+                Some((r, _, dollars)) if r.start <= f.range.start => dollars
+                    .iter()
+                    .any(|d| d.start <= f.range.start && f.range.end <= d.end),
+                _ => true,
+            }
+        })
+        .cloned()
+        .collect();
+    for (r, l2, _) in &parsed {
+        out.extend(l2.folds.iter().map(|(rel, kind)| FoldRange {
+            range: r.start + rel.start as usize..r.start + rel.end as usize,
+            kind: *kind,
+        }));
+    }
+    out.sort_by(|a, b| {
+        a.range
+            .start
+            .cmp(&b.range.start)
+            .then(b.range.end.cmp(&a.range.end))
+    });
+    out.dedup_by(|b, a| a.range == b.range);
+    out
+}
+
+fn size(n: usize) -> sql_text::TextSize {
+    sql_text::TextSize::from(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
 /// The foldable ranges at `version`: the latest analysis's, mapped through the changes since
 /// as the editor maps a fold (`hacivat_text::fold::map_fold`: text typed at a range's start goes
 /// above it, at its end stays outside; fix round 1, M10); a range whose first character an edit
 /// deleted goes. None when the analysis is newer or the changes since are no longer known. The
 /// editor asks once per version and again when an analysis lands.
+///
+/// ## m5-t24: the newest syntax's candidates (with parser folds, [`merge`]) when the changes
+/// since it are known (## m5-t24-fr1: under an older SQL context too, until the new one lands), mapped the same way, even
+/// when a newer analysis landed: until the next syntax lands, a parsed statement's blocks do not
+/// fall back to the token rules' on every keystroke. The editor asks again when a syntax lands.
 pub(crate) fn at(sh: &DocShared, version: u64) -> Arc<[FoldRange]> {
+    // ## m5-t24-fr1: an older context's syntax too, until the new one lands (a connect keeps
+    // the `VALUES` rows and `DELIMITER` bodies).
+    if let Some(s) = sh.syntax()
+        && s.version <= version
+        && let Some(folds) = mapped(sh, s.version, &s.l2.folds, version)
+    {
+        return folds;
+    }
     let Some(a) = sh.latest() else {
         return Arc::from([]);
     };
-    if a.version == version {
-        return a.folds.clone();
+    mapped(sh, a.version, &a.folds, version).unwrap_or_else(|| Arc::from([]))
+}
+
+/// `folds` (of version `from`) at `version`; `None` when `from` is newer or the changes since
+/// are not known.
+fn mapped(
+    sh: &DocShared,
+    from: u64,
+    folds: &Arc<[FoldRange]>,
+    version: u64,
+) -> Option<Arc<[FoldRange]>> {
+    if from == version {
+        return Some(folds.clone());
     }
-    if a.version > version {
-        return Arc::from([]);
+    if from > version {
+        return None;
     }
-    sh.with_descs(a.version, version, |descs| {
-        a.folds
+    sh.with_descs(from, version, |descs| {
+        folds
             .iter()
             .filter_map(|f| {
                 let mut r = f.range.clone();
@@ -375,5 +501,5 @@ pub(crate) fn at(sh: &DocShared, version: u64) -> Arc<[FoldRange]> {
             })
             .collect::<Vec<_>>()
     })
-    .map_or_else(|| Arc::from([]), Arc::from)
+    .map(Arc::from)
 }

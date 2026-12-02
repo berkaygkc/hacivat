@@ -88,19 +88,19 @@ pub(crate) fn anchor_of(layout: &FrameLayout, start: usize) -> Option<AnchorAt> 
     if start > layout.buffer.len_bytes() {
         return None;
     }
-    let line = u32::try_from(layout.buffer.byte_to_line(start)).ok()?;
-    let row = layout.row(line)?;
-    let x = layout.x_for_offset(start)?;
+    // ## m5-t12b (named lines): the visual row of `start` (a wrapped line's continuation row).
+    let p = layout.point_for_offset(start)?;
+    let (top, x) = (p.y, p.x);
     let lh = layout.rows().line_height;
     let area = layout.rows().bounds;
     // A line scrolled out of the text area is not painted for the eye either.
-    if row.top + lh <= area.top() || row.top >= area.bottom() {
+    if top + lh <= area.top() || top >= area.bottom() {
         return None;
     }
     Some(AnchorAt {
         x,
-        top: row.top,
-        bottom: row.top + lh,
+        top,
+        bottom: top + lh,
     })
 }
 

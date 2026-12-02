@@ -1819,6 +1819,8 @@ fn editor_config(cx: &App) -> EditorConfig {
         // ## m4b-t18-run-as-script (named exception; carries-w1 T11/T18): the host takes the
         // 20-100 MB paste question (`run_as_script::ask_paste`).
         confirm_large_paste: true,
+        // ## m5-t12b (named line): `editor.soft_wrap` (D-071: off).
+        soft_wrap: s.soft_wrap,
         ..EditorConfig::default()
     }
 }
