@@ -44,6 +44,10 @@ pub(super) fn select_all(v: &mut EditorView, _: &mut Window, cx: &mut Cx<'_>) {
 
 pub(super) fn escape(v: &mut EditorView, _: &mut Window, cx: &mut Cx<'_>) {
     super::acted(v);
+    // ## m5-t08-hover (named line): an open hover card closes first (the key is its).
+    if crate::hover::escape(v, cx) {
+        return;
+    }
     let Some(collapsed) = v.model.selection().collapse() else {
         // Nothing to collapse: not consumed. The next Tab leaves the editor.
         v.commands.released = Some(Moment::of(v));

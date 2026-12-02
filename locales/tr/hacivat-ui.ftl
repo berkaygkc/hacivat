@@ -5549,3 +5549,30 @@ hv-replace-unchanged = Değiştirilecek bir şey yok: hiçbir eşleşme değişm
 hv-replace-failed = Hiçbir şey değiştirilmedi: değişiklikler uygulanamadı.
 # Review: PO
 hv-replace-gave-up = Hiçbir şey değiştirilmedi: metin değişmeye devam etti. Tümünü değiştir'i yeniden deneyin.
+
+## m5-t08-diagnostics
+# Review: PO
+hv-diag-a11y = { $severity ->
+        [error] Hata: { $message }
+        [warning] Uyarı: { $message }
+        [info] Bilgi: { $message }
+       *[hint] İpucu: { $message }
+    }
+# Review: PO
+hv-diag-at-line = { $text }, satır { $line }
+# Review: PO
+hv-diag-stale = Çalıştıktan sonra düzenlendi; artık geçerli olmayabilir.
+# Review: PO
+hv-diag-fold-badge = Katlanan satırlarda { $n } hata
+# Review: PO
+hv-diag-tip-more = Bu satırda { $n } sorun daha
+
+## m5-t08-hover
+# Review: PO
+hv-hover-apply = Düzeltmeyi uygula
+# Review: PO
+hv-hover-focus-hint = Yine { $key } bu karta geçer
+# Review: PO
+hv-hover-back-hint = { $esc } düzenleyiciye döner
+# Review: PO
+hv-hover-fix-not-applied = Düzeltme uygulanmadı: metin değişti ya da doğrulanamadı.

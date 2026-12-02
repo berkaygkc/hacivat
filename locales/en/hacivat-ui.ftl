@@ -5681,3 +5681,47 @@ hv-replace-unchanged = Nothing to replace: no match would change.
 hv-replace-failed = Nothing was replaced: the changes could not be applied.
 # Shown in the replace row, and said politely, when Replace all stopped because the text kept changing while it ran (it tried again several times); nothing was replaced.
 hv-replace-gave-up = Nothing was replaced: the text kept changing. Try Replace all again.
+
+## m5-t08-diagnostics
+# The diagnostics in the SQL editor (design/m5-language NOTES surfaces 2 and 3): the gutter glyph's name, the editor's description and the announcement of Next problem.
+# Variables:
+#   $severity (String) - error, warning, info or hint.
+#   $message (String) - the diagnostic's message as the language service wrote it, e.g. Comparing with = NULL is never true.
+hv-diag-a11y = { $severity ->
+        [error] Error: { $message }
+        [warning] Warning: { $message }
+        [info] Info: { $message }
+       *[hint] Hint: { $message }
+    }
+# Said politely when Next problem or Previous problem moves the caret to a problem.
+# Variables:
+#   $text (String) - the problem as hv-diag-a11y says it, e.g. Warning: Comparing with = NULL is never true.
+#   $line (Number) - the problem's line, from 1.
+hv-diag-at-line = { $text }, line { $line }
+# A line of the hover card of a server error whose statement was edited after it ran.
+hv-diag-stale = Edited since it ran: this may no longer apply.
+# The tooltip and accessible name of the error badge after a folded header's "⋯ n lines".
+# Variables:
+#   $n (Number) - how many errors the folded lines hold, e.g. 2.
+hv-diag-fold-badge = { $n ->
+        [one] { $n } error inside the fold
+       *[other] { $n } errors inside the fold
+    }
+# The last line of a gutter diagnostic glyph's tooltip when the line has more problems than it lists.
+# Variables:
+#   $n (Number) - how many more problems the line has, e.g. 2.
+hv-diag-tip-more = { $n } more on this line
+
+## m5-t08-hover
+# The hover card's button that applies a verified, safe fix to the SQL text.
+hv-hover-apply = Apply fix
+# The hover card's footer while the keyboard is in the editor: pressing the Show info key again moves into the card.
+# Variables:
+#   $key (String) - the Show info key as the keymap writes it, e.g. ⌃J.
+hv-hover-focus-hint = { $key } again moves into this card
+# The hover card's footer while the keyboard is in the card.
+# Variables:
+#   $esc (String) - the Escape key as the keymap writes it, e.g. esc.
+hv-hover-back-hint = { $esc } back to the editor
+# Said politely when a fix chosen in the hover card could not be applied (the text changed, or the fix could not be verified); nothing changed.
+hv-hover-fix-not-applied = The fix wasn't applied: the text changed or it could not be verified.

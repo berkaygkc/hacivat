@@ -440,8 +440,9 @@ fn horizontal_thumb_drags(cx: &mut TestAppContext) {
         })
     };
     let before = x0(&o);
-    // The thumb sits at the text area's bottom left (the gutter is 58 px wide).
-    let at = point(px(70.0), px(595.0));
+    // The thumb sits at the text area's bottom left (the gutter is 72 px wide; ## m5-t08-diagnostics,
+    // named exception: 58 + the diagnostics column).
+    let at = point(px(84.0), px(595.0));
     o.vcx
         .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     o.vcx.simulate_mouse_move(

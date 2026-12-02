@@ -701,6 +701,8 @@ pub(crate) fn prepaint_buttons(
         let target = view.clone();
         let mut el = div()
             .id(("hv-gutter-run", u64::from(line)))
+            // ## m5-t08-diagnostics (named line): the column tests find the ▶ by its box.
+            .debug_selector(move || format!("gutter-run-{line}"))
             .w(px(PLAY_W))
             .h(lh)
             .flex()

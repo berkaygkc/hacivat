@@ -150,9 +150,10 @@ fn caret_selection_gutter_geometry(cx: &mut TestAppContext) {
     let rows = *layout.rows();
     let x = |b: usize| f32::from(layout.x_for_offset(b).unwrap());
     let adv = x(1) - x(0);
-    // The gutter: 58 px for three digits; the text 8 px right of it, 6 px below the top.
-    assert!(close(f32::from(rows.bounds.left()), 58.0), "{rows:?}");
-    assert!(close(x(0), 58.0 + 8.0));
+    // ## m5-t08-diagnostics (named exception, D-M5-T2-4): 72 px (58 + the diagnostics column).
+    // The gutter: 72 px for three digits; the text 8 px right of it, 6 px below the top.
+    assert!(close(f32::from(rows.bounds.left()), 72.0), "{rows:?}");
+    assert!(close(x(0), 72.0 + 8.0));
     assert!(close(f32::from(rows.first_y), 6.0));
     // One panel ground under the code and the gutter (no gutter fill, no seam: NOTES §1).
     let ground = quads(vcx, c.panel.to_hsla());
@@ -167,12 +168,12 @@ fn caret_selection_gutter_geometry(cx: &mut TestAppContext) {
     let sel = quads(vcx, c.blue_tint_strong.to_hsla());
     assert_eq!(sel.len(), 1, "{sel:?}");
     let (sx, sy, sw, sh) = sel[0];
-    assert!(close(sx, 66.0) && close(sy, 6.0) && close(sw, 6.0 * adv) && close(sh, 18.0));
+    assert!(close(sx, 80.0) && close(sy, 6.0) && close(sw, 6.0 * adv) && close(sh, 18.0));
     // The caret: 2 × 16 px `blue`, centred on the boundary after "SELECT", 1 px below the row.
     let caret = quads(vcx, c.blue.to_hsla());
     assert_eq!(caret.len(), 1, "{caret:?}");
     let (cx_, cy, cw, ch) = caret[0];
-    assert!(close(cx_, 66.0 + 6.0 * adv - 1.0), "{caret:?}");
+    assert!(close(cx_, 80.0 + 6.0 * adv - 1.0), "{caret:?}");
     assert!(
         close(cy, 7.0) && close(cw, 2.0) && close(ch, 16.0),
         "{caret:?}"
@@ -196,7 +197,7 @@ fn caret_selection_gutter_geometry(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_gutter_grows_with_the_last_line_number_and_controls_are_chips(cx: &mut TestAppContext) {
     let c = &DARK.colors;
-    // 10,000 lines: five digits, so two advances wider than 58 px.
+    // 10,000 lines: five digits, so two advances wider than 72 px (## m5-t08-diagnostics named exception).
     let mut text: String = (0..9_999).map(|i| format!("SELECT {i};\n")).collect();
     text.insert_str(0, "a\u{0}b\n");
     let (e, _, vcx) = open(cx, text);
@@ -205,9 +206,9 @@ fn the_gutter_grows_with_the_last_line_number_and_controls_are_chips(cx: &mut Te
     let adv = x(1) - x(0);
     assert!(close(
         f32::from(layout.rows().bounds.left()),
-        58.0 + 2.0 * adv
+        72.0 + 2.0 * adv
     ));
-    assert!(close(x(0), 58.0 + 2.0 * adv + 8.0));
+    assert!(close(x(0), 72.0 + 2.0 * adv + 8.0));
     // The NUL is a chip on `seam_soft` between `a` and `b`.
     let chips = quads(vcx, c.seam_soft.to_hsla());
     assert_eq!(chips.len(), 1, "{chips:?}");

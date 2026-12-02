@@ -2979,7 +2979,8 @@ fn hover_gutter(column: Gutter, line: u32) -> Step {
                 let rows = l.rows();
                 let left = f32::from(rows.bounds.left());
                 let x = match column {
-                    Gutter::Run => left - 58.0 + 14.0,
+                    // ## m5-t08-diagnostics (named exception): the gutter is 72 px (D-M5-T2-4).
+                    Gutter::Run => left - 72.0 + 14.0,
                     Gutter::Fold => left - 7.0,
                 };
                 let lh = f32::from(rows.line_height);

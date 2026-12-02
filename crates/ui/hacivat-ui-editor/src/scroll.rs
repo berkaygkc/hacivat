@@ -31,6 +31,10 @@ pub(crate) struct ScrollState {
     pub scroll_x: f64,
     /// The next frame shows the main caret.
     pub reveal: bool,
+    // ## m5-t08-diagnostics (named item)
+    /// With `reveal`: a caret line out of view is centred (`editor.next_problem`), not
+    /// revealed by the least amount.
+    pub center: bool,
     /// The widest row painted since the text was last replaced: `scroll_x` is clamped to it,
     /// so a long line scrolling out of view vertically does not pull the view back sideways.
     pub known_width: f64,
@@ -47,6 +51,7 @@ impl Default for ScrollState {
             },
             scroll_x: 0.0,
             reveal: false,
+            center: false,
             known_width: 0.0,
         }
     }
@@ -127,6 +132,20 @@ impl ScrollState {
         } else if want_bottom > top + view_h {
             self.set_top(map, want_bottom - view_h, view_h);
         }
+    }
+
+    // ## m5-t08-diagnostics (named item)
+    /// Centres row `line` in a view `view_h` tall when it is not fully inside it; leaves the
+    /// view as it is otherwise (the Still Focus Rule: no jump for a line already in view).
+    pub fn center_line(&mut self, map: &HeightMap, line: u32, view_h: f64) {
+        let row_top = map.y_of(line);
+        let row_bottom = map.y_of(line.saturating_add(1));
+        let top = self.top(map);
+        if row_top >= top && row_bottom <= top + view_h {
+            return;
+        }
+        let mid = (row_top + row_bottom) / 2.0;
+        self.set_top(map, mid - view_h / 2.0, view_h);
     }
 
     /// Scrolls the least so that the content x `x` (from the text's left edge) sits at least

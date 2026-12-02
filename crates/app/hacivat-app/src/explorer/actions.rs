@@ -296,7 +296,9 @@ mod xtb {
             // (what Expand all opens it from) says whether it has any.
             let has_kids = match model.object_has_children(row.key) {
                 Some(any) => any,
-                None => matches!(model.children(row.key), ChildState::Loaded(ref k) if !k.is_empty()),
+                None => {
+                    matches!(model.children(row.key), ChildState::Loaded(ref k) if !k.is_empty())
+                }
             };
             let openable = has_kids
                 && model
