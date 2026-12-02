@@ -1250,6 +1250,11 @@ fn create_view(p: &mut Parser<'_>) -> StmtKind {
         p.expect_kw(kw::CHECK);
         p.expect_kw(kw::OPTION);
         m.complete(p, K::CHECK_OPTION);
+        if recursive {
+            // ## m5-t14b-fr1: the server's grammar refuses a check option on a recursive view
+            // ("WITH CHECK OPTION not supported on recursive views").
+            p.error(E::UnsupportedFeature);
+        }
     }
     StmtKind::CreateView
 }
@@ -1737,13 +1742,16 @@ fn create_routine(p: &mut Parser<'_>, procedure: bool) -> StmtKind {
     or_replace(p);
     p.bump(); // FUNCTION | PROCEDURE
     routine_name(p);
+    let mut outputs = false;
     if p.at(K::L_PAREN) {
-        param_list(p, true);
+        outputs = param_list(p, true);
     } else {
         p.error(E::UnexpectedToken);
     }
-    if !procedure && p.at_kw(kw::RETURNS) {
-        returns_clause(p);
+    if !procedure && p.at_kw(kw::RETURNS) && returns_clause(p) && outputs {
+        // ## m5-t14b-fr1: the server's grammar ("OUT and INOUT arguments aren't allowed in TABLE
+        // functions").
+        p.error(E::UnexpectedToken);
     }
     let mut body = false;
     loop {
@@ -1779,14 +1787,16 @@ fn routine_name(p: &mut Parser<'_>) {
 }
 
 /// `PARAM_LIST { '(' (PARAM (',' PARAM)*)? ')' }` at `(`, one nesting level (`defaults`: a
-/// parameter may have `DEFAULT e` or `= e`).
-pub(crate) fn param_list(p: &mut Parser<'_>, defaults: bool) {
+/// parameter may have `DEFAULT e` or `= e`); answers whether a parameter is an output (`OUT`,
+/// `INOUT`, `IN OUT`).
+pub(crate) fn param_list(p: &mut Parser<'_>, defaults: bool) -> bool {
     let m = p.start();
+    let mut outputs = false;
     let _ = p.nest(|p| {
         p.bump(); // (
         if !p.at(K::R_PAREN) {
             loop {
-                param(p, defaults);
+                outputs |= param(p, defaults);
                 if !p.eat(K::COMMA) {
                     break;
                 }
@@ -1795,6 +1805,7 @@ pub(crate) fn param_list(p: &mut Parser<'_>, defaults: bool) {
         expect_r_paren(p);
     });
     m.complete(p, K::PARAM_LIST);
+    outputs
 }
 
 /// Whether the token `n` ahead is a parameter mode word (`IN`, `OUT`, `INOUT`, `VARIADIC`).
@@ -1804,28 +1815,31 @@ fn nth_mode(p: &Parser<'_>, n: usize) -> bool {
         .any(|w| nth_word(p, n, w))
 }
 
-/// The mode words at the current token (`IN [OUT]`, `OUT`, `INOUT`, `VARIADIC`).
-fn param_mode(p: &mut Parser<'_>) -> bool {
+/// The mode words at the current token (`IN [OUT]`, `OUT`, `INOUT`, `VARIADIC`): `None` when
+/// none, else whether the mode is an output.
+fn param_mode(p: &mut Parser<'_>) -> Option<bool> {
     if !nth_mode(p, 0) {
-        return false;
+        return None;
     }
     let in_ = nth_word(p, 0, "IN");
+    let mut output = nth_word(p, 0, "OUT") || nth_word(p, 0, "INOUT");
     p.bump();
     if in_ && nth_word(p, 0, "OUT") {
+        output = true;
         p.bump();
     }
-    true
+    Some(output)
 }
 
 /// `PARAM { mode? NAME? mode? TYPE_REF PARAM_DEFAULT? }` (`func_arg`: `[mode] [name] type`
 /// or `name mode type`): a name is a `type_function_name` followed by the start of a type.
-fn param(p: &mut Parser<'_>, defaults: bool) {
+fn param(p: &mut Parser<'_>, defaults: bool) -> bool {
     let m = p.start();
-    let moded = param_mode(p);
+    let mut mode = param_mode(p);
     if param_name_ahead(p) {
         names::name_node(p, K::NAME, Pos::TypeFunc);
-        if !moded {
-            param_mode(p);
+        if mode.is_none() {
+            mode = param_mode(p);
         }
     }
     type_ref(p);
@@ -1836,6 +1850,7 @@ fn param(p: &mut Parser<'_>, defaults: bool) {
         d.complete(p, K::PARAM_DEFAULT);
     }
     m.complete(p, K::PARAM);
+    mode == Some(true)
 }
 
 /// Whether a parameter name starts here: a name, then a type's first word (not a type of
@@ -1859,10 +1874,12 @@ fn param_name_ahead(p: &Parser<'_>) -> bool {
 }
 
 /// `RETURNS_CLAUSE { 'RETURNS' ('SETOF'? TYPE_REF | 'TABLE' TABLE_ELEMENT_LIST) }`.
-fn returns_clause(p: &mut Parser<'_>) {
+/// Answers whether it is `RETURNS TABLE (…)`.
+fn returns_clause(p: &mut Parser<'_>) -> bool {
     let m = p.start();
     p.bump(); // RETURNS
-    if p.at_kw(kw::TABLE) && p.nth(1) == K::L_PAREN {
+    let table = p.at_kw(kw::TABLE) && p.nth(1) == K::L_PAREN;
+    if table {
         p.bump();
         table_elements(p, ElementMode::Returns);
     } else {
@@ -1870,6 +1887,7 @@ fn returns_clause(p: &mut Parser<'_>) {
         type_ref(p);
     }
     m.complete(p, K::RETURNS_CLAUSE);
+    table
 }
 
 /// `ROUTINE_BODY { 'AS' 'string' (',' 'string')? | 'RETURN' Expr }` (one string token, D-04).
@@ -2337,11 +2355,13 @@ fn rename(p: &mut Parser<'_>, kind_end: usize, relation: bool, of: RenameOf) -> 
     p.bump(); // ALTER
     object_kind(p, kind_end - 1);
     if_exists(p);
-    if relation {
-        p.eat_kw(kw::ONLY);
-    }
+    let only = relation && p.eat_kw(kw::ONLY);
     relation_name(p);
     if relation && at_op(p, "*") {
+        if only {
+            // ## m5-t14b-fr1: `ONLY t *` is not a `relation_expr`.
+            p.error(E::UnexpectedToken);
+        }
         p.bump();
     }
     p.bump(); // RENAME
@@ -2381,9 +2401,13 @@ fn alter_table(p: &mut Parser<'_>) -> StmtKind {
     p.bump(); // ALTER
     p.bump(); // TABLE
     if_exists(p);
-    p.eat_kw(kw::ONLY);
+    let only = p.eat_kw(kw::ONLY);
     relation_name(p);
     if at_op(p, "*") {
+        if only {
+            // ## m5-t14b-fr1: `ONLY t *` is not a `relation_expr`.
+            p.error(E::UnexpectedToken);
+        }
         p.bump();
     }
     loop {
@@ -2735,8 +2759,14 @@ fn grant(p: &mut Parser<'_>) -> StmtKind {
         grantees(p);
     }
     if p.at_kw(kw::WITH) {
-        let admin = p.nth_at_kw(1, kw::ADMIN);
-        if (admin != on) && p.nth_at_kw(2, kw::OPTION) {
+        // ## m5-t14b-fr1: the word is `GRANT` for privileges, `ADMIN` for roles (`WITH OPTION
+        // OPTION` is an error on the server).
+        let word_ok = if on {
+            p.nth_at_kw(1, kw::GRANT)
+        } else {
+            p.nth_at_kw(1, kw::ADMIN)
+        };
+        if word_ok && p.nth_at_kw(2, kw::OPTION) {
             p.bump();
             p.bump();
             p.bump();

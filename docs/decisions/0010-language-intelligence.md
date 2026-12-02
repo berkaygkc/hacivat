@@ -2398,3 +2398,51 @@ the declared-ahead statement without a rule), `probes.txt`; `fuzz/dictionaries/p
 - **Task 16 (MySQL/MariaDB):** the shared rules above changed (`SetAssignment`, `SetValue`,
   `ExplainOption`, `ExplainFlag`, `RollbackStmt`, `RoutineOption`, `CreateTableStmt`'s partition
   slot); MySQL's trees may use the new alternatives or ignore them.
+
+## m5-t14b-fr1 — review fix round 1 (supersedes the m5-t14b points named below)
+
+(The opus hostile review of `1eb21357`: no hidden execution, the TOML rows correct, 3 Important.
+The review's tests are adopted: `sql-safety/tests/m5_t14b_review_hostile.rs` (a grammar-aware
+fuzz against libpg_query with kind, sub-kind, any-depth statement, EXPLAIN-option and COPY checks;
+fixed default seed 1, `RV14B_SEED`/`RV14B_N` override), `sql-parser/tests/m5_t14b_review_head.rs`
+and `m5_t14b_review_depth.rs`, unchanged; its probe lists are folded into `probes.txt`.)
+
+- **I1: five shapes Strict accepted and libpg_query refuses** (each a check in the server's
+  grammar), now errors and `reject` probes: `CREATE RECURSIVE VIEW … WITH [CASCADED|LOCAL] CHECK
+  OPTION`; `OUT`/`INOUT`/`IN OUT` parameters with `RETURNS TABLE (…)` (`VARIADIC` stays
+  allowed); `ALTER TABLE [IF EXISTS] ONLY t * …` on both the subcommand and the `RENAME` paths;
+  `GRANT … WITH <word> OPTION` where the word is not `GRANT` (privileges) or `ADMIN` (roles); `SET
+  TIME ZONE INTERVAL 'v' <fields>` with fields other than `HOUR` or `HOUR TO MINUTE`.
+  **Correction:** `m5-t14b` said the throwaway mutation fuzz "found none"; it did not reach these
+  shapes (token mutations of the goldens never formed them), so that claim held for its inputs
+  only. The review's grammar-aware fuzz now runs with them filtered out as fixed, and finds
+  nothing over 19,599 + 2 × 58,000 statements (seeds 1-3; 15,974 Strict accepts, 58 kinds).
+- **I2: the oracle compares sub-kinds and statements at any depth.** For the nodes libpg_query
+  folds, `pg_query_oracle.rs` reads the discriminating field and requires our kind to be the one
+  it names: `TransactionStmt.kind` (`BEGIN`/`START` → `Begin`, `COMMIT` → `Commit`, `ROLLBACK`
+  and `ROLLBACK TO` → `Rollback`, `SAVEPOINT`, `RELEASE`), `GrantStmt.is_grant` and
+  `GrantRoleStmt.is_grant` (`Grant`/`GrantRole` or `Revoke`), `VacuumStmt.is_vacuumcmd`
+  (`Vacuum`/`Analyze`), `CreateTableAsStmt.objtype` (`CreateTableAs`/`CreateMaterializedView`),
+  `CreateFunctionStmt.is_procedure`, `VariableSetStmt.kind` (`VAR_RESET[_ALL]` → `Reset`, else
+  `Set`). Every statement node of both trees, at any depth, is compared as a multiset of
+  libpg_query node names (`SelectStmt` aside: set operations and subqueries make those counts
+  differ; a routine's `SET` options are `VariableSetStmt`s and a `RETURN e` body a `ReturnStmt` in
+  libpg_query's tree, neither a statement in ours). **Carry for Task 19:** kind agreement is the
+  TOML pair **and** this sub-kind rule. **`pg_supported_kinds.toml` is unchanged and frozen from
+  this round (controller-approved, E5): a change is a ruling.**
+- **I3: Task 26 carries, completed** (adds to `m5-t14b`'s list):
+  - EXPLAIN option names are compared after identifier normalisation, as the server does: a
+    quoted `"analyze"` and a Unicode-quoted `U&"analyz\0065"` are `ANALYZE`; `"ANALYZE"` and
+    `"analyse"` are not (a quoted name keeps its case; only the bare keyword `ANALYSE` is the
+    other spelling); the last repeat of an option wins (`(analyze, analyze false)` does not run).
+  - `SET role = …`, `SET "role" TO …`, `SET session_authorization = …`, `RESET ROLE` and `RESET
+    SESSION AUTHORIZATION` change the session's privileges like `SET ROLE`/`SET SESSION
+    AUTHORIZATION` (the generic `name = value` and `RESET name` forms carry the same names).
+  - `FETCH`/`MOVE` run the cursor's query (rows are produced, functions in it run);
+    `DECLARE … WITH HOLD` materialises the query at commit; `ANALYZE` evaluates expression-index
+    and extended-statistics expressions.
+- **Minors (`statement_head`):** an error at the body's first token (a view's `AS`) hides the head
+  (`≤`, was `<`); junk after the body with no `;` (a leftover `ERROR` after the view's query, the
+  routine's body or the trigger's action) makes the text not one statement: `None`
+  (`pg_head.rs` cases).
+- Probes: 72 new (1,417 now: 763 accept, 509 reject, 145 known-reject).

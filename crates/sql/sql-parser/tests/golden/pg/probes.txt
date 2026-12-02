@@ -1362,3 +1362,78 @@ known-reject	(WITH d AS (DELETE FROM u RETURNING *) SELECT * FROM d)
 accept	EXPLAIN (SELECT 1)
 accept	EXPLAIN ((SELECT 1) UNION (SELECT 2))
 accept	EXPLAIN (VALUES (1))
+# ## m5-t14b-fr1: the review's probes (`ONLY t *`, the `WITH … OPTION` word, a recursive
+# view's check option, OUT arguments with RETURNS TABLE, time zone intervals, EXPLAIN option
+# names, privilege-changing settings, COPY).
+reject	CREATE RECURSIVE VIEW v (a) AS SELECT 1 WITH CHECK OPTION
+reject	CREATE RECURSIVE VIEW v (a) AS SELECT 1 WITH LOCAL CHECK OPTION
+reject	CREATE FUNCTION f(OUT a int) RETURNS TABLE (b int) AS 'x'
+reject	CREATE FUNCTION f(INOUT a int) RETURNS TABLE (b int) AS 'x'
+reject	CREATE FUNCTION f(a IN OUT int) RETURNS TABLE (b int) AS 'x'
+accept	CREATE FUNCTION f(VARIADIC a int[]) RETURNS TABLE (b int) AS 'x'
+reject	ALTER TABLE ONLY t * ADD COLUMN a int
+reject	ALTER TABLE ONLY t * RENAME TO u
+reject	ALTER TABLE IF EXISTS ONLY t * RENAME COLUMN a TO b
+reject	GRANT SELECT ON t TO u WITH OPTION OPTION
+known-reject	GRANT r TO u WITH OPTION OPTION
+known-reject	GRANT r TO u WITH GRANT OPTION
+reject	SET TIME ZONE INTERVAL '1' DAY
+accept	SET TIME ZONE INTERVAL '1' HOUR
+accept	SET TIME ZONE INTERVAL '1:30' HOUR TO MINUTE
+reject	SET TIME ZONE INTERVAL '1' DAY TO HOUR
+known-reject	SET TIME ZONE INTERVAL '1' MINUTE
+accept	SET TIME ZONE INTERVAL '1'
+accept	SET TIME ZONE INTERVAL(2) '1'
+accept	SET role = 'r'
+accept	SET "role" TO r
+accept	SET session_authorization = u
+accept	RESET SESSION AUTHORIZATION
+accept	EXPLAIN ("analyze") DELETE FROM t
+accept	EXPLAIN (analyze, analyze false) DELETE FROM t
+reject	ALTER TABLE ONLY t * OWNER TO r
+reject	ALTER TABLE ONLY t * SET SCHEMA s
+reject	LOCK TABLE ONLY t *
+reject	LOCK ONLY t * IN SHARE MODE
+reject	TRUNCATE ONLY t *
+reject	TRUNCATE ONLY t *, u
+reject	CREATE INDEX ON ONLY t * (a)
+reject	DELETE FROM ONLY t *
+reject	VACUUM ONLY t *
+known-reject	ALTER TABLE ONLY (t) OWNER TO r
+known-reject	LOCK ONLY (t)
+known-reject	TRUNCATE ONLY (t)
+accept	ALTER TABLE t * OWNER TO r
+reject	COMMENT ON TABLE ONLY t IS 'x'
+reject	GRANT SELECT ON ONLY t TO u
+reject	COPY ONLY t TO STDOUT
+reject	COPY t * TO STDOUT
+reject	CREATE TABLE t (a int) INHERITS (ONLY u)
+reject	CREATE TABLE t (LIKE ONLY u)
+reject	ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES ONLY u
+reject	CREATE TABLE t (a int REFERENCES u * (b))
+reject	REFRESH MATERIALIZED VIEW ONLY m
+reject	CREATE POLICY p ON ONLY t USING (true)
+reject	CREATE TRIGGER tr AFTER INSERT ON ONLY t EXECUTE FUNCTION f()
+reject	EXPLAIN ANALYZE DELETE FROM ONLY t *
+reject	ALTER SEQUENCE ONLY q RESTART
+known-reject	ANALYZE t *
+reject	DROP TABLE ONLY t
+reject	DROP TABLE t *
+reject	GRANT SELECT ON t TO u WITH OPTION
+reject	GRANT SELECT ON t TO u WITH ADMIN OPTION
+accept	GRANT SELECT ON t TO u WITH GRANT OPTION
+reject	GRANT SELECT ON t TO u WITH foo OPTION
+reject	GRANT SELECT ON t TO u WITH GRANT
+accept	GRANT r TO u WITH ADMIN OPTION
+known-reject	GRANT r TO u WITH foo OPTION
+reject	REVOKE OPTION OPTION FOR SELECT ON t FROM u
+reject	REVOKE ADMIN OPTION FOR SELECT ON t FROM u
+known-reject	REVOKE foo OPTION FOR r FROM u
+accept	REVOKE ADMIN OPTION FOR r FROM u
+reject	GRANT SELECT ON t TO u WITH GRANT OPTION WITH GRANT OPTION
+accept	EXPLAIN (U&"analyz\0065") DELETE FROM t
+accept	EXPLAIN (analyze 'true') DELETE FROM t
+accept	EXPLAIN (analyze "true") DELETE FROM t
+accept	EXPLAIN (analyze TRUE, analyze FALSE) DELETE FROM t
+accept	COPY t TO PROGRAM U&'x'
+accept	COPY (SELECT 1) TO PROGRAM E'rm\x20-rf'

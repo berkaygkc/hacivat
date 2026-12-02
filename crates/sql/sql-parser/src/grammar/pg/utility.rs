@@ -295,6 +295,24 @@ fn zone_value(p: &mut Parser<'_>) {
     } else if p.at_kw(kw::LOCAL) {
         ident_token(p);
     } else if p.at_kw(kw::INTERVAL) {
+        // ## m5-t14b-fr1: the server's grammar takes `INTERVAL 'v'`, `INTERVAL 'v' HOUR`,
+        // `INTERVAL 'v' HOUR TO MINUTE` and `INTERVAL(p) 'v'` only ("time zone interval must be
+        // HOUR or HOUR TO MINUTE").
+        let fields = if p.nth(1) == K::STRING { 2 } else { usize::MAX };
+        let field =
+            |w: &str| p.nth(fields) == K::WORD && p.nth_text(fields).eq_ignore_ascii_case(w);
+        let any_field = ["YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"]
+            .iter()
+            .any(|w| field(w));
+        if fields != usize::MAX && any_field {
+            let to =
+                p.nth(fields + 1) == K::WORD && p.nth_text(fields + 1).eq_ignore_ascii_case("TO");
+            let minute = p.nth(fields + 2) == K::WORD
+                && p.nth_text(fields + 2).eq_ignore_ascii_case("MINUTE");
+            if !(field("HOUR") && (!to || minute)) {
+                p.error(E::UnexpectedToken);
+            }
+        }
         match super::expr::primary(p) {
             Some(c) if c.kind() == K::TYPED_LITERAL || c.kind() == K::INTERVAL_EXPR => {}
             Some(_) => p.error(E::UnexpectedToken),

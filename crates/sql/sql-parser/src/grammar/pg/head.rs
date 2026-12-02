@@ -42,7 +42,26 @@ pub(crate) fn statement_head(text: &str, ctx: &DialectCtx) -> Option<StmtHead> {
         _ => return None,
     };
     let body = body_start(&stmt, kind)?;
-    if p.errors.iter().any(|e| e.range.start() < body) {
+    // ## m5-t14b-fr1: an error at the body's first token (a view's `AS`) hides the head too.
+    if p.errors.iter().any(|e| e.range.start() <= body) {
+        return None;
+    }
+    // ## m5-t14b-fr1: so does junk after the body (the statement's leftover `ERROR` after the
+    // view's query, the routine's body or the trigger's action): the text is not one statement.
+    let body_node = match kind {
+        StmtKind::CreateView => K::SELECT_STMT,
+        StmtKind::CreateTrigger => K::TRIGGER_ACTION,
+        _ => K::ROUTINE_BODY,
+    };
+    if let Some(end) = stmt
+        .children()
+        .filter(|c| c.kind() == body_node)
+        .map(|c| c.text_range().end())
+        .last()
+        && stmt
+            .children()
+            .any(|c| c.kind() == K::ERROR && c.text_range().start() >= end)
+    {
         return None;
     }
     let or_replace = stmt.children().any(|c| c.kind() == K::OR_REPLACE);

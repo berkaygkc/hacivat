@@ -23,7 +23,7 @@
 //! It lives in `sql-safety` (a named exception, new file) because this crate already depends on
 //! both `sql-parser` and `sql-oracle-pg`; no manifest changes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -50,6 +50,12 @@ struct Verdict<K> {
     kind: K,
     bodies: Vec<&'static str>,
     inner: Vec<String>,
+    /// ## m5-t14b-fr1: every statement node of the tree, at any depth, by libpg_query node name
+    /// (the queries, `SelectStmt`, aside: set operations and subqueries make those differ).
+    stmts: BTreeMap<String, usize>,
+    /// ## m5-t14b-fr1: for the nodes libpg_query folds, the `StmtKind` its discriminating field
+    /// names (`TransactionStmt.kind`, `GrantStmt.is_grant`, …); ours: our kind.
+    sub: Option<String>,
 }
 
 /// Our Strict verdict in `ctx`, on a big-stack thread (R-M5-25).
@@ -86,10 +92,21 @@ fn ours(sql: &str, ctx: DialectCtx) -> Option<Verdict<StmtKind>> {
         }
         bodies.sort_unstable();
         let stmt = root.first_child()?;
+        let mut stmts = BTreeMap::new();
+        for n in root.descendants().filter(|n| is_stmt(n.kind())) {
+            if !matches!(
+                n.kind(),
+                SyntaxKind::SELECT_STMT | SyntaxKind::VALUES_STMT | SyntaxKind::TABLE_STMT
+            ) {
+                *stmts.entry(pg_name_any(&n)).or_insert(0) += 1;
+            }
+        }
         Some(Verdict {
             kind,
             bodies,
             inner: our_inner(&stmt),
+            stmts,
+            sub: Some(kind.name().to_string()),
         })
     })
     .unwrap()
@@ -154,11 +171,18 @@ fn pg_name_of(n: &SyntaxNode) -> &'static str {
                 "ViewStmt"
             }
         }
-        SyntaxKind::GRANT_STMT => {
+        SyntaxKind::GRANT_STMT | SyntaxKind::REVOKE_STMT => {
             if word("ON") {
                 "GrantStmt"
             } else {
                 "GrantRoleStmt"
+            }
+        }
+        SyntaxKind::CREATE_TYPE_STMT => {
+            if word("ENUM") {
+                "CreateEnumStmt"
+            } else {
+                "CompositeTypeStmt"
             }
         }
         SyntaxKind::CREATE_INDEX_STMT => "IndexStmt",
@@ -168,6 +192,28 @@ fn pg_name_of(n: &SyntaxNode) -> &'static str {
         SyntaxKind::REFRESH_MATVIEW_STMT => "RefreshMatViewStmt",
         SyntaxKind::EXECUTE_STMT => "ExecuteStmt",
         k => node_of_syntax(k),
+    }
+}
+
+/// ## m5-t14b-fr1: the libpg_query node any statement node of our tree stands for: the shared
+/// nodes as [`pg_name_of`] tells them apart, every other one the TOML file's only node for the
+/// kinds that build it.
+fn pg_name_any(n: &SyntaxNode) -> String {
+    let name = pg_name_of(n);
+    if name != "other" {
+        return name.to_string();
+    }
+    let mut nodes: BTreeSet<&str> = BTreeSet::new();
+    for k in StmtKind::ALL.iter().filter(|k| k.node_kind() == n.kind()) {
+        for (kind, node) in kind_pairs() {
+            if kind == k.name() {
+                nodes.insert(node);
+            }
+        }
+    }
+    match nodes.len() {
+        1 => nodes.into_iter().next().unwrap().to_string(),
+        _ => format!("?{:?}:{nodes:?}", n.kind()),
     }
 }
 
@@ -231,10 +277,59 @@ fn theirs(sql: &str) -> Option<Verdict<String>> {
         N::CreateSchemaStmt(s) => s.schema_elts.iter().map(name_of).collect(),
         _ => Vec::new(),
     };
+    // ## m5-t14b-fr1: every statement node at any depth (a routine's `SET` options are
+    // `VariableSetStmt`s there, a `RETURN e` body a `ReturnStmt`: neither is a statement here).
+    let mut stmts = BTreeMap::new();
+    for (at, m) in text.match_indices("node: Some(") {
+        let rest = &text[at + m.len()..];
+        let nm = &rest[..rest.find('(').unwrap_or(0)];
+        let nested_set = nm == "VariableSetStmt" && kind != "VariableSetStmt";
+        if nm.ends_with("Stmt") && !matches!(nm, "SelectStmt" | "ReturnStmt") && !nested_set {
+            *stmts.entry(nm.to_string()).or_insert(0) += 1;
+        }
+    }
+    // ## m5-t14b-fr1: the sub-kind of a folded node, from its discriminating field.
+    let sub = match top.node.as_ref()? {
+        N::TransactionStmt(x) => {
+            use pb::TransactionStmtKind as T;
+            Some(match T::try_from(x.kind) {
+                Ok(T::TransStmtBegin | T::TransStmtStart) => "Begin",
+                Ok(T::TransStmtCommit) => "Commit",
+                Ok(T::TransStmtRollback | T::TransStmtRollbackTo) => "Rollback",
+                Ok(T::TransStmtSavepoint) => "Savepoint",
+                Ok(T::TransStmtRelease) => "Release",
+                _ => "?transaction",
+            })
+        }
+        N::GrantStmt(x) => Some(if x.is_grant { "Grant" } else { "Revoke" }),
+        N::GrantRoleStmt(x) => Some(if x.is_grant { "GrantRole" } else { "Revoke" }),
+        N::VacuumStmt(x) => Some(if x.is_vacuumcmd { "Vacuum" } else { "Analyze" }),
+        N::CreateFunctionStmt(x) => Some(if x.is_procedure {
+            "CreateProcedure"
+        } else {
+            "CreateFunction"
+        }),
+        N::CreateTableAsStmt(x) => Some(if x.objtype == pb::ObjectType::ObjectMatview as i32 {
+            "CreateMaterializedView"
+        } else {
+            "CreateTableAs"
+        }),
+        N::VariableSetStmt(x) => {
+            use pb::VariableSetKind as V;
+            Some(match V::try_from(x.kind) {
+                Ok(V::VarReset | V::VarResetAll) => "Reset",
+                _ => "Set",
+            })
+        }
+        _ => None,
+    }
+    .map(str::to_string);
     Some(Verdict {
         kind,
         bodies,
         inner,
+        stmts,
+        sub,
     })
 }
 
@@ -282,7 +377,11 @@ fn agree_in(sql: &str, ctx: DialectCtx) -> (Option<StmtKind>, Option<String>) {
     let (o, t) = (ours(sql, ctx), theirs(sql));
     if let Some(o) = &o {
         let ok = t.as_ref().is_some_and(|t| {
-            kinds_agree(o.kind, &t.kind) && t.bodies == o.bodies && t.inner == o.inner
+            kinds_agree(o.kind, &t.kind)
+                && t.bodies == o.bodies
+                && t.inner == o.inner
+                && t.stmts == o.stmts
+                && t.sub.as_ref().is_none_or(|sub| Some(sub) == o.sub.as_ref())
         });
         assert!(
             ok,

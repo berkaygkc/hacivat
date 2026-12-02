@@ -142,6 +142,16 @@ fn head_of_two_statements_is_none() {
     ] {
         assert!(head(text).is_none(), "{text}");
     }
+    // ## m5-t14b-fr1: junk after the body without a `;` is not one statement; an error at the
+    // body's first token (a view's `AS`) hides the head.
+    for text in [
+        "CREATE FUNCTION f() RETURNS int AS 'x' LANGUAGE sql DROP TABLE t",
+        "CREATE TRIGGER g AFTER INSERT ON t EXECUTE FUNCTION f() CREATE VIEW v AS SELECT 1",
+        "CREATE VIEW v AS SELECT 1 garbage garbage",
+        "CREATE VIEW v (a, b AS SELECT 1",
+    ] {
+        assert!(head(text).is_none(), "{text}");
+    }
     // One statement with its `;` and comments is still one.
     assert!(head("-- c\nCREATE VIEW v AS SELECT 1; -- d").is_some());
 }
