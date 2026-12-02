@@ -2905,3 +2905,23 @@ tests in `literals.rs`.
   still need Task 26's decision; Strict now refuses the literals above, so on PostgreSQL those are
   an `own_parser_gap` (libpg_query refuses them too, so the classifier denies on its parse error).
 - **Task 20** may reuse `accept_rates` and the listing format.
+
+### Controller rulings (R-M5-71, R-M5-72; supersede the "Controller decision needed" points above)
+
+- **R-M5-71: the ≥ 980 ‰ gate stands, unweakened; Task 14c (PG grammar completeness) closes it**
+  after Task 16 lands, with this task's listings as its worklist (partitions, SQL/JSON and XML
+  special forms, other ALTER/DROP/CREATE TABLE forms, subscripted INSERT/UPDATE targets, other
+  query forms). Until then the two rate tests are `#[ignore = "M5 gate: re-enabled by T14c
+  (R-M5-71)"]`, so the nightly `sql-differential` job stays green. **Gate tests** (the M5 gate, Task
+  45 / E5, runs them with `cargo test -p sql-testkit --features differential --test
+  pg_accept_differential -- --ignored`): `pg_accept_reject_matches_libpg_query` (REL_17_2) and
+  `pg18_corpus_too` (REL_18_6). Their dangerous-bucket half moved into a new test that runs every
+  night, `the_dangerous_bucket_is_empty_on_both_tags`; `kinds_agree_on_every_agree_accept_statement`,
+  `disagreement_listings_are_pinned` (exact sets, unchanged) and the SAFE-06 test run every night too.
+- **R-M5-72: SAFE-06's five supported we-rejects are accepted deviations** from `alg/11` PARSE-02
+  test 10's 100 %: deliberate fail-closed refusals of earlier tasks — `SELECT … INTO` (twice;
+  classifier-unsupported, `m5-t13`), `SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE`
+  (`UNKNOWN_STMT`, `m5-t14b`), `COMMIT PREPARED 'gid'` (no `StmtKind`), and a data-modifying CTE
+  inside a subquery (known-reject, `m5-t14a`; the server's analysis refuses it too). They stay
+  pinned in `SAFE-06-pg-accept-we-reject.tsv`; the gate on SAFE-06 is the safety half,
+  `we_never_accept_what_libpg_rejects_on_safe06` (no dangerous statement, every kind agreeing).

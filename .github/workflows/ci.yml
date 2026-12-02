@@ -1192,9 +1192,9 @@ jobs:
       # The PostgreSQL accept/reject and kind differential against libpg_query (M5 Task 19; E5,
       # R-M5-6, R-M5-10): the REL_17_2 and REL_18_6 corpora (fetched at their pinned digests,
       # never vendored) and SAFE-06's PostgreSQL rows. libpg_query runs in child processes of the
-      # test binary (C-M5-4: its assertion-checking debug build may abort on an input). Gates:
-      # ≥ 980 per mille on supported kinds, an empty dangerous bucket, 100 % kind agreement,
-      # pinned listings.
+      # test binary (C-M5-4: its assertion-checking debug build may abort on an input). Nightly:
+      # an empty dangerous bucket, 100 % kind agreement, pinned listings; the ≥ 980 per mille
+      # rate tests are ignored until T14c (R-M5-71) and run at the M5 gate with --ignored.
       - name: Fetch the PostgreSQL regression corpus (REL_18_6, pinned digest)
         run: cargo xtask fetch-pg-regress --tag REL_18_6
       - name: PG accept/reject and kind differential (REL_17_2, REL_18_6, SAFE-06)

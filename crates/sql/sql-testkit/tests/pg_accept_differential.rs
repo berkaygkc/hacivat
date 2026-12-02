@@ -10,6 +10,10 @@
 //! cargo test -p sql-testkit --features differential --test pg_accept_differential
 //! ```
 //!
+//! R-M5-71 (controller): the two ≥ 980 ‰ gate tests (`pg_accept_reject_matches_libpg_query`,
+//! `pg18_corpus_too`) are `#[ignore]`d until Task 14c (PG grammar completeness) closes the gap
+//! the listings name; the M5 gate runs them with `-- --ignored`. The gate value is unchanged.
+//!
 //! It runs with the `differential` feature in the nightly `sql-differential` job and at the
 //! gate. libpg_query runs in child processes of this test binary (C-M5-4: its
 //! assertion-checking debug build aborts the process on some inputs), started through the
@@ -152,6 +156,7 @@ mod differential {
     }
 
     #[test]
+    #[ignore = "M5 gate: re-enabled by T14c (R-M5-71)"]
     fn pg_accept_reject_matches_libpg_query() {
         let r = run(TAG_17);
         assert!(r.rate_supported_permille() >= 980, "{}", r.summary());
@@ -160,11 +165,32 @@ mod differential {
     }
 
     #[test]
+    #[ignore = "M5 gate: re-enabled by T14c (R-M5-71)"]
     fn pg18_corpus_too() {
         let r = run(TAG_18);
         assert!(r.rate_supported_permille() >= 980, "{}", r.summary());
         assert!(r.dangerous().is_empty(), "{}", r.summary());
         assert!(r.tally.supported >= 30_000, "{}", r.summary());
+    }
+
+    /// R-M5-71: while the two rate gates above are ignored, the safety half runs in every
+    /// nightly: no statement of either corpus that Strict accepts and libpg_query refuses.
+    #[test]
+    fn the_dangerous_bucket_is_empty_on_both_tags() {
+        for r in [run(TAG_17), run(TAG_18)] {
+            let d: Vec<String> = r
+                .dangerous()
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{} {:?} {:?}",
+                        row.entry.file, row.entry.range, row.entry.head
+                    )
+                })
+                .collect();
+            assert!(d.is_empty(), "{}:\n  {}", r.summary(), d.join("\n  "));
+            assert!(r.tally.supported >= 30_000, "{}", r.summary());
+        }
     }
 
     /// SAFE-06's PostgreSQL rows (`bypass/pg.toml`, as the classifier sees them: no client
