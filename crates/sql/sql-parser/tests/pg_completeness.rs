@@ -145,13 +145,25 @@ fn alter_table_subcommands() {
         "ALTER TABLE t ALTER a SET EXPRESSION AS (b + (SELECT 1))",
         K::ALTER_COLUMN_CMD,
     );
-    assert!(a.descendants().any(|n| n.kind() == K::SUBQUERY_EXPR), "{}", dump(&a));
+    assert!(
+        a.descendants().any(|n| n.kind() == K::SUBQUERY_EXPR),
+        "{}",
+        dump(&a)
+    );
     let x = first(
         "ALTER TABLE t ADD EXCLUDE (f(c) WITH &&) WHERE ((SELECT true))",
         K::TABLE_EXCLUDE,
     );
-    assert!(x.descendants().any(|n| n.kind() == K::CALL_EXPR), "{}", dump(&x));
-    assert!(x.descendants().any(|n| n.kind() == K::SUBQUERY_EXPR), "{}", dump(&x));
+    assert!(
+        x.descendants().any(|n| n.kind() == K::CALL_EXPR),
+        "{}",
+        dump(&x)
+    );
+    assert!(
+        x.descendants().any(|n| n.kind() == K::SUBQUERY_EXPR),
+        "{}",
+        dump(&x)
+    );
 }
 
 #[test]
@@ -181,8 +193,14 @@ fn constraints_in_create_table() {
     ] {
         rejects(text);
     }
-    accepts("CREATE TABLE t USING heap2 AS SELECT 1", StmtKind::CreateTableAs);
-    accepts("CREATE TABLE t AS EXECUTE p (1, 2) WITH NO DATA", StmtKind::CreateTableAs);
+    accepts(
+        "CREATE TABLE t USING heap2 AS SELECT 1",
+        StmtKind::CreateTableAs,
+    );
+    accepts(
+        "CREATE TABLE t AS EXECUTE p (1, 2) WITH NO DATA",
+        StmtKind::CreateTableAs,
+    );
     accepts(
         "CREATE MATERIALIZED VIEW m USING heap AS SELECT 1",
         StmtKind::CreateMaterializedView,

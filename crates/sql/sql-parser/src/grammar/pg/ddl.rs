@@ -611,8 +611,8 @@ fn rel_options(p: &mut Parser<'_>, dots: bool) {
 /// constant (a string, a signed number, `TRUE`/`FALSE`) as an expression, or one word (`off`,
 /// `on`, a quoted name: an `IDENT` token, never a column).
 fn option_value(p: &mut Parser<'_>) {
-    let word = (p.at(K::WORD) && !p.at_kw(kw::TRUE) && !p.at_kw(kw::FALSE))
-        || p.at(K::QUOTED_IDENT);
+    let word =
+        (p.at(K::WORD) && !p.at_kw(kw::TRUE) && !p.at_kw(kw::FALSE)) || p.at(K::QUOTED_IDENT);
     if word && !matches!(p.nth(1), K::DOT | K::L_PAREN | K::L_BRACK) {
         ident_token(p);
     } else {
@@ -1069,7 +1069,8 @@ fn at_column_constraint(p: &Parser<'_>) -> bool {
 fn at_column_attribute(p: &Parser<'_>, after_not_null: bool) -> bool {
     p.at_kw(kw::DEFERRABLE)
         || (p.at_kw(kw::NOT) && (p.nth_at_kw(1, kw::DEFERRABLE) || p.nth_at_kw(1, kw::ENFORCED)))
-        || (p.at_kw(kw::INITIALLY) && (p.nth_at_kw(1, kw::DEFERRED) || p.nth_at_kw(1, kw::IMMEDIATE)))
+        || (p.at_kw(kw::INITIALLY)
+            && (p.nth_at_kw(1, kw::DEFERRED) || p.nth_at_kw(1, kw::IMMEDIATE)))
         || p.at_kw(kw::ENFORCED)
         || (after_not_null && p.at_kw(kw::NO) && p.nth_at_kw(1, kw::INHERIT))
 }
@@ -1113,7 +1114,8 @@ mod cas {
 /// [`attribute_bit`]); PG 18's `[NOT] ENFORCED` is gated.
 fn constraint_attribute(p: &mut Parser<'_>) {
     let m = p.start();
-    let two = (p.at_kw(kw::NOT) || p.at_kw(kw::NO) || p.at_kw(kw::INITIALLY)) && !p.at_kw(kw::ENFORCED);
+    let two =
+        (p.at_kw(kw::NOT) || p.at_kw(kw::NO) || p.at_kw(kw::INITIALLY)) && !p.at_kw(kw::ENFORCED);
     if p.at_kw(kw::ENFORCED) || p.nth_at_kw(1, kw::ENFORCED) {
         since(p, PG18);
     }
@@ -1146,7 +1148,8 @@ fn constraint_attributes(p: &mut Parser<'_>, of: CasFor) {
     let mut bits = 0u8;
     while let Some(bit) = attribute_bit(p) {
         let new = bits | bit;
-        let conflict = new & (NOT_DEFERRABLE | INITIALLY_DEFERRED) == NOT_DEFERRABLE | INITIALLY_DEFERRED
+        let conflict = new & (NOT_DEFERRABLE | INITIALLY_DEFERRED)
+            == NOT_DEFERRABLE | INITIALLY_DEFERRED
             || new & (NOT_DEFERRABLE | DEFERRABLE) == NOT_DEFERRABLE | DEFERRABLE
             || new & (INITIALLY_IMMEDIATE | INITIALLY_DEFERRED)
                 == INITIALLY_IMMEDIATE | INITIALLY_DEFERRED
@@ -1354,10 +1357,7 @@ fn fk_column_list(p: &mut Parser<'_>) {
     p.bump(); // (
     let mut first = true;
     loop {
-        let period = !first
-            && p.at_kw(kw::PERIOD)
-            && nth_is_name(p, 1)
-            && p.nth(2) == K::R_PAREN;
+        let period = !first && p.at_kw(kw::PERIOD) && nth_is_name(p, 1) && p.nth(2) == K::R_PAREN;
         if period {
             since(p, PG18);
             p.bump();
@@ -2776,10 +2776,9 @@ pub(crate) fn alter_statement(p: &mut Parser<'_>) -> StmtKind {
                 // Only the attribute subcommands are `AlterTableStmt` (`ADD VALUE`, `OWNER TO`,
                 // `SET (…)` are other statements).
                 let at = rename_word_at(p, 1 + kind_len);
-                let attr = (nth_word(p, at, "ADD")
-                    || nth_word(p, at, "DROP")
-                    || nth_word(p, at, "ALTER"))
-                    && nth_word(p, at + 1, "ATTRIBUTE");
+                let attr =
+                    (nth_word(p, at, "ADD") || nth_word(p, at, "DROP") || nth_word(p, at, "ALTER"))
+                        && nth_word(p, at + 1, "ATTRIBUTE");
                 (attr && !has_if).then(|| alter_relation(p, kind_len, AlterOf::Type))
             }
             Some(of) => Some(alter_relation(p, kind_len, of)),
@@ -3068,7 +3067,9 @@ fn alter_action(p: &mut Parser<'_>) {
             p.bump(); // ALTER
             p.eat_kw(kw::COLUMN);
             let ok = fits_int4(p.current_text())
-                && p.current_text().parse::<u32>().is_ok_and(|v| (1..=32767).contains(&v));
+                && p.current_text()
+                    .parse::<u32>()
+                    .is_ok_and(|v| (1..=32767).contains(&v));
             if !ok {
                 p.error(E::UnexpectedToken);
             }
@@ -3184,7 +3185,10 @@ fn seq_option_word(p: &Parser<'_>, n: usize) -> bool {
         || w("START")
         || w("RESTART")
         || w("CYCLE")
-        || (w("NO") && (nth_word(p, n + 1, "CYCLE") || nth_word(p, n + 1, "MAXVALUE") || nth_word(p, n + 1, "MINVALUE")))
+        || (w("NO")
+            && (nth_word(p, n + 1, "CYCLE")
+                || nth_word(p, n + 1, "MAXVALUE")
+                || nth_word(p, n + 1, "MINVALUE")))
         || (w("OWNED") && nth_word(p, n + 1, "BY"))
 }
 
@@ -3355,7 +3359,9 @@ fn generic_options(p: &mut Parser<'_>) {
 /// one starts here (the caller completes the node); `false`, nothing read, otherwise.
 fn alter_table_cmd(p: &mut Parser<'_>) -> bool {
     let w = |p: &Parser<'_>, k: usize, s: &str| nth_word(p, k, s);
-    let rls = |p: &Parser<'_>, k: usize| w(p, k, "ROW") && w(p, k + 1, "LEVEL") && w(p, k + 2, "SECURITY");
+    let rls = |p: &Parser<'_>, k: usize| {
+        w(p, k, "ROW") && w(p, k + 1, "LEVEL") && w(p, k + 2, "SECURITY")
+    };
     if (w(p, 0, "ENABLE") || w(p, 0, "DISABLE") || w(p, 0, "FORCE")) && rls(p, 1) {
         for _ in 0..4 {
             p.bump();
@@ -3534,70 +3540,70 @@ fn object_kind_at(p: &Parser<'_>, n: usize, of: KindsOf) -> Option<(usize, Namin
     let w = |k: usize, s: &str| nth_word(p, n + k, s);
     let comment = of == KindsOf::Comment;
     let rename = of == KindsOf::Rename;
-    Some(if w(0, "MATERIALIZED") && w(1, "VIEW") {
-        (2, Naming::Any)
-    } else if w(0, "FOREIGN") && w(1, "TABLE") {
-        (2, Naming::Any)
-    } else if w(0, "FOREIGN") && w(1, "DATA") && w(2, "WRAPPER") {
-        (3, Naming::Plain)
-    } else if w(0, "TEXT")
-        && w(1, "SEARCH")
-        && (w(2, "PARSER") || w(2, "DICTIONARY") || w(2, "TEMPLATE") || w(2, "CONFIGURATION"))
-    {
-        (3, Naming::Any)
-    } else if (w(0, "ACCESS") && w(1, "METHOD")) || (w(0, "EVENT") && w(1, "TRIGGER")) {
-        (2, Naming::Plain)
-    } else if w(0, "PROCEDURAL") && w(1, "LANGUAGE") {
-        (2, Naming::Plain)
-    } else if w(0, "OPERATOR") && (w(1, "CLASS") || w(1, "FAMILY")) {
-        (2, Naming::OpClass)
-    } else if w(0, "TABLE")
-        || w(0, "VIEW")
-        || w(0, "INDEX")
-        || w(0, "SEQUENCE")
-        || w(0, "TYPE")
-        || w(0, "DOMAIN")
-        || w(0, "COLLATION")
-        || w(0, "CONVERSION")
-        || w(0, "STATISTICS")
-    {
-        (1, Naming::Any)
-    } else if w(0, "SCHEMA")
-        || w(0, "EXTENSION")
-        || w(0, "LANGUAGE")
-        || w(0, "PUBLICATION")
-        || w(0, "SERVER")
-    {
-        (1, Naming::Plain)
-    } else if w(0, "FUNCTION") || w(0, "PROCEDURE") || w(0, "ROUTINE") {
-        (1, Naming::Routine)
-    } else if w(0, "AGGREGATE") {
-        (1, Naming::Aggregate)
-    } else if w(0, "OPERATOR") {
-        (1, Naming::Operator)
-    } else if w(0, "CAST") && !rename {
-        (1, Naming::Cast)
-    } else if w(0, "TRANSFORM") && !rename {
-        (1, Naming::Transform)
-    } else if w(0, "TRIGGER") || w(0, "POLICY") || w(0, "RULE") {
-        (1, Naming::OnTable)
-    } else if comment && w(0, "COLUMN") {
-        (1, Naming::Column)
-    } else if comment && w(0, "CONSTRAINT") {
-        (1, Naming::OnTable)
-    } else if comment && w(0, "LARGE") && w(1, "OBJECT") {
-        (2, Naming::LargeObject)
-    } else if (comment || rename)
-        && (w(0, "DATABASE") || w(0, "SUBSCRIPTION") || w(0, "TABLESPACE"))
-    {
-        (1, Naming::Plain)
-    } else if comment && w(0, "ROLE") {
-        (1, Naming::Plain)
-    } else if rename && (w(0, "ROLE") || w(0, "USER") || w(0, "GROUP")) {
-        (1, Naming::Role)
-    } else {
-        return None;
-    })
+    Some(
+        if (w(0, "MATERIALIZED") && w(1, "VIEW")) || (w(0, "FOREIGN") && w(1, "TABLE")) {
+            (2, Naming::Any)
+        } else if w(0, "FOREIGN") && w(1, "DATA") && w(2, "WRAPPER") {
+            (3, Naming::Plain)
+        } else if w(0, "TEXT")
+            && w(1, "SEARCH")
+            && (w(2, "PARSER") || w(2, "DICTIONARY") || w(2, "TEMPLATE") || w(2, "CONFIGURATION"))
+        {
+            (3, Naming::Any)
+        } else if (w(0, "ACCESS") && w(1, "METHOD"))
+            || (w(0, "EVENT") && w(1, "TRIGGER"))
+            || (w(0, "PROCEDURAL") && w(1, "LANGUAGE"))
+        {
+            (2, Naming::Plain)
+        } else if w(0, "OPERATOR") && (w(1, "CLASS") || w(1, "FAMILY")) {
+            (2, Naming::OpClass)
+        } else if w(0, "TABLE")
+            || w(0, "VIEW")
+            || w(0, "INDEX")
+            || w(0, "SEQUENCE")
+            || w(0, "TYPE")
+            || w(0, "DOMAIN")
+            || w(0, "COLLATION")
+            || w(0, "CONVERSION")
+            || w(0, "STATISTICS")
+        {
+            (1, Naming::Any)
+        } else if w(0, "SCHEMA")
+            || w(0, "EXTENSION")
+            || w(0, "LANGUAGE")
+            || w(0, "PUBLICATION")
+            || w(0, "SERVER")
+        {
+            (1, Naming::Plain)
+        } else if w(0, "FUNCTION") || w(0, "PROCEDURE") || w(0, "ROUTINE") {
+            (1, Naming::Routine)
+        } else if w(0, "AGGREGATE") {
+            (1, Naming::Aggregate)
+        } else if w(0, "OPERATOR") {
+            (1, Naming::Operator)
+        } else if w(0, "CAST") && !rename {
+            (1, Naming::Cast)
+        } else if w(0, "TRANSFORM") && !rename {
+            (1, Naming::Transform)
+        } else if w(0, "TRIGGER") || w(0, "POLICY") || w(0, "RULE") {
+            (1, Naming::OnTable)
+        } else if comment && w(0, "COLUMN") {
+            (1, Naming::Column)
+        } else if comment && w(0, "CONSTRAINT") {
+            (1, Naming::OnTable)
+        } else if comment && w(0, "LARGE") && w(1, "OBJECT") {
+            (2, Naming::LargeObject)
+        } else if ((comment || rename)
+            && (w(0, "DATABASE") || w(0, "SUBSCRIPTION") || w(0, "TABLESPACE")))
+            || (comment && w(0, "ROLE"))
+        {
+            (1, Naming::Plain)
+        } else if rename && (w(0, "ROLE") || w(0, "USER") || w(0, "GROUP")) {
+            (1, Naming::Role)
+        } else {
+            return None;
+        },
+    )
 }
 
 /// Whether a `DROP` of `naming` takes a list of objects.
@@ -3698,8 +3704,8 @@ fn object_ref(p: &mut Parser<'_>, naming: Naming) {
 /// ## m5-t14c: a role name for `RoleId`: a `NonReservedWord` other than `public` and `none` (the
 /// server's grammar: "role name … is reserved"), as a `kind` node.
 fn role_id(p: &mut Parser<'_>, kind: K) {
-    let reserved = names::folded_name(p.current_text())
-        .is_none_or(|n| n == "public" || n == "none");
+    let reserved =
+        names::folded_name(p.current_text()).is_none_or(|n| n == "public" || n == "none");
     if non_reserved_word(p, 0) && !(p.at(K::WORD) && reserved) {
         let m = p.start();
         ident_token(p);
@@ -3815,7 +3821,9 @@ fn aggregate_params(p: &mut Parser<'_>) -> Vec<Vec<String>> {
             match p.nth(n) {
                 K::EOF | K::SEMICOLON => break,
                 K::COMMA | K::R_PAREN if depth == 0 => break,
-                K::WORD if depth == 0 && p.nth_at_kw(n, kw::ORDER) && p.nth_at_kw(n + 1, kw::BY) => {
+                K::WORD
+                    if depth == 0 && p.nth_at_kw(n, kw::ORDER) && p.nth_at_kw(n + 1, kw::BY) =>
+                {
                     break;
                 }
                 K::L_PAREN | K::L_BRACK => depth += 1,
@@ -4020,7 +4028,8 @@ fn rename_object_form(p: &Parser<'_>) -> Option<(usize, Naming, bool)> {
     ]
     .iter()
     .any(|w| nth_word(p, 1, w))
-        || (nth_word(p, 1, "MATERIALIZED") || (nth_word(p, 1, "FOREIGN") && nth_word(p, 2, "TABLE")))
+        || (nth_word(p, 1, "MATERIALIZED")
+            || (nth_word(p, 1, "FOREIGN") && nth_word(p, 2, "TABLE")))
         || naming == Naming::Operator;
     if handled_elsewhere {
         return None;

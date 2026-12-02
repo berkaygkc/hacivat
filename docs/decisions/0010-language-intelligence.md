@@ -3783,3 +3783,254 @@ test hooks".
 - **Task 43:** a pass makes two O(n) copies: `DocSyntax::clone` of the published syntax inside
   the job, and the key map plus the new item vector. It also compares each kept statement's
   bytes. Measure them with the 50,000-statement document.
+
+## m5-t14c — PostgreSQL grammar completeness (R-M5-71: the ≥ 980 ‰ gate)
+
+(Task 14c, a controller-ruled task (R-M5-71) after Task 19: `src/grammar/pg/{ddl,utility,names,
+expr,select,dml,special,mod}.rs`, `grammar/pg_stmt.ungram` (DDL nodes) and a new
+`grammar/pg_expr.ungram` (SQL/JSON, XML and query nodes), shared `core.ungram` rules (named
+below), regenerated `sql-syntax/src/generated/**`; tests `sql-parser/tests/pg_completeness.rs`
+(new), `pg_ddl.rs`, `pg_dml.rs`, `pg_query.rs`, `stack_depth.rs`, `seams.rs`, goldens
+`tests/golden/pg/ddl/t14c_*.txt` (15), `tests/golden/pg/probes.txt` (1,830 rows: 1,068 accept,
+647 reject, 115 known-reject; was 1,477), `sql-safety/tests/pg_query_oracle.rs`
+(`t14c_ddl_combinations_agree_with_libpg_query`), the Task 19 listings rewritten and the two gate
+tests re-enabled. The expression/query side was built on a parallel branch (`m5-t14c-expr`) and
+merged here.)
+
+### Result: the gate is met (`pg_accept_reject_matches_libpg_query`, `pg18_corpus_too` run again)
+
+| corpus | statements | supported | agree | dangerous | we-reject (supported) | rate_supported | rate_all | kind agreement |
+|---|---|---|---|---|---|---|---|---|
+| REL_17_2 | 44,560 | 41,950 | 41,846 | 0 | 104 (was 3,780) | **997 ‰** (was 909) | 940 ‰ | 41,671 / 41,671 |
+| REL_18_6 | 49,745 | 46,915 | 46,789 | 0 | 126 (was 4,458) | **997 ‰** (was 904) | 941 ‰ | 46,591 / 46,591 |
+| SAFE-06 (PG) | 147 | 141 | 136 | 0 | 5 (R-M5-72, unchanged) | 964 ‰ | 945 ‰ | 134 / 134 |
+
+The supported denominator grew by 14 on each tag (statements libpg_query rejects whose node our
+rules now name). `the_dangerous_bucket_is_empty_on_both_tags`, `kinds_agree_on_every_agree_accept_
+statement` and `disagreement_listings_are_pinned` hold; the listings only lost rows (3,678 / 4,334
+removed, none added). The `#[ignore = "M5 gate: re-enabled by T14c (R-M5-71)"]` attributes are
+removed: the nightly `sql-differential` job runs the gate again.
+
+**What stays rejected (supported; counts on REL_18_6 unless two are given, REL_18_6 / REL_17_2):** `PREPARE TRANSACTION`, `COMMIT|ROLLBACK
+PREPARED` (30; no `StmtKind`, never agree, `m5-t19`); `SELECT … INTO` and `COPY (SELECT … INTO …)`
+(~12; classifier-unsupported, R-M5-72); `CREATE FUNCTION … BEGIN ATOMIC … END` (14 / 13; a body of
+statement nodes the tree has no rule for yet); `UESCAPE` (6; fail closed since `m5-t19`); `SHOW
+a.b` (7); `CREATE CONSTRAINT TRIGGER … INITIALLY DEFERRED` without `DEFERRABLE` (4; the core
+`Deferrable` node needs `DEFERRABLE`); `ALTER SEQUENCE … SET LOGGED|OWNER TO` (4; the server's
+`AlterTableStmt` behind the `ALTER SEQUENCE` row); domain constraints the server's analysis
+refuses (7); `VACUUM|ANALYZE ONLY` (PG 18, 5); old-style `COPY … FORCE QUOTE` (3); `%TYPE`
+parameter types, `TRANSFORM FOR`; special forms as `FROM` items (`coalesce(…) AS c`, 5); a column
+`OPTIONS (…)` in a column definition (2); `DROP INDEX CONCURRENTLY a, b` (1; kept: the server
+refuses it in `RemoveRelations`, libpg_query's raw parse does not); `LEFT(…)` as an index
+expression (1); `t.* AS x`, `INSERT (a.*)`, `DEFAULT` in a multi-column SET row (harmless
+we-rejects).
+
+### DDL side (`ddl.rs`, `utility.rs`, `pg_stmt.ungram`)
+
+Read as libpg_query's PG 18 grammar reads them (rules reconstructed from the vendored
+`src_backend_parser_gram.c` bison tables; every grammar-action `ereport` replicated as an error):
+
+- **Partitions and typed tables.** `CREATE TABLE p PARTITION OF parent [(column options,
+  constraints)] FOR VALUES IN (…) | FROM (…) TO (…) | WITH (MODULUS n, REMAINDER r) | DEFAULT
+  [PARTITION BY …] [USING am] [WITH (…)] [ON COMMIT …] [TABLESPACE t]` (`PARTITION_OF {
+  QUALIFIED_NAME TABLE_ELEMENT_LIST? PARTITION_BOUND }`) and `CREATE TABLE t OF type [(…)]`
+  (`OF_TYPE`); a typed element is a constraint or `col [WITH OPTIONS] constraints`, never a type,
+  the list never empty. **Every bound value is an expression node** (the server evaluates them at
+  creation: a subquery or a call is visible); a range datum's bare `MINVALUE`/`MAXVALUE` is its
+  keyword. A hash bound names `MODULUS` and `REMAINDER` once each (normalised names: a quoted
+  `"MODULUS"` is not one) with an `int4` integer (the grammar's "unrecognized hash partition bound
+  specification", "… provided more than once", "… must be specified"). `ALTER TABLE … ATTACH
+  PARTITION p bound | DETACH PARTITION p [CONCURRENTLY | FINALIZE]` (alone: no other subcommand
+  with it), `ALTER INDEX i ATTACH PARTITION j` (no `IF EXISTS`).
+- **Every `alter_table_cmd`** as `ALTER_TABLE_CMD` (new) or `ALTER_COLUMN_CMD` (new) nodes, for
+  `ALTER TABLE|INDEX|VIEW|MATERIALIZED VIEW|FOREIGN TABLE` (`AlterTableStmt`, `StmtKind::
+  AlterTable`) and `ALTER TYPE … ADD|DROP|ALTER ATTRIBUTE` (`alter_type_cmd`): row-level security,
+  `ENABLE|DISABLE [ALWAYS|REPLICA] TRIGGER|RULE`, `REPLICA IDENTITY`, `SET LOGGED|UNLOGGED|WITHOUT
+  OIDS|WITHOUT CLUSTER|ACCESS METHOD|TABLESPACE`, `SET|RESET (reloptions)` (`REL_OPTIONS`), `CLUSTER
+  ON`, `[NO] INHERIT`, `[NOT] OF`, `VALIDATE CONSTRAINT`, `ALTER CONSTRAINT name attributes |
+  INHERIT`, `OPTIONS (…)` (`GENERIC_OPTIONS`); columns: `SET EXPRESSION AS (e)` (an expression
+  node), `DROP EXPRESSION`, `SET STATISTICS` (an index column by number 1..=32767 too), `SET|RESET
+  (…)`, `SET STORAGE|COMPRESSION`, `ADD GENERATED … AS IDENTITY (seq options)`, the identity option
+  list (`SET AS|RESTART|OWNED BY` refused: "sequence option … not supported here"), `DROP
+  IDENTITY`, `OPTIONS`. An unknown subcommand is still `UNKNOWN_ALTER_ACTION` (Strict rejects).
+- **Constraint attributes** (`CONSTRAINT_ATTRIBUTE`, new): a table constraint's
+  `ConstraintAttributeSpec` in any order with the grammar's checks — conflicts ("conflicting
+  constraint properties", "constraint declared INITIALLY DEFERRED must be DEFERRABLE") and
+  `processCASbits` by type (CHECK: no DEFERRABLE/INITIALLY DEFERRED; NOT NULL: no deferrable or
+  enforceability; UNIQUE/PRIMARY KEY/EXCLUDE: no NOT VALID/NO INHERIT/[NOT] ENFORCED; FOREIGN KEY:
+  no NO INHERIT; `ALTER CONSTRAINT`: no NOT VALID); a column's `ConstraintAttr` items are
+  `COLUMN_CONSTRAINT { CONSTRAINT_ATTRIBUTE }` of their own, as the server lists them (`UNIQUE
+  DEFERRABLE`, `REFERENCES t INITIALLY DEFERRED`; `NO INHERIT` only right after `NOT NULL`).
+  **Tree change:** a column foreign key's `DEFERRABLE` was a `DEFERRABLE` node inside its
+  `FOREIGN_KEY_CLAUSE`, a table CHECK's `NOT VALID` two tokens of `ADD_CONSTRAINT`; both are
+  `CONSTRAINT_ATTRIBUTE`s now (goldens `column_constraints.txt`, `alter_table_constraints.txt`
+  re-blessed). Also PG 18's `NOT NULL col` table constraint (`TABLE_NOT_NULL`), `UNIQUE|PRIMARY
+  KEY USING INDEX i`, `EXCLUDE [USING am] (index_elem WITH op | WITH OPERATOR(…), …) [INCLUDE …]
+  [WITH …] [USING INDEX TABLESPACE …] [WHERE (e)]` (`EXCLUDE_ELEM`; read, was opaque), `WITHOUT
+  OVERLAPS`, a foreign key's `PERIOD col`, column `STORAGE`/`COMPRESSION`, column `PRIMARY
+  KEY|UNIQUE` index parameters, identity sequence options (read, were opaque), qualified storage
+  parameters and word values (`toast.fillfactor`, `= off`), `WITHOUT OIDS`, `USING am` (tables and
+  materialized views), `CREATE TABLE … AS EXECUTE p (…)` (an `EXECUTE_STMT` child: the prepared
+  statement it runs), `CREATE INDEX … NULLS [NOT] DISTINCT`, operator class options (`opc (k =
+  v)`), `LANGUAGE 'sql'`.
+- **`DROP`, `COMMENT ON`, `ALTER … RENAME` of every kind** of the server's `DropStmt` (with
+  `DropOpClassStmt`, `DropCastStmt`, `DropTransformStmt`, `RemoveAggrStmt`, `RemoveOperStmt`),
+  `CommentStmt` and `RenameStmt`: `OBJECT_SIGNATURE` (new) for operators (`op (type | NONE, type |
+  NONE)`, not both `NONE`, not one type), casts, aggregates (`(*)`, `(args ORDER BY args)`; no
+  output arguments; after a VARIADIC direct argument exactly one VARIADIC aggregated argument of
+  the same type — compared by spelling: fail closed), operator classes and families (`USING am`),
+  transforms; `LARGE OBJECT n`; `CONSTRAINT c ON DOMAIN d`; roles (`RoleId`: not `public`,
+  `none`, `CURRENT_*`); `ALTER TYPE … RENAME ATTRIBUTE`, `ALTER DOMAIN … RENAME CONSTRAINT`.
+  `ALTER EXTENSION|ACCESS METHOD … RENAME` (no such form) stay `UNKNOWN_STMT`.
+- **GRANT/REVOKE:** routines with argument types, `LARGE OBJECT n, …`, `FOREIGN DATA WRAPPER`,
+  `FOREIGN SERVER`, `GRANTED BY role`, PG 16's role-grant options (`WITH ADMIN TRUE, INHERIT
+  FALSE`; `WITH GRANT OPTION` on a role grant is `ColLabel OPTION`, which libpg_query accepts — the
+  `m5-t14b-fr1` probe already recorded that), `REVOKE INHERIT|SET OPTION FOR roles`.
+- **Version gates** (a known older PostgreSQL server: `UnsupportedFeature`; an unknown version
+  reads them): PG 18's `NOT NULL col`, `NOT NULL NO INHERIT`, `WITHOUT OVERLAPS`, `PERIOD`, `[NOT]
+  ENFORCED`, `ALTER CONSTRAINT … [NO] INHERIT`; PG 16's role-grant options.
+
+### Expression and query side (`expr.rs`, `select.rs`, `dml.rs`, new `special.rs`, `pg_expr.ungram`)
+
+- **SQL/JSON and XML** (`PG_FUNC_CALL` with `JSON_FORMAT`, `JSON_RETURNING`, `JSON_KEY_VALUE`,
+  `JSON_BEHAVIOR`, `JSON_ARGUMENT`, `XML_ATTRIBUTE_LIST`, `XML_ATTRIBUTE`): `JSON_QUERY`,
+  `JSON_VALUE`, `JSON_EXISTS`, `JSON_OBJECT`, `JSON_ARRAY` (with a query: a `SELECT_STMT` one query
+  level deep, 2 units), `JSON`, `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_OBJECTAGG`/`JSON_ARRAYAGG`
+  (+ `FILTER`/`OVER`), `IS [NOT] JSON [VALUE|ARRAY|OBJECT|SCALAR] [WITH|WITHOUT UNIQUE [KEYS]]`,
+  `FORMAT JSON [ENCODING …]`, `XMLELEMENT`/`XMLATTRIBUTES`/`XMLFOREST`/`XMLCONCAT`/`XMLPARSE`/
+  `XMLPI`/`XMLROOT`/`XMLSERIALIZE`/`XMLEXISTS`, `IS [NOT] DOCUMENT`, `NORMALIZE(x, form)`, `IS
+  [NOT] [form] NORMALIZED`, `COLLATION FOR (x)`, `TREAT(x AS t)`; `JSON_TABLE` and `XMLTABLE` in
+  `FROM` (`JSON_TABLE`, `JSON_TABLE_COLUMNS`, `JSON_TABLE_COLUMN`, `XML_TABLE`, `XML_NAMESPACES`,
+  `XML_NAMESPACE`, `XML_TABLE_COLUMN`; `LATERAL`, aliases, `NESTED`). Every value, `PASSING`
+  argument and `DEFAULT e ON …` is an expression node. Grammar checks replicated: an unknown JSON
+  `ENCODING`; a non-constant `JSON_TABLE` path (national strings refused); `XMLTABLE`'s duplicate
+  `PATH`/`DEFAULT`, conflicting `NULL`/`NOT NULL`, an option name other than `path`; `c_expr` and
+  `b_expr` positions; `ON EMPTY` before `ON ERROR`, `ON ERROR` only for `JSON_EXISTS`/`JSON_TABLE`;
+  no array bounds or `SETOF` in `XMLSERIALIZE`'s type. Version gates: the constructors, the
+  aggregates and `IS JSON` are PG 16; `JSON()`, `JSON_SCALAR`, `JSON_SERIALIZE`, the query functions
+  and `JSON_TABLE` PG 17.
+- **Subscripted and field targets** (`COLUMN_TARGET`): `INSERT INTO t (a[1:5], f3.if1)`, `UPDATE
+  … SET a[1] = …, f1[5].q2 = …`, `ON CONFLICT DO UPDATE SET a[1] = …`, MERGE `UPDATE SET`.
+- **Other query forms:** `t.*` as an expression (`t.*::type`, `i.* != excluded.*`; `COLUMN_REF {
+  QUALIFIED_NAME '.' '*' }`), `(a, b) OVERLAPS (c, d)` (`OVERLAPS_EXPR`, two values a row), `ROWS
+  FROM (…) [WITH ORDINALITY]` (`ROWS_FROM`, `ROWS_FROM_ITEM`), column definition lists (`AS x(a
+  int)`, `AS (a int)`), `interval '…' second(p)`/`… to second(p)` (an `Iconst`), `a[1].f`
+  indirection, parenthesised joins with aliases and nested `a JOIN b JOIN c ON … ON …` joins.
+
+### Shared-rule changes (controller-serialised named exceptions; `cargo xtask gen-syntax`)
+
+`core.ungram`, each marked `## m5-t14c (shared-rule change)`:
+1. `CreateTableStmt`: `(PartitionOf | OfType)?`, `('USING' Name)?` after the partition key.
+2. `PartitionOf`: `TableElementList?` then a required `PartitionBound`.
+3. `PartitionBound`: read (was `('FOR' 'VALUES' | 'DEFAULT') 'op'*`, opaque).
+4. `TableOption`: a storage parameter `Name ('.' Name)?` with an `Expr | 'ident'` value; `'WITHOUT'
+   'OIDS'`.
+5. `ColumnDef`: `('WITH' 'OPTIONS')?`, `STORAGE`/`COMPRESSION`.
+6. `ColumnConstraint`: `| ConstraintAttribute`.
+7. `PrimaryKeyConstraint`, `UniqueConstraint`: `IndexParameters?`.
+8. `IdentityOptions`: `'(' SequenceOption* ')'` (was opaque).
+9. `TableConstraint`: `ConstraintAttribute*`; `TableConstraintKind`: `TableNotNull`.
+10. `TablePrimaryKey`, `TableUnique`: `'USING' 'INDEX' NameRef` instead of the column list.
+11. `TableExclude`: read (`ExcludeElem`s, `IndexParameters?`; was opaque).
+12. `IndexColumnList`: `('WITHOUT' 'OVERLAPS')?`; `IndexColumn`: `(NameRef RelOptions?)?`;
+    `IndexParameters`: `NULLS [NOT] DISTINCT`.
+13. `ColumnList`: `'PERIOD'?` before the last item; items `NameRef | ColumnTarget`.
+14. `CreateTableAs`: `(SelectStmt | ExecuteStmt)`; `CreateViewStmt`: `('USING' Name)?`.
+15. `AlterTableStmt`: `'ALTER' ('TABLE' | 'INDEX' | 'VIEW' | 'MATERIALIZED' 'VIEW' | 'FOREIGN'
+    'TABLE' | 'TYPE')`; `AlterAction`: `| AlterTableCmd`; `AlterColumn`: `(NameRef | 'number')
+    (AlterColumnAction | AlterColumnCmd)`.
+16. `DropTarget`: `| ObjectSignature`.
+17. `GrantStmt`, `RevokeStmt`: `QualifiedName ParamList? | PrivLevel | SignedNumber` targets, role
+    options, `GRANTED BY`, `REVOKE ident OPTION FOR`.
+18. `RoutineOption`: `'LANGUAGE' (Name | 'string')`.
+19. `Expr`: `PgFuncCall`, `OverlapsExpr`; `FromItem`: `JsonTable`, `XmlTable`; `IsExpr`: `JSON
+    …`, `DOCUMENT`, `[form] NORMALIZED`; `SetTarget`: `ColumnTarget`; `ParenFromItem`: `Alias?`;
+    `FunctionRef`: `'LATERAL'? (CallExpr | RowsFrom) ('WITH' 'ORDINALITY')? (Alias | 'AS')?
+    TableElementList?`; `ColumnRef`: `QualifiedName ('.' 'op')?`; `IntervalExpr`:
+    `TypeModifiers?`; `FieldExpr`'s base `(ParenExpr | IndexExpr)`; `ConflictTarget` items `Expr
+    NameRef?`.
+
+`pg_stmt.ungram` (Task 14b's fragment): `RenameStmt` and `CommentStmt` widened (signatures,
+`ON table`, `ATTRIBUTE`, `ON DOMAIN`, large objects); new `OfType`, `ConstraintAttribute`,
+`TableNotNull`, `ExcludeElem`, `AlterTableCmd`, `AlterColumnCmd`, `IdentityAlterOption`,
+`GenericOptions`, `RelOptions`, `ObjectSignature`. New fragment `pg_expr.ungram` (19 node kinds).
+Both `FRAGMENT_RULES_NAMED_BY_CORE` lists (`xtask/src/gen_syntax.rs`, `sql-parser/tests/seams.rs`)
+name the fragment rules core references; `seams.rs` reads `pg_expr.ungram`.
+
+### Other named exceptions
+
+- `sql-oracle-pg/src/summary.rs` and `sql-safety/tests/pg_query_oracle.rs`: `ReplicaIdentityStmt`
+  is left out of the any-depth statement multiset (it is `ALTER TABLE … REPLICA IDENTITY`'s
+  subcommand payload, no statement; it made 102 statements a kind mismatch at first).
+- `src/grammar/pg/utility.rs` (`execute_children`, shared with `CREATE TABLE … AS EXECUTE`),
+  `names.rs` (`folded_name`, the server's identifier normalisation), `src/expr.rs` (an `is_expr`
+  hook, `field_base`).
+- T14b's tests: the "not read" lists in `pg_ddl.rs` lost the forms read now (commented); 45
+  earlier probes moved from `known-reject` to `accept` (libpg_query's verdict unchanged).
+- `fuzz/dictionaries/parse_pg.dict`: the new keywords.
+
+### The libpg_query checks
+
+Probes: 353 new rows (the `# ## m5-t14c` blocks), every one checked by `pg_query_oracle.rs`
+(Strict accepts ⇒ libpg_query accepts with the same kinds, CTE bodies, inner statements and
+statement nodes). `t14c_ddl_combinations_agree_with_libpg_query` builds 5,014 DDL statements
+from parts (partition heads × element lists × bounds × tails, every subcommand alone and in
+pairs over each `ALTER` target, constraints × attribute runs, `DROP`/`COMMENT`/`RENAME` of 37
+kinds × 16 name forms, `GRANT`/`REVOKE` forms): `HV-FACT m5-t14c ddl_combinations=5014
+strict_accepted=1720 kinds=12`, no disagreement (it found one: an empty typed element list, fixed).
+A throwaway token-mutation fuzz of the new DDL forms against libpg_query (360,000 mutations, ~9,250
+Strict accepts, not committed) found one dangerous input — `DROP AGGREGATE a(… ORDER BY INOUT
+text)`: the grammar's "aggregates cannot have output arguments" and `makeOrderedSetArgs` — fixed
+and kept as probes; every accepted statement's kind pair was a row of the frozen TOML.
+`pg_supported_kinds.toml` is unchanged (E5).
+
+### Stack (R-M5-25, R-M5-64, R-M5-65)
+
+The new code is behind `#[inline(never)]` functions reached only on their keywords (the shared
+`pratt`/`operand` frames did not grow; a frame trim on the expression side lowered Task 13's
+named-argument ladder from 8,784 to 8,640 bytes a unit in debug). New shapes: `pg_ddl.rs`
+(partition bounds, `ATTACH PARTITION`, `SET EXPRESSION`, `EXCLUDE` elements and predicate) and
+`stack_depth.rs` (SQL/JSON, XML, `OVERLAPS`, right-nested joins), each also 10,000 units deep
+(`TooDeep` from the depth guard, never the stack guard, Strict rejects). Measured on this branch
+(macOS arm64; units a unit, bytes a unit, bytes at max depth from the parse's entry):
+
+| shape | units | debug | debug at max | release | release at max |
+|---|---|---|---|---|---|
+| `json-value-default-ladder-pg` (the binding shape) | 1 | 8,768 | 6,737,872 | 4,096 | 3,147,361 |
+| `xmlelement-ladder-pg` | 1 | 8,688 | 6,676,384 | 3,936 | 3,024,481 |
+| `overlaps-rows-pg` | 1 | 8,592 | 6,602,656 | 3,920 | 3,012,193 |
+| `json-array-query-pg` | 2 | 9,296 | 3,573,712 | 4,352 | 1,672,801 |
+| `json-table-in-subqueries-pg` | 3 | 9,888 | 2,535,376 | 4,656 | 1,193,569 |
+| `right-nested-join-pg` | 3 | 9,600 | 2,461,648 | 4,544 | 1,164,897 |
+| `partition-bound-named-arg-ladder` | 1 | 8,640 | 6,630,672 | 3,872 | 2,971,409 |
+| `partition-bound-subqueries` | 2 | 8,960 | 3,435,472 | 4,048 | 1,551,969 |
+| `attach-partition-bound` | 2 | 9,376 | 3,594,768 | 4,432 | 1,698,993 |
+| `set-expression-named-arg-ladder` | 1 | 8,640 | 6,631,536 | 3,872 | 2,971,505 |
+| `exclude-where-paren-ladder` | 1 | 8,320 | 6,385,888 | 3,744 | 2,873,377 |
+| `exclude-element-named-arg-ladder` | 1 | 8,640 | 6,622,016 | 3,872 | 2,967,313 |
+| `explain-named-arg-ladder` (Task 14b's worst, for reference) | 1 | 8,640 | 6,639,792 | 3,872 | 2,975,537 |
+
+The smallest margin is `json-value-default-ladder-pg`'s, 602,160 bytes under the 7 MiB guard in
+debug (≥ 512 KiB, R-M5-65; Task 14b's worst had 589,632); `Limits::EDITOR.max_depth` stays 768;
+query levels cost 2 units (R-M5-65).
+
+### Carries
+
+- **Task 23 (own strict backend), every `VisitExhaustive` implementer:** 29 new node kinds
+  (`OF_TYPE`, `CONSTRAINT_ATTRIBUTE`, `TABLE_NOT_NULL`, `EXCLUDE_ELEM`, `ALTER_TABLE_CMD`,
+  `ALTER_COLUMN_CMD`, `IDENTITY_ALTER_OPTION`, `GENERIC_OPTIONS`, `REL_OPTIONS`,
+  `OBJECT_SIGNATURE` and the 19 of `pg_expr.ungram`) need their arms.
+- **Task 26 (classifier), effects the tree now exposes:** partition bounds evaluate expressions at
+  `CREATE TABLE … PARTITION OF`/`ATTACH PARTITION`; `SET EXPRESSION AS (e)` and `ADD GENERATED`
+  rewrite a table; `ATTACH|DETACH PARTITION`, `SET LOGGED|UNLOGGED|ACCESS METHOD|TABLESPACE`,
+  `ALTER … TYPE` rewrite or move data; `ENABLE|DISABLE TRIGGER|RULE|ROW LEVEL SECURITY`, `FORCE
+  ROW LEVEL SECURITY`, `REPLICA IDENTITY`, `OWNER TO`, `GRANT … GRANTED BY` change security
+  state; `CREATE TABLE … AS EXECUTE p` runs a prepared statement (an `EXECUTE_STMT` child); the
+  SQL/JSON and XML functions evaluate their `PASSING` and `DEFAULT … ON …` expressions and
+  `JSON_ARRAY(query)` runs a query; `DROP` of every kind (casts, operators, aggregates,
+  publications, servers, …) is `StmtKind::Drop`.
+- **Task 21 (resolver):** `MINVALUE`/`MAXVALUE` in a range bound are keywords, not columns; a
+  quoted `"minvalue"` is a `COLUMN_REF` (the server reads it the same way); storage-parameter and
+  identity-option words are `IDENT` tokens; `OBJECT_SIGNATURE` names operators, casts, aggregates.
+- **Controller:** the remaining supported we-rejects (above); `BEGIN ATOMIC` routine bodies are
+  the largest family left (14 / 13).

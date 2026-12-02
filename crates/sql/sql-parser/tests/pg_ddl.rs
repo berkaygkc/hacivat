@@ -405,13 +405,9 @@ fn alter_table_and_rename_and_set_schema() {
     ] {
         accepts(text, StmtKind::AlterOther);
     }
-    for text in [
-        // ## m5-t14c: every `alter_table_cmd` is read now (`pg_completeness.rs`); `SET SCHEMA`
-        // after `ONLY` is no subcommand: `UNKNOWN_ALTER_ACTION`, which Strict rejects.
-        "ALTER TABLE ONLY t SET SCHEMA s",
-    ] {
-        strict_rejects(text);
-    }
+    // ## m5-t14c: every `alter_table_cmd` is read now (`pg_completeness.rs`); `SET SCHEMA` after
+    // `ONLY` is no subcommand: `UNKNOWN_ALTER_ACTION`, which Strict rejects.
+    strict_rejects("ALTER TABLE ONLY t SET SCHEMA s");
     for text in [
         "ALTER SEQUENCE s RENAME COLUMN a TO b",
         "ALTER VIEW v RENAME CONSTRAINT k TO l",

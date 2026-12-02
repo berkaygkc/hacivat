@@ -1120,7 +1120,10 @@ fn t14c_combinations() -> Vec<String> {
         " AS SELECT 1",
         " INHERITS (u)",
     ];
-    for head in ["CREATE TABLE p PARTITION OF t", "CREATE TEMP TABLE IF NOT EXISTS p PARTITION OF s.t"] {
+    for head in [
+        "CREATE TABLE p PARTITION OF t",
+        "CREATE TEMP TABLE IF NOT EXISTS p PARTITION OF s.t",
+    ] {
         for e in elements {
             for b in bounds {
                 out.push(format!("{head}{e}{b}"));
@@ -1372,7 +1375,12 @@ fn t14c_combinations() -> Vec<String> {
         " ON FOREIGN SERVER s, t",
         " ON PARAMETER p",
     ] {
-        for tail in ["", " WITH GRANT OPTION", " GRANTED BY r", " WITH GRANT OPTION GRANTED BY CURRENT_ROLE"] {
+        for tail in [
+            "",
+            " WITH GRANT OPTION",
+            " GRANTED BY r",
+            " WITH GRANT OPTION GRANTED BY CURRENT_ROLE",
+        ] {
             out.push(format!("GRANT ALL{on} TO u{tail}"));
         }
         out.push(format!("REVOKE ALL{on} FROM u GRANTED BY r CASCADE"));
