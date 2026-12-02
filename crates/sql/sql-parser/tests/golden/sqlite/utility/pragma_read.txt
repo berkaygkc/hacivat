@@ -1,0 +1,10 @@
+-- construct: PRAGMA
+-- kind: Pragma
+PRAGMA foreign_keys
+----
+SOURCE_FILE
+  PRAGMA_STMT
+    WORD "PRAGMA"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "foreign_keys"

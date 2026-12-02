@@ -1,0 +1,54 @@
+-- construct: IS DISTINCT FROM
+-- kind: Select
+SELECT a IS DISTINCT FROM b, a IS NOT DISTINCT FROM NULL FROM t WHERE a IS NOT DISTINCT FROM 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          IS_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IS"
+            WORD "DISTINCT"
+            WORD "FROM"
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          IS_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "IS"
+            WORD "NOT"
+            WORD "DISTINCT"
+            WORD "FROM"
+            LITERAL
+              WORD "NULL"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        IS_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+          WORD "IS"
+          WORD "NOT"
+          WORD "DISTINCT"
+          WORD "FROM"
+          LITERAL
+            NUMBER "1"

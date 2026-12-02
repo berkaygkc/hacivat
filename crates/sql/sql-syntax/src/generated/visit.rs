@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:77ec600e357b315e
+// grammar-digest: fnv1a-64:cfcfe5ca34b7ad75
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1481,6 +1481,31 @@ pub trait Visit {
         let _ = node;
         Walk::Children
     }
+
+    fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_pragma_value(&mut self, node: &ast::PragmaValue) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_module_arg_list(&mut self, node: &ast::ModuleArgList) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_module_arg(&mut self, node: &ast::ModuleArg) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_raise_expr(&mut self, node: &ast::RaiseExpr) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
 }
 
 /// Calls `node`'s kind's method of `v` (the default [`Visit::visit_node`]).
@@ -2350,6 +2375,21 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
             syntax: node.clone(),
         }),
+        K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {
+            syntax: node.clone(),
+        }),
+        K::PRAGMA_VALUE => v.visit_pragma_value(&ast::PragmaValue {
+            syntax: node.clone(),
+        }),
+        K::MODULE_ARG_LIST => v.visit_module_arg_list(&ast::ModuleArgList {
+            syntax: node.clone(),
+        }),
+        K::MODULE_ARG => v.visit_module_arg(&ast::ModuleArg {
+            syntax: node.clone(),
+        }),
+        K::RAISE_EXPR => v.visit_raise_expr(&ast::RaiseExpr {
+            syntax: node.clone(),
+        }),
         _ => v.visit_error(node),
     }
 }
@@ -2952,6 +2992,16 @@ pub trait VisitExhaustive {
     fn visit_expr_fragment(&mut self, node: &ast::ExprFragment) -> Walk;
 
     fn visit_sort_list_fragment(&mut self, node: &ast::SortListFragment) -> Walk;
+
+    fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk;
+
+    fn visit_pragma_value(&mut self, node: &ast::PragmaValue) -> Walk;
+
+    fn visit_module_arg_list(&mut self, node: &ast::ModuleArgList) -> Walk;
+
+    fn visit_module_arg(&mut self, node: &ast::ModuleArg) -> Walk;
+
+    fn visit_raise_expr(&mut self, node: &ast::RaiseExpr) -> Walk;
 }
 
 /// Calls `node`'s kind's method of `v`.
@@ -3819,6 +3869,21 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
+            syntax: node.clone(),
+        }),
+        K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {
+            syntax: node.clone(),
+        }),
+        K::PRAGMA_VALUE => v.visit_pragma_value(&ast::PragmaValue {
+            syntax: node.clone(),
+        }),
+        K::MODULE_ARG_LIST => v.visit_module_arg_list(&ast::ModuleArgList {
+            syntax: node.clone(),
+        }),
+        K::MODULE_ARG => v.visit_module_arg(&ast::ModuleArg {
+            syntax: node.clone(),
+        }),
+        K::RAISE_EXPR => v.visit_raise_expr(&ast::RaiseExpr {
             syntax: node.clone(),
         }),
         _ => v.visit_error(node),

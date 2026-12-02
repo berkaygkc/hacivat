@@ -1,0 +1,14 @@
+-- construct: DEFAULT VALUES
+-- kind: Insert
+INSERT INTO t DEFAULT VALUES
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    DEFAULT_VALUES
+      WORD "DEFAULT"
+      WORD "VALUES"

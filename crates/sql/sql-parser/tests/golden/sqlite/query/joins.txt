@@ -1,0 +1,176 @@
+-- construct: joins
+-- kind: Select
+SELECT w.m, s.one FROM t NATURAL JOIN u CROSS JOIN w INNER JOIN v USING (id) RIGHT JOIN y ON y.k = v.k FULL OUTER JOIN z ON 1, (SELECT 1 AS one) AS s, (t AS t2 JOIN u AS u2 ON t2.id = u2.id) LEFT JOIN v AS v2
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "w"
+              DOT "."
+              NAME_REF
+                IDENT "m"
+        COMMA ","
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "s"
+              DOT "."
+              NAME_REF
+                IDENT "one"
+      FROM_CLAUSE
+        WORD "FROM"
+        JOIN_EXPR
+          JOIN_EXPR
+            JOIN_EXPR
+              JOIN_EXPR
+                JOIN_EXPR
+                  TABLE_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "t"
+                  JOIN_TYPE
+                    WORD "NATURAL"
+                    WORD "JOIN"
+                  TABLE_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "u"
+                JOIN_TYPE
+                  WORD "CROSS"
+                  WORD "JOIN"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "w"
+              JOIN_TYPE
+                WORD "INNER"
+                WORD "JOIN"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "v"
+              USING_CONSTRAINT
+                WORD "USING"
+                COLUMN_LIST
+                  L_PAREN "("
+                  NAME_REF
+                    IDENT "id"
+                  R_PAREN ")"
+            JOIN_TYPE
+              WORD "RIGHT"
+              WORD "JOIN"
+            TABLE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "y"
+            ON_CONSTRAINT
+              WORD "ON"
+              BIN_EXPR
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "y"
+                    DOT "."
+                    NAME_REF
+                      IDENT "k"
+                BIN_OP
+                  OP "="
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "v"
+                    DOT "."
+                    NAME_REF
+                      IDENT "k"
+          JOIN_TYPE
+            WORD "FULL"
+            WORD "OUTER"
+            WORD "JOIN"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "z"
+          ON_CONSTRAINT
+            WORD "ON"
+            LITERAL
+              NUMBER "1"
+        COMMA ","
+        SUBQUERY_REF
+          L_PAREN "("
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  LITERAL
+                    NUMBER "1"
+                  ALIAS
+                    WORD "AS"
+                    NAME
+                      IDENT "one"
+          R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "s"
+        COMMA ","
+        JOIN_EXPR
+          PAREN_FROM_ITEM
+            L_PAREN "("
+            JOIN_EXPR
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "t"
+                ALIAS
+                  WORD "AS"
+                  NAME
+                    IDENT "t2"
+              JOIN_TYPE
+                WORD "JOIN"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "u"
+                ALIAS
+                  WORD "AS"
+                  NAME
+                    IDENT "u2"
+              ON_CONSTRAINT
+                WORD "ON"
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "t2"
+                      DOT "."
+                      NAME_REF
+                        IDENT "id"
+                  BIN_OP
+                    OP "="
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "u2"
+                      DOT "."
+                      NAME_REF
+                        IDENT "id"
+            R_PAREN ")"
+          JOIN_TYPE
+            WORD "LEFT"
+            WORD "JOIN"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "v"
+            ALIAS
+              WORD "AS"
+              NAME
+                IDENT "v2"

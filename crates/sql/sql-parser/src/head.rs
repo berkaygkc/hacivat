@@ -1,7 +1,9 @@
 //! Statement heads for M7's source edits (P-3): `CREATE [OR REPLACE] VIEW/FUNCTION/PROCEDURE/
 //! TRIGGER` read without the body. PG rows: Task 14b; MySQL/MariaDB: Task 16; SQLite: Task 17.
 //!
-//! **Stub (Task 1a):** always `None`, so M7 keeps its token-head scanner (fail closed).
+//! **Stub (Task 1a):** `None` for the dialects whose rows have not landed, so M7 keeps its
+//! token-head scanner for them (fail closed). ## m5-t17: SQLite's rows
+//! (`grammar::sqlite::head`).
 
 use sql_dialect::DialectCtx;
 use sql_ident::QualifiedName;
@@ -42,6 +44,9 @@ pub struct StmtHead {
 /// The head of `text` when it is exactly one `CREATE [OR REPLACE] VIEW/FUNCTION/PROCEDURE/
 /// TRIGGER`, else `None`. Callers hop to the parse pool first.
 pub fn statement_head(text: &str, ctx: &DialectCtx) -> Option<StmtHead> {
-    let _ = (text, ctx);
-    None
+    match ctx.id {
+        // ## m5-t17
+        sql_dialect::DialectId::Sqlite => crate::grammar::sqlite::head::statement_head(text, ctx),
+        _ => None,
+    }
 }

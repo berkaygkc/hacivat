@@ -1,0 +1,64 @@
+-- construct: UPDATE OR
+-- kind: Update
+UPDATE OR REPLACE t AS x INDEXED BY t_ab SET a = 1, (b, c) = (2, 3) WHERE x.a = 0
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WORD "UPDATE"
+    CONFLICT_RESOLUTION
+      WORD "OR"
+      WORD "REPLACE"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      ALIAS
+        WORD "AS"
+        NAME
+          IDENT "x"
+      INDEXED_BY
+        WORD "INDEXED"
+        WORD "BY"
+        NAME
+          IDENT "t_ab"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+      OP "="
+      LITERAL
+        NUMBER "1"
+    COMMA ","
+    SET_ITEM
+      COLUMN_LIST
+        L_PAREN "("
+        NAME_REF
+          IDENT "b"
+        COMMA ","
+        NAME_REF
+          IDENT "c"
+        R_PAREN ")"
+      OP "="
+      ROW_EXPR
+        L_PAREN "("
+        LITERAL
+          NUMBER "2"
+        COMMA ","
+        LITERAL
+          NUMBER "3"
+        R_PAREN ")"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "x"
+            DOT "."
+            NAME_REF
+              IDENT "a"
+        BIN_OP
+          OP "="
+        LITERAL
+          NUMBER "0"

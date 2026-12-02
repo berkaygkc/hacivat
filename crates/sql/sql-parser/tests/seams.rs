@@ -142,12 +142,13 @@ fn limits_are_the_alg11_values() {
 fn stub_statement_head_is_none() {
     assert!(statement_head("CREATE VIEW v AS SELECT 1", &mysql()).is_none());
     assert!(statement_head("CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ $$", &pg()).is_none());
+    // ## m5-t17 (named exception): SQLite's rows answer (`tests/sqlite_head.rs`).
     assert!(
         statement_head(
             "CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT 1; END",
             &sqlite()
         )
-        .is_none()
+        .is_some()
     );
 }
 
@@ -591,16 +592,48 @@ fn core_ungram_declares_every_dialects_optional_children() {
     );
 }
 
+/// ## m5-t17 (named exception): the shared `Stmt` and `Expr` enums name the statements and
+/// expressions a dialect fragment defines (`sqlite_stmt.ungram`: `PragmaStmt`, …, `RaiseExpr`).
+const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
+    "PragmaStmt",
+    "AttachStmt",
+    "DetachStmt",
+    "VacuumStmt",
+    "ReindexStmt",
+    "AnalyzeStmt",
+    "CreateVirtualTableStmt",
+    "RaiseExpr",
+];
+
 #[test]
 fn every_core_rule_is_referenced_or_a_root_and_defined_before_use() {
     let rules = core_rules();
+    let fragments: String = ["../grammar/sqlite_stmt.ungram"]
+        .iter()
+        .map(|f| {
+            std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests")
+                    .join(f),
+            )
+            .unwrap()
+        })
+        .collect();
+    for name in FRAGMENT_RULES_NAMED_BY_CORE {
+        assert!(
+            fragments
+                .lines()
+                .any(|l| l.starts_with(&format!("{name} ="))),
+            "{name} is defined by a fragment"
+        );
+    }
     for (name, body) in &rules {
         for word in body.split(|c: char| !c.is_ascii_alphanumeric()) {
             let is_rule_ref = word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
                 && word.chars().any(|c| c.is_ascii_lowercase());
             if is_rule_ref {
                 assert!(
-                    rules.contains_key(word),
+                    rules.contains_key(word) || FRAGMENT_RULES_NAMED_BY_CORE.contains(&word),
                     "{name} names undefined rule {word}"
                 );
             }

@@ -2062,15 +2062,6 @@ mod tests {
     use super::*;
     use crate::workspace_root;
 
-    /// Parses one grammar file on its own (only `core.ungram` parses alone: a fragment names
-    /// core rules, so `generate` reads the files together).
-    fn read_grammar(path: &Path) -> Result<Grammar, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        text.replace("\r\n", "\n")
-            .parse::<Grammar>()
-            .map_err(|e| format!("{}: {e}", path.display()))
-    }
-
     fn grammar(core: &str, fragments: &[(&str, &str)]) -> Vec<GrammarFile> {
         let mut files = vec![GrammarFile {
             name: "core.ungram".to_string(),
@@ -2128,16 +2119,53 @@ mod tests {
     }
 
     /// The complete core grammar is valid ungrammar, and every rule it names is defined in it
-    /// (the dialect fragments add new nodes only).
+    /// (the dialect fragments add new nodes only). ## m5-t17 (named exception): except the
+    /// dialect statements and expressions the shared `Stmt` and `Expr` enums name, which a
+    /// fragment defines (`FRAGMENT_RULES_NAMED_BY_CORE`): core parses with those rules stubbed.
     #[test]
     fn core_ungram_parses_and_is_closed() {
+        const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
+            "PragmaStmt",
+            "AttachStmt",
+            "DetachStmt",
+            "VacuumStmt",
+            "ReindexStmt",
+            "AnalyzeStmt",
+            "CreateVirtualTableStmt",
+            "RaiseExpr",
+        ];
         let dir = crate::workspace_root().join(GRAMMAR_DIR);
         let files = grammar_files(&dir).unwrap();
         assert_eq!(
             files.first().and_then(|p| p.file_name()),
             Some("core.ungram".as_ref())
         );
-        let g = read_grammar(&files[0]).unwrap();
+        let mut text = std::fs::read_to_string(&files[0])
+            .unwrap()
+            .replace("\r\n", "\n");
+        for name in FRAGMENT_RULES_NAMED_BY_CORE {
+            text.push_str(&format!("\n{name} = 'op'\n"));
+        }
+        let g: Grammar = text.parse().unwrap();
+        // Each stubbed rule is a fragment's: the files together define it once.
+        let all = model(
+            &files
+                .iter()
+                .map(|f| GrammarFile {
+                    name: f.file_name().unwrap().to_string_lossy().into_owned(),
+                    text: std::fs::read_to_string(f).unwrap(),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        for name in FRAGMENT_RULES_NAMED_BY_CORE {
+            assert!(
+                all.nodes
+                    .iter()
+                    .any(|n| n.name == *name && n.file.as_deref() != Some("core.ungram")),
+                "{name}"
+            );
+        }
         let names: Vec<&str> = g.iter().map(|n| g[n].name.as_str()).collect();
         assert!(names.len() > 200, "{}", names.len());
         for must in ["SourceFile", "Stmt", "SelectStmt", "Expr", "UnknownStmt"] {

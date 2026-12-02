@@ -1,0 +1,15 @@
+-- construct: ATTACH
+-- kind: Attach
+ATTACH DATABASE 'other.db' AS other
+----
+SOURCE_FILE
+  ATTACH_STMT
+    WORD "ATTACH"
+    WORD "DATABASE"
+    LITERAL
+      STRING "'other.db'"
+    WORD "AS"
+    COLUMN_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "other"

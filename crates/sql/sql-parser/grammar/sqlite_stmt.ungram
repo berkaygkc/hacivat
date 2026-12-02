@@ -1,0 +1,65 @@
+// SQLite's own nodes (M5 Task 17; SQL-PARSE-02 SQLite, P3). Grammar facts from the SQLite
+// documentation ("SQL As Understood By SQLite") and the parser rules of the bundled SQLite
+// (3.54.1, `libsqlite3-sys` 0.40's amalgamation; Inferred, alg/11 :193); Task 20's
+// differential checks them against the server.
+//
+// Every statement here is one of the statements Task 1a declared ahead (`PRAGMA_STMT`, …); the
+// shared `Stmt` and `Expr` enums of `core.ungram` name them (## m5-t17, a controller-serialised
+// shared-rule change). `VacuumStmt`, `ReindexStmt` and `AnalyzeStmt` are SQLite's forms; Task
+// 14b extends them for PostgreSQL (a named exception).
+
+// `PRAGMA [schema.]name`, `PRAGMA [schema.]name = value`, `PRAGMA [schema.]name(value)`.
+PragmaStmt =
+  'PRAGMA' QualifiedName PragmaAssign?
+
+// The assignment (`= value`) or call (`(value)`) form.
+PragmaAssign =
+  'op' PragmaValue
+| '(' PragmaValue ')'
+
+// `nmnum` / `minus_num`: a signed number, a name or a string, `ON`, `DELETE`, `DEFAULT`.
+PragmaValue =
+  'op'? 'number'
+| 'ident'
+| 'string'
+| 'ON'
+| 'DELETE'
+| 'DEFAULT'
+
+// `ATTACH [DATABASE] file AS schema [KEY key]`.
+AttachStmt =
+  'ATTACH' 'DATABASE'? file:Expr 'AS' schema:Expr ('KEY' key:Expr)?
+
+// `DETACH [DATABASE] schema`.
+DetachStmt =
+  'DETACH' 'DATABASE'? Expr
+
+// `VACUUM [schema] [INTO file]`.
+VacuumStmt =
+  'VACUUM' NameRef? ('INTO' Expr)?
+
+// `REINDEX [[schema.]name]` (a collation, a table or an index).
+ReindexStmt =
+  'REINDEX' QualifiedName?
+
+// `ANALYZE [[schema.]name]` (a schema, a table or an index).
+AnalyzeStmt =
+  'ANALYZE' QualifiedName?
+
+// `CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING module [(args)]`. The module's
+// arguments are opaque: any tokens (words read as `IDENT`), parentheses balanced, split at the
+// commas outside them; an argument may be empty (`USING fts5()`).
+CreateVirtualTableStmt =
+  'CREATE' 'VIRTUAL' 'TABLE' IfNotExists? QualifiedName 'USING' Name ModuleArgList?
+
+ModuleArgList =
+  '(' ModuleArg? (',' ModuleArg?)* ')'
+
+ModuleArg =
+  ('ident' | 'string' | 'number' | 'op' | 'param' | '.' | ',' | '(' | ')' | '[' | ']')
+  ('ident' | 'string' | 'number' | 'op' | 'param' | '.' | ',' | '(' | ')' | '[' | ']')*
+
+// `RAISE(IGNORE)`, `RAISE(ROLLBACK|ABORT|FAIL, message)`: a trigger program's way to end the
+// statement.
+RaiseExpr =
+  'RAISE' '(' ('IGNORE' | ('ROLLBACK' | 'ABORT' | 'FAIL') ',' Expr) ')'

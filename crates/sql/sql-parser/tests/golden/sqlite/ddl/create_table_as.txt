@@ -1,0 +1,45 @@
+-- construct: CREATE TABLE AS
+-- kind: CreateTableAs
+CREATE TABLE ca AS SELECT a, b FROM t WHERE a > 0
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "ca"
+    CREATE_TABLE_AS
+      WORD "AS"
+      SELECT_STMT
+        SELECT_CORE
+          WORD "SELECT"
+          TARGET_LIST
+            TARGET
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            COMMA ","
+            TARGET
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+          FROM_CLAUSE
+            WORD "FROM"
+            TABLE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "t"
+          WHERE_CLAUSE
+            WORD "WHERE"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              BIN_OP
+                OP ">"
+              LITERAL
+                NUMBER "0"

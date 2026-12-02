@@ -59,6 +59,15 @@ Stmt =
 | ExplainStmt
 | GrantStmt
 | RevokeStmt
+// ## m5-t17 (shared-rule change): SQLite's statements (`sqlite_stmt.ungram`), so a root, an
+// `EXPLAIN` and every other place that takes a statement accepts them.
+| PragmaStmt
+| AttachStmt
+| DetachStmt
+| VacuumStmt
+| ReindexStmt
+| AnalyzeStmt
+| CreateVirtualTableStmt
 | UnknownStmt
 
 // Tolerant mode's statement for an unknown or not-yet-supported head: every token up to `;` or
@@ -555,6 +564,8 @@ Expr =
 | TypedLiteral
 | DefaultExpr
 | NextValueExpr
+// ## m5-t17 (shared-rule change): SQLite `RAISE(…)` (`sqlite_stmt.ungram`).
+| RaiseExpr
 | MissingExpr
 
 // The empty slot recovery leaves where an expression was expected (`SELECT a, FROM t`).
@@ -620,9 +631,10 @@ PrefixExpr =
   op:('op' | 'NOT' | 'BINARY' | OperatorName) Expr
 
 // PG postfix factorial was removed in 14; kept for `IS`-less forms like `a ISNULL`, `a NOTNULL`.
-// Flat (## m5-t04b): `x ISNULL ISNULL` is one node.
+// Flat (## m5-t04b): `x ISNULL ISNULL` is one node. ## m5-t17 (shared-rule change): SQLite's
+// `x NOT NULL` (two words) is the same postfix test as `x NOTNULL`.
 PostfixExpr =
-  Expr ('ISNULL' | 'NOTNULL') ('ISNULL' | 'NOTNULL')*
+  Expr ('ISNULL' | 'NOTNULL' | 'NOT' 'NULL') ('ISNULL' | 'NOTNULL' | 'NOT' 'NULL')*
 
 ParenExpr =
   '(' Expr ')'
@@ -749,9 +761,11 @@ NextValueExpr =
 
 // `int`, `numeric(10, 2)`, `double precision`, `timestamp(3) with time zone`, `varchar(20)
 // CHARACTER SET x COLLATE y`, `int UNSIGNED ZEROFILL`, `text[]`, `int ARRAY[3]`, PG `s.t`,
-// `%TYPE` (UNKNOWN in M5).
+// `%TYPE` (UNKNOWN in M5). ## m5-t17 (shared-rule change): a SQLite type name is a run of
+// names (`UNSIGNED BIG INT`, `VARYING CHARACTER(255)`): the first is the qualified name, the
+// others `IDENT` tokens after it.
 TypeRef =
-  QualifiedName
+  QualifiedName 'ident'*
   TypeModifiers?
   ('WITH' | 'WITHOUT')? ('TIME' 'ZONE')?
   ('UNSIGNED' | 'SIGNED')?
@@ -1097,7 +1111,8 @@ CreateTriggerStmt =
   'TRIGGER'
   IfNotExists?
   QualifiedName
-  TriggerTiming
+  // ## m5-t17 (shared-rule change): SQLite's timing is optional (`BEFORE` by default).
+  TriggerTiming?
   TriggerEvent ('OR' TriggerEvent)*
   'ON'
   table:QualifiedName

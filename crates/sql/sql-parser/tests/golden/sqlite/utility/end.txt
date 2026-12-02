@@ -1,0 +1,7 @@
+-- construct: END
+-- kind: Commit
+END
+----
+SOURCE_FILE
+  COMMIT_STMT
+    WORD "END"

@@ -1444,3 +1444,207 @@ CI run 46730842818 (m5 974cbf11) failed off macOS; tests only, no product change
 - `editor_lines_m3c::history_recall_at_the_last_line`: the refused-recall hint is now expected per platform. Off macOS it is the `hv-editor-recall-empty-only-move` sentence with the move-line-up chord looked up from the active keymap (`chord_of`), never a literal. The last recall key is the older direction, so the up chord. No other test asserts the old hint text off macOS.
 - `sql-safety/tests/seams_m5.rs::own_backend_hook_is_test_only`: compares the single mention with `Path::ends_with` (component-wise), not a `/`-spelled string suffix that fails on Windows `\` paths. The sibling scanners added in M5 (`hacivat-exec` seal grep) already normalise `\` to `/`; `pg_coverage` uses `Path::ends_with`.
 - `explorer_toolbar::a_waiting_locate_ends_after_its_time`: the gated connect is bounded by the profile's `connect_timeout_s` (15 s) on the real tokio clock, which `advance_clock` does not move, so a slow runner could end the held connect before the assertion. The test profiles now set `connect_timeout_s = 3600`. Not reproducible locally (10 of 10 pass under `LANG=tr_TR`); this is the only real-clock path found, and the assertion is unchanged.
+
+## m5-t17 — the SQLite grammar
+
+(Task 17: `sql-parser/grammar/sqlite_stmt.ungram`, `sql-parser/src/grammar/sqlite/{mod,select,
+expr,dml,ddl,utility,head}.rs`; tests `sql-parser/tests/{sqlite,sqlite_head}.rs`, goldens
+`tests/golden/sqlite/{query,dml,ddl,utility}/*.txt`, `fragment.txt`, `probes.txt`;
+`fuzz/dictionaries/parse_sqlite.dict`. SQL-PARSE-02 SQLite, P-2, P-3.)
+
+### Sources
+
+Grammar facts come from the SQLite documentation and from the parser of the **bundled** SQLite
+(3.54.1, `libsqlite3-sys` 0.40's amalgamation: its `yyRuleName` rule table and its `yyFallback`
+table; Inferred, alg/11 :193). No SQLite code is copied; the amalgamation (public domain) is read
+as data.
+
+### What the grammar reads
+
+- **Queries:** `[WITH [RECURSIVE] cte [AS [NOT] MATERIALIZED] (…), …]`, select cores (`DISTINCT`/
+  `ALL`, targets with `*`, `t.*` (one qualifier) and `AS nm`/bare aliases, `FROM`, `WHERE`,
+  `GROUP BY`, `HAVING`, `WINDOW name AS (…)`), `VALUES` rows, compounds (`UNION [ALL]`,
+  `INTERSECT`, `EXCEPT`: one precedence, one flat `SET_OPERATION`; SQLite has no parenthesised
+  query operand), `ORDER BY … [NULLS FIRST|LAST]`, `LIMIT n [OFFSET m | , m]`. `FROM` takes tables
+  with `[AS] alias` and `INDEXED BY i` / `NOT INDEXED`, table-valued functions
+  (`FUNCTION_REF { CALL_EXPR }`), subqueries, parenthesised from-items and left-deep joins
+  (`NATURAL`, `LEFT|RIGHT|FULL [OUTER]`, `INNER`, `CROSS`; `ON`/`USING` on any join). Window
+  calls: `FILTER (WHERE …)`, `OVER (base PARTITION BY … ORDER BY … frame)` / `OVER name`, frames
+  `RANGE|ROWS|GROUPS [BETWEEN] … [EXCLUDE …]`. Every subquery (expressions, derived tables,
+  CTEs, `INSERT … SELECT`, `CREATE … AS`) is this grammar.
+- **Expressions:** the Pratt parser with SQLite's table (Task 4b) plus `x NOT NULL` (the T4b
+  carry), `RAISE(IGNORE | ROLLBACK|ABORT|FAIL, msg)`, type names as a run of names
+  (`UNSIGNED BIG INT`, `VARCHAR(255)`, `DECIMAL(10, -2)`), and `f(*)` only alone.
+- **DML:** `INSERT [OR action] | REPLACE INTO [schema.]t [AS alias] [(cols)] (select | VALUES … |
+  DEFAULT VALUES) [ON CONFLICT [(target) [WHERE]] DO NOTHING | DO UPDATE SET … [WHERE]]…
+  [RETURNING …]`, `UPDATE [OR action] t [AS a] [INDEXED BY …] SET nm = e, (a, b) = e … [FROM …]
+  [WHERE] [RETURNING]`, `DELETE FROM t [AS a] [INDEXED BY …] [WHERE] [RETURNING]`, each with a
+  leading `WITH`. `==` is `=` in `SET` and `PRAGMA` (SQLite's tokenizer). Only the last upsert may
+  omit its target; after a `SELECT` that ends in a `FROM` clause an upsert's `ON` is an error (the
+  server reads it as a join constraint, its documented "parsing ambiguity").
+- **DDL:** `CREATE [TEMP] TABLE [IF NOT EXISTS] [schema.]t (columns, table constraints)
+  [WITHOUT ROWID][, STRICT]` (columns before constraints, constraint commas optional), `… AS
+  select`; column constraints `PRIMARY KEY [ASC|DESC] [conflict] [AUTOINCREMENT]`, `NOT NULL
+  [conflict]`, `NULL`, `UNIQUE [conflict]`, `CHECK (…)`, `DEFAULT term|(expr)|±n`, `COLLATE nm`,
+  `REFERENCES t [(cols)] [ON DELETE|UPDATE …] [MATCH …] [[NOT] DEFERRABLE …]`, `[GENERATED ALWAYS]
+  AS (…) [STORED|VIRTUAL]`; `CREATE [TEMP] VIEW … [(cols)] AS select`; `CREATE [UNIQUE] INDEX
+  [IF NOT EXISTS] i ON t (cols) [WHERE …]`; `CREATE [TEMP] TRIGGER [IF NOT EXISTS] [schema.]name
+  [BEFORE|AFTER|INSTEAD OF] DELETE|INSERT|UPDATE [OF cols] ON t [FOR EACH ROW] [WHEN e] BEGIN
+  stmt; … END`; `CREATE VIRTUAL TABLE [IF NOT EXISTS] t USING m [(args)]`; `ALTER TABLE t RENAME
+  TO n | RENAME [COLUMN] a TO b | ADD [COLUMN] def | DROP [COLUMN] c`; `DROP TABLE|VIEW|INDEX|
+  TRIGGER [IF EXISTS] [schema.]name`.
+- **Utility:** `PRAGMA [schema.]name [= value | (value)]` (value: a signed number, a name or a
+  string, `ON`, `DELETE`, `DEFAULT`; `PRAGMA_ASSIGN` marks both the assignment and the call
+  form), `ATTACH [DATABASE] e AS e [KEY e]`, `DETACH [DATABASE] e`, `VACUUM [schema] [INTO e]`,
+  `REINDEX [[schema.]name]`, `ANALYZE [[schema.]name]`, `BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE]
+  [TRANSACTION]`, `COMMIT|END [TRANSACTION]`, `ROLLBACK [TRANSACTION] [TO [SAVEPOINT] n]`,
+  `SAVEPOINT n`, `RELEASE [SAVEPOINT] n`, and `EXPLAIN [QUERY PLAN] stmt` (deviation: not in the
+  plan's list, but Task 1a gave it a T17 row; the explained statement is a child node read by its
+  own row and checked against that row's kinds; `EXPLAIN EXPLAIN` is an error).
+- **Trigger programs:** each statement is a child statement node of `TRIGGER_BODY` with its `;`
+  after it (`INSERT`, `REPLACE`, `UPDATE`, `DELETE`, `SELECT`/`VALUES`; at least one). Inside one:
+  no `WITH`, no `RETURNING`, no schema-qualified DML target, no `INDEXED BY` on a target, nothing
+  else (`PRAGMA`, DDL, transactions): each an error, as on the server. The trigger's timing is
+  optional (default `BEFORE`), so `CREATE TRIGGER AFTER INSERT ON t …` is a trigger **named**
+  `AFTER` (the server's reading; `statement_head` agrees). A missing trigger name keeps an empty
+  `QUALIFIED_NAME` placeholder so `CreateTriggerStmt::table()` never reads the wrong name (T3 carry
+  M3).
+- **Virtual tables:** the module arguments are opaque: `MODULE_ARG_LIST { '(' MODULE_ARG? (','
+  MODULE_ARG?)* ')' }`, each argument a run of tokens (words remapped to `IDENT`, parentheses
+  balanced by a counter, no recursion), so nothing in them is a statement or an expression to the
+  tree; a token kind the rule does not list (`{`, …) is rejected by Strict.
+- **Dispatch:** every SQLite row runs Task 17's rule (no row answers `NotImplemented`). The
+  `VALUES` row's kinds gain `Select` (`VALUES (1) ORDER BY 1`, `VALUES (1) UNION …`; named
+  example in `every_rows_kinds_cover_what_its_head_can_produce`). The `CREATE` rows share one rule
+  that answers the object's kind; `CREATE TEMP INDEX|VIRTUAL` is an error.
+
+### Names and the reserved list (T4b deviation 6)
+
+`grammar::sqlite::RESERVED` (moved here from `grammar::core`; `nth_reserved` reads it) is every
+keyword of SQLite's table **without** a fallback to `ID` in the bundled parser's `yyFallback`
+table. It differs from Task 4b's inferred list in two words: `INDEXED` (an `id`: `nm ::=
+ID|INDEXED|JOIN_KW`) and `ROLLBACK` (falls back) are names. Positions, per the parser's token
+classes:
+- **names** (`nm`: table, column, index, trigger, CTE, window names): a quoted identifier or any
+  non-reserved word, the join keywords and `INDEXED` included;
+- **bare aliases and type-name words** (`ids`): the same without the join keywords and `INDEXED`;
+  a bare alias is also never one of core's clause, join or operator words (`ALIAS_STOP`), which is
+  stricter than the server (`SELECT a end FROM t` is a `gap` probe; fail closed);
+- **an expression's start** (## m5-t17 hook in `core::atom::word`): every non-reserved keyword is
+  a column or function name (`end`, `glob`, `left`, `indexed`, `window`, `with`, …), except
+  `CAST`, `RAISE` and `CURRENT_DATE|TIME|TIMESTAMP`, for which the server's parser has an action
+  there (`SELECT cast FROM t` and `SELECT current_date()` are errors on the server and here);
+  reserved words keep the core's recovery (`ReservedWordAsIdentifier`, remapped in Tolerant);
+- **after `CREATE TABLE`**, `IF` is always `IF NOT EXISTS` (the server's parser shifts it:
+  `CREATE TABLE if (…)` is an error).
+
+Task 20's differential confirms the list against the server.
+
+### Version gates (fail closed)
+
+`RETURNING` needs 3.35.0 and `UPDATE … FROM` 3.33.0 (`DialectCtx.version`; also inside trigger
+programs). An older known version is `UnsupportedFeature` at the clause's keyword (the clause
+stays in the tree). **An unknown version marks the keyword `classifier_unsupported`** (deviation
+in form, not effect: Tolerant then shows no error, Strict rejects with `ClassifierUnsupported`;
+both modes keep the same tree and errors, as `strict_rejects_every_repaired_tree` requires).
+Other syntax SQLite added in 3.25-3.39 (window functions, `FILTER`, `NULLS FIRST|LAST`, generated
+columns, `MATERIALIZED`, `DROP COLUMN`, `STRICT`, `->`/`->>`, `RIGHT|FULL JOIN`, `IS [NOT]
+DISTINCT FROM`) is not gated: it changes no statement's effects, and Hacivat's SQLite is the
+bundled 3.54.1.
+
+### Shared-rule changes and hooks (controller-serialised named exceptions)
+
+- `core.ungram` (regenerated with `cargo xtask gen-syntax`): `Stmt` gains `PragmaStmt`,
+  `AttachStmt`, `DetachStmt`, `VacuumStmt`, `ReindexStmt`, `AnalyzeStmt`,
+  `CreateVirtualTableStmt` (a root, an `EXPLAIN` and every other `Stmt` position accept them;
+  without it Strict's root check rejects every SQLite-only statement); `Expr` gains `RaiseExpr`;
+  `PostfixExpr` takes `'NOT' 'NULL'` beside `ISNULL`/`NOTNULL`; `TypeRef` is `QualifiedName
+  'ident'* …` (SQLite's multi-word type names; Task 13 restructures the same rule's head, and the
+  merge keeps `'ident'*` after its `QualifiedName` branch); `CreateTriggerStmt`'s
+  `TriggerTiming` is optional (SQLite's default timing; the PostgreSQL and MySQL grammars require
+  it themselves).
+- `sql-parser/src`: `grammar/core/atom.rs` (the expression-start names above; `RAISE(`; a call's
+  `FILTER`/`OVER`; `f(*)` only alone; a qualified function name is an error, as `main.f(1)` is on
+  the server; SQLite type names), `grammar/core/select.rs` (`select_stmt_node` hands SQLite to its
+  grammar), `grammar/core/mod.rs` (the reserved list moved), `expr.rs` (`x NOT NULL`), `head.rs`
+  (dispatch to `grammar::sqlite::head`), `grammar/mod.rs` (the `VALUES` row's example; Task 4a's
+  row test skips SQLite's rows, all written). Each is marked `## m5-t17`.
+- Tests (named exceptions): `sql-parser/tests/core_grammar.rs` (SQLite rejects derived-table
+  column aliases, `DEFAULT` in `VALUES`/`SET` and a parenthesised `INSERT` query, as the server
+  does; SQLite now reads upsert, CTE subqueries and `OVER`), `sql-parser/tests/seams.rs`
+  (`statement_head` answers for SQLite; core may name the fragment rules
+  `FRAGMENT_RULES_NAMED_BY_CORE`), `sql-syntax/tests/seams.rs` (a fragment defines the
+  statements declared ahead for it; core never does), `xtask/src/gen_syntax.rs`
+  (`core_ungram_parses_and_is_closed` parses core with the fragment rules it names stubbed, and
+  checks a fragment defines each). **Carry (Tasks 14b, 16):** a fragment that defines a
+  declared-ahead statement adds it to `Stmt` and to both `FRAGMENT_RULES_NAMED_BY_CORE` lists;
+  `VacuumStmt`, `ReindexStmt` and `AnalyzeStmt` are defined in `sqlite_stmt.ungram` with
+  SQLite's shapes, and Task 14b extends them for PostgreSQL (a shared-rule change).
+- Deviation: the fragment is `sqlite_stmt.ungram` (the controller's `sqlite_*.ungram`), not the
+  plan's `sqlite.ungram`.
+
+### statement_head (P-3)
+
+`CREATE [TEMP] VIEW` and `CREATE [TEMP] TRIGGER … ON <table>`: `or_replace` is always `false`
+and `args`/`returns` are empty (SQLite has neither). The text must be exactly one such
+statement, lexed cleanly, with no limit hit and no parse error **before the body** (a view's
+`AS`, a trigger's action): an error inside the body does not hide the head (M7 edits sources
+whose bodies the grammar may not read yet). Quoted parts are unquoted (`parse_qualified`).
+
+### Measurements (`sqlite_shapes_fit_half_the_parser_stack`, macOS arm64)
+
+Every shape at exactly `Limits::EDITOR.max_depth` (768) nest levels on a pool job; the stack
+guard never fires, two units more is `TooDeep` from the depth guard. `HV-FACT m5-t17` lines:
+
+| shape | nests a unit | debug bytes/unit | debug from job | release bytes/unit | release from job |
+|---|---|---|---|---|---|
+| heavy ladder (`(SELECT 1 FROM t INDEXED BY i WHERE a OR b AND c IS NOT DISTINCT FROM d = e GLOB f < g & h + i * j \|\| k -> `) | 1 | 7,104 | 5,460,800 | 3,056 | 2,349,897 |
+| `CASE` in window-call arguments in subqueries | 3 | 3,728 | 958,704 | 2,080 | 534,969 |
+| `EXISTS` and `IN` subqueries | 3 | 4,368 | 1,122,544 | 2,352 | 604,537 |
+| the heavy ladder in a trigger body (`UPDATE … SET a = …`) | 1 | 7,104 | 5,460,688 | 3,056 | 2,349,897 |
+| the heavy ladder in an upsert's `DO UPDATE SET` | 1 | 7,104 | 5,460,496 | 3,056 | 2,349,833 |
+
+All under `PARSER_STACK_BYTES / 2` (8 MiB) with about 2.9 MB to spare in debug; Task 4b's
+`heavy-ladder-sqlite` now runs the SQLite grammar: 7,088 bytes a unit, 5,447,904 from the job in
+debug (was 7,152 / 5,496,992). `deep_sqlite_shapes_are_too_deep_not_a_crash`: 10,000 units of
+each are `TooDeep` from the depth guard, lossless, rejected by Strict.
+
+### The early accept check against the server (R-M5-20, ahead of Task 20)
+
+`hacivat-exec/tests/sqlite_parse_accept_t17.rs` (named exception: a new test file in a core
+crate; `rusqlite` and `sql-parser` are already its dependencies, no manifest edit) prepares every
+golden and probe with the bundled SQLite (`Connection::prepare`, never stepped) on an in-memory
+database holding every object they name, and compares with our Strict verdict at 3.54.1:
+**63 goldens and 149 probes agree** (`HV-FACT m5-t17 sqlite_prepare_agreement`). Probes are
+`ok` (both accept), `err` (both reject), `gap` (the server accepts, Strict does not yet: fail
+closed) and `over` (the grammar accepts, only the server's later checks reject). It is not a
+syntax oracle (a prepare also fails on names; the schema holds every name, and Task 1d (ii)'s
+discriminator is Task 20's), and prepare is not side-effect free for some pragmas (below).
+
+**Known gaps (fail closed, Task 20 counts them):** string names and aliases (`SELECT 1 'x'`,
+`CREATE TABLE 't'`), `x IN table`, `group_concat(a ORDER BY b)` (3.44), schema-qualified index
+names, `DEFAULT name`, `BEGIN TRANSACTION name`, `REFERENCES … ON INSERT …`, conflict clauses on
+`NULL` and table `CHECK`, `MATCH` names other than `FULL|PARTIAL|SIMPLE`, `AUTOINCREMENT` inside a
+table `PRIMARY KEY (…)`, keyword bare aliases (`SELECT a end`, `FROM t window`), `WITH` in a
+trigger's `SELECT`, `FROM a, b ON …`, the 3.5x `ALTER TABLE` forms (`ADD CONSTRAINT`, `ALTER
+COLUMN … NOT NULL`, `DROP CONSTRAINT`). **Known over-acceptance (no effect):** `RAISE()` outside a
+trigger program, window functions where the server's resolver refuses them; the parser has no
+context to see either (`over` probes).
+
+### Carries
+
+- **Task 26 (classifier), SQLite effects the tree exposes but `StmtKind` does not:** `INSERT OR
+  REPLACE`, `REPLACE`, `UPDATE OR REPLACE` and a table's `ON CONFLICT REPLACE` constraint delete
+  rows; `ON CONFLICT … DO UPDATE` updates; `RETURNING` returns rows from DML; a trigger's body
+  statements run later (every body statement is a child node); `ATTACH` and `VACUUM INTO` open or
+  write files; a `CREATE VIRTUAL TABLE`'s arguments are opaque (the module reads them); PRAGMA
+  effects come from the pragma's name, not its form (read-form pragmas such as `optimize`,
+  `wal_checkpoint`, `incremental_vacuum` act; `PRAGMA_ASSIGN` covers both `= v` and the call form
+  `(v)`, a query argument for `table_info`); SQLite's `EXPLAIN` does not run its statement, but
+  some pragma setters act while the statement is prepared, so `EXPLAIN PRAGMA x = v` (and a
+  prepare of any pragma) is not free of effects.
+- **Task 20:** the `gap` list above; a pragma's prepare can act on the connection (use a fresh
+  in-memory database, as this test does); `CREATE TRIGGER AFTER INSERT …` names a trigger `AFTER`.
+- **Tasks 13/14b/16 at merge:** `TypeRef` (Task 13's head alternation keeps `'ident'*` on its
+  `QualifiedName` branch), the `## m5-t17` hooks beside Task 13's `## m5-t13` ones in
+  `core/{atom,select}.rs`, `expr.rs` and `grammar/mod.rs`'s tests, and `Stmt`'s list.

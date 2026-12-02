@@ -1,0 +1,40 @@
+-- construct: STRICT
+-- kind: CreateTable
+CREATE TABLE st (a INTEGER PRIMARY KEY, b TEXT) STRICT, WITHOUT ROWID
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "st"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INTEGER"
+        COLUMN_CONSTRAINT
+          PRIMARY_KEY_CONSTRAINT
+            WORD "PRIMARY"
+            WORD "KEY"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "TEXT"
+      R_PAREN ")"
+    TABLE_OPTIONS
+      TABLE_OPTION
+        WORD "STRICT"
+      COMMA ","
+      TABLE_OPTION
+        WORD "WITHOUT"
+        WORD "ROWID"

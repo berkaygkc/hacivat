@@ -150,7 +150,26 @@ fn node_kinds_equal_the_core_ungram_rules_plus_the_declared_ahead_statements() {
         .collect();
     let expected: BTreeSet<String> = from_grammar.union(&ahead).cloned().collect();
     assert_eq!(nodes, expected);
-    assert!(from_grammar.is_disjoint(&ahead));
+    // ## m5-t17 (named exception): a dialect fragment defines the statements declared ahead
+    // for it (`sqlite_stmt.ungram`'s `PragmaStmt`, …); `core.ungram` never defines one.
+    let core = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql-parser/grammar/core.ungram"),
+    )
+    .unwrap();
+    for k in &ahead {
+        let camel: String = k
+            .split('_')
+            .map(|w| {
+                let (h, t) = w.split_at(1);
+                format!("{h}{}", t.to_ascii_lowercase())
+            })
+            .collect();
+        assert!(
+            !core.lines().any(|l| l.starts_with(&format!("{camel} ="))),
+            "core.ungram defines {camel}"
+        );
+    }
+    assert!(from_grammar.contains("PRAGMA_STMT"));
     assert!(from_grammar.contains("SOURCE_FILE") && from_grammar.contains("UNKNOWN_STMT"));
 }
 

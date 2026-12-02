@@ -1,0 +1,49 @@
+-- construct: UPDATE FROM
+-- kind: Update
+UPDATE t SET a = u.a FROM u WHERE u.id = t.id
+----
+SOURCE_FILE
+  UPDATE_STMT
+    WORD "UPDATE"
+    TABLE_REF
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    WORD "SET"
+    SET_ITEM
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "a"
+      OP "="
+      COLUMN_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "u"
+          DOT "."
+          NAME_REF
+            IDENT "a"
+    FROM_CLAUSE
+      WORD "FROM"
+      TABLE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "u"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      BIN_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "u"
+            DOT "."
+            NAME_REF
+              IDENT "id"
+        BIN_OP
+          OP "="
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+            DOT "."
+            NAME_REF
+              IDENT "id"

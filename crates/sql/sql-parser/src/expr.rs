@@ -101,6 +101,11 @@ fn peek_infix<'t>(p: &Parser<'_>, t: &'t PrecTable) -> Option<Op<'t>> {
                     return None;
                 }
                 let w2 = p.nth_text(1);
+                // ## m5-t17: SQLite's `x NOT NULL`, the postfix test of `x NOTNULL`'s row.
+                if is_sqlite(p) && w2.eq_ignore_ascii_case("NULL") {
+                    let m = t.infix("NOTNULL", None, modes)?;
+                    return Some(Op { m, negated: true });
+                }
                 let w3 = (p.nth(2) == K::WORD).then(|| p.nth_text(2));
                 let m = t.infix(w2, w3, modes)?;
                 return matches!(m.row.form, Form::In | Form::Between | Form::Like)
@@ -167,7 +172,9 @@ pub(crate) fn expr_bp(p: &mut Parser<'_>, min_bp: u8) -> Option<CompletedMarker>
             Form::Is => is_expr(p, lhs, op),
             Form::PostfixNull => (
                 postfix_run(p, lhs, K::POSTFIX_EXPR, |p| {
-                    p.at_kw(kw::ISNULL) || p.at_kw(kw::NOTNULL)
+                    p.at_kw(kw::ISNULL)
+                        || p.at_kw(kw::NOTNULL)
+                        || (is_sqlite(p) && p.at_kw(kw::NOT) && p.nth_at_kw(1, kw::NULL))
                 }),
                 false,
             ),
@@ -387,7 +394,8 @@ fn is_expr(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> (CompletedMa
     (m.complete(p, K::IS_EXPR), ends_with_operand)
 }
 
-/// A flat run of postfix keywords (`x ISNULL ISNULL`).
+/// A flat run of postfix keywords (`x ISNULL ISNULL`; ## m5-t17: SQLite's two-word `NOT NULL`
+/// is one postfix).
 fn postfix_run(
     p: &mut Parser<'_>,
     lhs: CompletedMarker,
@@ -396,6 +404,9 @@ fn postfix_run(
 ) -> CompletedMarker {
     let m = lhs.precede(p);
     while at(p) {
+        if p.at_kw(kw::NOT) {
+            p.bump();
+        }
         p.bump();
     }
     m.complete(p, kind)
