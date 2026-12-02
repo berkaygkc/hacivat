@@ -463,17 +463,17 @@ fn tier_base(t: MatchTier, fuzzy: i32) -> i32 {
 /// Whether the first character of `label` can start a prefix-like match of `first` (the
 /// folded prefix's first character): the large-set prefilter, without allocating.
 fn may_start(label: &str, first: char) -> bool {
-    // Word separators before the first word do not start it (`_tmp` is WordPrefix for `t`).
-    match label
-        .chars()
-        .find(|c| !matches!(c, '_' | '-' | '.' | '$' | ' '))
-    {
-        Some(c) => {
-            let l = simple_lower(c);
-            l == first || !l.is_ascii() || !first.is_ascii()
-        }
-        None => false,
-    }
+    let fits = |c: char| {
+        let l = simple_lower(c);
+        l == first || !l.is_ascii() || !first.is_ascii()
+    };
+    // The label's first character (a typed `_` finds `_prisma_migrations` by Prefix), or the
+    // first one after the word separators (`_tmp` is WordPrefix for `t`; ## m5-t34-fr2).
+    label.chars().next().is_some_and(fits)
+        || label
+            .chars()
+            .find(|c| !matches!(c, '_' | '-' | '.' | '$' | ' '))
+            .is_some_and(fits)
 }
 
 struct Ranked {

@@ -1015,6 +1015,14 @@ impl P<'_> {
                             }
                             continue;
                         }
+                        // ## m5-t34-fr2: after a qualifier (`hv.`) a schema-less built-in is
+                        // not offered: a qualified call names a stored routine.
+                        if !unqualified
+                            && f.schema.is_empty()
+                            && matches!(self.d, DialectId::MySql | DialectId::MariaDb)
+                        {
+                            continue;
+                        }
                         let name = self.render_name(&f.name, Position::Function);
                         let builtin = super::functions::pg_like(self.d)
                             && f.schema.eq_ignore_ascii_case("pg_catalog");

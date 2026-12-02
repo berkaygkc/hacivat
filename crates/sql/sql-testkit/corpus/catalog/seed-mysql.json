@@ -1,5 +1,5 @@
 {
-  "about": "Hacivat's MySQL seed catalog (M5 Task 33a, R-M5-55 carry): the retail mini-schema of docs/research/datagrip/13 §3.1.2 (FX-SEED-PG) in its MySQL form as that section describes it (ENUM column type instead of a type, JSON instead of arrays, BINARY(16) for the uuid, BLOB, AUTO_INCREMENT, the generated column STORED), as database `hv` of a MySQL 8.4 server with lower_case_table_names = 0, plus system variable names from the MySQL 8.4 Reference Manual (Server System Variables) for `@@` completion (COMPL-42); M5 Task 34 added the routines as M4's snapshots read them (R-M4-33): built-in names without arguments, which the curated rows of `sql-catalog/data/functions/mysql.toml` fill, and one stored function with its signature. Written by Hacivat from the corpus text; loaded by sql_catalog::MemCatalog::from_json.",
+  "about": "Hacivat's MySQL seed catalog (M5 Task 33a, R-M5-55 carry): the retail mini-schema of docs/research/datagrip/13 §3.1.2 (FX-SEED-PG) in its MySQL form as that section describes it (ENUM column type instead of a type, JSON instead of arrays, BINARY(16) for the uuid, BLOB, AUTO_INCREMENT, the generated column STORED), as database `hv` of a MySQL 8.4 server with lower_case_table_names = 0, plus system variable names from the MySQL 8.4 Reference Manual (Server System Variables) for `@@` completion (COMPL-42); M5 Task 34 added the routines as M4's snapshots read them (R-M4-33): built-in names without arguments or schema (builtin: true), which the curated rows of `sql-catalog/data/functions/mysql.toml` fill, and one stored function with its signature. Written by Hacivat from the corpus text; loaded by sql_catalog::MemCatalog::from_json.",
   "dialect": "mysql",
   "lower_case_table_names": 0,
   "generation": 1,
@@ -127,12 +127,12 @@
         }
       ],
       "functions": [
-        { "name": "NOW", "kind": "function" },
-        { "name": "DATE_FORMAT", "kind": "function" },
-        { "name": "CONCAT", "kind": "function" },
-        { "name": "COUNT", "kind": "aggregate" },
-        { "name": "GROUP_CONCAT", "kind": "aggregate" },
-        { "name": "ROW_NUMBER", "kind": "window" },
+        { "name": "NOW", "kind": "function", "builtin": true },
+        { "name": "DATE_FORMAT", "kind": "function", "builtin": true },
+        { "name": "CONCAT", "kind": "function", "builtin": true },
+        { "name": "COUNT", "kind": "aggregate", "builtin": true },
+        { "name": "GROUP_CONCAT", "kind": "aggregate", "builtin": true },
+        { "name": "ROW_NUMBER", "kind": "window", "builtin": true },
         { "name": "order_total", "kind": "function",
           "args": [ { "name": "p_order_id", "type": "bigint" } ], "returns": "decimal(12,2)" }
       ]

@@ -258,6 +258,18 @@ fn mysql_seed_offers_each_builtin_once() {
     // `hv.` lists the schema's own routines (a stored-function lookup, never a built-in).
     let l = complete(seed, mysql(), "SELECT hv.┃ FROM orders");
     assert!(l.items.iter().any(|i| &*i.label == "order_total"));
+    // ## m5-t34-fr2: the schema-less built-ins are not offered after `hv.` (a qualified call
+    // names a stored routine).
+    for name in [
+        "NOW",
+        "DATE_FORMAT",
+        "CONCAT",
+        "COUNT",
+        "GROUP_CONCAT",
+        "ROW_NUMBER",
+    ] {
+        assert!(!l.items.iter().any(|i| &*i.label == name), "{name}");
+    }
 }
 
 #[test]

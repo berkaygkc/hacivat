@@ -216,6 +216,27 @@ fn large_prefilter_keeps_word_prefix_after_a_leading_separator() {
     assert_eq!(tier_of(&l, "_tmp_report"), MatchTier::WordPrefix);
 }
 
+/// ## m5-t34-fr2: a typed leading `_` keeps the labels that start with it (12,000 candidates).
+#[test]
+fn large_prefilter_keeps_a_typed_leading_separator() {
+    let mut s = String::from(
+        r#"{"dialect":"postgres","encoding":"UTF8","databases":["postgres"],"search_path":["public"],"schemas":[{"name":"public","relations":[{"name":"_prisma_migrations","columns":[{"name":"a","type":"int"}]},{"name":"__diesel_schema","columns":[{"name":"a","type":"int"}]}"#,
+    );
+    for t in 0..12_000 {
+        s.push_str(&format!(
+            r#",{{"name":"x{t}","columns":[{{"name":"a","type":"int"}}]}}"#
+        ));
+    }
+    s.push_str("]}]}");
+    let cat: &'static str = Box::leak(s.into_boxed_str());
+    let l = complete(cat, "SELECT * FROM _pr┃");
+    assert_eq!(tier_of(&l, "_prisma_migrations"), MatchTier::Prefix);
+    let l = complete(cat, "SELECT * FROM __d┃");
+    assert_eq!(tier_of(&l, "__diesel_schema"), MatchTier::Prefix);
+    let l = complete(cat, "SELECT * FROM pr┃");
+    assert_eq!(tier_of(&l, "_prisma_migrations"), MatchTier::WordPrefix);
+}
+
 #[test]
 fn usage_raises_a_picked_item_and_decays() {
     let l = complete(SEED, "SELECT * FROM ┃");

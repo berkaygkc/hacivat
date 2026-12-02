@@ -7135,3 +7135,19 @@ cases, JOIN timings in `huge_catalog_prefilters`; `functions.rs`
   apart before their insertion is rendered (the doc's "total order" claim is now true); the
   large-set prefilter skips leading `_ - . $` and spaces (WordPrefix of `_tmp_report`);
   `UsageStats` is keyed per kind then name, so a lookup builds no key.
+
+## m5-t34-fr2 — re-review follow-ups (supersedes the m5-t34-fr1 points named below)
+
+- **The large-set prefilter** (supersedes fr1's "skips leading separators"): a label passes
+  when **either** its first character **or** its first character after the word separators can
+  start the typed prefix, so a typed leading `_` keeps `_prisma_migrations` (`_pr`, Prefix) and
+  `__diesel_schema` (`__d`), and `pr` still finds `_prisma_migrations` (WordPrefix). Test
+  `large_prefilter_keeps_a_typed_leading_separator` (12,000 relations).
+- **Qualified calls:** after a qualifier (`hv.`) a MySQL/MariaDB schema-less built-in row is not
+  offered (a qualified call names a stored routine and fails for a built-in).
+- **`seed-mysql.json`** lists its built-ins schema-less, as M4's `SnapshotView` does: the
+  fixture's routines take `"builtin": true` (`MemCatalog::from_json`, named exception in
+  `fixture.rs`: `FnSig::schema` empty).
+- **Version-gated built-ins** (fr1's `since`): when the session's server version is not known,
+  every gated function is offered (never "not there" without a version); only a known older
+  version hides one.
