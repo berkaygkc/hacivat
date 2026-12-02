@@ -5529,3 +5529,272 @@ landing re-ask).
 - **A quoted `ANALYZE` value.** `explain_analyzes` strips `'` and `"` before comparing the value:
   `EXPLAIN (ANALYZE 'off')`, `('false')`, `("false")`, `('0')` run nothing and offer no subquery;
   `('on')` does. Test `a_quoted_analyze_off_is_off`.
+
+## m5-t31 — the lint engine, suppressions, verified fixes and correctness rules 1-10
+
+(Task 31: `crates/sql/sql-lint/src/{engine,config,suppress,fix,lib}.rs`,
+`rules/correctness.rs`, the registry block `## m5-t31-registry` in `rules/mod.rs`; tests
+`sql-lint/tests/{engine,suppress,fix_loop,rules_correctness}.rs` with `tests/support/mod.rs`,
+`tests/corpus.rs` (wired, below), `tests/seams.rs` (the fix stub test replaced, below).
+Named exceptions: `crates/sql/sql-lint/Cargo.toml` + `Cargo.lock` (R-M5-76), the block
+`## m5-t31-fix-verify` appended to Task 29's `crates/sql/sql-fmt/src/verify.rs`, and the eight
+INSP rows of `sql-testkit/corpus/datagrip/insp.toml` flipped to `active`: INSP-01, -02, -03,
+-05, -06, -07, -12, -13. SQL-LINT-01; SQL-LINT-02 rows 1-10.)
+
+### Controller rulings taken here
+
+- **R-M5-76 (named exception).** `sql-lint` gains the normal dependency `sql-fmt` (and the
+  `Cargo.lock` line): lint fixes are verified with the formatter's checks (plan T31
+  Interfaces, `alg/13` SQL-LINT-01 step 5) and T1a's manifest table had left the edge out. No
+  cycle (`sql-fmt` does not reach `sql-lint`); `sql-lint` reaches libpg_query only through
+  `sql-fmt` (`BackendOutsideOwner` unchanged: `pg_query` stays in `sql-oracle-pg`); both crates
+  stay salsa-, tokio- and l10n-free. `cargo xtask check-deps` passes without a rule change.
+- **R-M5-77 (fix verification).** Each Safe fix is one of its rule's closed token
+  substitutions; the engine builds a reference text and proves the fixed text against it
+  (`check_at(reference, fixed, ctx, WhitespaceOnly, FixVerify)`, `comments_equal(original,
+  fixed)`, a re-split with the dialect's client (boundaries unchanged), a re-parse (a new parse
+  error reverts) and `verified_edits` with touching edits merged). Any refusal leaves the text
+  unchanged with a reason. A fix is offered only when the rule's resolution facts are certain.
+
+### What is built
+
+- **Engine** (`lint_statement(stmt, cx, cfg)`, `lint_statement_with(rules, …)`; R-M5-3:
+  salsa-free). The rules are a static registry (`rules::registry()`, SQL-LINT-02 order; Task 32
+  appends). A rule runs when its level is not `Off`, `Rule::applies_to(dialect)` holds and its
+  analysis level is available: `Syntax` and `Semantic` always (an empty `ScopeTree` answers
+  `Unknown`, so a semantic rule stays silent), `Catalog` only with `LintCtx::catalog`. An
+  `UNKNOWN_STMT` is skipped; a statement with parse errors (`Parse::errors` or an `ERROR` node)
+  runs only the rules with `accepts_error_nodes` (none of 1-10). Dispatch is one iterative
+  preorder walk; each node goes to the rules subscribed to its kind (`Rule::subscribe`).
+  Messages are `(code, args)`: `lint.<rule id>`, arguments SQL text verbatim or integers.
+  Ranges are the statement parse's own offsets; `shifted(diag, by)` moves a diagnostic and its
+  fixes' edits to file offsets.
+- **Budget.** `LintConfig::budget` (default `RULE_BUDGET` = 5 ms) per rule per statement: once a
+  rule is over it, it is shown no further node, its findings for that statement are dropped (a
+  partial answer could be wrong) and one Info `lint.meta.rule-budget` (argument: the rule id)
+  covers the statement.
+- **Config** (`config.rs`). A `LintConfig` layer maps a rule id, a group (`correctness`) or `all`
+  to a `RuleLevel` (`Off`/`Info`/`Warning`/`Error`; `RuleLevel::parse` reads the setting
+  spelling ASCII-caselessly); within a layer the most specific key wins.
+  `LintConfig::layered(lower, higher)` drops every key of `lower` a key of `higher` covers, then
+  adds `higher`'s: defaults < user settings < `.hacivat/sql.toml`, and a project's
+  `correctness = off` silences a rule the user raised. Also `budget`, and
+  `only_full_group_by: Option<bool>`: MySQL/MariaDB's `sql_mode` fact, which neither
+  `DialectCtx` (lexer modes only) nor `CatalogView` (setting names, no values) carries.
+- **Suppressions** (`apply_suppressions(text, ctx, cfg, has_catalog, statements, diags)`, file
+  level, after the per-statement runs). The lexer's line comments (client-aware), so a string
+  that looks like one is text:
+  - `-- hacivat-ignore <name>[, …] [: reason]` on a line of its own: the next statement
+    (**extension:** inside a statement, the rest of that statement); trailing after code: its
+    line.
+  - `-start`/`-end` ranges, paired by a shared name (or an `-end` without names); an unclosed
+    start runs to the end of the text.
+  - `-ignore-all` before the first statement: the whole file (the top of the active rule set);
+    anywhere else it does nothing and is reported unused.
+  - Names are a rule id, a group or `all`; each records `used`. An unknown name:
+    `meta.unknown-rule` (Warning; no unused note). A known name that silenced nothing:
+    `meta.unused-suppression` (Warning), only when a rule it names could run there (on, level
+    available with `has_catalog`, dialect): suppressing a Catalog rule without a snapshot is not
+    "unused". `meta.*` notes are never silenced by comments (their levels are settings).
+- **Fixes** (`apply_fixes(text, diags, pick, ctx)`, `fix_loop(text, ctx, max_rounds, lint)`;
+  R-M5-77). The closed forms (`fix.rs` module docs), read back from the text the fix is applied
+  to, whatever produced the diagnostic:
+  - `null-comparison.is-null|is-not-null`: the operator token of `x = NULL` (`==`) / `x <> NULL`
+    / `x != NULL` whose right operand in the same `BinExpr` chain is the bare `NULL` literal,
+    replaced by `IS` / `IS NOT`;
+  - `ambiguous-column.qualify`: `q.` inserted at the start of a one-part `ColumnRef`, `q` the
+    alias (or a table's last name part), as written, of a FROM item of the column's query block;
+  - `derived-table-alias.add-alias`: `AS <alias>` inserted at the end of the `)` of an
+    unaliased `SubqueryRef`, the alias plain lower-case ASCII, unreserved, spelled by no token
+    of the statement (quoted or not, any ASCII case).
+
+  One blank of padding each side is allowed; the fix code must belong to the diagnostic's rule;
+  anything else is `UnknownFix` / `NotAllowed`. Verification, in order: the reference (each
+  span replaced by ` <canonical> `); `sql_fmt::verify::check_fix(reference, fixed,
+  WhitespaceOnly)` (= `check_at` at `OraclePriority::FixVerify`); `comments_equal(original,
+  fixed)`; `split_kept(original, fixed, ctx, false)` and `split_kept(reference, fixed, ctx,
+  true)` (execution and editor splits with the dialect's client: statements, terminators,
+  confidence, `COPY` data, client commands; and the reference's code statement by statement);
+  a whole-text parse of all three texts (statement count and kinds equal, no new parse error);
+  finally `verified_edits(reference, fixed)` merged where edits touch (the `## m5-t30`
+  `coalesced` carry), applied to the reference, must give `fixed` exactly. Errors map to
+  `VerifyFailed`, and the oracle missing or over its guards to `OracleUnavailable`.
+  - `FixPick::One(i)`: the user's pick (any safety). `FixPick::All`: only diagnostics with
+    exactly one fix whose rule's fixes are `Safe`. An ambiguous column offers one fix per
+    candidate, and only when every candidate has a qualifier T21 resolves certainly and alone
+    to it, so "All" never chooses for the user.
+  - Overlapping (or touching) fixes: the earlier rule in the registry wins; the other waits for
+    the next round. `apply_fixes` is all-or-nothing.
+  - `fix_loop`: at most `min(max_rounds, MAX_ROUNDS = 10)` lint passes; a round applies all
+    single safe fixes together, else tries them one at a time; a round that applies nothing ends
+    it. `rounds` counts lint passes (three independent fixes converge in 2: apply, then nothing
+    left).
+- **Rules 1-10** (`rules/correctness.rs`; every rule silent on `Unknown`):
+  1. `unknown-relation` (Catalog, Error): a `TableRef` or an `INSERT` target whose
+     `resolve_name(…, Relation)` is `Missing`; range and argument the written name.
+  2. `unknown-column` (Catalog, Error): a `ColumnRef` that is `Missing`. On PostgreSQL a
+     qualified `c.nope` is silent: T21 answers `Unknown` (attribute notation `nope(c)`).
+  3. `ambiguous-column` (Semantic, Error): `Found` with a non-empty `ambiguous` list; arguments
+     the name and the candidate count; fix: qualify (above).
+  4. `null-comparison` (Syntax, Warning): `=`, `==`, `<>`, `!=` with a bare `NULL` operand (not
+     `<=>`, `IS [NOT] DISTINCT FROM`, `'NULL'`, a `SET` assignment); range from the chain's
+     first operand to the `NULL`; a `NULL` on the left reports without a fix.
+  5. `insert-values-count` (Catalog, Error): with a column list, each `VALUES` row (or a plain
+     `SELECT`'s width, known when no `*`) must match the list. Without a list (R-M5-57):
+     PostgreSQL only more values than columns (the first N columns are the targets);
+     MySQL/MariaDB likewise (invisible columns are not in the view); SQLite any difference when
+     the table has no generated column, else only more. Range: the row (or the `SELECT`);
+     arguments expected, found.
+  6. `null-into-not-null` (Catalog, Warning): a bare `NULL` in `VALUES` for a NOT NULL column,
+     the column mapping certain (listed names matched by the server's column rule, as
+     `sql-resolve` probes, `Maybe` = no mapping; positional on PostgreSQL, and on SQLite without
+     generated columns). Exempt because the server turns the NULL into a value: MySQL/MariaDB
+     `AUTO_INCREMENT` and `TIMESTAMP*` columns (`explicit_defaults_for_timestamp` off), SQLite
+     rowid aliases and every SQLite primary-key column (a rowid table's non-integer key takes
+     NULL unless declared NOT NULL, which the view may not tell apart). A PostgreSQL `BEFORE
+     INSERT` trigger could replace the NULL: the rule is a Warning.
+  7. `insert-into-generated` (Catalog, Warning; PostgreSQL, MySQL, MariaDB, SQLite): a listed
+     column that is generated (stored or virtual) or `GENERATED ALWAYS AS IDENTITY` without
+     `OVERRIDING …`, unless every `VALUES` row gives it `DEFAULT`; range the listed name. Only
+     with an explicit column list.
+  8. `missing-group-by` (Semantic, Warning): a `SELECT` core without `GROUP BY` whose
+     `query_shape` has an `Aggregate` item and `ColumnRef` items; each such item is reported (an
+     aggregate nested in an expression does not count: the safe side). MySQL/MariaDB only when
+     `only_full_group_by == Some(true)`. SQLite fires (SQL-LINT-02 says "all"), although SQLite
+     defines bare columns with aggregates; **PO note:** one line of `applies_to` if unwanted.
+  9. `derived-table-alias` (Syntax, Error): an unaliased `SubqueryRef` (`LATERAL` and `VALUES`
+     bodies included) on MySQL, MariaDB, and PostgreSQL with a known major below 16 (an unknown
+     PostgreSQL version and the PG-wire forks: silent). Fix: add the first free `tN`.
+  10. `set-op-column-count` (Semantic, Error): the operands of a `SET_OPERATION` chain whose
+      widths are all known from the text (select lists without `*`, agreeing `VALUES` rows,
+      parenthesised queries, nested chains that agree) and differ from the first; each differing
+      operand is reported.
+- **Corpus wiring** (`tests/corpus.rs`): the seed catalog through `MemCatalog::from_json`, per
+  statement scopes from `build_scopes(…, CatalogLookup::new(view, Playground context))`,
+  `lint_statement`, `shifted`, then `apply_suppressions`. Script-mode rows and settings are
+  refused until a task wires them. The tally asserts at least the eight T31 rows ran. The
+  statement node is the parse root's first child (the `## m5-t04a` root change; T10's wiring
+  cast the root).
+
+### Deviations
+
+1. **The client-aware re-split and the `FixVerify` priority live in `sql-fmt`** (named exception
+   in T29's `verify.rs`). R-M5-77 needs both, but `sql-lint` reaches neither `sql-split` nor
+   `sql-oracle-pg`, and R-M5-76 allows one manifest edge (adding a `sql-split` edge as well was
+   refused by the permission check as an unapproved manifest edit). The block
+   `## m5-t31-fix-verify` adds `verify::check_fix` (`check_at` at `FixVerify`) and
+   `verify::split_kept(original, edited, ctx, same_code) -> bool` (the `## m5-t30-fr1` C1
+   reading: both split modes with `client_for`). It returns a `bool`, not a new `VerifyError`
+   variant, so it does not collide with T30's `HintMoved` on merge. When T30 merges, its
+   private `Shape` in `build/mod.rs` and `split_kept` read the same facts; folding one into the
+   other is a cleanup, not a behaviour change.
+2. **Public API added to the T1a seam:** `Rule`, `RuleMeta`, `RuleGroup`, `AnalysisLevel`,
+   `FixSafety`, `Sink`, `lint_statement_with`, `rule_meta`, `rule_ids`, `shifted`,
+   `apply_suppressions`, `fix_loop`, `FixLoop`, `MAX_ROUNDS`, `RULE_BUDGET`, `LintConfig::{set,
+   layered, level_of}`, `RuleLevel::{parse, of, severity}`. `LintCtx` is unchanged (T25 builds
+   it). `FixError::NotImplemented` is gone (nothing fails that way now); `NoFix`, `UnknownFix`,
+   `NotAllowed`, `NewParseErrors`, `BoundaryChanged` are new.
+3. **`seams.rs`**: `stub_never_applies_a_fix` became
+   `a_fix_outside_the_closed_forms_is_never_applied` (`One` → `UnknownFix`, `All` → `NoFix`).
+   `stub_lint_reports_nothing` (`DELETE FROM t`) still holds for rules 1-10; Task 32's
+   `delete-without-where` changes it.
+4. **The test support pins a roomy budget** (10 s) for the rule goldens and the corpus; the 5 ms
+   budget is tested deterministically in `engine.rs` (a rule sleeping 15 ms per node is stopped
+   after its first node). A heavily loaded test machine must not cut a real rule in a golden.
+5. "Weak warning" (SQL-LINT-02 row 19) is Task 32's; `RuleLevel` has no such level yet.
+
+### Carries
+
+- **Task 25 (`sql-sema::lint`)**: call `lint_statement` per statement with the scopes and context
+  it builds, `shifted` to file offsets, then `apply_suppressions` once over the file (statement
+  ranges in order, `has_catalog`).
+- **Task 32**: append the new rules to the `## m5-t31-registry` block. A new fix form
+  (`unused-cte` "remove", Unsafe) is a named exception in `fix.rs::read_form` with its own
+  reference substitution; anything not listed is refused (`UnknownFix`). Update
+  `seams.rs::stub_lint_reports_nothing`.
+- **Task 40 (`lint_config.rs`, one-click fixes)**: read `.hacivat/sql.toml` and the settings into
+  layers (`RuleLevel::parse`, `LintConfig::layered`); fill `only_full_group_by` from the
+  session's `sql_mode`; run `apply_fixes`/`fix_loop` on the parse pool (they parse and run
+  libpg_query; R-M5-25, R-M5-28); `OracleUnavailable` is the "waits for the oracle or refuses"
+  case of `fix_waits_for_the_oracle_or_refuses`.
+
+## m5-t31-fu — one split-shape check for the formatter and the lint fixes (R-M5-80; supersedes `## m5-t31` deviation 1's `split_kept`)
+
+- **R-M5-80 (controller).** The fix-verification helpers live in `sql-fmt::verify` as a named
+  exception (`## m5-t31` deviation 1 accepted); the reshaped `sql-lint` seam (deviation 2) is
+  accepted.
+- **One shared check.** After merging `m5` (T30, T30-fu), T30's private `Shape` moved from
+  `sql-fmt/src/build/mod.rs` into `verify.rs` as the public `verify::SplitShape` (with
+  `mapped` and the code-token reader). The formatter (`format_range`) and the lint fixes use
+  the same type; `split_kept` is gone; `check_fix` stays. The semantics are the stricter
+  `## m5-t30-fu` ones: per mode (execution and editor, the dialect's client), each statement
+  mapped through the edits onto a statement with the same code tokens, terminator, confidence
+  and `COPY` data, and the same client commands.
+  - `SplitShape::of(text, ctx)` and `differences(&after, raw)`: the formatter's check
+    (unchanged behaviour). A lint fix runs it from the reference text to the fixed text, with
+    `raw` the `verified_edits` between them (whitespace only), so it must come out empty.
+  - `SplitShape::same_boundaries(&after)` (new): the same facts with the code aside, for an
+    edit that changes code by design. A lint fix runs it from the original to the fixed text.
+- **Rule 8 on SQLite** (PO question, ruling: follow the spec for now). It fires by default, and
+  one switch turns it off: `LintConfig::missing_group_by_on_sqlite` (default `true`; layered
+  like `budget`). Tested in `rule_8_missing_group_by`. **Carry (Task 40/42):** expose the
+  switch as a setting if the PO turns it off.
+
+## m5-t31-fr1 — review fix round 1 (supersedes the m5-t31 points named below)
+
+Hostile review of `e718a08b`. It verified the NULL fix's structure and precedence, the qualify
+fix, the alias choice, the budget and the shared `SplitShape`. Over 44,702 REL_17_2 statements
+the fix loop made 14 fixes, one of them defective. Tests: the `## m5-t31-fr1` parts of
+`sql-lint/tests/{fix_loop,rules_correctness,suppress}.rs`.
+
+- **C1 — `==` is equality only in SQLite.** Supersedes "`=`, `==`, `<>`, `!=`" in rule 4 and in
+  the null-comparison fix form. In PostgreSQL `==` is a user operator (or an error), and
+  MySQL/MariaDB have none, so `comparison(op, dialect)` accepts `==` on SQLite only. On
+  PostgreSQL, MySQL and MariaDB the rule is silent and a forged `==` fix is `NotAllowed`.
+- **I1 — one alias per statement per round.** Each add-alias fix picks the first `tN` free in
+  the text as it was, so two fixes in one statement picked the same name (`(SELECT 1) AS t1 JOIN
+  (SELECT 2) AS t1`; three such statements in REL_17_2). `apply_fixes` now keeps one add-alias
+  fix per statement in a batch, and the loop's next round picks the next free name. Tested on
+  the review's case and the three REL_17_2 statements: every alias distinct, and nothing left
+  to fix.
+- **I2 — mode-dependent `||` (MySQL/MariaDB).** `||` is `OR` by default but concatenation
+  (binding tighter than `=`) under `PIPES_AS_CONCAT`, `ANSI` or MariaDB `ORACLE`. The tree read
+  with the default modes may then not be the server's, and `a IS NULL || 'x'` would mean
+  something else.
+  - When the token before the comparison's first operand, or after the `NULL`, is `||`, the rule
+    still reports but offers no fix, unless `LintConfig::sql_mode_known`.
+  - `read_form` refuses such a fix (`FixError::Unproven`) unless `FixEnv::sql_mode_known`.
+  - PostgreSQL and SQLite are unaffected (`||` is always concatenation there).
+- **I3 — rule 6 stays silent where the server takes the row.**
+  - MySQL/MariaDB `INSERT IGNORE`.
+  - MySQL/MariaDB multi-row inserts unless `LintConfig::strict_mode == Some(true)`; outside
+    strict mode the implicit default is stored.
+  - SQLite `INSERT OR IGNORE`.
+  - SQLite `INSERT OR REPLACE` / `REPLACE INTO`, for a column with a default.
+- **I4 — rule 2 on SQLite.** A missing `"…"` name is silent: SQLite's DQS fallback reads it as a
+  string.
+- **M1 — suppression names.**
+  - Names are separated by white space and commas, and a `:` starts the reason.
+  - A names-less `-ignore-all` (also `-- hacivat-ignore-all: reason`) means `all`.
+  - Any other names-less form warns `meta.unknown-rule` at the comment (an empty name).
+- **M2 — `-start`/`-end` pairing.** Kept and documented: a start pairs with the first later end
+  that shares one of its names exactly (not by group), or the first later end without names.
+- **M3 — `FixPick::Fix { diag, fix }`** picks one candidate of a diagnostic that offers several
+  (an ambiguous column's qualifiers).
+- **M4 — the qualifier is proven again in `read_form`.** It used to come only from the producer.
+  `apply_fixes_in` and `fix_loop_in` take a `FixEnv { catalog, context, sql_mode_known }`.
+  `read_form` rebuilds the statement's scopes over the catalog and requires that the bare
+  column is ambiguous and that `qualifier.column` resolves certainly and alone to one of its
+  candidates (`rules::correctness::qualifier_resolves`). Without a catalog
+  (`apply_fixes`/`fix_loop`, the default env) a qualifier fix is `Unproven`. New
+  `FixError::Unproven`.
+- **M5.** The NULL rule no longer copies the statement text per `BIN_EXPR`. The padding reads
+  the characters next to the operator token (`padded_replace(around, …)`).
+- **M7.** A trailing suppression covers only diagnostics that start on its line (supersedes
+  "that line" meaning any intersection).
+- **M8 — note for T25.** `sql-sema` builds `LintCtx` per statement (scopes over the same
+  catalog view and the statement's `StmtContext`, Script or Playground), calls `lint_statement`,
+  `shifted` to file offsets, then `apply_suppressions(text, ctx, cfg, has_catalog, statement
+  ranges, diags)` once per file. The app (T40) passes the same catalog, context and the
+  session's `sql_mode` facts (`LintConfig::{only_full_group_by, sql_mode_known, strict_mode}`,
+  `FixEnv`) to the fixes.

@@ -42,8 +42,9 @@ use sql_lexer::{LexState, Lexed, TokenFlags, TokenKind, lex_with_client};
 use std::borrow::Cow;
 
 use sql_oracle_pg::{OraclePriority, fingerprint_at, refused_by_guard};
+use sql_split::{Confidence, SplitMode, SplitStart, split_from};
 use sql_split::{ParamSettings, StmtHead, scan_params};
-use sql_text::TextSize;
+use sql_text::{TextEdit, TextRange, TextSize};
 
 use crate::build::SkipReason;
 
@@ -506,4 +507,170 @@ fn continuations_kept(a: &Lexical<'_>, b: &Lexical<'_>) -> Result<(), VerifyErro
         }
     }
     Ok(())
+}
+
+// ## m5-t31-fix-verify (named exception in Task 29's file, R-M5-76/77/80): what a lint fix needs
+// from this module. `sql-lint` reaches `sql-fmt` but neither `sql-oracle-pg` nor `sql-split`,
+// so the fix-verification priority and the client-aware split shape are offered here.
+
+/// [`check_at`] at [`OraclePriority::FixVerify`]: a lint fix's verification (R-M5-28).
+pub fn check_fix(
+    original: &str,
+    fixed: &str,
+    ctx: &DialectCtx,
+    allowed: AllowedChanges,
+) -> Result<(), VerifyError> {
+    check_at(original, fixed, ctx, allowed, OraclePriority::FixVerify)
+}
+
+// The split facts below moved here from `build/mod.rs` (`## m5-t30-fr1` C1, `## m5-t30-fu`):
+// the formatter and the lint fixes share one check (R-M5-80).
+
+/// `o` (an offset of the original text) in the text `raw` (sorted, unmerged edits) makes.
+pub(crate) fn mapped(o: TextSize, raw: &[TextEdit]) -> TextSize {
+    let mut at = i64::from(u32::from(o));
+    for e in raw {
+        if e.delete.end() > o || (e.delete.is_empty() && e.delete.start() == o) {
+            continue;
+        }
+        at += i64::try_from(e.insert.len()).unwrap_or(i64::MAX / 4)
+            - i64::from(u32::from(e.delete.len()));
+    }
+    TextSize::from(u32::try_from(at.max(0)).unwrap_or(u32::MAX))
+}
+
+/// The split facts formatting must keep (C1): per mode (Run's `Execution`, the editor's
+/// `Editor`), each statement's range and its code tokens (lexed, ASCII lower case: comments and
+/// white space are `verify`'s business, ## m5-t30-fu), whether it is terminated, its
+/// confidence and its `COPY` data, and the client commands.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SplitShape {
+    pub(crate) modes: Vec<ModeShape>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ModeShape {
+    pub(crate) stmts: Vec<(TextRange, StmtShape)>,
+    pub(crate) commands: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StmtShape {
+    pub(crate) code: String,
+    pub(crate) terminated: bool,
+    pub(crate) exact: bool,
+    pub(crate) copy_rows: Option<String>,
+}
+
+/// The code tokens of `text[r]` (no white space, no comments; hints and executable comments
+/// are code), ASCII lower case, one per line; the squeezed text when it does not lex.
+fn code_of(text: &str, r: TextRange, ctx: &DialectCtx) -> String {
+    let slice = text
+        .get(usize::from(r.start())..usize::from(r.end()))
+        .unwrap_or_default();
+    let Ok(lexed) = lex_for(slice, ctx) else {
+        return slice.chars().filter(|c| !c.is_whitespace()).collect();
+    };
+    let mut out = String::with_capacity(slice.len());
+    for i in 0..lexed.len() {
+        if is_trivia(&lexed, i) {
+            continue;
+        }
+        let t = lexed.range(i);
+        out.push_str(&slice[usize::from(t.start())..usize::from(t.end())].to_ascii_lowercase());
+        out.push('\n');
+    }
+    out
+}
+
+impl SplitShape {
+    /// The shape of `text` split with the dialect's client ([`client_for`]).
+    pub fn of(text: &str, ctx: &DialectCtx) -> SplitShape {
+        let client = client_for(ctx.id);
+        let modes = [SplitMode::Execution, SplitMode::Editor]
+            .into_iter()
+            .map(|mode| {
+                let split = split_from(text, ctx, client, mode, &SplitStart::default());
+                let stmts = split
+                    .statements()
+                    .map(|s| {
+                        let shape = StmtShape {
+                            code: code_of(text, s.strict, ctx),
+                            terminated: s.terminator.is_some(),
+                            exact: s.confidence == Confidence::Exact,
+                            copy_rows: s.copy_data.map(|c| {
+                                text.get(usize::from(c.rows.start())..usize::from(c.rows.end()))
+                                    .unwrap_or_default()
+                                    .to_owned()
+                            }),
+                        };
+                        (s.strict, shape)
+                    })
+                    .collect();
+                let commands = split
+                    .client
+                    .iter()
+                    .map(|c| format!("{:?}{}", c.kind, code_of(text, c.range, ctx)))
+                    .collect();
+                ModeShape { stmts, commands }
+            })
+            .collect();
+        SplitShape { modes }
+    }
+
+    /// The ranges (in this shape's text) of every statement whose image in `after` (the text
+    /// `raw` makes) is no statement with the same facts, each with the statement before it (a
+    /// gap edit after that one may be the cause); the whole text when a client command differs.
+    /// Empty when the splits agree.
+    pub fn differences(&self, after: &SplitShape, raw: &[TextEdit]) -> Vec<TextRange> {
+        let mut out = Vec::new();
+        for (a, b) in self.modes.iter().zip(&after.modes) {
+            if a.commands != b.commands {
+                let end = a.stmts.last().map_or(TextSize::from(0), |(r, _)| r.end());
+                return vec![TextRange::new(
+                    TextSize::from(0),
+                    end.max(TextSize::from(1)),
+                )];
+            }
+            let images: std::collections::HashMap<TextRange, &StmtShape> =
+                b.stmts.iter().map(|(r, sh)| (*r, sh)).collect();
+            for (i, (r, sh)) in a.stmts.iter().enumerate() {
+                let image = TextRange::new(mapped(r.start(), raw), mapped(r.end(), raw));
+                if images.get(&image) == Some(&sh) {
+                    continue;
+                }
+                let lo = if i > 0 {
+                    a.stmts[i - 1].0.start()
+                } else {
+                    r.start()
+                };
+                out.push(TextRange::new(lo, r.end().max(lo)));
+            }
+            if b.stmts.len() != a.stmts.len() && out.is_empty() {
+                // A statement appeared between two that kept their images: blame all.
+                let end = a.stmts.last().map_or(TextSize::from(0), |(r, _)| r.end());
+                return vec![TextRange::new(
+                    TextSize::from(0),
+                    end.max(TextSize::from(1)),
+                )];
+            }
+        }
+        out
+    }
+
+    /// Whether `after` has the same statements as this shape in both modes (count, and per
+    /// statement terminator, confidence and `COPY` data) and the same client commands, the
+    /// statements' code aside: for an edit that changes code by design (a lint fix's declared
+    /// substitution), checked beside [`SplitShape::differences`] against the reference text.
+    pub fn same_boundaries(&self, after: &SplitShape) -> bool {
+        self.modes.len() == after.modes.len()
+            && self.modes.iter().zip(&after.modes).all(|(a, b)| {
+                a.commands == b.commands
+                    && a.stmts.len() == b.stmts.len()
+                    && a.stmts.iter().zip(&b.stmts).all(|((_, x), (_, y))| {
+                        (x.terminated, x.exact, &x.copy_rows)
+                            == (y.terminated, y.exact, &y.copy_rows)
+                    })
+            })
+    }
 }
