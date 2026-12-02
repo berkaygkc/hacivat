@@ -29,10 +29,15 @@
 //!   (`EXECUTE`, MariaDB's `EXECUTE IMMEDIATE`); keywords and variable names cannot be escaped
 //!   in MySQL, and a variable name spelled with letters outside ASCII (which the server's
 //!   accent- and case-insensitive name lookup may still match) is a byte outside ASCII. A
-//!   routine runs in its own creation character set and restores the caller's when it returns.
-//!   A prepared statement (`COM_STMT_PREPARE`) is never a `SET` (the driver sends every `SET` as
-//!   text), and `EXECUTE` and compound statements cannot be prepared (`ER_UNSUPPORTED_PS`, then
-//!   text): the prepared route never marks.
+//!   routine restores the caller's `character_set_client` and `collation_connection` when it
+//!   returns. A prepared statement (`COM_STMT_PREPARE`) is never a `SET` (the driver sends
+//!   every `SET` as text), and `EXECUTE` and compound statements cannot be prepared
+//!   (`ER_UNSUPPORTED_PS`, then text): the prepared route never marks for lexing.
+//! - **Results.** A routine does **not** restore `character_set_results` (CI run 46876037379):
+//!   its `SET NAMES` changes the set later results come in. So [`PROBE_SQL`] reads all three
+//!   variables and pins unless every one is UTF-8; a `CALL` marks; and a result whose text
+//!   columns come in another set (`decode::result_charset`) is kept as bytes, never read as
+//!   UTF-8 text (`execute` refuses it), and marks (`typed.rs`, `exec.rs`).
 //! - **Why not after every statement.** The read is a statement: it resets `ROW_COUNT()`,
 //!   `FOUND_ROWS()` and the diagnostics area, and it would take a one-shot `SET TRANSACTION`'s
 //!   characteristics for its own autocommit transaction. Only text that may have changed the
@@ -48,8 +53,11 @@ use mysql_async::prelude::Queryable;
 /// `character_set_results`) to UTF-8.
 pub const PIN_SQL: &str = "SET NAMES utf8mb4";
 
-/// Reads the character set the server lexes the next statement in.
-pub const PROBE_SQL: &str = "SELECT @@SESSION.character_set_client";
+/// Reads the character sets the server lexes the next statement in (`character_set_client`),
+/// converts its literals to (`character_set_connection`) and sends results in
+/// (`character_set_results`).
+pub const PROBE_SQL: &str = "SELECT @@SESSION.character_set_client, \
+     @@SESSION.character_set_connection, @@SESSION.character_set_results";
 
 /// Whether the server lexes statements in client character set `name` exactly as Hacivat lexes
 /// UTF-8 text: only the UTF-8 sets (`utf8mb4`, `utf8mb3` and its old name `utf8`), ASCII case
@@ -91,15 +99,16 @@ pub(crate) async fn ensure(
     // A row, never a typed conversion (`from_row` panics on a value out of shape). A read the
     // server refuses is answered by the pin, which decides by itself; only a broken
     // connection's error ends the check here.
-    let read = match conn.query_first::<mysql_async::Row, _>(PROBE_SQL).await {
-        Ok(row) => match row.as_ref().and_then(|r| r.as_ref(0)) {
-            Some(mysql_async::Value::Bytes(b)) => Some(String::from_utf8_lossy(b).into_owned()),
-            _ => None,
-        },
-        Err(mysql_async::Error::Server(_)) => None,
+    let all_utf8 = match conn.query_first::<mysql_async::Row, _>(PROBE_SQL).await {
+        // Every one of the three (a `NULL` `character_set_results` too: no conversion).
+        Ok(Some(row)) => (0..3).all(|i| match row.as_ref(i) {
+            Some(mysql_async::Value::Bytes(b)) => std::str::from_utf8(b).is_ok_and(lexes_as_utf8),
+            _ => false,
+        }),
+        Ok(None) | Err(mysql_async::Error::Server(_)) => false,
         Err(e) => return Err(e),
     };
-    if !read.as_deref().is_some_and(lexes_as_utf8) {
+    if !all_utf8 {
         conn.query_drop(PIN_SQL).await?;
     }
     *unverified = false;

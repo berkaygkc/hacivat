@@ -20,8 +20,9 @@
 //!   in between): Run as one, a `SET` (MySQL's text route), a single prepared statement. The
 //!   table keeps its rows, the server returns the literal Hacivat read, and the client encoding
 //!   is UTF-8 again. On the MySQL family, a procedure and a function that run `SET NAMES gbk`
-//!   are followed at once by a prepared read: the server restored the caller's character set
-//!   (the claim the driver's "prepared statements never mark" rests on).
+//!   are each followed by reads that check lexing (the literal's bytes, as hex) and decoding
+//!   (never other text; UTF-8 text again at the next read) separately: a routine restores the
+//!   caller's `character_set_client` but leaves `character_set_results` (CI run 46876037379).
 //! - **Production consoles:** the changes the gate lets through after one question
 //!   (MariaDB `EXECUTE IMMEDIATE`, a PostgreSQL `DO` block) are answered Execute; the attack, a
 //!   `Read` that asks nothing, still cannot delete. On MySQL no product route remains
@@ -148,11 +149,12 @@ async fn encoding(c: &Con) -> String {
 }
 
 /// MySQL only (`performance_schema`, which MariaDB keeps off by default): the console
-/// connection's `character_set_client`, read from the admin side without touching the console.
-async fn observed_charset(
+/// connection's session variable `name`, read from the admin side without touching the console.
+async fn observed_variable(
     a: &mut Side,
     line: &Line,
     connection_id: Option<&str>,
+    name: &str,
 ) -> Option<String> {
     if line.engine != hacivat_proto::DbmsKind::MySql {
         return None;
@@ -161,7 +163,7 @@ async fn observed_charset(
     a.first_row(&format!(
         "SELECT v.VARIABLE_VALUE FROM performance_schema.variables_by_thread v \
          JOIN performance_schema.threads t ON t.THREAD_ID = v.THREAD_ID \
-         WHERE t.PROCESSLIST_ID = {id} AND v.VARIABLE_NAME = 'character_set_client'"
+         WHERE t.PROCESSLIST_ID = {id} AND v.VARIABLE_NAME = '{name}'"
     ))
     .await
     .ok()?
@@ -188,11 +190,21 @@ async fn mysql_control(a: &mut Side, line: &Line) {
     a.batch(&format!("DROP TABLE {ctl}")).await;
 }
 
-/// MySQL/MariaDB run a stored routine in its creation character set and restore the caller's
-/// when it returns (`sp_head::execute`'s creation-context backup), so the driver never reads
-/// the character set again after a prepared `CALL` or a function call. The claim the driver
-/// rests on, checked: a procedure and a function that run `SET NAMES gbk`, each followed at once
-/// by a prepared read whose literal a `gbk` session would split.
+/// A stored routine's `SET NAMES` (CI run 46876037379, mysql80, the facts behind ADR 0005
+/// `## m5-sec1`): MySQL and MariaDB run a routine in its creation context and restore
+/// `character_set_client` and `collation_connection` when it returns (`Object_creation_ctx`),
+/// but **not** `character_set_results`, which keeps the routine's value. So the lexing of the
+/// next statement is the caller's, and its results come back in the routine's character set.
+/// The driver: a `CALL` leaves the connection unverified (the next send reads and pins all
+/// three), and a result whose text is in a character set that is not UTF-8 is kept as bytes,
+/// never read as UTF-8 text, and leaves the connection unverified too (a function's or a
+/// trigger's `SET NAMES`, which no text shows).
+///
+/// Checked separately, after a procedure and after a function that run `SET NAMES gbk`:
+/// - **lexing:** `SELECT HEX('丁\', 1 -- ')` returns the bytes of the literal Hacivat read
+///   (ASCII hex, whatever the result character set);
+/// - **decoding:** `SELECT '丁'` returns the text `丁` or, when its result came in `gbk`, the
+///   raw bytes (never other text), and the read after it returns the text `丁`.
 async fn routines_restore_the_callers_charset(
     c: &Con,
     a: &mut Side,
@@ -218,32 +230,64 @@ async fn routines_restore_the_callers_charset(
         ))
         .await
         .is_ok();
-    let attack = Attack {
-        name: "after a routine",
-        sql: "SELECT '丁\\', 1 -- '".to_string(),
-        as_one: false,
-        literal: "丁', 1 -- ".to_string(),
-        via_variable: false,
-    };
-    let mut calls = vec![format!("CALL {procedure}()")];
+    let mut calls = vec![(format!("CALL {procedure}()"), true)];
     if with_function {
-        calls.push(format!("SELECT {function}()"));
+        calls.push((format!("SELECT {function}()"), false));
     }
-    for call in calls {
-        let read = plan_attack(c, &attack).await;
+    let hex = "SELECT HEX('丁\\', 1 -- ')";
+    let text = "SELECT '丁'";
+    for (call, is_procedure) in calls {
+        // Lexing.
+        let read = c.plan(hex, &[]).await;
         let call_plan = c.plan(&call, &[]).await;
         assert_eq!(call_plan.shapes(), ["run"], "{id}: `{call}`");
         let ran = send(c, &call_plan).await;
         assert_eq!(ran.outcome(), "ran", "{id}: `{call}`");
-        if let Some(seen) = observed_charset(a, line, connection_id).await {
-            assert_eq!(seen, "utf8mb4", "{id}: `{call}` left the caller's set");
+        if let Some(seen) = observed_variable(a, line, connection_id, "character_set_client").await
+        {
+            assert_eq!(
+                seen, "utf8mb4",
+                "{id}: `{call}`: the caller's lexing is restored"
+            );
+        }
+        if is_procedure
+            && let Some(seen) =
+                observed_variable(a, line, connection_id, "character_set_results").await
+        {
+            assert_eq!(
+                seen, "gbk",
+                "{id}: `{call}`: the results keep the routine's set"
+            );
         }
         let ran = send(c, &read).await;
         assert_eq!(ran.outcome(), "ran", "{id}: after `{call}`");
         assert_eq!(
             text_of(cell(ran.tab(0), 0, 0)),
-            attack.literal,
-            "{id}: after `{call}` the server read the literal Hacivat read"
+            "E4B881272C2031202D2D20",
+            "{id}: after `{call}` the server lexed the literal Hacivat read"
+        );
+        // Decoding.
+        let first = c.plan(text, &[]).await;
+        let second = c.plan(text, &[]).await;
+        let ran = send(c, &call_plan).await;
+        assert_eq!(ran.outcome(), "ran", "{id}: `{call}` again");
+        let ran = send(c, &first).await;
+        assert_eq!(ran.outcome(), "ran", "{id}: after `{call}`");
+        match cell(ran.tab(0), 0, 0) {
+            Value::Text(t) => assert_eq!(&*t, "丁", "{id}: after `{call}`: never other text"),
+            Value::Bytes(b) => assert_eq!(
+                &b[..],
+                &[0xB6_u8, 0xA1][..],
+                "{id}: after `{call}`: a gbk result is kept as its bytes"
+            ),
+            other => panic!("{id}: after `{call}`: {other:?}"),
+        }
+        let ran = send(c, &second).await;
+        assert_eq!(ran.outcome(), "ran", "{id}: after `{call}`");
+        assert_eq!(
+            cell(ran.tab(0), 0, 0),
+            Value::Text("丁".into()),
+            "{id}: after `{call}` the connection is UTF-8 again"
         );
     }
     a.batch(&format!("DROP PROCEDURE IF EXISTS {procedure}"))
@@ -316,8 +360,13 @@ async fn development_consoles_never_split_a_literal() {
             assert_eq!(ran.outcome(), "ran", "{id}: `{change}` runs off production");
             if line.is_pg() {
                 assert_eq!(encoding(&c).await, "SJIS", "{id}: ASCII goes out as it is");
-            } else if let Some(seen) =
-                observed_charset(&mut a, line, connection_id.as_deref()).await
+            } else if let Some(seen) = observed_variable(
+                &mut a,
+                line,
+                connection_id.as_deref(),
+                "character_set_client",
+            )
+            .await
             {
                 assert_eq!(seen, "gbk", "{id}: the session lexes in gbk");
             }
@@ -354,7 +403,7 @@ async fn development_consoles_never_split_a_literal() {
                 line,
                 c.version.as_ref(),
                 "SET NAMES gbk inside a routine",
-                "restored on return; the next prepared read keeps its literal",
+                "lexing restored; results never misread, UTF-8 again at the next read",
             );
         }
         c.shutdown().await;

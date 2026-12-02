@@ -474,6 +474,10 @@ pub(crate) struct Open {
     // ## m3b-t13-drivers
     /// Run as one (`Protocol::Simple`): results after the first carry no command tag.
     simple: bool,
+    // ## m5-sec1
+    /// A later result came in a character set that is not UTF-8 (or one not known): the
+    /// connection checks its character sets before the next send (`crate::charset`).
+    foreign_seen: bool,
 }
 
 impl Open {
@@ -497,6 +501,7 @@ impl Open {
             command_tag: tag,
             error: None,
             simple: false,
+            foreign_seen: false,
         }
     }
 
@@ -802,6 +807,10 @@ async fn finish<P: WireProtocol>(conn: &mut Conn, q: &mut Open) -> Result<Result
         }
         let done = end(q, conn);
         let zone = q.plan.time_zone.clone();
+        // ## m5-sec1: a result in another character set reveals a change (a routine's or a
+        // trigger's `SET NAMES` outlives it in `character_set_results`).
+        q.foreign_seen |=
+            crate::decode::columns_charset(&columns) != crate::decode::ResultCharset::Utf8;
         q.start_next(Plan::for_columns_in(&columns, zone.as_ref()));
         return Ok(done);
     }
@@ -931,6 +940,15 @@ pub(crate) async fn query(cx: Ctx<'_>, spec: QuerySpec<'_>) -> Result<(), RawErr
         // Abandoned before any row is read: nothing parses the refused column type.
         return Err(fail(cx, Fail::Protocol).await);
     }
+    // ## m5-sec1: a result in another character set (or one not known) reveals a change the
+    // text did not show (a routine's or a trigger's `SET NAMES` outlives it in
+    // `character_set_results`): its text is kept as bytes (`decode::Col::for_column`) and the
+    // connection checks its character sets before the next send. So does any `CALL`.
+    if crate::decode::columns_charset(&columns) != crate::decode::ResultCharset::Utf8
+        || tag.as_deref() == Some("CALL")
+    {
+        cx.state.charset_unverified = true;
+    }
     let suspendable = spec.suspendable
         && cx.state.caps.suspend
         && wire == Wire::Binary
@@ -1005,6 +1023,10 @@ pub(crate) async fn next_event(cx: Ctx<'_>) -> Result<QueryEvent, RawError> {
                 Wire::Binary => finish::<BinaryProtocol>(conn, q).await,
                 Wire::Text => finish::<TextProtocol>(conn, q).await,
             };
+            // ## m5-sec1
+            if q.foreign_seen {
+                cx.state.charset_unverified = true;
+            }
             match finished {
                 Ok(end) => Ok(QueryEvent::ResultEnd(end)),
                 Err(e) => Err(fail(cx, e).await),

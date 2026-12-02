@@ -25,12 +25,30 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use hacivat_driver::{ExecOpts, Protocol, QueryEvent, RawConn, RawErrorKind};
 use hacivat_driver_mysql::MySqlConn;
 use hacivat_driver_mysql::charset::{PIN_SQL, PROBE_SQL};
+use hacivat_values::ValueRef;
 use support::*;
 
-/// The probe's answer: one text row.
+/// The probe's answer, every one of the three variables `name`.
 fn charset_row(name: &str) -> Vec<Step> {
-    let mut steps = header(&[text_col("@@SESSION.character_set_client")]);
-    steps.push(Step::Packet(text_row(&[Some(name.as_bytes())])));
+    charsets_row(Some(name), Some(name), Some(name))
+}
+
+/// The probe's answer: `character_set_client`, `_connection`, `_results` (`None`: NULL).
+fn charsets_row(
+    client: Option<&str>,
+    connection: Option<&str>,
+    results: Option<&str>,
+) -> Vec<Step> {
+    let mut steps = header(&[
+        text_col("@@SESSION.character_set_client"),
+        text_col("@@SESSION.character_set_connection"),
+        text_col("@@SESSION.character_set_results"),
+    ]);
+    steps.push(Step::Packet(text_row(&[
+        client.map(str::as_bytes),
+        connection.map(str::as_bytes),
+        results.map(str::as_bytes),
+    ])));
     steps.push(Step::Packet(terminator(AUTOCOMMIT, 0)));
     steps
 }
@@ -382,4 +400,123 @@ async fn other_text_never_reads() {
         "{:?}",
         sent(&server, setup)
     );
+}
+
+/// The probe reads all three variables: a session whose client set is UTF-8 but whose
+/// results (or connection) set is not, or whose results set is NULL (no conversion), is
+/// pinned too.
+#[tokio::test]
+async fn every_one_of_the_three_must_be_utf8() {
+    for (client, connection, results) in [
+        (Some("utf8mb4"), Some("utf8mb4"), Some("gbk")),
+        (Some("utf8mb4"), Some("latin1"), Some("utf8mb4")),
+        (Some("utf8mb4"), Some("utf8mb4"), None),
+        (Some("big5"), Some("utf8mb4"), Some("utf8mb4")),
+    ] {
+        let (mut c, server, _) = scripted(false, move |cmd| match cmd.code {
+            COM_QUERY if cmd.text() == PROBE_SQL => Some(charsets_row(client, connection, results)),
+            COM_STMT_PREPARE => Some(prepare_ok(&[], 0)),
+            COM_STMT_EXECUTE => Some(packets(vec![ok_packet(0, AUTOCOMMIT, 0)])),
+            _ => None,
+        })
+        .await;
+        c.execute("SET NAMES gbk", extended()).await.unwrap();
+        let at = server.count();
+        c.execute("SELECT 1", extended()).await.unwrap();
+        assert_eq!(
+            sent(&server, at),
+            [q(PROBE_SQL), q(PIN_SQL), p("SELECT 1"), "X".to_string()],
+            "{client:?} {connection:?} {results:?}"
+        );
+    }
+}
+
+/// A `CALL` leaves the connection unverified (a routine's `SET NAMES` outlives it in
+/// `character_set_results`), over `execute` and the typed path, prepared as it is.
+#[tokio::test]
+async fn a_call_marks() {
+    let (mut c, server, setup) = server(Some("gbk")).await;
+    c.execute("CALL p()", extended()).await.unwrap();
+    assert_eq!(sent(&server, setup), [p("CALL p()"), "X".to_string()]);
+    let at = server.count();
+    query_to_end(&mut c, "CALL p()").await;
+    // (`mysql_async` may execute its cached statement without preparing it again.)
+    let typed = sent(&server, at);
+    assert_eq!(typed[..2], [q(PROBE_SQL), q(PIN_SQL)], "{typed:?}");
+    assert_eq!(typed.last().map(String::as_str), Some("X"), "{typed:?}");
+    let at = server.count();
+    c.execute("SELECT 1", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), q(PIN_SQL), p("SELECT 1"), "X".to_string()]
+    );
+}
+
+/// A result whose text comes in another character set (a function's or a trigger's
+/// `SET NAMES`, which no text shows) is never read as UTF-8 text: the typed path keeps the
+/// bytes, `execute` refuses the summary, and either leaves the connection unverified.
+#[tokio::test]
+async fn a_result_in_another_character_set_is_never_read_as_utf8() {
+    const GBK_CHINESE_CI: u16 = 28;
+    let gbk_result = || {
+        let mut steps = header(&[column_def("s", T_VAR_STRING, 0, GBK_CHINESE_CI, 40, 0)]);
+        // `丁` in gbk; `你` (`C4 E3`) would even be valid UTF-8 prefix bytes elsewhere.
+        steps.push(Step::Packet(text_row(&[Some(&[0xB6, 0xA1])])));
+        steps.push(Step::Packet(terminator(AUTOCOMMIT, 0)));
+        steps
+    };
+    let (mut c, server, _) = scripted(false, move |cmd| match cmd.code {
+        COM_QUERY if cmd.text() == PROBE_SQL => Some(charset_row("utf8mb4")),
+        COM_QUERY if cmd.text().starts_with("SELECT s") => Some(gbk_result()),
+        COM_STMT_PREPARE => Some(prepare_ok(&[], 0)),
+        COM_STMT_EXECUTE => Some(packets(vec![ok_packet(0, AUTOCOMMIT, 0)])),
+        _ => None,
+    })
+    .await;
+    let mut one = spec("SELECT s FROM t", false, 10);
+    one.protocol = Protocol::Simple;
+    c.query(one).await.unwrap();
+    assert!(matches!(event(&mut c).await, QueryEvent::ResultStart(_)));
+    let chunk = rows_of(event(&mut c).await);
+    assert_eq!(chunk.cell(0, 0), ValueRef::Bytes(&[0xB6, 0xA1]));
+    loop {
+        if matches!(c.next_event().await, Ok(QueryEvent::Done(_)) | Err(_)) {
+            break;
+        }
+    }
+    let at = server.count();
+    c.execute("SELECT 1", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), p("SELECT 1"), "X".to_string()]
+    );
+    // `execute`: refused, the next send checks.
+    let e = c.execute("SELECT s FROM t", simple()).await.unwrap_err();
+    assert_eq!(e.kind, RawErrorKind::Unsupported);
+    let at = server.count();
+    c.execute("SELECT 2", extended()).await.unwrap();
+    assert_eq!(
+        sent(&server, at),
+        [q(PROBE_SQL), p("SELECT 2"), "X".to_string()]
+    );
+}
+
+/// Collation IDs: the UTF-8 ones and `binary` are read as they are; every other classic ID is
+/// another character set; MariaDB's `NO PAD` (1024 + n) and `uca1400` (2048–2559) IDs follow;
+/// an ID nobody knows only makes the connection check again.
+#[test]
+fn collation_ids_by_character_set() {
+    use hacivat_driver_mysql::decode::{ResultCharset as R, result_charset};
+    for id in [
+        33, 45, 46, 63, 76, 83, 192, 215, 223, 224, 247, 255, 309, 323, 1069, 1070, 2304,
+    ] {
+        assert_eq!(result_charset(id), R::Utf8, "{id}");
+    }
+    // big5, latin1, sjis, gbk, gbk_bin, ucs2_bin, cp932, gb18030, latin1 nopad (MariaDB).
+    for id in [1, 8, 13, 28, 87, 90, 95, 248, 250, 1032] {
+        assert_eq!(result_charset(id), R::Foreign, "{id}");
+    }
+    for id in [0, 324, 576, 1023, 1279, 2047, 2560, u16::MAX] {
+        assert_eq!(result_charset(id), R::Unknown, "{id}");
+    }
 }

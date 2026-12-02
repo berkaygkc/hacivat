@@ -2426,12 +2426,25 @@ production is not consulted for this) nor in the run context (read lazily, only 
    connection) is that send's error, nothing of it sent. Why words suffice: the text goes out
    while the session lexes as UTF-8, so the server reads exactly its bytes; a change names its
    variable or runs text built elsewhere (`EXECUTE`); keywords and variable names cannot be
-   escaped; a routine runs in its creation character set and restores the caller's. The prepared route never marks (every `SET` goes as
-   text; `EXECUTE` and compound statements cannot be prepared). Why not a read after every
+   escaped; a routine restores the caller's `character_set_client` when it returns (below). The
+   prepared route never marks for lexing (every `SET` goes as text; `EXECUTE` and compound
+   statements cannot be prepared). Why not a read after every
    statement: the read resets `ROW_COUNT()`, `FOUND_ROWS()` and the diagnostics area and would
    consume a one-shot `SET TRANSACTION`'s characteristics in its own autocommit transaction.
    `SHOW WARNINGS` and the probes neither check nor mark. Since the meta pool's connections go
    through the same driver, they are covered too (their own probe stays).
+   **Results (CI follow-up, run 46876037379).** The read covers all three variables
+   (`character_set_client`, `_connection`, `_results`; a `NULL` results set too) and pins
+   unless every one is UTF-8, so results never come back in another set after a change the
+   driver saw. A stored routine's `SET NAMES` leaves `character_set_results` changed after it
+   returns (below), which no text shows, so: a `CALL` leaves the connection unverified; and
+   every result's column definitions are checked (`decode::result_charset`, by collation ID:
+   the UTF-8 IDs and `binary` are read as they are, every other classic ID is another set,
+   MariaDB's `NO PAD` and `uca1400` IDs follow their families, an unknown ID only makes the
+   connection check again). A text column in another set is kept as its bytes
+   (`Col::Bytes`, never read as UTF-8 text), `execute` refuses such a summary
+   (`Unsupported`: Hacivat's own reads then fail closed), and the connection is unverified, so
+   the next send pins. The user sees at most one result as bytes, never other text.
 2. **PostgreSQL: the server's own report, checked before a send that could be read otherwise**
    (`hacivat-driver-pg` `wire.rs`, `exec.rs`). The wire observer keeps the last
    `ParameterStatus` of `client_encoding` (the server reports every change of it, including a
@@ -2468,16 +2481,20 @@ statement per round trip on PostgreSQL holds by construction: Extended is one `P
 simple-query message (Run as one) is converted and parsed whole on arrival, in the encoding
 in effect then, which 2 makes `UTF8`, so its statements are exactly the ones Hacivat split, and a
 change inside the message cannot re-lex the rest of it. On MySQL and MariaDB a statement that
-changes `character_set_client` must name it or run text built elsewhere (1's words); a stored
-routine (procedure, function, trigger, event) runs in its creation character set and is
-restored to the caller's on return (`sp_head::execute` backs the creation context up and
-restores it; `SHOW CREATE PROCEDURE` lists the stored `character_set_client`), so a prepared
-`CALL p()` or `SELECT f()` whose body runs `SET NAMES gbk` leaves the session as it was:
-`hacivat-exec --test docker_sec1_client_encoding` checks exactly that on every MySQL 8.0/8.4
-and MariaDB line (a prepared read right after the call keeps its literal), so the claim is a
-CI fact, not only a reading of the source. Session-state tracking (`CLIENT_SESSION_TRACK`) was
-not used: `mysql_async` does not request it, and `session_track_system_variables` is a session
-variable any statement can empty.
+changes `character_set_client` must name it or run text built elsewhere (1's words). A stored
+routine (procedure, function, trigger, event) runs in its creation context, and on return the
+server restores the caller's `character_set_client` and `collation_connection` (the
+`Object_creation_ctx` backup holds those two, as `SHOW CREATE PROCEDURE` lists them) **but not
+`character_set_results`**: the first draft of this section claimed the whole character set was
+restored, and CI run 46876037379 (mysql80) disproved it: after `CALL p()` (`SET NAMES gbk`)
+a prepared `SELECT '丁\', 1 -- '` came back as the gbk bytes `B6 A1 27 2C 20 31 20 2D 2D 20`,
+i.e. lexed as UTF-8 (the literal is whole) and returned in gbk. So lexing needs no mark after a
+routine, but results do (1, Results). `hacivat-exec --test docker_sec1_client_encoding` checks
+lexing (`HEX` of the literal) and decoding (`丁` as text, or kept as its gbk bytes, and as text
+again at the next read) separately after a procedure and a function, and on MySQL reads both
+variables from `performance_schema` right after the call (client `utf8mb4`, results `gbk`).
+Session-state tracking (`CLIENT_SESSION_TRACK`) was not used: `mysql_async` does not request
+it, and `session_track_system_variables` is a session variable any statement can empty.
 
 **Not done, and why.**
 - *Multi-statements stay on for read-write MySQL.* Run as one needs them, and `mysql_async`
@@ -2511,7 +2528,8 @@ splits under `gbk`, the attacks through Run as one, the `SET` route and a prepar
 keep the table and return Hacivat's literal, the encoding is UTF-8 again; production's direct
 forms deny) and `hacivat-driver-pg --test docker_sec1` (a plain `tokio-postgres` control deletes
 under `SJIS`; Hacivat's driver, on every route and after every change vector above, does
-not). The MySQL-family Docker test also checks the routine-restore claim (above).
+not). The MySQL-family Docker test also checks what a routine restores and what it leaves
+(above).
 
 **Carries.**
 - **C-M5-6 → T26 and the splitter.** After a client-encoding change in the same text, Hacivat's
@@ -2537,5 +2555,10 @@ not). The MySQL-family Docker test also checks the routine-restore claim (above)
 - **Introducers:** `_gbk'…'` names the literal's character set after lexing; the pinned session
   lexes the text as UTF-8 either way. `docker_sec1_client_encoding` checks it with a control
   (`SELECT _gbk'丁\'; DROP TABLE …; -- '` run as one keeps the table).
+- **C-SEC1-5 (names and messages):** column names, `SHOW WARNINGS` text and error messages
+  also come in `character_set_results`. After a function's or a trigger's `SET NAMES` they
+  may be misread for the one statement that reveals the change (a result without a text
+  column reveals nothing until a later one); the next send pins. A per-name check needs the
+  charset tables `mysql_async` does not expose (an `encoding_rs` dependency: a manifest edit).
 - **C-SEC1-2 (optional hardening):** a vendored `COM_SET_OPTION` so a read-write MySQL connection
   carries `CLIENT_MULTI_STATEMENTS` only while a Run as one is sent.

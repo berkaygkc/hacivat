@@ -226,8 +226,8 @@ fn mysql_script_after_an_unreadable_charset_change_has_no_known_boundary() {
 }
 
 /// What keeps its items: a change that is the last item (nothing after it is read in the
-/// changed encoding), harmless `SET`s, routine calls (MySQL and MariaDB run a routine in its
-/// creation character set and restore the caller's afterwards), one unit sent alone, and
+/// changed encoding), harmless `SET`s, routine calls (MySQL and MariaDB restore the caller's
+/// `character_set_client` when a routine returns), one unit sent alone, and
 /// PostgreSQL scripts (parsed whole, in the encoding they arrived in).
 #[test]
 fn what_keeps_its_items() {

@@ -1062,8 +1062,9 @@ fn item_changes_context(item: &StmtReport, sql: &str, dialect: DialectId) -> boo
 /// does not read: a lexing-mode change (`SET NAMES`, `character_set_client`, `sql_mode`;
 /// denied anyway), dynamic SQL or an `EXECUTE` (a prepared `SET NAMES`), procedural code (a
 /// MariaDB compound statement), a `SET` whose targets were not all read, or a statement the
-/// backend could not parse. Not a routine call: MySQL and MariaDB run a routine in its creation
-/// character set and restore the caller's when it returns.
+/// backend could not parse. Not a routine call: MySQL and MariaDB restore the caller's
+/// `character_set_client` (how later statements lex) when a routine returns; the results set it
+/// may leave changed is the driver's (`hacivat-driver-mysql` `charset.rs`).
 fn may_change_client_charset(item: &StmtReport) -> bool {
     item.flags
         .intersects(RiskFlags::LEX_MODE_CHANGE | RiskFlags::DYNAMIC_SQL)
