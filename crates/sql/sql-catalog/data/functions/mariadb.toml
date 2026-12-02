@@ -1,0 +1,712 @@
+# ## m5-t34-functions
+# The curated function core for MariaDB (the MariaDB Knowledge Base, "Built-in Functions") (M5 Task 34; alg/12 SQL-COMPL-06 step 1, R-07).
+# Hacivat's own data, written from the vendor's reference manual: every row cites the page it
+# was read from (`doc`). Never copied from another client's function lists (R-07).
+#
+# Read by `sql_catalog::builtin` (`curated`, `BuiltinLayer::for_dialect`). Fields:
+#   name         the spelling the manual uses
+#   aliases      other names of the same function (optional)
+#   kind         "scalar" | "aggregate" | "window" | "setof" | "procedure"
+#   parens       "required" (default) | "optional" | "prohibited": how a call is written
+#   window_only  true when the function is valid only with OVER (optional, default false)
+#   doc          the vendor page
+#   sigs         the documented call forms: `args` is "name: TYPE, …" (`[name: TYPE]` optional,
+#                `name: TYPE...` variadic; "" takes none), `returns` the result type, `kind`
+#                an overload's own kind where it differs from the row's (SQLite `max(X)`).
+
+
+[[function]]
+name = "ASCII"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/ascii/"
+sigs = [{ args = "str: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "CHAR_LENGTH"
+aliases = ["CHARACTER_LENGTH"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/char_length/"
+sigs = [{ args = "str: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "CONCAT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/concat/"
+sigs = [{ args = "str: VARCHAR...", returns = "VARCHAR" }]
+
+[[function]]
+name = "CONCAT_WS"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/concat_ws/"
+sigs = [{ args = "separator: VARCHAR, str: VARCHAR...", returns = "VARCHAR" }]
+
+[[function]]
+name = "FIELD"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/field/"
+sigs = [{ args = "str: VARCHAR, strs: VARCHAR...", returns = "INT" }]
+
+[[function]]
+name = "FIND_IN_SET"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/find_in_set/"
+sigs = [{ args = "str: VARCHAR, strlist: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "FORMAT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/format/"
+sigs = [{ args = "X: DECIMAL, D: INT, [locale: VARCHAR]", returns = "VARCHAR" }]
+
+[[function]]
+name = "HEX"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/hex/"
+sigs = [{ args = "N_or_S: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "INSTR"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/instr/"
+sigs = [{ args = "str: VARCHAR, substr: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "LEFT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/left/"
+sigs = [{ args = "str: VARCHAR, len: INT", returns = "VARCHAR" }]
+
+[[function]]
+name = "LENGTH"
+aliases = ["OCTET_LENGTH"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/length/"
+sigs = [{ args = "str: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "LOCATE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/locate/"
+sigs = [{ args = "substr: VARCHAR, str: VARCHAR, [pos: INT]", returns = "INT" }]
+
+[[function]]
+name = "LOWER"
+aliases = ["LCASE"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/lower/"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "LPAD"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/lpad/"
+sigs = [{ args = "str: VARCHAR, len: INT, padstr: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "LTRIM"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/ltrim/"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "REPEAT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/repeat-function/"
+sigs = [{ args = "str: VARCHAR, count: INT", returns = "VARCHAR" }]
+
+[[function]]
+name = "REPLACE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/replace-function/"
+sigs = [{ args = "str: VARCHAR, from_str: VARCHAR, to_str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "REVERSE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/reverse/"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "RIGHT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/right/"
+sigs = [{ args = "str: VARCHAR, len: INT", returns = "VARCHAR" }]
+
+[[function]]
+name = "RPAD"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/rpad/"
+sigs = [{ args = "str: VARCHAR, len: INT, padstr: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "RTRIM"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/rtrim/"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "SUBSTRING"
+aliases = ["SUBSTR", "MID"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/substring/"
+sigs = [{ args = "str: VARCHAR, pos: INT, [len: INT]", returns = "VARCHAR" }]
+
+[[function]]
+name = "SUBSTRING_INDEX"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/substring_index/"
+sigs = [{ args = "str: VARCHAR, delim: VARCHAR, count: INT", returns = "VARCHAR" }]
+
+[[function]]
+name = "TRIM"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/trim/"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "UPPER"
+aliases = ["UCASE"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/upper/"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "ABS"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/abs/"
+sigs = [{ args = "X: NUMERIC", returns = "NUMERIC" }]
+
+[[function]]
+name = "CEILING"
+aliases = ["CEIL"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/ceiling/"
+sigs = [{ args = "X: NUMERIC", returns = "BIGINT" }]
+
+[[function]]
+name = "FLOOR"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/floor/"
+sigs = [{ args = "X: NUMERIC", returns = "BIGINT" }]
+
+[[function]]
+name = "MOD"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/mod/"
+sigs = [{ args = "N: NUMERIC, M: NUMERIC", returns = "NUMERIC" }]
+
+[[function]]
+name = "POW"
+aliases = ["POWER"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/pow/"
+sigs = [{ args = "X: DOUBLE, Y: DOUBLE", returns = "DOUBLE" }]
+
+[[function]]
+name = "RAND"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/rand/"
+sigs = [{ args = "[N: INT]", returns = "DOUBLE" }]
+
+[[function]]
+name = "ROUND"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/round/"
+sigs = [{ args = "X: NUMERIC, [D: INT]", returns = "NUMERIC" }]
+
+[[function]]
+name = "SIGN"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/sign/"
+sigs = [{ args = "X: NUMERIC", returns = "INT" }]
+
+[[function]]
+name = "SQRT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/sqrt/"
+sigs = [{ args = "X: DOUBLE", returns = "DOUBLE" }]
+
+[[function]]
+name = "TRUNCATE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/truncate/"
+sigs = [{ args = "X: NUMERIC, D: INT", returns = "NUMERIC" }]
+
+[[function]]
+name = "NOW"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/now/"
+sigs = [{ args = "[fsp: INT]", returns = "DATETIME" }]
+
+[[function]]
+name = "CURRENT_TIMESTAMP"
+aliases = ["LOCALTIMESTAMP", "LOCALTIME"]
+kind = "scalar"
+parens = "optional"
+doc = "https://mariadb.com/kb/en/current_timestamp/"
+sigs = [{ args = "[fsp: INT]", returns = "DATETIME" }]
+
+[[function]]
+name = "CURDATE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/curdate/"
+sigs = [{ args = "", returns = "DATE" }]
+
+[[function]]
+name = "CURRENT_DATE"
+kind = "scalar"
+parens = "optional"
+doc = "https://mariadb.com/kb/en/current_date/"
+sigs = [{ args = "", returns = "DATE" }]
+
+[[function]]
+name = "CURTIME"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/curtime/"
+sigs = [{ args = "[fsp: INT]", returns = "TIME" }]
+
+[[function]]
+name = "CURRENT_TIME"
+kind = "scalar"
+parens = "optional"
+doc = "https://mariadb.com/kb/en/current_time/"
+sigs = [{ args = "[fsp: INT]", returns = "TIME" }]
+
+[[function]]
+name = "SYSDATE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/sysdate/"
+sigs = [{ args = "[fsp: INT]", returns = "DATETIME" }]
+
+[[function]]
+name = "DATE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/date-function/"
+sigs = [{ args = "expr: DATETIME", returns = "DATE" }]
+
+[[function]]
+name = "TIME"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/time-function/"
+sigs = [{ args = "expr: DATETIME", returns = "TIME" }]
+
+[[function]]
+name = "YEAR"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/year/"
+sigs = [{ args = "date: DATE", returns = "INT" }]
+
+[[function]]
+name = "MONTH"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/month/"
+sigs = [{ args = "date: DATE", returns = "INT" }]
+
+[[function]]
+name = "DAYOFMONTH"
+aliases = ["DAY"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/dayofmonth/"
+sigs = [{ args = "date: DATE", returns = "INT" }]
+
+[[function]]
+name = "HOUR"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/hour/"
+sigs = [{ args = "time: TIME", returns = "INT" }]
+
+[[function]]
+name = "MINUTE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/minute/"
+sigs = [{ args = "time: TIME", returns = "INT" }]
+
+[[function]]
+name = "SECOND"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/second/"
+sigs = [{ args = "time: TIME", returns = "INT" }]
+
+[[function]]
+name = "DAYOFWEEK"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/dayofweek/"
+sigs = [{ args = "date: DATE", returns = "INT" }]
+
+[[function]]
+name = "DAYNAME"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/dayname/"
+sigs = [{ args = "date: DATE", returns = "VARCHAR" }]
+
+[[function]]
+name = "MONTHNAME"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/monthname/"
+sigs = [{ args = "date: DATE", returns = "VARCHAR" }]
+
+[[function]]
+name = "WEEK"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/week/"
+sigs = [{ args = "date: DATE, [mode: INT]", returns = "INT" }]
+
+[[function]]
+name = "DATE_FORMAT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/date_format/"
+sigs = [{ args = "date: DATETIME, format: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "STR_TO_DATE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/str_to_date/"
+sigs = [{ args = "str: VARCHAR, format: VARCHAR", returns = "DATETIME" }]
+
+[[function]]
+name = "DATE_ADD"
+aliases = ["ADDDATE"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/date_add/"
+sigs = [{ args = "date: DATETIME, interval: INTERVAL", returns = "DATETIME" }]
+
+[[function]]
+name = "DATE_SUB"
+aliases = ["SUBDATE"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/date_sub/"
+sigs = [{ args = "date: DATETIME, interval: INTERVAL", returns = "DATETIME" }]
+
+[[function]]
+name = "DATEDIFF"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/datediff/"
+sigs = [{ args = "expr1: DATETIME, expr2: DATETIME", returns = "INT" }]
+
+[[function]]
+name = "TIMESTAMPDIFF"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/timestampdiff/"
+sigs = [{ args = "unit: KEYWORD, datetime_expr1: DATETIME, datetime_expr2: DATETIME", returns = "BIGINT" }]
+
+[[function]]
+name = "UNIX_TIMESTAMP"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/unix_timestamp/"
+sigs = [{ args = "[date: DATETIME]", returns = "BIGINT" }]
+
+[[function]]
+name = "FROM_UNIXTIME"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/from_unixtime/"
+sigs = [{ args = "unix_timestamp: BIGINT, [format: VARCHAR]", returns = "DATETIME" }]
+
+[[function]]
+name = "LAST_DAY"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/last_day/"
+sigs = [{ args = "date: DATE", returns = "DATE" }]
+
+[[function]]
+name = "EXTRACT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/extract/"
+sigs = [{ args = "unit_from_date: KEYWORD", returns = "BIGINT" }]
+
+[[function]]
+name = "AVG"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/avg/"
+sigs = [{ args = "expr: NUMERIC", returns = "DECIMAL" }]
+
+[[function]]
+name = "BIT_AND"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/bit_and/"
+sigs = [{ args = "expr: BIGINT", returns = "BIGINT" }]
+
+[[function]]
+name = "BIT_OR"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/bit_or/"
+sigs = [{ args = "expr: BIGINT", returns = "BIGINT" }]
+
+[[function]]
+name = "COUNT"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/count/"
+sigs = [{ args = "expr: ANY", returns = "BIGINT" }]
+
+[[function]]
+name = "GROUP_CONCAT"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/group_concat/"
+sigs = [{ args = "expr: ANY...", returns = "VARCHAR" }]
+
+[[function]]
+name = "JSON_ARRAYAGG"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/json_arrayagg/"
+sigs = [{ args = "col_or_expr: ANY", returns = "JSON" }]
+
+[[function]]
+name = "JSON_OBJECTAGG"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/json_objectagg/"
+sigs = [{ args = "key: VARCHAR, value: ANY", returns = "JSON" }]
+
+[[function]]
+name = "MAX"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/max/"
+sigs = [{ args = "expr: ANY", returns = "ANY" }]
+
+[[function]]
+name = "MIN"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/min/"
+sigs = [{ args = "expr: ANY", returns = "ANY" }]
+
+[[function]]
+name = "STDDEV"
+aliases = ["STD", "STDDEV_POP"]
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/stddev/"
+sigs = [{ args = "expr: NUMERIC", returns = "DOUBLE" }]
+
+[[function]]
+name = "SUM"
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/sum/"
+sigs = [{ args = "expr: NUMERIC", returns = "DECIMAL" }]
+
+[[function]]
+name = "VARIANCE"
+aliases = ["VAR_POP"]
+kind = "aggregate"
+doc = "https://mariadb.com/kb/en/variance/"
+sigs = [{ args = "expr: NUMERIC", returns = "DOUBLE" }]
+
+[[function]]
+name = "CUME_DIST"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/cume_dist/"
+sigs = [{ args = "", returns = "DOUBLE" }]
+
+[[function]]
+name = "DENSE_RANK"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/dense_rank/"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "FIRST_VALUE"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/first_value/"
+sigs = [{ args = "expr: ANY", returns = "ANY" }]
+
+[[function]]
+name = "LAG"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/lag/"
+sigs = [{ args = "expr: ANY, [N: INT], [default: ANY]", returns = "ANY" }]
+
+[[function]]
+name = "LAST_VALUE"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/last_value/"
+sigs = [{ args = "expr: ANY", returns = "ANY" }]
+
+[[function]]
+name = "LEAD"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/lead/"
+sigs = [{ args = "expr: ANY, [N: INT], [default: ANY]", returns = "ANY" }]
+
+[[function]]
+name = "NTH_VALUE"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/nth_value/"
+sigs = [{ args = "expr: ANY, N: INT", returns = "ANY" }]
+
+[[function]]
+name = "NTILE"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/ntile/"
+sigs = [{ args = "N: INT", returns = "BIGINT" }]
+
+[[function]]
+name = "PERCENT_RANK"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/percent_rank/"
+sigs = [{ args = "", returns = "DOUBLE" }]
+
+[[function]]
+name = "RANK"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/rank/"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "ROW_NUMBER"
+kind = "window"
+window_only = true
+doc = "https://mariadb.com/kb/en/row_number/"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "COALESCE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/coalesce/"
+sigs = [{ args = "value: ANY...", returns = "ANY" }]
+
+[[function]]
+name = "GREATEST"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/greatest/"
+sigs = [{ args = "value1: ANY, value2: ANY...", returns = "ANY" }]
+
+[[function]]
+name = "LEAST"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/least/"
+sigs = [{ args = "value1: ANY, value2: ANY...", returns = "ANY" }]
+
+[[function]]
+name = "IF"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/if-function/"
+sigs = [{ args = "expr1: ANY, expr2: ANY, expr3: ANY", returns = "ANY" }]
+
+[[function]]
+name = "IFNULL"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/ifnull/"
+sigs = [{ args = "expr1: ANY, expr2: ANY", returns = "ANY" }]
+
+[[function]]
+name = "NULLIF"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/nullif/"
+sigs = [{ args = "expr1: ANY, expr2: ANY", returns = "ANY" }]
+
+[[function]]
+name = "CONNECTION_ID"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/connection_id/"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "CURRENT_USER"
+kind = "scalar"
+parens = "optional"
+doc = "https://mariadb.com/kb/en/current_user/"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "DATABASE"
+aliases = ["SCHEMA"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/database/"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "LAST_INSERT_ID"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/last_insert_id/"
+sigs = [{ args = "[expr: BIGINT]", returns = "BIGINT" }]
+
+[[function]]
+name = "ROW_COUNT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/row_count/"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "USER"
+aliases = ["SESSION_USER", "SYSTEM_USER"]
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/user/"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "VERSION"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/version/"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "JSON_ARRAY"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/json_array/"
+sigs = [{ args = "[val: ANY...]", returns = "JSON" }]
+
+[[function]]
+name = "JSON_OBJECT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/json_object/"
+sigs = [{ args = "[key_value: ANY...]", returns = "JSON" }]
+
+[[function]]
+name = "JSON_CONTAINS"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/json_contains/"
+sigs = [{ args = "target: JSON, candidate: JSON, [path: VARCHAR]", returns = "INT" }]
+
+[[function]]
+name = "JSON_EXTRACT"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/json_extract/"
+sigs = [{ args = "json_doc: JSON, path: VARCHAR...", returns = "JSON" }]
+
+[[function]]
+name = "JSON_UNQUOTE"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/json_unquote/"
+sigs = [{ args = "json_val: JSON", returns = "VARCHAR" }]
+
+[[function]]
+name = "JSON_SET"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/json_set/"
+sigs = [{ args = "json_doc: JSON, path_value: ANY...", returns = "JSON" }]
+
+[[function]]
+name = "JSON_LENGTH"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/json_length/"
+sigs = [{ args = "json_doc: JSON, [path: VARCHAR]", returns = "INT" }]
+
+[[function]]
+name = "JSON_VALID"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/json_valid/"
+sigs = [{ args = "val: ANY", returns = "INT" }]
+
+[[function]]
+name = "UUID"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/uuid/"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "MD5"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/md5/"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "SHA2"
+kind = "scalar"
+doc = "https://mariadb.com/kb/en/sha2/"
+sigs = [{ args = "str: VARCHAR, hash_length: INT", returns = "VARCHAR" }]

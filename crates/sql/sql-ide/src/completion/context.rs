@@ -209,6 +209,10 @@ pub(crate) struct Detected {
     pub aliases_in_use: Vec<NamePart>,
     /// The column names the statement already writes (last parts), outside the marker.
     pub mentioned_columns: Vec<NamePart>,
+    // ## m5-t34
+    /// The marker token of the reparse (its tree: the statement as completion reads it), for
+    /// the JOIN/ON inference and `count(`; `None` inside a string or where it was not found.
+    pub marker: Option<SyntaxToken>,
 }
 
 impl Detected {
@@ -368,6 +372,7 @@ pub(crate) fn detect_full(
                     mentioned: Vec::new(),
                     aliases_in_use: Vec::new(),
                     mentioned_columns: Vec::new(),
+                    marker: None,
                 },
             ),
         );
@@ -526,6 +531,7 @@ pub(crate) fn detect_full(
         mentioned,
         aliases_in_use,
         mentioned_columns,
+        marker: marker_tok,
     }))
 }
 
@@ -773,7 +779,7 @@ fn is_target_alias(tok: &SyntaxToken) -> bool {
     )
 }
 
-fn path_of(qn: &SyntaxNode) -> Vec<NamePart> {
+pub(crate) fn path_of(qn: &SyntaxNode) -> Vec<NamePart> {
     qn.children()
         .filter(|n| matches!(n.kind(), SyntaxKind::NAME_REF | SyntaxKind::NAME))
         .filter_map(|n| n.first_token())
@@ -781,7 +787,7 @@ fn path_of(qn: &SyntaxNode) -> Vec<NamePart> {
         .collect()
 }
 
-fn token_part(t: &SyntaxToken) -> NamePart {
+pub(crate) fn token_part(t: &SyntaxToken) -> NamePart {
     let s = t.text();
     match s.chars().next() {
         Some(q @ ('"' | '`' | '[')) if s.len() >= 2 => {

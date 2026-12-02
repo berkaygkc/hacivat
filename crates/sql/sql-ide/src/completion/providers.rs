@@ -30,7 +30,9 @@ use std::sync::Arc;
 
 use sql_catalog::lookup::Lookup;
 use sql_catalog::types::{ColumnInfo, GeneratedKind, IdentityKind, Name, RelKind, RelRef};
-use sql_catalog::{CatOp, CatalogView, FnKind, ObjKind, OverlayView, SearchPathEntry, TypeKind};
+use sql_catalog::{
+    CatOp, CatalogView, FnKind, FnSig, ObjKind, OverlayView, SearchPathEntry, TypeKind,
+};
 use sql_dialect::{DialectId, keyword_lookup, keyword_text};
 use sql_ident::key::{FoldRule, IdentCtx, IdentKey, NameClass, match_key};
 use sql_ident::quote::{Position, QuoteCtx, quote_at};
@@ -39,7 +41,6 @@ use sql_resolve::visible::QualMatch;
 use sql_resolve::{CatalogLookup, NamePart, RelationLookup, Resolved};
 use sql_sema::{Analysis, Cancelled, FileId};
 use sql_syntax::DiagArg;
-use sql_text::TextSize;
 
 use super::context::{Clause, ColumnSource, Detected, EnumTarget, Role, is_pg};
 use super::keywords::SQLITE_PRAGMAS;
@@ -151,6 +152,24 @@ fn msg(code: &str, args: &[&str]) -> Option<Msg> {
 /// The closing quote of an opening one.
 fn close_of(q: char) -> char {
     if q == '[' { ']' } else { q }
+}
+
+/// ## m5-t34: overloads grouped by routine key (one item per name and schema), in first-seen
+/// order.
+fn group_by_name<'s>(rows: &[&'s FnSig], key: &impl Fn(&Name) -> Arc<str>) -> Vec<Vec<&'s FnSig>> {
+    let mut at: HashMap<(Arc<str>, Arc<str>), usize> = HashMap::new();
+    let mut groups: Vec<Vec<&FnSig>> = Vec::new();
+    for f in rows {
+        let k = (f.schema.clone(), key(&f.name));
+        match at.get(&k) {
+            Some(&i) => groups[i].push(f),
+            None => {
+                at.insert(k, groups.len());
+                groups.push(vec![f]);
+            }
+        }
+    }
+    groups
 }
 
 impl P<'_> {
@@ -922,7 +941,8 @@ impl P<'_> {
                 return;
             }
         };
-        let keys: Vec<IdentKey> = if schemas.is_empty() {
+        let unqualified = schemas.is_empty();
+        let keys: Vec<IdentKey> = if unqualified {
             path.iter()
                 .filter(|e| !e.relations_only)
                 .map(|e| e.schema.clone())
@@ -931,26 +951,42 @@ impl P<'_> {
             schemas
         };
         let bonus_role = self.role_bonus(Role::Function);
-        for key in keys {
-            match view.functions_in(&key) {
-                Lookup::Found(list) => {
-                    for f in list.iter() {
-                        if f.kind == FnKind::Procedure || (set_returning && !f.returns_set) {
+        // ## m5-t34: an unqualified name may call a curated built-in (MySQL, MariaDB, SQLite;
+        // PostgreSQL's are `pg_catalog`'s, on the search path). On MySQL/MariaDB the built-in
+        // wins an unqualified call, so a stored routine of a built-in's name is not offered
+        // bare (M4's snapshots also list the built-in names in every schema).
+        let routine_rule = FoldRule::for_names(self.d, &self.ident, NameClass::Routine);
+        let rkey = |n: &Name| -> Arc<str> {
+            match routine_rule {
+                Some(r) => Arc::from(r.key(n).as_str()),
+                None => n.clone(),
+            }
+        };
+        let mut builtin_names: HashSet<Arc<str>> = HashSet::new();
+        if unqualified {
+            match super::functions::builtins(self.det) {
+                Lookup::Found(rows) => {
+                    let rows: Vec<&FnSig> = rows
+                        .iter()
+                        .filter(|f| f.kind != FnKind::Procedure)
+                        .filter(|f| !set_returning || f.returns_set)
+                        .collect();
+                    for group in group_by_name(&rows, &rkey) {
+                        builtin_names.insert(rkey(&group[0].name));
+                        // A built-in is called by its own spelling, never quoted: a quoted
+                        // name is a stored routine's (MySQL `ROW_NUMBER` is reserved, and
+                        // `ROW_NUMBER()` is still the built-in). Behind an opened quote none
+                        // is offered.
+                        if self.det.ctx.quote.is_some() {
                             continue;
                         }
-                        let name = self.render_name(&f.name, Position::Function);
-                        let no_args = f.args.as_ref().is_some_and(Vec::is_empty);
-                        let text = format!("{name}()");
-                        let caret = (!no_args).then(|| TextSize::of(&text) - TextSize::from(1));
+                        let name = group[0].name.to_string();
                         if !self.push(Candidate {
-                            label: f.name.clone(),
+                            label: group[0].name.clone(),
                             kind: ItemKind::Function,
-                            detail: msg("compl.detail.function", &[&f.schema]),
-                            bonus: bonus_role + self.schema_bonus(&f.schema, &path),
-                            insert: InsertText {
-                                text: Arc::from(text),
-                                caret,
-                            },
+                            detail: msg("compl.detail.builtin-function", &[]),
+                            bonus: bonus_role,
+                            insert: super::functions::function_insert(self.d, &group, &name),
                             defer: None,
                         }) {
                             return;
@@ -958,6 +994,67 @@ impl P<'_> {
                     }
                 }
                 Lookup::Unknown(_) => self.incomplete = true,
+                Lookup::Missing(_) => {}
+            }
+        }
+        let shadows = matches!(self.d, DialectId::MySql | DialectId::MariaDb) && unqualified;
+        for key in keys {
+            match view.functions_in(&key) {
+                Lookup::Found(list) => {
+                    let rows: Vec<&FnSig> = list
+                        .iter()
+                        .filter(|f| f.kind != FnKind::Procedure)
+                        .filter(|f| !set_returning || f.returns_set)
+                        .filter(|f| !(shadows && builtin_names.contains(&rkey(&f.name))))
+                        .collect();
+                    for group in group_by_name(&rows, &rkey) {
+                        let f = group[0];
+                        let name = self.render_name(&f.name, Position::Function);
+                        if !self.push(Candidate {
+                            label: f.name.clone(),
+                            kind: ItemKind::Function,
+                            detail: msg("compl.detail.function", &[&f.schema]),
+                            bonus: bonus_role + self.schema_bonus(&f.schema, &path),
+                            insert: super::functions::function_insert(self.d, &group, &name),
+                            defer: None,
+                        }) {
+                            return;
+                        }
+                    }
+                }
+                Lookup::Unknown(_) => {
+                    self.incomplete = true;
+                    // ## m5-t34: PostgreSQL's `pg_catalog` not loaded: its curated built-ins
+                    // (names, kinds, the window flag) are offered, and the list stays
+                    // incomplete (the rest of `pg_catalog` is not known).
+                    if unqualified
+                        && key.as_str() == "pg_catalog"
+                        && super::functions::pg_like(self.d)
+                    {
+                        let rows = super::functions::pg_curated_sigs(self.d);
+                        let rows: Vec<&FnSig> = rows
+                            .iter()
+                            .filter(|f| f.kind != FnKind::Procedure)
+                            .filter(|f| !set_returning || f.returns_set)
+                            .collect();
+                        for group in group_by_name(&rows, &rkey) {
+                            let name = group[0].name.to_string();
+                            if self.det.ctx.quote.is_some() {
+                                break;
+                            }
+                            if !self.push(Candidate {
+                                label: group[0].name.clone(),
+                                kind: ItemKind::Function,
+                                detail: msg("compl.detail.builtin-function", &[]),
+                                bonus: bonus_role,
+                                insert: super::functions::function_insert(self.d, &group, &name),
+                                defer: None,
+                            }) {
+                                return;
+                            }
+                        }
+                    }
+                }
                 Lookup::Missing(_) => {}
             }
         }

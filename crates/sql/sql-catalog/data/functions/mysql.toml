@@ -1,0 +1,724 @@
+# ## m5-t34-functions
+# The curated function core for MySQL 8.4 (the MySQL 8.4 Reference Manual, chapter 14 "Functions and Operators") (M5 Task 34; alg/12 SQL-COMPL-06 step 1, R-07).
+# Hacivat's own data, written from the vendor's reference manual: every row cites the page it
+# was read from (`doc`). Never copied from another client's function lists (R-07).
+#
+# Read by `sql_catalog::builtin` (`curated`, `BuiltinLayer::for_dialect`). Fields:
+#   name         the spelling the manual uses
+#   aliases      other names of the same function (optional)
+#   kind         "scalar" | "aggregate" | "window" | "setof" | "procedure"
+#   parens       "required" (default) | "optional" | "prohibited": how a call is written
+#   window_only  true when the function is valid only with OVER (optional, default false)
+#   doc          the vendor page
+#   sigs         the documented call forms: `args` is "name: TYPE, …" (`[name: TYPE]` optional,
+#                `name: TYPE...` variadic; "" takes none), `returns` the result type, `kind`
+#                an overload's own kind where it differs from the row's (SQLite `max(X)`).
+
+
+[[function]]
+name = "ASCII"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_ascii"
+sigs = [{ args = "str: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "CHAR_LENGTH"
+aliases = ["CHARACTER_LENGTH"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_char-length"
+sigs = [{ args = "str: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "CONCAT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_concat"
+sigs = [{ args = "str: VARCHAR...", returns = "VARCHAR" }]
+
+[[function]]
+name = "CONCAT_WS"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_concat-ws"
+sigs = [{ args = "separator: VARCHAR, str: VARCHAR...", returns = "VARCHAR" }]
+
+[[function]]
+name = "FIELD"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_field"
+sigs = [{ args = "str: VARCHAR, strs: VARCHAR...", returns = "INT" }]
+
+[[function]]
+name = "FIND_IN_SET"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_find-in-set"
+sigs = [{ args = "str: VARCHAR, strlist: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "FORMAT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_format"
+sigs = [{ args = "X: DECIMAL, D: INT, [locale: VARCHAR]", returns = "VARCHAR" }]
+
+[[function]]
+name = "HEX"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_hex"
+sigs = [{ args = "N_or_S: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "INSTR"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_instr"
+sigs = [{ args = "str: VARCHAR, substr: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "LEFT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_left"
+sigs = [{ args = "str: VARCHAR, len: INT", returns = "VARCHAR" }]
+
+[[function]]
+name = "LENGTH"
+aliases = ["OCTET_LENGTH"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_length"
+sigs = [{ args = "str: VARCHAR", returns = "INT" }]
+
+[[function]]
+name = "LOCATE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_locate"
+sigs = [{ args = "substr: VARCHAR, str: VARCHAR, [pos: INT]", returns = "INT" }]
+
+[[function]]
+name = "LOWER"
+aliases = ["LCASE"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_lower"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "LPAD"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_lpad"
+sigs = [{ args = "str: VARCHAR, len: INT, padstr: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "LTRIM"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_ltrim"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "REPEAT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_repeat"
+sigs = [{ args = "str: VARCHAR, count: INT", returns = "VARCHAR" }]
+
+[[function]]
+name = "REPLACE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_replace"
+sigs = [{ args = "str: VARCHAR, from_str: VARCHAR, to_str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "REVERSE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_reverse"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "RIGHT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_right"
+sigs = [{ args = "str: VARCHAR, len: INT", returns = "VARCHAR" }]
+
+[[function]]
+name = "RPAD"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_rpad"
+sigs = [{ args = "str: VARCHAR, len: INT, padstr: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "RTRIM"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_rtrim"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "SUBSTRING"
+aliases = ["SUBSTR", "MID"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_substring"
+sigs = [{ args = "str: VARCHAR, pos: INT, [len: INT]", returns = "VARCHAR" }]
+
+[[function]]
+name = "SUBSTRING_INDEX"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_substring-index"
+sigs = [{ args = "str: VARCHAR, delim: VARCHAR, count: INT", returns = "VARCHAR" }]
+
+[[function]]
+name = "TRIM"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_trim"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "UPPER"
+aliases = ["UCASE"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_upper"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "ABS"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_abs"
+sigs = [{ args = "X: NUMERIC", returns = "NUMERIC" }]
+
+[[function]]
+name = "CEILING"
+aliases = ["CEIL"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_ceiling"
+sigs = [{ args = "X: NUMERIC", returns = "BIGINT" }]
+
+[[function]]
+name = "FLOOR"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_floor"
+sigs = [{ args = "X: NUMERIC", returns = "BIGINT" }]
+
+[[function]]
+name = "MOD"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_mod"
+sigs = [{ args = "N: NUMERIC, M: NUMERIC", returns = "NUMERIC" }]
+
+[[function]]
+name = "POW"
+aliases = ["POWER"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_pow"
+sigs = [{ args = "X: DOUBLE, Y: DOUBLE", returns = "DOUBLE" }]
+
+[[function]]
+name = "RAND"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_rand"
+sigs = [{ args = "[N: INT]", returns = "DOUBLE" }]
+
+[[function]]
+name = "ROUND"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_round"
+sigs = [{ args = "X: NUMERIC, [D: INT]", returns = "NUMERIC" }]
+
+[[function]]
+name = "SIGN"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_sign"
+sigs = [{ args = "X: NUMERIC", returns = "INT" }]
+
+[[function]]
+name = "SQRT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_sqrt"
+sigs = [{ args = "X: DOUBLE", returns = "DOUBLE" }]
+
+[[function]]
+name = "TRUNCATE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html#function_truncate"
+sigs = [{ args = "X: NUMERIC, D: INT", returns = "NUMERIC" }]
+
+[[function]]
+name = "NOW"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_now"
+sigs = [{ args = "[fsp: INT]", returns = "DATETIME" }]
+
+[[function]]
+name = "CURRENT_TIMESTAMP"
+aliases = ["LOCALTIMESTAMP", "LOCALTIME"]
+kind = "scalar"
+parens = "optional"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_current-timestamp"
+sigs = [{ args = "[fsp: INT]", returns = "DATETIME" }]
+
+[[function]]
+name = "CURDATE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_curdate"
+sigs = [{ args = "", returns = "DATE" }]
+
+[[function]]
+name = "CURRENT_DATE"
+kind = "scalar"
+parens = "optional"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_current-date"
+sigs = [{ args = "", returns = "DATE" }]
+
+[[function]]
+name = "CURTIME"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_curtime"
+sigs = [{ args = "[fsp: INT]", returns = "TIME" }]
+
+[[function]]
+name = "CURRENT_TIME"
+kind = "scalar"
+parens = "optional"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_current-time"
+sigs = [{ args = "[fsp: INT]", returns = "TIME" }]
+
+[[function]]
+name = "SYSDATE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_sysdate"
+sigs = [{ args = "[fsp: INT]", returns = "DATETIME" }]
+
+[[function]]
+name = "DATE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_date"
+sigs = [{ args = "expr: DATETIME", returns = "DATE" }]
+
+[[function]]
+name = "TIME"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_time"
+sigs = [{ args = "expr: DATETIME", returns = "TIME" }]
+
+[[function]]
+name = "YEAR"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_year"
+sigs = [{ args = "date: DATE", returns = "INT" }]
+
+[[function]]
+name = "MONTH"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_month"
+sigs = [{ args = "date: DATE", returns = "INT" }]
+
+[[function]]
+name = "DAYOFMONTH"
+aliases = ["DAY"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_dayofmonth"
+sigs = [{ args = "date: DATE", returns = "INT" }]
+
+[[function]]
+name = "HOUR"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_hour"
+sigs = [{ args = "time: TIME", returns = "INT" }]
+
+[[function]]
+name = "MINUTE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_minute"
+sigs = [{ args = "time: TIME", returns = "INT" }]
+
+[[function]]
+name = "SECOND"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_second"
+sigs = [{ args = "time: TIME", returns = "INT" }]
+
+[[function]]
+name = "DAYOFWEEK"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_dayofweek"
+sigs = [{ args = "date: DATE", returns = "INT" }]
+
+[[function]]
+name = "DAYNAME"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_dayname"
+sigs = [{ args = "date: DATE", returns = "VARCHAR" }]
+
+[[function]]
+name = "MONTHNAME"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_monthname"
+sigs = [{ args = "date: DATE", returns = "VARCHAR" }]
+
+[[function]]
+name = "WEEK"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_week"
+sigs = [{ args = "date: DATE, [mode: INT]", returns = "INT" }]
+
+[[function]]
+name = "DATE_FORMAT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_date-format"
+sigs = [{ args = "date: DATETIME, format: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "STR_TO_DATE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_str-to-date"
+sigs = [{ args = "str: VARCHAR, format: VARCHAR", returns = "DATETIME" }]
+
+[[function]]
+name = "DATE_ADD"
+aliases = ["ADDDATE"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_date-add"
+sigs = [{ args = "date: DATETIME, interval: INTERVAL", returns = "DATETIME" }]
+
+[[function]]
+name = "DATE_SUB"
+aliases = ["SUBDATE"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_date-sub"
+sigs = [{ args = "date: DATETIME, interval: INTERVAL", returns = "DATETIME" }]
+
+[[function]]
+name = "DATEDIFF"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_datediff"
+sigs = [{ args = "expr1: DATETIME, expr2: DATETIME", returns = "INT" }]
+
+[[function]]
+name = "TIMESTAMPDIFF"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_timestampdiff"
+sigs = [{ args = "unit: KEYWORD, datetime_expr1: DATETIME, datetime_expr2: DATETIME", returns = "BIGINT" }]
+
+[[function]]
+name = "UNIX_TIMESTAMP"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_unix-timestamp"
+sigs = [{ args = "[date: DATETIME]", returns = "BIGINT" }]
+
+[[function]]
+name = "FROM_UNIXTIME"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_from-unixtime"
+sigs = [{ args = "unix_timestamp: BIGINT, [format: VARCHAR]", returns = "DATETIME" }]
+
+[[function]]
+name = "LAST_DAY"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_last-day"
+sigs = [{ args = "date: DATE", returns = "DATE" }]
+
+[[function]]
+name = "EXTRACT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_extract"
+sigs = [{ args = "unit_from_date: KEYWORD", returns = "BIGINT" }]
+
+[[function]]
+name = "AVG"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_avg"
+sigs = [{ args = "expr: NUMERIC", returns = "DECIMAL" }]
+
+[[function]]
+name = "BIT_AND"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_bit-and"
+sigs = [{ args = "expr: BIGINT", returns = "BIGINT" }]
+
+[[function]]
+name = "BIT_OR"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_bit-or"
+sigs = [{ args = "expr: BIGINT", returns = "BIGINT" }]
+
+[[function]]
+name = "COUNT"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_count"
+sigs = [{ args = "expr: ANY", returns = "BIGINT" }]
+
+[[function]]
+name = "GROUP_CONCAT"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_group-concat"
+sigs = [{ args = "expr: ANY...", returns = "VARCHAR" }]
+
+[[function]]
+name = "JSON_ARRAYAGG"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_json-arrayagg"
+sigs = [{ args = "col_or_expr: ANY", returns = "JSON" }]
+
+[[function]]
+name = "JSON_OBJECTAGG"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_json-objectagg"
+sigs = [{ args = "key: VARCHAR, value: ANY", returns = "JSON" }]
+
+[[function]]
+name = "MAX"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_max"
+sigs = [{ args = "expr: ANY", returns = "ANY" }]
+
+[[function]]
+name = "MIN"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_min"
+sigs = [{ args = "expr: ANY", returns = "ANY" }]
+
+[[function]]
+name = "STDDEV"
+aliases = ["STD", "STDDEV_POP"]
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_stddev"
+sigs = [{ args = "expr: NUMERIC", returns = "DOUBLE" }]
+
+[[function]]
+name = "SUM"
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_sum"
+sigs = [{ args = "expr: NUMERIC", returns = "DECIMAL" }]
+
+[[function]]
+name = "VARIANCE"
+aliases = ["VAR_POP"]
+kind = "aggregate"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/aggregate-functions.html#function_variance"
+sigs = [{ args = "expr: NUMERIC", returns = "DOUBLE" }]
+
+[[function]]
+name = "CUME_DIST"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_cume-dist"
+sigs = [{ args = "", returns = "DOUBLE" }]
+
+[[function]]
+name = "DENSE_RANK"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_dense-rank"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "FIRST_VALUE"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_first-value"
+sigs = [{ args = "expr: ANY", returns = "ANY" }]
+
+[[function]]
+name = "LAG"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_lag"
+sigs = [{ args = "expr: ANY, [N: INT], [default: ANY]", returns = "ANY" }]
+
+[[function]]
+name = "LAST_VALUE"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_last-value"
+sigs = [{ args = "expr: ANY", returns = "ANY" }]
+
+[[function]]
+name = "LEAD"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_lead"
+sigs = [{ args = "expr: ANY, [N: INT], [default: ANY]", returns = "ANY" }]
+
+[[function]]
+name = "NTH_VALUE"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_nth-value"
+sigs = [{ args = "expr: ANY, N: INT", returns = "ANY" }]
+
+[[function]]
+name = "NTILE"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_ntile"
+sigs = [{ args = "N: INT", returns = "BIGINT" }]
+
+[[function]]
+name = "PERCENT_RANK"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_percent-rank"
+sigs = [{ args = "", returns = "DOUBLE" }]
+
+[[function]]
+name = "RANK"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_rank"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "ROW_NUMBER"
+kind = "window"
+window_only = true
+doc = "https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html#function_row-number"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "COALESCE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/comparison-operators.html#function_coalesce"
+sigs = [{ args = "value: ANY...", returns = "ANY" }]
+
+[[function]]
+name = "GREATEST"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/comparison-operators.html#function_greatest"
+sigs = [{ args = "value1: ANY, value2: ANY...", returns = "ANY" }]
+
+[[function]]
+name = "LEAST"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/comparison-operators.html#function_least"
+sigs = [{ args = "value1: ANY, value2: ANY...", returns = "ANY" }]
+
+[[function]]
+name = "IF"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/flow-control-functions.html#function_if"
+sigs = [{ args = "expr1: ANY, expr2: ANY, expr3: ANY", returns = "ANY" }]
+
+[[function]]
+name = "IFNULL"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/flow-control-functions.html#function_ifnull"
+sigs = [{ args = "expr1: ANY, expr2: ANY", returns = "ANY" }]
+
+[[function]]
+name = "NULLIF"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/flow-control-functions.html#function_nullif"
+sigs = [{ args = "expr1: ANY, expr2: ANY", returns = "ANY" }]
+
+[[function]]
+name = "CONNECTION_ID"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_connection-id"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "CURRENT_USER"
+kind = "scalar"
+parens = "optional"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_current-user"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "DATABASE"
+aliases = ["SCHEMA"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_database"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "LAST_INSERT_ID"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_last-insert-id"
+sigs = [{ args = "[expr: BIGINT]", returns = "BIGINT" }]
+
+[[function]]
+name = "ROW_COUNT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_row-count"
+sigs = [{ args = "", returns = "BIGINT" }]
+
+[[function]]
+name = "USER"
+aliases = ["SESSION_USER", "SYSTEM_USER"]
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_user"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "VERSION"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_version"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "JSON_ARRAY"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/json-creation-functions.html#function_json-array"
+sigs = [{ args = "[val: ANY...]", returns = "JSON" }]
+
+[[function]]
+name = "JSON_OBJECT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/json-creation-functions.html#function_json-object"
+sigs = [{ args = "[key_value: ANY...]", returns = "JSON" }]
+
+[[function]]
+name = "JSON_CONTAINS"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/json-search-functions.html#function_json-contains"
+sigs = [{ args = "target: JSON, candidate: JSON, [path: VARCHAR]", returns = "INT" }]
+
+[[function]]
+name = "JSON_EXTRACT"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/json-search-functions.html#function_json-extract"
+sigs = [{ args = "json_doc: JSON, path: VARCHAR...", returns = "JSON" }]
+
+[[function]]
+name = "JSON_UNQUOTE"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/json-modification-functions.html#function_json-unquote"
+sigs = [{ args = "json_val: JSON", returns = "VARCHAR" }]
+
+[[function]]
+name = "JSON_SET"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/json-modification-functions.html#function_json-set"
+sigs = [{ args = "json_doc: JSON, path_value: ANY...", returns = "JSON" }]
+
+[[function]]
+name = "JSON_LENGTH"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/json-attribute-functions.html#function_json-length"
+sigs = [{ args = "json_doc: JSON, [path: VARCHAR]", returns = "INT" }]
+
+[[function]]
+name = "JSON_VALID"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/json-attribute-functions.html#function_json-valid"
+sigs = [{ args = "val: ANY", returns = "INT" }]
+
+[[function]]
+name = "UUID"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/miscellaneous-functions.html#function_uuid"
+sigs = [{ args = "", returns = "VARCHAR" }]
+
+[[function]]
+name = "UUID_TO_BIN"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/miscellaneous-functions.html#function_uuid-to-bin"
+sigs = [{ args = "string_uuid: VARCHAR, [swap_flag: INT]", returns = "VARBINARY" }]
+
+[[function]]
+name = "BIN_TO_UUID"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/miscellaneous-functions.html#function_bin-to-uuid"
+sigs = [{ args = "binary_uuid: VARBINARY, [swap_flag: INT]", returns = "VARCHAR" }]
+
+[[function]]
+name = "MD5"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/encryption-functions.html#function_md5"
+sigs = [{ args = "str: VARCHAR", returns = "VARCHAR" }]
+
+[[function]]
+name = "SHA2"
+kind = "scalar"
+doc = "https://dev.mysql.com/doc/refman/8.4/en/encryption-functions.html#function_sha2"
+sigs = [{ args = "str: VARCHAR, hash_length: INT", returns = "VARCHAR" }]

@@ -6615,3 +6615,195 @@ corpus rows fail it by `sql-testkit`'s `fail_closed_answers_fail_every_runnable_
   whatever the roles there allow, or the previous-keyword fallback; a caret inside one answers
   nothing. It fails closed (fewer items, never a wrong insertion); opening the whole statement's
   executable comments is a carry for Task 38's MySQL rows.
+
+## m5-t34 — JOIN and ON inference, ranking, the curated function core
+
+(Task 34: `crates/sql/sql-ide/src/completion/{joins,rank,functions}.rs`,
+`crates/sql/sql-catalog/data/functions/{pg,mysql,mariadb,sqlite}.toml`; tests
+`sql-ide/tests/{joins,rank,functions}.rs`. SQL-COMPL-02, SQL-COMPL-05, SQL-COMPL-06's data;
+R-05, R-06, R-07, R-M5-11, R-M5-15, R-M5-56, R-M5-58, R-M5-59; corpus rows COMPL-05, -06, -27, -28,
+-32, -47 and JOIN-01..09, -14 flipped (COMPL-27 routed here by the controller; its `flip` field
+still names T33b, which renders `name() OVER (┃)`). Named exceptions below.)
+
+### What is built
+
+- **`rank` (`rank.rs`) replaces Task 33a's `base_rank`** and keeps its readings A1-A3. Match
+  tiers on folded labels (`fold_label`: ASCII lowercase and Unicode's simple lowercase for other
+  letters, `İ` → `i` by its UnicodeData mapping, `ı` stays `ı`; never a locale rule): Exact >
+  Prefix > WordPrefix (the typed text spelled by prefixes of the label's words, the first word
+  first, later words skippable; words split at `_ - . $` and spaces, lower-to-upper, letters to
+  digits) > Substring > Fuzzy (a subsequence; 100 − 10 per extra run) > Folded (the fixed
+  Turkish-tolerant, accent-insensitive key `tolerant_key`: `ı ş ğ ç ö ü` and the common Latin
+  accents to ASCII, combining marks dropped; prefix, word prefix or substring of that key).
+  `MatchTier` is now `Exact, Prefix, WordPrefix, Substring, Fuzzy, Folded` (Task 1a's
+  placeholder variants `CaseInsensitivePrefix`/`WordBoundary` are gone; no caller outside the
+  crate used them: the popup has its own `MatchTier`). Scores: the tier base (1000, 800, 600,
+  400, 200 + fuzzy/4, 150) + the candidates' step 3 terms + usage. Sort `(score desc, label
+  bytes, folded label, label, kind order, insertion)`: a total order, so a list is the same for
+  the same input (`huge_catalog_prefilters` checks five runs equal). Preselection and the
+  `max_items` cut as before; only the kept items are fully sorted (`select_nth_unstable_by`).
+  Cancellation: the request's snapshot is read every 1,024 candidates.
+- **Usage (`rank::UsageStats`, R-M5-15).** Per (kind, label) a decayed use count (14-day
+  half-life) kept in millionths so `CompletionConfig` stays `Eq + Hash`; `record(kind, name,
+  age_days)` and `add_decayed(kind, name, n)` (the store's `UsageSink::top` score); the term is
+  `min(30, ⌊10·log2(1 + n)⌋)`. Empty by default (A1: a fresh profile).
+- **JOIN items (`joins::join_candidates`).** At a JOIN operand (unqualified, unquoted): `L` =
+  the catalog `TABLE_REF`s before the operand in its FROM clause (through joins and
+  parentheses, never a subquery's), nearest first, each resolved through the statement's
+  `CatalogLookup`. Tier 1 `foreign_keys` (both ends, A-13; composite keys `AND`-joined in the
+  key's column order; a self key gives both directions), tier 2 `virtual_fks`, tier 3 the rules,
+  tier 4 the name heuristics (`<x>_id`, `<x>Id`, `id_<x>` ↔ `x`/`xs`/`xes`/`x→ies` with a
+  one-column key `id` or `<x>_id`, both directions; equal names where one side's one-column key
+  is that column), deduplicated per (item, relation, pairs) keeping the best tier. Text `o
+  [alias] ON l.c = o.c [AND …]` (`OperandOrder::NewFirst`: `o.c = l.c`); the alias from
+  `plain_alias` when aliases are on, always when `o` is already in the statement (`t2…` when the
+  generated alias would equal the name). Bonus: +100 (the relation position's role), the
+  relation's search-path terms, +10 not yet mentioned (A5), the tier (+150/+120/+100/+90),
+  −10 × the distance rank (A9, R-M5-59). Kind `Join`, detail `compl.detail.join` [schema].
+- **ON items (`joins::on_candidates`).** After `ON`, `AND` or `(` in an ON condition: `r` = the
+  JOIN's right operand (a `TABLE_REF`), `L` = its left operand's items, nearest first (a later
+  join's items are not seen). Tiers 1-3 as above; with the heuristics tier 4 (equal names of
+  compatible types: equal declared names, or both integer types; the key patterns) and tier 5
+  (+30, the two one-column keys of compatible types). Written `a.x = b.y` comparisons are not
+  offered again; a qualifier (`ON u.`) keeps `u`'s conditions, `u`'s side first, without
+  repeating `u.`. NATURAL, CROSS and LATERAL joins: none. Bonus +100 + tier − 10 × distance;
+  detail `compl.detail.join-condition` [left relation, right relation]. `USING (` stays Task
+  33a's column provider (the shared names).
+- **Rule-based virtual FKs (`joins::VfkRule`, R-M5-11).** The pattern syntax is this task's
+  (`completion_data.rs` left it open): the whole column name; `(.*)`/`(.+)` capture, `.*`,
+  `.+`, `.` do not, `\` escapes, other characters are literal (ASCII letters caseless), at most
+  four wildcards, a leading `^`/trailing `$` allowed; `target` is `table.column` or
+  `schema.table.column` with `$1`…`$9`. Anything else skips the rule. No `regex` crate (no
+  manifest edit): a backtracking matcher over at most 256 characters and four wildcards.
+- **The curated function core** (`sql-catalog/data/functions/*.toml`, R-07): Hacivat's own rows
+  written from the vendor manuals, each citing its page (`doc`): MySQL 8.4 (113 rows: strings,
+  numbers, dates, aggregates, window functions, flow control, information, JSON, UUID, hashes),
+  MariaDB (111, the same set without `UUID_TO_BIN`/`BIN_TO_UUID`, citing the Knowledge Base),
+  SQLite (65: core, aggregate, date and time, window, JSON), PostgreSQL (42 rows, signatures
+  only for the argument-less window functions: the window-only functions, the common
+  aggregates, the special forms without or with optional parentheses, a few others).
+  Fields: `name`, `aliases`, `kind`
+  (`scalar|aggregate|window|setof|procedure`), `parens` (`required|optional|prohibited`),
+  `window_only`, `doc`, `sigs` (`args = "name: TYPE, [opt: TYPE], rest: TYPE..."`, `returns`, an
+  overload's own `kind`). The TOML files are the source (a one-off script only formatted the
+  rows); a row is edited by hand.
+- **Completion of functions** (`functions.rs`, the function provider in `providers.rs`). An
+  unqualified name lists the built-ins layer (`OverlayView::builtins().all_functions()`: MySQL,
+  MariaDB, SQLite; PostgreSQL's are `pg_catalog`'s) and then the search path's routines. While
+  PostgreSQL's `pg_catalog` routine list is `Unknown`, its curated rows are offered as
+  `pg_catalog` signatures (`functions::pg_curated_sigs`: the documented call forms of the
+  argument-less window functions, otherwise arguments not known) and the list stays incomplete
+  (the controller's routing of COMPL-27 to this task: `row_number` must be known as
+  window-only with no catalog; A4's "offer nothing" now reads "offer only the curated core,
+  incomplete"). On MySQL/MariaDB a stored routine
+  named like a built-in is not offered bare (the built-in wins an unqualified call; M4's
+  snapshots list the built-in names in every schema). Overloads are one item per (schema,
+  name). Built-ins insert their own spelling, never quoted (`ROW_NUMBER` is reserved on MySQL
+  and a quoted name is a stored routine's; behind an opened quote no built-in is offered).
+  `function_insert`: `name()` (caret inside unless no argument), `name() OVER ()` for a
+  window-only function (a `Window` signature or the curated flag; caret in the window when it
+  takes no argument, else in the call), the bare spelling where the curated row prohibits the
+  parentheses, or makes them optional and nothing is passed (`current_date`, MySQL
+  `CURRENT_TIMESTAMP`). Detail `compl.detail.builtin-function` for a built-in.
+- **`count(` `*`** (`functions::star_candidate`): in `count(`'s first argument (unqualified,
+  unquoted) `*` is offered with +100 (role) +60 (the current level) +50 (step 3's special term),
+  so it leads every column; detail `compl.detail.all-columns`.
+
+### Decisions
+
+- **No score terms beyond A1 (the Task 33a reviewer's condition).** Step 3's noise term (−15
+  for `migration`, `_old`, `backup`, partition children), "PK/FK column in ON +20" and type
+  compatibility (SEM-03, v1.x) are not added; the terms used are A1's, A5's and A9's (JOIN
+  tiers and distance), usage (empty for a fresh profile, A1) and the `count(` `*` term the plan's
+  test names. Tuning them in is Task 43's (with the completion scenario suite).
+- **Keywords match in the Exact and Prefix tiers only**: a keyword is never offered for a
+  fragment inside it (Task 33a's `W┃` → `WHERE`, `WINDOW` stays exact).
+- **Large candidate sets** (more than `rank::LARGE` = 10,000, a typed prefix): only the
+  prefix-like tiers (Exact, Prefix, WordPrefix, the Folded prefix), after a first-character
+  check that allocates nothing (alg/12 step 5's "prefilter by first character"); Substring and
+  Fuzzy are left out there. The providers keep reading their lists whole (they are the
+  catalog's `Arc` lists; Task 33a measured 20,000 relations in 3.4 ms).
+- **The reverse heuristics are bounded**: tiers 3 and 4 read from `o`'s side scan the
+  search path's relations, at most `SCAN_RELATIONS` = 5,000 relations and `SCAN_COLUMNS` =
+  100,000 columns; past that the list is incomplete. Forward heuristics are name lookups.
+- **After an unread effect** (`effects_unknown`) no JOIN/ON item is offered and the list is
+  incomplete (the overlay's keys are not known there).
+- **The JOIN settings** are `CompletionConfig::joins: JoinSettings { operand_order,
+  name_heuristics, use_aliases, vfk_rules }` (sql-ide cannot name `hacivat-settings`; the app
+  maps `completion.join_operand_order`, `completion.name_heuristics`, `completion.aliases != off`
+  and the profile's `[completion]` rules). `CompletionConfig::usage` holds the usage counts.
+- **MySQL/MariaDB loadable functions** (the `## m5-t21` carry): with the curated rows loaded an
+  unqualified built-in miss falls through to the stored functions, and a miss there is
+  `Unknown(NotLoaded)`, never `Missing` (`sql-resolve` `lookup.rs`; tested in
+  `mysql_builtin_signature_fills_a_name_only_fnsig`). The built-ins layer itself answers
+  `Missing` for a name it does not hold (its own fact).
+
+### Named exceptions
+
+- **`sql-catalog/src/builtin.rs`** (Task 5's file, written for this task): `for_dialect` builds
+  the MySQL/MariaDB/SQLite layer from the curated rows once per process (`OnceLock`); new
+  `Parens`, `CuratedFn`, `curated(dialect)`, `curated_fn(dialect, name)`; a file that does not
+  parse leaves the layer `Unknown(NotLoaded)`. Unit tests `every_curated_file_parses`,
+  `arguments_parse_with_their_markers`, `aliases_are_rows_of_the_layer`.
+- **`sql-catalog/tests/seams_m5.rs`** (`stub_builtins_and_fixture_refuse`: SQLite's `abs` is
+  now `Found`; `Generic` still answers `Unknown(NotLoaded)`) and **`tests/overlay.rs`**
+  (`builtins_fill_name_only_signatures_and_never_override`: the default MySQL layer now answers
+  `Missing` for a name it does not hold, and finds `DATE_FORMAT`): the stub expectations the
+  plan said Task 34 replaces (F31: the stub is replaced by the data, not weakened).
+- **`sql-resolve/src/lookup.rs`**: the MySQL/MariaDB unqualified-function arm (above).
+- **`sql-resolve/src/shape.rs`** (`is_aggregate`): the overloads the call's argument count fits
+  decide whether a call is an aggregate (SQLite's curated `max`/`min` hold the scalar
+  `max(X, Y, …)` and the aggregate `max(X)` under one name; `sql-lint`'s
+  `rule_8_missing_group_by` caught it). A signature with unknown arguments fits any count; when
+  none fits, all decide (as before).
+- **Task 33a's files**: `mod.rs` (`MatchTier`, `CompletionConfig::{joins, usage}`, the
+  `rank`/`joins`/`functions` calls, `base_rank` and its helpers removed, `kind_order` kept);
+  `context.rs` (`Detected::marker`, the marker token; `path_of`/`token_part` `pub(crate)`);
+  `providers.rs` (the function provider: built-ins, shadowing, overloads grouped,
+  `function_insert`).
+- **`sql-ide/tests/corpus.rs`**: `config` maps `completion.name_heuristics`,
+  `completion.join_operand_order` and `completion.aliases` (the JOIN items; the relation items'
+  alias mode is Task 33b's).
+- **Corpus**: the 15 rows' `status` flipped; **`corpus/catalog/seed-mysql.json` extended** (not
+  recreated): `hv`'s routines as M4's snapshots read them (`NOW`, `DATE_FORMAT`, `CONCAT`,
+  `COUNT`, `GROUP_CONCAT`, `ROW_NUMBER` by name only, filled by the curated rows; the stored
+  `order_total(p_order_id bigint)`).
+
+### Deviations
+
+1. **Synonyms** (step 2's `alias.label`, `relation.label`) are not matched: no candidate carries
+   one yet (the popup's detail shows the owner). Carry: Task 38 if the popup needs them.
+2. **Cardinality and the postfix `.join` template** (SQL-COMPL-02 steps 4-5) are v1.x and not
+   built (JOIN-15/16 are divergent rows).
+3. **CTEs and derived tables** in `L` get no join items (no keys; heuristics on output names
+   are an edge case alg/12 lists, left for later).
+4. **`self_join_alias_m_or_e2`** gets `e2` (SQL-COMPL-03's collision suffix), the second form
+   the test allows; an alias from the key column (`m`) is not generated.
+
+### Tests
+
+`joins.rs` 7 (the plan's 7), `rank.rs` 7 (the plan's 7), `functions.rs` 5 (the plan's 3 and
+`mysql_seed_offers_each_builtin_once`, `builtins_complete_with_their_call_shape`); unit tests
+`rank::tests` 3, `joins::tests` 2, `builtin::tests` 3 (sql-catalog). The corpus runner over the
+15 flipped rows; a mutation that drops the JOIN/ON inference fails COMPL-05, -06, -47 and
+JOIN-01..05, -07, -09, -14 (JOIN-06, -08 and COMPL-28/-32 pin the alias, the heuristic switch
+and the tiers). `huge_catalog_prefilters`: 16,000 relations of 10 columns (160,000 columns),
+`FROM ` with no prefix: 200 items, incomplete, five equal answers; release time asserted
+< 5 ms (`HV-FACT T34 completion_160k_columns_ms`, below).
+
+### Carries
+
+- **Task 33b:** the JOIN items render the joined relation with `relation_text` and
+  `plain_alias` (`joins.rs`); switch them to `render_insertion`/`generate_alias` with the rest.
+  The `completion.aliases` setting reaches `JoinSettings::use_aliases` only; the relation items'
+  alias mode is yours.
+- **Task 35:** the MySQL/MariaDB/SQLite signatures are the filled `FnSig`s
+  (`OverlayView::functions`, the built-ins layer); the curated rows themselves
+  (`sql_catalog::builtin::{curated, curated_fn}`) carry `doc`, `parens` and the window flag.
+- **Task 36/38:** map the settings into `JoinSettings` (the profile's `VfkRule`s from
+  `completion_data`) and `UsageSink::top` into `UsageStats::add_decayed` (empty when
+  `completion.usage_ranking` is off, history is off or the console is private); render the new
+  detail codes `compl.detail.join` [schema], `compl.detail.join-condition` [left, right],
+  `compl.detail.builtin-function`, `compl.detail.all-columns`.
+- **Task 43:** the noise, PK/FK-in-ON and type terms (above) with the scenario suite; the
+  reverse-heuristic scan bounds.

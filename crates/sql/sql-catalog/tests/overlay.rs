@@ -430,14 +430,16 @@ fn builtins_fill_name_only_signatures_and_never_override() {
     assert_eq!(df[0].args.as_ref().map(Vec::len), Some(2));
     assert!(df[1].is_name_only());
 
-    // Without curated rows (Task 34 has not shipped them), an unqualified built-in lookup is
-    // unknown; a qualified miss is the base's.
+    // ## m5-t34: the default layer holds the curated rows (`data/functions/mysql.toml`), so an
+    // unqualified built-in miss is a fact of that layer (`sql-resolve` keeps the whole call
+    // `Unknown`: a loadable function may answer it); a qualified miss is the base's.
     let base: Arc<dyn CatalogView> = Arc::new(MemCatalog::from_json(json).unwrap());
     let v = OverlayView::new(base, Vec::new());
     assert_eq!(
         v.builtin_functions(&key("nope")),
-        Lookup::Unknown(UnknownReason::NotLoaded)
+        Lookup::Missing(MissingReason::NotFound)
     );
+    assert!(v.builtin_functions(&key("date_format")).found().is_some());
     assert_eq!(
         v.functions(&key("hv"), &key("nope")),
         Lookup::Missing(MissingReason::NotFound)
