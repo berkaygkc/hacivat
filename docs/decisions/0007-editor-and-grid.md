@@ -2960,12 +2960,34 @@ exceptions); FTL block `## m5-t12b`; two app lines (`console/view.rs::editor_con
     next character starts the next row (`rv_caret_in_hanging_whitespace_stays_visible`). A long
     line's window, which scrolls sideways, is not clamped.
   - *Minors.* `wrap::vertical` caches the passed lines' rows in a map.
+- **Fix round 2 (re-review of 580e9bea).** The reviewer's tests are kept as
+  `hacivat-ui-editor/tests/wrap_review_fr1.rs`.
+  - *I1, residual.* A wider pane with the caret out of view still moved the top text:
+    `snap_visible` clamped the anchor's wrap row to the line's new (smaller) row count with the
+    new map before the remap ran. The remap (the anchor's row start through the new wrap, its
+    offset kept) now runs right after `wrap::pin_of`, before the anchor's line is measured or
+    snapped; the later remap is gone, and only a toggle resets the row. Tests: 420 → 800 px
+    (`fr1_widen_with_the_anchor_deep_in_a_line`) and a live drag 420 → 300 → 760 → 420 px in
+    4 and 8 px steps (`fr1_resize_drag_caret_out_of_view`: the top text never moves more than
+    one row, what rewrapping itself can do).
+  - *D1, drag-select past the top.* `mouse::drag` hit-tested the pointer where it was, so a
+    pointer 400 px above the text selected a row far above the view, and the caret's reveal
+    jumped there. Past the top or the bottom the pointer is now hit-tested on the edge row in
+    view (its y clamped to the text area, its x kept); the overshoot still sets the autoscroll's
+    speed, and below the text's end the selection still reaches the document's end
+    (`fr1_drag_select_upward_at_speed`: 0 jumps over 600 moves, each move scrolling 3 rows).
 - **Carries.** T41: the status segment from `EditorStatus::soft_wrap` and a View-menu item
   calling `set_soft_wrap`. T42: the `editor.soft_wrap` Settings row. T43: P11 (typing p95 and
   the long-line keystroke with wrap on). Multi-cursor "add caret above/below" by visual rows and
-  Home/End on a visual row (VS Code's) are not done. Rows are sliced by x on one shaped line,
-  so right-to-left runs and glyphs whose fallback font is not two cells wide can be cut at a
-  row's edge or overflow it (carry: per-row shaping for bidi text, with the i18n pass).
+  Home/End on a visual row (VS Code's) are not done. Fix round 2: each visual row has its own
+  shaped pieces (cut at the wrap map's starts, fix round 1 I2), so nothing is clipped at a
+  row's edge any more: a glyph whose fallback font is wider than the cells the wrap map gave it
+  (an emoji or CJK glyph from a fallback font) draws past the row's end into the room kept
+  right of it (8 px and one cell) and, past that, is cut only by the text area's edge. That is
+  accepted: the overflow is a fraction of a cell, on the row's own y (never over another
+  row's text), and the caret and selection stop at the edge (I3). A right-to-left run that
+  crosses a wrap point is cut in logical order, each row shaped as GPUI shapes any piece
+  (carry: bidi line breaking, UAX #9 per paragraph, with the i18n pass).
 
 ## m5-t46 — the band's string-prefix rule reads token info (controller carry C-M5-2)
 

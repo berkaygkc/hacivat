@@ -1243,6 +1243,20 @@ pub(crate) fn prepaint_frame(
     v.wrap.laid = Some(wrap);
     let caret_k = crate::wrap::line_wrap(&buf, caret_line, wrap.as_ref(), v.config.tab_size)
         .row_of(main.head);
+    // ## m5-t12b fix round 1 (I1; R-DF-8), moved here in fix round 2: the caret is not in
+    // view and the width changed. The top row's text stays at the top: the anchor's row start
+    // is mapped through the new wrap (its offset kept) before anything reads the anchor with
+    // the new rows (`snap_visible` would clamp its row to the line's new count first, and a
+    // wider pane then moved the text). A toggle resets the row below (UI-EDIT-08).
+    if let (Some(None), Some(old), Some(new)) = (pin, old_wrap, wrap) {
+        let line = v.scroll.anchor.line;
+        if (line as usize) < buf.len_lines() {
+            let k = u32::from(v.scroll.anchor.wrap_index);
+            let start = wrap_line(&buf, line, &old).row_range(k).start;
+            let now = wrap_line(&buf, line, &new).row_of(start);
+            v.scroll.anchor.wrap_index = u16::try_from(now).unwrap_or(u16::MAX);
+        }
+    }
     if wrap.is_some() {
         crate::wrap::measure_line(v, &buf, v.scroll.anchor.line);
         crate::wrap::measure_line(v, &buf, caret_line);
@@ -1283,20 +1297,10 @@ pub(crate) fn prepaint_frame(
             v.scroll
                 .pin_row(&map, caret_line, caret_k, f64::from(dy), view_h);
         }
-        // ## m5-t12b fix round 1 (I1; R-DF-8): the caret is not in view. A new width keeps the
-        // top row's text at the top (the anchor's row start mapped through the new wrap, its
-        // offset kept); a toggle resets the wrap row (UI-EDIT-08's edge case).
-        Some(None) => match (old_wrap, wrap) {
-            (Some(old), Some(new)) => {
-                let line = v.scroll.anchor.line;
-                let k = u32::from(v.scroll.anchor.wrap_index);
-                let start = wrap_line(&buf, line, &old).row_range(k).start;
-                let now = wrap_line(&buf, line, &new).row_of(start);
-                v.scroll.anchor.wrap_index = u16::try_from(now).unwrap_or(u16::MAX);
-            }
-            _ => v.scroll.anchor.wrap_index = 0,
-        },
-        None => {}
+        // ## m5-t12b fix round 1 (I1; R-DF-8): the caret is not in view. A new width was
+        // mapped above (fix round 2); a toggle resets the wrap row (UI-EDIT-08's edge case).
+        Some(None) if old_wrap.is_none() || wrap.is_none() => v.scroll.anchor.wrap_index = 0,
+        Some(None) | None => {}
     }
     if reveal && !matches!(pin, Some(Some(_))) {
         if center {
