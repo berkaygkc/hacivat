@@ -227,3 +227,242 @@ fn the_oracle_knows_strings_and_comments(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(at(&d, 10), Some(true));
 }
+
+// ## m5-t24: L2, the syntactic roles (UI-EDIT-11 step 2).
+
+/// UI-EDIT-11 test 2 through the service: once the statement's tree lands, PostgreSQL's
+/// non-reserved `name`, `type` and `value` used as columns paint as identifiers; a cast's type
+/// paints as a keyword, a call's name as a function, a name before `(` that is no call as an
+/// identifier, a token of an `ERROR` node in the subtle error style; a quoted name keeps its
+/// class.
+#[gpui::test]
+fn keywords_used_as_names_paint_as_identifiers_once_the_tree_lands(cx: &mut TestAppContext) {
+    let text = "SELECT name, type, value, \"select\", x::jsonb, count(*) FROM settings;\n\
+                INSERT INTO tbl(a) VALUES (1);\nSELECT a FROM t WHERE x = 1 ORDE;\n";
+    let d = Doc::analysed(cx, text, pg());
+    // L1 alone: the lexer reads keywords.
+    assert_eq!(d.classes_of("name", 0), [H::Keyword]);
+    assert_eq!(
+        d.classes_of("tbl", 0),
+        [H::Function],
+        "L1's guess: a word before `(`"
+    );
+    support::settle_syntax(cx, &d);
+    for col in ["name", "type", "value"] {
+        assert_eq!(d.classes_of(col, 0), [H::Ident], "{col}");
+    }
+    assert_eq!(d.classes_of("\"select\"", 0), [H::QuotedIdent]);
+    assert_eq!(d.classes_of("jsonb", 0), [H::Keyword]);
+    assert_eq!(d.classes_of("count", 0), [H::Function]);
+    assert_eq!(d.classes_of("tbl", 0), [H::Ident]);
+    assert_eq!(d.classes_of("ORDE", 0), [H::ErrorToken]);
+    // The keywords stay keywords.
+    assert_eq!(d.classes_of("SELECT", 0), [H::Keyword]);
+    assert_eq!(d.classes_of("FROM", 0), [H::Keyword]);
+}
+
+/// The PO's flicker rule, frame by frame: once the tree landed, typing never lets the untouched
+/// keywords-used-as-names fall back to their L1 colour: not in the keystroke's own frame, not
+/// in any frame while the analysis and the syntax of the new text land (in either order), not
+/// while the parse passes are held back (the analyses land, no syntax does).
+#[gpui::test]
+fn l2_never_flashes_back_to_l1_in_any_frame(cx: &mut TestAppContext) {
+    let text = "SELECT name, type, value FROM settings;\nSELECT 1;\n";
+    let mut d = Doc::analysed(cx, text, pg());
+    support::settle_syntax(cx, &d);
+    let columns_are_names = |d: &Doc, what: &str| {
+        for col in ["name", "type", "value"] {
+            assert_eq!(
+                d.classes_of(col, 0),
+                [H::Ident],
+                "{what}: {col} in {:?}",
+                d.text()
+            );
+        }
+    };
+    columns_are_names(&d, "settled");
+    let mut at = text.find(';').unwrap();
+    let mut frames = 0;
+    for ch in " WHERE value > 0 ORDER BY name".chars() {
+        d.edit(cx, at..at, &ch.to_string());
+        at += ch.len_utf8();
+        columns_are_names(&d, "the keystroke's frame");
+        // Every state the source can paint until this version's syntax settles.
+        while !d.svc.syntax_settled(support::DOC) {
+            support::step(cx, 1);
+            columns_are_names(&d, "a frame after the keystroke");
+            frames += 1;
+            assert!(frames < 100_000, "the syntax never settled");
+        }
+    }
+    // The names just typed paint as identifiers too, once their tree landed.
+    assert_eq!(d.classes_of("value", 1), [H::Ident]);
+    assert_eq!(d.classes_of("name", 1), [H::Ident]);
+    // The passes held: every analysis lands, no syntax does; the older roles stay, mapped.
+    d.svc.hold_parse_passes(true);
+    for ch in " DESC".chars() {
+        d.edit(cx, at..at, &ch.to_string());
+        at += ch.len_utf8();
+        columns_are_names(&d, "held, the keystroke's frame");
+        support::step(cx, 4);
+        assert!(
+            d.svc.doc_snapshot(support::DOC, d.version()).is_some(),
+            "the analysis landed"
+        );
+        assert!(!d.svc.syntax_settled(support::DOC), "no syntax landed");
+        columns_are_names(&d, "held, the analysis landed");
+    }
+    d.svc.hold_parse_passes(false);
+    support::settle_syntax(cx, &d);
+    columns_are_names(&d, "released");
+}
+
+/// UI-EDIT-11's budget with L2 on: on a 1.2 MB script whose trees have landed, a keystroke's
+/// frame (the service's `change`, the viewport's decorations with the rebased roles, its
+/// statements and the fold candidates) stays within 16 ms (p95); no tree is walked on the UI
+/// thread.
+#[gpui::test]
+#[ignore = "perf"]
+fn l2_never_blocks_typing(cx: &mut TestAppContext) {
+    if std::env::var_os("HACIVAT_PERF").is_none_or(|v| v != "1") {
+        return;
+    }
+    let mut text = String::with_capacity(1_300_000);
+    let mut i = 0;
+    while text.len() < 1_200_000 {
+        text.push_str(&format!(
+            "SELECT name, type, value, count(*) AS n, x::text\n  FROM settings s\n  \
+             WHERE s.id = {i} AND CASE WHEN a THEN 1\n    ELSE 2 END > 0;\n\
+             INSERT INTO t(a, b) VALUES\n  ({i}, 'a'),\n  ({i}, 'b');\n"
+        ));
+        i += 1;
+    }
+    let mut d = Doc::analysed(cx, &text, pg());
+    support::settle_syntax(cx, &d);
+    let mid = d.model.buffer().len_lines() / 2;
+    let view = d.model.buffer().line_to_byte(mid)..d.model.buffer().line_to_byte(mid + 60);
+    assert_eq!(
+        d.classes_of("name", 0),
+        [H::Ident],
+        "L2 is on: the trees landed"
+    );
+    let mut frames = Vec::with_capacity(400);
+    for k in 0..400 {
+        let at = view.start + 7 + (k % 40) * 3;
+        let at = d.model.buffer().snap(at, hacivat_text::Bias::Before);
+        let tr = hacivat_text::Transaction {
+            changes: hacivat_text::ChangeSet::from_edits(
+                d.model.buffer().len_bytes(),
+                [(at..at, std::sync::Arc::from("x"))],
+            )
+            .unwrap(),
+            selection: None,
+            ann: hacivat_text::Annotations {
+                user_event: hacivat_text::UserEvent::InputType,
+                add_to_history: false,
+                time: std::time::Instant::now(),
+                origin: hacivat_text::Origin::User,
+            },
+        };
+        let committed = d.model.dispatch(tr).unwrap();
+        let snap = d.model.snapshot();
+        let svc = d.svc.clone();
+        let log = d.model.changelog().clone();
+        let r = view.start..view.end + k + 1;
+        frames.push(cx.update(|cx| {
+            use hacivat_ui_editor::LanguageService as _;
+            let t = std::time::Instant::now();
+            svc.change(support::DOC, &snap, &committed.desc, cx);
+            for s in svc.decoration_sources(support::DOC) {
+                let _ = s.decorations(&snap, &log, r.clone());
+            }
+            let _ = svc.statements(support::DOC, snap.version, r.clone());
+            let _ = svc.folding_ranges(support::DOC, snap.version);
+            t.elapsed().as_secs_f64() * 1e3
+        }));
+        if k % 20 == 19 {
+            support::settle_syntax(cx, &d);
+        }
+    }
+    let max = frames.iter().copied().fold(0.0_f64, f64::max);
+    frames.sort_by(f64::total_cmp);
+    let p95 = frames[frames.len() * 95 / 100];
+    println!(
+        "L2 keystroke frame on {} bytes: p95 {p95:.3} ms, max {max:.3} ms",
+        text.len()
+    );
+    // p95, as the other budget tests: a loaded machine's scheduler spikes are not the frame's.
+    assert!(
+        p95 <= 16.0,
+        "keystroke frames p95 {p95:.3} ms (max {max:.3} ms)"
+    );
+}
+
+/// A landed syntax asks the editor for its own repaint (`on_repaint`), never the analysis
+/// notifier (which asks the Run preview again, R-DF-11); and only when what is painted may
+/// change: a later pass of the same version that parsed only statements out of view and
+/// changed no fold candidate repaints nothing.
+#[gpui::test]
+fn a_landed_syntax_repaints_through_its_own_hook_only_for_what_is_in_view(cx: &mut TestAppContext) {
+    use hacivat_ui_editor::LanguageService as _;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let text = format!("SELECT name FROM t;\n{}", "SELECT 1;\n".repeat(100));
+    let mut d = Doc::analysed(cx, &text, pg());
+    support::settle_syntax(cx, &d);
+    let (updates, repaints) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (u, r) = (updates.clone(), repaints.clone());
+    d.svc.on_update(
+        support::DOC,
+        Rc::new(move |_: &mut gpui::App| u.set(u.get() + 1)),
+    );
+    d.svc.on_repaint(
+        support::DOC,
+        Rc::new(move |_: &mut gpui::App| r.set(r.get() + 1)),
+    );
+    // The editor shows the first lines.
+    d.svc.statements(support::DOC, d.version(), 0..20);
+    d.svc.trace_syntax();
+    d.edit(cx, 7..7, "x");
+    support::settle_syntax(cx, &d);
+    let published = d
+        .svc
+        .syntax_trace()
+        .iter()
+        .filter(|e| matches!(e, hacivat_sql_editor::SyntaxEvent::Published { .. }))
+        .count();
+    assert_eq!(published, 2, "the viewport's pass, then every statement's");
+    assert_eq!(updates.get(), 1, "the analysis landed once");
+    assert_eq!(repaints.get(), 1, "the second pass changed nothing in view");
+    assert_eq!(d.classes_of("xname", 0), [H::Ident]);
+}
+
+/// The error style waits while the main caret is in its statement (R-M5-13's rule for parse
+/// errors: the statement being typed never blinks with it) and shows once the caret leaves.
+#[gpui::test]
+fn the_error_style_waits_while_the_caret_is_in_its_statement(cx: &mut TestAppContext) {
+    let text = "SELECT a FROM t WHERE x = 1 ORDE;\nSELECT 2;\n";
+    let mut d = Doc::analysed(cx, text, pg());
+    d.caret_to(3);
+    support::settle_syntax(cx, &d);
+    assert_eq!(
+        d.classes_of("ORDE", 0),
+        [H::Ident],
+        "the caret is in its statement"
+    );
+    d.caret_to(text.find("2;").unwrap());
+    assert_eq!(
+        d.classes_of("ORDE", 0),
+        [H::ErrorToken],
+        "the caret left it"
+    );
+    // Typing in the other statement keeps it shown, through the edit and the landing.
+    let at = text.find("2;").unwrap();
+    d.edit(cx, at..at, "1");
+    assert_eq!(d.classes_of("ORDE", 0), [H::ErrorToken]);
+    support::settle_syntax(cx, &d);
+    assert_eq!(d.classes_of("ORDE", 0), [H::ErrorToken]);
+    // Back into the statement: it waits again.
+    d.caret_to(text.find("ORDE").unwrap() + 2);
+    assert_eq!(d.classes_of("ORDE", 0), [H::Ident]);
+}

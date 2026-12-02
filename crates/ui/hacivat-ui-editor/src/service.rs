@@ -363,6 +363,15 @@ pub trait LanguageService: 'static {
         false
     }
 
+    // ## m5-t24 (named exception: the L2 repaint, ADR 0007 `## m5-t24`)
+    /// Registers the repaint callback for a fresh syntax of `doc` (L2 highlighting, parser
+    /// folds): the editor repaints and asks the foldable ranges again, and **does not ask the
+    /// Run preview** (the band truth rule, R-DF-11: a tree never moves the band). The same
+    /// reentrancy rule as [`Self::on_update`]. Default: never called.
+    fn on_repaint(&self, doc: DocId, repaint: InvalidateFn) {
+        let _ = (doc, repaint);
+    }
+
     // ## m5-t01b-seams
     // M5's language features (UI-EDIT-15, -16, -18; SQL-FMT in the editor). Every default fails
     // closed (F31): a request is declined with `RequestId::NONE` and its reply is dropped, never

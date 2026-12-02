@@ -3783,3 +3783,33 @@ test hooks".
 - **Task 43:** a pass makes two O(n) copies: `DocSyntax::clone` of the published syntax inside
   the job, and the key map plus the new item vector. It also compares each kept statement's
   bytes. Measure them with the 50,000-statement document.
+
+## m5-t24 — syntax roles and parser fold candidates in `sql-ide`
+
+(UI-EDIT-11 step 2, UI-EDIT-10 step 1. The editor side, the flicker rule and the repaint are in
+ADR 0007 `## m5-t24`.)
+
+- **`syntax_roles(p, ctx, range)`** (signature change: the `DialectCtx` is new, the keyword
+  table is the dialect's) and **`syntax_roles_in(root, ctx, range)`** over a tree the caller
+  holds (the editor's statement trees). One pre-order walk (`rowan`'s event iterator,
+  iterative), the `ERROR` depth counted on the way, a token's role from at most three ancestors:
+  O(tokens). Roles: `Error` (any significant token inside an `ERROR` node; wins), `Function` (the
+  last `NameRef` of a `CallExpr`'s name), `Type` (names and keywords straight under a `TypeRef`,
+  not its modifiers), `Cte`, `Alias` (`Alias`/`RowAlias` names, an alias's column names),
+  `Label` (`BlockLabel`, `LEAVE`/`ITERATE`, `END LOOP l1`), then `KeywordAsIdentifier` /
+  `Name` for any other unquoted word the tree reads as a name (`IDENT`), by
+  `keywords::keyword_lookup_at(ctx.id, ctx.version, …)`. New variants `Cte`, `Label`, `Error`,
+  `Name` (the enum is `non_exhaustive`); `Table`, `Column`, `Parameter` stay L3's.
+- **`folding_ranges(p)`** and **`folding_ranges_in(root)`**: parenthesised groups among one
+  node's own children (`(` to the start of its `)`; `Subquery` when a query follows the `(`,
+  `ColumnList` for column, alias and table-element lists, new `Parens` otherwise), `CASE … END`
+  (`CaseExpr`), `BEGIN … END` among a node's children and `IF`/`LOOP`/`WHILE`/`REPEAT`
+  (`Block`), a `VALUES` list of two rows or more (`ValuesRows`). Structural only: whether a
+  candidate spans enough lines is the editor's rule (`MIN_FOLD_LINES`), so `sql-ide` needs no
+  editor crate. Walk: `descendants()`, O(nodes).
+- **F31:** the Task 1a stub test `stub_roles_and_folds_are_empty` is replaced by
+  `roles_and_folds_of_a_bare_statement_are_empty` (`SELECT 1` has no role and no candidate); the
+  behaviour is pinned by `tests/syntax_roles.rs` (4) and `tests/folding.rs` (3), which fail
+  against the stub bodies.
+- Both run on a parser stack (the worker's pass, R-M5-25); `hacivat-sql-editor`'s
+  `highlight::syntax_l2` asserts it.

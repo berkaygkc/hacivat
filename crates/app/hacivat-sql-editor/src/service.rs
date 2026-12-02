@@ -106,12 +106,16 @@ pub(crate) struct DocShared {
     /// The same-frame preview's UI-thread copy (`fast`), under the cap.
     fast: RefCell<FastState>,
     // ## m5-t18
-    /// The newest syntax that landed (read by Task 24; landing it repaints nothing).
+    /// The newest syntax that landed. ## m5-t24: highlighting paints its L2 and the folds read
+    /// its candidates; landing it calls `repaint` (never the analysis notifier).
     syntax: RefCell<Option<Arc<Syntax>>>,
     /// The range the editor last asked statements for (its viewport).
     viewport: RefCell<Option<Range<usize>>>,
     /// The viewport last handed to the worker for a large document (asked once).
     asked_viewport: RefCell<Option<Range<usize>>>,
+    // ## m5-t24
+    /// The editor's repaint for a landed syntax (`LanguageService::on_repaint`).
+    repaint: RefCell<Option<InvalidateFn>>,
 }
 
 struct StatementsCache {
@@ -142,22 +146,48 @@ impl DocShared {
             syntax: RefCell::new(None),
             viewport: RefCell::new(None),
             asked_viewport: RefCell::new(None),
+            // ## m5-t24
+            repaint: RefCell::new(None),
         }
     }
 
     // ## m5-t18
     /// Stores a landed syntax (never an older version's, or an older context generation's, than
-    /// stored). Nothing reads it before Task 24, so it repaints nothing.
-    fn land_syntax(&self, s: Arc<Syntax>) {
+    /// stored). ## m5-t24: returns the editor's repaint (`on_repaint`, never the analysis
+    /// notifier: the band is not asked, R-DF-11) when what it paints may change: a new version
+    /// or context, other fold candidates, or other L2 in the editor's viewport (a later pass of
+    /// the same version that only parsed statements out of view repaints nothing).
+    fn land_syntax(&self, s: Arc<Syntax>) -> Option<InvalidateFn> {
         let mut slot = self.syntax.borrow_mut();
         if slot
             .as_ref()
             .is_some_and(|old| (old.version, old.generation) > (s.version, s.generation))
         {
-            return;
+            return None;
         }
+        let changed = slot.as_ref().is_none_or(|old| {
+            (old.version, old.generation) != (s.version, s.generation)
+                || !Arc::ptr_eq(&old.l2.folds, &s.l2.folds)
+                || visible_l2_differs(&old.l2, &s.l2, self.viewport.borrow().as_ref())
+        });
+        let version = s.version;
         // The one it replaces is dropped here; its trees go to the pool (`DropOnPool`).
         *slot = Some(s);
+        drop(slot);
+        // ## m5-t24: the changes since the older of the analysis and the syntax stay known.
+        let floor = self.latest().map_or(version, |a| a.version.min(version));
+        self.pending.borrow_mut().retain(|(v, _)| *v > floor);
+        if changed {
+            self.repaint.borrow().clone()
+        } else {
+            None
+        }
+    }
+
+    // ## m5-t24
+    /// The newest landed syntax (its L2: highlighting and folds).
+    pub(crate) fn syntax(&self) -> Option<Arc<Syntax>> {
+        self.syntax.borrow().clone()
     }
 
     fn notifier(&self) -> Option<InvalidateFn> {
@@ -266,11 +296,40 @@ impl DocShared {
         {
             return None;
         }
-        self.pending.borrow_mut().retain(|(v, _)| *v > a.version);
+        // ## m5-t24: the changes since the older of the analysis and the syntax stay known (the
+        // syntax's folds are mapped through them).
+        let floor = self
+            .syntax
+            .borrow()
+            .as_ref()
+            .map_or(a.version, |s| s.version.min(a.version));
+        self.pending.borrow_mut().retain(|(v, _)| *v > floor);
         *self.latest.borrow_mut() = Some(a);
         *self.statements.borrow_mut() = None;
         self.notify.borrow().clone()
     }
+}
+
+// ## m5-t24
+/// Whether the L2 of the statements touching `viewport` (the editor's, in its offsets of the
+/// frame before) differs between `old` and `new`: other ranges, or another statement L2.
+fn visible_l2_differs(
+    old: &crate::highlight::SyntaxL2,
+    new: &crate::highlight::SyntaxL2,
+    viewport: Option<&Range<usize>>,
+) -> bool {
+    let Some(v) = viewport else {
+        return true;
+    };
+    let shown = |l2: &crate::highlight::SyntaxL2| {
+        let from = l2.items.partition_point(|(r, _)| r.end < v.start);
+        let to = l2.items.partition_point(|(r, _)| r.start <= v.end);
+        l2.items[from..to.max(from)]
+            .iter()
+            .map(|(r, l2)| (r.clone(), l2.as_ref().map(Arc::as_ptr)))
+            .collect::<Vec<_>>()
+    };
+    shown(old) != shown(new)
 }
 
 /// The running worker of an open document.
@@ -720,18 +779,15 @@ async fn next_preview(
 
 // ## m5-t18
 /// The next syntax the worker publishes, stored. `None` when the worker or the document is
-/// gone.
+/// gone. ## m5-t24: and the repaint to call for it.
 async fn next_syntax(
     results: &mut watch::Receiver<Option<Arc<Syntax>>>,
     shared: &Weak<DocShared>,
-) -> Option<()> {
+) -> Option<Option<InvalidateFn>> {
     results.changed().await.ok()?;
     let s = results.borrow_and_update().clone();
     let sh = shared.upgrade()?;
-    if let Some(s) = s {
-        sh.land_syntax(s);
-    }
-    Some(())
+    Some(s.and_then(|s| sh.land_syntax(s)))
 }
 
 impl LanguageService for SqlLanguageService {
@@ -803,15 +859,18 @@ impl LanguageService for SqlLanguageService {
                 }
             }
         });
-        // ## m5-t18: a landed syntax repaints nothing (nothing draws it before Task 24).
+        // ## m5-t18: the syntax lands on its own task. ## m5-t24: it calls the editor's repaint
+        // (`on_repaint`, never the analysis notifier, so the band is not asked), from this
+        // task, outside every borrow.
         let weak = Rc::downgrade(sh);
         let mut syntax_results = syntax_results;
-        let syntax_landing =
-            cx.spawn(
-                async move |_cx| {
-                    while next_syntax(&mut syntax_results, &weak).await.is_some() {}
-                },
-            );
+        let syntax_landing = cx.spawn(async move |cx| {
+            while let Some(repaint) = next_syntax(&mut syntax_results, &weak).await {
+                if let Some(repaint) = repaint {
+                    cx.update(|cx| repaint(cx));
+                }
+            }
+        });
         e.worker = Some(Worker {
             jobs,
             previews,
@@ -875,6 +934,8 @@ impl LanguageService for SqlLanguageService {
             e.shared.fast.borrow_mut().close();
             // ## m5-t18: its trees go to the pool (`DropOnPool`).
             *e.shared.syntax.borrow_mut() = None;
+            // ## m5-t24
+            *e.shared.repaint.borrow_mut() = None;
             drop(e);
         }
     }
@@ -886,6 +947,16 @@ impl LanguageService for SqlLanguageService {
         let mut docs = self.docs.borrow_mut();
         let e = docs.entry(doc).or_insert_with(DocEntry::new);
         *e.shared.notify.borrow_mut() = Some(notify);
+    }
+
+    // ## m5-t24
+    fn on_repaint(&self, doc: DocId, repaint: InvalidateFn) {
+        if self.closed.borrow().contains(&doc) {
+            return;
+        }
+        let mut docs = self.docs.borrow_mut();
+        let e = docs.entry(doc).or_insert_with(DocEntry::new);
+        *e.shared.repaint.borrow_mut() = Some(repaint);
     }
 
     fn statements(&self, doc: DocId, version: u64, range: Range<usize>) -> Arc<[StatementSpan]> {

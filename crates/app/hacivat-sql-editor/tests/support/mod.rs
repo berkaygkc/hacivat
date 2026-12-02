@@ -220,3 +220,45 @@ impl Rng {
         }
     }
 }
+
+// ## m5-t24
+/// Moves the fake clock by `ms` milliseconds and runs what is ready: a parse pass's reply is
+/// looked for every 2 ms (`worker::PASS_POLL`), so a syntax lands only as the clock moves.
+pub fn step(cx: &mut TestAppContext, ms: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+/// Waits until the syntax of `d` landed for the editor's version and its last pass ended
+/// (parses run on the pool's own threads: real time passes too).
+pub fn settle_syntax(cx: &mut TestAppContext, d: &Doc) {
+    let until = Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        step(cx, 2);
+        if d.svc.syntax_settled(DOC) {
+            return;
+        }
+        assert!(Instant::now() < until, "timed out: the syntax settles");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+// ## m5-t24
+impl Doc {
+    /// Moves the main caret to `at` (a selection-only commit: no new version, nothing told to
+    /// the service, as the view's caret moves).
+    pub fn caret_to(&mut self, at: usize) {
+        let tr = Transaction {
+            changes: ChangeSet::from_edits(self.model.buffer().len_bytes(), []).expect("no edit"),
+            selection: Some(hacivat_text::SelectionSet::cursor(at)),
+            ann: Annotations {
+                user_event: UserEvent::Move,
+                add_to_history: false,
+                time: Instant::now(),
+                origin: Origin::User,
+            },
+        };
+        self.model.dispatch(tr).expect("the caret moves");
+    }
+}

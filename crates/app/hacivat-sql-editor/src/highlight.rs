@@ -24,25 +24,52 @@
 //! are mapped forward through the editor's `ChangeLog` as `RangeKind::Content` (a token an
 //! edit touched since is dropped, so it paints plain until the next analysis), and an analysis
 //! older than the log paints nothing.
+//!
+//! ## m5-t24: **L2, syntactic roles (UI-EDIT-11 step 2).** The worker's parse pass reads each
+//! statement's tree on the parse pool (`sql_ide::syntax_roles_in`, R-M5-25) into a
+//! [`StmtL2`]: its roles as editor classes, relative to the statement's start (a moved
+//! statement keeps them; a tree kept or shared through the green cache keeps its `StmtL2`). The
+//! UI thread walks no tree: it shifts the visible statements' spans. The roles paint over L1:
+//! a keyword the tree reads as a name is an identifier (`SELECT name, type`), a call's name a
+//! function (and a name before `(` that is no call, `INSERT INTO t(a)`, an identifier), a type
+//! name a keyword (built-in types are keywords; every type looks alike), an alias, a CTE name
+//! and a label an identifier (the editor has no alias class yet), and a token inside an `ERROR`
+//! node the subtle error-token style (identifier ink, a `text_3` underline: never red, Hue Is
+//! Meaning). A quoted name keeps its class.
+//!
+//! **No flash between L1 and L2 (PO).** The newest landed syntax's roles are rebased through
+//! the editor's change log on their own, exactly as the analysis's marks are, and painted over
+//! them until the next syntax lands: an edit never makes the untouched tokens fall back to
+//! their L1 colour, whichever of a version's analysis and syntax lands first (they land in
+//! either order, ADR 0010 `m5-t18-fr1`). A token an edit touched has no older role (it shows
+//! L1 until its version's tree lands), and a newer syntax paints its roles even over a token
+//! the older analysis has no mark for.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use hacivat_text::display::{Decoration, RangeSet};
 use hacivat_text::{ChangeDesc, ChangeLog, RangeKind, Rebased, Snapshot};
+// ## m5-t24
+use hacivat_text::{FoldKind, FoldRange};
 use hacivat_ui_editor::{DecorationSource, HighlightClass, SourceId};
 use sql_dialect::{DialectCtx, DialectId, KwCategory, lex_profile};
+use sql_ide::{SyntaxRole, syntax_roles_in};
 use sql_lexer::{
     GateStatus, LexState, Lexed, TokenClass, TokenFlags, TokenKind, exec_comment,
     exec_comment_gate, lex, token_class,
 };
+use sql_parser::incremental::{DocSyntax, StmtSyntax};
 use sql_split::DocSnapshot;
 use sql_text::{TextRange, TextSize};
 
 use crate::service::DocShared;
 use crate::worker::Analysis;
+// ## m5-t24
+use crate::worker::Syntax;
 
 /// The highlight source's ID ("24": its task).
 pub(crate) const SOURCE_ID: SourceId = SourceId(24);
@@ -334,21 +361,36 @@ pub(crate) fn back_map(r: Range<usize>, d: &ChangeDesc) -> Range<usize> {
 /// The marks over `r` at `snap`'s version from analysis `a`, rebased through `log` when `a` is
 /// older; empty when it cannot be rebased.
 pub(crate) fn marks_at(a: &Analysis, snap: &Snapshot, log: &ChangeLog, r: Range<usize>) -> Spans {
-    if a.version == snap.version {
-        return spans_in(a, r);
+    rebased(a.version, snap, log, r, |old| spans_in(a, old))
+}
+
+// ## m5-t24: the rebasing `marks_at` did, shared with the L2 roles.
+/// The spans `at` gives over a range of version `version`'s text, for `r` at `snap`'s version:
+/// `r` mapped back, `at`'s spans there mapped forward through `log` as `RangeKind::Content` (a
+/// span an edit touched since is dropped); empty when `version` is newer than the text or older
+/// than the log.
+fn rebased(
+    version: u64,
+    snap: &Snapshot,
+    log: &ChangeLog,
+    r: Range<usize>,
+    at: impl FnOnce(Range<usize>) -> Spans,
+) -> Spans {
+    if version == snap.version {
+        return at(r);
     }
-    if a.version > snap.version || log.version() != snap.version {
+    if version > snap.version || log.version() != snap.version {
         return Spans::new();
     }
-    let Some(descs) = log.descs_since(a.version) else {
+    let Some(descs) = log.descs_since(version) else {
         return Spans::new();
     };
     let descs: Vec<&ChangeDesc> = descs.collect();
     let old = descs.iter().rev().fold(r.clone(), |r, d| back_map(r, d));
-    let mut out: Spans = spans_in(a, old)
+    let mut out: Spans = at(old)
         .into_iter()
         .filter_map(
-            |(x, class)| match log.rebase(a.version, x, RangeKind::Content) {
+            |(x, class)| match log.rebase(version, x, RangeKind::Content) {
                 Rebased::Mapped(m) if !m.is_empty() && overlaps(&m, &r) => Some((m, class)),
                 _ => None,
             },
@@ -358,9 +400,210 @@ pub(crate) fn marks_at(a: &Analysis, snap: &Snapshot, log: &ChangeLog, r: Range<
     out
 }
 
+// ## m5-t24: L2.
+/// One statement's L2, read from its tree on the parse pool: its roles as editor classes and
+/// its parser fold candidates, both relative to the statement's start, sorted. It holds no
+/// tree, so it drops anywhere.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StmtL2 {
+    pub roles: Box<[(Range<u32>, HighlightClass)]>,
+    /// The candidates that fold (`MIN_FOLD_LINES`, R-DF-9), from `folds::stmt_folds`.
+    pub folds: Box<[(Range<u32>, FoldKind)]>,
+}
+
+/// A version's L2: one entry per statement of its `DocSyntax` (its strict range in the
+/// document, and its L2 when it has a tree), and the version's fold candidates (the analysis's,
+/// with each parsed statement's blocks from its tree, `folds::merge`).
+#[derive(Debug, Default)]
+pub(crate) struct SyntaxL2 {
+    pub items: Vec<L2Item>,
+    pub folds: Arc<[FoldRange]>,
+}
+
+/// One statement of a [`SyntaxL2`]: its strict range in the document, and its L2 when it has a
+/// tree.
+pub(crate) type L2Item = (Range<usize>, Option<Arc<StmtL2>>);
+
+/// The editor class of a role (`None`: the role paints nothing over L1).
+fn role_class(role: SyntaxRole) -> Option<HighlightClass> {
+    Some(match role {
+        SyntaxRole::Error => HighlightClass::ErrorToken,
+        SyntaxRole::Function => HighlightClass::Function,
+        SyntaxRole::Type => HighlightClass::Keyword,
+        SyntaxRole::KeywordAsIdentifier
+        | SyntaxRole::Name
+        | SyntaxRole::Alias
+        | SyntaxRole::Cte
+        | SyntaxRole::Label => HighlightClass::Ident,
+        _ => return None,
+    })
+}
+
+/// The L2 of one parsed statement (`None` without a tree). Parse pool only: it walks the tree.
+fn stmt_l2(item: &StmtSyntax, ctx: &DialectCtx) -> Option<StmtL2> {
+    let green = item.green.as_ref()?;
+    let root = sql_syntax::SyntaxNode::new_root(green.clone());
+    let all = root.text_range();
+    let roles = syntax_roles_in(&root, ctx, all)
+        .into_iter()
+        .filter_map(|(r, role)| {
+            role_class(role).map(|c| (u32::from(r.start())..u32::from(r.end()), c))
+        })
+        .collect();
+    let folds = crate::folds::stmt_folds(&root, item.source.as_deref().unwrap_or(""));
+    Some(StmtL2 { roles, folds })
+}
+
+/// The identity of a tree (its green node's address): a tree kept from the previous pass, or
+/// shared through the green cache, has one.
+fn tree_id(item: &StmtSyntax) -> Option<usize> {
+    item.green.as_ref().map(|g| {
+        let data: *const _ = &**g;
+        data.cast::<u8>() as usize
+    })
+}
+
+/// The L2 of `syntax` (the trees of `doc`'s version), reusing `old`'s for every tree that
+/// `old_syntax` (whose items `old` follows; the caller keeps its trees alive, so no address is
+/// reused) already had: a kept or shared tree is read once. `token_folds` are the analysis's of
+/// this version. Parse pool only.
+pub(crate) fn syntax_l2(
+    doc: &DocSnapshot,
+    syntax: &DocSyntax,
+    old_syntax: &DocSyntax,
+    old: &SyntaxL2,
+    token_folds: &Arc<[FoldRange]>,
+) -> SyntaxL2 {
+    debug_assert!(
+        sql_parser::pool::on_big_stack(),
+        "a tree walk off the big stack (R-M5-25)"
+    );
+    let mut known: HashMap<usize, Arc<StmtL2>> = old_syntax
+        .items
+        .iter()
+        .zip(&old.items)
+        .filter_map(|(it, (_, l2))| Some((tree_id(it)?, l2.clone()?)))
+        .collect();
+    let items: Vec<L2Item> = syntax
+        .items
+        .iter()
+        .map(|it| {
+            let r = range(it.range);
+            let Some(id) = tree_id(it) else {
+                return (r, None);
+            };
+            if let Some(l2) = known.get(&id) {
+                return (r, Some(l2.clone()));
+            }
+            let l2 = stmt_l2(it, doc.ctx()).map(Arc::new);
+            if let Some(l2) = &l2 {
+                known.insert(id, l2.clone());
+            }
+            (r, l2)
+        })
+        .collect();
+    let folds: Arc<[FoldRange]> = crate::folds::merge(token_folds, doc, &items).into();
+    // The same candidates as before keep their `Arc` (the landing compares it).
+    let folds = if *folds == *old.folds {
+        old.folds.clone()
+    } else {
+        folds
+    };
+    SyntaxL2 { items, folds }
+}
+
+/// The L2 roles over `r` (offsets of the syntax's text), sorted, not overlapping; without the
+/// error style of the statement holding `held` (the main caret, in the same offsets).
+fn l2_spans_in(l2: &SyntaxL2, r: Range<usize>, held: Option<usize>) -> Spans {
+    let from = l2.items.partition_point(|(x, _)| x.end < r.start);
+    let mut out = Spans::new();
+    for (x, item) in &l2.items[from..] {
+        if x.start > r.end {
+            break;
+        }
+        let Some(item) = item else {
+            continue;
+        };
+        let holds = held.is_some_and(|c| x.start <= c && c <= x.end);
+        for (rel, class) in &item.roles {
+            let m = x.start + rel.start as usize..x.start + rel.end as usize;
+            if overlaps(&m, &r) && !(holds && *class == HighlightClass::ErrorToken) {
+                out.push((m, *class));
+            }
+        }
+    }
+    out
+}
+
+/// The L2 roles over `r` at `snap`'s version from syntax `s`, rebased through `log` when `s` is
+/// older (as the analysis's marks are). The error style waits while the main caret is in its
+/// statement (R-M5-13's rule for parse errors, ADR 0007 `m5-t08`): the statement being typed
+/// never blinks with it; it shows once the caret leaves.
+pub(crate) fn roles_at(s: &Syntax, snap: &Snapshot, log: &ChangeLog, r: Range<usize>) -> Spans {
+    let caret = snap.selection.main().head;
+    let held = if s.version == snap.version {
+        Some(caret)
+    } else if s.version < snap.version && log.version() == snap.version {
+        log.descs_since(s.version).map(|descs| {
+            let descs: Vec<&ChangeDesc> = descs.collect();
+            descs
+                .iter()
+                .rev()
+                .fold(caret..caret, |r, d| back_map(r, d))
+                .start
+        })
+    } else {
+        None
+    };
+    rebased(s.version, snap, log, r, |old| l2_spans_in(&s.l2, old, held))
+}
+
+/// `l1` (sorted by start) with `l2` (sorted, not overlapping) painted over it: a mark of the
+/// same range takes the role's class (a quoted name and the executable-comment well keep
+/// theirs), and a role over text no mark covers is added (a token the older analysis's marks
+/// lost to an edit, which a newer tree knows).
+pub(crate) fn overlay(l1: Spans, l2: &[(Range<usize>, HighlightClass)]) -> Spans {
+    if l2.is_empty() {
+        return l1;
+    }
+    let mut out = Spans::with_capacity(l1.len() + l2.len());
+    for (r, class) in &l1 {
+        let at = l2.partition_point(|(x, _)| x.start < r.start);
+        let class = match l2.get(at) {
+            Some((x, c))
+                if x == r
+                    && *class != HighlightClass::ExecComment
+                    && !(*class == HighlightClass::QuotedIdent && *c == HighlightClass::Ident) =>
+            {
+                *c
+            }
+            _ => *class,
+        };
+        out.push((r.clone(), class));
+    }
+    for (x, c) in l2 {
+        // The marks that start before `x` ends; the last two hold any that covers it (an
+        // executable comment's well and the token inside it).
+        let before = l1.partition_point(|(m, _)| m.start < x.end);
+        let covered = l1[..before]
+            .iter()
+            .rev()
+            .take(2)
+            .any(|(m, _)| overlaps(m, x));
+        if !covered {
+            out.push((x.clone(), *c));
+        }
+    }
+    out.sort_by_key(|(x, _)| x.start);
+    out
+}
+
 /// The last answer, for the same analysis, version and range (a repaint of an unchanged frame).
 struct Cached {
     analysis: Arc<Analysis>,
+    // ## m5-t24: and the same L2 and main caret (the error style waits in its statement).
+    l2: Option<Arc<SyntaxL2>>,
+    caret: usize,
     version: u64,
     range: Range<usize>,
     set: Arc<RangeSet<Decoration>>,
@@ -400,14 +643,27 @@ impl DecorationSource for HighlightSource {
         let Some(a) = self.shared.latest() else {
             return Arc::new(RangeSet::default());
         };
+        // ## m5-t24: the newest syntax's roles over the analysis's marks.
+        let syntax = self.shared.syntax();
+        let l2 = syntax.as_ref().map(|s| s.l2.clone());
         if let Some(c) = self.cache.borrow().as_ref()
             && Arc::ptr_eq(&c.analysis, &a)
+            && match (&c.l2, &l2) {
+                (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                (None, None) => true,
+                _ => false,
+            }
+            && c.caret == snap.selection.main().head
             && c.version == snap.version
             && c.range == range
         {
             return c.set.clone();
         }
         let marks = marks_at(&a, snap, log, range.clone());
+        let marks = match &syntax {
+            Some(s) => overlay(marks, &roles_at(s, snap, log, range.clone())),
+            None => marks,
+        };
         let set = Arc::new(RangeSet::from_sorted(
             marks
                 .into_iter()
@@ -423,6 +679,8 @@ impl DecorationSource for HighlightSource {
         ));
         *self.cache.borrow_mut() = Some(Cached {
             analysis: a,
+            l2,
+            caret: snap.selection.main().head,
             version: snap.version,
             range,
             set: set.clone(),
@@ -500,5 +758,41 @@ mod tests {
                 (9..12, HighlightClass::Ident)
             ]
         );
+    }
+
+    // ## m5-t24
+    /// A role takes the class of the mark of its exact range (a quoted name and the
+    /// executable-comment well keep theirs) and fills a token no mark covers; a role inside the
+    /// well where no inner mark is adds nothing.
+    #[test]
+    fn roles_paint_over_marks_of_their_range_and_fill_what_no_mark_covers() {
+        use HighlightClass as H;
+        let l1 = vec![
+            (0..6, H::Keyword),
+            (7..11, H::Keyword),
+            (13..18, H::QuotedIdent),
+            (20..30, H::ExecComment),
+            (22..24, H::Number),
+        ];
+        let l2 = [
+            (7..11, H::Ident),
+            (13..18, H::Ident),
+            (20..30, H::Ident),
+            (22..24, H::Ident),
+            (25..27, H::Ident),
+            (32..36, H::Function),
+        ];
+        assert_eq!(
+            overlay(l1, &l2),
+            [
+                (0..6, H::Keyword),
+                (7..11, H::Ident),
+                (13..18, H::QuotedIdent),
+                (20..30, H::ExecComment),
+                (22..24, H::Ident),
+                (32..36, H::Function),
+            ]
+        );
+        assert_eq!(overlay(vec![(0..3, H::Keyword)], &[]), [(0..3, H::Keyword)]);
     }
 }
