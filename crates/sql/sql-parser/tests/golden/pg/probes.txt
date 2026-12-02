@@ -1437,3 +1437,65 @@ accept	EXPLAIN (analyze "true") DELETE FROM t
 accept	EXPLAIN (analyze TRUE, analyze FALSE) DELETE FROM t
 accept	COPY t TO PROGRAM U&'x'
 accept	COPY (SELECT 1) TO PROGRAM E'rm\x20-rf'
+# ## m5-t19: the scanner's literal checks (`grammar/pg/literals.rs`, Task 19's dangerous bucket
+# and Task 13's carry M6): E-string and Unicode escapes, `UESCAPE`, empty quoted names, `$n`.
+reject	SELECT U&'\0000'
+reject	SELECT E'\0'
+reject	SELECT E'\00'
+reject	SELECT E'\000'
+reject	SELECT E'\x0'
+reject	SELECT E'\x00'
+reject	SELECT E'\377'
+reject	SELECT E'\xff'
+reject	SELECT E'\777'
+reject	SELECT E'\u0000'
+reject	SELECT E'\ud83d'
+reject	SELECT E'\ude00'
+reject	SELECT E'\ud83dx'
+reject	SELECT E'\U00110000'
+reject	SELECT E'\u12'
+reject	SELECT E'\U0000db99\U00000061'
+reject	SELECT U&'x' UESCAPE
+reject	SELECT U&'\'
+reject	SELECT U&'a\'
+reject	SELECT U&'\+110000'
+reject	SELECT U&'\d83d'
+reject	SELECT U&'\de00'
+reject	SELECT U&'\d83dx'
+reject	SELECT U&'\d83d\\'
+reject	SELECT U&"\0000"
+reject	SELECT U&""
+reject	SELECT ""
+reject	SELECT 1 AS ""
+reject	SELECT E'a'\n'\0'
+reject	SELECT E'a'\n'b'\n'\377'
+reject	SELECT U&'\d8'\n'3d'
+reject	SELECT $2147483648
+reject	SELECT $99999999999999999999
+accept	SELECT E'\xc3\xa9'
+accept	SELECT E'\303\251'
+accept	SELECT E'\U0010FFFF'
+accept	SELECT E'\U0001F600'
+accept	SELECT E'\q'
+accept	SELECT E'\\'
+accept	SELECT E'\x'
+accept	SELECT E'a\'b'
+accept	SELECT E'a''b'
+accept	SELECT U&'d\0061t'
+accept	SELECT U&'\\'
+accept	SELECT U&'\+000061'
+accept	SELECT U&'\d83d\de00'
+accept	SELECT U&'\00'\n'61'
+accept	SELECT U&"\0061"
+accept	SELECT U&"a""b"
+accept	SELECT U&'a'\n'b'
+accept	SELECT E'a'\n'b'
+accept	SELECT $2147483647
+accept	SELECT $00001
+accept	SELECT 'a' UESCAPE
+accept	SELECT uescape
+accept	SELECT 1 AS uescape
+known-reject	SELECT U&"a" UESCAPE '!'
+known-reject	SELECT U&'d!0061t' UESCAPE '!'
+known-reject	SELECT U&'d\0061t' UESCAPE E'!'
+known-reject	SELECT E'a'\n'b\\c'

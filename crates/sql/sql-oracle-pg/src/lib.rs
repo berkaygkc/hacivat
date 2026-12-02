@@ -30,3 +30,7 @@ pub use split::{statement_count, version};
 // ## m3b-t01a-seams: the parse tree, scanner tokens and fingerprint for the PG classifier
 // backend (Task 9); fail-closed stubs until then.
 pub mod tree;
+
+// ## m5-t19: libpg_query's statement summaries (node names and fields, no `pg_query` type) for
+// Task 19's accept/reject and kind differential in `sql-testkit`.
+pub mod summary;

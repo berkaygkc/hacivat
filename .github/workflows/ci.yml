@@ -1188,3 +1188,96 @@ jobs:
           name: bench-sql-regression-signal-only-not-authoritative
           path: target/bench/bench-sql.json
           if-no-files-found: error
+      # ## m5-t19
+      # The PostgreSQL accept/reject and kind differential against libpg_query (M5 Task 19; E5,
+      # R-M5-6, R-M5-10): the REL_17_2 and REL_18_6 corpora (fetched at their pinned digests,
+      # never vendored) and SAFE-06's PostgreSQL rows. libpg_query runs in child processes of the
+      # test binary (C-M5-4: its assertion-checking debug build may abort on an input). Gates:
+      # ≥ 980 per mille on supported kinds, an empty dangerous bucket, 100 % kind agreement,
+      # pinned listings.
+      - name: Fetch the PostgreSQL regression corpus (REL_18_6, pinned digest)
+        run: cargo xtask fetch-pg-regress --tag REL_18_6
+      - name: PG accept/reject and kind differential (REL_17_2, REL_18_6, SAFE-06)
+        run: cargo test --locked -p sql-testkit --features differential --test pg_accept_differential -- --nocapture
+
+  # ## m5-t19
+  # The M5 parser fuzz targets (`m5-fuzz`; E12 counts 7 days from Task 19's merge): `parse_pg`,
+  # `parse_mysql`, `parse_sqlite` and `format_roundtrip` from `fuzz/` (declared by Task 1a,
+  # bodies by Tasks 4a and 30), built like `fuzz-sql` (the pinned nightly, `--locked`,
+  # `third_party/` untouched), 10 minutes per target. A job of its own rather than more targets
+  # in `fuzz-sql`: that job's 90-minute timeout holds its five targets and the build, and this
+  # file is append-only. Seeds: the parser goldens and probes, the read corpus and fixtures;
+  # the grammars' libFuzzer dictionaries.
+  m5-fuzz:
+    name: m5-fuzz (nightly parser targets, 10 min per target)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      FUZZ_NIGHTLY: nightly-2026-11-01
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the pinned nightly and cargo-fuzz
+        run: |
+          rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal
+          cargo +"$FUZZ_NIGHTLY" install cargo-fuzz --locked
+      - name: libclang (pg_query bindgen)
+        uses: ./.github/actions/libclang
+      - name: Build the fuzz targets (locked)
+        working-directory: fuzz
+        run: |
+          cargo +"$FUZZ_NIGHTLY" metadata --locked --format-version 1 > /dev/null
+          cargo +"$FUZZ_NIGHTLY" fuzz build --release
+      - name: The build left third_party and the lockfile untouched
+        run: |
+          test -z "$(git status --porcelain third_party)"
+          git diff --exit-code -- fuzz/Cargo.lock
+      - name: Seed corpora (goldens, probes, the read corpus and fixtures)
+        run: |
+          python3 - <<'EOF'
+          import hashlib, pathlib
+          root = pathlib.Path("crates/sql")
+          def seeds(target, golden, reads):
+              out = pathlib.Path("fuzz/corpus") / target
+              out.mkdir(parents=True, exist_ok=True)
+              texts = []
+              for g in golden:
+                  for p in sorted((root / "sql-parser/tests/golden" / g).rglob("*.txt")):
+                      text = p.read_text()
+                      if p.name == "probes.txt":
+                          for line in text.splitlines():
+                              if line and not line.startswith("#") and "\t" in line:
+                                  texts.append(line.split("\t")[-1].replace("\\n", "\n"))
+                      else:
+                          head = text.split("\n----\n")[0]
+                          texts.append("\n".join(l for l in head.splitlines() if not l.startswith("-- ")))
+              for r in reads:
+                  texts += [p.read_text() for p in sorted((root / "sql-testkit/corpus").glob(r))]
+              for t in texts:
+                  b = t.encode()
+                  (out / ("seed-" + hashlib.sha1(b).hexdigest())).write_bytes(b)
+              print(target, len(texts), "seeds")
+          seeds("parse_pg", ["pg"], ["read/pg.sql", "fixtures/FX-SPLIT-PG-*.sql"])
+          seeds("parse_mysql", ["mysql"], ["read/mysql.sql", "read/mariadb.sql", "fixtures/FX-SPLIT-MY-*.sql"])
+          seeds("parse_sqlite", ["sqlite"], ["read/sqlite.sql", "fixtures/FX-SPLIT-SQLITE-*.sql"])
+          seeds("format_roundtrip", ["pg", "mysql"], ["read/*.sql", "fixtures/*.sql"])
+          EOF
+      - name: Run each target for 10 minutes (every target runs; the step fails after all)
+        working-directory: fuzz
+        run: |
+          failed=""
+          for t in parse_pg parse_mysql parse_sqlite format_roundtrip; do
+            dict=""
+            if [ -f dictionaries/$t.dict ]; then dict="-dict=dictionaries/$t.dict"; fi
+            if ! cargo +"$FUZZ_NIGHTLY" fuzz run --release $t corpus/$t -- -max_total_time=600 -max_len=4096 -rss_limit_mb=4096 $dict; then
+              failed="$failed $t"
+            fi
+          done
+          if [ -n "$failed" ]; then echo "fuzz targets that found a failure:$failed"; exit 1; fi
+      - name: Upload crashes
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: m5-fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

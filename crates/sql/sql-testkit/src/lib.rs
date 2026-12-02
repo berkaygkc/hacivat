@@ -17,3 +17,8 @@ pub mod split;
 /// The PostgreSQL regression differential (Task 20), behind the `differential` feature.
 #[cfg(feature = "differential")]
 pub mod differential;
+
+// ## m5-t19
+/// The bucket arithmetic of the PostgreSQL accept/reject and kind differential (Task 19); its
+/// runner is `differential::accept` (feature `differential`).
+pub mod accept_rates;
