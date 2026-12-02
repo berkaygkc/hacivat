@@ -2162,6 +2162,14 @@ mod tests {
             "PartitionSpec",
             // ## m5-t14c: PostgreSQL's typed table (`pg_stmt.ungram`).
             "OfType",
+            "ConstraintAttribute",
+            "TableNotNull",
+            "ExcludeElem",
+            "AlterTableCmd",
+            "AlterColumnCmd",
+            "SequenceOption",
+            "RelOptions",
+            "ObjectSignature",
             // ## m5-t15: MySQL/MariaDB `MATCH … AGAINST`, `FROM DUAL` (`mysql_query.ungram`).
             "MatchExpr",
             "DualTable",

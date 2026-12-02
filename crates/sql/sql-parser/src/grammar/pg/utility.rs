@@ -938,6 +938,14 @@ pub(crate) fn prepare_statement(p: &mut Parser<'_>) -> StmtKind {
 
 /// The `EXECUTE` row: `EXECUTE_STMT { 'EXECUTE' NAME ('(' Expr (',' Expr)* ')')? }`.
 pub(crate) fn execute_statement(p: &mut Parser<'_>) -> StmtKind {
+    execute_children(p);
+    finish_statement(p);
+    StmtKind::Execute
+}
+
+/// ## m5-t14c: `'EXECUTE' NAME ('(' Expr (',' Expr)* ')')?` as the caller's children (the
+/// statement, or `CREATE TABLE … AS EXECUTE`'s child statement).
+pub(crate) fn execute_children(p: &mut Parser<'_>) {
     p.bump(); // EXECUTE
     name_at(p, K::NAME, Pos::ColId);
     if p.at(K::L_PAREN) {
@@ -952,8 +960,6 @@ pub(crate) fn execute_statement(p: &mut Parser<'_>) -> StmtKind {
             expect_r_paren(p);
         });
     }
-    finish_statement(p);
-    StmtKind::Execute
 }
 
 /// The `DEALLOCATE` row: `DEALLOCATE_STMT { 'DEALLOCATE' 'PREPARE'? (NAME | 'ALL') }`.

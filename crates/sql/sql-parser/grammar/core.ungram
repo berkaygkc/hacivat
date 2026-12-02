@@ -152,8 +152,10 @@ Alias =
 ColumnAliasList =
   '(' (Name (',' Name)*)? ')'
 
+// ## m5-t14c (shared-rule change): PostgreSQL 18's temporal foreign key `(a, PERIOD b)` (the last
+// column of a foreign key's lists).
 ColumnList =
-  '(' (NameRef (',' NameRef)*)? ')'
+  '(' (NameRef (',' 'PERIOD'? NameRef)*)? ')'
 
 // ---------------------------------------------------------------- queries
 
@@ -965,8 +967,10 @@ OnCommitClause =
 TablespaceClause =
   'TABLESPACE' Name
 
+// ## m5-t14c (shared-rule change): PostgreSQL's `CREATE TABLE t AS EXECUTE p (…)` (a statement
+// node: the prepared statement it runs).
 CreateTableAs =
-  ('IGNORE' | 'REPLACE')? 'AS'? SelectStmt ('WITH' 'NO'? 'DATA')?
+  ('IGNORE' | 'REPLACE')? 'AS'? (SelectStmt | ExecuteStmt) ('WITH' 'NO'? 'DATA')?
 
 // Column constraints and options of every dialect: PG `GENERATED ALWAYS|BY DEFAULT AS
 // IDENTITY`, `GENERATED ALWAYS AS (e) STORED`; MySQL `AUTO_INCREMENT`, `ON UPDATE`,
@@ -974,10 +978,15 @@ CreateTableAs =
 // ## m5-t14c (shared-rule change): PostgreSQL's typed-table and partition column `c WITH OPTIONS
 // constraints` (no type).
 ColumnDef =
-  Name ('WITH' 'OPTIONS')? TypeRef? ColumnConstraint*
+  Name ('WITH' 'OPTIONS')? TypeRef? ('STORAGE' ('ident' | 'DEFAULT'))? ('COMPRESSION' ('ident' | 'DEFAULT'))?
+  ColumnConstraint*
 
+// ## m5-t14c (shared-rule change): PostgreSQL's constraint attributes as list items of their own
+// (`ColConstraint`'s `ConstraintAttr`: `UNIQUE DEFERRABLE`, `REFERENCES t INITIALLY DEFERRED`,
+// `NOT NULL NO INHERIT`; `pg_stmt.ungram`'s `ConstraintAttribute`).
 ColumnConstraint =
   ('CONSTRAINT' Name)? ColumnConstraintKind
+| ConstraintAttribute
 
 ColumnConstraintKind =
   NotNullConstraint
@@ -1003,11 +1012,13 @@ NullConstraint =
 DefaultConstraint =
   'DEFAULT' Expr
 
+// ## m5-t14c (shared-rule change): PostgreSQL's column `PRIMARY KEY|UNIQUE … [WITH (…)] [USING
+// INDEX TABLESPACE t]` (`opt_definition OptConsTableSpace`).
 PrimaryKeyConstraint =
-  'PRIMARY' 'KEY' ('ASC' | 'DESC')? SqliteConflictClause? 'AUTOINCREMENT'?
+  'PRIMARY' 'KEY' ('ASC' | 'DESC')? SqliteConflictClause? 'AUTOINCREMENT'? IndexParameters?
 
 UniqueConstraint =
-  'UNIQUE' 'KEY'? ('NULLS' 'NOT'? 'DISTINCT')? SqliteConflictClause?
+  'UNIQUE' 'KEY'? ('NULLS' 'NOT'? 'DISTINCT')? SqliteConflictClause? IndexParameters?
 
 CheckConstraint =
   'CHECK' '(' Expr ')' ('NO' 'INHERIT')? ('NOT'? 'ENFORCED')?
@@ -1020,8 +1031,9 @@ GeneratedConstraint =
    ('STORED' | 'VIRTUAL')?)
 | 'AS' '(' Expr ')' ('STORED' | 'VIRTUAL' | 'PERSISTENT')?
 
+// ## m5-t14c (shared-rule change): PostgreSQL's identity sequence options, read (was opaque).
 IdentityOptions =
-  '(' 'op'* ')'
+  '(' SequenceOption* ')'
 
 AutoIncrement =
   'AUTO_INCREMENT'
@@ -1043,11 +1055,15 @@ VisibilityConstraint =
 SqliteConflictClause =
   'ON' 'CONFLICT' ('ROLLBACK' | 'ABORT' | 'FAIL' | 'IGNORE' | 'REPLACE')
 
+// ## m5-t14c (shared-rule change): PostgreSQL's `ConstraintAttributeSpec` after the constraint
+// (`[NOT] DEFERRABLE`, `INITIALLY …`, `NOT VALID`, `NO INHERIT`, `[NOT] ENFORCED`).
 TableConstraint =
-  ('CONSTRAINT' Name)? TableConstraintKind
+  ('CONSTRAINT' Name)? TableConstraintKind ConstraintAttribute*
 
+// ## m5-t14c (shared-rule change): PostgreSQL 18's table-level `NOT NULL col` (`pg_stmt.ungram`).
 TableConstraintKind =
-  TablePrimaryKey
+  TableNotNull
+| TablePrimaryKey
 | TableUnique
 | TableCheck
 | TableForeignKey
@@ -1056,11 +1072,14 @@ TableConstraintKind =
 
 // ## m5-t16 (shared-rule change): MySQL's index options after the columns (`USING BTREE`,
 // `COMMENT 'c'`, `KEY_BLOCK_SIZE = n`, `VISIBLE`), here and in `TableUnique` and `TableIndex`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `PRIMARY KEY|UNIQUE USING INDEX i` (`ALTER TABLE
+// … ADD`, the server's `ExistingIndex`).
 TablePrimaryKey =
-  'PRIMARY' 'KEY' IndexColumnList IndexParameters? SqliteConflictClause? IndexOption*
+  'PRIMARY' 'KEY' (IndexColumnList | 'USING' 'INDEX' NameRef) IndexParameters? SqliteConflictClause?
+  IndexOption*
 
 TableUnique =
-  'UNIQUE' ('KEY' | 'INDEX')? Name? ('NULLS' 'NOT'? 'DISTINCT')? IndexColumnList
+  'UNIQUE' ('KEY' | 'INDEX')? Name? ('NULLS' 'NOT'? 'DISTINCT')? (IndexColumnList | 'USING' 'INDEX' NameRef)
   IndexParameters? SqliteConflictClause? IndexOption*
 
 TableCheck =
@@ -1074,8 +1093,11 @@ TableIndex =
   ('FULLTEXT' | 'SPATIAL')? ('INDEX' | 'KEY') Name? IndexColumnList IndexOption*
 
 // PG `EXCLUDE USING gist (c WITH &&)`.
+// ## m5-t14c (shared-rule change): read (was opaque): each element an index column with its
+// operator (`WITH &&`, `WITH OPERATOR(s.=)`), the index parameters and the `WHERE (…)` predicate
+// as nodes.
 TableExclude =
-  'EXCLUDE' ('USING' Name)? '(' 'op'* ')' WhereClause?
+  'EXCLUDE' ('USING' Name)? '(' ExcludeElem (',' ExcludeElem)* ')' IndexParameters? WhereClause?
 
 // `REFERENCES t (c) [MATCH FULL|PARTIAL|SIMPLE] [ON DELETE a] [ON UPDATE a]
 // [[NOT] DEFERRABLE [INITIALLY DEFERRED|IMMEDIATE]]`.
@@ -1090,17 +1112,23 @@ ReferentialAction =
 Deferrable =
   'NOT'? 'DEFERRABLE' ('INITIALLY' ('DEFERRED' | 'IMMEDIATE'))?
 
+// ## m5-t14c (shared-rule change): PostgreSQL 18's `(…, period WITHOUT OVERLAPS)` in a primary
+// key or unique constraint.
 IndexColumnList =
-  '(' (IndexColumn (',' IndexColumn)*)? ')'
+  '(' (IndexColumn (',' IndexColumn)*)? ('WITHOUT' 'OVERLAPS')? ')'
 
 // A column or expression, with prefix length (MySQL `c(10)`), collation, opclass (PG),
 // order and nulls order.
+// ## m5-t14c (shared-rule change): PostgreSQL's operator class parameters `opclass (name = v, …)`
+// (`pg_stmt.ungram`'s `RelOptions`).
 IndexColumn =
-  Expr TypeModifiers? CollateConstraint? NameRef? ('ASC' | 'DESC')? ('NULLS' ('FIRST' | 'LAST'))?
+  Expr TypeModifiers? CollateConstraint? (NameRef RelOptions?)? ('ASC' | 'DESC')?
+  ('NULLS' ('FIRST' | 'LAST'))?
 
 // PG `INCLUDE (…) WITH (…) USING INDEX TABLESPACE t`.
+// ## m5-t14c (shared-rule change): PG `CREATE INDEX … NULLS [NOT] DISTINCT` (`opt_unique_null_treatment`).
 IndexParameters =
-  IncludeClause? TableOption? ('USING' 'INDEX' TablespaceClause)?
+  IncludeClause? ('NULLS' 'NOT'? 'DISTINCT')? TableOption? ('USING' 'INDEX' TablespaceClause)?
 
 IncludeClause =
   'INCLUDE' ColumnList
@@ -1121,6 +1149,8 @@ CreateViewStmt =
   IfNotExists?
   QualifiedName
   ColumnAliasList?
+  // ## m5-t14c (shared-rule change): a PostgreSQL materialized view's access method `USING am`.
+  ('USING' Name)?
   TableOption?
   'AS'
   SelectStmt
@@ -1286,8 +1316,11 @@ TriggerBody =
 
 // `ALTER TABLE [IF EXISTS] [ONLY] t action, …`; MySQL `MODIFY`, `CHANGE`, `FIRST`/`AFTER`;
 // SQLite `RENAME TO`, `RENAME COLUMN`, `ADD COLUMN`, `DROP COLUMN`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `ALTER INDEX|VIEW|MATERIALIZED VIEW|FOREIGN
+// TABLE|TYPE` subcommands are the same statement (the server's `AlterTableStmt`).
 AlterTableStmt =
-  'ALTER' 'TABLE' IfExists? 'ONLY'? QualifiedName 'op'? AlterAction (',' AlterAction)*
+  'ALTER' ('TABLE' | 'INDEX' | 'VIEW' | 'MATERIALIZED' 'VIEW' | 'FOREIGN' 'TABLE' | 'TYPE') IfExists?
+  'ONLY'? QualifiedName 'op'? AlterAction (',' AlterAction)*
 
 AlterAction =
   AddColumn
@@ -1302,6 +1335,8 @@ AlterAction =
 | SetSchema
 | OwnerTo
 | TableOption
+// ## m5-t14c (shared-rule change): PostgreSQL's other subcommands (`pg_stmt.ungram`).
+| AlterTableCmd
 | UnknownAlterAction
 
 AddColumn =
@@ -1311,8 +1346,10 @@ DropColumn =
   'DROP' 'COLUMN'? IfExists? NameRef ('CASCADE' | 'RESTRICT')?
 
 // PG `ALTER [COLUMN] c TYPE t [USING e] | SET DEFAULT e | DROP DEFAULT | SET|DROP NOT NULL`.
+// ## m5-t14c (shared-rule change): an index column by number (`ALTER INDEX i ALTER COLUMN 1 SET
+// STATISTICS n`) and PostgreSQL's other column subcommands (`pg_stmt.ungram`'s `AlterColumnCmd`).
 AlterColumn =
-  'ALTER' 'COLUMN'? NameRef AlterColumnAction
+  'ALTER' 'COLUMN'? (NameRef | 'number') (AlterColumnAction | AlterColumnCmd)
 
 AlterColumnAction =
   ('SET' 'DATA')? 'TYPE' TypeRef CollateConstraint? ('USING' Expr)?
@@ -1376,9 +1413,12 @@ ObjectKind =
   'ident' 'ident'*
 
 // ## m5-t16 (shared-rule change): MySQL's `DROP USER|ROLE account`.
+// ## m5-t14c (shared-rule change): PostgreSQL's operators, casts, aggregates, operator classes
+// and transforms by their signature (`pg_stmt.ungram`'s `ObjectSignature`).
 DropTarget =
   QualifiedName ParamList?
 | UserName
+| ObjectSignature
 
 // PG `TRUNCATE [TABLE] [ONLY] t [*], … [RESTART|CONTINUE IDENTITY] [CASCADE|RESTRICT]`;
 // MySQL `TRUNCATE [TABLE] t`.

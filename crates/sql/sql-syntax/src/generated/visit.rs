@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:985d982262186f20
+// grammar-digest: fnv1a-64:c8f5547aabca2aaa
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1777,6 +1777,51 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_constraint_attribute(&mut self, node: &ast::ConstraintAttribute) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_table_not_null(&mut self, node: &ast::TableNotNull) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_exclude_elem(&mut self, node: &ast::ExcludeElem) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_alter_table_cmd(&mut self, node: &ast::AlterTableCmd) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_alter_column_cmd(&mut self, node: &ast::AlterColumnCmd) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_identity_alter_option(&mut self, node: &ast::IdentityAlterOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_generic_options(&mut self, node: &ast::GenericOptions) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_rel_options(&mut self, node: &ast::RelOptions) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_object_signature(&mut self, node: &ast::ObjectSignature) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk {
         let _ = node;
         Walk::Children
@@ -2847,6 +2892,33 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::OF_TYPE => v.visit_of_type(&ast::OfType {
             syntax: node.clone(),
         }),
+        K::CONSTRAINT_ATTRIBUTE => v.visit_constraint_attribute(&ast::ConstraintAttribute {
+            syntax: node.clone(),
+        }),
+        K::TABLE_NOT_NULL => v.visit_table_not_null(&ast::TableNotNull {
+            syntax: node.clone(),
+        }),
+        K::EXCLUDE_ELEM => v.visit_exclude_elem(&ast::ExcludeElem {
+            syntax: node.clone(),
+        }),
+        K::ALTER_TABLE_CMD => v.visit_alter_table_cmd(&ast::AlterTableCmd {
+            syntax: node.clone(),
+        }),
+        K::ALTER_COLUMN_CMD => v.visit_alter_column_cmd(&ast::AlterColumnCmd {
+            syntax: node.clone(),
+        }),
+        K::IDENTITY_ALTER_OPTION => v.visit_identity_alter_option(&ast::IdentityAlterOption {
+            syntax: node.clone(),
+        }),
+        K::GENERIC_OPTIONS => v.visit_generic_options(&ast::GenericOptions {
+            syntax: node.clone(),
+        }),
+        K::REL_OPTIONS => v.visit_rel_options(&ast::RelOptions {
+            syntax: node.clone(),
+        }),
+        K::OBJECT_SIGNATURE => v.visit_object_signature(&ast::ObjectSignature {
+            syntax: node.clone(),
+        }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {
             syntax: node.clone(),
         }),
@@ -3582,6 +3654,24 @@ pub trait VisitExhaustive {
     fn visit_vacuum_target(&mut self, node: &ast::VacuumTarget) -> Walk;
 
     fn visit_of_type(&mut self, node: &ast::OfType) -> Walk;
+
+    fn visit_constraint_attribute(&mut self, node: &ast::ConstraintAttribute) -> Walk;
+
+    fn visit_table_not_null(&mut self, node: &ast::TableNotNull) -> Walk;
+
+    fn visit_exclude_elem(&mut self, node: &ast::ExcludeElem) -> Walk;
+
+    fn visit_alter_table_cmd(&mut self, node: &ast::AlterTableCmd) -> Walk;
+
+    fn visit_alter_column_cmd(&mut self, node: &ast::AlterColumnCmd) -> Walk;
+
+    fn visit_identity_alter_option(&mut self, node: &ast::IdentityAlterOption) -> Walk;
+
+    fn visit_generic_options(&mut self, node: &ast::GenericOptions) -> Walk;
+
+    fn visit_rel_options(&mut self, node: &ast::RelOptions) -> Walk;
+
+    fn visit_object_signature(&mut self, node: &ast::ObjectSignature) -> Walk;
 
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk;
 
@@ -4636,6 +4726,33 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::OF_TYPE => v.visit_of_type(&ast::OfType {
+            syntax: node.clone(),
+        }),
+        K::CONSTRAINT_ATTRIBUTE => v.visit_constraint_attribute(&ast::ConstraintAttribute {
+            syntax: node.clone(),
+        }),
+        K::TABLE_NOT_NULL => v.visit_table_not_null(&ast::TableNotNull {
+            syntax: node.clone(),
+        }),
+        K::EXCLUDE_ELEM => v.visit_exclude_elem(&ast::ExcludeElem {
+            syntax: node.clone(),
+        }),
+        K::ALTER_TABLE_CMD => v.visit_alter_table_cmd(&ast::AlterTableCmd {
+            syntax: node.clone(),
+        }),
+        K::ALTER_COLUMN_CMD => v.visit_alter_column_cmd(&ast::AlterColumnCmd {
+            syntax: node.clone(),
+        }),
+        K::IDENTITY_ALTER_OPTION => v.visit_identity_alter_option(&ast::IdentityAlterOption {
+            syntax: node.clone(),
+        }),
+        K::GENERIC_OPTIONS => v.visit_generic_options(&ast::GenericOptions {
+            syntax: node.clone(),
+        }),
+        K::REL_OPTIONS => v.visit_rel_options(&ast::RelOptions {
+            syntax: node.clone(),
+        }),
+        K::OBJECT_SIGNATURE => v.visit_object_signature(&ast::ObjectSignature {
             syntax: node.clone(),
         }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {

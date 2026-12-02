@@ -284,7 +284,12 @@ fn theirs(sql: &str) -> Option<Verdict<String>> {
         let rest = &text[at + m.len()..];
         let nm = &rest[..rest.find('(').unwrap_or(0)];
         let nested_set = nm == "VariableSetStmt" && kind != "VariableSetStmt";
-        if nm.ends_with("Stmt") && !matches!(nm, "SelectStmt" | "ReturnStmt") && !nested_set {
+        // ## m5-t14c: `ReplicaIdentityStmt` is `ALTER TABLE … REPLICA IDENTITY`'s subcommand
+        // payload, no statement.
+        if nm.ends_with("Stmt")
+            && !matches!(nm, "SelectStmt" | "ReturnStmt" | "ReplicaIdentityStmt")
+            && !nested_set
+        {
             *stmts.entry(nm.to_string()).or_insert(0) += 1;
         }
     }
