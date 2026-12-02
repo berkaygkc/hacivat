@@ -4635,3 +4635,19 @@ the resolver's matrix, never the test (R-M5-17).
 - **M4 / ADR 0008:** if a MariaDB 10.6/10.11 column fact differs from 11.4's, the pinned letter
   table becomes per-version (data change in `sql_ident::key`).
 - **C-R2:** the test restates M4's `SearchPath::for_pg`; a change to that rule changes both.
+
+## m5-t37-rulings — controller rulings on Task 37 (supersede the m5-t37 points named below)
+
+- **SQLite outer references (accepted):** Hacivat ships the bundled SQLite, so the bundled
+  library's behaviour is the truth. The resolver's rule is **pinned to the bundled version**
+  (3.54.1 today): SQLite's ORDER BY and GROUP BY read outer queries, and the renamed T21 test
+  `sqlite_order_and_group_by_read_aliases_and_outer_queries` stays. A rusqlite upgrade that
+  changes this fails the plain test `sqlite_select_alias_visibility_matrix` (it runs on the
+  bundled library on every `cargo test`), and the rule is then revisited for that version.
+- **`sql_mode` rows (allowed):** `SET SESSION sql_mode = …` on the test's own `hv_ro`
+  connection is allowed (session only, nothing created). `my-03n` (`HIGH_NOT_PRECEDENCE`:
+  `NOT 1 BETWEEN -5 AND 5` is `(NOT 1) BETWEEN -5 AND 5`) and `my-04c` (`PIPES_AS_CONCAT`:
+  `1 || 2 ^ 3` is `(1 || 2) ^ 3`) now have cases: the flag is added to the session's mode
+  around the row and the saved mode restored after it; our parser reads the row with the
+  matching `LexModes` flag. Supersedes `m5-t37`'s "Rows not checked" for these two rows; only
+  `my-17` and the PostgreSQL rows left to Task 19 remain without a case.

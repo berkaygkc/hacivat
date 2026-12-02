@@ -30,7 +30,9 @@
 //!
 //! Accounts: C-P1, C-R1, C-R4 and the error position run as the read-only fixture account
 //! `hv_ro` (read-only profile: no `CLIENT_MULTI_STATEMENTS`, `SET SESSION TRANSACTION READ
-//! ONLY`) and send only `SELECT`s, one statement per round trip. C-R2, C-P2 and C-P3's DDL rows
+//! ONLY`) and send only `SELECT`s, one statement per round trip, plus `SET SESSION sql_mode`
+//! around the two mode rows `my-03n`/`my-04c` (controller ruling: session only, nothing
+//! created; the session's mode is restored after each). C-R2, C-P2 and C-P3's DDL rows
 //! run as `hv_test` inside one transaction that is always rolled back (PostgreSQL DDL is
 //! transactional, which C-P2 itself checks): nothing they create survives the test, even a
 //! failing one (closing the connection aborts the transaction). Facts are printed as
@@ -504,6 +506,21 @@ struct PrecCase {
     shape: Option<&'static str>,
     /// Not on MariaDB (the operator is MySQL's alone).
     mysql_only: bool,
+    /// A MySQL `sql_mode` flag the row needs (`PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE`): set on
+    /// the oracle's own session around the row (controller ruling: session only, nothing
+    /// created), and given to our parser as the matching `LexModes` flag.
+    mode: Option<&'static str>,
+}
+
+/// `d` with the row's `sql_mode` flag in its lexical modes.
+fn with_mode(mut d: DialectCtx, mode: Option<&str>) -> DialectCtx {
+    match mode {
+        None => {}
+        Some("PIPES_AS_CONCAT") => d.modes.pipes_as_concat = true,
+        Some("HIGH_NOT_PRECEDENCE") => d.modes.high_not_precedence = true,
+        Some(other) => panic!("no lexical mode for sql_mode {other}"),
+    }
+    d
 }
 
 const fn ex(
@@ -519,6 +536,7 @@ const fn ex(
         other: Some(other),
         shape: None,
         mysql_only: false,
+        mode: None,
     }
 }
 
@@ -536,6 +554,7 @@ const fn query(
         other: Some(other),
         shape: Some(shape),
         mysql_only: false,
+        mode: None,
     }
 }
 
@@ -551,6 +570,7 @@ const MYSQL_PREC: &[PrecCase] = &[
         other: None,
         shape: None,
         mysql_only: false,
+        mode: None,
     },
     ex(
         "my-02b",
@@ -565,7 +585,27 @@ const MYSQL_PREC: &[PrecCase] = &[
         "(_utf8mb4'a' = _utf8mb4'A') COLLATE utf8mb4_bin",
     ),
     ex("my-03", "!1 = 2", "(!1) = 2", "!(1 = 2)"),
+    // HIGH_NOT_PRECEDENCE: NOT binds as `!` does, tighter than BETWEEN.
+    PrecCase {
+        id: "my-03n",
+        e: "NOT 1 BETWEEN -5 AND 5",
+        ours: "(NOT 1) BETWEEN -5 AND 5",
+        other: Some("NOT (1 BETWEEN -5 AND 5)"),
+        shape: None,
+        mysql_only: false,
+        mode: Some("HIGH_NOT_PRECEDENCE"),
+    },
     ex("my-04", "-1 ^ 1", "(-1) ^ 1", "-(1 ^ 1)"),
+    // PIPES_AS_CONCAT: `||` concatenates, between `^` and the unary operators.
+    PrecCase {
+        id: "my-04c",
+        e: "1 || 2 ^ 3",
+        ours: "(1 || 2) ^ 3",
+        other: Some("1 || (2 ^ 3)"),
+        shape: None,
+        mysql_only: false,
+        mode: Some("PIPES_AS_CONCAT"),
+    },
     ex("my-05", "2 * 3 ^ 1", "2 * (3 ^ 1)", "(2 * 3) ^ 1"),
     ex(
         "my-06",
@@ -619,6 +659,7 @@ const MYSQL_PREC: &[PrecCase] = &[
         other: Some("(1 = 2) MEMBER OF ('[0]')"),
         shape: None,
         mysql_only: true,
+        mode: None,
     },
     ex("my-11", "3 = 3 = 1", "(3 = 3) = 1", "3 = (3 = 1)"),
     ex(
@@ -658,23 +699,12 @@ const MYSQL_PREC: &[PrecCase] = &[
     ),
 ];
 
-/// MySQL rows with no case, and why (each needs a session change the read-only oracle never
-/// sends, or has no answer that depends on the grouping).
-const MYSQL_PREC_NOT_CHECKED: &[(&str, &str)] = &[
-    (
-        "my-03n",
-        "needs sql_mode HIGH_NOT_PRECEDENCE (a session change)",
-    ),
-    (
-        "my-04c",
-        "needs sql_mode PIPES_AS_CONCAT (a session change)",
-    ),
-    (
-        "my-17",
-        "an assignment's value is its right-hand side under every grouping; only reading the \
+/// MySQL rows with no case, and why (no answer that depends on the grouping).
+const MYSQL_PREC_NOT_CHECKED: &[(&str, &str)] = &[(
+    "my-17",
+    "an assignment's value is its right-hand side under every grouping; only reading the \
          variable back (a second statement) would tell",
-    ),
-];
+)];
 
 /// PostgreSQL (`pg.toml`): the rows whose grouping a typed answer can show. Task 19's
 /// libpg_query differential checks the PostgreSQL grammar as a whole.
@@ -836,6 +866,7 @@ fn assert_cases_cover_the_table(d: DialectId, cases: &[PrecCase], not_checked: &
 
 /// Our side of a row: the tree of `e` is the tree of `ours` (or a query's shape is the row's).
 fn assert_our_grouping(c: &PrecCase, d: DialectCtx, line: &str) {
+    let d = with_mode(d, c.mode);
     if let Some(shape) = c.shape {
         let got = set_shape(c.e, d).unwrap_or_else(|e| panic!("{line} {}: {}: {e}", c.id, c.e));
         assert_eq!(
@@ -920,6 +951,20 @@ async fn precedence_rows_match_servers() {
                 continue;
             }
             assert_our_grouping(c, d, &line.id);
+            // A mode row: the flag on this session only, the session's own mode restored after.
+            let saved = match c.mode {
+                Some(flag) => {
+                    let saved = conn.value("SELECT @@SESSION.sql_mode").await;
+                    conn.run(&format!(
+                        "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',{flag}')"
+                    ))
+                    .await;
+                    let now = conn.value("SELECT @@SESSION.sql_mode").await;
+                    assert!(now.contains(flag), "{}: sql_mode {now:?}", line.id);
+                    Some(saved)
+                }
+                None => None,
+            };
             let (e, ours, other) = prec_statements(c);
             let e = conn.answer(&e, false, Protocol::Simple).await;
             let ours = conn.answer(&ours, false, Protocol::Simple).await;
@@ -927,6 +972,14 @@ async fn precedence_rows_match_servers() {
                 Some(o) => Some(conn.answer(&o, false, Protocol::Simple).await),
                 None => None,
             };
+            if let Some(saved) = saved {
+                assert!(
+                    !saved.contains('\''),
+                    "{}: sql_mode {saved:?} is a list of flags",
+                    line.id
+                );
+                conn.run(&format!("SET SESSION sql_mode = '{saved}'")).await;
+            }
             assert_server_grouping(c, &line.id, &e, &ours, other.as_ref());
             ran += 1;
         }
