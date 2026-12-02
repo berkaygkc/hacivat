@@ -1,40 +1,622 @@
-//! Applying lint fixes (Task 31): only fixes that pass the formatter's verification (FMT-02)
-//! are applied; PG waits for the oracle or refuses (Task 40).
+//! Applying lint fixes (Task 31; `alg/13` SQL-LINT-01 step 5; R-M5-77).
 //!
-//! **Stub (Task 1a):** never applies anything.
+//! **Closed forms.** A fix is applied only when it is one of its rule's documented forms, read
+//! again from the text it is applied to (a diagnostic may come from anywhere):
+//! - `null-comparison.is-null` / `.is-not-null`: the operator of `x = NULL` (`==` in SQLite) or
+//!   `x <> NULL` / `x != NULL`, with the `NULL` literal as its right operand, replaced by `IS`
+//!   or `IS NOT`;
+//! - `ambiguous-column.qualify`: `qualifier.` inserted before an unqualified column, where the
+//!   qualifier is the name of a FROM item of the column's query block (the rule offers it only
+//!   when T21 resolves `qualifier.column` certainly to one candidate);
+//! - `derived-table-alias.add-alias`: `AS <alias>` after the `)` of a derived table without an
+//!   alias, the alias a plain unreserved name no token of the statement spells.
+//!
+//! Blanks around the inserted words are allowed (one each side); nothing else.
+//!
+//! **Verification** (all must hold, else the text is left unchanged and the reason returned):
+//! 1. The *reference* text is the original with each declared substitution (its span replaced
+//!    by the canonical replacement, padded by one blank each side). `sql_fmt::verify::check_at`
+//!    at `OraclePriority::FixVerify` (through `sql_fmt::verify::check_fix`, `WhitespaceOnly`)
+//!    proves the fixed text means what the reference means: same tokens (nothing glued or
+//!    split), same comments, white space that means something kept, PostgreSQL's fingerprint
+//!    equal (R-M5-28).
+//! 2. `sql_fmt::verify::comments_equal(original, fixed)`.
+//! 3. Statement boundaries (the `## m5-t30-fr1` C1 reading): split again with the dialect's
+//!    client in the execution and the editor modes (`sql_fmt::verify::split_kept`), the fixed
+//!    text has the original's statements (terminators, confidence, `COPY` data, client
+//!    commands) and, statement by statement, the reference's code; the parser reads the same
+//!    statements (count and kind) in all three texts.
+//! 4. No new parse error.
+//! 5. The fixed text is rebuilt from the reference through `sql_fmt::verified_edits`, with
+//!    touching edits merged (`## m5-t30` carry: `minimal_edits` may return an insertion that
+//!    touches a re-casing), and must come out identical.
+//!
+//! Overlapping fixes: the earlier rule's (registry order) wins; the other waits for the next
+//! round of [`fix_loop`] (at most [`MAX_ROUNDS`]).
+
+use std::sync::Arc;
 
 use sql_dialect::DialectCtx;
-use sql_syntax::Diag;
+use sql_fmt::verify::{check_fix, comments_equal, split_kept};
+use sql_fmt::{AllowedChanges, VerifyError, verified_edits};
+use sql_parser::{Limits, ParseMode, parse_statement};
+use sql_syntax::ast::{self, AstNode, Stmt};
+use sql_syntax::{Diag, Fix, SyntaxKind, SyntaxNode, SyntaxToken};
+use sql_text::{TextEdit, TextRange, TextSize};
+
+use crate::engine::{FixSafety, rule_meta};
+use crate::rules;
+
+pub(crate) const IS_NULL: &str = "null-comparison.is-null";
+pub(crate) const IS_NOT_NULL: &str = "null-comparison.is-not-null";
+pub(crate) const QUALIFY: &str = "ambiguous-column.qualify";
+pub(crate) const ADD_ALIAS: &str = "derived-table-alias.add-alias";
+
+/// The most rounds [`fix_loop`] runs.
+pub const MAX_ROUNDS: usize = 10;
 
 /// Which fixes to apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FixPick {
-    /// The first fix of the diagnostic at this index.
+    /// The first fix of the diagnostic at this index (the user's pick; any safety).
     One(usize),
-    /// The first fix of every diagnostic.
+    /// The fix of every diagnostic that offers exactly one `Safe` fix.
     All,
 }
 
-/// Why fixes were not applied.
+/// Why fixes were not applied (the text is unchanged).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FixError {
-    NotImplemented,
+    /// Nothing to apply: no such diagnostic, no fix, or (`All`) no single safe fix.
+    NoFix,
+    /// The fix code is none of the closed forms.
+    UnknownFix,
+    /// The fix's edits are not its form, or do not fit the text.
+    NotAllowed,
     /// The fixed text failed verification (never applied).
     VerifyFailed,
     /// Two fixes overlap.
     Overlap,
     /// The PG oracle was not available to verify the fix.
     OracleUnavailable,
+    /// The fixed text has a parse error the original did not.
+    NewParseErrors,
+    /// The fixed text splits into other statements.
+    BoundaryChanged,
 }
 
-/// `text` with the picked fixes of `diags` applied and verified.
+/// One declared substitution: `span` of the original becomes `replacement`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Substitution {
+    span: TextRange,
+    replacement: String,
+}
+
+/// A picked fix, read back as its form.
+#[derive(Debug, Clone)]
+struct Checked {
+    priority: usize,
+    edit: TextEdit,
+    sub: Substitution,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Helpers the rules share.
+
+/// Whether `n` is the bare `NULL` literal.
+pub(crate) fn is_null_literal(n: &SyntaxNode) -> bool {
+    if n.kind() != SyntaxKind::LITERAL {
+        return false;
+    }
+    let mut toks = n
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !t.kind().is_trivia());
+    matches!((toks.next(), toks.next()), (Some(t), None) if t.kind() == SyntaxKind::WORD && t.text().eq_ignore_ascii_case("NULL"))
+}
+
+fn glues(a: char, b: char) -> bool {
+    let word =
+        |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '"' | '`' | '\'') || !c.is_ascii();
+    word(a) && word(b)
+}
+
+/// An insertion of `words` at `at`: a blank before it where the text would glue (or, for an
+/// alias, wherever the text before is not blank), and after it where the text would glue.
+pub(crate) fn padded_insert(text: &str, at: TextSize, words: &str) -> TextEdit {
+    let at_u = usize::from(at);
+    let before = text.get(..at_u).and_then(|s| s.chars().next_back());
+    let after = text.get(at_u..).and_then(|s| s.chars().next());
+    let lead_always = words.starts_with("AS ");
+    let first = words.chars().next().unwrap_or(' ');
+    let last = words.chars().next_back().unwrap_or(' ');
+    let mut insert = String::new();
+    if before.is_some_and(|c| !c.is_whitespace() && (lead_always || glues(c, first))) {
+        insert.push(' ');
+    }
+    insert.push_str(words);
+    if after.is_some_and(|c| glues(last, c)) {
+        insert.push(' ');
+    }
+    TextEdit {
+        delete: TextRange::empty(at),
+        insert,
+    }
+}
+
+/// `range` replaced by `words`, with a blank each side where the neighbour is not one.
+pub(crate) fn padded_replace(text: &str, range: TextRange, words: &str) -> TextEdit {
+    let before = text
+        .get(..usize::from(range.start()))
+        .and_then(|s| s.chars().next_back());
+    let after = text
+        .get(usize::from(range.end())..)
+        .and_then(|s| s.chars().next());
+    let mut insert = String::new();
+    if before.is_some_and(|c| !c.is_whitespace()) {
+        insert.push(' ');
+    }
+    insert.push_str(words);
+    if after.is_some_and(|c| !c.is_whitespace()) {
+        insert.push(' ');
+    }
+    TextEdit {
+        delete: range,
+        insert,
+    }
+}
+
+/// The unquoted text of a name token, for comparisons.
+fn bare(tok: &SyntaxToken) -> String {
+    let t = tok.text();
+    let inner = if t.len() >= 2
+        && let (Some(a), Some(b)) = (t.chars().next(), t.chars().next_back())
+        && matches!((a, b), ('"', '"') | ('`', '`') | ('[', ']'))
+    {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    };
+    inner.to_ascii_lowercase()
+}
+
+/// Whether `alias` is a plain name no token of `stmt` spells (quoted or not, any ASCII case)
+/// and no reserved word.
+fn alias_is_free(stmt: &SyntaxNode, alias: &str, d: &DialectCtx) -> bool {
+    let mut chars = alias.chars();
+    let plain = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    plain
+        && !sql_parser::is_reserved_word(d, alias)
+        && !stmt
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| {
+                matches!(
+                    t.kind(),
+                    SyntaxKind::WORD | SyntaxKind::IDENT | SyntaxKind::QUOTED_IDENT
+                ) && bare(&t) == alias
+            })
+}
+
+/// The first of `t1`, `t2`, … that is free in `stmt`.
+pub(crate) fn free_alias(stmt: &SyntaxNode, d: &DialectCtx) -> Option<String> {
+    (1..=99)
+        .map(|n| format!("t{n}"))
+        .find(|a| alias_is_free(stmt, a, d))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading a fix back as its form.
+
+/// `words` with at most one blank on each side, nothing else.
+fn strip_pad(insert: &str) -> &str {
+    let s = insert.strip_prefix(' ').unwrap_or(insert);
+    s.strip_suffix(' ').unwrap_or(s)
+}
+
+/// The statement node (a child of the file root) holding `n`.
+fn statement_of(n: &SyntaxNode) -> Option<SyntaxNode> {
+    n.ancestors().find(|a| {
+        a.parent()
+            .is_some_and(|p| p.kind() == SyntaxKind::SOURCE_FILE)
+    })
+}
+
+fn token_at(root: &SyntaxNode, range: TextRange) -> Option<SyntaxToken> {
+    let tok = root.token_at_offset(range.start()).right_biased()?;
+    (tok.text_range() == range).then_some(tok)
+}
+
+fn read_form(
+    root: &SyntaxNode,
+    text: &str,
+    rule_name: &str,
+    fix: &Fix,
+    d: &DialectCtx,
+) -> Result<Substitution, FixError> {
+    let code = &*fix.code;
+    if ![IS_NULL, IS_NOT_NULL, QUALIFY, ADD_ALIAS].contains(&code) {
+        return Err(FixError::UnknownFix);
+    }
+    // The fix belongs to the diagnostic's rule.
+    if code.split('.').next() != Some(rule_name) {
+        return Err(FixError::NotAllowed);
+    }
+    let [edit] = fix.edits.as_slice() else {
+        return Err(FixError::NotAllowed);
+    };
+    if !edit.fits(text) || usize::from(edit.delete.end()) > text.len() {
+        return Err(FixError::NotAllowed);
+    }
+    let words = strip_pad(&edit.insert);
+    match code {
+        IS_NULL | IS_NOT_NULL => {
+            let want = if code == IS_NULL { "IS" } else { "IS NOT" };
+            if !words.eq_ignore_ascii_case(want) {
+                return Err(FixError::NotAllowed);
+            }
+            let tok = token_at(root, edit.delete).ok_or(FixError::NotAllowed)?;
+            let negated = crate::rules::correctness::comparison(tok.text());
+            if negated != Some(code == IS_NOT_NULL) {
+                return Err(FixError::NotAllowed);
+            }
+            let op = tok
+                .parent()
+                .and_then(ast::BinOp::cast)
+                .ok_or(FixError::NotAllowed)?;
+            let bin = op
+                .syntax()
+                .parent()
+                .and_then(ast::BinExpr::cast)
+                .ok_or(FixError::NotAllowed)?;
+            let ops: Vec<ast::BinOp> = bin.operators().collect();
+            let operands: Vec<ast::Expr> = bin.operands().collect();
+            let i = ops
+                .iter()
+                .position(|o| o.syntax() == op.syntax())
+                .ok_or(FixError::NotAllowed)?;
+            let rhs = operands.get(i + 1).ok_or(FixError::NotAllowed)?;
+            if operands.len() != ops.len() + 1 || !is_null_literal(rhs.syntax()) {
+                return Err(FixError::NotAllowed);
+            }
+            Ok(Substitution {
+                span: edit.delete,
+                replacement: want.to_owned(),
+            })
+        }
+        QUALIFY => {
+            if !edit.delete.is_empty() {
+                return Err(FixError::NotAllowed);
+            }
+            let qual = words.strip_suffix('.').ok_or(FixError::NotAllowed)?;
+            if edit.insert.ends_with(' ') || qual.is_empty() || qual.contains(char::is_whitespace) {
+                return Err(FixError::NotAllowed);
+            }
+            let tok = root
+                .token_at_offset(edit.delete.start())
+                .right_biased()
+                .filter(|t| t.text_range().start() == edit.delete.start())
+                .ok_or(FixError::NotAllowed)?;
+            let col = tok
+                .parent_ancestors()
+                .find(|a| a.kind() == SyntaxKind::COLUMN_REF)
+                .and_then(ast::ColumnRef::cast)
+                .ok_or(FixError::NotAllowed)?;
+            let parts: Vec<ast::NameRef> = col
+                .qualified_name()
+                .map(|q| q.parts().collect())
+                .unwrap_or_default();
+            let [part] = parts.as_slice() else {
+                return Err(FixError::NotAllowed);
+            };
+            if part.syntax().text_range().start() != tok.text_range().start()
+                || part.syntax().text_range() != tok.text_range()
+            {
+                return Err(FixError::NotAllowed);
+            }
+            // The qualifier is the name of a FROM item around the column, as written.
+            let names = crate::rules::correctness::qualifier_names(col.syntax());
+            if !names.iter().any(|n| n == qual) {
+                return Err(FixError::NotAllowed);
+            }
+            Ok(Substitution {
+                span: tok.text_range(),
+                replacement: format!("{qual}.{}", tok.text()),
+            })
+        }
+        _ => {
+            // ADD_ALIAS
+            if !edit.delete.is_empty() {
+                return Err(FixError::NotAllowed);
+            }
+            let alias = words.strip_prefix("AS ").ok_or(FixError::NotAllowed)?;
+            let r = root
+                .token_at_offset(edit.delete.start())
+                .left_biased()
+                .filter(|t| {
+                    t.kind() == SyntaxKind::R_PAREN && t.text_range().end() == edit.delete.start()
+                })
+                .ok_or(FixError::NotAllowed)?;
+            let sub = r
+                .parent()
+                .and_then(ast::SubqueryRef::cast)
+                .ok_or(FixError::NotAllowed)?;
+            if sub.alias().is_some() || sub.r_paren_token().as_ref() != Some(&r) {
+                return Err(FixError::NotAllowed);
+            }
+            let stmt = statement_of(sub.syntax()).ok_or(FixError::NotAllowed)?;
+            if !alias_is_free(&stmt, alias, d) {
+                return Err(FixError::NotAllowed);
+            }
+            Ok(Substitution {
+                span: r.text_range(),
+                replacement: format!(") AS {alias}"),
+            })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Applying.
+
+/// `text` with `edits` (non-overlapping) applied.
+fn applied(text: &str, edits: &[TextEdit]) -> Option<String> {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|e| (e.delete.start(), e.delete.end()));
+    let mut out = text.to_owned();
+    for e in sorted.iter().rev() {
+        e.apply(&mut out).ok()?;
+    }
+    Some(out)
+}
+
+/// `edits` in order with every two that touch merged into one, so the order of applying them
+/// does not matter (the `## m5-t30` `coalesced` pattern).
+fn coalesced(text: &str, mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
+    edits.sort_by_key(|e| (e.delete.start(), e.delete.end()));
+    let mut out: Vec<TextEdit> = Vec::with_capacity(edits.len());
+    for e in edits {
+        if let Some(prev) = out.last_mut()
+            && e.delete.start() <= prev.delete.end()
+        {
+            let between = text
+                .get(usize::from(prev.delete.end())..usize::from(e.delete.start()))
+                .unwrap_or_default();
+            prev.insert.push_str(between);
+            prev.insert.push_str(&e.insert);
+            prev.delete =
+                TextRange::new(prev.delete.start(), e.delete.end().max(prev.delete.end()));
+            continue;
+        }
+        out.push(e);
+    }
+    out
+}
+
+/// The statements of a parse of the whole text: kind and code (white space dropped, ASCII
+/// lower case), and the parse's error count.
+fn statements(text: &str, d: &DialectCtx) -> Option<(Vec<(SyntaxKind, String)>, usize)> {
+    let p = parse_statement(text, d, ParseMode::Tolerant, Limits::EDITOR);
+    if p.limits_hit.is_some() {
+        return None;
+    }
+    let root = SyntaxNode::new_root(p.green.clone());
+    let stmts = root
+        .children()
+        .filter(|n| Stmt::can_cast(n.kind()))
+        .map(|n| {
+            let code: String = n
+                .text()
+                .to_string()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            (n.kind(), code)
+        })
+        .collect();
+    Some((stmts, p.errors.len()))
+}
+
+fn verify_error(e: VerifyError) -> FixError {
+    match e {
+        VerifyError::OracleUnavailable => FixError::OracleUnavailable,
+        _ => FixError::VerifyFailed,
+    }
+}
+
+/// Applies the checked fixes together, verified (module docs); the fixed text.
+fn verify_and_apply(text: &str, fixes: &[Checked], d: &DialectCtx) -> Result<String, FixError> {
+    let fixed = applied(
+        text,
+        &fixes.iter().map(|c| c.edit.clone()).collect::<Vec<_>>(),
+    )
+    .ok_or(FixError::NotAllowed)?;
+    let reference = applied(
+        text,
+        &fixes
+            .iter()
+            .map(|c| TextEdit {
+                delete: c.sub.span,
+                insert: format!(" {} ", c.sub.replacement),
+            })
+            .collect::<Vec<_>>(),
+    )
+    .ok_or(FixError::NotAllowed)?;
+    check_fix(&reference, &fixed, d, AllowedChanges::WhitespaceOnly).map_err(verify_error)?;
+    comments_equal(text, &fixed, d).map_err(verify_error)?;
+    if !split_kept(text, &fixed, d, false) || !split_kept(&reference, &fixed, d, true) {
+        return Err(FixError::BoundaryChanged);
+    }
+    let (orig, orig_errors) = statements(text, d).ok_or(FixError::VerifyFailed)?;
+    let (refd, _) = statements(&reference, d).ok_or(FixError::VerifyFailed)?;
+    let (new, new_errors) = statements(&fixed, d).ok_or(FixError::VerifyFailed)?;
+    let kinds = |s: &[(SyntaxKind, String)]| s.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+    if kinds(&orig) != kinds(&refd) || refd != new {
+        return Err(FixError::BoundaryChanged);
+    }
+    if new_errors > orig_errors {
+        return Err(FixError::NewParseErrors);
+    }
+    let edits = verified_edits(&reference, &fixed, d, AllowedChanges::WhitespaceOnly)
+        .map_err(verify_error)?;
+    let rebuilt =
+        applied(&reference, &coalesced(&reference, edits)).ok_or(FixError::VerifyFailed)?;
+    if rebuilt != fixed {
+        return Err(FixError::VerifyFailed);
+    }
+    Ok(fixed)
+}
+
+/// The rule name (`null-comparison`) of a lint code (`lint.correctness.null-comparison`).
+fn rule_name(code: &str) -> Option<&str> {
+    code.strip_prefix("lint.")?
+        .split_once('.')
+        .map(|(_, name)| name)
+}
+
+/// The registry position of a diagnostic's rule (fix priority).
+fn priority(code: &str) -> usize {
+    let id = code.strip_prefix("lint.").unwrap_or(code);
+    rules::registry()
+        .iter()
+        .position(|r| r.meta().id == id)
+        .unwrap_or(usize::MAX)
+}
+
+/// Whether `All` takes this diagnostic's fix: exactly one fix, and the rule's fixes are Safe.
+fn auto(d: &Diag) -> bool {
+    d.fixes.len() == 1
+        && d.code
+            .strip_prefix("lint.")
+            .and_then(rule_meta)
+            .is_some_and(|m| m.fix == FixSafety::Safe)
+}
+
+/// The picked fixes applied and verified; the text and how many fixes went in.
+fn apply_picked(
+    text: &str,
+    diags: &[Diag],
+    pick: FixPick,
+    d: &DialectCtx,
+) -> Result<(String, usize), FixError> {
+    let picked: Vec<&Diag> = match pick {
+        FixPick::One(i) => diags
+            .get(i)
+            .filter(|dg| !dg.fixes.is_empty())
+            .into_iter()
+            .collect(),
+        FixPick::All => diags.iter().filter(|dg| auto(dg)).collect(),
+    };
+    if picked.is_empty() {
+        return Err(FixError::NoFix);
+    }
+    let p = parse_statement(text, d, ParseMode::Tolerant, Limits::EDITOR);
+    if p.limits_hit.is_some() {
+        return Err(FixError::VerifyFailed);
+    }
+    let root = SyntaxNode::new_root(p.green.clone());
+    let mut checked = Vec::with_capacity(picked.len());
+    for dg in picked {
+        let name = rule_name(&dg.code).ok_or(FixError::NotAllowed)?;
+        let fix = &dg.fixes[0];
+        let sub = read_form(&root, text, name, fix, d)?;
+        checked.push(Checked {
+            priority: priority(&dg.code),
+            edit: fix.edits[0].clone(),
+            sub,
+        });
+    }
+    // Overlaps: the earlier rule's fix wins (then the earlier one in the text).
+    checked.sort_by_key(|c| (c.priority, c.edit.delete.start()));
+    let mut kept: Vec<Checked> = Vec::new();
+    for c in checked {
+        let span = c.sub.span.cover(c.edit.delete);
+        let clash = kept.iter().any(|k| {
+            let other = k.sub.span.cover(k.edit.delete);
+            other.intersect(span).is_some()
+        });
+        if !clash {
+            kept.push(c);
+        }
+    }
+    let n = kept.len();
+    verify_and_apply(text, &kept, d).map(|t| (t, n))
+}
+
+/// `text` with the picked fixes of `diags` (file offsets) applied and verified; on any refusal
+/// the text is not changed and the reason is returned.
 pub fn apply_fixes(
     text: &str,
     diags: &[Diag],
     pick: FixPick,
     ctx: &DialectCtx,
 ) -> Result<String, FixError> {
-    let _ = (text, diags, pick, ctx);
-    Err(FixError::NotImplemented)
+    apply_picked(text, diags, pick, ctx).map(|(t, _)| t)
+}
+
+/// What [`fix_loop`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixLoop {
+    pub text: String,
+    /// Lint passes run (the last one found nothing to fix, unless the bound stopped it).
+    pub rounds: usize,
+    /// Fixes applied.
+    pub applied: usize,
+    /// Fixes refused, by fix code, with the reason.
+    pub refused: Vec<(Arc<str>, FixError)>,
+}
+
+/// The bounded fix loop (SQL-LINT-01 step 5): lint, apply every single safe fix (verified),
+/// repeat until nothing is left to fix or `max_rounds` (at most [`MAX_ROUNDS`]) passes ran.
+/// When the fixes of a round cannot go in together, they are tried one at a time; a round that
+/// applies nothing ends the loop.
+pub fn fix_loop(
+    text: &str,
+    ctx: &DialectCtx,
+    max_rounds: usize,
+    mut lint: impl FnMut(&str) -> Vec<Diag>,
+) -> FixLoop {
+    let mut out = FixLoop {
+        text: text.to_owned(),
+        rounds: 0,
+        applied: 0,
+        refused: Vec::new(),
+    };
+    while out.rounds < max_rounds.min(MAX_ROUNDS) {
+        out.rounds += 1;
+        let diags = lint(&out.text);
+        let eligible: Vec<usize> = (0..diags.len()).filter(|&i| auto(&diags[i])).collect();
+        if eligible.is_empty() {
+            break;
+        }
+        match apply_picked(&out.text, &diags, FixPick::All, ctx) {
+            Ok((next, n)) => {
+                out.text = next;
+                out.applied += n;
+            }
+            Err(_) => {
+                let mut progressed = false;
+                for i in eligible {
+                    match apply_picked(&out.text, &diags, FixPick::One(i), ctx) {
+                        Ok((next, n)) => {
+                            out.text = next;
+                            out.applied += n;
+                            progressed = true;
+                            break;
+                        }
+                        Err(e) => out.refused.push((diags[i].fixes[0].code.clone(), e)),
+                    }
+                }
+                if !progressed {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }

@@ -487,3 +487,62 @@ fn continuations_kept(a: &Lexical<'_>, b: &Lexical<'_>) -> Result<(), VerifyErro
     }
     Ok(())
 }
+
+// ## m5-t31-fix-verify (named exception in Task 29's file, R-M5-76/77): what a lint fix needs
+// from this module. `sql-lint` reaches `sql-fmt` but neither `sql-oracle-pg` nor `sql-split`,
+// so the fix-verification priority and the client-aware re-split are offered here.
+
+/// [`check_at`] at [`OraclePriority::FixVerify`]: a lint fix's verification (R-M5-28).
+pub fn check_fix(
+    original: &str,
+    fixed: &str,
+    ctx: &DialectCtx,
+    allowed: AllowedChanges,
+) -> Result<(), VerifyError> {
+    check_at(original, fixed, ctx, allowed, OraclePriority::FixVerify)
+}
+
+/// Whether `edited` splits into the statements `original` does, in the execution and the
+/// editor split with the dialect's client ([`client_for`]; the `## m5-t30-fr1` C1 reading):
+/// the same number of statements, each with the same terminator presence, confidence and
+/// `COPY` data, and the same client commands; with `same_code`, also each statement's code
+/// (white space dropped, ASCII lower case).
+pub fn split_kept(original: &str, edited: &str, ctx: &DialectCtx, same_code: bool) -> bool {
+    use sql_split::{Confidence, SplitMode, SplitStart, split_from};
+    let client = client_for(ctx.id);
+    let shape = |text: &str, mode: SplitMode| {
+        let squeeze = |r: sql_text::TextRange| -> String {
+            text.get(usize::from(r.start())..usize::from(r.end()))
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| c.to_ascii_lowercase())
+                .collect()
+        };
+        let split = split_from(text, ctx, client, mode, &SplitStart::default());
+        let stmts: Vec<(Option<String>, bool, bool, Option<String>)> = split
+            .statements()
+            .map(|s| {
+                (
+                    same_code.then(|| squeeze(s.strict)),
+                    s.terminator.is_some(),
+                    s.confidence == Confidence::Exact,
+                    s.copy_data.map(|c| {
+                        text.get(usize::from(c.rows.start())..usize::from(c.rows.end()))
+                            .unwrap_or_default()
+                            .to_owned()
+                    }),
+                )
+            })
+            .collect();
+        let commands: Vec<String> = split
+            .client
+            .iter()
+            .map(|c| format!("{:?}{}", c.kind, squeeze(c.range)))
+            .collect();
+        (stmts, commands)
+    };
+    [SplitMode::Execution, SplitMode::Editor]
+        .into_iter()
+        .all(|mode| shape(original, mode) == shape(edited, mode))
+}
