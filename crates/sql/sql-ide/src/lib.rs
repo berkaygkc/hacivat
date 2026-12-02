@@ -8,6 +8,9 @@
 //! **Fail closed until then (F31):** [`completions`] answers an empty, complete list;
 //! [`hover`] answers `None`; [`diagnostics`] answers nothing. ## m5-t24: [`syntax_roles`] and
 //! [`folding_ranges`] read the statement's tree (L2 roles and parser fold candidates).
+//! ## m5-t35: [`hover`] and [`diagnostics`] (with `diagnostics::diagnostics_with` for
+//! libpg_query's first error) are implemented; a file the database does not hold answers
+//! nothing.
 
 use std::sync::Arc;
 

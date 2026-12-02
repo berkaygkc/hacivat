@@ -1988,3 +1988,222 @@ lint-fix-derived-table-alias-add-alias = Add an alias
 # Unsafe: applied only when chosen.
 lint-fix-unused-cte-remove = Remove the CTE
 lint-fix-identifier-needs-quoting-quote = Quote the name
+
+## m5-t35-language
+# The SQL editor's own diagnostics and hover card (M5 Task 35; alg/25 UI-EDIT-18). A code `parse.x`, `resolve.x` or `hover.x` is the message `sql-<code with . as ->`; its arguments are the variables in the order the comments list them. SQL text in a variable (names, keywords, types, the server's message) is verbatim, never translated.
+# Syntax errors from Hacivat's own parser.
+sql-parse-expected-expression = An expression is expected here.
+sql-parse-expected-identifier = A name is expected here.
+# Variables:
+#   $keyword (String) - the SQL keyword the statement needs here, as SQL spells it, e.g. FROM.
+sql-parse-expected-keyword = { $keyword } is expected here.
+sql-parse-unexpected-token = This isn't expected here.
+sql-parse-missing-rparen = A closing parenthesis is missing.
+sql-parse-missing-end = END is missing.
+sql-parse-missing-comma = A comma is missing.
+sql-parse-trailing-comma = Nothing follows this comma in the list.
+# Variables:
+#   $name (String) - the word as written, e.g. select.
+sql-parse-reserved-word-as-identifier = { $name } is a reserved word. Quote it to use it as a name.
+# PostgreSQL joins two string literals only when a line break separates them.
+sql-parse-string-continuation-needs-newline = A string continued here needs a line break before it.
+# Two comparisons in a row, such as a < b < c, which PostgreSQL refuses.
+sql-parse-non-assoc-chain = These comparisons can't be chained. Use AND or parentheses.
+# Variables:
+#   $problem (String) - what is wrong with the text, as a code: unterminated-string, unterminated-comment, unterminated-dollar, unterminated-quoted-ident, invalid-escape, nul, unknown-character, trailing-junk, operator-too-long, invalid-literal, ambiguous-comment-end (anything else: the default).
+sql-parse-lex-error = { $problem ->
+        [unterminated-string] This string is never closed.
+        [unterminated-comment] This comment is never closed.
+        [unterminated-dollar] This dollar-quoted string is never closed.
+        [unterminated-quoted-ident] This quoted name is never closed.
+        [invalid-escape] This escape sequence isn't valid.
+        [nul] The text holds a NUL character.
+        [unknown-character] This character isn't valid SQL here.
+        [trailing-junk] Unexpected characters follow this value.
+        [operator-too-long] This operator is too long.
+        [invalid-literal] This literal isn't valid.
+        [ambiguous-comment-end] It isn't clear where this comment ends.
+       *[other] This text can't be read as SQL.
+    }
+sql-parse-unsupported-feature = This database or server version doesn't support this.
+# A note, not an error: the parser gave up on this part, so it isn't checked.
+sql-parse-parser-stuck = Hacivat couldn't read this part of the statement, so it isn't checked.
+# A note, not an error: the statement is past one of the checker's limits.
+sql-parse-too-deep = This statement is nested too deeply to be checked.
+sql-parse-too-many-tokens = This statement is too long to be checked.
+sql-parse-too-large = This statement is too large to be checked.
+# A syntax error whose code this version of Hacivat doesn't know.
+sql-parse-unknown = Syntax error.
+# Never shown as a problem today; kept for any caller that meets it.
+sql-parse-not-implemented = Hacivat doesn't check this kind of statement yet.
+# The first error PostgreSQL's own parser (libpg_query) reports in the statement.
+# Variables:
+#   $detail (String) - the parser's message, exactly as it wrote it, e.g. syntax error at or near "FRM".
+sql-parse-pg-oracle = PostgreSQL's parser: { $detail }
+# Names that certainly don't exist (only when the catalog is loaded and the name is certainly absent).
+# Variables:
+#   $name (String) - the name as written, e.g. public.nope.
+sql-resolve-missing-relation = No table or view named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. c.nope.
+sql-resolve-missing-column = No column named { $name } exists here.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-resolve-missing-function = No function named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-resolve-missing-schema = No schema named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-resolve-missing-database = No database named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-resolve-missing-type = No type named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-resolve-missing = Nothing named { $name } exists.
+# The hover card's title: what the name under the pointer is.
+# Variables:
+#   $name (String) - the object's name, e.g. public.customers.
+sql-hover-title-table = Table { $name }
+# Variables:
+#   $name (String) - the object's name, e.g. public.active_customers.
+sql-hover-title-view = View { $name }
+# Variables:
+#   $name (String) - the object's name, e.g. public.daily_sales.
+sql-hover-title-materialized-view = Materialized view { $name }
+# Variables:
+#   $name (String) - the object's name, e.g. public.remote_orders.
+sql-hover-title-foreign-table = Foreign table { $name }
+# Variables:
+#   $name (String) - the object's name, e.g. public.events.
+sql-hover-title-partitioned-table = Partitioned table { $name }
+# A table or view whose kind Hacivat doesn't know.
+# Variables:
+#   $name (String) - the object's name, e.g. public.customers.
+sql-hover-title-relation = Table or view { $name }
+# A WITH query of the statement.
+# Variables:
+#   $name (String) - the CTE's name, e.g. totals.
+sql-hover-title-cte = CTE { $name }
+# A subquery in FROM, named by its alias.
+# Variables:
+#   $name (String) - the alias, e.g. d.
+sql-hover-title-derived-table = Subquery { $name }
+# Variables:
+#   $name (String) - the alias, e.g. c.
+sql-hover-title-alias = Alias { $name }
+# Variables:
+#   $name (String) - the column's name, e.g. email.
+sql-hover-title-column = Column { $name }
+# A name the select list gives to one of its results (… AS total).
+# Variables:
+#   $name (String) - the name, e.g. total.
+sql-hover-title-output-column = Result column { $name }
+# PostgreSQL's whole-row reference (SELECT t FROM t).
+# Variables:
+#   $name (String) - the name as written, e.g. t.
+sql-hover-title-row = Whole row { $name }
+# Variables:
+#   $name (String) - the function's name, e.g. DATE_FORMAT.
+sql-hover-title-function = Function { $name }
+# Variables:
+#   $name (String) - the function's name, e.g. count.
+sql-hover-title-aggregate = Aggregate function { $name }
+# Variables:
+#   $name (String) - the function's name, e.g. row_number.
+sql-hover-title-window-function = Window function { $name }
+# Variables:
+#   $name (String) - the procedure's name, e.g. refresh_totals.
+sql-hover-title-procedure = Procedure { $name }
+# Variables:
+#   $name (String) - the schema's name, e.g. public.
+sql-hover-title-schema = Schema { $name }
+# Variables:
+#   $name (String) - the database's name, e.g. shop.
+sql-hover-title-database = Database { $name }
+# Variables:
+#   $name (String) - the type's name, e.g. public.order_status.
+sql-hover-title-type = Type { $name }
+# The hover card's title for a name that certainly doesn't exist.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-hover-missing-relation = No table or view named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. c.nope.
+sql-hover-missing-column = No column named { $name } exists here.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-hover-missing-function = No function named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-hover-missing-schema = No schema named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-hover-missing-database = No database named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-hover-missing-type = No type named { $name } exists.
+# Variables:
+#   $name (String) - the name as written, e.g. nope.
+sql-hover-missing-name = Nothing named { $name } exists.
+# The hover card's title for a name Hacivat couldn't resolve: it may exist; the card says why it isn't known.
+# Variables:
+#   $name (String) - the name as written, e.g. pg_catalog.pg_class.
+sql-hover-unknown-relation = { $name } couldn't be resolved to a table or view.
+# Variables:
+#   $name (String) - the name as written, e.g. c.nope.
+sql-hover-unknown-column = { $name } couldn't be resolved to a column.
+# Variables:
+#   $name (String) - the name as written, e.g. now.
+sql-hover-unknown-function = { $name } couldn't be resolved to a function.
+# Variables:
+#   $name (String) - the name as written, e.g. archive.
+sql-hover-unknown-schema = { $name } couldn't be resolved to a schema.
+# Variables:
+#   $name (String) - the name as written, e.g. shop.
+sql-hover-unknown-database = { $name } couldn't be resolved to a database.
+# Variables:
+#   $name (String) - the name as written, e.g. order_status.
+sql-hover-unknown-type = { $name } couldn't be resolved to a type.
+# Variables:
+#   $name (String) - the name as written, e.g. x.
+sql-hover-unknown-name = { $name } couldn't be resolved.
+# The hover card's row labels; the value beside each is SQL text or a number.
+sql-hover-row-type = Type
+# The value is NULL or NOT NULL.
+sql-hover-row-null = Nulls
+sql-hover-row-default = Default
+# The value is PRIMARY KEY.
+sql-hover-row-key = Key
+sql-hover-row-collation = Collation
+# The table a column or an alias belongs to.
+sql-hover-row-table = Table
+# How many columns the table or view has.
+sql-hover-row-columns = Columns
+# The catalog's estimate of the table's row count.
+sql-hover-row-estimate = Rows (estimate)
+# How many tables of the query have a column of this name.
+sql-hover-row-ambiguous = Tables with this column
+# Why the name couldn't be resolved (the value is one of the sql-hover-reason messages).
+sql-hover-row-reason = Why
+# PostgreSQL reads t.f as the function call f(t) when t has no column f; the value is that call.
+sql-hover-row-possible-call = May also be the call
+# Why a name couldn't be resolved.
+sql-hover-reason-not-loaded = Hacivat hasn't read this part of the catalog yet.
+sql-hover-reason-loading = Hacivat is reading this part of the catalog.
+sql-hover-reason-out-of-scope = This part of the catalog is outside the connection's scope, so it isn't read.
+sql-hover-reason-failed = Reading this part of the catalog failed.
+sql-hover-reason-server-dependent = How the server matches this name depends on its settings, which Hacivat doesn't know.
+# Where the hover card's facts come from.
+sql-hover-layer-local = Defined in this statement
+sql-hover-layer-statement = From the statement's context
+sql-hover-layer-session = A temporary object of this session
+sql-hover-layer-file-ddl = From file DDL above
+sql-hover-layer-snapshot = From the catalog
+sql-hover-layer-builtin = Built into the database
+# Under a function's signatures when it has more than one.
+# Variables:
+#   $shown (Number) - how many signatures the card lists, e.g. 5.
+#   $total (Number) - how many signatures the function has, e.g. 7.
+sql-hover-signatures = { $shown } of { $total } signatures

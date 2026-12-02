@@ -11,4 +11,7 @@
 # ## m5-t32-lint
 # lint-*    lint messages, `lint-<rule id with . as ->` (the diagnostic code `lint.<rule id>`),
 #           and fix labels, `lint-fix-<fix code with . as ->` (alg/13 SQL-LINT-01/02)
-families = ["hui-*", "hv-cmd-*", "error-conn-*", "model-kind-*", "lint-*"]
+# ## m5-t35-language
+# sql-*     the SQL editor's parse, resolution and hover messages, `sql-<code with . as ->` (the
+#           codes `parse.*`, `resolve.*`, `hover.*` of `sql-ide`; alg/25 UI-EDIT-18)
+families = ["hui-*", "hv-cmd-*", "error-conn-*", "model-kind-*", "lint-*", "sql-*"]

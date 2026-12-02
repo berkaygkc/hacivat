@@ -7151,3 +7151,176 @@ cases, JOIN timings in `huge_catalog_prefilters`; `functions.rs`
 - **Version-gated built-ins** (fr1's `since`): when the session's server version is not known,
   every gated function is offered (never "not there" without a version); only a known older
   version hides one.
+
+## m5-t35 — hover and diagnostics aggregation
+
+(Task 35: `crates/sql/sql-ide/src/{hover,diagnostics}.rs`; tests `sql-ide/tests/{hover,diagnostics}.rs`.
+Named exceptions below. alg/25 UI-EDIT-18 steps 1, 3, 5, 7; PARSE-01 step 4; R-M5-4, R-M5-6,
+R-M5-12, R-M5-13, R-M5-28, R-M5-85.)
+
+### What is built
+
+- **`diagnostics(a, file, range)`** (the T1a signature, no libpg_query) and
+  **`diagnostics_with(a, file, range, Option<&dyn PgFirstError>) -> DocDiagnostics`**: the
+  statements touching `range`; per statement sema's `diagnostics` (parse errors, certain
+  misses) and `lint` (one pass of each over the span, bucketed by statement), libpg_query's
+  verdict, then `aggregate`: grouped by statement (`StmtDiagnostics { index, range, items }`,
+  for the editor's per-statement pushes) plus `omitted`. `aggregate(Vec<StmtFindings>)` is the
+  pure merge (public, unit-tested).
+- **libpg_query through a seam** (`PgFirstError::first_error(&PgStatement { index, range, text })
+  -> PgVerdict::{Accepts, Rejects { message, at }, Unavailable, Stale}`). `sql-ide` has no edge to
+  `sql-oracle-pg` and no manifest may change; Task 1a gave `hacivat-sql-editor` that edge "for
+  PG first-error diagnostics, `OraclePriority::Diagnostics`", so the job lives there (carry
+  below), as `sql_split::refine::FragmentOracle` does for Task 46.
+- **What the verdict does** (R-M5-6: libpg_query is PostgreSQL's authority):
+  - `Rejects` → one `parse.pg-oracle` diagnostic (`DiagSource::PgOracle`, `Error`, the message as
+    the only argument, `detail`, verbatim) on the significant token starting at the cursor (an
+    empty range at a cursor elsewhere, clamped to the statement's end; the whole statement
+    without a cursor). Our syntax errors there go (the parser's limit notes stay), the
+    statement's `resolve.missing-*` go (a miss over a statement the server cannot parse is not a
+    fact about one that will run), and lint findings go unless their rule runs on statements
+    with errors (`RuleMeta::accepts_error_nodes`, e.g. rule 20).
+  - `Accepts` → our syntax errors there are our grammar's gaps and are not shown (limit notes
+    stay).
+  - `Unavailable` → ours stand. `Stale` → `Err(Cancelled::PendingWrite)`: the read is stale, never
+    a mix of verdicts.
+  - Asked only when `asks_pg_oracle`: `DialectId::Postgres` with `standard_conforming_strings`
+    on (the forks and a session with it off keep ours, the `## m5-t46-fr1` carry); and never
+    for a statement holding a client substitution (`CLIENT_VAR`, `QUESTION_PARAM`,
+    `NAMED_PARAM`: psql `:name` and friends are rewritten before the server parses, so
+    libpg_query would refuse text the server never sees).
+- **Aggregation rules.**
+  - `parse.not-implemented` is never shown (the decision the `## m5-t25` carry asked for): it
+    marks a statement head whose grammar Hacivat has not written (R-M5-10's other kinds: PG
+    `CREATE ROLE`, `REINDEX`, …), our gap and not the user's error. On PostgreSQL the oracle
+    gives those statements the server's verdict. The code keeps an FTL message for any caller.
+  - The parser's limits (`parse.too-deep`, `-too-many-tokens`, `-too-large`, `-parser-stuck`)
+    become `Severity::Info`: the analysis stopped, the SQL is not known to be wrong (Hue Is
+    Meaning: no red squiggle for our limit).
+  - R-M5-85 kept: a `lint.correctness.unknown-relation|-column` at the range of a
+    `resolve.missing-*` with the same name (white space ignored) is dropped (sema already does;
+    the aggregation repeats it for every caller).
+  - One item per (range, code): the most severe (with its fixes).
+  - Order: start, end, severity (most severe first), source, code, arguments (a total order:
+    the same input gives the same items).
+  - Cap: `MAX_PER_DOCUMENT` = 1,000 items per call (the editor draws as many, UI-EDIT-18
+    step 7); the most severe survive, then the earliest; `omitted` counts the rest (the panel's
+    "N more"). alg/25's case 5 is a test: 5,000 lint warnings → 1,000 kept, 4,000 omitted.
+- **R-M5-13 is untouched.** Our syntax errors keep `DiagSource::Parse` and the oracle's
+  `DiagSource::PgOracle`; `is_syntax` is both. Nothing is delayed, merged into another source or
+  re-sourced here, and an unchanged statement yields identical items, so the editor's hold
+  (Tasks 8/24: syntax items in the caret's statement wait; an exact repeat of a shown one stays
+  drawn) sees exactly what it saw before.
+- **`hover(a, file, at) -> Option<HoverInfo>`**. `HoverInfo { range, kind: HoverKind, title: Msg,
+  rows: Vec<HoverRow { label, value: HoverValue::{Sql, Int, Msg} }>, source_layer:
+  Option<SourceLayer>, signatures (≤ MAX_SIGNATURES = 5, SQL text), signature_count, comment
+  (verbatim, ≤ MAX_COMMENT_LINES = 3 lines), problems: Vec<Diag>, fixes: Vec<Fix> }`;
+  `source()` → `hover.layer.<layer>`, `signatures_msg()` → `hover.signatures` [shown, total]
+  when there is more than one.
+  - Names (`Analysis::names`): a relation (`Table`, `View`, `MaterializedView`, `ForeignTable`,
+    `PartitionedTable`, `Relation` when the catalog gives no kind; rows column count, row
+    estimate; comment), a catalog column (`type`, `null` as SQL `NULL`/`NOT NULL`, `default`,
+    `key` `PRIMARY KEY`, `collation`, `table`; comment), CTE/derived/merged/output columns, a
+    CTE reference, PostgreSQL's whole row, a function (kind from its overloads: function,
+    aggregate, window function, procedure; signatures), schema/database/type; an ambiguous
+    resolution adds `ambiguous` (how many tables have the column).
+  - A column's qualifier part shows its range variable (the relation when the qualifier is its
+    own name, else `Alias` with its table; a CTE or derived table for a local column). A `FROM`
+    alias and a CTE's own name (not name positions) get the same cards.
+  - **Unknown is never an object**: `hover.unknown.<kind>` [the name as written] with
+    `reason` → `hover.reason.<UnknownReason::code()>`; `Missing` → `hover.missing.<kind>`.
+    PostgreSQL attribute notation (T21 C1): an unresolved qualified column adds
+    `possible-call` = `f(rel)` as written.
+  - **Built-in signatures**: from the resolved overloads (M4's name-only rows filled by Task 34's
+    built-ins layer through the overlay); name-only built-in overloads fall back to
+    `sql_catalog::builtin::curated_fn`; an **unqualified, unquoted, unresolved** call on
+    MySQL/MariaDB/SQLite whose curated row exists (and whose `since` the known server version
+    meets) is shown as that built-in with layer `Builtin` without any catalog: a built-in wins an
+    unqualified call there (T21/T34), so this is a fact offline. A qualified call never is.
+  - Signature text: `name(arg TYPE, [optional TYPE], rest TYPE...) RETURNS TYPE`; PostgreSQL
+    writes `VARIADIC rest type`, `OUT`/`INOUT` and `RETURNS SETOF`; procedures have no `RETURNS`;
+    name-only signatures are not listed (nor counted).
+  - `problems`: the aggregated diagnostics whose range holds `at` (no oracle), most severe first,
+    with only `Safe` fixes (R-M5-12; the editor offers Apply fix for the first fix, `## m5-t08`
+    fr1); `fixes` = those Safe fixes. With no name at `at` the card is the first problem
+    (`HoverKind::Problem`, its code and arguments as the title).
+- **Fluent** (`## m5-t35-language` in `locales/{en,tr}/hacivat-core.ftl`, TR marked "Review: PO"):
+  `fluent_id(code)` = `lint-<rule>` for lint codes (Task 32's), else `sql-<code with . as ->`
+  (alg/25 UI-EDIT-18's i18n note names `sql-parse-expected-expression`). `diagnostics::CODES`
+  (27) and `hover::CODES` (56) list every code; `diagnostics::message_args` /
+  `hover::message_args` name each message's variables in argument order (`parse.expected-keyword`
+  [keyword], `parse.reserved-word-as-identifier` [name], `parse.lex-error` [problem, a selector
+  over the lexer's codes], `parse.pg-oracle` [detail], `resolve.missing-*` [name], titles [name],
+  `hover.signatures` [shown, total]; the rest none). TR uses "ifade" for statement (R-M5-22's
+  current term).
+
+### Named exceptions
+
+- The `sql-` Fluent prefix, as Task 32 added `lint-`: `hacivat-l10n-schema::is_valid_id`,
+  `xtask/src/l10n/rules.rs::domain_prefixes` (`hacivat-core`), `xtask/src/l10n/code_scan.rs::ID_MODULES`,
+  `locales/_schema/dynamic-ids.toml` (family `sql-*`: ids built at runtime).
+- `sql-ide/src/lib.rs`: the module doc's fail-closed line (docs only).
+- `sql-ide/tests/seams.rs`: `stub_hover_and_diagnostics_answer_nothing` is now
+  `unknown_file_hover_and_diagnostics_answer_nothing` (the same assertions: a file the database
+  does not hold answers nothing), as Task 33a did for completion (F31: the stub is replaced by
+  the implementation, not weakened).
+
+### Deviations
+
+1. **`HoverInfo`'s shape.** The plan's `rows: Vec<(MsgId, Arg)>` is `HoverRow { label, value }`
+   with `HoverValue::Msg` beside `Sql`/`Int`: the unknown reason is a translated value, not SQL
+   text. `problems` is added (the card's diagnostic part, which the editor lets the service
+   replace). T1a's `lines: Vec<Msg>` is gone (no consumer).
+2. **libpg_query is a seam, not a call** (no manifest edge; above). The plan's job properties
+   (diagnostics lane, coalesced per statement, dropped when stale, off the Run path) are the
+   implementation's, in `hacivat-sql-editor` (carry).
+3. **An unknown statement head has no error of ours** (found while testing): `SELEC 1` is an
+   `UNKNOWN_STMT` with no error by Task 4a's dispatch (`parser.rs` `dispatch_in`: "the PG oracle
+   has the server's verdict"). On PostgreSQL the oracle reports it; on MySQL/MariaDB/SQLite
+   nothing does today. Not changed here (the parser is not this task's); for the controller.
+
+### Tests
+
+`diagnostics.rs` 8: `pg_first_error_supersedes_ours_in_that_statement` (Rejects/Accepts/
+Unavailable per statement, the exact statements asked, Stale → `PendingWrite`),
+`pg_oracle_is_asked_only_where_its_grammar_is_the_servers`,
+`server_text_is_a_verbatim_detail_never_a_message` (a Turkish server message verbatim, no
+cursor, a cursor past the end), `unknown_is_silent_missing_reports` (seed: missing relation and
+column; unloaded schema, no catalog, attribute notation, an unloaded `pg_catalog` call silent;
+R-M5-85), `not_implemented_is_never_shown_and_limits_are_notes`,
+`diagnostics_are_deduplicated_ordered_and_capped` (alg/25 case 5, errors survive a cap, stable
+order, unique (range, code)), `merge_keeps_one_item_per_range_and_code`,
+`diagnostics_are_codes_and_args_only` (every code a machine id with an EN and TR message whose
+variables match `message_args`; SQL arguments come from the text or are selector words).
+`hover.rs` 7: `hover_on_column_shows_type_nullability_and_source_table`,
+`hover_shows_the_source_layer` (COMPL-49's `tmp_x` from file DDL in Script mode; COMPL-50's
+Playground miss), `unknown_is_never_shown_as_an_object`, `mysql_builtin_hover_has_a_signature_offline`
+(the 8.4 snapshot's name-only `DATE_FORMAT` and no catalog: `DATE_FORMAT(date DATETIME, format
+VARCHAR) RETURNS VARCHAR`; a qualified call stays unknown), `signatures_are_capped_and_counted`,
+`hover_offers_safe_fixes_only`, `hover_is_codes_and_args_only`. Both files give the lint a 10 s
+budget (the `## m5-t32-fu` reason: the 5 ms budget is wall-clock). 16 mutations of the new code
+(each verdict arm, Stale, the scs and client-substitution gates, not-implemented, limit
+severity, R-M5-85, dedupe, cap, the curated fallback, possible calls, Unsafe fixes, the comment
+and signature caps, the qualifier card) each fail a test.
+
+### Carries
+
+- **Task 36 (the reader):** implement `PgFirstError` in `hacivat-sql-editor` over
+  `sql_oracle_pg::stack::submit_coalesced(CoalesceKey { document, statement: index }, VersionGate::new(doc_version, version), move || tree::parse_tree(&text))`
+  waited on the pool thread: `Ok` → `Accepts`; `Err(e)` with `is_unavailable`/`refused_by_guard`/
+  `over_a_limit` (the oracle's own refusals) → `Unavailable`, else `Rejects { message: e.message,
+  at: e.cursor }` (`PgError::cursor` is already a **byte** offset into the text, located by
+  `error::locate`; a server `P` would be characters, the `## m5-t37` fact, and is Task 39's
+  execution-error mapping, not this); `JobError::{Stale, Superseded}` → `Stale`;
+  `Panicked`/`Unavailable` → `Unavailable`. Coalesce on the statement index (or its start, as
+  Task 46 does) per document. A `Stale` read is dropped like any `PendingWrite`.
+- **Task 39 (rendering):** `DiagSource::{Parse, PgOracle}` → the editor's `Parse` source (the
+  R-M5-13 hold), `Resolve` → `Semantic`, `Lint` → `Lint`; messages through `fluent_id` and the
+  variables of `diagnostics::message_args` / `hover::message_args` (lint:
+  `sql_lint::rules::message_args`); `omitted` → "N more"; `HoverInfo` → `HoverPart`: title,
+  rows (label message + value: SQL in the code face, numbers through ICU, `Msg` rendered),
+  `source()` as the source line, `signatures` + `signatures_msg()`, `comment` as the verbatim
+  text, `fixes[0]` as Apply fix; the problem part from `problems`. Semantic items are cleared on
+  a catalog refresh (they are recomputed from the new snapshot).
+- **Controller:** the unknown-statement-head gap above (MySQL/MariaDB/SQLite `SELEC 1` shows
+  nothing).

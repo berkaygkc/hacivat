@@ -1,0 +1,391 @@
+//! M5 Task 35: hover (alg/25 UI-EDIT-18 step 5, R-M5-14 content): what a name is, with its
+//! source layer (RES-03), signatures from the filled `FnSig`s or Task 34's curated rows, a
+//! verbatim comment, Safe fixes, and never a certainty the resolution does not have (`Unknown`
+//! says why; `Missing` says so).
+
+use std::sync::Arc;
+
+use sql_catalog::MemCatalog;
+use sql_dialect::{ClientFlavor, DialectCtx, DialectId, ServerVersion};
+use sql_ide::hover::{
+    HoverInfo, HoverKind, HoverValue, MAX_COMMENT_LINES, MAX_SIGNATURES, message_args,
+};
+use sql_ide::{Msg, hover};
+use sql_lint::LintConfig;
+use sql_resolve::{NameKind, ResolveMode, SourceLayer};
+use sql_sema::{ConnId, FileConfig, FileId, SqlDb};
+use sql_syntax::DiagArg;
+use sql_text::TextSize;
+
+const SEED: &str = include_str!("../../sql-testkit/corpus/catalog/seed.json");
+const EN: &str = include_str!("../../../../locales/en/hacivat-core.ftl");
+const TR: &str = include_str!("../../../../locales/tr/hacivat-core.ftl");
+
+fn pg() -> DialectCtx {
+    DialectCtx::new(DialectId::Postgres, Some(ServerVersion::new(16, 0, 0)))
+}
+
+fn mysql() -> DialectCtx {
+    DialectCtx::new(DialectId::MySql, Some(ServerVersion::new(8, 4, 0)))
+}
+
+fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    sql_text::stack::spawn_big_stack("hover-test".into(), f)
+        .expect("a thread")
+        .join()
+        .unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
+/// The hover at `┃` in `text` (the marker removed), in `mode`, against `catalog` when given.
+fn hover_in(
+    catalog: Option<&str>,
+    d: DialectCtx,
+    mode: ResolveMode,
+    text: &str,
+) -> Option<HoverInfo> {
+    let at = text.find('┃').expect("a caret");
+    let clean = text.replacen('┃', "", 1);
+    let catalog = catalog.map(str::to_owned);
+    big(move || {
+        let mut db = SqlDb::new();
+        let connection = catalog.map(|json| {
+            db.set_catalog(ConnId(0), Arc::new(MemCatalog::from_json(&json).unwrap()));
+            ConnId(0)
+        });
+        let config = FileConfig {
+            connection,
+            mode,
+            // A roomy lint budget: the 5 ms per-rule budget is wall-clock time, and a
+            // loaded machine must not add a `meta.rule-budget` note to one run only (as
+            // `sql-sema`'s tests, ## m5-t32-fu).
+            lint: Arc::new(LintConfig {
+                budget: std::time::Duration::from_secs(10),
+                ..LintConfig::default()
+            }),
+            ..FileConfig::default()
+        };
+        db.open(
+            FileId(0),
+            Arc::from(clean.as_str()),
+            d,
+            ClientFlavor::None,
+            &config,
+        );
+        hover(&db.analysis(), FileId(0), TextSize::from(at as u32)).expect("not cancelled")
+    })
+}
+
+fn seed(text: &str) -> HoverInfo {
+    hover_in(Some(SEED), pg(), ResolveMode::Playground, text).expect("a hover")
+}
+
+fn sql(s: &str) -> HoverValue {
+    HoverValue::Sql(Arc::from(s))
+}
+
+fn row<'h>(h: &'h HoverInfo, label: &str) -> Option<&'h HoverValue> {
+    h.rows.iter().find(|r| &*r.label == label).map(|r| &r.value)
+}
+
+fn title_args(h: &HoverInfo) -> Vec<&str> {
+    h.title
+        .args
+        .iter()
+        .map(|a| match a {
+            DiagArg::Sql(s) => &**s,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn hover_on_column_shows_type_nullability_and_source_table() {
+    let h = seed("SELECT c.em┃ail, c.city FROM customers c");
+    assert_eq!(h.kind, HoverKind::Column);
+    assert_eq!(&*h.title.code, "hover.title.column");
+    assert_eq!(title_args(&h), ["email"]);
+    assert_eq!(row(&h, "hover.row.type"), Some(&sql("text")));
+    assert_eq!(row(&h, "hover.row.null"), Some(&sql("NOT NULL")));
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.customers")));
+    assert_eq!(h.source_layer, Some(SourceLayer::Snapshot));
+    // The range is the hovered part of the name.
+    let text = "SELECT c.email, c.city FROM customers c";
+    let s = text.find("email").unwrap() as u32;
+    assert_eq!(h.range.start(), TextSize::from(s));
+    assert_eq!(h.range.end(), TextSize::from(s + 5));
+
+    // A nullable column, unqualified.
+    let h = seed("SELECT ci┃ty FROM customers");
+    assert_eq!(row(&h, "hover.row.null"), Some(&sql("NULL")));
+    assert_eq!(row(&h, "hover.row.type"), Some(&sql("text")));
+    // The default as the server stores it, verbatim.
+    let h = seed("SELECT created_a┃t FROM customers");
+    assert_eq!(row(&h, "hover.row.default"), Some(&sql("now()")));
+    assert_eq!(
+        row(&h, "hover.row.type"),
+        Some(&sql("timestamp with time zone"))
+    );
+
+    // The qualifier is the alias: its relation.
+    let h = seed("SELECT ┃c.email FROM customers c");
+    assert_eq!(h.kind, HoverKind::Alias);
+    assert_eq!(title_args(&h), ["c"]);
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.customers")));
+    // The relation itself, and an alias where it is defined.
+    let h = seed("SELECT 1 FROM custo┃mers c");
+    assert_eq!(h.kind, HoverKind::Table);
+    assert_eq!(title_args(&h), ["public.customers"]);
+    let h = seed("SELECT 1 FROM customers ┃c");
+    assert_eq!(h.kind, HoverKind::Alias);
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.customers")));
+}
+
+#[test]
+fn hover_shows_the_source_layer() {
+    // COMPL-49's table: created above in the file, read in Script mode.
+    let text = "CREATE TABLE tmp_x(a int);\nSELECT a FROM tmp_┃x;";
+    let h = hover_in(Some(SEED), pg(), ResolveMode::Script, text).expect("a hover");
+    assert_eq!(h.kind, HoverKind::Table);
+    assert_eq!(h.source_layer, Some(SourceLayer::FileDdl));
+    let source = h.source().expect("a source line");
+    assert_eq!(&*source.code, "hover.layer.file-ddl");
+    assert!(source.args.is_empty());
+    let h = hover_in(
+        Some(SEED),
+        pg(),
+        ResolveMode::Script,
+        "CREATE TABLE tmp_x(a int);\nSELECT ┃a FROM tmp_x;",
+    )
+    .expect("a hover");
+    assert_eq!(h.kind, HoverKind::Column);
+    assert_eq!(row(&h, "hover.row.type"), Some(&sql("int")));
+    assert_eq!(h.source_layer, Some(SourceLayer::FileDdl));
+    // COMPL-50: Playground ignores the file's DDL, and `public` is loaded: certainly missing.
+    let h = hover_in(Some(SEED), pg(), ResolveMode::Playground, text).expect("a hover");
+    assert_eq!(h.kind, HoverKind::Missing(NameKind::Relation));
+    assert_eq!(&*h.title.code, "hover.missing.relation");
+    assert_eq!(h.source_layer, None);
+    // The snapshot's own table.
+    let h = seed("SELECT 1 FROM ┃customers");
+    assert_eq!(
+        h.source().map(|m| m.code),
+        Some(Arc::from("hover.layer.snapshot"))
+    );
+    // A CTE is the statement's own.
+    let h = seed("WITH x AS (SELECT 1 AS k) SELECT k FROM ┃x");
+    assert_eq!(h.kind, HoverKind::Cte);
+    assert_eq!(h.source_layer, Some(SourceLayer::Local));
+    let h = seed("WITH ┃x AS (SELECT 1 AS k) SELECT k FROM x");
+    assert_eq!(h.kind, HoverKind::Cte);
+}
+
+#[test]
+fn unknown_is_never_shown_as_an_object() {
+    // pg_catalog is not loaded in the seed: no certainty, and the reason.
+    let h = seed("SELECT * FROM pg_catalog.pg_cl┃ass");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Relation));
+    assert_eq!(&*h.title.code, "hover.unknown.relation");
+    assert_eq!(title_args(&h), ["pg_catalog.pg_class"]);
+    assert_eq!(
+        row(&h, "hover.row.reason"),
+        Some(&HoverValue::Msg(Msg {
+            code: Arc::from("hover.reason.not-loaded"),
+            args: Default::default(),
+        }))
+    );
+    assert_eq!(h.source_layer, None);
+    assert!(h.signatures.is_empty());
+    // No catalog at all.
+    let h = hover_in(
+        None,
+        pg(),
+        ResolveMode::Playground,
+        "SELECT * FROM custo┃mers",
+    )
+    .expect("a hover");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Relation));
+    // A certain miss says so.
+    let h = seed("SELECT * FROM no┃pe");
+    assert_eq!(h.kind, HoverKind::Missing(NameKind::Relation));
+    assert_eq!(title_args(&h), ["nope"]);
+    let h = seed("SELECT no┃pe FROM customers");
+    assert_eq!(h.kind, HoverKind::Missing(NameKind::Column));
+    // PostgreSQL attribute notation (T21 C1): `c.nope` may be the call `nope(c)`.
+    let h = seed("SELECT c.no┃pe FROM customers c");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Column));
+    assert_eq!(row(&h, "hover.row.possible-call"), Some(&sql("nope(c)")));
+    // An unqualified call while pg_catalog's functions are not loaded.
+    let h = seed("SELECT no┃w()");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Function));
+    // Nothing to say about a keyword or a literal.
+    assert!(hover_in(Some(SEED), pg(), ResolveMode::Playground, "SEL┃ECT 1").is_none());
+    assert!(hover_in(Some(SEED), pg(), ResolveMode::Playground, "SELECT 1┃2").is_none());
+}
+
+/// A MySQL 8.4 snapshot as M4 reads it: the built-in names without arguments (R-M4-33).
+const MYSQL_84: &str = r#"{ "dialect": "mysql", "lower_case_table_names": 0,
+  "databases": ["hv"], "search_path": ["hv"],
+  "schemas": [ { "name": "hv",
+    "relations": [ { "name": "t", "columns": [ { "name": "d", "type": "datetime" } ] } ],
+    "functions": [ { "name": "DATE_FORMAT", "kind": "function", "builtin": true },
+                   { "name": "NOW", "kind": "function", "builtin": true } ] } ] }"#;
+
+#[test]
+fn mysql_builtin_hover_has_a_signature_offline() {
+    let text = "SELECT DATE_FO┃RMAT(d, '%Y') FROM t";
+    let expect = "DATE_FORMAT(date DATETIME, format VARCHAR) RETURNS VARCHAR";
+    // The snapshot names it; the curated row fills the signature (T34's carry).
+    let h = hover_in(Some(MYSQL_84), mysql(), ResolveMode::Playground, text).expect("a hover");
+    assert_eq!(h.kind, HoverKind::Function);
+    assert_eq!(h.source_layer, Some(SourceLayer::Builtin));
+    assert_eq!(h.signatures, [Arc::from(expect)]);
+    assert_eq!(h.signature_count, 1);
+    // No connection at all: the curated row alone (a built-in wins an unqualified call on
+    // MySQL, so this is a fact without a catalog).
+    let h = hover_in(None, mysql(), ResolveMode::Playground, text).expect("a hover");
+    assert_eq!(h.kind, HoverKind::Function);
+    assert_eq!(h.source_layer, Some(SourceLayer::Builtin));
+    assert_eq!(h.signatures, [Arc::from(expect)]);
+    // A qualified call is a stored routine's: never the built-in.
+    let h = hover_in(
+        None,
+        mysql(),
+        ResolveMode::Playground,
+        "SELECT hv.DATE_FO┃RMAT(d) FROM t",
+    )
+    .expect("a hover");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Function));
+    assert!(h.signatures.is_empty());
+}
+
+#[test]
+fn signatures_are_capped_and_counted() {
+    let overloads: Vec<String> = (0..7)
+        .map(|i| {
+            let args: Vec<String> = (0..i)
+                .map(|k| format!(r#"{{ "name": "a{k}", "type": "int" }}"#))
+                .collect();
+            format!(
+                r#"{{ "name": "f", "kind": "function", "args": [{}], "returns": "int" }}"#,
+                args.join(", ")
+            )
+        })
+        .collect();
+    let catalog = format!(
+        r#"{{ "dialect": "postgres", "encoding": "UTF8", "databases": ["postgres"],
+          "search_path": ["public"],
+          "schemas": [ {{ "name": "public",
+            "relations": [ {{ "name": "t", "comment": "line 1\nline 2\nline 3\nline 4\nline 5",
+              "columns": [ {{ "name": "a", "type": "int" }} ] }} ],
+            "functions": [ {} ] }} ] }}"#,
+        overloads.join(", ")
+    );
+    let h = hover_in(
+        Some(&catalog),
+        pg(),
+        ResolveMode::Playground,
+        "SELECT ┃f(1)",
+    )
+    .expect("a hover");
+    assert_eq!(h.kind, HoverKind::Function);
+    assert_eq!(h.signatures.len(), MAX_SIGNATURES);
+    assert_eq!(h.signature_count, 7);
+    assert_eq!(&*h.signatures[0], "f() RETURNS int");
+    assert_eq!(&*h.signatures[1], "f(a0 int) RETURNS int");
+    let m = h.signatures_msg().expect("a count");
+    assert_eq!(&*m.code, "hover.signatures");
+    assert_eq!(m.args.as_slice(), [DiagArg::Int(5), DiagArg::Int(7)]);
+    // The comment, verbatim, at most three lines.
+    let h = hover_in(
+        Some(&catalog),
+        pg(),
+        ResolveMode::Playground,
+        "SELECT a FROM ┃t",
+    )
+    .expect("a hover");
+    assert_eq!(h.comment.as_deref(), Some("line 1\nline 2\nline 3"));
+    assert_eq!(MAX_COMMENT_LINES, 3);
+}
+
+#[test]
+fn hover_offers_safe_fixes_only() {
+    let h = hover_in(
+        Some(SEED),
+        pg(),
+        ResolveMode::Playground,
+        "SELECT 1 FROM customers WHERE city = NU┃LL",
+    )
+    .expect("a hover");
+    // No name there: the card is the problem itself, with its Safe fix.
+    assert_eq!(h.kind, HoverKind::Problem);
+    assert_eq!(&*h.title.code, "lint.correctness.null-comparison");
+    assert_eq!(h.problems.len(), 1);
+    assert_eq!(h.fixes.len(), 1, "{:?}", h.fixes);
+    assert_eq!(&*h.fixes[0].code, "null-comparison.is-null");
+    // The unused CTE's removal is Unsafe: never offered in one click.
+    let h = hover_in(
+        Some(SEED),
+        pg(),
+        ResolveMode::Playground,
+        "WITH ┃x AS (SELECT 1) SELECT 2",
+    )
+    .expect("a hover");
+    assert_eq!(h.kind, HoverKind::Cte);
+    assert_eq!(h.problems.len(), 1);
+    assert_eq!(&*h.problems[0].code, "lint.suspicious.unused-cte");
+    assert!(h.fixes.is_empty());
+    assert!(h.problems[0].fixes.is_empty());
+}
+
+/// Every message a hover card names has a Fluent message in EN and TR with its variables.
+fn assert_msg(m: &Msg) {
+    let vars = message_args(&m.code).unwrap_or_else(|| panic!("{}", m.code));
+    assert_eq!(vars.len(), m.args.len(), "{}", m.code);
+    let id = sql_ide::diagnostics::fluent_id(&m.code);
+    for (lang, ftl) in [("en", EN), ("tr", TR)] {
+        assert!(
+            ftl.lines().any(|l| l.starts_with(&format!("{id} ="))),
+            "{lang}: {id}"
+        );
+    }
+}
+
+#[test]
+fn hover_is_codes_and_args_only() {
+    let cases = [
+        "SELECT c.em┃ail FROM customers c",
+        "SELECT ┃c.email FROM customers c",
+        "SELECT * FROM pg_catalog.pg_cl┃ass",
+        "SELECT * FROM no┃pe",
+        "SELECT c.no┃pe FROM customers c",
+        "SELECT no┃w()",
+        "WITH x AS (SELECT 1 AS k) SELECT ┃k FROM x",
+        "SELECT ┃d.k FROM (SELECT 1 AS k) d",
+    ];
+    for text in cases {
+        let h = seed(text);
+        assert_msg(&h.title);
+        for r in &h.rows {
+            let label = Msg {
+                code: r.label.clone(),
+                args: Default::default(),
+            };
+            assert_msg(&label);
+            if let HoverValue::Msg(m) = &r.value {
+                assert_msg(m);
+            }
+        }
+        if let Some(m) = h.source() {
+            assert_msg(&m);
+        }
+    }
+    for code in sql_ide::hover::CODES {
+        let id = sql_ide::diagnostics::fluent_id(code);
+        for ftl in [EN, TR] {
+            assert!(
+                ftl.lines().any(|l| l.starts_with(&format!("{id} ="))),
+                "{id}"
+            );
+        }
+    }
+}
