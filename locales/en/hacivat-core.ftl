@@ -1876,3 +1876,115 @@ model-kind-schema-sqlite-attached = { $count ->
         [one] attached database
        *[other] attached databases
     }
+
+## m5-t32-lint
+# Lint messages (alg/13 SQL-LINT-01/02). The diagnostic code `lint.<rule id>` is the message `lint-<rule id with . as ->`; its arguments are the variables, in the order the comments list them. SQL text in a variable is verbatim (never translated). `.title` is the rule's name in the problems panel and the Settings rule table. The long descriptions are `locales/en/docs/lints/<rule id>.md`.
+# Variables:
+#   $name (String) - the relation's name as written, e.g. public.nope.
+lint-correctness-unknown-relation = No table or view named { $name } exists.
+    .title = Unknown table or view
+# Variables:
+#   $name (String) - the column's name as written, e.g. c.nope.
+lint-correctness-unknown-column = No column named { $name } exists here.
+    .title = Unknown column
+# Variables:
+#   $name (String) - the column's name as written, e.g. id.
+#   $count (Number) - how many tables have a column of that name, e.g. 2.
+lint-correctness-ambiguous-column = { $name } is ambiguous: { $count } tables of the query have this column.
+    .title = Ambiguous column
+# Variables:
+#   $operator (String) - the comparison operator as written, e.g. =.
+lint-correctness-null-comparison = Comparing with { $operator } NULL is never true. Use IS NULL or IS NOT NULL.
+    .title = Comparison with NULL
+# Variables:
+#   $expected (Number) - how many columns the INSERT writes, e.g. 3.
+#   $found (Number) - how many values the row has, e.g. 2.
+lint-correctness-insert-values-count = The row has { $found } values for { $expected } columns.
+    .title = Wrong number of values
+# Variables:
+#   $column (String) - the column's name, e.g. email.
+lint-correctness-null-into-not-null = Column { $column } does not accept NULL.
+    .title = NULL into a NOT NULL column
+# Variables:
+#   $column (String) - the column's name, e.g. line_total.
+lint-correctness-insert-into-generated = Column { $column } is generated: the server computes its value.
+    .title = Value for a generated column
+# Variables:
+#   $column (String) - the column's name, e.g. city.
+lint-correctness-missing-group-by = { $column } is neither aggregated nor listed in GROUP BY.
+    .title = Column missing from GROUP BY
+lint-correctness-derived-table-alias = This derived table needs an alias.
+    .title = Derived table without an alias
+# Variables:
+#   $expected (Number) - how many columns the first query of the set operation returns, e.g. 1.
+#   $found (Number) - how many columns this query returns, e.g. 2.
+lint-correctness-set-op-column-count = This query returns { $found } columns, but the first one returns { $expected }.
+    .title = Set operation column count differs
+# Variables:
+#   $name (String) - the alias as written, e.g. total.
+lint-correctness-alias-in-where = { $name } is a select-list alias. WHERE runs before the select list, so it cannot use it.
+    .title = Select alias used in WHERE
+# Variables:
+#   $name (String) - the identifier as written, e.g. a_very_long_name.
+#   $truncated (String) - the first 63 bytes PostgreSQL keeps, e.g. a_very_long_nam.
+lint-correctness-identifier-too-long = { $name } is longer than 63 bytes. PostgreSQL shortens it to { $truncated }.
+    .title = Identifier longer than 63 bytes
+# Variables:
+#   $table (String) - the table's name as written in the statement, e.g. audit_log.
+lint-destructive-delete-without-where = DELETE from { $table } has no WHERE clause, so every row is deleted.
+    .title = DELETE without WHERE
+# Variables:
+#   $table (String) - the table's name as written in the statement, e.g. customers.
+lint-destructive-update-without-where = UPDATE of { $table } has no WHERE clause, so every row changes.
+    .title = UPDATE without WHERE
+# Variables:
+#   $table (String) - the table's name as written in the statement, e.g. customers.
+lint-destructive-always-true-where = The WHERE clause on { $table } is always true, so every row changes.
+    .title = WHERE that is always true
+# Variables:
+#   $table (String) - the table's name as written in the statement, e.g. orders.
+lint-destructive-join-without-on = The join never limits the rows of { $table }, so every row can change.
+    .title = Join without a condition on the target
+# Variables:
+#   $class (String) - what the statement does, as the classifier names it: session, write, ddl, admin or unknown.
+lint-suspicious-read-only-side-effect = { $class ->
+        [session] This statement changes the session, and the connection is read-only.
+        [write] This statement modifies data, and the connection is read-only.
+        [ddl] This statement changes the schema, and the connection is read-only.
+        [admin] This statement runs an administrative command, and the connection is read-only.
+       *[other] This statement may have side effects, and the connection is read-only.
+    }
+    .title = Side effect on a read-only connection
+# Variables:
+#   $name (String) - the CTE's name as written, e.g. totals.
+lint-suspicious-unused-cte = The CTE { $name } is never used.
+    .title = Unused CTE
+# Variables:
+#   $item (String) - the FROM item as written, e.g. orders o.
+lint-suspicious-implicit-cross-join = Nothing in WHERE links { $item } to the other tables, so every row pairs with every other row.
+    .title = Implicit cross join
+# Variables:
+#   $name (String) - the word as written, e.g. select.
+lint-style-identifier-needs-quoting = { $name } is a reserved word. Quote it to use it as a name.
+    .title = Identifier needs quoting
+# Variables:
+#   $name (String) - the rule, group or `all` the comment names, e.g. correctness.null-comparison.
+lint-meta-unused-suppression = This hacivat-ignore comment for { $name } silences nothing.
+    .title = Unused suppression
+# Variables:
+#   $name (String) - the name the comment gives, as written; empty when it gives none, e.g. correctness.nope.
+lint-meta-unknown-rule = Unknown lint rule in a hacivat-ignore comment: { $name }
+    .title = Unknown rule in a suppression
+# Variables:
+#   $rule (String) - the rule's id, e.g. correctness.unknown-column.
+lint-meta-rule-budget = The rule { $rule } took too long on this statement and was skipped.
+    .title = Rule skipped for time
+# The fix labels (Apply fix in hover and the problems panel; `lint-fix-<fix code with . as ->`).
+lint-fix-null-comparison-is-null = Use IS NULL
+lint-fix-null-comparison-is-not-null = Use IS NOT NULL
+# Qualifies the column with one of the tables that has it.
+lint-fix-ambiguous-column-qualify = Qualify the column
+lint-fix-derived-table-alias-add-alias = Add an alias
+# Unsafe: applied only when chosen.
+lint-fix-unused-cte-remove = Remove the CTE
+lint-fix-identifier-needs-quoting-quote = Quote the name

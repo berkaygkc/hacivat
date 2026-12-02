@@ -111,7 +111,7 @@ fn config(w: &World) -> FileConfig {
         connection: Some(C),
         mode: w.mode,
         reduced_tier: w.tier,
-        ..FileConfig::default()
+        ..base()
     }
 }
 
@@ -321,7 +321,7 @@ fn large_file_statement_zero_after_client_command() {
                         connection: Some(C),
                         mode: ResolveMode::Script,
                         reduced_tier: tier,
-                        ..FileConfig::default()
+                        ..base()
                     };
                     db.open(F, Arc::from(text.as_str()), d, flavor, &cfg);
                     let a = db.analysis();
@@ -562,7 +562,7 @@ fn trivia_edit_keeps_hint_and_exec_comment() {
         let cfg = FileConfig {
             connection: Some(C),
             mode: ResolveMode::Script,
-            ..FileConfig::default()
+            ..base()
         };
         let texts = [
             "SELECT id FROM customers /*!50000 , other */;",

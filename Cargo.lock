@@ -9776,6 +9776,7 @@ dependencies = [
  "sql-lexer",
  "sql-parser",
  "sql-resolve",
+ "sql-safety",
  "sql-sema",
  "sql-syntax",
  "sql-testkit",

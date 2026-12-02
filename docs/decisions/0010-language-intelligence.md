@@ -6294,6 +6294,1129 @@ table-level behaviour, no wrappers or quotes, and no `AS name` on a nested path.
   alias-named range items that name no table, so they shadow outer names on PostgreSQL too. The
   m5-t16b-fr1 incomplete-target rules read `JSON_TABLE` (`visit_json_table`).
 
+## m5-t33a — completion context detection and providers
+
+(Task 33a: `crates/sql/sql-ide/src/completion/{mod,context,keywords,providers}.rs`; tests
+`sql-ide/tests/completion_context.rs` and the corpus runner `sql-ide/tests/corpus.rs`. Named
+exceptions below. SQL-COMPL-01, SQL-COMPL-03, R-M5-24, R-M5-25, R-M5-82; corpus rows COMPL-01..04,
+-08, -09, -11..16, -18..21, -23, -24, -26, -29..31, -33..38, -40..42, -46, -49, -50 flipped.)
+
+### What is built
+
+- **`completion::detect(a, file, at, trigger) -> Option<CompletionContext>`** (alg/12 SQL-COMPL-01
+  steps 1-9). The statement holding the caret (touching counts), or the one whose trailing trivia
+  the caret stands in on the same line (no `;` between), else a new statement. The window is lexed
+  with the dialect's profile: inside a comment (a line comment's end included), a dollar body or a
+  number nothing (`None`); inside a string only enum labels (`col = '…'`, `<>`, `!=`, `IN ('…')`,
+  the column resolved through `Analysis::names`, labels from the catalog's enum type or MySQL's
+  `enum(…)`/`set(…)` column type), else nothing. The identifier part by `ident_continue` (ASCII
+  alphanumerics, `_`, non-ASCII, `$` where the profile continues identifiers with it); an opened
+  quote (`"`, `` ` ``, `[`) starts the replace range, and inside a closed quoted name the whole
+  name is replaced. The qualifier path walks left over dots (spaces around them, quoted parts with
+  doubled quotes). No completion right after `*` or in a part starting with a digit.
+- **The marker reparse.** `MARKER = "hacivat_c0mpl3t10n_mark"` replaces the part; the statement
+  is parsed in `Probe { marker: part_start }` and its scopes built over the marker tree, both in
+  one big-stack closure (`ParsePool::run_blocking`'s rule: in place on a big stack). The roles
+  come from the marker token's ancestors (`CompletionContext::roles`, primary first):
+  - `TABLE_REF` in FROM or a JOIN operand → Relation, Schema, Function (set-returning), Keyword;
+    DML targets, `ALTER TABLE`, `TRUNCATE`, `CREATE INDEX … ON`, `LOCK`, `MERGE INTO`, `COPY` →
+    Relation (+ Schema, Keyword unqualified); `DROP <kind>` by its object kind (relations, schemas,
+    types; other kinds nothing);
+  - `COLUMN_REF` → Column, Function, Keyword (qualified: Column); `TYPE_REF` → Type, Schema,
+    Keyword; `CALL_EXPR` name → Function, Column, Keyword;
+  - `INSERT INTO t (` → t's columns minus the listed ones, the `GENERATED ALWAYS` identity and
+    generated columns; `UPDATE t SET` → t's settable columns; `JOIN … USING (` → the joined
+    relation's columns that a left-operand relation also has, minus the listed ones; `ALTER TABLE
+    t DROP|ALTER|RENAME COLUMN`, MySQL `MODIFY|CHANGE [COLUMN]` → t's columns;
+  - a FROM item's alias (`TABLE_REF`/`SUBQUERY_REF`/`FUNCTION_REF` `ALIAS`) → Alias (A8: alias
+    names, keywords once a prefix is typed); a select item's implicit alias (`SELECT f() ┃`) →
+    Keyword (COMPL-26: `OVER`, `FROM`, …); other names (`AS x`, `CREATE TABLE x`, column
+    definitions) → NewName (nothing; keywords once a prefix is typed);
+  - PostgreSQL `SET`/`RESET`/`SHOW` names → Setting (+ Keyword; `SHOW ALL`); `SET search_path TO`
+    → Schema; MySQL `@@` → Setting (system variables); SQLite `PRAGMA` → Pragma; `USE` →
+    Database; `ALTER TABLE t ┃` → the action keywords.
+  - Step 8's fallback (no marker token, or no role): the previous keyword (`FROM|JOIN|INTO|UPDATE|
+    TABLE|TRUNCATE|DESCRIBE|COPY` relations, `SELECT|WHERE|AND|OR|ON|HAVING|BY|SET|WHEN|THEN|
+    ELSE` and `, ( =` columns, `::`/`TYPE` types, `AS` nothing, `USE|DATABASE` databases, `SCHEMA`
+    schemas, else keywords).
+- **Keywords (`keywords.rs`).** The probe's expected set kept to the dialect's keywords. At an
+  optional alias position a second probe parses the text **without the part** at the same offset
+  and adds what may follow (the marker consumed the alias, so the first probe saw only `AS`,
+  `OVER`, …). Added where the grammar reads words without a recorded test: an expression's start
+  words (`CASE CAST EXISTS NOT NULL TRUE FALSE INTERVAL ARRAY ROW CURRENT_*`, `DISTINCT` in a
+  select list; each kept only where it is a keyword of the dialect), `ALTER TABLE`'s actions per
+  dialect, PostgreSQL's `SHOW ALL`, and statement heads where the probe recorded none. Noisy words
+  (`AND OR AS LIKE IN IS NOT`) need a typed prefix; an opened quote or a qualifier offers none.
+- **Scope (step 9).** The marker tree's scopes, or `Analysis::scopes` (the original tree) when the
+  original statement has fewer parse errors; `sql_resolve::visible::visible_at` (below) projects
+  what the caret sees.
+- **Providers (`providers.rs`).** Relations of the search-path schemas (or the written schema;
+  PostgreSQL `db.schema.` only for the current database), the visible CTEs (+40), set-returning
+  functions in FROM, schemas, databases, columns of every level (current +60, outer +30, the
+  detail code `compl.detail.outer-column`), the level's explicit select aliases where the clause
+  sees them as bare names (an alias equal to an input column is offered once, as the column),
+  functions (not procedures), types, settings and MySQL system variables, SQLite `PRAGMA` names
+  (SQLite documentation, 56 names), enum labels, alias names, keywords. Scores per SQL-COMPL-05
+  step 3 as the corpus header (A1) reads it: primary role +100, keyword −20 without a prefix,
+  first search-path schema +15 / later +10 − index, `public` +2, system schema −40, relation
+  mentioned +20 (JOIN operand: not mentioned +10), NOT NULL in WHERE +5, a column not yet written
+  in a select list +5.
+- **Base ranking (`mod.rs`, `base_rank`).** Exact and Prefix tiers on ASCII-folded labels (an
+  empty prefix is Prefix for everything; nothing else matches yet), `tier base + bonus`, sort by
+  `(score desc, label bytes, folded label, label, kind order)`, preselect the first item when
+  Exact/Prefix and it leads by ≥ 50 or is alone, at most `max_items` (the rest makes the list
+  incomplete).
+- **Plain insertion (providers).** Exact catalog spelling, `sql_ident::quote_at` per position (an
+  opened quote keeps the name quoted and closes it); a column qualified by its item's name when
+  another visible item of any level has a same-named column (OnCollisions); a relation qualified
+  by its schema unless `CatalogLookup` resolves the unqualified name to it; the relation's alias
+  appended in FROM items, JOIN operands and the PostgreSQL `UPDATE`/`DELETE` targets (R-M5-24
+  Plain; SQLite's `UPDATE`/`DELETE` targets take `AS alias`, `## m5-t33a-fr2`) by `plain_alias` (SQL-COMPL-03 steps 2-6: words by `_ - space .`, camel case and
+  digit runs, `tbl_`/`t_` dropped, ASCII-lowered initials, `t` when not a plain identifier, equal
+  to the name → none (checked before the suffix, COMPL-14), keyword or collision with the
+  statement's aliases, relations and CTEs → `2..=499`); keywords AsTyped (an all-lower-case
+  typed prefix inserts lower case); functions `name()` with the caret inside unless the signature
+  takes no argument.
+- **Detail codes** (machine ids for Task 38's Fluent rendering, args `Sql`): `compl.detail.column`
+  [item], `compl.detail.outer-column` [item], `compl.detail.output-column`,
+  `compl.detail.relation` [schema], `compl.detail.cte`, `compl.detail.file-ddl`,
+  `compl.detail.schema`, `compl.detail.database`, `compl.detail.function` [schema],
+  `compl.detail.type` [schema], `compl.detail.setting`, `compl.detail.pragma`,
+  `compl.detail.enum-label` [type], `compl.detail.alias` [relation]; `<code>-unverified` (below).
+- **`ItemKind`** gains `Setting` and `Value` (enum labels); the corpus runner names them.
+
+### Decisions
+
+- **Never certain without cause.** A listing, a column list, a function catalog or a settings list
+  the catalog answers `Unknown` adds nothing and sets `is_incomplete` (the editor asks again; Task
+  38 shows "Loading…"); `valid_for` is then `Nothing`, else `IdentifierPrefix`. No connection:
+  keywords, the visible CTEs (their columns too) and, in Script mode, the relations the file's own
+  DDL created before the statement (`StmtContext::deltas`), always incomplete. A qualifier the
+  server's rule cannot compare (`QualMatch::Maybe`) offers the item's columns and marks the list
+  incomplete. A certain `Missing` (a schema that does not exist, a target relation that does not
+  exist) is an empty, complete answer.
+- **R-M5-82 (the viewport-only tier) and unread effects** (corrected in fix round 1). A
+  statement whose context carries `effects_unknown` has an overlay that lists nothing for certain:
+  in the viewport-only tier (above 16,000 statements or 4 MiB, or the editor's reduced tier) that
+  is every statement with any unit before it, a statement or a client command (`## m5-t25-fr1`
+  I2), and in any tier a statement after one nobody could read. Its lists (relations, schemas,
+  databases, routines, types, settings, enum labels) are read from the connection's catalog
+  (`OverlayView::base`, the base view's search path), the items' detail codes get the suffix
+  `-unverified`, the list is incomplete, and an inserted relation is qualified (its re-resolution
+  through the overlay is `Unknown`). Scope columns get no such fallback: the scopes are built over
+  the overlay, whose relation lookups there are `Unknown`, so a column position offers no catalog
+  column and says it is incomplete. Tests `large_file_answers_from_what_is_available`
+  (`FileConfig::reduced_tier`), `enum_labels_after_an_unread_effect_are_unverified_or_incomplete`.
+- **Threads (R-M5-25) and cancellation.** A request is a parse-pool job with its own `Analysis`
+  (Task 36); `detect` asserts a big stack in debug builds once a file is found (an unknown file
+  parses nothing and answers the empty, complete list the T1a seam test checks). The marker parse
+  and its scope build run through one helper that runs in place on a big stack and, in release
+  builds only, hops to a scoped big-stack thread (a safety net: `sql-sema` itself runs on big
+  stacks only). Every read goes through the request's `Analysis`, with a cancellation point
+  between providers: a write or the host's cancel answers `Err(Cancelled)`
+  (`a_cancelled_request_answers_cancelled`). Test hook (no manifest edit, as Task 25's):
+  `#[doc(hidden)] trace_probe_threads` / `take_probe_threads` record each probe's thread and
+  whether it has a big stack (`probe_reparse_runs_on_the_pool`).
+- **Output aliases.** Only explicit select aliases are offered as bare names (COMPL-12's `n`);
+  PostgreSQL's implicit output names (a call's function name) are not, so GROUP BY ranks the input
+  columns alone (COMPL-13's reading: no select-list bonus in GROUP BY).
+- **Matching is ASCII-only for now**: Task 34's `rank` adds the Unicode simple lowercase, the
+  WordPrefix/Substring/Fuzzy tiers and the Turkish-tolerant Folded tier. `MatchTier::Exact` and
+  `Prefix` are the only tiers produced.
+
+### Named exceptions
+
+- **`sql-resolve/src/visible.rs`** (a new module of Task 21's crate, one `lib.rs` line):
+  `visible_at(scopes, at, qualifier) -> Option<Visible>` — the levels innermost first (`depth`),
+  each item's reference name, written path, source (`Relation(RelRef)`, `MissingRelation`,
+  `Cte`, `Derived`, `Function`, `Pseudo`, `Unknown`), columns (`None` when unknown; a column
+  whose name the tree does not know is left out and the item marked `columns_partial`), how the
+  written qualifier compares (`QualMatch::{Yes, No, Maybe}`, through `resolve::item_matches`), its
+  layer; the level's explicit aliases the clause sees as bare names (own level only;
+  `aliases_visible` follows SQL-RES-01's matrix: PostgreSQL bare ORDER BY/GROUP BY, MySQL/MariaDB
+  ORDER BY/GROUP BY/HAVING, SQLite those and WHERE); `uncertain` for a level with an unreadable
+  item, an extra-unknown scope or unread effects; the visible CTEs (a plain WITH list's later
+  sibling not before its text, a body not seeing itself unless the list is recursive). The scope
+  tree's internals stay crate-private; nothing here decides a name.
+- **`sql-sema` `Analysis::dialect(file) -> Option<(DialectCtx, ClientFlavor)>`** (Task 25's
+  `lib.rs`): the marker text is parsed in the file's SQL context.
+- **`sql-ide/tests/corpus.rs`** (Task 10's runner, as its module doc asks the flipping task): the
+  row's text, its catalog fixture (`MemCatalog::from_json`) and its resolve mode through
+  `SqlDb`; the `outer` flag reads `compl.detail.outer-column`; `Setting`/`Value` kind names.
+  `sql-ide/tests/seams.rs`: a comment (the stub test still holds for a file the database does not
+  hold).
+- **Corpus:** the 34 rows' `status` flipped to `active` (nothing else in `compl.toml` changed);
+  **new file `sql-testkit/corpus/catalog/seed-mysql.json`** (R-M5-55 routed it to Task 34, but
+  COMPL-41/-42 are Task 33a's rows): FX-SEED-PG's MySQL form as datagrip/13 §3.1.2 describes it
+  (database `hv`, the eight tables with `ENUM`, `JSON`, `BINARY(16)`, `BLOB`, `AUTO_INCREMENT`, the
+  STORED generated column, the FKs), `lower_case_table_names = 0`, `search_path ["hv"]`, the system
+  schemas unloaded, and 16 system variable names of the MySQL 8.4 Reference Manual ("Server System
+  Variables"). COMPL-41's top three (`orders`, `visits`, `numbers`) follow from those eight names.
+
+### Deviations
+
+1. **The ranking and insertion stand-ins live in Task 33a's files** (`mod.rs::base_rank`,
+   `providers.rs` insertion and `plain_alias`), so `rank.rs`, `alias.rs` and `insert.rs` stay
+   Tasks 34's and 33b's untouched. The corpus rows Task 33a flips need a first item, an inserted
+   alias (`orders o`) and collision qualification (COMPL-15) now; Tasks 33b/34 replace the call
+   sites (`base_rank`, `relation_insert`, `alias_for_insert`, the column insert in
+   `scope_columns`) with their functions.
+2. **Role names** (`SET ROLE`, `GRANT … TO`): `CatalogView` has no role list, so those positions
+   offer keywords only (carry: the M4 catalog seam and Task 38).
+3. **Dollar bodies and MySQL executable comments** answer nothing (step 1 completes inside them
+   as SQL: the child document is SQL-PARSE-05's, v1.x; the executable comment's nested tokens are
+   a carry for Task 38's MySQL rows).
+4. **MySQL `SHOW ┃`** parses as an unknown statement: the fallback offers keywords only.
+5. **Trailing trivia** belongs to the statement only on the same line (SQL-COMPL-01 step 1 as
+   written): on a new line after an unterminated statement with nothing typed the caret starts a
+   new statement (statement keywords); typing one character puts it back into the statement.
+
+### Tests
+
+`completion_context.rs` 13: the plan's 9 (`select_list_offers_columns_of_from_first`,
+`qualified_star_column_only_from_that_alias`, `insert_column_list_excludes_listed_and_generated`,
+`opened_quote_keeps_the_quote_in_the_replace_range`,
+`merge_not_matched_insert_values_sees_only_source`, `outer_column_is_marked_outer`,
+`no_completion_inside_a_plain_string_or_comment`,
+`no_connection_offers_keywords_ctes_and_file_ddl`, `probe_reparse_runs_on_the_pool`) and
+`unloaded_namespace_is_incomplete_not_empty`, `relations_insert_with_their_alias`,
+`large_file_answers_from_what_is_available`, `a_cancelled_request_answers_cancelled`; the unit
+test `plain_alias_follows_compl_03_steps_2_to_6`; the corpus runner over the 34 flipped rows.
+Every new test fails against the fail-closed stub (checked by an early-return mutation); the
+corpus rows fail it by `sql-testkit`'s `fail_closed_answers_fail_every_runnable_row`.
+
+### Found on `m5` (not this task's)
+
+- `sql-sema/tests/backdating.rs` (`adding_a_column_in_script_mode_reruns_dependents_only`,
+  `comment_edit_does_not_rerun_resolve`, `unchanged_catalog_refresh_backdates_resolve`) and
+  `tests/graph.rs` (`large_files_read_no_earlier_statement`, `closing_a_file_drops_its_inputs`,
+  `create_table_if_not_exists_is_read_with_the_catalog`,
+  `a_file_waits_for_its_connections_catalog`) fail at `1d15774f` (also in the controller's
+  merge verification of that tip): Task 31's `lint.correctness.unknown-column` now reports beside
+  `resolve.missing-column`, and the tests count both (10 statements give 20 diagnostics). This
+  task touches neither crate's behaviour.
+
+### Carries
+
+- **Task 33b:** replace the plain insertion with `render_insertion` (re-resolution on a scratch
+  copy, escalation, the qualification settings, `pg_server_encoding` from `ServerFacts`) and
+  `plain_alias` with `generate_alias` (custom aliases, Unicode simple lowercase for non-ASCII
+  capitals, which `plain_alias` leaves as `t`); `CompletionContext` holds what it reads
+  (`qualifier`, `replace_range`, `quote`, `takes_alias`, `alias_for`, `stmt`).
+- **Task 34:** replace `base_rank` with `rank` (keep A1-A3 for the flipped rows); `count(` `*`;
+  JOIN items in `join_operand` positions; the curated function rows (PostgreSQL built-ins stay
+  `Unknown` while `pg_catalog` is not loaded, so those positions stay incomplete);
+  `seed-mysql.json` exists now (extend it, don't recreate it).
+- **Task 36:** run `completions` as a pool job with a fresh `Analysis`; cancel it on the next
+  keystroke (`Analysis::cancel_handle`); an `Err(PropagatedPanic)` is an empty result.
+- **Task 38:** render the detail codes above (and their `-unverified` forms) through Fluent; show
+  "Loading…" while `is_incomplete` comes from an unloaded namespace; keyword case from settings
+  (`AsTyped` is the default here).
+
+## m5-t33a-fr1 — review fix round 1 (supersedes the m5-t33a points named below)
+
+(Review of `d3e26e56`; the reviewer's hostile probes are kept as
+`sql-ide/tests/completion_fr1.rs`, 14 tests, one `#[ignore = "perf"]`.)
+
+- **I1: cost and cancellation.** Relations are de-duplicated with a `HashSet` (a `Vec` scan made
+  40,000 relations quadratic). A relation's insertion (its re-resolution, qualification and
+  alias) is no longer rendered for every candidate: the candidate carries its `RelRef`
+  (`Candidate::defer`) and `base_rank` renders the insertion of the items it keeps only
+  (`providers::render_deferred`). Every provider adds candidates through `P::push`, which reads
+  the request's snapshot every 1,024 candidates (a cancellation point inside the loops; a
+  cancelled read stops the provider and the request answers `Err(Cancelled)`). Measured, release:
+  **20,000 relations after `FROM` in 3.4 ms** (`HV-FACT T33a completion_20k_relations_ms`); test
+  `twenty_thousand_relations_complete_under_twenty_ms` asserts < 20 ms in release.
+- **I2: the statement at the caret comes from the split and the lexer** (supersedes m5-t33a's
+  "statement holding the caret" and deviation 5's mechanism; the same-line rule stands). Named
+  exception in Task 25's crate: `Analysis::segments(file) -> Vec<Segment { range, kind:
+  Terminator | CopyData | Client }>`, the editor-mode split's terminators (and lone `;`),
+  `COPY … FROM STDIN` data through its `\.` line, and client commands (`SplitOut::segments`,
+  computed with `split`). `region_at`: inside `COPY` data or a client command nothing; inside a
+  statement's strict range that statement; else the gap after the last statement or segment
+  before the caret is lexed (`lex_with_client`, the file's flavor): a caret in a comment (a line
+  comment's end included) is nowhere, and the previous statement owns the caret only when no
+  segment ended it and no line break outside comments lies between; otherwise a new statement
+  starts at the gap (so `\set x 1\nSEL┃` offers `SELECT`). No raw `;` or `\n` scan is left; the
+  window under the caret is lexed with the client flavor too.
+- **I3: a definition's new name** (`CREATE TABLE|VIEW|MATERIALIZED VIEW|FUNCTION|PROCEDURE|
+  SEQUENCE|TYPE|DOMAIN|TRIGGER|POLICY|EVENT|VIRTUAL TABLE|EXTENSION|SCHEMA|USER|ROLE ┃`, the
+  statement's first `QUALIFIED_NAME`) is `NewName`: nothing offered, keywords only once a prefix
+  is typed. `CREATE TRIGGER … ON ┃` and `CREATE POLICY … ON ┃` stay relation positions, `REFERENCES
+  ┃` is one; `NAME` positions (`CREATE INDEX ┃`, `CREATE SCHEMA ┃`, `ALTER … RENAME TO ┃`, column
+  definitions) were already `NewName`.
+- **I4: never an empty, complete answer where something is unknown.**
+  - Enum labels: an unresolved or `Unknown` column, a column the catalog does not list, a type the
+    lists cannot place are incomplete; a certain miss or a certainly non-enum type (a catalog type
+    of another kind, or one of the built-in names `providers::BUILTIN_TYPES`) is empty and
+    complete. The types are read through `listing` (`-unverified` after an unread effect); the
+    statement's catalog is now in the enum context (it was `None`). Assignments are enum
+    positions too: `UPDATE t SET c = '┃'`, `INSERT INTO t (…, c) VALUES (…, '┃')` and, without a
+    column list, by position (`CompletionContext::enum_target`, `EnumTarget::{Name, Ordinal}`).
+    The string's own quote (`'`, MySQL's `"`) starts the replace range and is doubled in a label.
+  - Schema-qualified routines: a qualified `COLUMN_REF` is `Column, Function` and a qualified FROM
+    item `Relation, Function`; `functions` lists the written schema's routines (`public.my┃`,
+    `FROM public.ge┃`, set-returning only in FROM, `CompletionContext::set_returning`).
+  - New roles `RoleName` (`SET ROLE ┃`, `SET SESSION AUTHORIZATION ┃`, `GRANT … TO ┃`) and
+    `ObjectName` (`DROP INDEX|SEQUENCE|FUNCTION|… ┃`, a psql `:var`, a MySQL `@var`, a
+    parameter): the catalog view has no such list, so the answer is empty and incomplete, with no
+    keyword (supersedes m5-t33a deviation 2's "keywords only").
+  - `JOIN … USING (`: each operand's catalog relations are read through nested joins and
+    parentheses only; a derived table, a function or any other item makes the answer incomplete
+    (`ColumnSource::Using::unknown`); a subquery's inner relations are never taken for its columns.
+  - A marker in an unknown statement (the grammar does not read it yet; MySQL `SHOW ┃`) makes the
+    answer incomplete (`CompletionContext::unmodelled`).
+- **Minors.** `X'…'`/`B'…'` strings and psql `:'var'` complete nothing. The qualifier walk crosses
+  line breaks (`\n`, `\r\n`). After a complete operand of a condition (`WHERE`, `HAVING`, `ON`,
+  `CASE WHEN`; the previous token ends an expression node that does not hold the marker) the
+  operators `AND OR IS IN NOT LIKE ILIKE BETWEEN COLLATE` are expected (the noisy ones need a
+  prefix). MySQL `@@session.┃`/`@@global.┃` offers the system variables. The relation after
+  `UPDATE` takes an alias on MySQL/MariaDB too, and after MySQL's `DELETE FROM` from 8.0.16 (an
+  unknown version and MariaDB take none). Executable comments before the caret are read as the
+  server reads them for the marker parse: a running one (or one whose gate is unknown) keeps its
+  body without its opener and `*/`, one that does not run becomes spaces (offsets kept). `FROM t,
+  LATERAL ge┃` (the parser's `ERROR`) falls back to the set-returning functions.
+- **m5-t33a's R-M5-82 bullet is corrected in place** (that section is unmerged): the viewport
+  tier's unknown fold applies after any unit, client commands included, and scope columns there
+  are `Unknown` (incomplete), not "as the scopes found them".
+
+### Carries (added)
+
+- **Task 43:** one keystroke reparses the whole statement twice at most (the marker parse and, at
+  an alias position, the probe without the part) and rebuilds its scopes: a 50,000-item select
+  list (1.2 MB, one statement) takes about 4.8 s in a debug build. Measure it in release and, if
+  it is over budget, reparse only the node around the marker (alg/12 SQL-COMPL-01's "node-level
+  reparse" for huge statements).
+- **Task 38:** `RoleName`/`ObjectName` positions and unknown statements answer an empty,
+  incomplete list: show "No suggestions available here" rather than "Loading…" for them.
+
+## m5-t33a-fr2 — re-review follow-ups (supersedes the m5-t33a-fr1 points named below)
+
+- **SQLite `UPDATE`/`DELETE` targets** (Important): SQLite's `qualified-table-name` reads an
+  alias only after `AS` (`UPDATE orders o SET …` is a syntax error), so the inserted relation is
+  `orders AS o` there (`CompletionContext::alias_as`); FROM items keep the plain form, PostgreSQL
+  and MySQL/MariaDB targets keep `orders o`. Test `sqlite_dml_target_alias_takes_as`.
+- **COPY data and client commands** answer nothing from their first byte on (`start <= caret`):
+  a caret at column 0 of a data line or of a client command is inside it. Test
+  `copy_data_at_a_line_start_completes_nothing`.
+- **Enum labels and backslashes.** MySQL's `COLUMN_TYPE` labels are unescaped when read (`\x`
+  → `x`, a doubled quote → one). The string under the caret says whether a backslash escapes
+  there (`CompletionContext::string_backslash`): PostgreSQL `E'…'` (or `standard_conforming_strings`
+  off) yes, a plain PostgreSQL or SQLite string no, MySQL/MariaDB unknown (the session's
+  `NO_BACKSLASH_ESCAPES` is not known here; `QuoteCtx` never trusts it). The typed prefix is
+  unescaped accordingly (a doubled quote, and a backslash escape where one may apply, so MySQL's
+  `'it\'┃` matches `it's`); the closing quote is found past escaped and doubled quotes. A label
+  is inserted with its quote doubled and, where a backslash escapes, its backslashes doubled;
+  where that is unknown a label holding a backslash is not offered (no spelling is right under
+  both modes) and the list is incomplete. Test `enum_labels_are_escaped_for_their_string`.
+- **An executable comment after the caret** (`SELECT ┃ /*!40101 SQL_NO_CACHE */ FROM t`, or a
+  caret inside one) is not opened for the marker parse (fix round 1 opens those before the
+  part only): the parse keeps it as a token, may leave the rest in an `ERROR`, and the answer is
+  whatever the roles there allow, or the previous-keyword fallback; a caret inside one answers
+  nothing. It fails closed (fewer items, never a wrong insertion); opening the whole statement's
+  executable comments is a carry for Task 38's MySQL rows.
+
+## m5-t32 — lint rules 11-20 and the rule documentation
+
+(Task 32: `crates/sql/sql-lint/src/rules/{correctness_more,destructive,suspicious,style}.rs`, the
+registry block `## m5-t32-registry` in `rules/mod.rs`, `locales/{en,tr}/docs/lints/*.md`, the
+FTL block `## m5-t32-lint` in `locales/{en,tr}/hacivat-core.ftl`; tests
+`sql-lint/tests/rules_rest.rs`. Named exceptions are listed below. SQL-LINT-02 rows 11-20.)
+
+### Controller rulings taken here
+
+- **R-M5-84 (named exception).** `sql-lint` gains the normal dependency `sql-safety`
+  (`Cargo.toml` plus the `Cargo.lock` line). Rules 13-16 must carry SAFE-07's codes and never
+  be weaker than the classifier, and rule 17 must use the classifier; `sql-lint` reached
+  neither (T27's own-tree reasons are not merged).
+  - **check-deps:** passes without a rule change.
+    - No cycle: `sql-safety` does not reach `sql-lint`.
+    - `BackendOutsideOwner` is unchanged: `sqlparser` stays a direct dependency of
+      `sql-safety` only, and `pg_query` of `sql-oracle-pg` only.
+    - `ResolveBelowSafety` is unaffected: `sql-resolve` does not reach `sql-lint`.
+    - `sql-lint` stays salsa-, tokio- and l10n-free.
+  - **How the rules read it:**
+    - The engine classifies a statement once, and only when one of rules 13-17 runs on it
+      (`Rule::uses_safety`, `Rule::check_safety`).
+    - The context is T25's `safety` query's: `ClassifyCtx::new(dialect, ClientFlavor::None,
+      Expect::SingleStatement)`, syntax only.
+    - `LintCtx` is unchanged.
+    - The classification's own time is not charged to a rule's 5 ms budget; each rule's
+      `check_safety` is.
+  - **Carry → T36:** pass `sql-sema`'s cached `safety` report to the lint instead of
+    classifying again.
+- **"Weak warning" → `Info`** (SQL-LINT-02 row 19; `## m5-t31` deviation 5): `Severity` has no
+  weaker level. Accepted.
+
+### What is built
+
+- **11 `correctness.alias-in-where`** (Semantic, Error).
+  - Dialects: PostgreSQL, MySQL, MariaDB, SQL Server and Oracle. SQLite reads select aliases
+    in WHERE (T21 resolves them there), and the PG-wire forks are not verified.
+  - Fires on a one-part column directly in a `SELECT` core's `WHERE` (not in a nested query)
+    that spells one of the core's select-list aliases (`ident_eq`) and resolves `Missing`.
+  - Silent when an input column of that name exists, or when the columns are not known.
+- **12 `correctness.identifier-too-long`** (Syntax, Warning, PostgreSQL).
+  - Fires on a `NAME`/`NAME_REF` token whose identifier (quotes removed, doubled quotes
+    undone) is over `PG_MAX_IDENT_BYTES` (63) bytes.
+  - Arguments: the name as written, and the truncated form (`sql_ident::fold`).
+- **13-16 `destructive.*`** (Syntax, Warning) are the classifier's `StmtReport::destructive`
+  reasons:
+  - `NoWhere` on a `DELETE` → 13, on an `UPDATE` → 14. The DML is the `DELETE_STMT` or
+    `UPDATE_STMT` of our tree that holds the reason's target, else the report's kind.
+  - `AlwaysTrue` → 15; `JoinWithoutOn` → 16.
+  - Range: that UPDATE or DELETE (a data-modifying CTE's own DELETE; else the statement).
+    Argument: the target as written.
+  - A statement with parse errors is not run, as for every rule without `accepts_error_nodes`.
+  - `delete_without_where_matches_safe07_code` checks 22 statements over four dialects (the
+    UNSAFE rows of `alg/13` SAFE-07 and more): the `destructive.*` findings are exactly the
+    classifier's reasons, mapped by code.
+- **17 `suspicious.read-only-side-effect`** (Syntax, Error).
+  - `LintConfig::connection_profile: Option<sql_safety::Profile>` is a session fact the app
+    sets (T40), like `sql_mode`, and is layered like the other facts.
+  - With a read-only profile (`ReadOnly`, `ReadOnlyPlusExplain`), the rule fires when
+    `decide(report, profile, Actor::Human)` does not allow the statement. `None` or another
+    profile: silent.
+  - So it says what Run refuses, including a `SELECT nextval(…)` the parser calls a select,
+    and not the harmless `SET` the policy relaxes.
+  - Argument: the decision's class (`session`, `write`, `ddl`, `admin`, `unknown`; the message
+    selects on it).
+- **18 `suspicious.unused-cte`** (Semantic, Warning; fix `unused-cte.remove`, Unsafe).
+  - Silent on an empty scope tree.
+  - A CTE is unused when no name token of the statement outside it loosely spells its name
+    (unquoted, ASCII lower case). Exceptions:
+    - another CTE's own name (a shadowing inner `WITH`);
+    - a one-part table reference that resolves `Found` elsewhere or `Missing`.
+  - Every other spelling, or an `Unknown` resolution, counts as a use (R-M5-57).
+  - A self-reference in a recursive body does not count. A data-modifying CTE is never
+    reported (it runs anyway).
+- **19 `suspicious.implicit-cross-join`** (Semantic, Info).
+  - Looks at a `SELECT` core with two or more comma FROM items. Items are joined by the
+    top-level `AND` conjuncts of `WHERE`:
+    - a qualified column joins the items its qualifier may name (loose);
+    - an unqualified column joins the one item whose table it resolves to.
+  - A column that cannot be placed silences the core. A `LATERAL` subquery, table function,
+    `JSON_TABLE` or `XMLTABLE` item silences it too.
+  - Each component after the first is reported at its first item.
+  - Silent on an empty scope tree.
+- **20 `style.identifier-needs-quoting`** (Syntax, Warning, `accepts_error_nodes`; fix
+  `identifier-needs-quoting.quote`, Safe).
+  - Fires on a bare word where the parser recorded `ReservedWordAsIdentifier`, or SQLite's
+    `ExpectedIdentifier` at a reserved word (`sql_parser::is_reserved_word`) alone in an error
+    node.
+  - The fix spells the name the server would have stored: PostgreSQL folds it first, through
+    `sql_ident::quote_at` at the token's position.
+- **Fix forms** (named exception in `fix.rs::read_form`, the `## m5-t31` carry; `read_form`
+  now also takes the whole text's parse errors):
+  - `unused-cte.remove`: deletes exactly `suspicious::remove_span`, with nothing inserted.
+    - Spans: the whole `WITH` clause (plus following blanks) for a single CTE; the CTE plus its
+      following comma (plus blanks); or, for the last CTE, the preceding comma plus the CTE.
+    - Not offered when a comment would go.
+    - Re-proven in `read_form`: scopes are rebuilt over `FixEnv::catalog` (or no catalog), and
+      `cte_unused` must hold, else `Unproven`.
+    - The reference text holds two blanks in the span, and the usual chain verifies it.
+    - Unsafe: only `FixPick::One` or `FixPick::Fix` apply it; `All` and `fix_loop` never do.
+  - `identifier-needs-quoting.quote`: replaces exactly the reported token with
+    `style::quoted_word`; the token must still carry the parse error.
+- **Registry and messages.**
+  - `rules::registry()` concatenates the five modules' rule lists in SQL-LINT-02's order (20
+    rules) once.
+  - `rules::message_args(id)` names each message's arguments by position, for the 20 rules
+    and the 3 `meta.*` notes; the app (T39) passes argument `i` as that variable.
+  - `rules::FIX_CODES` lists the 6 fix codes.
+- **Fluent and docs.**
+  - `lint-<rule id with . as ->` (value plus `.title`) for the 20 rules and the 3 `meta.*`
+    notes, and `lint-fix-<fix code with . as ->` for the 6 fix labels.
+  - EN and TR; TR is marked "Review: PO"; SQL text stays verbatim.
+  - `locales/{en,tr}/docs/lints/<rule id>.md`: id, group, default severity, analysis level,
+    dialects, fix (with its codes), what it reports, a reported and a not-reported SQL example
+    (never translated), notes, and how to suppress it.
+  - `every_rule_has_en_and_tr_docs_and_fluent_ids` checks every message's variables against
+    `message_args`, every fix label, and every doc's facts, and that no doc names a missing
+    rule.
+- **Corpus** (`tests/corpus.rs`):
+  - Script mode as `sql-sema` reads a script: `fold_effects` over the earlier statements'
+    `stmt_effects`, and `overlay_view` with `CatalogLookup::overlay`.
+  - `connection.read_only` maps to `connection_profile` (`ReadOnly` / `ReadWriteDml`).
+  - INSP-04, -08, -14 and -26 are flipped to `active`: all 12 INSP rows of the v1 rules run,
+    and the ignored gate test `no_pending_insp_rows_at_the_gate` passes.
+  - The UNSAFE-02 and -04 parity rows are goldens in `rules_13_to_16_destructive`; there is no
+    UNSAFE lint family in the corpus.
+
+### Named exceptions
+
+- `sql-lint/Cargo.toml` and `Cargo.lock` (R-M5-84).
+- `sql-lint/src/engine.rs`: `Rule::{uses_safety, check_safety}` (default methods) and the
+  once-per-statement classification.
+- `sql-lint/src/config.rs`: `LintConfig::connection_profile`.
+- `sql-lint/src/fix.rs`: the two forms, plus `read_form`'s `errors` argument.
+- The `lint-` Fluent prefix:
+  - `hacivat-l10n-schema::is_valid_id`;
+  - `xtask/src/l10n/rules.rs::domain_prefixes` (`hacivat-core`);
+  - `xtask/src/l10n/code_scan.rs::ID_MODULES`;
+  - `locales/_schema/dynamic-ids.toml` (family `lint-*`: the ids are built at runtime).
+- T31's tests:
+  - `rules_correctness.rs::unknown_lookup_never_reports` now filters to `correctness.*`.
+    `SELECT id FROM customers, orders` is a certain implicit cross join whatever the catalog
+    says. `unknown_lookup_never_reports_for_rules_11_to_20` covers the new rules.
+  - `seams.rs::stub_lint_reports_nothing` became `delete_from_t_is_delete_without_where`
+    (exactly rule 13 over `DELETE FROM t`; the `## m5-t31` deviation 3 carry).
+
+### Deviations
+
+1. **"Weak warning" is `Info`** (R-M5-84 accepted it).
+2. **Rule 20 covers reserved words only.** It reports what the parser marks: a reserved word in
+   a name position, which the server refuses. The other "misread" case of SQL-RES-02 is left to
+   `correctness.unknown-relation`: PostgreSQL folding `Users` to `users` while only `"Users"`
+   exists. A `-` inside a name is a different statement, not one name.
+3. **Rule 11 and rule 2 may both report** the same `WHERE` alias (rule 2's `Missing`, with a
+   catalog). The codes differ, so T35's dedup by `(range, code)` keeps both. Rule 11's message
+   says why.
+4. **Rule 17's level is `Syntax`.** The classifier runs without a catalog (T25's reading);
+   SQL-LINT-02's "(+Catalog)" (function volatility) arrives when T36 passes sema's report.
+
+### Carries
+
+- **T36:** pass the cached `safety` report instead of classifying again (R-M5-84). The lint
+  then uses the report the badge shows.
+- **T40:** fill `LintConfig::connection_profile` from the connection's profile (and keep it
+  `None` when unknown). Offer `unused-cte.remove` only as an explicit pick (it is Unsafe; "fix
+  all" already skips it). Show the `.title` and the docs.
+- **T39:** render `lint-<id>` with the variables of `sql_lint::rules::message_args(id)` in
+  argument order. Fix labels are `lint-fix-<code>`.
+- **T42:** the rule table can list `rules::registry()` with each `lint-<id>.title`.
+
+
+## m5-t32-fu — one source per unknown name in sema (R-M5-85); the sema tests' lint budget
+
+After merging m5 332de35e (T25), seven `sql-sema` tests failed on plain m5 too (T25 meets T31):
+`analyse` reported each unknown name twice, as `resolve.missing-*` and as lint rule 2's
+`correctness.unknown-column`.
+
+- **R-M5-85 (controller; named exception in T25's `sql-sema/src/queries.rs`).**
+  - `resolve.missing-*` (the certain misses of `diagnostics`) is the one source of truth for
+    an unknown name.
+  - Sema's `lint` query drops `lint.correctness.unknown-relation` / `.unknown-column` when a
+    `resolve.missing-*` diagnostic of the same statement has the same range and the same name
+    (white space ignored).
+  - It reads `diagnostics` only when such a lint finding exists.
+  - The rules stay in `sql-lint` for direct callers (the INSP corpus, Karagöz later).
+  - The seven tests pass as written; `tests/lint_dedupe.rs` pins the rule, and other lint
+    findings are kept.
+  - **Carry → T35** (hover and diagnostics aggregation): keep this one-source rule when
+    aggregating.
+- **The sema tests' lint budget.**
+  - `review_fr1::incremental_equals_fresh_under_random_edits` flaked: under machine load a
+    wall-clock `meta.rule-budget` note (5 ms) appeared in one run and not in the other.
+  - `tests/support::base()` now gives every sema test file configuration a 10 s budget, as
+    `sql-lint`'s tests do; `engine.rs` tests the budget itself deterministically.
+  - **Carry → T43:** measure the per-rule budget in thread CPU time, not wall clock.
+
+## m5-t32-fr1 — review fix round 1 (supersedes the m5-t32 points named below)
+
+Hostile review of `fe5c1906`. Rules 13-16 matched the classifier in 80+ probes, rule 17 behaves
+as specified, the quote fix spells the right name on PostgreSQL and MySQL, and the R-M5-85
+dedupe is safe. Tests: the `## m5-t32-fr1` parts of `sql-lint/tests/rules_rest.rs`.
+
+- **C1 → R-M5-86 (controller): the SQLite quote fix needs the catalog.** Supersedes rule 20's
+  fix as described in `## m5-t32`.
+  - SQLite reads a `"…"` that names no column as a string (the DQS fallback). So
+    `DELETE FROM t WHERE all <> 1` fixed to `WHERE "all" <> 1` would compare two strings and
+    delete every row when `t` has no column `all`.
+  - On SQLite the fix is offered only when `style::sqlite_quote_proven` holds. It puts the
+    quoted name in place of the word, re-parses the statement and builds its scopes over the
+    catalog. The quoted name must then resolve `Found` and not ambiguous: a column in a column
+    position, or a relation in a `TABLE_REF`.
+  - `read_form` proves it again with `FixEnv::{catalog, context}`. Without a catalog the result
+    is `Unproven`.
+  - Without the proof, the diagnostic stays and has no fix. PostgreSQL, MySQL and MariaDB are
+    unchanged: their quotes always name an identifier.
+  - Tested by `sqlite_quote_fix_needs_the_catalog`, using the review's DELETE:
+    - no catalog: no fix;
+    - a catalog without the column: no fix;
+    - the column present: fixed, and `Unproven` without that catalog;
+    - a `FROM select` with and without the table.
+  - **Carry C-M5-10 → T27 (SAFE-07 semantic):** on SQLite, a `"x"` that resolves to no column
+    is a string under DQS. So `WHERE "x" <> 1` is in effect always true, and the classifier
+    must flag it. An unknown resolution must be treated as possibly constant.
+- **I1 — non-ASCII names may fold alike.** Supersedes the "loose" comparison of rules 18 and
+  19.
+  - `suspicious::may_equal` replaces the ASCII-only equality. Two loose keys may name the same
+    object when they are equal. They also may when they have the same length and every
+    differing character pair holds a non-ASCII character.
+    - This covers MySQL with an unknown `lower_case_table_names` (`İl` and `il`, `ÇTE` and
+      `çte`) and PostgreSQL on a single-byte or unknown encoding.
+  - `cte_unused` treats such a token as a possible use, asking `resolve_name` for one-part
+    table references, as for equal keys.
+  - Rule 19 matches a qualifier to every item it may name.
+  - Tested by `non_ascii_names_that_may_fold_alike_count_as_the_same`: MySQL, MariaDB and PG
+    without a catalog, `FROM Şehir, b WHERE şehir.id = b.id`, and the certain cases that still
+    report.
+- **Minors.**
+  - **Rule 19, correlated subqueries.** A qualified column whose qualifier names no item is an
+    outer value. Each distinct outer `qualifier.column` is a node of the union-find, so items
+    tied to the same outer value are connected:
+    `EXISTS (SELECT 1 FROM a, b WHERE a.x = o.id AND b.y = o.id)` is silent. Items tied to
+    different outer columns, or to none, still report.
+  - **Rule 12 counts bytes in the server encoding** (`CatalogView::ident_ctx().encoding`).
+    - ASCII names: their length.
+    - UTF-8: UTF-8 bytes.
+    - Single-byte (`PgEncodingClass::SingleByte`): one byte per character, for quoted names
+      only (an unquoted name's high-bit letters fold by the server's locale).
+    - Any other or unknown encoding (no catalog): a non-ASCII name is silent.
+    - The truncated argument follows the same count.
+  - **Rule 11 on MySQL/MariaDB** is silent when the name may be `_rowid` (ASCII caseless).
+    MySQL reads `_rowid` as the integer primary key, which the catalog view does not list.
+  - **Where rules 13-16 are silent (by design).** They report what the classifier says about
+    a statement our tree reads, so they are silent where the engine runs no rule. The gate
+    still classifies and confirms these at Run.
+    - A statement with parse errors (`Parse::errors` or an `ERROR` node; rules 13-17 do not
+      declare `accepts_error_nodes`).
+    - An `UNKNOWN_STMT` (a statement head the grammar does not model).
+    - MySQL/MariaDB executable comments (`/*! DELETE FROM t */`, `/*M! … */`): a comment token
+      to our tree, so no statement node.
+    - Client commands (psql `\…`, mysql `DELIMITER`, sqlite3 `.…`), which are not statements.
+    - Statements inside routine bodies (`CREATE FUNCTION … $$ DELETE … $$`, PostgreSQL `DO`):
+      the classifier itself gives them no SAFE-07 reason (UNSAFE-10).
+  - **Orphan ids and titles.** The l10n check exempts the `lint-*` family from L025, so
+    `every_rule_has_en_and_tr_docs_and_fluent_ids` now fails on:
+    - any `lint-*` message (EN or TR) that names no rule, `meta.*` note or fix code;
+    - any rule or note message without a `.title`.
+  - **Docs.** Rule 20's fix row states the SQLite condition. Rule 12's note states the
+    encoding rule. Rule 11's note mentions `_rowid`.
+
+## m5-t34 — JOIN and ON inference, ranking, the curated function core
+
+(Task 34: `crates/sql/sql-ide/src/completion/{joins,rank,functions}.rs`,
+`crates/sql/sql-catalog/data/functions/{pg,mysql,mariadb,sqlite}.toml`; tests
+`sql-ide/tests/{joins,rank,functions}.rs`. SQL-COMPL-02, SQL-COMPL-05, SQL-COMPL-06's data;
+R-05, R-06, R-07, R-M5-11, R-M5-15, R-M5-56, R-M5-58, R-M5-59; corpus rows COMPL-05, -06, -27, -28,
+-32, -47 and JOIN-01..09, -14 flipped (COMPL-27 routed here by the controller; its `flip` field
+still names T33b, which renders `name() OVER (┃)`). Named exceptions below.)
+
+### What is built
+
+- **`rank` (`rank.rs`) replaces Task 33a's `base_rank`** and keeps its readings A1-A3. Match
+  tiers on folded labels (`fold_label`: ASCII lowercase and Unicode's simple lowercase for other
+  letters, `İ` → `i` by its UnicodeData mapping, `ı` stays `ı`; never a locale rule): Exact >
+  Prefix > WordPrefix (the typed text spelled by prefixes of the label's words, the first word
+  first, later words skippable; words split at `_ - . $` and spaces, lower-to-upper, letters to
+  digits) > Substring > Fuzzy (a subsequence; 100 − 10 per extra run) > Folded (the fixed
+  Turkish-tolerant, accent-insensitive key `tolerant_key`: `ı ş ğ ç ö ü` and the common Latin
+  accents to ASCII, combining marks dropped; prefix, word prefix or substring of that key).
+  `MatchTier` is now `Exact, Prefix, WordPrefix, Substring, Fuzzy, Folded` (Task 1a's
+  placeholder variants `CaseInsensitivePrefix`/`WordBoundary` are gone; no caller outside the
+  crate used them: the popup has its own `MatchTier`). Scores: the tier base (1000, 800, 600,
+  400, 200 + fuzzy/4, 150) + the candidates' step 3 terms + usage. Sort `(score desc, label
+  bytes, folded label, label, kind order, insertion)`: a total order, so a list is the same for
+  the same input (`huge_catalog_prefilters` checks five runs equal). Preselection and the
+  `max_items` cut as before; only the kept items are fully sorted (`select_nth_unstable_by`).
+  Cancellation: the request's snapshot is read every 1,024 candidates.
+- **Usage (`rank::UsageStats`, R-M5-15).** Per (kind, label) a decayed use count (14-day
+  half-life) kept in millionths so `CompletionConfig` stays `Eq + Hash`; `record(kind, name,
+  age_days)` and `add_decayed(kind, name, n)` (the store's `UsageSink::top` score); the term is
+  `min(30, ⌊10·log2(1 + n)⌋)`. Empty by default (A1: a fresh profile).
+- **JOIN items (`joins::join_candidates`).** At a JOIN operand (unqualified, unquoted): `L` =
+  the catalog `TABLE_REF`s before the operand in its FROM clause (through joins and
+  parentheses, never a subquery's), nearest first, each resolved through the statement's
+  `CatalogLookup`. Tier 1 `foreign_keys` (both ends, A-13; composite keys `AND`-joined in the
+  key's column order; a self key gives both directions), tier 2 `virtual_fks`, tier 3 the rules,
+  tier 4 the name heuristics (`<x>_id`, `<x>Id`, `id_<x>` ↔ `x`/`xs`/`xes`/`x→ies` with a
+  one-column key `id` or `<x>_id`, both directions; equal names where one side's one-column key
+  is that column), deduplicated per (item, relation, pairs) keeping the best tier. Text `o
+  [alias] ON l.c = o.c [AND …]` (`OperandOrder::NewFirst`: `o.c = l.c`); the alias from
+  `plain_alias` when aliases are on, always when `o` is already in the statement (`t2…` when the
+  generated alias would equal the name). Bonus: +100 (the relation position's role), the
+  relation's search-path terms, +10 not yet mentioned (A5), the tier (+150/+120/+100/+90),
+  −10 × the distance rank (A9, R-M5-59). Kind `Join`, detail `compl.detail.join` [schema].
+- **ON items (`joins::on_candidates`).** After `ON`, `AND` or `(` in an ON condition: `r` = the
+  JOIN's right operand (a `TABLE_REF`), `L` = its left operand's items, nearest first (a later
+  join's items are not seen). Tiers 1-3 as above; with the heuristics tier 4 (equal names of
+  compatible types: equal declared names, or both integer types; the key patterns) and tier 5
+  (+30, the two one-column keys of compatible types). Written `a.x = b.y` comparisons are not
+  offered again; a qualifier (`ON u.`) keeps `u`'s conditions, `u`'s side first, without
+  repeating `u.`. NATURAL, CROSS and LATERAL joins: none. Bonus +100 + tier − 10 × distance;
+  detail `compl.detail.join-condition` [left relation, right relation]. `USING (` stays Task
+  33a's column provider (the shared names).
+- **Rule-based virtual FKs (`joins::VfkRule`, R-M5-11).** The pattern syntax is this task's
+  (`completion_data.rs` left it open): the whole column name; `(.*)`/`(.+)` capture, `.*`,
+  `.+`, `.` do not, `\` escapes, other characters are literal (ASCII letters caseless), at most
+  four wildcards, a leading `^`/trailing `$` allowed; `target` is `table.column` or
+  `schema.table.column` with `$1`…`$9`. Anything else skips the rule. No `regex` crate (no
+  manifest edit): a backtracking matcher over at most 256 characters and four wildcards.
+- **The curated function core** (`sql-catalog/data/functions/*.toml`, R-07): Hacivat's own rows
+  written from the vendor manuals, each citing its page (`doc`): MySQL 8.4 (113 rows: strings,
+  numbers, dates, aggregates, window functions, flow control, information, JSON, UUID, hashes),
+  MariaDB (111, the same set without `UUID_TO_BIN`/`BIN_TO_UUID`, citing the Knowledge Base),
+  SQLite (65: core, aggregate, date and time, window, JSON), PostgreSQL (42 rows, signatures
+  only for the argument-less window functions: the window-only functions, the common
+  aggregates, the special forms without or with optional parentheses, a few others).
+  Fields: `name`, `aliases`, `kind`
+  (`scalar|aggregate|window|setof|procedure`), `parens` (`required|optional|prohibited`),
+  `window_only`, `doc`, `sigs` (`args = "name: TYPE, [opt: TYPE], rest: TYPE..."`, `returns`, an
+  overload's own `kind`). The TOML files are the source (a one-off script only formatted the
+  rows); a row is edited by hand.
+- **Completion of functions** (`functions.rs`, the function provider in `providers.rs`). An
+  unqualified name lists the built-ins layer (`OverlayView::builtins().all_functions()`: MySQL,
+  MariaDB, SQLite; PostgreSQL's are `pg_catalog`'s) and then the search path's routines. While
+  PostgreSQL's `pg_catalog` routine list is `Unknown`, its curated rows are offered as
+  `pg_catalog` signatures (`functions::pg_curated_sigs`: the documented call forms of the
+  argument-less window functions, otherwise arguments not known) and the list stays incomplete
+  (the controller's routing of COMPL-27 to this task: `row_number` must be known as
+  window-only with no catalog; A4's "offer nothing" now reads "offer only the curated core,
+  incomplete"). On MySQL/MariaDB a stored routine
+  named like a built-in is not offered bare (the built-in wins an unqualified call; M4's
+  snapshots list the built-in names in every schema). Overloads are one item per (schema,
+  name). Built-ins insert their own spelling, never quoted (`ROW_NUMBER` is reserved on MySQL
+  and a quoted name is a stored routine's; behind an opened quote no built-in is offered).
+  `function_insert`: `name()` (caret inside unless no argument), `name() OVER ()` for a
+  window-only function (a `Window` signature or the curated flag; caret in the window when it
+  takes no argument, else in the call), the bare spelling where the curated row prohibits the
+  parentheses, or makes them optional and nothing is passed (`current_date`, MySQL
+  `CURRENT_TIMESTAMP`). Detail `compl.detail.builtin-function` for a built-in.
+- **`count(` `*`** (`functions::star_candidate`): in `count(`'s first argument (unqualified,
+  unquoted) `*` is offered with +100 (role) +60 (the current level) +50 (step 3's special term),
+  so it leads every column; detail `compl.detail.all-columns`.
+
+### Decisions
+
+- **No score terms beyond A1 (the Task 33a reviewer's condition).** Step 3's noise term (−15
+  for `migration`, `_old`, `backup`, partition children), "PK/FK column in ON +20" and type
+  compatibility (SEM-03, v1.x) are not added; the terms used are A1's, A5's and A9's (JOIN
+  tiers and distance), usage (empty for a fresh profile, A1) and the `count(` `*` term the plan's
+  test names. Tuning them in is Task 43's (with the completion scenario suite).
+- **Keywords match in the Exact and Prefix tiers only**: a keyword is never offered for a
+  fragment inside it (Task 33a's `W┃` → `WHERE`, `WINDOW` stays exact).
+- **Large candidate sets** (more than `rank::LARGE` = 10,000, a typed prefix): only the
+  prefix-like tiers (Exact, Prefix, WordPrefix, the Folded prefix), after a first-character
+  check that allocates nothing (alg/12 step 5's "prefilter by first character"); Substring and
+  Fuzzy are left out there. The providers keep reading their lists whole (they are the
+  catalog's `Arc` lists; Task 33a measured 20,000 relations in 3.4 ms).
+- **The reverse heuristics are bounded**: tiers 3 and 4 read from `o`'s side scan the
+  search path's relations, at most `SCAN_RELATIONS` = 5,000 relations and `SCAN_COLUMNS` =
+  100,000 columns; past that the list is incomplete. Forward heuristics are name lookups.
+- **After an unread effect** (`effects_unknown`) no JOIN/ON item is offered and the list is
+  incomplete (the overlay's keys are not known there).
+- **The JOIN settings** are `CompletionConfig::joins: JoinSettings { operand_order,
+  name_heuristics, use_aliases, vfk_rules }` (sql-ide cannot name `hacivat-settings`; the app
+  maps `completion.join_operand_order`, `completion.name_heuristics`, `completion.aliases != off`
+  and the profile's `[completion]` rules). `CompletionConfig::usage` holds the usage counts.
+- **MySQL/MariaDB loadable functions** (the `## m5-t21` carry): with the curated rows loaded an
+  unqualified built-in miss falls through to the stored functions, and a miss there is
+  `Unknown(NotLoaded)`, never `Missing` (`sql-resolve` `lookup.rs`; tested in
+  `mysql_builtin_signature_fills_a_name_only_fnsig`). The built-ins layer itself answers
+  `Missing` for a name it does not hold (its own fact).
+
+### Named exceptions
+
+- **`sql-catalog/src/builtin.rs`** (Task 5's file, written for this task): `for_dialect` builds
+  the MySQL/MariaDB/SQLite layer from the curated rows once per process (`OnceLock`); new
+  `Parens`, `CuratedFn`, `curated(dialect)`, `curated_fn(dialect, name)`; a file that does not
+  parse leaves the layer `Unknown(NotLoaded)`. Unit tests `every_curated_file_parses`,
+  `arguments_parse_with_their_markers`, `aliases_are_rows_of_the_layer`.
+- **`sql-catalog/tests/seams_m5.rs`** (`stub_builtins_and_fixture_refuse`: SQLite's `abs` is
+  now `Found`; `Generic` still answers `Unknown(NotLoaded)`) and **`tests/overlay.rs`**
+  (`builtins_fill_name_only_signatures_and_never_override`: the default MySQL layer now answers
+  `Missing` for a name it does not hold, and finds `DATE_FORMAT`): the stub expectations the
+  plan said Task 34 replaces (F31: the stub is replaced by the data, not weakened).
+- **`sql-resolve/src/lookup.rs`**: the MySQL/MariaDB unqualified-function arm (above).
+- **`sql-resolve/src/shape.rs`** (`is_aggregate`): the overloads the call's argument count fits
+  decide whether a call is an aggregate (SQLite's curated `max`/`min` hold the scalar
+  `max(X, Y, …)` and the aggregate `max(X)` under one name; `sql-lint`'s
+  `rule_8_missing_group_by` caught it). A signature with unknown arguments fits any count; when
+  none fits, all decide (as before).
+- **Task 33a's files**: `mod.rs` (`MatchTier`, `CompletionConfig::{joins, usage}`, the
+  `rank`/`joins`/`functions` calls, `base_rank` and its helpers removed, `kind_order` kept);
+  `context.rs` (`Detected::marker`, the marker token; `path_of`/`token_part` `pub(crate)`);
+  `providers.rs` (the function provider: built-ins, shadowing, overloads grouped,
+  `function_insert`).
+- **`sql-ide/tests/corpus.rs`**: `config` maps `completion.name_heuristics`,
+  `completion.join_operand_order` and `completion.aliases` (the JOIN items; the relation items'
+  alias mode is Task 33b's).
+- **Corpus**: the 15 rows' `status` flipped; **`corpus/catalog/seed-mysql.json` extended** (not
+  recreated): `hv`'s routines as M4's snapshots read them (`NOW`, `DATE_FORMAT`, `CONCAT`,
+  `COUNT`, `GROUP_CONCAT`, `ROW_NUMBER` by name only, filled by the curated rows; the stored
+  `order_total(p_order_id bigint)`).
+
+### Deviations
+
+1. **Synonyms** (step 2's `alias.label`, `relation.label`) are not matched: no candidate carries
+   one yet (the popup's detail shows the owner). Carry: Task 38 if the popup needs them.
+2. **Cardinality and the postfix `.join` template** (SQL-COMPL-02 steps 4-5) are v1.x and not
+   built (JOIN-15/16 are divergent rows).
+3. **CTEs and derived tables** in `L` get no join items (no keys; heuristics on output names
+   are an edge case alg/12 lists, left for later).
+4. **`self_join_alias_m_or_e2`** gets `e2` (SQL-COMPL-03's collision suffix), the second form
+   the test allows; an alias from the key column (`m`) is not generated.
+
+### Tests
+
+`joins.rs` 7 (the plan's 7), `rank.rs` 7 (the plan's 7), `functions.rs` 5 (the plan's 3 and
+`mysql_seed_offers_each_builtin_once`, `builtins_complete_with_their_call_shape`); unit tests
+`rank::tests` 3, `joins::tests` 2, `builtin::tests` 3 (sql-catalog). The corpus runner over the
+15 flipped rows; a mutation that drops the JOIN/ON inference fails COMPL-05, -06, -47 and
+JOIN-01..05, -07, -09, -14 (JOIN-06, -08 and COMPL-28/-32 pin the alias, the heuristic switch
+and the tiers). `huge_catalog_prefilters`: 16,000 relations of 10 columns (160,000 columns),
+`FROM ` with no prefix: 200 items, incomplete, five equal answers; release time asserted
+< 5 ms: measured **2.79 ms** in release, warm (`HV-FACT T34 completion_160k_columns_ms=2.79`;
+Task 33a's 20,000 relations: 3.10 ms on the same run).
+
+### Carries
+
+- **Task 33b:** the JOIN items render the joined relation with `relation_text` and
+  `plain_alias` (`joins.rs`); switch them to `render_insertion`/`generate_alias` with the rest.
+  The `completion.aliases` setting reaches `JoinSettings::use_aliases` only; the relation items'
+  alias mode is yours.
+- **Task 35:** the MySQL/MariaDB/SQLite signatures are the filled `FnSig`s
+  (`OverlayView::functions`, the built-ins layer); the curated rows themselves
+  (`sql_catalog::builtin::{curated, curated_fn}`) carry `doc`, `parens` and the window flag.
+- **Task 36/38:** map the settings into `JoinSettings` (the profile's `VfkRule`s from
+  `completion_data`) and `UsageSink::top` into `UsageStats::add_decayed` (empty when
+  `completion.usage_ranking` is off, history is off or the console is private); render the new
+  detail codes `compl.detail.join` [schema], `compl.detail.join-condition` [left, right],
+  `compl.detail.builtin-function`, `compl.detail.all-columns`.
+- **Task 43:** the noise, PK/FK-in-ON and type terms (above) with the scenario suite; the
+  reverse-heuristic scan bounds.
+
+## m5-t34-fr1 — review fix round 1 (supersedes the m5-t34 points named below)
+
+(Review of `f8d2b2c2`. Tests added: `joins.rs`
+`join_items_come_from_the_join_left_operand_only`, `a_cte_shadowing_a_table_has_no_key_joins`,
+`conditions_start_only_where_a_boolean_starts`, `written_conditions_compare_like_the_server`;
+`rank.rs` `large_prefilter_keeps_word_prefix_after_a_leading_separator`, `count(DISTINCT`/`ALL`
+cases, JOIN timings in `huge_catalog_prefilters`; `functions.rs`
+`pg_curated_rows_shape_the_call_while_pg_catalog_is_unloaded`,
+`curated_rows_never_shape_a_user_routine`, `schema_less_snapshot_rows_are_builtins`,
+`builtins_follow_the_server_version`; unit test `ascii_matcher_agrees_with_the_unicode_one`.)
+
+- **I1: a JOIN's `L` is its left operand** (supersedes "the `TABLE_REF`s before the operand in
+  its FROM clause"): the `JOIN_EXPR` whose right operand is the marker's `TABLE_REF`; its left
+  operand's items, nearest first. A comma or parentheses bound it (`FROM users u, employees e
+  JOIN ┃` and `FROM users u JOIN (employees e JOIN ┃` offer nothing on `u`), as the ON side
+  already did.
+- **I2: a one-part name a visible CTE takes is the CTE** (CTEs resolve first): never a catalog
+  item, so no key or heuristic join comes from a shadowed table, after JOIN or ON.
+- **I3: where a condition starts:** the ON clause's own `ON`; an `AND` that is a boolean
+  operator (`BIN_OP`) of the condition; a `(` that opens a `PAREN_EXPR` reaching the condition
+  through parentheses and `AND`/`OR` only. Never a call's arguments, an `IN` list, a row, a
+  subquery, a comparison's right side or `BETWEEN … AND`.
+- **I4: written conditions** keep their parts as written and compare with `ident_eq` (the
+  dialect's quoting and case: `"U".id` is the quoted alias's, `U.id` is not on PostgreSQL); a
+  bare column side matches either item's column of that name.
+- **I5:** no `*` after `count(DISTINCT ` or `count(ALL `.
+- **I6:** an optional-parentheses curated built-in whose known overloads take no required
+  argument, or whose arguments are not known, inserts bare (`current_timestamp`, `localtime`,
+  `localtimestamp`, `current_time` while `pg_catalog` is not loaded).
+- **I7: MySQL/MariaDB schema-less snapshot routines are built-ins** (the names the curated core
+  lacks, `CHAR`, `INSERT`, `UTC_DATE`, `CONVERT`, `GROUPING`): their own spelling, unquoted,
+  `compl.detail.builtin-function`, once (with the curated names).
+- **I8: cost at a JOIN position.** Each item keeps its columns by comparison key (built once)
+  and its one-column key; the column rule is computed once per request; no `Arc` or fold-rule
+  rebuild per column; `names_stem` allocates nothing. The reverse scan is tightened to
+  `SCAN_RELATIONS` = 2,000 relations and `SCAN_COLUMNS` = 40,000 columns (supersedes 5,000 and
+  100,000). At most `MAX_JOIN_ITEMS` = 200 JOIN items are rendered, the best by (tier, a key
+  pattern before an equal-name pairing, distance, relation); a cut makes the list incomplete
+  (every table having `id` made a tier-4 pairing with each). The matcher has an
+  allocation-free ASCII path (`ascii_matcher`, the same tiers; the Folded tier adds nothing on
+  ASCII text), checked against the general one. Release, warm, 16,000 relations of 10 columns
+  with `id` keys and `t<n>_id` columns: `FROM ` **2.40 ms**, the slowest of `JOIN `, `JOIN t1`,
+  `JOIN t1x` **4.58 ms** (`HV-FACT T34 completion_160k_join_ms=4.58`; bound ≤ 20 ms).
+- **Minors.** A qualifier is not repeated by building the text from its parts (a quoted alias
+  may hold a dot); PostgreSQL's `rank`, `dense_rank`, `percent_rank`, `cume_dist` are not
+  window-only (they are also `WITHIN GROUP` aggregates) and carry no signature; MySQL/MariaDB
+  `ADDDATE`/`SUBDATE` are rows of their own with the `(expr, days)` form; curated rows gain
+  `since` (SQLite `concat`, `concat_ws`, `string_agg` 3.44, `timediff` 3.43, `unixepoch`,
+  `format`, the JSON functions 3.38, `sign` 3.35, `iif` 3.32, the window functions 3.25;
+  `printf` is its own row), and a built-in newer than a known server version is not offered
+  (an unknown version offers it); `function_insert` reads the curated row only for a built-in
+  (the built-ins layer, `pg_catalog`, a schema-less snapshot row), never for a user routine of
+  the same name (whose window flag is "every overload a window function"); the sort's last key
+  is the deferred relation (schema, name), which tells same-named relations of two schemas
+  apart before their insertion is rendered (the doc's "total order" claim is now true); the
+  large-set prefilter skips leading `_ - . $` and spaces (WordPrefix of `_tmp_report`);
+  `UsageStats` is keyed per kind then name, so a lookup builds no key.
+
+## m5-t34-fr2 — re-review follow-ups (supersedes the m5-t34-fr1 points named below)
+
+- **The large-set prefilter** (supersedes fr1's "skips leading separators"): a label passes
+  when **either** its first character **or** its first character after the word separators can
+  start the typed prefix, so a typed leading `_` keeps `_prisma_migrations` (`_pr`, Prefix) and
+  `__diesel_schema` (`__d`), and `pr` still finds `_prisma_migrations` (WordPrefix). Test
+  `large_prefilter_keeps_a_typed_leading_separator` (12,000 relations).
+- **Qualified calls:** after a qualifier (`hv.`) a MySQL/MariaDB schema-less built-in row is not
+  offered (a qualified call names a stored routine and fails for a built-in).
+- **`seed-mysql.json`** lists its built-ins schema-less, as M4's `SnapshotView` does: the
+  fixture's routines take `"builtin": true` (`MemCatalog::from_json`, named exception in
+  `fixture.rs`: `FnSig::schema` empty).
+- **Version-gated built-ins** (fr1's `since`): when the session's server version is not known,
+  every gated function is offered (never "not there" without a version); only a known older
+  version hides one.
+
+## m5-t33b — aliases, qualification and verified insertion
+
+(Task 33b: `crates/sql/sql-ide/src/completion/{alias,insert}.rs`; tests
+`sql-ide/tests/{alias,insertion}.rs`. Named exceptions below. SQL-COMPL-03, SQL-COMPL-04,
+R-M5-24, R-M5-52, R-M5-56, R-M5-86; corpus rows COMPL-25, -39, ALIAS-01..07, QUAL-01..05 flipped
+(14 of the plan's 15: COMPL-27 under Deviations). Replaces Task 33a's stand-ins
+(`relation_insert`, `alias_for_insert`, the column insertion in `scope_columns`, `plain_alias`)
+as `## m5-t33a` deviation 1 and its carries ask.)
+
+### What is built
+
+- **`alias::generate_alias(&AliasRequest) -> Option<String>`** (SQL-COMPL-03 as written): the
+  custom alias table first (`CustomAliases`, `schema.name` before `name`, byte keys); else the
+  initials of the name's words (`_ - space .`, camel case, digit runs; a leading `tbl`/`t` word
+  dropped when more follow) lowered with **`alias::simple_lowercase`**, the Unicode simple
+  lowercase (`İ` → `i`, `I` → `i`, `ı` stays; never Turkish tailoring, never the full mapping);
+  valid as a bare word of the dialect (its lexer reads one `Word`; on PostgreSQL a non-ASCII
+  letter only on a known multibyte `server_encoding`, R-M5-52, and no upper case), else `t`;
+  equal to the name → none (before and after the suffix, COMPL-14); a keyword of the dialect,
+  a word PostgreSQL quotes at an alias position (`set`) or a collision → `2..=499`, then none.
+  Tests: `şube_kayıtları` → `şk`, `İşlem` → `i`, `MÜŞTERİ` → `m`, `ılık_su` → `ıs`, the spec's
+  table.
+- **Collisions follow the server's rule** (`alias::collides`): `match_key(…, NameClass::Table)`
+  of both names where both keys are pinned (PostgreSQL's fold, SQLite ASCII-caseless,
+  MySQL/MariaDB by `lower_case_table_names`); where either is `ServerDependent` (an unknown
+  `lower_case_table_names`, a non-ASCII cased letter under a caseless rule, a PostgreSQL
+  encoding not known to be UTF-8) a loose key decides: the simple lowercase with `ı` taken as
+  `i`, so `I`/`ı`/`İ`/`i` collide. An alias never meets a name it might equal on the server.
+- **`insert::render_insertion(det, Target) -> Rendered {Proven, Unproven, Refused}`**
+  (SQL-COMPL-04): targets `Relation`, `Cte`, `FileRelation`, `Column`, `Name` (target column
+  lists, `USING` names, output aliases, schemas, databases, types), `Function`, `Keyword`.
+  - **Qualification.** Columns: the table policy (`Always` → `ref.col`, `Never` → `col`,
+    `OnCollisions` → `ref.col` when another visible item of any level has a column of the same
+    key). Relations: the schema policy (`OnCollisions` qualifies a name held by more than one
+    schema of the suggestion scope, QUAL-01); the database policy `Always` adds PostgreSQL's
+    `db.` (the session's database); a system schema (`pg_catalog`, …) is never qualified by
+    policy. Routines: `Always` → `schema.name`; `OnCollisions`/`Never` qualify when the function
+    lookup finds the name's overloads elsewhere (or misses it).
+  - **Quoting.** `sql_ident::quote::quote_at` per position, the catalog's exact spelling, with
+    **`QuoteCtx::pg_server_encoding` wired** from the catalog's identifier context
+    (`IdentCtx::encoding`, which `hacivat-meta` fills from `ServerFacts`; `insert::quote_ctx`).
+    An opened quote keeps the name quoted and closes it. A part whose key is
+    `ServerDependent` (MySQL/MariaDB) is quoted as the catalog spells it and the relation is
+    inserted fully qualified (`` hv.`İşlem` i `` under `lower_case_table_names = 1`).
+  - **Verification (step 4).** The inserted text is lexed with the dialect's lexer (the
+    scratch copy of what lands in the buffer): it must be words and quoted identifiers joined
+    by dots that **spell the intended parts** (PostgreSQL: the part's fold is the stored name;
+    the others: the stored bytes), so no quoting ever changes identity. Then it is re-resolved
+    at the caret: a column through `resolve_column_at` (below) over the same scopes and range
+    `visible_at` read; a relation through the visible CTEs (one of the same name shadows a
+    one-part name) and `CatalogLookup` (SQL-RES-03's layers). The anchor of a column is the
+    resolution of `ref.col`, which must be `Found`, unambiguous and the item's own column (its
+    catalog column, or its derived table's). A text that resolves elsewhere, is ambiguous or
+    missing escalates one level (bare → `ref.col`; bare → `schema.name` → `db.schema.name`, at
+    most three). **Proven**: inserted as is. **Unproven** (no anchor: an uncertain level; a
+    relation lookup that is `Unknown`): offered as the policy writes it (a relation
+    schema-qualified), the detail code suffixed `-unverified`. **Refused** (no level resolves to
+    the item, or a spelling no rule can write): not offered.
+  - **SQLite DQS (R-M5-86).** An unproven text with `"` on SQLite is refused (a `"x"` that
+    names nothing is a string there). Names of the `Name` target exist where offered, so they
+    keep their quotes.
+  - **Aliases.** Where the position takes one (`CompletionContext::takes_alias`, incl. MySQL
+    `DELETE` from 8.0.16, Task 33a): ` a` (Plain), ` AS a` (`WithAs`, and always on SQLite's
+    `UPDATE`/`DELETE` targets, `alias_as`); `Off` gives none unless the statement already names
+    the relation (a self-join, R-M5-24).
+  - **Keywords**: `AsTyped` (lower case when the typed prefix is all lower case, else upper),
+    `Upper`, `Lower`, ASCII only. A keyword inside another item's text (`AS`, `OVER`) is upper
+    case unless `Lower` (the typed prefix is the name's).
+  - **Functions**: `name(┃)`; no argument `name()┃`; window-only `name() OVER (┃)`, or
+    `name(┃) OVER ()` when it takes arguments; aggregates `name(┃)`.
+- **Settings**: `CompletionConfig::insertion: InsertConfig { qualify: {database, schema, table}:
+  QualifyPolicy, aliases: AliasMode, keyword_case: KeywordCase, suggest_scope: SuggestScope,
+  custom_aliases: CustomAliases }`, the defaults of Task 1c's keys (`on_collisions`, `plain`,
+  `as_typed`; `SuggestScope::SearchPath`, no custom aliases). `AllSchemas` lists every schema's
+  relations in an unqualified relation position (`providers::scope_schemas`).
+
+### Decisions
+
+- **Rendered after ranking.** A column's re-resolution reads every column the position sees, so
+  rendering 4,000 visible columns took 78 ms (release). Relations (Task 33a, I1) and now scope
+  columns carry `Candidate::defer: Option<insert::Deferred>` and are rendered for the kept items
+  only (`insert::render_deferred`), which may mark the detail `-unverified` or drop the item.
+  Measured, release: **4,000 visible columns, 200 items, 9.4 ms**
+  (`HV-FACT T33b completion_4k_verified_columns_ms`, test
+  `four_thousand_visible_columns_complete_under_twenty_ms`); 20,000 relations 3.8 ms
+  (`HV-FACT T33a completion_20k_relations_ms`, unchanged budget).
+- **A relation is re-resolved through the catalog lookup, not `resolve_name`.** `relation_in`
+  answers only the paths the tree itself holds (`ScopeTree::rels`), so a new path is `Unknown`
+  there; the CTE check plus `CatalogLookup::relation` is the same layered resolution for the
+  inserted text.
+- **The `+5` "not yet in the select list"** (SQL-COMPL-05 step 3) counts names written in a
+  select list (`TARGET_LIST`) only: QUAL-04's `id`s are both 965 although `ON` mentions them
+  (`Detected::mentioned_columns`, Task 33a's file).
+- **One alias suggestion** at an alias position (A8's "up to 3": the generated one; no other
+  spec-fixed suggestions exist).
+- **`simple_lowercase` uses `char::to_lowercase`** under `#[expect(clippy::disallowed_methods)]`
+  (INV-3 exception, reviewed here): Rust's character mapping is locale-free and equals
+  UnicodeData's simple mapping for every character whose full mapping is one code point; U+0130
+  (the only unconditional multi-code-point lowercase) is mapped to `i` first, and any other
+  multi-code-point result keeps the character. Task 34's Unicode simple lowercase for matching
+  can reuse it.
+
+### Named exceptions
+
+- **`sql-resolve/src/visible.rs`** (Task 33a's module of Task 21's crate): `resolve_column_at
+  (scopes, at: TextRange, path, ctx) -> Lookup<Resolution>`, `resolve_name`'s column answer at a
+  range (the marker's, or the caret's in the original tree), so the insertion is re-resolved
+  exactly where `visible_at` looked.
+- **`sql-ide/src/completion/mod.rs`**: `CompletionConfig::insertion`; `completions` copies it
+  into `Detected`; `Candidate::defer: Option<insert::Deferred>`; **`base_rank`'s `render` is
+  `FnMut(&mut Candidate) -> bool`**, called on the kept items after truncation (a `false` drops
+  the item; the preselection stays with the original first item).
+- **`context.rs`**: `Detected::{scopes, scope_at, insertion, name_schemas}`;
+  `mentioned_columns` from select lists only.
+- **`providers.rs`**: every insertion through `render_insertion`/`render_deferred`;
+  `scope_schemas`, `is_system_schema` `pub(crate)`; `plain_alias`, `relation_insert`,
+  `alias_for_insert`, `render_forced` and their unit test removed (its cases are in
+  `tests/alias.rs`).
+- **`sql-ide/tests/corpus.rs`**: the rows' settings `completion.qualify.{database,schema,table}`,
+  `completion.aliases`, `completion.suggest_scope`, `completion.custom_aliases` mapped into
+  `InsertConfig`.
+- **Corpus**: the 14 rows' `status` flipped to `active` (nothing else changed).
+
+### Deviations
+
+1. **COMPL-27 stays `pending`.** It needs `row_number` known as window-only, and the seed does
+   not load `pg_catalog` (A4); R-M5-55 routed the curated window-only data to Task 34. The
+   rendering is here: `row_number_gets_over` (a catalog `window` function gives
+   `row_number() OVER (┃)`). **Controller: Task 34 flips COMPL-27** once its curated rows are in.
+2. **The `-unverified` detail suffix** is also set on a column or relation whose insertion
+   could not be re-proven (Task 33a set it on lists read after an unread effect only); codes
+   `compl.detail.{column,outer-column,relation}-unverified`.
+
+### Tests
+
+`alias.rs` 7 (`in_stock_alias_is_is2`, `self_join_alias_is_c2` (ALIAS-03 → `c2`, COMPL-39 →
+`c`), `spec_test_cases`, `custom_alias_comes_first`,
+`non_ascii_capital_initials_use_the_simple_lowercase`,
+`pg_non_ascii_alias_needs_a_known_multibyte_encoding`,
+`collisions_follow_the_server_rule_and_unknown_is_colliding`); `insertion.rs` 8 + 1 perf
+(`insertion_reresolves_to_the_target`, `turkish_identifiers_insert_byte_exact`,
+`row_number_gets_over`, `mixed_case_table_is_quoted`,
+`server_dependent_mysql_name_is_inserted_qualified_and_exact`,
+`mysql_delete_target_alias_follows_the_version`,
+`sqlite_quoted_column_needs_a_proven_resolution`, `keywords_follow_the_keyword_case_setting`;
+`four_thousand_visible_columns_complete_under_twenty_ms`, `#[ignore = "perf"]`); the corpus
+runner over the 14 flipped rows. Red first against the stand-ins (the plan's
+`self_join_alias_is_c2` and `mixed_case_table_is_quoted` already held there: Task 33a's
+stand-in produced those values); mutations checked: dropping the column re-resolution fails
+`insertion_reresolves_to_the_target` and `sqlite_quoted_column_needs_a_proven_resolution`,
+dropping the relation re-resolution fails `insertion_reresolves_to_the_target`.
+
+### Carries
+
+- **Task 34:** `rank` keeps `base_rank`'s render contract (`render(&mut Candidate) -> bool` on
+  the kept items; `false` drops) and `Candidate::defer: Option<insert::Deferred>`; flip
+  COMPL-27; `alias::simple_lowercase` is the Unicode simple lowercase for the matcher; a JOIN
+  item's alias comes from `generate_alias` (through `insert::alias_suggestion` or the same
+  request).
+- **Task 38:** map `completion.{aliases,qualify.*,keyword_case}` into
+  `CompletionConfig::insertion`; render the `-unverified` detail codes above.
+- **Task 42:** `completion.custom_aliases` and `completion.suggest_scope` have no Settings key
+  yet (R-M5-55); `InsertConfig` takes them.
+
+## m5-t33b-fr1 — review fix round 1 (supersedes the m5-t33b points named below)
+
+(Review of `b27c781e`.)
+
+- **I1: a column must bind to its own item.** `sql_resolve::visible::resolve_column_at` now
+  answers `ColumnAt { resolution, level }`, the level whose item the name bound to (Task 21's
+  `Stop::At`), and `VisibleItem::cte_body` is a CTE reference's body level (named exception, the
+  same module). A binding proves the item's column only when it is unambiguous, at the item's
+  own level, and to its own column: `Column` of its catalog relation, `LocalColumn` of its derived
+  table's body or of its CTE's body. Any other source (a function, a pseudo row such as
+  `excluded`, an unknown or missing relation, a CTE whose body is not read) cannot be proven: a
+  binding at its level is unknown (offered `-unverified`), one elsewhere is not its column.
+  Supersedes m5-t33b's `intended` (`_ => true`): `WITH c AS (…) SELECT * FROM c x WHERE EXISTS
+  (SELECT 1 FROM users x WHERE ┃)` no longer offers the outer `x`'s `id` as `x.id`, and the
+  same relation at two levels is told apart by the level.
+- **I2: only an unknown binding is unverified.** A text that certainly binds elsewhere (another
+  item or level, an ambiguity, a miss) escalates and, at the last level, is **not offered**
+  (supersedes m5-t33b's "Unproven … offered as the policy writes it" for that case). Columns also
+  try the levels below the policy's: in `… users x … (SELECT 1 FROM posts x WHERE ┃)` the outer
+  `name` is inserted bare (posts has none) although `x.name` would miss, and the outer `id` has
+  no text at all. Relations likewise: a typed qualifier whose path finds another relation or none
+  is refused; levels that all find another relation (or a shadowing CTE) are refused; an unknown
+  lookup gives the schema-qualified text, marked.
+- **I3: an alias never rebinds a written name.** An alias is **required** only when another item
+  of the caret's own FROM level answers to the relation's name (its refname, compared by
+  `alias::collides`; supersedes m5-t33b's "the statement names the relation anywhere"). Without
+  that, when the statement or query block that owns the new item (nested subqueries included)
+  writes the name as a qualifier (`Detected::owner_qualifiers`: every part but the last of a
+  name path outside a FROM item), **no alias** is added: `SELECT users.name FROM use┃` and
+  `… EXISTS (SELECT 1 FROM use┃ WHERE users.name = 'x')` insert `users`.
+- **I4:** a FROM item that already has an alias (`FROM use┃ u`, `JOIN use┃ u ON …`) takes none
+  (`takes_alias` is false when the `TABLE_REF` has an `ALIAS` child).
+- **Minors.**
+  - An item whose detail is `-unverified` is never preselected; a dropped item's slot is refilled
+    from the items after it (`base_rank`).
+  - `generate_alias`: a numbered alias equal to the name tries the next number;
+    `AliasRequest::required` (a self-join) numbers even a name equal to its initials (`t` →
+    `t2`); a MySQL/MariaDB alias starting with `$` is not valid (deprecated from 8.0.32; a
+    custom `$o` falls back to the generated alias).
+  - `AsTyped` for a keyword inside an inserted text (`AS`, `OVER`) follows the case of the
+    keywords the statement already writes (the last one before the caret, `Detected::
+    keywords_lower`; upper case when there is none). The typed prefix is the name's, so it
+    cannot decide; this keeps the plan's COMPL-27 value (`SELECT row_num┃` →
+    `row_number() OVER (┃)`) and gives `select row_num┃` → `row_number() over ()`. Supersedes
+    m5-t33b's "upper case unless `Lower`".
+  - **Deviation (recorded): one column policy.** SQL-COMPL-04 step 1 names an alias policy for an
+    aliased item and a table policy otherwise; Task 1c's settings have one key,
+    `completion.qualify.table` ("a column qualified by its table or alias", the spec's
+    `table_or_alias` input), so both use it.
+  - **Carry → Task 34:** `row_number() OVER ()` is offered in `WHERE` too (window functions are
+    refused there and in `GROUP BY`/`HAVING`/`ON`); the function provider's ranking or filter
+    should drop or demote window-only functions outside a select list and `ORDER BY`.
+- **Tests** (`insertion.rs`, new): `a_column_hidden_by_an_inner_item_of_the_same_name_is_not_offered`
+  (the CTE case, the same relation at two levels, a JSON_TABLE column and an `excluded` column
+  unverified), `a_column_that_binds_elsewhere_is_refused` (incl. PostgreSQL 16's unaliased
+  derived table under an inner `users`), `a_dropped_item_is_replaced_by_the_next`,
+  `an_unverified_item_is_not_preselected`, `an_alias_never_rebinds_written_names`,
+  `an_aliased_from_item_takes_no_new_alias`; `row_number_gets_over` gains the statement-case
+  rows. `alias.rs`: `a_numbered_alias_equal_to_the_name_takes_the_next_number`,
+  `mysql_custom_alias_starting_with_a_dollar_is_refused`. Each fix was reverted in turn (level
+  check, unprovable sources, refusal, downward levels, owner qualifiers, same-level self-join,
+  `ALIAS` child, refill, preselection, statement keyword case): every mutation fails a test.
+
+## m5-t33b-merge — Task 33b over Task 34 (supersedes the m5-t33b, -fr1 and m5-t34 points named below)
+
+(Merge of `m5` at `e691d908`, Task 34, into `m5-t33b`.)
+
+- **`rank` takes Task 33b's render contract** (supersedes m5-t34's `render(&Candidate) ->
+  InsertText` and m5-t33b's `base_rank`): `render(&mut Candidate) -> bool` on the kept items;
+  `false` drops the item and the next best takes its slot (the remaining candidates are taken
+  in sorted batches, `select_nth_unstable_by` as before, so the 160,000-column bound holds);
+  the preselection is decided on the items kept (lead ≥ 50 over the second kept item), never
+  on an `-unverified` one. The sort's last key reads `insert::Deferred`: a relation's (schema,
+  name), a scope column's (level, item, column).
+- **One Unicode simple lowercase:** `rank`'s fold calls `alias::simple_lowercase` (the two
+  implementations were the same; one `#[expect(clippy::disallowed_methods)]` is left).
+- **JOIN items** (supersedes m5-t34's `relation_text`/`plain_alias`): the joined relation is
+  written by `insert::join_operand`: the relation rule of `render_insertion` (verified, the
+  schema policy, quoting with the server encoding; no text → no JOIN item) and the alias from
+  `generate_alias`, written when `JoinSettings::use_aliases` or when the same FROM level already
+  holds the relation or an item answering to its name (R-M5-24; `AliasRequest::required`, so a
+  name equal to its initials gets `t2`), never when the owning block writes the name as a
+  qualifier (fr1 I3); ` AS a` under `AliasMode::WithAs`. Task 34's join column texts read the
+  server encoding too (`insert::quote_ctx`).
+- **Self-joins** (supersedes fr1 I3's "another item answers to the name" alone): the same
+  relation in the same FROM level also requires an alias (R-M5-24: `FROM employees e JOIN ┃`
+  aliases `employees` even with aliases off).
+- **Functions:** Task 34's provider (built-ins, shadowing, overload groups, the
+  schema-less MySQL/MariaDB snapshot rows, built-ins hidden after a qualifier) hands each group
+  to `render_insertion` (`Target::Function { group, builtin }`): a built-in keeps its own
+  spelling (never quoted or qualified); a user routine is spelled, quoted and qualified by
+  m5-t33b's rule; the call's shape is Task 34's `functions::function_insert` (curated
+  parentheses, the bare form of an optional-parentheses call with no argument, the window
+  flag); `OVER` takes the configured keyword case.
+- **Test changed (Task 34's):** `rank_us_puts_users_first_and_pg_user_last` expects
+  `public.users u` for the first `users`: the search path holds `public` and `auth`, both with
+  a `users`, so OnCollisions qualifies both (SQL-COMPL-04 step 2, as QUAL-01). The order it
+  pins is unchanged.
+- **Corpus runner:** one `config` maps both tasks' keys (`completion.aliases` sets the relation
+  items' mode and `JoinSettings::use_aliases`; `completion.name_heuristics` reads a boolean).
+
 ## m5-t37 — Docker conformance for M5's inferred facts (R-M5-17)
 
 (Task 37: `crates/core/hacivat-exec/tests/docker_m5_conformance.rs`. Named exceptions for the

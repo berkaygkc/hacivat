@@ -114,6 +114,9 @@ pub(crate) struct SplitOut {
     /// For each statement (in order), its index in `units`.
     pub(crate) stmts: Vec<u32>,
     pub(crate) bytes: usize,
+    // ## m5-t33a-fr1 (named exception: Task 25's file): the pieces of the split that are not a
+    // statement's strict text, for completion's statement-at-caret rule.
+    pub(crate) segments: Vec<crate::Segment>,
 }
 
 /// The editor-mode split (SQL-SPLIT-02) of a file: what the M3 worker's `DocSnapshot` splits,
@@ -156,9 +159,39 @@ pub(crate) fn split(db: &dyn SemaDb, file: SourceFile) -> Arc<SplitOut> {
             text: piece(c.range),
         });
     }
+    let mut segments = Vec::new();
+    for item in &split.items {
+        match item {
+            sql_split::Item::Empty { range } => segments.push(crate::Segment {
+                range: *range,
+                kind: crate::SegmentKind::Terminator,
+            }),
+            sql_split::Item::Statement(st) => {
+                if let Some(t) = st.terminator {
+                    segments.push(crate::Segment {
+                        range: t,
+                        kind: crate::SegmentKind::Terminator,
+                    });
+                }
+                if let Some(d) = st.copy_data {
+                    let end = d.end.map_or(d.rows.end(), |e| e.end());
+                    segments.push(crate::Segment {
+                        range: TextRange::new(d.rows.start(), end.max(d.rows.start())),
+                        kind: crate::SegmentKind::CopyData,
+                    });
+                }
+            }
+        }
+    }
+    segments.extend(split.client.iter().map(|c| crate::Segment {
+        range: c.range,
+        kind: crate::SegmentKind::Client,
+    }));
+    segments.sort_by_key(|s| (s.range.start(), s.range.end()));
     Arc::new(SplitOut {
         units,
         stmts,
+        segments,
         bytes: text.len(),
     })
 }
@@ -943,11 +976,41 @@ pub(crate) fn lint<'db>(db: &'db dyn SemaDb, slot: StmtSlot<'db>) -> Arc<[Diag]>
         context: &entry.light,
         catalog: entry.view.as_ref().map(|v| v as &dyn CatalogView),
     };
-    let out = lint_statement(&stmt, &cx, &cfg);
+    let mut out = lint_statement(&stmt, &cx, &cfg);
+    // ## m5-t32 (R-M5-85, named exception): one source per unknown name. A certain miss is
+    // `diagnostics`' `resolve.missing-*`; lint's "unknown X" for the same name at the same range
+    // is dropped here (the rule stays for direct `sql-lint` callers). Carry → T35.
+    if out.iter().any(|x| is_lint_unknown(&x.code)) {
+        let resolved = at::diagnostics(db, file, idx);
+        out.retain(|x| {
+            !is_lint_unknown(&x.code)
+                || !resolved.iter().any(|r| {
+                    r.code.starts_with("resolve.missing")
+                        && r.range == x.range
+                        && name_key(&r.args) == name_key(&x.args)
+                })
+        });
+    }
     if out.is_empty() {
         no_diags()
     } else {
         Arc::from(out)
+    }
+}
+
+/// ## m5-t32 (R-M5-85): lint's "unknown X" codes, which `resolve.missing-*` already reports.
+fn is_lint_unknown(code: &str) -> bool {
+    matches!(
+        code,
+        "lint.correctness.unknown-relation" | "lint.correctness.unknown-column"
+    )
+}
+
+/// ## m5-t32 (R-M5-85): a diagnostic's name argument without white space (`s . t` is `s.t`).
+fn name_key(args: &[DiagArg]) -> Option<String> {
+    match args.first()? {
+        DiagArg::Sql(s) => Some(s.chars().filter(|c| !c.is_whitespace()).collect()),
+        _ => None,
     }
 }
 
