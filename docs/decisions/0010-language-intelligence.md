@@ -2762,11 +2762,13 @@ worker wiring, the version check and the `MissingSemicolonSuspected` hint are Ta
   `Neither` would join a half-typed statement to the one above it on no evidence, and `alg/10`
   step 4 keeps the split when the whole fails (its "or"). **Three to eight pieces**
   (`MAX_RUN_PIECES`): after the whole check, every proper segment is asked whether it parses
-  (at most 35 more checks), and the run is cut into the fewest segments such that every segment
-  of several pieces parses as one statement (the longest first segment on a tie): `EXPLAIN`↵`WITH
+  (at most 35 more checks; only for a fragment of at most 64 KiB, `MAX_PARTS_BYTES`, so judging
+  one run by its parts parses at most about 36 × 64 KiB), and the run is cut into the fewest
+  segments such that every segment of several pieces parses as one statement (the longest first
+  segment on a tie): `EXPLAIN`↵`WITH
   x AS (SELECT 1)`↵`SELECT * FROM x`↵`SELECT 2` gives two. A kept boundary is confirmed when both
   sides parse and their union does not. Any `Unavailable` keeps the whole run provisional. Longer
-  runs are judged whole only.
+  or larger runs are judged whole only.
 - **Never toward execution.** Every refined item keeps its confidence: a merged run stays
   `Heuristic`, so R-M3-8 holds (when a whole statement merges, its strict range and key equal the
   execution statement's, which is `Heuristic` too); `ambiguous` is not part of the answer and the
@@ -2816,3 +2818,5 @@ worker wiring, the version check and the `MissingSemicolonSuspected` hint are Ta
   `differential` feature like the PG regression differential (the plain loops never build the
   oracles through `sql-testkit`): `cargo test -p sql-testkit --features differential --test
   split03_goldens`. `sql-split/tests/refine_seam.rs` (Task 1a's stub test) is removed.
+- **Controller carry C-M5-2** (the band's string-prefix rule fired before closing quotes too) is
+  done in this task: ADR 0007 `## m5-t46`.

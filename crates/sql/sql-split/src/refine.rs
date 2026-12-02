@@ -94,6 +94,10 @@ impl DocVersion {
 /// whole only.
 pub const MAX_RUN_PIECES: usize = 8;
 
+/// The largest run (its fragment's bytes) judged by its parts: a larger one is judged as a
+/// whole only, so one refinement never parses more than about 36 × 64 KiB.
+pub const MAX_PARTS_BYTES: usize = 64 << 10;
+
 /// The refined editor items of one document version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refined {
@@ -169,12 +173,16 @@ pub fn refine(snap: &DocSnapshot, version: u64, oracle: &dyn FragmentOracle) -> 
             .extend(plan.confirmed.iter().map(|&k| cut_of(&run[k])));
         i = j + 1;
     }
+    // `merged` is in text order (runs and their pieces are visited in order).
+    let merged = |r: TextRange| {
+        out.merged
+            .binary_search_by_key(&r.start(), |c| c.start())
+            .is_ok_and(|n| out.merged[n] == r)
+    };
     out.diagnostics = split
         .diagnostics
         .iter()
-        .filter(|d| {
-            !(d.code == DiagCode::MissingSemicolonSuspected && out.merged.contains(&d.range))
-        })
+        .filter(|d| !(d.code == DiagCode::MissingSemicolonSuspected && merged(d.range)))
         .copied()
         .collect();
     out.changed = !out.merged.is_empty();
@@ -279,6 +287,7 @@ fn judge(text: &str, ctx: &DialectCtx, run: &[Stmt], oracle: &dyn FragmentOracle
         confirmed: Vec::new(),
     };
     let whole = fragment(text, ctx, run);
+    let by_parts = n > 2 && n <= MAX_RUN_PIECES && whole.text.len() <= MAX_PARTS_BYTES;
     match oracle.check(whole.at, &whole.text, &whole.pieces) {
         FragmentVerdict::WholeParses => {
             return Plan {
@@ -287,16 +296,17 @@ fn judge(text: &str, ctx: &DialectCtx, run: &[Stmt], oracle: &dyn FragmentOracle
             };
         }
         FragmentVerdict::Unavailable => return keep,
-        FragmentVerdict::WholeFailsPiecesParse if n == 2 || n > MAX_RUN_PIECES => {
+        FragmentVerdict::WholeFailsPiecesParse if !by_parts => {
             return Plan {
                 confirmed: (1..n).collect(),
                 ..keep
             };
         }
-        FragmentVerdict::Neither if n == 2 || n > MAX_RUN_PIECES => return keep,
+        FragmentVerdict::Neither if !by_parts => return keep,
         FragmentVerdict::WholeFailsPiecesParse | FragmentVerdict::Neither => {}
     }
-    // Three to `MAX_RUN_PIECES` pieces: which segments parse as one statement.
+    // Three to `MAX_RUN_PIECES` pieces, at most `MAX_PARTS_BYTES`: which segments parse as one
+    // statement.
     let mut parses = vec![vec![Parses::Unknown; n + 1]; n];
     parses[0][n] = Parses::No;
     for len in (1..n).rev() {

@@ -474,4 +474,25 @@ fn a_long_run_is_judged_whole_only() {
         1,
         "no checks by parts past 8 pieces"
     );
+    // Three pieces over 64 KiB: judged whole only too.
+    let big = format!(
+        "select 1\nselect '{}'\nselect 3",
+        "x".repeat(sql_split::refine::MAX_PARTS_BYTES)
+    );
+    let s = pg(&big);
+    assert_eq!(s.editor_split().statements().count(), 3);
+    let script = Script::new(|_, _| FragmentVerdict::Neither);
+    refine(&s, 0, &script);
+    assert_eq!(
+        script.asked.borrow().len(),
+        1,
+        "no checks by parts past 64 KiB"
+    );
+    let script = Script::new(|_, _| FragmentVerdict::Neither);
+    refine(&pg("select 1\nselect 2\nselect 3"), 0, &script);
+    assert_eq!(
+        script.asked.borrow().len(),
+        6,
+        "the whole, then 2 + 3 segments"
+    );
 }
