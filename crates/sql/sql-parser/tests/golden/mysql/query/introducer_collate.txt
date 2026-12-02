@@ -1,0 +1,23 @@
+-- construct: introducer and COLLATE
+-- kind: Select
+SELECT _utf8mb4'İstanbul' COLLATE utf8mb4_bin, N'şehir'
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLLATE_EXPR
+            LITERAL
+              INTRODUCER
+                IDENT "_utf8mb4"
+                STRING "'İstanbul'"
+            WORD "COLLATE"
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "utf8mb4_bin"
+        COMMA ","
+        TARGET
+          LITERAL
+            STRING "N'şehir'"

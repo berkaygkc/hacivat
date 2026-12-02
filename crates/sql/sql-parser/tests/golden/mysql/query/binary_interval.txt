@@ -1,0 +1,59 @@
+-- construct: BINARY and INTERVAL
+-- kind: Select
+SELECT BINARY a = b, d + INTERVAL 1 DAY, d - INTERVAL '1:2' HOUR_MINUTE FROM t
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          BIN_EXPR
+            PREFIX_EXPR
+              WORD "BINARY"
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            BIN_OP
+              OP "="
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "d"
+            BIN_OP
+              OP "+"
+            INTERVAL_EXPR
+              WORD "INTERVAL"
+              LITERAL
+                NUMBER "1"
+              INTERVAL_UNIT
+                IDENT "DAY"
+        COMMA ","
+        TARGET
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "d"
+            BIN_OP
+              OP "-"
+            INTERVAL_EXPR
+              WORD "INTERVAL"
+              LITERAL
+                STRING "'1:2'"
+              INTERVAL_UNIT
+                IDENT "HOUR_MINUTE"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"

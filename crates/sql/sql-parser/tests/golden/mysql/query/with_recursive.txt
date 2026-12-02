@@ -1,0 +1,72 @@
+-- construct: WITH RECURSIVE
+-- kind: Select
+WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 10) SELECT * FROM r
+----
+SOURCE_FILE
+  SELECT_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      WORD "RECURSIVE"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "r"
+        COLUMN_ALIAS_LIST
+          L_PAREN "("
+          NAME
+            IDENT "n"
+          R_PAREN ")"
+        WORD "AS"
+        L_PAREN "("
+        SELECT_STMT
+          SET_OPERATION
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  LITERAL
+                    NUMBER "1"
+            WORD "UNION"
+            WORD "ALL"
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  BIN_EXPR
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "n"
+                    BIN_OP
+                      OP "+"
+                    LITERAL
+                      NUMBER "1"
+              FROM_CLAUSE
+                WORD "FROM"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "r"
+              WHERE_CLAUSE
+                WORD "WHERE"
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "n"
+                  BIN_OP
+                    OP "<"
+                  LITERAL
+                    NUMBER "10"
+        R_PAREN ")"
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "r"

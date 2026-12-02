@@ -1,0 +1,67 @@
+-- construct: LATERAL
+-- kind: Select
+SELECT * FROM t1, LATERAL (SELECT * FROM t2 WHERE t2.a = t1.a) AS d (x, y)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t1"
+        COMMA ","
+        SUBQUERY_REF
+          WORD "LATERAL"
+          L_PAREN "("
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  STAR
+                    OP "*"
+              FROM_CLAUSE
+                WORD "FROM"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "t2"
+              WHERE_CLAUSE
+                WORD "WHERE"
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "t2"
+                      DOT "."
+                      NAME_REF
+                        IDENT "a"
+                  BIN_OP
+                    OP "="
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "t1"
+                      DOT "."
+                      NAME_REF
+                        IDENT "a"
+          R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "d"
+            COLUMN_ALIAS_LIST
+              L_PAREN "("
+              NAME
+                IDENT "x"
+              COMMA ","
+              NAME
+                IDENT "y"
+              R_PAREN ")"

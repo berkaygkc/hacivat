@@ -1,0 +1,36 @@
+-- construct: INTO DUMPFILE
+-- kind: Select
+SELECT img FROM t WHERE id = 1 INTO DUMPFILE '/tmp/img.bin'
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "img"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "id"
+          BIN_OP
+            OP "="
+          LITERAL
+            NUMBER "1"
+    INTO_CLAUSE
+      WORD "INTO"
+      INTO_DUMPFILE
+        WORD "DUMPFILE"
+        STRING "'/tmp/img.bin'"

@@ -1,0 +1,26 @@
+-- construct: TABLE
+-- kind: Select
+TABLE db.t ORDER BY a LIMIT 3
+----
+SOURCE_FILE
+  SELECT_STMT
+    TABLE_STMT
+      WORD "TABLE"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "db"
+        DOT "."
+        NAME_REF
+          IDENT "t"
+    ORDER_BY_CLAUSE
+      WORD "ORDER"
+      WORD "BY"
+      SORT_ITEM
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+    LIMIT_CLAUSE
+      WORD "LIMIT"
+      LITERAL
+        NUMBER "3"

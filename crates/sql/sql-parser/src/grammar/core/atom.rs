@@ -23,6 +23,11 @@ pub(crate) fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if is_pg(p) {
         return crate::grammar::pg::expr::primary(p);
     }
+    // ## m5-t15: MySQL's primaries (introducers, `@v :=`, JSON paths, special forms, calls with
+    // `OVER`, `MATCH … AGAINST`, name rules).
+    if is_mysql(p) {
+        return crate::grammar::mysql::expr::primary(p);
+    }
     match p.current() {
         K::NUMBER | K::STRING | K::DOLLAR_STRING | K::BIT_STRING | K::HEX_STRING => {
             let m = p.start();
@@ -382,6 +387,11 @@ pub(crate) fn type_ref(p: &mut Parser<'_>) {
     // ## m5-t13: PostgreSQL's type names (multi-word names, modifiers, time zones, arrays).
     if is_pg(p) {
         crate::grammar::pg::types::type_ref(p);
+        return;
+    }
+    // ## m5-t15: MySQL's cast types (Task 16 widens them for column definitions).
+    if is_mysql(p) {
+        crate::grammar::mysql::expr::cast_type(p);
         return;
     }
     let m = p.start();

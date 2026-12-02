@@ -1,0 +1,56 @@
+-- construct: ON DUPLICATE KEY UPDATE
+-- kind: Insert
+INSERT INTO t (a, b) VALUES (1, 2) ON DUPLICATE KEY UPDATE b = VALUES(b) + 1
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "a"
+      COMMA ","
+      NAME_REF
+        IDENT "b"
+      R_PAREN ")"
+    VALUES_STMT
+      WORD "VALUES"
+      VALUES_ROW
+        L_PAREN "("
+        LITERAL
+          NUMBER "1"
+        COMMA ","
+        LITERAL
+          NUMBER "2"
+        R_PAREN ")"
+    ON_DUPLICATE_KEY_CLAUSE
+      WORD "ON"
+      WORD "DUPLICATE"
+      WORD "KEY"
+      WORD "UPDATE"
+      SET_ITEM
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "b"
+        OP "="
+        BIN_EXPR
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "VALUES"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "b"
+              R_PAREN ")"
+          BIN_OP
+            OP "+"
+          LITERAL
+            NUMBER "1"

@@ -1,0 +1,28 @@
+-- construct: INSERT SET
+-- kind: Insert
+INSERT INTO t SET a = 1, b = DEFAULT
+----
+SOURCE_FILE
+  INSERT_STMT
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    INSERT_SET_LIST
+      WORD "SET"
+      SET_ITEM
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "a"
+        OP "="
+        LITERAL
+          NUMBER "1"
+      COMMA ","
+      SET_ITEM
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "b"
+        OP "="
+        DEFAULT_EXPR
+          WORD "DEFAULT"

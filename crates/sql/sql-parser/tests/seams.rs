@@ -603,22 +603,29 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "AnalyzeStmt",
     "CreateVirtualTableStmt",
     "RaiseExpr",
+    // ## m5-t15 (named exception): `mysql_query.ungram`'s `MatchExpr`, `DualTable`.
+    "MatchExpr",
+    "DualTable",
 ];
 
 #[test]
 fn every_core_rule_is_referenced_or_a_root_and_defined_before_use() {
     let rules = core_rules();
-    let fragments: String = ["../grammar/sqlite_stmt.ungram"]
-        .iter()
-        .map(|f| {
-            std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests")
-                    .join(f),
-            )
-            .unwrap()
-        })
-        .collect();
+    let fragments: String = [
+        "../grammar/sqlite_stmt.ungram",
+        // ## m5-t15 (named exception).
+        "../grammar/mysql_query.ungram",
+    ]
+    .iter()
+    .map(|f| {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join(f),
+        )
+        .unwrap()
+    })
+    .collect();
     for name in FRAGMENT_RULES_NAMED_BY_CORE {
         assert!(
             fragments

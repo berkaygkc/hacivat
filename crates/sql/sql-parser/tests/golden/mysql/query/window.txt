@@ -1,0 +1,88 @@
+-- construct: window
+-- kind: Select
+SELECT ROW_NUMBER() OVER w, SUM(a) OVER (PARTITION BY b ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t WINDOW w AS (ORDER BY c)
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "ROW_NUMBER"
+            ARG_LIST
+              L_PAREN "("
+              R_PAREN ")"
+            OVER_CLAUSE
+              WORD "OVER"
+              NAME_REF
+                IDENT "w"
+        COMMA ","
+        TARGET
+          CALL_EXPR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "SUM"
+            ARG_LIST
+              L_PAREN "("
+              ARG
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+              R_PAREN ")"
+            OVER_CLAUSE
+              WORD "OVER"
+              WINDOW_SPEC
+                L_PAREN "("
+                PARTITION_BY_CLAUSE
+                  WORD "PARTITION"
+                  WORD "BY"
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "b"
+                ORDER_BY_CLAUSE
+                  WORD "ORDER"
+                  WORD "BY"
+                  SORT_ITEM
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "c"
+                FRAME_CLAUSE
+                  WORD "ROWS"
+                  WORD "BETWEEN"
+                  FRAME_BOUND
+                    WORD "UNBOUNDED"
+                    WORD "PRECEDING"
+                  WORD "AND"
+                  FRAME_BOUND
+                    WORD "CURRENT"
+                    WORD "ROW"
+                R_PAREN ")"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      WINDOW_CLAUSE
+        WORD "WINDOW"
+        NAMED_WINDOW
+          NAME
+            IDENT "w"
+          WORD "AS"
+          WINDOW_SPEC
+            L_PAREN "("
+            ORDER_BY_CLAUSE
+              WORD "ORDER"
+              WORD "BY"
+              SORT_ITEM
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "c"
+            R_PAREN ")"

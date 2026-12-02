@@ -217,3 +217,49 @@ impl QualifiedName {
         self.name_refs()
     }
 }
+
+// ## m5-t15 (named exception): the targets of MySQL/MariaDB's multi-table UPDATE and DELETE.
+// Every form is the shared `UpdateStmt`/`DeleteStmt` node; these readers say which tables a
+// statement may write, whatever its form (a classifier reads them, Task 26).
+
+impl UpdateStmt {
+    /// The table references before `SET`, in order: every table they name may be written
+    /// (PostgreSQL and SQLite have one; MySQL's multi-table form has a comma list or joins, and
+    /// its `SET` targets say which tables are written).
+    pub fn target_items(&self) -> Vec<FromItem> {
+        let mut out = Vec::new();
+        for e in self.syntax().children_with_tokens() {
+            match e {
+                rowan::NodeOrToken::Token(t)
+                    if t.kind() == SyntaxKind::WORD && t.text().eq_ignore_ascii_case("SET") =>
+                {
+                    break;
+                }
+                rowan::NodeOrToken::Node(n) => {
+                    if let Some(item) = FromItem::cast(n) {
+                        out.push(item);
+                    }
+                }
+                rowan::NodeOrToken::Token(_) => {}
+            }
+        }
+        out
+    }
+}
+
+impl DeleteStmt {
+    /// The tables a DELETE removes rows from, as written: `DELETE t1, t2 FROM …` (MySQL) names
+    /// them in `DELETE_TARGETS`; `DELETE FROM t1, t2 USING …` (MySQL) and the one-table forms
+    /// name them after `FROM` (each a `TABLE_REF`; a `JOIN_EXPR` there, a tolerant tree only,
+    /// gives nothing). The `USING` items of `DELETE … USING` are sources, never targets.
+    pub fn deleted_tables(&self) -> Vec<QualifiedName> {
+        if let Some(targets) = self.delete_targets() {
+            return targets.qualified_names().collect();
+        }
+        self.syntax()
+            .children()
+            .filter_map(TableRef::cast)
+            .filter_map(|t| t.qualified_name())
+            .collect()
+    }
+}

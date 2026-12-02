@@ -1,0 +1,1229 @@
+//! MySQL/MariaDB queries (M5 Task 15; SQL-PARSE-02 MySQL, P3): the `SELECT`, `WITH`, `VALUES`,
+//! `TABLE` and `(` rows of the dispatch, and every query a MySQL statement holds (subqueries,
+//! derived tables, CTE bodies, `INSERT … SELECT`), as the MySQL 8.0/8.4 Reference Manual and the
+//! MariaDB Knowledge Base describe them (Inferred; Task 20's differential checks them):
+//!
+//! - `SELECT_STMT { WITH_CLAUSE? QueryBody ORDER_BY_CLAUSE? LIMIT_CLAUSE? (MariaDB:
+//!   OFFSET_CLAUSE? FETCH_CLAUSE?) (INTO_CLAUSE | LOCKING_CLAUSE)* }`;
+//! - `SELECT_CORE { 'SELECT' (SELECT_MODIFIERS | DISTINCT_CLAUSE)* TARGET_LIST INTO_CLAUSE?
+//!   FROM_CLAUSE? WHERE_CLAUSE? GROUP_BY_CLAUSE? HAVING_CLAUSE? WINDOW_CLAUSE? }`, the options
+//!   in any order as the server takes them; `FROM DUAL`; string aliases (`AS 'x'`);
+//! - set operations flat per level (R-M5-53; `INTERSECT` binds tighter), `VALUES ROW(…)`
+//!   (MySQL) / `VALUES (…)` (MariaDB), `TABLE t` (MySQL);
+//! - `FROM` items: tables with `PARTITION (…)`, MariaDB `FOR SYSTEM_TIME …` (parsed, then marked
+//!   classifier-unsupported: P-M3b-8), aliases and index hints (`USE|FORCE|IGNORE INDEX|KEY [FOR
+//!   …] (…)`); derived tables (MySQL `LATERAL`); joins (`[INNER|CROSS] JOIN`, `STRAIGHT_JOIN`,
+//!   `LEFT|RIGHT [OUTER] JOIN`, `NATURAL …`): a comma binds looser than a join (`a, b JOIN c ON
+//!   …`: the `ON` sees `b` and `c` only, alg/12 RES-01's matrix);
+//! - `INTO @v, …` / `INTO OUTFILE 'f' …` / `INTO DUMPFILE 'f'` only in the statement's own query
+//!   (never in a subquery, a CTE, an `INSERT … SELECT` or a set-operation operand): it sets
+//!   variables or writes a file, and the tree shows it as an `INTO_CLAUSE`;
+//! - locking clauses `FOR UPDATE|SHARE [OF …] [NOWAIT | SKIP LOCKED]`, `LOCK IN SHARE MODE`.
+//!
+//! Every nested query goes through `Parser::nest_query` (R-M5-65), every other group through
+//! `Parser::nest`.
+
+use sql_dialect::kw;
+use sql_dialect::prec::prec_table;
+use sql_syntax::{StmtKind, SyntaxKind as K};
+
+use super::{
+    Gate, at_word, expect_name, expect_qualified_name, is_mariadb, mariadb_since, name,
+    name_list_in_parens, nth_name_ok, nth_word, oracle_mode_unsupported, qualified_name,
+};
+use crate::ParseErrorCode as E;
+use crate::grammar::core::recovery::{CLAUSE_KWS, LIST_TOKENS};
+use crate::grammar::core::{
+    at_op, atom, expect_r_paren, expr_or_missing, finish_statement, nth_is_name, nth_starts_query,
+    stops_name,
+};
+use crate::marker::CompletedMarker;
+use crate::parser::Parser;
+
+/// Where a query stands: the statement's own query may hold `INTO`; a nested one may not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Level {
+    Top,
+    Nested,
+}
+
+// ---------------------------------------------------------------- the dispatch rows
+
+/// The `SELECT` and `(` rows.
+pub(crate) fn select_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    select_stmt_children(p, Level::Top);
+    finish_statement(p);
+    StmtKind::Select
+}
+
+/// The `WITH` row: the WITH clause, then a query (`Select`), or an `UPDATE`/`DELETE` read by
+/// its own rule (MySQL; MariaDB's WITH takes a query only). `WITH … INSERT|REPLACE` is an error
+/// (MySQL puts the WITH clause inside: `INSERT … WITH … SELECT`); the statement is still read.
+pub(crate) fn with_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    let kind = with_then_statement(p);
+    finish_statement(p);
+    kind
+}
+
+fn with_then_statement(p: &mut Parser<'_>) -> StmtKind {
+    with_clause(p);
+    if starts_query_body(p) {
+        let body = query_expr(p, u8::MAX, Level::Top, None);
+        if body.is_none() {
+            p.expect_kw(kw::SELECT);
+        }
+        trailing(p, Level::Top, body.is_some_and(|b| b.1));
+        return StmtKind::Select;
+    }
+    if p.at_kw(kw::UPDATE) || p.at_kw(kw::DELETE) {
+        if is_mariadb(p) {
+            // MariaDB's WITH clause precedes a SELECT only (Inferred; Task 20 checks).
+            p.error(E::UnsupportedFeature);
+        }
+        return if p.at_kw(kw::UPDATE) {
+            super::dml::update_children(p);
+            StmtKind::Update
+        } else {
+            super::dml::delete_children(p);
+            StmtKind::Delete
+        };
+    }
+    if p.at_kw(kw::INSERT) || p.at_kw(kw::REPLACE) {
+        p.error(E::UnsupportedFeature);
+        return super::dml::insert_children(p);
+    }
+    p.expect_kw(kw::SELECT);
+    StmtKind::Select
+}
+
+/// The `VALUES` row: `Values`, or `Select` when a set operation or a query clause follows.
+pub(crate) fn values_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    let m = p.start();
+    values_children(p, false);
+    let kind = if query_continues(p) {
+        let first = m.complete(p, K::VALUES_STMT);
+        let body = query_expr(p, u8::MAX, Level::Top, Some(first));
+        trailing(p, Level::Top, body.is_some_and(|b| b.1));
+        StmtKind::Select
+    } else {
+        m.abandon(p);
+        StmtKind::Values
+    };
+    finish_statement(p);
+    kind
+}
+
+/// The `TABLE` row (MySQL 8.0.19+; MariaDB has no `TABLE` statement): `Table`, or `Select` when
+/// a set operation or a query clause follows.
+pub(crate) fn table_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    let m = p.start();
+    table_children(p);
+    let kind = if query_continues(p) {
+        let first = m.complete(p, K::TABLE_STMT);
+        let body = query_expr(p, u8::MAX, Level::Top, Some(first));
+        trailing(p, Level::Top, body.is_some_and(|b| b.1));
+        StmtKind::Select
+    } else {
+        m.abandon(p);
+        StmtKind::Table
+    };
+    finish_statement(p);
+    kind
+}
+
+/// Whether a query body starts here: `SELECT`, `VALUES`, `TABLE` or `(`.
+fn starts_query_body(p: &Parser<'_>) -> bool {
+    p.at(K::L_PAREN) || p.at_kw(kw::SELECT) || p.at_kw(kw::VALUES) || p.at_kw(kw::TABLE)
+}
+
+/// Whether a set operation or a query clause continues a query here.
+fn query_continues(p: &Parser<'_>) -> bool {
+    peek_set_op(p).is_some()
+        || p.at_kw(kw::ORDER)
+        || p.at_kw(kw::LIMIT)
+        || (is_mariadb(p) && (p.at_kw(kw::OFFSET) || p.at_kw(kw::FETCH)))
+}
+
+// ---------------------------------------------------------------- queries
+
+/// `SELECT_STMT { … }` as a node (a subquery, a derived table, a CTE body, an INSERT's source).
+pub(crate) fn select_stmt_node(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    select_stmt_children(p, Level::Nested);
+    m.complete(p, K::SELECT_STMT)
+}
+
+/// The children of a `SELECT_STMT`: `WITH`, the body, the trailing clauses.
+pub(crate) fn select_stmt_children(p: &mut Parser<'_>, level: Level) {
+    if p.at_kw(kw::WITH) {
+        with_clause(p);
+    }
+    let body = query_expr(p, u8::MAX, level, None);
+    if body.is_none() {
+        p.expect_kw(kw::SELECT);
+    }
+    trailing(p, level, body.is_some_and(|b| b.1));
+}
+
+/// The set-operation level of the current word (`UNION`, `INTERSECT`, `EXCEPT`).
+fn peek_set_op(p: &Parser<'_>) -> Option<u8> {
+    if p.current() != K::WORD {
+        return None;
+    }
+    prec_table(p.ctx().id)?.set_op_level(p.current_text())
+}
+
+/// A query body with set operations, flat per level (R-M5-53), after `read` when its first
+/// operand was read already. Answers the body and whether it holds an `INTO` (only a sole
+/// `SELECT_CORE` of the statement's own query may). An `INTO` in a set operation's operand is
+/// an error (at the operator: "Misplaced INTO clause").
+fn query_expr(
+    p: &mut Parser<'_>,
+    max_level: u8,
+    level: Level,
+    read: Option<CompletedMarker>,
+) -> Option<(CompletedMarker, bool)> {
+    let (first, mut into) = match read {
+        Some(m) => (m, false),
+        None => query_primary(p, level)?,
+    };
+    let mut lhs = first;
+    while let Some(op_level) = peek_set_op(p) {
+        if op_level > max_level {
+            break;
+        }
+        if into {
+            p.error(E::UnexpectedToken);
+            into = false;
+        }
+        let m = lhs.precede(p);
+        while peek_set_op(p) == Some(op_level) {
+            p.bump();
+            if p.at_kw(kw::ALL) || p.at_kw(kw::DISTINCT) {
+                p.bump();
+            }
+            if query_expr(p, op_level - 1, Level::Nested, None).is_none() {
+                p.expect_kw(kw::SELECT);
+            }
+        }
+        lhs = m.complete(p, K::SET_OPERATION);
+    }
+    Some((lhs, into))
+}
+
+/// One operand of a query: `SELECT_CORE`, `VALUES_STMT`, `TABLE_STMT` or `PAREN_QUERY`; answers
+/// whether it read an `INTO`.
+fn query_primary(p: &mut Parser<'_>, level: Level) -> Option<(CompletedMarker, bool)> {
+    if p.at_kw(kw::SELECT) {
+        return Some(select_core(p, level));
+    }
+    if p.at_kw(kw::VALUES) {
+        return Some((values(p, false), false));
+    }
+    if p.at_kw(kw::TABLE) {
+        return Some((table(p), false));
+    }
+    if p.at(K::L_PAREN) {
+        let m = p.start();
+        // ## m5-t13-fr1, R-M5-65: a query level.
+        let _ = p.nest_query(|p| {
+            p.bump(); // (
+            select_stmt_node(p);
+            expect_r_paren(p);
+        });
+        return Some((m.complete(p, K::PAREN_QUERY), false));
+    }
+    None
+}
+
+/// `VALUES_STMT { 'VALUES' VALUES_ROW (',' VALUES_ROW)* }` at `VALUES` (or `VALUE` in an
+/// INSERT). A query's rows are `ROW(…)` on MySQL (the manual: "ROW() is required" outside
+/// INSERT) and `(…)` on MariaDB, never empty; an INSERT's (`insert`) take either form on MySQL,
+/// may be empty (`VALUES ()`) and hold `DEFAULT`.
+pub(crate) fn values(p: &mut Parser<'_>, insert: bool) -> CompletedMarker {
+    let m = p.start();
+    values_children(p, insert);
+    m.complete(p, K::VALUES_STMT)
+}
+
+/// The children of a `VALUES_STMT` (see [`values`]).
+fn values_children(p: &mut Parser<'_>, insert: bool) {
+    p.bump(); // VALUES | VALUE
+    loop {
+        let r = p.start();
+        let row_kw = p.at_kw(kw::ROW) && p.nth(1) == K::L_PAREN;
+        if row_kw {
+            if is_mariadb(p) {
+                p.error(E::UnsupportedFeature);
+            }
+            p.bump(); // ROW
+        } else if !insert && !is_mariadb(p) && p.at(K::L_PAREN) {
+            // MySQL's VALUES statement needs `ROW(…)`.
+            p.error(E::ExpectedKeyword);
+        }
+        if p.at(K::L_PAREN) {
+            let _ = p.nest(|p| {
+                p.bump(); // (
+                if p.at(K::R_PAREN) {
+                    if !insert {
+                        p.error(E::ExpectedExpression);
+                    }
+                } else {
+                    loop {
+                        crate::grammar::core::expr_or_default(p);
+                        if !p.eat(K::COMMA) {
+                            break;
+                        }
+                    }
+                }
+                expect_r_paren(p);
+            });
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+        r.complete(p, K::VALUES_ROW);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+}
+
+/// `TABLE_STMT { 'TABLE' QUALIFIED_NAME }` at `TABLE` (MySQL 8.0.19+; an error on MariaDB).
+fn table(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    table_children(p);
+    m.complete(p, K::TABLE_STMT)
+}
+
+fn table_children(p: &mut Parser<'_>) {
+    if is_mariadb(p) {
+        p.error(E::UnsupportedFeature);
+    }
+    p.bump(); // TABLE
+    expect_qualified_name(p, 2);
+}
+
+/// After a query's body: `ORDER BY`, the limit (MariaDB also `OFFSET … ROWS` / `FETCH …`), then
+/// `INTO` and the locking clauses in either order (the manual's positions: an `INTO` before or
+/// after the locking clauses). `into` says whether the body already held one.
+fn trailing(p: &mut Parser<'_>, level: Level, into: bool) {
+    if p.at_kw(kw::ORDER) {
+        order_by(p);
+    }
+    if p.at_kw(kw::LIMIT) {
+        limit_clause(p, true);
+    } else if is_mariadb(p) && (p.at_kw(kw::OFFSET) || p.at_kw(kw::FETCH)) {
+        offset_fetch(p);
+    }
+    let mut into = into;
+    let mut locks = 0u32;
+    loop {
+        if p.at_kw(kw::INTO) {
+            if into {
+                p.error(E::UnexpectedToken);
+            }
+            into_clause(p, level == Level::Top);
+            into = true;
+        } else if (p.at_kw(kw::FOR) && !nth_word(p, 1, "SYSTEM_TIME"))
+            || (p.at_kw(kw::LOCK) && p.nth_at_kw(1, kw::IN))
+        {
+            if locks > 0 && is_mariadb(p) {
+                // MariaDB takes one locking clause.
+                p.error(E::UnexpectedToken);
+            }
+            locking_clause(p);
+            locks += 1;
+        } else {
+            break;
+        }
+    }
+}
+
+/// `SELECT_CORE { … }` at `SELECT`; answers whether it read an `INTO` (allowed only in the
+/// statement's own query).
+fn select_core(p: &mut Parser<'_>, level: Level) -> (CompletedMarker, bool) {
+    let m = p.start();
+    p.bump(); // SELECT (an optimizer hint after it is trivia in this node, right after it)
+    select_options(p);
+    target_list(p);
+    let into = p.at_kw(kw::INTO);
+    if into {
+        into_clause(p, level == Level::Top);
+    }
+    if p.at_kw(kw::FROM) {
+        from_clause(p);
+    }
+    if p.at_kw(kw::WHERE) {
+        expr_clause(p, K::WHERE_CLAUSE);
+    }
+    if p.at_kw(kw::GROUP) {
+        group_by(p);
+    }
+    if p.at_kw(kw::HAVING) {
+        expr_clause(p, K::HAVING_CLAUSE);
+    }
+    if p.at_kw(kw::WINDOW) {
+        window_clause(p);
+    }
+    (m.complete(p, K::SELECT_CORE), into)
+}
+
+/// Whether the current word is a select option other than `ALL`/`DISTINCT`/`DISTINCTROW`.
+fn at_select_modifier(p: &Parser<'_>) -> bool {
+    p.at_kw(kw::HIGH_PRIORITY)
+        || p.at_kw(kw::STRAIGHT_JOIN)
+        || p.at_kw(kw::SQL_SMALL_RESULT)
+        || p.at_kw(kw::SQL_BIG_RESULT)
+        || p.at_kw(kw::SQL_BUFFER_RESULT)
+        || p.at_kw(kw::SQL_NO_CACHE)
+        || p.at_kw(kw::SQL_CALC_FOUND_ROWS)
+        || at_word(p, "SQL_CACHE")
+}
+
+/// The select options, in any order (the server's `select_option_list`): `ALL`, `DISTINCT`,
+/// `DISTINCTROW` as `DISTINCT_CLAUSE`s (one only: "Incorrect usage of ALL and DISTINCT"), the
+/// others as runs in `SELECT_MODIFIERS` (`SQL_CACHE` is MariaDB's; MySQL 8 removed it).
+fn select_options(p: &mut Parser<'_>) {
+    let mut distinct = false;
+    loop {
+        if p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL) || p.at_kw(kw::DISTINCTROW) {
+            if distinct {
+                p.error(E::UnexpectedToken);
+            }
+            distinct = true;
+            let d = p.start();
+            p.bump();
+            d.complete(p, K::DISTINCT_CLAUSE);
+        } else if at_select_modifier(p) {
+            let m = p.start();
+            while at_select_modifier(p) {
+                if at_word(p, "SQL_CACHE") && !is_mariadb(p) {
+                    p.error(E::UnsupportedFeature);
+                }
+                p.bump();
+            }
+            m.complete(p, K::SELECT_MODIFIERS);
+        } else {
+            break;
+        }
+    }
+}
+
+/// `TARGET_LIST { TARGET (',' TARGET)* }`; a bare `*` only first (`SELECT a, *` is a syntax
+/// error on both servers).
+fn target_list(p: &mut Parser<'_>) {
+    let m = p.start();
+    let mut first = true;
+    loop {
+        let t = p.start();
+        if atom::star_ahead(p) {
+            if !first && at_op(p, "*") {
+                p.error(E::UnexpectedToken);
+            }
+            star(p);
+        } else {
+            expr_or_missing(p);
+            select_alias(p);
+        }
+        t.complete(p, K::TARGET);
+        first = false;
+        if !p.at(K::COMMA) {
+            break;
+        }
+        if nth_ends_clause(p, 1) {
+            p.error(E::TrailingComma);
+        }
+        p.bump(); // ,
+    }
+    m.complete(p, K::TARGET_LIST);
+}
+
+/// MariaDB's `RETURNING` list: a `TARGET_LIST` of select items.
+pub(crate) fn returning_targets(p: &mut Parser<'_>) {
+    target_list(p);
+}
+
+/// `STAR { (QUALIFIED_NAME '.')? '*' }` (`*`, `t.*`, `db.t.*`).
+fn star(p: &mut Parser<'_>) {
+    let m = p.start();
+    if !at_op(p, "*") {
+        qualified_name(p, 2, true);
+        p.bump(); // .
+    }
+    p.bump(); // *
+    m.complete(p, K::STAR);
+}
+
+/// A select item's alias: `ALIAS { 'AS'? (NAME | 'string') }` (MySQL's `select_alias`: an
+/// identifier or a string, with or without `AS`; a reserved word is an error after `AS` too).
+fn select_alias(p: &mut Parser<'_>) {
+    let has_as = p.at_kw(kw::AS);
+    if !has_as && !(p.at(K::STRING) || nth_name_ok(p, 0)) {
+        return;
+    }
+    let m = p.start();
+    if has_as {
+        p.bump();
+    }
+    if p.at(K::STRING) {
+        p.bump();
+    } else if has_as && !(nth_is_name(p, 0) && !stops_name(p)) {
+        p.error(E::ExpectedIdentifier);
+    } else {
+        name(p, K::NAME);
+    }
+    m.complete(p, K::ALIAS);
+}
+
+/// A table alias: `ALIAS { 'AS'? NAME COLUMN_ALIAS_LIST? }` (an identifier only; the column
+/// list on a derived table, `with_columns`).
+fn table_alias(p: &mut Parser<'_>, with_columns: bool) {
+    let has_as = p.at_kw(kw::AS);
+    if !has_as && !nth_name_ok(p, 0) {
+        return;
+    }
+    let m = p.start();
+    if has_as {
+        p.bump();
+        expect_name(p, K::NAME);
+    } else {
+        name(p, K::NAME);
+    }
+    if with_columns && p.at(K::L_PAREN) {
+        let c = p.start();
+        name_list_in_parens(p, K::NAME, false);
+        c.complete(p, K::COLUMN_ALIAS_LIST);
+    }
+    m.complete(p, K::ALIAS);
+}
+
+/// `kind { 'KW' Expr }` (`WHERE`, `HAVING`), at the keyword.
+pub(crate) fn expr_clause(p: &mut Parser<'_>, kind: K) {
+    let m = p.start();
+    p.bump();
+    expr_or_missing(p);
+    m.complete(p, kind);
+}
+
+/// `FROM_CLAUSE { 'FROM' FromItem (',' FromItem)* }`, or `FROM_CLAUSE { 'FROM' DUAL_TABLE }`.
+fn from_clause(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // FROM
+    if p.at_kw(kw::DUAL) {
+        let d = p.start();
+        p.bump();
+        d.complete(p, K::DUAL_TABLE);
+    } else {
+        from_items(p);
+    }
+    m.complete(p, K::FROM_CLAUSE);
+}
+
+/// `FromItem (',' FromItem)*` (a comma binds looser than a join: each item holds its joins).
+pub(crate) fn from_items(p: &mut Parser<'_>) -> usize {
+    let mut n = 0;
+    loop {
+        if from_item(p).is_none() {
+            p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS);
+        }
+        n += 1;
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    n
+}
+
+/// Whether a join operator starts here (no `FULL`: MySQL has no full join, and `full` is a name).
+fn at_join(p: &Parser<'_>) -> bool {
+    p.at_kw(kw::JOIN)
+        || p.at_kw(kw::INNER)
+        || p.at_kw(kw::CROSS)
+        || p.at_kw(kw::LEFT)
+        || p.at_kw(kw::RIGHT)
+        || p.at_kw(kw::NATURAL)
+        || p.at_kw(kw::STRAIGHT_JOIN)
+}
+
+/// A `FromItem` with its joins: `JOIN_EXPR { lhs JOIN_TYPE rhs JoinConstraint? }`, left-deep.
+/// An outer join needs a condition, a natural join takes none, an inner join (`JOIN`,
+/// `INNER`, `CROSS`, `STRAIGHT_JOIN`) may have one. MySQL's right-nested form (`a JOIN b JOIN c
+/// ON … ON …`) is not read (fail closed).
+pub(crate) fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+    let mut lhs = from_primary(p)?;
+    while at_join(p) {
+        let m = lhs.precede(p);
+        let (natural, outer) = join_type(p);
+        if from_primary(p).is_none() {
+            p.error(E::ExpectedIdentifier);
+        }
+        let constrained = if p.at_kw(kw::ON) {
+            let c = p.start();
+            p.bump();
+            expr_or_missing(p);
+            c.complete(p, K::ON_CONSTRAINT);
+            true
+        } else if p.at_kw(kw::USING) && p.nth(1) == K::L_PAREN {
+            let c = p.start();
+            p.bump(); // USING
+            let l = p.start();
+            name_list_in_parens(p, K::NAME_REF, false);
+            l.complete(p, K::COLUMN_LIST);
+            c.complete(p, K::USING_CONSTRAINT);
+            true
+        } else {
+            false
+        };
+        if natural && constrained {
+            p.error(E::UnexpectedToken);
+        }
+        if outer && !natural && !constrained {
+            p.expect_kw(kw::ON);
+        }
+        lhs = m.complete(p, K::JOIN_EXPR);
+    }
+    Some(lhs)
+}
+
+/// `JOIN_TYPE { … }`; answers (natural, outer).
+fn join_type(p: &mut Parser<'_>) -> (bool, bool) {
+    let m = p.start();
+    let natural = p.eat_kw(kw::NATURAL);
+    let mut outer = false;
+    let mut straight = false;
+    if p.at_kw(kw::LEFT) || p.at_kw(kw::RIGHT) {
+        p.bump();
+        p.eat_kw(kw::OUTER);
+        outer = true;
+    } else if p.at_kw(kw::INNER) {
+        if natural && is_mariadb(p) {
+            // MariaDB's natural joins are `NATURAL [LEFT|RIGHT [OUTER]] JOIN`.
+            p.error(E::UnexpectedToken);
+        }
+        p.bump();
+    } else if !natural && p.at_kw(kw::CROSS) {
+        p.bump();
+    } else if !natural && p.at_kw(kw::STRAIGHT_JOIN) {
+        p.bump();
+        straight = true;
+    }
+    if !straight {
+        p.expect_kw(kw::JOIN);
+    }
+    m.complete(p, K::JOIN_TYPE);
+    (natural, outer)
+}
+
+/// One table factor: `TABLE_REF`, a derived table (`SUBQUERY_REF`, MySQL `LATERAL`), or
+/// `PAREN_FROM_ITEM { '(' FromItem ')' }` (MySQL's `(a, b)` list is not read: fail closed).
+fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+    let lateral = p.at_kw(kw::LATERAL) && p.nth(1) == K::L_PAREN;
+    if lateral || p.at(K::L_PAREN) {
+        // A derived table when a query starts after the run of `(` (a bounded look ahead).
+        let skip = usize::from(lateral);
+        let mut n = skip + 1;
+        while n < skip + 32 && p.nth(n) == K::L_PAREN {
+            n += 1;
+        }
+        let query = nth_starts_query(p, n);
+        let m = p.start();
+        if lateral {
+            // MySQL 8.0.14+; MariaDB has no LATERAL.
+            if is_mariadb(p) {
+                p.error(E::UnsupportedFeature);
+            }
+            p.bump();
+            if !query {
+                p.error(E::UnexpectedToken);
+            }
+        }
+        if query || lateral {
+            // ## m5-t13-fr1, R-M5-65: a derived table is a query level.
+            let _ = p.nest_query(|p| {
+                p.bump(); // (
+                select_stmt_node(p);
+                expect_r_paren(p);
+            });
+            table_alias(p, true);
+            return Some(m.complete(p, K::SUBQUERY_REF));
+        }
+        let _ = p.nest(|p| {
+            p.bump(); // (
+            if from_item(p).is_none() {
+                p.error(E::ExpectedIdentifier);
+            }
+            expect_r_paren(p);
+        });
+        return Some(m.complete(p, K::PAREN_FROM_ITEM));
+    }
+    if p.at_kw(kw::JSON_TABLE) && p.nth(1) == K::L_PAREN {
+        // A table function with its own column grammar (MySQL 8.0.4+, MariaDB 10.6+): not read
+        // yet (fail closed). Its arguments become a call so the rest of the query still parses.
+        p.error(E::UnsupportedFeature);
+        let m = p.start();
+        super::expr::primary(p);
+        table_alias(p, false);
+        return Some(m.complete(p, K::FUNCTION_REF));
+    }
+    if nth_is_name(p, 0) && !stops_name(p) {
+        return Some(table_ref(p));
+    }
+    None
+}
+
+/// `TABLE_REF { QUALIFIED_NAME PARTITION_LIST? SYSTEM_TIME_CLAUSE? ALIAS? INDEX_HINT* }`.
+fn table_ref(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    qualified_name(p, 2, true);
+    if p.at_kw(kw::PARTITION) && p.nth(1) == K::L_PAREN {
+        partition_list(p);
+    }
+    if p.at_kw(kw::FOR) && nth_word(p, 1, "SYSTEM_TIME") {
+        system_time(p);
+    }
+    table_alias(p, false);
+    while (p.at_kw(kw::USE) || p.at_kw(kw::FORCE) || p.at_kw(kw::IGNORE))
+        && (p.nth_at_kw(1, kw::INDEX) || p.nth_at_kw(1, kw::KEY))
+    {
+        index_hint(p);
+    }
+    m.complete(p, K::TABLE_REF)
+}
+
+/// `PARTITION_LIST { 'PARTITION' '(' NAME (',' NAME)* ')' }`, at `PARTITION (`.
+pub(crate) fn partition_list(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // PARTITION
+    name_list_in_parens(p, K::NAME, false);
+    m.complete(p, K::PARTITION_LIST);
+}
+
+/// MariaDB's `SYSTEM_TIME_CLAUSE { 'FOR' 'SYSTEM_TIME' ('ALL' | 'AS' 'OF' Expr | 'BETWEEN' Expr
+/// 'AND' Expr | 'FROM' Expr 'TO' Expr) }`, at `FOR SYSTEM_TIME`: a system-versioned table's
+/// history. Read (Tolerant shows it), then marked classifier-unsupported (P-M3b-8: the
+/// classifier denies). MySQL has no system versioning: an error there.
+fn system_time(p: &mut Parser<'_>) {
+    let m = p.start();
+    if is_mariadb(p) {
+        p.flag_classifier_unsupported();
+    } else {
+        p.error(E::UnsupportedFeature);
+    }
+    p.bump(); // FOR
+    p.bump(); // SYSTEM_TIME
+    if p.at_kw(kw::ALL) {
+        p.bump();
+    } else if p.at_kw(kw::AS) && p.nth_at_kw(1, kw::OF) {
+        p.bump();
+        p.bump();
+        bit_operand(p);
+    } else if p.at_kw(kw::BETWEEN) {
+        p.bump();
+        bit_operand(p);
+        if p.expect_kw(kw::AND) {
+            bit_operand(p);
+        }
+    } else if p.at_kw(kw::FROM) {
+        p.bump();
+        bit_operand(p);
+        if p.expect_kw(kw::TO) {
+            bit_operand(p);
+        }
+    } else {
+        p.expect_kw(kw::ALL);
+    }
+    m.complete(p, K::SYSTEM_TIME_CLAUSE);
+}
+
+/// An operand read at the server's `bit_expr` level (no predicate, comparison or logical
+/// operator: `BETWEEN a AND b`, `FROM a TO b`), or the empty slot.
+pub(crate) fn bit_operand(p: &mut Parser<'_>) {
+    if crate::expr::expr_at(p, super::expr::bit_expr_bp()).is_none() {
+        crate::grammar::core::missing_expr(p);
+    }
+}
+
+/// `INDEX_HINT { ('USE' | 'FORCE' | 'IGNORE') ('INDEX' | 'KEY') ('FOR' ('JOIN' | 'ORDER' 'BY' |
+/// 'GROUP' 'BY'))? '(' (NAME (',' NAME)*)? ')' }`: `USE` may name no index, `FORCE` and
+/// `IGNORE` need one; `PRIMARY` names the primary key.
+fn index_hint(p: &mut Parser<'_>) {
+    let m = p.start();
+    let empty_ok = p.at_kw(kw::USE);
+    p.bump(); // USE | FORCE | IGNORE
+    p.bump(); // INDEX | KEY
+    if p.at_kw(kw::FOR) {
+        p.bump();
+        if p.at_kw(kw::JOIN) {
+            p.bump();
+        } else if p.at_kw(kw::ORDER) || p.at_kw(kw::GROUP) {
+            p.bump();
+            p.expect_kw(kw::BY);
+        } else {
+            p.expect_kw(kw::JOIN);
+        }
+    }
+    if p.at(K::L_PAREN) {
+        p.bump(); // (
+        if p.at(K::R_PAREN) {
+            if !empty_ok {
+                p.error(E::ExpectedIdentifier);
+            }
+        } else {
+            loop {
+                if p.at_kw(kw::PRIMARY) {
+                    crate::grammar::core::name_node(p, K::NAME, false);
+                } else if !expect_name(p, K::NAME) {
+                    p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS);
+                }
+                if !p.eat(K::COMMA) {
+                    break;
+                }
+            }
+        }
+        expect_r_paren(p);
+    } else {
+        p.error(E::UnexpectedToken);
+    }
+    m.complete(p, K::INDEX_HINT);
+}
+
+/// `GROUP_BY_CLAUSE { 'GROUP' 'BY' Expr (',' Expr)* ('WITH' 'ROLLUP')? }`.
+fn group_by(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // GROUP
+    if p.expect_kw(kw::BY) {
+        loop {
+            expr_or_missing(p);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+        if p.at_kw(kw::WITH) && p.nth_at_kw(1, kw::ROLLUP) {
+            p.bump();
+            p.bump();
+        }
+    }
+    m.complete(p, K::GROUP_BY_CLAUSE);
+}
+
+/// `WINDOW_CLAUSE { 'WINDOW' NAMED_WINDOW (',' NAMED_WINDOW)* }`, each `NAMED_WINDOW { NAME
+/// 'AS' WINDOW_SPEC }`.
+fn window_clause(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // WINDOW
+    loop {
+        let w = p.start();
+        expect_name(p, K::NAME);
+        if p.expect_kw(kw::AS) {
+            if p.at(K::L_PAREN) {
+                window_spec(p);
+            } else {
+                p.error(E::UnexpectedToken);
+            }
+        }
+        w.complete(p, K::NAMED_WINDOW);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    m.complete(p, K::WINDOW_CLAUSE);
+}
+
+/// `WINDOW_SPEC { '(' NAME_REF? PARTITION_BY_CLAUSE? ORDER_BY_CLAUSE? FRAME_CLAUSE? ')' }`, at
+/// `(`, one nesting level. Frames are `ROWS` or `RANGE` (no `GROUPS`, no `EXCLUDE`).
+pub(crate) fn window_spec(p: &mut Parser<'_>) {
+    let m = p.start();
+    let _ = p.nest(|p| {
+        p.bump(); // (
+        let clause = |p: &Parser<'_>| {
+            p.at_kw(kw::PARTITION)
+                || p.at_kw(kw::ORDER)
+                || p.at_kw(kw::ROWS)
+                || p.at_kw(kw::RANGE)
+                || p.at_kw(kw::GROUPS)
+        };
+        if nth_is_name(p, 0) && !clause(p) && !p.at(K::R_PAREN) {
+            name(p, K::NAME_REF);
+        }
+        if p.at_kw(kw::PARTITION) {
+            let c = p.start();
+            p.bump();
+            if p.expect_kw(kw::BY) {
+                loop {
+                    expr_or_missing(p);
+                    if !p.eat(K::COMMA) {
+                        break;
+                    }
+                }
+            }
+            c.complete(p, K::PARTITION_BY_CLAUSE);
+        }
+        if p.at_kw(kw::ORDER) {
+            order_by(p);
+        }
+        if p.at_kw(kw::ROWS) || p.at_kw(kw::RANGE) || p.at_kw(kw::GROUPS) {
+            frame(p);
+        }
+        expect_r_paren(p);
+    });
+    m.complete(p, K::WINDOW_SPEC);
+}
+
+/// `FRAME_CLAUSE { ('ROWS' | 'RANGE') (FRAME_BOUND | 'BETWEEN' FRAME_BOUND 'AND' FRAME_BOUND) }`.
+fn frame(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.at_kw(kw::GROUPS) {
+        p.error(E::UnsupportedFeature);
+    }
+    p.bump(); // ROWS | RANGE | GROUPS
+    if p.at_kw(kw::BETWEEN) {
+        p.bump();
+        frame_bound(p);
+        if p.expect_kw(kw::AND) {
+            frame_bound(p);
+        }
+    } else {
+        frame_bound(p);
+    }
+    if p.at_kw(kw::EXCLUDE) {
+        p.error(E::UnsupportedFeature);
+    }
+    m.complete(p, K::FRAME_CLAUSE);
+}
+
+/// `FRAME_BOUND { 'UNBOUNDED' ('PRECEDING' | 'FOLLOWING') | 'CURRENT' 'ROW' | Expr ('PRECEDING'
+/// | 'FOLLOWING') }` (the expression a count or `INTERVAL n unit`).
+fn frame_bound(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.at_kw(kw::UNBOUNDED) {
+        p.bump();
+        if !(p.eat_kw(kw::PRECEDING) || p.eat_kw(kw::FOLLOWING)) {
+            p.expect_kw(kw::PRECEDING);
+        }
+    } else if p.at_kw(kw::CURRENT) && p.nth_at_kw(1, kw::ROW) {
+        p.bump();
+        p.bump();
+    } else {
+        bit_operand(p);
+        if !(p.eat_kw(kw::PRECEDING) || p.eat_kw(kw::FOLLOWING)) {
+            p.expect_kw(kw::PRECEDING);
+        }
+    }
+    m.complete(p, K::FRAME_BOUND);
+}
+
+/// `ORDER_BY_CLAUSE { 'ORDER' 'BY' SORT_ITEM (',' SORT_ITEM)* }` (`ASC`/`DESC`; no `NULLS`).
+pub(crate) fn order_by(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // ORDER
+    if p.expect_kw(kw::BY) {
+        crate::grammar::core::select::sort_items(p);
+    }
+    m.complete(p, K::ORDER_BY_CLAUSE);
+}
+
+/// `LIMIT_CLAUSE { 'LIMIT' Expr ((',' | 'OFFSET') Expr)? }`: each a `limit_option` (an
+/// unsigned integer, a `?` parameter, or a stored program's variable name). `offset_ok`: the
+/// two-number forms (queries; UPDATE and DELETE take `LIMIT n` only).
+pub(crate) fn limit_clause(p: &mut Parser<'_>, offset_ok: bool) {
+    let m = p.start();
+    p.bump(); // LIMIT
+    limit_option(p);
+    if p.at(K::COMMA) || p.at_kw(kw::OFFSET) {
+        if !offset_ok {
+            p.error(E::UnexpectedToken);
+        }
+        p.bump();
+        limit_option(p);
+    }
+    m.complete(p, K::LIMIT_CLAUSE);
+}
+
+/// One `limit_option`: `LITERAL { number }` (digits only), `PARAM_EXPR { '?' }` or `COLUMN_REF {
+/// QUALIFIED_NAME { NAME_REF } }` (a name: a stored program's local variable; at the top level
+/// the server reports it undeclared). Anything else is `ExpectedExpression` with the empty slot.
+fn limit_option(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.at(K::NUMBER) && p.current_text().bytes().all(|b| b.is_ascii_digit()) {
+        p.bump();
+        m.complete(p, K::LITERAL);
+    } else if p.at(K::QUESTION_PARAM) {
+        p.bump();
+        m.complete(p, K::PARAM_EXPR);
+    } else if nth_name_ok(p, 0) && p.nth(1) != K::DOT {
+        qualified_name(p, 1, true);
+        m.complete(p, K::COLUMN_REF);
+    } else {
+        m.abandon(p);
+        crate::grammar::core::missing_expr(p);
+        // Skip what the server would not take here (`LIMIT 1 + 1`, `LIMIT @v`, `LIMIT -1`) up
+        // to the clause's end, inside the clause.
+        if !(crate::grammar::core::at_clause_end(p) || p.at(K::COMMA) || p.at_kw(kw::OFFSET)) {
+            crate::grammar::core::expr_or_missing(p);
+        }
+    }
+}
+
+/// MariaDB 10.6+: `OFFSET_CLAUSE { 'OFFSET' Expr ('ROW' | 'ROWS')? }` and `FETCH_CLAUSE {
+/// 'FETCH' ('FIRST' | 'NEXT') Expr? ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES') }`.
+fn offset_fetch(p: &mut Parser<'_>) {
+    if mariadb_since(p, 10, 6, 0) == Gate::No {
+        p.error(E::UnsupportedFeature);
+    }
+    if p.at_kw(kw::OFFSET) {
+        let m = p.start();
+        p.bump();
+        limit_option(p);
+        if !(p.eat_kw(kw::ROW) || p.eat_kw(kw::ROWS)) {
+            p.expect_kw(kw::ROWS);
+        }
+        m.complete(p, K::OFFSET_CLAUSE);
+    }
+    if p.at_kw(kw::FETCH) {
+        let m = p.start();
+        p.bump();
+        if !(p.eat_kw(kw::FIRST) || p.eat_kw(kw::NEXT)) {
+            p.expect_kw(kw::FIRST);
+        }
+        if !(p.at_kw(kw::ROW) || p.at_kw(kw::ROWS)) {
+            limit_option(p);
+        }
+        if !(p.eat_kw(kw::ROW) || p.eat_kw(kw::ROWS)) {
+            p.expect_kw(kw::ROWS);
+        }
+        if p.at_kw(kw::WITH) && p.nth_at_kw(1, kw::TIES) {
+            p.bump();
+            p.bump();
+        } else {
+            p.expect_kw(kw::ONLY);
+        }
+        m.complete(p, K::FETCH_CLAUSE);
+    }
+}
+
+/// `LOCKING_CLAUSE { 'FOR' LOCK_STRENGTH ('OF' QUALIFIED_NAME (',' QUALIFIED_NAME)*)? ('NOWAIT'
+/// | 'SKIP' 'LOCKED')? | 'LOCK' 'IN' 'SHARE' 'MODE' … }`: MySQL `FOR UPDATE|SHARE [OF t, …]
+/// [NOWAIT | SKIP LOCKED]` and `LOCK IN SHARE MODE`; MariaDB `FOR UPDATE` and `LOCK IN SHARE
+/// MODE`, each with `NOWAIT` or `SKIP LOCKED` (its `WAIT n` is not read: fail closed).
+fn locking_clause(p: &mut Parser<'_>) {
+    let m = p.start();
+    let maria = is_mariadb(p);
+    if p.at_kw(kw::LOCK) {
+        p.bump(); // LOCK
+        p.bump(); // IN
+        p.expect_kw(kw::SHARE);
+        p.expect_kw(kw::MODE);
+        if maria {
+            lock_wait(p);
+        }
+        m.complete(p, K::LOCKING_CLAUSE);
+        return;
+    }
+    p.bump(); // FOR
+    let s = p.start();
+    if p.at_kw(kw::UPDATE) {
+        p.bump();
+    } else if p.at_kw(kw::SHARE) {
+        if maria {
+            p.error(E::UnsupportedFeature);
+        }
+        p.bump();
+    } else {
+        p.expect_kw(kw::UPDATE);
+    }
+    s.complete(p, K::LOCK_STRENGTH);
+    if p.at_kw(kw::OF) {
+        if maria {
+            p.error(E::UnsupportedFeature);
+        }
+        p.bump();
+        loop {
+            expect_qualified_name(p, 2);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+    }
+    lock_wait(p);
+    m.complete(p, K::LOCKING_CLAUSE);
+}
+
+/// `NOWAIT` or `SKIP LOCKED` (MariaDB's `WAIT n` is an error: not read).
+fn lock_wait(p: &mut Parser<'_>) {
+    if p.at_kw(kw::NOWAIT) {
+        p.bump();
+    } else if p.at_kw(kw::SKIP) && p.nth_at_kw(1, kw::LOCKED) {
+        p.bump();
+        p.bump();
+    } else if at_word(p, "WAIT") {
+        p.error(E::UnsupportedFeature);
+    }
+}
+
+/// `INTO_CLAUSE { 'INTO' (INTO_OUTFILE | INTO_DUMPFILE | INTO_VARS) }`, at `INTO`: `OUTFILE
+/// 'file' [CHARACTER SET cs] [FIELDS …] [LINES …]` writes a file on the server, `DUMPFILE
+/// 'file'` writes one row to a file, `@a, @b` sets user variables. `ok`: the statement's own
+/// query (elsewhere an error: "Misplaced INTO clause"). A plain name (a stored program's local
+/// variable) is not read here (fail closed; Task 16's compound statements).
+fn into_clause(p: &mut Parser<'_>, ok: bool) {
+    let m = p.start();
+    if !ok {
+        p.error(E::UnsupportedFeature);
+    }
+    p.bump(); // INTO
+    if p.at_kw(kw::OUTFILE) {
+        let t = p.start();
+        p.bump();
+        p.expect(K::STRING, E::UnexpectedToken);
+        if p.at_kw(kw::CHARACTER) && p.nth_at_kw(1, kw::SET) || p.at_kw(kw::CHARSET) {
+            charset_clause(p);
+        }
+        export_options(p);
+        t.complete(p, K::INTO_OUTFILE);
+    } else if p.at_kw(kw::DUMPFILE) {
+        let t = p.start();
+        p.bump();
+        p.expect(K::STRING, E::UnexpectedToken);
+        t.complete(p, K::INTO_DUMPFILE);
+    } else if p.at(K::USER_VAR) {
+        let t = p.start();
+        loop {
+            p.expect(K::USER_VAR, E::UnexpectedToken);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+        t.complete(p, K::INTO_VARS);
+    } else {
+        p.error(E::UnsupportedFeature);
+    }
+    m.complete(p, K::INTO_CLAUSE);
+}
+
+/// `CHARACTER_SET_CLAUSE { ('CHARACTER' 'SET' | 'CHARSET') NAME }` (a name, a string or
+/// `BINARY`).
+pub(crate) fn charset_clause(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.at_kw(kw::CHARSET) {
+        p.bump();
+    } else {
+        p.bump();
+        p.bump();
+    }
+    if p.at_kw(kw::BINARY) {
+        crate::grammar::core::name_node(p, K::NAME, false);
+    } else {
+        expect_name(p, K::NAME);
+    }
+    m.complete(p, K::CHARACTER_SET_CLAUSE);
+}
+
+/// `EXPORT_OPTIONS { EXPORT_OPTION* }`: `{FIELDS | COLUMNS} [TERMINATED BY s] [[OPTIONALLY]
+/// ENCLOSED BY c] [ESCAPED BY c]` then `LINES [STARTING BY s] [TERMINATED BY s]`, each group one
+/// `EXPORT_OPTION` (its keywords and strings in order).
+fn export_options(p: &mut Parser<'_>) {
+    if !(p.at_kw(kw::FIELDS) || p.at_kw(kw::COLUMNS) || p.at_kw(kw::LINES)) {
+        return;
+    }
+    let m = p.start();
+    if p.at_kw(kw::FIELDS) || p.at_kw(kw::COLUMNS) {
+        let o = p.start();
+        p.bump();
+        let mut any = false;
+        loop {
+            if p.at_kw(kw::TERMINATED) || p.at_kw(kw::ESCAPED) {
+                p.bump();
+            } else if p.at_kw(kw::OPTIONALLY) && p.nth_at_kw(1, kw::ENCLOSED) {
+                p.bump();
+                p.bump();
+            } else if p.at_kw(kw::ENCLOSED) {
+                p.bump();
+            } else {
+                break;
+            }
+            export_string(p);
+            any = true;
+        }
+        if !any {
+            p.expect_kw(kw::TERMINATED);
+        }
+        o.complete(p, K::EXPORT_OPTION);
+    }
+    if p.at_kw(kw::LINES) {
+        let o = p.start();
+        p.bump();
+        let mut any = false;
+        while p.at_kw(kw::STARTING) || p.at_kw(kw::TERMINATED) {
+            p.bump();
+            export_string(p);
+            any = true;
+        }
+        if !any {
+            p.expect_kw(kw::TERMINATED);
+        }
+        o.complete(p, K::EXPORT_OPTION);
+    }
+    m.complete(p, K::EXPORT_OPTIONS);
+}
+
+/// `BY 'string'` of an export option.
+fn export_string(p: &mut Parser<'_>) {
+    p.expect_kw(kw::BY);
+    if matches!(p.current(), K::STRING | K::HEX_STRING | K::BIT_STRING) {
+        p.bump();
+    } else {
+        p.error(E::UnexpectedToken);
+    }
+}
+
+/// `WITH_CLAUSE { 'WITH' 'RECURSIVE'? COMMON_TABLE_EXPR (',' COMMON_TABLE_EXPR)* }`, each
+/// `COMMON_TABLE_EXPR { NAME COLUMN_ALIAS_LIST? 'AS' '(' SELECT_STMT ')' }` (a query body only).
+fn with_clause(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // WITH
+    p.eat_kw(kw::RECURSIVE);
+    loop {
+        let c = p.start();
+        expect_name(p, K::NAME);
+        if p.at(K::L_PAREN) {
+            let l = p.start();
+            name_list_in_parens(p, K::NAME, false);
+            l.complete(p, K::COLUMN_ALIAS_LIST);
+        }
+        if p.expect_kw(kw::AS) {
+            if p.at(K::L_PAREN) {
+                // ## m5-t13-fr1, R-M5-65: a CTE body is a query level.
+                let _ = p.nest_query(|p| {
+                    p.bump(); // (
+                    select_stmt_node(p);
+                    expect_r_paren(p);
+                });
+            } else {
+                p.error(E::UnexpectedToken);
+            }
+        }
+        c.complete(p, K::COMMON_TABLE_EXPR);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    m.complete(p, K::WITH_CLAUSE);
+}
+
+/// Whether the token `n` ahead ends a clause: `;`, EOF, `)` or a clause keyword.
+fn nth_ends_clause(p: &Parser<'_>, n: usize) -> bool {
+    matches!(p.nth(n), K::EOF | K::SEMICOLON | K::R_PAREN)
+        || p.nth_kw(n).is_some_and(|k| CLAUSE_KWS.contains(k))
+}

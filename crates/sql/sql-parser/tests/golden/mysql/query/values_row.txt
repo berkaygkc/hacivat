@@ -1,0 +1,26 @@
+-- construct: VALUES ROW
+-- kind: Values
+VALUES ROW(1, 'a'), ROW(2, 'b')
+----
+SOURCE_FILE
+  VALUES_STMT
+    WORD "VALUES"
+    VALUES_ROW
+      WORD "ROW"
+      L_PAREN "("
+      LITERAL
+        NUMBER "1"
+      COMMA ","
+      LITERAL
+        STRING "'a'"
+      R_PAREN ")"
+    COMMA ","
+    VALUES_ROW
+      WORD "ROW"
+      L_PAREN "("
+      LITERAL
+        NUMBER "2"
+      COMMA ","
+      LITERAL
+        STRING "'b'"
+      R_PAREN ")"

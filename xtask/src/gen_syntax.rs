@@ -2133,6 +2133,9 @@ mod tests {
             "AnalyzeStmt",
             "CreateVirtualTableStmt",
             "RaiseExpr",
+            // ## m5-t15: MySQL/MariaDB `MATCH … AGAINST`, `FROM DUAL` (`mysql_query.ungram`).
+            "MatchExpr",
+            "DualTable",
         ];
         let dir = crate::workspace_root().join(GRAMMAR_DIR);
         let files = grammar_files(&dir).unwrap();
