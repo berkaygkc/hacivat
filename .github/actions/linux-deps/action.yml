@@ -6,6 +6,17 @@ description: >
 runs:
   using: composite
   steps:
+    # ## m5-ci-8: the ubuntu runner ran out of disk in the app test step (build-test and
+    # turkey-test, "No space left on device", CI 46935602935 and 46952083305). Drop SDKs this
+    # workflow never uses and print the free space before and after.
+    - name: Free runner disk (Linux)
+      shell: bash
+      run: |
+        df -h / | tail -1
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
+        df -h / | tail -1
+    # ## m5-ci-8
     - name: Linux system dependencies (GPUI)
       shell: bash
       run: |
