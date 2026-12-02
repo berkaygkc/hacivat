@@ -212,3 +212,52 @@ fn selection_preview_p95_within_the_budget_on_2_mb(cx: &mut TestAppContext) {
         "select-all {ui:.4} ms, limit {limit:.3} ms"
     );
 }
+
+// ## m5-t46 fix round 1 (I1)
+/// The caret preview's reach lists the closing quotes near the caret from the snapshot's own
+/// lexing (no lexing again), so its cost does not grow with the statement: at the end of one
+/// `INSERT … VALUES` line of 17 MB (1.6 million strings) a caret preview stays under a
+/// millisecond, as on a statement of a few hundred bytes.
+#[gpui::test]
+#[ignore = "perf"]
+fn a_caret_preview_on_a_17_mb_statement_stays_under_a_millisecond(cx: &mut TestAppContext) {
+    if !perf_enabled() {
+        return;
+    }
+    let statement = |rows: usize| {
+        let mut text = String::with_capacity(rows * 13 + 32);
+        text.push_str("INSERT INTO t VALUES ");
+        for i in 0..rows {
+            if i > 0 {
+                text.push_str(", ");
+            }
+            text.push_str(&format!("({}, 'rw')", i % 10));
+        }
+        text.push(';');
+        text
+    };
+    for (name, rows) in [("small", 30), ("17 MB", 1_600_000)] {
+        let text = statement(rows);
+        if rows > 30 {
+            assert!(text.len() >= 17_000_000, "{} bytes", text.len());
+        }
+        let d = Doc::analysed(cx, &text, pg());
+        let mut times = Vec::with_capacity(200);
+        for i in 0..200 {
+            // At the end, before the `;`, and inside the last strings.
+            let at = caret(text.len() - 1 - (i % 9));
+            let t = Instant::now();
+            let p = d
+                .svc
+                .exec_preview(DOC, d.version(), &at, ExecAction::Execute1);
+            times.push(t.elapsed().as_secs_f64() * 1e3);
+            assert!(
+                p.is_some_and(|p| p.reach.is_some_and(|r| !r.closing_quotes.is_empty())),
+                "{name}: a reach with closing quotes"
+            );
+        }
+        let p = p95(times);
+        println!("exec_preview at the end of the {name} statement: p95 {p:.4} ms");
+        assert!(p < 1.0, "{name}: p95 {p:.4} ms");
+    }
+}

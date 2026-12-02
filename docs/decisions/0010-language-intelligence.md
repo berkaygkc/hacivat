@@ -3784,6 +3784,471 @@ test hooks".
   the job, and the key map plus the new item vector. It also compares each kept statement's
   bytes. Measure them with the 50,000-statement document.
 
+## m5-t46 — editor statement-boundary refinement (SPLIT-03 steps 4-5, R-M5-30)
+
+`sql_split::refine::refine(snap, version, oracle)` replaces Task 1a's stub (which returned the
+items unchanged); `sql_oracle_pg::split_check::PgSplitOracle` (libpg_query) and
+`sql_parser::split_check::OwnStrictOracle` (MySQL, MariaDB, SQLite Strict, on the parse pool)
+replace the two stub oracles (which answered `Unavailable`). Nothing calls it outside tests: the
+worker wiring, the version check and the `MissingSemicolonSuspected` hint are Task 39's.
+
+- **What is judged.** A *run* is the editor statements joined by heuristic cuts: both
+  `Heuristic`, the first without a terminator, the second starting at the start word a
+  `MissingSemicolonSuspected` diagnostic names. The stability rule's provisional items (after an
+  unterminated construct) carry no such diagnostic and are never joined; nor is anything across a
+  `;`, a delimiter or an empty item. An item holding a blank line but no cut is never asked
+  about: blank lines alone never split (D-05), and refinement only **removes** boundaries or
+  confirms them, it never adds one. (`alg/10` step 4's "every item that contains a blank line"
+  reads, with D-05, as "every item whose blank line the start-word rule cut".)
+- **Verdicts.** Two pieces: the oracle's answer on the whole fragment and its pieces is final:
+  `WholeParses` merges, `WholeFailsPiecesParse` keeps and confirms, `Neither` (the whole and a
+  piece fail: a statement being typed) and `Unavailable` keep the provisional split unconfirmed.
+  The plan's "otherwise merge back" is read as "merge back when the whole parses": merging on
+  `Neither` would join a half-typed statement to the one above it on no evidence, and `alg/10`
+  step 4 keeps the split when the whole fails (its "or"). **Three to eight pieces**
+  (`MAX_RUN_PIECES`): after the whole check, every proper segment is asked whether it parses
+  (at most 35 more checks; only for a fragment of at most 64 KiB, `MAX_PARTS_BYTES`, so judging
+  one run by its parts parses at most about 36 × 64 KiB), and the run is cut into the fewest
+  segments such that every segment of several pieces parses as one statement (the longest first
+  segment on a tie): `EXPLAIN`↵`WITH
+  x AS (SELECT 1)`↵`SELECT * FROM x`↵`SELECT 2` gives two. A kept boundary is confirmed when both
+  sides parse and their union does not. Any `Unavailable` keeps the whole run provisional. Longer
+  or larger runs are judged whole only.
+- **Never toward execution.** Every refined item keeps its confidence: a merged run stays
+  `Heuristic`, so R-M3-8 holds (when a whole statement merges, its strict range and key equal the
+  execution statement's, which is `Heuristic` too); `ambiguous` is not part of the answer and the
+  execution split is not read. `refine` is a pure function of a `DocSnapshot`; `exec_range::
+  resolve`, `caret_statement`, the same-frame copy (`fast.rs`, which lexes and splits only) and
+  D-011 never see its items (tests `execution_mode_items_are_unchanged_by_refinement`,
+  `refined_items_never_reach_the_preview_or_the_fast_copy`, and the goldens' execution check).
+- **Versions.** `Refined` carries the caller's document version; `Refined::if_current` drops it
+  once the document moved on. Both oracles take a `refine::DocVersion` (the version asked and the
+  document's current-version counter) and answer `Unavailable` without parsing once it is stale,
+  before the hop and again on the parse thread.
+- **Parameters** (`refine::normalise_params`, applied to the fragment before any oracle, the
+  pieces moved with it): PostgreSQL and its wire dialects `$1`, `$2`, … in text order for `:name`,
+  psql `:'name'`/`:"name"`/`:{?name}`, a `?` the lexer reads as a parameter, and `$name` (a lone
+  `$` to the server, so `select $name` alone is a syntax error and the confirmation is lost
+  without it); `?` elsewhere for `:name` (MySQL's lexer reads `:` as an operator, so the `:`
+  before an adjacent word is taken) and client variables. A replacement next to an identifier
+  byte gets a space. Strings, comments and dollar bodies are left as written.
+- **What "parses" means.** PG: `split_with_parser` finds exactly one statement. Its own refusals
+  (NUL, over 8 MiB, brackets past `MAX_ORACLE_NESTING`, the thread failing, ranges that do not
+  match the scanner; `split::is_own_error`, a named addition) prove nothing: `Unavailable`. Own
+  Strict: `validate_strict` accepts the Strict parse (`Limits::STRICT`) as one statement;
+  `NotImplemented` (MySQL `EXPLAIN`, `CREATE VIEW`… until Task 16), a limit and
+  `ClassifierUnsupported` are `Unavailable`; a piece range outside the fragment too. Any other
+  dialect answers `Unavailable` from the own oracle.
+- **Coalescing and priority (deviation: the trait's `at`).** The trait gained `at: TextSize` (the
+  fragment's start in the document) so a PG job can be coalesced per statement. A PG check is one
+  job of Task 29's queue (`split_check::refine_job`): with a `DocVersion`,
+  `stack::submit_coalesced(CoalesceKey { document, statement: at }, VersionGate, job)` at
+  `Diagnostics` (a newer check of the same statement supersedes a queued one, which answers
+  `Unavailable`; a stale one is dropped unrun); without one, `submit` at `Diagnostics`. Inside the
+  job `split_with_parser` runs inline. (The task started before `m5-t29` merged and built against a
+  seam over the FIFO; `m5` was merged in once it landed and the seam replaced: test
+  `a_refinement_job_is_coalesced_and_queues_after_classify`.)
+- **The plan's merge goldens.** The splitter's head rules already continue one start word after
+  `INSERT`, `WITH`, `CREATE`, `EXPLAIN` (`SplitProfile::head_continuations`), so the plan's
+  `WITH x AS (SELECT 1)`↵↵`SELECT * FROM x` and MySQL's `INSERT INTO t`↵↵`SELECT * FROM s` are one
+  statement before refinement; their tests keep those values and add the shapes the splitter does
+  cut and the oracle merges (two start words: `INSERT INTO t`↵↵`WITH …`↵↵`SELECT …`, `WITH … INSERT
+  INTO t`↵`SELECT …`, `EXPLAIN`↵`INSERT INTO t`↵`SELECT 1`, `CREATE VIEW v AS`↵`WITH …`↵`SELECT
+  …`, `CREATE SCHEMA s`↵`CREATE TABLE …`↵`CREATE TABLE …`).
+- **Tests.** `sql-split/tests/refine.rs` (the SPLIT-03 cases over libpg_query, a dev edge of
+  `sql-split`, and the rules with scripted oracles; 9 of its 16 tests fail against the stub);
+  `sql-parser/tests/seams.rs` (`own_strict_oracle_judges_fragments`,
+  `mysql_insert_then_blank_line_select_merges_with_own_strict`; Task 1a's stub test replaced);
+  `sql-oracle-pg/tests/seams_m5.rs` (`pg_split_oracle_judges_fragments`; stub test replaced);
+  `sql-testkit/tests/split03_goldens.rs`, 19 rows over all four dialects' real oracles, behind the
+  `differential` feature like the PG regression differential (the plain loops never build the
+  oracles through `sql-testkit`): `cargo test -p sql-testkit --features differential --test
+  split03_goldens`. `sql-split/tests/refine_seam.rs` (Task 1a's stub test) is removed.
+- **Controller carry C-M5-2** (the band's string-prefix rule fired before closing quotes too) is
+  done in this task: ADR 0007 `## m5-t46`.
+
+## m5-t46-fr1 — review fix round 1 (supersedes the m5-t46 points named below)
+
+(The opus hostile review of `5db8612c`: no correctness hole, Run untouched, 3,500 hostile caret
+sequences pass the truth test; one Important, six minors. `m5` merged at `3eaef5fd` first: Task
+16's MySQL `EXPLAIN` grammar now answers, so `own_strict_oracle_judges_fragments` expects
+`WholeParses` there and proves `Unavailable` with a fragment over `Limits::STRICT`'s 1 MiB.)
+
+- **I1 (C-M5-2) is ADR 0007 `## m5-t46-fr1`:** the band's closing quotes are read from the
+  snapshot's lexing, never lexed again on the UI thread. `sql_split::DocSnapshot` gains
+  `split_reads_lexed_before(at)` (a named addition: whether the splitter lexed again before
+  `at`, O(1)).
+- **m3 (supersedes "Parameters").** On PostgreSQL `normalise_params` no longer rewrites `:name`,
+  `:'name'` or `:"name"`: `split_with_parser` normalises them itself and only where they cannot
+  be an array slice, so `arr[1:n]` stays a slice (it became a syntax error). `$name`, psql
+  `:{?name}` and a `?` the lexer reads as a parameter are still rewritten.
+- **m5 (adds to "What is judged").** A run whose text holds a client command (a psql `\echo`
+  line between its lines) is never refined: no oracle reads it as SQL (`binary search` over the
+  split's client segments).
+- **m6 (supersedes the budget in "Verdicts").** A check whose single piece is the whole fragment
+  parses once (both oracles), and a run of more than eight pieces is only asked whether it
+  parses whole (one parse: merged if so, kept unconfirmed otherwise; it was the whole plus one
+  parse per piece, unbounded). Parses per run: two pieces 3; three to eight at most 1 + n + 35 =
+  44, each of at most 64 KiB when judged by parts; more than eight 1 (`MAX_RUN_PIECES`,
+  `MAX_PARTS_BYTES` docs). (The m5-t46 text's "36 checks" was right for checks, but a check is up
+  to 1 + n parses: about 79 in the worst case before this round.)
+- **m4 (carry for Task 39).** libpg_query reads strings with `standard_conforming_strings` on; on a
+  connection where it is off (`'a\'b'` is one string there) `PgSplitOracle`'s verdicts may not be
+  the editor's. Task 39 does not ask it then (it answers the run `Unavailable` itself).
+- Tests: `a_run_holding_a_client_command_is_never_refined`; `named_params_are_normalised_before_
+  libpg_query` (slices kept, `select arr[1:n] from t`↵↵`select 1` confirmed);
+  `a_long_run_is_judged_whole_only` (one whole-only check, merged when it parses).
+
+## m5-t21 — scopes, tri-state resolution and `QueryShape`
+
+(Task 21: `crates/sql/sql-resolve/src/{scope,resolve,lookup,shape}.rs`, `lib.rs` exports (named);
+tests `sql-resolve/tests/{scope,resolve,dialect_deltas,shape}.rs` with `tests/support/mod.rs`,
+`tests/seams.rs` (the resolver stub tests replaced, below). SQL-RES-01, SQL-RES-03, P-1.)
+
+### What is built
+
+- **`build_scopes(stmt, d, look)`** → `ScopeTree`: one level per query block (a `SELECT` core, a
+  set operation / `VALUES` / parenthesised query's outputs, a DML or DDL context), its items
+  (range variables: catalog relations, CTE and derived-table references, table functions,
+  name-only pseudo rows), the **scopes** (the view of a level one clause sees: the items, the next
+  outer scope, the clause, the visible CTEs) and the **regions** (text ranges → scope; the
+  smallest region holding a position wins). Modelled: WITH [RECURSIVE] (a body sees the earlier
+  CTEs; RECURSIVE: itself and all, a later sibling's name is `Unknown`), set operations, `VALUES`,
+  `TABLE`, derived tables (`LATERAL`: the items to the left; otherwise the level's parent), table
+  functions (implicit lateral, PostgreSQL and SQLite), joins (an `ON` sees only its join's subtree,
+  so MySQL's comma binding looser than JOIN follows the tree), `USING`/`NATURAL` merged columns,
+  parenthesised joins, correlated subqueries, per-clause select-alias visibility (below); INSERT
+  (the source cannot see the target; `ON CONFLICT` with `excluded`; MySQL's row alias and `ON
+  DUPLICATE KEY UPDATE`; `INSERT … SET`), `UPDATE … FROM` (SET targets: the target's columns only;
+  MySQL: every table before SET), `DELETE … USING`, MySQL's multi-table DELETE forms, MERGE (each
+  `WHEN` branch's view: MATCHED both, NOT MATCHED [BY TARGET] the source, NOT MATCHED BY SOURCE
+  the target), RETURNING (PostgreSQL 18 `old`/`new` and `RETURNING WITH` names); the statements
+  inside `EXPLAIN`, `CREATE VIEW`, `CREATE TABLE … AS`, `COPY (…)`, `PREPARE`, `DECLARE … CURSOR`;
+  `CREATE INDEX`, `CREATE POLICY` and `ALTER TABLE … ALTER COLUMN … USING` expressions over the
+  table; a row trigger's `NEW`/`OLD` in its `WHEN` and inline body.
+- **`resolve_name(path, kind, at, scopes, ctx)`**: columns by RES-03 step 2, relations (visible
+  CTEs, then what the lookup answered), functions, with each answer's **`SourceLayer`** (`Local`,
+  `Statement`, `Session`, `FileDdl`, `Snapshot`, `Builtin`) for hover.
+- **`is_self_contained(level, scopes)`**: `Correlated` when a column reference inside the level
+  stops at a level outside it, `NeedsCte` when a relation reference names a CTE defined outside it
+  (a sibling CTE, or a recursive CTE's own name), `Unknown` when a reference inside is uncertain;
+  "inside" is text containment.
+- **`query_shape(stmt, scopes, cat)`** (P-1): one plain `SELECT` core only (no set operation,
+  `VALUES`, `TABLE`, `SELECT … INTO`); range variables with `Found(RelRef)` for catalog relations,
+  `Missing` when the lookup was certain, `Unknown` for CTEs, derived tables, functions and unknown
+  relations; items as `ColumnRef` (only a column of one of the query's own range variables, not
+  ambiguous), `Aggregate` (a call without `OVER` whose overloads are all aggregates, through the
+  scopes' lookup or `cat`, else a curated name list per dialect, or one with `FILTER`/`WITHIN
+  GROUP`), `Star` expanded in ordinal order when certain, `Expression` otherwise (the safe side for
+  M6). A tree of another statement gives `Unknown`.
+- **`CatalogLookup`** (over a `CatalogView`, or an `OverlayView` for the file layer and its
+  built-ins) and **`NoCatalog`** (everything `Unknown`) implement the lookup.
+
+### Decisions and deviations
+
+- **The T1a seams changed shape (deviation, no consumer outside the crate).** `RelationLookup`
+  now takes typed paths (`&[Ident]`) and answers columns and functions too, with the layer
+  (`RelHit`, `FnHit`) and `misses_unknown`: a keyed `relation(schema, name)` could not answer
+  `Unknown(ServerDependent)` for a name whose server rule is not pinned (R-M4-41, the T5 carry: typed
+  names go through `probe_relation`). `resolve_name` returns `Lookup<Resolution { target, layer,
+  ambiguous }>` (the plan's "ambiguity recorded" and "source layer for hover" need both);
+  `Resolved` gains `MergedColumn`, `OutputColumn`, `Row` (PostgreSQL's whole-row reference) and
+  `Function { overloads }`. `ScopeTree` gains `level_at`/`level_range`.
+- **The tree holds what the lookup answered** (relations, their columns, function overloads), so
+  it stays a plain `Eq` value for salsa (T25). `resolve_name` for a relation or function name the
+  statement does not hold, and for schemas, databases and types, is `Unknown` (completion and
+  hover re-build the scopes over their marker text).
+- **Search order (stricter than alg/12's literal "first `Found` wins").** A `Found` in a later
+  search-path entry after an earlier entry answered `Unknown` is `Unknown`: the unknown schema may
+  hold the name and shadow it. One exemption so an unloaded `pg_catalog` (the seed lists it
+  unloaded) does not hide every user table: on PostgreSQL's own rule a relation key not starting
+  with `pg_` is never in `pg_catalog` (its tables and views are all `pg_*`). Functions have no
+  exemption (an unloaded `pg_catalog` makes unqualified PostgreSQL calls `Unknown`). An empty or
+  unknown path is `Unknown`. The path is the statement context's when it is `Found` (Task 22's
+  in-file `SET search_path`/`USE`/`ATTACH`), else `CatalogView::search_path()` (R-M5-33; SQLite's
+  `temp`, `main`, attached order comes from the view, T49). Three-part PostgreSQL names resolve only
+  when the session's current database is that database.
+- **Built-ins (T5 carry).** MySQL/MariaDB: an unqualified call is a built-in when the layer has
+  it, an unknown layer is `Unknown`, a miss falls to the current database's stored functions; a
+  qualified call never reaches a built-in. SQLite: built-ins only, and a miss is `Unknown`
+  (applications register functions). PostgreSQL: every overload along the path (skipping
+  `relations_only` entries); any `Unknown` entry makes the set `Unknown`.
+- **Unqualified columns (stricter than alg/12).** One match at a level where another item's
+  columns are unknown is `Unknown`, not `Found` (the unknown item may hold the name too: the server
+  would call it ambiguous). Several certain matches: `Found` with the others in `ambiguous`
+  (INSP-02).
+- **Select-alias visibility** (alg/12 RES-01 matrix, with each server's order): PostgreSQL ORDER BY
+  a bare output name first, GROUP BY a bare name after the level's input columns, never in WHERE,
+  HAVING or inside an expression; MySQL/MariaDB ORDER BY first, GROUP BY and HAVING after the input
+  columns ("For GROUP BY or HAVING clauses, it searches the FROM clause before searching in the
+  select_expr values"); SQLite ORDER BY first, WHERE, GROUP BY, HAVING after the input columns.
+  Output names are recorded only where certain (an alias, a column reference's column,
+  PostgreSQL's function name for a call); any other output, or a `*` whose expansion is not
+  certain, makes a miss among the outputs `Unknown`. A set operation's (or `VALUES`') ORDER BY
+  resolves its outputs, and a miss there is `Unknown`.
+- **System columns** (`ctid`, `xmin`, … ; SQLite `rowid`, `oid`, `_rowid_`) are never `Missing` on
+  a catalog relation (the catalog view does not list them).
+- **`*` expansion** is `Unknown` with `USING`/`NATURAL` merged columns (the server orders them),
+  unknown columns, and on MySQL/MariaDB catalog relations: `ColumnInfo` has no invisible flag, and
+  M4's `SnapshotView` lists `INVISIBLE` columns (carry below).
+- **Pseudo rows.** `excluded` (PostgreSQL and SQLite `ON CONFLICT … DO UPDATE` only), MySQL's
+  row alias (its spelling, its column list), PostgreSQL `old`/`new` on a known 18 or later (and the
+  `RETURNING WITH` names); on a known 17 `old.a` is a relation reference (`Missing` when nothing is
+  named `old`); on an unknown version a qualifier `old`/`new` is `Unknown` (T14a carry). Keyword
+  rows (`excluded`, `old`, `new`, `NEW`, `OLD`) match an unquoted qualifier ASCII-caselessly; a
+  quoted one is `Unknown`. A trigger's rows: row-level triggers only (PostgreSQL needs `FOR EACH
+  ROW`), `NEW` when every event has it (INSERT, UPDATE), `OLD` likewise (DELETE, UPDATE), uncertain
+  when only some do; the trigger table itself is not in scope; `EXECUTE FUNCTION f(args)` words
+  are not columns (T14b carry). MySQL's `VALUES(col)` is a call whose argument resolves against
+  the target (T15 carry).
+- **DML targets are never CTEs** (INSERT, PostgreSQL/SQLite UPDATE, DELETE's plain form, MERGE):
+  their names see no CTEs; MySQL's multi-table UPDATE may read a CTE among its tables.
+- **MySQL multi-table DELETE targets** (`DELETE x FROM t AS x …`, `DELETE FROM a USING …`, T15
+  carries): a relation-kind `resolve_name` at a target name resolves against the statement's
+  references (the alias hides the table name; `DELETE t FROM t AS x` is `Missing`), never by
+  comparing the written name with a table.
+- **T13/T14b carries:** `EXTRACT`'s field (`NAME`), value functions (`LITERAL`), typed literals
+  (`TYPE_REF`), option and setting words (`IDENT` tokens) are never column references: the builder
+  records only `COLUMN_REF` nodes. `DUAL_TABLE` adds no item.
+- **Effects.** `StmtContext::effects_unknown` (Task 22) turns every miss into `Unknown`, columns
+  included: the T5 overlay keeps a base relation's columns after an `UnknownScope` marker ("hits
+  stay hits"), so a column miss there is not certain either.
+- **Stacks (R-M5-25).** Expressions are walked iteratively (`preorder` with `skip_subtree`),
+  left-deep join chains are unrolled; nested query blocks recurse, guarded by
+  `sql_text::stack::stack_room()` (1 MiB reserve on a big-stack thread; 48 levels elsewhere): past
+  the guard a block is an unknown level and the tree is marked truncated (`is_self_contained`
+  answers `Unknown`). Tests run on `spawn_big_stack`; a 400-deep scalar-subquery nest and a
+  400-join chain build (`deep_trees_build_on_the_big_stack`).
+- **Not modelled (no region, so `Unknown`):** `CREATE TABLE` CHECK/DEFAULT/generated expressions,
+  `ALTER … SET DEFAULT`, `CREATE DOMAIN … CHECK (VALUE)`, routine parameters and PL variables
+  (RES-01 step 4), MySQL compound bodies (Task 16), a function's result columns (always unknown,
+  even a scalar PostgreSQL function's one column).
+- **Seams.** `tests/seams.rs`'s two resolver stub tests (an empty tree, every lookup `Unknown`) are
+  replaced by `empty_scopes_and_unloaded_catalogs_answer_unknown_never_missing`: an empty tree, a
+  lookup still loading everything and `NoCatalog` never answer `Found` or `Missing` for a catalog
+  name. The effects, touched-objects and subquery-oracle stub tests stand (Tasks 22, 28).
+
+### Tests
+
+`scope.rs` 12 (the plan's 9 RES-01 cases, `dml_targets_are_never_ctes`, the deep-tree test and
+`every_parser_golden_and_probe_builds_and_resolves`: every golden and probe statement of the
+three dialects, with no catalog and with the seed, resolves every name, answers every level's
+self-containment and its shape without a panic, and with no catalog nothing resolves to a catalog
+object), `resolve.rs` 6, `dialect_deltas.rs` 11, `shape.rs` 3, `seams.rs` 4. Over the Task 5 seed
+catalog and inline `MemCatalog` JSON (search paths, temp relations, record functions, MySQL and
+SQLite catalogs).
+
+### Carries
+
+- **Task 22:** `CatalogLookup::new` reads `StmtContext::{session.search_path, session.database,
+  effects_unknown}`; set `effects_unknown` whenever an earlier statement's effect was not read
+  (the overlay's marker alone leaves base columns found), and the context's search path after an
+  in-file `SET search_path`/`USE`/`ATTACH` (or the overlay's `with_search_path`).
+- **Task 25:** build scopes with `CatalogLookup::overlay(view, ctx)`; the tree is `Eq`.
+- **Task 26/27:** resolve MySQL DELETE targets (`DeleteStmt::deleted_tables()`) with
+  `resolve_name(…, NameKind::Relation, at the target, …)`; UPDATE's `target_items()` are the
+  level's first items.
+- **Task 28:** with `NoCatalog` an unqualified column inside a subquery is `Unknown` (it might be
+  outer), so `is_self_contained` answers `Unknown` and the candidate falls back to the statement;
+  qualified outer references are `Correlated` without a catalog.
+- **Task 33a/33b/35:** schemas, databases and types resolve `Unknown`; a name not in the statement
+  is `Unknown` (re-build scopes over the marker text). `SourceLayer` is the hover's layer.
+- **Task 34:** curated built-in rows make MySQL/MariaDB/SQLite unqualified calls resolvable.
+- **Task 37 (C-R1):** the select-alias matrix above is what the Docker rows check.
+- **M4 / Task 41:** `ColumnInfo` needs MySQL/MariaDB's `INVISIBLE` flag before `*` can expand
+  there.
+
+## m5-t21-fr1 — review fix round 1 (supersedes the m5-t21 points named below)
+
+(Review of `f51e04ee`; the reviewer verified the server facts below. Tests in
+`sql-resolve/tests/dialect_deltas.rs` unless named; `first_on_sees_only_its_join_subtree` now writes
+the `xx.x1` it asserts on, so the function lookup C1 needs exists.)
+
+- **C1 (fail closed): PostgreSQL attribute notation.** `rel.f` where `rel` has no column `f` is
+  the call `f(rel)` (computed fields). A qualified miss on a matched item is therefore `Unknown`
+  on PostgreSQL's own rule, and `Missing` only when the unqualified function lookup of `f` is a
+  certain miss (the builder looks `f` up for every qualified column reference). With
+  `pg_catalog` unloaded (the seed) it stays `Unknown`; a function of that name makes it
+  `Unknown` too. Other dialects have no such notation. Test
+  `pg_attribute_notation_keeps_a_qualified_miss_unknown`. **Carry (Tasks 22, 26):** a qualified
+  "column" on PostgreSQL may run a function; touched objects and the classifier must treat
+  `rel.f` as a possible call when `f` is not a column.
+- **I1: SQLite's WITH lists.** Every CTE of a SQLite WITH list is visible in every body (forward
+  references; `RECURSIVE` is optional, and a non-compound self-reference is the server's
+  "circular reference" error): SQLite is treated as `RECURSIVE`, with forward references found.
+  On PostgreSQL/MySQL `RECURSIVE` a forward reference stays `Unknown`. A forward reference is now
+  told by position (the reference before the CTE's own text), so `resolve_name` and the builder
+  agree (the `started` flag is gone). Test `sqlite_ctes_see_every_sibling`.
+- **I2: select-alias visibility, as verified** (supersedes `m5-t21`'s "Select-alias visibility"
+  paragraph):
+  - PostgreSQL: unchanged (a bare ORDER BY name output first; a bare GROUP BY name input first;
+    never in WHERE, HAVING, the select list or inside an expression).
+  - (a) MySQL/MariaDB and SQLite ORDER BY: a **bare** name is output first; **inside an
+    expression** the input columns come first.
+  - (b) SQLite's output names are its explicit aliases only (a plain column in the select list
+    is no output name).
+  - (c) SQLite's ORDER BY and GROUP BY never read an outer query: a miss there is `Missing`
+    (`Unknown` when the walk came from a subquery inside them).
+  - (d) MySQL/MariaDB HAVING: output first, unless the name is a bare GROUP BY name (then input
+    first); a GROUP BY name the rule cannot compare makes the order unpinned.
+  - (e) A MySQL/MariaDB select-list subquery may read the **earlier** aliases of the outer select
+    list (the select list itself never reads its own aliases).
+  - Where the order is not pinned ((d) uncertain, (e)), a name that is both an alias and an input
+    column is `Unknown`.
+  - MySQL GROUP BY and SQLite WHERE/GROUP BY/HAVING: input first, unchanged.
+  Tests `order_by_expressions_prefer_input_columns`,
+  `sqlite_order_and_group_by_read_aliases_and_their_own_level_only`,
+  `mysql_having_prefers_the_alias_unless_grouped`,
+  `mysql_select_list_subqueries_read_earlier_aliases`.
+- **I3: `JOIN … USING (…) AS j`** (PostgreSQL 14+): `j` is a name-only item holding the merged
+  columns (`j.id` is the merged column; `j.a` of a side's other column is a miss). Test
+  `pg_using_alias_names_the_merged_columns`.
+- **Minors.**
+  - A merged column is ambiguous with another item of the scope holding the same name (`t1 JOIN
+    t2 USING (id), t3`); an item with unknown columns there makes it `Unknown`
+    (`merged_column_is_ambiguous_with_a_third_table`).
+  - A level whose own text holds an error node (any depth, nested queries aside) is
+    `unknown_items`: PostgreSQL's `(a JOIN b) AS j`, which the grammar leaves as a trailing
+    `ERROR`, no longer gives a certain miss (`a_level_with_an_error_node_is_uncertain`).
+  - PostgreSQL 18 `RETURNING WITH (OLD AS o)` hides `old` (likewise `NEW AS n` hides `new`)
+    (`pg_returning_with_hides_the_renamed_row`).
+  - MySQL's single-table DELETE whose target is named like a visible CTE: which one the server
+    takes is not pinned: the target and every column of it are `Unknown`
+    (`mysql_delete_target_named_like_a_cte_is_unknown`).
+  - Merged-column visibility is computed once per scope (`Scope::merged`; merged columns are
+    item ranges `lo..hi`): 300 USING joins × 300 references now resolve in milliseconds in debug
+    (`many_using_joins_resolve`).
+  - A CTE comparison the server's rule leaves open (`CteHit::Uncertain(None)`) is recorded, and
+    `is_self_contained` answers `Unknown` for a level holding it
+    (`an_uncertain_cte_reference_is_not_self_contained`).
+  - **Depth (recorded):** expression walks are iterative and joins' left-deep chains unrolled; a
+    nested query block costs one builder recursion (`select` → `core`/`body` → `scan`, a few
+    hundred bytes in release); past `stack_room() < 1 MiB` (48 levels off a big stack) the block
+    is an unknown level. The parser's own limits (`Limits::EDITOR`) cap nesting before that on a
+    16 MiB stack: the 400-deep scalar-subquery test resolves without reaching the guard.
+
+### Task 37 C-R1 rows (select-alias visibility; what the resolver answers, for the Docker rows to confirm: the five reviewer-verified facts above, the rest Inferred)
+
+| Statement (table `t(a, b)`) | PostgreSQL | MySQL/MariaDB | SQLite |
+|---|---|---|---|
+| `SELECT b AS a FROM t ORDER BY a` | output `a` | output `a` | output `a` |
+| `SELECT b AS a FROM t ORDER BY a + 0` | input `t.a` | input `t.a` | input `t.a` |
+| `SELECT b AS x FROM t ORDER BY x + 0` | error | output `x` | output `x` |
+| `SELECT b AS a FROM t GROUP BY a` | input `t.a` | input `t.a` | input `t.a` |
+| `SELECT count(*) AS a FROM t GROUP BY b HAVING a > 1` | input `t.a` (error: not grouped) | output `a` | input `t.a` |
+| `SELECT b AS a FROM t GROUP BY a HAVING a > 1` | input | input `t.a` | input |
+| `SELECT b AS x FROM t WHERE x > 0` | error | error | output `x` |
+| `SELECT b FROM t ORDER BY b` (no alias) | output/input (same) | same | input (no output name) |
+| `SELECT (SELECT 1 FROM u ORDER BY a) FROM t` (`u` without `a`) | outer `t.a` | outer `t.a` | error |
+| `SELECT b AS x, (SELECT x) FROM t` | error | output `x` | error |
+| `SELECT (SELECT x), b AS x FROM t` | error | error | error |
+
+### Carries added
+
+- **Task 34:** MySQL/MariaDB loadable UDFs (`CREATE FUNCTION … SONAME`) shadow nothing in the
+  built-ins layer but answer unqualified calls: until the catalog lists them, an unqualified
+  function miss on MySQL/MariaDB must stay `Unknown` (today it is, because the built-ins layer is
+  `Unknown`; keep it so when the curated rows land).
+- **Tasks 22 / M6:** a session's temporary tables are not in the snapshot (PostgreSQL `pg_temp`
+  of another session, MySQL temporary tables): a relation miss is certain only when the session's
+  tracked temporary objects are known (M3-1); feed them to the lookup (or keep misses `Unknown`).
+- **SQLite triggers:** a non-TEMP trigger's body resolves unqualified names in the trigger's own
+  schema, not the connection's `temp, main, …` order; the builder uses the search order (a carry
+  for the trigger-aware lookup).
+
+## m5-t21-fr2 — review fix round 2 (supersedes the m5-t21-fr1 points named below)
+
+(Re-review of `c2fc3c0d`. Tests in `sql-resolve/tests/dialect_deltas.rs`.)
+
+- **N1 (regression): subqueries reading outer aliases.** Fix round 1 applied the clause rule to
+  the first scope only, so a subquery reading an alias of an outer level was `Missing` on valid
+  SQL. An outer scope now applies its clause's rule **for a name inside an expression** (never
+  the bare-name rule): SQLite WHERE, GROUP BY, HAVING and ORDER BY read the input columns first,
+  then the aliases; MySQL/MariaDB HAVING, ORDER BY and GROUP BY, and the select list (earlier
+  aliases only), are not pinned for a subquery: a name that is both an alias and an input column
+  is `Unknown`, an alias alone is the output; MySQL's WHERE never shows aliases; PostgreSQL never
+  shows output names to a subquery. Test `subqueries_read_outer_aliases_by_the_outer_clause`
+  (SQLite `WHERE EXISTS (… k = q)`, `HAVING (SELECT q)`, MySQL `HAVING (SELECT q)` and `ORDER BY
+  (SELECT q)`, the reviewer's MySQL 8.4 cases).
+- **Correction of `m5-t21-fr1` I2 (c):** SQLite's ORDER BY and GROUP BY never read an **outer
+  query**: a name written directly there that is neither an input column nor an alias of the
+  level is `Missing`; reached from a subquery inside them it is `Unknown`. A trigger's
+  `NEW`/`OLD` rows are not an outer query: they stay visible there (minor below).
+- **N2: MySQL HAVING and qualified GROUP BY columns.** MySQL matches GROUP BY columns by field
+  name, so the HAVING order reads the last part of every column-reference grouping element
+  (`GROUP BY b.y` groups `y`); any grouping element that is no column reference makes the order
+  unpinned (`Unknown` on a double match). Supersedes fr1 I2 (d)'s "a bare GROUP BY name". Test
+  `mysql_having_reads_qualified_group_columns`.
+- **Minor: trigger rows in SQLite's closed clauses.** `CREATE TRIGGER … BEGIN INSERT INTO u
+  SELECT k FROM u ORDER BY NEW.x; END` is valid (NEW/OLD resolve at the first name context): a
+  qualified name that misses in a closed ORDER BY/GROUP BY goes on to the trigger's rows (a new
+  `Clause::TriggerRows` scope). Test `sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows`.
+
+### Task 37 C-R1 rows added (subqueries reading outer aliases; tables `b(x, y)`, `u(k)`)
+
+| Statement | MySQL/MariaDB | SQLite | PostgreSQL |
+|---|---|---|---|
+| `SELECT x AS q FROM b WHERE EXISTS (SELECT 1 FROM u WHERE k = q)` | error | output `q` | error |
+| `SELECT x AS y FROM b WHERE EXISTS (SELECT 1 FROM u WHERE k = y)` | input `b.y` | input `b.y` | input `b.y` |
+| `SELECT x AS q FROM b GROUP BY x HAVING (SELECT q) > 1` | output `q` (verified, 8.4) | output `q` | error |
+| `SELECT x AS q FROM b ORDER BY (SELECT q)` | output `q` (verified) | output `q` | error |
+| `SELECT x AS y FROM b ORDER BY (SELECT y)` | not pinned (resolver: `Unknown`) | input `b.y` | input `b.y` |
+| `SELECT x AS y FROM b GROUP BY b.y HAVING y < 15` | input `b.y` (verified) | input `b.y` | input `b.y` |
+
+## m5-t23 — the classifier's own-tree walk and the own kinds
+
+The classifier-side record is ADR 0005 `## m5-t23` (golden, move, second opinion, combiner, PG
+cross-check, C-M5-4). This section records what Task 23 reads of the own parser.
+
+### The walk (`sql-safety/src/backend/own.rs`, R-M5-32)
+
+- `OwnWalk` implements `sql_syntax::visit::VisitExhaustive`: `leave`, `visit_error` (a doubt,
+  `ParseError`) and all 350 node-kind methods, generated once into an explicit table (one line
+  per kind, `visit_<kind>(<Node>) => <Rule>`) that a macro expands; a node kind the generator adds
+  later does not compile until it is placed. Rules: `Statement` (70 kinds: the base effects of the
+  kind's `own_kinds.toml` row, exact at the top, every kind sharing the node when nested; temporary
+  tables, CTAS queries, account `DROP`s, `ALTER|RENAME USER|ROLE`, `EXPLAIN ANALYZE`, `VACUUM
+  INTO`, PRAGMA by name and form, `CALL` as a procedure, `INSTALL|UNINSTALL`, a data change
+  nested under a top `SELECT`), `Procedural` (22: stored-program control flow, a doubt outside a
+  routine, trigger, event or compound body), `Call` (SAFE-03 on the name; MariaDB's
+  `NEXTVAL|SETVAL|LASTVAL` are a sequence advance by name), `Lock`, `IntoTable`, `IntoFile` (2),
+  `IntoVars`, `Operators` (`:=` outside a `SET`), `Sequence` (`NEXT|PREVIOUS VALUE FOR`),
+  `Password`, `SetScope` (`GLOBAL|PERSIST|PERSIST_ONLY`, `@@global.`/`@@persist.`), `Unknown` (5:
+  `UNKNOWN_STMT`, `MISSING_EXPR`, `UNKNOWN_ALTER_ACTION`, the two fragment roots; Strict never
+  accepts them, the rule is the walk's own line of defence) and `Structure` (243: no effect of
+  its own; its children are read).
+- `own_visitor_reaches_every_node_kind_in_the_corpus` (`tests/own_coverage.rs`): over the
+  MySQL/MariaDB/SQLite grammar goldens and `ok` probes, the read corpus and the SAFE-06 rows,
+  rowan's own preorder counts each accepted tree's node kinds and the walk's record must hold
+  every one as many times, each with exactly one rule, none `Unknown` (≥ 1,000 accepted
+  statements, ≥ 200 node kinds).
+- Optimizer hints (T15 carry): every `/*+ … */` of the tree through `sql_parser::mysql_hints`,
+  attached or not: each `SET_VAR` is a `HintSetVar` reason naming the variable (the policy
+  decides it, as for the pre-scan's); a `HintError` is a doubt (`EffectsUnknown`).
+
+### `data/<dialect>/own_kinds.toml`
+
+MySQL, MariaDB (MySQL's rows plus `CreateSequence`/`AlterSequence`) and SQLite: each own kind's
+`report::StmtKind` is the one sqlparser's statement table gives the same statement (`VALUES` and
+`TABLE` are `Select`; `Replace` and `LoadData` are `Insert`; `Describe` is `Show`; `Release` is
+`Savepoint`; `CreateUser`/`CreateRole` are `Grant`), so the combiner compares kind to kind.
+PostgreSQL's table is the cross-check's: kinds only (effects `UNKNOWN`; libpg_query stays the
+authority), each the PG backend's kind for the libpg_query node of `pg_supported_kinds.toml`.
+
+### Grammar gaps the own backend meets (fail closed)
+
+Owners: Task 20 checks acceptance on the servers; the grammar tasks' rules fix them.
+
+- On the read corpus (pinned in `own_backend.rs` `OWN_READ_GAPS`): `JSON_TABLE(… COLUMNS …)`
+  (T15's recorded gap), `SHOW COUNT(*) WARNINGS` (T16's recorded gap), MariaDB `SHOW AUTHORS`,
+  `SHOW CONTRIBUTORS`, `SHOW LOCALES` (outside `grammar::mysql::utility`'s `SHOW` list; new).
+- MariaDB `ANALYZE <dml>` (T16's recorded gap): after the switch it is `Unknown`, where T28's
+  ruling reads it as the bare DML on the interim path.
+- MariaDB `RETURNING` is classifier-unsupported in T15's grammar (Strict refuses): `Write` →
+  `Unknown` after the switch.
+- SQLite `x op ALL|ANY (subquery)` is refused, rightly (the server has no quantified comparison);
+  the M3 read corpus holds two such entries that sqlparser over-accepts.
+
 ## m5-t24 — syntax roles and parser fold candidates in `sql-ide`
 
 (UI-EDIT-11 step 2, UI-EDIT-10 step 1. The editor side, the flicker rule and the repaint are in

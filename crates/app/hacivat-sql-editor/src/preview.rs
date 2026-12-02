@@ -17,7 +17,9 @@
 //! - Disconnected → `NoConnection` with the same ranges (drawn neutral; Run connects first).
 //!
 //! **Where it runs.** A caret's preview resolves on the UI thread (no lexing: p95 0.45 ms on
-//! 50,000 lines). A selection's lexes and splits the selected text, so selections longer than
+//! 50,000 lines; ## m5-t46 fix round 1: its reach's closing quotes are read from the
+//! snapshot's lexing by binary search, so a caret at the end of a 17 MB statement costs the
+//! same, `budget.rs`). A selection's lexes and splits the selected text, so selections longer than
 //! [`SYNC_SELECTION_LIMIT`] in total are answered by the document's preview worker: the service
 //! answers `None` (no band) until the worker's answer for exactly that version, context
 //! generation, place, action and remembered kind lands, then serves it from a cache and
@@ -29,8 +31,11 @@
 
 use std::ops::Range;
 
-use hacivat_ui_editor::{CaretReach, ExecAction, ExecAt, ExecPreview, PreviewState, ReachEnd};
+use hacivat_ui_editor::{
+    CLOSING_QUOTE_WINDOW, CaretReach, ExecAction, ExecAt, ExecPreview, PreviewState, ReachEnd,
+};
 use smallvec::SmallVec;
+use sql_lexer::{TokenFlags, TokenKind};
 use sql_split::exec_range::{
     CandidateKind, CaretOrSelection, ExecPolicy, RangeResolution, StatementEnd, TextRange,
     TextSize, UnitKind, UnitSpan, caret_statement, resolve,
@@ -363,7 +368,55 @@ fn reach_of(doc: &DocSnapshot, at: &ExecAt, policy: &ExecPolicy) -> Option<Caret
             StatementEnd::LineComment => ReachEnd::LineComment,
         },
         delimiter: s.delimiter,
+        closing_quotes: closing_quotes(doc, s.smart, *one),
     })
+}
+
+// ## m5-t46 fix round 1 (m2)
+/// Whether two readings' reaches name the same statement (their closing quotes aside).
+fn same_statement(a: &CaretReach, b: &CaretReach) -> bool {
+    a.smart == b.smart && a.end == b.end && a.delimiter == b.delimiter
+}
+
+// ## m5-t46 (C-M5-2); fix round 1 (I1): read from the snapshot's own lexing, never lexed again.
+/// The bytes of `smart` (a statement's smart range in `doc`) within
+/// [`CLOSING_QUOTE_WINDOW`] of `caret` that hold a `'` or `"` closing a quoted token (a string
+/// of any prefix, a quoted identifier). They are read from `doc.lexed()` by binary search, so
+/// the cost is the window's tokens whatever the statement's length; only where those tokens are
+/// the splitter's (it lexed nothing again before the window's end: no client command,
+/// `DELIMITER` or `COPY` data before it). Empty otherwise: the band then drops its carried
+/// answer before every quote, as before.
+fn closing_quotes(doc: &DocSnapshot, smart: TextRange, caret: usize) -> SmallVec<[usize; 4]> {
+    let mut out = SmallVec::new();
+    let (start, end) = (usize::from(smart.start()), usize::from(smart.end()));
+    let lo = caret.saturating_sub(CLOSING_QUOTE_WINDOW).max(start);
+    let hi = caret.saturating_add(CLOSING_QUOTE_WINDOW).min(end);
+    if lo >= hi || !doc.split_reads_lexed_before(size(hi.saturating_add(1))) {
+        return out;
+    }
+    let (text, lexed) = (doc.text(), doc.lexed());
+    for i in lexed.tokens_in(TextRange::new(size(lo), size(hi))) {
+        let quoted = matches!(
+            lexed.kind(i),
+            TokenKind::String
+                | TokenKind::QuotedIdent
+                | TokenKind::UnicodeQuotedIdent
+                | TokenKind::BitString
+                | TokenKind::HexString
+        );
+        if !quoted || lexed.flags(i).contains(TokenFlags::UNTERMINATED) {
+            continue;
+        }
+        let r = lexed.range(i);
+        let (a, b) = (usize::from(r.start()), usize::from(r.end()));
+        if b < a + 2 || b - 1 < lo || b > hi {
+            continue;
+        }
+        if matches!(text.as_bytes()[b - 1], b'\'' | b'"') {
+            out.push(b - 1);
+        }
+    }
+    out
 }
 
 // ## m5-t00a (PF-6; R-M3-8, the band truth rule; M4b demofix-6 re-review ticket)
@@ -380,7 +433,9 @@ fn reach_of(doc: &DocSnapshot, at: &ExecAt, policy: &ExecPolicy) -> Option<Caret
 /// keystrokes as on a known context instead of blinking; readings that name different
 /// statements carry nothing. The carry stays sound: the characters whose reading differs
 /// between the modes (quotes, backslashes, `$`) are ones whose insertion already drops a
-/// carried answer (`moves_boundary` in the editor's band).
+/// carried answer (`moves_boundary` in the editor's band). ## m5-t46 fix round 1 (m2): the
+/// reach keeps only the closing quotes (`CaretReach::closing_quotes`) every reading names, so a
+/// letter typed before a quote one reading reads as opening still drops the carried answer.
 pub fn preview_alike(
     doc: &DocSnapshot,
     variants: &[DocSnapshot],
@@ -399,8 +454,19 @@ pub fn preview_alike(
     let ask =
         |d: &DocSnapshot| resolve(d, &points, &policy, SplitMode::Execution, None, remembered);
     if variants.iter().all(|v| same_runnable(&run, &ask(v))) {
-        if p.reach.is_some() && !variants.iter().all(|v| reach_of(v, at, &policy) == p.reach) {
-            p.reach = None;
+        // ## m5-t46 fix round 1 (m2): the readings must name the same statement; the quotes
+        // the band may treat as closing are those every reading closes there.
+        if let Some(mut reach) = p.reach.take() {
+            let alike = variants.iter().all(|v| match reach_of(v, at, &policy) {
+                Some(other) if same_statement(&reach, &other) => {
+                    reach
+                        .closing_quotes
+                        .retain(|q| other.closing_quotes.contains(q));
+                    true
+                }
+                _ => false,
+            });
+            p.reach = alike.then_some(reach);
         }
         return p;
     }

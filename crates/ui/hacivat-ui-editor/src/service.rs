@@ -247,7 +247,20 @@ pub struct CaretReach {
     pub end: ReachEnd,
     /// The client delimiter at its end (`None`: `;`).
     pub delimiter: Option<Arc<str>>,
+    // ## m5-t46 (C-M5-2): token info for the band's string-prefix rule.
+    /// Bytes inside `smart` holding a `'` or `"` that **closes** a quoted token (a string of
+    /// any prefix, a quoted identifier), in text order; empty when the service does not say. A
+    /// letter typed right before one of these is inside the token and cannot make a string's
+    /// prefix, so the carried band keeps it; before any other quote it is dropped (`preview`
+    /// module docs). The SQL service lists those within [`CLOSING_QUOTE_WINDOW`] bytes of the
+    /// caret.
+    pub closing_quotes: SmallVec<[usize; 4]>,
 }
+
+// ## m5-t46 (C-M5-2)
+/// How far from the caret a [`CaretReach`] lists closing quotes: typing happens at the caret,
+/// and a statement of many strings (a large `INSERT … VALUES`) stays cheap to carry.
+pub const CLOSING_QUOTE_WINDOW: usize = 4096;
 
 // ## m4b-demofix-6 fix round 1 (I1, I2)
 /// What text typed right at the end of a [`CaretReach`] is.
