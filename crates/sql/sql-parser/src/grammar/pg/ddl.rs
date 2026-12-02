@@ -3780,27 +3780,65 @@ fn aggregate_args(p: &mut Parser<'_>) {
         if at_op(p, "*") {
             p.bump();
         } else {
+            let mut direct = Vec::new();
             if !(p.at_kw(kw::ORDER) && p.nth_at_kw(1, kw::BY)) {
-                aggregate_params(p);
+                direct = aggregate_params(p);
             }
             if p.at_kw(kw::ORDER) && p.nth_at_kw(1, kw::BY) {
                 p.bump();
                 p.bump();
-                aggregate_params(p);
+                let ordered = aggregate_params(p);
+                // `makeOrderedSetArgs`: after a VARIADIC direct argument, exactly one VARIADIC
+                // aggregated argument of the same type (compared by its spelling: fail closed).
+                if let Some(last) = direct.last()
+                    && last.iter().take(2).any(|w| w == "variadic")
+                    && !(ordered.len() == 1 && ordered[0] == *last)
+                {
+                    p.error(E::UnexpectedToken);
+                }
             }
         }
         expect_r_paren(p);
     });
 }
 
-/// `PARAM (',' PARAM)*` (`aggr_args_list`: `func_arg`s, no defaults).
-fn aggregate_params(p: &mut Parser<'_>) {
+/// `PARAM (',' PARAM)*` (`aggr_args_list`: `func_arg`s, no defaults; the server's grammar refuses
+/// `OUT`/`INOUT`: "aggregates cannot have output arguments"); answers each parameter's tokens
+/// (words in lower case), as [`aggregate_params`]' ordered-set check compares them.
+fn aggregate_params(p: &mut Parser<'_>) -> Vec<Vec<String>> {
+    let mut all = Vec::new();
     loop {
-        param(p, false);
+        let mut words = Vec::new();
+        let mut n = 0;
+        let mut depth = 0u32;
+        while n < 256 {
+            match p.nth(n) {
+                K::EOF | K::SEMICOLON => break,
+                K::COMMA | K::R_PAREN if depth == 0 => break,
+                K::WORD if depth == 0 && p.nth_at_kw(n, kw::ORDER) && p.nth_at_kw(n + 1, kw::BY) => {
+                    break;
+                }
+                K::L_PAREN | K::L_BRACK => depth += 1,
+                K::R_PAREN | K::R_BRACK => depth -= 1,
+                _ => {}
+            }
+            let t = p.nth_text(n);
+            words.push(if p.nth(n) == K::WORD {
+                t.to_ascii_lowercase()
+            } else {
+                t.to_string()
+            });
+            n += 1;
+        }
+        if param(p, false) {
+            p.error(E::UnexpectedToken);
+        }
+        all.push(words);
         if !p.eat(K::COMMA) {
             break;
         }
     }
+    all
 }
 
 /// `'(' (Typename | NONE) ',' (Typename | NONE) ')'` (`oper_argtypes`: two types, `NONE` for
