@@ -363,6 +363,10 @@ fn fuzzed_json_tables_keep_strict_honest() {
         ("1", false),
         ("", false),
         ("'$' COLLATE utf8mb4_bin", false),
+        // ## m5-t16b-fr1 (C1): the words after a value are never the value.
+        ("COLUMNS", false),
+        ("ON", false),
+        ("COLUMNS(GET_LOCK('a', 1))", false),
     ];
     const TYPES: &[(&str, bool)] = &[
         ("INT", true),
@@ -390,6 +394,8 @@ fn fuzzed_json_tables_keep_strict_honest() {
         (" NULL ON EMPTY;", false),
         (" /*!, b INT PATH '$' */", false),
         (" NULL ON EMPTY NULL ON EMPTY", false),
+        (" DEFAULT COLUMNS ON EMPTY", false),
+        (" DEFAULT ON ON ERROR", false),
     ];
     const TAILS: &[(&str, bool)] = &[
         (" AS jt", true),

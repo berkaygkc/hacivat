@@ -216,6 +216,20 @@ fn json_table_names_no_table() {
             d,
         );
         assert!(!writes(&t).contains(&"jt".to_string()), "{t:?}");
+        // ## m5-t16b-fr1: a JSON_TABLE as the statement's target names no table: incomplete.
+        assert!(whys(&t).contains(&IncompleteWhy::UnresolvedTarget), "{t:?}");
+        let t = touched(
+            "UPDATE JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt SET jt.v = 1",
+            d,
+        );
+        assert!(writes(&t).is_empty(), "{t:?}");
+        assert!(whys(&t).contains(&IncompleteWhy::UnresolvedTarget), "{t:?}");
+        // A JSON_TABLE beside a written table is a source: the list stays complete.
+        let t = touched(
+            "UPDATE t, JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt SET t.a = jt.v",
+            d,
+        );
+        assert!(t.is_complete(), "{t:?}");
     }
 }
 

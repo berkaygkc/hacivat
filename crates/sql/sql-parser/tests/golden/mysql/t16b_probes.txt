@@ -77,7 +77,19 @@ err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' /*
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v FOO PATH '$')) AS jt
 err	mysql5.7,mysql8.0.3,mariadb10.5	Select	SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 err	mariadb10.6,mariadb10.11,mariadb11.4	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v VARCHAR(10) FORMAT JSON PATH '$')) AS jt
+# ## m5-t16b-fr1 (C1): `COLUMNS`/`ON` never stand for a path or a DEFAULT value.
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', COLUMNS COLUMNS (v INT PATH '$')) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH COLUMNS)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH COLUMNS(GET_LOCK('a', 1)))) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$' DEFAULT COLUMNS ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$' DEFAULT ON ON EMPTY)) AS jt
+err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (NESTED PATH COLUMNS COLUMNS (v INT PATH '$'))) AS jt
+# ## m5-t16b-fr1: a lone JSON_TABLE in brackets (MySQL's bracketed factors are a table, a join or a
+# comma list; MariaDB Inferred, Task 20 checks); a bracketed join holding one is read.
+err	all	Select	SELECT * FROM (JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt)
+ok	all	Select	SELECT * FROM (JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt JOIN t ON TRUE)
 # ---- JSON_TABLE: the servers accept, Strict does not read (fail closed)
+gap	maria	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
 gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
 gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
 gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$' '[*]' COLUMNS (v INT PATH '$')) AS jt

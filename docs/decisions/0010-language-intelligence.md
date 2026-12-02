@@ -5084,3 +5084,42 @@ pinned rows are removed. `gen-syntax --check` was fresh after the merge.)
   UPDATE writes only `t`, `DELETE jt FROM …` writes no `jt`).
 - **Controller:** nothing left to remove after the merge. Task 26 still owns the
   `own_parser_gap`/plan switch.
+
+## m5-t16b-fr1 — review fix round 1 (supersedes the m5-t16b points named below)
+
+(The opus hostile review of `7b61867f`. Its model fuzz (2,112 cases) and mutation fuzz were clean
+apart from C1. The own backend was never safer than the truth; the touched objects, the removed
+`OWN_READ_GAPS` and the depth bounds held. Merged m5 32cc3d1b first; ADR appends kept both.)
+
+- **C1: `COLUMNS` and `ON` are never a value.** Supersedes `m5-t16b`'s path/`DEFAULT` rule in
+  one point. `json_string` counted `COLUMNS`/`ON` as "the value is missing" when deciding whether
+  to report, then still let the expression parser read them, and the expression grammar takes
+  the unreserved words as names. So `JSON_TABLE('[1]', COLUMNS COLUMNS (…))`, `PATH COLUMNS`,
+  `PATH COLUMNS(GET_LOCK('a', 1))`, `DEFAULT COLUMNS ON EMPTY` and `NESTED PATH COLUMNS COLUMNS
+  (…)` passed Strict with no error. Now at `COLUMNS`, `ON`, `)`, `,`, `;` or the end the value is
+  a `MISSING_EXPR` and nothing is read, so `COLUMNS (` stays the column list. Any other token
+  that is not one plain string is `UnsupportedFeature` before it is read. Probes: six `err all`
+  rows (context path, `PATH`, `PATH COLUMNS(…)`, `DEFAULT COLUMNS`, `DEFAULT ON`, `NESTED PATH`);
+  the fuzz's path and response pieces gained `COLUMNS`, `ON`, `COLUMNS(GET_LOCK(…))`, `DEFAULT
+  COLUMNS ON EMPTY`, `DEFAULT ON ON ERROR`, all tagged invalid. `HV-FACT m5-t16b
+  fuzzed_json_tables=3000 strict_accepted=779`.
+- **A lone JSON_TABLE in brackets is refused.** `SELECT * FROM (JSON_TABLE(…) AS jt)` is now
+  `UnsupportedFeature`. MySQL's bracketed table factors are one table, a join or a comma list,
+  never a table function alone (Inferred; MariaDB's verdict is Task 20's). A bracketed join that
+  holds one is read: `(JSON_TABLE(…) AS jt JOIN t ON TRUE)` is an `ok` probe, and the bare form
+  an `err all` probe.
+- **Touched objects** (`sql-resolve/src/touched.rs`):
+  - An UPDATE or DELETE whose written list holds a JSON_TABLE and no table is `Incomplete`
+    (`UnresolvedTarget`; `visit_json_table_ref`).
+  - A MySQL `DELETE x FROM …` target that names a JSON_TABLE is `Incomplete`.
+  - A JSON_TABLE beside a written table is a source, and the list stays complete.
+  - Test `json_table_names_no_table`.
+- **Probe:** `gap maria` for `NULL ON ERROR NULL ON EMPTY` (the reversed order; MariaDB's grammar
+  may take either order, Inferred).
+- **Carry for Task 26 (L0 in front of the own backend).** `classify_own` (the harness) has no L0
+  limits, and the sqlparser second opinion recurses on `NESTED … COLUMNS (` without its recursion
+  counter: about 10,000 levels abort the harness. `classify`'s L0 nesting check refuses that text
+  before any parser runs. Task 26 must keep L0 in front of the own backend when it places it in
+  `plan_for`. Regression test `own_backend.rs` `deep_json_table_nesting_is_refused_before_any_
+  parser` (1,000 and 10,000 levels, MySQL and MariaDB: `classify` answers `Unknown` with
+  `TooComplex`, denied read-only).

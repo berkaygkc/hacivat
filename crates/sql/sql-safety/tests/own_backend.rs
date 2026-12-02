@@ -279,6 +279,31 @@ fn json_table_documents_and_new_show_forms_own() {
     assert_ne!(r.request_class, CoarseClass::Read, "{r:?}");
 }
 
+/// ## m5-t16b-fr1 (carry for Task 26): the own harness (`classify_own`) has no L0 limits, and
+/// sqlparser's second opinion recurses on `NESTED … COLUMNS (` without its recursion counter;
+/// `classify`'s L0 nesting check refuses such a text before any parser runs. Task 26 must keep
+/// L0 in front of the own backend; this pins that `classify` answers it `TooComplex`.
+#[test]
+fn deep_json_table_nesting_is_refused_before_any_parser() {
+    for levels in [1_000, 10_000] {
+        let text = format!(
+            "SELECT * FROM JSON_TABLE('[]', '$' COLUMNS ({}v INT PATH '$'{})) AS jt",
+            "NESTED PATH '$' COLUMNS (".repeat(levels),
+            ")".repeat(levels)
+        );
+        for d in [DialectId::MySql, DialectId::MariaDb] {
+            let r = classify(&text, &ctx_with(d, None, None));
+            assert_eq!(r.request_class, CoarseClass::Unknown, "{levels}");
+            assert!(
+                has(&r, ReasonCode::TooComplex),
+                "{levels}: {:?}",
+                reasons(&r)
+            );
+            assert!(read_only_denies(&r), "{levels}");
+        }
+    }
+}
+
 /// The read-corpus entries our Strict parser refuses today, pinned exactly (a grammar fix must
 /// remove its row): corpus entries the server itself rejects (R-M5-75: kept as errata). Under
 /// R-M5-7 (`deny_if_any_fails`) each is denied, never partially read. The eight MySQL/MariaDB

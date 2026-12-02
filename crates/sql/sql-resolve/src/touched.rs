@@ -628,8 +628,14 @@ impl Walker<'_> {
                     // MySQL `DELETE x FROM t AS x …`: a target names one of the references
                     // after `FROM`, all of them written already.
                     let level = qn.parent().and_then(|p| p.parent());
-                    let named = level.is_some_and(|l| self.reference_of(&l, &parts).is_some());
-                    if !named {
+                    let item = level.and_then(|l| self.reference_of(&l, &parts));
+                    if item.as_ref().is_some_and(|i| i.kind() == K::JSON_TABLE_REF) {
+                        // ## m5-t16b-fr1: a target naming a `JSON_TABLE` names no table (the
+                        // server refuses it): nothing known is written.
+                        self.incomplete(IncompleteWhy::UnresolvedTarget, Some(range));
+                        return;
+                    }
+                    if item.is_none() {
                         self.incomplete(IncompleteWhy::UnresolvedTarget, Some(range));
                         let info = self.resolve_rel(&parts);
                         self.push_rel(access, TouchedKind::Relation, parts, info, range);
@@ -1510,6 +1516,27 @@ impl Visit for Walker<'_> {
                 n.text_range(),
                 true,
             );
+        }
+        Walk::Children
+    }
+
+    /// ## m5-t16b-fr1: a `JSON_TABLE` in an UPDATE's or DELETE's written table list where no
+    /// table is written: the statement's target is no table (the server refuses it), so the
+    /// list cannot vouch for what it writes.
+    fn visit_json_table_ref(&mut self, node: &ast::JsonTableRef) -> Walk {
+        let n = node.syntax();
+        if table_ref_access(n) == TouchedAccess::Write {
+            let stmt = n
+                .ancestors()
+                .find(|a| matches!(a.kind(), K::UPDATE_STMT | K::DELETE_STMT));
+            let writes_a_table = stmt.is_some_and(|s| {
+                range_items(&s).iter().any(|i| {
+                    i.kind() == K::TABLE_REF && table_ref_access(i) == TouchedAccess::Write
+                })
+            });
+            if !writes_a_table {
+                self.incomplete(IncompleteWhy::UnresolvedTarget, Some(n.text_range()));
+            }
         }
         Walk::Children
     }

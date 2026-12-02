@@ -670,8 +670,13 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         }
         let _ = p.nest(|p| {
             p.bump(); // (
-            if from_item(p).is_none() {
-                p.error(E::ExpectedIdentifier);
+            match from_item(p) {
+                None => p.error(E::ExpectedIdentifier),
+                // ## m5-t16b-fr1: a lone table function in brackets (`(JSON_TABLE(…) AS jt)`):
+                // MySQL's bracketed table factors are one table, a join or a comma list, never
+                // a table function alone (Inferred; MariaDB's Task 20 checks): fail closed.
+                Some(c) if c.kind() == K::JSON_TABLE_REF => p.error(E::UnsupportedFeature),
+                Some(_) => {}
             }
             expect_r_paren(p);
         });
@@ -885,10 +890,18 @@ fn json_responses(p: &mut Parser<'_>, exists: bool) {
 fn json_string(p: &mut Parser<'_>) {
     let plain =
         p.at(K::STRING) && matches!(p.current_text().as_bytes().first(), Some(b'\'' | b'"'));
-    let ends = matches!(p.current(), K::R_PAREN | K::COMMA | K::SEMICOLON | K::EOF)
+    // ## m5-t16b-fr1 (C1): at what follows the value (`COLUMNS (`, `ON EMPTY|ERROR`, a bracket,
+    // a comma, the end) the value is missing: never read the word as an expression (`COLUMNS`
+    // and `ON` are names to the expression grammar, so `PATH COLUMNS COLUMNS (…)` once passed).
+    // Anything else that is not one plain string is an error before it is read.
+    if matches!(p.current(), K::R_PAREN | K::COMMA | K::SEMICOLON | K::EOF)
         || p.at_kw(kw::COLUMNS)
-        || p.at_kw(kw::ON);
-    if !plain && !ends {
+        || p.at_kw(kw::ON)
+    {
+        crate::grammar::core::missing_expr(p);
+        return;
+    }
+    if !plain {
         p.error(E::UnsupportedFeature);
     }
     let start = p.pos();
