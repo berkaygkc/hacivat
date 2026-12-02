@@ -1,0 +1,9 @@
+-- construct: VACUUM
+-- kind: Vacuum
+VACUUM main
+----
+SOURCE_FILE
+  VACUUM_STMT
+    WORD "VACUUM"
+    NAME_REF
+      IDENT "main"

@@ -1,0 +1,72 @@
+-- construct: set operations
+-- kind: Select
+SELECT a FROM t UNION ALL SELECT b FROM u EXCEPT VALUES (1) INTERSECT SELECT 2 UNION SELECT 3 ORDER BY 1 LIMIT 3, 4
+----
+SOURCE_FILE
+  SELECT_STMT
+    SET_OPERATION
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+      WORD "UNION"
+      WORD "ALL"
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+      WORD "EXCEPT"
+      VALUES_STMT
+        WORD "VALUES"
+        VALUES_ROW
+          L_PAREN "("
+          LITERAL
+            NUMBER "1"
+          R_PAREN ")"
+      WORD "INTERSECT"
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            LITERAL
+              NUMBER "2"
+      WORD "UNION"
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            LITERAL
+              NUMBER "3"
+    ORDER_BY_CLAUSE
+      WORD "ORDER"
+      WORD "BY"
+      SORT_ITEM
+        LITERAL
+          NUMBER "1"
+    LIMIT_CLAUSE
+      WORD "LIMIT"
+      LITERAL
+        NUMBER "3"
+      COMMA ","
+      LITERAL
+        NUMBER "4"

@@ -1,0 +1,37 @@
+-- construct: CREATE VIRTUAL TABLE
+-- kind: CreateVirtualTable
+CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(title, body, tokenize = 'porter unicode61', prefix='2 3')
+----
+SOURCE_FILE
+  CREATE_VIRTUAL_TABLE_STMT
+    WORD "CREATE"
+    WORD "VIRTUAL"
+    WORD "TABLE"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "docs"
+    WORD "USING"
+    NAME
+      IDENT "fts5"
+    MODULE_ARG_LIST
+      L_PAREN "("
+      MODULE_ARG
+        IDENT "title"
+      COMMA ","
+      MODULE_ARG
+        IDENT "body"
+      COMMA ","
+      MODULE_ARG
+        IDENT "tokenize"
+        OP "="
+        STRING "'porter unicode61'"
+      COMMA ","
+      MODULE_ARG
+        IDENT "prefix"
+        OP "="
+        STRING "'2 3'"
+      R_PAREN ")"

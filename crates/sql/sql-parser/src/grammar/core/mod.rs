@@ -41,7 +41,7 @@ pub(crate) fn is_sqlite(p: &Parser<'_>) -> bool {
 /// tables carry the category. MariaDB's and SQLite's tables mark every keyword reserved (their
 /// sources have no flag), which would make `id`, `key` or `action` errors, so MariaDB reads
 /// MySQL's categories and SQLite the keywords its grammar has no identifier fallback for
-/// ([`SQLITE_RESERVED`]); Tasks 15-17 refine both.
+/// (`grammar::sqlite::RESERVED`, Task 17); Task 15 refines MariaDB's.
 pub(crate) fn nth_reserved(p: &Parser<'_>, n: usize) -> bool {
     if p.nth(n) != K::WORD {
         return false;
@@ -49,79 +49,14 @@ pub(crate) fn nth_reserved(p: &Parser<'_>, n: usize) -> bool {
     let ctx = *p.ctx();
     let word = p.nth_text(n);
     match ctx.id {
-        DialectId::Sqlite => SQLITE_RESERVED.iter().any(|w| w.eq_ignore_ascii_case(word)),
+        // ## m5-t17: SQLite's list is Task 17's (`grammar::sqlite::RESERVED`).
+        DialectId::Sqlite => crate::grammar::sqlite::reserved(word),
         DialectId::MariaDb => keyword_lookup_at(DialectId::MySql, None, word)
             .is_some_and(|e| e.category == KwCategory::Reserved),
         _ => keyword_lookup_at(ctx.id, ctx.version, word)
             .is_some_and(|e| e.category == KwCategory::Reserved),
     }
 }
-
-/// SQLite keywords with no identifier fallback (parse.y's `%fallback ID` list leaves them out;
-/// the join keywords are names there too). Inferred from the SQLite grammar; Task 17 checks it
-/// and Task 20's differential confirms it.
-const SQLITE_RESERVED: &[&str] = &[
-    "ADD",
-    "ALL",
-    "ALTER",
-    "AND",
-    "AS",
-    "AUTOINCREMENT",
-    "BETWEEN",
-    "CASE",
-    "CHECK",
-    "COLLATE",
-    "COMMIT",
-    "CONSTRAINT",
-    "CREATE",
-    "DEFAULT",
-    "DEFERRABLE",
-    "DELETE",
-    "DISTINCT",
-    "DROP",
-    "ELSE",
-    "ESCAPE",
-    "EXCEPT",
-    "EXISTS",
-    "FOREIGN",
-    "FROM",
-    "GROUP",
-    "HAVING",
-    "IN",
-    "INDEX",
-    "INDEXED",
-    "INSERT",
-    "INTERSECT",
-    "INTO",
-    "IS",
-    "ISNULL",
-    "JOIN",
-    "LIMIT",
-    "NOT",
-    "NOTHING",
-    "NOTNULL",
-    "NULL",
-    "ON",
-    "OR",
-    "ORDER",
-    "PRIMARY",
-    "REFERENCES",
-    "RETURNING",
-    "ROLLBACK",
-    "SELECT",
-    "SET",
-    "TABLE",
-    "THEN",
-    "TO",
-    "TRANSACTION",
-    "UNION",
-    "UNIQUE",
-    "UPDATE",
-    "USING",
-    "VALUES",
-    "WHEN",
-    "WHERE",
-];
 
 /// Whether the current token is the operator token spelled `op`.
 pub(crate) fn at_op(p: &Parser<'_>, op: &str) -> bool {

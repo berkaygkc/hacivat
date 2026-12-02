@@ -1,0 +1,8 @@
+-- construct: COMMIT
+-- kind: Commit
+COMMIT TRANSACTION
+----
+SOURCE_FILE
+  COMMIT_STMT
+    WORD "COMMIT"
+    WORD "TRANSACTION"

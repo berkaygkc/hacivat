@@ -1,0 +1,200 @@
+-- construct: CREATE TABLE
+-- kind: CreateTable
+CREATE TEMP TABLE IF NOT EXISTS ct (id INTEGER PRIMARY KEY ASC ON CONFLICT REPLACE AUTOINCREMENT, a UNSIGNED BIG INT NOT NULL DEFAULT 0, b VARCHAR(255) COLLATE nocase UNIQUE ON CONFLICT IGNORE, c REAL CHECK (c > 0) DEFAULT -1.5, d TEXT REFERENCES u (id) ON DELETE CASCADE ON UPDATE SET NULL DEFERRABLE INITIALLY DEFERRED, e BLOB DEFAULT x'00', f DEFAULT CURRENT_TIMESTAMP, g CONSTRAINT g_nn NOT NULL, h NULL DEFAULT (1 + 2), i)
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TEMP"
+    WORD "TABLE"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "ct"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "id"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INTEGER"
+        COLUMN_CONSTRAINT
+          PRIMARY_KEY_CONSTRAINT
+            WORD "PRIMARY"
+            WORD "KEY"
+            WORD "ASC"
+            SQLITE_CONFLICT_CLAUSE
+              WORD "ON"
+              WORD "CONFLICT"
+              WORD "REPLACE"
+            WORD "AUTOINCREMENT"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "UNSIGNED"
+          IDENT "BIG"
+          IDENT "INT"
+        COLUMN_CONSTRAINT
+          NOT_NULL_CONSTRAINT
+            WORD "NOT"
+            WORD "NULL"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            LITERAL
+              NUMBER "0"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "VARCHAR"
+          TYPE_MODIFIERS
+            L_PAREN "("
+            LITERAL
+              NUMBER "255"
+            R_PAREN ")"
+        COLUMN_CONSTRAINT
+          COLLATE_CONSTRAINT
+            WORD "COLLATE"
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "nocase"
+        COLUMN_CONSTRAINT
+          UNIQUE_CONSTRAINT
+            WORD "UNIQUE"
+            SQLITE_CONFLICT_CLAUSE
+              WORD "ON"
+              WORD "CONFLICT"
+              WORD "IGNORE"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "c"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "REAL"
+        COLUMN_CONSTRAINT
+          CHECK_CONSTRAINT
+            WORD "CHECK"
+            L_PAREN "("
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+              BIN_OP
+                OP ">"
+              LITERAL
+                NUMBER "0"
+            R_PAREN ")"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            PREFIX_EXPR
+              OP "-"
+              LITERAL
+                NUMBER "1.5"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "d"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "TEXT"
+        COLUMN_CONSTRAINT
+          REFERENCES_CONSTRAINT
+            FOREIGN_KEY_CLAUSE
+              WORD "REFERENCES"
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "u"
+              COLUMN_LIST
+                L_PAREN "("
+                NAME_REF
+                  IDENT "id"
+                R_PAREN ")"
+              REFERENTIAL_ACTION
+                WORD "ON"
+                WORD "DELETE"
+                WORD "CASCADE"
+              REFERENTIAL_ACTION
+                WORD "ON"
+                WORD "UPDATE"
+                WORD "SET"
+                WORD "NULL"
+              DEFERRABLE
+                WORD "DEFERRABLE"
+                WORD "INITIALLY"
+                WORD "DEFERRED"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "e"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "BLOB"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            LITERAL
+              HEX_STRING "x'00'"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "f"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            LITERAL
+              WORD "CURRENT_TIMESTAMP"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "g"
+        COLUMN_CONSTRAINT
+          WORD "CONSTRAINT"
+          NAME
+            IDENT "g_nn"
+          NOT_NULL_CONSTRAINT
+            WORD "NOT"
+            WORD "NULL"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "h"
+        COLUMN_CONSTRAINT
+          NULL_CONSTRAINT
+            WORD "NULL"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            PAREN_EXPR
+              L_PAREN "("
+              BIN_EXPR
+                LITERAL
+                  NUMBER "1"
+                BIN_OP
+                  OP "+"
+                LITERAL
+                  NUMBER "2"
+              R_PAREN ")"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "i"
+      R_PAREN ")"

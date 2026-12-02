@@ -461,6 +461,45 @@ fn shapes() -> Vec<Shape> {
             close: " LIMIT 1)",
             nests: 2,
         },
+        // ## m5-t17: SQLite's own recursion shapes (its grammar's subqueries, window calls,
+        // `EXISTS`/`IN`, CTE bodies and derived tables; trigger bodies and upserts are in
+        // `tests/sqlite.rs`, which need a statement head).
+        Shape {
+            name: "heavy-ladder-sqlite-t17",
+            ctx: sqlite(),
+            open: "(SELECT 1 FROM t INDEXED BY i WHERE a OR b AND c IS NOT DISTINCT FROM d = e \
+                   GLOB f < g & h + i * j || k -> ",
+            close: " LIMIT 1)",
+            nests: 2,
+        },
+        Shape {
+            name: "case-in-window-args-in-subqueries-sqlite",
+            ctx: sqlite(),
+            open: "(SELECT f(CASE WHEN ",
+            close: " THEN 1 END) OVER (PARTITION BY a ORDER BY b ROWS 1 PRECEDING))",
+            nests: 4,
+        },
+        Shape {
+            name: "exists-in-subqueries-sqlite",
+            ctx: sqlite(),
+            open: "(SELECT 1 WHERE EXISTS (SELECT 1 WHERE a IN (SELECT ",
+            close: ")))",
+            nests: 6,
+        },
+        Shape {
+            name: "cte-bodies-sqlite",
+            ctx: sqlite(),
+            open: "(WITH x AS MATERIALIZED (SELECT ",
+            close: ") SELECT * FROM x)",
+            nests: 4,
+        },
+        Shape {
+            name: "derived-tables-sqlite",
+            ctx: sqlite(),
+            open: "(SELECT * FROM (SELECT ",
+            close: " AS a) AS d)",
+            nests: 4,
+        },
         // ## m5-t13: PostgreSQL's own recursion shapes.
         Shape {
             name: "array-pg",

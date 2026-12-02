@@ -1,0 +1,63 @@
+-- construct: CREATE INDEX
+-- kind: CreateIndex
+CREATE UNIQUE INDEX IF NOT EXISTS ci ON t (a, b COLLATE nocase DESC, lower(c)) WHERE a IS NOT NULL
+----
+SOURCE_FILE
+  CREATE_INDEX_STMT
+    WORD "CREATE"
+    WORD "UNIQUE"
+    WORD "INDEX"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    NAME
+      IDENT "ci"
+    WORD "ON"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    INDEX_COLUMN_LIST
+      L_PAREN "("
+      INDEX_COLUMN
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+      COMMA ","
+      INDEX_COLUMN
+        COLLATE_EXPR
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "b"
+          WORD "COLLATE"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "nocase"
+        WORD "DESC"
+      COMMA ","
+      INDEX_COLUMN
+        CALL_EXPR
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "lower"
+          ARG_LIST
+            L_PAREN "("
+            ARG
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+            R_PAREN ")"
+      R_PAREN ")"
+    WHERE_CLAUSE
+      WORD "WHERE"
+      IS_EXPR
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "a"
+        WORD "IS"
+        WORD "NOT"
+        WORD "NULL"

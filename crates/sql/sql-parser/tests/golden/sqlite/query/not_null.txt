@@ -1,0 +1,63 @@
+-- construct: NOT NULL postfix
+-- kind: Select
+SELECT * FROM t WHERE a NOT NULL AND b NOTNULL AND c ISNULL AND a + 1 NOT NULL = 1
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "t"
+      WHERE_CLAUSE
+        WORD "WHERE"
+        BIN_EXPR
+          POSTFIX_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+            WORD "NOT"
+            WORD "NULL"
+          BIN_OP
+            WORD "AND"
+          POSTFIX_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+            WORD "NOTNULL"
+          BIN_OP
+            WORD "AND"
+          POSTFIX_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "c"
+            WORD "ISNULL"
+          BIN_OP
+            WORD "AND"
+          BIN_EXPR
+            POSTFIX_EXPR
+              BIN_EXPR
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+                BIN_OP
+                  OP "+"
+                LITERAL
+                  NUMBER "1"
+              WORD "NOT"
+              WORD "NULL"
+            BIN_OP
+              OP "="
+            LITERAL
+              NUMBER "1"

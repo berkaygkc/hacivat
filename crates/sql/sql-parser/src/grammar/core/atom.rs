@@ -8,7 +8,7 @@ use sql_syntax::SyntaxKind as K;
 
 use super::recovery::{ALIAS_STOP, EXPR_KWS, LIST_TOKENS, STATEMENT_KWS};
 use super::{
-    at_op, expect_r_paren, expr_or_missing, is_mysql, is_pg, name_node, nth_is_name,
+    at_op, expect_r_paren, expr_or_missing, is_mysql, is_pg, is_sqlite, name_node, nth_is_name,
     nth_starts_query, qualified_name, select,
 };
 use crate::ParseErrorCode as E;
@@ -80,6 +80,10 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if is("EXISTS") && call_follows {
         return Some(exists(p));
     }
+    // ## m5-t17: SQLite's `RAISE(…)`.
+    if is("RAISE") && call_follows && is_sqlite(p) {
+        return Some(crate::grammar::sqlite::expr::raise(p));
+    }
     // ## m5-t04b-fr1 (review M1): `ROW(…)` is a row constructor on PostgreSQL and MySQL.
     if is("ROW") && call_follows && (is_pg(p) || is_mysql(p)) {
         return Some(row(p));
@@ -88,6 +92,20 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     // one); neither does a word the dialect reads as an operator, nor a join, clause or
     // statement word, even before `(` (`SELECT(1)`, `INTO(1)`, `LATERAL(1)`), unless the
     // dialect has a function of that name (`left(s, 2)`, `replace(…)`, MySQL `IF(…)`).
+    // ## m5-t17: at an expression's start SQLite's parser takes every keyword that falls back to
+    // an identifier as a name (`end`, `glob`, `left`, `indexed`, …); a reserved word goes on to
+    // the core's rules below (a clause word ends the expression, another is
+    // `ReservedWordAsIdentifier`). `CAST`, `RAISE` and `CURRENT_DATE|TIME|TIMESTAMP` are no
+    // names there (the parser has an action for them: `CAST(`, `RAISE(`, the bare literal).
+    if is_sqlite(p) && !crate::grammar::sqlite::reserved(w) {
+        let ctime = ["CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP"]
+            .iter()
+            .any(|s| is(s));
+        if is("CAST") || is("RAISE") || ctime {
+            return None;
+        }
+        return Some(name_or_call(p));
+    }
     let callable = call_follows && callable_reserved(p, w);
     if let Some(k) = p.nth_kw(0)
         && (EXPR_KWS.contains(k)
@@ -115,9 +133,17 @@ fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
     let is_call = p.nth(n) == K::L_PAREN;
     // A reserved word names a function only where the dialect has one (## m5-t04b-fr1, M1).
     let check_reserved = !is_call || (n == 1 && !callable_reserved(p, p.current_text()));
+    // ## m5-t17: a SQLite function name is one name (`main.f(…)` is a syntax error there).
+    if is_call && n > 1 && is_sqlite(p) {
+        p.error(E::UnexpectedToken);
+    }
     qualified_name(p, check_reserved);
     if is_call && p.at(K::L_PAREN) {
         arg_list(p);
+        // ## m5-t17: SQLite's `FILTER (WHERE …)` and `OVER …` after a call.
+        if is_sqlite(p) {
+            crate::grammar::sqlite::expr::call_suffix(p);
+        }
         m.complete(p, K::CALL_EXPR)
     } else {
         m.complete(p, K::COLUMN_REF)
@@ -211,13 +237,23 @@ fn arg_list(p: &mut Parser<'_>) {
     let m = p.start();
     let _ = p.nest(|p| {
         p.bump(); // (
-        if p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL) {
+        let quantified = p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL);
+        if quantified {
             p.bump();
         }
+        // ## m5-t17: SQLite takes a star only as `f(*)` (no `t.*`, no other argument, no
+        // `DISTINCT`).
+        let mut first = true;
         if !p.at(K::R_PAREN) {
             loop {
                 let a = p.start();
-                if star_ahead(p) {
+                let star_here = if is_sqlite(p) {
+                    first && !quantified && at_op(p, "*") && p.nth(1) == K::R_PAREN
+                } else {
+                    star_ahead(p)
+                };
+                first = false;
+                if star_here {
                     star(p);
                 } else {
                     expr_or_missing(p);
@@ -338,6 +374,11 @@ pub(crate) fn exists(p: &mut Parser<'_>) -> CompletedMarker {
 /// modifiers, `varchar(20)`, `numeric(10, 2)`; multi-word and array types are the dialect
 /// tasks'). Any word is a type name (`int`, `char`, `date` are keywords).
 pub(crate) fn type_ref(p: &mut Parser<'_>) {
+    // ## m5-t17: SQLite's type names (a run of names, signed modifiers).
+    if is_sqlite(p) {
+        crate::grammar::sqlite::expr::type_ref(p);
+        return;
+    }
     // ## m5-t13: PostgreSQL's type names (multi-word names, modifiers, time zones, arrays).
     if is_pg(p) {
         crate::grammar::pg::types::type_ref(p);

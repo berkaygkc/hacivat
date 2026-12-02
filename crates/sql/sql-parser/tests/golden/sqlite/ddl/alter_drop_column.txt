@@ -1,0 +1,16 @@
+-- construct: ALTER TABLE DROP COLUMN
+-- kind: AlterTable
+ALTER TABLE t DROP COLUMN x
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    DROP_COLUMN
+      WORD "DROP"
+      WORD "COLUMN"
+      NAME_REF
+        IDENT "x"

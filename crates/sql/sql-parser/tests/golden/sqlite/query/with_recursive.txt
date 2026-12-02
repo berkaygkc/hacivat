@@ -1,0 +1,96 @@
+-- construct: WITH RECURSIVE
+-- kind: Select
+WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 10), d AS (SELECT n FROM c) SELECT n FROM d
+----
+SOURCE_FILE
+  SELECT_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      WORD "RECURSIVE"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "c"
+        COLUMN_ALIAS_LIST
+          L_PAREN "("
+          NAME
+            IDENT "n"
+          R_PAREN ")"
+        WORD "AS"
+        L_PAREN "("
+        SELECT_STMT
+          SET_OPERATION
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  LITERAL
+                    NUMBER "1"
+            WORD "UNION"
+            WORD "ALL"
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  BIN_EXPR
+                    COLUMN_REF
+                      QUALIFIED_NAME
+                        NAME_REF
+                          IDENT "n"
+                    BIN_OP
+                      OP "+"
+                    LITERAL
+                      NUMBER "1"
+              FROM_CLAUSE
+                WORD "FROM"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "c"
+              WHERE_CLAUSE
+                WORD "WHERE"
+                BIN_EXPR
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "n"
+                  BIN_OP
+                    OP "<"
+                  LITERAL
+                    NUMBER "10"
+        R_PAREN ")"
+      COMMA ","
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "d"
+        WORD "AS"
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "n"
+            FROM_CLAUSE
+              WORD "FROM"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+        R_PAREN ")"
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "n"
+      FROM_CLAUSE
+        WORD "FROM"
+        TABLE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "d"

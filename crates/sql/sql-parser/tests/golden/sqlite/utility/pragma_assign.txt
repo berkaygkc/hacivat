@@ -1,0 +1,17 @@
+-- construct: PRAGMA
+-- kind: Pragma
+PRAGMA main.journal_mode = WAL
+----
+SOURCE_FILE
+  PRAGMA_STMT
+    WORD "PRAGMA"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "main"
+      DOT "."
+      NAME_REF
+        IDENT "journal_mode"
+    PRAGMA_ASSIGN
+      OP "="
+      PRAGMA_VALUE
+        IDENT "WAL"

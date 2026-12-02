@@ -1,0 +1,60 @@
+-- construct: WITH INSERT
+-- kind: Insert
+WITH s AS (SELECT 1 AS a) INSERT INTO t (a) SELECT a FROM s WHERE true ON CONFLICT DO NOTHING
+----
+SOURCE_FILE
+  INSERT_STMT
+    WITH_CLAUSE
+      WORD "WITH"
+      COMMON_TABLE_EXPR
+        NAME
+          IDENT "s"
+        WORD "AS"
+        L_PAREN "("
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                LITERAL
+                  NUMBER "1"
+                ALIAS
+                  WORD "AS"
+                  NAME
+                    IDENT "a"
+        R_PAREN ")"
+    WORD "INSERT"
+    WORD "INTO"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "a"
+      R_PAREN ")"
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "s"
+        WHERE_CLAUSE
+          WORD "WHERE"
+          LITERAL
+            WORD "true"
+    ON_CONFLICT_CLAUSE
+      WORD "ON"
+      WORD "CONFLICT"
+      WORD "DO"
+      CONFLICT_ACTION
+        WORD "NOTHING"

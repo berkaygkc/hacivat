@@ -1,0 +1,10 @@
+-- construct: VACUUM INTO
+-- kind: Vacuum
+VACUUM INTO 'backup.db'
+----
+SOURCE_FILE
+  VACUUM_STMT
+    WORD "VACUUM"
+    WORD "INTO"
+    LITERAL
+      STRING "'backup.db'"

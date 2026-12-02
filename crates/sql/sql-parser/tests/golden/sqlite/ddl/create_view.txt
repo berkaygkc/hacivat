@@ -1,0 +1,46 @@
+-- construct: CREATE VIEW
+-- kind: CreateView
+CREATE TEMP VIEW IF NOT EXISTS cv (x, y) AS SELECT a, b FROM t
+----
+SOURCE_FILE
+  CREATE_VIEW_STMT
+    WORD "CREATE"
+    WORD "TEMP"
+    WORD "VIEW"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "cv"
+    COLUMN_ALIAS_LIST
+      L_PAREN "("
+      NAME
+        IDENT "x"
+      COMMA ","
+      NAME
+        IDENT "y"
+      R_PAREN ")"
+    WORD "AS"
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+          COMMA ","
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "b"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
