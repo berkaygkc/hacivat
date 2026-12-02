@@ -17,6 +17,8 @@ pub(crate) mod literals;
 pub(crate) mod expr;
 pub(crate) mod names;
 pub(crate) mod select;
+// ## m5-t14c: the SQL/JSON and XML forms, `JSON_TABLE`, `XMLTABLE`, the `IS JSON` tails.
+pub(crate) mod special;
 pub(crate) mod types;
 
 pub(crate) static STMT_TABLE: [StmtEntry; 72] = [

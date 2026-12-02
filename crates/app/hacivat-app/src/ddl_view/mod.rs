@@ -209,6 +209,18 @@ pub(crate) fn forget(object: DdlObjectId, cx: &mut App) {
     objects.tabs.retain(|_, o| *o != object.0);
 }
 
+// ## m5-t12b fix round 1 (named item)
+/// The editors of the open DDL views (the `[editor]` settings reach them too).
+pub(crate) fn editors(cx: &App) -> Vec<Entity<hacivat_ui_editor::EditorView>> {
+    cx.try_global::<DdlObjects>().map_or_else(Vec::new, |o| {
+        o.views
+            .values()
+            .filter_map(WeakEntity::upgrade)
+            .map(|v| v.read(cx).editor().clone())
+            .collect()
+    })
+}
+
 fn view_by_id(object: DdlObjectId, cx: &App) -> Option<Entity<DdlView>> {
     cx.try_global::<DdlObjects>()?
         .views

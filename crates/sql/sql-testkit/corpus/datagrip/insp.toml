@@ -17,7 +17,7 @@
 [[case]]
 id = "INSP-01"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T31"
 input = "SELECT nope FROM customers;"
 expect.diagnostics = [{ rule = "correctness.unknown-column", severity = "error", at = "nope" }]
@@ -26,7 +26,7 @@ sources = ["alg/13 SQL-LINT-02 row 2 (unknown-column, Catalog, Error; parity INS
 [[case]]
 id = "INSP-02"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T31"
 input = "SELECT id FROM customers, orders;"
 expect.diagnostics = [{ rule = "correctness.ambiguous-column", severity = "error", at = "id" }]
@@ -36,7 +36,7 @@ note = "The comma join also draws suspicious.implicit-cross-join (row 19, weak w
 [[case]]
 id = "INSP-03"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T31"
 input = "INSERT INTO warehouses VALUES ('A');"
 expect.absent_rules = ["correctness.insert-values-count"]
@@ -56,7 +56,7 @@ sources = ["alg/13 SQL-LINT-02 row 13 (delete-without-where, Warning; parity INS
 [[case]]
 id = "INSP-05"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T31"
 input = "SELECT city, count(*) FROM customers;"
 expect.diagnostics = [{ rule = "correctness.missing-group-by", severity = "warning", at = "city" }]
@@ -65,7 +65,7 @@ sources = ["alg/13 SQL-LINT-02 row 8 (missing-group-by: a non-aggregated column 
 [[case]]
 id = "INSP-06"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T31"
 version = "15.0.0"
 input = "SELECT * FROM (SELECT 1) ;"
@@ -76,7 +76,7 @@ note = "Runs as PostgreSQL 15: from 16 on the alias is optional and the rule is 
 [[case]]
 id = "INSP-07"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T31"
 input = "SELECT * FROM customers WHERE city = NULL;"
 expect.diagnostics = [{ rule = "correctness.null-comparison", severity = "warning", at = "city = NULL" }]
@@ -118,7 +118,7 @@ sources = ["alg/13 SQL-LINT-02 v1.x backlog (correctness.redundant-else-null, ST
 [[case]]
 id = "INSP-12"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T31"
 input = "INSERT INTO order_items(order_id,line_no,sku,qty,unit_price,line_total) VALUES (1,9,'SKU-1',1,1,1);"
 expect.diagnostics = [{ rule = "correctness.insert-into-generated", severity = "warning", at = "line_total" }]
@@ -127,7 +127,7 @@ sources = ["alg/13 SQL-LINT-02 row 7 (insert-into-generated: a value into a GENE
 [[case]]
 id = "INSP-13"
 kind = "lint"
-status = "pending"
+status = "active"
 flip = "T31"
 input = "INSERT INTO customers(email,full_name) VALUES (NULL,'x');"
 expect.diagnostics = [{ rule = "correctness.null-into-not-null", severity = "warning", at = "NULL" }]

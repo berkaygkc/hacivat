@@ -7,7 +7,8 @@
 use sql_dialect::{ClientFlavor, DialectId};
 use sql_split::exec_range::{
     Candidate, CandidateKind, CaretOrSelection, ExecPolicy, InsidePolicy, OutsidePolicy,
-    RangeResolution, SelectionPolicy, TextRange, TextSize, UnitKind, UnitSpan, resolve,
+    RangeResolution, SelectionPolicy, SubqueryOracle, TextRange, TextSize, UnitKind, UnitSpan,
+    resolve,
 };
 use sql_split::{DocSnapshot, SplitMode, SqlDocument};
 
@@ -32,7 +33,18 @@ pub enum Outcome {
 /// # Errors
 /// When the case is malformed, or `resolve` answers something else than it expects.
 pub fn run(case: &Case) -> Result<Outcome, String> {
-    run_inner(case).map_err(|e| format!("{}: {e}", case.id))
+    run_inner(case, None).map_err(|e| format!("{}: {e}", case.id))
+}
+
+// ## m5-t28 (named exception: Task 13's runner)
+/// [`run`] with `subq` as the subquery oracle (M5 Task 28's `TreeSubqueryOracle`, which this
+/// crate cannot reach): a `cst` case then holds its `expect` (M5's answer) and is
+/// [`Outcome::Ran`]; every other case resolves with the oracle too.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_with(case: &Case, subq: &dyn SubqueryOracle) -> Result<Outcome, String> {
+    run_inner(case, Some(subq)).map_err(|e| format!("{}: {e}", case.id))
 }
 
 fn size(n: usize) -> TextSize {
@@ -164,7 +176,7 @@ fn text_and_at(case: &Case) -> Result<(String, Vec<CaretOrSelection>), String> {
     Ok((text, at))
 }
 
-fn run_inner(case: &Case) -> Result<Outcome, String> {
+fn run_inner(case: &Case, subq: Option<&dyn SubqueryOracle>) -> Result<Outcome, String> {
     if let Some(reason) = &case.skip {
         if !case.requires.contains(reason) {
             return Err(format!("skipped for {reason:?}, which it does not require"));
@@ -177,8 +189,10 @@ fn run_inner(case: &Case) -> Result<Outcome, String> {
             "requires {other:?}, which this runner never has: skip it with that reason"
         ));
     }
+    let with_cst = needs_cst && subq.is_some();
     let expect = match (needs_cst, &case.expect, &case.expect_without_cst) {
         (false, Some(e), None) => e,
+        (true, Some(e), Some(_)) if with_cst => e,
         (true, Some(_), Some(e)) => e,
         (false, _, _) => return Err("needs `expect` and no `expect_without_cst`".into()),
         (true, _, _) => {
@@ -202,13 +216,13 @@ fn run_inner(case: &Case) -> Result<Outcome, String> {
     let remembered = case.remembered.as_deref().map(kind).transpose()?;
     let doc = SqlDocument::new(text, ctx, flavor).snapshot();
 
-    let got = resolve(&doc, &at, &policy, SplitMode::Execution, None, remembered);
+    let got = resolve(&doc, &at, &policy, SplitMode::Execution, subq, remembered);
     compare(expect, &got, &doc)?;
 
     // R-M3-8: on a document with no uncertain boundary, the preview is the execution.
     let split = doc.execution_split();
     if split.ambiguous.is_empty() && split.statements().all(|s| split.is_certain(s)) {
-        let preview = resolve(&doc, &at, &policy, SplitMode::Editor, None, remembered);
+        let preview = resolve(&doc, &at, &policy, SplitMode::Editor, subq, remembered);
         if preview != got {
             return Err(format!(
                 "editor mode differs on a certain document: {} against {}",
@@ -217,7 +231,7 @@ fn run_inner(case: &Case) -> Result<Outcome, String> {
             ));
         }
     }
-    Ok(if needs_cst {
+    Ok(if needs_cst && !with_cst {
         Outcome::RanWithoutCst
     } else {
         Outcome::Ran

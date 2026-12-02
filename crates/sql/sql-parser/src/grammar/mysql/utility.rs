@@ -583,6 +583,16 @@ pub enum ShowKind {
     Plugins,
     Privileges,
     Profiles,
+    /// ## m5-t16b: `SHOW COUNT(*) WARNINGS` (the `warning_count` variable).
+    WarningCount,
+    /// ## m5-t16b: `SHOW COUNT(*) ERRORS` (the `error_count` variable).
+    ErrorCount,
+    /// ## m5-t16b: MariaDB `SHOW AUTHORS`.
+    Authors,
+    /// ## m5-t16b: MariaDB `SHOW CONTRIBUTORS`.
+    Contributors,
+    /// ## m5-t16b: MariaDB `SHOW LOCALES` (the LOCALES plugin's table).
+    Locales,
 }
 
 /// What follows a `SHOW` form's words.
@@ -716,6 +726,10 @@ const SHOW_FORMS: &[ShowForm] = &[
     (&["PLUGINS"], ShowKind::Plugins, After::Nothing),
     (&["PRIVILEGES"], ShowKind::Privileges, After::Nothing),
     (&["PROFILES"], ShowKind::Profiles, After::Nothing),
+    // ## m5-t16b: MariaDB only (`MARIADB_ONLY_SHOW_FORMS`); no filter follows them.
+    (&["AUTHORS"], ShowKind::Authors, After::Nothing),
+    (&["CONTRIBUTORS"], ShowKind::Contributors, After::Nothing),
+    (&["LOCALES"], ShowKind::Locales, After::Nothing),
 ];
 
 /// ## m5-t20-fr2: the `SHOW` forms one product or version has, at the form's first word (server
@@ -736,6 +750,43 @@ fn show_product_gates(p: &mut Parser<'_>, words: &[&str]) {
         let gate = super::mysql_since(p, 8, 0, 22);
         super::apply_gate(p, gate);
     }
+}
+
+/// ## m5-t16b: the forms only MariaDB has (the Knowledge Base's "SHOW AUTHORS", "SHOW
+/// CONTRIBUTORS", "SHOW LOCALES"; MySQL removed the first two in 5.6.8 and never had the third):
+/// `UnsupportedFeature` on MySQL. `SHOW LOCALES` needs MariaDB's LOCALES plugin; without it the
+/// server answers a syntax error (no effect), so reading it is the plugin's server's verdict.
+const MARIADB_ONLY_SHOW_FORMS: &[ShowKind] =
+    &[ShowKind::Authors, ShowKind::Contributors, ShowKind::Locales];
+
+/// ## m5-t16b: `SHOW COUNT(*) WARNINGS | ERRORS` starts here: `COUNT` touching its `(` (the
+/// server reads `COUNT` as the function word only when `(` follows at once; with `IGNORE_SPACE`,
+/// which is not modelled, a space would do too: a gap, fail closed), then `*` and `)`.
+fn at_show_count(p: &Parser<'_>) -> bool {
+    at_word(p, "COUNT") && p.nth(1) == K::L_PAREN && p.is_joint(0)
+}
+
+/// `SHOW_STMT { 'SHOW' SHOW_COUNT { 'COUNT' '(' '*' ')' } ('WARNINGS' | 'ERRORS') }` after
+/// `SHOW`, at `COUNT (` (both servers; no `LIMIT`, no filter: the manual's syntax block). The
+/// last word is an `IDENT` (as every `SHOW` form's words); `show_kind` reads it.
+fn show_count(p: &mut Parser<'_>) -> StmtKind {
+    let c = p.start();
+    p.bump(); // COUNT
+    p.bump(); // (
+    if at_op(p, "*") {
+        p.bump();
+    } else {
+        p.error(E::UnexpectedToken);
+    }
+    expect_r_paren(p);
+    c.complete(p, K::SHOW_COUNT);
+    if at_word(p, "WARNINGS") || at_word(p, "ERRORS") {
+        p.bump_remap(K::IDENT);
+    } else {
+        p.error(E::ExpectedKeyword);
+    }
+    finish_statement(p);
+    StmtKind::Show
 }
 
 /// Whether `word` matches one form part (`A|B`, an optional `A?`).
@@ -771,6 +822,9 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
         return StmtKind::Unknown;
     }
     p.bump(); // SHOW
+    if at_show_count(p) {
+        return show_count(p);
+    }
     let mut words: Vec<String> = Vec::new();
     for n in 0..3 {
         if p.nth(n) == K::WORD {
@@ -785,7 +839,10 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     };
-    let after = SHOW_FORMS[index].2;
+    let (_, kind, after) = SHOW_FORMS[index];
+    if MARIADB_ONLY_SHOW_FORMS.contains(&kind) && !is_mariadb(p) {
+        p.error(E::UnsupportedFeature);
+    }
     show_product_gates(p, &refs);
     for _ in 0..taken {
         p.bump_remap(K::IDENT);

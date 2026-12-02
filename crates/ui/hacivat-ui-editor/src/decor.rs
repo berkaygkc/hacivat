@@ -69,6 +69,12 @@ impl HighlightClass {
     }
 }
 
+// ## m5-t24-fr1 (named exception; controller ruling): the error-token style of L2.
+/// A mark of this style underlines its bytes with the error token's `text_3` underline and keeps
+/// their class (their ink): a token inside an `ERROR` node changes no colour. It is no
+/// [`HighlightClass`] ([`HighlightClass::from_style`] answers `None`).
+pub const ERROR_UNDERLINE: StyleId = StyleId(16);
+
 /// The style of each class, indexed by `HighlightClass as usize`: the class's own index.
 /// Owner: Task 24 (the adapter that emits these styles).
 pub const STYLES: [StyleId; 16] = [

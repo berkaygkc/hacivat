@@ -9771,6 +9771,7 @@ dependencies = [
  "smallvec",
  "sql-catalog",
  "sql-dialect",
+ "sql-fmt",
  "sql-ident",
  "sql-lexer",
  "sql-parser",

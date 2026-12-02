@@ -1,0 +1,9 @@
+-- construct: MariaDB SHOW AUTHORS
+-- kind: Show
+-- dialect: mariadb
+SHOW AUTHORS
+----
+SOURCE_FILE
+  SHOW_STMT
+    WORD "SHOW"
+    IDENT "AUTHORS"

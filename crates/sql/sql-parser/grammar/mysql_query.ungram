@@ -5,7 +5,9 @@
 // Every other MySQL/MariaDB query and DML construct has its node in `core.ungram` (Task 1a
 // declared the MySQL children up front: `SelectModifiers`, `IntoOutfile`, `IndexHint`,
 // `OnDuplicateKeyClause`, `RowAlias`, `DeleteTargets`, `SystemTimeClause`, …). The shared
-// `Expr` enum names `MatchExpr` (## m5-t15, a controller-serialised shared-rule change).
+// `Expr` enum names `MatchExpr` (## m5-t15, a controller-serialised shared-rule change); the
+// shared `FromItem` enum names `DualTable` (## m5-t15). MySQL/MariaDB `JSON_TABLE` reads
+// `pg_expr.ungram`'s `JsonTable` nodes (## m5-t16b, unified with Task 14c's).
 
 // `MATCH (col, …) AGAINST (expr [IN NATURAL LANGUAGE MODE [WITH QUERY EXPANSION] | IN BOOLEAN
 // MODE | WITH QUERY EXPANSION])`: the full-text search function.

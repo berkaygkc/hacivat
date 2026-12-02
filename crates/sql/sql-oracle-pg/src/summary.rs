@@ -36,7 +36,8 @@ pub struct StmtSummary {
     pub inner: Vec<String>,
     /// Every statement node at any depth (the top one included) by name, as a multiset,
     /// without `SelectStmt` (set operations and subqueries make those counts differ between
-    /// trees), `ReturnStmt` (a routine's `RETURN e` body) and, below another top-level node,
+    /// trees), `ReturnStmt` (a routine's `RETURN e` body), `ReplicaIdentityStmt` (an `ALTER
+    /// TABLE` subcommand's payload, ## m5-t14c) and, below another top-level node,
     /// `VariableSetStmt` (a routine's `SET` options).
     pub stmts: BTreeMap<String, usize>,
 }
@@ -114,7 +115,12 @@ fn summary_of(top: &pb::Node) -> StmtSummary {
     );
     for nm in top_and_nested {
         let nested_set = nm == "VariableSetStmt" && node != "VariableSetStmt";
-        if nm.ends_with("Stmt") && !matches!(nm, "SelectStmt" | "ReturnStmt") && !nested_set {
+        // ## m5-t14c: `ReplicaIdentityStmt` is `ALTER TABLE … REPLICA IDENTITY`'s subcommand
+        // payload, no statement.
+        if nm.ends_with("Stmt")
+            && !matches!(nm, "SelectStmt" | "ReturnStmt" | "ReplicaIdentityStmt")
+            && !nested_set
+        {
             *stmts.entry(nm.to_string()).or_insert(0) += 1;
         }
     }

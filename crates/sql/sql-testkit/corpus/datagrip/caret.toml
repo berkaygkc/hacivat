@@ -12,6 +12,9 @@
 #
 # `requires = ["cst"]`: the case needs a parse tree (M5). M3a runs `expect_without_cst`, where
 # "smallest subquery or statement" falls back to the statement; `expect` is M5's answer.
+# ## m5-t28: `sql-resolve/tests/subquery.rs` (`caret_goldens_with_cst`) runs these cases with the
+# subquery oracle and their `expect`; `sql-split`'s own goldens (no parser there) keep running
+# `expect_without_cst`.
 
 [[case]]
 id = "CARET-01"

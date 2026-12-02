@@ -771,66 +771,85 @@ pub(crate) fn paint_squiggles(v: &EditorView, layout: &FrameLayout, window: &mut
             }
             on_row.sort_by_key(|r| std::cmp::Reverse(r.0));
             on_row.truncate(MAX_RUNS_PER_LINE);
-            let base = crate::paint::baseline(row, lh);
-            let y = base + px(UNDER_GAP);
-            let mut dotted: SmallVec<[(f32, f32); 8]> = SmallVec::new();
-            for (severity, stale, s, e) in on_row {
-                let x0 = crate::paint::wx(layout, layout.row_x(row, s));
-                let x1 = crate::paint::wx(layout, layout.row_x(row, e));
-                // A zero-length range (an error at the end) is one cell.
-                let w = if e > s { (x1 - x0).max(1.0) } else { advance };
-                let (c0, c1) = (x0.max(left), (x0 + w).min(right));
-                if c1 <= c0 {
-                    continue;
-                }
-                let color = hues.of_severity(severity, stale);
-                match (severity, stale) {
-                    (Severity::Hint, false) => {
-                        // The dots sit at the range's start: drawn only when it is in view.
-                        if x0 < left {
+            // ## m5-t12b (named lines; ADR 0007 `## m5-t12b`): a wrapped line draws each item
+            // on every visual row it covers, under that row's baseline; a zero-length item at
+            // a wrap point on the row it starts (where the caret there is drawn).
+            let below = crate::paint::baseline(row, lh) - row.top + px(UNDER_GAP);
+            for k in 0..row.subs.len().max(1) {
+                let sub = row.sub_bytes(k);
+                let y = row.sub_top(k, lh) + below;
+                let mut dotted: SmallVec<[(f32, f32); 8]> = SmallVec::new();
+                for &(severity, stale, s0, e0) in &on_row {
+                    let (s, e) = if e0 > s0 {
+                        let (a, b) = (s0.max(sub.start), e0.min(sub.end));
+                        if a >= b {
                             continue;
                         }
-                        for i in 0..3 {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(px(x0 + 4.0 * i as f32), y),
-                                    size(px(2.0), px(2.0)),
-                                ),
-                                color,
-                            ));
+                        (a, b)
+                    } else {
+                        if row.sub_of(s0) != k {
+                            continue;
                         }
+                        (s0, e0)
+                    };
+                    let x0 = crate::paint::wx(layout, row.vx(k, layout.row_x(row, s)));
+                    let x1 = crate::paint::wx(layout, row.vx(k, layout.row_x(row, e)));
+                    // A zero-length range (an error at the end) is one cell.
+                    let w = if e > s { (x1 - x0).max(1.0) } else { advance };
+                    let (c0, c1) = (x0.max(left), (x0 + w).min(right));
+                    if c1 <= c0 {
+                        continue;
                     }
-                    (Severity::Info, false) => dotted.push((c0, c1)),
-                    _ => window.paint_underline(
-                        point(px(c0), y),
-                        px(c1 - c0),
-                        &UnderlineStyle {
-                            thickness: px(WAVY),
-                            color: Some(color),
-                            wavy: true,
-                        },
-                    ),
+                    let color = hues.of_severity(severity, stale);
+                    match (severity, stale) {
+                        (Severity::Hint, false) => {
+                            // The dots sit at the range's start: drawn only when it is in view
+                            // (## m5-t12b: on the row holding the start).
+                            if x0 < left || row.sub_of(s0) != k {
+                                continue;
+                            }
+                            for i in 0..3 {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(px(x0 + 4.0 * i as f32), y),
+                                        size(px(2.0), px(2.0)),
+                                    ),
+                                    color,
+                                ));
+                            }
+                        }
+                        (Severity::Info, false) => dotted.push((c0, c1)),
+                        _ => window.paint_underline(
+                            point(px(c0), y),
+                            px(c1 - c0),
+                            &UnderlineStyle {
+                                thickness: px(WAVY),
+                                color: Some(color),
+                                wavy: true,
+                            },
+                        ),
+                    }
                 }
-            }
-            if dotted.is_empty() {
-                continue;
-            }
-            dotted.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut merged: SmallVec<[(f32, f32); 8]> = SmallVec::new();
-            for (a, b) in dotted {
-                match merged.last_mut() {
-                    Some(last) if a <= last.1 => last.1 = last.1.max(b),
-                    _ => merged.push((a, b)),
+                if dotted.is_empty() {
+                    continue;
                 }
-            }
-            for (a, b) in merged {
-                let mut x = a;
-                while x < b {
-                    window.paint_quad(fill(
-                        Bounds::new(point(px(x), y + px(1.0)), size(px(1.0), px(1.0))),
-                        hues.blue,
-                    ));
-                    x += 2.0;
+                dotted.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut merged: SmallVec<[(f32, f32); 8]> = SmallVec::new();
+                for (a, b) in dotted {
+                    match merged.last_mut() {
+                        Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                        _ => merged.push((a, b)),
+                    }
+                }
+                for (a, b) in merged {
+                    let mut x = a;
+                    while x < b {
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(x), y + px(1.0)), size(px(1.0), px(1.0))),
+                            hues.blue,
+                        ));
+                        x += 2.0;
+                    }
                 }
             }
         }

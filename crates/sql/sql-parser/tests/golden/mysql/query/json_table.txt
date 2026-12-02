@@ -1,0 +1,95 @@
+-- construct: JSON_TABLE with every column form
+-- kind: Select
+-- version: 8.0.40
+SELECT jt.* FROM JSON_TABLE('[{"a": 1, "b": [1]}]', '$[*]' COLUMNS (id FOR ORDINALITY, a VARCHAR(10) PATH '$.a' DEFAULT 'x' ON EMPTY NULL ON ERROR, e INT EXISTS PATH '$.b', NESTED PATH '$.b[*]' COLUMNS (w INT PATH '$'))) AS jt
+----
+SOURCE_FILE
+  SELECT_STMT
+    SELECT_CORE
+      WORD "SELECT"
+      TARGET_LIST
+        TARGET
+          STAR
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "jt"
+            DOT "."
+            OP "*"
+      FROM_CLAUSE
+        WORD "FROM"
+        JSON_TABLE
+          WORD "JSON_TABLE"
+          L_PAREN "("
+          LITERAL
+            STRING "'[{\"a\": 1, \"b\": [1]}]'"
+          COMMA ","
+          LITERAL
+            STRING "'$[*]'"
+          WORD "COLUMNS"
+          JSON_TABLE_COLUMNS
+            L_PAREN "("
+            JSON_TABLE_COLUMN
+              NAME
+                IDENT "id"
+              WORD "FOR"
+              WORD "ORDINALITY"
+            COMMA ","
+            JSON_TABLE_COLUMN
+              NAME
+                IDENT "a"
+              TYPE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "VARCHAR"
+                TYPE_MODIFIERS
+                  L_PAREN "("
+                  LITERAL
+                    NUMBER "10"
+                  R_PAREN ")"
+              WORD "PATH"
+              STRING "'$.a'"
+              JSON_BEHAVIOR
+                WORD "DEFAULT"
+                LITERAL
+                  STRING "'x'"
+                WORD "ON"
+                WORD "EMPTY"
+              JSON_BEHAVIOR
+                WORD "NULL"
+                WORD "ON"
+                WORD "ERROR"
+            COMMA ","
+            JSON_TABLE_COLUMN
+              NAME
+                IDENT "e"
+              TYPE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "INT"
+              WORD "EXISTS"
+              WORD "PATH"
+              STRING "'$.b'"
+            COMMA ","
+            JSON_TABLE_COLUMN
+              WORD "NESTED"
+              WORD "PATH"
+              STRING "'$.b[*]'"
+              WORD "COLUMNS"
+              JSON_TABLE_COLUMNS
+                L_PAREN "("
+                JSON_TABLE_COLUMN
+                  NAME
+                    IDENT "w"
+                  TYPE_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "INT"
+                  WORD "PATH"
+                  STRING "'$'"
+                R_PAREN ")"
+            R_PAREN ")"
+          R_PAREN ")"
+          ALIAS
+            WORD "AS"
+            NAME
+              IDENT "jt"

@@ -152,8 +152,11 @@ Alias =
 ColumnAliasList =
   '(' (Name (',' Name)*)? ')'
 
+// ## m5-t14c (shared-rule change): PostgreSQL 18's temporal foreign key `(a, PERIOD b)` (the last
+// column of a foreign key's lists), and an INSERT or multi-column SET target's field and subscript
+// indirection (`(a[1:2], b.c)`, `pg_expr.ungram`'s `ColumnTarget`).
 ColumnList =
-  '(' (NameRef (',' NameRef)*)? ')'
+  '(' ((NameRef | ColumnTarget) (',' 'PERIOD'? (NameRef | ColumnTarget))*)? ')'
 
 // ---------------------------------------------------------------- queries
 
@@ -276,9 +279,15 @@ FromItem =
 // ## m5-t15 (shared-rule change): MySQL/MariaDB `FROM DUAL`, the dummy table that names no
 // relation (`mysql_query.ungram`).
 | DualTable
+// ## m5-t14c (shared-rule change): PostgreSQL's `JSON_TABLE (…)` and `XMLTABLE (…)` (`pg_expr.ungram`).
+// ## m5-t16b: MySQL/MariaDB `JSON_TABLE(doc, 'path' COLUMNS (…)) alias` reads the same
+// `JsonTable` node (a subset of PostgreSQL's: no PASSING, no table-level behaviour).
+| JsonTable
+| XmlTable
 
+// ## m5-t14c (shared-rule change): PostgreSQL's aliased parenthesised join `(a JOIN b) AS j (…)`.
 ParenFromItem =
-  '(' FromItem ')'
+  '(' FromItem ')' Alias?
 
 // PG `ONLY t *`, `TABLESAMPLE`; MySQL `PARTITION (p)`, index hints; SQLite `INDEXED BY` /
 // `NOT INDEXED`; MariaDB `FOR SYSTEM_TIME`.
@@ -321,8 +330,10 @@ SubqueryRef =
   'LATERAL'? '(' SelectStmt ')' Alias?
 
 // PG `[LATERAL] f(…) [WITH ORDINALITY] [AS] a(…)`, `ROWS FROM (…)`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `ROWS FROM (…)` (`pg_expr.ungram`) and column
+// definition lists (`AS t (a int, b text)`, `AS (a int)`: a `TableElementList` of typed columns).
 FunctionRef =
-  'LATERAL'? CallExpr ('WITH' 'ORDINALITY')? Alias?
+  'LATERAL'? (CallExpr | RowsFrom) ('WITH' 'ORDINALITY')? (Alias | 'AS')? TableElementList?
 
 // MySQL `STRAIGHT_JOIN` as a join operator; `NATURAL`; `USING (…)` with PG's join alias.
 JoinExpr =
@@ -510,8 +521,10 @@ RowAlias =
 OnConflictClause =
   'ON' 'CONFLICT' ConflictTarget? 'DO' ConflictAction
 
+// ## m5-t14c (shared-rule change): a PostgreSQL conflict target's element may name an operator
+// class (`(fruit text_pattern_ops)`).
 ConflictTarget =
-  '(' (Expr (',' Expr)*)? ')' WhereClause?
+  '(' (Expr NameRef? (',' Expr NameRef?)*)? ')' WhereClause?
 | 'ON' 'CONSTRAINT' NameRef
 
 ConflictAction =
@@ -524,9 +537,11 @@ OnDuplicateKeyClause =
 SetItem =
   target:SetTarget 'op' value:Expr
 
+// ## m5-t14c (shared-rule change): PostgreSQL's subscripted target `SET a[1] = …`.
 SetTarget =
   QualifiedName
 | ColumnList
+| ColumnTarget
 
 // PG 18 `RETURNING WITH (OLD AS o, NEW AS n)` (version-gated, Task 14a).
 ReturningClause =
@@ -631,6 +646,10 @@ Expr =
 | RaiseExpr
 // ## m5-t15 (shared-rule change): MySQL/MariaDB `MATCH (…) AGAINST (…)` (`mysql_query.ungram`).
 | MatchExpr
+// ## m5-t14c (shared-rule change): PostgreSQL's SQL/JSON and XML functions and the other
+// function-like forms with a syntax of their own (`pg_expr.ungram`).
+| PgFuncCall
+| OverlapsExpr
 | MissingExpr
 
 // The empty slot recovery leaves where an expression was expected (`SELECT a, FROM t`).
@@ -664,8 +683,9 @@ Literal =
 Introducer =
   'ident' 'string'
 
+// ## m5-t14c (shared-rule change): PostgreSQL's whole-row reference `t.*` in an expression.
 ColumnRef =
-  QualifiedName
+  QualifiedName ('.' 'op')?
 
 ParamExpr =
   'param'
@@ -794,9 +814,14 @@ LikeExpr =
   ('ANY' | 'ALL' | 'SOME')? Expr ('ESCAPE' Expr)?
 
 // `IS [NOT] NULL|TRUE|FALSE|UNKNOWN|DISTINCT FROM x|JSON|NORMALIZED`; SQLite `IS [NOT] x`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `IS [NOT] JSON [VALUE|ARRAY|OBJECT|SCALAR]
+// [WITH|WITHOUT UNIQUE [KEYS]]`, `IS [NOT] DOCUMENT` and `IS [NOT] [NFC|NFD|NFKC|NFKD]
+// NORMALIZED`.
 IsExpr =
   Expr 'IS' 'NOT'? ('NULL' | 'TRUE' | 'FALSE' | 'UNKNOWN' | 'DISTINCT' 'FROM' Expr
-   | 'NORMALIZED' | 'JSON' | Expr)
+   | ('NFC' | 'NFD' | 'NFKC' | 'NFKD')? 'NORMALIZED'
+   | 'JSON' ('VALUE' | 'ARRAY' | 'OBJECT' | 'SCALAR')? (('WITH' | 'WITHOUT') 'UNIQUE' 'KEYS'?)?
+   | 'DOCUMENT' | Expr)
 
 // `x = ANY (…)`, `x > ALL (…)`, `SOME`.
 QuantifiedExpr =
@@ -813,8 +838,9 @@ IndexExpr =
   base:Expr '[' Expr? ('op' Expr?)? ']' ('[' Expr? ('op' Expr?)? ']')*
 
 // PG `(x).field`, `(x).*`.
+// ## m5-t14c (shared-rule change): PostgreSQL's field selection after a subscript (`a[1].f`).
 FieldExpr =
-  ParenExpr '.' (NameRef | Star) ('.' (NameRef | Star))*
+  (ParenExpr | IndexExpr) '.' (NameRef | Star) ('.' (NameRef | Star))*
 
 // Flat (## m5-t04b): `x COLLATE c COLLATE d` is one node.
 CollateExpr =
@@ -824,8 +850,9 @@ AtTimeZoneExpr =
   Expr 'AT' ('TIME' 'ZONE' Expr | 'LOCAL')
 
 // `INTERVAL '1 day'`, MySQL `INTERVAL 1 DAY`, PG `INTERVAL '1' HOUR TO MINUTE`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `INTERVAL '…' SECOND(p)` precision.
 IntervalExpr =
-  'INTERVAL' Expr IntervalUnit?
+  'INTERVAL' Expr IntervalUnit? TypeModifiers?
 
 IntervalUnit =
   'ident' ('TO' 'ident')?
@@ -885,12 +912,15 @@ CreateTableStmt =
   'TABLE'
   IfNotExists?
   QualifiedName
-  PartitionOf?
+  // ## m5-t14c (shared-rule change): PostgreSQL's typed table `OF type [(…)]` (`pg_stmt.ungram`).
+  (PartitionOf | OfType)?
   TableElementList?
   LikeTable?
   InheritsClause?
   // ## m5-t14b (shared-rule change): PostgreSQL's `PARTITION BY RANGE|LIST|HASH (…)`.
   (PartitionByClause | PartitionSpec)?
+  // ## m5-t14c (shared-rule change): PostgreSQL's table access method `USING am`.
+  ('USING' Name)?
   TableOptions?
   OnCommitClause?
   TablespaceClause?
@@ -905,12 +935,21 @@ IfNotExists =
 IfExists =
   'IF' 'EXISTS'
 
+// ## m5-t14c (shared-rule change): the partition's column options and constraints `(…)` come
+// between the parent and the bound, which is required (the server's `PartitionBoundSpec`).
 PartitionOf =
-  'PARTITION' 'OF' QualifiedName PartitionBound?
+  'PARTITION' 'OF' QualifiedName TableElementList? PartitionBound
 
-// PG `FOR VALUES …` / `DEFAULT`, kept as one opaque clause.
+// ## m5-t14c (shared-rule change): PG `FOR VALUES IN (…) | FROM (…) TO (…) | WITH (MODULUS n,
+// REMAINDER r)` / `DEFAULT`, read (was one opaque clause): every bound value is an expression
+// node (the server evaluates them when the partition is created); `MINVALUE`/`MAXVALUE` in a
+// range bound are their keywords; a hash bound's two settings are words and integers.
 PartitionBound =
-  ('FOR' 'VALUES' | 'DEFAULT') 'op'*
+  'FOR' 'VALUES' 'IN' '(' Expr (',' Expr)* ')'
+| 'FOR' 'VALUES' 'FROM' '(' (Expr | 'MINVALUE' | 'MAXVALUE') (',' (Expr | 'MINVALUE' | 'MAXVALUE'))*
+  ')' 'TO' '(' (Expr | 'MINVALUE' | 'MAXVALUE') (',' (Expr | 'MINVALUE' | 'MAXVALUE'))* ')'
+| 'FOR' 'VALUES' 'WITH' '(' 'ident' 'number' (',' 'ident' 'number')* ')'
+| 'DEFAULT'
 
 TableElementList =
   '(' (TableElement (',' TableElement)*)? ')'
@@ -936,9 +975,14 @@ TableOptions =
 
 // ## m5-t16 (shared-rule change): MySQL's `[DEFAULT] CHARACTER SET|CHARSET|COLLATE [=] name`
 // and the opaque `PARTITION BY …` clause (`mysql_stmt.ungram`).
+// ## m5-t14c (shared-rule change): a PostgreSQL storage parameter may be qualified
+// (`toast.fillfactor`) and its value a word (`autovacuum_enabled = off`, the server's `def_arg`).
 TableOption =
-  'WITH' '(' (Name 'op'? Expr? (',' Name 'op'? Expr?)*)? ')'
+  'WITH' '(' (Name ('.' Name)? 'op'? (Expr | 'ident')? (',' Name ('.' Name)? 'op'? (Expr | 'ident')?)*)?
+  ')'
 | 'WITHOUT' 'ROWID'
+// ## m5-t14c (shared-rule change): PostgreSQL's `WITHOUT OIDS` (accepted and ignored by the server).
+| 'WITHOUT' 'OIDS'
 | 'STRICT'
 | Name 'op'? Expr
 | 'DEFAULT'? ('CHARACTER' 'SET' | 'CHARSET' | 'COLLATE') 'op'? Name
@@ -950,17 +994,26 @@ OnCommitClause =
 TablespaceClause =
   'TABLESPACE' Name
 
+// ## m5-t14c (shared-rule change): PostgreSQL's `CREATE TABLE t AS EXECUTE p (…)` (a statement
+// node: the prepared statement it runs).
 CreateTableAs =
-  ('IGNORE' | 'REPLACE')? 'AS'? SelectStmt ('WITH' 'NO'? 'DATA')?
+  ('IGNORE' | 'REPLACE')? 'AS'? (SelectStmt | ExecuteStmt) ('WITH' 'NO'? 'DATA')?
 
 // Column constraints and options of every dialect: PG `GENERATED ALWAYS|BY DEFAULT AS
 // IDENTITY`, `GENERATED ALWAYS AS (e) STORED`; MySQL `AUTO_INCREMENT`, `ON UPDATE`,
 // `COMMENT`, `VIRTUAL|STORED`, `INVISIBLE`; SQLite `AUTOINCREMENT`, `ON CONFLICT`.
+// ## m5-t14c (shared-rule change): PostgreSQL's typed-table and partition column `c WITH OPTIONS
+// constraints` (no type).
 ColumnDef =
-  Name TypeRef? ColumnConstraint*
+  Name ('WITH' 'OPTIONS')? TypeRef? ('STORAGE' ('ident' | 'DEFAULT'))? ('COMPRESSION' ('ident' | 'DEFAULT'))?
+  ColumnConstraint*
 
+// ## m5-t14c (shared-rule change): PostgreSQL's constraint attributes as list items of their own
+// (`ColConstraint`'s `ConstraintAttr`: `UNIQUE DEFERRABLE`, `REFERENCES t INITIALLY DEFERRED`,
+// `NOT NULL NO INHERIT`; `pg_stmt.ungram`'s `ConstraintAttribute`).
 ColumnConstraint =
   ('CONSTRAINT' Name)? ColumnConstraintKind
+| ConstraintAttribute
 
 ColumnConstraintKind =
   NotNullConstraint
@@ -986,11 +1039,13 @@ NullConstraint =
 DefaultConstraint =
   'DEFAULT' Expr
 
+// ## m5-t14c (shared-rule change): PostgreSQL's column `PRIMARY KEY|UNIQUE … [WITH (…)] [USING
+// INDEX TABLESPACE t]` (`opt_definition OptConsTableSpace`).
 PrimaryKeyConstraint =
-  'PRIMARY' 'KEY' ('ASC' | 'DESC')? SqliteConflictClause? 'AUTOINCREMENT'?
+  'PRIMARY' 'KEY' ('ASC' | 'DESC')? SqliteConflictClause? 'AUTOINCREMENT'? IndexParameters?
 
 UniqueConstraint =
-  'UNIQUE' 'KEY'? ('NULLS' 'NOT'? 'DISTINCT')? SqliteConflictClause?
+  'UNIQUE' 'KEY'? ('NULLS' 'NOT'? 'DISTINCT')? SqliteConflictClause? IndexParameters?
 
 CheckConstraint =
   'CHECK' '(' Expr ')' ('NO' 'INHERIT')? ('NOT'? 'ENFORCED')?
@@ -1003,8 +1058,9 @@ GeneratedConstraint =
    ('STORED' | 'VIRTUAL')?)
 | 'AS' '(' Expr ')' ('STORED' | 'VIRTUAL' | 'PERSISTENT')?
 
+// ## m5-t14c (shared-rule change): PostgreSQL's identity sequence options, read (was opaque).
 IdentityOptions =
-  '(' 'op'* ')'
+  '(' SequenceOption* ')'
 
 AutoIncrement =
   'AUTO_INCREMENT'
@@ -1026,11 +1082,15 @@ VisibilityConstraint =
 SqliteConflictClause =
   'ON' 'CONFLICT' ('ROLLBACK' | 'ABORT' | 'FAIL' | 'IGNORE' | 'REPLACE')
 
+// ## m5-t14c (shared-rule change): PostgreSQL's `ConstraintAttributeSpec` after the constraint
+// (`[NOT] DEFERRABLE`, `INITIALLY …`, `NOT VALID`, `NO INHERIT`, `[NOT] ENFORCED`).
 TableConstraint =
-  ('CONSTRAINT' Name)? TableConstraintKind
+  ('CONSTRAINT' Name)? TableConstraintKind ConstraintAttribute*
 
+// ## m5-t14c (shared-rule change): PostgreSQL 18's table-level `NOT NULL col` (`pg_stmt.ungram`).
 TableConstraintKind =
-  TablePrimaryKey
+  TableNotNull
+| TablePrimaryKey
 | TableUnique
 | TableCheck
 | TableForeignKey
@@ -1039,11 +1099,14 @@ TableConstraintKind =
 
 // ## m5-t16 (shared-rule change): MySQL's index options after the columns (`USING BTREE`,
 // `COMMENT 'c'`, `KEY_BLOCK_SIZE = n`, `VISIBLE`), here and in `TableUnique` and `TableIndex`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `PRIMARY KEY|UNIQUE USING INDEX i` (`ALTER TABLE
+// … ADD`, the server's `ExistingIndex`).
 TablePrimaryKey =
-  'PRIMARY' 'KEY' IndexColumnList IndexParameters? SqliteConflictClause? IndexOption*
+  'PRIMARY' 'KEY' (IndexColumnList | 'USING' 'INDEX' NameRef) IndexParameters? SqliteConflictClause?
+  IndexOption*
 
 TableUnique =
-  'UNIQUE' ('KEY' | 'INDEX')? Name? ('NULLS' 'NOT'? 'DISTINCT')? IndexColumnList
+  'UNIQUE' ('KEY' | 'INDEX')? Name? ('NULLS' 'NOT'? 'DISTINCT')? (IndexColumnList | 'USING' 'INDEX' NameRef)
   IndexParameters? SqliteConflictClause? IndexOption*
 
 TableCheck =
@@ -1057,8 +1120,11 @@ TableIndex =
   ('FULLTEXT' | 'SPATIAL')? ('INDEX' | 'KEY') Name? IndexColumnList IndexOption*
 
 // PG `EXCLUDE USING gist (c WITH &&)`.
+// ## m5-t14c (shared-rule change): read (was opaque): each element an index column with its
+// operator (`WITH &&`, `WITH OPERATOR(s.=)`), the index parameters and the `WHERE (…)` predicate
+// as nodes.
 TableExclude =
-  'EXCLUDE' ('USING' Name)? '(' 'op'* ')' WhereClause?
+  'EXCLUDE' ('USING' Name)? '(' ExcludeElem (',' ExcludeElem)* ')' IndexParameters? WhereClause?
 
 // `REFERENCES t (c) [MATCH FULL|PARTIAL|SIMPLE] [ON DELETE a] [ON UPDATE a]
 // [[NOT] DEFERRABLE [INITIALLY DEFERRED|IMMEDIATE]]`.
@@ -1073,17 +1139,23 @@ ReferentialAction =
 Deferrable =
   'NOT'? 'DEFERRABLE' ('INITIALLY' ('DEFERRED' | 'IMMEDIATE'))?
 
+// ## m5-t14c (shared-rule change): PostgreSQL 18's `(…, period WITHOUT OVERLAPS)` in a primary
+// key or unique constraint.
 IndexColumnList =
-  '(' (IndexColumn (',' IndexColumn)*)? ')'
+  '(' (IndexColumn (',' IndexColumn)*)? ('WITHOUT' 'OVERLAPS')? ')'
 
 // A column or expression, with prefix length (MySQL `c(10)`), collation, opclass (PG),
 // order and nulls order.
+// ## m5-t14c (shared-rule change): PostgreSQL's operator class parameters `opclass (name = v, …)`
+// (`pg_stmt.ungram`'s `RelOptions`).
 IndexColumn =
-  Expr TypeModifiers? CollateConstraint? NameRef? ('ASC' | 'DESC')? ('NULLS' ('FIRST' | 'LAST'))?
+  Expr TypeModifiers? CollateConstraint? (NameRef RelOptions?)? ('ASC' | 'DESC')?
+  ('NULLS' ('FIRST' | 'LAST'))?
 
 // PG `INCLUDE (…) WITH (…) USING INDEX TABLESPACE t`.
+// ## m5-t14c (shared-rule change): PG `CREATE INDEX … NULLS [NOT] DISTINCT` (`opt_unique_null_treatment`).
 IndexParameters =
-  IncludeClause? TableOption? ('USING' 'INDEX' TablespaceClause)?
+  IncludeClause? ('NULLS' 'NOT'? 'DISTINCT')? TableOption? ('USING' 'INDEX' TablespaceClause)?
 
 IncludeClause =
   'INCLUDE' ColumnList
@@ -1104,6 +1176,8 @@ CreateViewStmt =
   IfNotExists?
   QualifiedName
   ColumnAliasList?
+  // ## m5-t14c (shared-rule change): a PostgreSQL materialized view's access method `USING am`.
+  ('USING' Name)?
   TableOption?
   'AS'
   SelectStmt
@@ -1194,8 +1268,9 @@ ReturnsClause =
 // `COMMENT`. Opaque: a keyword run with its arguments.
 // ## m5-t14b (shared-rule change): PostgreSQL's `SET param = value | FROM CURRENT` and `COST n`,
 // `ROWS n`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `LANGUAGE 'sql'` (`NonReservedWord_or_Sconst`).
 RoutineOption =
-  'LANGUAGE' Name
+  'LANGUAGE' (Name | 'string')
 | SqlSecurity
 | 'COMMENT' 'string'
 | 'ident' 'op'*
@@ -1269,8 +1344,11 @@ TriggerBody =
 
 // `ALTER TABLE [IF EXISTS] [ONLY] t action, …`; MySQL `MODIFY`, `CHANGE`, `FIRST`/`AFTER`;
 // SQLite `RENAME TO`, `RENAME COLUMN`, `ADD COLUMN`, `DROP COLUMN`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `ALTER INDEX|VIEW|MATERIALIZED VIEW|FOREIGN
+// TABLE|TYPE` subcommands are the same statement (the server's `AlterTableStmt`).
 AlterTableStmt =
-  'ALTER' 'TABLE' IfExists? 'ONLY'? QualifiedName 'op'? AlterAction (',' AlterAction)*
+  'ALTER' ('TABLE' | 'INDEX' | 'VIEW' | 'MATERIALIZED' 'VIEW' | 'FOREIGN' 'TABLE' | 'TYPE') IfExists?
+  'ONLY'? QualifiedName 'op'? AlterAction (',' AlterAction)*
 
 AlterAction =
   AddColumn
@@ -1285,6 +1363,8 @@ AlterAction =
 | SetSchema
 | OwnerTo
 | TableOption
+// ## m5-t14c (shared-rule change): PostgreSQL's other subcommands (`pg_stmt.ungram`).
+| AlterTableCmd
 | UnknownAlterAction
 
 AddColumn =
@@ -1294,8 +1374,10 @@ DropColumn =
   'DROP' 'COLUMN'? IfExists? NameRef ('CASCADE' | 'RESTRICT')?
 
 // PG `ALTER [COLUMN] c TYPE t [USING e] | SET DEFAULT e | DROP DEFAULT | SET|DROP NOT NULL`.
+// ## m5-t14c (shared-rule change): an index column by number (`ALTER INDEX i ALTER COLUMN 1 SET
+// STATISTICS n`) and PostgreSQL's other column subcommands (`pg_stmt.ungram`'s `AlterColumnCmd`).
 AlterColumn =
-  'ALTER' 'COLUMN'? NameRef AlterColumnAction
+  'ALTER' 'COLUMN'? (NameRef | 'number') (AlterColumnAction | AlterColumnCmd)
 
 AlterColumnAction =
   ('SET' 'DATA')? 'TYPE' TypeRef CollateConstraint? ('USING' Expr)?
@@ -1359,9 +1441,12 @@ ObjectKind =
   'ident' 'ident'*
 
 // ## m5-t16 (shared-rule change): MySQL's `DROP USER|ROLE account`.
+// ## m5-t14c (shared-rule change): PostgreSQL's operators, casts, aggregates, operator classes
+// and transforms by their signature (`pg_stmt.ungram`'s `ObjectSignature`).
 DropTarget =
   QualifiedName ParamList?
 | UserName
+| ObjectSignature
 
 // PG `TRUNCATE [TABLE] [ONLY] t [*], … [RESTART|CONTINUE IDENTITY] [CASCADE|RESTRICT]`;
 // MySQL `TRUNCATE [TABLE] t`.
@@ -1430,10 +1515,13 @@ SetValue =
 // ## m5-t16 (shared-rule change): MySQL's forms: the words that name the form (`FULL COLUMNS`,
 // `CREATE TABLE`, `GLOBAL VARIABLES`, …) as `IDENT`s, then its object (a name or an account),
 // its `FROM|IN` parts, a `LIKE` or `WHERE` filter and a `LIMIT`.
+// ## m5-t16b (shared-rule change): MySQL's/MariaDB's `SHOW COUNT(*) WARNINGS | ERRORS`, the
+// `COUNT(*)` a `ShowCount` (`mysql_stmt.ungram`), the last word an `IDENT`.
 ShowStmt =
   'SHOW' 'ident'* ('FROM' QualifiedName)? ('LIKE' Expr | WhereClause)?
 | 'SHOW' 'ident' 'ident'* (QualifiedName | UserName)? ShowFrom* ('LIKE' Expr | WhereClause)?
   LimitClause?
+| 'SHOW' ShowCount 'ident'
 
 // PG `EXPLAIN [(options)] stmt`, `EXPLAIN ANALYZE VERBOSE stmt`; MySQL `EXPLAIN|DESCRIBE|DESC
 // [FORMAT=…] [ANALYZE] stmt` and `DESCRIBE t`; SQLite `EXPLAIN [QUERY PLAN] stmt`.
@@ -1461,14 +1549,23 @@ ExplainOption =
 // `GRANT privs ON [kind] objects TO grantees [WITH GRANT OPTION]`, role grants (`GRANT r TO
 // u`).
 // ## m5-t16 (shared-rule change): MySQL's privilege levels `*`, `*.*`, `db.*` (`PrivLevel`).
+// ## m5-t14c (shared-rule change): PostgreSQL's routines with their argument types, `LARGE OBJECT
+// n, …`, `GRANTED BY role` and PG 16's role-grant options (`WITH INHERIT TRUE, SET FALSE`).
 GrantStmt =
-  'GRANT' PrivilegeList ('ON' 'ident'* (QualifiedName | PrivLevel) (',' (QualifiedName | PrivLevel))*)?
-  'TO' Grantee (',' Grantee)* ('WITH' ('GRANT' | 'ADMIN') 'OPTION')?
+  'GRANT' PrivilegeList
+  ('ON' 'ident'* (QualifiedName ParamList? | PrivLevel | SignedNumber)
+   (',' (QualifiedName ParamList? | PrivLevel | SignedNumber))*)?
+  'TO' Grantee (',' Grantee)*
+  ('WITH' (('GRANT' | 'ADMIN') 'OPTION' | ('ADMIN' | 'ident') ('OPTION' | 'TRUE' | 'FALSE')
+   (',' ('ADMIN' | 'ident') ('OPTION' | 'TRUE' | 'FALSE'))*))?
+  ('GRANTED' 'BY' Name)?
 
+// ## m5-t14c (shared-rule change): as `GrantStmt`; `REVOKE INHERIT|SET OPTION FOR role`.
 RevokeStmt =
-  'REVOKE' (('GRANT' | 'ADMIN') 'OPTION' 'FOR')? PrivilegeList
-  ('ON' 'ident'* (QualifiedName | PrivLevel) (',' (QualifiedName | PrivLevel))*)?
-  'FROM' Grantee (',' Grantee)* ('CASCADE' | 'RESTRICT')?
+  'REVOKE' (('GRANT' | 'ADMIN' | 'ident') 'OPTION' 'FOR')? PrivilegeList
+  ('ON' 'ident'* (QualifiedName ParamList? | PrivLevel | SignedNumber)
+   (',' (QualifiedName ParamList? | PrivLevel | SignedNumber))*)?
+  'FROM' Grantee (',' Grantee)* ('GRANTED' 'BY' Name)? ('CASCADE' | 'RESTRICT')?
 
 PrivilegeList =
   Privilege (',' Privilege)*

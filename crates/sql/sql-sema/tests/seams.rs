@@ -115,4 +115,17 @@ fn no_salsa_type_in_the_public_api() {
     for h in &surface {
         assert!(!h.contains("salsa::"), "public salsa type: {h}");
     }
+    // ## m5-t25: the query graph's modules are private; none of them declares a public item
+    // (a `pub` item there would be reachable through a re-export).
+    for (name, src) in [
+        ("db.rs", include_str!("../src/db.rs")),
+        ("queries.rs", include_str!("../src/queries.rs")),
+        ("shape.rs", include_str!("../src/shape.rs")),
+    ] {
+        let public: Vec<String> = public_surface(src)
+            .into_iter()
+            .filter(|h| h.starts_with("pub "))
+            .collect();
+        assert!(public.is_empty(), "{name}: {public:?}");
+    }
 }
