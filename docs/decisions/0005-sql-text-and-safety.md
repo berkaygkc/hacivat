@@ -2205,3 +2205,145 @@ re-export list is not in this task's files):
   thread) start through `sql_text::stack`, so they are big-stack threads for the parser too
   (ADR 0010 `m5-t01a`). `CLASSIFIER_STACK_BYTES` is `sql_text::stack::BIG_STACK_BYTES` (16 MiB,
   unchanged).
+
+## m5-t23 — interim golden, the sqlparser code move, the own strict backend
+
+M5 Task 23 (SQL-SAFE-02 step 5 "from P3", SQL-PARSE-01, R-M5-7, R-M5-26). **`plan_for` is not
+changed** (`seams_m5.rs` `plan_for_is_unchanged_by_the_seams` still passes): MySQL, MariaDB and
+SQLite stay on the interim plan, PostgreSQL on libpg_query, until Task 26.
+
+### Step order (as the plan fixes it)
+
+1. **Golden first** (commit `test(sql-safety): freeze the interim verdicts …`, before any code
+   moved): `tests/data/interim_verdicts.tsv`, 3,229 rows, computed by the unchanged `classify`
+   over SAFE-06 run A (`sql-testkit/bypass/*.toml`, `bypass_run_a.rs`'s context), Task 10's SAFE-06
+   copy (`tests/data/safe06_interim.toml`), the read corpus (all four engines), `known_gaps.toml`
+   (every dialect a row names, its `sql_mode`) and the M3 T20 mutation seeds (each seed's tag
+   context). Columns: id, FNV-1a 64 of the text classified, request class, effect bits, flag
+   bits, reason codes (items and pre-decision, sorted, unique), destructive kinds, and
+   `policy::decide` in all 15 `Profile` × `Actor` cells (`A`, `C:<codes>`, `D`). No corpus text.
+   PostgreSQL rows are in it too (today's libpg_query verdicts), so Task 26's property also covers
+   the PG cross-check. Run A′ sends the rows whose context is the session's own (no `modes`,
+   `search_path`, `allowlist`): the same statements in the same default context, so their
+   verdicts are run A's rows. The corpora and the row format are shared code
+   (`tests/support/golden.rs`) for Task 26's `switch_props`. Regenerating needs
+   `HACIVAT_GOLDEN_WRITE=1` and a reason here.
+2. **Move, do not rewrite** (two `refactor` commits, reviewable with
+   `git diff --color-moved=zebra`; `interim_verdicts_unchanged_after_the_move` byte-equal after
+   each). Changed lines inside moved blocks: visibility only (`pub(crate)`), and rustfmt
+   rewrapping the three signatures that grew past 100 columns. **Deviations (where, and how
+   much moved):**
+   - The sqlparser reading went to **`src/backend/second_opinion.rs`** (a private backend module),
+     not to `src/second_opinion.rs`: Task 1a's tests (`stubs.rs`
+     `no_sqlparser_type_in_the_public_api`, `seams_m5.rs`: `second_opinion.rs` never `use
+     sqlparser`) and R-M3-54 keep `sqlparser` inside `backend/`. `src/second_opinion.rs` stays the
+     public seam (`SecondOpinion`, `opinion`).
+   - Moved with the named items because they cannot stay behind once Task 45 deletes the interim
+     orchestration: the helpers `Walk` calls (`update_targets`, `delete_targets`, `base_tables`,
+     `always_true`, `predicate`, `qualified`, `join_without_on`, `drop_object_kind`,
+     `variant_name`, `PosMap`, …), `parse`, `sql_dialect_for`, `RECURSION_LIMIT` and `SQLPARSER`;
+     with `build_views` into `views.rs`, the readings it reads (`ExecComment`, `Reading`,
+     `exec_comments` with the `AmbiguousCommentEnd` both-ways rule, `mariadb_comment_on_mysql`,
+     `reading_count`, `MAX_READING_BYTES`, `blank`, `supported`) and `statement_views`; the
+     statement report builder (`finalize`, `mark_unknown`) into `backend/own.rs` (both
+     orchestrations build a report the same way). Four unit tests of the moved code moved with it.
+   - `views::threshold_views(text, ctx) -> Result<Vec<String>, Vec<Reason>>` is the public reading
+     (this crate's types only); the plan's `views::build_views(…)` signature takes crate-private
+     types and stays `pub(crate)`.
+3. **Second opinion** (`second_opinion::opinion`): the moved interim reading of one view, without
+   the pre-scan: tokenize (unescaping off), `agreement()` as `token_agreement`, the MySQL DML
+   rewrite, the strict parse (recursion limit 50), our lexer's statement count, the walk
+   (effects, flags, reasons; `kind` from the statement table, only when it parsed) and the
+   catalog effects. Fails closed: a parse failure is `parsed = false`, `kind = None`, `UNKNOWN` +
+   `ParseError` (`TooComplex` at the recursion limit); a dialect it does not serve is
+   `UnsupportedDialect` with `token_agreement = Err`; a view our lexer could not read is
+   `LexError`. The public `opinion` uses the default classification context (no allowlist,
+   catalog or search path); the own backend calls the crate-private reading with the request's.
+4. **Own backend** (`backend/own.rs`, `OwnBackend` implementing `Backend`, the hidden harness
+   `own_backend_classify` and `own_backend_hooks`): per statement, every threshold view
+   (`views::statement_views`, exactly the interim path's: ≤ 16 views, the ambiguous-end rule, the
+   request's reading budget); per view the M3 pre-scan (as the interim path runs it), our Strict
+   parse (`Limits::STRICT`) and its `VisitExhaustive` walk, and the second opinion. Combine
+   (R-M5-7, `MostDangerousOfAll { deny_if_any_fails: true }`): either reading failing is a doubt;
+   our kind and sqlparser's differing (both read, `EXPLAIN`'s `analyze` aside) is
+   `ParserDisagreement`; a `token_agreement` error keeps M3's reason; class, effects, flags,
+   reasons, destructive patterns, touched objects and catalog effects are the union; then
+   `finalize` as on the interim path. On the second opinion's side the interim fallbacks stay:
+   SQLite `PRAGMA` is the pre-scan's PRAGMA grammar; where sqlparser rejects a MySQL/MariaDB
+   view the narrow read grammars (P-M3b-35) stand in (`SHOW`, `DESCRIBE t`, the inner statement
+   of `EXPLAIN`/`DESCRIBE <stmt>` and MariaDB's `ANALYZE <dml>`, two levels).
+   - Kinds: `data/{mysql,mariadb,sqlite}/own_kinds.toml` map each `sql_syntax::StmtKind` to the
+     `report::StmtKind` sqlparser's table gives the same statement (so the two compare kind to
+     kind), with base effects in `statements.toml`'s vocabulary, read by the same loader
+     (`variant` names the own kind; a row must name a real `StmtKind`). `ALTER|RENAME USER|ROLE`
+     is refined to `Grant` (sqlparser's `AlterUser`). A kind without a row is `UNKNOWN`.
+   - SAFE-07's destructive patterns and the touched objects come from the second opinion's
+     walk, as today; Task 27 adds the own tree's (`JoinWithoutOn`, the resolution refinements).
+   - Measured against the interim harness on every non-PG golden case (2,105): **never weaker**
+     (class ⊒, effects ⊇, flags ⊇, reasons ⊇, destructive ⊇, decisions non-decreasing in the 15
+     cells, `Confirm` reasons ⊇); 53 cases stricter, every one a Strict refusal of ours: 40
+     adversarial seeds (MySQL `SET @@global.x.y`, `SHOW PROFILE`, `{fn …}`, `a::INT`, …), the
+     MariaDB `RETURNING` forms our grammar marks classifier-unsupported, SQLite's `RETURNING`
+     behind its 3.35 version gate (an unknown version fails closed), MariaDB `ANALYZE DELETE`,
+     MySQL `EXPLAIN ANALYZE UPDATE|DELETE`, and the 10 read-corpus rows below.
+5. **PG cross-check** (`own::pg_cross_check(text, ctx, libpg_kind) -> PgCheck`, with
+   `apply_pg_check`; Task 26's PG plan calls them): our Strict parse only, its kind through
+   `data/pg/own_kinds.toml` (the kind the PG backend gives the libpg_query node that kind agrees
+   with, `pg_supported_kinds.toml`), refined as the PG backend refines `TransactionStmt`
+   (`ROLLBACK TO` is `Savepoint`). Two known kinds that differ → `Disagree` → `Unknown` +
+   `ParserDisagreement` (denied in every cell); a Strict refusal, `UNKNOWN_STMT` or a kind with no
+   row → `OwnGap`, never a denial (R-M5-6; Task 26 adds `own_parser_gap`). The PG table's effects
+   are all `UNKNOWN`: libpg_query stays the authority for effects (P-04).
+   `pg_own_kinds_agree_with_the_pg_statement_table` checks every pair of
+   `pg_supported_kinds.toml` against `data/pg/statements.toml` and the backend's refinements.
+
+### C-M5-4 (libpg_query's debug assertions): decided, no pre-screen
+
+`pg_query` 18.1.0's `build.rs` defines `USE_ASSERT_CHECKING` when `PROFILE == "debug"` (every
+profile that inherits from `dev`; its `DEBUG == "1"` test never matches, Cargo passes
+`true`/`false`). Release builds, and any profile inheriting `release`, have no assertions.
+**Decision:** the classifier's in-process libpg_query calls (`backend/pg.rs`,
+`hacivat-exec/src/units.rs`) get no pre-screen in debug builds, and Task 23 adds no libpg_query
+call (the cross-check parses with our parser only). Why: an assertion abort is fail-closed (the
+process dies before anything is sent; no statement is ever allowed by it); the assertion sites are
+libpg_query internals, so a pre-screen could never be complete and would be a third parser to
+maintain; debug builds are developers' and CI's, where the inputs that reach those sites come
+from fuzz and hostile corpora, which Task 19's harness already runs in child processes. Task 26
+keeps this unless its review finds an assert reachable by an honest statement (then: run
+libpg_query out of process in debug builds only).
+
+### `known_gaps.toml` re-triaged
+
+Every row has `own_expect` and `own_note` (`known_gaps_each_have_an_own_verdict`). The own
+verdict equals the interim one for 29 rows (most false denials stay: sqlparser still rejects
+`MOD`, `TABLE t`, `CAST … CHARACTER SET`, `ISNULL`, `AS MATERIALIZED`, `LOCK IN SHARE MODE`, …,
+and `deny_if_any_fails` keeps the denial; our parser reads them, so Task 26 closes none by the
+switch alone); 2 are stricter (`mariadb-insert-returning`, `mariadb-delete-returning`: `Write` →
+`Unknown`, our MariaDB grammar marks `RETURNING` classifier-unsupported). None is weaker.
+
+### Deviation for the controller: the read corpus under the own backend
+
+`read_corpus_has_no_false_denial_own` (plan: every entry `Read`) holds for every entry but 10,
+pinned exactly in the test (`OWN_READ_GAPS`; each asserted still denied with `ParseError`, and a
+fix must remove its row): `JSON_TABLE(… COLUMNS …)` (3: T15's recorded gap), `SHOW COUNT(*)
+WARNINGS` (2: T16's recorded gap), MariaDB `SHOW AUTHORS|CONTRIBUTORS|LOCALES` (3: forms outside
+T16's `SHOW` list, unrecorded until now), and SQLite `x > ALL (subquery)` / `x = ANY (subquery)` (2:
+SQLite has no quantified comparison, so the server rejects them; sqlparser over-accepts them and
+the M3 corpus copied them from MySQL's). The first eight are false denials once Task 26 switches:
+they need a grammar fix (owners: Task 20 checks acceptance; the grammar tasks' rules) or an
+admitted ruling before the switch. The SQLite two are corpus errors; the corpus is left as is,
+because the frozen golden's ids are positions in it.
+
+### Carries
+
+- **Task 26:** place `OwnBackend` (`own.rs`) and the cross-check in `plan_for`; record
+  `sql-parser <sha>` (the harness records `sql-parser`/`strict`); move `PRESCAN` out of
+  `interim.rs` before Task 45 (`own.rs` has its own copy of the constant); the 10 read-corpus rows
+  above and the 53 stricter cases are the switch's new denials (none is a relaxation, so no
+  `relaxed.toml` row); MariaDB `ANALYZE <dml>` becomes `Unknown` after the switch (T28's ruling
+  read it as the bare DML: a grammar carry).
+- **Task 27:** destructive patterns from the own tree (`JoinWithoutOn` for MySQL multi-table
+  `UPDATE`/`DELETE`), sharing the second opinion's targets so production confirmations do not
+  double.
+- **Task 45:** delete only `classify_interim_here` and its plan arm; `backend/second_opinion.rs`,
+  `views.rs` and `own.rs`'s `finalize` stay.

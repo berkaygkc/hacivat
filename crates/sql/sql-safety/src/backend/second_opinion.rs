@@ -22,7 +22,7 @@ use sqlparser::ast::{
 };
 use sqlparser::dialect::{Dialect, MySqlDialect, SQLiteDialect};
 use sqlparser::parser::{Parser, ParserError, ParserOptions};
-use sqlparser::tokenizer::{Location, Token, TokenWithSpan};
+use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer};
 
 use super::prescan::{self, Acc};
 use crate::classify::ClassifyCtx;
@@ -30,6 +30,7 @@ use crate::destructive::{CmpOp, DestructiveKind, DestructiveReason, Predicate};
 use crate::effects::{EffectSet, RiskFlags};
 use crate::reason::ReasonCode;
 use crate::report::{BackendVersion, ObjectKind, ObjectRef, StmtKind};
+use crate::second_opinion::SecondOpinion;
 
 /// The parser this backend runs (R-M3-54), recorded in `SafetyReport.backends`.
 pub(crate) const SQLPARSER: BackendVersion = BackendVersion {
@@ -1585,6 +1586,129 @@ fn constness(e: &Expr, ansi: bool) -> Predicate {
         ControlFlow::Continue(()) => Predicate::Const,
         ControlFlow::Break(()) => Predicate::Row,
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The second opinion (Task 23 step 3; R-M5-7)
+
+/// `sqlparser`'s reading of one statement view: the public [`SecondOpinion`] and the evidence
+/// the own backend unions with its own (destructive patterns, touched objects, catalog effects).
+pub(crate) struct Reading {
+    pub(crate) opinion: SecondOpinion,
+    /// What the walk found; the opinion's effects, flags and reasons are this accumulator's.
+    pub(crate) acc: Acc,
+    /// `sqlparser` rejected the view with an ordinary parse error (not its recursion limit),
+    /// so the narrow read grammars (P-M3b-35) may still read it, as the interim path does.
+    pub(crate) narrowable: bool,
+}
+
+/// `sqlparser`'s reading of `view` (lexed by our lexer as `lexed`, under `ctx.dialect`), the
+/// interim path's steps for one view without the pre-scan: tokenize (unescaping off), the
+/// token-class agreement, the MySQL DML rewrite, the strict parse with the recursion limit,
+/// the same statement count as our lexer's, the walk and the catalog effects. A parse that
+/// fails is `UNKNOWN` with `ParseError` (`TooComplex` at the recursion limit); a dialect this
+/// parser does not serve, or a view our lexer could not read, is never parsed.
+pub(crate) fn read(view: &str, lexed: &Lexed, ctx: &ClassifyCtx) -> Reading {
+    let d = ctx.dialect.id;
+    let t = prescan::Toks::new(view, lexed);
+    let whole = t.whole();
+    let mut acc = Acc::default();
+    let finish = |acc: Acc, parsed: bool, agreement: Result<(), ReasonCode>, narrowable| {
+        let opinion = SecondOpinion {
+            parsed,
+            kind: if parsed { acc.kind } else { None },
+            effects: acc.effects,
+            flags: acc.flags,
+            reasons: acc.reasons.iter().cloned().collect(),
+            token_agreement: agreement,
+        };
+        Reading {
+            opinion,
+            acc,
+            narrowable,
+        }
+    };
+    if !matches!(d, DialectId::MySql | DialectId::MariaDb | DialectId::Sqlite) {
+        acc.doubt(ReasonCode::UnsupportedDialect, whole);
+        return finish(acc, false, Err(ReasonCode::UnsupportedDialect), false);
+    }
+    if let Some(e) = lexed.errors().first() {
+        acc.doubt(ReasonCode::LexError, Some(e.range));
+        return finish(acc, false, Err(ReasonCode::LexError), false);
+    }
+    if t.len() == 0 {
+        // Nothing to read (an inactive executable comment alone): no statement, no doubt.
+        return finish(acc, false, Ok(()), false);
+    }
+    let dialect = sql_dialect_for(d);
+    let tokens = Tokenizer::new(dialect, view)
+        .with_unescape(false)
+        .tokenize_with_location();
+    let agreed = match &tokens {
+        Ok(tokens) => agreement(view, lexed, tokens),
+        // Our lexer read the view without an error; a tokenizer that cannot disagrees.
+        Err(_) => Err(ReasonCode::ParserDisagreement),
+    };
+    let ours = statements_in(&t);
+    let mut comma_joins = Vec::new();
+    let parsed = match tokens {
+        Ok(tokens) => {
+            let tokens = if d == DialectId::Sqlite {
+                tokens
+            } else {
+                let (tokens, joins) = mysql_dml_as_parsed(tokens);
+                comma_joins = joins;
+                tokens
+            };
+            parse(tokens, dialect)
+        }
+        Err(e) => Err(ParserError::TokenizerError(e.to_string())),
+    };
+    match parsed {
+        Ok(stmts) => {
+            if stmts.len() != ours {
+                acc.doubt(ReasonCode::ParserDisagreement, whole);
+            }
+            if stmts.len() > 1 || ours > 1 {
+                acc.doubt(ReasonCode::MultiStatement, whole);
+            }
+            let mut walk = Walk::new(ctx, whole, &mut acc);
+            walk.comma_joins = comma_joins;
+            walk.view = Some((view, LineIndex::new(view)));
+            for s in &stmts {
+                let _ = s.visit(&mut walk);
+            }
+            for s in &stmts {
+                acc.ddl
+                    .extend(crate::backend::ddl_effects::interim::effects(s, d));
+            }
+            finish(acc, true, agreed, false)
+        }
+        Err(ParserError::RecursionLimitExceeded) => {
+            acc.doubt(ReasonCode::TooComplex, whole);
+            finish(acc, false, agreed, false)
+        }
+        Err(_) => {
+            acc.doubt(ReasonCode::ParseError, whole);
+            finish(acc, false, agreed, true)
+        }
+    }
+}
+
+/// Statements in a view by our lexer: segments between top-level `;` holding a token (the
+/// interim path's count, which `sqlparser`'s must equal).
+fn statements_in(t: &prescan::Toks<'_>) -> usize {
+    let mut count = 0;
+    let mut open = false;
+    for j in 0..t.len() {
+        if t.kind(j) == Some(TokenKind::Semicolon) {
+            open = false;
+        } else if !open {
+            open = true;
+            count += 1;
+        }
+    }
+    count
 }
 
 #[cfg(test)]
