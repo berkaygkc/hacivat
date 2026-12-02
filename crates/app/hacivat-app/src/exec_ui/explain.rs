@@ -185,6 +185,8 @@ pub fn explain(console: ConsoleId, mode: ExplainMode, cx: &mut App) {
     let at = exec_at(&snapshot);
     let buffer = snapshot.buffer.clone();
     let action = ExecAction::Execute1;
+    // Until it is sent or refused, a second explain (and Run) waits.
+    explain_view::set_preparing(console, true, cx);
     let resolve = cx.background_executor().spawn(async move {
         let analyse = |ctx: DialectCtx| {
             let flavor = effective_flavor(&ctx, ClientFlavor::None);
@@ -209,223 +211,232 @@ pub fn explain(console: ConsoleId, mode: ExplainMode, cx: &mut App) {
         }
     });
     cx.spawn(async move |cx| {
-        let resolution = resolve.await;
-        let unit = match resolution {
-            Resolution::Units(mut units) if units.len() == 1 => units.remove(0),
-            Resolution::NothingToRun => {
-                cx.update(|cx| say(console, "hv-editor-nothing-to-run", cx));
+        // Every way out of the steps below ends the preparation (a `return` leaves this block).
+        async {
+            let resolution = resolve.await;
+            let unit = match resolution {
+                Resolution::Units(mut units) if units.len() == 1 => units.remove(0),
+                Resolution::NothingToRun => {
+                    cx.update(|cx| say(console, "hv-editor-nothing-to-run", cx));
+                    return;
+                }
+                _ => {
+                    cx.update(|cx| say(console, "hv-plan-refused-one", cx));
+                    return;
+                }
+            };
+            let job = Job {
+                console,
+                mode,
+                unit,
+                profile,
+                session,
+                dialect,
+                modes_known: !unknown,
+            };
+            // Steps 2 (parameters) to 7 of the module docs.
+            let console = job.console;
+            // Parameters: none may be left to fill in (off the UI thread).
+            let text = {
+                let (unit, base, known) = (job.unit.clone(), job.dialect, job.modes_known);
+                let profile = job.profile.id;
+                cx.background_executor()
+                    .spawn(async move { plain_text(&unit, profile, base, known) })
+                    .await
+            };
+            let Some(text) = text else {
+                cx.update(|cx| say(console, "hv-plan-refused-params", cx));
                 return;
-            }
-            _ => {
-                cx.update(|cx| say(console, "hv-plan-refused-one", cx));
+            };
+            // 3. The session's context and its generation.
+            let (sctx, generation) =
+                context_within(&job.session, cx.background_executor().timer(CONTEXT_WAIT)).await;
+            let Some(generation) = generation else {
+                cx.update(|cx| say(console, "hv-plan-refused-context", cx));
                 return;
-            }
-        };
-        let job = Job {
-            console,
-            mode,
-            unit,
-            profile,
-            session,
-            dialect,
-            modes_known: !unknown,
-        };
-        // Steps 2 (parameters) to 7 of the module docs.
-        let console = job.console;
-        // Parameters: none may be left to fill in (off the UI thread).
-        let text = {
-            let (unit, base, known) = (job.unit.clone(), job.dialect, job.modes_known);
-            let profile = job.profile.id;
-            cx.background_executor()
-                .spawn(async move { plain_text(&unit, profile, base, known) })
-                .await
-        };
-        let Some(text) = text else {
-            cx.update(|cx| say(console, "hv-plan-refused-params", cx));
-            return;
-        };
-        // 3. The session's context and its generation.
-        let (sctx, generation) =
-            context_within(&job.session, cx.background_executor().timer(CONTEXT_WAIT)).await;
-        let Some(generation) = generation else {
-            cx.update(|cx| say(console, "hv-plan-refused-context", cx));
-            return;
-        };
-        let (session_dialect, session_known) =
-            hacivat_exec::classify_pool::modes_of(job.profile.engine, &sctx);
-        if job.modes_known && session_known && session_dialect.modes != job.dialect.modes {
-            cx.update(|cx| {
-                say(console, "hv-plan-refused-context", cx);
-                orchestrator::probe_context(console, cx);
-            });
-            return;
-        }
-        // 4. The command, in Run's classification context, with the session's transaction state.
-        let open_tx = match job.session.state().borrow().tx.status {
-            hacivat_driver::TxStatus::Idle => OpenTx::None,
-            _ => OpenTx::Open,
-        };
-        let ctx = classify_ctx_in(&job.profile, &sctx, Expect::SingleStatement);
-        let opts = ExplainOptions::new(Actor::Human, open_tx, generation);
-        let mode = job.mode;
-        let built = {
-            let text = text.clone();
-            cx.background_executor()
-                .spawn(async move { explain_command(&text, mode, &ctx, &opts) })
-                .await
-        };
-        let command = match built {
-            Ok(c) => c,
-            Err(refusal) => {
-                cx.update(|cx| say(console, refusal_id(&refusal), cx));
-                return;
-            }
-        };
-        // 5. Run's gate over the composed EXPLAIN.
-        let (item, gated) = cx.update(|cx| {
-            let live = profile_of(cx, console).unwrap_or_else(|| job.profile.clone());
-            let conn = conn_safety(&live, &job.session, cx);
-            let suppressed = orchestrator::suppressed_set(cx);
-            (
-                command.gate(&conn, &suppressed, console.0),
-                (conn.env, conn.read_only),
-            )
-        });
-        match &item.decision {
-            GateDecision::Run => {}
-            GateDecision::Deny(reason) => {
-                let reason = reason.clone();
+            };
+            let (session_dialect, session_known) =
+                hacivat_exec::classify_pool::modes_of(job.profile.engine, &sctx);
+            if job.modes_known && session_known && session_dialect.modes != job.dialect.modes {
                 cx.update(|cx| {
-                    let args = reason
-                        .args
-                        .iter()
-                        .map(|(k, v)| (*k, ArgValue::Text(v.to_string())))
-                        .collect();
-                    let text = message(cx, reason.fluent_id, args);
-                    say_text(console, text, cx);
+                    say(console, "hv-plan-refused-context", cx);
+                    orchestrator::probe_context(console, cx);
                 });
                 return;
             }
-            GateDecision::Confirm { .. } | GateDecision::Warn(_) => {
-                let masked = hacivat_exec::mask_secrets(&text, &job.dialect);
-                let asked = cx.update(|cx| {
-                    crate::console::tx_badge::set_choice_pending(console, true, cx);
-                    let facts = crate::exec_ui::confirm::console_facts(cx, console);
-                    let production = gated.0 == Some(EnvTag::Production);
-                    let base = crate::exec_ui::confirm::ConfirmContext {
-                        env: facts.as_ref().and_then(|f| f.env),
-                        engine: facts.as_ref().and_then(|f| f.engine.clone()),
-                        console: facts.as_ref().map(|f| {
-                            Arc::from(f.visible_title(cx, crate::exec_ui::confirm::NAME_MAX_CHARS))
-                        }),
-                        ..Default::default()
-                    };
-                    let name =
-                        facts.map_or_else(|| Arc::from(job.profile.name.as_str()), |f| f.name);
-                    crate::exec_ui::confirm::ask_plan_at(
-                        RunId(0),
-                        GatePlan {
-                            items: vec![item.clone()],
-                        },
-                        vec![masked],
-                        production,
-                        name,
-                        base,
-                        cx,
-                    )
-                });
-                let answered = asked.await;
-                cx.update(|cx| crate::console::tx_badge::set_choice_pending(console, false, cx));
-                let go = match answered {
-                    Ok(answers) => {
-                        let go = answers
-                            .plan
-                            .items
-                            .first()
-                            .is_some_and(|i| i.decision == GateDecision::Run);
-                        if go {
-                            cx.update(|cx| {
-                                orchestrator::remember_suppressed(console, answers.suppress, cx)
-                            });
+            // 4. The command, in Run's classification context, with the session's transaction state.
+            let open_tx = match job.session.state().borrow().tx.status {
+                hacivat_driver::TxStatus::Idle => OpenTx::None,
+                _ => OpenTx::Open,
+            };
+            let ctx = classify_ctx_in(&job.profile, &sctx, Expect::SingleStatement);
+            let opts = ExplainOptions::new(Actor::Human, open_tx, generation);
+            let mode = job.mode;
+            let built = {
+                let text = text.clone();
+                cx.background_executor()
+                    .spawn(async move { explain_command(&text, mode, &ctx, &opts) })
+                    .await
+            };
+            let command = match built {
+                Ok(c) => c,
+                Err(refusal) => {
+                    cx.update(|cx| say(console, refusal_id(&refusal), cx));
+                    return;
+                }
+            };
+            // 5. Run's gate over the composed EXPLAIN.
+            let (item, gated) = cx.update(|cx| {
+                let live = profile_of(cx, console).unwrap_or_else(|| job.profile.clone());
+                let conn = conn_safety(&live, &job.session, cx);
+                let suppressed = orchestrator::suppressed_set(cx);
+                (
+                    command.gate(&conn, &suppressed, console.0),
+                    (conn.env, conn.read_only),
+                )
+            });
+            match &item.decision {
+                GateDecision::Run => {}
+                GateDecision::Deny(reason) => {
+                    let reason = reason.clone();
+                    cx.update(|cx| {
+                        let args = reason
+                            .args
+                            .iter()
+                            .map(|(k, v)| (*k, ArgValue::Text(v.to_string())))
+                            .collect();
+                        let text = message(cx, reason.fluent_id, args);
+                        say_text(console, text, cx);
+                    });
+                    return;
+                }
+                GateDecision::Confirm { .. } | GateDecision::Warn(_) => {
+                    let masked = hacivat_exec::mask_secrets(&text, &job.dialect);
+                    let asked = cx.update(|cx| {
+                        crate::console::tx_badge::set_choice_pending(console, true, cx);
+                        let facts = crate::exec_ui::confirm::console_facts(cx, console);
+                        let production = gated.0 == Some(EnvTag::Production);
+                        let base = crate::exec_ui::confirm::ConfirmContext {
+                            env: facts.as_ref().and_then(|f| f.env),
+                            engine: facts.as_ref().and_then(|f| f.engine.clone()),
+                            console: facts.as_ref().map(|f| {
+                                Arc::from(
+                                    f.visible_title(cx, crate::exec_ui::confirm::NAME_MAX_CHARS),
+                                )
+                            }),
+                            ..Default::default()
+                        };
+                        let name =
+                            facts.map_or_else(|| Arc::from(job.profile.name.as_str()), |f| f.name);
+                        crate::exec_ui::confirm::ask_plan_at(
+                            RunId(0),
+                            GatePlan {
+                                items: vec![item.clone()],
+                            },
+                            vec![masked],
+                            production,
+                            name,
+                            base,
+                            cx,
+                        )
+                    });
+                    let answered = asked.await;
+                    cx.update(|cx| {
+                        crate::console::tx_badge::set_choice_pending(console, false, cx)
+                    });
+                    let go = match answered {
+                        Ok(answers) => {
+                            let go = answers
+                                .plan
+                                .items
+                                .first()
+                                .is_some_and(|i| i.decision == GateDecision::Run);
+                            if go {
+                                cx.update(|cx| {
+                                    orchestrator::remember_suppressed(console, answers.suppress, cx)
+                                });
+                            }
+                            go
                         }
-                        go
+                        Err(_) => false,
+                    };
+                    if !go {
+                        cx.update(|cx| say(console, "hv-plan-cancelled", cx));
+                        return;
                     }
-                    Err(_) => false,
-                };
-                if !go {
-                    cx.update(|cx| say(console, "hv-plan-cancelled", cx));
+                }
+                // Run's rollback wrap and its transaction-then-confirm are Run's own sends: an explain
+                // never takes them.
+                GateDecision::ExplainAnalyzeRollback | GateDecision::RunInTxThenConfirm { .. } => {
+                    cx.update(|cx| say(console, "hv-plan-refused-denied", cx));
                     return;
                 }
             }
-            // Run's rollback wrap and its transaction-then-confirm are Run's own sends: an explain
-            // never takes them.
-            GateDecision::ExplainAnalyzeRollback | GateDecision::RunInTxThenConfirm { .. } => {
-                cx.update(|cx| say(console, "hv-plan-refused-denied", cx));
+            // 6. The connection as it was gated, read again right before the send.
+            let unchanged = cx.update(|cx| {
+                let live = profile_of(cx, console).unwrap_or_else(|| job.profile.clone());
+                (live.environment, job.session.state().borrow().read_only) == gated
+            });
+            if !unchanged {
+                cx.update(|cx| say(console, "hv-plan-refused-context", cx));
                 return;
             }
-        }
-        // 6. The connection as it was gated, read again right before the send.
-        let unchanged = cx.update(|cx| {
-            let live = profile_of(cx, console).unwrap_or_else(|| job.profile.clone());
-            (live.environment, job.session.state().borrow().read_only) == gated
-        });
-        if !unchanged {
-            cx.update(|cx| say(console, "hv-plan-refused-context", cx));
-            return;
-        }
-        // 7. Sent: one atomic request; the tab keeps its number for Stop.
-        let started = cx.background_executor().now();
-        let (token, ticket) = cx.update(|cx| {
-            let engine = crate::exec_ui::confirm::console_facts(cx, console)
-                .and_then(|f| f.engine)
-                .unwrap_or_default();
-            let token = explain_view::begin(console, mode, engine, cx);
-            let ticket = command.start(&job.session);
-            explain_view::sent(console, token, ticket.seq, cx);
-            (token, ticket)
-        });
-        let answer = ticket.plan().await;
-        let wall_ms = cx
-            .background_executor()
-            .now()
-            .saturating_duration_since(started)
-            .as_secs_f64()
-            * 1000.0;
-        let status = match answer {
-            Ok(plan) => PlanStatus::Ready(Arc::new(plan)),
-            Err(ExplainError::Transaction(_)) => PlanStatus::Failed {
-                why: "hv-plan-failed-tx",
-                server: None,
-            },
-            Err(ExplainError::Failed(e)) => match e.kind {
-                ExecErrorKind::Cancelled => PlanStatus::Stopped,
-                ExecErrorKind::ContextChanged => PlanStatus::Failed {
-                    why: "hv-plan-failed-context",
+            // 7. Sent: one atomic request; the tab keeps its number for Stop.
+            let started = cx.background_executor().now();
+            let (token, ticket) = cx.update(|cx| {
+                let engine = crate::exec_ui::confirm::console_facts(cx, console)
+                    .and_then(|f| f.engine)
+                    .unwrap_or_default();
+                let token = explain_view::begin(console, mode, engine, cx);
+                let ticket = command.start(&job.session);
+                explain_view::sent(console, token, ticket.seq, cx);
+                (token, ticket)
+            });
+            let answer = ticket.plan().await;
+            let wall_ms = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(started)
+                .as_secs_f64()
+                * 1000.0;
+            let status = match answer {
+                Ok(plan) => PlanStatus::Ready(Arc::new(plan)),
+                Err(ExplainError::Transaction(_)) => PlanStatus::Failed {
+                    why: "hv-plan-failed-tx",
                     server: None,
                 },
-                ExecErrorKind::Db => PlanStatus::Failed {
-                    why: "hv-plan-failed",
-                    server: e.server.as_ref().map(|m| Arc::from(m.text.as_str())),
-                },
-                ExecErrorKind::ConnectionLost { .. } | ExecErrorKind::NotConnected => {
-                    PlanStatus::Failed {
-                        why: "hv-plan-failed-lost",
+                Err(ExplainError::Failed(e)) => match e.kind {
+                    ExecErrorKind::Cancelled => PlanStatus::Stopped,
+                    ExecErrorKind::ContextChanged => PlanStatus::Failed {
+                        why: "hv-plan-failed-context",
                         server: None,
+                    },
+                    ExecErrorKind::Db => PlanStatus::Failed {
+                        why: "hv-plan-failed",
+                        server: e.server.as_ref().map(|m| Arc::from(m.text.as_str())),
+                    },
+                    ExecErrorKind::ConnectionLost { .. } | ExecErrorKind::NotConnected => {
+                        PlanStatus::Failed {
+                            why: "hv-plan-failed-lost",
+                            server: None,
+                        }
                     }
-                }
-                ExecErrorKind::ReadOnlyDenied(_) | ExecErrorKind::SafetyDenied(_) => {
-                    PlanStatus::Failed {
-                        why: "hv-plan-refused-denied",
+                    ExecErrorKind::ReadOnlyDenied(_) | ExecErrorKind::SafetyDenied(_) => {
+                        PlanStatus::Failed {
+                            why: "hv-plan-refused-denied",
+                            server: None,
+                        }
+                    }
+                    _ => PlanStatus::Failed {
+                        why: "hv-plan-failed-other",
                         server: None,
-                    }
-                }
-                _ => PlanStatus::Failed {
-                    why: "hv-plan-failed-other",
-                    server: None,
+                    },
                 },
-            },
-        };
-        cx.update(|cx| explain_view::finish(console, token, status, wall_ms, cx));
+            };
+            cx.update(|cx| explain_view::finish(console, token, status, wall_ms, cx));
+        }
+        .await;
+        cx.update(|cx| explain_view::set_preparing(console, false, cx));
     })
     .detach();
 }

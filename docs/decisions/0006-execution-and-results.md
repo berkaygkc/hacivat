@@ -1778,9 +1778,10 @@ the 47a carry: what is sent is `ExplainCommand`, and only through it.
   / `TooManyRows`, shown raw with a note and never parsed). `ExplainError::Transaction` and
   `ContextChanged` say nothing ran; `Db` shows the server's message verbatim; a lost connection
   says so; a read-only denial by the session says it could not be explained safely.
-- **Busy.** While an explain is on its way, Run waits (`on_execute`, named line) and
-  `run_busy` is true (the gutter ▶ hides); an explain asked while the console runs or prepares
-  a run is refused (`hv-plan-refused-busy`).
+- **Busy.** From the moment an explain is asked until its answer is in (its preparation
+  included: `explain_view::set_preparing`), Run waits (`on_execute`, named line) and `run_busy`
+  is true (the gutter ▶ hides); an explain asked while the console runs, prepares a run or
+  explains is refused (`hv-plan-refused-busy`).
 - **Residual.** The open-transaction state is read from the session's snapshot before the
   build; a transaction opened or closed in between is caught by the session's protocol check
   (`ExplainError::Transaction`: "the transaction state changed … nothing ran"), never sent in

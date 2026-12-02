@@ -168,6 +168,9 @@ struct RawState {
 struct ExplainPlans {
     slots: HashMap<ConsoleId, PlanSlot>,
     next_token: u64,
+    /// Consoles whose explain is being prepared (resolved, classified, gated, maybe asking):
+    /// a second one waits, as Run does.
+    preparing: std::collections::HashSet<ConsoleId>,
 }
 
 impl Global for ExplainPlans {}
@@ -213,7 +216,10 @@ pub(crate) fn begin(
         focus: cx.focus_handle().tab_stop(true),
         scroll: ScrollHandle::new(),
     };
+    let live = Consoles::ids(cx);
     let plans = cx.default_global::<ExplainPlans>();
+    // The plans of consoles that closed go with them.
+    plans.slots.retain(|c, _| live.contains(c));
     plans.next_token += 1;
     let token = plans.next_token;
     plans.slots.insert(
@@ -291,7 +297,18 @@ pub fn in_flight(console: ConsoleId, cx: &App) -> Option<u64> {
 
 /// Whether console `console` has an explain on its way (sent or not yet).
 pub fn running(console: ConsoleId, cx: &App) -> bool {
-    slot(console, cx).is_some_and(|s| matches!(s.status, PlanStatus::Running { .. }))
+    plans(cx).is_some_and(|p| p.preparing.contains(&console))
+        || slot(console, cx).is_some_and(|s| matches!(s.status, PlanStatus::Running { .. }))
+}
+
+/// Marks console `console`'s explain as being prepared (`exec_ui::explain`), or done with.
+pub(crate) fn set_preparing(console: ConsoleId, on: bool, cx: &mut App) {
+    let plans = cx.default_global::<ExplainPlans>();
+    if on {
+        plans.preparing.insert(console);
+    } else {
+        plans.preparing.remove(&console);
+    }
 }
 
 // ---- what tests and the tile read ---------------------------------------------------------------
@@ -1096,7 +1113,7 @@ fn table_body(
         .map(|r| r.total_ms)
         .filter(|t| *t > 0.0);
     // Which rows to build: the ones on screen ± overscan, and the cursor's.
-    let (rows, cursor, scroll, follow) = {
+    let (rows, cursor, scroll, follow, table_focus) = {
         let Some(s) = slot(console, cx) else {
             return (div().into_any_element(), None);
         };
@@ -1105,6 +1122,7 @@ fn table_body(
             s.table.cursor.min(s.table.rows.len().saturating_sub(1)),
             s.table.follow.scroll_handle().clone(),
             s.table.follow.clone(),
+            s.table.focus.clone(),
         )
     };
     let top = -f32::from(scroll.offset().y);
@@ -1215,6 +1233,9 @@ fn table_body(
     let table = div()
         .id("plan-table")
         .debug_selector(|| "plan-table".to_string())
+        // The table's own focus (not a Tab stop): where the keyboard lands before a row is
+        // drawn; its keys move to the rows.
+        .track_focus(&table_focus)
         .declare(Role::Table, message(cx, "hv-plan-steps", Vec::new()), None)
         .on_key_down(keys)
         .flex()
