@@ -20,6 +20,9 @@ sql-dialect.workspace = true
 sql-text.workspace = true
 # R-M5-76 (named exception, Task 31): lint fixes are verified by the formatter's checks.
 sql-fmt.workspace = true
+# R-M5-84 (named exception, Task 32): the destructive rules report the classifier's SAFE-07
+# reasons and the read-only rule its policy verdict.
+sql-safety.workspace = true
 rowan.workspace = true
 smallvec.workspace = true
 

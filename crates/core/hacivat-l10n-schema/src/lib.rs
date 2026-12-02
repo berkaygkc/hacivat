@@ -194,9 +194,11 @@ pub fn is_valid_id(id: &str) -> bool {
     // notices) in `hacivat-core.ftl` (M4 Task 1a; alg/02 HV-MODEL-01..03, alg/03 HV-DDL-07..11).
     // ## m4-t01c-core: `intro` (introspection notices, alg/02 HV-INTRO-01..16) in
     // `hacivat-core.ftl` (M4 Task 1c Part B; named exception).
-    const PREFIXES: [&str; 16] = [
+    // ## m5-t32-lint: `lint` (lint messages and fix labels, alg/13 SQL-LINT-01/02) in
+    // `hacivat-core.ftl` (M5 Task 32; named exception).
+    const PREFIXES: [&str; 17] = [
         "cm", "hui", "hv", "hc", "kg", "ps", "pw", "pe", "db", "error", "exec", "cursor", "safety",
-        "model", "ddl", "intro",
+        "model", "ddl", "intro", "lint",
     ];
     let Some((prefix, rest)) = id.split_once('-') else {
         return false;

@@ -33,7 +33,7 @@ fn same_text_two_dialects_never_share_context() {
         let on = |c| FileConfig {
             connection: Some(c),
             mode: ResolveMode::Script,
-            ..FileConfig::default()
+            ..base()
         };
         db.open(FileId(1), Arc::from(text), pg(), ClientFlavor::None, &on(C));
         db.open(
@@ -299,7 +299,7 @@ fn create_table_if_not_exists_is_read_with_the_catalog() {
             ClientFlavor::None,
             &FileConfig {
                 mode: ResolveMode::Script,
-                ..FileConfig::default()
+                ..base()
             },
         );
         assert!(analyse(&db, F).is_empty());
