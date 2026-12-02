@@ -1276,3 +1276,92 @@ model-kind-schema-sqlite-attached = { $count ->
         [one] ekli veritabanı
        *[other] ekli veritabanları
     }
+
+## m5-t32-lint
+# Review: PO
+lint-correctness-unknown-relation = { $name } adında bir tablo ya da görünüm yok.
+    .title = Bilinmeyen tablo ya da görünüm
+# Review: PO
+lint-correctness-unknown-column = Burada { $name } adında bir sütun yok.
+    .title = Bilinmeyen sütun
+# Review: PO
+lint-correctness-ambiguous-column = { $name } belirsiz: sorgudaki { $count } tabloda bu adda bir sütun var.
+    .title = Belirsiz sütun
+# Review: PO
+lint-correctness-null-comparison = { $operator } NULL ile karşılaştırma hiçbir zaman doğru olmaz. IS NULL ya da IS NOT NULL kullanın.
+    .title = NULL ile karşılaştırma
+# Review: PO
+lint-correctness-insert-values-count = Satırda { $expected } sütun için { $found } değer var.
+    .title = Yanlış sayıda değer
+# Review: PO
+lint-correctness-null-into-not-null = { $column } sütunu NULL kabul etmez.
+    .title = NOT NULL sütuna NULL
+# Review: PO
+lint-correctness-insert-into-generated = { $column } sütunu üretilen bir sütun: değerini sunucu hesaplar.
+    .title = Üretilen sütuna değer
+# Review: PO
+lint-correctness-missing-group-by = { $column } ne bir toplama işlevinin içinde ne de GROUP BY listesinde.
+    .title = GROUP BY listesinde eksik sütun
+# Review: PO
+lint-correctness-derived-table-alias = Bu türetilmiş tabloya bir takma ad gerekir.
+    .title = Takma adsız türetilmiş tablo
+# Review: PO
+lint-correctness-set-op-column-count = Bu sorgu { $found } sütun döndürüyor, ilk sorgu ise { $expected } sütun döndürüyor.
+    .title = Küme işleminde sütun sayısı farklı
+# Review: PO
+lint-correctness-alias-in-where = { $name } seçim listesindeki bir takma ad. WHERE seçim listesinden önce çalıştığı için bu adı kullanamaz.
+    .title = WHERE içinde seçim takma adı
+# Review: PO
+lint-correctness-identifier-too-long = { $name } 63 bayttan uzun. PostgreSQL bu adı { $truncated } olarak kısaltır.
+    .title = 63 bayttan uzun ad
+# Review: PO
+lint-destructive-delete-without-where = { $table } için DELETE komutunda WHERE yok; bu yüzden her satır silinir.
+    .title = WHERE olmadan DELETE
+# Review: PO
+lint-destructive-update-without-where = { $table } için UPDATE komutunda WHERE yok; bu yüzden her satır değişir.
+    .title = WHERE olmadan UPDATE
+# Review: PO
+lint-destructive-always-true-where = { $table } üzerindeki WHERE koşulu her zaman doğru; bu yüzden her satır değişir.
+    .title = Her zaman doğru olan WHERE
+# Review: PO
+lint-destructive-join-without-on = Birleştirme { $table } satırlarını hiç sınırlamıyor; her satır değişebilir.
+    .title = Hedefte koşulsuz birleştirme
+# Review: PO
+lint-suspicious-read-only-side-effect = { $class ->
+        [session] Bu ifade oturumu değiştiriyor ve bağlantı salt okunur.
+        [write] Bu ifade veriyi değiştiriyor ve bağlantı salt okunur.
+        [ddl] Bu ifade şemayı değiştiriyor ve bağlantı salt okunur.
+        [admin] Bu ifade bir yönetim komutu çalıştırıyor ve bağlantı salt okunur.
+       *[other] Bu ifadenin yan etkileri olabilir ve bağlantı salt okunur.
+    }
+    .title = Salt okunur bağlantıda yan etki
+# Review: PO
+lint-suspicious-unused-cte = { $name } adlı CTE hiç kullanılmıyor.
+    .title = Kullanılmayan CTE
+# Review: PO
+lint-suspicious-implicit-cross-join = WHERE içinde { $item } öğesini diğer tablolara bağlayan bir koşul yok; bu yüzden her satır diğer her satırla eşleşir.
+    .title = Örtük çapraz birleştirme
+# Review: PO
+lint-style-identifier-needs-quoting = { $name } ayrılmış bir sözcük. Ad olarak kullanmak için tırnak içine alın.
+    .title = Tırnak gerektiren ad
+# Review: PO
+lint-meta-unused-suppression = { $name } için yazılan bu hacivat-ignore yorumu hiçbir şeyi susturmuyor.
+    .title = Kullanılmayan susturma
+# Review: PO
+lint-meta-unknown-rule = Bir hacivat-ignore yorumunda bilinmeyen lint kuralı: { $name }
+    .title = Susturmada bilinmeyen kural
+# Review: PO
+lint-meta-rule-budget = { $rule } kuralı bu ifadede çok uzun sürdü ve atlandı.
+    .title = Süre yüzünden atlanan kural
+# Review: PO
+lint-fix-null-comparison-is-null = IS NULL kullan
+# Review: PO
+lint-fix-null-comparison-is-not-null = IS NOT NULL kullan
+# Review: PO
+lint-fix-ambiguous-column-qualify = Sütunu tablo adıyla nitele
+# Review: PO
+lint-fix-derived-table-alias-add-alias = Takma ad ekle
+# Review: PO
+lint-fix-unused-cte-remove = CTE'yi kaldır
+# Review: PO
+lint-fix-identifier-needs-quoting-quote = Adı tırnak içine al

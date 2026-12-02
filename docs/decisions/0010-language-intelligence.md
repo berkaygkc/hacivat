@@ -6616,6 +6616,275 @@ corpus rows fail it by `sql-testkit`'s `fail_closed_answers_fail_every_runnable_
   nothing. It fails closed (fewer items, never a wrong insertion); opening the whole statement's
   executable comments is a carry for Task 38's MySQL rows.
 
+## m5-t32 — lint rules 11-20 and the rule documentation
+
+(Task 32: `crates/sql/sql-lint/src/rules/{correctness_more,destructive,suspicious,style}.rs`, the
+registry block `## m5-t32-registry` in `rules/mod.rs`, `locales/{en,tr}/docs/lints/*.md`, the
+FTL block `## m5-t32-lint` in `locales/{en,tr}/hacivat-core.ftl`; tests
+`sql-lint/tests/rules_rest.rs`. Named exceptions are listed below. SQL-LINT-02 rows 11-20.)
+
+### Controller rulings taken here
+
+- **R-M5-84 (named exception).** `sql-lint` gains the normal dependency `sql-safety`
+  (`Cargo.toml` plus the `Cargo.lock` line). Rules 13-16 must carry SAFE-07's codes and never
+  be weaker than the classifier, and rule 17 must use the classifier; `sql-lint` reached
+  neither (T27's own-tree reasons are not merged).
+  - **check-deps:** passes without a rule change.
+    - No cycle: `sql-safety` does not reach `sql-lint`.
+    - `BackendOutsideOwner` is unchanged: `sqlparser` stays a direct dependency of
+      `sql-safety` only, and `pg_query` of `sql-oracle-pg` only.
+    - `ResolveBelowSafety` is unaffected: `sql-resolve` does not reach `sql-lint`.
+    - `sql-lint` stays salsa-, tokio- and l10n-free.
+  - **How the rules read it:**
+    - The engine classifies a statement once, and only when one of rules 13-17 runs on it
+      (`Rule::uses_safety`, `Rule::check_safety`).
+    - The context is T25's `safety` query's: `ClassifyCtx::new(dialect, ClientFlavor::None,
+      Expect::SingleStatement)`, syntax only.
+    - `LintCtx` is unchanged.
+    - The classification's own time is not charged to a rule's 5 ms budget; each rule's
+      `check_safety` is.
+  - **Carry → T36:** pass `sql-sema`'s cached `safety` report to the lint instead of
+    classifying again.
+- **"Weak warning" → `Info`** (SQL-LINT-02 row 19; `## m5-t31` deviation 5): `Severity` has no
+  weaker level. Accepted.
+
+### What is built
+
+- **11 `correctness.alias-in-where`** (Semantic, Error).
+  - Dialects: PostgreSQL, MySQL, MariaDB, SQL Server and Oracle. SQLite reads select aliases
+    in WHERE (T21 resolves them there), and the PG-wire forks are not verified.
+  - Fires on a one-part column directly in a `SELECT` core's `WHERE` (not in a nested query)
+    that spells one of the core's select-list aliases (`ident_eq`) and resolves `Missing`.
+  - Silent when an input column of that name exists, or when the columns are not known.
+- **12 `correctness.identifier-too-long`** (Syntax, Warning, PostgreSQL).
+  - Fires on a `NAME`/`NAME_REF` token whose identifier (quotes removed, doubled quotes
+    undone) is over `PG_MAX_IDENT_BYTES` (63) bytes.
+  - Arguments: the name as written, and the truncated form (`sql_ident::fold`).
+- **13-16 `destructive.*`** (Syntax, Warning) are the classifier's `StmtReport::destructive`
+  reasons:
+  - `NoWhere` on a `DELETE` → 13, on an `UPDATE` → 14. The DML is the `DELETE_STMT` or
+    `UPDATE_STMT` of our tree that holds the reason's target, else the report's kind.
+  - `AlwaysTrue` → 15; `JoinWithoutOn` → 16.
+  - Range: that UPDATE or DELETE (a data-modifying CTE's own DELETE; else the statement).
+    Argument: the target as written.
+  - A statement with parse errors is not run, as for every rule without `accepts_error_nodes`.
+  - `delete_without_where_matches_safe07_code` checks 22 statements over four dialects (the
+    UNSAFE rows of `alg/13` SAFE-07 and more): the `destructive.*` findings are exactly the
+    classifier's reasons, mapped by code.
+- **17 `suspicious.read-only-side-effect`** (Syntax, Error).
+  - `LintConfig::connection_profile: Option<sql_safety::Profile>` is a session fact the app
+    sets (T40), like `sql_mode`, and is layered like the other facts.
+  - With a read-only profile (`ReadOnly`, `ReadOnlyPlusExplain`), the rule fires when
+    `decide(report, profile, Actor::Human)` does not allow the statement. `None` or another
+    profile: silent.
+  - So it says what Run refuses, including a `SELECT nextval(…)` the parser calls a select,
+    and not the harmless `SET` the policy relaxes.
+  - Argument: the decision's class (`session`, `write`, `ddl`, `admin`, `unknown`; the message
+    selects on it).
+- **18 `suspicious.unused-cte`** (Semantic, Warning; fix `unused-cte.remove`, Unsafe).
+  - Silent on an empty scope tree.
+  - A CTE is unused when no name token of the statement outside it loosely spells its name
+    (unquoted, ASCII lower case). Exceptions:
+    - another CTE's own name (a shadowing inner `WITH`);
+    - a one-part table reference that resolves `Found` elsewhere or `Missing`.
+  - Every other spelling, or an `Unknown` resolution, counts as a use (R-M5-57).
+  - A self-reference in a recursive body does not count. A data-modifying CTE is never
+    reported (it runs anyway).
+- **19 `suspicious.implicit-cross-join`** (Semantic, Info).
+  - Looks at a `SELECT` core with two or more comma FROM items. Items are joined by the
+    top-level `AND` conjuncts of `WHERE`:
+    - a qualified column joins the items its qualifier may name (loose);
+    - an unqualified column joins the one item whose table it resolves to.
+  - A column that cannot be placed silences the core. A `LATERAL` subquery, table function,
+    `JSON_TABLE` or `XMLTABLE` item silences it too.
+  - Each component after the first is reported at its first item.
+  - Silent on an empty scope tree.
+- **20 `style.identifier-needs-quoting`** (Syntax, Warning, `accepts_error_nodes`; fix
+  `identifier-needs-quoting.quote`, Safe).
+  - Fires on a bare word where the parser recorded `ReservedWordAsIdentifier`, or SQLite's
+    `ExpectedIdentifier` at a reserved word (`sql_parser::is_reserved_word`) alone in an error
+    node.
+  - The fix spells the name the server would have stored: PostgreSQL folds it first, through
+    `sql_ident::quote_at` at the token's position.
+- **Fix forms** (named exception in `fix.rs::read_form`, the `## m5-t31` carry; `read_form`
+  now also takes the whole text's parse errors):
+  - `unused-cte.remove`: deletes exactly `suspicious::remove_span`, with nothing inserted.
+    - Spans: the whole `WITH` clause (plus following blanks) for a single CTE; the CTE plus its
+      following comma (plus blanks); or, for the last CTE, the preceding comma plus the CTE.
+    - Not offered when a comment would go.
+    - Re-proven in `read_form`: scopes are rebuilt over `FixEnv::catalog` (or no catalog), and
+      `cte_unused` must hold, else `Unproven`.
+    - The reference text holds two blanks in the span, and the usual chain verifies it.
+    - Unsafe: only `FixPick::One` or `FixPick::Fix` apply it; `All` and `fix_loop` never do.
+  - `identifier-needs-quoting.quote`: replaces exactly the reported token with
+    `style::quoted_word`; the token must still carry the parse error.
+- **Registry and messages.**
+  - `rules::registry()` concatenates the five modules' rule lists in SQL-LINT-02's order (20
+    rules) once.
+  - `rules::message_args(id)` names each message's arguments by position, for the 20 rules
+    and the 3 `meta.*` notes; the app (T39) passes argument `i` as that variable.
+  - `rules::FIX_CODES` lists the 6 fix codes.
+- **Fluent and docs.**
+  - `lint-<rule id with . as ->` (value plus `.title`) for the 20 rules and the 3 `meta.*`
+    notes, and `lint-fix-<fix code with . as ->` for the 6 fix labels.
+  - EN and TR; TR is marked "Review: PO"; SQL text stays verbatim.
+  - `locales/{en,tr}/docs/lints/<rule id>.md`: id, group, default severity, analysis level,
+    dialects, fix (with its codes), what it reports, a reported and a not-reported SQL example
+    (never translated), notes, and how to suppress it.
+  - `every_rule_has_en_and_tr_docs_and_fluent_ids` checks every message's variables against
+    `message_args`, every fix label, and every doc's facts, and that no doc names a missing
+    rule.
+- **Corpus** (`tests/corpus.rs`):
+  - Script mode as `sql-sema` reads a script: `fold_effects` over the earlier statements'
+    `stmt_effects`, and `overlay_view` with `CatalogLookup::overlay`.
+  - `connection.read_only` maps to `connection_profile` (`ReadOnly` / `ReadWriteDml`).
+  - INSP-04, -08, -14 and -26 are flipped to `active`: all 12 INSP rows of the v1 rules run,
+    and the ignored gate test `no_pending_insp_rows_at_the_gate` passes.
+  - The UNSAFE-02 and -04 parity rows are goldens in `rules_13_to_16_destructive`; there is no
+    UNSAFE lint family in the corpus.
+
+### Named exceptions
+
+- `sql-lint/Cargo.toml` and `Cargo.lock` (R-M5-84).
+- `sql-lint/src/engine.rs`: `Rule::{uses_safety, check_safety}` (default methods) and the
+  once-per-statement classification.
+- `sql-lint/src/config.rs`: `LintConfig::connection_profile`.
+- `sql-lint/src/fix.rs`: the two forms, plus `read_form`'s `errors` argument.
+- The `lint-` Fluent prefix:
+  - `hacivat-l10n-schema::is_valid_id`;
+  - `xtask/src/l10n/rules.rs::domain_prefixes` (`hacivat-core`);
+  - `xtask/src/l10n/code_scan.rs::ID_MODULES`;
+  - `locales/_schema/dynamic-ids.toml` (family `lint-*`: the ids are built at runtime).
+- T31's tests:
+  - `rules_correctness.rs::unknown_lookup_never_reports` now filters to `correctness.*`.
+    `SELECT id FROM customers, orders` is a certain implicit cross join whatever the catalog
+    says. `unknown_lookup_never_reports_for_rules_11_to_20` covers the new rules.
+  - `seams.rs::stub_lint_reports_nothing` became `delete_from_t_is_delete_without_where`
+    (exactly rule 13 over `DELETE FROM t`; the `## m5-t31` deviation 3 carry).
+
+### Deviations
+
+1. **"Weak warning" is `Info`** (R-M5-84 accepted it).
+2. **Rule 20 covers reserved words only.** It reports what the parser marks: a reserved word in
+   a name position, which the server refuses. The other "misread" case of SQL-RES-02 is left to
+   `correctness.unknown-relation`: PostgreSQL folding `Users` to `users` while only `"Users"`
+   exists. A `-` inside a name is a different statement, not one name.
+3. **Rule 11 and rule 2 may both report** the same `WHERE` alias (rule 2's `Missing`, with a
+   catalog). The codes differ, so T35's dedup by `(range, code)` keeps both. Rule 11's message
+   says why.
+4. **Rule 17's level is `Syntax`.** The classifier runs without a catalog (T25's reading);
+   SQL-LINT-02's "(+Catalog)" (function volatility) arrives when T36 passes sema's report.
+
+### Carries
+
+- **T36:** pass the cached `safety` report instead of classifying again (R-M5-84). The lint
+  then uses the report the badge shows.
+- **T40:** fill `LintConfig::connection_profile` from the connection's profile (and keep it
+  `None` when unknown). Offer `unused-cte.remove` only as an explicit pick (it is Unsafe; "fix
+  all" already skips it). Show the `.title` and the docs.
+- **T39:** render `lint-<id>` with the variables of `sql_lint::rules::message_args(id)` in
+  argument order. Fix labels are `lint-fix-<code>`.
+- **T42:** the rule table can list `rules::registry()` with each `lint-<id>.title`.
+
+
+## m5-t32-fu — one source per unknown name in sema (R-M5-85); the sema tests' lint budget
+
+After merging m5 332de35e (T25), seven `sql-sema` tests failed on plain m5 too (T25 meets T31):
+`analyse` reported each unknown name twice, as `resolve.missing-*` and as lint rule 2's
+`correctness.unknown-column`.
+
+- **R-M5-85 (controller; named exception in T25's `sql-sema/src/queries.rs`).**
+  - `resolve.missing-*` (the certain misses of `diagnostics`) is the one source of truth for
+    an unknown name.
+  - Sema's `lint` query drops `lint.correctness.unknown-relation` / `.unknown-column` when a
+    `resolve.missing-*` diagnostic of the same statement has the same range and the same name
+    (white space ignored).
+  - It reads `diagnostics` only when such a lint finding exists.
+  - The rules stay in `sql-lint` for direct callers (the INSP corpus, Karagöz later).
+  - The seven tests pass as written; `tests/lint_dedupe.rs` pins the rule, and other lint
+    findings are kept.
+  - **Carry → T35** (hover and diagnostics aggregation): keep this one-source rule when
+    aggregating.
+- **The sema tests' lint budget.**
+  - `review_fr1::incremental_equals_fresh_under_random_edits` flaked: under machine load a
+    wall-clock `meta.rule-budget` note (5 ms) appeared in one run and not in the other.
+  - `tests/support::base()` now gives every sema test file configuration a 10 s budget, as
+    `sql-lint`'s tests do; `engine.rs` tests the budget itself deterministically.
+  - **Carry → T43:** measure the per-rule budget in thread CPU time, not wall clock.
+
+## m5-t32-fr1 — review fix round 1 (supersedes the m5-t32 points named below)
+
+Hostile review of `fe5c1906`. Rules 13-16 matched the classifier in 80+ probes, rule 17 behaves
+as specified, the quote fix spells the right name on PostgreSQL and MySQL, and the R-M5-85
+dedupe is safe. Tests: the `## m5-t32-fr1` parts of `sql-lint/tests/rules_rest.rs`.
+
+- **C1 → R-M5-86 (controller): the SQLite quote fix needs the catalog.** Supersedes rule 20's
+  fix as described in `## m5-t32`.
+  - SQLite reads a `"…"` that names no column as a string (the DQS fallback). So
+    `DELETE FROM t WHERE all <> 1` fixed to `WHERE "all" <> 1` would compare two strings and
+    delete every row when `t` has no column `all`.
+  - On SQLite the fix is offered only when `style::sqlite_quote_proven` holds. It puts the
+    quoted name in place of the word, re-parses the statement and builds its scopes over the
+    catalog. The quoted name must then resolve `Found` and not ambiguous: a column in a column
+    position, or a relation in a `TABLE_REF`.
+  - `read_form` proves it again with `FixEnv::{catalog, context}`. Without a catalog the result
+    is `Unproven`.
+  - Without the proof, the diagnostic stays and has no fix. PostgreSQL, MySQL and MariaDB are
+    unchanged: their quotes always name an identifier.
+  - Tested by `sqlite_quote_fix_needs_the_catalog`, using the review's DELETE:
+    - no catalog: no fix;
+    - a catalog without the column: no fix;
+    - the column present: fixed, and `Unproven` without that catalog;
+    - a `FROM select` with and without the table.
+  - **Carry C-M5-10 → T27 (SAFE-07 semantic):** on SQLite, a `"x"` that resolves to no column
+    is a string under DQS. So `WHERE "x" <> 1` is in effect always true, and the classifier
+    must flag it. An unknown resolution must be treated as possibly constant.
+- **I1 — non-ASCII names may fold alike.** Supersedes the "loose" comparison of rules 18 and
+  19.
+  - `suspicious::may_equal` replaces the ASCII-only equality. Two loose keys may name the same
+    object when they are equal. They also may when they have the same length and every
+    differing character pair holds a non-ASCII character.
+    - This covers MySQL with an unknown `lower_case_table_names` (`İl` and `il`, `ÇTE` and
+      `çte`) and PostgreSQL on a single-byte or unknown encoding.
+  - `cte_unused` treats such a token as a possible use, asking `resolve_name` for one-part
+    table references, as for equal keys.
+  - Rule 19 matches a qualifier to every item it may name.
+  - Tested by `non_ascii_names_that_may_fold_alike_count_as_the_same`: MySQL, MariaDB and PG
+    without a catalog, `FROM Şehir, b WHERE şehir.id = b.id`, and the certain cases that still
+    report.
+- **Minors.**
+  - **Rule 19, correlated subqueries.** A qualified column whose qualifier names no item is an
+    outer value. Each distinct outer `qualifier.column` is a node of the union-find, so items
+    tied to the same outer value are connected:
+    `EXISTS (SELECT 1 FROM a, b WHERE a.x = o.id AND b.y = o.id)` is silent. Items tied to
+    different outer columns, or to none, still report.
+  - **Rule 12 counts bytes in the server encoding** (`CatalogView::ident_ctx().encoding`).
+    - ASCII names: their length.
+    - UTF-8: UTF-8 bytes.
+    - Single-byte (`PgEncodingClass::SingleByte`): one byte per character, for quoted names
+      only (an unquoted name's high-bit letters fold by the server's locale).
+    - Any other or unknown encoding (no catalog): a non-ASCII name is silent.
+    - The truncated argument follows the same count.
+  - **Rule 11 on MySQL/MariaDB** is silent when the name may be `_rowid` (ASCII caseless).
+    MySQL reads `_rowid` as the integer primary key, which the catalog view does not list.
+  - **Where rules 13-16 are silent (by design).** They report what the classifier says about
+    a statement our tree reads, so they are silent where the engine runs no rule. The gate
+    still classifies and confirms these at Run.
+    - A statement with parse errors (`Parse::errors` or an `ERROR` node; rules 13-17 do not
+      declare `accepts_error_nodes`).
+    - An `UNKNOWN_STMT` (a statement head the grammar does not model).
+    - MySQL/MariaDB executable comments (`/*! DELETE FROM t */`, `/*M! … */`): a comment token
+      to our tree, so no statement node.
+    - Client commands (psql `\…`, mysql `DELIMITER`, sqlite3 `.…`), which are not statements.
+    - Statements inside routine bodies (`CREATE FUNCTION … $$ DELETE … $$`, PostgreSQL `DO`):
+      the classifier itself gives them no SAFE-07 reason (UNSAFE-10).
+  - **Orphan ids and titles.** The l10n check exempts the `lint-*` family from L025, so
+    `every_rule_has_en_and_tr_docs_and_fluent_ids` now fails on:
+    - any `lint-*` message (EN or TR) that names no rule, `meta.*` note or fix code;
+    - any rule or note message without a `.title`.
+  - **Docs.** Rule 20's fix row states the SQLite condition. Rule 12's note states the
+    encoding rule. Rule 11's note mentions `_rowid`.
+
 ## m5-t34 — JOIN and ON inference, ranking, the curated function core
 
 (Task 34: `crates/sql/sql-ide/src/completion/{joins,rank,functions}.rs`,

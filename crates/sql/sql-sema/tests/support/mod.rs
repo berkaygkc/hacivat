@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use sql_catalog::MemCatalog;
 use sql_dialect::{ClientFlavor, DialectCtx, DialectId, ServerVersion};
+use sql_lint::LintConfig;
 use sql_resolve::ResolveMode;
 use sql_sema::{ConnId, FileConfig, FileId, QueryEvent, SqlDb};
 use sql_text::{TextRange, TextSize};
@@ -54,18 +55,32 @@ pub fn catalog(json: &str) -> MemCatalog {
     MemCatalog::from_json(json).expect("a valid catalog")
 }
 
+/// ## m5-t32 (R-M5-85): the default file configuration with a roomy lint budget. The 5 ms
+/// per-rule budget is wall-clock time (`sql-lint`'s `engine.rs` tests it deterministically); a
+/// loaded test machine must not cut a rule and add a `meta.rule-budget` note to one run and not
+/// another (the T43 carry measures it in CPU time).
+pub fn base() -> FileConfig {
+    FileConfig {
+        lint: Arc::new(LintConfig {
+            budget: std::time::Duration::from_secs(10),
+            ..LintConfig::default()
+        }),
+        ..FileConfig::default()
+    }
+}
+
 pub fn script() -> FileConfig {
     FileConfig {
         connection: Some(C),
         mode: ResolveMode::Script,
-        ..FileConfig::default()
+        ..base()
     }
 }
 
 pub fn playground() -> FileConfig {
     FileConfig {
         connection: Some(C),
-        ..FileConfig::default()
+        ..base()
     }
 }
 
