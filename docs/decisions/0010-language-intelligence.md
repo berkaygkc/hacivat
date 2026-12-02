@@ -6884,3 +6884,167 @@ dedupe is safe. Tests: the `## m5-t32-fr1` parts of `sql-lint/tests/rules_rest.r
     - any rule or note message without a `.title`.
   - **Docs.** Rule 20's fix row states the SQLite condition. Rule 12's note states the
     encoding rule. Rule 11's note mentions `_rowid`.
+
+## m5-t33b — aliases, qualification and verified insertion
+
+(Task 33b: `crates/sql/sql-ide/src/completion/{alias,insert}.rs`; tests
+`sql-ide/tests/{alias,insertion}.rs`. Named exceptions below. SQL-COMPL-03, SQL-COMPL-04,
+R-M5-24, R-M5-52, R-M5-56, R-M5-86; corpus rows COMPL-25, -39, ALIAS-01..07, QUAL-01..05 flipped
+(14 of the plan's 15: COMPL-27 under Deviations). Replaces Task 33a's stand-ins
+(`relation_insert`, `alias_for_insert`, the column insertion in `scope_columns`, `plain_alias`)
+as `## m5-t33a` deviation 1 and its carries ask.)
+
+### What is built
+
+- **`alias::generate_alias(&AliasRequest) -> Option<String>`** (SQL-COMPL-03 as written): the
+  custom alias table first (`CustomAliases`, `schema.name` before `name`, byte keys); else the
+  initials of the name's words (`_ - space .`, camel case, digit runs; a leading `tbl`/`t` word
+  dropped when more follow) lowered with **`alias::simple_lowercase`**, the Unicode simple
+  lowercase (`İ` → `i`, `I` → `i`, `ı` stays; never Turkish tailoring, never the full mapping);
+  valid as a bare word of the dialect (its lexer reads one `Word`; on PostgreSQL a non-ASCII
+  letter only on a known multibyte `server_encoding`, R-M5-52, and no upper case), else `t`;
+  equal to the name → none (before and after the suffix, COMPL-14); a keyword of the dialect,
+  a word PostgreSQL quotes at an alias position (`set`) or a collision → `2..=499`, then none.
+  Tests: `şube_kayıtları` → `şk`, `İşlem` → `i`, `MÜŞTERİ` → `m`, `ılık_su` → `ıs`, the spec's
+  table.
+- **Collisions follow the server's rule** (`alias::collides`): `match_key(…, NameClass::Table)`
+  of both names where both keys are pinned (PostgreSQL's fold, SQLite ASCII-caseless,
+  MySQL/MariaDB by `lower_case_table_names`); where either is `ServerDependent` (an unknown
+  `lower_case_table_names`, a non-ASCII cased letter under a caseless rule, a PostgreSQL
+  encoding not known to be UTF-8) a loose key decides: the simple lowercase with `ı` taken as
+  `i`, so `I`/`ı`/`İ`/`i` collide. An alias never meets a name it might equal on the server.
+- **`insert::render_insertion(det, Target) -> Rendered {Proven, Unproven, Refused}`**
+  (SQL-COMPL-04): targets `Relation`, `Cte`, `FileRelation`, `Column`, `Name` (target column
+  lists, `USING` names, output aliases, schemas, databases, types), `Function`, `Keyword`.
+  - **Qualification.** Columns: the table policy (`Always` → `ref.col`, `Never` → `col`,
+    `OnCollisions` → `ref.col` when another visible item of any level has a column of the same
+    key). Relations: the schema policy (`OnCollisions` qualifies a name held by more than one
+    schema of the suggestion scope, QUAL-01); the database policy `Always` adds PostgreSQL's
+    `db.` (the session's database); a system schema (`pg_catalog`, …) is never qualified by
+    policy. Routines: `Always` → `schema.name`; `OnCollisions`/`Never` qualify when the function
+    lookup finds the name's overloads elsewhere (or misses it).
+  - **Quoting.** `sql_ident::quote::quote_at` per position, the catalog's exact spelling, with
+    **`QuoteCtx::pg_server_encoding` wired** from the catalog's identifier context
+    (`IdentCtx::encoding`, which `hacivat-meta` fills from `ServerFacts`; `insert::quote_ctx`).
+    An opened quote keeps the name quoted and closes it. A part whose key is
+    `ServerDependent` (MySQL/MariaDB) is quoted as the catalog spells it and the relation is
+    inserted fully qualified (`` hv.`İşlem` i `` under `lower_case_table_names = 1`).
+  - **Verification (step 4).** The inserted text is lexed with the dialect's lexer (the
+    scratch copy of what lands in the buffer): it must be words and quoted identifiers joined
+    by dots that **spell the intended parts** (PostgreSQL: the part's fold is the stored name;
+    the others: the stored bytes), so no quoting ever changes identity. Then it is re-resolved
+    at the caret: a column through `resolve_column_at` (below) over the same scopes and range
+    `visible_at` read; a relation through the visible CTEs (one of the same name shadows a
+    one-part name) and `CatalogLookup` (SQL-RES-03's layers). The anchor of a column is the
+    resolution of `ref.col`, which must be `Found`, unambiguous and the item's own column (its
+    catalog column, or its derived table's). A text that resolves elsewhere, is ambiguous or
+    missing escalates one level (bare → `ref.col`; bare → `schema.name` → `db.schema.name`, at
+    most three). **Proven**: inserted as is. **Unproven** (no anchor: an uncertain level; a
+    relation lookup that is `Unknown`): offered as the policy writes it (a relation
+    schema-qualified), the detail code suffixed `-unverified`. **Refused** (no level resolves to
+    the item, or a spelling no rule can write): not offered.
+  - **SQLite DQS (R-M5-86).** An unproven text with `"` on SQLite is refused (a `"x"` that
+    names nothing is a string there). Names of the `Name` target exist where offered, so they
+    keep their quotes.
+  - **Aliases.** Where the position takes one (`CompletionContext::takes_alias`, incl. MySQL
+    `DELETE` from 8.0.16, Task 33a): ` a` (Plain), ` AS a` (`WithAs`, and always on SQLite's
+    `UPDATE`/`DELETE` targets, `alias_as`); `Off` gives none unless the statement already names
+    the relation (a self-join, R-M5-24).
+  - **Keywords**: `AsTyped` (lower case when the typed prefix is all lower case, else upper),
+    `Upper`, `Lower`, ASCII only. A keyword inside another item's text (`AS`, `OVER`) is upper
+    case unless `Lower` (the typed prefix is the name's).
+  - **Functions**: `name(┃)`; no argument `name()┃`; window-only `name() OVER (┃)`, or
+    `name(┃) OVER ()` when it takes arguments; aggregates `name(┃)`.
+- **Settings**: `CompletionConfig::insertion: InsertConfig { qualify: {database, schema, table}:
+  QualifyPolicy, aliases: AliasMode, keyword_case: KeywordCase, suggest_scope: SuggestScope,
+  custom_aliases: CustomAliases }`, the defaults of Task 1c's keys (`on_collisions`, `plain`,
+  `as_typed`; `SuggestScope::SearchPath`, no custom aliases). `AllSchemas` lists every schema's
+  relations in an unqualified relation position (`providers::scope_schemas`).
+
+### Decisions
+
+- **Rendered after ranking.** A column's re-resolution reads every column the position sees, so
+  rendering 4,000 visible columns took 78 ms (release). Relations (Task 33a, I1) and now scope
+  columns carry `Candidate::defer: Option<insert::Deferred>` and are rendered for the kept items
+  only (`insert::render_deferred`), which may mark the detail `-unverified` or drop the item.
+  Measured, release: **4,000 visible columns, 200 items, 9.4 ms**
+  (`HV-FACT T33b completion_4k_verified_columns_ms`, test
+  `four_thousand_visible_columns_complete_under_twenty_ms`); 20,000 relations 3.8 ms
+  (`HV-FACT T33a completion_20k_relations_ms`, unchanged budget).
+- **A relation is re-resolved through the catalog lookup, not `resolve_name`.** `relation_in`
+  answers only the paths the tree itself holds (`ScopeTree::rels`), so a new path is `Unknown`
+  there; the CTE check plus `CatalogLookup::relation` is the same layered resolution for the
+  inserted text.
+- **The `+5` "not yet in the select list"** (SQL-COMPL-05 step 3) counts names written in a
+  select list (`TARGET_LIST`) only: QUAL-04's `id`s are both 965 although `ON` mentions them
+  (`Detected::mentioned_columns`, Task 33a's file).
+- **One alias suggestion** at an alias position (A8's "up to 3": the generated one; no other
+  spec-fixed suggestions exist).
+- **`simple_lowercase` uses `char::to_lowercase`** under `#[expect(clippy::disallowed_methods)]`
+  (INV-3 exception, reviewed here): Rust's character mapping is locale-free and equals
+  UnicodeData's simple mapping for every character whose full mapping is one code point; U+0130
+  (the only unconditional multi-code-point lowercase) is mapped to `i` first, and any other
+  multi-code-point result keeps the character. Task 34's Unicode simple lowercase for matching
+  can reuse it.
+
+### Named exceptions
+
+- **`sql-resolve/src/visible.rs`** (Task 33a's module of Task 21's crate): `resolve_column_at
+  (scopes, at: TextRange, path, ctx) -> Lookup<Resolution>`, `resolve_name`'s column answer at a
+  range (the marker's, or the caret's in the original tree), so the insertion is re-resolved
+  exactly where `visible_at` looked.
+- **`sql-ide/src/completion/mod.rs`**: `CompletionConfig::insertion`; `completions` copies it
+  into `Detected`; `Candidate::defer: Option<insert::Deferred>`; **`base_rank`'s `render` is
+  `FnMut(&mut Candidate) -> bool`**, called on the kept items after truncation (a `false` drops
+  the item; the preselection stays with the original first item).
+- **`context.rs`**: `Detected::{scopes, scope_at, insertion, name_schemas}`;
+  `mentioned_columns` from select lists only.
+- **`providers.rs`**: every insertion through `render_insertion`/`render_deferred`;
+  `scope_schemas`, `is_system_schema` `pub(crate)`; `plain_alias`, `relation_insert`,
+  `alias_for_insert`, `render_forced` and their unit test removed (its cases are in
+  `tests/alias.rs`).
+- **`sql-ide/tests/corpus.rs`**: the rows' settings `completion.qualify.{database,schema,table}`,
+  `completion.aliases`, `completion.suggest_scope`, `completion.custom_aliases` mapped into
+  `InsertConfig`.
+- **Corpus**: the 14 rows' `status` flipped to `active` (nothing else changed).
+
+### Deviations
+
+1. **COMPL-27 stays `pending`.** It needs `row_number` known as window-only, and the seed does
+   not load `pg_catalog` (A4); R-M5-55 routed the curated window-only data to Task 34. The
+   rendering is here: `row_number_gets_over` (a catalog `window` function gives
+   `row_number() OVER (┃)`). **Controller: Task 34 flips COMPL-27** once its curated rows are in.
+2. **The `-unverified` detail suffix** is also set on a column or relation whose insertion
+   could not be re-proven (Task 33a set it on lists read after an unread effect only); codes
+   `compl.detail.{column,outer-column,relation}-unverified`.
+
+### Tests
+
+`alias.rs` 7 (`in_stock_alias_is_is2`, `self_join_alias_is_c2` (ALIAS-03 → `c2`, COMPL-39 →
+`c`), `spec_test_cases`, `custom_alias_comes_first`,
+`non_ascii_capital_initials_use_the_simple_lowercase`,
+`pg_non_ascii_alias_needs_a_known_multibyte_encoding`,
+`collisions_follow_the_server_rule_and_unknown_is_colliding`); `insertion.rs` 8 + 1 perf
+(`insertion_reresolves_to_the_target`, `turkish_identifiers_insert_byte_exact`,
+`row_number_gets_over`, `mixed_case_table_is_quoted`,
+`server_dependent_mysql_name_is_inserted_qualified_and_exact`,
+`mysql_delete_target_alias_follows_the_version`,
+`sqlite_quoted_column_needs_a_proven_resolution`, `keywords_follow_the_keyword_case_setting`;
+`four_thousand_visible_columns_complete_under_twenty_ms`, `#[ignore = "perf"]`); the corpus
+runner over the 14 flipped rows. Red first against the stand-ins (the plan's
+`self_join_alias_is_c2` and `mixed_case_table_is_quoted` already held there: Task 33a's
+stand-in produced those values); mutations checked: dropping the column re-resolution fails
+`insertion_reresolves_to_the_target` and `sqlite_quoted_column_needs_a_proven_resolution`,
+dropping the relation re-resolution fails `insertion_reresolves_to_the_target`.
+
+### Carries
+
+- **Task 34:** `rank` keeps `base_rank`'s render contract (`render(&mut Candidate) -> bool` on
+  the kept items; `false` drops) and `Candidate::defer: Option<insert::Deferred>`; flip
+  COMPL-27; `alias::simple_lowercase` is the Unicode simple lowercase for the matcher; a JOIN
+  item's alias comes from `generate_alias` (through `insert::alias_suggestion` or the same
+  request).
+- **Task 38:** map `completion.{aliases,qualify.*,keyword_case}` into
+  `CompletionConfig::insertion`; render the `-unverified` detail codes above.
+- **Task 42:** `completion.custom_aliases` and `completion.suggest_scope` have no Settings key
+  yet (R-M5-55); `InsertConfig` takes them.

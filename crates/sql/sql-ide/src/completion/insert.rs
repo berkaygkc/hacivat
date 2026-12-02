@@ -1,2 +1,938 @@
-//! Verified insertion (COMPL-04 step 4) (Task 33b). Empty until then: Task 1a writes the module line so the
-//! owning task edits only this file.
+//! Qualification and verified insertion (Task 33b; alg/12 SQL-COMPL-04): the exact text an
+//! accepted item inserts.
+//!
+//! [`render_insertion`] writes one item:
+//! 1. **Columns** take the table policy (`completion.qualify.table`, for an aliased item and a
+//!    plain one alike): `Always` → `ref.col`, `Never` → `col`, `OnCollisions` (default) →
+//!    `ref.col` only when another visible item, of this level or an outer one, has a column of
+//!    the same key.
+//! 2. **Relations** take the schema policy (`completion.qualify.schema`): `Always` →
+//!    `schema.name`, `Never` → `name`, `OnCollisions` → `schema.name` when the name is in more
+//!    than one schema of the suggestion scope ([`SuggestScope`]); the database policy adds
+//!    PostgreSQL's `db.` (`Always`, the session's database). Built-ins in a system schema
+//!    (`pg_catalog`, …) are never qualified by policy. **Routines** take the schema policy the
+//!    same way, against the overloads the function lookup finds.
+//! 3. Each part is **quoted** by `sql_ident::quote::quote_at` for its position (the session's
+//!    PostgreSQL `server_encoding` wired from the catalog's identifier context, R-M5-52), in the
+//!    catalog's exact spelling; an opened quote keeps the name quoted and is closed. A part
+//!    whose key is `ServerDependent` (MySQL/MariaDB: a non-ASCII capital under a caseless
+//!    `lower_case_table_names`, or an unknown one) is inserted **fully qualified and quoted**.
+//! 4. **Verify.** The inserted text is lexed with the dialect's lexer (the "scratch copy" of
+//!    what will be in the buffer) and must spell exactly the intended parts, then re-resolved
+//!    at the caret: a column through the scopes the position sees
+//!    (`sql_resolve::visible::resolve_column_at`, the resolver's own column rule), a relation
+//!    through the visible CTEs (a CTE of the name shadows it) and the layered catalog lookup
+//!    (SQL-RES-03). A text that resolves elsewhere, is ambiguous, or is missing escalates one
+//!    qualification level and is tried again (at most three levels). A column whose intended
+//!    target cannot be proven (an uncertain level) is offered as the policy writes it, its
+//!    detail code marked `-unverified`; one that resolves elsewhere at every level is not
+//!    offered. A relation no lookup can prove (an unloaded namespace, a server-dependent key)
+//!    is inserted schema-qualified and marked the same way.
+//! 5. **Keywords** in `completion.keyword_case`: `AsTyped` (default: lower case when the typed
+//!    prefix is all lower case, else upper), `Upper` or `Lower`; ASCII only.
+//! 6. **Functions**: `name(┃)`; a call that takes no argument `name()┃`; a window-only function
+//!    `name() OVER (┃)` (`name(┃) OVER ()` when it takes arguments); aggregates `name(┃)`.
+//!
+//! **SQLite and DQS.** SQLite reads an unresolvable `"x"` in an expression as a string literal,
+//! so a double-quoted scope column or relation is offered only when step 4 proves it names
+//! the object (R-M5-86's rule: only where the catalog proves existence). Every other quoted
+//! name is one that exists where it is offered (a target relation's catalog column, a
+//! select-list alias the clause sees, a listed schema or type), so SQLite resolves it as the
+//! name.
+//!
+//! **Cost.** A scope column's re-resolution reads every column the position sees, so relations
+//! and scope columns are rendered after ranking, for the kept items only ([`Deferred`],
+//! [`render_deferred`]; 4,000 visible columns in 9 ms, release).
+//!
+//! Aliases (SQL-COMPL-03) come from [`super::alias::generate_alias`]; this module renders them
+//! (`tbl a`, `tbl AS a`, SQLite's DML targets `AS a`) where the position takes one.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use sql_catalog::lookup::Lookup;
+use sql_catalog::types::{FnKind, FnSig, RelRef};
+use sql_catalog::{CatalogView, OverlayView};
+use sql_dialect::{DialectCtx, DialectId};
+use sql_ident::key::{FoldRule, IdentCtx, NameClass, match_key};
+use sql_ident::quote::{PgEncodingClass, Position, QuoteCtx, quote_at};
+use sql_ident::{Ident, fold::fold, ident_eq};
+use sql_lexer::{LexState, TokenKind};
+use sql_resolve::visible::{VisibleColumn, VisibleCte, VisibleItem, VisibleSource};
+use sql_resolve::{CatalogLookup, NamePart, RelationLookup, Resolved};
+use sql_text::TextSize;
+
+use super::InsertText;
+use super::alias::{AliasRequest, CustomAliases, generate_alias};
+use super::context::{Detected, is_pg};
+
+// --- settings -------------------------------------------------------------------------------
+
+/// When an inserted name carries its qualifier (`completion.qualify.*`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum QualifyPolicy {
+    Always,
+    /// Only where the bare name would be ambiguous or name something else (default).
+    #[default]
+    OnCollisions,
+    /// Never by policy; a name that would resolve elsewhere bare is still qualified (step 4).
+    Never,
+}
+
+/// One policy per level (`completion.qualify.{database,schema,table}`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct QualifyConfig {
+    pub database: QualifyPolicy,
+    pub schema: QualifyPolicy,
+    /// A column qualified by its item's alias or name.
+    pub table: QualifyPolicy,
+}
+
+/// `completion.aliases` (R-M5-24): a relation completed where an alias may follow gets none,
+/// a plain one (`customers c`, default) or one with `AS`. A relation the statement already
+/// names (a self-join) always gets one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum AliasMode {
+    Off,
+    #[default]
+    Plain,
+    WithAs,
+}
+
+/// `completion.keyword_case` (ASCII only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum KeywordCase {
+    /// Lower case when the typed prefix is all lower case, else upper (default).
+    #[default]
+    AsTyped,
+    Upper,
+    Lower,
+}
+
+/// Which schemas an unqualified relation position lists (SQL-COMPL-04 step 2's "suggestion
+/// scope").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SuggestScope {
+    /// The search path (default).
+    #[default]
+    SearchPath,
+    /// Every schema the catalog lists.
+    AllSchemas,
+}
+
+/// How accepted items are written (SQL-COMPL-03/04 settings; Task 38 maps the app's settings).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct InsertConfig {
+    pub qualify: QualifyConfig,
+    pub aliases: AliasMode,
+    pub keyword_case: KeywordCase,
+    pub suggest_scope: SuggestScope,
+    pub custom_aliases: CustomAliases,
+}
+
+// --- rendering ------------------------------------------------------------------------------
+
+/// What is inserted.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Target<'t> {
+    /// A catalog relation.
+    Relation(&'t RelRef),
+    /// A visible CTE (its index in `Visible::ctes`).
+    Cte(&'t VisibleCte, usize),
+    /// A relation the file's DDL created (no catalog).
+    FileRelation(&'t str),
+    /// A column of a visible item; `collides`: another visible item has a column of its key.
+    Column {
+        item: &'t VisibleItem,
+        column: &'t VisibleColumn,
+        collides: bool,
+    },
+    /// A bare name at `pos` (a target column list, a schema, a type, an output alias).
+    Name(&'t str, Position),
+    Function(&'t FnSig),
+    /// A keyword, by its upper-case text.
+    Keyword(&'t str),
+}
+
+/// The rendered insertion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Rendered {
+    /// The text re-resolves to the item.
+    Proven(InsertText),
+    /// The text could not be re-resolved (an uncertain scope, an unknown lookup): offered as
+    /// the policy writes it, marked unverified.
+    Unproven(InsertText),
+    /// No text names the item here: not offered.
+    Refused,
+}
+
+impl Rendered {
+    pub(crate) fn text(self) -> Option<InsertText> {
+        match self {
+            Rendered::Proven(t) | Rendered::Unproven(t) => Some(t),
+            Rendered::Refused => None,
+        }
+    }
+}
+
+/// Per request: the suggestion scope's schemas and, for a wide scope, how many of them hold
+/// each relation key.
+#[derive(Debug, Default)]
+pub(crate) struct NameSchemas {
+    schemas: Vec<sql_ident::key::IdentKey>,
+    counts: Option<HashMap<String, u32>>,
+}
+
+/// Up to this many schemas in scope, a kept relation looks its name up in each; past it, every
+/// relation of the scope is counted once per request.
+const COUNT_FROM: usize = 8;
+
+/// The quoting facts the statement's catalog knows (PostgreSQL's `server_encoding`, wired from
+/// `ServerFacts` through the catalog's identifier context).
+pub(crate) fn quote_ctx(ident: &IdentCtx) -> QuoteCtx {
+    QuoteCtx {
+        pg_server_encoding: ident.encoding.as_deref().and_then(PgEncodingClass::of),
+        ..QuoteCtx::default()
+    }
+}
+
+/// An insertion rendered after ranking, for the kept items only (its re-resolution is the
+/// costly part: a scope column's is linear in the columns the position sees).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Deferred {
+    /// A catalog relation.
+    Relation(RelRef),
+    /// `Visible::levels[level].items[item].columns[column]` of the request's `Detected`.
+    Column {
+        level: usize,
+        item: usize,
+        column: usize,
+        collides: bool,
+    },
+}
+
+/// Renders a kept candidate's deferred insertion in place: its text, and its detail code marked
+/// `-unverified` when the text could not be re-proven. `false`: no text names the item at the
+/// caret, so it is dropped.
+pub(crate) fn render_deferred(det: &Detected, c: &mut super::Candidate) -> bool {
+    let rendered = match &c.defer {
+        None => return true,
+        Some(Deferred::Relation(rel)) => render_insertion(det, Target::Relation(rel)),
+        Some(Deferred::Column {
+            level,
+            item,
+            column,
+            collides,
+        }) => {
+            let found = det.visible.as_ref().and_then(|v| {
+                let it = v.levels.get(*level)?.items.get(*item)?;
+                Some((it, it.columns.as_ref()?.get(*column)?))
+            });
+            let Some((it, col)) = found else {
+                return false;
+            };
+            render_insertion(
+                det,
+                Target::Column {
+                    item: it,
+                    column: col,
+                    collides: *collides,
+                },
+            )
+        }
+    };
+    match rendered {
+        Rendered::Proven(t) => c.insert = t,
+        Rendered::Unproven(t) => {
+            c.insert = t;
+            if let Some(m) = &mut c.detail
+                && !m.code.ends_with("-unverified")
+            {
+                m.code = Arc::from(format!("{}-unverified", m.code));
+            }
+        }
+        Rendered::Refused => return false,
+    }
+    true
+}
+
+/// The text `target` inserts at the request's caret (module docs).
+pub(crate) fn render_insertion(det: &Detected, target: Target<'_>) -> Rendered {
+    let r = Renderer::new(det);
+    match target {
+        Target::Relation(rel) => r.relation(rel),
+        Target::Cte(cte, i) => r.cte(cte, i),
+        Target::FileRelation(name) => r.file_relation(name),
+        Target::Column {
+            item,
+            column,
+            collides,
+        } => r.column(item, column, collides),
+        Target::Name(name, pos) => r.name(name, pos),
+        Target::Function(f) => r.function(f),
+        Target::Keyword(k) => Rendered::Proven(plain(r.keyword(k))),
+    }
+}
+
+/// The alias suggestions at an alias position (A8): SQL-COMPL-03's output for the relation
+/// written before it.
+pub(crate) fn alias_suggestion(
+    det: &Detected,
+    schema: Option<&str>,
+    written: &Ident,
+) -> Option<String> {
+    Renderer::new(det).alias(schema, &written.text, written)
+}
+
+fn plain(text: String) -> InsertText {
+    InsertText {
+        text: Arc::from(text),
+        caret: None,
+    }
+}
+
+struct Renderer<'a> {
+    det: &'a Detected,
+    cfg: &'a InsertConfig,
+    d: DialectId,
+    ident: IdentCtx,
+    qctx: QuoteCtx,
+}
+
+/// The most qualification levels tried (bare, schema, database: SQL-COMPL-04 step 4's "max 3").
+const MAX_LEVELS: usize = 3;
+
+impl<'a> Renderer<'a> {
+    fn new(det: &'a Detected) -> Self {
+        let ident = det.ident_ctx();
+        Renderer {
+            det,
+            cfg: &det.insertion,
+            d: det.dialect.id,
+            qctx: quote_ctx(&ident),
+            ident,
+        }
+    }
+
+    fn dialect(&self) -> &DialectCtx {
+        &self.det.dialect
+    }
+
+    fn view(&self) -> Option<&OverlayView> {
+        self.det.view.as_ref()
+    }
+
+    fn lookup(&self) -> Option<CatalogLookup<'_>> {
+        self.view()
+            .map(|v| CatalogLookup::overlay(v, &self.det.stmt_ctx))
+    }
+
+    // --- parts ---------------------------------------------------------------------------
+
+    /// `name` inside `d`'s quote character (a forced quote: a CTE written quoted, a
+    /// server-dependent name).
+    fn forced(&self, name: &str) -> String {
+        let q = if matches!(self.d, DialectId::MySql | DialectId::MariaDb) {
+            '`'
+        } else {
+            '"'
+        };
+        quoted_with(name, q, q)
+    }
+
+    /// The last part as typed: inside the user's opened quote (closed), else quoted where `pos`
+    /// needs it. `None`: no rule can write it (a NUL; a dialect without a quoting rule and a
+    /// name that is no plain word).
+    fn last_part(&self, name: &str, pos: Position) -> Option<String> {
+        if let Some(q) = self.det.ctx.quote {
+            if name.contains('\0') {
+                return None;
+            }
+            return Some(quoted_with(name, q, close_of(q)));
+        }
+        self.part(name, pos)
+    }
+
+    /// A qualifier or name part quoted where `pos` needs it.
+    fn part(&self, name: &str, pos: Position) -> Option<String> {
+        match quote_at(self.d, name, pos, &self.qctx) {
+            Ok(s) => Some(s),
+            // No verified rule for the dialect: the bare name, if the lexer reads it as one
+            // word naming itself (checked by `spells`).
+            Err(_) if !name.contains('\0') => Some(name.to_owned()),
+            Err(_) => None,
+        }
+    }
+
+    /// Whether `name`'s key under `class` is pinned (else the server's rule decides, R-M4-41).
+    fn pinned(&self, name: &str, class: NameClass) -> bool {
+        match_key(self.d, &self.ident, name, true, class).is_ok()
+    }
+
+    /// The written parts of `text` as the dialect's lexer reads them: words and quoted
+    /// identifiers separated by dots, nothing else. `None` for anything else (the text would not
+    /// be read as one name).
+    fn lex_path(&self, text: &str) -> Option<Vec<Ident>> {
+        let profile = sql_dialect::lex_profile(self.dialect()).ok()?;
+        let lexed = sql_lexer::lex(text, profile, self.dialect().modes, &LexState::Initial);
+        if !lexed.errors().is_empty() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        let mut want_name = true;
+        for i in 0..lexed.len() {
+            let s = &text[lexed.range(i)];
+            match (lexed.kind(i), want_name) {
+                (TokenKind::Word, true) => parts.push(Ident {
+                    text: Arc::from(s),
+                    quoted: false,
+                }),
+                (TokenKind::QuotedIdent, true) => parts.push(unquote(s)?),
+                (TokenKind::Dot, false) => {}
+                _ => return None,
+            }
+            want_name = !want_name;
+        }
+        (!want_name).then_some(parts)
+    }
+
+    /// Whether the written `part` names the stored `name` exactly (never a quoted or bare
+    /// spelling that changes identity): PostgreSQL's fold of the part is the stored name; every
+    /// other dialect's text is the stored name byte for byte.
+    fn spells(&self, part: &Ident, name: &str) -> bool {
+        if is_pg(self.d) {
+            *fold(self.d, &part.text, part.quoted) == *name
+        } else {
+            *part.text == *name
+        }
+    }
+
+    /// Whether `parts` spell `names` one by one.
+    fn spells_all(&self, parts: &[Ident], names: &[&str]) -> bool {
+        parts.len() == names.len() && parts.iter().zip(names).all(|(p, n)| self.spells(p, n))
+    }
+
+    // --- relations ---------------------------------------------------------------------------
+
+    fn relation(&self, rel: &RelRef) -> Rendered {
+        let Some(name) = self.last_part(&rel.name, Position::Relation) else {
+            return Rendered::Refused;
+        };
+        let alias = self.alias_text(Some(&rel.schema), &rel.name);
+        let with_alias = |t: String| {
+            let mut t = t;
+            if let Some(a) = &alias {
+                t.push_str(a);
+            }
+            t
+        };
+        let lookup = self.lookup();
+        let found = |parts: &[Ident]| {
+            lookup
+                .as_ref()
+                .map(|l| l.relation(parts))
+                .unwrap_or(Lookup::Unknown(sql_catalog::UnknownReason::NotLoaded))
+        };
+        // A qualifier typed before the part: the name only (the qualifier stays).
+        if !self.det.ctx.qualifier.is_empty() {
+            let mut path = self.det.ctx.qualifier.clone();
+            let Some(parts) = self.lex_path(&name) else {
+                return Rendered::Refused;
+            };
+            if !self.spells_all(&parts, &[&*rel.name]) {
+                return Rendered::Refused;
+            }
+            path.extend(parts);
+            let text = plain(with_alias(name));
+            return match found(&path) {
+                Lookup::Found(hit) if hit.info.name == *rel => Rendered::Proven(text),
+                _ => Rendered::Unproven(text),
+            };
+        }
+        // The levels: bare, schema, PostgreSQL's database.
+        // A part whose key the server's rule decides (R-M4-41) is quoted exactly as the catalog
+        // spells it, and the name is then inserted fully qualified.
+        let name_dependent = !self.pinned(&rel.name, NameClass::Table);
+        let schema_dependent = !self.pinned(&rel.schema, NameClass::Schema);
+        let server_dependent = name_dependent || schema_dependent;
+        let name = if name_dependent && self.det.ctx.quote.is_none() {
+            self.forced(&rel.name)
+        } else {
+            name
+        };
+        let schema = if schema_dependent {
+            self.forced(&rel.schema)
+        } else {
+            match self.part(&rel.schema, Position::Relation) {
+                Some(s) => s,
+                None => return Rendered::Refused,
+            }
+        };
+        let mut levels: Vec<(String, Vec<&str>)> = vec![
+            (name.clone(), vec![&*rel.name]),
+            (format!("{schema}.{name}"), vec![&*rel.schema, &*rel.name]),
+        ];
+        let database = self.det.stmt_ctx.session.database.clone();
+        if is_pg(self.d)
+            && let Some(db) = &database
+            && let Some(dbt) = self.part(db, Position::Relation)
+        {
+            levels.push((
+                format!("{dbt}.{schema}.{name}"),
+                vec![&**db, &*rel.schema, &*rel.name],
+            ));
+        }
+        levels.truncate(MAX_LEVELS);
+        let system = super::providers::is_system_schema(&rel.schema);
+        let mut start = match self.cfg.qualify.schema {
+            _ if server_dependent => 1,
+            _ if system => 0,
+            QualifyPolicy::Always => 1,
+            QualifyPolicy::Never => 0,
+            QualifyPolicy::OnCollisions => usize::from(self.in_several_schemas(rel)),
+        };
+        if self.cfg.qualify.database == QualifyPolicy::Always && levels.len() > 2 && !system {
+            start = 2;
+        }
+        for (text, names) in &levels[start..] {
+            let Some(parts) = self.lex_path(text) else {
+                continue;
+            };
+            if !self.spells_all(&parts, names) {
+                continue;
+            }
+            if parts.len() == 1 && self.cte_shadows(&parts[0]).is_some() {
+                continue;
+            }
+            if let Lookup::Found(hit) = found(&parts)
+                && hit.info.name == *rel
+            {
+                return Rendered::Proven(plain(with_alias(text.clone())));
+            }
+        }
+        // Not proven (an unknown lookup): schema-qualified (the database too only by policy),
+        // if the text spells the relation at all.
+        let (text, names) = &levels[start.max(1).min(levels.len() - 1)];
+        match self.lex_path(text) {
+            Some(parts) if self.spells_all(&parts, names) => {
+                self.unproven(with_alias(text.clone()))
+            }
+            _ => Rendered::Refused,
+        }
+    }
+
+    /// The visible CTE a one-part relation name would resolve to (the innermost first).
+    fn cte_shadows(&self, part: &Ident) -> Option<usize> {
+        self.det
+            .visible
+            .as_ref()?
+            .ctes
+            .iter()
+            .position(|c| ident_eq(self.d, &c.name, part))
+    }
+
+    /// The view the suggestion scope's lists are read from (the connection's after an unread
+    /// effect, as the provider reads them).
+    fn list_view(&self) -> Option<&dyn CatalogView> {
+        let view = self.view()?;
+        Some(if self.det.stmt_ctx.effects_unknown {
+            &**view.base()
+        } else {
+            view
+        })
+    }
+
+    /// Whether the relation's name is held by more than one schema of the suggestion scope.
+    fn in_several_schemas(&self, rel: &RelRef) -> bool {
+        let Some(rule) = FoldRule::for_names(self.d, &self.ident, NameClass::Table) else {
+            return true;
+        };
+        let Some(view) = self.list_view() else {
+            return false;
+        };
+        let ns = self
+            .det
+            .name_schemas
+            .get_or_init(|| self.name_schemas(view, rule));
+        if ns.schemas.len() < 2 {
+            return false;
+        }
+        let key = rule.key(&rel.name);
+        match &ns.counts {
+            Some(counts) => counts.get(key.as_str()).is_some_and(|&n| n > 1),
+            None => {
+                ns.schemas
+                    .iter()
+                    .filter(|s| matches!(view.relation(s, &key), Lookup::Found(_)))
+                    .count()
+                    > 1
+            }
+        }
+    }
+
+    /// The suggestion scope's schemas; past [`COUNT_FROM`] of them, every relation key with the
+    /// number of schemas holding it (one pass over the lists the provider read).
+    fn name_schemas(&self, view: &dyn CatalogView, rule: FoldRule) -> NameSchemas {
+        let schemas = super::providers::scope_schemas(
+            view,
+            &self.det.stmt_ctx,
+            self.cfg,
+            self.d,
+            &self.ident,
+        );
+        let counts = (schemas.len() > COUNT_FROM).then(|| {
+            let mut out: HashMap<String, u32> = HashMap::new();
+            for key in &schemas {
+                if let Lookup::Found(list) = view.relations(key) {
+                    let mut seen = std::collections::HashSet::new();
+                    for r in list.iter() {
+                        let k = rule.key(&r.name.name).as_str().to_owned();
+                        if seen.insert(k.clone()) {
+                            *out.entry(k).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+            out
+        });
+        NameSchemas { schemas, counts }
+    }
+
+    fn cte(&self, cte: &VisibleCte, index: usize) -> Rendered {
+        let text = if self.det.ctx.quote.is_some() {
+            self.last_part(&cte.name.text, Position::Relation)
+        } else if cte.name.quoted {
+            Some(self.forced(&cte.name.text))
+        } else {
+            self.part(&cte.name.text, Position::Relation)
+        };
+        let Some(text) = text else {
+            return Rendered::Refused;
+        };
+        let Some(parts) = self.lex_path(&text) else {
+            return Rendered::Refused;
+        };
+        // The name names this CTE: the first visible CTE it matches.
+        let [part] = parts.as_slice() else {
+            return Rendered::Refused;
+        };
+        if self.cte_shadows(part) != Some(index) {
+            return Rendered::Refused;
+        }
+        let mut text = text;
+        if let Some(a) = self.alias_text(None, &cte.name.text) {
+            text.push_str(&a);
+        }
+        Rendered::Proven(plain(text))
+    }
+
+    /// A relation the file's DDL created, with no catalog to re-resolve it against.
+    fn file_relation(&self, name: &str) -> Rendered {
+        let Some(mut text) = self.last_part(name, Position::Relation) else {
+            return Rendered::Refused;
+        };
+        match self.lex_path(&text) {
+            Some(parts) if self.spells_all(&parts, &[name]) => {}
+            _ => return Rendered::Refused,
+        }
+        if let Some(a) = self.alias_text(None, name) {
+            text.push_str(&a);
+        }
+        self.unproven(text)
+    }
+
+    /// An insertion that could not be re-proven: offered marked, except a double-quoted name on
+    /// SQLite, which DQS may read as a string (R-M5-86: only where the catalog proves it).
+    fn unproven(&self, text: String) -> Rendered {
+        if self.d == DialectId::Sqlite && text.contains('"') {
+            Rendered::Refused
+        } else {
+            Rendered::Unproven(plain(text))
+        }
+    }
+
+    // --- aliases -----------------------------------------------------------------------------
+
+    /// The text after an inserted relation where the position takes an alias: ` a`, ` AS a`.
+    fn alias_text(&self, schema: Option<&str>, name: &str) -> Option<String> {
+        if !self.det.ctx.takes_alias {
+            return None;
+        }
+        let own = Ident {
+            text: Arc::from(name),
+            quoted: true,
+        };
+        let self_join = self.det.mentioned.iter().any(|m| ident_eq(self.d, m, &own));
+        let mode = match self.cfg.aliases {
+            AliasMode::Off if self_join => AliasMode::Plain,
+            AliasMode::Off => return None,
+            m => m,
+        };
+        let a = self.alias(schema, name, &own)?;
+        Some(if self.det.ctx.alias_as || mode == AliasMode::WithAs {
+            format!(" {} {a}", self.inner_keyword("AS"))
+        } else {
+            format!(" {a}")
+        })
+    }
+
+    /// SQL-COMPL-03's alias of `name` against the statement's names (`own`, the relation's own
+    /// name as written, is compared by step 6, not as a taken name).
+    fn alias(&self, schema: Option<&str>, name: &str, own: &Ident) -> Option<String> {
+        let taken: Vec<NamePart> = self
+            .taken_names()
+            .into_iter()
+            .filter(|t| !ident_eq(self.d, t, own))
+            .collect();
+        generate_alias(&AliasRequest {
+            dialect: self.dialect(),
+            ident: &self.ident,
+            quote: &self.qctx,
+            schema,
+            name,
+            taken: &taken,
+            custom: &self.cfg.custom_aliases,
+        })
+    }
+
+    /// The names an alias must not collide with: the statement's aliases, relations and CTEs.
+    fn taken_names(&self) -> Vec<NamePart> {
+        let mut t = self.det.aliases_in_use.clone();
+        t.extend(self.det.mentioned.iter().cloned());
+        if let Some(v) = &self.det.visible {
+            t.extend(v.ctes.iter().map(|c| c.name.clone()));
+        }
+        t
+    }
+
+    // --- columns -----------------------------------------------------------------------------
+
+    fn column(&self, item: &VisibleItem, col: &VisibleColumn, collides: bool) -> Rendered {
+        let Some(name) = self.last_part(&col.name, Position::Column) else {
+            return Rendered::Refused;
+        };
+        let at = self.det.scope_at;
+        let resolve = |text: &str| -> Option<Lookup<sql_resolve::Resolution>> {
+            let mut path = self.det.ctx.qualifier.clone();
+            path.extend(self.lex_path(text)?);
+            Some(sql_resolve::visible::resolve_column_at(
+                &self.det.scopes,
+                at,
+                &path,
+                &self.det.stmt_ctx,
+            ))
+        };
+        // The written name must spell the column.
+        match self.lex_path(&name) {
+            Some(parts) if self.spells_all(&parts, &[&*col.name]) => {}
+            _ => return Rendered::Refused,
+        }
+        let unproven = |text: String| self.unproven(text);
+        // A qualifier typed before the part: the name only.
+        if !self.det.ctx.qualifier.is_empty() {
+            return match resolve(&name) {
+                Some(Lookup::Found(r))
+                    if r.ambiguous.is_empty() && intended(item, col, &r.target) =>
+                {
+                    Rendered::Proven(plain(name))
+                }
+                Some(Lookup::Found(_)) => Rendered::Refused,
+                _ => unproven(name),
+            };
+        }
+        let qualified = item.refname.as_ref().and_then(|r| {
+            let q = if r.quoted {
+                self.forced(&r.text)
+            } else {
+                let pos = if item.aliased {
+                    Position::Alias
+                } else {
+                    Position::Relation
+                };
+                self.part(&r.text, pos)?
+            };
+            Some(format!("{q}.{name}"))
+        });
+        // The intended target: the item's own column through its qualifier.
+        let anchor = qualified.as_deref().and_then(|t| match resolve(t)? {
+            Lookup::Found(r) if r.ambiguous.is_empty() && intended(item, col, &r.target) => {
+                Some(r.target)
+            }
+            _ => None,
+        });
+        let start = match self.cfg.qualify.table {
+            QualifyPolicy::Always => 1,
+            QualifyPolicy::Never => 0,
+            QualifyPolicy::OnCollisions => usize::from(collides),
+        };
+        let levels: Vec<String> = std::iter::once(name).chain(qualified).collect();
+        let start = start.min(levels.len() - 1);
+        let Some(anchor) = anchor else {
+            return unproven(levels[start].clone());
+        };
+        for text in &levels[start..] {
+            if let Some(Lookup::Found(r)) = resolve(text)
+                && r.ambiguous.is_empty()
+                && r.target == anchor
+            {
+                return Rendered::Proven(plain(text.clone()));
+            }
+        }
+        Rendered::Refused
+    }
+
+    // --- other names -------------------------------------------------------------------------
+
+    /// A bare name at `pos`, spelled exactly. Every such name exists where it is offered (a
+    /// target relation's catalog column, a select-list alias the clause sees, a listed schema,
+    /// database or type), so SQLite resolves a quoted one as the name (R-M5-86).
+    fn name(&self, name: &str, pos: Position) -> Rendered {
+        let Some(text) = self.last_part(name, pos) else {
+            return Rendered::Refused;
+        };
+        match self.lex_path(&text) {
+            Some(parts) if self.spells_all(&parts, &[name]) => Rendered::Proven(plain(text)),
+            _ => Rendered::Refused,
+        }
+    }
+
+    // --- functions ---------------------------------------------------------------------------
+
+    fn function(&self, f: &FnSig) -> Rendered {
+        let Some(name) = self.last_part(&f.name, Position::Function) else {
+            return Rendered::Refused;
+        };
+        match self.lex_path(&name) {
+            Some(parts) if self.spells_all(&parts, &[&*f.name]) => {}
+            _ => return Rendered::Refused,
+        }
+        let mut head = name.clone();
+        let system = super::providers::is_system_schema(&f.schema);
+        if self.det.ctx.qualifier.is_empty() && !system {
+            let elsewhere = || match self.lookup().map(|l| {
+                l.functions(&[Ident {
+                    text: f.name.clone(),
+                    quoted: true,
+                }])
+            }) {
+                Some(Lookup::Found(hit)) => hit.overloads.iter().any(|o| o.schema != f.schema),
+                Some(Lookup::Missing(_)) => true,
+                _ => false,
+            };
+            let qualify = match self.cfg.qualify.schema {
+                QualifyPolicy::Always => true,
+                QualifyPolicy::OnCollisions | QualifyPolicy::Never => elsewhere(),
+            };
+            if qualify && let Some(s) = self.part(&f.schema, Position::Relation) {
+                head = format!("{s}.{name}");
+            }
+        }
+        let no_args = f.args.as_ref().is_some_and(Vec::is_empty);
+        let (text, caret) = if f.kind == FnKind::Window {
+            let over = self.inner_keyword("OVER");
+            if no_args {
+                let t = format!("{head}() {over} ()");
+                let c = TextSize::of(&t) - TextSize::from(1);
+                (t, Some(c))
+            } else {
+                let c = TextSize::of(&head) + TextSize::from(1);
+                (format!("{head}() {over} ()"), Some(c))
+            }
+        } else if no_args {
+            (format!("{head}()"), None)
+        } else {
+            let t = format!("{head}()");
+            let c = TextSize::of(&t) - TextSize::from(1);
+            (t, Some(c))
+        };
+        Rendered::Proven(InsertText {
+            text: Arc::from(text),
+            caret,
+        })
+    }
+
+    // --- keywords ----------------------------------------------------------------------------
+
+    /// A keyword written inside another item's text (`AS` before an alias, `OVER`): the
+    /// configured case, upper case for `AsTyped` (the typed prefix is the name's, not the
+    /// keyword's).
+    fn inner_keyword(&self, upper: &str) -> String {
+        if self.cfg.keyword_case == KeywordCase::Lower {
+            upper.to_ascii_lowercase()
+        } else {
+            upper.to_ascii_uppercase()
+        }
+    }
+
+    /// A keyword item (upper-case text) in the configured case (ASCII only).
+    fn keyword(&self, upper: &str) -> String {
+        let prefix = &self.det.ctx.prefix;
+        let lower = match self.cfg.keyword_case {
+            KeywordCase::Upper => false,
+            KeywordCase::Lower => true,
+            KeywordCase::AsTyped => {
+                prefix.bytes().all(|b| !b.is_ascii_uppercase())
+                    && prefix.bytes().any(|b| b.is_ascii_lowercase())
+            }
+        };
+        if lower {
+            upper.to_ascii_lowercase()
+        } else {
+            upper.to_ascii_uppercase()
+        }
+    }
+}
+
+/// Whether `target` is the item's own column (a catalog column of its relation, a column of its
+/// derived table); any target for items whose rows the resolver names otherwise.
+fn intended(item: &VisibleItem, col: &VisibleColumn, target: &Resolved) -> bool {
+    match (&item.source, target) {
+        (VisibleSource::Relation(rel), Resolved::Column { rel: r, column }) => {
+            r == rel
+                && match &col.catalog {
+                    Some((_, c)) => c == column,
+                    None => *column == col.name,
+                }
+        }
+        (VisibleSource::Relation(_), _) => false,
+        (VisibleSource::Derived(level), Resolved::LocalColumn { level: l, column }) => {
+            l == level && *column == col.name
+        }
+        (VisibleSource::Derived(_), _) => false,
+        _ => true,
+    }
+}
+
+/// `name` inside `open`…`close`, `close` doubled inside.
+fn quoted_with(name: &str, open: char, close: char) -> String {
+    let mut s = String::with_capacity(name.len() + 2);
+    s.push(open);
+    for c in name.chars() {
+        if c == close {
+            s.push(close);
+        }
+        s.push(c);
+    }
+    s.push(close);
+    s
+}
+
+fn close_of(q: char) -> char {
+    if q == '[' { ']' } else { q }
+}
+
+/// A quoted identifier token as its name (quotes removed, the doubled closing quote undone).
+fn unquote(s: &str) -> Option<Ident> {
+    let open = s.chars().next()?;
+    let close = match open {
+        '"' | '`' => open,
+        '[' => ']',
+        _ => return None,
+    };
+    let inner = s.strip_prefix(open)?.strip_suffix(close)?;
+    let doubled: String = [close, close].iter().collect();
+    Some(Ident {
+        text: Arc::from(inner.replace(&doubled, &close.to_string())),
+        quoted: true,
+    })
+}

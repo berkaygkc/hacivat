@@ -270,3 +270,31 @@ fn aliases_visible(d: DialectId, clause: Clause) -> bool {
         _ => false,
     }
 }
+
+// ## m5-t33b (named exception: Task 33a's module of Task 21's crate, SQL-COMPL-04 step 4)
+
+/// The column `path` re-resolved at the position `at` (a range of the tree `scopes` was built
+/// from): completion's verified insertion checks that the text it inserts names the column it
+/// offered. The same answer as [`crate::resolve_name`] for [`crate::NameKind::Column`] at a node
+/// covering `at` (a certain miss is `Unknown` where an earlier effect was not read), for a
+/// position that is a range rather than a node (the marker's, or the caret's in the original
+/// tree, as [`visible_at`] reads it). `Unknown` outside every modelled scope.
+pub fn resolve_column_at(
+    scopes: &ScopeTree,
+    at: TextRange,
+    path: &[Ident],
+    ctx: &crate::StmtContext,
+) -> sql_catalog::Lookup<crate::Resolution> {
+    use sql_catalog::{Lookup, UnknownReason};
+    let unknown = || Lookup::Unknown(UnknownReason::NotLoaded);
+    if path.is_empty() || scopes.ctx.is_none() {
+        return unknown();
+    }
+    let Some(scope) = scopes.scope_at(at) else {
+        return unknown();
+    };
+    match crate::resolve::column_in(scopes, scope, path, at).0 {
+        Lookup::Missing(_) if ctx.effects_unknown || scopes.misses_unknown => unknown(),
+        other => other,
+    }
+}

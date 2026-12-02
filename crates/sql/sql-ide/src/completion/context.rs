@@ -207,8 +207,19 @@ pub(crate) struct Detected {
     pub mentioned: Vec<NamePart>,
     /// The aliases the statement already defines.
     pub aliases_in_use: Vec<NamePart>,
-    /// The column names the statement already writes (last parts), outside the marker.
+    /// The column names the statement's select lists already write (last parts), outside the
+    /// marker (the `+5` of SQL-COMPL-05 step 3 is for a column not yet in the select list).
     pub mentioned_columns: Vec<NamePart>,
+    // ## m5-t33b
+    /// The scopes `visible` was read from and the position it was read at: an inserted column
+    /// is re-resolved there (SQL-COMPL-04 step 4).
+    pub scopes: ScopeTree,
+    pub scope_at: TextRange,
+    /// How accepted items are written (the request's settings; `completions` sets it).
+    pub insertion: super::insert::InsertConfig,
+    /// Per request: how many schemas of the suggestion scope hold each relation name (built on
+    /// first use by `insert`, SQL-COMPL-04 step 2's "exists in more than one schema").
+    pub(crate) name_schemas: std::cell::OnceCell<super::insert::NameSchemas>,
 }
 
 impl Detected {
@@ -368,6 +379,10 @@ pub(crate) fn detect_full(
                     mentioned: Vec::new(),
                     aliases_in_use: Vec::new(),
                     mentioned_columns: Vec::new(),
+                    scopes: ScopeTree::default(),
+                    scope_at: TextRange::empty(at),
+                    insertion: Default::default(),
+                    name_schemas: Default::default(),
                 },
             ),
         );
@@ -526,6 +541,10 @@ pub(crate) fn detect_full(
         mentioned,
         aliases_in_use,
         mentioned_columns,
+        scopes,
+        scope_at,
+        insertion: Default::default(),
+        name_schemas: Default::default(),
     }))
 }
 
@@ -1324,7 +1343,11 @@ fn mentioned_names(
     let mut cols = Vec::new();
     for n in root.descendants() {
         match n.kind() {
-            SyntaxKind::COLUMN_REF => {
+            // ## m5-t33b: a select list's columns only (QUAL-04: `id` in `ON` is not "in the
+            // select list").
+            SyntaxKind::COLUMN_REF
+                if n.ancestors().any(|a| a.kind() == SyntaxKind::TARGET_LIST) =>
+            {
                 if let Some(q) = n
                     .children()
                     .find(|c| c.kind() == SyntaxKind::QUALIFIED_NAME)

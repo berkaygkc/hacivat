@@ -60,6 +60,11 @@ pub struct CompletionConfig {
     pub after_relation_keyword: bool,
     /// The most items returned (the rest makes the list incomplete).
     pub max_items: usize,
+    // ## m5-t33b
+    /// How an accepted item is written: qualification, aliases, keyword case, the relations'
+    /// suggestion scope (`completion.qualify.*`, `completion.aliases`,
+    /// `completion.keyword_case`; SQL-COMPL-03/04).
+    pub insertion: insert::InsertConfig,
 }
 
 impl Default for CompletionConfig {
@@ -67,6 +72,7 @@ impl Default for CompletionConfig {
         CompletionConfig {
             after_relation_keyword: true,
             max_items: 200,
+            insertion: insert::InsertConfig::default(),
         }
     }
 }
@@ -155,8 +161,9 @@ pub(crate) struct Candidate {
     /// The step 3 score beyond the match tier's base (role fit, scope, schema, …).
     pub bonus: i32,
     pub insert: InsertText,
-    /// A catalog relation whose insertion is rendered only if the ranking keeps the item.
-    pub defer: Option<sql_catalog::RelRef>,
+    /// An insertion rendered only if the ranking keeps the item (## m5-t33b: a catalog relation
+    /// or a scope column, whose re-resolution at the caret is the costly part).
+    pub defer: Option<insert::Deferred>,
 }
 
 /// The completion items at `at` in `file` (module docs).
@@ -173,9 +180,11 @@ pub fn completions(
         valid_for: ValidFor::Nothing,
         is_incomplete: false,
     };
-    let Some(det) = context::detect_full(a, file, at, trigger)? else {
+    let Some(mut det) = context::detect_full(a, file, at, trigger)? else {
         return Ok(none);
     };
+    // ## m5-t33b: how accepted items are written (`insert`, `alias`).
+    det.insertion = cfg.insertion.clone();
     if trigger == Trigger::Character(' ')
         && !cfg.after_relation_keyword
         && det.ctx.role == context::Role::Relation
@@ -184,7 +193,7 @@ pub fn completions(
     }
     let out = providers::provide(a, file, &det)?;
     let (items, cut) = base_rank(&det.ctx.prefix, out.candidates, cfg.max_items, |c| {
-        providers::render_deferred(a, file, &det, c)
+        providers::render_deferred(&det, c)
     });
     let is_incomplete = out.incomplete || cut;
     Ok(CompletionList {
@@ -252,12 +261,13 @@ fn kind_order(k: ItemKind) -> u8 {
 /// The base ranking (module docs): filter by tier, score, sort by `(score desc, label length,
 /// folded label, label, kind)`, preselect the first item when its tier is Exact or Prefix and
 /// it leads the second by 50 or is alone, keep `max` items. Answers whether items were cut.
-/// `render` gives each kept item its insertion (a deferred one is rendered only here).
+/// `render` gives each kept item its insertion (a deferred one is rendered only here); `false`
+/// drops the item (## m5-t33b: no text names it at the caret, SQL-COMPL-04 step 4).
 pub(crate) fn base_rank(
     prefix: &str,
     cands: Vec<Candidate>,
     max: usize,
-    mut render: impl FnMut(&Candidate) -> InsertText,
+    mut render: impl FnMut(&mut Candidate) -> bool,
 ) -> (Vec<CompletionItem>, bool) {
     let fp = fold_label(prefix);
     let mut ranked: Vec<(i32, MatchTier, Arc<str>, Candidate)> = cands
@@ -286,15 +296,17 @@ pub(crate) fn base_rank(
     let items = ranked
         .into_iter()
         .enumerate()
-        .map(|(i, (score, tier, key, c))| CompletionItem {
-            insert: render(&c),
-            sort_score: score,
-            label: c.label,
-            kind: c.kind,
-            detail: c.detail,
-            tier,
-            preselect: i == 0 && preselect,
-            filter_key: key,
+        .filter_map(|(i, (score, tier, key, mut c))| {
+            render(&mut c).then(|| CompletionItem {
+                insert: c.insert,
+                sort_score: score,
+                label: c.label,
+                kind: c.kind,
+                detail: c.detail,
+                tier,
+                preselect: i == 0 && preselect,
+                filter_key: key,
+            })
         })
         .collect();
     (items, cut)
