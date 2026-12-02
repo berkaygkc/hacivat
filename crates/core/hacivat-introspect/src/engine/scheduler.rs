@@ -358,6 +358,14 @@ fn two_level(d: DialectId) -> bool {
     matches!(d, DialectId::Postgres | DialectId::PgWire(_))
 }
 
+// ## m5-t49-attach (named exception in Task 15's file; ADR 0008 `## m5-t49`)
+/// Whether `ns` lives only as long as the user's connection (SQLite `temp` and attached
+/// schemas, alg/02 edge 8): never offered to the cache, never published from it, never
+/// announced as dropped.
+fn session_scoped(dbms: DbmsKind, ns: &NsKey) -> bool {
+    dbms == DbmsKind::Sqlite && crate::sqlite::session_scoped(ns)
+}
+
 // ## m4-t30-gates (named exception in Task 15's file; T26 carry, R-M4-6, PO-Q7)
 /// Whether `facts` name a PostgreSQL, MySQL or MariaDB version that the attached snapshot set
 /// has no snapshot for (exact selection by line, never the closest one): its system schemas
@@ -710,7 +718,11 @@ impl Actor {
             return;
         };
         let loaded = tokio::task::spawn_blocking(move || lock(&cache).load_all()).await;
-        if let Ok(Ok(all)) = loaded {
+        if let Ok(Ok(mut all)) = loaded {
+            // ## m5-t49-attach: a session-scoped namespace a cache holds (written before Task
+            // 49 or by a damaged writer) is not this session's.
+            let dbms = self.caps.dbms;
+            all.namespaces.retain(|ns| !session_scoped(dbms, ns.key()));
             let changes = all.into_changes();
             if !changes.is_empty() {
                 // Not offered for saving: these rows are what the cache holds.
@@ -1751,9 +1763,10 @@ impl Actor {
                     ContainerKey::Namespace(k),
                     LoadState::OutOfScope,
                 ));
-            } else if snap.namespaces.contains_key(&k) {
+            } else if snap.namespaces.contains_key(&k) && !session_scoped(self.caps.dbms, &k) {
                 // Only a namespace that was loaded is announced (an unknown name someone
-                // expanded never existed; review m12).
+                // expanded never existed; review m12). ## m5-t49-attach: a session-scoped one
+                // (a `DETACH`, a new connection) was not dropped.
                 let _ = self.events.send(EngineEvent::NamespaceDropped { ns: k });
             }
         }
@@ -2595,6 +2608,8 @@ impl Actor {
             let mut removed = Vec::new();
             for ns in &published.changed {
                 match snap.namespaces.get(ns) {
+                    // ## m5-t49-attach: a session-scoped namespace is never saved.
+                    Some(_) if session_scoped(self.caps.dbms, ns) => {}
                     Some(arena) => self.debouncer.offer(arena.clone(), now),
                     None => {
                         self.debouncer.cancel(ns);

@@ -23,7 +23,13 @@
 //! - MySQL/MariaDB: its schemas, labelled "database" (`model-kind-schema-mysql`), each with
 //!   its contributed nodes first; then a Built-in group for the system schemas.
 //! - SQLite: contributed nodes, then `main`, `temp` and the attached schemas (no Built-in:
-//!   SQLite never uses a snapshot, R-M4-6).
+//!   SQLite never uses a snapshot, R-M4-6). ## m5-t49-attach: the attached schemas are the
+//!   user's own `ATTACH`es, which the engine lists from the user's connection and reads like
+//!   any schema (ADR 0008 `## m5-t49`); each is labelled "attached database"
+//!   (`model-kind-schema-sqlite-attached`) with a tooltip that says so, sorted by name after
+//!   `temp` (resolution follows attach order; that order is the session's, not the tree's).
+//!   A SQLite schema not read yet says "Loads when you open it" and loads when opened, as a
+//!   MySQL database does (PF-13: before, an attached one stayed "Not loaded").
 //! - Under a schema or an object: the kind groups in a fixed order ([`DisplayGroup`]), then
 //!   objects of kinds without a group.
 //!
@@ -1382,7 +1388,12 @@ impl ExplorerModel {
                     retry: Some(self.t("hv-explorer-retry")),
                 },
                 // A MySQL/MariaDB database loads when it is opened (R-M4-14).
-                None | Some(LoadState::NotLoaded) if level == Some(DbLevel::SchemaIsDatabase) => {
+                // ## m5-t49-attach (named lines, PF-13): so does a SQLite schema, an attached
+                // one above all: listed after an `ATTACH`, read when opened (R-W4-2's "not
+                // loaded" is gone).
+                None | Some(LoadState::NotLoaded)
+                    if matches!(level, Some(DbLevel::SchemaIsDatabase | DbLevel::File)) =>
+                {
                     ChildState::Loading {
                         label: self.t("hv-explorer-loads-on-open"),
                         running: false,
@@ -1591,15 +1602,31 @@ impl ExplorerModel {
         let mysql = self.inner.layouts[p]
             .as_deref()
             .is_some_and(|l| l.level == DbLevel::SchemaIsDatabase);
+        // ## m5-t49-attach (named lines): a SQLite schema other than `main` and `temp` is an
+        // attached database file.
+        let attached = self.inner.layouts[p]
+            .as_deref()
+            .is_some_and(|l| l.level == DbLevel::File)
+            && !entry.name().eq_ignore_ascii_case("main")
+            && !entry.name().eq_ignore_ascii_case("temp");
         // MySQL/MariaDB call a schema a database (`model-kind-schema-mysql`).
         let kind_word = self.t_args(
             if mysql {
                 "model-kind-schema-mysql"
+            } else if attached {
+                "model-kind-schema-sqlite-attached"
             } else {
                 "model-kind-schema"
             },
             vec![("count", ArgValue::Count(1))],
         );
+        if attached {
+            row.tooltip = Some(self.t_args(
+                "hv-explorer-attached-tip",
+                vec![("name", ArgValue::Text(entry.name().to_string()))],
+            ));
+        }
+        // ## m5-t49-attach
         let mut words = vec![kind_word];
         if entry.out_of_scope() {
             row.dim = true;

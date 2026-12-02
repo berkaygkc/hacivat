@@ -9,15 +9,36 @@
 //! and publishes an [`Analysis`] on a second `watch`. One analysis runs at a time;
 //! jobs that arrive meanwhile collapse into the newest, so a burst of keystrokes costs one
 //! analysis (latest wins).
+//!
+//! ## m5-t18 (named lines; SQL-PARSE-04, R-M5-5, R-M5-25): after publishing a version's
+//! analysis, the worker brings its [`DocSyntax`] up to that version: the statement parses are
+//! queued on the service's parse pool (big-stack threads; never this GPUI executor thread, nor
+//! the UI thread); the worker waits for the next job and looks for their reply on a timer (fix
+//! round 1, I1: a newer job is taken at once, never behind a parse), and the syntax is
+//! published on its own channel, after the analysis, so parsing never delays what the band and
+//! Run read. The viewport's statements go first; then the rest, unless the document is large (R-M5-16: viewport only). A newer job
+//! cancels the parsing between two statements. Trees are dropped on big stacks only
+//! (`DropOnPool`, R-M5-54).
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "test-support")]
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
+use hacivat_ui_core::gpui_surface::Task;
+
+use futures::channel::oneshot;
+use futures::future::{Either, select};
 use hacivat_text::TextBuffer;
 use hacivat_ui_editor::{ExecPreview, HighlightClass, StatementSpan};
 use sql_dialect::{ClientFlavor, DialectCtx};
+use sql_parser::incremental::{
+    DocSyntax, GreenCache, ParseScope, ReparseStats, reparse_document, viewport_only,
+};
+use sql_parser::pool::{DropOnPool, ParsePool, on_big_stack};
 use sql_split::{DocSnapshot, SqlDocument};
 use sql_text::{TextEdit, TextRange, TextSize};
 use tokio::sync::watch;
@@ -41,6 +62,11 @@ pub(crate) struct Job {
     /// With the console's SQL context unknown, the other readings of its lexing modes (none
     /// when it is known): the text is split under each too, for the band (`preview_alike`).
     pub variants: Arc<[DialectCtx]>,
+    // ## m5-t18
+    /// The range the editor last asked statements for (its viewport): parsed first.
+    pub viewport: Option<Range<usize>>,
+    /// The editor shows the document in a reduced tier: only the viewport is parsed (R-M5-16).
+    pub reduced: bool,
 }
 
 /// One version's analysis: the document snapshot (its execution split already computed) and
@@ -332,30 +358,395 @@ fn quiet_hook() {
 /// (the document was closed). `count` counts analyses (tests). A job whose analysis panics
 /// publishes nothing: that version has no preview and no `doc_snapshot` (fail closed), and
 /// highlighting keeps the previous analysis, rebased.
+///
+/// ## m5-t18: then the version's syntax ([`Passes::run`]), published on `syntax_out` after the
+/// analysis. A job for the version already analysed (the editor's viewport or tier moved) only
+/// parses.
 pub(crate) async fn run(
     mut jobs: watch::Receiver<Option<Job>>,
     out: watch::Sender<Option<Arc<Analysis>>>,
     count: Arc<AtomicUsize>,
     faults: Arc<Faults>,
+    // ## m5-t18
+    passes: Passes,
 ) {
+    let mut syntax = Arc::new(DropOnPool::new(DocSyntax::default(), passes.pool.clone()));
+    // The version and context generation of the last published analysis.
+    let mut analysed: Option<(u64, u64)> = None;
     // ## m3b-t05-incremental: the document kept between jobs (dropped after a panic: the next
     // job builds a fresh one).
     let mut kept: Option<Kept> = None;
     loop {
         let job = jobs.borrow_and_update().clone();
+        // ## m5-t18-fr1 (I1): a newer job arrived while a pass was awaited.
+        let mut woke = false;
         if let Some(job) = job {
-            let previous = kept.take();
-            if let Some((analysis, doc)) = contained(&faults, || analyse_from(previous, &job)) {
-                kept = Some(doc);
-                count.fetch_add(1, Ordering::Relaxed);
-                if out.send(Some(Arc::new(analysis))).is_err() {
-                    return;
+            // ## m5-t18: this version's analysis is out already (only the viewport or the tier
+            // moved): parse only.
+            let doc = match &kept {
+                Some(k) if analysed == Some((job.version, job.generation)) => {
+                    Some(k.doc.snapshot())
+                }
+                _ => {
+                    analysed = None;
+                    let previous = kept.take();
+                    match contained(&faults, || analyse_from(previous, &job)) {
+                        Some((analysis, doc)) => {
+                            kept = Some(doc);
+                            count.fetch_add(1, Ordering::Relaxed);
+                            let snap = analysis.doc.clone();
+                            if out.send(Some(Arc::new(analysis))).is_err() {
+                                return;
+                            }
+                            #[cfg(feature = "test-support")]
+                            passes.parsing.note(SyntaxEvent::Analysed {
+                                version: job.version,
+                            });
+                            analysed = Some((job.version, job.generation));
+                            Some(snap)
+                        }
+                        None => None,
+                    }
+                }
+            };
+            // ## m5-t18: the syntax, after the analysis. ## m5-t18-fr1 (I1): waited for beside
+            // the next job, never blocking this executor thread.
+            if let Some(doc) = doc {
+                match passes.run(&mut jobs, &mut syntax, &doc, &job).await {
+                    PassEnd::Done => {}
+                    PassEnd::NewJob => woke = true,
+                    PassEnd::Closed => return,
                 }
             }
         }
-        if jobs.changed().await.is_err() {
+        if !woke && jobs.changed().await.is_err() {
             return;
         }
+    }
+}
+
+// ## m5-t18-fr1 (I1)
+/// How a version's parse passes ended.
+enum PassEnd {
+    /// Every pass ran (or one failed); wait for the next job.
+    Done,
+    /// A newer job arrived (already seen by `changed`): take it now.
+    NewJob,
+    /// A channel closed: the document is gone.
+    Closed,
+}
+
+// ## m5-t18-fr1 (I1)
+/// The service's parse pool size: `min(4, cores / 2)`, at least one (R-M5-25).
+pub(crate) fn pool_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))
+}
+
+// ## m5-t18
+/// One version's syntax, published after its analysis. ## m5-t18-fr1: its landing is not ordered
+/// with the analysis' (two foreground tasks): it can land before its version's analysis.
+pub(crate) struct Syntax {
+    pub version: u64,
+    pub generation: u64,
+    /// Only the viewport is parsed (R-M5-16).
+    pub viewport_only: bool,
+    /// The viewport this version's passes parsed first. It is the range the editor asked for
+    /// in the frame before the job (its offsets may be one edit behind this version's).
+    pub viewport: Option<Range<usize>>,
+    /// ## m5-t18-fr1: the version's last planned pass ran to its end (not cancelled).
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(dead_code, reason = "Task 24 reads it; until then only the tests do")
+    )]
+    pub complete: bool,
+    /// The trees (dropped on the pool, R-M5-54).
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(dead_code, reason = "Task 24 reads it; until then only the tests do")
+    )]
+    pub syntax: Arc<DropOnPool<DocSyntax>>,
+}
+
+impl Syntax {
+    /// Whether the statements of `range` were in the parsed viewport.
+    pub fn covers(&self, range: &Range<usize>) -> bool {
+        self.viewport
+            .as_ref()
+            .is_some_and(|v| v.start <= range.start && range.end <= v.end)
+    }
+
+    /// The test summary ([`SyntaxSummary`]).
+    #[cfg(feature = "test-support")]
+    pub fn summary(&self) -> SyntaxSummary {
+        SyntaxSummary {
+            version: self.version,
+            viewport_only: self.viewport_only,
+            complete: self.complete,
+            items: self
+                .syntax
+                .items
+                .iter()
+                .map(|it| SyntaxItemSummary {
+                    range: usize::from(it.range.start())..usize::from(it.range.end()),
+                    parsed: it.green.is_some(),
+                    errors: it.errors.iter().map(|e| e.code).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What the syntax of a version holds, without its trees (feature `test-support`).
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxSummary {
+    pub version: u64,
+    pub viewport_only: bool,
+    /// The version's last pass ran to its end.
+    pub complete: bool,
+    pub items: Vec<SyntaxItemSummary>,
+}
+
+/// One statement of a [`SyntaxSummary`] (feature `test-support`).
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxItemSummary {
+    /// Its strict range in the document.
+    pub range: Range<usize>,
+    /// It has a tree.
+    pub parsed: bool,
+    /// Its parse's error codes.
+    pub errors: Vec<sql_parser::ParseErrorCode>,
+}
+
+/// What the workers did, in order (feature `test-support`): recorded only once a test asked for
+/// it (`SqlLanguageService::trace_syntax`), at most [`TRACE_LIMIT`] events.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyntaxEvent {
+    /// The analysis of `version` was published.
+    Analysed { version: u64 },
+    /// A parse pass for `version` ran on `thread`.
+    Pass {
+        version: u64,
+        thread: std::thread::ThreadId,
+        big_stack: bool,
+        stats: ReparseStats,
+    },
+    /// The syntax of `version` was published.
+    Published { version: u64 },
+}
+
+/// The most events a trace keeps (later ones are dropped).
+#[cfg(feature = "test-support")]
+pub const TRACE_LIMIT: usize = 100_000;
+
+/// The parse side's contained panics (and, for tests, its trace and a gate that holds every
+/// pass), shared by a service's workers.
+#[derive(Debug, Default)]
+pub(crate) struct Parsing {
+    /// Panics contained in parse passes (apart from the analyses'), and their test hook.
+    pub faults: Faults,
+    #[cfg(feature = "test-support")]
+    trace: Mutex<Option<Vec<SyntaxEvent>>>,
+    #[cfg(feature = "test-support")]
+    held: Mutex<bool>,
+    #[cfg(feature = "test-support")]
+    released: std::sync::Condvar,
+}
+
+#[cfg(feature = "test-support")]
+impl Parsing {
+    /// Starts recording [`SyntaxEvent`]s.
+    pub fn trace(&self) {
+        let mut t = self.trace.lock().unwrap_or_else(PoisonError::into_inner);
+        t.get_or_insert_with(Vec::new);
+    }
+
+    /// The events recorded so far.
+    pub fn events(&self) -> Vec<SyntaxEvent> {
+        let t = self.trace.lock().unwrap_or_else(PoisonError::into_inner);
+        t.clone().unwrap_or_default()
+    }
+
+    fn note(&self, e: SyntaxEvent) {
+        let mut t = self.trace.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = t.as_mut().filter(|t| t.len() < TRACE_LIMIT) {
+            t.push(e);
+        }
+    }
+
+    /// Holds every pass at its start (`true`) until released (`false`).
+    pub fn hold(&self, on: bool) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = on;
+        self.released.notify_all();
+    }
+
+    /// Waits while passes are held (at most a minute: a failed test never hangs the suite).
+    fn wait_if_held(&self) {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let _unused = self
+            .released
+            .wait_timeout_while(held, std::time::Duration::from_secs(60), |h| *h)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// What a worker's parse passes use (the service hands it to `run`).
+pub(crate) struct Passes {
+    /// Where the syntax is published.
+    pub out: watch::Sender<Option<Arc<Syntax>>>,
+    pub parsing: Arc<Parsing>,
+    pub green: Arc<DropOnPool<GreenCache>>,
+    /// ## m5-t18-fr1 (I1): the service's parse pool (Task 36 hands the app's over).
+    pub pool: Arc<ParsePool>,
+    pub wait: Wait,
+}
+
+// ## m5-t18-fr1 (I1)
+/// A timer of the GPUI background executor the worker runs on (fake time in tests).
+pub(crate) type Wait = Box<dyn Fn(Duration) -> Task<()> + Send + Sync>;
+
+/// How often a worker looks for its pass's reply: a pass's syntax lands at most this late.
+pub(crate) const PASS_POLL: Duration = Duration::from_millis(2);
+
+/// What a pass job sends back: the new syntax (dropped on the pool wherever its last holder
+/// lets go) and what the pass did; `None` after a contained panic.
+type PassResult = Option<(Arc<DropOnPool<DocSyntax>>, ReparseStats)>;
+
+impl Passes {
+    /// Brings `syntax` up to `doc` (the analysis of `job`) in up to two passes, each published:
+    /// the viewport's statements, then (unless the document is large, R-M5-16) every statement.
+    ///
+    /// ## m5-t18-fr1 (I1): each pass is queued on the pool (`ParsePool::spawn`); its reply is
+    /// looked for every [`PASS_POLL`] while the worker waits for the next job, so this executor
+    /// thread never waits on a parse: a newer job ends the wait at once ([`PassEnd::NewJob`]) and its analysis starts; the pass,
+    /// which asks the jobs channel before each parse, stops at its next statement, and its
+    /// result is dropped on the pool.
+    async fn run(
+        &self,
+        jobs: &mut watch::Receiver<Option<Job>>,
+        syntax: &mut Arc<DropOnPool<DocSyntax>>,
+        doc: &DocSnapshot,
+        job: &Job,
+    ) -> PassEnd {
+        let len = doc.text().len();
+        let viewport = job.viewport.as_ref().map(|r| {
+            let start = r.start.min(len);
+            start..r.end.clamp(start, len)
+        });
+        let only = viewport_only(len, doc.editor_split().statements().count(), job.reduced);
+        let mut scopes = Vec::with_capacity(2);
+        if let Some(v) = &viewport {
+            scopes.push(ParseScope::Within(TextRange::new(
+                size(v.start),
+                size(v.end),
+            )));
+        }
+        if !only {
+            scopes.push(ParseScope::All);
+        } else if scopes.is_empty() {
+            // A large document before the editor asked for a viewport: the items still follow
+            // the split (trees kept), nothing is parsed.
+            scopes.push(ParseScope::Nothing);
+        }
+        let last = scopes.len() - 1;
+        for (i, scope) in scopes.into_iter().enumerate() {
+            // A newer job is waiting: its analysis goes first (the band reads it).
+            match jobs.has_changed() {
+                Ok(false) => {}
+                Ok(true) => return PassEnd::NewJob,
+                Err(_) => return PassEnd::Closed,
+            }
+            let (tx, rx) = oneshot::channel::<PassResult>();
+            let cancel = jobs.clone();
+            let old = syntax.clone();
+            let (doc, cache) = (doc.clone(), self.green.clone());
+            let (parsing, pool) = (self.parsing.clone(), self.pool.clone());
+            #[cfg(feature = "test-support")]
+            let version = job.version;
+            let spawned = self.pool.spawn(Box::new(move || {
+                debug_assert!(on_big_stack(), "a parse off the big stack (R-M5-25)");
+                #[cfg(feature = "test-support")]
+                parsing.wait_if_held();
+                // Superseded while queued: nothing to do (the worker is not waiting).
+                if cancel.has_changed().unwrap_or(true) {
+                    return;
+                }
+                let mut next = DocSyntax::clone(&old);
+                drop(old);
+                let stats = contained(&parsing.faults, || {
+                    let cancelled = || cancel.has_changed().unwrap_or(true);
+                    reparse_document(&mut next, &doc, &cache, scope, &cancelled)
+                });
+                #[cfg(feature = "test-support")]
+                if let Some(stats) = stats {
+                    parsing.note(SyntaxEvent::Pass {
+                        version,
+                        thread: std::thread::current().id(),
+                        big_stack: on_big_stack(),
+                        stats,
+                    });
+                }
+                let result = stats.map(|stats| (Arc::new(DropOnPool::new(next, pool)), stats));
+                // With the worker gone on, the result comes back here and is dropped on this
+                // (big) stack.
+                drop(tx.send(result));
+            }));
+            if spawned.is_err() {
+                return PassEnd::Done;
+            }
+            // The reply is looked at every `PASS_POLL` (`try_recv` registers no waker), never
+            // awaited: a pool thread then never wakes a GPUI task (GPUI's test scheduler refuses a
+            // wake from a thread it does not drive, which every app test that opens a console
+            // would hit). A newer job ends the wait at once.
+            let mut rx = rx;
+            let reply = loop {
+                let tick = (self.wait)(PASS_POLL);
+                let changed = std::pin::pin!(jobs.changed());
+                match select(tick, changed).await {
+                    Either::Left(((), _)) => {}
+                    Either::Right((Ok(()), _)) => return PassEnd::NewJob,
+                    Either::Right((Err(_), _)) => return PassEnd::Closed,
+                }
+                match rx.try_recv() {
+                    Ok(Some(reply)) => break Ok(reply),
+                    Ok(None) => {}
+                    Err(oneshot::Canceled) => break Err(oneshot::Canceled),
+                }
+            };
+            let (next, stats) = match reply {
+                Ok(Some(done)) => done,
+                // A contained panic: nothing is published, and the next pass starts from no
+                // trees.
+                Ok(None) => {
+                    *syntax = Arc::new(DropOnPool::new(DocSyntax::default(), self.pool.clone()));
+                    return PassEnd::Done;
+                }
+                // The job saw a newer job before it started: the worker takes it next.
+                Err(oneshot::Canceled) => return PassEnd::Done,
+            };
+            *syntax = next;
+            let published = Syntax {
+                version: job.version,
+                generation: job.generation,
+                viewport_only: only,
+                viewport: viewport.clone(),
+                complete: i == last && !stats.cancelled,
+                syntax: syntax.clone(),
+            };
+            if self.out.send(Some(Arc::new(published))).is_err() {
+                return PassEnd::Closed;
+            }
+            #[cfg(feature = "test-support")]
+            self.parsing.note(SyntaxEvent::Published {
+                version: job.version,
+            });
+            if stats.cancelled {
+                break;
+            }
+        }
+        PassEnd::Done
     }
 }
 
@@ -486,6 +877,9 @@ mod tests {
             ctx: DialectCtx::new(DialectId::Postgres, None),
             flavor: ClientFlavor::Psql,
             variants: Arc::from([]),
+            // ## m5-t18
+            viewport: None,
+            reduced: false,
         }
     }
 

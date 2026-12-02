@@ -17,10 +17,13 @@ pub mod split;
 pub mod stack;
 
 pub use split::split_with_parser;
-pub use stack::{MAX_ORACLE_NESTING, on_parser_stack};
+pub use stack::{MAX_ORACLE_NESTING, on_parser_stack, on_parser_stack_at};
 // ## m5-t01a-seams: job priorities (R-M5-28; Task 29) and the editor refinement oracle
 // (Task 46; fail-closed stub).
 pub use stack::OraclePriority;
+// ## m5-t29: the fingerprint check at a job priority, for `sql-fmt`'s verification (no crate
+// but the oracle and `sql-safety` names `tree`, `BackendOutsideOwner`).
+pub use tree::{fingerprint_at, is_unavailable, over_a_limit, refused_by_guard};
 pub mod split_check;
 
 // ## m3a-t09-oracle-pg: Task 1a's items, moved into their modules.
@@ -30,3 +33,7 @@ pub use split::{statement_count, version};
 // ## m3b-t01a-seams: the parse tree, scanner tokens and fingerprint for the PG classifier
 // backend (Task 9); fail-closed stubs until then.
 pub mod tree;
+
+// ## m5-t19: libpg_query's statement summaries (node names and fields, no `pg_query` type) for
+// Task 19's accept/reject and kind differential in `sql-testkit`.
+pub mod summary;

@@ -51,6 +51,11 @@ use crate::preview::preview_alike;
 use crate::statements;
 use crate::words::TokenWords;
 use crate::worker::{self, Analysis, Faults, Job, PreviewJob};
+// ## m5-t18
+use crate::worker::{Parsing, Syntax};
+use hacivat_ui_editor::Tier;
+use sql_parser::incremental::GreenCache;
+use sql_parser::pool::{DropOnPool, ParsePool};
 // ## m4b-demofix-6 fix round 2 (R-DF-11)
 use crate::fast::{FAST_BUDGET, FastState, Under};
 
@@ -100,6 +105,13 @@ pub(crate) struct DocShared {
     // ## m4b-demofix-6 fix round 2 (R-DF-11)
     /// The same-frame preview's UI-thread copy (`fast`), under the cap.
     fast: RefCell<FastState>,
+    // ## m5-t18
+    /// The newest syntax that landed (read by Task 24; landing it repaints nothing).
+    syntax: RefCell<Option<Arc<Syntax>>>,
+    /// The range the editor last asked statements for (its viewport).
+    viewport: RefCell<Option<Range<usize>>>,
+    /// The viewport last handed to the worker for a large document (asked once).
+    asked_viewport: RefCell<Option<Range<usize>>>,
 }
 
 struct StatementsCache {
@@ -126,7 +138,26 @@ impl DocShared {
             policy: Cell::new(RunPolicy::default()),
             epoch: Cell::new(0),
             fast: RefCell::new(FastState::default()),
+            // ## m5-t18
+            syntax: RefCell::new(None),
+            viewport: RefCell::new(None),
+            asked_viewport: RefCell::new(None),
         }
+    }
+
+    // ## m5-t18
+    /// Stores a landed syntax (never an older version's, or an older context generation's, than
+    /// stored). Nothing reads it before Task 24, so it repaints nothing.
+    fn land_syntax(&self, s: Arc<Syntax>) {
+        let mut slot = self.syntax.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|old| (old.version, old.generation) > (s.version, s.generation))
+        {
+            return;
+        }
+        // The one it replaces is dropped here; its trees go to the pool (`DropOnPool`).
+        *slot = Some(s);
     }
 
     fn notifier(&self) -> Option<InvalidateFn> {
@@ -247,9 +278,9 @@ struct Worker {
     jobs: watch::Sender<Option<Job>>,
     /// Selection previews too long for the UI thread (review I1).
     previews: watch::Sender<Option<PreviewJob>>,
-    /// The analysis worker, the preview worker, and the two foreground tasks that land their
-    /// results; dropping them stops all four.
-    _tasks: [Task<()>; 4],
+    /// The analysis worker, the preview worker, and the foreground tasks that land their
+    /// results (## m5-t18: the syntax too); dropping them stops all five.
+    _tasks: [Task<()>; 5],
 }
 
 /// One document: its shared state, its sources, its SQL context and its worker once opened.
@@ -312,6 +343,36 @@ impl DocEntry {
             flavor: self.flavor,
             // ## m5-t00a (PF-6)
             variants: self.variants.clone(),
+            // ## m5-t18
+            viewport: self.shared.viewport.borrow().clone(),
+            reduced: self.shared.doc_ctx.get().tier != Tier::Full,
+        }
+    }
+
+    // ## m5-t18
+    /// Records the range the editor asks statements for (its viewport). For a document whose
+    /// syntax covers only the viewport (R-M5-16), a viewport outside the parsed one is handed to
+    /// the worker, which then parses it (no analysis: the version is the same).
+    fn note_viewport(&self, range: &Range<usize>) {
+        let sh = &self.shared;
+        if sh.viewport.borrow().as_ref() != Some(range) {
+            *sh.viewport.borrow_mut() = Some(range.clone());
+        }
+        let wants = sh
+            .syntax
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.viewport_only && !s.covers(range));
+        if !wants || sh.asked_viewport.borrow().as_ref() == Some(range) {
+            return;
+        }
+        if let Some(w) = &self.worker {
+            *sh.asked_viewport.borrow_mut() = Some(range.clone());
+            w.jobs.send_modify(|job| {
+                if let Some(job) = job {
+                    job.viewport = Some(range.clone());
+                }
+            });
         }
     }
 }
@@ -332,6 +393,26 @@ pub struct SqlLanguageService {
     // ## m5-t01b-seams (R-M5-35)
     /// Where each open document's text comes from ([`SqlLanguageService::set_origin`]).
     origins: RefCell<HashMap<DocId, crate::DocOrigin>>,
+    // ## m5-t18
+    /// The parse side's contained panics and test trace.
+    parsing: Arc<Parsing>,
+    /// The app's shared green cache (R-M5-5): every document's statement parses.
+    green: SharedGreen,
+    // ## m5-t18-fr1 (I1)
+    /// The service's parse pool (`min(4, cores / 2)` big-stack threads, started at the first
+    /// `open`), shared by every document's worker: bounded parallelism when many documents
+    /// open at once. Task 36 hands the app's pool over.
+    pool: std::cell::OnceCell<Arc<ParsePool>>,
+}
+
+// ## m5-t18
+/// The service's [`GreenCache`], dropped on a big stack (R-M5-54).
+struct SharedGreen(Arc<DropOnPool<GreenCache>>);
+
+impl Default for SharedGreen {
+    fn default() -> Self {
+        SharedGreen(Arc::new(DropOnPool::without_pool(GreenCache::default())))
+    }
 }
 
 impl fmt::Debug for SqlLanguageService {
@@ -538,6 +619,64 @@ impl SqlLanguageService {
         self.fast_budget.get().unwrap_or(FAST_BUDGET)
     }
 
+    // ## m5-t18; fix round 1: the hooks are `test-support` only (m4b-demofix-6 m7 precedent).
+    /// Test hook: the next parse pass panics (contained; nothing is published for it).
+    #[cfg(feature = "test-support")]
+    pub fn inject_parse_panic(&self) {
+        self.parsing.faults.inject.store(true, Ordering::Relaxed);
+    }
+
+    /// How many parse-pass panics were contained (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn parse_panics(&self) -> usize {
+        self.parsing.faults.panics.load(Ordering::Relaxed)
+    }
+
+    /// Test hook: from now on the workers record what they do ([`Self::syntax_trace`]).
+    #[cfg(feature = "test-support")]
+    pub fn trace_syntax(&self) {
+        self.parsing.trace();
+    }
+
+    /// What the workers did since [`Self::trace_syntax`], in order (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn syntax_trace(&self) -> Vec<crate::worker::SyntaxEvent> {
+        self.parsing.events()
+    }
+
+    /// The syntax that landed for `doc`, without its trees (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn syntax_summary(&self, doc: DocId) -> Option<crate::worker::SyntaxSummary> {
+        let docs = self.docs.borrow();
+        let s = docs.get(&doc)?.shared.syntax.borrow().clone()?;
+        Some(s.summary())
+    }
+
+    // ## m5-t18-fr1 (I1)
+    /// Whether `doc`'s syntax landed for the editor's version under the current SQL context
+    /// and its last pass ran to its end: tests wait for it, as parses run on the pool's own
+    /// threads (feature `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn syntax_settled(&self, doc: DocId) -> bool {
+        let docs = self.docs.borrow();
+        let Some(e) = docs.get(&doc) else {
+            return false;
+        };
+        let sh = &e.shared;
+        sh.syntax.borrow().as_ref().is_some_and(|s| {
+            s.complete
+                && s.version == sh.editor_version.get()
+                && s.generation == sh.generation.get()
+        })
+    }
+
+    // ## m5-t18-fr1 (I1)
+    /// Test hook: holds every parse pass at its start (`true`) until released (`false`).
+    #[cfg(feature = "test-support")]
+    pub fn hold_parse_passes(&self, on: bool) {
+        self.parsing.hold(on);
+    }
+
     /// How many documents the service holds state for (tests: none after `close`).
     #[doc(hidden)]
     pub fn open_documents(&self) -> usize {
@@ -579,6 +718,22 @@ async fn next_preview(
     Some(answer.and_then(|(key, p)| sh.land_preview(key, p)))
 }
 
+// ## m5-t18
+/// The next syntax the worker publishes, stored. `None` when the worker or the document is
+/// gone.
+async fn next_syntax(
+    results: &mut watch::Receiver<Option<Arc<Syntax>>>,
+    shared: &Weak<DocShared>,
+) -> Option<()> {
+    results.changed().await.ok()?;
+    let s = results.borrow_and_update().clone();
+    let sh = shared.upgrade()?;
+    if let Some(s) = s {
+        sh.land_syntax(s);
+    }
+    Some(())
+}
+
 impl LanguageService for SqlLanguageService {
     fn open(&self, doc: DocId, snap: &Snapshot, ctx: DocContext, cx: &mut App) {
         self.closed.borrow_mut().remove(&doc);
@@ -595,13 +750,31 @@ impl LanguageService for SqlLanguageService {
         // ## m4b-demofix-6 fix round 2 (R-DF-11): built on the first ask, not here (fix round
         // 3, M8: restoring tabs lexes nothing on the UI thread).
         sh.fast.borrow_mut().open(snap.version, &snap.buffer);
+        // ## m5-t18
+        *sh.syntax.borrow_mut() = None;
+        *sh.asked_viewport.borrow_mut() = None;
         let (jobs, job_rx) = watch::channel(Some(e.job(snap)));
         let (out, results) = watch::channel(None);
+        // ## m5-t18: the worker's syntax, landed by its own foreground task.
+        let (syntax_out, syntax_results) = watch::channel(None);
+        let executor = cx.background_executor().clone();
+        let passes = worker::Passes {
+            out: syntax_out,
+            parsing: self.parsing.clone(),
+            green: self.green.0.clone(),
+            // ## m5-t18-fr1 (I1): started once, at the service's first `open`.
+            pool: self
+                .pool
+                .get_or_init(|| Arc::new(ParsePool::new(worker::pool_threads())))
+                .clone(),
+            wait: Box::new(move |d| executor.timer(d)),
+        };
         let analysis = cx.background_executor().spawn(worker::run(
             job_rx,
             out,
             self.analyses.clone(),
             self.faults.clone(),
+            passes,
         ));
         let (previews, preview_rx) = watch::channel(None);
         let (preview_out, preview_results) = watch::channel(None);
@@ -630,17 +803,38 @@ impl LanguageService for SqlLanguageService {
                 }
             }
         });
+        // ## m5-t18: a landed syntax repaints nothing (nothing draws it before Task 24).
+        let weak = Rc::downgrade(sh);
+        let mut syntax_results = syntax_results;
+        let syntax_landing =
+            cx.spawn(
+                async move |_cx| {
+                    while next_syntax(&mut syntax_results, &weak).await.is_some() {}
+                },
+            );
         e.worker = Some(Worker {
             jobs,
             previews,
-            _tasks: [analysis, preview, landing, preview_landing],
+            _tasks: [analysis, preview, landing, preview_landing, syntax_landing],
         });
     }
 
     fn set_context(&self, doc: DocId, ctx: DocContext, cx: &mut App) {
         let _ = cx;
         if let Some(e) = self.docs.borrow().get(&doc) {
-            e.shared.doc_ctx.set(ctx);
+            let old = e.shared.doc_ctx.replace(ctx);
+            // ## m5-t18: a new tier changes what is parsed (R-M5-16); the worker parses again
+            // without analysing (the version is the same).
+            let reduced = ctx.tier != Tier::Full;
+            if (old.tier != Tier::Full) != reduced
+                && let Some(w) = &e.worker
+            {
+                w.jobs.send_modify(|job| {
+                    if let Some(job) = job {
+                        job.reduced = reduced;
+                    }
+                });
+            }
         }
     }
 
@@ -679,6 +873,8 @@ impl LanguageService for SqlLanguageService {
             e.shared.pending.borrow_mut().clear();
             *e.shared.selection.borrow_mut() = None;
             e.shared.fast.borrow_mut().close();
+            // ## m5-t18: its trees go to the pool (`DropOnPool`).
+            *e.shared.syntax.borrow_mut() = None;
             drop(e);
         }
     }
@@ -694,7 +890,11 @@ impl LanguageService for SqlLanguageService {
 
     fn statements(&self, doc: DocId, version: u64, range: Range<usize>) -> Arc<[StatementSpan]> {
         let sh = match self.docs.borrow().get(&doc) {
-            Some(e) => e.shared.clone(),
+            Some(e) => {
+                // ## m5-t18: the viewport the syntax is parsed around.
+                e.note_viewport(&range);
+                e.shared.clone()
+            }
             None => return Arc::from(Vec::new()),
         };
         statements::at(&sh, version, range)

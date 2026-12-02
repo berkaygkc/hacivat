@@ -503,7 +503,8 @@ fn hover_mark(r: &Rig, tab: TabId, line: u32) {
                 let rows = l.rows();
                 let lh = f32::from(rows.line_height);
                 let y = f32::from(rows.first_y) + (line - rows.first_line) as f32 * lh + lh / 2.0;
-                (f32::from(rows.bounds.left()) - 58.0 + 14.0, y)
+                // ## m5-t08-diagnostics (named exception): the gutter is 72 px (D-M5-T2-4).
+                (f32::from(rows.bounds.left()) - 72.0 + 14.0, y)
             })
         })
         .expect("a painted frame");
@@ -1136,7 +1137,8 @@ fn the_run_button_over_a_key_carries_its_hint(cx: &mut TestAppContext) {
                 let rows = l.rows();
                 let lh = f32::from(rows.line_height);
                 (
-                    f32::from(rows.bounds.left()) - 58.0 + 14.0,
+                    // ## m5-t08-diagnostics (named exception): the gutter is 72 px (D-M5-T2-4).
+                    f32::from(rows.bounds.left()) - 72.0 + 14.0,
                     f32::from(rows.first_y) + lh / 2.0,
                 )
             })

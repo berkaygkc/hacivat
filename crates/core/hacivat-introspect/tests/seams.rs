@@ -65,6 +65,8 @@ fn executed(_sql: &str, effect: DdlEffect) -> ExecutedStmt {
         // ## m4-t21-refresh (named exception): the fields Task 21 added.
         names: Vec::new(),
         analysed: true,
+        // ## m5-t49-attach (named exception): the field Task 49 added.
+        session_state: false,
     }
 }
 

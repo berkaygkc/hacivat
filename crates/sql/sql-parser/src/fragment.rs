@@ -90,8 +90,9 @@ pub fn validate_fragment(
     frag: Fragment,
     ctx: &DialectCtx,
 ) -> Result<(), StrictParseError> {
-    let _ = ctx;
     crate::strict::validate_fragment(p, frag.node_kind())?;
+    // ## m5-t19: the scanner's literal checks (PostgreSQL), as for a statement.
+    crate::strict::pg_literals(&SyntaxNode::new_root(p.green.clone()), ctx)?;
     // A line comment no line feed follows (a lone `\r` ends one for some lexers only: ##
     // m5-t04b-fr1, M2), or a block comment left open at its end (SQLite's lexer accepts one),
     // would hide what a caller splices after the fragment.

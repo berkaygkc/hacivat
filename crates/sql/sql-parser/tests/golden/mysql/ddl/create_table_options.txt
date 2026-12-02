@@ -1,0 +1,53 @@
+-- construct: table options (ENGINE, charset, AUTO_INCREMENT, COMMENT)
+-- kind: CreateTable
+CREATE TABLE t (a INT) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='t'
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      R_PAREN ")"
+    TABLE_OPTIONS
+      TABLE_OPTION
+        NAME
+          IDENT "ENGINE"
+        OP "="
+        COLUMN_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "InnoDB"
+      TABLE_OPTION
+        NAME
+          IDENT "AUTO_INCREMENT"
+        OP "="
+        LITERAL
+          NUMBER "5"
+      TABLE_OPTION
+        WORD "DEFAULT"
+        WORD "CHARSET"
+        OP "="
+        NAME
+          IDENT "utf8mb4"
+      TABLE_OPTION
+        WORD "COLLATE"
+        OP "="
+        NAME
+          IDENT "utf8mb4_0900_ai_ci"
+      TABLE_OPTION
+        NAME
+          IDENT "COMMENT"
+        OP "="
+        LITERAL
+          STRING "'t'"

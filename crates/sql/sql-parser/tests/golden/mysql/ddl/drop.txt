@@ -1,0 +1,26 @@
+-- construct: DROP TABLE, list, IF EXISTS
+-- kind: Drop
+DROP TEMPORARY TABLE IF EXISTS t, db.u RESTRICT
+----
+SOURCE_FILE
+  DROP_STMT
+    WORD "DROP"
+    WORD "TEMPORARY"
+    OBJECT_KIND
+      IDENT "TABLE"
+    IF_EXISTS
+      WORD "IF"
+      WORD "EXISTS"
+    DROP_TARGET
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+    COMMA ","
+    DROP_TARGET
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "db"
+        DOT "."
+        NAME_REF
+          IDENT "u"
+    WORD "RESTRICT"

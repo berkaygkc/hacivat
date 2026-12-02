@@ -352,6 +352,36 @@ mod completion {
     }
 }
 
+// ## m5-t08-diagnostics
+/// The problem rows' bodies (`diagnostics::step`, the hover card's `show_info`/`show_problem`).
+mod problems {
+    use hacivat_ui_core::gpui_surface::{Context, Window};
+
+    use crate::view::EditorView;
+
+    pub(super) fn next_problem(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+        super::acted(v);
+        crate::diagnostics::step(v, false, cx);
+    }
+
+    pub(super) fn prev_problem(v: &mut EditorView, _: &mut Window, cx: &mut Context<EditorView>) {
+        super::acted(v);
+        crate::diagnostics::step(v, true, cx);
+    }
+
+    pub(super) fn show_info(v: &mut EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
+        crate::hover::show_info(v, window, cx);
+    }
+
+    pub(super) fn show_problem(
+        v: &mut EditorView,
+        window: &mut Window,
+        cx: &mut Context<EditorView>,
+    ) {
+        crate::hover::show_problem(v, window, cx);
+    }
+}
+
 /// Every editor command, in palette order.
 #[rustfmt::skip]
 static COMMANDS: [EditorCommand; 85] = [
@@ -448,10 +478,11 @@ static COMMANDS: [EditorCommand; 85] = [
     command("editor.complete_select_next", "hv-cmd-editor-complete-select-next", completion::select_next, false),
     command("editor.complete_select_prev", "hv-cmd-editor-complete-select-prev", completion::select_prev, false),
     // Task 8: problems and the hover card by keyboard.
-    stub("editor.next_problem", "hv-cmd-editor-next-problem", not_yet),
-    stub("editor.prev_problem", "hv-cmd-editor-prev-problem", not_yet),
-    stub("editor.show_info", "hv-cmd-editor-show-info", not_yet),
-    stub("editor.show_problem", "hv-cmd-editor-show-problem", not_yet),
+    // ## m5-t08-diagnostics (named exception): Task 8 fills its four rows.
+    command("editor.next_problem", "hv-cmd-editor-next-problem", problems::next_problem, false),
+    command("editor.prev_problem", "hv-cmd-editor-prev-problem", problems::prev_problem, false),
+    command("editor.show_info", "hv-cmd-editor-show-info", problems::show_info, false),
+    command("editor.show_problem", "hv-cmd-editor-show-problem", problems::show_problem, false),
     // Task 12a: replace (`editor.replace_all` in the find bar's `FindBar` context).
     // ## m5-t12a (named exception): the Task 12a rows are commands now. Each seals nothing
     // itself: the replace module seals around the edit it lands.

@@ -2396,7 +2396,8 @@ mod t17 {
                     let lh = f32::from(rows.line_height);
                     let y =
                         f32::from(rows.first_y) + (line - rows.first_line) as f32 * lh + lh / 2.0;
-                    (f32::from(rows.bounds.left()) - 58.0 + 14.0, y)
+                    // ## m5-t08-diagnostics (named exception): the gutter is 72 px (D-M5-T2-4).
+                    (f32::from(rows.bounds.left()) - 72.0 + 14.0, y)
                 }) else {
                     return;
                 };

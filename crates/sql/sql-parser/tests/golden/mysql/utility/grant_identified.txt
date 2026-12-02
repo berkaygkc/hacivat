@@ -1,0 +1,27 @@
+-- construct: MariaDB GRANT … IDENTIFIED BY
+-- kind: Grant
+-- dialect: mariadb
+GRANT SELECT ON db.* TO u IDENTIFIED BY 'pw'
+----
+SOURCE_FILE
+  GRANT_STMT
+    WORD "GRANT"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "SELECT"
+    WORD "ON"
+    PRIV_LEVEL
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      OP "*"
+    WORD "TO"
+    GRANTEE
+      USER_SPEC
+        USER_NAME
+          IDENT "u"
+        AUTH_OPTION
+          WORD "IDENTIFIED"
+          WORD "BY"
+          SECRET_VALUE
+            STRING "'pw'"

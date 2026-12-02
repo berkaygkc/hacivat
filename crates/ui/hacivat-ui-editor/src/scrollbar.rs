@@ -61,12 +61,19 @@ pub struct ScrollbarCtx<'a> {
     pub find_ticks: &'a [u32],
     /// The current match's tick row.
     pub find_current: Option<u32>,
+    // ## m5-t08-diagnostics (named item)
+    /// The diagnostics' marks (`diagnostics::track_marks`): a 3 px mark across the track per
+    /// item, in its severity's hue (stale `text_3`; hints none); the worst per pixel row.
+    pub diagnostics: &'a [crate::diagnostics::TrackMark],
 }
 
 /// The least height of a marker.
 const MIN_MARKER: f32 = 2.0;
 /// A find tick's height.
 const TICK: f32 = 2.0;
+// ## m5-t08-diagnostics (named item)
+/// A diagnostic's mark: this tall, across the track 1 px in from each side.
+const DIAG_MARK: f32 = 3.0;
 /// The thumb's hit target: this tall, from the text area's bottom.
 pub const THUMB_HIT: f32 = 10.0;
 
@@ -174,7 +181,54 @@ pub fn paint(s: &ScrollbarCtx<'_>, m: &MarkStore, window: &mut Window, cx: &mut 
             color,
         ));
     }
+    // ## m5-t08-diagnostics (named line): over the marks, under the find ticks.
+    paint_diagnostics(s, window);
     paint_ticks(s, &inks, window);
+}
+
+// ## m5-t08-diagnostics (named item)
+/// The diagnostics' marks: each claims [`DIAG_MARK`] pixel rows from its line's row; a row
+/// keeps the worst; runs of rows in one hue paint as one quad (O(track rows)).
+fn paint_diagnostics(s: &ScrollbarCtx<'_>, window: &mut Window) {
+    if s.diagnostics.is_empty() {
+        return;
+    }
+    let track = s.track;
+    let height = f32::from(track.size.height);
+    let rows = height.ceil() as usize;
+    let mut worst: Vec<Option<(u8, Hsla)>> = vec![None; rows];
+    for m in s.diagnostics {
+        let b = row_span(track, s.map, m.lines.clone());
+        let y0 = f32::from(b.top() - track.top())
+            .min(height - DIAG_MARK)
+            .max(0.0);
+        let first = y0.floor() as usize;
+        let end = (first + DIAG_MARK as usize).min(rows);
+        for row in &mut worst[first.min(end)..end] {
+            if row.is_none_or(|(rank, _)| m.rank > rank) {
+                *row = Some((m.rank, m.color));
+            }
+        }
+    }
+    let mut row = 0;
+    while row < rows {
+        let Some((_, color)) = worst[row] else {
+            row += 1;
+            continue;
+        };
+        let start = row;
+        while row < rows && worst[row].is_some_and(|(_, c)| c == color) {
+            row += 1;
+        }
+        let y1 = (row as f32).min(height);
+        window.paint_quad(fill(
+            Bounds::new(
+                point(track.left() + px(1.0), track.top() + px(start as f32)),
+                size(track.size.width - px(2.0), px(y1 - start as f32)),
+            ),
+            color,
+        ));
+    }
 }
 
 /// The track pixel row of a find tick on line `line` (by visible row, inside the track).

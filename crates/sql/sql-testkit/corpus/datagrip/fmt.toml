@@ -140,7 +140,7 @@ note = "DataGrip's \"Old idea\" scheme has no Hacivat counterpart; the row runs 
 [[case]]
 id = "FMT-08"
 kind = "keyword_case"
-status = "pending"
+status = "active"
 flip = "T29"
 fixture = "FX-FMT-01"
 settings = { "format.keyword_case" = "upper" }
@@ -170,7 +170,7 @@ sources = ["plan Task 10 fixed value (FMT-09 → `SELECT ıd FROM customers`)", 
 [[case]]
 id = "FMT-10"
 kind = "keyword_case"
-status = "pending"
+status = "active"
 flip = "T29"
 input = "select id from customers"
 settings = { "format.keyword_case" = "upper" }

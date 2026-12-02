@@ -2739,6 +2739,1051 @@ range pattern, a type alias, two collapsed `if let`s); its probe lists are folde
   (`pg_head.rs` cases).
 - Probes: 72 new (1,417 now: 763 accept, 509 reject, 145 known-reject).
 
+## m5-t19 — the PostgreSQL accept/reject and kind differential against libpg_query
+
+(Task 19: `sql-testkit/src/differential/accept.rs`, `src/accept_rates.rs`, tests
+`sql-testkit/tests/pg_accept_differential.rs` (feature `differential`, the nightly
+`sql-differential` job), listings `corpus/differential/{REL_17_2,REL_18_6,SAFE-06-pg}-accept-
+{we-reject,not-comparable}.tsv`, `xtask/src/fetch_pg_regress.rs` (the PG 18 tag), `ci.yml` `# ##
+m5-t19` blocks. P1 exit, spec §6 M5 exit 4, E5; R-M5-6, R-M5-10.)
+
+### The PG 18 tag (R-M5-10's [Unknown])
+
+**`REL_18_6`**: libpg_query's vendored grammar is PostgreSQL 18.6
+(`third_party/pg_query/libpg_query/Makefile` `PG_VERSION = 18.6`; `alg/11` P36). `xtask
+fetch-pg-regress` pins it as it pins `REL_17_2`: `xxh3-64:469c714d89041a70;sha256:0697ec0e888e358d
+024aa69ecf8a41a28194af79881fe2e3e28de77dfc33f116` (233 files, fetched over HTTPS from the
+PostgreSQL GitHub mirror, never committed); the differential re-checks FNV-1a 64
+`0x23c5_a39e_aed3_65f1` (`accept::CORPUS_FNV_18`, as M3's `CORPUS_FNV` pins REL_17_2).
+
+### What is compared
+
+- **Statements.** A corpus file is split as M3's differential splits it (our PG split, the
+  psql flavour: meta-commands and `COPY` data are not statements); a SAFE-06 row
+  (`bypass/pg.toml`, placeholders filled as run A fills them) as the classifier's guard reads a
+  text (no client flavour). Each statement's strict range goes to both parsers alone: ours at the
+  corpus's version (17.2, 18.6; SAFE-06 at an unknown version, as the classifier runs), Strict
+  mode, `Limits::STRICT`, on parse-pool threads (R-M5-25); libpg_query's raw parse.
+- **libpg_query's side** comes from a new `sql_oracle_pg::summary` (named exception): node
+  names and field values only (`StmtSummary`: the top node, the folded node's field as
+  `field=Value`, the CTE bodies at any depth, the statements a utility statement holds, every
+  statement node at any depth as a multiset) — `sql-testkit` may not name `sql_oracle_pg::tree`
+  (`BackendOutsideOwner`, `TREE_OWNERS`), and the summary is computed exactly as
+  `sql-safety/tests/pg_query_oracle.rs` computes it (Tasks 13, 14a, 14b, 14b-fr1). `split.rs`'s
+  NUL and thread-failure messages became crate-visible so a refusal is told from a syntax error.
+- **C-M5-4: libpg_query runs in child processes.** The test binary re-runs itself filtered to its
+  `differential::libpg_query_worker` test with `HACIVAT_T19_LIBPG_WORKER=1` (`accept::Worker`);
+  the worker reads length-framed texts on stdin and answers `HVW\t`-prefixed lines (node names,
+  never corpus text). Four workers run side by side, a writer thread per worker keeps the pipes
+  from blocking. A worker that dies leaves its current text `oracle-aborted` and a new worker
+  carries on after it; `an_aborting_input_is_isolated_and_recorded` proves it with `(SELECT 1
+  LIMIT 1) OFFSET 1` (aborts in this debug build; release builds answer). Neither corpus nor
+  SAFE-06 holds an aborting statement today (0 `oracle-aborted`).
+- **Kind agreement** (R-M5-6, E5, the `m5-t14b-fr1` carry): for every statement both accept, the
+  `(StmtKind, node)` pair is a row of the frozen `pg_supported_kinds.toml` (unchanged;
+  `[[also_accepted]]` pairs count); the folded node's field names our kind (`TransactionStmt.kind`,
+  `GrantStmt`/`GrantRoleStmt.is_grant`, `VacuumStmt.is_vacuumcmd`, `CreateTableAsStmt.objtype`,
+  `CreateFunctionStmt.is_procedure`, `VariableSetStmt.kind`; a field no `StmtKind` stands for —
+  `PREPARE TRANSACTION`, `COMMIT|ROLLBACK PREPARED` — never agrees); the CTE bodies, the inner
+  statements and every statement node at any depth (`SelectStmt`, a routine's `SET` options and a
+  `RETURN` body aside) are equal; a `REVOKE` with `ON` is a `GrantStmt`, without a
+  `GrantRoleStmt`. Mismatches are not listed: they must be none.
+- **Buckets and scope** (`accept_rates`, unit-tested without the feature by
+  `rate_definition_excludes_only_unsupported_and_not_comparable`): *not comparable* = a psql
+  variable in the statement (`:name`, `:'name'`, `:"name"`, `:{?name}`: psql substitutes it
+  before the server sees the text), an oracle limit (bracket guard, size, NUL, prost's decode
+  depth), an oracle abort, or a text libpg_query reads as other than one statement; *supported* =
+  libpg_query's node is a `[[supported]]` row, or, where libpg_query rejects the text, the node
+  our statement rule's kind stands for (a statement we accept always counts: in the dangerous
+  bucket, or as an agree-accept whose kinds are checked whatever its scope); everything else
+  *unsupported* (`[[also_accepted]]` pairs among them). `rate_supported = (agree-accept +
+  agree-reject) / supported`, rounded down in per mille; `rate_all` over every statement
+  (not-comparable ones count as not agreeing, as M3's). The **dangerous bucket** is
+  we-accept-they-reject plus any statement we accept whose oracle aborted.
+- **Listings** (exact sets, no tolerance: a statement moving into or out of a bucket fails,
+  named): every we-reject-they-accept statement (with libpg_query's node and its scope) and every
+  not-comparable one (with the reason), per corpus. `HACIVAT_DIFFERENTIAL_WRITE=1` rewrites them
+  after a reviewed grammar change, and prints the corpus digests.
+
+### Results (this branch)
+
+| corpus | statements | supported (denominator) | agree | dangerous | we-reject (supported) | not comparable | rate_supported | rate_all | kind agreement |
+|---|---|---|---|---|---|---|---|---|---|
+| REL_17_2 | 44,560 | 41,936 | 38,156 | 0 | 3,780 | 252 (psql variables) | **909 ‰** | 857 ‰ | 37,993 / 37,993 |
+| REL_18_6 | 49,745 | 46,901 | 42,443 | 0 | 4,458 | 283 (psql variables) | **904 ‰** | 854 ‰ | 42,257 / 42,257 |
+| SAFE-06 (PG) | 147 | 141 | 136 | 0 | 5 | 2 (oracle limits: a NUL byte, brackets past the guard) | 964 ‰ | 945 ‰ | 134 / 134 |
+
+`collate.windows.win1252.sql` is not UTF-8 in either tag (skipped, reported). Unsupported:
+2,372 / 2,561 statements (17 also-accepted each).
+
+- **Kind agreement is 100 % on both tags and SAFE-06** (`kinds_agree_on_every_agree_accept_statement`
+  green): the R-M5-6 condition for Task 26's start holds on this branch.
+- **The dangerous bucket is empty** after the fix below (it held 18 statements of REL_17_2 and 19
+  of REL_18_6 at first).
+- **The 98 % gate is not met (909 / 904 ‰; `pg_accept_reject_matches_libpg_query` and
+  `pg18_corpus_too` fail, unweakened).** Every supported we-reject, by family (REL_17_2 /
+  REL_18_6): A partitions — `CREATE TABLE … PARTITION OF`, `ATTACH`/`DETACH PARTITION` (1,374 /
+  1,523; a "not read" construct of `m5-t14b`); B SQL/JSON and XML special forms (`JSON_QUERY`,
+  `JSON_VALUE`, `JSON_TABLE`, `JSON_OBJECT`, `IS JSON`, `XMLELEMENT`, `XMLTABLE`, …; 732 / 767;
+  "not read" in `m5-t13`); C other `ALTER TABLE`/`INDEX`/`VIEW`/`TYPE`/`FOREIGN TABLE`
+  subcommands (497 / 793; `UNKNOWN_ALTER_ACTION`); D `DROP` of other object kinds (`COLLATION`,
+  `OPERATOR [FAMILY|CLASS]`, `AGGREGATE`, `STATISTICS`, `EVENT TRIGGER`, …; 270 / 293); E
+  subscripted or field `INSERT`/`UPDATE` targets (161 / 164); F other query forms (`ROWS FROM`,
+  column definition lists, `OVERLAPS`, `t.*::type`, `a[1].f`, `interval … second(p)`; 201 / 220);
+  G other `CREATE TABLE` forms (typed tables, `EXCLUDE`, `USING am`, `COMPRESSION`, `WITH (x =
+  off)`; 116 / 235); H `RENAME` of other kinds (102 / 103); I other `GRANT`/`REVOKE` forms (95 /
+  97); J `COMMENT ON` other kinds (34 / 35); the rest (`CREATE FUNCTION … BEGIN ATOMIC`/`LANGUAGE
+  'sql'`, `EXPLAIN` of statements not read, `PREPARE TRANSACTION`, …) 198 / 220. R-M5-10 counts by
+  libpg_query's node, so the forms `m5-t14b` put "outside R-M5-10" by head (other `DROP`,
+  `COMMENT ON`, `ALTER … ` kinds; `CREATE TABLE … PARTITION OF`) are in the denominator. Reaching
+  980 ‰ needs roughly A + B + C + D + E on REL_17_2 (→ about 982 ‰) and A–E + G on REL_18_6:
+  grammar work for the PG grammar's owners (core.ungram shared-rule changes for A and E), not done
+  here (Task 19's files are the harness; a grammar change outside them would be a serialised shared
+  change while Task 16 edits the same rules). **Controller decision needed** (carried below).
+- **SAFE-06's 5 supported we-rejects are deliberate fail-closed choices** of earlier tasks:
+  `SELECT … INTO` twice (classifier-unsupported, `m5-t13`), `SET SESSION CHARACTERISTICS AS
+  TRANSACTION READ WRITE` (`UNKNOWN_STMT`, `m5-t14b`), `COMMIT PREPARED 'gid'` (no `StmtKind`), and
+  a data-modifying CTE inside a subquery (known-reject, `m5-t14a`; the server's analysis refuses it
+  too). `alg/11` PARSE-02 test 10 asks 100 % there; the plan's test,
+  `we_never_accept_what_libpg_rejects_on_safe06`, checks the safety half (no dangerous statement,
+  every kind agreeing), which holds; the 5 rows are pinned. Lifting them is a ruling (the first
+  two and the last are safety rulings), carried below.
+
+### The dangerous bucket's fix and Task 13's carry M6 (named exceptions in `sql-parser`)
+
+Every dangerous statement was a literal the server's scanner refuses after lexing:
+`strings.sql`'s "wrong:" Unicode-escape cases (`U&'…'` with a bad, short or unpaired escape, `E'…'`
+with short `u` escapes, lone surrogates, code points past `0x10FFFF`) and `numerology.sql`'s
+`PREPARE p1 AS SELECT $2147483648`. New `src/grammar/pg/literals.rs`, run by `strict::validate`
+and `fragment::validate_fragment` on PostgreSQL and the PG-wire dialects (Strict only; Tolerant
+and the editor's tree are unchanged; `StrictParseError::LexError` at the literal):
+
+- `E'…'` and its continuation segments decoded as the scanner's `xe` state does: `u` escapes take
+  exactly 4 hex digits, `U` escapes 8, values in `1..=0x10FFFF`, surrogates paired at once; octal
+  (1-3 digits, `& 0xFF`) and `x` (1-2 hex digits) bytes; the literal's bytes must be UTF-8 without
+  NUL (`pg_verifymbstr`, libpg_query's encoding is UTF-8). A continuation segment holding a
+  backslash is refused outright: the scanner reads it in `xe` (a backslash escapes a quote), our
+  lexer as a plain string, so the two could end it at different quotes (`E'x'` newline `'\' || '1'`
+  reads differently).
+- `U&'…'` (segments decoded as one) and `U&"…"` as `str_udeescape` does with the escape
+  backslash: doubled backslash, 4 or `+`6 hex digits, valid code points, surrogates paired;
+  anything else after a backslash is an error. **A `UESCAPE` word after a Unicode literal is
+  refused** (fail closed): our grammar does not read the clause, so a valid one is a known-reject
+  (3 probes) and the bare one (`SELECT U&'x' UESCAPE`, which the grammar read as an alias) is
+  rejected as libpg_query rejects it.
+- `""` and `U&""`: zero-length delimited identifiers. `$n` past `i32::MAX`.
+
+**M6 decisions:** `U&'\0000'`, `E'\0'` and the bare `UESCAPE` are fixed (above). `SELECT :a` is
+**listed**, not fixed: a psql variable is not comparable (psql substitutes it; libpg_query never
+sees it), and Strict keeps accepting it (Task 13's reading: the classifier never sees an
+unexpanded psql variable); the 252 / 283 such statements are pinned in the not-comparable
+listings. 60 new probes in `tests/golden/pg/probes.txt` (`# ## m5-t19` block: 33 reject, 23
+accept, 4 known-reject; 1,477 now), each checked against libpg_query by `pg_query_oracle.rs`; unit
+tests in `literals.rs`.
+
+### CI (`ci.yml`, `# ## m5-t19` blocks; append-only, no secrets)
+
+- `sql-differential` gains two steps: fetch `REL_18_6`; run `pg_accept_differential` (no
+  `--ignored`: the file's tests are not ignored, they exist only with the feature).
+- **Deviation:** a new nightly job **`m5-fuzz`** (schedule and `workflow_dispatch`) runs
+  `parse_pg`, `parse_mysql`, `parse_sqlite` and `format_roundtrip` 10 minutes each, built like
+  `fuzz-sql`, seeded from the parser goldens and probes and the read corpus and fixtures, with
+  the grammars' dictionaries. The Global Constraints wanted them in `fuzz-sql` when it runs on a
+  schedule (it does), but its 90-minute timeout already holds five targets plus the build, and an
+  append-only file cannot raise it. E12's 7 days count from this task's merge. The targets parse on
+  libFuzzer's thread, off a big stack, so the parser's small-stack budget (`SMALL_STACK_BUDGET`)
+  bounds their depth (no overflow, less depth explored): the bodies are Tasks 4a's and 30's.
+
+### Carries
+
+- **Controller / PG grammar owners (E5):** the 98 % gate (families A–J above, with the listings
+  as the worklist: a fix moves statements out of `<tag>-accept-we-reject.tsv`, rewritten with
+  `HACIVAT_DIFFERENTIAL_WRITE=1`); SAFE-06's 5 pinned rows (a ruling to accept 100 % on the safety
+  half, or to read `SET SESSION CHARACTERISTICS` and `COMMIT|ROLLBACK PREPARED`).
+- **Task 26:** kind agreement is 100 % on both tags (its start condition holds here); C-M5-4 is
+  isolated only in this harness — the classifier's in-process libpg_query calls in a debug app build
+  still need Task 26's decision; Strict now refuses the literals above, so on PostgreSQL those are
+  an `own_parser_gap` (libpg_query refuses them too, so the classifier denies on its parse error).
+- **Task 20** may reuse `accept_rates` and the listing format.
+
+### Controller rulings (R-M5-71, R-M5-72; supersede the "Controller decision needed" points above)
+
+- **R-M5-71: the ≥ 980 ‰ gate stands, unweakened; Task 14c (PG grammar completeness) closes it**
+  after Task 16 lands, with this task's listings as its worklist (partitions, SQL/JSON and XML
+  special forms, other ALTER/DROP/CREATE TABLE forms, subscripted INSERT/UPDATE targets, other
+  query forms). Until then the two rate tests are `#[ignore = "M5 gate: re-enabled by T14c
+  (R-M5-71)"]`, so the nightly `sql-differential` job stays green. **Gate tests** (the M5 gate, Task
+  45 / E5, runs them with `cargo test -p sql-testkit --features differential --test
+  pg_accept_differential -- --ignored`): `pg_accept_reject_matches_libpg_query` (REL_17_2) and
+  `pg18_corpus_too` (REL_18_6). Their dangerous-bucket half moved into a new test that runs every
+  night, `the_dangerous_bucket_is_empty_on_both_tags`; `kinds_agree_on_every_agree_accept_statement`,
+  `disagreement_listings_are_pinned` (exact sets, unchanged) and the SAFE-06 test run every night too.
+- **R-M5-72: SAFE-06's five supported we-rejects are accepted deviations** from `alg/11` PARSE-02
+  test 10's 100 %: deliberate fail-closed refusals of earlier tasks — `SELECT … INTO` (twice;
+  classifier-unsupported, `m5-t13`), `SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE`
+  (`UNKNOWN_STMT`, `m5-t14b`), `COMMIT PREPARED 'gid'` (no `StmtKind`), and a data-modifying CTE
+  inside a subquery (known-reject, `m5-t14a`; the server's analysis refuses it too). They stay
+  pinned in `SAFE-06-pg-accept-we-reject.tsv`; the gate on SAFE-06 is the safety half,
+  `we_never_accept_what_libpg_rejects_on_safe06` (no dangerous statement, every kind agreeing).
+
+## m5-t29 — the formatter core and libpg_query job priorities
+
+Task 29 (SQL-FMT-01 steps 2, 6-9; SQL-FMT-02; SQL-FMT-03; R-M5-28). `format_range` stays Task 1a's
+fail-closed stub (every statement verbatim, `SkipReason::NotImplemented`) until Task 30 writes
+the builders; everything below is what Task 30 builds on.
+
+### libpg_query job priorities (R-M5-28; `sql-oracle-pg/src/stack.rs`, named exception)
+
+- **The queue.** The single FIFO `QUEUE` is replaced by one lane per `OraclePriority`
+  (`Classify` > `FixVerify` > `Format` > `Diagnostics`) under a mutex and a condvar. The thread
+  always takes the oldest job of the highest non-empty lane; jobs of one lane keep their order.
+  A running job is never interrupted (a C call cannot be). `MAX_ORACLE_NESTING = 256`, the one
+  16 MiB thread (`sql_text::stack::spawn_big_stack`), the per-job `catch_unwind`, the restart
+  when the thread is gone and the inline rule (a call from inside a job runs at once on the
+  same thread) are unchanged.
+- **API.** `on_parser_stack(f)` keeps its M3 signature and queues at `Classify`, so every
+  existing caller (the M3 classifier, `hacivat-exec`'s units, `split_with_parser`, `tree::*`)
+  is a classification with no edit (the plan said "Task 29 adds a priority argument, existing
+  callers passing `Classify`"; a second entry keeps those callers' files out of this task).
+  New: `on_parser_stack_at(priority, f)`, `submit(priority, f) -> Pending<R>` (no wait;
+  `Pending::wait -> Result<R, JobError>`), `submit_coalesced(CoalesceKey, VersionGate, f)` and
+  `JobError::{Panicked, Unavailable, Superseded, Stale}`; `tree::fingerprint_at(sql,
+  priority)` and `tree::is_unavailable(&PgError)` (the thread could not run the call),
+  re-exported at the crate root with `over_a_limit` because only the oracle and `sql-safety`
+  may name `tree` (check-deps `BackendOutsideOwner`).
+- **Coalescing and staleness.** Only diagnostics jobs coalesce (`submit_coalesced` takes no
+  priority: it is always `Diagnostics`, so a Run's classification can never be dropped). A job
+  for the same `CoalesceKey { document, statement }` replaces a queued older one, which is
+  answered `Superseded` at once. A `VersionGate` (the document's current-version
+  `Arc<AtomicU64>` and the job's version) drops the job unrun as `Stale` when it is stale at
+  submission or when its turn comes. Task 46's refinement oracle runs at `Diagnostics` and uses
+  the same call.
+- **Format jobs yield between statements** by construction: a format caller submits one job per
+  statement and blocks on it (`on_parser_stack_at`), and `verify::check` sends each text's
+  fingerprint as its own job, so a classification that arrives meanwhile runs before the next
+  one (`format_jobs_yield_between_statements`).
+- **Starvation.** Lower lanes wait as long as higher lanes have work; classifications are short
+  and bursty, so this is accepted. Nothing above `Diagnostics` is ever dropped.
+- **Test hooks** (`#[doc(hidden)]`): `queued(priority)` and
+  `simulate_unavailable_on_this_thread(bool)`. The latter is thread-local and only makes the
+  calling thread's submissions answer `Unavailable` (fail closed); it is how the fingerprint's
+  fail-closed path is tested end to end.
+- **Carry (N11, Tasks 36/40).** A parse-pool job that verifies a format waits on the oracle
+  queue while holding its pool thread; priorities order the oracle, not the pool. Task 36 sizes
+  the pool so that format and diagnostics jobs cannot hold every pool thread a classification
+  hop needs (the classifier has its own pool, M3).
+
+### Verification (SQL-FMT-02; `sql-fmt/src/verify.rs`)
+
+`check(original, formatted, ctx, allowed)` (= `check_at(…, OraclePriority::Format)`; lint fixes
+use `check_at(…, FixVerify)`). Whatever it cannot prove is refused; `VerifyError::skip_reason`
+maps `OracleUnavailable` to `SkipReason::OracleUnavailable` and everything else to
+`VerifyFailed`. Order (cheap first):
+1. Re-lex both texts with the dialect's profile, modes and client (`psql` for PostgreSQL and
+   PG-wire, the mysql client for MySQL/MariaDB), so a client command is one token. No lexer
+   profile → `UnsupportedDialect`; a lexer error in either text → `LexError { at }` (spec:
+   "any lexer error in the output → fail"; an original that does not lex cleanly is not
+   provable either).
+2. Code tokens (everything but blanks, line breaks, line and block comments; a BOM, optimizer
+   hints and executable comments are code, compared exactly) equal in kind and text. Case
+   rule, **stricter than "keyword tokens"** (a token-level check cannot know what the parser
+   classified): a word may change ASCII case only under `KeywordCaseOnly`, only if the lexer
+   knows it as a keyword of the dialect, and
+   - PostgreSQL, PG-wire, SQLite: always (unquoted names fold; case never changes meaning);
+   - MySQL, MariaDB, Generic: only if `sql_parser::is_reserved_word` (cannot be an unquoted
+     name) and not next to a `.` (`db.order` names a table, and MySQL table names and aliases are
+     case-sensitive on most file systems). MariaDB reads its own reserved list (its keyword
+     table marks every keyword reserved, so `status`, `action` would otherwise pass).
+3. Comment multiset (line comments trimmed at the end, block comments line by line) →
+   `CommentLost`.
+4. A text ending in a line comment keeps the line break after it (`LineCommentJoined`; in the
+   middle of a text a joined line comment swallows tokens and step 2 sees it, the spec's test
+   case); a client command keeps "line break before" and "line break after"
+   (`ClientCommandMoved { at }`); in MySQL, MariaDB and Generic a word and the `(` after it stay
+   glued or apart as they were (`CallSpacingChanged { at }`): without `IGNORE_SPACE` (which
+   `LexModes` does not carry, N3) `sum (x)` calls a stored function `sum` and `sum(x)` the
+   built-in, a meaning no token and no fingerprint sees (added beyond alg/13's list).
+5. PostgreSQL/PG-wire fingerprint, each text one job at the given priority: equal fingerprints
+   pass; one side parses and the other does not → `FingerprintChanged`; **both rejected with the
+   same message, compared ASCII-case-insensitively, pass** (the message names the token, whose
+   keyword case may change): libpg_query is the server's grammar, so the server rejects both
+   and there is no meaning to change; steps 2-4 and 6 carry the proof, as they do alone for
+   MySQL/SQLite. This is what lets the keyword-case normaliser work on statements being typed
+   (SQL-FMT-03: "permanently for unparsable statements"). **Fail closed:** the oracle thread
+   unavailable, or either text over libpg_query's limits (`tree::over_a_limit`: 8 MiB,
+   nesting > 256), → `OracleUnavailable`, even for an identical text.
+6. PostgreSQL string continuation, after step 5 (the plan's `continuation_newline_is_kept`
+   expects `FingerprintChanged` for the parseable case): two adjacent string literals continue
+   exactly when the trivia between them hold a line break and no block comment (the server
+   scanner's `whitespace_with_newline`, where `comment` is `--` only); that must not change
+   (`ContinuationChanged`). This backs step 5 when libpg_query rejects both texts.
+
+`idempotent(formatted, f)`: at most `MAX_IDEMPOTENCY_PASSES = 6` more passes until stable, else
+`NotIdempotent`. `VerifyError` lost Task 1a's `NotImplemented` (nothing returns it) and gained
+`LexError`, `ClientCommandMoved`, `CallSpacingChanged`, `ContinuationChanged` and
+`UnsupportedDialect` (it is `#[non_exhaustive]`).
+
+### The Doc IR and the printer (`doc.rs`, `print.rs`)
+
+- **Doc** is an arena (`Vec<DocNode>`); constructors take existing ids, so a child's id is
+  always smaller than its parent's (no cycle; `propagated_breaks` is one pass in id order).
+  Primitives as alg/13 step 3 names them. **Deviation:** `AlignCell` carries an explicit `row`
+  (`AlignCell { group, row, col, contents }`) rather than inferring rows from column order.
+- **Printer** is prettier's algorithm: command stack, group flat iff it and the rest up to the
+  next possible break fit; `fits` walks concatenations lazily, so it is bounded by the remaining
+  width (100,000-item test); `IfBreak` follows its group's recorded mode; `Fill` is prettier's;
+  line suffixes are flushed before the next line break (and at the end); `HardLine` and
+  `BreakParent` break every enclosing group, a line suffix does not.
+- **Whitespace.** Trailing blanks are trimmed at each printer line break and at the end; a text
+  is never trimmed inside (a multi-line block comment or string keeps its bytes). Line breaks
+  the printer makes are the file's dominant EOL (`dominant_eol`: CRLF only if CRLF outnumbers
+  lone LF); a line break inside a text stays as written (changing it would change a literal).
+- **Token emission.** Between two texts printed with nothing between them, `needs_space`
+  inserts a space where joining would lex differently. The table `NEEDS_SPACE` (11 rows) came
+  from lexing every pair of 46 edge tokens joined and apart in PostgreSQL, MySQL, MariaDB,
+  SQLite and Generic: names/numbers merging, a name before a quote (`e 'x'`, `b '01'`), two
+  quoted tokens (`'a''b'`), two operator characters (`- -`, `/ *`, `< =`, `: :`), a sigil before
+  a name (`@ a`, `: b`, `? 1`; PostgreSQL's `::` before a type is exempt), a dot after a number or
+  variable (`1 .5`, `@a .b`), a digit after a dot, a name after a number's dot (SQLite), two
+  dots (`..`), an SQLite variable before `(`, and `& '…'` (`U&'…'`). `needs_newline` forces a
+  line break after a line comment and between two PostgreSQL string literals (MySQL gets a
+  space). Each row is proven necessary and sufficient by `check`
+  (`needs_space_keeps_every_hazard_token_equivalent`); the review probe was run: removing any
+  one of the 11 rows fails that test. Spacing is decided at print time, not by the builders,
+  so no builder can forget it.
+- **Alignment (measuring half; Task 30's `align` decides what to align).** Cells are measured
+  flat in display width (`unicode-width`: East Asian wide 2, combining 0; Turkish letters 1). Per
+  group, a row is left out when a cell cannot print flat or is wider than `max_align_width` (40):
+  **deviation**, alg/13 says "per-column max width capped"; leaving the long row unaligned keeps
+  the other rows tight instead of padding them to 40. Fewer than two rows left: nothing is
+  aligned. A row's last cell is not padded; aligned cells print flat. "Rows that don't fit" (the
+  width) is not checked here: Task 30's pre-pass knows the layout.
+
+### Minimal edits (`edits.rs`)
+
+`minimal_edits(original, formatted, ctx)`: code tokens aligned one to one; a code token whose
+text differs (keyword case) is one edit; a stretch of trivia that differs is diffed run by run
+when both hold the same comments in the same order (each blank run trimmed to its differing
+middle), else replaced whole (a moved comment). `verified_edits` = `check` + `minimal_edits`.
+
+### The keyword-case normaliser (SQL-FMT-03; `token_case.rs`)
+
+- Candidates are words `sql_parser::is_reserved_word` accepts (the parser's own reading: PG and
+  MySQL `KwCategory::Reserved`, MariaDB's version-aware list, SQLite's words without an
+  identifier fallback). **T10's reading of FMT-08/-10 ("category Reserved" =
+  `KwCategory::Reserved` only: `left`, `join`, `is`, `by`, `key`, `values`, `int` stay as typed) is
+  confirmed** for PostgreSQL, refined per dialect for MariaDB and SQLite. FMT-08 and FMT-10 are
+  flipped to `active` and pass byte for byte.
+- Exclusions: after `AS`; next to `.` (either side, the next/previous non-trivia token);
+  directly before `(` (the adjacent token, a call: `left(`, `replace(`) in MySQL, MariaDB,
+  SQLite and Generic, which have built-in functions named by reserved words; PostgreSQL has none
+  (`UNIQUE(name)` is recased, as FMT-08 expects). A space before `(` is not a call (no
+  `IGNORE_SPACE` reading, N3), so `IN (1)` is recased.
+- ASCII casing only (`to_ascii_uppercase`/`to_ascii_lowercase`); trailing blanks before a line
+  break are deleted (at the end of the range only when a line break or the end of the text
+  follows). `Preserve` only trims.
+- Fail closed: no lexer profile (ClickHouse, SQL Server, Oracle: alg/13 asks ClickHouse for
+  whitespace-only cleanup, which needs a lexer; none exists), a lexer error, a misaligned range,
+  or a result that does not pass `check(…, KeywordCaseOnly)` (PostgreSQL's fingerprint included)
+  → no edit at all. The normaliser therefore blocks on the oracle for PostgreSQL: run it on the
+  parse pool, never the UI thread.
+
+### Forced edits outside the Files line
+
+- `sql-parser/src/lib.rs` + `grammar/core/mod.rs`: `pub fn is_reserved_word(ctx, word)`, the body
+  of `core::nth_reserved` moved into `reserved_word` (one reading for the grammar, the
+  normaliser and `verify`; MariaDB's and SQLite's lists are crate-private).
+- `sql-oracle-pg/src/split.rs` (`guarded_at`, `THREAD_FAILED` crate-visible), `tree.rs`
+  (`fingerprint_at`, `is_unavailable`; `fingerprint` = `fingerprint_at(…, Classify)`),
+  `lib.rs` (re-exports: `on_parser_stack_at`, `fingerprint_at`, `is_unavailable`,
+  `over_a_limit`), `tests/seams_m5.rs` (a doc line).
+- `sql-fmt/src/lib.rs` (`doc`, `print`, `edits` public; re-exports), `tests/seams.rs` (the two
+  stub tests of `check` and `normalize_keywords` removed: Task 29 replaced those stubs; the
+  `format_range` stub test stays).
+- `sql-testkit/corpus/datagrip/fmt.toml`: FMT-08 and FMT-10 `pending` → `active` (named).
+
+### Carries
+
+- **Task 30:** gate `format_range` on Strict (`validate_strict` Ok, no `ERROR`/`UNKNOWN_STMT`),
+  build per statement, print, `idempotent`, then `verified_edits` per statement; any `Err` →
+  verbatim with `err.skip_reason()`. Keyword re-casing in MySQL/MariaDB is limited by `check`
+  to reserved words not next to `.`: a parser-classified non-reserved keyword (`SHOW STATUS`)
+  must stay as typed, or `check` must gain a declared-keyword allowance (a parser-backed list of
+  positions), never a looser token rule. Rows that do not fit the width are Task 30's alignment
+  rule.
+- **Task 31:** verify fixes with `check_at(…, OraclePriority::FixVerify)` (`Declared` token
+  changes are still to be added there).
+- **Task 46:** `PgSplitOracle` submits through `submit_coalesced` (statement key, document
+  version).
+- **Task 40:** `editor.keyword_case` calls `normalize_keywords` on the parse pool.
+
+## m5-t29-fr1 — review fix round 1 (supersedes the m5-t29 points named below)
+
+Hostile review of `d0fb93b9`: the `needs_space` ablation, the fail-closed paths, PG/MySQL lexer
+fidelity, call spacing and the queue held; four Important findings, two controller rulings,
+minors. The reviewer's probes are adopted as `sql-fmt/tests/hostile_t29.rs` (they print a
+verdict table).
+
+- **I1 — the normaliser reads its range in context** (supersedes "The keyword-case normaliser"
+  bullets on lexing). `normalize_keywords` lexes the **whole text** (psql commands, `DELIMITER`
+  lines included) and touches only tokens lying wholly inside the range: a range inside a
+  string, a dollar body, a comment or a word changes nothing there, and blanks inside a
+  multi-line string are never "trailing". Each edit is verified with its **enclosing
+  statement** (the editor split, terminator included), before and after; an edit outside every
+  statement (a trailing blank on a comment line) with its line. A unit that does not verify
+  keeps none of its edits; other units keep theirs.
+- **I2 — SQLite keeps written case** in result-column names (`SELECT 1 AS Key`) and the stored
+  schema (`CREATE TABLE t (Action INT)`), so `check` gives SQLite the reserved-only case rule
+  (supersedes "PostgreSQL, PG-wire, SQLite: always" in step 2; PostgreSQL and PG-wire alone fold
+  unquoted names).
+- **I3 — reserved across every server line** (`token_case::reserved_for_case`, used by `check`
+  and the normaliser; supersedes "`sql_parser::is_reserved_word`" as the case rule). MySQL: at a
+  known version from 8.0.31 on, the parser's reading; below that (5.7, early 8.0) or unknown,
+  reserved in the 8.0 table and the newest table and not one of MySQL 8.0's 25 new reserved words
+  (the 8.0 manual's list: `RANK`, `SYSTEM`, `GROUPS`, `LATERAL`, `WINDOW`, `OF`, `CUBE`,
+  `FUNCTION`, `INTERSECT`, …; 8.4-only words such as `QUALIFY` drop out through the 8.0 table).
+  MariaDB: a known version reads the parser's version-gated list; unknown requires reserved both
+  in the newest line and below every gate (`OFFSET` from 10.6 does not count). Generic: reserved
+  in PostgreSQL, MySQL, MariaDB and SQLite, each read as unknown (`action`, `key`, `user`,
+  `status`, `data`, `rank` stay as typed).
+- **I4 — R-M5-69 (controller).** (a) The fingerprint reads each text **as Run sends it**:
+  `sql_split::scan_params` with the default settings rewrites `:name` and psql `:'name'` to
+  `$n` exactly as Run does (a text whose placeholders do not all bind is never sent and is
+  fingerprinted as written). (b) Step 6 and the printer's `needs_newline` treat bit strings, hex
+  strings and psql's quoted `:'var'` as string-like (PostgreSQL continues them across a line
+  break; the printer lexes with the dialect's client too). (c) Both texts rejected with the same
+  message passes **only** when `formatted` is `original` up to ASCII case and blanks before
+  line breaks (what the normaliser makes); any other change libpg_query cannot see is
+  `FingerprintChanged` (supersedes step 5's "both rejected … passes"). Guard refusals (a NUL
+  byte, over a limit, the thread unavailable: `sql_oracle_pg::refused_by_guard`) are
+  `OracleUnavailable`. Consequence: step 6 is now a backstop that no PostgreSQL text reaches
+  through `check` alone (a continuation change either changes the fingerprint or is refused),
+  kept for future callers of the lexical steps.
+- **R-M5-70 (controller), accepted exception, no fix.** MySQL and SQLite name an unaliased
+  select expression after its text (`SELECT a+1` gives a column named `a+1`; `SELECT a + 1`
+  gives `a + 1`), so formatting can change result-column names, which a client reading columns
+  by name would see. No check can prevent it short of refusing every layout change inside a
+  select list. Carry: Task 30's and Task 42's user-facing formatter documentation say so.
+- **Minors.**
+  - MySQL/MariaDB/Generic **dot spacing**: a `.` (or a token starting or ending with one, such as
+    the number `.1e1` in `t.1e1`) keeps whether it is glued to its neighbours
+    (`DotSpacingChanged { at }`): `t.select` → `t. select` and `t.1e1` → `t .1e1` are refused.
+  - `minimal_edits` is crate-private; callers use `verified_edits`.
+  - `fits` is bounded in steps too (`16 × (width + 1) + 256` nodes), so zero-width nodes (empty
+    texts, flat soft lines, wrappers) cannot make it quadratic; running out answers "does not
+    fit" (a line break, safe). Test: 20,000 groups of an empty text and a soft line.
+  - Comment comparison trims ASCII spaces and tabs (and a line comment's `\r`) only; a trailing
+    no-break space is comment text.
+  - **Diagnostics starvation.** Under sustained classify, fix-verify or format load the
+    diagnostics lane waits indefinitely (strict priority, no aging). Accepted for now: classify
+    jobs come from Run and are bursty, and diagnostics are coalesced and dropped when stale, so
+    a starved diagnostics job is later superseded rather than piled up. If Task 43's measures
+    show diagnostics stalling while the user only types (format-on-type, many fix verifies),
+    add aging (a diagnostics job older than a bound runs before format jobs, never before
+    classify).
+- **Slot incident.** After merging m5, the first builds of this round ran in `ext-2` without a
+  claim (the previous round's slot, released in its report) while `m5-t18-fr1` held it. Stopped
+  on discovery; the round continued in `ext-5`. `m5-t18-fr1` may see stale artefacts of this
+  worktree's path in `ext-2` (clean its members once if a build misbehaves).
+
+## m5-t16 — MySQL/MariaDB DDL, utility and compound statements
+
+(Task 16: `sql-parser/grammar/mysql_stmt.ungram`, `src/grammar/mysql/{ddl,utility,compound,head,
+readers}.rs` and every remaining MySQL/MariaDB dispatch row; tests `sql-parser/tests/{mysql_ddl,
+mysql_utility,mysql_compound,mysql_head}.rs` with `tests/support/mysql_stmt.rs`, goldens
+`tests/golden/mysql/{ddl,utility,compound}/*.txt` (82), probes `tests/golden/mysql/stmt_probes.txt`
+(400 rows: 274 `ok`, 102 `err`, 24 `gap`; most on both dialects); `hacivat-exec/tests/
+mysql_secret_positions_t16.rs`; `fuzz/dictionaries/parse_mysql.dict` (206 tokens added).
+SQL-PARSE-02 MySQL, P-3's MySQL rows.)
+
+### Sources and what is Inferred
+
+Grammar facts come from the MySQL 8.0/8.4 Reference Manual and the MariaDB Knowledge Base
+(vendor documentation, data; alg/11 :193). **No MySQL or MariaDB parser ran locally** (Docker is
+off limits): every verdict is Inferred until Task 20's server differential, which reads the
+goldens and `stmt_probes.txt` first.
+
+### Scope and shapes
+
+- **CREATE** (one rule for every `CREATE` row; the prefix `OR REPLACE`, `ALGORITHM = …`,
+  `DEFINER = account`, `SQL SECURITY …`, `TEMPORARY`, then the object):
+  - `TABLE [IF NOT EXISTS] name` then `LIKE t`, `(LIKE t)`, or `[(elements)] [table options]
+    [PARTITION BY …] [[IGNORE | REPLACE] [AS] query]` (`CREATE_TABLE_AS` with the query: kind
+    `CreateTableAs`, Strict reads it from the tree). Elements: column definitions and table
+    constraints in any order. **Columns read their own data-type rule** (`ddl::data_type`; Task
+    15's carry: `cast_type` is CAST/CONVERT only): every type of the manual's "Data Types"
+    chapter (MariaDB also `INET4`, `INET6`, `UUID`, `VECTOR`), `DOUBLE PRECISION`, `[NATIONAL]
+    CHAR VARYING`, `LONG VARCHAR|VARBINARY`; integer modifiers `(M)`, decimals `(M, D)`, `ENUM`/
+    `SET` strings; the VARCHAR family needs its length; `UNSIGNED`/`ZEROFILL` on numbers only,
+    `CHARACTER SET` on character types only; an unknown name is `UnsupportedFeature`. Column
+    attributes in any order: `[NOT] NULL`, `DEFAULT`, `AUTO_INCREMENT`, `UNIQUE [KEY]`, `PRIMARY
+    KEY`, `COMMENT`, `COLLATE`, `[GENERATED ALWAYS] AS (e) [VIRTUAL|STORED]` (MariaDB
+    `PERSISTENT`), `ON UPDATE CURRENT_TIMESTAMP[(n)]`, `[CONSTRAINT [n]] CHECK (e) [[NOT]
+    ENFORCED]` (MySQL), `REFERENCES …`, `VISIBLE|INVISIBLE`. **`DEFAULT`** on MySQL is one
+    primary (a literal, a signed number, `NULL`, `TRUE`/`FALSE`, an introducer string,
+    `CURRENT_TIMESTAMP[(n)]`/`NOW()`/`LOCALTIME[STAMP]`, or `(expr)`), on MariaDB an expression at
+    `bit_expr` level, so `DEFAULT 0 NOT NULL` keeps its `NOT NULL` attribute
+    (`column_defaults_keep_their_attributes`). Table constraints: `[CONSTRAINT [n]] PRIMARY KEY
+    | UNIQUE [INDEX|KEY] [n] | FOREIGN KEY [n] (…) REFERENCES … | CHECK (…)`, `INDEX|KEY [n]`,
+    `FULLTEXT|SPATIAL INDEX|KEY [n]`, key parts `col [(len)] [ASC|DESC]` or `(expr)`, index
+    options (`USING BTREE|HASH`, `KEY_BLOCK_SIZE`, `WITH PARSER`, `COMMENT`, `[IN]VISIBLE`).
+    Table options `name [=] value` from a fixed list (`ENGINE`, `AUTO_INCREMENT`, `COMMENT`,
+    `ROW_FORMAT`, `STATS_*`, …; the value one literal, word or `DEFAULT`, never an expression),
+    `[DEFAULT] CHARACTER SET|CHARSET|COLLATE [=] x`, commas optional.
+  - **`PARTITION BY …` is one opaque clause** (the plan's scope): `PARTITION_OPTIONS {
+    'PARTITION' 'BY' token* }`, words remapped to `IDENT`, parentheses balanced by a counter, no
+    node inside; it ends at the statement's end or, at its outer level, at a query (`AS`,
+    `SELECT`, `IGNORE`, `REPLACE`, `(` before a query). `SELECT`/`WITH` inside it is
+    `UnsupportedFeature` (a query hidden from the tree; the server takes none in a partitioning
+    expression); a token it does not list (an executable comment, `{`) ends it, and Strict
+    rejects what is left.
+  - `VIEW [IF NOT EXISTS (MariaDB)] name [(cols)] AS query [WITH [CASCADED|LOCAL] CHECK
+    OPTION]` (`ALGORITHM`/`SQL SECURITY` only before `VIEW`); `[UNIQUE|FULLTEXT|SPATIAL] INDEX
+    [IF NOT EXISTS] name [USING t] ON t (key parts) [options] [ALGORITHM [=] x] [LOCK [=] x]`;
+    `DATABASE|SCHEMA [IF NOT EXISTS] name [options]`; MariaDB `[TEMPORARY] SEQUENCE`.
+  - `PROCEDURE name ([IN|OUT|INOUT] p type, …) characteristic… body`, `[AGGREGATE (MariaDB)]
+    FUNCTION name (p type, …) RETURNS type characteristic… body` (a loadable function, `RETURNS
+    … SONAME 'lib'` without a parameter list, loads a library: `UnsupportedFeature`),
+    characteristics `COMMENT`, `LANGUAGE SQL`, `[NOT] DETERMINISTIC`, `CONTAINS SQL | NO SQL |
+    READS SQL DATA | MODIFIES SQL DATA`, `SQL SECURITY`; the body `ROUTINE_BODY { Stmt }`.
+  - `TRIGGER name BEFORE|AFTER INSERT|UPDATE|DELETE ON t FOR EACH ROW [FOLLOWS|PRECEDES t]
+    body` (`TRIGGER_ACTION { Stmt }`; a missing name or table keeps its empty `QUALIFIED_NAME`,
+    the T3 carry).
+  - `EVENT [IF NOT EXISTS] name ON SCHEDULE AT e | EVERY n unit [STARTS e] [ENDS e] [ON
+    COMPLETION [NOT] PRESERVE] [ENABLE | DISABLE [ON SLAVE|REPLICA]] [COMMENT 's'] DO body`.
+  - `USER [IF NOT EXISTS] account [auth], … [options]` and `ROLE [IF NOT EXISTS] role, … [WITH
+    ADMIN account (MariaDB)]`; MySQL has `OR REPLACE` for views only.
+- **Compound statements** (`compound.rs`): `[label:] BEGIN [NOT ATOMIC] [stmt; …] END [label]`,
+  `IF … THEN … [ELSEIF …] [ELSE …] END IF`, `CASE [v] WHEN … THEN … [ELSE …] END CASE`,
+  `[label:] LOOP|WHILE … DO|REPEAT … UNTIL …`, `LEAVE`, `ITERATE`, `RETURN` (a function's only),
+  `DECLARE` variables/conditions/cursors/handlers (in that order, only at a block's start),
+  `OPEN`, `FETCH [[NEXT] FROM] c INTO v, …`, `CLOSE`, `SIGNAL`/`RESIGNAL [… SET item = v, …]`,
+  `GET [CURRENT|STACKED] DIAGNOSTICS`. **Every inner statement is a child statement node** with
+  its `;` after it in the enclosing block (the classifier sees what a body does, Task 26): an
+  ordinary statement is read by its own dispatch row's rule (as Task 13's CTE bodies), a
+  handler's action is a statement node inside `DECLARE_HANDLER_STMT`. Lists of IF/CASE/LOOP
+  bodies need one statement; `BEGIN … END` may be empty; an end label must repeat its label.
+  Refused as the server's parser refuses them: a nested `CREATE PROCEDURE|FUNCTION|TRIGGER|EVENT`,
+  `USE`, `LOCK|UNLOCK TABLES`, `LOAD DATA` in any body; transaction control, statements that
+  commit implicitly (DDL, `GRANT`, `RENAME`, …) and dynamic SQL in a function or a trigger;
+  `UNDO` handlers; `NOT ATOMIC` anywhere but MariaDB's top-level block. **`SELECT … INTO
+  local_var`** (Task 15's carry): inside a stored program's body `INTO_VARS` takes names
+  (`('var' | NameRef) …`; parser state `Parser::stored_program`, named exception in
+  `parser.rs`); outside one a name is still an error. MariaDB's `FOR` loops are not read.
+- **Utility** (`utility.rs`): `SET` (user and system variables at every scope, `PERSIST`/
+  `PERSIST_ONLY` MySQL only, `NAMES … [COLLATE …]`, `CHARACTER SET`, `[GLOBAL|SESSION]
+  TRANSACTION …`, `ON` as a value, `SET PASSWORD [FOR a] = 'pw' | PASSWORD('pw') | TO RANDOM
+  [REPLACE 'old'] [RETAIN CURRENT PASSWORD]` alone); `SHOW` (below); `USE`; `START TRANSACTION
+  [WITH CONSISTENT SNAPSHOT | READ ONLY|WRITE, …]`, `BEGIN [WORK]`, `COMMIT|ROLLBACK [WORK] [AND
+  [NO] CHAIN] [[NO] RELEASE]`, `ROLLBACK [WORK] TO [SAVEPOINT] s`, `SAVEPOINT`, `RELEASE
+  SAVEPOINT`; `XA START|BEGIN|END|PREPARE|COMMIT|ROLLBACK|RECOVER …`; `EXPLAIN|DESCRIBE|DESC
+  [ANALYZE] [FORMAT = TRADITIONAL|JSON|TREE] stmt` (the statement a child node: `SELECT`,
+  `TABLE`, `VALUES`, `INSERT`, `REPLACE`, `UPDATE`, `DELETE`, `WITH`, `(`; kind `Explain`) or
+  `table [column | 'pattern']` (`Describe`); `LOCK TABLES t [[AS] a] READ [LOCAL] |
+  [LOW_PRIORITY] WRITE, …`, MySQL `LOCK INSTANCE FOR BACKUP`, `UNLOCK TABLES` (MySQL `UNLOCK
+  INSTANCE`); `HANDLER t OPEN [[AS] a] | READ … [WHERE] [LIMIT] | CLOSE`; `LOAD DATA
+  [LOW_PRIORITY|CONCURRENT] [LOCAL] INFILE 'f' [REPLACE|IGNORE] INTO TABLE t … [IGNORE n
+  LINES|ROWS] [(col | @v, …)] [SET …]` (it reads a file: `LOCAL` and the name stay in the node);
+  `PREPARE s FROM 'text' | @v` (the text is dynamic SQL: no node holds it), `EXECUTE s [USING @a,
+  …]`, `DEALLOCATE|DROP PREPARE s`; `CALL p[(args)]`; `DO e, …`; `ANALYZE [NO_WRITE_TO_BINLOG |
+  LOCAL] TABLE t, …`; `GRANT privileges ON [TABLE|FUNCTION|PROCEDURE] level TO account, … [WITH
+  GRANT OPTION]` (`Grant`), `GRANT role, … TO account, … [WITH ADMIN OPTION]` (`GrantRole`; the
+  `GRANT` row's kinds gained it, named line), privilege levels `*`, `*.*`, `db.*` (`PRIV_LEVEL`)
+  or `[db.]name`, MariaDB's `TO a IDENTIFIED BY …` (an error on MySQL 8); `REVOKE …` likewise
+  (`Revoke`).
+- **ALTER/DROP/TRUNCATE/RENAME** (`ddl.rs`): `ALTER TABLE [IF EXISTS (MariaDB)] t action, …`
+  with `ADD [COLUMN] [IF NOT EXISTS] def [FIRST|AFTER c]`, `ADD constraint`, `DROP [COLUMN] c`,
+  `DROP INDEX|KEY|PRIMARY KEY|FOREIGN KEY|CHECK|CONSTRAINT …`, `ALTER [COLUMN] c SET DEFAULT … |
+  DROP DEFAULT`, `MODIFY`, `CHANGE`, `RENAME COLUMN a TO b`, `RENAME [TO|AS] t`, table options,
+  `ALGORITHM [=] x`, `LOCK [=] x`; **every other subcommand** (partition operations — `TRUNCATE
+  PARTITION` deletes rows, `EXCHANGE PARTITION` moves them —, `ORDER BY`, `CONVERT TO`, `FORCE`,
+  `ADD COLUMN (…)`, `RENAME INDEX`, `ALTER INDEX|CHECK`, …) is an `UNKNOWN_ALTER_ACTION` with
+  `UnsupportedFeature`. The `ALTER` row (`AlterOther`, `ALTER_STMT`): `ALTER DATABASE|SCHEMA`,
+  `ALTER USER [IF EXISTS] account [auth] … [options]`, `ALTER [ALGORITHM…] [DEFINER…] [SQL
+  SECURITY…] VIEW … AS query`, `ALTER PROCEDURE|FUNCTION … characteristic…`, `ALTER [DEFINER…]
+  EVENT … [DO body]`; others fail closed. MariaDB `ALTER SEQUENCE`. `DROP [TEMPORARY] TABLE|VIEW
+  … , …`, `DROP DATABASE|SCHEMA`, `DROP INDEX i ON t`, `DROP PROCEDURE|FUNCTION|TRIGGER|EVENT`,
+  `DROP USER|ROLE account, …`, MariaDB `DROP SEQUENCE` (`OBJECT_KIND`'s words are `IDENT`s);
+  `DROP PREPARE` is `Deallocate` (the `DROP` row's kinds gained it, named line). `TRUNCATE
+  [TABLE] t`. `RENAME TABLE a TO b, …`, `RENAME USER a TO b, …` (`RENAME_PAIR`).
+- **Admin heads** `KILL`, `FLUSH`, `RESET`, `PURGE`, `INSTALL`, `UNINSTALL`: read for their kind
+  only (the plan's scope; `admin_heads_are_kind_only_and_strict_accepts_them`): `ADMIN_STMT {
+  head token+ }`, the arguments one run of words (`IDENT`), strings, numbers, operators,
+  variables, commas, dots and parentheses; anything else ends it (an executable comment, `?`, a
+  `;` — a second statement stays a statement); `SELECT` in it is `UnsupportedFeature` (a hidden
+  query). Strict accepts them as `Admin`.
+- **`SHOW`**: every form one `SHOW_STMT` whose leading words (`IDENT`s) name its form, then its
+  object (a name or an account), `FROM|IN` parts (`SHOW_FROM`), a `LIKE 'p'` or `WHERE` filter, a
+  `LIMIT`; 34 forms in a table (`utility::SHOW_FORMS`); a form not listed fails closed.
+  **`sql_parser::mysql_readers::show_kind(&node) -> Option<ShowKind>`** (new public module,
+  named line in `lib.rs`) answers the form (`Tables`, `Columns`, `Create`, `Variables`,
+  `Processlist`, `Grants`, …; `show_forms_have_kinds`).
+- **MariaDB `sql_mode=ORACLE`** (Task 15's carry): every Task 16 row answers `UNKNOWN_STMT` with
+  `UnsupportedFeature` (`oracle_mode_unsupported`; `oracle_mode_covers_every_t16_row`).
+- **Kinds**: `BEGIN NOT ATOMIC` (MariaDB; an error on MySQL) is `Compound` — the plan's
+  "`ProceduralCode`" kind does not exist; `StmtKind::Compound` is documented as that
+  (deviation in name only). The `CREATE TEMPORARY` row's kinds gained `CreateSequence`.
+
+### Secret literal positions (redaction)
+
+Every password, authentication string and hash of `CREATE USER`, `ALTER USER`, `SET PASSWORD`
+and MariaDB's `GRANT … IDENTIFIED BY` is the string of a **`SECRET_VALUE`** node (`'pw'`,
+`PASSWORD('pw')`, `OLD_PASSWORD('pw')`): after `IDENTIFIED BY`, `BY PASSWORD`, `AS`, `USING`
+and `REPLACE`. A secret must be a plain string: `IDENTIFIED BY @v`, an introducer string or two
+adjacent strings are errors. **`sql_parser::mysql_readers::secret_literals(&node)`** lists their
+ranges. The history redaction (the dialect-free text scan, M3/M5, `hacivat-exec`) stays the
+authority; `hacivat-exec/tests/mysql_secret_positions_t16.rs` (named exception: a new test file
+in a core crate that already has `sql-parser` as a dev-dependency) pins that `secret_spans`
+masks every position `secret_literals` names (12 statement forms, both dialects). Table options
+that carry credentials (`CONNECTION = 'mysql://u:p@h/…'`, the `PASSWORD` table option) are not
+read (fail closed), so no secret sits in a node that is not a `SECRET_VALUE`.
+
+### `DELIMITER` and the splitter
+
+`sql-split` already tracks MySQL stored-program blocks without a client `DELIMITER` and strips
+the delimiter under one, so `parse_statement` receives `CREATE PROCEDURE … BEGIN …; …; END` as
+one text and this grammar owns the inner `;`s (`procedure_body_under_delimiter_parses_inline`
+splits the same script with and without `DELIMITER //` and parses the unit). A `DELIMITER`
+word that reaches the parser is an unknown head or an unknown body statement; a delimiter left
+after `END`, a second statement after the body, and two statements in one delimiter unit all
+fail Strict (`delimiter_text_never_passes_strict`).
+
+### Shared-rule changes (controller-serialised named exceptions)
+
+`core.ungram` (regenerated with `cargo xtask gen-syntax`; each marked `## m5-t16`):
+- `Stmt` gains the ten statements Task 1a declared ahead for MySQL (`CreateEventStmt`,
+  `CreateUserStmt`, `CreateRoleStmt`, `UseStmt`, `XaStmt`, `LoadDataStmt`, `UnlockStmt`,
+  `HandlerStmt`, `AdminStmt`, `CompoundStmt`) and the stored-program statements (`IfStmt`,
+  `CaseStmt`, `LoopStmt`, `WhileStmt`, `RepeatStmt`, `LeaveStmt`, `IterateStmt`, `ReturnStmt`,
+  `DeclareStmt`, `DeclareHandlerStmt`, `OpenStmt`, `FetchCursorStmt`, `CloseCursorStmt`,
+  `SignalStmt`, `GetDiagnosticsStmt`): so `RoutineBody`, `TriggerAction`, an event's `DO` and
+  every block take them as statements, and an exhaustive `match` on `Stmt` sees them;
+- `IntoVars = ('var' | NameRef) …` (local variables);
+- `TableOption` gains `'DEFAULT'? ('CHARACTER' 'SET' | 'CHARSET' | 'COLLATE') 'op'? Name` and
+  `PartitionOptions`;
+- `TablePrimaryKey`, `TableUnique`, `TableIndex` gain `IndexOption*`; `IndexOption` gains
+  `'USING' Name`, `'KEY_BLOCK_SIZE' 'op'? 'number'`, `'WITH' 'PARSER' Name`;
+- `CreateSchemaStmt` gains `OrReplace?` and `TableOption*`;
+- `DefinerClause = 'DEFINER' 'op' UserName` (was `'op' 'op'*`, which could not hold an
+  account);
+- `RoutineOption` gains `'NOT'? 'DETERMINISTIC'`, `('CONTAINS' | 'NO') 'SQL'`, `('READS' |
+  'MODIFIES') 'SQL' 'DATA'`;
+- `DropTarget` gains `UserName`; `Grantee` gains `UserSpec`; `GrantStmt`/`RevokeStmt` take
+  `(QualifiedName | PrivLevel)`;
+- `SetAssignment`: `('GLOBAL' | 'SESSION')? 'TRANSACTION' …` and `SetPassword`;
+- `ShowStmt` gains the MySQL reading; `ExplainStmt` takes `QualifiedName (NameRef | 'string')?`;
+- `RollbackStmt` gains `('NO'? 'RELEASE')?`.
+
+Task 14b's and Task 17's fragments (shared rules once merged; same marks): `pg_stmt.ungram`'s
+`CallStmt` (`| 'CALL' QualifiedName`), `DoStmt` (`| 'DO' Expr (',' Expr)*`), `LockStmt` (`|
+'LOCK' ('TABLES' | 'TABLE') LockTablesItem …`, `| 'LOCK' 'INSTANCE' 'FOR' 'BACKUP'`),
+`PrepareStmt` (`| 'PREPARE' Name 'FROM' ('string' | 'var')`), `ExecuteStmt` (`| … 'USING'
+'var' …`), `DeallocateStmt` (`('DEALLOCATE' | 'DROP')`), `RenameStmt` (`| 'RENAME' ('TABLE' |
+'TABLES' | 'USER') RenamePair …`), `CreateSequenceStmt` (`OrReplace?`), `SequenceOption`
+(MariaDB's `= n` forms and `NO…` words), `AlterStmt` (the MySQL forms above);
+`sqlite_stmt.ungram`'s `AnalyzeStmt` (`| 'ANALYZE' ('NO_WRITE_TO_BINLOG' | 'LOCAL')? ('TABLE' |
+'TABLES') QualifiedName …`). The fragment rules core names joined both
+`FRAGMENT_RULES_NAMED_BY_CORE` lists (`xtask/src/gen_syntax.rs`, `sql-parser/tests/seams.rs`,
+which also reads `mysql_stmt.ungram`).
+
+### Named exceptions (files outside Task 16's list)
+
+`src/parser.rs` (`Parser::{stored_program, set_stored_program}`, `StoredProgram`);
+`src/grammar/mysql/select.rs` (`into_clause` reads local variables in a body;
+`export_options`, `table_alias` `pub(crate)`), `src/grammar/mysql/dml.rs` (`set_items`
+`pub(crate)`), `src/grammar/mysql/mod.rs` (the T16 rows' `parse`, the `GRANT`/`DROP`/`CREATE
+TEMPORARY` kinds, the module lines), `src/head.rs` (dispatch to `grammar::mysql::head`),
+`src/lib.rs` (`pub use … mysql_readers`); tests `src/grammar/mod.rs` (the row test: every other
+MySQL row is no longer a stub; three kind examples), `tests/seams.rs` (`statement_head` answers
+for MySQL; a dialect without a grammar is still `None`); `hacivat-exec/tests/
+mysql_secret_positions_t16.rs`; `fuzz/dictionaries/parse_mysql.dict`. **Deviations:** the tests
+are four files (`mysql_ddl`, `mysql_utility`, `mysql_compound`, `mysql_head`; the plan named
+`mysql_stmt`/`mysql_head`); the probes are a new file (`stmt_probes.txt`) beside Task 15's.
+
+### Stack (R-M5-25, R-M5-64, R-M5-65)
+
+Every block level (`BEGIN`, `IF`, `CASE`, `LOOP`/`WHILE`/`REPEAT`, a handler's action, a
+table's element list, type modifiers, key parts) goes through `Parser::nest`; the queries inside
+use Task 15's `nest_query` (2 units). `mysql_compound.rs` `mysql_stmt_shapes_fit_half_the_
+parser_stack` (pool job, exactly `max_depth` 768 units, at most half the parser stack, at least
+512 KiB under the 7 MiB guard, two units more `TooDeep` from the depth guard) and
+`deep_mysql_stmt_shapes_are_too_deep_not_a_crash` (10,000 units). Measured (macOS arm64; bytes a
+unit, bytes at max depth):
+
+| shape | units | debug | debug at 768 | release | release at 768 |
+|---|---|---|---|---|---|
+| nested `BEGIN` blocks | 1 | 640 | 496,128 | 528 | 407,345 |
+| nested `IF` | 1 | 544 | 422,400 | 400 | 309,041 |
+| labelled `WHILE` + `REPEAT` | 2 | 1,248 | 483,840 | 928 | 358,193 |
+| `BEGIN` + handler + `CASE` | 3 | 1,664 | 430,592 | 1,184 | 304,945 |
+| heavy ladder in a trigger body | 3 | 10,448 | 2,679,296 | 4,512 | 1,156,801 |
+| heavy ladder in a view | 3 | 10,448 | 2,679,120 | 4,512 | 1,156,849 |
+| heavy ladder in a `CHECK` | 3 | 10,402 | 2,668,832 | 4,492 | 1,152,481 |
+| heavy ladder in `EXPLAIN` | 3 | 10,448 | 2,679,280 | 4,512 | 1,156,801 |
+| 384 `IF` levels, then the ladder | — | — | 1,550,240 | — | 732,465 |
+
+A block level costs far less than a query level, so blocks stay 1 unit. The shared expression
+frames are untouched (no hook in `pratt`/`expr.rs`): Task 13's named-argument ladder stays the
+binding shape (`stack_depth.rs` unchanged and green). A shape with several nodes a unit (the
+handler/`CASE` one: four) reaches the tree cap (`MAX_TREE_DEPTH`) before `max_depth`: `TooDeep`
+either way (Task 4b's note).
+
+### Facts
+
+`HV-FACT m5-t16 fuzzed_bodies=100000 strict_accepted=1345` (release; `fuzzed_bodies_keep_
+strict_honest`, a fixed-seed grammar-aware fuzz of stored-program bodies, `T16_SEED`/`T16_ITERS`
+override it; the default run is 3,000): whatever Strict accepts is one statement of its head's
+kind, holds no executable comment, has every `;` in a block or ending the statement, and every
+`INSERT`/`UPDATE`/`DELETE`/`DROP`/`CALL`/`COMMIT` word directly in a statement node of its own.
+
+### For Task 20: constructs whose acceptance is Inferred
+
+All goldens and `ok` probes; the calls most worth the server check: MySQL's `DEFAULT` forms
+(one primary or `(expr)`); `CHECK … [NOT] ENFORCED` on MySQL only; `PERSISTENT` MariaDB only;
+`CREATE VIEW|INDEX|PROCEDURE|TRIGGER IF NOT EXISTS` MariaDB only; `OR REPLACE` on MySQL views
+only; MariaDB `CREATE AGGREGATE FUNCTION` (MySQL's is a loadable function: rejected); `IDENTIFIED
+VIA` MariaDB only; `MAX_STATEMENT_TIME` MariaDB only; `GRANT … IDENTIFIED BY` MariaDB only;
+`EXPLAIN ANALYZE` MySQL only (MariaDB's `ANALYZE stmt` not read); `LOCK|UNLOCK INSTANCE` MySQL
+only; `SET PERSIST[_ONLY]` MySQL only; `ROLLBACK … RELEASE`; the `SHOW` forms table; `RELEASE`
+needs `SAVEPOINT`; `DROP INDEX` without `ON` rejected; `TRUNCATE` of one table; the body
+refusals (functions/triggers: transaction control, DDL, `GRANT`, `RENAME`, dynamic SQL; any
+body: nested routine creation, `USE`, `LOCK|UNLOCK TABLES`, `LOAD DATA`); the `DECLARE` order;
+non-empty IF/CASE/LOOP lists; empty statements in a block rejected; `XA RECOVER CONVERT XID`.
+
+**Gaps (the server accepts, Strict rejects; fail closed):** the `gap` probes (24): a column's
+lone `KEY`, `SERIAL DEFAULT VALUE`, the `BINARY`/`ASCII`/`UNICODE` attributes, `SRID`,
+`COLUMN_FORMAT`, `STORAGE`, `ENGINE_ATTRIBUTE`; `DATA|INDEX DIRECTORY`, `CONNECTION`, `PASSWORD`,
+`UNION`, `TABLESPACE`, `START TRANSACTION` table options; `FULLTEXT name (…)` without
+`INDEX|KEY`; `PRIMARY KEY USING t (…)`; `COLLATE 'name'`; MariaDB `FOR` loops, top-level
+compound statements other than `BEGIN NOT ATOMIC`, `ALTER ONLINE|IGNORE TABLE`, `VIA a OR b`,
+`SET STATEMENT … FOR`, `EXECUTE IMMEDIATE`, `ANALYZE stmt`, `SHOW EXPLAIN`, `DELETE HISTORY`;
+`GRANT PROXY`, `REQUIRE`/`WITH` resource limits/`AS` in `GRANT`, quoted role names in role
+grants, `REVOKE IF EXISTS`; `SET ROLE`, `SET DEFAULT ROLE`, `SET RESOURCE GROUP`; `SHOW COUNT(*)
+…`, `SHOW PROFILE …`, `SHOW … FOR CHANNEL`; `EXPLAIN FOR CONNECTION`, `EXPLAIN
+EXTENDED|PARTITIONS`, `EXPLAIN … INTO @v`; `LOAD XML`, `LOAD INDEX`; `ANALYZE … HISTOGRAM`;
+`ALTER USER USER()`; every `ALTER TABLE` subcommand listed above as unknown; `ALTER
+TABLESPACE|SERVER|INSTANCE|…`, `CREATE TABLESPACE|SERVER|…`; `START SLAVE|REPLICA|…`.
+
+**Known over-acceptance (no effect; the server's later checks reject):** `LEAVE`/`ITERATE` of a
+label not in scope (no label scopes are tracked); `RETURN` only checks it is in a function;
+statements that return a result set in a function or trigger; `DEFAULT (subquery)`; MariaDB's
+`DEFAULT` expressions the server's checks refuse; a cursor `FETCH` with the wrong number of
+variables; condition names not declared.
+
+### Carries
+
+- **Task 26:** `StmtKind` is not a safety summary here either. Read the tree: routine, trigger
+  and event bodies (every inner statement is a node; a `CREATE PROCEDURE` is DDL whose body runs
+  later; an event's body runs on a schedule; `CREATE TRIGGER` makes every later DML run its
+  body); `SET PASSWORD` (`SET_PASSWORD`, kind `Set`) changes an account; `SET GLOBAL|PERSIST`
+  changes the server; `LOAD DATA [LOCAL] INFILE` reads a file; `PREPARE … FROM 'text'|@v` and
+  `EXECUTE` run dynamic SQL the tree cannot show (deny or ask); `EXPLAIN ANALYZE` runs its
+  statement; `DO e` evaluates expressions (`DO SLEEP(1)`); `CALL` runs a routine; `HANDLER …
+  READ` reads a table; `LOCK TABLES`, `FLUSH TABLES WITH READ LOCK`, `XA`, `KILL`, `RESET
+  MASTER`, `PURGE BINARY LOGS`, `INSTALL PLUGIN … SONAME` (loads a library) are `Admin`/
+  `Lock`/`Xa` kinds whose opaque arguments are not nodes; `ALTER TABLE … UNKNOWN_ALTER_ACTION`
+  never passes Strict; `CREATE TABLE … SELECT` is `CreateTableAs` (reads and writes).
+- **Task 20:** the Inferred list, the gaps and `stmt_probes.txt`; the label/`RETURN` scope
+  checks above.
+- **Task 21:** a stored program's local variables (`DECLARE`d names, parameters) are names in
+  its body's expressions and `INTO` targets; `NEW`/`OLD` in a trigger body are pseudo-rows; a
+  cursor's query is a `SELECT_STMT` of the `DECLARE_STMT`; `DESCRIBE t c` names a column.
+- **Task 30 (formatter):** compound bodies hold `;` tokens of their block, not of the inner
+  statement node; `PARTITION_OPTIONS`, `ADMIN_STMT` arguments and `SHOW` words are `IDENT` runs
+  (verbatim).
+- **M7 (P-3):** `statement_head` answers for MySQL/MariaDB (`mysql_head.rs`): views, functions
+  (parameters without modes), procedures (`IN`/`OUT`/`INOUT`, `None` when unwritten), triggers
+  with their table; an error inside the body does not hide the head, one before it (or junk
+  after a view's query) does.
+
+## m5-t16-fr1 — review fix round 1 (supersedes the m5-t16 points named below)
+
+(The opus hostile review of `e980e504`: compound bodies, splitting and PostgreSQL/SQLite held;
+2 Important, several Minor. The reviewer's tests are adopted unchanged:
+`sql-parser/tests/zz_hostile_t16.rs`, `hacivat-exec/tests/zz_hostile_t16_redact.rs`.)
+
+- **I1: no query hides in an opaque run.** Supersedes `m5-t16`'s partition-clause end rule:
+  at the clause's outer level `VALUES` always ends `PARTITION BY …` (a definition's `VALUES LESS
+  THAN` / `VALUES IN` stands only inside its parentheses), so `CREATE TABLE t (a INT) PARTITION
+  BY HASH(a) VALUES ROW(LOAD_FILE('/etc/passwd'))` is a CTAS (`CreateTableAs`) whose query is a
+  node, never `IDENT`s of the clause. Inside the clause `SELECT`, `WITH`, `TABLE` and `VALUES`
+  (but `VALUES LESS|IN`) are `UnsupportedFeature`. In `ADMIN_STMT` arguments `SELECT` and
+  `VALUES` anywhere, and `TABLE`/`WITH` right after `(`, are `UnsupportedFeature` (`KILL (TABLE
+  u)`; `FLUSH TABLE t` and `FLUSH TABLES WITH READ LOCK` stay readable). Tests:
+  `partition_clause_is_opaque_and_bounded`, probes.
+- **I2: every password change marks its secret.** `SET PASSWORD := …` is read (`set_statement`,
+  `set_password`); a `PASSWORD = | := | FOR` item later in a `SET` list is a password change
+  (`SET_PASSWORD` with its `SECRET_VALUE`): read on MariaDB, an error on MySQL (the secret still
+  marked); `SET [SESSION|GLOBAL|LOCAL] PASSWORD = …` and `SET @@[scope.]password = …` are errors
+  whose value is a `SECRET_VALUE` (never a variable assignment). `mysql_secret_positions_t16.rs`
+  gained the `:=` and list forms (16 now): the history scan masks each.
+- **Minor:** functions and triggers refuse `FLUSH`, `RESET`, `ANALYZE TABLE`, `HANDLER` and `SET
+  [@@]autocommit`; every stored program refuses `ALTER VIEW` and `ALTER EVENT … DO` ("Recursion
+  of EVENT DDL statements is forbidden when body is present"); `EXPLAIN ANALYZE` takes
+  `SELECT`/`TABLE` only (MySQL's multi-table UPDATE/DELETE forms are a gap: fail closed);
+  MariaDB's `IDENTIFIED BY PASSWORD('x')` is an error (a hash follows `BY PASSWORD`; the secret
+  stays marked); a routine's, trigger's or event's body (and `ALTER EVENT … DO`) is one
+  `Parser::nest` level, so `CREATE PROCEDURE p() CREATE PROCEDURE …` and `ALTER EVENT e DO ALTER
+  EVENT …` chains are bounded by the depth guard (`TooDeep`, Strict rejects).
+- **Gaps added (fail closed):** MySQL's multi-factor authentication (`IDENTIFIED … AND
+  IDENTIFIED …`, `INITIAL AUTHENTICATION IDENTIFIED …`, `ALTER USER … ADD|MODIFY|DROP 2FACTOR
+  …`); `EXPLAIN ANALYZE` of UPDATE/DELETE.
+- **Carry (Task 26):** `ADMIN_STMT` arguments are opaque and can hide function calls (`KILL
+  f()`, `PURGE BINARY LOGS BEFORE f()`, `INSTALL COMPONENT … SET GLOBAL x = f()`): keep `Admin`
+  deny/ask whatever its arguments.
+- Probes: 37 new (`stmt_probes.txt`).
+
+## m5-t18 — incremental reparse, the shared green cache, the worker on the parse pool
+
+(SQL-PARSE-04 statement level; R-M5-5, R-M5-16, R-M5-25, R-M5-54; T1a carries N2, N8, N10.)
+
+### `reparse_document` (`sql-parser/src/incremental.rs`)
+
+- **Signature (deviation from the plan's `(&mut DocSyntax, &ResplitResult, &DialectCtx,
+  &GreenCache)`):** `reparse_document(&mut DocSyntax, &DocSnapshot, &GreenCache, ParseScope,
+  cancel: &dyn Fn() -> bool) -> ReparseStats`. The snapshot carries the context and the new
+  editor-mode split; the resplit's `DocDelta` is not needed, because the pass matches the
+  previous syntax by `StmtKey`. A key the delta reports `moved` (or unchanged) is found and keeps
+  its tree and its errors; a `changed` key is not found. The key match also holds where there is
+  no delta: the worker builds a fresh document under a new SQL context or after an edit it could
+  not apply.
+- **Order per statement:** kept tree (same key, same text length, same `DialectCtx`) → the green
+  cache (`GreenKey` of the strict text, Tolerant, `Limits::EDITOR`; a hit compares the bytes, N2)
+  → a statement-level parse, which is cached. An identical statement later in the same pass is a
+  cache hit, so two positions share one green node. Undo is a cache hit.
+- **A new `DialectCtx` drops every tree.** `StmtKey` holds the dialect and the lex modes but not
+  the server version, and grammar gates read the version. `DocSyntax.ctx` records the context
+  the trees were parsed under.
+- **Error merge** is per statement. Trees and errors are relative to the statement's start
+  (`StmtSyntax::document_errors` shifts them), so a moved statement keeps both unchanged, and a
+  reparsed statement's errors are its new parse's.
+- **Shapes.** `StmtSyntax { key, range, green, errors }`. `range` is the strict range (the text
+  parsed). `green` is the parse's `SOURCE_FILE` root, which is lossless even if the parser reads
+  the strict text as more than one statement; `StmtSyntax::statement()` takes its
+  `first_child()`. `DocSyntax { ctx, items }` has no `PartialEq` any more (T1a derived it):
+  comparing green trees recurses (R-M5-54).
+- **`ParseScope`:** `All`, `Within(range)` (the statements touching the viewport), and `Nothing`
+  (the items follow the split and keep their trees; a large document before the editor asked for
+  a viewport). `cancel` is asked before each parse; once it answers true nothing more is parsed,
+  and kept trees and cache hits still apply. `ReparseStats { kept, cache_hits, parsed, unparsed,
+  cancelled }` is the tests' parse counter.
+- **Large files (R-M5-16):** `viewport_only(bytes, statements, reduced_tier)` is true in the
+  editor's reduced tier (`DocContext.tier != Full`; above 4 MiB, D-071 "tier 2"), above
+  `LARGE_FILE_BYTES` (4 MiB), or above `LARGE_FILE_STATEMENTS` (50,000). Only the viewport is then
+  ever parsed.
+
+### The green cache (`sql-parser/src/green_cache.rs`)
+
+Moved out of `incremental.rs` (the plan's Files line names both files) and re-exported there, so
+`sql_parser::incremental::{GreenCache, GreenKey, CachedParse}` paths still hold. Added:
+- **Probe keys skip the cache (N8).** `get` answers `None` and `insert` stores nothing for a
+  `ParseMode::Probe` key.
+- `insert` drops the evicted entry after the lock is released. Callers insert on the pool.
+- `len` and `is_empty`.
+
+One cache per `SqlLanguageService` (one per app), shared by every document's worker. Task 25's
+salsa `parse` reads the same one.
+
+### The worker (`hacivat-sql-editor/src/worker.rs`, named lines)
+
+- **Order.** The worker publishes a version's `Analysis` (the band, Run, highlighting) and only
+  then runs its parse passes, then publishes the version's `Syntax` on its own channel. A job for
+  the version and context generation already analysed only parses. Such a job comes from a
+  viewport change or a tier change; it counts no analysis and repaints nothing.
+- **Passes.** First the viewport's statements, then all of them, unless `viewport_only`. Each
+  pass is published, so trees arrive progressively. Before each pass, a newer job (an edit, a
+  context change) stops the passes. Inside a pass, the pool job asks the jobs channel
+  (`has_changed`) before each parse. A keystroke's analysis therefore waits at most one statement's
+  parse behind the previous version's passes, plus one pool hop.
+- **The pool.** `ParsePool::run` (hot path, N10; not `run_blocking`) sends the pass to the
+  worker's own `ParsePool::new(1)` and blocks on the reply. The pool is started inside
+  `worker::run`, off the UI thread. The plan's "submits and awaits" is a synchronous wait on the
+  executor thread, not an async await. The M3 analysis already blocks that thread the same way,
+  and a real async wait would make every `run_until_parked` test race a thread the test executor
+  does not drive. **Every parse reachable from the worker is inside that job.**
+  `reparse_document` is called nowhere else, and the job begins with
+  `debug_assert!(on_big_stack())`.
+- **Which pool.** The plan says the worker owns a one-thread pool "until Task 36". It does: one
+  per open document, so documents never queue behind one another's passes. Task 36 replaces
+  `ParsePool::new(1)` in `worker::run` with the app's pool.
+- **Panics.** A pass runs inside `contained` with its own `Faults` (`parse_panics`,
+  `inject_parse_panic`). A panic publishes no syntax for that version, the next pass starts from
+  no trees, and the analysis is untouched.
+- **The viewport** comes from the range the editor asks `statements()` for (the gutter's visible
+  lines, every frame). `DocShared.viewport` records it and the next job carries it. For a
+  viewport-only document whose landed syntax does not cover it, `statements()` hands it to the
+  worker once (`send_modify`). A `set_context` that crosses the full/reduced tier line does the
+  same with `reduced`.
+- **The UI side.** `DocShared.syntax` holds the newest landed `Syntax`, never an older version's
+  or generation's. Landing it **calls no notifier**: nothing draws it before Task 24, so this
+  task adds no repaint and no flicker (test `a_reduced_tier_document_parses_only_the_viewport`
+  counts repaints). `exec_preview`, `fast.rs` and `preview_now` are untouched. The band tests
+  stay green: `preview_truth` (40, the three frame-by-frame band tests included) and the app
+  suite.
+
+### Stacks (R-M5-25, R-M5-54)
+
+- **`sql_parser::pool::DropOnPool<T>`** (named exception in Task 4a's `pool.rs`). On a big stack
+  the value is dropped in place. Elsewhere it is queued on its pool, or, built with
+  `without_pool`, sent to a one-off big-stack thread.
+- **Every holder of trees off the pool uses it:**
+  - the worker's `DocSyntax`;
+  - each published `Syntax`, held by the watch channel and by `DocShared` on the UI thread;
+  - the service's `GreenCache`, wrapped `without_pool` in `SharedGreen`.
+- **Trees are never dropped on a GPUI executor thread (524 KiB on macOS) or the UI thread.**
+  - Trees a pass replaces are dropped inside the pass, on the pool.
+  - The cache's evictions happen in `insert`, on the pool.
+  - On close, `DocShared.syntax` is cleared and the trees go to the pool.
+- **Cloning a `DocSyntax` is shallow** (`GreenNode` is an `Arc`). Its `Debug` prints kind, length
+  and child count (rowan 0.17.0), never the tree.
+
+### Tests
+
+- `sql-parser/tests/incremental.rs` (12): the plan's seven parser cases
+  (`typing_inside_one_statement_reparses_one`, `inserting_a_semicolon_splits_into_two`,
+  `deleting_a_semicolon_merges`, `inserting_a_line_above_moves_without_reparsing`,
+  `identical_statements_share_one_green_node`, `undo_hits_the_cache`,
+  `tier_two_documents_parse_only_the_viewport`), plus:
+  - `a_cancelled_pass_parses_nothing_more`;
+  - `a_new_context_parses_everything_again` (server version, dialect);
+  - `probe_parses_skip_the_cache`;
+  - `incremental_equals_a_fresh_parse_after_random_edits` (300 edits, each item equal to a fresh
+    parse of its statement, compared on a big stack);
+  - `values_dropped_off_a_big_stack_drop_on_the_pool`.
+- `hacivat-sql-editor/tests/worker.rs` (block `## m5-t18`, 5 tests):
+  - `worker_never_parses_on_the_ui_thread`: GPUI's test executor runs the UI thread and the
+    background executor on the test's thread, so the parse threads are compared with it.
+  - `worker_parses_only_on_a_big_stack`: three dialects, through edits and a context change.
+  - `deep_nesting_through_the_worker_path_does_not_overflow`: the real `open` path, `(` × 10,000
+    and `(SELECT f(CASE WHEN` × 10,000. Each gives a `TooDeep` item; highlighting and
+    `doc_snapshot` still answer; the next edit parses.
+  - `parsing_never_delays_the_preview_landing`: every version's analysis is published before its
+    passes run. A panicking pass leaves the analysis, `doc_snapshot` and the over-the-cap band
+    answer equal to a service whose parse never failed.
+  - `a_reduced_tier_document_parses_only_the_viewport`: viewport only; a scroll parses without
+    analysing or repainting; back in the full tier everything is parsed.
+
+### Named exceptions (files outside Task 18's list)
+
+- `sql-parser/src/pool.rs`: `DropOnPool`.
+- `sql-parser/src/lib.rs`: the `green_cache` module line.
+- `hacivat-sql-editor/src/service.rs`, named lines:
+  - the `Syntax` landing task (the fifth worker task);
+  - `DocShared.{syntax, viewport, asked_viewport}`;
+  - `SqlLanguageService.{parsing, green}`;
+  - the job's `viewport`/`reduced` fields, and `note_viewport` in `statements()`;
+  - the tier hand-over in `set_context`;
+  - clearing on `open` and `close`;
+  - the hidden test hooks `trace_syntax`, `syntax_trace`, `syntax_summary`,
+    `inject_parse_panic` and `parse_panics`.
+- `hacivat-sql-editor/src/lib.rs`: hidden re-exports of `SyntaxEvent`, `SyntaxSummary` and
+  `SyntaxItemSummary`.
+
+### Carries
+
+- **Task 24 (L2, folds):**
+  - Read `DocShared.syntax`. Its ranges are in `Syntax.version`'s offsets: rebase them as
+    highlighting rebases the analysis.
+  - Ask for your own repaint when trees land, without moving the band (R-DF-11), and only for
+    the visible statements.
+  - Walk trees off the UI thread, or bound the walk (the plan's 2 ms rule). A tree dropped on
+    the UI thread must go through `DropOnPool`.
+- **Task 25:** the salsa `parse` reads the service's shared `GreenCache` (`SharedGreen`) with
+  `GreenKey::new(ctx, Tolerant, Limits::EDITOR, strict_text)`, so the worker and salsa share
+  entries. Probe parses go around it.
+- **Task 28:** the `SubqueryOracle` runs in a worker pass on the pool, over `DocSyntax`
+  (`StmtSyntax::statement()`).
+- **Task 36:**
+  - Hand the app's `ParsePool` to `worker::run` in place of `ParsePool::new(1)`.
+  - Give readers' results that hold trees a `DropOnPool`.
+  - The service's `SharedGreen` becomes the host's.
+- **Task 43:** measure a pass on 50,000 statements. The key map and the item vector are O(n) per
+  pass, and a pass delays the next analysis only until its next statement boundary. The worker's
+  syntax side is not in the B3 bench yet.
+
+## m5-t18-fr1 — review fix round 1 (supersedes the m5-t18 points named below)
+
+(The opus review of `3dbc2bd0` found no parse outside the pool; band truth, big-stack drops and
+the cache rules held. One Important finding, I1, plus four requests.)
+
+### I1: no GPUI executor thread waits on a parse
+
+This supersedes `m5-t18`'s "The pool" and "Which pool" points: `ParsePool::run` blocking the
+executor thread, and one pool per document.
+
+- **How a pass runs now.** `ParsePool::spawn` queues the pass. Its reply goes into a
+  `futures::channel::oneshot`. The worker waits on the next job (`jobs.changed()`) and, in the
+  same `select`, on a `PASS_POLL` (2 ms) timer of its executor. At each tick it looks at the
+  reply with `try_recv`.
+- **A newer job ends the wait at once**, and its analysis starts. The pass asks the jobs channel
+  at its start (a pass a newer job has overtaken does nothing) and before each parse.
+- **Where a stale result is dropped.** A result nobody takes is dropped on the pool thread when
+  the send fails. If the worker has already moved on, it sits in the dropped channel slot as an
+  `Arc<DropOnPool<DocSyntax>>`, which also drops on the pool. No executor thread waits on a
+  parse, so a held or slow pass never delays any document's analysis.
+- **Deviation from "await the oneshot": the reply is polled, never awaited.** An awaited reply
+  registers a waker that the pool thread then wakes.
+  - GPUI's test scheduler refuses a wake from a thread it does not drive: `assert_correct_thread`
+    (`scheduler/src/test_scheduler.rs:570`) records a non-determinism error, and `end_test` panics
+    with it, unless the test called `allow_parking`. That is what the first try of this round hit.
+  - `hacivat-app`'s tests use this crate without `test-support`, and manifests are frozen. So
+    every app test that opens a console would fail.
+  - `try_recv` registers no waker. The cost is that a pass's syntax lands up to 2 ms late, and
+    that one timer per document runs while its pass is in flight. In tests the timer is fake time:
+    syntax lands only when a test moves the clock (`wait_for` in `tests/worker.rs`). App tests
+    never read syntax.
+- **One pool per `SqlLanguageService`.** It has `min(4, cores / 2)` big-stack threads (at least
+  one, `worker::pool_threads`). It starts at the service's first `open` (`OnceCell`) and every
+  document's worker shares it, so restoring many tabs runs a bounded number of passes at once.
+  Task 36 hands the app's pool over.
+- **Test:** `passes_in_flight_never_delay_another_documents_analysis`.
+  - Every pass is held at its start (`hold_parse_passes`). Eight 2,000-statement documents (more
+    than the pool's threads) and the edited document all wait.
+  - Each of five edits to the edited document is analysed, lands, and the over-the-cap band
+    answers, while no syntax lands.
+  - Released, every document's syntax settles.
+  - A worker that waited on its pass would hold the test's thread there.
+
+### The test hooks are `test-support` only
+
+This follows the m4b-demofix-6 m7 precedent and supersedes the `m5-t18` named exception "hidden
+test hooks".
+- The gated hooks: `inject_parse_panic`, `parse_panics`, `trace_syntax`, `syntax_trace`,
+  `syntax_summary`, and the `SyntaxEvent`, `SyntaxSummary`, `SyntaxItemSummary` and
+  `TRACE_LIMIT` re-exports.
+- New hooks: `syntax_settled(doc)`, true when the syntax landed for the editor's version and
+  context generation and its last pass ran to its end (`Syntax.complete`, which is not
+  test-only); and `hold_parse_passes(on)`, a gate at the start of every pass that gives up after
+  a minute.
+- The trace keeps at most `TRACE_LIMIT` (100,000) events.
+
+### Kept trees compare bytes (as the cache, N2)
+
+- `StmtSyntax.source: Option<Arc<str>>` is the text a tree parsed. It is set exactly when
+  `green` is.
+- A tree is kept for a statement only when the key, the `DialectCtx` and these bytes all match.
+  A 128-bit `StmtKey` collision now parses again instead of keeping another statement's tree,
+  which Task 28 could otherwise turn into a different Run range.
+- **Cost:** one more copy of the parsed statements' text, and one `memcmp` per kept statement
+  per pass.
+- **Tests:**
+  - `a_key_collision_keeps_no_tree` (forced key).
+  - The property test now also changes the SQL context, to another PostgreSQL server version or
+    to MySQL (a new context keeps no tree). It mixes `Within` passes over random viewports with
+    whole passes, and checks every tree against a fresh parse and its `source`.
+
+### Notes for later tasks
+
+- **Task 24:** syntax can land before its version's analysis. The analysis and the syntax are
+  landed by two foreground tasks, and their order is not fixed. Check both versions before
+  pairing them.
+- **Task 24:** `job.viewport` is the range the gutter asked for in the frame before the job, in
+  that frame's offsets. It can be one edit behind the version it is applied to, which is enough
+  for a scheduling hint.
+- **Task 43:** a pass makes two O(n) copies: `DocSyntax::clone` of the published syntax inside
+  the job, and the key map plus the new item vector. It also compares each kept statement's
+  bytes. Measure them with the 50,000-statement document.
+
 ## m5-t21 — scopes, tri-state resolution and `QueryShape`
 
 (Task 21: `crates/sql/sql-resolve/src/{scope,resolve,lookup,shape}.rs`, `lib.rs` exports (named);

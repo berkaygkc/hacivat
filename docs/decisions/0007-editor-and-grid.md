@@ -2541,3 +2541,270 @@ rows become commands; `seed` crate-visible), `lib.rs`, the stub-row tests
     the same way; the input is now its own Tab stop and the wrapper tracks nothing (named
     exception). `results_find.rs` `shift_tab_leaves_the_grid_find_field_backwards` fails with the
     old wrapper (checked) and passes now.
+
+## m5-t08 — diagnostics field, gutter column, scrollbar marks and the hover card (UI-EDIT-18 editor half)
+
+M5 Task 8 (plan v3 "Task 8", GC "Frames, layers and focus", design/m5-language NOTES surfaces
+2 and 3, R-M5-13, R-M5-14, R-M5-41). Code: `hacivat-ui-editor/src/{diagnostics,hover}.rs`, named
+lines in `view.rs`, `element.rs`, `gutter.rs`, `scrollbar.rs`, `fold_gutter.rs`, `scroll.rs`,
+`paint.rs`, `a11y.rs`, `commands/{mod,selection}.rs`. Tests: `diagnostics_view.rs` (12) and
+`hover_card.rs` (8), against fake services.
+
+- **The field (`DiagnosticsField`).**
+  - One `hacivat_text::AnchorSet<DiagId>` per `DiagSource` (`[_; DiagSource::COUNT]`, indexed by
+    `source as usize`; no enum-map). Each item has two anchors, its ends, mapped `TrackDel`
+    (start `After`, end `Before`; both `After` for a zero-length item), so typing at an edge
+    never grows a squiggle. An item whose non-empty text an edit deleted goes.
+  - **Deviation:** the items are a `HashMap<DiagId, _>` keyed by a counter, not the plan's
+    `SlotMap`: the editor's manifest has no slot-map crate and M5 adds no dependency (GC
+    "Dependencies").
+  - **Pushes** (`EditorView::push_diagnostics(DiagnosticsPush { source, version, scope, items })`,
+    named item) replace `source`'s items whose start lies in `scope` (a statement, bytes at
+    `version`; `None`: the whole document). A push of an older version is rebased through the
+    change log (the scope as a container range, the items through a temporary anchor set); one
+    the log no longer reaches, or whose statement was deleted, is dropped (the service sends a
+    fresh one). A push keeps at most 1,000 of its items (the most severe), since no more can be
+    drawn.
+  - **How the service feeds it is Task 39's.** `LanguageService::diagnostics` (the pull, T1b)
+    stays as it is; Task 39 forwards the service's results (and the host's execution errors) as
+    pushes. The fail-closed service pushes nothing, so nothing is drawn.
+- **Timing (R-M5-13).**
+  - A parse error whose range touches the statement holding the main caret
+    (`LanguageService::statements`, the first span whose smart range holds the caret, ends
+    included; without one, the caret's line) is **held**: not drawn, no glyph, no mark. It shows
+    when a commit leaves the caret outside that statement (drawn in that commit's frame), or
+    when 1,000 ms pass after the last edit (a timer re-armed by every edit while something is
+    held). No edit since the editor opened counts as idle: an opened file's errors show at once.
+  - **No blink (the PO's flicker rule).** A push that repeats a parse error already on screen
+    (same range, severity, message and code) keeps it drawn, even with the caret in its
+    statement: typing elsewhere in a statement with a shown error does not hide it. Only an
+    exact repeat is kept (fix round 1 wording): an error whose range, message or code changed
+    (the user typed inside it, or the parser now reports it elsewhere) is a new one and waits as
+    any other does.
+    `a_shown_parse_error_never_blinks_while_typing` pins it (mutation-checked: without the rule
+    it fails). An error a push no longer has goes at once (truth before stillness).
+  - Semantic and lint pushes wait 150 ms, each new one restarting the wait; safety and
+    execution pushes apply at once.
+- **Stale.** A push's scope is kept on its items as a container range. An edit inside or at the
+  edge of an execution error's statement marks it stale (also when the edit came between the
+  run and the push): drawn `text_3` wavy, no gutter glyph, its card says "Edited since it ran: this
+  may no longer apply." (`hv-diag-stale`). The host's next push for the statement (a re-run)
+  removes it, whatever the outcome.
+- **Limits.** At most `MAX_DRAWN` = 1,000 items are drawn: the most severe first, then in text
+  order (`five_thousand_warnings_render_one_thousand`: an error further down still shows). At
+  most `MAX_RUNS_PER_LINE` = 20 squiggles per line, the most severe first.
+- **Drawing (R-M5-41, NOTES cross-cutting 1).**
+  - Squiggles are painted with `Window::paint_underline` after the text (inside the text
+    area's mask), not as `TextRun` underlines: the shape cache keeps its keys, so a push never
+    re-shapes a line (no layout churn, no flicker). Errors red wavy, warnings amber wavy, info
+    1 × 1 blue dots every 2 px, hints three 2 × 2 `text_2` dots at the range start, stale
+    `text_3` wavy; 2 px under the baseline. A zero-length range is one cell (the advance).
+  - **The gutter is 72 px** for three digits (D-M5-T2-4): `GUTTER_BASE` 58 → 72, the 14 px
+    diagnostics column always reserved, so the code never shifts. The column's glyph sits at
+    x = 22, 12 px wide: beside the mark column (the ▶ at 6–22, the run marks and M4b's secret
+    key at 8–20), the numbers (right-aligned 14 px from the gutter's edge, so three digits start
+    past 34) and the fold chevrons (the last 14 px), never over them
+    (`diagnostics_column_never_covers_a_secret_mark_or_the_run_glyph`). It shows a row's most
+    severe item (a folded header: of the lines it hides too): `circle-x` red, `triangle-alert`
+    amber, `info` blue; never for hints, stale items or execution errors (D-M5-T2-5: the M3c
+    failed mark says those). The glyph is an `Image` named "Warning: …" (`hv-diag-a11y`) with a
+    tooltip listing up to three messages and codes ("2 more on this line"); the tooltip is a
+    small view of its own (as the line marks' is), so long messages wrap.
+  - The scrollbar track gets a 3 px mark across it (1 px in from each side) per drawn item
+    in its hue (stale `text_3`, none for hints), the worst per pixel row, runs merged; painted
+    over the execution marks and under the find ticks, only while the document is taller than
+    the view (as the other marks).
+  - A folded header's inlay is followed, 6 px on, by the error badge: `circle-x` 12 px red and
+    the count in mono 11 ink (`hv-diag-fold-badge`, its tooltip and name; stale errors are not
+    counted). Its width joins the inlay's, so end-of-line statuses keep clear of it.
+  - Named lines for the tests: the ▶ and the fold chevrons got `debug_selector`s
+    (`gutter-run-N`, `fold-chevron-N`); the glyph `diag-glyph-N`, the badge `fold-badge-N`.
+- **Next / previous problem.** `editor.next_problem` / `prev_problem` (filled rows) move the
+  caret to the next (previous) drawn problem's start after (before) the caret, hints left out,
+  wrapping. The commit's reveal opens a fold hiding it. A new `ScrollState::center` (named item)
+  makes that reveal centre the line when it is out of view (`ScrollState::center_line`); a line
+  already in view does not move (the Still Focus Rule's least-amount exception). The focus stays
+  in the editor; the problem is said politely ("Warning: …, line 12", `hv-diag-at-line`).
+- **The hover card.**
+  - **Content.** The editor's own diagnostic part (`diagnostics::hover_part`: the most severe
+    drawn item at the offset, ends included; message, code, the stale line, Apply fix for its
+    first fix) opens the card at once; the service's answer (`LanguageService::hover`) joins it
+    when it arrives. A diagnostic part from the service replaces the editor's; two parts at
+    most. `HoverPart` gained `stale` (named item) so a stale part's glyph is `text_2`.
+  - **Opening (R-M5-14).** The pointer resting 500 ms over the text (the card's own timer:
+    `REST`; never `Tip`'s delay) asks at that offset; moving within the card's range keeps it.
+    `editor.show_info` asks at the caret; `editor.show_problem` opens the caret's diagnostic
+    without asking. A second `show_info` (or `show_problem`) while the card is open moves the
+    focus onto its first button, else onto the card.
+  - **Closing.** Typing (and any text change); `editor.escape` in the editor (a named line in
+    `selection::escape`: the card closes first, nothing else happens); Escape on the card; the
+    pointer leaving the range and the card for `GRACE` = 300 ms (a pointer card); the caret
+    leaving the range (a keyboard card); a press in the text (a pointer card); the editor's blur,
+    unless the focus went into the card; the window deactivating; a composition starting;
+    `set_language_service`.
+  - **Placement.** As the completion popup's (ADR `## m5-t07` "Placement"), computed by the
+    editor, not `AnchorHold`: the frame after the card opens measures it (`layout_as_root` at its
+    width) and draws nothing, then asks for the next frame (`frame::request_next_frame`). Above
+    the line when it fits under the code area's top, else below down to the host's bottom
+    (`set_popup_bottom`), else the roomier side. Kept until a window resize; the edge at the line
+    is the anchor, so a late part grows the card away from the line (`hover_side_is_chosen_once`).
+    Its height is capped at the room on its side and at the code area's height less two rows
+    (A4); the body scrolls, the footer stays. A scroll moves it with its line; a line scrolled
+    away or a side with less than 48 px of room closes it. x is the token start − 12 px, clamped
+    to the window; width 440 px (at most the window − 24).
+  - **Layers and focus.** `deferred(anchored(..))` priority 2 (over the completion popup),
+    `.occlude()`, left and right presses stopped. Wrapped in `focus_home` (primary: the editor),
+    and the close path itself focuses the editor when the focus was in the card
+    (`hover_focus_returns_to_the_editor_on_escape_and_on_close`): never the window root. The
+    buttons are not Tab stops of the window; the card's own key handler cycles them with Tab and
+    Shift+Tab, wrapping. A button's action: a fix is asked of the service (`apply_fix`) and its
+    edits land as one `input.apply_fix` undo group when the text is still the asked version
+    (else nothing changes and "The fix wasn't applied…" is said); a service action is emitted as
+    `EditorEvent::HoverAction(id)` (named item) for the host. Either closes the card.
+  - **Accessibility.** The card is a `Tooltip` named for its first part's title; its rows, the
+    verbatim text, the source line and the second part are its description. The diagnostic
+    under the main caret joins the editor's own description (`a11y::declaration_of`, named
+    lines).
+  - Footer: "⌃J again moves into this card" / "esc back to the editor" (`hv-hover-focus-hint`,
+    `hv-hover-back-hint`), the chords from the host's `ShortcutHints`.
+- **Deviations from the mocks** (for Task 44's shots review).
+  - `wrench` and `lightbulb` are not bundled: Apply fix has no glyph, and a hint part uses
+    `info` in `text_2`. Task 44 may add them.
+  - The diagnostic part shows no "Fix: write `…`" line (the fix's description is the service's;
+    Task 40).
+- **Named exceptions (tests pinned to the old behaviour).**
+  - The four rows are commands now: `seams_m5.rs` (`FILLED_BY_T8`), `m3b_seams.rs` (4 stubs
+    left), `commands.rs` (comment: with no diagnostics they move nothing); app
+    `seams_m5.rs`.
+  - The 72 px gutter: `gutter_scene.rs`, `view_scene.rs`, `find.rs` (a press at x = 70 is in the
+    gutter now: 84), and the app tests and shots that compute the mark column from the gutter's
+    width. Task 44 carries the 58 → 72 supersede list for the shots.
+- **Left to Task 39.** Feeding the field from the real service and the execution errors; the
+  service's hover content (server well, source lines, Reveal); "Checked when the caret leaves
+  this statement" (`hv-diag-deferred`, not shown by the editor). **Task 40:** fix descriptions
+  and the problems panel's Apply fix. **Task 44:** VoiceOver on the card and the glyphs, the
+  shots.
+
+### m5-t08 fix round 1 (review of d7274f6c: 3 Important, minors)
+
+Where it differs from the bullets above, this wins.
+
+- **I1: a card the focus left closes.** Each of the card's focus handles (the card, its buttons)
+  gets an `on_focus_out` listener (`hover::watch_focus`, made once per handle when the overlay
+  renders). When the focus leaves the card for anything other than the card or the editor
+  (another pane, a dialog, the window's next stop), the card closes and the focus stays where it
+  went; coming back to the editor does not bring the card back. Every close from a frame
+  (`close_later`: its line scrolled away, no room on its side) now goes through `close_in` with
+  `defer_in`, so a card holding the focus gives it back to the editor, never to a handle no frame
+  draws. A card whose content a push empties while the focus is in it is marked and closed by the
+  next frame the same way. Tests: `the_card_closes_when_the_focus_leaves_it_for_another_stop`,
+  `a_focused_card_whose_line_scrolls_away_returns_the_focus` (both fail with the fix disabled,
+  checked).
+- **I2:** `no_red_except_errors` reads the glyphs' hues as drawn (`icon_record`/`icon_take`):
+  `TriangleAlert` amber, `Info` blue, then exactly one red icon, the error's `CircleX`.
+- **I3: squiggles are clipped before they are painted.** Each run is clipped to the visible text
+  area (a long line's statement-wide run, a run scrolled sideways); a hint's dots draw only when
+  its start is in view; a row's info runs are merged before their dots are painted, so a frame
+  paints at most one dot per 2 px of the visible width per row
+  (`dotted_runs_are_clipped_to_the_view_and_merged`: a 20,000-character line with one info, and
+  60 lines × 20 overlapping info runs). The rows are swept once (an active list over the items in
+  text order), not scanned per row; the glyph rows are built without a search.
+- **Minors.**
+  - Debounced semantic and lint pushes keep only the latest per (source, scope); a
+    whole-document push supersedes every waiting one of its source.
+  - A push's scope is half-open: an item starting at the scope's end is the next statement's,
+    except a zero-length item right there (a missing token at the end)
+    (`a_push_keeps_the_next_statements_items`).
+  - An open card follows the field (`hover::diagnostics_changed`, after a push and after the idle
+    release): a changed diagnostic is shown as it is now, a removed one leaves the service's part
+    only, and a card left with nothing closes (`an_open_card_follows_a_push`).
+  - **Apply fix is for Safe fixes only, by contract:** the card offers its first entry of
+    `EditorDiagnostic::fixes`, whose doc now says a service lists only `Safe` fixes there (R-M5-12;
+    Task 40 keeps to it). The editor cannot tell a fix's safety itself (`FixId` is opaque).
+  - Without the host's `ShortcutHints`, the footer names the command (`hv-cmd-editor-show-info`,
+    `hv-cmd-editor-escape`) instead of an empty key (`the_footer_names_the_command_without_key_hints`).
+  - The scrollbar's diagnostic marks are built only when the track draws marks.
+  - DESIGN.md's gutter width (the `editor-gutter-width` token and the prose) is 72px;
+    `cargo xtask tokens` regenerated `generated.rs` (the token is not read by code: the editor's
+    `GUTTER_BASE` is).
+  - Tests added: Next problem onto a line in view moves the caret only and announces "…, line 6"
+    (`next_problem_in_view_does_not_scroll_and_is_announced`); F8, ⇧F8 and on macOS ⌃⌥⌘↓/↑
+    resolve through the shipped keymap and reach the problem
+    (`f8_and_the_mac_pair_reach_the_problem_through_the_keymap`); Tab cycles two buttons and
+    wraps, and Reveal reaches the host as `EditorEvent::HoverAction(42)`
+    (`tab_cycles_two_buttons_and_the_service_action_reaches_the_host`).
+- **Recorded, not changed.**
+  - *Paste over a squiggle:* a paste that replaces exactly an item's text keeps both anchors
+    (`TrackDel` only drops an anchor a deletion spans), so the item stays over the pasted text
+    until the next push; a paste over a larger range drops it.
+  - *Soft wrap (Task 12b):* a zero-length item at a wrapped row's end draws its cell on the row the
+    offset maps to; Task 12b decides which visual row owns a wrap boundary.
+  - *Fold badge:* the badge's width joins the inlay's, so end-of-line statuses on a folded header
+    shift right by it; the badge never shifts the text.
+  - *One-frame card lag:* a card's first frame measures and draws nothing (as the completion
+    popup's); a part arriving later is drawn in the frame after its reply lands.
+
+## m5-t47b — the Plan tab: tree, table and raw text (HV-EXEC-13 views)
+
+`hacivat-app/src/results/explain_view.rs` (design/m5-language NOTES surface 9, approved by the
+PO). The plan comes from `exec_ui::explain` (ADR 0006 `## m5-t47b`).
+
+- **The tab.** `ActiveResult::Plan` (named variant in `results/tabs.rs`): the strip draws a
+  `list-tree` "Plan" tab right after Output once an explain opened it
+  (`ConsoleResults::show_plan`); `results.next_tab`/`prev_tab` step Output → Plan → results;
+  the strip's fit counts it with Output (never pushed into "+N"); a console that only explained
+  shows its tile and lands the keyboard in the plan. A new explain replaces the plan; the tab
+  stays until the console closes (no close button in M5).
+- **Toolbar** (the Overflow Rule bar): the view switch Tree · Table · Raw text (pinned; its
+  compact form drops the words; one Tab stop, the pressed segment; ← and → move and press,
+  Enter and Space press; an `A11yNode` radio group); the note (pinned, the bar's wrapping
+  stage); the engine (mono `text-2`, connection data, leaves first) and Copy (a `Tool` button,
+  not a Tab stop, into ⋯ next; it copies the server's plan text whatever the view). The ANALYZE
+  note's time is the root's measured total (`PlanTree::timings`), else the wall clock, to one
+  decimal in the format locale. Its ✓ is a `text-2` check glyph (no green: Hue Is Meaning).
+- **Tree: the M4 tree widget** (`## m4-t08`), not a new one: `TreeView<PlanModel>`, keys
+  `(explain token << 64) | node index`. Its keyboard, scroll anchoring, a11y tree and type-ahead
+  are the explorer's. **Still Focus (R-DF-8):** expanding a node inserts its rows below it and
+  the widget keeps its first visible row by key, so the node and the rows above it never move
+  (`expanding_a_node_grows_downward_and_keeps_the_rows_above_still`). Plans of up to 2,000 steps
+  open fully expanded, larger ones three levels deep. A row is the operation (data: an engine
+  term, never translated), `type_text` = object (`name alias · index`) and condition (the first
+  of `Hash Cond`, `Merge Cond`, `Index Cond`, `Recheck Cond`, `Join Filter`, `Filter`,
+  `attached_condition`, `condition`, `detail`; whole in the tooltip), and the meta `rows N ·
+  cost N · T ms` (or `never executed`, the row dimmed). Texts are formatted when a row is drawn
+  (only rows on screen), with the catalog the model holds; a language switch rebuilds the model
+  in the same view (expansion and cursor kept by key). **Deviation:** the widget's row anatomy
+  draws the meta at 11 px `text-3`, not the mock's ink time and 56 × 6 share bar; the share bar
+  is drawn in the table's Time column. Changing the widget's row anatomy for one host was not
+  worth a shared-crate change in a W3 task.
+- **Table.** One row per step in tree order (`PlanTree::depth_first`; the operation indented 14
+  px per level), Object, Est. rows, Cost, Rows, Time, Loops; 30 px header, 21 px rows with
+  `seam-soft` lines, numbers right-aligned mono in the format locale (`hv-plan-num`, Decimal),
+  `hv-plan-none` ("—") where the engine gave none. Each row is focusable; only the cursor row
+  is a Tab stop (one stop for the table); ↑/↓, Home/End, PageUp/PageDown move the focus. The
+  body is virtualized (rows on screen ± 4, plus the cursor row, spacers between) inside a
+  **`FollowFocus`** container, every row a `focus_probe`: the focused row is shown by the least
+  scroll and a shown row never scrolls
+  (`the_table_follows_the_focused_row_by_the_least_scroll`). With ANALYZE the Time cell carries
+  the neutral share bar: the step's own time over the statement's (`text-2` on `seam-soft`,
+  tooltip "Share of the time: N%").
+- **Hue Is Meaning.** Nothing in the plan is red or amber: the costliest step is ink like the
+  others, its share neutral (`a_costly_step_is_never_red`, scene-check: no `red`/`red-tint`
+  quad in the table, one `text-2` bar per step that ran). Never-executed steps are `text-3`.
+- **Raw text.** The server's text verbatim (data, mono), wrapped (no Hacivat surface scrolls
+  sideways), the first 1,000 lines / 256 KB drawn with a note saying so (Copy copies it all);
+  focusable, ↑/↓/PageUp/PageDown/Home/End scroll it. A plan Hacivat could not read opens here,
+  Tree and Table disabled with their reason, the note `hv-plan-raw-note`; a plan over the
+  limits (`TooLarge`, `TooManyRows`) says so (`hv-plan-raw-large`, `hv-plan-raw-rows`) and is
+  never parsed (`a_plan_larger_than_hacivat_reads_is_never_parsed`).
+- **States.** While the `EXPLAIN` runs: the static amber run marker and "Explaining the
+  statement…" / "Running the statement with ANALYZE…"; then "Stopped", the server's refusal
+  (its message verbatim under "The server's message, as it came"), a lost connection, or the
+  session's other failures. Refusals before anything is sent are said (toast and the editor's
+  announcement), and no Plan tab opens.
+- **Entry points.** Palette only (NOTES chords table; plan Files line). **Not done here:** the
+  editor toolbar's Explain ▾ menu of NOTES surface 9 (ledger: "Explain ▾ and Format go in the
+  editor toolbar"). It changes the console toolbar every M3–M4b shot draws and needs the
+  statement's class before the menu opens (ANALYZE disabled for a non-read, D-M5-T2-14); it is
+  left to the task that adds the toolbar's Format button, or to a controller ruling, with
+  `exec_ui::explain::explain(console, mode, cx)` as its action.

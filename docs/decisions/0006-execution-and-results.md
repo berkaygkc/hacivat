@@ -1727,3 +1727,113 @@ which Task 1a has not created yet, so this execution decision sits here beside D
   needs no cap of its own. 47b wires `ExplainCommand::start`/`send` (never a statement of its
   own) with the session's real `OpenTx` and its context generation, and cancels through the
   ticket's number.
+
+## m5-t47b — explain plans from the console: the command's path, Run's gate, Stop
+
+`console.explain` and `console.explain_analyze` (`hacivat-app/src/exec_ui/explain.rs`; palette
+only, context `Console`, the NOTES M5 chords table) fetch the plan of the statement Run would
+send at the caret and show it in the results' Plan tab (ADR 0007 `## m5-t47b`). They carry out
+the 47a carry: what is sent is `ExplainCommand`, and only through it.
+
+- **The statement is Run's.** `orchestrator::resolve_for_run_with` over the editor's snapshot
+  at the main caret or selection, Run's preview gate included, and with unknown modes every
+  reading must agree (Run's rule). Exactly one unit, and no parameters (`prepare_units_with`
+  `Ready` with no binds, under every reading): Explain fills none in and says so. The same
+  guards as Run first: no T2 preview, no session a streamed run holds, not while the console
+  runs, prepares a run or explains, connect first, the SQL context read, the pending read-only
+  reconnect.
+- **The session's context and transaction state.** `SessionHandle::run_context` within Run's
+  wait (`CONTEXT_WAIT`): no generation is a refusal (`hv-plan-refused-context`; fail closed,
+  `ExplainOptions` requires one, M-c); the session's lexing modes must be the console's (else
+  refused and the console probes again). `OpenTx` is read from the session's snapshot
+  (`tx.status`: `Idle` is `None`, anything else `Open`); the session checks it again from the
+  protocol (47a item 2). The classification context is Run's (`classify_ctx_in`, one
+  statement). The actor is the human user, so `agent_may_analyze` stays off; an AI agent's
+  path does not exist in M5.
+- **Run's gate over the composed `EXPLAIN` (named exception in `hacivat-exec`,
+  `explain/command.rs` block `m5-t47b-explain-gate`).** `ExplainCommand` keeps the composed
+  text's `SafetyReport` (its check 4) and `ExplainCommand::gate(conn, suppressed, console)` runs
+  `gate::gate` over a one-unit plan of exactly that text, so the text stays inside
+  `hacivat_exec::explain` (still no API answers it). The app passes `orchestrator::conn_safety`
+  of the live profile and session and the console's "don't ask again" pairs. Decisions: `Run`
+  sends; `Deny` says the gate's reason (`exec-gate-*`, with its arguments) and sends nothing;
+  `Confirm`/`Warn` opens Run's dialog (`confirm::ask_plan_at`, the masked statement), and only an
+  Execute sends (an Execute-and-don't-ask-again records its key as Run does); `RunInTxThenConfirm`
+  and `ExplainAnalyzeRollback` are Run's own sends and refuse here. In practice: `ANALYZE` is
+  built only for a read, which production's rows run; on a read-only connection the plan of a
+  write, which R-M5-39 builds, is refused (`exec-gate-read-only`), as Run refuses that text there
+  (`run_s_gate_refuses_the_plan_of_a_write_on_a_read_only_connection`; with the gate bypassed the
+  test fails, checked). The gate never relaxes a refusal of `explain_command`: it is one more
+  gate on top.
+- **Before the send** the profile's tag and the session's read-only flag are read again; a
+  change since the gate sends nothing (Run's M4 rule).
+- **Sent with `ExplainCommand::start`**, one atomic request. The Plan tab keeps the ticket's
+  `seq`; `exec.cancel` (and the toolbar's Stop, which runs it) cancels the request the session
+  is busy with, which is that one, and also `explain_view::in_flight` while it still waits in
+  the queue (`cancel::running_request`, named line). The session then closes its envelope and
+  answers `Cancelled`: the tab says "Stopped: there is no plan."
+  (`stop_cancels_the_explain_by_its_request_number`: a server cancel reaches the `EXPLAIN`, the
+  last statement is `ROLLBACK`).
+- **Answers.** `ExplainTicket::plan`: a tree, or `Plan::Raw` (unreadable output, or `TooLarge`
+  / `TooManyRows`, shown raw with a note and never parsed). `ExplainError::Transaction` and
+  `ContextChanged` say nothing ran; `Db` shows the server's message verbatim; a lost connection
+  says so; a read-only denial by the session says it could not be explained safely.
+- **Busy.** From the moment an explain is asked until its answer is in (its preparation
+  included: `explain_view::set_preparing`), Run waits (`on_execute`, named line) and `run_busy`
+  is true (the gutter ▶ hides); an explain asked while the console runs, prepares a run or
+  explains is refused (`hv-plan-refused-busy`).
+- **Residual.** The open-transaction state is read from the session's snapshot before the
+  build; a transaction opened or closed in between is caught by the session's protocol check
+  (`ExplainError::Transaction`: "the transaction state changed … nothing ran"), never sent in
+  the wrong envelope.
+
+### m5-t47b fix round 1 (security review of `b9aad83b`; R-M5-68)
+
+The review found no way for `ANALYZE` to run a write. Three Important findings, and minors:
+
+- **I-1: the send checks Run's `submit` does.** Before the gate and again right before the
+  send (in the same turn as `ExplainCommand::start`), `still_gated` requires: no pending
+  read-only reconnect (`pending_read_only`); the console's live session is the gated one (same
+  id: a reconnect or a rebind refuses); the console's profile is the gated one (same id); and,
+  after the gate, the profile's tag and the session's read-only flag as the gate saw them. The
+  gate reads the tag of that same profile only, never another profile's over the gated session.
+  A refusal says `hv-plan-refused-connection` ("the connection changed while the explain was
+  being prepared") or the pending read-only sentence; nothing is sent
+  (`a_connection_switch_while_preparing_sends_nothing`,
+  `a_pending_read_only_switch_while_preparing_sends_nothing`).
+- **I-2: Stop reaches only the console's own explain.** Correction of the section above: the
+  session cannot cancel a queued request (`cancel` answers `AlreadyFinished` unless the request
+  runs), so "the session answers `Cancelled` when it reaches it" was wrong. Now an explain is
+  **never queued behind another request**: once gated, the Plan tab opens and the explain waits
+  until its session is free (not busy, cancelling or connecting), and submits in the same turn
+  as its last check. Until it is sent, Stop (`exec.cancel`, also while it is being prepared:
+  `explain_view::stop_unsent`, checked first in `cancel` and `run_cancel`) drops it where it is:
+  nothing is submitted and no request of the session is cancelled. A sent explain is cancelled
+  by its own number, which `running_request` now returns first, so Stop on that console never
+  cancels the request another console runs on a shared session
+  (`stop_while_queued_drops_the_explain_and_cancels_nothing_else`: two requests of another
+  console both complete, no server cancel, no `EXPLAIN`, no envelope). Residual: a request
+  another console submits in the instant between the "free" state and the actor taking the
+  explain may still run before it; Stop then answers `AlreadyFinished` for the explain until it
+  starts (it is then cancelled by its number).
+- **I-3, R-M5-68 (controller ruling): a plain `EXPLAIN` never executes the statement.** It
+  always runs inside 47a's envelope (a transaction or savepoint, read-only, or read-write for
+  MySQL-family DML plans, always rolled back). So for a plain `EXPLAIN` Run's gate decision
+  `RunInTxThenConfirm` is met by the envelope (the plan is shown, nothing commits), and a
+  `Confirm`/`Warn` asks a **plan-only question** (`hv-plan-confirm-*`): it shows the composed
+  `EXPLAIN` (`ExplainCommand::shown_text`, secrets masked; display only, the named exception in
+  `explain/command.rs` grows by this one method) and says the statement is not executed and
+  nothing is committed; only "Show plan" sends, Cancel and Escape send nothing. `Deny` still
+  refuses, and `ExplainAnalyzeRollback` cannot occur for a plain `EXPLAIN`. **`ANALYZE` keeps
+  the strict gate unchanged** (Run's own dialog; `RunInTxThenConfirm` refuses). Tests:
+  `a_production_write_s_plan_asks_a_plan_only_question` (MySQL production, `UPDATE t SET a =
+  now() WHERE id = 1`), `a_production_write_s_plan_on_postgres_is_shown` (PostgreSQL
+  production, and `ANALYZE` of the same write still refused).
+- **Minors.** M1/M2: server text in plan rows, cells and tooltips is isolated (FSI…PDI), its
+  controls and bidi overrides shown as the grid shows them (`truncate::display_text`), and cut
+  at 2 KB with an ellipsis (the Raw view and the server's message keep their lines, each line
+  isolated and neutralised; Copy has everything). M3: each explain's confirmation has its own
+  `RunId` (from `1 << 62` up, clear of Run's IDs and its refusal marks). M5: `results.copy` on
+  the Plan tab copies the plan's text (the keyboard's path to the Tool button). M6: tests for the
+  step-6 checks (above) and for a missing context generation
+  (`no_context_generation_refuses_the_explain`, a failed transaction).

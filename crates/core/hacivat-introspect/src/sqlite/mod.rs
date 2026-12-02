@@ -16,6 +16,24 @@
 //! (read-only, through `MetaConn::attach_read_only`) under that alias. A schema the connection
 //! does not have answers `Meta(Unavailable)`, never an empty namespace.
 //!
+//! ## m5-t49-attach (ADR 0008 `## m5-t49`; PF-13, M4 R-W4-2)
+//!
+//! **The user's attachments.** The reader never sees what the user `ATTACH`ed on their own
+//! connection. With the engine's source ([`SqliteIntrospector::with_readers`]) a listing also
+//! reads `pragma_database_list` on the user's idle connection (the one `temp` is read on),
+//! waiting at most [`USER_LIST_WAIT`]; the attached schemas follow `main` and `temp` in attach
+//! order. A busy connection (a transaction, a long run) keeps the last list read and marks it
+//! stale ([`SqliteIntrospector::attachments_stale`]): `ATTACH` and `DETACH` are not
+//! transactional and may run inside a transaction, so the list may be behind until the
+//! refresh planned for the transaction's end (`RefreshPlan::at_end`) reads it again. Any other
+//! failed read keeps it stale too; only a missing or lost session clears it (its attachments
+//! went with it). An attached schema is read on its own reader under the alias, from the
+//! file that list names, once [`attachable_file`] passed it (the B26 path rules); a schema whose
+//! file fails it (in memory, removed, a share) or that the reader cannot attach answers
+//! `Meta(Unavailable)`, which names no path: attached files are the user's data, kept out of
+//! errors and `Debug` output. Every SQLite schema but `main` is session-scoped
+//! ([`session_scoped`]): never written to the catalog cache, never announced as dropped.
+//!
 //! **Change detection** (alg/02 HV-INTRO-08 steps 1–3). A pass reads `pragma_database_list`
 //! (the file of each schema), stats the file for `(dev, inode)` (Unix; `None` elsewhere), and
 //! `main`'s `schema_version` (the table-valued `pragma_schema_version` reads `main` only;
@@ -58,9 +76,9 @@ mod read;
 mod text;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use hacivat_meta::merge::{ChangedObject, NamespaceResult};
@@ -71,6 +89,7 @@ use hacivat_meta::{
 };
 use hacivat_proto::DbmsKind;
 use hacivat_session::meta::{MetaConn, MetaError, SnapshotTxn};
+use hacivat_session::pipeline::sqlite_path_refusal;
 use tokio_util::sync::CancellationToken;
 
 use hacivat_meta::persist::ServerFingerprint;
@@ -90,6 +109,70 @@ use read::{Cx, DbEntry, ObjRow, Variant};
 /// The schema name the introspector attaches an attached file under on the read-only reader
 /// (module docs). It is never listed as a namespace of its own.
 pub const ATTACH_ALIAS: &str = "hacivat_attached";
+
+// ## m5-t49-attach
+/// How long a listing waits for the user's connection before it lists the attachments it read
+/// last (module docs, "The user's attachments").
+pub const USER_LIST_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether a reader may attach `file`, a path a connection's `pragma_database_list` reports
+/// (m5-t49; the B26 path rules, ADR 0003): a full local path (`sqlite_path_refusal` refuses a
+/// `file:` URI, a share or device, `~user`, a relative path) that canonicalises (no dangling
+/// link, no missing file) to a regular file that is no share either. A FIFO, a device or a
+/// folder is refused from its metadata, never opened. Empty (an in-memory or temporary
+/// database) and `:memory:` are refused. Blocking (it stats the file): call it off the async
+/// threads. The check-then-use window of ADR 0003 (`m2b-t12`) applies: the reader opens the
+/// file again by path.
+pub fn attachable_file(file: &Path) -> bool {
+    let text = file.to_string_lossy();
+    if text.is_empty() || text == ":memory:" || !file.is_absolute() {
+        return false;
+    }
+    if sqlite_path_refusal(file).is_some() {
+        return false;
+    }
+    let Ok(canonical) = std::fs::canonicalize(file) else {
+        return false;
+    };
+    if sqlite_path_refusal(&canonical).is_some() || canonical.starts_with("/dev") {
+        return false;
+    }
+    std::fs::metadata(&canonical).is_ok_and(|m| m.is_file())
+}
+
+/// Whether SQLite schema `ns` lives only as long as the user's connection: `temp` and every
+/// attached schema (alg/02 edge 8). Such a namespace is never written to the catalog cache,
+/// never shown from it on a later start, and never announced as dropped when it goes (a
+/// `DETACH` or a reconnect is no drop). `main` is the profile's file.
+pub fn session_scoped(ns: &NsKey) -> bool {
+    match ns_name(ns) {
+        Ok(name) => !name.eq_ignore_ascii_case("main"),
+        Err(_) => false,
+    }
+}
+
+/// [`attachable_file`] on the blocking pool.
+async fn attachable(file: PathBuf) -> bool {
+    tokio::task::spawn_blocking(move || attachable_file(&file))
+        .await
+        .unwrap_or(false)
+}
+
+/// One attached database of the user's connection: its schema name and its file as listed.
+#[derive(Clone, PartialEq, Eq)]
+struct Attached {
+    name: Name,
+    file: Name,
+}
+
+/// The user's attachments last read, and whether a later read failed (busy, a long run, an
+/// error): then they may be behind the connection.
+#[derive(Default)]
+struct UserList {
+    list: Vec<Attached>,
+    stale: bool,
+}
+// ## m5-t49-attach
 
 /// How many times a pass is tried when the file is locked (alg/02 HV-INTRO-08 edge 11); each
 /// try waits the driver's busy timeout first.
@@ -113,6 +196,8 @@ pub struct SqliteIntrospector {
     trace: Option<SectionTrace>,
     progress: Option<ProgressSink>,
     readers: Option<Arc<dyn MetaSource>>,
+    // ## m5-t49-attach: the user's attachments last read (shared by clones; never printed).
+    attached: Arc<Mutex<UserList>>,
 }
 
 impl std::fmt::Debug for SqliteIntrospector {
@@ -122,6 +207,16 @@ impl std::fmt::Debug for SqliteIntrospector {
             .field("trace", &self.trace.is_some())
             .field("progress", &self.progress.is_some())
             .field("readers", &self.readers.is_some())
+            // ## m5-t49-attach: how many, never the files (the user's data).
+            .field(
+                "attached",
+                &self
+                    .attached
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .list
+                    .len(),
+            )
             .finish()
     }
 }
@@ -302,6 +397,24 @@ fn listed(list: &[DbEntry]) -> Vec<&DbEntry> {
         .collect()
 }
 
+// ## m5-t49-attach
+/// `main` or `temp` (ASCII-caseless, as SQLite compares schema names).
+fn is_main_or_temp(name: &str) -> bool {
+    name.eq_ignore_ascii_case("main") || name.eq_ignore_ascii_case("temp")
+}
+
+/// A refused attach: `Unavailable`, whose text names no file (the engine's message may: "unable
+/// to open database: <path>"); a busy file and a cancel stay what they are.
+fn attach_error(e: MetaError) -> IntroError {
+    let e = IntroError::Meta(e);
+    if read::is_busy(&e) || matches!(e, IntroError::Meta(MetaError::Cancelled)) {
+        e
+    } else {
+        IntroError::Meta(MetaError::Unavailable)
+    }
+}
+// ## m5-t49-attach
+
 /// Where a schema is read, and its file.
 struct Place {
     variant: Variant,
@@ -418,8 +531,19 @@ impl SqliteIntrospector {
             });
         }
         let unavailable = || IntroError::Meta(MetaError::Unavailable);
-        let e = entry(&list, name).ok_or_else(unavailable)?;
-        let file = nonempty(&e.file).ok_or_else(unavailable)?;
+        // ## m5-t49-attach: the connection's own list, else the user's attachments (the reader
+        // never lists them); the file passes the path check before any reader opens it.
+        let listed_file = match entry(&list, name) {
+            Some(e) => Some(e.file.clone()),
+            None => self.user_file(cx, name).await,
+        };
+        let file = listed_file
+            .as_ref()
+            .and_then(nonempty)
+            .ok_or_else(unavailable)?;
+        if !attachable(file.clone()).await {
+            return Err(unavailable());
+        }
         if let Some(source) = &self.readers {
             // R-W3-10: a reader of its own (its pool slot is the schema's), with exactly this
             // file under the alias, whatever the schema is called (`hacivat_attached` too).
@@ -429,7 +553,9 @@ impl SqliteIntrospector {
                 source: source.clone(),
             };
             if let Some(conn) = fresh.conn.as_mut() {
-                conn.attach_read_only(ATTACH_ALIAS, &file).await?;
+                conn.attach_read_only(ATTACH_ALIAS, &file)
+                    .await
+                    .map_err(attach_error)?;
             }
             return Ok(Place {
                 variant: Variant::Attached,
@@ -439,9 +565,12 @@ impl SqliteIntrospector {
         }
         if !name.eq_ignore_ascii_case(ATTACH_ALIAS) {
             match entry(&list, ATTACH_ALIAS) {
-                Some(a) if a.file == e.file => {}
+                Some(a) if listed_file.as_ref() == Some(&a.file) => {}
                 Some(_) => return Err(unavailable()),
-                None => c.attach_read_only(ATTACH_ALIAS, &file).await?,
+                None => c
+                    .attach_read_only(ATTACH_ALIAS, &file)
+                    .await
+                    .map_err(attach_error)?,
             }
         }
         Ok(Place {
@@ -450,6 +579,99 @@ impl SqliteIntrospector {
             fresh: None,
         })
     }
+
+    // ## m5-t49-attach
+    /// The user's connection's attached databases, in attach order (module docs, "The user's
+    /// attachments"): read on the user's idle connection through the engine's source, at most
+    /// [`USER_LIST_WAIT`]; when that fails, the list read last, marked stale. Without a source,
+    /// none.
+    async fn user_attached(&self, cx: &Cx<'_>) -> Vec<Attached> {
+        let Some(source) = &self.readers else {
+            return Vec::new();
+        };
+        /// Where the read stopped.
+        enum Fail {
+            /// No session to read on: it has no attachments.
+            NoSession,
+            /// The session was lost: its attachments went with it.
+            Lost,
+            /// Busy, a long run, a cancel, any other error: nothing is known.
+            Unread,
+        }
+        let read = async {
+            let conn = match source.acquire(Some(Name::from("temp")), cx.cancel).await {
+                Ok(c) => c,
+                Err(MetaError::Unavailable) => return Err(Fail::NoSession),
+                Err(MetaError::ConnectionLost) => return Err(Fail::Lost),
+                Err(_) => return Err(Fail::Unread),
+            };
+            // Closed and reported released as soon as the list is read, whatever the outcome.
+            let mut user = Fresh {
+                conn: Some(conn),
+                source: source.clone(),
+            };
+            let Some(c) = user.conn.as_mut() else {
+                return Err(Fail::Unread);
+            };
+            // A failed read keeps the list (the session's catch-all error is `Unavailable`
+            // too): only a lost connection clears it.
+            Self::databases(cx, c).await.map_err(|e| match e {
+                IntroError::Meta(MetaError::ConnectionLost) => Fail::Lost,
+                _ => Fail::Unread,
+            })
+        };
+        let read = tokio::time::timeout(USER_LIST_WAIT, read).await;
+        let mut kept = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
+        match read {
+            Ok(Ok(list)) => {
+                kept.list = listed(&list)
+                    .into_iter()
+                    .filter(|e| !is_main_or_temp(&e.name))
+                    .map(|e| Attached {
+                        name: e.name.clone(),
+                        file: e.file.clone(),
+                    })
+                    .collect();
+                kept.stale = false;
+            }
+            Ok(Err(Fail::NoSession | Fail::Lost)) => {
+                kept.list.clear();
+                kept.stale = false;
+            }
+            // `ATTACH`/`DETACH` may have run in the transaction that keeps the connection busy:
+            // the list may be behind until it is read again (`RefreshPlan::at_end`).
+            Ok(Err(Fail::Unread)) | Err(_) => kept.stale = true,
+        }
+        kept.list.clone()
+    }
+
+    /// Whether the user's attachments last listed may be behind the connection: the last read
+    /// of them failed (module docs, "The user's attachments").
+    pub fn attachments_stale(&self) -> bool {
+        self.attached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stale
+    }
+
+    /// The file of the user's attached schema `name`: the list read last while it is current,
+    /// else read again.
+    async fn user_file(&self, cx: &Cx<'_>, name: &str) -> Option<Name> {
+        let find = |list: &[Attached]| {
+            list.iter()
+                .find(|a| a.name.eq_ignore_ascii_case(name))
+                .map(|a| a.file.clone())
+        };
+        let known = {
+            let kept = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
+            (!kept.stale).then(|| find(&kept.list)).flatten()
+        };
+        match known {
+            Some(file) => Some(file),
+            None => find(&self.user_attached(cx).await),
+        }
+    }
+    // ## m5-t49-attach
 
     /// One pass over `ns` (see [`Introspector::introspect`]); `on` says whether the connection
     /// read this namespace before (module docs).
@@ -880,8 +1102,14 @@ impl Introspector for SqliteIntrospector {
             // this one has not opened its own), then the attached schemas in attach order.
             let mut names: Vec<Name> = vec![Name::from("main"), Name::from("temp")];
             for e in listed(&list) {
-                if !e.name.eq_ignore_ascii_case("main") && !e.name.eq_ignore_ascii_case("temp") {
+                if !is_main_or_temp(&e.name) {
                     names.push(e.name.clone());
+                }
+            }
+            // ## m5-t49-attach: the user's own attachments, which the reader never lists.
+            for a in self.user_attached(&cx).await {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) {
+                    names.push(a.name);
                 }
             }
             Ok(names

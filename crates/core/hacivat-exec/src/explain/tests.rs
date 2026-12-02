@@ -1546,3 +1546,58 @@ mod fuzz {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// ## m5-t47b-explain-gate (named exception, Task 47b): Run's gate over the composed `EXPLAIN`.
+
+mod run_gate {
+    use hacivat_driver::TxStatus;
+    use hacivat_proto::{DbmsKind, EnvTag};
+    use hacivat_session::session::{TxMode, TxOwner, UnitVerdict};
+
+    use super::{ExplainMode, cmd, pg};
+    use crate::gate::{ConnSafety, GateDecision};
+    use crate::suppress::SuppressSet;
+
+    fn conn(env: Option<EnvTag>, read_only: bool) -> ConnSafety {
+        ConnSafety {
+            engine: DbmsKind::Postgres,
+            env,
+            read_only,
+            tx_status: TxStatus::Idle,
+            tx_owner: TxOwner::User,
+            tx_mode: TxMode::default(),
+            confirm_unsafe_where: true,
+        }
+    }
+
+    #[test]
+    fn the_plan_of_a_write_is_refused_on_a_read_only_connection_as_run_refuses_it() {
+        // R-M5-39 builds the plain EXPLAIN of a bounded UPDATE (only `WriteData` against it)...
+        let c = cmd("UPDATE t SET a = 1 WHERE id = 1", ExplainMode::Plan, &pg()).unwrap();
+        // ...but Run's read-only rows refuse that text on a read-only connection.
+        let item = c.gate(&conn(None, true), &SuppressSet::default(), 1);
+        match item.decision {
+            GateDecision::Deny(r) => assert_eq!(r.fluent_id, "exec-gate-read-only"),
+            other => panic!("not refused: {other:?}"),
+        }
+        // The plan of a read passes the same rows.
+        let c = cmd("SELECT * FROM t", ExplainMode::Plan, &pg()).unwrap();
+        let item = c.gate(&conn(None, true), &SuppressSet::default(), 1);
+        assert_eq!(item.decision, GateDecision::Run);
+        assert_eq!(item.verdict, UnitVerdict::Read);
+    }
+
+    #[test]
+    fn explain_analyze_of_a_read_meets_production_s_rows_and_runs_as_a_read() {
+        let c = cmd("SELECT * FROM t", ExplainMode::Analyze, &pg()).unwrap();
+        let item = c.gate(
+            &conn(Some(EnvTag::Production), false),
+            &SuppressSet::default(),
+            1,
+        );
+        assert_eq!(item.decision, GateDecision::Run);
+        assert_eq!(item.verdict, UnitVerdict::Read);
+        assert_eq!(item.class, sql_safety::GateClass::Read);
+    }
+}

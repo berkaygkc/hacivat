@@ -32,6 +32,10 @@
 //!   `COMMIT` (or an unknown end) refreshes them, `ROLLBACK` drops them, `ROLLBACK TO s` drops
 //!   those after `s` (no compensating refresh: the metadata connection never saw them,
 //!   R-M4-42). A `ROLLBACK TO` whose savepoint the coordinator never saw keeps everything.
+//!   ## m5-t49-attach: a plan's `at_end` part (SQLite `ATTACH`/`DETACH` in a transaction, not
+//!   undone by a `ROLLBACK`) is kept in the same list, survives `ROLLBACK TO`, and is
+//!   refreshed when the transaction ends whatever the outcome, when the session closes, and
+//!   when its messages were dropped. [`RefreshCoordinator::pending`] does not report it.
 //! - **Preference** (`metadata.refresh_after_ddl`): `always` refreshes; `never` marks the
 //!   targets' namespaces stale (the explorer's badge) and refreshes nothing; `ask` marks them
 //!   stale and announces [`CoordEvent::Ask`], answered by [`RefreshCoordinator::answer`].
@@ -233,6 +237,8 @@ pub enum CoordEvent {
 enum Entry {
     Targets(Vec<Target>),
     Savepoint(Arc<str>),
+    // ## m5-t49-attach: refreshed at the transaction's end, whatever the outcome.
+    AtEnd(Vec<Target>),
 }
 
 /// One profile's coordinator (the module docs). Dropping it stops its task.
@@ -354,8 +360,15 @@ impl RefreshCoordinator {
     }
 
     /// `session` closed: its open transaction was rolled back; its pending targets go.
+    /// ## m5-t49-attach: what a rollback does not undo is refreshed (its `at_end` part).
     pub fn session_closed(&self, session: SessionId) {
-        lock(&self.inner.sessions).remove(&session);
+        let list = lock(&self.inner.sessions)
+            .remove(&session)
+            .unwrap_or_default();
+        let at_end = at_end(&list);
+        if !at_end.is_empty() {
+            drop(self.inner.deliver(at_end));
+        }
     }
 
     /// The targets waiting for `session`'s `COMMIT` (R-M4-11: M5's overlays read them), widened
@@ -407,12 +420,23 @@ impl RefreshCoordinator {
     }
 }
 
-/// Every target of a pending list, in order.
+/// Every target of a pending list that waits for `COMMIT`, in order.
 fn flatten(list: &[Entry]) -> Vec<Target> {
     list.iter()
         .flat_map(|e| match e {
             Entry::Targets(t) => t.clone(),
-            Entry::Savepoint(_) => Vec::new(),
+            Entry::Savepoint(_) | Entry::AtEnd(_) => Vec::new(),
+        })
+        .collect()
+}
+
+// ## m5-t49-attach
+/// Every target of a pending list refreshed at the transaction's end whatever its outcome.
+fn at_end(list: &[Entry]) -> Vec<Target> {
+    list.iter()
+        .flat_map(|e| match e {
+            Entry::AtEnd(t) => t.clone(),
+            Entry::Targets(_) | Entry::Savepoint(_) => Vec::new(),
         })
         .collect()
 }
@@ -481,7 +505,7 @@ impl Inner {
                         // RELEASE also destroys every savepoint made after it; targets stay.
                         let tail: Vec<Entry> = list
                             .drain(at..)
-                            .filter(|e| matches!(e, Entry::Targets(_)))
+                            .filter(|e| matches!(e, Entry::Targets(_) | Entry::AtEnd(_)))
                             .collect();
                         list.extend(tail);
                     }
@@ -501,7 +525,12 @@ impl Inner {
     fn lost_into(&self, session: SessionId, state: Option<Lost>, out: &mut Vec<Target>) {
         let pending = lock(&self.sessions)
             .remove(&session)
-            .map(|l| flatten(&l))
+            .map(|l| {
+                // ## m5-t49-attach: with what a rollback would not undo.
+                let mut t = flatten(&l);
+                t.extend(at_end(&l));
+                t
+            })
             .unwrap_or_default();
         out.extend(pending);
         if let Some((state, txn)) = state {
@@ -528,6 +557,13 @@ impl Inner {
                 .or_default()
                 .push(Entry::Targets(plan.pending));
         }
+        // ## m5-t49-attach
+        if !plan.at_end.is_empty() {
+            lock(&self.sessions)
+                .entry(session)
+                .or_default()
+                .push(Entry::AtEnd(plan.at_end));
+        }
         out.extend(plan.now);
     }
 
@@ -540,8 +576,13 @@ impl Inner {
                     .iter()
                     .rposition(|e| matches!(e, Entry::Savepoint(n) if self.same_savepoint(n, name)))
             {
-                // The savepoint stays; what ran after it is undone.
-                list.truncate(at + 1);
+                // The savepoint stays; what ran after it is undone, except what a rollback
+                // does not undo (## m5-t49-attach).
+                let kept: Vec<Entry> = list
+                    .drain(at + 1..)
+                    .filter(|e| matches!(e, Entry::AtEnd(_)))
+                    .collect();
+                list.extend(kept);
             }
             return;
         }
@@ -549,6 +590,8 @@ impl Inner {
         if outcome.counts_as_committed() {
             out.extend(flatten(&list));
         }
+        // ## m5-t49-attach: whatever the outcome.
+        out.extend(at_end(&list));
     }
 
     /// Hands `targets` over per the preference, widened together first (alg/02 step 3 across

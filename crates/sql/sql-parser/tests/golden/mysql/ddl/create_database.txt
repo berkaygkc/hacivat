@@ -1,0 +1,25 @@
+-- construct: CREATE DATABASE with options
+-- kind: CreateSchema
+CREATE DATABASE IF NOT EXISTS d DEFAULT CHARACTER SET = utf8mb4 COLLATE utf8mb4_bin
+----
+SOURCE_FILE
+  CREATE_SCHEMA_STMT
+    WORD "CREATE"
+    WORD "DATABASE"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    NAME
+      IDENT "d"
+    TABLE_OPTION
+      WORD "DEFAULT"
+      WORD "CHARACTER"
+      WORD "SET"
+      OP "="
+      NAME
+        IDENT "utf8mb4"
+    TABLE_OPTION
+      WORD "COLLATE"
+      NAME
+        IDENT "utf8mb4_bin"

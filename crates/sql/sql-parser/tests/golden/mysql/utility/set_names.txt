@@ -1,0 +1,16 @@
+-- construct: SET NAMES … COLLATE
+-- kind: Set
+SET NAMES 'utf8mb4' COLLATE utf8mb4_unicode_ci
+----
+SOURCE_FILE
+  SET_STMT
+    WORD "SET"
+    SET_ASSIGNMENT
+      WORD "NAMES"
+      LITERAL
+        STRING "'utf8mb4'"
+      COLLATE_CONSTRAINT
+        WORD "COLLATE"
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "utf8mb4_unicode_ci"

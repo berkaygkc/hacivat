@@ -1,0 +1,21 @@
+-- construct: GRANT role TO account
+-- kind: GrantRole
+GRANT reader, writer TO u WITH ADMIN OPTION
+----
+SOURCE_FILE
+  GRANT_STMT
+    WORD "GRANT"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "reader"
+      COMMA ","
+      PRIVILEGE
+        IDENT "writer"
+    WORD "TO"
+    GRANTEE
+      USER_SPEC
+        USER_NAME
+          IDENT "u"
+    WORD "WITH"
+    WORD "ADMIN"
+    WORD "OPTION"

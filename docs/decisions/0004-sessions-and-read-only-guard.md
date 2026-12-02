@@ -3112,3 +3112,13 @@ M4 Task 5 (W1; R-M4-7, R-M4-29, R-M4-38, R-M4-46, U-6(e)). The bodies of T1c's
     - a single-session PostgreSQL read inside Hacivat's read-only transaction.
   - The MariaDB DDL code per server comes from that run (`mariadb_meta_session_refuses_ddl`
     prints it); ver/01 never ran it on MariaDB.
+
+## m5-t49 — the schema probe follows SQLite `ATTACH` and `DETACH`
+
+A named exception of M5 Task 49 (the decision is ADR 0008 `## m5-t49`): `ATTACH` and `DETACH`
+join the first keywords after which the actor probes the session's schema context again
+(`session::schema::needs_schema_reprobe`), so a SQLite session's `SchemaCtx::search_path`
+(`PRAGMA database_list`, `seq` order: SQLite's search order after `temp` and `main`) follows
+them without a reconnect. No PostgreSQL, MySQL or MariaDB statement starts with either word;
+one that did would cost one probe. The probe itself is unchanged (still values only, at most
+`SCHEMA_PROBE_MAX_ROWS` rows).

@@ -1,0 +1,22 @@
+-- construct: DROP USER accounts
+-- kind: Drop
+DROP USER IF EXISTS 'u'@'%', v@localhost
+----
+SOURCE_FILE
+  DROP_STMT
+    WORD "DROP"
+    OBJECT_KIND
+      IDENT "USER"
+    IF_EXISTS
+      WORD "IF"
+      WORD "EXISTS"
+    DROP_TARGET
+      USER_NAME
+        STRING "'u'"
+        OP "@"
+        STRING "'%'"
+    COMMA ","
+    DROP_TARGET
+      USER_NAME
+        IDENT "v"
+        USER_VAR "@localhost"

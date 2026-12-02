@@ -1,0 +1,14 @@
+-- construct: TRUNCATE TABLE
+-- kind: Truncate
+TRUNCATE TABLE db.t
+----
+SOURCE_FILE
+  TRUNCATE_STMT
+    WORD "TRUNCATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"

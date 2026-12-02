@@ -1,0 +1,147 @@
+-- construct: DECLARE variables, conditions, cursors, handlers; cursor statements
+-- kind: CreateProcedure
+CREATE PROCEDURE p()
+BEGIN
+  DECLARE done INT DEFAULT 0;
+  DECLARE v VARCHAR(10);
+  DECLARE missing CONDITION FOR SQLSTATE '42S02';
+  DECLARE cur CURSOR FOR SELECT name FROM t;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+  DECLARE EXIT HANDLER FOR missing, SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+  OPEN cur;
+  FETCH NEXT FROM cur INTO v;
+  CLOSE cur;
+END
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      R_PAREN ")"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        DECLARE_STMT
+          WORD "DECLARE"
+          NAME
+            IDENT "done"
+          TYPE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "INT"
+          WORD "DEFAULT"
+          LITERAL
+            NUMBER "0"
+        SEMICOLON ";"
+        DECLARE_STMT
+          WORD "DECLARE"
+          NAME
+            IDENT "v"
+          TYPE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "VARCHAR"
+            TYPE_MODIFIERS
+              L_PAREN "("
+              LITERAL
+                NUMBER "10"
+              R_PAREN ")"
+        SEMICOLON ";"
+        DECLARE_STMT
+          WORD "DECLARE"
+          NAME
+            IDENT "missing"
+          WORD "CONDITION"
+          WORD "FOR"
+          CONDITION_VALUE
+            WORD "SQLSTATE"
+            STRING "'42S02'"
+        SEMICOLON ";"
+        DECLARE_STMT
+          WORD "DECLARE"
+          NAME
+            IDENT "cur"
+          WORD "CURSOR"
+          WORD "FOR"
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  COLUMN_REF
+                    QUALIFIED_NAME
+                      NAME_REF
+                        IDENT "name"
+              FROM_CLAUSE
+                WORD "FROM"
+                TABLE_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "t"
+        SEMICOLON ";"
+        DECLARE_HANDLER_STMT
+          WORD "DECLARE"
+          WORD "CONTINUE"
+          WORD "HANDLER"
+          WORD "FOR"
+          CONDITION_VALUE
+            WORD "NOT"
+            WORD "FOUND"
+          SET_STMT
+            WORD "SET"
+            SET_ASSIGNMENT
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "done"
+              OP "="
+              SET_VALUE
+                LITERAL
+                  NUMBER "1"
+        SEMICOLON ";"
+        DECLARE_HANDLER_STMT
+          WORD "DECLARE"
+          WORD "EXIT"
+          WORD "HANDLER"
+          WORD "FOR"
+          CONDITION_VALUE
+            NAME_REF
+              IDENT "missing"
+          COMMA ","
+          CONDITION_VALUE
+            WORD "SQLEXCEPTION"
+          COMPOUND_STMT
+            WORD "BEGIN"
+            ROLLBACK_STMT
+              WORD "ROLLBACK"
+            SEMICOLON ";"
+            SIGNAL_STMT
+              WORD "RESIGNAL"
+            SEMICOLON ";"
+            WORD "END"
+        SEMICOLON ";"
+        OPEN_STMT
+          WORD "OPEN"
+          NAME_REF
+            IDENT "cur"
+        SEMICOLON ";"
+        FETCH_CURSOR_STMT
+          WORD "FETCH"
+          WORD "NEXT"
+          WORD "FROM"
+          NAME_REF
+            IDENT "cur"
+          WORD "INTO"
+          NAME_REF
+            IDENT "v"
+        SEMICOLON ";"
+        CLOSE_CURSOR_STMT
+          WORD "CLOSE"
+          NAME_REF
+            IDENT "cur"
+        SEMICOLON ";"
+        WORD "END"

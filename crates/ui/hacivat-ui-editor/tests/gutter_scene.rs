@@ -230,12 +230,12 @@ fn gutter_geometry_and_hues(cx: &mut TestAppContext) {
             && close(q.h, 36.0)),
         "{blue:?}"
     );
-    // The full-row band from the gutter's edge (58) to the right edge, on both lines.
+    // The full-row band from the gutter's edge (72; ## m5-t08-diagnostics named exception) to the right edge, on both lines.
     let band = filled(&qs, band_ink(&DARK, false));
     for line in [1, 2] {
         assert!(
-            band.iter().any(|q| close(q.x, 58.0)
-                && close(q.w, 800.0 - 58.0)
+            band.iter().any(|q| close(q.x, 72.0)
+                && close(q.w, 800.0 - 72.0)
                 && close(q.y, row_top(line))
                 && close(q.h, 18.0)),
             "line {line}: {band:?}"
@@ -280,7 +280,7 @@ fn gutter_geometry_and_hues(cx: &mut TestAppContext) {
     assert!(
         !band
             .iter()
-            .any(|q| close(q.x, 58.0) && close(q.y, row_top(3))),
+            .any(|q| close(q.x, 72.0) && close(q.y, row_top(3))),
         "no full row on a shared line"
     );
 
@@ -290,7 +290,7 @@ fn gutter_geometry_and_hues(cx: &mut TestAppContext) {
     assert!(
         filled(&qs, c.hover.to_hsla())
             .iter()
-            .any(|q| close(q.x, 58.0) && close(q.y, row_top(1))),
+            .any(|q| close(q.x, 72.0) && close(q.y, row_top(1))),
         "the neutral band"
     );
     assert!(
@@ -366,7 +366,7 @@ fn the_band_is_lighter_in_the_light_theme(cx: &mut TestAppContext) {
     let band = filled(&scene(vcx), band_ink(&LIGHT, true));
     assert!(
         band.iter()
-            .any(|q| close(q.x, 58.0) && close(q.y, row_top(0))),
+            .any(|q| close(q.x, 72.0) && close(q.y, row_top(0))),
         "{band:?}"
     );
     assert!(filled(&scene(vcx), band_ink(&LIGHT, false)).is_empty());
@@ -385,7 +385,8 @@ fn a_five_digit_gutter_is_wider(cx: &mut TestAppContext) {
         let x = |b: usize| f32::from(l.x_for_offset(b).unwrap());
         (f32::from(l.rows().bounds.left()), x(1) - x(0))
     });
-    assert!(close(left, 58.0 + 2.0 * advance), "{left} {advance}");
+    // ## m5-t08-diagnostics (named exception): 72 px for three digits.
+    assert!(close(left, 72.0 + 2.0 * advance), "{left} {advance}");
     let band = filled(&scene(vcx), band_ink(&DARK, false));
     assert!(band.iter().any(|q| close(q.x, left)), "{band:?}");
 }
@@ -444,7 +445,8 @@ fn the_track_takes_its_own_clicks_and_shows_markers(cx: &mut TestAppContext) {
     let after = vcx.read(|cx| e.read(cx).snapshot().selection.main().head);
     assert_eq!(after, before, "the track placed a caret");
     // A click left of the track, on the same row, does.
-    vcx.simulate_click(point(px(70.0), px(row_top(1) + 9.0)), Modifiers::none());
+    // ## m5-t08-diagnostics (named exception): the text starts at 72 px now.
+    vcx.simulate_click(point(px(84.0), px(row_top(1) + 9.0)), Modifiers::none());
     vcx.run_until_parked();
     let moved = vcx.read(|cx| e.read(cx).snapshot().selection.main().head);
     assert_ne!(moved, before);
@@ -498,7 +500,7 @@ fn separate_units_and_neutral_states_draw_their_bars(cx: &mut TestAppContext) {
     }
     let separators: Vec<Q> = filled(&qs, c.panel.to_hsla())
         .into_iter()
-        .filter(|q| close(q.h, 1.0) && close(q.x, 58.0))
+        .filter(|q| close(q.h, 1.0) && close(q.x, 72.0))
         .collect();
     for line in [1, 2] {
         assert!(
@@ -522,7 +524,7 @@ fn separate_units_and_neutral_states_draw_their_bars(cx: &mut TestAppContext) {
     assert!(
         filled(&qs, c.hover.to_hsla())
             .iter()
-            .any(|q| close(q.x, 58.0) && close(q.y, row_top(2))),
+            .any(|q| close(q.x, 72.0) && close(q.y, row_top(2))),
         "the neutral band"
     );
 

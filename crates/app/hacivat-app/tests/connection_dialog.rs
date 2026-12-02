@@ -2533,7 +2533,11 @@ fn a_pasted_file_outside_the_roots_is_refused_from_the_paste_on(cx: &mut TestApp
             assert_eq!(issue_under(vcx, "file"), None, "{what}: an empty field");
             paste_into(vcx, "file", &outside_url("hv-f32-outside/x.sqlite"));
             vcx.run_until_parked();
-            assert_eq!(field(vcx, "file"), outside("hv-f32-outside/x.sqlite"), "{what}");
+            assert_eq!(
+                field(vcx, "file"),
+                outside("hv-f32-outside/x.sqlite"),
+                "{what}"
+            );
             assert_eq!(
                 issue_under(vcx, "file").as_deref(),
                 Some(untrusted_with_choose(lang)),
@@ -2588,7 +2592,11 @@ fn a_pasted_file_outside_the_roots_is_refused_from_the_paste_on(cx: &mut TestApp
             let field_at = bounds_of(vcx, "conn-field-file");
             vcx.simulate_input("x");
             vcx.run_until_parked();
-            assert_eq!(field(vcx, "file"), outside("hv-f32-outside/x.sqlitex"), "{what}");
+            assert_eq!(
+                field(vcx, "file"),
+                outside("hv-f32-outside/x.sqlitex"),
+                "{what}"
+            );
             assert_eq!(
                 issue_under(vcx, "file").as_deref(),
                 Some(untrusted_new(lang)),

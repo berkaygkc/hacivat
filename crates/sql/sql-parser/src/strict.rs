@@ -18,7 +18,7 @@
 //! [`kind_from_tree`]), else `Unparsed`. A `SOURCE_FILE` anywhere but the root is `Unparsed`
 //! (fix round 2, M-d).
 
-use sql_dialect::DialectCtx;
+use sql_dialect::{DialectCtx, DialectId};
 use sql_syntax::{
     NodeOrToken, StmtKind, SyntaxKind, SyntaxNode, children_allowed_with, meets_requirements,
 };
@@ -26,8 +26,8 @@ use sql_syntax::{
 use crate::{Parse, ParseErrorCode, StrictParseError};
 
 pub(crate) fn validate(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictParseError> {
-    let _ = ctx;
     let root = checked_tree(p, None)?;
+    pg_literals(&root, ctx)?;
     let mut statements = root.children();
     let (Some(stmt), None) = (statements.next(), statements.next()) else {
         return Err(StrictParseError::NotOneStatement);
@@ -40,6 +40,19 @@ pub(crate) fn validate(p: &Parse, ctx: &DialectCtx) -> Result<StmtKind, StrictPa
         _ => Err(StrictParseError::Unparsed {
             range: stmt.text_range(),
         }),
+    }
+}
+
+/// ## m5-t19: on PostgreSQL and the PG-wire dialects, a literal the server's scanner refuses
+/// after lexing (`grammar::pg::literals`: E-string and Unicode escapes, `UESCAPE`, an empty
+/// quoted name, `$n` past `INT_MAX`) → `LexError` at it.
+pub(crate) fn pg_literals(root: &SyntaxNode, ctx: &DialectCtx) -> Result<(), StrictParseError> {
+    if !matches!(ctx.id, DialectId::Postgres | DialectId::PgWire(_)) {
+        return Ok(());
+    }
+    match crate::grammar::pg::literals::first_refused(root) {
+        Some(range) => Err(StrictParseError::LexError { range }),
+        None => Ok(()),
     }
 }
 

@@ -9,7 +9,8 @@
 //! - [`parser`], [`marker`], [`token_set`]: the event parser grammar rules are written against
 //!   (Task 4a); [`limits`]: its guards; [`pool`]: the big-stack parse pool every parse runs on
 //!   (R-M5-25).
-//! - [`incremental`]: per-statement reparse and the shared green cache (Task 18).
+//! - [`incremental`]: per-statement reparse (Task 18); [`green_cache`]: the shared green cache
+//!   (R-M5-5).
 //! - [`split_check`]: the own Strict parser as the editor's boundary-refinement oracle
 //!   (Task 46).
 //!
@@ -48,6 +49,8 @@ pub mod token_set;
 // sets are read only by the dialect grammars of Tasks 13-17 and by tests.
 #[allow(dead_code)]
 mod grammar;
+// ## m5-t18: the green cache in its own module (re-exported by `incremental`).
+pub mod green_cache;
 pub mod head;
 pub mod incremental;
 pub mod pool;
@@ -59,6 +62,19 @@ pub use grammar::core::recovery;
 pub use head::{HeadArg, ParamMode, StmtHead, statement_head};
 // ## m5-t15: MySQL/MariaDB optimizer hints read from a tree (Task 26 reads `SET_VAR`).
 pub use grammar::mysql::hints as mysql_hints;
+// ## m5-t16: MySQL/MariaDB secret literal positions and SHOW kinds read from a tree.
+pub use grammar::mysql::readers as mysql_readers;
+
+// ## m5-t29 (forced edit, ADR 0010 `## m5-t29`): the parser's own reserved-word reading, for
+// the keyword-case normaliser (SQL-FMT-03 step 1) and the formatter's verification.
+/// Whether the dialect of `ctx` reserves `word` (ASCII case-insensitive), as the grammar reads
+/// it: PostgreSQL's and MySQL's keyword tables carry the category; MariaDB reads its own
+/// version-aware list and SQLite the keywords its grammar has no identifier fallback for
+/// (their keyword tables mark every keyword reserved). A reserved word is never an unquoted
+/// identifier, except after `.` where MySQL allows it.
+pub fn is_reserved_word(ctx: &DialectCtx, word: &str) -> bool {
+    grammar::core::reserved_word(ctx, word)
+}
 
 /// How a parse treats what it cannot read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
