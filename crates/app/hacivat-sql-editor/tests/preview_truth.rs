@@ -1082,6 +1082,76 @@ proptest! {
     }
 }
 
+// ## m5-t46 fix round 1 (m1, C-M5-2)
+/// Letters and string prefixes typed right before every quote of texts full of quoting traps
+/// (doubled quotes, escapes, prefixed strings, quoted identifiers, dollar and bracket quotes),
+/// in PostgreSQL, MySQL and SQLite, with the context known and unknown: wherever the carried
+/// band still draws, Run answers the same at every caret ([`carried_through_edits_under`]). The
+/// closing quotes the service names are among them, so the exemption is checked, not skipped.
+#[test]
+fn letters_before_closing_quotes_keep_the_band_only_where_run_agrees() {
+    let cases: &[(DialectId, &str)] = &[
+        (
+            DialectId::Postgres,
+            "select 'a''b', E'c\\'d', U&'x', B'101', X'ff' from t;\nselect \"c\"\"x\" from t",
+        ),
+        (
+            DialectId::Postgres,
+            "select $$a'b$$, 'x'\nselect 'y' 'z' from t",
+        ),
+        (
+            DialectId::MySql,
+            "select 'a\\'b', \"c\", _utf8mb4'x', N'y' from t; select `a'b`, 'it''s' from t",
+        ),
+        (
+            DialectId::Sqlite,
+            "select 'a''b', \"c\"\"d\", x'ff' from t; select [a'b], 'z' from t",
+        ),
+    ];
+    let typed: &[&[&str]] = &[
+        &["x"],
+        &["E"],
+        &["N"],
+        &["B"],
+        &["X"],
+        &["U&"],
+        &["_utf8mb4"],
+        &["a", "b"],
+    ];
+    let mut exempt = 0;
+    for &(id, text) in cases {
+        let doc = SqlDocument::new(
+            text.to_string(),
+            DialectCtx::new(id, None),
+            ClientFlavor::None,
+        )
+        .snapshot();
+        for (q, _) in text.char_indices().filter(|(_, c)| matches!(c, '\'' | '"')) {
+            let p = preview_with(
+                &doc,
+                &ExecAt::Carets(smallvec![q]),
+                ExecAction::Execute1,
+                true,
+                None,
+                &RunPolicy::default(),
+            );
+            if p.reach.is_some_and(|r| r.closing_quotes.contains(&q)) {
+                exempt += 1;
+            }
+            for pieces in typed {
+                let edits: Vec<(bool, u16, &str)> = pieces.iter().map(|p| (true, 0, *p)).collect();
+                for readings in [false, true] {
+                    carried_through_edits_under(text, id, ClientFlavor::None, q, &edits, readings)
+                        .unwrap_or_else(|e| {
+                            panic!("{id:?} {text:?}: {pieces:?} before {q} ({readings}): {e}")
+                        });
+                }
+            }
+        }
+    }
+    assert!(exempt >= 10, "{exempt} closing quotes named");
+}
+
 // ## m4b-demofix-6 fix round 1 (I3)
 /// A unit as Run reads it: without the blanks and one `;` at its end.
 fn trimmed(text: &str, r: &std::ops::Range<usize>) -> std::ops::Range<usize> {
@@ -1499,6 +1569,52 @@ fn a_letter_typed_before_a_quote_drops_the_carried_band(cx: &mut TestAppContext)
         units(vcx),
         None,
         "the carried band is dropped in the keystroke's frame"
+    );
+}
+
+// ## m5-t46 (C-M5-2)
+/// Over the cap, a letter typed right before a string's **closing** quote is inside the
+/// string: the carried band stays in that keystroke's frame, grown over the letter (no flicker),
+/// and the worker's answer agrees. Before the **opening** quote a letter may make a prefix
+/// (`E'…'`), so the carried band is still dropped there.
+#[gpui::test]
+#[allow(clippy::single_range_in_vec_init, reason = "byte ranges as data")]
+fn a_letter_typed_before_a_closing_quote_keeps_the_carried_band(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use hacivat_ui_editor::preview::current;
+    let (ctx, flavor) = pg();
+    let (_, editor, vcx) = service_editor(cx, std::time::Duration::MAX, move |svc, cx| {
+        svc.set_sql_context(DOC, ctx, flavor, cx)
+    });
+    let units = |vcx: &mut gpui::VisualTestContext| {
+        editor.read_with(vcx, |v, _| current(v).map(|p| p.units.to_vec()))
+    };
+    let text = over_the_cap("select 'ab' from t;");
+    editor.update(vcx, |v, cx| v.set_text(&text, cx));
+    vcx.run_until_parked();
+    editor.update(vcx, |v, cx| v.select_range(10..10, cx));
+    wait_for(vcx, |vcx| units(vcx).is_some());
+    assert_eq!(units(vcx), Some(vec![0..18]));
+    for (i, letter) in ["c", "d"].into_iter().enumerate() {
+        editor.update_in(vcx, |v, window, cx| {
+            v.replace_text_in_range(None, letter, window, cx);
+        });
+        assert_eq!(
+            units(vcx),
+            Some(vec![0..19 + i]),
+            "{letter:?}: the carried band stays in the keystroke's frame"
+        );
+    }
+    wait_for(vcx, |vcx| units(vcx) == Some(vec![0..20]));
+    editor.update(vcx, |v, cx| v.select_range(7..7, cx));
+    wait_for(vcx, |vcx| units(vcx).is_some());
+    editor.update_in(vcx, |v, window, cx| {
+        v.replace_text_in_range(None, "E", window, cx);
+    });
+    assert_eq!(
+        units(vcx),
+        None,
+        "before the opening quote: dropped in the keystroke's frame"
     );
 }
 

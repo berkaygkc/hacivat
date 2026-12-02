@@ -450,6 +450,15 @@ fn statement_ranges(text: &str, stmts: &[&str], toks: &[Tok]) -> Option<Vec<Text
         .then_some(out)
 }
 
+// ## m5-t46 (named exception): the refinement oracle tells this crate's own refusals from
+// libpg_query's syntax errors.
+/// Whether `e` is one of this crate's own refusals (a NUL, over 8 MiB, brackets nested too
+/// deep, the parser thread failing, ranges that do not match the scanner): nothing was parsed
+/// to a verdict, so `e` says nothing about whether the text is valid SQL.
+pub(crate) fn is_own_error(e: &PgError) -> bool {
+    [NUL_MESSAGE, TOO_LONG, TOO_DEEP, THREAD_FAILED, MISMATCH].contains(&e.message.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

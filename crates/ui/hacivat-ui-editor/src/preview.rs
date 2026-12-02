@@ -50,8 +50,10 @@
 //!   (fix round 3: what comes before decides what the splitter is sure of); typed inside it
 //!   ([`moves_boundary`]) a terminator, the client delimiter, a quote, `$` (or text next to
 //!   one), `#`, `\`, a bracket or parenthesis, `--`, `/*`, `*/` (also made with the character
-//!   beside it), a line break, blanks that split a word, a string's prefix, doubled quotes or
-//!   a comment marker, or text in its first word (it says what the statement is: `COPY`,
+//!   beside it), a line break, blanks that split a word, a string's prefix (a letter or `&`
+//!   right before a quote, ## m5-t46 (C-M5-2): unless the service named that quote as one that
+//!   closes a quoted token, `CaretReach::closing_quotes`, and nothing was deleted since the
+//!   answer), doubled quotes or a comment marker, or text in its first word (it says what the statement is: `COPY`,
 //!   `BEGIN`); the same typed after a terminated statement (fix round 3: an unterminated `/*`
 //!   later, a `DELIMITER` brought to a line's start, change what is sure before it); anything
 //!   but blanks on its line typed after a statement that was not terminated (fix round 3,
@@ -504,6 +506,11 @@ struct Reach {
     end: ReachEnd,
     /// The client delimiter (`None`: `;`).
     delimiter: Option<std::sync::Arc<str>>,
+    // ## m5-t46 (C-M5-2)
+    /// The quotes that close a quoted token, mapped with the reach (`CaretReach::
+    /// closing_quotes`); emptied by any deletion since the answer (what closes what is then
+    /// unknown).
+    closing: SmallVec<[usize; 4]>,
 }
 
 /// The longest text the carry reads to vouch for an edit: a longer insertion drops the
@@ -526,12 +533,19 @@ impl Reach {
                 tail = eol;
             }
         }
+        let quote = |q: &&usize| {
+            r.smart.contains(*q)
+                && **q < buf.len_bytes()
+                && buf.is_char_boundary(**q)
+                && matches!(char_at(buf, **q), Some('\'' | '"'))
+        };
         Some(Reach {
             start: r.smart.start,
             body,
             tail,
             end: r.end,
             delimiter: r.delimiter.clone(),
+            closing: r.closing_quotes.iter().filter(quote).copied().collect(),
         })
     }
 
@@ -572,6 +586,16 @@ impl Reach {
             body0 = at(d, body0, Bias::Before);
             body1 = at(d, body1, Bias::After);
             self.tail = at(d, self.tail, if open { Bias::After } else { Bias::Before });
+            // ## m5-t46 (C-M5-2): a closing quote moves with text typed before it (`After`)
+            // and goes with its own deletion (`TrackAfter`); any deletion forgets them all.
+            if d.replaced().any(|(old, _)| !old.is_empty()) {
+                self.closing.clear();
+            }
+            self.closing = self
+                .closing
+                .iter()
+                .filter_map(|&q| d.map_pos(q, Bias::After, MapMode::TrackAfter))
+                .collect();
         }
         let len = buf.len_bytes();
         body0 = body0.min(len);
@@ -616,7 +640,7 @@ impl Reach {
             let in_head = r.start <= head.end
                 && r.end >= self.start
                 && (!blank(buf, r.clone()) || (head.start < r.start && r.start < head.end));
-            if in_head || moves_boundary(buf, r, self.delimiter.as_deref()) {
+            if in_head || moves_boundary_in(buf, r, self.delimiter.as_deref(), &self.closing) {
                 return false;
             }
         }
@@ -833,17 +857,36 @@ fn special(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bool {
 /// [`special`] character; a line break (the splitter guesses a missing `;` where a line
 /// starts with a statement's keyword, and attaches a comment after a terminator only on its
 /// line); blanks that split a word (a keyword, a string's prefix: `E'…'`), a word character
-/// or `&` typed right before a quote (it may make a prefix: `E'`, `U&'`, `_utf8mb4'`), doubled quotes or
+/// or `&` typed right before a quote (it may make a prefix: `E'`, `U&'`, `_utf8mb4'`; not
+/// before a quote known to close a token, [`moves_boundary_in`]), doubled quotes or
 /// a comment's `--`, `/*`, `*/`; anything typed next to a `$` (a dollar-quote tag), a backslash (a client
 /// command), or right after `/*` (an executable comment, a hint).
 fn moves_boundary(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bool {
-    line_break(buf, r.clone()).is_some() || moves_token(buf, r, delimiter)
+    moves_boundary_in(buf, r, delimiter, &[])
+}
+
+// ## m5-t46 (C-M5-2)
+/// [`moves_boundary`] inside a statement whose closing quotes are known (`closing`, bytes of
+/// `buf`): a letter typed right before one of them is inside its token and makes no prefix.
+fn moves_boundary_in(
+    buf: &TextBuffer,
+    r: Range<usize>,
+    delimiter: Option<&str>,
+    closing: &[usize],
+) -> bool {
+    line_break(buf, r.clone()).is_some() || moves_token(buf, r, delimiter, closing)
 }
 
 // ## m4b-demofix-6 fix round 3 (I1)
 /// [`moves_boundary`] but for line breaks: what typed after a terminated statement can still
-/// change what the splitter is sure of before it.
-fn moves_token(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bool {
+/// change what the splitter is sure of before it. `closing`: the quotes known to close a
+/// quoted token ([`moves_boundary_in`]).
+fn moves_token(
+    buf: &TextBuffer,
+    r: Range<usize>,
+    delimiter: Option<&str>,
+    closing: &[usize],
+) -> bool {
     let len = buf.len_bytes();
     let before = (r.start > 0).then(|| {
         let at = buf.snap(r.start - 1, Bias::Before);
@@ -863,7 +906,11 @@ fn moves_token(buf: &TextBuffer, r: Range<usize>, delimiter: Option<&str>) -> bo
         let from = buf.snap(r.end.saturating_sub(4).max(r.start), Bias::Before);
         buf.slice(from..r.end).chars().last()
     };
-    let makes_prefix = (word(last) || last == Some('&')) && matches!(after, Some('\'' | '"'));
+    // ## m5-t46 (C-M5-2): only before a quote that may open a string: one the service named as
+    // closing a quoted token (token info, carried with the reach) cannot.
+    let makes_prefix = (word(last) || last == Some('&'))
+        && matches!(after, Some('\'' | '"'))
+        && !closing.contains(&r.end);
     special(buf, r.clone(), delimiter)
         || makes_prefix
         || (only_blanks && word(before) && (word(after) || matches!(after, Some('\'' | '"'))))
@@ -921,6 +968,14 @@ fn word_end(buf: &TextBuffer, r: Range<usize>) -> usize {
 fn spaces_or_tabs(buf: &TextBuffer, r: Range<usize>) -> bool {
     buf.chunks_in(r)
         .all(|c| c.chars().all(|c| c == ' ' || c == '\t'))
+}
+
+// ## m5-t46 (C-M5-2)
+/// The character at byte `at` of `buf` (a character boundary).
+fn char_at(buf: &TextBuffer, at: usize) -> Option<char> {
+    let len = buf.len_bytes();
+    let to = buf.snap((at + 4).min(len), Bias::After);
+    buf.slice(at.min(to)..to).chars().next()
 }
 
 /// Whether `r` of `buf` holds only white space.
@@ -1547,6 +1602,46 @@ mod tests {
         }
     }
 
+    // ## m5-t46 (C-M5-2)
+    /// A letter typed right before a quote the service named as closing a token is inside
+    /// that token: it makes no string prefix. Before any other quote (an opening one, or any
+    /// quote without token info) it still may (`E'`, `B'`, `X'`, `N'`, `U&'`, `_utf8mb4'`).
+    #[test]
+    fn a_letter_before_a_closing_quote_makes_no_prefix() {
+        // `select 'abX'`: `X` typed at 10 before the string's closing quote (11).
+        let buf = TextBuffer::from_str("select 'abX' from t");
+        assert!(!moves_boundary_in(&buf, 10..11, None, &[11]));
+        assert!(
+            moves_boundary_in(&buf, 10..11, None, &[]),
+            "without token info the M4b rule stands"
+        );
+        assert!(
+            moves_boundary_in(&buf, 10..11, None, &[12]),
+            "another closing quote does not count"
+        );
+        // A prefix before an opening quote, whatever closes elsewhere.
+        for (text, typed, closing) in [
+            ("select E'a' from t", 7..8, 10),
+            ("select B'1' from t", 7..8, 10),
+            ("select X'1' from t", 7..8, 10),
+            ("select N'a' from t", 7..8, 10),
+            ("select U&'a' from t", 7..9, 11),
+            ("select _utf8mb4'a' from t", 7..15, 17),
+            ("select U&\"a\" from t", 7..9, 11),
+        ] {
+            let buf = TextBuffer::from_str(text);
+            assert!(
+                moves_boundary_in(&buf, typed.clone(), None, &[closing]),
+                "{text:?}"
+            );
+        }
+        // Text that may move a boundary anyway still does before a closing quote.
+        let buf = TextBuffer::from_str("select 'a\\X' from t");
+        assert!(moves_boundary_in(&buf, 10..11, None, &[11]), "after `\\`");
+        let buf = TextBuffer::from_str("select 'a;' from t");
+        assert!(moves_boundary_in(&buf, 9..10, None, &[10]), "a terminator");
+    }
+
     // ## m4b-demofix-3 (F13)
     /// A carried answer (mapped through edits, or asked at another place) is drawn only while
     /// the main caret or selection lies inside its units' span, ends included; a `Nothing` is
@@ -1702,6 +1797,7 @@ mod tests {
                     smart: reach,
                     end,
                     delimiter: None,
+                    closing_quotes: SmallVec::new(),
                 }),
             });
         }

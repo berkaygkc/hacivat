@@ -17,6 +17,8 @@ pub(crate) mod own;
 pub(crate) mod pg;
 pub(crate) mod plan;
 pub(crate) mod prescan;
+// ## m5-t23: the `sqlparser` reading moved out of `interim` (C2), for the second opinion.
+pub(crate) mod second_opinion;
 
 /// One backend: a report per statement range of `sql`.
 // ## m3b-t14-orchestrator (named exception, T10 C1 carry): the orchestrator hands its lexing

@@ -763,6 +763,14 @@ impl DocSnapshot {
         self.analysis.restarts.first().is_some_and(|(p, _)| *p < at)
     }
 
+    // ## m5-t46-fr1 (named addition, C-M5-2): the band's closing quotes read `lexed` only where
+    // it is the splitter's reading.
+    /// Whether [`DocSnapshot::lexed`]'s tokens before `upto` are the splitter's: it lexed again
+    /// nowhere before `upto` (no client command, `DELIMITER` or `COPY` data restarted it). O(1).
+    pub fn split_reads_lexed_before(&self, upto: TextSize) -> bool {
+        !self.relexed_at(upto)
+    }
+
     /// The selection `range` split on its own in `mode`, with document offsets (a selection
     /// run as separate statements).
     ///
