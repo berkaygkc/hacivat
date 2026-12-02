@@ -144,15 +144,15 @@ reject	SELECT count(*) OVER (order)
 accept	SELECT count(*) OVER (w)
 accept	SELECT count(*) OVER (w PARTITION BY a)
 reject	SELECT position('a', 'b')
-known-reject	SELECT normalize(x, nfc)
+accept	SELECT normalize(x, nfc)
 accept	SELECT normalize(x)
 reject	SELECT trim(both)
 accept	SELECT trim(BOTH 'x')
 accept	SELECT * FROM t AS x(a)
 accept	SELECT 1 AS day
 accept	SELECT interval '1' day
-known-reject	SELECT interval '1' second(3)
-known-reject	SELECT interval '1' day to second(3)
+accept	SELECT interval '1' second(3)
+accept	SELECT interval '1' day to second(3)
 accept	SELECT interval(3) '1'
 accept	SELECT interval '1'
 reject	SELECT interval 1
@@ -198,13 +198,13 @@ reject	SELECT x::with
 accept	SELECT x::double
 accept	SELECT x::character
 accept	SELECT (x::int)[1]
-known-reject	SELECT a.b[1].c FROM t
+accept	SELECT a.b[1].c FROM t
 accept	SELECT (a).b[1]
 accept	SELECT $1[1]
 known-reject	SELECT $1.a
 accept	SELECT (SELECT ARRAY[1])[1]
 accept	SELECT FROM t AS x(a, b)
-known-reject	SELECT * FROM f() AS x(a int)
+accept	SELECT * FROM f() AS x(a int)
 accept	SELECT * FROM ONLY t
 known-reject	SELECT * FROM ONLY (t)
 accept	SELECT * FROM t *
@@ -213,7 +213,7 @@ accept	SELECT * FROM t x TABLESAMPLE bernoulli (1) REPEATABLE (2)
 reject	SELECT * FROM t TABLESAMPLE bernoulli ()
 accept	SELECT * FROM LATERAL f(1)
 accept	SELECT * FROM LATERAL (SELECT 1)
-known-reject	SELECT * FROM ROWS FROM (f(), g())
+accept	SELECT * FROM ROWS FROM (f(), g())
 accept	SELECT * FROM a JOIN b USING (x) AS j
 accept	SELECT 1 GROUP BY ()
 reject	SELECT 1 GROUP BY ROLLUP ()
@@ -275,7 +275,7 @@ accept	SELECT ~ 1
 accept	SELECT @ -1
 accept	SELECT |/ 4
 reject	SELECT 1 !
-known-reject	SELECT a IS NORMALIZED
+accept	SELECT a IS NORMALIZED
 accept	SELECT x COLLATE "C" IS NULL
 accept	SELECT x AT LOCAL
 known-reject	SELECT a BETWEEN ASYMMETRIC 1 AND 2
@@ -378,7 +378,7 @@ accept	SELECT (a::int[])[1]
 accept	SELECT a::int[][1]
 accept	SELECT a[1][2]::text::int
 accept	SELECT x::int[1]::text
-known-reject	SELECT a[1].b
+accept	SELECT a[1].b
 accept	SELECT (a[1]).b
 accept	SELECT a[1:2][3:4]
 accept	SELECT a[1 : 2]
@@ -441,17 +441,17 @@ known-reject	SELECT * FROM t TABLESAMPLE s.system (1)
 reject	SELECT * FROM t TABLESAMPLE system (1) REPEATABLE ()
 reject	SELECT * FROM t TABLESAMPLE system
 reject	SELECT * FROM LATERAL t
-known-reject	SELECT * FROM LATERAL ROWS FROM (f())
+accept	SELECT * FROM LATERAL ROWS FROM (f())
 accept	SELECT * FROM LATERAL (VALUES (1)) v
 accept	SELECT * FROM f() WITH ORDINALITY
-known-reject	SELECT * FROM f() AS (a int)
+accept	SELECT * FROM f() AS (a int)
 accept	SELECT * FROM f() x(a, b)
 accept	SELECT * FROM s.f(1) AS x
 reject	SELECT * FROM f(1) FILTER (WHERE true)
 reject	SELECT * FROM count(*) OVER ()
 known-reject	SELECT * FROM left(1)
 known-reject	SELECT * FROM coalesce(1)
-known-reject	SELECT * FROM (a JOIN b ON true) AS j
+accept	SELECT * FROM (a JOIN b ON true) AS j
 accept	SELECT * FROM (a JOIN b ON true)
 accept	SELECT * FROM ((a JOIN b ON true))
 reject	SELECT * FROM ((a))
@@ -586,13 +586,13 @@ accept	SELECT current_role
 accept	SELECT coalesce(a, b, c), greatest(a), least(a, b), nullif(a, b), grouping(a, b)
 reject	SELECT nullif(a)
 accept	SELECT normalize(a)
-known-reject	SELECT normalize(a, nfkc)
+accept	SELECT normalize(a, nfkc)
 reject	SELECT merge_action(1)
-known-reject	SELECT xmlelement(name a)
-known-reject	SELECT json_object('a': 1)
-known-reject	SELECT json_object('a' VALUE 1)
-known-reject	SELECT treat(a AS int)
-known-reject	SELECT collation for (a)
+accept	SELECT xmlelement(name a)
+accept	SELECT json_object('a': 1)
+accept	SELECT json_object('a' VALUE 1)
+accept	SELECT treat(a AS int)
+accept	SELECT collation for (a)
 reject	SELECT int(1)
 reject	SELECT varchar(1)
 reject	SELECT numeric(10, 2)
@@ -686,7 +686,7 @@ accept	SELECT a.b.c.d.e
 accept	SELECT a.*
 accept	SELECT a.b.*
 reject	SELECT *.a
-known-reject	SELECT * FROM t WHERE t.* IS NULL
+accept	SELECT * FROM t WHERE t.* IS NULL
 accept	SELECT 1 FROM t GROUP BY ROLLUP (a, b), CUBE (c)
 accept	SELECT 1 FROM t GROUP BY CUBE (a, CUBE (b))
 accept	SELECT 1 FROM t GROUP BY GROUPING SETS (a, (b, c), ((d, e)), ())
@@ -1002,13 +1002,13 @@ reject	INSERT INTO t DELETE FROM u
 reject	WITH a AS (DELETE FROM t RETURNING * garbage) SELECT 1
 reject	WITH a AS (DELETE FROM t RETURNING *)) DROP TABLE x
 reject	WITH a AS (SELECT 1) INSERT INTO t VALUES (1) RETURNING a) DROP TABLE y
-known-reject	UPDATE t SET a[1] = 2
-known-reject	UPDATE t SET (a.b, c) = (1, 2)
+accept	UPDATE t SET a[1] = 2
+accept	UPDATE t SET (a.b, c) = (1, 2)
 known-reject	UPDATE t SET (a, b) = (DEFAULT, 1)
 known-reject	UPDATE t SET (a, b) = DEFAULT
-known-reject	INSERT INTO t (a[1]) VALUES (1)
-known-reject	INSERT INTO t (a.b) VALUES (1)
-known-reject	INSERT INTO t VALUES (1) ON CONFLICT (a text_pattern_ops) DO NOTHING
+accept	INSERT INTO t (a[1]) VALUES (1)
+accept	INSERT INTO t (a.b) VALUES (1)
+accept	INSERT INTO t VALUES (1) ON CONFLICT (a text_pattern_ops) DO NOTHING
 known-reject	INSERT INTO t VALUES (1) ON CONFLICT (a DESC) DO NOTHING
 known-reject	INSERT INTO t VALUES (1) ON CONFLICT (a NULLS FIRST) DO NOTHING
 known-reject	MERGE INTO t * USING s ON true WHEN MATCHED THEN DELETE
@@ -1042,14 +1042,14 @@ accept	CREATE TABLE if (a int)
 accept	CREATE TABLE t (if int)
 accept	CREATE TABLE t (exclude int)
 known-reject	CREATE TABLE t (a int, EXCLUDE USING gist (a WITH =))
-known-reject	CREATE TABLE t (a int) USING heap
-known-reject	CREATE TABLE p PARTITION OF t FOR VALUES IN (1)
-known-reject	CREATE TABLE t OF ty
+accept	CREATE TABLE t (a int) USING heap
+accept	CREATE TABLE p PARTITION OF t FOR VALUES IN (1)
+accept	CREATE TABLE t OF ty
 reject	CREATE TABLE t (a int) PARTITION BY ROUND (a)
 reject	CREATE TABLE t (a int) PARTITION BY RANGE (a.b)
 reject	CREATE TABLE t (a int) PARTITION BY RANGE ((SELECT 1))
 reject	CREATE TABLE t (a int) WITH OIDS
-known-reject	CREATE TABLE t (a int) WITHOUT OIDS
+accept	CREATE TABLE t (a int) WITHOUT OIDS
 reject	CREATE TABLE t (a int) INHERITS ()
 accept	CREATE TABLE t (a int PRIMARY KEY PRIMARY KEY)
 accept	CREATE TABLE t (a int DEFAULT 1 DEFAULT 2)
@@ -1085,7 +1085,7 @@ known-reject	CREATE TABLE t AS SELECT 1 INTO u
 accept	CREATE TEMP TABLE t (a int) ON COMMIT PRESERVE ROWS
 known-reject	CREATE GLOBAL TEMP TABLE t (a int)
 reject	CREATE VIEW v AS SELECT 1 WITH NO DATA
-known-reject	CREATE VIEW v WITH (check_option = local) AS SELECT 1
+accept	CREATE VIEW v WITH (check_option = local) AS SELECT 1
 known-reject	CREATE VIEW v AS WITH d AS (DELETE FROM u RETURNING *) SELECT * FROM d
 reject	CREATE RECURSIVE VIEW v AS SELECT 1
 accept	CREATE TEMP RECURSIVE VIEW v (a) AS SELECT 1
@@ -1499,3 +1499,239 @@ known-reject	SELECT U&"a" UESCAPE '!'
 known-reject	SELECT U&'d!0061t' UESCAPE '!'
 known-reject	SELECT U&'d\0061t' UESCAPE E'!'
 known-reject	SELECT E'a'\n'b\\c'
+# ## m5-t14c: SQL/JSON and XML forms, JSON_TABLE, XMLTABLE, IS JSON|DOCUMENT|NORMALIZED, subscripted
+# and field DML targets, `t.*`, OVERLAPS, interval SECOND(p), ROWS FROM, column definition lists,
+# nested and aliased joins, conflict-target operator classes.
+accept	SELECT JSON_QUERY(js, '$' WITH CONDITIONAL WRAPPER) AS "with cond", JSON_QUERY(js, '$' WITH UNCONDITIONAL ARRAY WRAPPER)
+accept	SELECT JSON_QUERY(jsonb '"aaa"', '$' RETURNING text KEEP QUOTES ON SCALAR STRING)
+accept	SELECT JSON_QUERY(jsonb '"aaa"', '$' RETURNING text WITHOUT WRAPPER OMIT QUOTES EMPTY ARRAY ON EMPTY ERROR ON ERROR)
+reject	SELECT JSON_QUERY(jsonb '"aaa"', '$' ERROR ON ERROR EMPTY ARRAY ON EMPTY)
+accept	SELECT JSON_VALUE('{"a": "A"}', '$.a' RETURNING d1 DEFAULT ('C' COLLATE "C") COLLATE case_insensitive ON EMPTY) = 'a'
+accept	SELECT JSON_VALUE(js, '$.a' PASSING 1 AS x, '2' FORMAT JSON AS y DEFAULT (SELECT 1) ON ERROR)
+accept	SELECT JSON_EXISTS(NULL::jsonb, '$')
+accept	SELECT JSON_EXISTS(jsonb '[]', '$' TRUE ON ERROR)
+reject	SELECT JSON_EXISTS(jsonb '[]', '$' TRUE ON EMPTY)
+accept	SELECT JSON_OBJECT('a': 1, 'b' VALUE 2 ABSENT ON NULL WITH UNIQUE KEYS RETURNING jsonb)
+reject	SELECT JSON_OBJECT('a' || 'b' VALUE 2)
+accept	SELECT JSON_OBJECT('a' || 'b' : 2)
+accept	SELECT json_object('{}')
+accept	SELECT json_object('{}', '{}')
+accept	SELECT JSON_OBJECT()
+accept	SELECT JSON_OBJECT(RETURNING json)
+accept	SELECT JSON_ARRAY()
+accept	SELECT JSON_ARRAY(RETURNING json)
+accept	SELECT JSON_ARRAY(1, '2' FORMAT JSON, NULL NULL ON NULL RETURNING jsonb FORMAT JSON)
+accept	SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2)) foo(i) RETURNING jsonb)
+accept	SELECT JSON_ARRAY((SELECT 1))
+accept	SELECT JSON_OBJECTAGG('key': 1 RETURNING jsonb) IS NULL
+accept	SELECT JSON_ARRAYAGG(i ORDER BY i DESC NULL ON NULL RETURNING text) FILTER (WHERE i > 3) OVER (PARTITION BY i % 2) FROM t
+accept	SELECT JSON('{ "a" : 1 } ' WITH UNIQUE KEYS)
+accept	SELECT JSON('{}' FORMAT JSON ENCODING UTF8)
+reject	SELECT JSON('{}' FORMAT JSON ENCODING latin1)
+accept	SELECT JSON_SCALAR(NULL::int), JSON_SERIALIZE(JSON('{}') RETURNING bytea)
+accept	SELECT js IS JSON, js IS NOT JSON OBJECT WITH UNIQUE KEYS, js IS JSON SCALAR WITHOUT UNIQUE
+accept	SELECT xml '<foo>bar</foo>' IS DOCUMENT, x IS NOT DOCUMENT
+accept	SELECT 'a' IS NFC NORMALIZED, b IS NOT NORMALIZED
+accept	SELECT normalize(U&'\0061', NFC) = 'a'
+reject	SELECT normalize('a', foo)
+accept	SELECT normalize('a')
+accept	SELECT collation for ('foo'::text)
+accept	SELECT treat(x AS int)
+accept	SELECT xmlelement(name element, xmlattributes (1 as one, 'deuce' as two), 'content')
+accept	SELECT xmlelement(name foo, xmlforest(a, b AS c), xmlconcat(xmlcomment('x'), 'y'))
+accept	SELECT xmlparse(content '  ' preserve whitespace), xmlparse(document x)
+accept	SELECT xmlpi(name foo, 'bar'), xmlpi(name xml)
+accept	SELECT xmlroot(xml '<foo/>', version no value, standalone no value), xmlroot(x, version '1.0', standalone yes)
+accept	SELECT xmlserialize(content data as character varying(20) indent) FROM xmltest
+reject	SELECT xmlserialize(content data as text[])
+accept	SELECT xmlexists('//town' PASSING BY REF '<towns/>' BY VALUE)
+reject	SELECT xmlexists('//town' PASSING x || y)
+accept	SELECT * FROM JSON_TABLE('[]', 'strict $.a' COLUMNS (js2 int PATH '$') DEFAULT 1 ON ERROR)
+accept	SELECT * FROM JSON_TABLE(jsonb 'null', 'lax $[*]' AS p PASSING 1 + 2 AS a, json '"foo"' AS "b c" COLUMNS (id FOR ORDINALITY, "int" int PATH '$', js json FORMAT JSON PATH '$' WITH WRAPPER OMIT QUOTES NULL ON EMPTY, e bool EXISTS PATH '$.a' ERROR ON ERROR, NESTED PATH '$[*]' AS n COLUMNS (z text))) jt
+accept	SELECT * FROM t, LATERAL JSON_TABLE(t.js, '$' COLUMNS (a int)) AS jt(x)
+reject	SELECT * FROM JSON_TABLE('[]', '$' || '' COLUMNS (a int))
+accept	SELECT * FROM XMLTABLE('/ROWS/ROW' PASSING data COLUMNS id int PATH '@id', name text PATH 'NAME' DEFAULT 'x' NOT NULL, ord FOR ORDINALITY) AS f
+accept	SELECT * FROM XMLTABLE(XMLNAMESPACES('http://x.y' AS "Zz", DEFAULT 'http://d'), '/Zz:rows' PASSING '<r/>' COLUMNS a int "path" 'x')
+reject	SELECT * FROM XMLTABLE('/r' PASSING x COLUMNS a int PATH 'x' PATH 'y')
+reject	SELECT * FROM XMLTABLE('/r' PASSING x COLUMNS a int NULL NOT NULL)
+reject	SELECT * FROM XMLTABLE('/r' PASSING x COLUMNS a int foo 'x')
+accept	SELECT * FROM XMLTABLE (ROW () PASSING null COLUMNS v1 timestamp) AS f (v1, v2)
+accept	CREATE INDEX ON test_jsonb_mutability (JSON_QUERY(js, '$'))
+reject	SELECT JSON_ARRAYAGG(i) WITHIN GROUP (ORDER BY i) FROM t
+reject	SELECT JSON_QUERY(js, '$' DEFAULT 1 ON EMPTY DEFAULT 2 ON EMPTY)
+accept	SELECT JSON_OBJECT(a => 1)
+accept	SELECT JSON_QUERY(js, '$' RETURNING timestamp with time zone WITH WRAPPER)
+accept	INSERT INTO arrtest (a[1:5], b[1:1][1:2][1:2], c) VALUES (1, 2, 3)
+accept	insert into inserttest (f3.if1, f3.if2) values (1, array['foo'])
+accept	insert into t1 (f1[5].q1) values(42)
+accept	insert into arr_pk_tbl(pk, f1[-2147483648:2147483647]) values (2, '{}')
+reject	INSERT INTO t (a[]) VALUES (1)
+known-reject	INSERT INTO t (a.*) VALUES (1)
+accept	INSERT INTO t (a[1:]) VALUES (1)
+accept	INSERT INTO t (a[:]) VALUES (1)
+accept	update test_jsonb_subscript set test_json['a'] = '1' where id = 1
+accept	UPDATE arrtest SET a[1:2] = '{16,25}', b[:2][:2] = DEFAULT
+accept	update t1 set f1[5].q2 = 43
+accept	UPDATE t SET (a[1], b.c) = (1, 2)
+accept	UPDATE t SET (a[1], b.c) = (SELECT 1, 2)
+accept	insert into arr_pk_tbl values (1, '{3,4,5}') on conflict (pk) do update set f1[1] = excluded.f1[1], f1[3] = excluded.f1[3] returning pk, f1
+accept	MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN UPDATE SET b[1] = s.b WHEN NOT MATCHED THEN INSERT (a, b[1]) VALUES (s.a, s.b)
+accept	select row(i.*::int8_tbl)::nestedcomposite from int8_tbl i
+accept	select * from int8_tbl i, lateral(values(i.*::int8_tbl)) ss
+accept	SELECT i.*::text, t.* FROM t i
+accept	SELECT t.* IS NULL FROM t
+accept	select * from t i where i.* != e.* and i.* in (values(i.*::int8_tbl))
+accept	SELECT (t.*).a FROM t
+accept	SELECT count(t.*) FROM t
+accept	SELECT ROW(x.*, ARRAY[1,2,3]) FROM x
+accept	SELECT (timestamp with time zone '2000-11-27', interval '1 day') OVERLAPS (now(), now())
+accept	SELECT ROW(1, 2) OVERLAPS ROW(3, 4) AND true
+reject	SELECT (1, 2) OVERLAPS (3)
+reject	SELECT (1) OVERLAPS (3, 4)
+accept	SELECT x = (1, 2) OVERLAPS (3, 4) FROM t
+accept	SELECT interval '12:34.5678' minute to second(2), interval '1.234' second(2)
+reject	SELECT interval '1' day(2)
+reject	SELECT interval '1' second(x)
+accept	select * from json_to_record('{"a":1}') as x(a int, b text COLLATE "C", d text[])
+accept	select * from json_to_record('{"a":1}') x(a int)
+accept	SELECT * FROM f(1) AS (a int, b int)
+accept	SELECT * FROM f(1) AS x(a, b)
+accept	SELECT * FROM LATERAL f(1) AS x(a int)
+accept	select * from rows from(rngfunct(1), rngfunct(2) AS (a int)) with ordinality as z(a,b,c,d,ord)
+accept	select * from lateral rows from(unnest(array[10,20])) as z(a)
+accept	SELECT * FROM rows from(f()) AS (a int)
+accept	SELECT * FROM (atest5 a JOIN atest5 b USING (one)) j
+accept	SELECT * FROM (J1_TBL t1 (a, b, c) CROSS JOIN J2_TBL t2 (d, e)) AS tx (ii, jj, tt, ii2, kk)
+accept	select * from (t1 join t2 using (a) as foo) as bar, t3
+reject	select * from ((t1 join t2 using (a)) x)
+accept	select * from ((t1 join t2 using (a))) x
+reject	select * from (t1 x)
+accept	select * from tenk1 t1 inner join int4_tbl i1 left join (select 1 x) ss on i1.f1 = ss.x on t1.unique1 = ss.x
+accept	select * from a join b cross join c on true
+accept	select * from a join b join c on x join d on y on z
+reject	select * from a join b join c on x
+accept	SELECT set('t')
+reject	SELECT * FROM t AS x(a int)
+accept	select d1[2], d1[1].r, d1[1].i from dcomptable
+accept	update dcomptable set d1[1].r = d1[1].r + 1 where d1[1].i > 0
+reject	select f(x)[1].a from t
+accept	insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit collate "C" text_pattern_ops, key) do nothing
+accept	insert into t values(0) on conflict (lower(fruit) collate "C", upper(fruit) text_pattern_ops) do nothing
+known-reject	insert into t values(0) on conflict (fruit desc) do nothing
+known-reject	insert into t values(0) on conflict (fruit s.ops) do nothing
+known-reject	INSERT INTO zerocol SELECT RETURNING old.*, new.*, *
+reject	SELECT RETURNING 1
+accept	select * from ((select f1/2 as x from int4_tbl) ss1 join int4_tbl i4 on x = f1) j
+accept	select * from int4_tbl i0 left join ( (select *, 123 as x from int4_tbl i1) ss1 left join (select *, q2 as x from int8_tbl i2) ss2 using (x)) ss0 on (i0.f1 = ss0.f1)
+accept	select * from ((select 1) union (select 2)) x
+accept	select * from ((select 1)) x
+reject	select * from ((select 1) x)
+accept	select 1 from int4_tbl as i4 inner join ((select 42 as n from int4_tbl x1 left join int8_tbl x2 on f1 = q1) as ss1 right join (select 1 as z) as ss2 on true) on false
+accept	SELECT JSON_ARRAY(SELECT 1 UNION SELECT 2)
+accept	SELECT JSON_ARRAY(WITH x AS (SELECT 1) SELECT * FROM x)
+known-reject	SELECT JSON_ARRAY(WITH x AS (DELETE FROM t RETURNING 1) SELECT * FROM x)
+accept	SELECT JSON_ARRAY(1 FORMAT JSON ENCODING utf16)
+accept	SELECT JSON_ARRAY(1 FORMAT JSON ENCODING "UTF8")
+accept	SELECT JSON_OBJECT('a': 1 NULL ON NULL)
+accept	SELECT JSON_OBJECT('a': 1 ABSENT ON NULL WITHOUT UNIQUE)
+reject	SELECT JSON_OBJECT('a': 1 WITH UNIQUE KEYS NULL ON NULL)
+reject	SELECT JSON_OBJECT('a': 1, RETURNING text)
+accept	SELECT JSON_OBJECT(('a' || 'b') VALUE 1)
+accept	SELECT JSON_OBJECT(a VALUE b, 'c' : d FORMAT JSON)
+reject	SELECT JSON_OBJECT(-1 VALUE 2)
+reject	SELECT JSON_OBJECT(1::text VALUE 2)
+accept	SELECT JSON_OBJECTAGG(k VALUE v ABSENT ON NULL WITH UNIQUE KEYS RETURNING jsonb) OVER w FROM t WINDOW w AS ()
+reject	SELECT JSON_ARRAYAGG(DISTINCT a) FROM t
+accept	SELECT JSON_ARRAYAGG(a ORDER BY b, c ABSENT ON NULL) FROM t
+accept	SELECT JSON_QUERY(js, '$' WITHOUT ARRAY WRAPPER KEEP QUOTES)
+accept	SELECT JSON_QUERY(js, '$' WITH WRAPPER OMIT QUOTES ON SCALAR STRING EMPTY OBJECT ON ERROR)
+reject	SELECT JSON_QUERY(js, '$' WITHOUT CONDITIONAL WRAPPER)
+reject	SELECT JSON_QUERY(js, '$' OMIT QUOTES WITH WRAPPER)
+accept	SELECT JSON_VALUE(js, '$' RETURNING int NULL ON EMPTY NULL ON ERROR)
+reject	SELECT JSON_VALUE(js, '$' NULL ON ERROR NULL ON EMPTY)
+reject	SELECT JSON_VALUE(js, '$' WITH WRAPPER)
+accept	SELECT JSON_EXISTS(js, '$' PASSING 1 AS a UNKNOWN ON ERROR)
+reject	SELECT JSON_EXISTS(js, '$' RETURNING int)
+reject	SELECT JSON_SCALAR(1, 2)
+reject	SELECT JSON(1 RETURNING text)
+accept	SELECT JSON_SERIALIZE(1 RETURNING bytea FORMAT JSON)
+accept	SELECT x IS JSON ARRAY WITH UNIQUE, x IS NOT JSON VALUE
+accept	SELECT x IS JSON OBJECT KEYS
+accept	SELECT x IS NOT NFKD NORMALIZED
+reject	SELECT x IS NFC
+reject	SELECT xmlconcat()
+accept	SELECT xmlelement(name "a b", xmlattributes(1, 2 AS c), 3, 4)
+reject	SELECT xmlelement(name a, 1, xmlattributes(2))
+reject	SELECT xmlforest()
+accept	SELECT xmlparse(document 'x' strip whitespace)
+reject	SELECT xmlparse('x')
+reject	SELECT xmlpi(name a, 'b', 'c')
+accept	SELECT xmlroot(x, version no value, standalone no)
+reject	SELECT xmlroot(x, standalone yes)
+accept	SELECT xmlserialize(document x as varchar(5) no indent)
+reject	SELECT xmlserialize(x as text)
+reject	SELECT xmlserialize(content x as setof text)
+accept	SELECT xmlexists('/a' PASSING BY VALUE x)
+reject	SELECT xmlexists('/a')
+reject	SELECT xmlexists('/a' || '' PASSING x)
+reject	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a int DEFAULT 1 DEFAULT 2)
+accept	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a FOR ORDINALITY, b text NULL)
+accept	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a int PATH 'x' || 'y')
+accept	SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a int PATH ('x' || 'y'))
+reject	SELECT * FROM XMLTABLE('/a' PASSING x)
+accept	SELECT * FROM LATERAL XMLTABLE('/a' PASSING x COLUMNS a int) AS t(b)
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (NESTED '$.a' COLUMNS (b int), c int EXISTS))
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int EXISTS PATH '$' NULL ON EMPTY))
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int EXISTS WITH WRAPPER))
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int) NULL ON EMPTY)
+accept	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int) EMPTY ARRAY ON ERROR) AS j
+accept	SELECT * FROM JSON_TABLE(js, $$x$$ AS p COLUMNS (nested int PATH '$'))
+reject	SELECT * FROM JSON_TABLE(js, N'$' COLUMNS (a int))
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS ())
+reject	SELECT * FROM JSON_TABLE(js, '$' COLUMNS (a int PATH 'x' || 'y'))
+reject	SELECT * FROM JSON_TABLE(js, '$' PASSING 1 COLUMNS (a int))
+accept	SELECT JSON_TABLE FROM t
+accept	SELECT treat(x AS int[])
+reject	SELECT normalize(x, nfc, nfd)
+reject	SELECT collation for x
+accept	CREATE INDEX ON t (JSON_VALUE(js, '$' RETURNING int))
+reject	CREATE INDEX ON t (JSON_ARRAYAGG(a) OVER ())
+accept	CREATE INDEX ON t (xmlelement(name a))
+reject	SELECT (1, 2) OVERLAPS (3, 4) OVERLAPS (5, 6)
+reject	SELECT ROW() OVERLAPS ROW()
+reject	SELECT (1, 2) OVERLAPS ROW(3)
+accept	SELECT * FROM t WHERE (a, b) OVERLAPS (c, d) = true
+reject	SELECT interval '1' minute(2)
+accept	SELECT interval '1' hour to second(2)
+reject	SELECT interval '1' second(2.5)
+accept	SELECT a[1].b[2].c FROM t
+accept	SELECT (a).b[1].c FROM t
+reject	SELECT f(x)[1].a FROM t
+accept	SELECT t.*::text, t.* = u.* FROM t, u
+accept	SELECT row(t.*) FROM t
+reject	SELECT t.*.a FROM t
+accept	SELECT * FROM f() AS (a int COLLATE "C", b text[])
+reject	SELECT * FROM f() x(a, b int)
+accept	SELECT * FROM ROWS FROM (f() AS (a int), g()) AS x
+reject	SELECT * FROM ROWS FROM (f() AS x(a int))
+reject	SELECT * FROM ROWS FROM ()
+accept	SELECT * FROM (a JOIN b ON true) j (x, y)
+reject	SELECT * FROM ((a JOIN b ON true) j)
+accept	SELECT * FROM a JOIN b LEFT JOIN c ON true ON true
+accept	SELECT * FROM a JOIN b JOIN c USING (x) USING (y)
+accept	SELECT * FROM a LEFT JOIN b NATURAL JOIN c ON true
+accept	SELECT * FROM a CROSS JOIN b JOIN c ON true
+accept	SELECT * FROM ((SELECT 1) a JOIN (SELECT 2) b ON true)
+accept	SELECT * FROM ((SELECT 1) a JOIN (SELECT 2) b ON true) c
+known-reject	SELECT set(1), set
+accept	UPDATE t SET a[1:2] = '{1,2}', b[:1] = 1, c[2:] = 2, d[:] = 3
+accept	UPDATE t SET a[1][2] = 1, a.b.c = 2
+accept	UPDATE t SET a[1 : b] = 1
+accept	MERGE INTO t USING s ON true WHEN MATCHED THEN UPDATE SET a[1].b = 1
+accept	MERGE INTO t USING s ON true WHEN NOT MATCHED THEN INSERT (a[1]) VALUES (1)
+accept	INSERT INTO t (a[1]) SELECT 1 ON CONFLICT (a) DO UPDATE SET a[1] = excluded.a[1]
+accept	INSERT INTO t (a[1].b, c) VALUES (1, 2)
+accept	INSERT INTO t VALUES (1) ON CONFLICT (a collate "C" text_pattern_ops) DO NOTHING
+accept	INSERT INTO t VALUES (1) ON CONFLICT ((a + b) int4_ops) DO NOTHING
+known-reject	INSERT INTO t VALUES (1) ON CONFLICT (a ops ASC) DO NOTHING
+accept	INSERT INTO t SELECT RETURNING *

@@ -255,7 +255,7 @@ fn pratt(p: &mut Parser<'_>, min_bp: u8, lhs: Option<CompletedMarker>) -> Option
             }
             Form::Field => {
                 // ## m5-t14c: PostgreSQL selects a field after a subscript too (`a[1].f`).
-                if !(lhs.kind() == K::PAREN_EXPR || (lhs.kind() == K::INDEX_EXPR && is_pg(p))) {
+                if !field_base(p, lhs.kind()) {
                     break;
                 }
                 (field(p, lhs), false)
@@ -267,6 +267,13 @@ fn pratt(p: &mut Parser<'_>, min_bp: u8, lhs: Option<CompletedMarker>) -> Option
         last_rank = Some(op.rank());
     }
     Some(lhs)
+}
+
+/// ## m5-t14c: whether a node of `kind` may take a field selection: a parenthesised expression,
+/// or (PostgreSQL) a subscript (`a[1].f`). Its own frame, off [`pratt`]'s.
+#[inline(never)]
+fn field_base(p: &Parser<'_>, kind: K) -> bool {
+    kind == K::PAREN_EXPR || (kind == K::INDEX_EXPR && is_pg(p))
 }
 
 /// A prefix operator with its operand, or a primary (its own function: its frame is off the

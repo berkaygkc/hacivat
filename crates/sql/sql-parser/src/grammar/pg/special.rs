@@ -242,8 +242,9 @@ fn json_format(p: &mut Parser<'_>) {
     p.bump(); // JSON
     if p.eat_kw(kw::ENCODING) {
         if nth_is_name(p, 0) && names::nth_name_ok(p, 0, Pos::ColId) {
-            let ok = names::folded_name(p.current_text())
-                .is_some_and(|n| ["utf8", "utf16", "utf32"].contains(&n.to_ascii_lowercase().as_str()));
+            let ok = names::folded_name(p.current_text()).is_some_and(|n| {
+                ["utf8", "utf16", "utf32"].contains(&n.to_ascii_lowercase().as_str())
+            });
             if !ok {
                 p.error(E::UnexpectedToken);
             }
@@ -788,7 +789,9 @@ fn json_table_args(p: &mut Parser<'_>) {
     json_value_expr(p);
     if p.expect(K::COMMA, E::UnexpectedToken) {
         let constant = at_sconst(p)
-            && (p.nth_at_kw(1, kw::AS) || p.nth_at_kw(1, kw::PASSING) || p.nth_at_kw(1, kw::COLUMNS));
+            && (p.nth_at_kw(1, kw::AS)
+                || p.nth_at_kw(1, kw::PASSING)
+                || p.nth_at_kw(1, kw::COLUMNS));
         if !constant {
             p.error(E::UnsupportedFeature);
         }

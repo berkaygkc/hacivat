@@ -42,8 +42,8 @@ use sql_syntax::{StmtKind, SyntaxKind as K};
 
 use super::names::{self, Pos, nth_name_ok, qualified_len};
 use super::select::{
-    expr_clause, from_clause, from_item, query_continues, relation_name,
-    select_stmt_node, target_list, values_children,
+    expr_clause, from_clause, from_item, query_continues, relation_name, select_stmt_node,
+    target_list, values_children,
 };
 use crate::ParseErrorCode as E;
 use crate::grammar::core::recovery::{CLAUSE_KWS, LIST_TOKENS};

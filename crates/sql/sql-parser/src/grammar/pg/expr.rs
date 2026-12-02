@@ -53,10 +53,7 @@ pub(crate) fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             p.bump();
             Some(m.complete(p, K::PARAM_EXPR))
         }
-        K::L_PAREN => {
-            let row = paren(p);
-            Some(overlaps_after(p, row))
-        }
+        K::L_PAREN => Some(paren(p)),
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => Some(name_or_call(p)),
         K::WORD => word(p),
         _ => None,
@@ -164,10 +161,7 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         WordForm::Case => atom::case(p),
         WordForm::Cast => atom::cast_call(p),
         WordForm::Exists => atom::exists(p),
-        WordForm::Row => {
-            let row = atom::row(p);
-            overlaps_after(p, row)
-        }
+        WordForm::Row => row_overlaps(p),
         WordForm::Array => array(p),
         WordForm::Special => special_form(p),
         WordForm::Interval => interval_literal(p),
@@ -313,26 +307,90 @@ pub(crate) fn qualified_star_in_expr(p: &Parser<'_>) -> bool {
     false
 }
 
+/// ## m5-t14c: a whole-row reference's `.*` after a column's name (`columnref: ColId
+/// indirection`), when it is here (its own frame, off the expression recursion).
+#[inline(never)]
+fn whole_row_star(p: &mut Parser<'_>) {
+    if p.at(K::DOT) && p.nth(1) == K::OP && p.nth_text(1) == "*" {
+        p.bump();
+        p.bump();
+    }
+}
+
+/// ## m5-t14c: `ROW(…)`, then [`overlaps_after`] (its own frame, off the expression recursion).
+#[inline(never)]
+fn row_overlaps(p: &mut Parser<'_>) -> CompletedMarker {
+    let pair = row_of_two_at(p, 1);
+    let row = atom::row(p);
+    overlaps_after(p, row, pair)
+}
+
+/// ## m5-t14c: whether the `(` at the token `n` ahead holds exactly two values (one `,` at its
+/// level; a bounded look ahead of 4,096, past it: no).
+fn row_of_two_at(p: &Parser<'_>, n: usize) -> bool {
+    if p.nth(n) != K::L_PAREN {
+        return false;
+    }
+    let (mut level, mut commas) = (0u32, 0u32);
+    for i in n..n + 4096 {
+        match p.nth(i) {
+            K::EOF | K::SEMICOLON => return false,
+            K::L_PAREN | K::L_BRACK => level += 1,
+            K::R_PAREN | K::R_BRACK => {
+                level -= 1;
+                if level == 0 {
+                    return commas == 1;
+                }
+            }
+            K::COMMA if level == 1 => commas += 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// ## m5-t14c: `OVERLAPS_EXPR { ROW_EXPR 'OVERLAPS' ROW_EXPR }` when a row (`(a, b)`, `ROW(…)`) is
 /// followed by `OVERLAPS` (the server's `row OVERLAPS row`, a primary-level form); else `row`.
+/// Each row holds exactly two values (`pair`: the left one's; the server's grammar: "wrong
+/// number of parameters on left|right side of OVERLAPS expression").
 #[inline(never)]
-fn overlaps_after(p: &mut Parser<'_>, row: CompletedMarker) -> CompletedMarker {
+pub(crate) fn overlaps_after(
+    p: &mut Parser<'_>,
+    row: CompletedMarker,
+    pair: bool,
+) -> CompletedMarker {
     if row.kind() != K::ROW_EXPR || !p.at_kw(kw::OVERLAPS) {
         return row;
     }
+    if !pair {
+        p.error(E::UnexpectedToken);
+    }
     let m = row.precede(p);
     p.bump(); // OVERLAPS
+    let rhs_pair = if p.at_kw(kw::ROW) {
+        row_of_two_at(p, 1)
+    } else {
+        row_of_two_at(p, 0)
+    };
     let rhs = if p.at_kw(kw::ROW) && p.nth(1) == K::L_PAREN {
         Some(atom::row(p))
     } else if p.at(K::L_PAREN) {
-        Some(paren(p))
+        // Not `paren`: an `OVERLAPS` after the right row is no second form.
+        Some(paren_no_overlaps(p))
     } else {
         None
     };
-    if !rhs.is_some_and(|r| r.kind() == K::ROW_EXPR) {
+    if !(rhs_pair && rhs.is_some_and(|r| r.kind() == K::ROW_EXPR)) {
         p.error(E::UnexpectedToken);
     }
     m.complete(p, K::OVERLAPS_EXPR)
+}
+
+/// [`paren`] without its `OVERLAPS` tail (the right operand of one).
+fn paren_no_overlaps(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    let (kind, _) = p.nest(paren_inside).unwrap_or((K::PAREN_EXPR, false));
+    m.complete(p, kind)
 }
 
 /// `TYPED_LITERAL { TYPE_REF 'string' }` at a type name.
@@ -463,11 +521,7 @@ pub(crate) fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
         m.complete(p, K::CALL_EXPR)
     } else {
         names::qualified_name(p, Pos::ColId);
-        // ## m5-t14c: a whole-row reference `t.*` (`columnref: ColId indirection`).
-        if p.at(K::DOT) && p.nth(1) == K::OP && p.nth_text(1) == "*" {
-            p.bump();
-            p.bump();
-        }
+        whole_row_star(p);
         m.complete(p, K::COLUMN_REF)
     }
 }
@@ -989,7 +1043,7 @@ pub(crate) fn paren(p: &mut Parser<'_>) -> CompletedMarker {
             p.bump(); // (
             super::select::select_stmt_node(p);
             expect_r_paren(p);
-            K::SUBQUERY_EXPR
+            (K::SUBQUERY_EXPR, false)
         })
     } else if query_after_parens(p) {
         // `((SELECT 1) UNION …)`: the group may hold a query (`paren_query_operand`), so it is
@@ -998,7 +1052,10 @@ pub(crate) fn paren(p: &mut Parser<'_>) -> CompletedMarker {
     } else {
         p.nest(paren_inside)
     };
-    m.complete(p, kind.unwrap_or(K::PAREN_EXPR))
+    let (kind, pair) = kind.unwrap_or((K::PAREN_EXPR, false));
+    let c = m.complete(p, kind);
+    // ## m5-t14c: `(a, b) OVERLAPS (c, d)`.
+    overlaps_after(p, c, pair)
 }
 
 /// Whether a run of `(` after the current `(` leads to a query (a bounded look ahead of 32).
@@ -1010,13 +1067,14 @@ fn query_after_parens(p: &Parser<'_>) -> bool {
     n > 1 && nth_starts_query(p, n)
 }
 
-/// What a `(` that starts no query holds; answers the node's kind.
-fn paren_inside(p: &mut Parser<'_>) -> K {
+/// What a `(` that starts no query holds; answers the node's kind and whether it is a row of
+/// exactly two values (## m5-t14c: an `OVERLAPS` operand).
+fn paren_inside(p: &mut Parser<'_>) -> (K, bool) {
     p.bump(); // (
     let first = if p.at(K::L_PAREN) && nth_starts_query(p, 1) {
         match paren_query_operand(p) {
             Ok(first) => first,
-            Err(kind) => return kind,
+            Err(kind) => return (kind, false),
         }
     } else {
         crate::expr::expr(p)
@@ -1025,14 +1083,16 @@ fn paren_inside(p: &mut Parser<'_>) -> K {
         missing_expr(p);
     }
     if p.at(K::COMMA) {
+        let mut n = 1usize;
         while p.eat(K::COMMA) {
             expr_or_missing(p);
+            n += 1;
         }
         expect_r_paren(p);
-        K::ROW_EXPR
+        (K::ROW_EXPR, n == 2)
     } else {
         expect_r_paren(p);
-        K::PAREN_EXPR
+        (K::PAREN_EXPR, false)
     }
 }
 
