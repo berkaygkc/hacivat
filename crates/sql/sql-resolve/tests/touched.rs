@@ -8,9 +8,7 @@ mod t22;
 use sql_catalog::CatalogView;
 use sql_catalog::lookup::{Lookup, MissingReason};
 use sql_dialect::DialectCtx;
-use sql_resolve::{
-    ColumnRole, IncompleteWhy, PinnedSession, TouchedAccess, TouchedObjects, touched_objects,
-};
+use sql_resolve::{ColumnRole, IncompleteWhy, PinnedSession, TouchedObjects, touched_objects};
 use t22::{big, mariadb, mysql, names, pg, pg_catalog, rel, session_of, sqlite, stmt};
 
 /// The touched objects of `text` without a catalog.
@@ -163,10 +161,11 @@ fn write_targets() {
     assert_eq!(writes(&t), ["t1", "t2"]);
     let t = touched("SELECT * FROM t FOR UPDATE", pg());
     assert_eq!(writes(&t), ["t"]);
+    // fix round 1 (I1): a derived table's tables are locked too.
     let t = touched("SELECT * FROM t, (SELECT * FROM u) s FOR SHARE", pg());
     assert_eq!(
         (writes(&t), reads(&t)),
-        (vec!["t".into()], vec!["u".into()])
+        (vec!["t".into(), "u".into()], vec![])
     );
     let t = touched("REPLACE INTO t VALUES (1)", mysql());
     assert_eq!(writes(&t), ["t"]);
@@ -458,31 +457,122 @@ fn every_parser_golden_walks() {
                 {
                     out.push(format!("{:?}: {text}", d.id));
                 }
-                let writes_something = s.syntax().descendants().any(|n| {
-                    matches!(
-                        n.kind(),
-                        sql_syntax::SyntaxKind::INSERT_STMT
-                            | sql_syntax::SyntaxKind::UPDATE_STMT
-                            | sql_syntax::SyntaxKind::DELETE_STMT
-                            | sql_syntax::SyntaxKind::MERGE_STMT
-                            | sql_syntax::SyntaxKind::TRUNCATE_STMT
-                    )
-                });
-                if strict
-                    && writes_something
-                    && t.is_complete()
-                    && !t
-                        .objects
-                        .iter()
-                        .any(|o| matches!(o.access, TouchedAccess::Write | TouchedAccess::Ddl))
-                {
-                    out.push(format!("no write: {:?}: {text}", d.id));
+                // fix round 1 (C3): every DML target is a write of that very table (through
+                // MySQL's aliases), not just "some write".
+                if strict && t.is_complete() {
+                    let written: Vec<String> = t
+                        .writes()
+                        .filter_map(|o| o.name.parts.last())
+                        .map(|p| p.text.to_ascii_lowercase())
+                        .collect();
+                    for target in dml_targets(s.syntax(), d.id) {
+                        if !written.contains(&target) {
+                            out.push(format!("target {target} not written: {:?}: {text}", d.id));
+                        }
+                    }
                 }
             }
         }
         out
     });
     assert!(unmodelled.is_empty(), "{}", unmodelled.join("\n"));
+}
+
+/// The tables a statement's DML writes, by their written last name part (ASCII-lowercased),
+/// read independently of the walker: INSERT/MERGE/TRUNCATE targets, UPDATE's tables before
+/// `SET`, DELETE's tables after `FROM`, MySQL's named targets through their aliases.
+fn dml_targets(stmt: &sql_syntax::SyntaxNode, d: sql_dialect::DialectId) -> Vec<String> {
+    use sql_syntax::SyntaxKind as K;
+    use sql_syntax::SyntaxNode;
+    let text = |q: &SyntaxNode| -> Option<String> {
+        let last = q.children().filter(|c| c.kind() == K::NAME_REF).last()?;
+        let t = last.first_token()?.text().to_string();
+        Some(
+            t.trim_matches(|c| c == '"' || c == '`')
+                .to_ascii_lowercase(),
+        )
+    };
+    let qn = |n: &SyntaxNode| n.children().find(|c| c.kind() == K::QUALIFIED_NAME);
+    let alias = |n: &SyntaxNode| -> Option<String> {
+        let a = n.children().find(|c| c.kind() == K::ALIAS)?;
+        let name = a.children().find(|c| c.kind() == K::NAME)?;
+        Some(
+            name.first_token()?
+                .text()
+                .trim_matches('`')
+                .to_ascii_lowercase(),
+        )
+    };
+    // The TABLE_REFs of a FROM item, through joins and parentheses (not subqueries).
+    fn refs(item: &SyntaxNode, out: &mut Vec<SyntaxNode>) {
+        match item.kind() {
+            K::TABLE_REF => out.push(item.clone()),
+            K::JOIN_EXPR | K::PAREN_FROM_ITEM => {
+                for c in item.children() {
+                    refs(&c, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mysql = matches!(
+        d,
+        sql_dialect::DialectId::MySql | sql_dialect::DialectId::MariaDb
+    );
+    let mut out = Vec::new();
+    for n in stmt.descendants() {
+        match n.kind() {
+            K::INSERT_STMT | K::MERGE_STMT => out.extend(qn(&n).and_then(|q| text(&q))),
+            K::TRUNCATE_STMT => out.extend(
+                n.children()
+                    .filter(|c| c.kind() == K::QUALIFIED_NAME)
+                    .filter_map(|q| text(&q)),
+            ),
+            K::UPDATE_STMT => {
+                let mut r = Vec::new();
+                for c in n.children().take_while(|c| c.kind() != K::SET_ITEM) {
+                    refs(&c, &mut r);
+                }
+                out.extend(r.iter().filter_map(|t| qn(t).and_then(|q| text(&q))));
+            }
+            K::DELETE_STMT => {
+                let mut from = Vec::new();
+                for c in n.children() {
+                    refs(&c, &mut from);
+                }
+                let mut using = Vec::new();
+                if let Some(u) = n.children().find(|c| c.kind() == K::DELETE_USING) {
+                    for c in u.children() {
+                        refs(&c, &mut using);
+                    }
+                }
+                let through = |name: String, among: &[SyntaxNode]| -> String {
+                    among
+                        .iter()
+                        .find(|t| alias(t).as_deref() == Some(name.as_str()))
+                        .and_then(|t| qn(t).and_then(|q| text(&q)))
+                        .unwrap_or(name)
+                };
+                if let Some(targets) = n.children().find(|c| c.kind() == K::DELETE_TARGETS) {
+                    for q in targets.children().filter(|c| c.kind() == K::QUALIFIED_NAME) {
+                        if let Some(name) = text(&q) {
+                            out.push(through(name, &from));
+                        }
+                    }
+                } else if mysql && !using.is_empty() {
+                    for t in &from {
+                        if let Some(name) = qn(t).and_then(|q| text(&q)) {
+                            out.push(through(name, &using));
+                        }
+                    }
+                } else {
+                    out.extend(from.iter().filter_map(|t| qn(t).and_then(|q| text(&q))));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Statements that touch objects they do not name are incomplete: `CASCADE` (dependants

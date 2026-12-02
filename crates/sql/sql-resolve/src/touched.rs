@@ -33,13 +33,19 @@
 //! vetted as touching anything (its body, dynamic SQL in its arguments), and stored code that
 //! runs implicitly (triggers, defaults, checks, index expressions, view bodies, rules) is not
 //! listed.
+//!
+//! **Fix round 1 (ADR 0010 `## m5-t22-fr1`):** a name nobody can read is never skipped; MySQL
+//! multi-table `DELETE` targets resolve through their references; MySQL privilege levels;
+//! locking clauses cover their whole level; PostgreSQL types are `Use` objects (built-ins of a
+//! closed list exempt); sequence functions touch their sequence; account and role statements and
+//! `NOTIFY`/`LISTEN`/`UNLISTEN` are incomplete.
 
 use std::sync::Arc;
 
 use sql_catalog::CatalogView;
 use sql_catalog::lookup::{Lookup, UnknownReason};
 use sql_catalog::overlay::probe_relation;
-use sql_catalog::types::RelRef;
+use sql_catalog::types::{RelInfo, RelKind, RelRef};
 use sql_dialect::{DialectCtx, DialectId};
 use sql_ident::key::{NameClass, match_key};
 use sql_ident::{Ident, QualifiedName};
@@ -62,6 +68,9 @@ pub enum TouchedAccess {
     Ddl,
     /// It is called.
     Call,
+    /// ## m5-t22-fr1 (I3): a type it uses (a cast, a column or parameter type, a domain's
+    /// base): the type's input, output and cast functions may run.
+    Use,
 }
 
 /// What kind of object a name denotes.
@@ -94,6 +103,9 @@ pub struct TouchedObject {
     /// `false` for a PostgreSQL attribute-notation call (`t.f`, `(x).f`) that may be a column
     /// or field instead.
     pub certain: bool,
+    /// ## m5-t22-fr1 (R-M5-74): the catalog's kind of a resolved relation (a view or a foreign
+    /// table runs stored code when read); `None` when not known.
+    pub relation_kind: Option<RelKind>,
 }
 
 /// The syntactic role of a column reference (masking input, ALG-MASK-01).
@@ -163,6 +175,18 @@ pub enum IncompleteWhy {
     /// An earlier statement of the same text changed the session or the catalog: names are not
     /// resolved through the pinned session.
     ContextChanged,
+    // ## m5-t22-fr1
+    /// A MySQL multi-table `DELETE` target that names none of the statement's references.
+    UnresolvedTarget,
+    /// A type that does not resolve to a catalog type (and is not a listed built-in).
+    UnresolvedType,
+    /// A sequence function whose sequence is not a literal (`nextval(expr)`, `lastval()`).
+    UnknownSequence,
+    /// An account or role statement (`CREATE USER`, `GRANT role TO …`, `SET PASSWORD`): its
+    /// objects are principals, which M8 gates by statement kind.
+    Principal,
+    /// A side effect outside the catalog's objects (`NOTIFY`, `LISTEN`, `UNLISTEN`).
+    SideEffect,
 }
 
 /// One reason a list is incomplete, and where.
@@ -270,22 +294,40 @@ pub fn touched_objects(
     pinned: &PinnedSession,
     cat: Option<&dyn CatalogView>,
 ) -> TouchedObjects {
-    touched_in(stmt.syntax(), d, pinned, cat, false)
+    touched_in(stmt.syntax(), d, pinned, cat, Pinning::Pinned)
 }
 
-/// [`touched_objects`]; `context_changed`: an earlier statement of the same text changed the
-/// session or the catalog, so nothing resolves through `pinned` (the facade).
+/// How far the pinned session still holds for a statement of a text (the facade, R-M5-74).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pinning {
+    /// Every name resolves through the pinned session.
+    Pinned,
+    /// An earlier statement may have run stored code (a write, a view or unknown relation
+    /// read, a call), which may `SET` the search path: unqualified names do not resolve and
+    /// make the list incomplete; qualified ones still resolve.
+    UnqualifiedUnknown,
+    /// An earlier statement changed the session or the catalog: nothing resolves.
+    Nothing,
+}
+
+/// [`touched_objects`] under `pinning` (the facade's statements after the first).
 pub(crate) fn touched_in(
     stmt: &SyntaxNode,
     d: &DialectCtx,
     pinned: &PinnedSession,
     cat: Option<&dyn CatalogView>,
-    context_changed: bool,
+    pinning: Pinning,
 ) -> TouchedObjects {
     let mut w = Walker {
         d,
         pinned,
-        cat: if context_changed { None } else { cat },
+        cat: if pinning == Pinning::Nothing {
+            None
+        } else {
+            cat
+        },
+        unqualified_unknown: pinning == Pinning::UnqualifiedUnknown,
+        saw_unqualified: std::cell::Cell::new(false),
         out: TouchedObjects {
             objects: Vec::new(),
             columns: Vec::new(),
@@ -295,7 +337,7 @@ pub(crate) fn touched_in(
             external: false,
         },
     };
-    if context_changed {
+    if pinning == Pinning::Nothing {
         w.incomplete(IncompleteWhy::ContextChanged, None);
     }
     if !Stmt::can_cast(stmt.kind()) {
@@ -316,6 +358,10 @@ struct Walker<'a> {
     d: &'a DialectCtx,
     pinned: &'a PinnedSession,
     cat: Option<&'a dyn CatalogView>,
+    /// R-M5-74: unqualified names do not resolve (`Pinning::UnqualifiedUnknown`).
+    unqualified_unknown: bool,
+    /// An unqualified name was met under `unqualified_unknown`.
+    saw_unqualified: std::cell::Cell<bool>,
     out: TouchedObjects,
 }
 
@@ -327,6 +373,8 @@ enum Role {
     Object(TouchedAccess, TouchedKind),
     /// A column written (`SET a = …`).
     WriteColumn,
+    /// A type used (I3).
+    Type,
     /// Not an object (a column reference, a type, a collation, a setting, an alias list).
     Ignore,
     /// A position this module does not classify.
@@ -346,6 +394,9 @@ impl Walker<'_> {
     }
 
     fn finish(mut self) -> TouchedObjects {
+        if self.saw_unqualified.get() {
+            self.incomplete(IncompleteWhy::ContextChanged, None);
+        }
         self.out.reads_other_tables_in_write = self.reads_other();
         // Text order (a node's own names are recorded before its children's).
         self.out.objects.sort_by_key(|o| o.range.start());
@@ -429,7 +480,27 @@ impl Walker<'_> {
             resolved,
             range,
             certain,
+            relation_kind: None,
         });
+    }
+
+    /// A relation (or sequence) object, with the catalog's kind when it resolved.
+    fn push_rel(
+        &mut self,
+        access: TouchedAccess,
+        kind: TouchedKind,
+        parts: Vec<Ident>,
+        info: Lookup<RelInfo>,
+        range: TextRange,
+    ) {
+        let rel_kind = match &info {
+            Lookup::Found(i) => Some(i.kind),
+            _ => None,
+        };
+        self.push(access, kind, parts, info.map(|i| i.name), range, true);
+        if let Some(o) = self.out.objects.last_mut() {
+            o.relation_kind = rel_kind;
+        }
     }
 
     // --------------------------------------------------------------------------------------
@@ -444,8 +515,14 @@ impl Walker<'_> {
         match parent.kind() {
             K::TABLE_REF => {
                 let access = table_ref_access(&parent);
-                rel(access, access == Read)
+                // ## m5-t22-fr1 (I1): a locking clause locks (writes) the rows it covers.
+                if access == Read && self.locked(&parent) {
+                    rel(Write, true)
+                } else {
+                    rel(access, access == Read)
+                }
             }
+            K::TYPE_REF if pg_like(self.dialect()) => Role::Type,
             K::TABLE_STMT => rel(Read, true),
             K::INSERT_STMT | K::MERGE_STMT | K::TRUNCATE_STMT | K::LOAD_DATA_STMT => {
                 rel(Write, false)
@@ -550,10 +627,9 @@ impl Walker<'_> {
         let range = qn.text_range();
         let role = self.role(qn);
         let Some(parts) = syn::qualified(self.d, qn) else {
-            // A name that cannot be read (PostgreSQL's `U&"…"`) could be anything.
-            if !matches!(role, Role::Ignore) {
-                self.incomplete(IncompleteWhy::Unparsed, Some(range));
-            }
+            // A name that cannot be read (PostgreSQL's `U&"…"`) could be anything: a table, a
+            // function, a setting such as `search_path` (## m5-t22-fr1, C1/C4: never skipped).
+            self.incomplete(IncompleteWhy::Unparsed, Some(range));
             return;
         };
         match role {
@@ -561,30 +637,46 @@ impl Walker<'_> {
                 if cte && parts.len() == 1 && self.is_cte_ref(qn, &parts[0]) {
                     return;
                 }
-                if parent_is(qn, K::DELETE_TARGETS) && parts.len() == 1 {
-                    // MySQL `DELETE x FROM t AS x`: an alias of a table already written.
+                if parent_is(qn, K::DELETE_TARGETS) {
+                    // MySQL `DELETE x FROM t AS x …`: a target names one of the references
+                    // after `FROM`, all of them written already.
                     let level = qn.parent().and_then(|p| p.parent());
-                    let aliased = level.is_some_and(|l| {
-                        range_items(&l).iter().any(|i| {
-                            syn::child(i, K::ALIAS).is_some()
-                                && self.item_name(i).is_some_and(|n| n.text == parts[0].text)
-                        })
-                    });
-                    if aliased {
-                        return;
+                    let named = level.is_some_and(|l| self.reference_of(&l, &parts).is_some());
+                    if !named {
+                        self.incomplete(IncompleteWhy::UnresolvedTarget, Some(range));
+                        let info = self.resolve_rel(&parts);
+                        self.push_rel(access, TouchedKind::Relation, parts, info, range);
                     }
+                    return;
                 }
-                let resolved = self.resolve_relation(&parts);
-                self.push(access, TouchedKind::Relation, parts, resolved, range, true);
-                if access == TouchedAccess::Write && parent_is(qn, K::INTO_TABLE) {
-                    // `SELECT … INTO t` also creates it.
-                    let o = self.out.objects.last().cloned();
-                    if let Some(mut o) = o {
-                        o.access = TouchedAccess::Ddl;
-                        self.out.objects.push(o);
+                if let Some(using) = self.mysql_delete_using(qn) {
+                    // ## m5-t22-fr1 (C3): MySQL `DELETE FROM a USING orders AS a`: `a` names a
+                    // reference of `USING`; that table is written.
+                    match self.reference_of(&using, &parts) {
+                        Some(item) if item.kind() == K::TABLE_REF => {
+                            let target = syn::child(&item, K::QUALIFIED_NAME)
+                                .and_then(|q| syn::qualified(self.d, &q));
+                            match target {
+                                Some(t) => {
+                                    let info = self.resolve_rel(&t);
+                                    self.push_rel(access, TouchedKind::Relation, t, info, range);
+                                }
+                                None => self.incomplete(IncompleteWhy::Unparsed, Some(range)),
+                            }
+                        }
+                        _ => {
+                            self.incomplete(IncompleteWhy::UnresolvedTarget, Some(range));
+                            let info = self.resolve_rel(&parts);
+                            self.push_rel(access, TouchedKind::Relation, parts, info, range);
+                        }
                     }
+                    return;
                 }
-                if access == TouchedAccess::Write && parent_is(qn, K::CREATE_TABLE_STMT) {
+                let info = self.resolve_rel(&parts);
+                self.push_rel(access, TouchedKind::Relation, parts, info, range);
+                let defines = parent_is(qn, K::INTO_TABLE) || parent_is(qn, K::CREATE_TABLE_STMT);
+                if access == TouchedAccess::Write && defines {
+                    // `SELECT … INTO t` and `CREATE TABLE t AS …` also create it.
                     let o = self.out.objects.last().cloned();
                     if let Some(mut o) = o {
                         o.access = TouchedAccess::Ddl;
@@ -593,13 +685,35 @@ impl Walker<'_> {
                 }
             }
             Role::Object(access, kind) => {
-                let resolved = match kind {
-                    TouchedKind::Function | TouchedKind::Procedure => self.resolve_function(&parts),
-                    TouchedKind::Sequence | TouchedKind::Relation => self.resolve_relation(&parts),
-                    _ => Lookup::Unknown(UnknownReason::NotLoaded),
-                };
-                self.push(access, kind, parts, resolved, range, true);
+                match kind {
+                    TouchedKind::Sequence | TouchedKind::Relation => {
+                        let info = self.resolve_rel(&parts);
+                        self.push_rel(access, kind, parts, info, range);
+                    }
+                    TouchedKind::Function | TouchedKind::Procedure => {
+                        let resolved = self.resolve_function(&parts);
+                        let call = access == TouchedAccess::Call && parent_is(qn, K::CALL_EXPR);
+                        let fname = parts.last().cloned();
+                        self.push(access, kind, parts, resolved, range, true);
+                        if call && let (Some(f), Some(c)) = (fname, qn.parent()) {
+                            self.sequence_call(&f, &c);
+                        }
+                    }
+                    _ => {
+                        self.push(access, kind, parts, Self::unknown(), range, true);
+                    }
+                }
+                if parent_is(qn, K::NEXT_VALUE_EXPR)
+                    && qn
+                        .parent()
+                        .is_some_and(|p| syn::has_word(&p, &["PREVIOUS"]))
+                    && let Some(o) = self.out.objects.last_mut()
+                {
+                    // MariaDB `PREVIOUS VALUE FOR s` reads the sequence.
+                    o.access = TouchedAccess::Read;
+                }
             }
+            Role::Type => self.type_use(parts, range),
             Role::WriteColumn => {
                 let mut parts = parts;
                 let name = parts.pop();
@@ -624,6 +738,256 @@ impl Walker<'_> {
                 );
             }
         }
+    }
+
+    /// The `DELETE_USING` of a MySQL/MariaDB `DELETE FROM targets USING references` whose
+    /// target `qn` is (the targets are names of the references, not tables).
+    fn mysql_delete_using(&self, qn: &SyntaxNode) -> Option<SyntaxNode> {
+        if !mysql_like(self.dialect()) {
+            return None;
+        }
+        let table_ref = qn.parent().filter(|p| p.kind() == K::TABLE_REF)?;
+        let mut top = table_ref;
+        while let Some(p) = top.parent() {
+            if matches!(p.kind(), K::JOIN_EXPR | K::PAREN_FROM_ITEM) {
+                top = p;
+            } else {
+                break;
+            }
+        }
+        let delete = top.parent().filter(|p| p.kind() == K::DELETE_STMT)?;
+        syn::child(&delete, K::DELETE_USING)
+    }
+
+    /// The range item of `level` a written target names: by its alias, or (one part) by its
+    /// table's last part, or (qualified) by its table's whole name; MySQL compares the text
+    /// exactly (a doubtful match is no match).
+    fn reference_of(&self, level: &SyntaxNode, target: &[Ident]) -> Option<SyntaxNode> {
+        let items = range_items(level);
+        let hits: Vec<SyntaxNode> = items
+            .into_iter()
+            .filter(|i| match target {
+                [one] => self.item_name(i).is_some_and(|n| self.cte_name_eq(&n, one)),
+                _ => {
+                    syn::child(i, K::ALIAS).is_none()
+                        && syn::child(i, K::QUALIFIED_NAME)
+                            .and_then(|q| syn::qualified(self.d, &q))
+                            .is_some_and(|p| {
+                                p.len() == target.len()
+                                    && p.iter().zip(target).all(|(a, b)| self.cte_name_eq(a, b))
+                            })
+                }
+            })
+            .collect();
+        match hits.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    /// ## m5-t22-fr1 (I4): a sequence function's sequence: PostgreSQL `nextval('s')`,
+    /// `setval('s', …)` (writes), `currval('s')` (reads), MariaDB `NEXTVAL(s)`, `SETVAL(s, …)`,
+    /// `LASTVAL(s)`; a sequence that is not a literal, and `lastval()`, are incomplete.
+    fn sequence_call(&mut self, f: &Ident, call: &SyntaxNode) {
+        let name = f.text.to_ascii_lowercase();
+        let pg = pg_like(self.dialect());
+        let maria = mysql_like(self.dialect());
+        let access = match (name.as_str(), pg, maria) {
+            ("nextval" | "setval", true, _) | ("nextval" | "setval", _, true) => {
+                TouchedAccess::Write
+            }
+            ("currval", true, _) | ("lastval", _, true) => TouchedAccess::Read,
+            ("lastval", true, _) => {
+                self.incomplete(IncompleteWhy::UnknownSequence, Some(call.text_range()));
+                return;
+            }
+            _ => return,
+        };
+        let first = syn::child(call, K::ARG_LIST)
+            .and_then(|l| syn::child(&l, K::ARG))
+            .and_then(|a| a.children().next());
+        let mut seq: Option<Vec<Ident>> = None;
+        if let Some(e) = first {
+            if pg {
+                // `'s'` or `'s'::regclass`.
+                let lit = match e.kind() {
+                    K::LITERAL => Some(e),
+                    K::CAST_EXPR => e.children().find(|c| c.kind() == K::LITERAL),
+                    _ => None,
+                };
+                seq = lit
+                    .filter(|l| syn::tokens(l).count() == 1)
+                    .and_then(|l| syn::first_token_of(&l, &[K::STRING]))
+                    .and_then(|t| syn::unquote_string(self.d, t.text()))
+                    .and_then(|s| sql_ident::parse_qualified(self.dialect(), &s))
+                    .map(|q| q.parts.into_vec());
+            } else if e.kind() == K::COLUMN_REF {
+                seq = syn::child(&e, K::QUALIFIED_NAME).and_then(|q| syn::qualified(self.d, &q));
+            }
+        }
+        match seq {
+            Some(parts) if !parts.is_empty() => {
+                let range = call.text_range();
+                let info = self.resolve_rel(&parts);
+                self.push_rel(access, TouchedKind::Sequence, parts, info, range);
+            }
+            _ => self.incomplete(IncompleteWhy::UnknownSequence, Some(call.text_range())),
+        }
+    }
+
+    /// ## m5-t22-fr1 (I3): a PostgreSQL type used: a listed built-in is exempt; any other type
+    /// is an object resolved through the catalog, and incomplete when it does not resolve.
+    fn type_use(&mut self, parts: Vec<Ident>, range: TextRange) {
+        let folded: Vec<Arc<str>> = parts
+            .iter()
+            .map(|p| sql_ident::fold(self.dialect(), &p.text, p.quoted))
+            .collect();
+        let builtin = match folded.as_slice() {
+            [t] => is_pg_builtin_type(t),
+            [s, t] => &**s == "pg_catalog" && is_pg_builtin_type(t),
+            _ => false,
+        };
+        if builtin {
+            return;
+        }
+        let resolved = self.resolve_type(&parts);
+        if !matches!(resolved, Lookup::Found(_)) {
+            self.incomplete(IncompleteWhy::UnresolvedType, Some(range));
+        }
+        self.push(
+            TouchedAccess::Use,
+            TouchedKind::Type,
+            parts,
+            resolved,
+            range,
+            true,
+        );
+    }
+
+    /// A type through the catalog: qualified in its schema, else along the search path (the
+    /// first schema that has it, no earlier entry unknown).
+    fn resolve_type(&self, parts: &[Ident]) -> Lookup<RelRef> {
+        let Some(cat) = self.cat else {
+            return Self::unknown();
+        };
+        if parts.len() == 1 && self.unqualified_unknown {
+            self.saw_unqualified.set(true);
+            return Self::unknown();
+        }
+        let ctx = cat.ident_ctx();
+        let d = self.dialect();
+        let in_schema = |s: &sql_ident::key::IdentKey, t: &Ident| -> Lookup<RelRef> {
+            let stored = sql_ident::fold(d, &t.text, t.quoted);
+            match cat.types(s) {
+                Lookup::Found(list) => match list.iter().find(|x| *x.name == *stored) {
+                    Some(x) => Lookup::Found(RelRef {
+                        schema: Arc::from(s.as_str()),
+                        name: x.name.clone(),
+                    }),
+                    None => Lookup::Missing(sql_catalog::lookup::MissingReason::NotFound),
+                },
+                Lookup::Missing(r) => Lookup::Missing(r),
+                Lookup::Unknown(r) => Lookup::Unknown(r),
+            }
+        };
+        match parts {
+            [s, t] => match match_key(d, ctx, &s.text, s.quoted, NameClass::Schema) {
+                Ok(sk) => in_schema(&sk, t),
+                Err(_) => Lookup::Unknown(UnknownReason::ServerDependent),
+            },
+            [t] => {
+                let Lookup::Found(path) = self.path(cat) else {
+                    return Self::unknown();
+                };
+                for e in path.iter() {
+                    match in_schema(&e.schema, t) {
+                        Lookup::Found(r) => return Lookup::Found(r),
+                        Lookup::Missing(_) => {}
+                        Lookup::Unknown(_) => return Self::unknown(),
+                    }
+                }
+                if path.is_empty() {
+                    Self::unknown()
+                } else {
+                    Lookup::Missing(sql_catalog::lookup::MissingReason::NotFound)
+                }
+            }
+            _ => Self::unknown(),
+        }
+    }
+
+    /// I1: whether a locking clause covers the table reference `tr`: `FOR UPDATE|SHARE`
+    /// without `OF` locks every table of its query level, derived tables and `LATERAL`
+    /// subqueries included, and every operand of a set operation; with `OF x`, the item `x`.
+    fn locked(&self, tr: &SyntaxNode) -> bool {
+        // `named`: the item an `OF` list names (the table itself, or the derived table that
+        // holds it); `item`: the FROM item at the top of its join structure.
+        let mut named = tr.clone();
+        let mut item = tr.clone();
+        loop {
+            // The FROM item at the top of its join structure.
+            while let Some(p) = item.parent() {
+                if matches!(p.kind(), K::JOIN_EXPR | K::PAREN_FROM_ITEM) {
+                    item = p;
+                } else {
+                    break;
+                }
+            }
+            let Some(core) = item
+                .parent()
+                .filter(|p| p.kind() == K::FROM_CLAUSE)
+                .and_then(|f| f.parent())
+                .filter(|c| c.kind() == K::SELECT_CORE)
+            else {
+                return false;
+            };
+            // Up through set operations and parenthesised queries to the query that owns it.
+            let mut q = core;
+            while let Some(p) = q.parent() {
+                if !matches!(p.kind(), K::SET_OPERATION | K::PAREN_QUERY | K::SELECT_STMT) {
+                    break;
+                }
+                if p.kind() == K::SELECT_STMT {
+                    for lc in syn::children(&p, K::LOCKING_CLAUSE) {
+                        let of: Vec<Ident> = syn::children(&lc, K::QUALIFIED_NAME)
+                            .filter_map(|n| syn::qualified(self.d, &n).and_then(|mut v| v.pop()))
+                            .collect();
+                        if of.is_empty()
+                            || self
+                                .item_name(&named)
+                                .is_some_and(|n| of.iter().any(|o| self.cte_name_eq(o, &n)))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                q = p;
+            }
+            // A derived table: the outer level's lock covers it.
+            match q.parent() {
+                Some(p) if p.kind() == K::SUBQUERY_REF => {
+                    named = p.clone();
+                    item = p;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Doc-hidden helper of `cte_references`: the one-part relation references the walk read
+    /// as CTE references.
+    fn cte_refs(&self, root: &SyntaxNode) -> Vec<Ident> {
+        let mut out = Vec::new();
+        for qn in root.descendants().filter(|n| n.kind() == K::QUALIFIED_NAME) {
+            if let Role::Relation { cte: true, .. } = self.role(&qn)
+                && let Some(parts) = syn::qualified(self.d, &qn)
+                && let [one] = parts.as_slice()
+                && self.is_cte_ref(&qn, one)
+            {
+                out.push(one.clone());
+            }
+        }
+        out
     }
 
     /// Whether the one-part relation name at `qn` is a CTE certainly visible there.
@@ -701,18 +1065,28 @@ impl Walker<'_> {
     }
 
     fn resolve_relation(&self, parts: &[Ident]) -> Lookup<RelRef> {
+        self.resolve_rel(parts).map(|i| i.name)
+    }
+
+    /// A relation through the pinned session and the catalog, with its catalog entry.
+    fn resolve_rel(&self, parts: &[Ident]) -> Lookup<RelInfo> {
         let Some(cat) = self.cat else {
             return Self::unknown();
         };
         match parts {
+            [n] if self.unqualified_unknown => {
+                let _ = n;
+                self.saw_unqualified.set(true);
+                Self::unknown()
+            }
             [n] => self.unqualified_relation(cat, n),
-            [s, n] => probe_relation(cat, s, n).map(|r| r.name),
+            [s, n] => probe_relation(cat, s, n),
             [db, s, n] if pg_rule(self.dialect()) => {
                 let same_db = self.pinned.database.as_ref().is_some_and(|cur| {
                     *sql_ident::fold(self.dialect(), &db.text, db.quoted) == **cur
                 });
                 if same_db {
-                    probe_relation(cat, s, n).map(|r| r.name)
+                    probe_relation(cat, s, n)
                 } else {
                     Self::unknown()
                 }
@@ -721,7 +1095,7 @@ impl Walker<'_> {
         }
     }
 
-    fn unqualified_relation(&self, cat: &dyn CatalogView, n: &Ident) -> Lookup<RelRef> {
+    fn unqualified_relation(&self, cat: &dyn CatalogView, n: &Ident) -> Lookup<RelInfo> {
         let Lookup::Found(path) = self.path(cat) else {
             return Self::unknown();
         };
@@ -735,7 +1109,7 @@ impl Walker<'_> {
         let mut blocked = false;
         for e in path.iter() {
             match cat.relation(&e.schema, &key) {
-                Lookup::Found(r) if !blocked => return Lookup::Found(r.name),
+                Lookup::Found(r) if !blocked => return Lookup::Found(r),
                 Lookup::Found(_) => return Self::unknown(),
                 Lookup::Missing(_) => {}
                 // PostgreSQL's own rule: every relation of `pg_catalog` is named `pg_*`, so an
@@ -758,6 +1132,10 @@ impl Walker<'_> {
         let Some(cat) = self.cat else {
             return Self::unknown();
         };
+        if parts.len() == 1 && self.unqualified_unknown {
+            self.saw_unqualified.set(true);
+            return Self::unknown();
+        }
         let ctx = cat.ident_ctx();
         let d = self.dialect();
         let key = |i: &Ident, c| match_key(d, ctx, &i.text, i.quoted, c).ok();
@@ -801,6 +1179,23 @@ impl Walker<'_> {
                 }
             }
             _ => Self::unknown(),
+        }
+    }
+
+    /// The identifier a `NAME`/`NAME_REF` holds; an unreadable one makes the list incomplete
+    /// (## m5-t22-fr1, C4: never skipped).
+    fn ident_or_incomplete(&mut self, n: &SyntaxNode) -> Option<Ident> {
+        let id = syn::ident_of(self.d, n);
+        if id.is_none() {
+            self.incomplete(IncompleteWhy::Unparsed, Some(n.text_range()));
+        }
+        id
+    }
+
+    /// A `GRANT`/`REVOKE` without `ON` grants a role (a principal, I5).
+    fn principal_grant(&mut self, n: &SyntaxNode) {
+        if !syn::has_word(n, &["ON"]) {
+            self.incomplete(IncompleteWhy::Principal, Some(n.text_range()));
         }
     }
 
@@ -995,7 +1390,7 @@ impl Visit for Walker<'_> {
         // `(x).f`: a field of a composite value, or `f(x)` (PostgreSQL attribute notation).
         if pg_like(self.dialect()) {
             for nr in syn::children(node.syntax(), K::NAME_REF) {
-                if let Some(f) = syn::ident_of(self.d, &nr) {
+                if let Some(f) = self.ident_or_incomplete(&nr) {
                     self.push(
                         TouchedAccess::Call,
                         TouchedKind::Function,
@@ -1015,16 +1410,16 @@ impl Visit for Walker<'_> {
         let written = n
             .parent()
             .is_some_and(|p| matches!(p.kind(), K::INSERT_STMT | K::MERGE_ACTION | K::SET_ITEM));
-        if written {
-            for nr in syn::children(n, K::NAME_REF) {
-                if let Some(id) = syn::ident_of(self.d, &nr) {
-                    self.out.columns.push(TouchedColumn {
-                        qualifier: Vec::new(),
-                        name: Some(id),
-                        role: ColumnRole::WriteTarget,
-                        range: nr.text_range(),
-                    });
-                }
+        for nr in syn::children(n, K::NAME_REF) {
+            // ## m5-t22-fr1 (C4): an unreadable name is never skipped.
+            let id = self.ident_or_incomplete(&nr);
+            if written && let Some(id) = id {
+                self.out.columns.push(TouchedColumn {
+                    qualifier: Vec::new(),
+                    name: Some(id),
+                    role: ColumnRole::WriteTarget,
+                    range: nr.text_range(),
+                });
             }
         }
         Walk::Children
@@ -1129,7 +1524,7 @@ impl Visit for Walker<'_> {
     fn visit_table_sample(&mut self, node: &ast::TableSample) -> Walk {
         // The sampling method is a handler function.
         let n = node.syntax();
-        if let Some(m) = syn::child(n, K::NAME_REF).and_then(|x| syn::ident_of(self.d, &x)) {
+        if let Some(m) = syn::child(n, K::NAME_REF).and_then(|x| self.ident_or_incomplete(&x)) {
             self.push(
                 TouchedAccess::Call,
                 TouchedKind::Function,
@@ -1227,6 +1622,10 @@ impl Visit for Walker<'_> {
         // PostgreSQL `ALTER kind name RENAME TO new`: the new name (a column or constraint
         // rename names no object).
         let n = node.syntax();
+        if syn::has_word(n, &["USER"]) && syn::child(n, K::OBJECT_KIND).is_none() {
+            // MySQL `RENAME USER` (I5).
+            self.incomplete(IncompleteWhy::Principal, Some(n.text_range()));
+        }
         let column =
             syn::has_word(n, &["COLUMN", "CONSTRAINT"]) || syn::child(n, K::NAME_REF).is_some();
         if !column {
@@ -1241,6 +1640,86 @@ impl Visit for Walker<'_> {
         if syn::child(n, K::OBJECT_KIND).is_none() && syn::has_word(n, &["DATABASE", "SCHEMA"]) {
             self.ddl_names(n, TouchedKind::Schema);
         }
+        Walk::Children
+    }
+
+    // ## m5-t22-fr1 (C5): MySQL privilege levels.
+    fn visit_priv_level(&mut self, node: &ast::PrivLevel) -> Walk {
+        let n = node.syntax();
+        match syn::child(n, K::NAME_REF) {
+            // `db.*`: that schema.
+            Some(nr) => {
+                if let Some(db) = self.ident_or_incomplete(&nr) {
+                    self.push(
+                        TouchedAccess::Ddl,
+                        TouchedKind::Schema,
+                        vec![db],
+                        Self::unknown(),
+                        n.text_range(),
+                        true,
+                    );
+                }
+            }
+            // `*.*` (every schema) and `*` (the current database, or every one): no object
+            // names them.
+            None => self.incomplete(IncompleteWhy::ImplicitObjects, Some(n.text_range())),
+        }
+        Walk::Children
+    }
+
+    // ## m5-t22-fr1 (I5): account and role statements; M8 gates them by statement kind.
+    fn visit_grant_stmt(&mut self, node: &ast::GrantStmt) -> Walk {
+        self.principal_grant(node.syntax());
+        Walk::Children
+    }
+
+    fn visit_revoke_stmt(&mut self, node: &ast::RevokeStmt) -> Walk {
+        self.principal_grant(node.syntax());
+        Walk::Children
+    }
+
+    fn visit_create_user_stmt(&mut self, node: &ast::CreateUserStmt) -> Walk {
+        self.incomplete(IncompleteWhy::Principal, Some(node.syntax().text_range()));
+        Walk::Children
+    }
+
+    fn visit_create_role_stmt(&mut self, node: &ast::CreateRoleStmt) -> Walk {
+        self.incomplete(IncompleteWhy::Principal, Some(node.syntax().text_range()));
+        Walk::Children
+    }
+
+    fn visit_set_password(&mut self, node: &ast::SetPassword) -> Walk {
+        self.incomplete(IncompleteWhy::Principal, Some(node.syntax().text_range()));
+        Walk::Children
+    }
+
+    fn visit_user_spec(&mut self, node: &ast::UserSpec) -> Walk {
+        // `ALTER USER`, MariaDB `GRANT … TO user IDENTIFIED BY …` (a grantee alone is not).
+        let n = node.syntax();
+        let grantee = n
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .any(|p| matches!(p.kind(), K::GRANT_STMT | K::REVOKE_STMT));
+        if !grantee || syn::child(n, K::AUTH_OPTION).is_some() {
+            self.incomplete(IncompleteWhy::Principal, Some(n.text_range()));
+        }
+        Walk::Children
+    }
+
+    // ## m5-t22-fr1 (minor): a side effect outside the catalog's objects.
+    fn visit_notify_stmt(&mut self, node: &ast::NotifyStmt) -> Walk {
+        self.incomplete(IncompleteWhy::SideEffect, Some(node.syntax().text_range()));
+        Walk::Children
+    }
+
+    fn visit_listen_stmt(&mut self, node: &ast::ListenStmt) -> Walk {
+        self.incomplete(IncompleteWhy::SideEffect, Some(node.syntax().text_range()));
+        Walk::Children
+    }
+
+    fn visit_unlisten_stmt(&mut self, node: &ast::UnlistenStmt) -> Walk {
+        self.incomplete(IncompleteWhy::SideEffect, Some(node.syntax().text_range()));
         Walk::Children
     }
 
@@ -1272,6 +1751,12 @@ impl Visit for Walker<'_> {
         });
         if members || syn::has_word(n, &["CASCADE"]) {
             self.incomplete(IncompleteWhy::ImplicitObjects, Some(n.text_range()));
+        }
+        // `DROP USER|ROLE|GROUP` (I5).
+        if syn::child(n, K::OBJECT_KIND)
+            .is_some_and(|k| syn::has_word(&k, &["USER", "ROLE", "GROUP"]))
+        {
+            self.incomplete(IncompleteWhy::Principal, Some(n.text_range()));
         }
         Walk::Children
     }
@@ -1394,20 +1879,7 @@ fn table_ref_access(table_ref: &SyntaxNode) -> TouchedAccess {
             // UPDATE's tables before `SET`, DELETE's after `FROM` (not `USING`).
             K::UPDATE_STMT | K::DELETE_STMT => return TouchedAccess::Write,
             K::LOCK_STMT | K::LOCK_TABLES_ITEM => return TouchedAccess::Write,
-            K::FROM_CLAUSE => {
-                // A query with a locking clause locks (writes) its own tables.
-                let locked = parent
-                    .parent()
-                    .filter(|c| c.kind() == K::SELECT_CORE)
-                    .and_then(|c| c.parent())
-                    .filter(|s| s.kind() == K::SELECT_STMT)
-                    .is_some_and(|s| syn::child(&s, K::LOCKING_CLAUSE).is_some());
-                return if locked {
-                    TouchedAccess::Write
-                } else {
-                    TouchedAccess::Read
-                };
-            }
+            // A locking clause's writes are `Walker::locked`'s (I1).
             _ => return TouchedAccess::Read,
         }
     }
@@ -1462,10 +1934,17 @@ fn object_kind(owner: &SyntaxNode) -> TouchedKind {
 /// The kind of object a `GRANT`/`REVOKE` names: `ON [TABLE] t` (a relation by default), `ON
 /// FUNCTION f`, `ON SCHEMA s`, `ON ALL TABLES IN SCHEMA s`, …
 fn grant_kind(n: &SyntaxNode) -> TouchedKind {
-    let words: Vec<String> = syn::tokens(n)
-        .skip_while(|t| !t.text().eq_ignore_ascii_case("ON"))
+    // The kind words between `ON` and the first object (a node): `ON t` has none (a table).
+    let words: Vec<String> = n
+        .children_with_tokens()
+        .filter(|e| !e.kind().is_trivia())
+        .skip_while(|e| {
+            !e.as_token()
+                .is_some_and(|t| t.text().eq_ignore_ascii_case("ON"))
+        })
         .skip(1)
-        .take_while(|t| matches!(t.kind(), K::WORD | K::IDENT))
+        .map_while(|e| e.into_token())
+        .filter(|t| matches!(t.kind(), K::WORD | K::IDENT))
         .map(|t| t.text().to_ascii_uppercase())
         .collect();
     if words.iter().any(|w| w == "SCHEMA" || w == "DATABASE") {
@@ -1535,4 +2014,139 @@ fn column_role(cr: &SyntaxNode) -> ColumnRole {
         child = p;
     }
     ColumnRole::Other
+}
+
+/// ## m5-t22-fr1 (I3): PostgreSQL's built-in type names (folded), exempt from the type check:
+/// a closed list of `pg_catalog`'s types a statement names in practice (their I/O and casts are
+/// the server's own). Any other type is an object that must resolve.
+fn is_pg_builtin_type(t: &str) -> bool {
+    const BUILTIN: &[&str] = &[
+        "bigint",
+        "bigserial",
+        "bit",
+        "bool",
+        "boolean",
+        "box",
+        "bpchar",
+        "bytea",
+        "char",
+        "character",
+        "cid",
+        "cidr",
+        "circle",
+        "cstring",
+        "date",
+        "datemultirange",
+        "daterange",
+        "dec",
+        "decimal",
+        "double",
+        "float",
+        "float4",
+        "float8",
+        "inet",
+        "int",
+        "int2",
+        "int2vector",
+        "int4",
+        "int4multirange",
+        "int4range",
+        "int8",
+        "int8multirange",
+        "int8range",
+        "integer",
+        "interval",
+        "json",
+        "jsonb",
+        "jsonpath",
+        "line",
+        "lseg",
+        "macaddr",
+        "macaddr8",
+        "money",
+        "name",
+        "nchar",
+        "numeric",
+        "nummultirange",
+        "numrange",
+        "oid",
+        "oidvector",
+        "path",
+        "pg_lsn",
+        "pg_snapshot",
+        "point",
+        "polygon",
+        "real",
+        "record",
+        "refcursor",
+        "regclass",
+        "regcollation",
+        "regconfig",
+        "regdictionary",
+        "regnamespace",
+        "regoper",
+        "regoperator",
+        "regproc",
+        "regprocedure",
+        "regrole",
+        "regtype",
+        "serial",
+        "serial2",
+        "serial4",
+        "serial8",
+        "smallint",
+        "smallserial",
+        "text",
+        "tid",
+        "time",
+        "timestamp",
+        "timestamptz",
+        "timetz",
+        "tsmultirange",
+        "tsquery",
+        "tsrange",
+        "tstzmultirange",
+        "tstzrange",
+        "tsvector",
+        "txid_snapshot",
+        "uuid",
+        "varbit",
+        "varchar",
+        "void",
+        "xid",
+        "xid8",
+        "xml",
+        "trigger",
+        "event_trigger",
+        "anyelement",
+        "anyarray",
+        "anynonarray",
+        "anyenum",
+        "anyrange",
+        "anymultirange",
+        "anycompatible",
+        "anycompatiblearray",
+        "anycompatiblenonarray",
+        "anycompatiblerange",
+        "anycompatiblemultirange",
+        "unknown",
+    ];
+    BUILTIN.contains(&t)
+}
+
+/// The one-part relation references of `stmt` that the walk reads as CTE references (in scope
+/// at their position), for the cross-check against the PostgreSQL path (`sql-safety`'s
+/// `touched_cross_check`).
+#[doc(hidden)]
+pub fn cte_references(stmt: &Stmt, d: &DialectCtx) -> Vec<Ident> {
+    let pinned = PinnedSession::unknown();
+    let w = Walker {
+        d,
+        pinned: &pinned,
+        cat: None,
+        unqualified_unknown: false,
+        saw_unqualified: std::cell::Cell::new(false),
+        out: TouchedObjects::unknown(),
+    };
+    w.cte_refs(stmt.syntax())
 }

@@ -97,8 +97,9 @@ fn creates_are_placed_under_the_path_in_force() {
     assert_eq!(other, Lookup::Missing(MissingReason::NotFound));
 }
 
-/// `SET search_path` rolls back with its transaction; `SET LOCAL` ends with it and does nothing
-/// outside one.
+/// `SET search_path` rolls back with its transaction; `SET LOCAL` ends with it. With no `BEGIN`
+/// in the file (fix round 1), `SET LOCAL` and a `SAVEPOINT`'s `ROLLBACK TO` depend on whether
+/// the session has a transaction open: unknown.
 #[test]
 fn pg_settings_follow_the_transaction() {
     let cat = pg_catalog();
@@ -109,19 +110,26 @@ fn pg_settings_follow_the_transaction() {
             "SET LOCAL search_path TO information_schema; SELECT * FROM actor",
             "BEGIN; SET LOCAL search_path TO information_schema; SELECT * FROM actor",
             "BEGIN; SET search_path TO information_schema; COMMIT; SELECT * FROM actor",
+            "SAVEPOINT s; SET search_path TO information_schema; ROLLBACK TO s; \
+             SELECT * FROM actor",
+            "BEGIN; SAVEPOINT s; SET search_path TO information_schema; ROLLBACK TO s; \
+             SELECT * FROM actor",
         ]
         .map(|t| last_read(t, &pg(), &cat, ResolveMode::Script).0)
     });
     let found = Lookup::Found(rel("public", "actor"));
     let missing = Lookup::Missing(MissingReason::NotFound);
+    let unknown = Lookup::Unknown(sql_catalog::lookup::UnknownReason::NotLoaded);
     assert_eq!(
         cases,
         [
             found.clone(),
             found.clone(),
-            found,
+            unknown.clone(),
             missing.clone(),
-            missing
+            missing,
+            unknown,
+            found
         ]
     );
 }

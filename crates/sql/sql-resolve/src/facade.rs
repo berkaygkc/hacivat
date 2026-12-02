@@ -6,10 +6,13 @@
 //! opaque construct, a limit) or that holds a MySQL/MariaDB executable comment is
 //! [`TouchedObjects::unknown_because`]. Names resolve through the **pinned** session only: once a
 //! statement of the text may have changed the session or the catalog (its effects are not
-//! [`StmtEffects::leaves_context_unchanged`], it calls a function, whose body may `SET` anything,
-//! or it was not read), every later statement is unresolved and incomplete
-//! ([`IncompleteWhy::ContextChanged`]): the text's own `SET search_path`, `USE`, `SET ROLE` or DDL
-//! never steers resolution.
+//! [`StmtEffects::leaves_context_unchanged`], a client-encoding change included, or it was not
+//! read), every later statement is unresolved and incomplete ([`IncompleteWhy::ContextChanged`]):
+//! the text's own `SET search_path`, `USE`, `SET ROLE`, `SET NAMES` or DDL never steers
+//! resolution. **R-M5-74:** once a statement may run stored code (a write, whose triggers run; a
+//! read of a view, a foreign table or a relation of unknown kind; a call; a type used; anything
+//! incomplete), a body that may `SET search_path` can move unqualified names: later unqualified
+//! names are unresolved and incomplete, qualified ones still resolve.
 //!
 //! The text is read with `d.modes` as given (`sql_mode`, `standard_conforming_strings`): a
 //! caller whose session modes are not known must not rely on the answer.
@@ -27,7 +30,9 @@ use sql_text::TextRange;
 
 use crate::context::PinnedSession;
 use crate::effects::{StmtEffects, mysql_like, stmt_effects_in, unpinned_ident_ctx};
-use crate::touched::{IncompleteWhy, TouchedObjects, touched_in};
+use crate::touched::{
+    IncompleteWhy, Pinning, TouchedAccess, TouchedKind, TouchedObjects, touched_in,
+};
 
 /// Why the facade could not answer at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +80,7 @@ fn read_text(
     // is text the server runs: nothing in the text is certain then.
     let loose_exec_comment = mysql_like(d.id) && has_loose_exec_comment(text, d, &split.items);
     let mut changed = false;
+    let mut stored_code = false;
     let mut out = Vec::new();
     for item in &split.items {
         let Item::Statement(s) = item else { continue };
@@ -123,11 +129,21 @@ fn read_text(
             changed = true;
             continue;
         };
-        let touched = touched_in(stmt.syntax(), d, pinned, cat, changed).shifted(r.start());
+        let pinning = if changed {
+            Pinning::Nothing
+        } else if stored_code {
+            Pinning::UnqualifiedUnknown
+        } else {
+            Pinning::Pinned
+        };
+        let touched = touched_in(stmt.syntax(), d, pinned, cat, pinning).shifted(r.start());
         let effects: StmtEffects = stmt_effects_in(&stmt, d, &ident);
-        if !effects.leaves_context_unchanged() || touched.calls().next().is_some() {
+        if !effects.leaves_context_unchanged() {
             changed = true;
         }
+        // R-M5-74: stored code (a trigger on a write, a view's or a foreign table's read, a
+        // function) may `SET search_path`: later unqualified names do not resolve.
+        stored_code |= may_run_stored_code(&touched);
         out.push(touched);
     }
     out
@@ -150,4 +166,25 @@ fn has_loose_exec_comment(text: &str, d: &DialectCtx, items: &[Item]) -> bool {
             !strict.iter().any(|s| s.contains_range(at))
         }
     }) && matches!(d.id, DialectId::MySql | DialectId::MariaDb)
+}
+
+/// R-M5-74: whether a statement may run stored code that could change the session (a function
+/// or trigger body may `SET search_path`): a write (triggers, rules), a read of a view, a
+/// foreign table or a relation whose kind is not known, a call, a type used, or anything it
+/// could not list.
+fn may_run_stored_code(t: &TouchedObjects) -> bool {
+    use sql_catalog::types::RelKind;
+    !t.is_complete()
+        || t.objects.iter().any(|o| match o.access {
+            TouchedAccess::Write | TouchedAccess::Call | TouchedAccess::Use => true,
+            TouchedAccess::Read => {
+                o.kind != TouchedKind::Relation
+                    || !matches!(
+                        o.relation_kind,
+                        Some(RelKind::Table | RelKind::Partitioned | RelKind::MaterializedView)
+                    )
+            }
+            // A DDL statement's effects already end the pinning.
+            TouchedAccess::Ddl => false,
+        })
 }

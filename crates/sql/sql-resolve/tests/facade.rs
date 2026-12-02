@@ -105,7 +105,8 @@ fn facade_parses_on_the_pool_and_matches_touched_objects() {
     assert!(!sql_parser::pool::on_big_stack());
     let pool = ParsePool::new(1);
     let pinned = session_of(&*cat.inner);
-    let text = "DELETE FROM actor WHERE id = 1;\nSELECT u.pw, c.fmt FROM auth.users u, actor c";
+    // A table read runs no stored code (R-M5-74), so the second statement stays pinned.
+    let text = "SELECT * FROM auth.users;\nSELECT u.pw, c.fmt FROM auth.users u, actor c";
     let got = touched_objects_for_text(text, &pg(), &pinned, Some(&cat), &pool).expect("an answer");
     assert!(
         cat.calls.load(Ordering::SeqCst) > 0,
@@ -121,7 +122,7 @@ fn facade_parses_on_the_pool_and_matches_touched_objects() {
     let inner = cat.inner.clone();
     let expected: Vec<TouchedObjects> = big(|| {
         let view: &dyn CatalogView = &*inner;
-        let starts = [0u32, 32];
+        let starts = [0u32, 26];
         stmts(text, &pg())
             .iter()
             .zip(starts)
@@ -129,7 +130,7 @@ fn facade_parses_on_the_pool_and_matches_touched_objects() {
             .collect()
     });
     assert_eq!(got, expected);
-    assert_eq!(names(got[0].writes()), ["actor"]);
+    assert_eq!(names(got[0].reads()), ["auth.users"]);
     assert_eq!(
         got[1]
             .reads()

@@ -546,8 +546,12 @@ impl Reader<'_> {
         }
         // `set_config('search_path', …)` sets the path; `pg_reload_conf()` gives the session
         // every setting it has not overridden itself.
-        if self.pg() && (syn::calls_named(n, "set_config") || syn::calls_named(n, "pg_reload_conf"))
-        {
+        // ## m5-t22-fr1 (C2): `set_config` may set any setting, `client_encoding` included: the
+        // rest of the text may lex differently, so its effects are unknown.
+        if self.pg() && syn::calls_named(n, "set_config") {
+            self.unknown();
+        }
+        if self.pg() && syn::calls_named(n, "pg_reload_conf") {
             self.out
                 .session
                 .push(SessionOp::SearchPathUnknown { local: false });
@@ -1077,13 +1081,22 @@ impl Reader<'_> {
 
     fn set(&mut self, n: &SyntaxNode) {
         for a in syn::children(n, K::SET_ASSIGNMENT) {
+            // ## m5-t22-fr1 (C2): a client-encoding change (`SET NAMES`, `SET CHARACTER SET`,
+            // `character_set_client`, PostgreSQL `client_encoding`) re-lexes the rest of the
+            // text on the server (a gbk/SJIS 0x5C trailing byte): nothing after it is read as
+            // the server reads it.
+            if syn::has_word(&a, &["NAMES"]) || syn::child(&a, K::CHARACTER_SET_CLAUSE).is_some() {
+                self.unknown();
+                continue;
+            }
+            let lowered = a.text().to_string().to_ascii_lowercase();
+            if lowered.contains("character_set_client") || lowered.contains("client_encoding") {
+                self.unknown();
+                continue;
+            }
             if mysql_like(self.dialect()) {
                 // `sql_mode` changes how later statements lex and parse.
-                if a.text()
-                    .to_string()
-                    .to_ascii_lowercase()
-                    .contains("sql_mode")
-                {
+                if lowered.contains("sql_mode") {
                     self.unknown();
                 }
                 continue;
@@ -1094,6 +1107,9 @@ impl Reader<'_> {
             let local = syn::has_word(&a, &["LOCAL"]);
             if let Some(target) = syn::child(&a, K::QUALIFIED_NAME) {
                 let Some(parts) = syn::qualified(self.d, &target) else {
+                    // ## m5-t22-fr1 (C1): a name nobody can read (`U&"…"`) may be
+                    // `search_path`, `role` or `client_encoding`.
+                    self.unknown();
                     continue;
                 };
                 let [name] = parts.as_slice() else {
@@ -1204,18 +1220,25 @@ impl Reader<'_> {
                 .push(SessionOp::SearchPathUnknown { local: false });
             return;
         }
-        let name = syn::child(n, K::QUALIFIED_NAME)
-            .and_then(|q| syn::qualified(self.d, &q))
-            .and_then(|p| match p.as_slice() {
-                [one] => Some(one.text.to_ascii_lowercase()),
-                _ => None,
-            });
-        match name.as_deref() {
-            Some("search_path" | "role" | "session_authorization") => self
+        let Some(target) = syn::child(n, K::QUALIFIED_NAME) else {
+            return; // `RESET TIME ZONE`, `RESET TRANSACTION ISOLATION LEVEL`
+        };
+        let Some(parts) = syn::qualified(self.d, &target) else {
+            // ## m5-t22-fr1 (C1): an unreadable name may be any setting.
+            self.unknown();
+            return;
+        };
+        let name = match parts.as_slice() {
+            [one] => one.text.to_ascii_lowercase(),
+            _ => return, // a custom placeholder
+        };
+        match name.as_str() {
+            "search_path" | "role" | "session_authorization" => self
                 .out
                 .session
                 .push(SessionOp::SearchPathUnknown { local: false }),
-            Some("standard_conforming_strings") => self.unknown(),
+            // ## m5-t22-fr1 (C2): `client_encoding` re-lexes the rest of the text.
+            "standard_conforming_strings" | "client_encoding" => self.unknown(),
             _ => {}
         }
     }
@@ -1848,11 +1871,14 @@ impl Fold {
 
     fn set_path(&mut self, next: Path, local: bool) {
         if local {
-            // Outside a transaction `SET LOCAL` has no effect.
-            if self.txn.is_some() {
+            if self.txn.as_ref().is_some_and(|t| t.opened_by.is_none()) {
                 self.path.local = Some(next);
-                self.path.by_file = true;
+            } else {
+                // ## m5-t22-fr1: with no `BEGIN` in the file, the session may have a transaction
+                // open (the setting holds until it ends) or not (no effect): not known.
+                self.path.local = Some(unknown_path());
             }
+            self.path.by_file = true;
         } else {
             self.path.session = next;
             self.path.local = None;
@@ -1979,7 +2005,14 @@ impl Fold {
                     t.savepoints.truncate(i + 1);
                     Some((t.savepoints[i].1, t.savepoints[i].2.clone()))
                 });
+                // ## m5-t22-fr1: a PostgreSQL savepoint with no `BEGIN` in the file lives in a
+                // transaction the session may or may not have open (else both statements
+                // fail): the settings after it are not known.
+                let implicit = self.txn.as_ref().is_some_and(|t| t.opened_by.is_some());
                 let (from, state) = match (found, &self.txn) {
+                    (Some(_), _) if implicit && *undoes_settings => {
+                        (self.txn.as_ref().map_or(self.file_start, |t| t.begin), None)
+                    }
                     (Some(f), _) => (f.0, Some(f.1)),
                     // An unknown savepoint: everything since the transaction (or the file)
                     // began is uncertain.

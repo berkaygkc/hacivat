@@ -38,5 +38,5 @@ pub use scope::{LevelId, ScopeTree, SelfContained, build_scopes, is_self_contain
 pub use shape::{ColumnRef, QueryShape, RangeVar, SelectItem, SelectItemKind, query_shape};
 pub use touched::{
     ColumnRole, Incomplete, IncompleteWhy, TouchedAccess, TouchedColumn, TouchedKind,
-    TouchedObject, TouchedObjects, touched_objects,
+    TouchedObject, TouchedObjects, cte_references, touched_objects,
 };

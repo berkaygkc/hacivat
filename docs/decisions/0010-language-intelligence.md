@@ -4055,3 +4055,75 @@ tree, P-4.)
   `external`; call the facade only with the session's real lexing modes. Columns carry roles and
   written qualifiers; their relation comes from Task 21's resolver (`QueryShape` for `*`).
 - **Task 41:** the result tab's single read relation is `reads()` of the statement.
+
+## m5-t22-fr1 — review fix round 1 (supersedes the m5-t22 points named below)
+
+(Hostile review of `e1c3ca3a`: REQUEST CHANGES. Tests: `sql-resolve/tests/review_fr1.rs`; each
+critical test failed before its fix.)
+
+- **C1: an unreadable setting name is unknown.** `SET U&"search_p\0061th" = …`, `SET
+  U&"r\006fle" = …`, `RESET U&"…"`: the name may be `search_path`, `role` or `client_encoding`,
+  so the effects are unknown (the facade unpins every later statement) and the statement is
+  incomplete. `touched.rs` no longer skips an unreadable name in any position (it was silent
+  where the position was not an object: `SET`/`RESET` targets, types, `*` qualifiers).
+- **C2: a client-encoding change is a context change.** MySQL/MariaDB `SET NAMES`, `SET
+  CHARACTER SET|CHARSET`, `character_set_client` in any form (`@@`, `@@session.`), PostgreSQL
+  `client_encoding` (`SET`, `RESET`, `SET NAMES`) and any `set_config` call make the effects
+  unknown: after it the server re-lexes the rest of the text in the new encoding (a gbk/SJIS
+  0x5C trailing byte ends a string early, `SET NAMES gbk; SELECT '丁\'; DROP TABLE orders; -- '`),
+  so every later statement of the facade is unresolved and incomplete. **Carry C-M5-6 (Task 26,
+  the execution splitter and Run):** after a client-encoding change in the same text, Hacivat's
+  lexing of the later statements is not the server's; the classifier must treat the remainder
+  as unknown and high risk, and Run must not split or send it on Hacivat's reading.
+- **C3: MySQL multi-table DELETE targets resolve through their references.** `DELETE FROM a
+  USING orders AS a, …` writes `orders` (the target names a `USING` reference by alias or table
+  name, exact text); `DELETE x FROM t AS x …` names a reference after `FROM` (by alias or by the
+  table's name), all of them written already. A target that names no reference is incomplete
+  (`UnresolvedTarget`). PostgreSQL's `DELETE FROM a USING b` is unchanged (`a` is the table).
+  `every_parser_golden_walks` now checks that each DML target (INSERT, UPDATE before `SET`,
+  DELETE through MySQL's aliases, MERGE, TRUNCATE), read independently of the walker, is
+  written; a mutation (DELETE targets read as reads) fails it.
+- **C4:** a field access, a `TABLESAMPLE` method, a column list, a `*` qualifier or an
+  operator's schema that cannot be read makes the list incomplete.
+- **C5:** MySQL privilege levels: `db.*` is a DDL target (the schema `db`); `*.*` and `*` are
+  incomplete (`ImplicitObjects`).
+- **I1: locking clauses** cover every table of their query level, derived tables and `LATERAL`
+  subqueries included, and every operand of a set operation (MySQL `… UNION … FOR UPDATE`);
+  `OF x` covers only the item `x` (a table, or the derived table holding the table). A scalar
+  subquery is not covered. (Supersedes m5-t22's "the query's own FROM items".)
+- **I2: ruling R-M5-74.** In the facade, a statement that may run stored code (a write, whose
+  triggers and rules run; a read of a view, a foreign table or a relation whose kind is not
+  known; a call; a type used; anything incomplete) may have moved the search path from inside a
+  body: every later statement's **unqualified** names are unresolved and the list incomplete
+  (`ContextChanged`); qualified names stay resolved. A change of the session or the catalog
+  (non-trivial effects) still unpins everything. This replaces m5-t22's "any call unpins
+  everything". `TouchedObject::relation_kind` carries the catalog's kind of a resolved relation.
+  Facade only: the editor's resolution is unaffected.
+- **I3: types are objects** (PostgreSQL): every `TYPE_REF` name (casts, column and parameter
+  types, a domain's base, typed literals) is a `Use` of a `Type`, resolved through the catalog
+  (qualified in its schema, else the first schema of the search path that has it, no earlier
+  entry unknown); one that does not resolve makes the list incomplete (`UnresolvedType`). A
+  closed list of `pg_catalog` built-ins (`is_pg_builtin_type`, unqualified or `pg_catalog.`) is
+  exempt. MySQL/MariaDB and SQLite type names are the server's own and are not objects.
+- **I4: sequence functions.** PostgreSQL `nextval('s')`/`setval('s', …)` write and
+  `currval('s')` reads the sequence named by a literal (`'s'` or `'s'::regclass`, read with the
+  server's name syntax); MariaDB `NEXTVAL(s)`/`SETVAL(s, …)` write, `LASTVAL(s)` and `PREVIOUS
+  VALUE FOR s` read. A non-literal sequence and PostgreSQL `lastval()` are incomplete
+  (`UnknownSequence`).
+- **I5: principals.** Role grants (`GRANT|REVOKE` without `ON`), `CREATE USER|ROLE`, `ALTER USER`
+  (and a grantee with `IDENTIFIED …`), `DROP USER|ROLE|GROUP`, `RENAME USER`, `SET PASSWORD` are
+  incomplete (`Principal`); **M8 gates them by statement kind**, never by the object list.
+- **Minors.** PostgreSQL Script fold: `SET LOCAL` with no `BEGIN` in the file, and a `ROLLBACK
+  TO` a savepoint the file opened without `BEGIN`, make the search path unknown (the session may
+  or may not have a transaction open), as `COMMIT`/`ROLLBACK` without `BEGIN` did (supersedes
+  m5-t22's "`SET LOCAL` outside a transaction does nothing"). `GRANT … ON t` (no kind word) is a
+  table (the kind words are read up to the first object). `NOTIFY`/`LISTEN`/`UNLISTEN` are
+  incomplete (`SideEffect`). The cross-check excuses a PG-path read only for a name the own tree
+  reads as a CTE reference in scope (`cte_references`, doc-hidden); 435 compared, 408 complete
+  (the new type, sequence and side-effect rules make 6 more incomplete). Tests pin
+  `TouchedError::PoolFailed` (a catalog that panics inside the job) and a per-statement limit
+  (`TooComplex`, the statements around it still read).
+- **PostgreSQL `SELECT … INTO t`** is `classifier_unsupported` in Strict (Task 13's grammar), so
+  the facade answers it unknown; the editor's tolerant tree reads it (effects and touched
+  objects as m5-t22 says). m5-t22's list of what the facade reads is corrected accordingly; no
+  grammar change.

@@ -98,29 +98,28 @@ fn folded(q: &QualifiedName) -> String {
         .join(".")
 }
 
-/// The CTE names a statement defines (folded), which the PG path lists as relations.
+/// The one-part names the own tree reads as CTE references **in scope at their position**
+/// (folded), which the PG path lists as relations (fix round 1: a CTE merely defined somewhere
+/// in the statement excuses nothing).
 fn cte_names(sql: &str) -> BTreeSet<String> {
     use sql_parser::{Limits, ParseMode, parse_statement};
-    use sql_syntax::{SyntaxKind, SyntaxNode};
-    let p = parse_statement(
-        sql,
-        &DialectCtx::new(DialectId::Postgres, None),
-        ParseMode::Tolerant,
-        Limits::EDITOR,
-    );
-    SyntaxNode::new_root(p.green)
-        .descendants()
-        .filter(|n| n.kind() == SyntaxKind::COMMON_TABLE_EXPR)
-        .filter_map(|c| c.children().find(|n| n.kind() == SyntaxKind::NAME))
-        .filter_map(|n| n.first_token())
-        .map(|t| {
-            let text = t.text();
-            match text.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
-                Some(q) => q.replace("\"\"", "\""),
-                None => text.to_ascii_lowercase(),
-            }
+    use sql_syntax::SyntaxNode;
+    use sql_syntax::ast::{AstNode, Stmt};
+    std::thread::scope(|s| {
+        sql_text::stack::scoped_big_stack(s, "cross-check".into(), || {
+            let d = DialectCtx::new(DialectId::Postgres, None);
+            let p = parse_statement(sql, &d, ParseMode::Tolerant, Limits::EDITOR);
+            SyntaxNode::new_root(p.green)
+                .children()
+                .filter_map(Stmt::cast)
+                .flat_map(|st| sql_resolve::cte_references(&st, &d))
+                .map(|i| sql_ident::fold(DialectId::Postgres, &i.text, i.quoted).to_string())
+                .collect()
         })
-        .collect()
+        .expect("a big-stack thread")
+        .join()
+        .expect("the reading")
+    })
 }
 
 /// What the own path misses of the PG path's report, as `side name` lines.
