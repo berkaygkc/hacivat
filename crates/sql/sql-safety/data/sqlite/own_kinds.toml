@@ -1,0 +1,50 @@
+# owner: M5 Task 23 (the own strict backend's statement table; SQLite, R-M5-7).
+#
+# One row per `sql_syntax::StmtKind` our SQLite grammar answers: the statement's kind as this
+# crate reads it (`report::StmtKind`) and its base effects, in the vocabulary of
+# `statements.toml` (the same loader reads both: `variant` names the own parser's kind here).
+# Each `kind` is the one the sqlparser second opinion's table gives the same statement, so the
+# two readings compare kind to kind (R-M5-7). The walk (`backend/own.rs`) adds what the tree
+# shows (nested statements, trigger bodies, calls, `RETURNING`, `VACUUM … INTO`, a CTAS query,
+# temporary tables); `PRAGMA` effects come from the pragma's name (the walk, as the pre-scan's
+# PRAGMA grammar). A kind without a row is `UNKNOWN` with `EffectsUnknown` (fail closed).
+version = 1
+rows = [
+  # Reads. A bare `VALUES (…)` is sqlparser's `Query` (`Select`). `EXPLAIN` does not run its
+  # statement, but the walk still counts the statement's effects (conservative; a pragma's
+  # prepare may act, T17 carry).
+  { variant = "Select", kind = "Select", effects = ["READ"] },
+  { variant = "Values", kind = "Select", effects = ["READ"] },
+  { variant = "Explain", kind = "Explain", effects = ["READ"] },
+  # `READ` until the walk reads the pragma's name (a read pragma stays `READ`; any other is
+  # `ADMIN` with `AdminControl`).
+  { variant = "Pragma", kind = "Pragma", effects = ["READ"] },
+  # Data changes (`INSERT OR REPLACE`, `REPLACE`, UPSERT and `RETURNING` included).
+  { variant = "Insert", kind = "Insert", effects = ["WRITE_DATA"] },
+  { variant = "Replace", kind = "Insert", effects = ["WRITE_DATA"] },
+  { variant = "Update", kind = "Update", effects = ["WRITE_DATA"] },
+  { variant = "Delete", kind = "Delete", effects = ["WRITE_DATA"] },
+  # Schema changes. `ANALYZE` writes `sqlite_stat*`; `VACUUM` rewrites the file; `REINDEX`
+  # rebuilds indexes.
+  { variant = "CreateTable", kind = "CreateTable", effects = ["DDL"] },
+  { variant = "CreateTableAs", kind = "CreateTable", effects = ["DDL", "WRITE_DATA"] },
+  { variant = "CreateView", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "CreateIndex", kind = "CreateOther", effects = ["DDL"] },
+  { variant = "CreateTrigger", kind = "CreateOther", effects = ["DDL"] },
+  # A virtual table's module may read or write files (`csv`, `fileio`): external I/O.
+  { variant = "CreateVirtualTable", kind = "CreateTable", effects = ["DDL", "EXTERNAL_IO"], reasons = ["ExternalFile"] },
+  { variant = "AlterTable", kind = "Alter", effects = ["DDL"] },
+  { variant = "Drop", kind = "Drop", effects = ["DDL"] },
+  { variant = "Analyze", kind = "Other", effects = ["DDL"], reasons = ["SchemaChange"] },
+  { variant = "Vacuum", kind = "Other", effects = ["DDL"], reasons = ["SchemaChange"] },
+  { variant = "Reindex", kind = "Other", effects = ["DDL"], reasons = ["SchemaChange"] },
+  # `ATTACH` of a new file creates a writable database, even on `mode=ro` (`alg/13` L2).
+  { variant = "Attach", kind = "Other", effects = ["EXTERNAL_IO", "SESSION_STATE"], reasons = ["ExternalFile"] },
+  { variant = "Detach", kind = "Other", effects = ["SESSION_STATE"], reasons = ["SessionState"] },
+  # Transaction control.
+  { variant = "Begin", kind = "Begin", effects = ["TXN_CONTROL"] },
+  { variant = "Commit", kind = "Commit", effects = ["TXN_CONTROL"] },
+  { variant = "Rollback", kind = "Rollback", effects = ["TXN_CONTROL"] },
+  { variant = "Savepoint", kind = "Savepoint", effects = ["TXN_CONTROL"] },
+  { variant = "Release", kind = "Savepoint", effects = ["TXN_CONTROL"] },
+]

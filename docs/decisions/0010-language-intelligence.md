@@ -4195,6 +4195,332 @@ the `xx.x1` it asserts on, so the function lookup C1 needs exists.)
 | `SELECT x AS y FROM b ORDER BY (SELECT y)` | not pinned (resolver: `Unknown`) | input `b.y` | input `b.y` |
 | `SELECT x AS y FROM b GROUP BY b.y HAVING y < 15` | input `b.y` (verified) | input `b.y` | input `b.y` |
 
+## m5-t23 — the classifier's own-tree walk and the own kinds
+
+The classifier-side record is ADR 0005 `## m5-t23` (golden, move, second opinion, combiner, PG
+cross-check, C-M5-4). This section records what Task 23 reads of the own parser.
+
+### The walk (`sql-safety/src/backend/own.rs`, R-M5-32)
+
+- `OwnWalk` implements `sql_syntax::visit::VisitExhaustive`: `leave`, `visit_error` (a doubt,
+  `ParseError`) and all 350 node-kind methods, generated once into an explicit table (one line
+  per kind, `visit_<kind>(<Node>) => <Rule>`) that a macro expands; a node kind the generator adds
+  later does not compile until it is placed. Rules: `Statement` (70 kinds: the base effects of the
+  kind's `own_kinds.toml` row, exact at the top, every kind sharing the node when nested; temporary
+  tables, CTAS queries, account `DROP`s, `ALTER|RENAME USER|ROLE`, `EXPLAIN ANALYZE`, `VACUUM
+  INTO`, PRAGMA by name and form, `CALL` as a procedure, `INSTALL|UNINSTALL`, a data change
+  nested under a top `SELECT`), `Procedural` (22: stored-program control flow, a doubt outside a
+  routine, trigger, event or compound body), `Call` (SAFE-03 on the name; MariaDB's
+  `NEXTVAL|SETVAL|LASTVAL` are a sequence advance by name), `Lock`, `IntoTable`, `IntoFile` (2),
+  `IntoVars`, `Operators` (`:=` outside a `SET`), `Sequence` (`NEXT|PREVIOUS VALUE FOR`),
+  `Password`, `SetScope` (`GLOBAL|PERSIST|PERSIST_ONLY`, `@@global.`/`@@persist.`), `Unknown` (5:
+  `UNKNOWN_STMT`, `MISSING_EXPR`, `UNKNOWN_ALTER_ACTION`, the two fragment roots; Strict never
+  accepts them, the rule is the walk's own line of defence) and `Structure` (243: no effect of
+  its own; its children are read).
+- `own_visitor_reaches_every_node_kind_in_the_corpus` (`tests/own_coverage.rs`): over the
+  MySQL/MariaDB/SQLite grammar goldens and `ok` probes, the read corpus and the SAFE-06 rows,
+  rowan's own preorder counts each accepted tree's node kinds and the walk's record must hold
+  every one as many times, each with exactly one rule, none `Unknown` (≥ 1,000 accepted
+  statements, ≥ 200 node kinds).
+- Optimizer hints (T15 carry): every `/*+ … */` of the tree through `sql_parser::mysql_hints`,
+  attached or not: each `SET_VAR` is a `HintSetVar` reason naming the variable (the policy
+  decides it, as for the pre-scan's); a `HintError` is a doubt (`EffectsUnknown`).
+
+### `data/<dialect>/own_kinds.toml`
+
+MySQL, MariaDB (MySQL's rows plus `CreateSequence`/`AlterSequence`) and SQLite: each own kind's
+`report::StmtKind` is the one sqlparser's statement table gives the same statement (`VALUES` and
+`TABLE` are `Select`; `Replace` and `LoadData` are `Insert`; `Describe` is `Show`; `Release` is
+`Savepoint`; `CreateUser`/`CreateRole` are `Grant`), so the combiner compares kind to kind.
+PostgreSQL's table is the cross-check's: kinds only (effects `UNKNOWN`; libpg_query stays the
+authority), each the PG backend's kind for the libpg_query node of `pg_supported_kinds.toml`.
+
+### Grammar gaps the own backend meets (fail closed)
+
+Owners: Task 20 checks acceptance on the servers; the grammar tasks' rules fix them.
+
+- On the read corpus (pinned in `own_backend.rs` `OWN_READ_GAPS`): `JSON_TABLE(… COLUMNS …)`
+  (T15's recorded gap), `SHOW COUNT(*) WARNINGS` (T16's recorded gap), MariaDB `SHOW AUTHORS`,
+  `SHOW CONTRIBUTORS`, `SHOW LOCALES` (outside `grammar::mysql::utility`'s `SHOW` list; new).
+- MariaDB `ANALYZE <dml>` (T16's recorded gap): after the switch it is `Unknown`, where T28's
+  ruling reads it as the bare DML on the interim path.
+- MariaDB `RETURNING` is classifier-unsupported in T15's grammar (Strict refuses): `Write` →
+  `Unknown` after the switch.
+- SQLite `x op ALL|ANY (subquery)` is refused, rightly (the server has no quantified comparison);
+  the M3 read corpus holds two such entries that sqlparser over-accepts.
+
+## m5-t22 — statement effects, resolve modes, touched objects and the M8 facade
+
+(Task 22: `crates/sql/sql-resolve/src/{effects,context,touched,facade}.rs`, `lib.rs` exports
+(named); tests `sql-resolve/tests/{effects,context,touched,facade}.rs` with `tests/t22/mod.rs`,
+`tests/seams.rs` (the two T22 stub tests replaced, below), and
+`sql-safety/tests/touched_cross_check.rs` (deviation 1). SQL-SEM-02, SQL-RES-04, SQL-RES-05 own
+tree, P-4.)
+
+### What is built
+
+- **`stmt_effects(stmt, d)` / `stmt_effects_in(stmt, d, ident)`** read one statement's tree
+  (never its `StmtKind`) into `StmtEffects { delta, undo, session, txn, unknown }`:
+  - catalog ops per the T5 producer rules: `CREATE TABLE` (columns: stored names, PostgreSQL
+    folded; type text; `NOT NULL`/primary key/default/identity/generated), `CREATE TABLE … AS`
+    and PostgreSQL `SELECT … INTO` (columns from the query's output names: an alias or a plain
+    column reference only, else `None`), views and materialized views (column list, then output
+    names), `CREATE SCHEMA` (PostgreSQL schema elements land in it), routines (name only),
+    sequences, types/domains, SQLite virtual tables (columns `None`), `ALTER TABLE` (add/drop
+    column, column type, rename, `SET SCHEMA`), `ALTER … SET SCHEMA`, MySQL `ALTER VIEW`,
+    `RENAME`/`RENAME TABLE`, `DROP` (by the kind words; `CASCADE` adds `UnknownScope { None }`),
+    `COMMENT ON` a relation; `EXPLAIN` adds its statement's effects only when it runs it (below);
+  - `undo`: what a rollback leaves (every touched name `Drop` + `UnknownScope`, T5's rule), built
+    at read time because the fold has no identifier context to key a renamed name;
+  - `session`: PostgreSQL `SET [SESSION|LOCAL] search_path` / `SET SCHEMA` (listed schemas, a
+    string read with the server's list syntax), `SearchPathUnknown` for `TO DEFAULT`, `RESET
+    search_path|role|SESSION AUTHORIZATION`, `SET ROLE`, `SET role = …`, `SET SESSION
+    AUTHORIZATION`, `$user`, `FROM CURRENT`, a `set_config` or `pg_reload_conf` call; MySQL
+    `USE`; SQLite `ATTACH`/`DETACH`; `TempSchemaUsed` for a PostgreSQL temporary create;
+  - `txn`: `BEGIN`, `COMMIT` (`AND CHAIN` begins again), `ROLLBACK`, `SAVEPOINT`, `ROLLBACK TO`,
+    `RELEASE`, each with the dialect's rule (`undoes_ddl`: PostgreSQL, SQLite; never
+    MySQL/MariaDB, whose DDL commits implicitly; `undoes_settings`: PostgreSQL);
+  - **unknown** (`unknown: true` and `UnknownScope { None }`): a tree with an `ERROR`,
+    `UNKNOWN_STMT`, `UNKNOWN_ALTER_ACTION`, `MISSING_EXPR` or lexer-error node or a node that
+    misses a required child (Strict's second line: Tolerant repairs leave no node), PostgreSQL
+    `DO`, `CALL`, `EXECUTE`, `CREATE EXTENSION`, `DROP EXTENSION|SERVER|…`, `CREATE|ALTER EVENT`,
+    compound and procedural statements, admin statements, `DISCARD ALL|TEMP`, `RESET ALL`, `SET
+    standard_conforming_strings`, MySQL `SET … sql_mode` (they change how later statements lex),
+    an unreadable `EXPLAIN` option, and every statement node the reader does not list.
+- **`client_command_effects(text, flavor)`**: psql/mysql/sqlite3 commands that only print,
+  format, set client variables, change the delimiter or end a statement change nothing; every
+  other one (`\c`, `\i`, `\gexec`, `source`, `.open`, `.read`, …) is unknown.
+- **`fold_effects(start, before, mode)`**: Playground answers `start`; Script folds deltas (each
+  with the search path in force when it ran, `StmtContext::delta_paths`), the search path and
+  current database, `effects_unknown`, and transactions (a rollback appends the `undo` of every
+  delta since its `BEGIN`/savepoint; settings roll back to the `BEGIN`/savepoint state; `SET
+  LOCAL` ends at the transaction's end and does nothing outside one; SQLite `ATTACH` inside a
+  transaction makes the path unknown; an attached schema is an `UnknownScope`, never empty).
+  PostgreSQL's listed path is built as the server does: the session's temporary schema first
+  unless listed, `pg_catalog` next unless listed (`must_exist`), then the listed schemas; an
+  unknown current path makes it unknown.
+- **`overlay_view(base, ctx)`** builds the `OverlayView` with each delta placed under its own
+  path and answers `ctx`'s path when the file set it (`StmtContext::path_from_file`).
+- **`touched_objects(stmt, d, pinned, cat)`** (module docs of `touched.rs`): `TouchedObjects {
+  objects (access Read/Write/Ddl/Call, kind, name as written, resolved through the pinned
+  session, range, certain), columns (qualifier, name or `*`, role), incomplete (why, where),
+  reads_other_tables_in_write, explain_only, external }`; `unknown()` is incomplete; there is no
+  `Default`.
+- **`touched_objects_for_text(text, d, pinned, cat, pool)`**: split (Execution, no client
+  flavor), Strict parse per statement on `ParsePool::run_blocking`, one entry per statement.
+
+### Decisions
+
+- **Effects are for resolution, not safety.** DML and queries rename nothing (SEM-02 step 5); a
+  user function, trigger, rule or event may do DDL or `SET` anything and is not followed: the
+  classifier answers for what a statement may do. The facade is stricter (below).
+- **Unknown keeps hits.** The T5 overlay keeps a base relation's hits after a marker; an effect
+  that changes a relation in a way the op set cannot say (`ALTER COLUMN … SET DEFAULT|NOT NULL`,
+  `MODIFY`, `CHANGE`, `RENAME COLUMN`, an unknown action, `ON COMMIT DROP`, `IF NOT EXISTS` over a
+  table the fold cannot see) makes **that** relation unknown with `Drop` + `UnknownScope`
+  (column order and nullability feed `QueryShape` and lint, so a guess is worse than `Unknown`).
+  Constraints, owners and table options change no name and are not ops (the overlay already
+  answers a file-created relation's foreign keys `Unknown`); a dropped extension's or a `CASCADE`
+  drop's members may stay `Found` (no op can name them: completion may offer a dropped name; no
+  `Missing` is ever wrong).
+- **Keys need the connection's `IdentCtx`.** `stmt_effects(stmt, d)` keeps the plan's signature
+  and keys with a context that pins nothing server-dependent (MySQL/MariaDB
+  `lower_case_table_names` unknown, no PostgreSQL encoding): a MySQL table or database name and a
+  non-ASCII PostgreSQL name become `UnknownScope`. `stmt_effects_in` takes the catalog's.
+- **A `ROLLBACK` or `COMMIT` with no `BEGIN` in the file** may end a transaction the session
+  opened before it: PostgreSQL and SQLite undo every file delta (`Unknown`), and PostgreSQL makes
+  the path unknown unless the file set it (a pinned `SET LOCAL` may end there).
+- **Touched objects fail closed.** Every node is visited; every `QUALIFIED_NAME` is classified by
+  its parent, and an unclassified one is a read that makes the list incomplete. Opaque clauses
+  (admin statements, partition bounds, exclusion constraints, SQLite module arguments, identity
+  options, `ALTER COLUMN` option runs, `SUPPORT f`), dynamic SQL (`DO`, `EXECUTE`, `PREPARE …
+  FROM`), cursors (`FETCH`, `MOVE`, `OPEN`), unparsed or repaired nodes, unreadable names
+  (`U&"…"`), names of four parts or more, MySQL/MariaDB executable comments, and statements that
+  touch unnamed objects (`CREATE EXTENSION`, `DROP … CASCADE`, `DROP EXTENSION|SERVER|…`,
+  `TRUNCATE … CASCADE`, `VACUUM`/`ANALYZE`/`REINDEX` without targets, SQLite `PRAGMA`) make it
+  incomplete. Write targets include every table before `SET` (MySQL multi-table), every table
+  after `DELETE … FROM` (a MySQL target that is an alias names the table already written),
+  `LOCK`, and every table of a query with a locking clause (`FOR UPDATE|SHARE` need the UPDATE
+  privilege). DDL targets written as plain names are DDL objects too (`CREATE SCHEMA s`, the
+  schema of `… SET SCHEMA s`, the new name of `RENAME TO n`, an index's name, MySQL `ALTER
+  DATABASE d`); objects are listed in text order. Routine, trigger and event bodies are walked (a
+  superset). CTE names are scoped
+  lexically and conservatively: a write target is never a CTE, a body sees only earlier siblings
+  (and itself under `RECURSIVE`), PostgreSQL folds both names and other dialects need identical
+  text; a doubtful name is a table.
+- **PostgreSQL attribute notation (T21 C1).** `q.f` is a call of `f` unless the catalog proves
+  `f` a column of the one table `q` names at the nearest query level (`certain: false` without
+  that proof; `certain: true` when the relation is known and has no such column); `(x).f` and
+  three-part references are uncertain calls. The grammar's own `pg_catalog` calls (`TRIM` →
+  `btrim|ltrim|rtrim`, `EXTRACT`, `POSITION`, `SUBSTRING … FROM`, `OVERLAY … PLACING`, `AT TIME
+  ZONE` → `timezone`, `LIKE … ESCAPE` → `like_escape`, `SIMILAR TO` → `similar_to_escape`, `IS
+  NORMALIZED`) are calls; `OPERATOR(s.op)` and a `TABLESAMPLE` method are calls.
+- **Resolution** (no Task 21): the pinned session's path, else (MySQL/MariaDB) its database,
+  else the view's; the first `Found` wins only when no earlier entry answered `Unknown`, with
+  T21's PostgreSQL exemption (a name not starting with `pg_` is never in `pg_catalog`); qualified
+  names through `probe_relation`; a PostgreSQL three-part name only in the pinned database.
+  Functions: a qualified call by lookup; an unqualified PostgreSQL call is `Found` only when
+  exactly one schema of the path has candidates and none answered `Unknown` (overloads compete
+  across the path); elsewhere `Unknown`.
+- **The facade never lets the text steer resolution.** After a statement that may change the
+  session or the catalog (its effects are not `leaves_context_unchanged`, it calls anything, or
+  it was not read), every later statement resolves nothing and is incomplete
+  (`ContextChanged`). A text past `Limits::STRICT.max_bytes` is `Err(TooComplex)`; an executable
+  comment outside every statement makes every entry unknown. `TouchedError` is now
+  `{TooComplex, PoolFailed}` (`NotImplemented` and `ParseError` went with the stub: a statement
+  that does not parse is an unknown entry, never an error of the whole text).
+- **`explain_only`** marks an `EXPLAIN` that does not run its statement (ANALYZE absent or
+  `false|off|0|no`); a quoted option name (`("ANALYZE")`) is compared ASCII-caselessly (T14b
+  carry), and an unreadable value counts as running it.
+
+### Deviations
+
+1. **The cross-check test lives in `sql-safety`** (`tests/touched_cross_check.rs`, the plan's
+   name `own_tree_touched_is_a_superset_of_the_pg_path`): `sql-resolve` cannot reach libpg_query
+   or `sql-safety`, dev edges included (`ResolveBelowSafety`). On the SAFE-06 PostgreSQL rows and
+   the PostgreSQL read corpus: 435 statements compared, 414 read in full by the own tree, no
+   PG-path object missing (`HV-FACT T22 touched_cross_check compared=435 complete=414`). Its
+   first run found the grammar's `pg_catalog` calls (`btrim`, `extract`, `position`,
+   `substring`, `like_escape`), now recorded.
+2. **`StmtContext` gained `delta_paths` and `path_from_file`** (context.rs, two fields):
+   placing unqualified ops under the path in force needs them; Task 21's lookups read
+   `session.search_path` unchanged.
+3. **`StmtEffects` gained `undo`, `session`, `txn`, and `TouchedObjects` was reshaped** (no
+   consumer outside the crate): T1a's `objects`/`complete` became RES-05's shape, with
+   `incomplete` reasons.
+4. **The plan's "→ Found" for COMPL-49** is checked through the overlay (`touched_objects` over
+   `overlay_view`, then `probe_column`): `resolve_name` is Task 21's, not on `m5` yet.
+
+### Carries
+
+- **Task 25:** call `stmt_effects_in` with the snapshot's `IdentCtx`; build the overlay with
+  `overlay_view(base, &ctx)`; fold client commands with `client_command_effects`. A
+  catalog-aware fold could keep `CREATE TABLE IF NOT EXISTS` over a missing table as a create
+  (today `Unknown`).
+- **Task 26/27 (classifier):** `touched_objects` lists what is written in the statement; stored
+  code (triggers, defaults, checks, index expressions, view bodies, rules, `ON DELETE CASCADE`)
+  is not listed, and user operators and casts are not calls here (SAFE-03, catalog-resolved).
+- **M8:** deny (or treat as touching anything) on `!is_complete()`, on an unresolved object under
+  an object-scoped rule, on any call it has not vetted (`certain: false` included), and on
+  `external`; call the facade only with the session's real lexing modes. Columns carry roles and
+  written qualifiers; their relation comes from Task 21's resolver (`QueryShape` for `*`).
+- **Task 41:** the result tab's single read relation is `reads()` of the statement.
+
+## m5-t22-fr1 — review fix round 1 (supersedes the m5-t22 points named below)
+
+(Hostile review of `e1c3ca3a`: REQUEST CHANGES. Tests: `sql-resolve/tests/review_fr1.rs`; each
+critical test failed before its fix.)
+
+- **C1: an unreadable setting name is unknown.** `SET U&"search_p\0061th" = …`, `SET
+  U&"r\006fle" = …`, `RESET U&"…"`: the name may be `search_path`, `role` or `client_encoding`,
+  so the effects are unknown (the facade unpins every later statement) and the statement is
+  incomplete. `touched.rs` no longer skips an unreadable name in any position (it was silent
+  where the position was not an object: `SET`/`RESET` targets, types, `*` qualifiers).
+- **C2: a client-encoding change is a context change.** MySQL/MariaDB `SET NAMES`, `SET
+  CHARACTER SET|CHARSET`, `character_set_client` in any form (`@@`, `@@session.`), PostgreSQL
+  `client_encoding` (`SET`, `RESET`, `SET NAMES`) and any `set_config` call make the effects
+  unknown: after it the server re-lexes the rest of the text in the new encoding (a gbk/SJIS
+  0x5C trailing byte ends a string early, `SET NAMES gbk; SELECT '丁\'; DROP TABLE orders; -- '`),
+  so every later statement of the facade is unresolved and incomplete. **Carry C-M5-6 (Task 26,
+  the execution splitter and Run):** after a client-encoding change in the same text, Hacivat's
+  lexing of the later statements is not the server's; the classifier must treat the remainder
+  as unknown and high risk, and Run must not split or send it on Hacivat's reading.
+- **C3: MySQL multi-table DELETE targets resolve through their references.** `DELETE FROM a
+  USING orders AS a, …` writes `orders` (the target names a `USING` reference by alias or table
+  name, exact text); `DELETE x FROM t AS x …` names a reference after `FROM` (by alias or by the
+  table's name), all of them written already. A target that names no reference is incomplete
+  (`UnresolvedTarget`). PostgreSQL's `DELETE FROM a USING b` is unchanged (`a` is the table).
+  `every_parser_golden_walks` now checks that each DML target (INSERT, UPDATE before `SET`,
+  DELETE through MySQL's aliases, MERGE, TRUNCATE), read independently of the walker, is
+  written; a mutation (DELETE targets read as reads) fails it.
+- **C4:** a field access, a `TABLESAMPLE` method, a column list, a `*` qualifier or an
+  operator's schema that cannot be read makes the list incomplete.
+- **C5:** MySQL privilege levels: `db.*` is a DDL target (the schema `db`); `*.*` and `*` are
+  incomplete (`ImplicitObjects`).
+- **I1: locking clauses** cover every table of their query level, derived tables and `LATERAL`
+  subqueries included, and every operand of a set operation (MySQL `… UNION … FOR UPDATE`);
+  `OF x` covers only the item `x` (a table, or the derived table holding the table). A scalar
+  subquery is not covered. (Supersedes m5-t22's "the query's own FROM items".)
+- **I2: ruling R-M5-74.** In the facade, a statement that may run stored code (a write, whose
+  triggers and rules run; a read of a view, a foreign table or a relation whose kind is not
+  known; a call; a type used; anything incomplete) may have moved the search path from inside a
+  body: every later statement's **unqualified** names are unresolved and the list incomplete
+  (`ContextChanged`); qualified names stay resolved. A change of the session or the catalog
+  (non-trivial effects) still unpins everything. This replaces m5-t22's "any call unpins
+  everything". `TouchedObject::relation_kind` carries the catalog's kind of a resolved relation.
+  Facade only: the editor's resolution is unaffected.
+- **I3: types are objects** (PostgreSQL): every `TYPE_REF` name (casts, column and parameter
+  types, a domain's base, typed literals) is a `Use` of a `Type`, resolved through the catalog
+  (qualified in its schema, else the first schema of the search path that has it, no earlier
+  entry unknown); one that does not resolve makes the list incomplete (`UnresolvedType`). A
+  closed list of `pg_catalog` built-ins (`is_pg_builtin_type`, unqualified or `pg_catalog.`) is
+  exempt. MySQL/MariaDB and SQLite type names are the server's own and are not objects.
+- **I4: sequence functions.** PostgreSQL `nextval('s')`/`setval('s', …)` write and
+  `currval('s')` reads the sequence named by a literal (`'s'` or `'s'::regclass`, read with the
+  server's name syntax); MariaDB `NEXTVAL(s)`/`SETVAL(s, …)` write, `LASTVAL(s)` and `PREVIOUS
+  VALUE FOR s` read. A non-literal sequence and PostgreSQL `lastval()` are incomplete
+  (`UnknownSequence`).
+- **I5: principals.** Role grants (`GRANT|REVOKE` without `ON`), `CREATE USER|ROLE`, `ALTER USER`
+  (and a grantee with `IDENTIFIED …`), `DROP USER|ROLE|GROUP`, `RENAME USER`, `SET PASSWORD` are
+  incomplete (`Principal`); **M8 gates them by statement kind**, never by the object list.
+- **Minors.** PostgreSQL Script fold: `SET LOCAL` with no `BEGIN` in the file, and a `ROLLBACK
+  TO` a savepoint the file opened without `BEGIN`, make the search path unknown (the session may
+  or may not have a transaction open), as `COMMIT`/`ROLLBACK` without `BEGIN` did (supersedes
+  m5-t22's "`SET LOCAL` outside a transaction does nothing"). `GRANT … ON t` (no kind word) is a
+  table (the kind words are read up to the first object). `NOTIFY`/`LISTEN`/`UNLISTEN` are
+  incomplete (`SideEffect`). The cross-check excuses a PG-path read only for a name the own tree
+  reads as a CTE reference in scope (`cte_references`, doc-hidden); 435 compared, 408 complete
+  (the new type, sequence and side-effect rules make 6 more incomplete). Tests pin
+  `TouchedError::PoolFailed` (a catalog that panics inside the job) and a per-statement limit
+  (`TooComplex`, the statements around it still read).
+- **PostgreSQL `SELECT … INTO t`** is `classifier_unsupported` in Strict (Task 13's grammar), so
+  the facade answers it unknown; the editor's tolerant tree reads it (effects and touched
+  objects as m5-t22 says). m5-t22's list of what the facade reads is corrected accordingly; no
+  grammar change.
+
+## m5-t22-fr2 — review fix round 2 (supersedes the m5-t22-fr1 points named below)
+
+(Re-review of `0f1a0d1e`: two critical findings left through the facade rule. Tests:
+`sql-resolve/tests/review_fr2.rs`; R1, R2 and I-a failed before their fixes.)
+
+- **R-M5-74, amended (controller).** In the facade, after any statement that is **incomplete**
+  or **may run stored code** (a write, whose triggers and rules run; a read of a view, a foreign
+  table or a relation whose kind is not known; any call; a type used that is not exempt), every
+  later statement is unresolved and incomplete (`ContextChanged`), **qualified names
+  included**: stored code can change `client_encoding` (the rest of the text then lexes
+  differently, C-M5-6), not only `search_path`. This supersedes fr1's "later unqualified names
+  only"; the `UnqualifiedUnknown` pinning is gone. A plain table read (a table, a partitioned
+  table, a materialized view) still leaves the next statement pinned.
+- **R1.** A call whose name cannot be read (`U&"set_c\006fnfig"(…)`) may be `set_config`: its
+  effects are unknown, and an incomplete statement ends the pinning (above). `FETCH`/`MOVE` run
+  a cursor's query nobody can see here: unknown effects (they were "no effect").
+- **R2.** A write to `pg_settings` (any qualification) sets a setting, `client_encoding` and
+  `search_path` included: unknown effects. Calls end the pinning (R-M5-74 above), so `SELECT
+  public.fmt(null); <attack>` and MySQL `SELECT app.f(); <attack>` leave the attack text
+  incomplete.
+- **I-a: the type exemption** (supersedes fr1's closed list of built-ins). Exempt are only the
+  grammar's keyword types, unquoted (`int`, `integer`, `smallint`, `bigint`, `real`, `float`,
+  `decimal`, `dec`, `numeric`, `boolean`, `bit`, `char`, `character`, `varchar`, `nchar`,
+  `time`, `timestamp`; PostgreSQL maps them to `pg_catalog` itself, and the multi-word forms
+  `double precision`, `character varying`, `interval` hold no name), and names qualified with
+  `pg_catalog`. A plain name (`text`, `json`, `bool`, `date`, `regclass`, a quoted `"int"`)
+  resolves through the pinned path like any type (an earlier schema or `pg_temp` can shadow
+  it: with the path `public, pg_catalog` and a domain `public.text`, `'x'::text` is
+  `public.text`); unresolved, it makes the list incomplete. Over the seed's unloaded
+  `pg_catalog` plain built-in names are therefore unknown: the cross-check now reads 435
+  statements, 399 complete.
+- **Minor.** PostgreSQL `SET NAMES` and MySQL `SET CHARACTER SET DEFAULT` are refused by Strict
+  today (so the facade already answers unknown, and the editor's tolerant tree reads them as
+  unknown effects); `encoding_forms_strict_refuses_stay_context_changes` pins that they stay
+  context changes whatever the grammar later reads.
+- `lib.rs`'s crate doc no longer describes Task 22 as a stub (stale after the T21 merge).
+
+## m5-t22-review-carry (controller, from the Task 22 hostile review)
+
+- **Row-level security (carry C-M5-8 → Task 25, M8, catalog introspection):** R-M5-74 keeps a plain table read pinned, which assumes the read runs no session-changing stored code. In PostgreSQL a read of a table with row-level security enabled (reader not the owner, no BYPASSRLS) runs the policy's USING expression, which may call a function that runs `set_config('client_encoding' | 'search_path', …, false)`. `RelInfo` does not record `relrowsecurity`/`relforcerowsecurity` today, so an RLS table can't be told from a plain one. Required: record both flags in `RelInfo`; treat a read of a table with RLS enabled, or with RLS status unknown, as stored code (R-M5-74's `Pinning::Nothing` for later statements). Until then the facade assumes no session-changing policy functions on plain reads.
+- **Operator shadowing (with SAFE-03):** if the pinned path puts a user schema before `pg_catalog`, a user operator (`=`, `~`, …) can run on a plain read; the same rule applies once operators are resolved.
+- User base types' output functions run when a column of that type is read (C only in practice); foreign-table partitions or inheritance children run FDW code (postgres_fdw restores the GUCs it changes). Both are noted, not acted on in M5.
+
 ## m5-t37 — Docker conformance for M5's inferred facts (R-M5-17)
 
 (Task 37: `crates/core/hacivat-exec/tests/docker_m5_conformance.rs`. Named exceptions for the
