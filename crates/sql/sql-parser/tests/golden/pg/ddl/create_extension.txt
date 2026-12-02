@@ -1,0 +1,24 @@
+-- construct: CREATE EXTENSION
+-- kind: CreateExtension
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA ext VERSION '1.3' CASCADE
+----
+SOURCE_FILE
+  CREATE_EXTENSION_STMT
+    WORD "CREATE"
+    WORD "EXTENSION"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    NAME
+      IDENT "pgcrypto"
+    WORD "WITH"
+    EXTENSION_OPTION
+      WORD "SCHEMA"
+      NAME
+        IDENT "ext"
+    EXTENSION_OPTION
+      WORD "VERSION"
+      STRING "'1.3'"
+    EXTENSION_OPTION
+      WORD "CASCADE"

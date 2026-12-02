@@ -1,0 +1,21 @@
+-- construct: COMMENT
+-- kind: Comment
+COMMENT ON COLUMN s.t.a IS 'the key'
+----
+SOURCE_FILE
+  COMMENT_STMT
+    WORD "COMMENT"
+    WORD "ON"
+    OBJECT_KIND
+      IDENT "COLUMN"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "s"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+      DOT "."
+      NAME_REF
+        IDENT "a"
+    WORD "IS"
+    STRING "'the key'"

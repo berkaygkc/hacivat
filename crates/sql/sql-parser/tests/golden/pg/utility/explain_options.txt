@@ -1,0 +1,69 @@
+-- construct: EXPLAIN options
+-- kind: Explain
+EXPLAIN (ANALYZE true, BUFFERS on, COSTS 0, FORMAT json, SETTINGS) WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d
+----
+SOURCE_FILE
+  EXPLAIN_STMT
+    WORD "EXPLAIN"
+    EXPLAIN_OPTIONS
+      L_PAREN "("
+      EXPLAIN_OPTION
+        NAME
+          IDENT "ANALYZE"
+        LITERAL
+          WORD "true"
+      COMMA ","
+      EXPLAIN_OPTION
+        NAME
+          IDENT "BUFFERS"
+        WORD "on"
+      COMMA ","
+      EXPLAIN_OPTION
+        NAME
+          IDENT "COSTS"
+        LITERAL
+          NUMBER "0"
+      COMMA ","
+      EXPLAIN_OPTION
+        NAME
+          IDENT "FORMAT"
+        IDENT "json"
+      COMMA ","
+      EXPLAIN_OPTION
+        NAME
+          IDENT "SETTINGS"
+      R_PAREN ")"
+    SELECT_STMT
+      WITH_CLAUSE
+        WORD "WITH"
+        COMMON_TABLE_EXPR
+          NAME
+            IDENT "d"
+          WORD "AS"
+          L_PAREN "("
+          DELETE_STMT
+            WORD "DELETE"
+            WORD "FROM"
+            TABLE_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "t"
+            RETURNING_CLAUSE
+              WORD "RETURNING"
+              TARGET_LIST
+                TARGET
+                  STAR
+                    OP "*"
+          R_PAREN ")"
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            STAR
+              OP "*"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "d"

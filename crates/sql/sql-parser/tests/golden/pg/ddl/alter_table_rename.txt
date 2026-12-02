@@ -1,0 +1,19 @@
+-- construct: ALTER TABLE RENAME
+-- kind: Rename
+ALTER TABLE t RENAME COLUMN a TO b
+----
+SOURCE_FILE
+  RENAME_STMT
+    WORD "ALTER"
+    OBJECT_KIND
+      IDENT "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    WORD "RENAME"
+    WORD "COLUMN"
+    NAME_REF
+      IDENT "a"
+    WORD "TO"
+    NAME
+      IDENT "b"

@@ -1,0 +1,43 @@
+-- construct: ALTER TABLE ADD/DROP CONSTRAINT
+-- kind: AlterTable
+ALTER TABLE t ADD CONSTRAINT k CHECK (a > 0) NOT VALID, DROP CONSTRAINT IF EXISTS old RESTRICT
+----
+SOURCE_FILE
+  ALTER_TABLE_STMT
+    WORD "ALTER"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    ADD_CONSTRAINT
+      WORD "ADD"
+      TABLE_CONSTRAINT
+        WORD "CONSTRAINT"
+        NAME
+          IDENT "k"
+        TABLE_CHECK
+          CHECK_CONSTRAINT
+            WORD "CHECK"
+            L_PAREN "("
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              BIN_OP
+                OP ">"
+              LITERAL
+                NUMBER "0"
+            R_PAREN ")"
+      WORD "NOT"
+      WORD "VALID"
+    COMMA ","
+    DROP_CONSTRAINT
+      WORD "DROP"
+      WORD "CONSTRAINT"
+      IF_EXISTS
+        WORD "IF"
+        WORD "EXISTS"
+      NAME_REF
+        IDENT "old"
+      WORD "RESTRICT"

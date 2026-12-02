@@ -1,0 +1,8 @@
+-- construct: RESET
+-- kind: Reset
+RESET ALL
+----
+SOURCE_FILE
+  RESET_STMT
+    WORD "RESET"
+    WORD "ALL"

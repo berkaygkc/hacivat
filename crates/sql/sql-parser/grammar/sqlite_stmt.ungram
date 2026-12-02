@@ -34,17 +34,22 @@ AttachStmt =
 DetachStmt =
   'DETACH' 'DATABASE'? Expr
 
-// `VACUUM [schema] [INTO file]`.
+// `VACUUM [schema] [INTO file]`. ## m5-t14b (named exception): PostgreSQL's `VACUUM [FULL]
+// [FREEZE] [VERBOSE] [ANALYZE] [rel [(cols)], …]` and `VACUUM (options) [rel, …]`.
 VacuumStmt =
   'VACUUM' NameRef? ('INTO' Expr)?
+| 'VACUUM' (ExplainOptions | 'FULL'? 'FREEZE'? 'VERBOSE'? ('ANALYZE' | 'ANALYSE')?)
+  (VacuumTarget (',' VacuumTarget)*)?
 
 // `REINDEX [[schema.]name]` (a collation, a table or an index).
 ReindexStmt =
   'REINDEX' QualifiedName?
 
-// `ANALYZE [[schema.]name]` (a schema, a table or an index).
+// `ANALYZE [[schema.]name]` (a schema, a table or an index). ## m5-t14b (named exception):
+// PostgreSQL's `ANALYZE|ANALYSE [VERBOSE | (options)] [rel [(cols)], …]`.
 AnalyzeStmt =
   'ANALYZE' QualifiedName?
+| ('ANALYZE' | 'ANALYSE') (ExplainOptions | 'VERBOSE')? (VacuumTarget (',' VacuumTarget)*)?
 
 // `CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING module [(args)]`. The module's
 // arguments are opaque: any tokens (words read as `IDENT`), parentheses balanced, split at the
