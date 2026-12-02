@@ -1,0 +1,20 @@
+-- construct: CREATE TABLE … LIKE
+-- kind: CreateTable
+CREATE TEMPORARY TABLE t LIKE db.u
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TEMPORARY"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    LIKE_TABLE
+      WORD "LIKE"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "db"
+        DOT "."
+        NAME_REF
+          IDENT "u"

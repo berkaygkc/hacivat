@@ -1,0 +1,120 @@
+-- construct: column definitions with types and attributes
+-- kind: CreateTable
+CREATE TABLE IF NOT EXISTS db.t (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, name VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT 'x' COMMENT 'n', flag TINYINT(1) NOT NULL DEFAULT 0, kind ENUM('a', 'b'), PRIMARY KEY (id))
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "id"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "BIGINT"
+          WORD "UNSIGNED"
+        COLUMN_CONSTRAINT
+          NOT_NULL_CONSTRAINT
+            WORD "NOT"
+            WORD "NULL"
+        COLUMN_CONSTRAINT
+          AUTO_INCREMENT
+            WORD "AUTO_INCREMENT"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "name"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "VARCHAR"
+          TYPE_MODIFIERS
+            L_PAREN "("
+            LITERAL
+              NUMBER "64"
+            R_PAREN ")"
+          CHARACTER_SET_CLAUSE
+            WORD "CHARACTER"
+            WORD "SET"
+            NAME
+              IDENT "utf8mb4"
+        COLUMN_CONSTRAINT
+          COLLATE_CONSTRAINT
+            WORD "COLLATE"
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "utf8mb4_bin"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            LITERAL
+              STRING "'x'"
+        COLUMN_CONSTRAINT
+          COMMENT_CONSTRAINT
+            WORD "COMMENT"
+            STRING "'n'"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "flag"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "TINYINT"
+          TYPE_MODIFIERS
+            L_PAREN "("
+            LITERAL
+              NUMBER "1"
+            R_PAREN ")"
+        COLUMN_CONSTRAINT
+          NOT_NULL_CONSTRAINT
+            WORD "NOT"
+            WORD "NULL"
+        COLUMN_CONSTRAINT
+          DEFAULT_CONSTRAINT
+            WORD "DEFAULT"
+            LITERAL
+              NUMBER "0"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "kind"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "ENUM"
+          TYPE_MODIFIERS
+            L_PAREN "("
+            LITERAL
+              STRING "'a'"
+            COMMA ","
+            LITERAL
+              STRING "'b'"
+            R_PAREN ")"
+      COMMA ","
+      TABLE_CONSTRAINT
+        TABLE_PRIMARY_KEY
+          WORD "PRIMARY"
+          WORD "KEY"
+          INDEX_COLUMN_LIST
+            L_PAREN "("
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "id"
+            R_PAREN ")"
+      R_PAREN ")"

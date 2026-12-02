@@ -1,0 +1,85 @@
+-- construct: IF … ELSEIF … ELSE … END IF
+-- kind: CreateProcedure
+CREATE PROCEDURE p(x INT) BEGIN IF x > 0 THEN SELECT 1; ELSEIF x < 0 THEN SELECT 2; ELSE UPDATE t SET a = 0; END IF; END
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      PARAM
+        NAME
+          IDENT "x"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      R_PAREN ")"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        IF_STMT
+          WORD "IF"
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "x"
+            BIN_OP
+              OP ">"
+            LITERAL
+              NUMBER "0"
+          WORD "THEN"
+          SELECT_STMT
+            SELECT_CORE
+              WORD "SELECT"
+              TARGET_LIST
+                TARGET
+                  LITERAL
+                    NUMBER "1"
+          SEMICOLON ";"
+          ELSE_IF_BRANCH
+            WORD "ELSEIF"
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "x"
+              BIN_OP
+                OP "<"
+              LITERAL
+                NUMBER "0"
+            WORD "THEN"
+            SELECT_STMT
+              SELECT_CORE
+                WORD "SELECT"
+                TARGET_LIST
+                  TARGET
+                    LITERAL
+                      NUMBER "2"
+            SEMICOLON ";"
+          ELSE_BRANCH
+            WORD "ELSE"
+            UPDATE_STMT
+              WORD "UPDATE"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "t"
+              WORD "SET"
+              SET_ITEM
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+                OP "="
+                LITERAL
+                  NUMBER "0"
+            SEMICOLON ";"
+          WORD "END"
+          WORD "IF"
+        SEMICOLON ";"
+        WORD "END"

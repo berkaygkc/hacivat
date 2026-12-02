@@ -2738,3 +2738,313 @@ range pattern, a type alias, two collapsed `if let`s); its probe lists are folde
   routine's body or the trigger's action) makes the text not one statement: `None`
   (`pg_head.rs` cases).
 - Probes: 72 new (1,417 now: 763 accept, 509 reject, 145 known-reject).
+
+## m5-t16 — MySQL/MariaDB DDL, utility and compound statements
+
+(Task 16: `sql-parser/grammar/mysql_stmt.ungram`, `src/grammar/mysql/{ddl,utility,compound,head,
+readers}.rs` and every remaining MySQL/MariaDB dispatch row; tests `sql-parser/tests/{mysql_ddl,
+mysql_utility,mysql_compound,mysql_head}.rs` with `tests/support/mysql_stmt.rs`, goldens
+`tests/golden/mysql/{ddl,utility,compound}/*.txt` (82), probes `tests/golden/mysql/stmt_probes.txt`
+(400 rows: 274 `ok`, 102 `err`, 24 `gap`; most on both dialects); `hacivat-exec/tests/
+mysql_secret_positions_t16.rs`; `fuzz/dictionaries/parse_mysql.dict` (206 tokens added).
+SQL-PARSE-02 MySQL, P-3's MySQL rows.)
+
+### Sources and what is Inferred
+
+Grammar facts come from the MySQL 8.0/8.4 Reference Manual and the MariaDB Knowledge Base
+(vendor documentation, data; alg/11 :193). **No MySQL or MariaDB parser ran locally** (Docker is
+off limits): every verdict is Inferred until Task 20's server differential, which reads the
+goldens and `stmt_probes.txt` first.
+
+### Scope and shapes
+
+- **CREATE** (one rule for every `CREATE` row; the prefix `OR REPLACE`, `ALGORITHM = …`,
+  `DEFINER = account`, `SQL SECURITY …`, `TEMPORARY`, then the object):
+  - `TABLE [IF NOT EXISTS] name` then `LIKE t`, `(LIKE t)`, or `[(elements)] [table options]
+    [PARTITION BY …] [[IGNORE | REPLACE] [AS] query]` (`CREATE_TABLE_AS` with the query: kind
+    `CreateTableAs`, Strict reads it from the tree). Elements: column definitions and table
+    constraints in any order. **Columns read their own data-type rule** (`ddl::data_type`; Task
+    15's carry: `cast_type` is CAST/CONVERT only): every type of the manual's "Data Types"
+    chapter (MariaDB also `INET4`, `INET6`, `UUID`, `VECTOR`), `DOUBLE PRECISION`, `[NATIONAL]
+    CHAR VARYING`, `LONG VARCHAR|VARBINARY`; integer modifiers `(M)`, decimals `(M, D)`, `ENUM`/
+    `SET` strings; the VARCHAR family needs its length; `UNSIGNED`/`ZEROFILL` on numbers only,
+    `CHARACTER SET` on character types only; an unknown name is `UnsupportedFeature`. Column
+    attributes in any order: `[NOT] NULL`, `DEFAULT`, `AUTO_INCREMENT`, `UNIQUE [KEY]`, `PRIMARY
+    KEY`, `COMMENT`, `COLLATE`, `[GENERATED ALWAYS] AS (e) [VIRTUAL|STORED]` (MariaDB
+    `PERSISTENT`), `ON UPDATE CURRENT_TIMESTAMP[(n)]`, `[CONSTRAINT [n]] CHECK (e) [[NOT]
+    ENFORCED]` (MySQL), `REFERENCES …`, `VISIBLE|INVISIBLE`. **`DEFAULT`** on MySQL is one
+    primary (a literal, a signed number, `NULL`, `TRUE`/`FALSE`, an introducer string,
+    `CURRENT_TIMESTAMP[(n)]`/`NOW()`/`LOCALTIME[STAMP]`, or `(expr)`), on MariaDB an expression at
+    `bit_expr` level, so `DEFAULT 0 NOT NULL` keeps its `NOT NULL` attribute
+    (`column_defaults_keep_their_attributes`). Table constraints: `[CONSTRAINT [n]] PRIMARY KEY
+    | UNIQUE [INDEX|KEY] [n] | FOREIGN KEY [n] (…) REFERENCES … | CHECK (…)`, `INDEX|KEY [n]`,
+    `FULLTEXT|SPATIAL INDEX|KEY [n]`, key parts `col [(len)] [ASC|DESC]` or `(expr)`, index
+    options (`USING BTREE|HASH`, `KEY_BLOCK_SIZE`, `WITH PARSER`, `COMMENT`, `[IN]VISIBLE`).
+    Table options `name [=] value` from a fixed list (`ENGINE`, `AUTO_INCREMENT`, `COMMENT`,
+    `ROW_FORMAT`, `STATS_*`, …; the value one literal, word or `DEFAULT`, never an expression),
+    `[DEFAULT] CHARACTER SET|CHARSET|COLLATE [=] x`, commas optional.
+  - **`PARTITION BY …` is one opaque clause** (the plan's scope): `PARTITION_OPTIONS {
+    'PARTITION' 'BY' token* }`, words remapped to `IDENT`, parentheses balanced by a counter, no
+    node inside; it ends at the statement's end or, at its outer level, at a query (`AS`,
+    `SELECT`, `IGNORE`, `REPLACE`, `(` before a query). `SELECT`/`WITH` inside it is
+    `UnsupportedFeature` (a query hidden from the tree; the server takes none in a partitioning
+    expression); a token it does not list (an executable comment, `{`) ends it, and Strict
+    rejects what is left.
+  - `VIEW [IF NOT EXISTS (MariaDB)] name [(cols)] AS query [WITH [CASCADED|LOCAL] CHECK
+    OPTION]` (`ALGORITHM`/`SQL SECURITY` only before `VIEW`); `[UNIQUE|FULLTEXT|SPATIAL] INDEX
+    [IF NOT EXISTS] name [USING t] ON t (key parts) [options] [ALGORITHM [=] x] [LOCK [=] x]`;
+    `DATABASE|SCHEMA [IF NOT EXISTS] name [options]`; MariaDB `[TEMPORARY] SEQUENCE`.
+  - `PROCEDURE name ([IN|OUT|INOUT] p type, …) characteristic… body`, `[AGGREGATE (MariaDB)]
+    FUNCTION name (p type, …) RETURNS type characteristic… body` (a loadable function, `RETURNS
+    … SONAME 'lib'` without a parameter list, loads a library: `UnsupportedFeature`),
+    characteristics `COMMENT`, `LANGUAGE SQL`, `[NOT] DETERMINISTIC`, `CONTAINS SQL | NO SQL |
+    READS SQL DATA | MODIFIES SQL DATA`, `SQL SECURITY`; the body `ROUTINE_BODY { Stmt }`.
+  - `TRIGGER name BEFORE|AFTER INSERT|UPDATE|DELETE ON t FOR EACH ROW [FOLLOWS|PRECEDES t]
+    body` (`TRIGGER_ACTION { Stmt }`; a missing name or table keeps its empty `QUALIFIED_NAME`,
+    the T3 carry).
+  - `EVENT [IF NOT EXISTS] name ON SCHEDULE AT e | EVERY n unit [STARTS e] [ENDS e] [ON
+    COMPLETION [NOT] PRESERVE] [ENABLE | DISABLE [ON SLAVE|REPLICA]] [COMMENT 's'] DO body`.
+  - `USER [IF NOT EXISTS] account [auth], … [options]` and `ROLE [IF NOT EXISTS] role, … [WITH
+    ADMIN account (MariaDB)]`; MySQL has `OR REPLACE` for views only.
+- **Compound statements** (`compound.rs`): `[label:] BEGIN [NOT ATOMIC] [stmt; …] END [label]`,
+  `IF … THEN … [ELSEIF …] [ELSE …] END IF`, `CASE [v] WHEN … THEN … [ELSE …] END CASE`,
+  `[label:] LOOP|WHILE … DO|REPEAT … UNTIL …`, `LEAVE`, `ITERATE`, `RETURN` (a function's only),
+  `DECLARE` variables/conditions/cursors/handlers (in that order, only at a block's start),
+  `OPEN`, `FETCH [[NEXT] FROM] c INTO v, …`, `CLOSE`, `SIGNAL`/`RESIGNAL [… SET item = v, …]`,
+  `GET [CURRENT|STACKED] DIAGNOSTICS`. **Every inner statement is a child statement node** with
+  its `;` after it in the enclosing block (the classifier sees what a body does, Task 26): an
+  ordinary statement is read by its own dispatch row's rule (as Task 13's CTE bodies), a
+  handler's action is a statement node inside `DECLARE_HANDLER_STMT`. Lists of IF/CASE/LOOP
+  bodies need one statement; `BEGIN … END` may be empty; an end label must repeat its label.
+  Refused as the server's parser refuses them: a nested `CREATE PROCEDURE|FUNCTION|TRIGGER|EVENT`,
+  `USE`, `LOCK|UNLOCK TABLES`, `LOAD DATA` in any body; transaction control, statements that
+  commit implicitly (DDL, `GRANT`, `RENAME`, …) and dynamic SQL in a function or a trigger;
+  `UNDO` handlers; `NOT ATOMIC` anywhere but MariaDB's top-level block. **`SELECT … INTO
+  local_var`** (Task 15's carry): inside a stored program's body `INTO_VARS` takes names
+  (`('var' | NameRef) …`; parser state `Parser::stored_program`, named exception in
+  `parser.rs`); outside one a name is still an error. MariaDB's `FOR` loops are not read.
+- **Utility** (`utility.rs`): `SET` (user and system variables at every scope, `PERSIST`/
+  `PERSIST_ONLY` MySQL only, `NAMES … [COLLATE …]`, `CHARACTER SET`, `[GLOBAL|SESSION]
+  TRANSACTION …`, `ON` as a value, `SET PASSWORD [FOR a] = 'pw' | PASSWORD('pw') | TO RANDOM
+  [REPLACE 'old'] [RETAIN CURRENT PASSWORD]` alone); `SHOW` (below); `USE`; `START TRANSACTION
+  [WITH CONSISTENT SNAPSHOT | READ ONLY|WRITE, …]`, `BEGIN [WORK]`, `COMMIT|ROLLBACK [WORK] [AND
+  [NO] CHAIN] [[NO] RELEASE]`, `ROLLBACK [WORK] TO [SAVEPOINT] s`, `SAVEPOINT`, `RELEASE
+  SAVEPOINT`; `XA START|BEGIN|END|PREPARE|COMMIT|ROLLBACK|RECOVER …`; `EXPLAIN|DESCRIBE|DESC
+  [ANALYZE] [FORMAT = TRADITIONAL|JSON|TREE] stmt` (the statement a child node: `SELECT`,
+  `TABLE`, `VALUES`, `INSERT`, `REPLACE`, `UPDATE`, `DELETE`, `WITH`, `(`; kind `Explain`) or
+  `table [column | 'pattern']` (`Describe`); `LOCK TABLES t [[AS] a] READ [LOCAL] |
+  [LOW_PRIORITY] WRITE, …`, MySQL `LOCK INSTANCE FOR BACKUP`, `UNLOCK TABLES` (MySQL `UNLOCK
+  INSTANCE`); `HANDLER t OPEN [[AS] a] | READ … [WHERE] [LIMIT] | CLOSE`; `LOAD DATA
+  [LOW_PRIORITY|CONCURRENT] [LOCAL] INFILE 'f' [REPLACE|IGNORE] INTO TABLE t … [IGNORE n
+  LINES|ROWS] [(col | @v, …)] [SET …]` (it reads a file: `LOCAL` and the name stay in the node);
+  `PREPARE s FROM 'text' | @v` (the text is dynamic SQL: no node holds it), `EXECUTE s [USING @a,
+  …]`, `DEALLOCATE|DROP PREPARE s`; `CALL p[(args)]`; `DO e, …`; `ANALYZE [NO_WRITE_TO_BINLOG |
+  LOCAL] TABLE t, …`; `GRANT privileges ON [TABLE|FUNCTION|PROCEDURE] level TO account, … [WITH
+  GRANT OPTION]` (`Grant`), `GRANT role, … TO account, … [WITH ADMIN OPTION]` (`GrantRole`; the
+  `GRANT` row's kinds gained it, named line), privilege levels `*`, `*.*`, `db.*` (`PRIV_LEVEL`)
+  or `[db.]name`, MariaDB's `TO a IDENTIFIED BY …` (an error on MySQL 8); `REVOKE …` likewise
+  (`Revoke`).
+- **ALTER/DROP/TRUNCATE/RENAME** (`ddl.rs`): `ALTER TABLE [IF EXISTS (MariaDB)] t action, …`
+  with `ADD [COLUMN] [IF NOT EXISTS] def [FIRST|AFTER c]`, `ADD constraint`, `DROP [COLUMN] c`,
+  `DROP INDEX|KEY|PRIMARY KEY|FOREIGN KEY|CHECK|CONSTRAINT …`, `ALTER [COLUMN] c SET DEFAULT … |
+  DROP DEFAULT`, `MODIFY`, `CHANGE`, `RENAME COLUMN a TO b`, `RENAME [TO|AS] t`, table options,
+  `ALGORITHM [=] x`, `LOCK [=] x`; **every other subcommand** (partition operations — `TRUNCATE
+  PARTITION` deletes rows, `EXCHANGE PARTITION` moves them —, `ORDER BY`, `CONVERT TO`, `FORCE`,
+  `ADD COLUMN (…)`, `RENAME INDEX`, `ALTER INDEX|CHECK`, …) is an `UNKNOWN_ALTER_ACTION` with
+  `UnsupportedFeature`. The `ALTER` row (`AlterOther`, `ALTER_STMT`): `ALTER DATABASE|SCHEMA`,
+  `ALTER USER [IF EXISTS] account [auth] … [options]`, `ALTER [ALGORITHM…] [DEFINER…] [SQL
+  SECURITY…] VIEW … AS query`, `ALTER PROCEDURE|FUNCTION … characteristic…`, `ALTER [DEFINER…]
+  EVENT … [DO body]`; others fail closed. MariaDB `ALTER SEQUENCE`. `DROP [TEMPORARY] TABLE|VIEW
+  … , …`, `DROP DATABASE|SCHEMA`, `DROP INDEX i ON t`, `DROP PROCEDURE|FUNCTION|TRIGGER|EVENT`,
+  `DROP USER|ROLE account, …`, MariaDB `DROP SEQUENCE` (`OBJECT_KIND`'s words are `IDENT`s);
+  `DROP PREPARE` is `Deallocate` (the `DROP` row's kinds gained it, named line). `TRUNCATE
+  [TABLE] t`. `RENAME TABLE a TO b, …`, `RENAME USER a TO b, …` (`RENAME_PAIR`).
+- **Admin heads** `KILL`, `FLUSH`, `RESET`, `PURGE`, `INSTALL`, `UNINSTALL`: read for their kind
+  only (the plan's scope; `admin_heads_are_kind_only_and_strict_accepts_them`): `ADMIN_STMT {
+  head token+ }`, the arguments one run of words (`IDENT`), strings, numbers, operators,
+  variables, commas, dots and parentheses; anything else ends it (an executable comment, `?`, a
+  `;` — a second statement stays a statement); `SELECT` in it is `UnsupportedFeature` (a hidden
+  query). Strict accepts them as `Admin`.
+- **`SHOW`**: every form one `SHOW_STMT` whose leading words (`IDENT`s) name its form, then its
+  object (a name or an account), `FROM|IN` parts (`SHOW_FROM`), a `LIKE 'p'` or `WHERE` filter, a
+  `LIMIT`; 34 forms in a table (`utility::SHOW_FORMS`); a form not listed fails closed.
+  **`sql_parser::mysql_readers::show_kind(&node) -> Option<ShowKind>`** (new public module,
+  named line in `lib.rs`) answers the form (`Tables`, `Columns`, `Create`, `Variables`,
+  `Processlist`, `Grants`, …; `show_forms_have_kinds`).
+- **MariaDB `sql_mode=ORACLE`** (Task 15's carry): every Task 16 row answers `UNKNOWN_STMT` with
+  `UnsupportedFeature` (`oracle_mode_unsupported`; `oracle_mode_covers_every_t16_row`).
+- **Kinds**: `BEGIN NOT ATOMIC` (MariaDB; an error on MySQL) is `Compound` — the plan's
+  "`ProceduralCode`" kind does not exist; `StmtKind::Compound` is documented as that
+  (deviation in name only). The `CREATE TEMPORARY` row's kinds gained `CreateSequence`.
+
+### Secret literal positions (redaction)
+
+Every password, authentication string and hash of `CREATE USER`, `ALTER USER`, `SET PASSWORD`
+and MariaDB's `GRANT … IDENTIFIED BY` is the string of a **`SECRET_VALUE`** node (`'pw'`,
+`PASSWORD('pw')`, `OLD_PASSWORD('pw')`): after `IDENTIFIED BY`, `BY PASSWORD`, `AS`, `USING`
+and `REPLACE`. A secret must be a plain string: `IDENTIFIED BY @v`, an introducer string or two
+adjacent strings are errors. **`sql_parser::mysql_readers::secret_literals(&node)`** lists their
+ranges. The history redaction (the dialect-free text scan, M3/M5, `hacivat-exec`) stays the
+authority; `hacivat-exec/tests/mysql_secret_positions_t16.rs` (named exception: a new test file
+in a core crate that already has `sql-parser` as a dev-dependency) pins that `secret_spans`
+masks every position `secret_literals` names (12 statement forms, both dialects). Table options
+that carry credentials (`CONNECTION = 'mysql://u:p@h/…'`, the `PASSWORD` table option) are not
+read (fail closed), so no secret sits in a node that is not a `SECRET_VALUE`.
+
+### `DELIMITER` and the splitter
+
+`sql-split` already tracks MySQL stored-program blocks without a client `DELIMITER` and strips
+the delimiter under one, so `parse_statement` receives `CREATE PROCEDURE … BEGIN …; …; END` as
+one text and this grammar owns the inner `;`s (`procedure_body_under_delimiter_parses_inline`
+splits the same script with and without `DELIMITER //` and parses the unit). A `DELIMITER`
+word that reaches the parser is an unknown head or an unknown body statement; a delimiter left
+after `END`, a second statement after the body, and two statements in one delimiter unit all
+fail Strict (`delimiter_text_never_passes_strict`).
+
+### Shared-rule changes (controller-serialised named exceptions)
+
+`core.ungram` (regenerated with `cargo xtask gen-syntax`; each marked `## m5-t16`):
+- `Stmt` gains the ten statements Task 1a declared ahead for MySQL (`CreateEventStmt`,
+  `CreateUserStmt`, `CreateRoleStmt`, `UseStmt`, `XaStmt`, `LoadDataStmt`, `UnlockStmt`,
+  `HandlerStmt`, `AdminStmt`, `CompoundStmt`) and the stored-program statements (`IfStmt`,
+  `CaseStmt`, `LoopStmt`, `WhileStmt`, `RepeatStmt`, `LeaveStmt`, `IterateStmt`, `ReturnStmt`,
+  `DeclareStmt`, `DeclareHandlerStmt`, `OpenStmt`, `FetchCursorStmt`, `CloseCursorStmt`,
+  `SignalStmt`, `GetDiagnosticsStmt`): so `RoutineBody`, `TriggerAction`, an event's `DO` and
+  every block take them as statements, and an exhaustive `match` on `Stmt` sees them;
+- `IntoVars = ('var' | NameRef) …` (local variables);
+- `TableOption` gains `'DEFAULT'? ('CHARACTER' 'SET' | 'CHARSET' | 'COLLATE') 'op'? Name` and
+  `PartitionOptions`;
+- `TablePrimaryKey`, `TableUnique`, `TableIndex` gain `IndexOption*`; `IndexOption` gains
+  `'USING' Name`, `'KEY_BLOCK_SIZE' 'op'? 'number'`, `'WITH' 'PARSER' Name`;
+- `CreateSchemaStmt` gains `OrReplace?` and `TableOption*`;
+- `DefinerClause = 'DEFINER' 'op' UserName` (was `'op' 'op'*`, which could not hold an
+  account);
+- `RoutineOption` gains `'NOT'? 'DETERMINISTIC'`, `('CONTAINS' | 'NO') 'SQL'`, `('READS' |
+  'MODIFIES') 'SQL' 'DATA'`;
+- `DropTarget` gains `UserName`; `Grantee` gains `UserSpec`; `GrantStmt`/`RevokeStmt` take
+  `(QualifiedName | PrivLevel)`;
+- `SetAssignment`: `('GLOBAL' | 'SESSION')? 'TRANSACTION' …` and `SetPassword`;
+- `ShowStmt` gains the MySQL reading; `ExplainStmt` takes `QualifiedName (NameRef | 'string')?`;
+- `RollbackStmt` gains `('NO'? 'RELEASE')?`.
+
+Task 14b's and Task 17's fragments (shared rules once merged; same marks): `pg_stmt.ungram`'s
+`CallStmt` (`| 'CALL' QualifiedName`), `DoStmt` (`| 'DO' Expr (',' Expr)*`), `LockStmt` (`|
+'LOCK' ('TABLES' | 'TABLE') LockTablesItem …`, `| 'LOCK' 'INSTANCE' 'FOR' 'BACKUP'`),
+`PrepareStmt` (`| 'PREPARE' Name 'FROM' ('string' | 'var')`), `ExecuteStmt` (`| … 'USING'
+'var' …`), `DeallocateStmt` (`('DEALLOCATE' | 'DROP')`), `RenameStmt` (`| 'RENAME' ('TABLE' |
+'TABLES' | 'USER') RenamePair …`), `CreateSequenceStmt` (`OrReplace?`), `SequenceOption`
+(MariaDB's `= n` forms and `NO…` words), `AlterStmt` (the MySQL forms above);
+`sqlite_stmt.ungram`'s `AnalyzeStmt` (`| 'ANALYZE' ('NO_WRITE_TO_BINLOG' | 'LOCAL')? ('TABLE' |
+'TABLES') QualifiedName …`). The fragment rules core names joined both
+`FRAGMENT_RULES_NAMED_BY_CORE` lists (`xtask/src/gen_syntax.rs`, `sql-parser/tests/seams.rs`,
+which also reads `mysql_stmt.ungram`).
+
+### Named exceptions (files outside Task 16's list)
+
+`src/parser.rs` (`Parser::{stored_program, set_stored_program}`, `StoredProgram`);
+`src/grammar/mysql/select.rs` (`into_clause` reads local variables in a body;
+`export_options`, `table_alias` `pub(crate)`), `src/grammar/mysql/dml.rs` (`set_items`
+`pub(crate)`), `src/grammar/mysql/mod.rs` (the T16 rows' `parse`, the `GRANT`/`DROP`/`CREATE
+TEMPORARY` kinds, the module lines), `src/head.rs` (dispatch to `grammar::mysql::head`),
+`src/lib.rs` (`pub use … mysql_readers`); tests `src/grammar/mod.rs` (the row test: every other
+MySQL row is no longer a stub; three kind examples), `tests/seams.rs` (`statement_head` answers
+for MySQL; a dialect without a grammar is still `None`); `hacivat-exec/tests/
+mysql_secret_positions_t16.rs`; `fuzz/dictionaries/parse_mysql.dict`. **Deviations:** the tests
+are four files (`mysql_ddl`, `mysql_utility`, `mysql_compound`, `mysql_head`; the plan named
+`mysql_stmt`/`mysql_head`); the probes are a new file (`stmt_probes.txt`) beside Task 15's.
+
+### Stack (R-M5-25, R-M5-64, R-M5-65)
+
+Every block level (`BEGIN`, `IF`, `CASE`, `LOOP`/`WHILE`/`REPEAT`, a handler's action, a
+table's element list, type modifiers, key parts) goes through `Parser::nest`; the queries inside
+use Task 15's `nest_query` (2 units). `mysql_compound.rs` `mysql_stmt_shapes_fit_half_the_
+parser_stack` (pool job, exactly `max_depth` 768 units, at most half the parser stack, at least
+512 KiB under the 7 MiB guard, two units more `TooDeep` from the depth guard) and
+`deep_mysql_stmt_shapes_are_too_deep_not_a_crash` (10,000 units). Measured (macOS arm64; bytes a
+unit, bytes at max depth):
+
+| shape | units | debug | debug at 768 | release | release at 768 |
+|---|---|---|---|---|---|
+| nested `BEGIN` blocks | 1 | 640 | 496,128 | 528 | 407,345 |
+| nested `IF` | 1 | 544 | 422,400 | 400 | 309,041 |
+| labelled `WHILE` + `REPEAT` | 2 | 1,248 | 483,840 | 928 | 358,193 |
+| `BEGIN` + handler + `CASE` | 3 | 1,664 | 430,592 | 1,184 | 304,945 |
+| heavy ladder in a trigger body | 3 | 10,448 | 2,679,296 | 4,512 | 1,156,801 |
+| heavy ladder in a view | 3 | 10,448 | 2,679,120 | 4,512 | 1,156,849 |
+| heavy ladder in a `CHECK` | 3 | 10,402 | 2,668,832 | 4,492 | 1,152,481 |
+| heavy ladder in `EXPLAIN` | 3 | 10,448 | 2,679,280 | 4,512 | 1,156,801 |
+| 384 `IF` levels, then the ladder | — | — | 1,550,240 | — | 732,465 |
+
+A block level costs far less than a query level, so blocks stay 1 unit. The shared expression
+frames are untouched (no hook in `pratt`/`expr.rs`): Task 13's named-argument ladder stays the
+binding shape (`stack_depth.rs` unchanged and green). A shape with several nodes a unit (the
+handler/`CASE` one: four) reaches the tree cap (`MAX_TREE_DEPTH`) before `max_depth`: `TooDeep`
+either way (Task 4b's note).
+
+### Facts
+
+`HV-FACT m5-t16 fuzzed_bodies=100000 strict_accepted=1345` (release; `fuzzed_bodies_keep_
+strict_honest`, a fixed-seed grammar-aware fuzz of stored-program bodies, `T16_SEED`/`T16_ITERS`
+override it; the default run is 3,000): whatever Strict accepts is one statement of its head's
+kind, holds no executable comment, has every `;` in a block or ending the statement, and every
+`INSERT`/`UPDATE`/`DELETE`/`DROP`/`CALL`/`COMMIT` word directly in a statement node of its own.
+
+### For Task 20: constructs whose acceptance is Inferred
+
+All goldens and `ok` probes; the calls most worth the server check: MySQL's `DEFAULT` forms
+(one primary or `(expr)`); `CHECK … [NOT] ENFORCED` on MySQL only; `PERSISTENT` MariaDB only;
+`CREATE VIEW|INDEX|PROCEDURE|TRIGGER IF NOT EXISTS` MariaDB only; `OR REPLACE` on MySQL views
+only; MariaDB `CREATE AGGREGATE FUNCTION` (MySQL's is a loadable function: rejected); `IDENTIFIED
+VIA` MariaDB only; `MAX_STATEMENT_TIME` MariaDB only; `GRANT … IDENTIFIED BY` MariaDB only;
+`EXPLAIN ANALYZE` MySQL only (MariaDB's `ANALYZE stmt` not read); `LOCK|UNLOCK INSTANCE` MySQL
+only; `SET PERSIST[_ONLY]` MySQL only; `ROLLBACK … RELEASE`; the `SHOW` forms table; `RELEASE`
+needs `SAVEPOINT`; `DROP INDEX` without `ON` rejected; `TRUNCATE` of one table; the body
+refusals (functions/triggers: transaction control, DDL, `GRANT`, `RENAME`, dynamic SQL; any
+body: nested routine creation, `USE`, `LOCK|UNLOCK TABLES`, `LOAD DATA`); the `DECLARE` order;
+non-empty IF/CASE/LOOP lists; empty statements in a block rejected; `XA RECOVER CONVERT XID`.
+
+**Gaps (the server accepts, Strict rejects; fail closed):** the `gap` probes (24): a column's
+lone `KEY`, `SERIAL DEFAULT VALUE`, the `BINARY`/`ASCII`/`UNICODE` attributes, `SRID`,
+`COLUMN_FORMAT`, `STORAGE`, `ENGINE_ATTRIBUTE`; `DATA|INDEX DIRECTORY`, `CONNECTION`, `PASSWORD`,
+`UNION`, `TABLESPACE`, `START TRANSACTION` table options; `FULLTEXT name (…)` without
+`INDEX|KEY`; `PRIMARY KEY USING t (…)`; `COLLATE 'name'`; MariaDB `FOR` loops, top-level
+compound statements other than `BEGIN NOT ATOMIC`, `ALTER ONLINE|IGNORE TABLE`, `VIA a OR b`,
+`SET STATEMENT … FOR`, `EXECUTE IMMEDIATE`, `ANALYZE stmt`, `SHOW EXPLAIN`, `DELETE HISTORY`;
+`GRANT PROXY`, `REQUIRE`/`WITH` resource limits/`AS` in `GRANT`, quoted role names in role
+grants, `REVOKE IF EXISTS`; `SET ROLE`, `SET DEFAULT ROLE`, `SET RESOURCE GROUP`; `SHOW COUNT(*)
+…`, `SHOW PROFILE …`, `SHOW … FOR CHANNEL`; `EXPLAIN FOR CONNECTION`, `EXPLAIN
+EXTENDED|PARTITIONS`, `EXPLAIN … INTO @v`; `LOAD XML`, `LOAD INDEX`; `ANALYZE … HISTOGRAM`;
+`ALTER USER USER()`; every `ALTER TABLE` subcommand listed above as unknown; `ALTER
+TABLESPACE|SERVER|INSTANCE|…`, `CREATE TABLESPACE|SERVER|…`; `START SLAVE|REPLICA|…`.
+
+**Known over-acceptance (no effect; the server's later checks reject):** `LEAVE`/`ITERATE` of a
+label not in scope (no label scopes are tracked); `RETURN` only checks it is in a function;
+statements that return a result set in a function or trigger; `DEFAULT (subquery)`; MariaDB's
+`DEFAULT` expressions the server's checks refuse; a cursor `FETCH` with the wrong number of
+variables; condition names not declared.
+
+### Carries
+
+- **Task 26:** `StmtKind` is not a safety summary here either. Read the tree: routine, trigger
+  and event bodies (every inner statement is a node; a `CREATE PROCEDURE` is DDL whose body runs
+  later; an event's body runs on a schedule; `CREATE TRIGGER` makes every later DML run its
+  body); `SET PASSWORD` (`SET_PASSWORD`, kind `Set`) changes an account; `SET GLOBAL|PERSIST`
+  changes the server; `LOAD DATA [LOCAL] INFILE` reads a file; `PREPARE … FROM 'text'|@v` and
+  `EXECUTE` run dynamic SQL the tree cannot show (deny or ask); `EXPLAIN ANALYZE` runs its
+  statement; `DO e` evaluates expressions (`DO SLEEP(1)`); `CALL` runs a routine; `HANDLER …
+  READ` reads a table; `LOCK TABLES`, `FLUSH TABLES WITH READ LOCK`, `XA`, `KILL`, `RESET
+  MASTER`, `PURGE BINARY LOGS`, `INSTALL PLUGIN … SONAME` (loads a library) are `Admin`/
+  `Lock`/`Xa` kinds whose opaque arguments are not nodes; `ALTER TABLE … UNKNOWN_ALTER_ACTION`
+  never passes Strict; `CREATE TABLE … SELECT` is `CreateTableAs` (reads and writes).
+- **Task 20:** the Inferred list, the gaps and `stmt_probes.txt`; the label/`RETURN` scope
+  checks above.
+- **Task 21:** a stored program's local variables (`DECLARE`d names, parameters) are names in
+  its body's expressions and `INTO` targets; `NEW`/`OLD` in a trigger body are pseudo-rows; a
+  cursor's query is a `SELECT_STMT` of the `DECLARE_STMT`; `DESCRIBE t c` names a column.
+- **Task 30 (formatter):** compound bodies hold `;` tokens of their block, not of the inner
+  statement node; `PARTITION_OPTIONS`, `ADMIN_STMT` arguments and `SHOW` words are `IDENT` runs
+  (verbatim).
+- **M7 (P-3):** `statement_head` answers for MySQL/MariaDB (`mysql_head.rs`): views, functions
+  (parameters without modes), procedures (`IN`/`OUT`/`INOUT`, `None` when unwritten), triggers
+  with their table; an error inside the body does not hide the head, one before it (or junk
+  after a view's query) does.

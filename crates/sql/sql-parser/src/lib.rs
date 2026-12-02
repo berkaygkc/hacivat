@@ -59,6 +59,8 @@ pub use grammar::core::recovery;
 pub use head::{HeadArg, ParamMode, StmtHead, statement_head};
 // ## m5-t15: MySQL/MariaDB optimizer hints read from a tree (Task 26 reads `SET_VAR`).
 pub use grammar::mysql::hints as mysql_hints;
+// ## m5-t16: MySQL/MariaDB secret literal positions and SHOW kinds read from a tree.
+pub use grammar::mysql::readers as mysql_readers;
 
 /// How a parse treats what it cannot read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

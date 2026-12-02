@@ -1,0 +1,11 @@
+-- construct: INSTALL PLUGIN (kind only)
+-- kind: Admin
+INSTALL PLUGIN p SONAME 'p.so'
+----
+SOURCE_FILE
+  ADMIN_STMT
+    WORD "INSTALL"
+    IDENT "PLUGIN"
+    IDENT "p"
+    IDENT "SONAME"
+    STRING "'p.so'"

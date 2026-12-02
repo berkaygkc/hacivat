@@ -1,0 +1,16 @@
+-- construct: SET PERSIST
+-- kind: Set
+SET PERSIST max_connections = 500
+----
+SOURCE_FILE
+  SET_STMT
+    WORD "SET"
+    SET_ASSIGNMENT
+      WORD "PERSIST"
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "max_connections"
+      OP "="
+      SET_VALUE
+        LITERAL
+          NUMBER "500"

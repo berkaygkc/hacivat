@@ -95,6 +95,34 @@ Stmt =
 | NotifyStmt
 | DiscardStmt
 | RefreshMatviewStmt
+// ## m5-t16 (shared-rule change): MySQL's/MariaDB's statements (`mysql_stmt.ungram`): the ones
+// Task 1a declared ahead, and the statements only a stored program holds, so a routine's,
+// trigger's or event's body and every block in it hold statement nodes.
+| CreateEventStmt
+| CreateUserStmt
+| CreateRoleStmt
+| UseStmt
+| XaStmt
+| LoadDataStmt
+| UnlockStmt
+| HandlerStmt
+| AdminStmt
+| CompoundStmt
+| IfStmt
+| CaseStmt
+| LoopStmt
+| WhileStmt
+| RepeatStmt
+| LeaveStmt
+| IterateStmt
+| ReturnStmt
+| DeclareStmt
+| DeclareHandlerStmt
+| OpenStmt
+| FetchCursorStmt
+| CloseCursorStmt
+| SignalStmt
+| GetDiagnosticsStmt
 | UnknownStmt
 
 // Tolerant mode's statement for an unknown or not-yet-supported head: every token up to `;` or
@@ -220,8 +248,10 @@ IntoOutfile =
 IntoDumpfile =
   'DUMPFILE' 'string'
 
+// ## m5-t16 (shared-rule change): a stored program's local variables are names (`SELECT a INTO
+// v FROM t` inside a routine).
 IntoVars =
-  'var' (',' 'var')*
+  ('var' | NameRef) (',' ('var' | NameRef))*
 
 CharacterSetClause =
   ('CHARACTER' 'SET' | 'CHARSET') Name
@@ -904,11 +934,15 @@ InheritsClause =
 TableOptions =
   TableOption (','? TableOption)*
 
+// ## m5-t16 (shared-rule change): MySQL's `[DEFAULT] CHARACTER SET|CHARSET|COLLATE [=] name`
+// and the opaque `PARTITION BY …` clause (`mysql_stmt.ungram`).
 TableOption =
   'WITH' '(' (Name 'op'? Expr? (',' Name 'op'? Expr?)*)? ')'
 | 'WITHOUT' 'ROWID'
 | 'STRICT'
 | Name 'op'? Expr
+| 'DEFAULT'? ('CHARACTER' 'SET' | 'CHARSET' | 'COLLATE') 'op'? Name
+| PartitionOptions
 
 OnCommitClause =
   'ON' 'COMMIT' ('PRESERVE' 'ROWS' | 'DELETE' 'ROWS' | 'DROP')
@@ -1003,12 +1037,14 @@ TableConstraintKind =
 | TableIndex
 | TableExclude
 
+// ## m5-t16 (shared-rule change): MySQL's index options after the columns (`USING BTREE`,
+// `COMMENT 'c'`, `KEY_BLOCK_SIZE = n`, `VISIBLE`), here and in `TableUnique` and `TableIndex`.
 TablePrimaryKey =
-  'PRIMARY' 'KEY' IndexColumnList IndexParameters? SqliteConflictClause?
+  'PRIMARY' 'KEY' IndexColumnList IndexParameters? SqliteConflictClause? IndexOption*
 
 TableUnique =
   'UNIQUE' ('KEY' | 'INDEX')? Name? ('NULLS' 'NOT'? 'DISTINCT')? IndexColumnList
-  IndexParameters? SqliteConflictClause?
+  IndexParameters? SqliteConflictClause? IndexOption*
 
 TableCheck =
   CheckConstraint
@@ -1018,7 +1054,7 @@ TableForeignKey =
 
 // MySQL inline `INDEX|KEY|FULLTEXT|SPATIAL name (cols)`.
 TableIndex =
-  ('FULLTEXT' | 'SPATIAL')? ('INDEX' | 'KEY') Name? IndexColumnList
+  ('FULLTEXT' | 'SPATIAL')? ('INDEX' | 'KEY') Name? IndexColumnList IndexOption*
 
 // PG `EXCLUDE USING gist (c WITH &&)`.
 TableExclude =
@@ -1078,8 +1114,9 @@ ViewAlgorithm =
   'ALGORITHM' 'op' ('UNDEFINED' | 'MERGE' | 'TEMPTABLE')
 
 // MySQL `DEFINER = user@host | CURRENT_USER`.
+// ## m5-t16 (shared-rule change): the account is `mysql_stmt.ungram`'s `UserName`.
 DefinerClause =
-  'DEFINER' 'op' 'op'*
+  'DEFINER' 'op' UserName
 
 SqlSecurity =
   'SQL' 'SECURITY' ('DEFINER' | 'INVOKER')
@@ -1108,17 +1145,24 @@ CreateIndexStmt =
   WhereClause?
   IndexOption*
 
+// ## m5-t16 (shared-rule change): MySQL's `USING BTREE|HASH`, `KEY_BLOCK_SIZE [=] n` and `WITH
+// PARSER p`.
 IndexOption =
   ('ALGORITHM' | 'LOCK') 'op'? Name
 | 'COMMENT' 'string'
 | 'VISIBLE'
 | 'INVISIBLE'
+| 'USING' Name
+| 'KEY_BLOCK_SIZE' 'op'? 'number'
+| 'WITH' 'PARSER' Name
 
 // `CREATE SCHEMA [IF NOT EXISTS] name [AUTHORIZATION role] [elements]`; MySQL `CREATE
 // DATABASE|SCHEMA … [CHARACTER SET …]`.
+// ## m5-t16 (shared-rule change): MariaDB's `OR REPLACE`; MySQL's database options (`[DEFAULT]
+// CHARACTER SET [=] cs`, `COLLATE`, `ENCRYPTION`, `COMMENT`) are `TableOption`s.
 CreateSchemaStmt =
-  'CREATE' ('SCHEMA' | 'DATABASE') IfNotExists? Name? ('AUTHORIZATION' Name)?
-  CharacterSetClause? CollateConstraint? Stmt*
+  'CREATE' OrReplace? ('SCHEMA' | 'DATABASE') IfNotExists? Name? ('AUTHORIZATION' Name)?
+  CharacterSetClause? CollateConstraint? TableOption* Stmt*
 
 // The heads M7 reads (`statement_head`, P-3), with every dialect's parts: PG `CREATE [OR
 // REPLACE] FUNCTION f(args) RETURNS t LANGUAGE l AS $$…$$` (the body is one string token,
@@ -1157,6 +1201,11 @@ RoutineOption =
 | 'ident' 'op'*
 | 'SET' SetAssignment
 | ('COST' | 'ROWS') 'number'
+// ## m5-t16 (shared-rule change): MySQL's `[NOT] DETERMINISTIC`, `CONTAINS SQL`, `NO SQL`,
+// `READS SQL DATA`, `MODIFIES SQL DATA`.
+| 'NOT'? 'DETERMINISTIC'
+| ('CONTAINS' | 'NO') 'SQL'
+| ('READS' | 'MODIFIES') 'SQL' 'DATA'
 
 // PG `AS 'body'` / `AS $$…$$` / `BEGIN ATOMIC … END`, `RETURN e`; MySQL a statement or a
 // compound `BEGIN … END` (Task 16's `CompoundStmt` in its fragment).
@@ -1309,8 +1358,10 @@ DropStmt =
 ObjectKind =
   'ident' 'ident'*
 
+// ## m5-t16 (shared-rule change): MySQL's `DROP USER|ROLE account`.
 DropTarget =
   QualifiedName ParamList?
+| UserName
 
 // PG `TRUNCATE [TABLE] [ONLY] t [*], … [RESTART|CONTINUE IDENTITY] [CASCADE|RESTRICT]`;
 // MySQL `TRUNCATE [TABLE] t`.
@@ -1338,8 +1389,10 @@ CommitStmt =
 
 // `ROLLBACK [WORK|TRANSACTION] [TO [SAVEPOINT] s] [AND [NO] CHAIN]`.
 // ## m5-t14b (shared-rule change): PostgreSQL's `ABORT` spelling.
+// ## m5-t16 (shared-rule change): MySQL's `[[NO] RELEASE]`.
 RollbackStmt =
   ('ROLLBACK' | 'ABORT') ('WORK' | 'TRANSACTION')? ('TO' 'SAVEPOINT'? Name)? ('AND' 'NO'? 'CHAIN')?
+  ('NO'? 'RELEASE')?
 
 SavepointStmt =
   'SAVEPOINT' Name
@@ -1357,7 +1410,10 @@ SetAssignment =
 | 'NAMES' Expr CollateConstraint?
 | CharacterSetClause
 | 'TIME' 'ZONE' SetValue
-| 'TRANSACTION' TransactionMode (',' TransactionMode)*
+// ## m5-t16 (shared-rule change): MySQL's `SET [GLOBAL|SESSION] TRANSACTION …` and `SET
+// PASSWORD …` (`mysql_stmt.ungram`).
+| ('GLOBAL' | 'SESSION')? 'TRANSACTION' TransactionMode (',' TransactionMode)*
+| SetPassword
 | VarExpr 'op' Expr
 // ## m5-t14b (shared-rule change): PostgreSQL's `SET [SESSION|LOCAL] ROLE r | SCHEMA 's' |
 // SESSION AUTHORIZATION u` and `SET name FROM CURRENT`.
@@ -1371,13 +1427,20 @@ SetValue =
 | ('ident' | 'ON' | Expr) (',' ('ident' | 'ON' | Expr))*
 
 // `SHOW x`, PG `SHOW ALL`; MySQL's many forms are one node with a kind (Task 16).
+// ## m5-t16 (shared-rule change): MySQL's forms: the words that name the form (`FULL COLUMNS`,
+// `CREATE TABLE`, `GLOBAL VARIABLES`, …) as `IDENT`s, then its object (a name or an account),
+// its `FROM|IN` parts, a `LIKE` or `WHERE` filter and a `LIMIT`.
 ShowStmt =
   'SHOW' 'ident'* ('FROM' QualifiedName)? ('LIKE' Expr | WhereClause)?
+| 'SHOW' 'ident' 'ident'* (QualifiedName | UserName)? ShowFrom* ('LIKE' Expr | WhereClause)?
+  LimitClause?
 
 // PG `EXPLAIN [(options)] stmt`, `EXPLAIN ANALYZE VERBOSE stmt`; MySQL `EXPLAIN|DESCRIBE|DESC
 // [FORMAT=…] [ANALYZE] stmt` and `DESCRIBE t`; SQLite `EXPLAIN [QUERY PLAN] stmt`.
+// ## m5-t16 (shared-rule change): MySQL's `DESCRIBE t [column | 'pattern']`.
 ExplainStmt =
-  ('EXPLAIN' | 'DESCRIBE' | 'DESC') ExplainOptions? ('QUERY' 'PLAN')? (Stmt | QualifiedName)
+  ('EXPLAIN' | 'DESCRIBE' | 'DESC') ExplainOptions? ('QUERY' 'PLAN')?
+  (Stmt | QualifiedName (NameRef | 'string')?)
 
 ExplainOptions =
   '(' (ExplainOption (',' ExplainOption)*)? ')'
@@ -1397,14 +1460,15 @@ ExplainOption =
 
 // `GRANT privs ON [kind] objects TO grantees [WITH GRANT OPTION]`, role grants (`GRANT r TO
 // u`).
+// ## m5-t16 (shared-rule change): MySQL's privilege levels `*`, `*.*`, `db.*` (`PrivLevel`).
 GrantStmt =
-  'GRANT' PrivilegeList ('ON' 'ident'* QualifiedName (',' QualifiedName)*)? 'TO' Grantee
-  (',' Grantee)* ('WITH' ('GRANT' | 'ADMIN') 'OPTION')?
+  'GRANT' PrivilegeList ('ON' 'ident'* (QualifiedName | PrivLevel) (',' (QualifiedName | PrivLevel))*)?
+  'TO' Grantee (',' Grantee)* ('WITH' ('GRANT' | 'ADMIN') 'OPTION')?
 
 RevokeStmt =
   'REVOKE' (('GRANT' | 'ADMIN') 'OPTION' 'FOR')? PrivilegeList
-  ('ON' 'ident'* QualifiedName (',' QualifiedName)*)? 'FROM' Grantee (',' Grantee)*
-  ('CASCADE' | 'RESTRICT')?
+  ('ON' 'ident'* (QualifiedName | PrivLevel) (',' (QualifiedName | PrivLevel))*)?
+  'FROM' Grantee (',' Grantee)* ('CASCADE' | 'RESTRICT')?
 
 PrivilegeList =
   Privilege (',' Privilege)*
@@ -1412,5 +1476,7 @@ PrivilegeList =
 Privilege =
   'ident' 'ident'* ColumnList?
 
+// ## m5-t16 (shared-rule change): a MySQL account, with MariaDB's `IDENTIFIED BY …` (`UserSpec`).
 Grantee =
   'GROUP'? Name ('op' Name)?
+| UserSpec

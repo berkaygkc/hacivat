@@ -1,0 +1,58 @@
+-- construct: SIGNAL and GET DIAGNOSTICS
+-- kind: CreateProcedure
+CREATE PROCEDURE p() BEGIN DECLARE n INT; GET CURRENT DIAGNOSTICS n = NUMBER; SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'bad', MYSQL_ERRNO = 1001; END
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      R_PAREN ")"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        DECLARE_STMT
+          WORD "DECLARE"
+          NAME
+            IDENT "n"
+          TYPE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "INT"
+        SEMICOLON ";"
+        GET_DIAGNOSTICS_STMT
+          WORD "GET"
+          WORD "CURRENT"
+          WORD "DIAGNOSTICS"
+          DIAGNOSTICS_ITEM
+            NAME_REF
+              IDENT "n"
+            OP "="
+            NAME
+              IDENT "NUMBER"
+        SEMICOLON ";"
+        SIGNAL_STMT
+          WORD "SIGNAL"
+          CONDITION_VALUE
+            WORD "SQLSTATE"
+            STRING "'45000'"
+          WORD "SET"
+          SIGNAL_ITEM
+            NAME
+              IDENT "MESSAGE_TEXT"
+            OP "="
+            LITERAL
+              STRING "'bad'"
+          COMMA ","
+          SIGNAL_ITEM
+            NAME
+              IDENT "MYSQL_ERRNO"
+            OP "="
+            LITERAL
+              NUMBER "1001"
+        SEMICOLON ";"
+        WORD "END"

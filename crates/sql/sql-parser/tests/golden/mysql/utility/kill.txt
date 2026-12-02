@@ -1,0 +1,9 @@
+-- construct: KILL (kind only)
+-- kind: Admin
+KILL QUERY 42
+----
+SOURCE_FILE
+  ADMIN_STMT
+    WORD "KILL"
+    IDENT "QUERY"
+    NUMBER "42"

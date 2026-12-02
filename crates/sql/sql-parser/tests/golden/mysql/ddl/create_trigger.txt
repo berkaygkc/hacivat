@@ -1,0 +1,100 @@
+-- construct: CREATE TRIGGER with DEFINER, FOLLOWS and a compound body
+-- kind: CreateTrigger
+CREATE DEFINER = CURRENT_USER TRIGGER db.tr BEFORE UPDATE ON db.t FOR EACH ROW FOLLOWS tr0 BEGIN IF NEW.a < 0 THEN SET NEW.a = 0; END IF; INSERT INTO log VALUES (OLD.a, NEW.a); END
+----
+SOURCE_FILE
+  CREATE_TRIGGER_STMT
+    WORD "CREATE"
+    DEFINER_CLAUSE
+      WORD "DEFINER"
+      OP "="
+      USER_NAME
+        WORD "CURRENT_USER"
+    WORD "TRIGGER"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "tr"
+    TRIGGER_TIMING
+      WORD "BEFORE"
+    TRIGGER_EVENT
+      WORD "UPDATE"
+    WORD "ON"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    WORD "FOR"
+    WORD "EACH"
+    WORD "ROW"
+    TRIGGER_ORDER
+      WORD "FOLLOWS"
+      NAME_REF
+        IDENT "tr0"
+    TRIGGER_ACTION
+      COMPOUND_STMT
+        WORD "BEGIN"
+        IF_STMT
+          WORD "IF"
+          BIN_EXPR
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "NEW"
+                DOT "."
+                NAME_REF
+                  IDENT "a"
+            BIN_OP
+              OP "<"
+            LITERAL
+              NUMBER "0"
+          WORD "THEN"
+          SET_STMT
+            WORD "SET"
+            SET_ASSIGNMENT
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "NEW"
+                DOT "."
+                NAME_REF
+                  IDENT "a"
+              OP "="
+              SET_VALUE
+                LITERAL
+                  NUMBER "0"
+          SEMICOLON ";"
+          WORD "END"
+          WORD "IF"
+        SEMICOLON ";"
+        INSERT_STMT
+          WORD "INSERT"
+          WORD "INTO"
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "log"
+          VALUES_STMT
+            WORD "VALUES"
+            VALUES_ROW
+              L_PAREN "("
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "OLD"
+                  DOT "."
+                  NAME_REF
+                    IDENT "a"
+              COMMA ","
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "NEW"
+                  DOT "."
+                  NAME_REF
+                    IDENT "a"
+              R_PAREN ")"
+        SEMICOLON ";"
+        WORD "END"

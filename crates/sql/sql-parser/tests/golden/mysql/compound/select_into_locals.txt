@@ -1,0 +1,102 @@
+-- construct: SELECT … INTO local variables
+-- kind: CreateFunction
+CREATE FUNCTION f(id INT) RETURNS VARCHAR(20) READS SQL DATA BEGIN DECLARE r VARCHAR(20); SELECT name INTO r FROM t WHERE t.id = id LIMIT 1; RETURN r; END
+----
+SOURCE_FILE
+  CREATE_FUNCTION_STMT
+    WORD "CREATE"
+    WORD "FUNCTION"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "f"
+    PARAM_LIST
+      L_PAREN "("
+      PARAM
+        NAME
+          IDENT "id"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      R_PAREN ")"
+    RETURNS_CLAUSE
+      WORD "RETURNS"
+      TYPE_REF
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "VARCHAR"
+        TYPE_MODIFIERS
+          L_PAREN "("
+          LITERAL
+            NUMBER "20"
+          R_PAREN ")"
+    ROUTINE_OPTION
+      WORD "READS"
+      WORD "SQL"
+      WORD "DATA"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        DECLARE_STMT
+          WORD "DECLARE"
+          NAME
+            IDENT "r"
+          TYPE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "VARCHAR"
+            TYPE_MODIFIERS
+              L_PAREN "("
+              LITERAL
+                NUMBER "20"
+              R_PAREN ")"
+        SEMICOLON ";"
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "name"
+            INTO_CLAUSE
+              WORD "INTO"
+              INTO_VARS
+                NAME_REF
+                  IDENT "r"
+            FROM_CLAUSE
+              WORD "FROM"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "t"
+            WHERE_CLAUSE
+              WORD "WHERE"
+              BIN_EXPR
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "t"
+                    DOT "."
+                    NAME_REF
+                      IDENT "id"
+                BIN_OP
+                  OP "="
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "id"
+          LIMIT_CLAUSE
+            WORD "LIMIT"
+            LITERAL
+              NUMBER "1"
+        SEMICOLON ";"
+        RETURN_STMT
+          WORD "RETURN"
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "r"
+        SEMICOLON ";"
+        WORD "END"

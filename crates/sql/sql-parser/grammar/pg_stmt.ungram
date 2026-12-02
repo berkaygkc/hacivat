@@ -9,8 +9,9 @@
 // (`VacuumTarget`). Bodies of routines and `DO` blocks are one string token (D-04).
 
 // `CREATE [TEMP|TEMPORARY|UNLOGGED] SEQUENCE [IF NOT EXISTS] name [option …]` (`CreateSeqStmt`).
+// ## m5-t16 (shared-rule change): MariaDB's `CREATE OR REPLACE SEQUENCE`.
 CreateSequenceStmt =
-  'CREATE' ('TEMPORARY' | 'TEMP' | 'UNLOGGED')? 'SEQUENCE' IfNotExists? QualifiedName
+  'CREATE' OrReplace? ('TEMPORARY' | 'TEMP' | 'UNLOGGED')? 'SEQUENCE' IfNotExists? QualifiedName
   SequenceOption*
 
 // `ALTER SEQUENCE [IF EXISTS] name option …` (`AlterSeqStmt`).
@@ -27,6 +28,13 @@ SequenceOption =
 | 'NO' ('CYCLE' | 'MAXVALUE' | 'MINVALUE')
 | 'CYCLE'
 | 'OWNED' 'BY' (QualifiedName | 'NONE')
+// ## m5-t16 (shared-rule change): MariaDB's `INCREMENT = n`, `START = n`, `NOMINVALUE`,
+// `NOMAXVALUE`, `NOCACHE`, `NOCYCLE`.
+| ('INCREMENT' | 'START' | 'CACHE' | 'MAXVALUE' | 'MINVALUE' | 'RESTART') 'op' SignedNumber
+| 'NOMINVALUE'
+| 'NOMAXVALUE'
+| 'NOCACHE'
+| 'NOCYCLE'
 
 // A signed number (the server's `NumericOnly`, `SignedIconst`): `1`, `-1`, `+1.5`.
 SignedNumber =
@@ -72,14 +80,26 @@ PolicyCheck =
 
 // `ALTER TABLE|VIEW|MATERIALIZED VIEW|SEQUENCE [IF EXISTS] name SET SCHEMA s` (the server's
 // `AlterObjectSchemaStmt`; `StmtKind::AlterOther`, outside R-M5-10's list).
+// ## m5-t16 (shared-rule change): MySQL's/MariaDB's `ALTER DATABASE`, `ALTER USER` (its secrets in
+// `SECRET_VALUE` nodes), `ALTER VIEW` (its query a node), `ALTER PROCEDURE|FUNCTION`, `ALTER
+// EVENT` (its body a statement node) (`mysql_stmt.ungram`'s parts).
 AlterStmt =
   'ALTER' ObjectKind IfExists? QualifiedName SetSchema
+| 'ALTER' ('DATABASE' | 'SCHEMA') Name? TableOption TableOption*
+| 'ALTER' 'USER' IfExists? UserSpec (',' UserSpec)* UserOption*
+| 'ALTER' ViewAlgorithm? DefinerClause? SqlSecurity? 'VIEW' QualifiedName ColumnAliasList? 'AS'
+  SelectStmt CheckOption?
+| 'ALTER' ('PROCEDURE' | 'FUNCTION') QualifiedName RoutineOption*
+| 'ALTER' DefinerClause? 'EVENT' QualifiedName ('ON' 'SCHEDULE' EventSchedule)? EventOption*
+  ('RENAME' 'TO' QualifiedName)? EventOption* ('DO' Stmt)?
 
 // `ALTER TABLE|VIEW|MATERIALIZED VIEW|INDEX|SEQUENCE|SCHEMA|TYPE [IF EXISTS] [ONLY] name [*]
 // RENAME [[COLUMN] a | CONSTRAINT a] TO b` (`RenameStmt`).
+// ## m5-t16 (shared-rule change): MySQL's `RENAME TABLE a TO b, …` and `RENAME USER a TO b, …`.
 RenameStmt =
   'ALTER' ObjectKind IfExists? 'ONLY'? QualifiedName 'op'?
   'RENAME' ('COLUMN' | 'CONSTRAINT')? NameRef? 'TO' Name
+| 'RENAME' ('TABLE' | 'TABLES' | 'USER') RenamePair (',' RenamePair)*
 
 // `COMMENT ON kind name [(arg types)] [ON table] IS 'text' | NULL` (`CommentStmt`).
 CommentStmt =
@@ -111,32 +131,46 @@ CopyOption =
   Name ('AS'? Expr | 'ident' | 'ON' | 'DEFAULT' | 'op' | ColumnList)?
 
 // `CALL proc(args)` (`CallStmt`).
+// ## m5-t16 (shared-rule change): MySQL's `CALL p` without parentheses.
 CallStmt =
   'CALL' CallExpr
+| 'CALL' QualifiedName
 
 // `DO [LANGUAGE l] 'code' [LANGUAGE l]` (`DoStmt`): the code is one string token (D-04).
+// ## m5-t16 (shared-rule change): MySQL's `DO expr, …` (evaluates the expressions).
 DoStmt =
   'DO' ('LANGUAGE' Name)? 'string' ('LANGUAGE' Name)?
+| 'DO' Expr (',' Expr)*
 
 // `LOCK [TABLE] [ONLY] t [*], … [IN mode MODE] [NOWAIT]` (`LockStmt`).
+// ## m5-t16 (shared-rule change): MySQL's `LOCK TABLES t [AS a] READ [LOCAL] | [LOW_PRIORITY] WRITE,
+// …` and `LOCK INSTANCE FOR BACKUP`.
 LockStmt =
   'LOCK' 'TABLE'? TableRef (',' TableRef)* LockMode? 'NOWAIT'?
+| 'LOCK' ('TABLES' | 'TABLE') LockTablesItem (',' LockTablesItem)*
+| 'LOCK' 'INSTANCE' 'FOR' 'BACKUP'
 
 // `IN ACCESS SHARE MODE`, …, `IN ACCESS EXCLUSIVE MODE`.
 LockMode =
   'IN' 'ident' 'ident'* 'MODE'
 
 // `PREPARE name [(type, …)] AS statement` (`PrepareStmt`).
+// ## m5-t16 (shared-rule change): MySQL's `PREPARE s FROM 'text' | @var` (the text is dynamic SQL:
+// no statement node).
 PrepareStmt =
   'PREPARE' Name ('(' TypeRef (',' TypeRef)* ')')? 'AS' Stmt
+| 'PREPARE' Name 'FROM' ('string' | 'var')
 
 // `EXECUTE name [(arg, …)]` (`ExecuteStmt`).
+// ## m5-t16 (shared-rule change): MySQL's `EXECUTE s [USING @a, …]`.
 ExecuteStmt =
   'EXECUTE' Name ('(' Expr (',' Expr)* ')')?
+| 'EXECUTE' Name 'USING' 'var' (',' 'var')*
 
 // `DEALLOCATE [PREPARE] name | ALL` (`DeallocateStmt`).
+// ## m5-t16 (shared-rule change): MySQL's `DROP PREPARE s`.
 DeallocateStmt =
-  'DEALLOCATE' 'PREPARE'? (Name | 'ALL')
+  ('DEALLOCATE' | 'DROP') 'PREPARE'? (Name | 'ALL')
 
 // `DECLARE name [BINARY] [ASENSITIVE|INSENSITIVE] [[NO] SCROLL] CURSOR [WITH|WITHOUT HOLD] FOR
 // query` (`DeclareCursorStmt`).

@@ -1,0 +1,44 @@
+-- construct: GRANT privileges ON level TO accounts
+-- kind: Grant
+GRANT SELECT (a, b), INSERT ON TABLE db.t TO 'u'@'%', v WITH GRANT OPTION
+----
+SOURCE_FILE
+  GRANT_STMT
+    WORD "GRANT"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "SELECT"
+        COLUMN_LIST
+          L_PAREN "("
+          NAME_REF
+            IDENT "a"
+          COMMA ","
+          NAME_REF
+            IDENT "b"
+          R_PAREN ")"
+      COMMA ","
+      PRIVILEGE
+        IDENT "INSERT"
+    WORD "ON"
+    IDENT "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    WORD "TO"
+    GRANTEE
+      USER_SPEC
+        USER_NAME
+          STRING "'u'"
+          OP "@"
+          STRING "'%'"
+    COMMA ","
+    GRANTEE
+      USER_SPEC
+        USER_NAME
+          IDENT "v"
+    WORD "WITH"
+    WORD "GRANT"
+    WORD "OPTION"

@@ -47,8 +47,10 @@ ReindexStmt =
 
 // `ANALYZE [[schema.]name]` (a schema, a table or an index). ## m5-t14b (named exception):
 // PostgreSQL's `ANALYZE|ANALYSE [VERBOSE | (options)] [rel [(cols)], …]`.
+// ## m5-t16 (shared-rule change): MySQL's `ANALYZE [NO_WRITE_TO_BINLOG | LOCAL] TABLE t, …`.
 AnalyzeStmt =
   'ANALYZE' QualifiedName?
+| 'ANALYZE' ('NO_WRITE_TO_BINLOG' | 'LOCAL')? ('TABLE' | 'TABLES') QualifiedName (',' QualifiedName)*
 | ('ANALYZE' | 'ANALYSE') (ExplainOptions | 'VERBOSE')? (VacuumTarget (',' VacuumTarget)*)?
 
 // `CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING module [(args)]`. The module's

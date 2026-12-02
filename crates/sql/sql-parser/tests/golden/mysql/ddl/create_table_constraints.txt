@@ -1,0 +1,146 @@
+-- construct: table constraints with index options
+-- kind: CreateTable
+CREATE TABLE t (a INT, b INT, CONSTRAINT pk PRIMARY KEY (a) USING BTREE, UNIQUE KEY u (b), KEY k (a, b DESC) COMMENT 'c', FULLTEXT INDEX ft (c), CONSTRAINT fk FOREIGN KEY (b) REFERENCES u (id) ON DELETE CASCADE, CHECK (a > 0))
+----
+SOURCE_FILE
+  CREATE_TABLE_STMT
+    WORD "CREATE"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "t"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      COMMA ","
+      TABLE_CONSTRAINT
+        WORD "CONSTRAINT"
+        NAME
+          IDENT "pk"
+        TABLE_PRIMARY_KEY
+          WORD "PRIMARY"
+          WORD "KEY"
+          INDEX_COLUMN_LIST
+            L_PAREN "("
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            R_PAREN ")"
+          INDEX_OPTION
+            WORD "USING"
+            NAME
+              IDENT "BTREE"
+      COMMA ","
+      TABLE_CONSTRAINT
+        TABLE_UNIQUE
+          WORD "UNIQUE"
+          WORD "KEY"
+          NAME
+            IDENT "u"
+          INDEX_COLUMN_LIST
+            L_PAREN "("
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+            R_PAREN ")"
+      COMMA ","
+      TABLE_CONSTRAINT
+        TABLE_INDEX
+          WORD "KEY"
+          NAME
+            IDENT "k"
+          INDEX_COLUMN_LIST
+            L_PAREN "("
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+            COMMA ","
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "b"
+              WORD "DESC"
+            R_PAREN ")"
+          INDEX_OPTION
+            WORD "COMMENT"
+            STRING "'c'"
+      COMMA ","
+      TABLE_CONSTRAINT
+        TABLE_INDEX
+          WORD "FULLTEXT"
+          WORD "INDEX"
+          NAME
+            IDENT "ft"
+          INDEX_COLUMN_LIST
+            L_PAREN "("
+            INDEX_COLUMN
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "c"
+            R_PAREN ")"
+      COMMA ","
+      TABLE_CONSTRAINT
+        WORD "CONSTRAINT"
+        NAME
+          IDENT "fk"
+        TABLE_FOREIGN_KEY
+          WORD "FOREIGN"
+          WORD "KEY"
+          COLUMN_LIST
+            L_PAREN "("
+            NAME_REF
+              IDENT "b"
+            R_PAREN ")"
+          FOREIGN_KEY_CLAUSE
+            WORD "REFERENCES"
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "u"
+            COLUMN_LIST
+              L_PAREN "("
+              NAME_REF
+                IDENT "id"
+              R_PAREN ")"
+            REFERENTIAL_ACTION
+              WORD "ON"
+              WORD "DELETE"
+              WORD "CASCADE"
+      COMMA ","
+      TABLE_CONSTRAINT
+        TABLE_CHECK
+          CHECK_CONSTRAINT
+            WORD "CHECK"
+            L_PAREN "("
+            BIN_EXPR
+              COLUMN_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "a"
+              BIN_OP
+                OP ">"
+              LITERAL
+                NUMBER "0"
+            R_PAREN ")"
+      R_PAREN ")"

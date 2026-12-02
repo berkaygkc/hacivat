@@ -1,0 +1,1449 @@
+//! MySQL/MariaDB utility statements (M5 Task 16), as the manuals describe them (Inferred; Task
+//! 20 checks): `SET` (variables at every scope, `NAMES`, `CHARACTER SET`, `TRANSACTION`,
+//! `PASSWORD`), `SHOW` (every form one `SHOW_STMT` whose leading words name its kind:
+//! [`ShowKind`]), `USE`, `START TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE
+//! SAVEPOINT`, `XA`, `EXPLAIN`/`DESCRIBE` (the explained statement a child statement node),
+//! `UNLOCK`, `HANDLER`, `LOAD DATA` (a file read: `LOCAL` and the file name stay in the node),
+//! `GRANT`/`REVOKE` (privilege levels `*`, `*.*`, `db.*`; accounts; MariaDB's `IDENTIFIED BY`
+//! secrets), and the admin heads `KILL`, `FLUSH`, `RESET`, `PURGE`, `INSTALL`, `UNINSTALL`, read
+//! for their kind only.
+
+use sql_dialect::kw;
+use sql_syntax::{StmtKind, SyntaxKind as K};
+
+use super::ddl::{secret_value, user_name};
+use super::select::{charset_clause, expr_clause, limit_clause};
+use super::{
+    STMT_TABLE, at_word, expect_name, expect_qualified_name, is_mariadb, name, nth_name_ok,
+    nth_word, oracle_mode_unsupported,
+};
+use crate::ParseErrorCode as E;
+use crate::grammar::core::{
+    at_op, expect_r_paren, expr_or_missing, finish_statement, missing_expr, name_node, nth_is_name,
+    stops_name,
+};
+use crate::grammar::find_row;
+use crate::parser::Parser;
+
+// ---------------------------------------------------------------- child statements
+
+/// The statement at the current token, read by its own dispatch row's rule as a child statement
+/// node of the caller's (its kind checked against the row's and against `allowed`); answers its
+/// kind, or `Unknown` with an `ERROR` node and an error.
+fn child_statement(p: &mut Parser<'_>, allowed: &[StmtKind]) -> StmtKind {
+    let first = match p.current() {
+        K::L_PAREN => "(",
+        K::WORD => p.current_text(),
+        _ => "",
+    };
+    let second = if p.nth(1) == K::WORD {
+        p.nth_text(1)
+    } else {
+        ""
+    };
+    let row = find_row(&STMT_TABLE, first, second)
+        .filter(|r| r.kinds.iter().any(|k| allowed.contains(k)));
+    let m = p.start();
+    let Some(row) = row else {
+        p.error(E::UnexpectedToken);
+        p.skip_unknown_statement();
+        m.complete(p, K::ERROR);
+        return StmtKind::Unknown;
+    };
+    let kind = (row.parse)(p);
+    if kind != StmtKind::Unknown && row.kinds.contains(&kind) && allowed.contains(&kind) {
+        m.complete(p, kind.node_kind());
+        kind
+    } else {
+        p.error(E::UnexpectedToken);
+        m.complete(p, K::ERROR);
+        StmtKind::Unknown
+    }
+}
+
+// ---------------------------------------------------------------- SET
+
+/// The `SET` row: `SET_STMT { 'SET' SET_ASSIGNMENT (',' SET_ASSIGNMENT)* }`, or `SET PASSWORD
+/// …` alone. `SET ROLE`, `SET DEFAULT ROLE`, `SET RESOURCE GROUP` and MariaDB's `SET STATEMENT …
+/// FOR stmt` are not read (fail closed).
+pub(crate) fn set_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // SET
+    if p.at_kw(kw::PASSWORD)
+        && (at_op_n(p, 1, "=") || p.nth_at_kw(1, kw::FOR) || p.nth_at_kw(1, kw::TO))
+    {
+        let m = p.start();
+        set_password(p);
+        m.complete(p, K::SET_ASSIGNMENT);
+        finish_statement(p);
+        return StmtKind::Set;
+    }
+    if p.at_kw(kw::ROLE)
+        || (p.at_kw(kw::DEFAULT) && p.nth_at_kw(1, kw::ROLE))
+        || (at_word(p, "RESOURCE") && nth_word(p, 1, "GROUP"))
+        || (at_word(p, "STATEMENT") && is_mariadb(p))
+    {
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    loop {
+        set_assignment(p);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    finish_statement(p);
+    StmtKind::Set
+}
+
+fn at_op_n(p: &Parser<'_>, n: usize, op: &str) -> bool {
+    p.nth(n) == K::OP && p.nth_text(n) == op
+}
+
+/// `SET_PASSWORD { 'PASSWORD' ('FOR' USER_NAME)? ('=' SECRET_VALUE | 'TO' 'RANDOM') ('REPLACE'
+/// SECRET_VALUE)? ('RETAIN' 'CURRENT' 'PASSWORD')? }`.
+fn set_password(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // PASSWORD
+    if p.at_kw(kw::FOR) {
+        p.bump();
+        user_name(p);
+    }
+    if at_op(p, "=") {
+        p.bump();
+        secret_value(p);
+    } else if p.at_kw(kw::TO) && at_word_n(p, 1, "RANDOM") {
+        p.bump();
+        p.bump();
+    } else {
+        p.error(E::UnexpectedToken);
+    }
+    if p.at_kw(kw::REPLACE) {
+        p.bump();
+        secret_value(p);
+    }
+    if at_word(p, "RETAIN") {
+        p.bump();
+        p.expect_kw(kw::CURRENT);
+        p.expect_kw(kw::PASSWORD);
+    }
+    m.complete(p, K::SET_PASSWORD);
+}
+
+fn at_word_n(p: &Parser<'_>, n: usize, w: &str) -> bool {
+    nth_word(p, n, w)
+}
+
+/// One `SET_ASSIGNMENT`: `NAMES cs [COLLATE c]`, `CHARACTER SET cs | CHARSET cs`, `[GLOBAL |
+/// SESSION] TRANSACTION mode, …`, `@v = e`, `@@[scope.]v = e`, `[GLOBAL | SESSION | LOCAL |
+/// PERSIST | PERSIST_ONLY] name = value` (a system variable, or a stored program's local one).
+fn set_assignment(p: &mut Parser<'_>) {
+    let m = p.start();
+    if at_word(p, "NAMES") {
+        p.bump();
+        charset_value(p);
+        if p.at_kw(kw::COLLATE) {
+            let c = p.start();
+            p.bump();
+            if p.at_kw(kw::DEFAULT) || p.at(K::STRING) {
+                // `COLLATE DEFAULT` / `COLLATE 'name'`: not in the shared node (fail closed).
+                p.err_and_bump(E::UnsupportedFeature);
+            } else if !super::expr::collation(p) {
+                let q = p.start();
+                q.complete(p, K::QUALIFIED_NAME);
+            }
+            c.complete(p, K::COLLATE_CONSTRAINT);
+        }
+    } else if (p.at_kw(kw::CHARACTER) && p.nth_at_kw(1, kw::SET)) || p.at_kw(kw::CHARSET) {
+        charset_clause(p);
+    } else if p.at_kw(kw::TRANSACTION)
+        || ((p.at_kw(kw::GLOBAL) || p.at_kw(kw::SESSION)) && p.nth_at_kw(1, kw::TRANSACTION))
+    {
+        if !p.at_kw(kw::TRANSACTION) {
+            p.bump();
+        }
+        p.bump(); // TRANSACTION
+        loop {
+            transaction_mode(p, true);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+    } else if p.at(K::USER_VAR) || p.at(K::SYSTEM_VAR) {
+        // `VAR_EXPR '=' Expr`.
+        let v = p.start();
+        let scoped = p.at(K::SYSTEM_VAR)
+            && p.is_joint(0)
+            && p.nth(1) == K::DOT
+            && p.is_joint(1)
+            && nth_is_name(p, 2);
+        p.bump();
+        if scoped {
+            p.bump();
+            name_node(p, K::NAME_REF, false);
+        }
+        v.complete(p, K::VAR_EXPR);
+        assign_op(p);
+        set_expr(p);
+    } else {
+        let mysql_only = p.at_kw(kw::PERSIST) || at_word(p, "PERSIST_ONLY");
+        if p.at_kw(kw::GLOBAL) || p.at_kw(kw::SESSION) || p.at_kw(kw::LOCAL) || mysql_only {
+            if mysql_only && is_mariadb(p) {
+                p.error(E::UnsupportedFeature);
+            }
+            p.bump();
+        }
+        if nth_is_name(p, 0) && !stops_name(p) {
+            super::qualified_name(p, 2, false);
+        } else {
+            p.error(E::ExpectedIdentifier);
+        }
+        assign_op(p);
+        let v = p.start();
+        set_expr(p);
+        v.complete(p, K::SET_VALUE);
+    }
+    m.complete(p, K::SET_ASSIGNMENT);
+}
+
+/// `=` or `:=`.
+fn assign_op(p: &mut Parser<'_>) {
+    if at_op(p, "=") || at_op(p, ":=") {
+        p.bump();
+    } else {
+        p.error(E::UnexpectedToken);
+    }
+}
+
+/// A `SET` value: `DEFAULT`, `ON` (a word the server takes as a value), or an expression.
+fn set_expr(p: &mut Parser<'_>) {
+    if p.at_kw(kw::DEFAULT) && p.nth(1) != K::L_PAREN {
+        let d = p.start();
+        p.bump();
+        d.complete(p, K::DEFAULT_EXPR);
+    } else if p.at_kw(kw::ON) {
+        p.bump();
+    } else {
+        expr_or_missing(p);
+    }
+}
+
+/// `SET NAMES`' character set: a word (`LITERAL`-free `COLUMN_REF`), a string (`LITERAL`) or
+/// `DEFAULT` (`DEFAULT_EXPR`).
+fn charset_value(p: &mut Parser<'_>) {
+    let v = p.start();
+    match p.current() {
+        K::STRING => {
+            p.bump();
+            v.complete(p, K::LITERAL);
+        }
+        K::WORD if p.at_kw(kw::DEFAULT) => {
+            p.bump();
+            v.complete(p, K::DEFAULT_EXPR);
+        }
+        K::WORD | K::QUOTED_IDENT => {
+            let q = p.start();
+            name_node(p, K::NAME_REF, false);
+            q.complete(p, K::QUALIFIED_NAME);
+            v.complete(p, K::COLUMN_REF);
+        }
+        _ => {
+            v.abandon(p);
+            missing_expr(p);
+        }
+    }
+}
+
+/// One `TRANSACTION_MODE`: `ISOLATION LEVEL READ UNCOMMITTED | READ COMMITTED | REPEATABLE READ
+/// | SERIALIZABLE`, `READ WRITE | READ ONLY`, and (`!set`) `WITH CONSISTENT SNAPSHOT`.
+fn transaction_mode(p: &mut Parser<'_>, set: bool) {
+    let m = p.start();
+    if p.at_kw(kw::ISOLATION) {
+        p.bump();
+        p.expect_kw(kw::LEVEL);
+        if (p.at_kw(kw::READ) && (nth_word(p, 1, "UNCOMMITTED") || nth_word(p, 1, "COMMITTED")))
+            || (at_word(p, "REPEATABLE") && p.nth_at_kw(1, kw::READ))
+        {
+            p.bump_remap(K::IDENT);
+            p.bump_remap(K::IDENT);
+        } else if at_word(p, "SERIALIZABLE") {
+            p.bump_remap(K::IDENT);
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    } else if p.at_kw(kw::READ) && (p.nth_at_kw(1, kw::WRITE) || p.nth_at_kw(1, kw::ONLY)) {
+        p.bump();
+        p.bump();
+    } else if !set && p.at_kw(kw::WITH) && nth_word(p, 1, "CONSISTENT") {
+        p.bump();
+        p.bump();
+        p.expect_kw(kw::SNAPSHOT);
+    } else {
+        p.error(E::UnexpectedToken);
+        m.abandon(p);
+        return;
+    }
+    m.complete(p, K::TRANSACTION_MODE);
+}
+
+// ---------------------------------------------------------------- transactions
+
+/// The `START` row: `START TRANSACTION [mode, …]` (`BEGIN_STMT`). `START SLAVE|REPLICA|
+/// GROUP_REPLICATION` is not read (fail closed).
+pub(crate) fn start_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    if !p.nth_at_kw(1, kw::TRANSACTION) {
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    p.bump(); // START
+    p.bump(); // TRANSACTION
+    if p.at_kw(kw::READ) || p.at_kw(kw::WITH) {
+        loop {
+            transaction_mode(p, false);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+    }
+    finish_statement(p);
+    StmtKind::Begin
+}
+
+/// `[AND [NO] CHAIN] [[NO] RELEASE]`.
+fn chain_release(p: &mut Parser<'_>) {
+    if p.at_kw(kw::AND) {
+        p.bump();
+        p.eat_kw(kw::NO);
+        p.expect_kw(kw::CHAIN);
+    }
+    if p.at_kw(kw::RELEASE) || (p.at_kw(kw::NO) && p.nth_at_kw(1, kw::RELEASE)) {
+        p.eat_kw(kw::NO);
+        p.bump();
+    }
+}
+
+/// The `COMMIT` row: `COMMIT [WORK] [AND [NO] CHAIN] [[NO] RELEASE]`.
+pub(crate) fn commit_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump();
+    p.eat_kw(kw::WORK);
+    chain_release(p);
+    finish_statement(p);
+    StmtKind::Commit
+}
+
+/// The `ROLLBACK` row: `ROLLBACK [WORK] TO [SAVEPOINT] s`, `ROLLBACK [WORK] [AND [NO] CHAIN]`.
+pub(crate) fn rollback_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump();
+    p.eat_kw(kw::WORK);
+    if p.at_kw(kw::TO) {
+        p.bump();
+        p.eat_kw(kw::SAVEPOINT);
+        expect_name(p, K::NAME);
+    } else {
+        chain_release(p);
+    }
+    finish_statement(p);
+    StmtKind::Rollback
+}
+
+/// The `SAVEPOINT` row: `SAVEPOINT s`.
+pub(crate) fn savepoint_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump();
+    expect_name(p, K::NAME);
+    finish_statement(p);
+    StmtKind::Savepoint
+}
+
+/// The `RELEASE` row: `RELEASE SAVEPOINT s` (MySQL requires `SAVEPOINT`).
+pub(crate) fn release_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump();
+    p.expect_kw(kw::SAVEPOINT);
+    expect_name(p, K::NAME);
+    finish_statement(p);
+    StmtKind::Release
+}
+
+/// The `XA` row: `XA_STMT { 'XA' verb XA_ID? option? }`.
+pub(crate) fn xa_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // XA
+    let verb = p.current_text().to_ascii_uppercase();
+    match verb.as_str() {
+        "START" | "BEGIN" => {
+            p.bump();
+            xa_id(p);
+            if at_word(p, "JOIN") || at_word(p, "RESUME") {
+                p.bump();
+            }
+        }
+        "END" => {
+            p.bump();
+            xa_id(p);
+            if at_word(p, "SUSPEND") {
+                p.bump();
+                if p.at_kw(kw::FOR) {
+                    p.bump();
+                    if at_word(p, "MIGRATE") {
+                        p.bump();
+                    } else {
+                        p.error(E::ExpectedKeyword);
+                    }
+                }
+            }
+        }
+        "PREPARE" | "ROLLBACK" => {
+            p.bump();
+            xa_id(p);
+        }
+        "COMMIT" => {
+            p.bump();
+            xa_id(p);
+            if at_word(p, "ONE") {
+                p.bump();
+                if at_word(p, "PHASE") {
+                    p.bump();
+                } else {
+                    p.error(E::ExpectedKeyword);
+                }
+            }
+        }
+        "RECOVER" => {
+            p.bump();
+            if at_word(p, "CONVERT") {
+                p.bump();
+                if at_word(p, "XID") {
+                    p.bump();
+                } else {
+                    p.error(E::ExpectedKeyword);
+                }
+            }
+        }
+        _ => p.error(E::ExpectedKeyword),
+    }
+    finish_statement(p);
+    StmtKind::Xa
+}
+
+/// `XA_ID { ('string' | 'number') (',' ('string' | 'number') (',' 'number')?)? }`.
+fn xa_id(p: &mut Parser<'_>) {
+    let m = p.start();
+    let part = |p: &mut Parser<'_>| {
+        if matches!(
+            p.current(),
+            K::STRING | K::HEX_STRING | K::BIT_STRING | K::NUMBER
+        ) {
+            p.bump();
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    };
+    part(p);
+    if p.eat(K::COMMA) {
+        part(p);
+        if p.eat(K::COMMA) {
+            p.expect(K::NUMBER, E::UnexpectedToken);
+        }
+    }
+    m.complete(p, K::XA_ID);
+}
+
+// ---------------------------------------------------------------- SHOW
+
+/// What a `SHOW` statement shows (its form: `sql_parser::mysql_readers::show_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ShowKind {
+    Tables,
+    Columns,
+    Index,
+    /// `SHOW CREATE <object>`.
+    Create,
+    Variables,
+    Status,
+    Processlist,
+    Databases,
+    Grants,
+    Engine,
+    Engines,
+    Warnings,
+    Errors,
+    BinaryLogs,
+    BinlogEvents,
+    RelaylogEvents,
+    BinlogStatus,
+    ReplicaStatus,
+    ReplicaHosts,
+    TableStatus,
+    OpenTables,
+    Triggers,
+    Events,
+    RoutineStatus,
+    RoutineCode,
+    Charset,
+    Collation,
+    Plugins,
+    Privileges,
+    Profiles,
+}
+
+/// What follows a `SHOW` form's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    /// Nothing.
+    Nothing,
+    /// `[{FROM | IN} db] [LIKE 'p' | WHERE e]`.
+    FromDbFilter,
+    /// `{FROM | IN} t [{FROM | IN} db] [LIKE 'p' | WHERE e]`.
+    FromTableFilter,
+    /// `[LIKE 'p' | WHERE e]`.
+    Filter,
+    /// `[{FROM | IN} t] [{FROM | IN} db] [WHERE e]` (an index list: `FROM` required).
+    FromTableWhere,
+    /// An object's `[db.]name`.
+    Object,
+    /// An account.
+    Account,
+    /// `[FOR account]`.
+    ForAccount,
+    /// `[LIMIT [o,] n]`.
+    Limit,
+    /// `[IN 'log'] [FROM pos] [LIMIT [o,] n]`.
+    Events,
+    /// An engine's name, then `STATUS | MUTEX | LOGS`.
+    EngineName,
+}
+
+/// One `SHOW` form: its words (`|` alternatives, a `?` suffix an optional word), its kind and
+/// what follows.
+type ShowForm = (&'static [&'static str], ShowKind, After);
+
+/// The forms read (the manual's "SHOW Statements"; MariaDB's `SHOW CREATE SEQUENCE`). Matched in
+/// order, the longest form of a family first.
+const SHOW_FORMS: &[ShowForm] = &[
+    (
+        &["EXTENDED?", "FULL?", "COLUMNS|FIELDS"],
+        ShowKind::Columns,
+        After::FromTableFilter,
+    ),
+    (
+        &["EXTENDED?", "INDEX|INDEXES|KEYS"],
+        ShowKind::Index,
+        After::FromTableWhere,
+    ),
+    (&["FULL?", "TABLES"], ShowKind::Tables, After::FromDbFilter),
+    (
+        &[
+            "CREATE",
+            "TABLE|VIEW|PROCEDURE|FUNCTION|TRIGGER|EVENT|DATABASE|SCHEMA",
+        ],
+        ShowKind::Create,
+        After::Object,
+    ),
+    (&["CREATE", "USER"], ShowKind::Create, After::Account),
+    (
+        &["GLOBAL|SESSION|LOCAL?", "VARIABLES"],
+        ShowKind::Variables,
+        After::Filter,
+    ),
+    (
+        &["GLOBAL|SESSION|LOCAL?", "STATUS"],
+        ShowKind::Status,
+        After::Filter,
+    ),
+    (
+        &["FULL?", "PROCESSLIST"],
+        ShowKind::Processlist,
+        After::Nothing,
+    ),
+    (&["DATABASES|SCHEMAS"], ShowKind::Databases, After::Filter),
+    (&["GRANTS"], ShowKind::Grants, After::ForAccount),
+    (&["ENGINE"], ShowKind::Engine, After::EngineName),
+    (&["STORAGE?", "ENGINES"], ShowKind::Engines, After::Nothing),
+    (&["WARNINGS"], ShowKind::Warnings, After::Limit),
+    (&["ERRORS"], ShowKind::Errors, After::Limit),
+    (
+        &["BINARY|MASTER", "LOGS"],
+        ShowKind::BinaryLogs,
+        After::Nothing,
+    ),
+    (&["BINLOG", "EVENTS"], ShowKind::BinlogEvents, After::Events),
+    (
+        &["RELAYLOG", "EVENTS"],
+        ShowKind::RelaylogEvents,
+        After::Events,
+    ),
+    (
+        &["MASTER", "STATUS"],
+        ShowKind::BinlogStatus,
+        After::Nothing,
+    ),
+    (
+        &["BINARY", "LOG", "STATUS"],
+        ShowKind::BinlogStatus,
+        After::Nothing,
+    ),
+    (
+        &["SLAVE|REPLICA", "STATUS"],
+        ShowKind::ReplicaStatus,
+        After::Nothing,
+    ),
+    (&["SLAVE", "HOSTS"], ShowKind::ReplicaHosts, After::Nothing),
+    (&["REPLICAS"], ShowKind::ReplicaHosts, After::Nothing),
+    (
+        &["TABLE", "STATUS"],
+        ShowKind::TableStatus,
+        After::FromDbFilter,
+    ),
+    (
+        &["OPEN", "TABLES"],
+        ShowKind::OpenTables,
+        After::FromDbFilter,
+    ),
+    (&["TRIGGERS"], ShowKind::Triggers, After::FromDbFilter),
+    (&["EVENTS"], ShowKind::Events, After::FromDbFilter),
+    (
+        &["PROCEDURE|FUNCTION", "STATUS"],
+        ShowKind::RoutineStatus,
+        After::Filter,
+    ),
+    (
+        &["PROCEDURE|FUNCTION", "CODE"],
+        ShowKind::RoutineCode,
+        After::Object,
+    ),
+    (&["CHARACTER", "SET"], ShowKind::Charset, After::Filter),
+    (&["CHARSET"], ShowKind::Charset, After::Filter),
+    (&["COLLATION"], ShowKind::Collation, After::Filter),
+    (&["PLUGINS"], ShowKind::Plugins, After::Nothing),
+    (&["PRIVILEGES"], ShowKind::Privileges, After::Nothing),
+    (&["PROFILES"], ShowKind::Profiles, After::Nothing),
+];
+
+/// Whether `word` matches one form part (`A|B`, an optional `A?`).
+fn part_matches(part: &str, word: &str) -> bool {
+    part.trim_end_matches('?')
+        .split('|')
+        .any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// The form `words` starts with, and how many of them it takes (`words` are the `SHOW`'s leading
+/// words, upper or lower case).
+pub(crate) fn match_show_form(words: &[&str]) -> Option<(ShowKind, usize, usize)> {
+    'forms: for (i, (parts, kind, _)) in SHOW_FORMS.iter().enumerate() {
+        let mut at = 0;
+        for part in parts.iter() {
+            let optional = part.ends_with('?');
+            match words.get(at) {
+                Some(w) if part_matches(part, w) => at += 1,
+                _ if optional => {}
+                _ => continue 'forms,
+            }
+        }
+        return Some((*kind, at, i));
+    }
+    None
+}
+
+/// The `SHOW` row: `SHOW_STMT { 'SHOW' 'ident'+ (QUALIFIED_NAME | USER_NAME)? SHOW_FROM* ('LIKE'
+/// Expr | WHERE_CLAUSE)? LIMIT_CLAUSE? }`: the form's words become `IDENT`s; a form not listed is
+/// `UnsupportedFeature` (fail closed).
+pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // SHOW
+    let mut words: Vec<String> = Vec::new();
+    for n in 0..3 {
+        if p.nth(n) == K::WORD {
+            words.push(p.nth_text(n).to_string());
+        } else {
+            break;
+        }
+    }
+    let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+    let Some((_, taken, index)) = match_show_form(&refs) else {
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    };
+    let after = SHOW_FORMS[index].2;
+    for _ in 0..taken {
+        p.bump_remap(K::IDENT);
+    }
+    match after {
+        After::Nothing => {}
+        After::Object => {
+            if expect_qualified_name(p, 2).is_none() {
+                let m = p.start();
+                m.complete(p, K::QUALIFIED_NAME);
+            }
+        }
+        After::Account => {
+            user_name(p);
+        }
+        After::ForAccount => {
+            if p.at_kw(kw::FOR) {
+                p.bump_remap(K::IDENT);
+                user_name(p);
+            }
+        }
+        After::EngineName => {
+            if nth_is_name(p, 0) {
+                p.bump_remap(K::IDENT);
+            } else {
+                p.error(E::ExpectedIdentifier);
+            }
+            if at_word(p, "STATUS") || at_word(p, "MUTEX") || at_word(p, "LOGS") {
+                p.bump_remap(K::IDENT);
+            } else {
+                p.error(E::ExpectedKeyword);
+            }
+        }
+        After::Limit => {
+            if p.at_kw(kw::LIMIT) {
+                limit_clause(p, true);
+            }
+        }
+        After::Events => {
+            if p.at_kw(kw::IN) {
+                show_from(p, ShowFromValue::String);
+            }
+            if p.at_kw(kw::FROM) {
+                show_from(p, ShowFromValue::Number);
+            }
+            if p.at_kw(kw::LIMIT) {
+                limit_clause(p, true);
+            }
+        }
+        After::FromDbFilter | After::FromTableFilter | After::Filter | After::FromTableWhere => {
+            let froms = match after {
+                After::FromDbFilter => 1,
+                After::Filter => 0,
+                _ => 2,
+            };
+            for i in 0..froms {
+                if p.at_kw(kw::FROM) || p.at_kw(kw::IN) {
+                    let max = if after == After::FromDbFilter || i == 1 {
+                        1
+                    } else {
+                        2
+                    };
+                    show_from(p, ShowFromValue::Name(max));
+                } else if i == 0 && matches!(after, After::FromTableFilter | After::FromTableWhere)
+                {
+                    p.error(E::ExpectedKeyword);
+                }
+            }
+            if p.at_kw(kw::LIKE) && after != After::FromTableWhere {
+                p.bump();
+                if p.at(K::STRING) {
+                    let l = p.start();
+                    p.bump();
+                    l.complete(p, K::LITERAL);
+                } else {
+                    missing_expr(p);
+                }
+            } else if p.at_kw(kw::WHERE) {
+                expr_clause(p, K::WHERE_CLAUSE);
+            }
+        }
+    }
+    finish_statement(p);
+    StmtKind::Show
+}
+
+/// What a `SHOW_FROM` holds.
+enum ShowFromValue {
+    Name(usize),
+    String,
+    Number,
+}
+
+/// `SHOW_FROM { ('FROM' | 'IN') (QUALIFIED_NAME | 'string' | 'number') }`.
+fn show_from(p: &mut Parser<'_>, value: ShowFromValue) {
+    let m = p.start();
+    p.bump(); // FROM | IN
+    match value {
+        ShowFromValue::Name(max) => {
+            expect_qualified_name(p, max);
+        }
+        ShowFromValue::String => {
+            p.expect(K::STRING, E::UnexpectedToken);
+        }
+        ShowFromValue::Number => {
+            p.expect(K::NUMBER, E::UnexpectedToken);
+        }
+    }
+    m.complete(p, K::SHOW_FROM);
+}
+
+// ---------------------------------------------------------------- USE, EXPLAIN, DESCRIBE
+
+/// The `USE` row: `USE_STMT { 'USE' NAME }`.
+pub(crate) fn use_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump();
+    expect_name(p, K::NAME);
+    finish_statement(p);
+    StmtKind::Use
+}
+
+/// The statements `EXPLAIN` takes (`explainable_stmt`).
+const EXPLAINABLE: &[StmtKind] = &[
+    StmtKind::Select,
+    StmtKind::Table,
+    StmtKind::Values,
+    StmtKind::Insert,
+    StmtKind::Replace,
+    StmtKind::Update,
+    StmtKind::Delete,
+];
+
+/// The `EXPLAIN`, `DESCRIBE` and `DESC` rows: `EXPLAIN_STMT { head EXPLAIN_OPTIONS? (Stmt |
+/// QUALIFIED_NAME (NAME_REF | 'string')?) }`: `[ANALYZE] [FORMAT = x] statement` (the statement
+/// a child statement node: `Explain`) or `table [column | 'pattern']` (`Describe`).
+pub(crate) fn explain_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // EXPLAIN | DESCRIBE | DESC
+    let options = p.at_kw(kw::ANALYZE) || (at_word(p, "FORMAT") && at_op_n(p, 1, "="));
+    if options {
+        let o = p.start();
+        if p.at_kw(kw::ANALYZE) {
+            if is_mariadb(p) {
+                // MariaDB's statement is `ANALYZE stmt` (Inferred).
+                p.error(E::UnsupportedFeature);
+            }
+            let f = p.start();
+            p.bump();
+            f.complete(p, K::EXPLAIN_FLAG);
+        }
+        if at_word(p, "FORMAT") {
+            let f = p.start();
+            p.bump();
+            if at_op(p, "=") {
+                p.bump();
+            } else {
+                p.error(E::UnexpectedToken);
+            }
+            if at_word(p, "TRADITIONAL") || at_word(p, "JSON") || at_word(p, "TREE") {
+                name_node(p, K::NAME, false);
+            } else {
+                p.error(E::UnexpectedToken);
+            }
+            f.complete(p, K::EXPLAIN_FLAG);
+        }
+        o.complete(p, K::EXPLAIN_OPTIONS);
+    } else if at_word(p, "EXTENDED") || at_word(p, "PARTITIONS") {
+        // MySQL 5.7's / MariaDB's `EXPLAIN EXTENDED|PARTITIONS`: not read (fail closed).
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    } else if p.at_kw(kw::FOR) {
+        // `EXPLAIN FOR CONNECTION n`: not read.
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    let statement = p.at(K::L_PAREN)
+        || [
+            kw::SELECT,
+            kw::WITH,
+            kw::TABLE,
+            kw::VALUES,
+            kw::INSERT,
+            kw::REPLACE,
+            kw::UPDATE,
+            kw::DELETE,
+        ]
+        .iter()
+        .any(|k| p.at_kw(*k));
+    let kind = if statement {
+        child_statement(p, EXPLAINABLE);
+        StmtKind::Explain
+    } else {
+        if options {
+            // `ANALYZE` and `FORMAT` explain a statement, never a table.
+            p.error(E::UnexpectedToken);
+        }
+        if expect_qualified_name(p, 2).is_none() {
+            p.skip_unknown_statement();
+            return StmtKind::Unknown;
+        }
+        match p.current() {
+            K::STRING => p.bump(),
+            K::WORD | K::QUOTED_IDENT if nth_name_ok(p, 0) || p.at(K::QUOTED_IDENT) => {
+                name(p, K::NAME_REF);
+            }
+            _ => {}
+        }
+        StmtKind::Describe
+    };
+    finish_statement(p);
+    kind
+}
+
+// ---------------------------------------------------------------- UNLOCK, HANDLER, LOAD DATA
+
+/// The `UNLOCK` row: `UNLOCK TABLES|TABLE` (MySQL also `UNLOCK INSTANCE`).
+pub(crate) fn unlock_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump();
+    if p.at_kw(kw::TABLES) || p.at_kw(kw::TABLE) || (at_word(p, "INSTANCE") && !is_mariadb(p)) {
+        p.bump();
+    } else {
+        p.error(E::ExpectedKeyword);
+    }
+    finish_statement(p);
+    StmtKind::Unlock
+}
+
+/// The `HANDLER` row: `HANDLER t OPEN [[AS] a]`, `HANDLER t READ … [WHERE e] [LIMIT …]`,
+/// `HANDLER t CLOSE`.
+pub(crate) fn handler_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // HANDLER
+    if expect_qualified_name(p, 2).is_none() {
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    if at_word(p, "OPEN") {
+        p.bump();
+        if p.at_kw(kw::AS) || (nth_name_ok(p, 0) && !p.at(K::SEMICOLON)) {
+            let a = p.start();
+            p.eat_kw(kw::AS);
+            expect_name(p, K::NAME);
+            a.complete(p, K::ALIAS);
+        }
+    } else if p.at_kw(kw::CLOSE) {
+        p.bump();
+    } else if p.at_kw(kw::READ) {
+        p.bump();
+        handler_read(p);
+        if p.at_kw(kw::WHERE) {
+            expr_clause(p, K::WHERE_CLAUSE);
+        }
+        if p.at_kw(kw::LIMIT) {
+            limit_clause(p, true);
+        }
+    } else {
+        p.error(E::ExpectedKeyword);
+    }
+    finish_statement(p);
+    StmtKind::Handler
+}
+
+/// `HANDLER_READ { NAME_REF? ('FIRST' | 'NEXT' | 'PREV' | 'LAST') | NAME_REF op '(' Expr (','
+/// Expr)* ')' }`.
+fn handler_read(p: &mut Parser<'_>) {
+    let m = p.start();
+    let direction = |p: &Parser<'_>| {
+        p.at_kw(kw::FIRST) || p.at_kw(kw::NEXT) || at_word(p, "PREV") || p.at_kw(kw::LAST)
+    };
+    if direction(p) {
+        p.bump();
+    } else {
+        expect_name(p, K::NAME_REF);
+        if direction(p) {
+            p.bump();
+        } else if p.at(K::OP) && matches!(p.current_text(), "=" | "<=" | ">=" | "<" | ">") {
+            p.bump();
+            if p.at(K::L_PAREN) {
+                let _ = p.nest(|p| {
+                    p.bump();
+                    loop {
+                        expr_or_missing(p);
+                        if !p.eat(K::COMMA) {
+                            break;
+                        }
+                    }
+                    expect_r_paren(p);
+                });
+            } else {
+                p.error(E::UnexpectedToken);
+            }
+        } else {
+            p.error(E::ExpectedKeyword);
+        }
+    }
+    m.complete(p, K::HANDLER_READ);
+}
+
+/// The `LOAD` row: `LOAD DATA [LOW_PRIORITY | CONCURRENT] [LOCAL] INFILE 'file' [REPLACE |
+/// IGNORE] INTO TABLE t [PARTITION (…)] [CHARACTER SET cs] [FIELDS …] [LINES …] [IGNORE n
+/// LINES|ROWS] [(col | @var, …)] [SET col = e, …]` (`LOAD XML`, `LOAD INDEX` are not read).
+pub(crate) fn load_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    if !p.nth_at_kw(1, kw::DATA) {
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    p.bump(); // LOAD
+    p.bump(); // DATA
+    if p.at_kw(kw::LOW_PRIORITY) || at_word(p, "CONCURRENT") {
+        p.bump();
+    }
+    p.eat_kw(kw::LOCAL);
+    p.expect_kw(kw::INFILE);
+    p.expect(K::STRING, E::UnexpectedToken);
+    if p.at_kw(kw::REPLACE) || p.at_kw(kw::IGNORE) {
+        p.bump();
+    }
+    p.expect_kw(kw::INTO);
+    p.expect_kw(kw::TABLE);
+    if expect_qualified_name(p, 2).is_none() {
+        let m = p.start();
+        m.complete(p, K::QUALIFIED_NAME);
+    }
+    if p.at_kw(kw::PARTITION) {
+        super::select::partition_list(p);
+    }
+    if (p.at_kw(kw::CHARACTER) && p.nth_at_kw(1, kw::SET)) || p.at_kw(kw::CHARSET) {
+        charset_clause(p);
+    }
+    super::select::export_options(p);
+    if p.at_kw(kw::IGNORE) {
+        let m = p.start();
+        p.bump();
+        p.expect(K::NUMBER, E::UnexpectedToken);
+        if p.at_kw(kw::LINES) || p.at_kw(kw::ROWS) {
+            p.bump();
+        } else {
+            p.error(E::ExpectedKeyword);
+        }
+        m.complete(p, K::LOAD_IGNORE_ROWS);
+    }
+    if p.at(K::L_PAREN) {
+        let m = p.start();
+        p.bump();
+        if !p.at(K::R_PAREN) {
+            loop {
+                if p.at(K::USER_VAR) {
+                    p.bump();
+                } else {
+                    expect_name(p, K::NAME_REF);
+                }
+                if !p.eat(K::COMMA) {
+                    break;
+                }
+            }
+        }
+        expect_r_paren(p);
+        m.complete(p, K::LOAD_COLUMN_LIST);
+    }
+    if p.at_kw(kw::SET) {
+        let m = p.start();
+        p.bump();
+        super::dml::set_items(p);
+        m.complete(p, K::LOAD_SET_LIST);
+    }
+    finish_statement(p);
+    StmtKind::LoadData
+}
+
+// ---------------------------------------------------------------- GRANT, REVOKE
+
+/// The `GRANT` row: `GRANT privileges ON [TABLE | FUNCTION | PROCEDURE] level TO account, …
+/// [WITH GRANT OPTION]` (`Grant`), or `GRANT role, … TO account, … [WITH ADMIN OPTION]`
+/// (`GrantRole`). `GRANT PROXY`, `REQUIRE`, resource limits and `AS user` are not read.
+pub(crate) fn grant_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // GRANT
+    if at_word(p, "PROXY") {
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    privileges(p);
+    let on = p.at_kw(kw::ON);
+    if on {
+        priv_on(p);
+    }
+    p.expect_kw(kw::TO);
+    loop {
+        grantee(p, true);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    if p.at_kw(kw::WITH) && (p.nth_at_kw(1, kw::GRANT) || p.nth_at_kw(1, kw::ADMIN)) {
+        p.bump();
+        p.bump();
+        p.expect_kw(kw::OPTION);
+    }
+    finish_statement(p);
+    if on {
+        StmtKind::Grant
+    } else {
+        StmtKind::GrantRole
+    }
+}
+
+/// The `REVOKE` row: `REVOKE privileges ON level FROM account, …`, `REVOKE ALL [PRIVILEGES],
+/// GRANT OPTION FROM account, …`, `REVOKE role, … FROM account, …` (`Revoke`).
+pub(crate) fn revoke_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // REVOKE
+    if p.at_kw(kw::IF) || at_word(p, "PROXY") {
+        // `REVOKE IF EXISTS` (MySQL 8.0.30), `REVOKE PROXY`: not read.
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    privileges(p);
+    if p.at_kw(kw::ON) {
+        priv_on(p);
+    }
+    p.expect_kw(kw::FROM);
+    loop {
+        grantee(p, false);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    finish_statement(p);
+    StmtKind::Revoke
+}
+
+/// `PRIVILEGE_LIST { PRIVILEGE (',' PRIVILEGE)* }`, each `PRIVILEGE { 'ident'+ COLUMN_LIST? }`
+/// (`SELECT (a, b)`, `ALL PRIVILEGES`, `CREATE ROUTINE`, `GRANT OPTION`, a role's name).
+fn privileges(p: &mut Parser<'_>) {
+    let m = p.start();
+    loop {
+        let r = p.start();
+        let mut words = 0;
+        while matches!(p.current(), K::WORD | K::QUOTED_IDENT)
+            && !(p.at_kw(kw::ON) || p.at_kw(kw::TO) || p.at_kw(kw::FROM))
+        {
+            p.bump_remap(K::IDENT);
+            words += 1;
+        }
+        if words == 0 {
+            p.error(E::ExpectedIdentifier);
+        }
+        if p.at(K::L_PAREN) {
+            let c = p.start();
+            super::name_list_in_parens(p, K::NAME_REF, false);
+            c.complete(p, K::COLUMN_LIST);
+        }
+        r.complete(p, K::PRIVILEGE);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    m.complete(p, K::PRIVILEGE_LIST);
+}
+
+/// `'ON' ['TABLE' | 'FUNCTION' | 'PROCEDURE'] (QUALIFIED_NAME | PRIV_LEVEL)`.
+fn priv_on(p: &mut Parser<'_>) {
+    p.bump(); // ON
+    if (p.at_kw(kw::TABLE) || p.at_kw(kw::FUNCTION) || p.at_kw(kw::PROCEDURE))
+        && (p.nth(1) != K::DOT && !at_op_n(p, 1, "*") || p.nth(1) == K::OP)
+    {
+        p.bump_remap(K::IDENT);
+    }
+    if at_op(p, "*") {
+        let m = p.start();
+        p.bump();
+        if p.at(K::DOT) {
+            p.bump();
+            if at_op(p, "*") {
+                p.bump();
+            } else {
+                p.error(E::UnexpectedToken);
+            }
+        }
+        m.complete(p, K::PRIV_LEVEL);
+    } else if nth_is_name(p, 0) && p.nth(1) == K::DOT && at_op_n(p, 2, "*") {
+        let m = p.start();
+        name(p, K::NAME_REF);
+        p.bump(); // .
+        p.bump(); // *
+        m.complete(p, K::PRIV_LEVEL);
+    } else if expect_qualified_name(p, 2).is_none() {
+        let m = p.start();
+        m.complete(p, K::QUALIFIED_NAME);
+    }
+}
+
+/// `GRANTEE { USER_SPEC }`: an account; MariaDB's `GRANT … TO u IDENTIFIED BY …` (`grant`) gives
+/// it a password (MySQL 8 removed it: an error there).
+fn grantee(p: &mut Parser<'_>, grant: bool) {
+    let m = p.start();
+    let s = p.start();
+    user_name(p);
+    if p.at_kw(kw::IDENTIFIED) {
+        if !(grant && is_mariadb(p)) {
+            p.error(E::UnsupportedFeature);
+        }
+        super::ddl::auth_option(p, false);
+    }
+    s.complete(p, K::USER_SPEC);
+    m.complete(p, K::GRANTEE);
+}
+
+// ---------------------------------------------------------------- admin heads
+
+/// The `KILL`, `FLUSH`, `RESET`, `PURGE`, `INSTALL` and `UNINSTALL` rows: `ADMIN_STMT { head
+/// token* }`, read for its kind only (the plan's scope): the arguments are one run of words
+/// (`IDENT`s), strings, numbers, operators, variables, commas, dots and parentheses; anything else
+/// ends it (an error: Strict rejects). At least one argument.
+pub(crate) fn admin_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // the head
+    let mut n = 0usize;
+    loop {
+        match p.current() {
+            K::WORD => {
+                if p.at_kw(kw::SELECT) {
+                    // A query would be hidden in the opaque run (`KILL (SELECT …)`): fail closed.
+                    p.error(E::UnsupportedFeature);
+                }
+                p.bump_remap(K::IDENT);
+            }
+            K::QUOTED_IDENT
+            | K::UNICODE_QUOTED_IDENT
+            | K::STRING
+            | K::HEX_STRING
+            | K::BIT_STRING
+            | K::NUMBER
+            | K::OP
+            | K::USER_VAR
+            | K::SYSTEM_VAR
+            | K::COMMA
+            | K::DOT
+            | K::L_PAREN
+            | K::R_PAREN => p.bump(),
+            _ => break,
+        }
+        n += 1;
+    }
+    if n == 0 {
+        p.error(E::ExpectedKeyword);
+    }
+    finish_statement(p);
+    StmtKind::Admin
+}
+// ---------------------------------------------------------------- CALL, DO, LOCK, PREPARE, ANALYZE
+
+/// The `CALL` row: `CALL_STMT { 'CALL' CALL_EXPR | 'CALL' QUALIFIED_NAME }` (`CALL p(args)`,
+/// `CALL db.p`, `CALL p`).
+pub(crate) fn call_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // CALL
+    let parts = super::name_parts(p, 2);
+    if parts == 0 || parts > 2 {
+        p.error(E::ExpectedIdentifier);
+    } else if p.nth(2 * parts - 1) == K::L_PAREN {
+        // A call: the expression grammar's `CALL_EXPR` (nothing after it: the statement ends).
+        match crate::expr::expr_at(p, u8::MAX) {
+            Some(c) if c.kind() == K::CALL_EXPR => {}
+            _ => p.error(E::UnexpectedToken),
+        }
+    } else {
+        super::qualified_name(p, 2, true);
+    }
+    finish_statement(p);
+    StmtKind::Call
+}
+
+/// The `DO` row: `DO_STMT { 'DO' Expr (',' Expr)* }` (evaluates the expressions: `DO
+/// SLEEP(1)`, `DO RELEASE_LOCK('x')`).
+pub(crate) fn do_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // DO
+    loop {
+        expr_or_missing(p);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    finish_statement(p);
+    StmtKind::Do
+}
+
+/// The `LOCK` row: `LOCK_STMT { 'LOCK' ('TABLES' | 'TABLE') LOCK_TABLES_ITEM (','
+/// LOCK_TABLES_ITEM)* }`, each `LOCK_TABLES_ITEM { TABLE_REF { QUALIFIED_NAME ALIAS? } ('READ'
+/// 'LOCAL'? | 'LOW_PRIORITY'? 'WRITE') }`; MySQL's `LOCK INSTANCE FOR BACKUP`.
+pub(crate) fn lock_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // LOCK
+    if at_word(p, "INSTANCE") {
+        if is_mariadb(p) {
+            p.error(E::UnsupportedFeature);
+        }
+        p.bump();
+        p.expect_kw(kw::FOR);
+        if at_word(p, "BACKUP") {
+            p.bump();
+        } else {
+            p.error(E::ExpectedKeyword);
+        }
+        finish_statement(p);
+        return StmtKind::Lock;
+    }
+    if p.at_kw(kw::TABLES) || p.at_kw(kw::TABLE) {
+        p.bump();
+    } else {
+        p.error(E::ExpectedKeyword);
+    }
+    loop {
+        let m = p.start();
+        let t = p.start();
+        if expect_qualified_name(p, 2).is_none() {
+            let q = p.start();
+            q.complete(p, K::QUALIFIED_NAME);
+        }
+        super::select::table_alias(p, false);
+        t.complete(p, K::TABLE_REF);
+        if p.at_kw(kw::READ) {
+            p.bump();
+            p.eat_kw(kw::LOCAL);
+        } else {
+            p.eat_kw(kw::LOW_PRIORITY);
+            p.expect_kw(kw::WRITE);
+        }
+        m.complete(p, K::LOCK_TABLES_ITEM);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    finish_statement(p);
+    StmtKind::Lock
+}
+
+/// The `PREPARE` row: `PREPARE_STMT { 'PREPARE' NAME 'FROM' ('string' | 'var') }`. The text is
+/// dynamic SQL: no statement node holds it (the classifier cannot see what it does).
+pub(crate) fn prepare_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // PREPARE
+    expect_name(p, K::NAME);
+    if p.expect_kw(kw::FROM) {
+        if p.at(K::STRING) || p.at(K::USER_VAR) {
+            p.bump();
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    }
+    finish_statement(p);
+    StmtKind::Prepare
+}
+
+/// The `EXECUTE` row: `EXECUTE_STMT { 'EXECUTE' NAME ('USING' 'var' (',' 'var')*)? }`.
+/// MariaDB's `EXECUTE IMMEDIATE …` (dynamic SQL run at once) is not read (fail closed).
+pub(crate) fn execute_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    if nth_word(p, 1, "IMMEDIATE") {
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    p.bump(); // EXECUTE
+    expect_name(p, K::NAME);
+    if p.at_kw(kw::USING) {
+        p.bump();
+        loop {
+            p.expect(K::USER_VAR, E::UnexpectedToken);
+            if !p.eat(K::COMMA) {
+                break;
+            }
+        }
+    }
+    finish_statement(p);
+    StmtKind::Execute
+}
+
+/// `DEALLOCATE_STMT { ('DEALLOCATE' | 'DROP') 'PREPARE' NAME }` (the `DEALLOCATE` row, and the
+/// `DROP` row's `DROP PREPARE`).
+pub(crate) fn deallocate_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    deallocate_children(p);
+    finish_statement(p);
+    StmtKind::Deallocate
+}
+
+/// The children of a `DEALLOCATE_STMT`.
+pub(crate) fn deallocate_children(p: &mut Parser<'_>) {
+    p.bump(); // DEALLOCATE | DROP
+    p.expect_kw(kw::PREPARE);
+    expect_name(p, K::NAME);
+}
+
+/// The `ANALYZE` row: `ANALYZE_STMT { 'ANALYZE' ('NO_WRITE_TO_BINLOG' | 'LOCAL')? ('TABLE' |
+/// 'TABLES') QUALIFIED_NAME (',' QUALIFIED_NAME)* }`. MySQL's histogram forms and MariaDB's
+/// `ANALYZE stmt` (which runs the statement) and `PERSISTENT FOR …` are not read (fail closed).
+pub(crate) fn analyze_statement(p: &mut Parser<'_>) -> StmtKind {
+    if oracle_mode_unsupported(p) {
+        return StmtKind::Unknown;
+    }
+    p.bump(); // ANALYZE
+    if p.at_kw(kw::NO_WRITE_TO_BINLOG) || p.at_kw(kw::LOCAL) {
+        p.bump();
+    }
+    if !(p.at_kw(kw::TABLE) || p.at_kw(kw::TABLES)) {
+        p.error(E::UnsupportedFeature);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    p.bump();
+    loop {
+        if expect_qualified_name(p, 2).is_none() || !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    if !(p.at(K::SEMICOLON) || p.at_eof()) {
+        // `UPDATE HISTOGRAM …`, `DROP HISTOGRAM …`, `PERSISTENT FOR …`.
+        p.error(E::UnsupportedFeature);
+    }
+    finish_statement(p);
+    StmtKind::Analyze
+}

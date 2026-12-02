@@ -1,0 +1,22 @@
+-- construct: REVOKE
+-- kind: Revoke
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'u'@'%'
+----
+SOURCE_FILE
+  REVOKE_STMT
+    WORD "REVOKE"
+    PRIVILEGE_LIST
+      PRIVILEGE
+        IDENT "ALL"
+        IDENT "PRIVILEGES"
+      COMMA ","
+      PRIVILEGE
+        IDENT "GRANT"
+        IDENT "OPTION"
+    WORD "FROM"
+    GRANTEE
+      USER_SPEC
+        USER_NAME
+          STRING "'u'"
+          OP "@"
+          STRING "'%'"

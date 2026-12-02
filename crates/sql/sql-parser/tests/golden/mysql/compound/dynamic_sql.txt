@@ -1,0 +1,45 @@
+-- construct: PREPARE/EXECUTE/DEALLOCATE inside a procedure
+-- kind: CreateProcedure
+CREATE PROCEDURE p() BEGIN SET @s = 'SELECT 1'; PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st; END
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      R_PAREN ")"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        SET_STMT
+          WORD "SET"
+          SET_ASSIGNMENT
+            VAR_EXPR
+              USER_VAR "@s"
+            OP "="
+            LITERAL
+              STRING "'SELECT 1'"
+        SEMICOLON ";"
+        PREPARE_STMT
+          WORD "PREPARE"
+          NAME
+            IDENT "st"
+          WORD "FROM"
+          USER_VAR "@s"
+        SEMICOLON ";"
+        EXECUTE_STMT
+          WORD "EXECUTE"
+          NAME
+            IDENT "st"
+        SEMICOLON ";"
+        DEALLOCATE_STMT
+          WORD "DEALLOCATE"
+          WORD "PREPARE"
+          NAME
+            IDENT "st"
+        SEMICOLON ";"
+        WORD "END"

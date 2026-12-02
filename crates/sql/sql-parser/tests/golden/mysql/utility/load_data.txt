@@ -1,0 +1,65 @@
+-- construct: LOAD DATA LOCAL INFILE (reads a file)
+-- kind: LoadData
+LOAD DATA LOCAL INFILE '/tmp/x.csv' REPLACE INTO TABLE db.t CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\n' IGNORE 1 LINES (a, @b) SET c = @b + 1
+----
+SOURCE_FILE
+  LOAD_DATA_STMT
+    WORD "LOAD"
+    WORD "DATA"
+    WORD "LOCAL"
+    WORD "INFILE"
+    STRING "'/tmp/x.csv'"
+    WORD "REPLACE"
+    WORD "INTO"
+    WORD "TABLE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "t"
+    CHARACTER_SET_CLAUSE
+      WORD "CHARACTER"
+      WORD "SET"
+      NAME
+        IDENT "utf8mb4"
+    EXPORT_OPTIONS
+      EXPORT_OPTION
+        WORD "FIELDS"
+        WORD "TERMINATED"
+        WORD "BY"
+        STRING "','"
+        WORD "OPTIONALLY"
+        WORD "ENCLOSED"
+        WORD "BY"
+        STRING "'\"'"
+      EXPORT_OPTION
+        WORD "LINES"
+        WORD "TERMINATED"
+        WORD "BY"
+        STRING "'\\n'"
+    LOAD_IGNORE_ROWS
+      WORD "IGNORE"
+      NUMBER "1"
+      WORD "LINES"
+    LOAD_COLUMN_LIST
+      L_PAREN "("
+      NAME_REF
+        IDENT "a"
+      COMMA ","
+      USER_VAR "@b"
+      R_PAREN ")"
+    LOAD_SET_LIST
+      WORD "SET"
+      SET_ITEM
+        QUALIFIED_NAME
+          NAME_REF
+            IDENT "c"
+        OP "="
+        BIN_EXPR
+          VAR_EXPR
+            USER_VAR "@b"
+          BIN_OP
+            OP "+"
+          LITERAL
+            NUMBER "1"

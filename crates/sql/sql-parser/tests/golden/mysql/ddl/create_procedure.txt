@@ -1,0 +1,123 @@
+-- construct: CREATE PROCEDURE with parameters, characteristics, body
+-- kind: CreateProcedure
+CREATE DEFINER = `root`@`localhost` PROCEDURE db.p(IN a INT, OUT b VARCHAR(10), INOUT c INT) SQL SECURITY INVOKER COMMENT 'p' MODIFIES SQL DATA BEGIN SELECT name INTO b FROM t WHERE id = a; SET c = c + 1; END
+----
+SOURCE_FILE
+  CREATE_PROCEDURE_STMT
+    WORD "CREATE"
+    DEFINER_CLAUSE
+      WORD "DEFINER"
+      OP "="
+      USER_NAME
+        QUOTED_IDENT "`root`"
+        OP "@"
+        QUOTED_IDENT "`localhost`"
+    WORD "PROCEDURE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "db"
+      DOT "."
+      NAME_REF
+        IDENT "p"
+    PARAM_LIST
+      L_PAREN "("
+      PARAM
+        WORD "IN"
+        NAME
+          IDENT "a"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      COMMA ","
+      PARAM
+        WORD "OUT"
+        NAME
+          IDENT "b"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "VARCHAR"
+          TYPE_MODIFIERS
+            L_PAREN "("
+            LITERAL
+              NUMBER "10"
+            R_PAREN ")"
+      COMMA ","
+      PARAM
+        WORD "INOUT"
+        NAME
+          IDENT "c"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "INT"
+      R_PAREN ")"
+    ROUTINE_OPTION
+      SQL_SECURITY
+        WORD "SQL"
+        WORD "SECURITY"
+        WORD "INVOKER"
+    ROUTINE_OPTION
+      WORD "COMMENT"
+      STRING "'p'"
+    ROUTINE_OPTION
+      WORD "MODIFIES"
+      WORD "SQL"
+      WORD "DATA"
+    ROUTINE_BODY
+      COMPOUND_STMT
+        WORD "BEGIN"
+        SELECT_STMT
+          SELECT_CORE
+            WORD "SELECT"
+            TARGET_LIST
+              TARGET
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "name"
+            INTO_CLAUSE
+              WORD "INTO"
+              INTO_VARS
+                NAME_REF
+                  IDENT "b"
+            FROM_CLAUSE
+              WORD "FROM"
+              TABLE_REF
+                QUALIFIED_NAME
+                  NAME_REF
+                    IDENT "t"
+            WHERE_CLAUSE
+              WORD "WHERE"
+              BIN_EXPR
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "id"
+                BIN_OP
+                  OP "="
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "a"
+        SEMICOLON ";"
+        SET_STMT
+          WORD "SET"
+          SET_ASSIGNMENT
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "c"
+            OP "="
+            SET_VALUE
+              BIN_EXPR
+                COLUMN_REF
+                  QUALIFIED_NAME
+                    NAME_REF
+                      IDENT "c"
+                BIN_OP
+                  OP "+"
+                LITERAL
+                  NUMBER "1"
+        SEMICOLON ";"
+        WORD "END"
