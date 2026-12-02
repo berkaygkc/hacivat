@@ -115,6 +115,10 @@ pub struct FormatOptions {
 /// The VALUES matrix is off above this many rows (`alg/13` SQL-FMT-01 step 5, FMT-13).
 pub const MAX_MATRIX_ROWS: usize = 1000;
 
+/// ## m5-t30-fr1: the VALUES matrix is off above this many values in all (a bounded alignment
+/// cost; a matrix that wide is no longer readable either).
+pub const MAX_MATRIX_CELLS: usize = 100_000;
+
 impl Default for FormatOptions {
     fn default() -> Self {
         FormatOptions::preset(Preset::Default)

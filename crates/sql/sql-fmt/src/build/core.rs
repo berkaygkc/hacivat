@@ -456,17 +456,28 @@ impl<'a> Builder<'a> {
         {
             sep = Sep::HardLine;
         }
+        // Trailing: the comments up to the first one that starts its line. A hint first in the
+        // gap stays inline after its keyword even from the next line (it is read either way);
+        // a hint after a comment keeps its place after it (## m5-t30-fr1, C2: moving it in
+        // front of the comment would make the server read it).
         let split = next
             .before
             .iter()
-            .position(|c| c.own_line && !c.is_hint())
+            .enumerate()
+            .position(|(i, c)| c.own_line && !(i == 0 && c.is_hint()))
             .unwrap_or(next.before.len());
         let (trailing, leading) = next.before.split_at(split);
         let mut parts = Vec::new();
         let mut line_comment = false;
-        for c in trailing {
+        let opener = matches!(prev.last.kind(), K::L_PAREN | K::L_BRACK);
+        for (i, c) in trailing.iter().enumerate() {
             self.emitted += 1;
             let text = self.doc.text(c.token.text());
+            // Right after `(` a block comment is glued (`f(/* none */)`, ## m5-t30-fr1).
+            if i == 0 && opener && !c.is_line() {
+                parts.push(text);
+                continue;
+            }
             let space = self.doc.space();
             if c.is_line() {
                 let body = self.doc.concat([space, text]);
@@ -483,8 +494,13 @@ impl<'a> Builder<'a> {
         {
             sep = Sep::HardLine;
         }
-        if !trailing.is_empty() && sep == Sep::Glue && !line_comment && !closer {
-            sep = Sep::Space;
+        if !trailing.is_empty() && !line_comment && !closer {
+            // A block comment is never glued to the next token (`(/* c */ a`).
+            sep = match sep {
+                Sep::Glue => Sep::Space,
+                Sep::SoftLine => Sep::Line,
+                s => s,
+            };
         }
         parts.push(self.sep_doc(sep));
         for c in leading {
@@ -657,6 +673,19 @@ impl<'a> Builder<'a> {
                 let gid = self.doc.group_id();
                 parts.push(self.paren_span(&els[i..=j], gid, None));
                 i = j + 1;
+                continue;
+            }
+            // A PostgreSQL slice written glued (`1:2`) is one text: the printer's `needs_space`
+            // reads `:` before a name or number as a psql variable's sigil and would space it.
+            if is_pg(self.ctx.id)
+                && let (Some(colon), Some(after)) = (els.get(i + 1), els.get(i + 2))
+                && colon.is_tok(K::OP)
+                && colon.first.text() == ":"
+                && glued_originally(&colon.first)
+                && glued_originally(&after.first)
+            {
+                parts.push(self.verbatim(&e.first, &after.last));
+                i += 3;
                 continue;
             }
             if e.is_tok(K::IDENT) {

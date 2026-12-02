@@ -28,7 +28,16 @@
 //! so is every gap next to a statement left verbatim. A `;` is never added. The text after the
 //! last statement gets a line break when it has none and `format.final_newline` is on. These
 //! edits are checked once more over the whole text (same tokens, same comments) and dropped if
-//! that fails.
+//! that fails. The gap after a `COPY … FROM STDIN` is never edited (its data starts on the next
+//! line).
+//!
+//! **The split is kept** (## m5-t30-fr1, C1): the edited text is split again with the dialect's
+//! client (psql, the mysql client) in Run's and the editor's mode; if any statement, its
+//! terminator, its confidence, its `COPY` data or a client command differs, the statements
+//! around the first difference are refused (`SplitChanged`) and the rest checked again (at
+//! most 8 rounds, then nothing is edited). This catches what no statement-level proof can: a
+//! line-start keyword the editor's heuristic reads as a new statement, a statement moved into
+//! `COPY` data.
 //!
 //! **Dialects.** PostgreSQL (and the PG-wire dialects), MySQL and MariaDB have builders. Every
 //! other dialect (SQLite in v1, SQL Server, …) gets the keyword-case normaliser only (SQL-FMT-03,
@@ -44,9 +53,10 @@
 
 use std::cell::Cell;
 
-use sql_dialect::{DialectCtx, DialectId};
+use sql_dialect::{ClientFlavor, DialectCtx, DialectId};
 use sql_lexer::TokenKind;
 use sql_parser::{Limits, Parse, ParseMode, StrictParseError, parse_statement, validate_strict};
+use sql_split::{Confidence, SplitMode, SplitStart, split_from};
 use sql_syntax::{NodeOrToken, SyntaxNode};
 use sql_text::{TextEdit, TextRange, TextSize};
 
@@ -62,7 +72,9 @@ pub(crate) mod core;
 pub mod mysql;
 pub mod pg;
 
-/// One statement of the text and its parse.
+/// One statement of the text and its parse. `range` is the statement's **strict** range from
+/// the editor's split (`sql_split::Stmt::strict`: first to last code token, without leading
+/// comments or terminator); `parse` is the parse of exactly `text[range]` (## m5-t30-fr1).
 #[derive(Debug, Clone, Copy)]
 pub struct ParsedStmt<'a> {
     pub range: TextRange,
@@ -88,6 +100,9 @@ pub enum SkipReason {
     FormatOff,
     /// A comment the builder could not place (pgls: refuse rather than drop it).
     CommentUnplaceable,
+    /// ## m5-t30-fr1 (C1): the edits would change how the text splits into statements (for Run
+    /// or the editor: a boundary, `COPY` data, a client command, a boundary's confidence).
+    SplitChanged,
 }
 
 /// The edits that format `range`, and the statements left verbatim. No `Default`: "no edit and
@@ -107,7 +122,10 @@ fn has_builders(ctx: &DialectCtx) -> bool {
 }
 
 /// Formats the statements of `stmts` that `range` touches (module docs). `stmts` are the
-/// text's statements in order, each with the parse of its own text (`text[stmt.range]`).
+/// text's statements in order, not overlapping, each `range` a statement's **strict** range as
+/// the editor's split gives it (`sql_split::Stmt::strict`: first to last code token, no leading
+/// comments, no terminator), each with the parse of exactly that text (`text[stmt.range]`).
+/// Anything else is refused (`Unsupported`, `CommentUnplaceable`).
 pub fn format_range(
     text: &str,
     stmts: &[ParsedStmt<'_>],
@@ -115,47 +133,272 @@ pub fn format_range(
     opts: &FormatOptions,
     ctx: &DialectCtx,
 ) -> FormatResult {
-    let mut edits = Vec::new();
     let mut skipped = Vec::new();
     let selected: Vec<usize> = (0..stmts.len())
         .filter(|&i| stmts[i].range.intersect(range).is_some())
         .collect();
     if selected.is_empty() {
-        return FormatResult { edits, skipped };
+        return FormatResult {
+            edits: Vec::new(),
+            skipped,
+        };
     }
-    if !has_builders(ctx) {
-        // One pass over the selected statements (it lexes and splits the whole text once).
-        let first = stmts[selected[0]].range.start();
-        let last = stmts[selected[selected.len() - 1]].range.end();
-        edits = crate::normalize_keywords(
-            text,
-            TextRange::new(first, last.max(first)),
-            opts.keyword_case,
-            ctx,
-        );
-        return FormatResult { edits, skipped };
+    // Statements out of order or overlapping are no split of the text: refuse them all.
+    let ordered = stmts
+        .windows(2)
+        .all(|w| w[0].range.end() <= w[1].range.start())
+        && stmts
+            .iter()
+            .all(|s| usize::from(s.range.end()) <= text.len());
+    if !ordered {
+        return FormatResult {
+            edits: Vec::new(),
+            skipped: selected
+                .iter()
+                .map(|&i| (stmts[i].range, SkipReason::Unsupported))
+                .collect(),
+        };
     }
     let off = comments::format_off_regions(text, ctx);
+    if !has_builders(ctx) {
+        return keyword_case_only(text, stmts, &selected, &off, opts, ctx);
+    }
     let eol = dominant_eol(text);
-    let mut formatted = vec![false; stmts.len()];
+    let mut per_stmt: Vec<Option<Vec<TextEdit>>> = vec![None; stmts.len()];
     for &i in &selected {
         let s = &stmts[i];
         match format_statement(text, s, &off, opts, ctx, eol) {
-            Ok(e) => {
-                edits.extend(e);
-                formatted[i] = true;
-            }
+            Ok(e) => per_stmt[i] = Some(e),
             Err(reason) => skipped.push((s.range, reason)),
         }
     }
-    let gaps = gap_edits(text, stmts, &selected, &formatted, opts, ctx, eol);
+    // ## m5-t30-fr1 (C1): the edits may not change how the text splits into statements, for
+    // Run or for the editor. A statement whose edits (or whose gaps') do is refused, and the
+    // rest are checked again.
+    let client = crate::verify::client_for(ctx.id);
+    let before = Shape::of(text, ctx, client);
+    let no_gap_after = copy_statements(stmts, &before);
+    for _ in 0..MAX_SPLIT_ROUNDS {
+        let edits = assemble(
+            text,
+            stmts,
+            &selected,
+            &per_stmt,
+            &no_gap_after,
+            opts,
+            ctx,
+            eol,
+        );
+        let mut out = text.to_owned();
+        for e in edits.iter().rev() {
+            if e.apply(&mut out).is_err() {
+                out.clear();
+                break;
+            }
+        }
+        let Some(at) = before.first_difference(&Shape::of(&out, ctx, client)) else {
+            skipped.sort_by_key(|(r, _)| r.start());
+            return FormatResult { edits, skipped };
+        };
+        let culprits: Vec<usize> = selected
+            .iter()
+            .copied()
+            .filter(|&i| per_stmt[i].is_some() && stmts[i].range.intersect(at).is_some())
+            .collect();
+        if culprits.is_empty() {
+            break;
+        }
+        for i in culprits {
+            per_stmt[i] = None;
+            skipped.push((stmts[i].range, SkipReason::SplitChanged));
+        }
+    }
+    // Still not proven after the rounds (or nothing to blame): refuse every edit.
+    for &i in &selected {
+        if per_stmt[i].take().is_some() {
+            skipped.push((stmts[i].range, SkipReason::SplitChanged));
+        }
+    }
+    skipped.sort_by_key(|(r, _)| r.start());
+    FormatResult {
+        edits: Vec::new(),
+        skipped,
+    }
+}
+
+/// How many statements may be refused one round at a time before every edit is refused.
+const MAX_SPLIT_ROUNDS: usize = 8;
+
+/// The statements' edits (formatted ones only), the gap edits between them, checked over the
+/// whole text, merged where they touch.
+#[allow(clippy::too_many_arguments)]
+fn assemble(
+    text: &str,
+    stmts: &[ParsedStmt<'_>],
+    selected: &[usize],
+    per_stmt: &[Option<Vec<TextEdit>>],
+    no_gap_after: &[bool],
+    opts: &FormatOptions,
+    ctx: &DialectCtx,
+    eol: Eol,
+) -> Vec<TextEdit> {
+    let formatted: Vec<bool> = per_stmt.iter().map(Option::is_some).collect();
+    let mut edits: Vec<TextEdit> = per_stmt.iter().flatten().flatten().cloned().collect();
+    let gaps = gap_edits(
+        text,
+        stmts,
+        selected,
+        &formatted,
+        no_gap_after,
+        opts,
+        ctx,
+        eol,
+    );
     if !gaps.is_empty() {
         let mut all = edits.clone();
-        all.extend(gaps.iter().cloned());
+        all.extend(gaps);
         if whole_text_kept(text, &all, ctx) {
             edits = all;
         }
     }
+    coalesced(text, edits)
+}
+
+/// The split facts formatting must keep (C1): per mode (Run's `Execution`, the editor's
+/// `Editor`), each statement's code (white space dropped, ASCII lower case: what formatting
+/// may change), whether it is terminated, its confidence and its `COPY` data, and the client
+/// commands.
+#[derive(Debug, PartialEq, Eq)]
+struct Shape {
+    modes: Vec<(Vec<StmtShape>, Vec<TextRange>, Vec<String>)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct StmtShape {
+    code: String,
+    terminated: bool,
+    exact: bool,
+    copy_rows: Option<String>,
+}
+
+impl Shape {
+    fn of(text: &str, ctx: &DialectCtx, client: ClientFlavor) -> Shape {
+        let squeeze = |r: TextRange| -> String {
+            text.get(usize::from(r.start())..usize::from(r.end()))
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| c.to_ascii_lowercase())
+                .collect()
+        };
+        let modes = [SplitMode::Execution, SplitMode::Editor]
+            .into_iter()
+            .map(|mode| {
+                let split = split_from(text, ctx, client, mode, &SplitStart::default());
+                let mut shapes = Vec::new();
+                let mut ranges = Vec::new();
+                for s in split.statements() {
+                    shapes.push(StmtShape {
+                        code: squeeze(s.strict),
+                        terminated: s.terminator.is_some(),
+                        exact: s.confidence == Confidence::Exact,
+                        copy_rows: s.copy_data.map(|c| {
+                            text.get(usize::from(c.rows.start())..usize::from(c.rows.end()))
+                                .unwrap_or_default()
+                                .to_owned()
+                        }),
+                    });
+                    ranges.push(s.strict);
+                }
+                let commands = split
+                    .client
+                    .iter()
+                    .map(|c| format!("{:?}{}", c.kind, squeeze(c.range)))
+                    .collect();
+                (shapes, ranges, commands)
+            })
+            .collect();
+        Shape { modes }
+    }
+
+    /// The range (in this shape's text) around the first statement that differs in `other`:
+    /// that statement and the one before it (a gap edit after it may be the cause). `None` when
+    /// they agree.
+    fn first_difference(&self, other: &Shape) -> Option<TextRange> {
+        for ((a, ranges, ca), (b, _, cb)) in self.modes.iter().zip(&other.modes) {
+            let i = match a.iter().zip(b).position(|(x, y)| x != y) {
+                Some(i) => i,
+                None if a.len() != b.len() => a.len().min(b.len()),
+                None if ca != cb => {
+                    // A client command moved: blame everything (the whole text).
+                    let end = ranges.last().map_or(TextSize::from(0), |r| r.end());
+                    return Some(TextRange::new(TextSize::from(0), end));
+                }
+                None => continue,
+            };
+            let Some(last) = ranges.len().checked_sub(1) else {
+                // No statement before: blame the whole text (fail closed).
+                return Some(TextRange::new(TextSize::from(0), TextSize::from(u32::MAX)));
+            };
+            let hi = ranges[i.min(last)];
+            let lo = ranges[i.saturating_sub(1).min(last)];
+            return Some(TextRange::new(lo.start(), hi.end().max(lo.start())));
+        }
+        None
+    }
+}
+
+/// Per statement, whether it streams `COPY` data (`COPY … FROM STDIN`): the gap after it is
+/// never edited (its data begins on the next line, C1).
+fn copy_statements(stmts: &[ParsedStmt<'_>], shape: &Shape) -> Vec<bool> {
+    let copies: Vec<TextRange> = shape
+        .modes
+        .iter()
+        .flat_map(|(shapes, ranges, _)| {
+            shapes
+                .iter()
+                .zip(ranges)
+                .filter(|(s, _)| s.copy_rows.is_some())
+                .map(|(_, r)| *r)
+        })
+        .collect();
+    stmts
+        .iter()
+        .map(|s| copies.iter().any(|c| c.intersect(s.range).is_some()))
+        .collect()
+}
+
+/// Dialects without builders: the keyword-case normaliser over each run of selected statements
+/// outside `-- hacivat-format: off` regions (those are reported `FormatOff`).
+fn keyword_case_only(
+    text: &str,
+    stmts: &[ParsedStmt<'_>],
+    selected: &[usize],
+    off: &[TextRange],
+    opts: &FormatOptions,
+    ctx: &DialectCtx,
+) -> FormatResult {
+    let mut edits = Vec::new();
+    let mut skipped = Vec::new();
+    let mut run: Option<TextRange> = None;
+    let flush = |run: &mut Option<TextRange>, edits: &mut Vec<TextEdit>| {
+        if let Some(r) = run.take() {
+            edits.extend(crate::normalize_keywords(text, r, opts.keyword_case, ctx));
+        }
+    };
+    for &i in selected {
+        let r = stmts[i].range;
+        if off.iter().any(|o| o.intersect(r).is_some()) {
+            skipped.push((r, SkipReason::FormatOff));
+            flush(&mut run, &mut edits);
+            continue;
+        }
+        run = Some(match run {
+            Some(open) => TextRange::new(open.start(), r.end()),
+            None => r,
+        });
+    }
+    flush(&mut run, &mut edits);
     FormatResult {
         edits: coalesced(text, edits),
         skipped,
@@ -172,6 +415,13 @@ fn coalesced(text: &str, mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
         if let Some(prev) = out.last_mut()
             && e.delete.start() <= prev.delete.end()
         {
+            // Touching edits only: statements never overlap (checked in `format_range`), and a
+            // statement's own edits never overlap (`minimal_edits`).
+            debug_assert!(
+                e.delete.start() == prev.delete.end()
+                    || (e.delete.is_empty() && e.delete.start() == prev.delete.start()),
+                "overlapping edits {prev:?} {e:?}"
+            );
             let between = text
                 .get(usize::from(prev.delete.end())..usize::from(e.delete.start()))
                 .unwrap_or_default();
@@ -311,11 +561,13 @@ fn simple_gap(gap: &str, ctx: &DialectCtx) -> Option<Option<usize>> {
 }
 
 /// The edits between formatted statements and after the last one (module docs).
+#[allow(clippy::too_many_arguments)]
 fn gap_edits(
     text: &str,
     stmts: &[ParsedStmt<'_>],
     selected: &[usize],
     formatted: &[bool],
+    no_gap_after: &[bool],
     opts: &FormatOptions,
     ctx: &DialectCtx,
     eol: Eol,
@@ -324,7 +576,7 @@ fn gap_edits(
     let mut out = Vec::new();
     for pair in selected.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        if b != a + 1 || !formatted[a] || !formatted[b] {
+        if b != a + 1 || !formatted[a] || !formatted[b] || no_gap_after[a] {
             continue;
         }
         let (start, end) = (stmts[a].range.end(), stmts[b].range.start());
@@ -351,6 +603,7 @@ fn gap_edits(
     if opts.final_newline
         && let Some(&last) = selected.last()
         && formatted[last]
+        && !no_gap_after[last]
         && last + 1 == stmts.len()
     {
         let start = stmts[last].range.end();

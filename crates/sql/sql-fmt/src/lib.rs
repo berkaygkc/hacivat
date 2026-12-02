@@ -27,7 +27,7 @@ pub use build::{FormatResult, ParsedStmt, SkipReason, format_range};
 pub use edits::verified_edits;
 pub use options::{
     ClauseBreak, CommaStyle, FormatOptions, Indent, KeywordCase, LogicalOperatorStyle,
-    MAX_MATRIX_ROWS,
+    MAX_MATRIX_CELLS, MAX_MATRIX_ROWS,
 };
 pub use presets::Preset;
 pub use token_case::normalize_keywords;

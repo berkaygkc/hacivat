@@ -27,7 +27,7 @@ use sql_syntax::{SyntaxKind as K, SyntaxNode};
 
 use crate::build::core::{Builder, El, Sep, elems, glued_originally, is_word_token};
 use crate::doc::{AlignGroupId, DocId};
-use crate::options::MAX_MATRIX_ROWS;
+use crate::options::{MAX_MATRIX_CELLS, MAX_MATRIX_ROWS};
 
 impl Builder<'_> {
     /// `VALUES (…), (…)` (module docs), with any clause after the rows on its own line.
@@ -59,8 +59,23 @@ impl Builder<'_> {
         // start its own line, so no matrix there.
         let glued_first =
             self.mysql && glued_originally(&rows[0].first) && is_word_token(&els[k - 1].last);
-        let matrix =
-            self.opts.values_matrix && !glued_first && (2..=MAX_MATRIX_ROWS).contains(&count);
+        // ## m5-t30-fr1: the matrix is also off above MAX_MATRIX_CELLS values (1,000 rows of
+        // 100 columns), so its cells (an alignment cell per value, measured and padded) stay a
+        // bounded cost; such a statement is formatted as a plain list instead.
+        let cells: usize = rows
+            .iter()
+            .filter_map(|e| e.node())
+            .map(|r| {
+                1 + r
+                    .children_with_tokens()
+                    .filter(|c| c.kind() == K::COMMA)
+                    .count()
+            })
+            .sum();
+        let matrix = self.opts.values_matrix
+            && !glued_first
+            && (2..=MAX_MATRIX_ROWS).contains(&count)
+            && cells <= MAX_MATRIX_CELLS;
         let (first_sep, line) = if matrix {
             (Sep::HardLine, Sep::HardLine)
         } else {

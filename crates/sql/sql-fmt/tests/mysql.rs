@@ -156,10 +156,18 @@ fn corpus_formats(name: &str, text: &str, ctx: DialectCtx) -> (usize, usize) {
         let opts = FormatOptions::preset(preset);
         let f = format_in(text, ctx, &opts);
         for (i, why) in &f.skipped {
+            // Verbatim by design: a parse error, a grammar not written yet, or a layout the
+            // editor's split would read as two statements (fr1 C1: `REPLACE(` at a line start).
             assert!(
-                matches!(why, SkipReason::ParseError | SkipReason::Unsupported),
+                matches!(
+                    why,
+                    SkipReason::ParseError | SkipReason::Unsupported | SkipReason::SplitChanged
+                ),
                 "{name} {preset:?}: statement {i} skipped: {why:?}"
             );
+            if *why == SkipReason::SplitChanged {
+                println!("HV-FACT m5-t30 {name} {preset:?}: statement {i} SplitChanged");
+            }
         }
         let (a, b) = (text.to_owned(), f.output.clone());
         let ok = sql_text::stack::spawn_big_stack("fmt-check".into(), move || {

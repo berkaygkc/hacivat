@@ -23,9 +23,13 @@
 //! refuses the statement (`CommentUnplaceable`, left verbatim) when one is missing, rather than
 //! dropping it (pgls).
 //!
-//! Optimizer hints (`/*+ … */`) are trivia in the tree but code for verification; they are
-//! always printed inline right after the element before them, so a hint stays next to its
-//! keyword (alg/13 SQL-FMT-01 per-dialect hazards).
+//! Optimizer hints (`/*+ … */`) are trivia in the tree but code for verification. A hint first
+//! in its gap (right after its keyword, read by the server) is printed inline after the element
+//! before it, even when it was on the next line, so it stays next to its keyword (alg/13
+//! SQL-FMT-01 per-dialect hazards). A hint after a comment (ignored by the server) keeps its
+//! place after that comment, on its own line when it started one (## m5-t30-fr1, C2): comments
+//! and hints never change order within a gap, and `verify` refuses any change in whether a hint
+//! is read.
 
 use sql_dialect::DialectCtx;
 use sql_lexer::TokenKind;
@@ -84,11 +88,19 @@ pub(crate) fn between(prev: Option<&SyntaxToken>, next: &SyntaxToken) -> Vec<Cmt
     for t in &trivia {
         match t.kind() {
             SyntaxKind::NEWLINE => {
-                newlines += 1;
-                if let Some(c) = out.last_mut().filter(|_| newlines == 1) {
+                // A token may hold several line breaks (## m5-t30-fr1: `\n\n` is one token, so
+                // the blank line before a comment was lost); a lone `\r` counts too.
+                let text = t.text();
+                let breaks = text.matches('\n').count() + text.matches('\r').count()
+                    - text.matches("\r\n").count();
+                if newlines == 0
+                    && breaks > 0
+                    && let Some(c) = out.last_mut()
+                {
                     let c: &mut Cmt = c;
                     c.newline_after = true;
                 }
+                newlines += breaks.max(1);
             }
             k if is_comment(k) => {
                 out.push(Cmt {

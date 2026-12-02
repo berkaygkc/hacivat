@@ -4455,3 +4455,67 @@ edit (a `cfg` on an undeclared feature is also an `unexpected_cfgs` warning). It
 fetched corpus (`cargo xtask fetch-pg-regress`), checks its FNV digest, and runs in the gate's
 `--ignored` line (release) and belongs in the nightly `sql-differential` job (**carry,
 controller:** add `cargo test --release -p sql-fmt --test regress_idempotent -- --ignored` there).
+
+## m5-t30-fr1 — review fix round 1 (supersedes the m5-t30 points named below)
+
+Hostile review of `c7c553f4` (the PG regress figures reproduced; literals, operators, DELIMITER,
+`\g`, BEGIN ATOMIC, the edit merging, the fingerprint, the stack and the sizes held). Two
+critical findings, one important, minors. Tests: `sql-fmt/tests/review_t30_fr1.rs`.
+
+- **C1 (controller ruling) — the split is kept.** A gap rewrite turned `copy t from stdin;
+  select 1;` into COPY data (`SELECT 1;` moved to the data line). `format_range` now splits the
+  edited text again with the dialect's client (`verify::client_for`: psql, the mysql client) in
+  both `SplitMode::Execution` and `Editor` and compares, per statement, its code (white space
+  dropped, ASCII lower case), its terminator, its confidence (Exact/Heuristic) and its `COPY`
+  data, and the client commands. A difference refuses the formatted statements overlapping
+  the first differing statement and the one before it (new `SkipReason::SplitChanged`) and
+  checks again, at most 8 rounds; then no edit at all. The gap after a statement with `COPY`
+  data (`COPY … FROM STDIN`) is never edited. Supersedes "Between statements" in `## m5-t30`
+  where it implied the gap check alone was enough.
+- **Important — `WITH … INSERT … SELECT`, `CREATE VIEW v AS WITH … SELECT`.** The editor
+  split's line-start `SELECT` heuristic cuts the formatted statement in two; the C1 check
+  refuses it (`SplitChanged`, verbatim). On REL_17_2 that is 5 statements of 38,190 with
+  Default (15 Compact-60, 12 Aligned-60); in the MySQL read corpus Compact's `REPLACE(` at a
+  line start is one. **Carry C-M5-7 (sql-split owner):** the Editor heuristic should not start
+  a statement at a line-start `SELECT`/`REPLACE` inside an open `WITH … INSERT`/`CREATE VIEW …
+  AS` or a select list; sql-split is not changed here.
+- **C2 (controller ruling) — hints stay read or ignored.** A hint after a comment
+  (`select -- c\n/*+ SET_VAR(…) */ …`, ignored by the server) was printed in front of the
+  comment (read). Now comments and hints never change order within a gap: only a hint first
+  in its gap (read) is pulled inline after its keyword; a hint after a comment keeps its place
+  after it, on its own line when it started one (supersedes "Optimizer hints are always inline"
+  in `## m5-t30`). And `verify::check` (named edit, T29's file) refuses any change in whether a
+  hint is read: a hint is read when nothing but white space lies between it and the code token
+  before it (new `VerifyError::HintMoved { at }`). Tested for SELECT, UPDATE, INSERT, DELETE,
+  REPLACE with `--`, `#` and `/* */` comments, MySQL and MariaDB.
+- **Minors.**
+  - The normaliser-only dialects (SQLite) honour `-- hacivat-format: off/on` (`FormatOff`).
+  - `ParsedStmt.range` is documented as the editor split's **strict** range, the parse of
+    exactly that text; statements out of order or overlapping are refused (`Unsupported`), and
+    `coalesced` asserts (debug) that it merges only touching edits.
+  - `semicolon_newline` after a gap holding a comment: the gap is left as written (the `;` stays
+    after the comment's line), tested.
+  - One blank line between own-line comments is kept: a `NEWLINE` token can hold several line
+    breaks; `comments::between` counts the breaks, not the tokens.
+  - `f(/* none */)`: a block comment right after `(` is glued to it; a block comment is never
+    glued to the token after it (`f(/* c */ a)`). PostgreSQL slices: `:` glued, and a slice
+    written glued (`e[1:2]`) is one text (the printer's `needs_space` would space `:2` as a psql
+    sigil).
+  - **Size guard (my call):** the VALUES matrix is also off above `MAX_MATRIX_CELLS` (100,000
+    values); such a statement is formatted as a plain list. The cost of formatting is linear
+    elsewhere (FMT-13's timing test); the matrix is the only place where one statement's cells
+    each become an alignment cell, and a matrix that wide is not readable anyway. No skip
+    reason: the statement is still formatted. Cancellation stays with the caller (Task 40 runs
+    one `format_range` per range on the parse pool and can drop a stale result).
+  - **Carry (Task 40):** psql variables (`:v`, `:'v'`, `:"v"`) are fingerprinted as Run sends
+    them (R-M5-69), but no Strict-accepted statement with one is formatted end to end yet (the
+    PG grammar rejects them in these positions); exercise that path once the editor passes such
+    statements.
+- **Test harness and corpus split (Minor 2).** `sql_testkit::golden::ide::statements` (named
+  edit, T10's file) and the `sql-fmt` test harness split with the dialect's client, as the
+  editor does.
+- **Facts.** REL_17_2 (release, `--ignored`): 38,185 of 38,190 Strict-accepted statements
+  formatted (99.99 %), 5 `SplitChanged`, 0 verification failures (Compact-60: 38,175, 15;
+  Aligned-60: 38,178, 12). The reviewer's whole-file probe over the 222 regression scripts
+  (Default and Compact with `semicolon_newline`, `final_newline`, two blank lines, width 40):
+  0 files whose Execution or Editor split changed.
