@@ -3059,3 +3059,45 @@ the error style's timing to follow R-M5-13 exactly, plus four minors. Merged `m5
 - **Budgets after this round** (release, load average about 29): `l2_never_blocks_typing` p95
   2.09 ms, max 2.25 ms; `change()` p95 0.0014 ms with the idle timer re-armed per edit;
   viewport decorations p95 0.016 ms exact, 0.030 ms rebased (hold decision included).
+
+## m5-t24-fr2 — review fix round 2 (supersedes the m5-t24-fr1 points named below)
+
+(The re-review of `5decf9fe` found I1/I2 fixed, no blink across 13 typing sweeps, the idle
+timer clean and the underline layering correct; one Important finding, N1. Merged `m5` at
+`00c73266` first.)
+
+- **N1: the error hold costs what is in view, never history** (supersedes `m5-t24-fr1`'s
+  `ErrorHold` lists). The review's hostile document, 25,000 × `SELECT a FORM t WHERE b = 2 AND c
+  = 3 OR d = 4;` (1.2 MB), scrolled top to bottom, cost about 40 ms a frame and rising, and a
+  keystroke after the scroll 4–8 ms: `shown`/`held` were `Vec`s of every span ever painted,
+  searched linearly, and every edit rebased them all.
+  - `shown` and `held` are sorted sets of `(start, end)`; a frame reads and changes only the
+    spans touching the range it paints (range queries; the error spans in view are
+    binary-searched).
+  - Spans farther than `hold_window` from the painted range (four times the range, at least
+    16 KiB: a few viewports) are forgotten before a rebase, so an edit maps only the spans near
+    the view, and whenever more than `HOLD_CAP` (4,096) are kept, so a long scroll keeps a
+    bounded set.
+  - Forgetting a far drawn span is within R-M5-13: it was not on screen, and it can only wait
+    once, if it comes back as new in the caret's statement. A frame whose rows are split by a
+    fold larger than the window is the one case where a drawn span in view can be forgotten
+    (it then waits once if it is in the caret's statement).
+  - Tests: `the_hold_keeps_only_the_spans_near_the_view` (unit: 20,000 views, at most
+    `HOLD_CAP` spans, all near the view, a drawn span in view stays drawn) and the release perf
+    test `the_error_hold_costs_what_is_in_view_not_history` on the review's document: scroll
+    frames p95 ≤ 2 ms, the last quarter's mean at most twice the first quarter's (+0.25 ms), a
+    keystroke's frame after the scroll p95 ≤ 4 ms and at most three times the one before the
+    scroll (+0.5 ms). Measured in release at a load average of about 35: scroll p95 0.17 ms
+    (first quarter mean 0.23 ms, last 0.09 ms), keystroke p95 2.66 ms before the scroll and
+    1.12 ms after it. The same test against `5decf9fe`'s hold: scroll p95 140 ms (10.8 ms
+    rising to 91.9 ms), keystroke after the scroll 59 ms: it fails.
+- **Recorded, no code (minors).**
+  - Enter inside a multi-line statement can release the hold (the review saw it): the caret's
+    region is the editor split's statement at the editor's version, and the new line can leave
+    the caret outside the span the held error is in. The diagnostics field does the same
+    (`m5-t08`'s `caret_statement` reads the same `statements`), so the two stay alike; it is
+    kept.
+  - **Carry for Task 39:** on the same bytes the L2 error style (`text_3` underline over the
+    token's ink) and Task 8's parse-error squiggle (red wavy) can both draw. Task 39, which
+    feeds the parse errors to the diagnostics field, decides which one wins there (or whether
+    the underline steps aside where a squiggle is drawn).

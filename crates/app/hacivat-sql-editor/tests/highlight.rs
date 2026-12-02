@@ -554,3 +554,110 @@ fn typing_a_broken_statement_never_flips_a_token(cx: &mut TestAppContext) {
         assert!(seen.iter().all(Option::is_some), "{typed:?}: {seen:?}");
     }
 }
+
+// ## m5-t24-fr2 (N1)
+/// The error hold costs what is in view, never history: on 25,000 broken statements (1.2 MB,
+/// every one with error spans), a scroll from the top to the bottom keeps its frames within the
+/// decorations budget and as fast at the end as at the start, and a keystroke's frame after the
+/// scroll stays as fast as one before it.
+#[gpui::test]
+#[ignore = "perf"]
+fn the_error_hold_costs_what_is_in_view_not_history(cx: &mut TestAppContext) {
+    use hacivat_ui_editor::LanguageService as _;
+    if std::env::var_os("HACIVAT_PERF").is_none_or(|v| v != "1") {
+        return;
+    }
+    let text = "SELECT a FORM t WHERE b = 2 AND c = 3 OR d = 4;\n".repeat(25_000);
+    let mut d = Doc::analysed(cx, &text, pg());
+    support::settle_syntax(cx, &d);
+    let lines = d.model.buffer().len_lines();
+    let view = |d: &Doc, line: usize| {
+        let b = d.model.buffer();
+        b.line_to_byte(line)..b.line_to_byte((line + 60).min(lines - 1))
+    };
+    let p95 = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() * 95 / 100]
+    };
+    let bottom = lines - 70;
+    // A keystroke's frame (the service's `change` and the viewport's decorations) in the
+    // bottom view, `n` times, the syntax settled every five.
+    let keystrokes = |d: &mut Doc, cx: &mut TestAppContext, n: usize| -> Vec<f64> {
+        let mut out = Vec::with_capacity(n);
+        for k in 0..n {
+            let r = view(d, bottom);
+            let at = r.start + 9 + (k % 10) * 49;
+            let tr = hacivat_text::Transaction {
+                changes: hacivat_text::ChangeSet::from_edits(
+                    d.model.buffer().len_bytes(),
+                    [(at..at, std::sync::Arc::from("x"))],
+                )
+                .unwrap(),
+                selection: Some(hacivat_text::SelectionSet::cursor(at + 1)),
+                ann: hacivat_text::Annotations {
+                    user_event: hacivat_text::UserEvent::InputType,
+                    add_to_history: false,
+                    time: std::time::Instant::now(),
+                    origin: hacivat_text::Origin::User,
+                },
+            };
+            let committed = d.model.dispatch(tr).unwrap();
+            let snap = d.model.snapshot();
+            let log = d.model.changelog().clone();
+            let svc = d.svc.clone();
+            out.push(cx.update(|cx| {
+                let t = std::time::Instant::now();
+                svc.change(support::DOC, &snap, &committed.desc, cx);
+                for s in svc.decoration_sources(support::DOC) {
+                    let _ = s.decorations(&snap, &log, r.clone());
+                }
+                t.elapsed().as_secs_f64() * 1e3
+            }));
+            if k % 5 == 4 {
+                support::settle_syntax(cx, d);
+            }
+        }
+        out
+    };
+    let before = p95(keystrokes(&mut d, cx, 40));
+    // One scroll from the top to the bottom, a viewport a frame.
+    let snap = d.snap();
+    let log = d.model.changelog().clone();
+    let sources = d.svc.decoration_sources(support::DOC);
+    let mut frames = Vec::new();
+    for line in (0..lines - 61).step_by(60) {
+        let r = view(&d, line);
+        let t = std::time::Instant::now();
+        for s in &sources {
+            let set = s.decorations(&snap, &log, r.clone());
+            assert!(!set.is_empty());
+        }
+        frames.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    let quarter = frames.len() / 4;
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let (first, last) = (
+        mean(&frames[..quarter]),
+        mean(&frames[frames.len() - quarter..]),
+    );
+    let scroll = p95(frames.clone());
+    let after = p95(keystrokes(&mut d, cx, 40));
+    println!(
+        "error hold on {} bytes: scroll p95 {scroll:.3} ms (first quarter {first:.3}, last \
+         {last:.3}); keystroke p95 before the scroll {before:.3} ms, after {after:.3} ms",
+        text.len()
+    );
+    assert!(scroll <= 2.0, "scroll frames p95 {scroll:.3} ms");
+    assert!(
+        last <= first * 2.0 + 0.25,
+        "frames grow with history: {first:.3} → {last:.3} ms"
+    );
+    assert!(
+        after <= 4.0,
+        "a keystroke after the scroll: p95 {after:.3} ms"
+    );
+    assert!(
+        after <= before * 3.0 + 0.5,
+        "a keystroke after the scroll {after:.3} ms, before it {before:.3} ms"
+    );
+}

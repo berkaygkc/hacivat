@@ -47,7 +47,7 @@
 //! the older analysis has no mark for.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -616,69 +616,137 @@ struct Cached {
 ///
 /// - A span not drawn before, that touches the statement holding the main caret (its smart
 ///   span from [`crate::statements`], ends included; without one, the caret's line), waits.
-/// - It shows when the caret leaves that statement, or when `PARSE_IDLE` (`hacivat_ui_editor::diagnostics`) passes after the
-///   last edit (the service's idle timer repaints then). No edit since the document opened
-///   counts as idle: an opened file's errors show at once.
+/// - It shows when the caret leaves that statement, or when `PARSE_IDLE`
+///   (`hacivat_ui_editor::diagnostics`) passes after the last edit (the service's idle timer
+///   repaints then). No edit since the document opened counts as idle: an opened file's errors
+///   show at once.
 /// - A span already drawn stays drawn, also when the caret moves into its statement: nothing
 ///   blinks on a caret move or a repeat.
+///
+/// ## m5-t24-fr2 (N1): **bounded by what is in view, never by history.** The spans are sorted
+/// sets (`(start, end)`); a frame reads and changes only the spans of the range it paints
+/// (range queries). Spans farther than [`HOLD_WINDOW`] from the painted range are forgotten
+/// before a rebase (so an edit maps only the spans near the view) and whenever more than
+/// [`HOLD_CAP`] are kept (a long scroll). Forgetting a far drawn span is allowed by R-M5-13: it
+/// was not on screen, and it can only wait once, if it comes back new in the caret's statement.
 #[derive(Debug, Default)]
 struct ErrorHold {
     version: u64,
-    shown: Vec<Range<usize>>,
-    held: Vec<Range<usize>>,
+    shown: BTreeSet<(usize, usize)>,
+    held: BTreeSet<(usize, usize)>,
+}
+
+/// The bytes around the painted range whose spans are kept: four times the range, at least
+/// 16 KiB (a few viewports).
+fn hold_window(range: &Range<usize>) -> Range<usize> {
+    let pad = (range.len() * 4).max(HOLD_WINDOW);
+    range.start.saturating_sub(pad)..range.end.saturating_add(pad)
+}
+
+/// [`hold_window`]'s least padding.
+const HOLD_WINDOW: usize = 16 * 1024;
+/// The most spans kept before the far ones are forgotten.
+const HOLD_CAP: usize = 4096;
+/// The longest error token a range query looks back for (a longer one starting before the
+/// painted range is left as it is until it comes into view whole).
+const LOOK_BACK: usize = 4096;
+
+/// The spans of `set` that touch `r`.
+fn touching(set: &BTreeSet<(usize, usize)>, r: &Range<usize>) -> Vec<(usize, usize)> {
+    set.range((r.start.saturating_sub(LOOK_BACK), 0)..(r.end, 0))
+        .filter(|(s, e)| *s < r.end && r.start < *e)
+        .copied()
+        .collect()
 }
 
 impl ErrorHold {
-    /// Brings the spans to `snap`'s version through `log` (none survive a gap).
-    fn follow(&mut self, snap: &Snapshot, log: &ChangeLog) {
+    /// Keeps only the spans inside `window`.
+    fn forget_outside(&mut self, window: &Range<usize>) {
+        let keep = |(s, e): &(usize, usize)| *e > window.start && *s < window.end;
+        self.shown.retain(keep);
+        self.held.retain(keep);
+    }
+
+    /// Forgets the spans far from `range` once more than [`HOLD_CAP`] are kept.
+    fn bound(&mut self, range: &Range<usize>) {
+        if self.shown.len() + self.held.len() > HOLD_CAP {
+            self.forget_outside(&hold_window(range));
+        }
+    }
+
+    /// Brings the spans near `range` to `snap`'s version through `log` (none survive a gap);
+    /// the far ones are forgotten first.
+    fn follow(&mut self, snap: &Snapshot, log: &ChangeLog, range: &Range<usize>) {
         if self.version == snap.version {
+            self.bound(range);
             return;
         }
         let from = self.version;
         let known =
             from < snap.version && log.version() == snap.version && log.descs_since(from).is_some();
-        let map = |list: &mut Vec<Range<usize>>| {
-            if known {
-                *list = list
-                    .drain(..)
-                    .filter_map(|r| match log.rebase(from, r, RangeKind::Content) {
-                        Rebased::Mapped(m) if !m.is_empty() => Some(m),
+        if known {
+            // The window in the older text: the spans that map near `range`.
+            let window = match log.descs_since(from) {
+                Some(descs) => {
+                    let descs: Vec<&ChangeDesc> = descs.collect();
+                    descs
+                        .iter()
+                        .rev()
+                        .fold(hold_window(range), |r, d| back_map(r, d))
+                }
+                None => 0..0,
+            };
+            self.forget_outside(&window);
+            let map = |set: &BTreeSet<(usize, usize)>| -> BTreeSet<(usize, usize)> {
+                set.iter()
+                    .filter_map(|&(s, e)| match log.rebase(from, s..e, RangeKind::Content) {
+                        Rebased::Mapped(m) if !m.is_empty() => Some((m.start, m.end)),
                         _ => None,
                     })
-                    .collect();
-            } else {
-                list.clear();
-            }
-        };
-        map(&mut self.shown);
-        map(&mut self.held);
+                    .collect()
+            };
+            self.shown = map(&self.shown);
+            self.held = map(&self.held);
+        } else {
+            self.shown.clear();
+            self.held.clear();
+        }
         self.version = snap.version;
     }
 
-    /// The spans of `errors` (over `range`, at the current version) to draw. `region`: the
-    /// caret's statement, or `None` when nothing waits (idle, or no edit since open).
+    /// The spans of `errors` (over `range`, at the current version, sorted) to draw.
+    /// `region`: the caret's statement, or `None` when nothing waits (idle, or no edit since
+    /// open).
     fn decide(
         &mut self,
         range: &Range<usize>,
         errors: &[Range<usize>],
         region: Option<&Range<usize>>,
     ) -> Vec<Range<usize>> {
+        let present =
+            |k: &(usize, usize)| errors.binary_search_by(|x| (x.start, x.end).cmp(k)).is_ok();
         // What is gone from this range is forgotten.
-        let gone = |x: &Range<usize>| overlaps(x, range) && !errors.contains(x);
-        self.shown.retain(|x| !gone(x));
-        self.held.retain(|x| !gone(x));
+        for k in touching(&self.shown, range) {
+            if !present(&k) {
+                self.shown.remove(&k);
+            }
+        }
+        for k in touching(&self.held, range) {
+            if !present(&k) {
+                self.held.remove(&k);
+            }
+        }
         let waits = |x: &Range<usize>| region.is_some_and(|s| x.start <= s.end && x.end >= s.start);
         let mut out = Vec::with_capacity(errors.len());
         for e in errors {
-            if self.shown.contains(e) {
+            let k = (e.start, e.end);
+            if self.shown.contains(&k) {
                 out.push(e.clone());
             } else if waits(e) {
-                if !self.held.contains(e) {
-                    self.held.push(e.clone());
-                }
+                self.held.insert(k);
             } else {
-                self.held.retain(|x| x != e);
-                self.shown.push(e.clone());
+                self.held.remove(&k);
+                self.shown.insert(k);
                 out.push(e.clone());
             }
         }
@@ -772,7 +840,7 @@ impl DecorationSource for HighlightSource {
         let errors: Vec<Range<usize>> = errors.into_iter().map(|(r, _)| r).collect();
         let drawn = {
             let mut hold = self.hold.borrow_mut();
-            hold.follow(snap, log);
+            hold.follow(snap, log, &range);
             let region = (!free).then(|| self.caret_region(snap));
             let drawn = hold.decide(&range, &errors, region.as_ref());
             self.shared.note_held(!hold.held.is_empty());
@@ -917,5 +985,38 @@ mod tests {
             ]
         );
         assert_eq!(overlay(vec![(0..3, H::Keyword)], &[]), [(0..3, H::Keyword)]);
+    }
+
+    // ## m5-t24-fr2 (N1)
+    /// A long scroll keeps at most `HOLD_CAP` spans, all near the view; a drawn span in view
+    /// stays drawn, also once the caret's statement holds it.
+    #[test]
+    fn the_hold_keeps_only_the_spans_near_the_view() {
+        let mut h = ErrorHold::default();
+        for i in 0..20_000 {
+            let r = i * 100..i * 100 + 100;
+            let e = r.start + 10..r.start + 14;
+            let drawn = h.decide(&r, std::slice::from_ref(&e), None);
+            assert_eq!(drawn.len(), 1);
+            h.bound(&r);
+            assert!(h.shown.len() + h.held.len() <= HOLD_CAP + 1);
+        }
+        let last = 19_999 * 100..20_000 * 100;
+        // The early views' spans are forgotten; the last view's is kept.
+        assert!(!h.shown.contains(&(10, 14)));
+        assert!(!h.shown.contains(&(10_000 * 100 + 10, 10_000 * 100 + 14)));
+        assert!(h.shown.contains(&(last.start + 10, last.start + 14)));
+        let e = last.start + 10..last.start + 14;
+        assert_eq!(
+            h.decide(&last, std::slice::from_ref(&e), Some(&last)),
+            std::slice::from_ref(&e)
+        );
+        // A span no longer there is forgotten; a new one in the caret's statement waits.
+        let f = last.start + 20..last.start + 24;
+        assert!(
+            h.decide(&last, std::slice::from_ref(&f), Some(&last))
+                .is_empty()
+        );
+        assert!(!h.shown.contains(&(e.start, e.end)) && h.held.contains(&(f.start, f.end)));
     }
 }
