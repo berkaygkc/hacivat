@@ -652,11 +652,15 @@ const MYSQL_PREC: &[PrecCase] = &[
         "'1' = ('a' SOUNDS LIKE 'a')",
         "('1' = 'a') SOUNDS LIKE 'a'",
     ),
+    // A comparison's result is a JSON boolean to MEMBER OF, never the number 0 or 1 (CI run
+    // 46878545646: `(1 = 2) MEMBER OF ('[0]')` is 0 on MySQL 8.0), so the other grouping is
+    // chosen false either way: `(0 = 2) MEMBER OF ('[1]')` is 0 whether `0 = 2` is false or
+    // 0, while ours is `0 = (2 MEMBER OF ('[1]'))` = `0 = 0` = 1.
     PrecCase {
         id: "my-10m",
-        e: "1 = 2 MEMBER OF ('[0]')",
-        ours: "1 = (2 MEMBER OF ('[0]'))",
-        other: Some("(1 = 2) MEMBER OF ('[0]')"),
+        e: "0 = 2 MEMBER OF ('[1]')",
+        ours: "0 = (2 MEMBER OF ('[1]'))",
+        other: Some("(0 = 2) MEMBER OF ('[1]')"),
         shape: None,
         mysql_only: true,
         mode: None,

@@ -6424,3 +6424,26 @@ the resolver's matrix, never the test (R-M5-17).
   around the row and the saved mode restored after it; our parser reads the row with the
   matching `LexModes` flag. Supersedes `m5-t37`'s "Rows not checked" for these two rows; only
   `my-17` and the PostgreSQL rows left to Task 19 remain without a case.
+
+## m5-t37-ci1 — the first docker-full run (CI 46878545646, on c2494a6c)
+
+- **Passed (6 of 7):** `select_alias_visibility_matrix` (every row on PostgreSQL 14-18, MySQL
+  8.0/8.4, MariaDB 10.6/10.11/11.4 matches the resolver; fr2-5, which the resolver leaves
+  `Unknown` on MySQL/MariaDB, is read as the input column `b.y` by all five MySQL-family
+  servers: a later task may pin it), `pg_search_path_pg_temp_and_catalog` (M4's rule and the
+  resolver match on every line), `mariadb_identifier_comparison` (10.6 and 10.11 answer as
+  11.4's pinned table; the unpinned pair `Éa`/`éa` compares **equal** and `MÜŞTERİ`/`Müşteri`
+  not, on all three: carry for ADR 0008's table, which keeps accented letters unpinned),
+  `pg_transactional_ddl_rollback`, `pg_error_position_is_in_characters` (`P` = 24 characters,
+  29 bytes, both protocols, PostgreSQL 14-18: Task 39 reads `P` as characters) and
+  `pg_utility_statements_reject_protocol_parameters` (`SET`/`SHOW`/`COMMENT … $1`: 42601; the
+  two DDL rows are refused before they run, `kind:Unsupported`: the server describes no
+  parameter for them, so the driver never binds one).
+- **Failed:** `precedence_rows_match_servers`, at MySQL 8.0's `my-10m` `MEMBER OF` case: `1 = 2
+  MEMBER OF ('[0]')` and `(1 = 2) MEMBER OF ('[0]')` both answered 0, because `MEMBER OF` sees
+  a comparison's result as a JSON boolean, not the number 0. The case data changes (R-M5-17):
+  `0 = 2 MEMBER OF ('[1]')` (ours `0 = (2 MEMBER OF ('[1]'))` = 1; the other grouping is 0
+  whether the comparison is a boolean or a number). Every PostgreSQL row and MySQL 8.0's rows
+  before it matched (including the `sql_mode` rows `my-03n`, `my-04c`); `my-02c`'s other
+  grouping answered 1, not an error, which still tells it apart. The MySQL 8.4 and MariaDB
+  precedence rows had not run yet.
