@@ -797,8 +797,8 @@ fn json_table_columns(p: &mut Parser<'_>) {
 
 /// One `JSON_TABLE_COLUMN`: `name FOR ORDINALITY`; `name type [EXISTS] PATH 'path'
 /// [response ON EMPTY] [response ON ERROR]` (no response after `EXISTS PATH`: neither manual
-/// has one there); `NESTED [PATH] 'path' COLUMNS (…)` (`PATH` optional on MySQL, required on
-/// MariaDB). `NESTED` always starts a nested column (a column named `nested` on MySQL, where the
+/// has one there); `NESTED PATH 'path' COLUMNS (…)` (## m5-t20-fr4 (named exception; server evidence, Task 20's differential, CI run 46928437175): `PATH` is
+/// required on MySQL too, `NESTED '…'` answers 1064 on 8.0.46 and 8.4.13). `NESTED` always starts a nested column (a column named `nested` on MySQL, where the
 /// word is not reserved, is a gap: fail closed).
 fn json_table_column(p: &mut Parser<'_>) {
     let m = p.start();
@@ -806,7 +806,7 @@ fn json_table_column(p: &mut Parser<'_>) {
         p.bump();
         if p.at_kw(kw::PATH) {
             p.bump();
-        } else if is_mariadb(p) {
+        } else {
             p.error(E::UnexpectedToken);
         }
         json_column_path(p);

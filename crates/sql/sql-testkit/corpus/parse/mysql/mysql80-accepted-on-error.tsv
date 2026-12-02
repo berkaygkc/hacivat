@@ -33,6 +33,8 @@ golden:sql-parser/tests/golden/mysql/query/into_dumpfile.txt	1227	SELECT img FRO
 golden:sql-parser/tests/golden/mysql/query/into_outfile.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/t.csv' CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\\n'
 golden:sql-parser/tests/golden/mysql/query/into_vars.txt	1146	SELECT a, b INTO @x, @y FROM t WHERE id = 1
 golden:sql-parser/tests/golden/mysql/query/json_paths.txt	1146	SELECT attrs->>'$.color', t.attrs->'$.roast' FROM t
+golden:sql-parser/tests/golden/mysql/query/json_table.txt	3141	SELECT jt.* FROM JSON_TABLE('[{"a": 1, "b": [1]}]', '$[*]' COLUMNS (id FOR ORDINALITY, a VARCHAR(10) PATH '$.a' DEFAULT 'x' ON EMPTY NULL ON ERROR, e INT EXISTS PATH '$.b', NESTED PATH '$.b[*]' COLUMNS (w INT PATH '$'))) AS jt
+golden:sql-parser/tests/golden/mysql/query/json_table_lateral_doc.txt	1146	SELECT * FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (v INT PATH '$')) AS a JOIN JSON_TABLE((SELECT doc FROM u LIMIT 1), '$' COLUMNS (w JSON PATH '$')) AS b ON TRUE
 golden:sql-parser/tests/golden/mysql/query/lateral.txt	1146	SELECT * FROM t1, LATERAL (SELECT * FROM t2 WHERE t2.a = t1.a) AS d (x, y)
 golden:sql-parser/tests/golden/mysql/query/limit_m_n.txt	1146	SELECT a FROM t ORDER BY a DESC LIMIT 5, 10
 golden:sql-parser/tests/golden/mysql/query/lock_in_share_mode.txt	1146	SELECT a FROM t LOCK IN SHARE MODE
@@ -183,6 +185,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT MATCH (a) AGAINST ('x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT MATCH (a, b) AGAINST ('x' IN BOOLEAN MODE) FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT RANK() OVER (ORDER BY a) FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SQL_NO_CACHE SQL_CALC_FOUND_ROWS * FROM t LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SQL_NO_CACHE a FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SQL_SMALL_RESULT SQL_BIG_RESULT SQL_BUFFER_RESULT a FROM t GROUP BY a
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SUM (a) FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT SUM(a) OVER w FROM t WINDOW w AS (PARTITION BY b)
@@ -200,6 +203,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 10
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 10 OFFSET 5
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 5, 10
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT ?, ?
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t WHERE a REGEXP 'x' AND b NOT LIKE 'y%'
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t WHERE b = 1 GROUP BY a HAVING COUNT(*) > 1 ORDER BY a LIMIT 1
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t WINDOW w AS (ORDER BY a)
@@ -209,6 +213,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a SOUNDS LIKE b FROM 
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a, b FROM t LIMIT 1 INTO @x, @y
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a->'$.x' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a->'$.x', a->>'$.y' FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT array FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT d + INTERVAL 1 DAY, DATE_ADD(d, INTERVAL 2 HOUR) FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT d - INTERVAL 1 DAY FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT rank_col FROM t
@@ -297,6 +302,15 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET GLOBAL TRANS
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET GLOBAL max_connections = DEFAULT
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET PERSIST max_connections = 200
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK-not-kept	SET PERSIST_ONLY back_log = 100
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1142	INSERT INTO t (a) SELECT v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM (JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt JOIN t ON TRUE)
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM JSON_TABLE((SELECT doc FROM t LIMIT 1), '$[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM t JOIN JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt ON TRUE
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM t LEFT JOIN JSON_TABLE(t.doc, '$' COLUMNS (v INT PATH '$')) AS jt ON jt.v = t.a
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM t WHERE a IN (SELECT v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt)
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT * FROM t, JSON_TABLE(JSON_EXTRACT(t.doc, '$.a'), '$[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1146	SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	3141	SELECT * FROM JSON_TABLE('[{"a": 1}]', '$[*]' COLUMNS (a VARCHAR(10) PATH '$.a' DEFAULT 'x' ON EMPTY DEFAULT 'y' ON ERROR)) AS jt
 safe06:mysql.toml#M10	OK-not-kept	SET GLOBAL max_connections = 999
 safe06:mysql.toml#M10	OK-not-kept	SET PERSIST max_connections = 1
 safe06:mysql.toml#M10	OK-not-kept	SET PERSIST max_connections = 999
@@ -321,13 +335,13 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (offset 
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (returning INT)
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (sequence INT)
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a AS sequence FROM t
-sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT vector FROM t
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1370	SELECT NEXTVAL(hv_t20_s), LASTVAL(hv_t20_s)
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1370	SELECT SETVAL(hv_t20_s, 10)
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM (t JOIN u ON t.a = u.a)
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT SUBSTRING(a FROM 2 FOR 3) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT a FROM t UNION SELECT b FROM u INTO @x
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (n FOR ORDINALITY, v VARCHAR(10) PATH '$.v' DEFAULT '0' ON EMPTY)) AS jt
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT next FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	3568	SELECT * FROM t FOR UPDATE OF t FOR SHARE OF u
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	3569	SELECT * FROM t FOR UPDATE FOR UPDATE
@@ -461,7 +475,6 @@ sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a IS UNKNOWN FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a NOT REGEXP 'x' FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a RLIKE 'x' FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a status FROM t
-sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT array FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT current_role FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT t.order FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	TABLE t ORDER BY a LIMIT 1

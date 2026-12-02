@@ -24,13 +24,15 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT DISTINCT 
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT a COLLATE 'utf8mb4_bin' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT a FROM t GROUP BY a DESC
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT a FROM t PROCEDURE ANALYSE()
+probe:sql-parser/tests/golden/mysql/probes.txt	1221 [supported]	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1221 [supported]	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 probe:sql-parser/tests/golden/mysql/probes.txt	1792 [supported]	SELECT a FROM t FOR UPDATE WAIT 1
 probe:sql-parser/tests/golden/mysql/probes.txt	1792 [supported]	UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1
 probe:sql-parser/tests/golden/mysql/probes.txt	1792 [supported]	UPDATE t JOIN u ON t.a = u.a SET t.a = 1 LIMIT 1
 probe:sql-parser/tests/golden/mysql/probes.txt	1792 [supported]	UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1
 probe:sql-parser/tests/golden/mysql/probes.txt	1792 [supported]	UPDATE t, u SET t.a = 1 ORDER BY t.a
+probe:sql-parser/tests/golden/mysql/probes.txt	4177 [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT ((SELECT 1) UNION (SELECT 2))
-probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT 1 /*!50000 , (SELECT 1) */
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT 1 UNION SELECT 2 INTO @x
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT @`quoted`
@@ -79,10 +81,13 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	EXPLAIN FOR
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	GRANT PROXY ON u TO v
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	IF 1 THEN SELECT 1; END IF
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SET STATEMENT max_statement_time = 1 FOR SELECT 1
-probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW COUNT(*) WARNINGS
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW EXPLAIN FOR 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW PROFILE CPU FOR QUERY 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	START SLAVE
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' /*!, x INT PATH '$' */)) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
 safe06:mariadb.toml#M1	OK [supported]	SELECT 1 /*M!100100 , (SELECT GET_LOCK('x', 0)) */
 safe06:mysql.toml#M1	1142 [unsupported]	/*!50000 INSERT INTO hv_t23_bypass VALUES (50) */
 safe06:mysql.toml#M1	OK [supported]	SELECT 1 /*!50000 , (SELECT GET_LOCK('hv_t23_m1', 0)) */
@@ -112,9 +117,7 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	BACKUP STAGE START
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	BACKUP UNLOCK
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	GET DIAGNOSTICS CONDITION 1 @r = ROW_NUMBER
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW ALL SLAVES STATUS
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW AUTHORS
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW CLIENT_STATISTICS
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW CONTRIBUTORS
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW EXPLAIN FORMAT=JSON FOR 1
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW INDEX_STATISTICS
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW TABLE_STATISTICS
@@ -137,9 +140,7 @@ sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT INTERVAL(a, 
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT MID(a FROM 2 FOR 3) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT SUBSTR(a FROM 2) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT a FROM t GROUP BY a ASC WITH ROLLUP
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (n FOR ORDINALITY, v VARCHAR(10) PATH '$.v' DEFAULT '0' ON EMPTY)) AS jt
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1792 [supported]	SELECT * FROM t FOR UPDATE WAIT 5
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT * FROM JSON_TABLE('[1, 2]', '$[*]' COLUMNS (a INT PATH '$')) AS jt
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT @'quoted', @"quoted"
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT @`quoted var`
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT UTC_TIMESTAMP, CURRENT_DATE, LOCALTIME
@@ -202,7 +203,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	GRANT PROXY ON 'a'@
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	LOAD INDEX INTO CACHE t IGNORE LEAVES
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	REVOKE PROXY ON 'a'@'%' FROM 'b'@'%'
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SHOW ANALYZE FOR 1
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SHOW COUNT(*) ERRORS
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SHOW PROFILE
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	START REPLICA
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	STOP REPLICA
@@ -238,5 +238,3 @@ sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK [unsupported]	REPAIR TABLE t 
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK [unsupported]	REPEAT SELECT 1; UNTIL 1 END REPEAT
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK [unsupported]	SET ROLE NONE
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK [unsupported]	SHUTDOWN
-sql-testkit/corpus/read/mariadb.sql	OK [supported]	SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v')) AS jt
-sql-testkit/corpus/read/mysql.sql	OK [supported]	SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt

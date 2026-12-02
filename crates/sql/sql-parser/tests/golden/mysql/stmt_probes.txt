@@ -307,7 +307,7 @@ err	both	SHOW COUNT (*) WARNINGS
 err	both	SHOW COUNT(*) WARNINGS LIMIT 1
 ok	mariadb	SHOW AUTHORS
 ok	mariadb	SHOW CONTRIBUTORS
-ok	mariadb	SHOW LOCALES
+err	mariadb	SHOW LOCALES
 err	mysql	SHOW AUTHORS
 err	mysql	SHOW CONTRIBUTORS
 err	mysql	SHOW LOCALES

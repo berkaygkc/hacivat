@@ -151,7 +151,8 @@ fn r_m5_75_read_corpus_rows_are_accepted() {
         ("SHOW COUNT(*) WARNINGS", mariadb(), S::Show),
         ("SHOW AUTHORS", mariadb(), S::Show),
         ("SHOW CONTRIBUTORS", mariadb(), S::Show),
-        ("SHOW LOCALES", mariadb(), S::Show),
+        // ## m5-t20-fr4 (named exception; server evidence, Task 20's differential, CI run 46928437175): `SHOW LOCALES` answers 1064 on MariaDB
+        // 10.6, 10.11 and 11.4 (no LOCALES plugin by default); Strict refuses it (below).
     ] {
         let file = if ctx.id == sql_dialect::DialectId::MySql {
             &my
@@ -456,8 +457,10 @@ fn fuzzed_json_tables_keep_strict_honest() {
                 }
                 2 if d < 2 => {
                     let with_path = rng.next(2) == 0;
-                    // `NESTED` without `PATH`: MySQL only.
-                    valid &= with_path || !mariadb_ctx;
+                    // `NESTED` without `PATH`: refused on both. ## m5-t20-fr4 (named exception;
+                    // server evidence, Task 20's differential, CI run 46928437175: 1064 on MySQL
+                    // 8.0.46 and 8.4.13; it was MySQL-only here).
+                    valid &= with_path;
                     let path = rng.pick(PATHS, &mut valid);
                     format!(
                         "NESTED {}{path} COLUMNS (v INT PATH '$')",
@@ -539,7 +542,6 @@ fn new_show_forms_have_kinds() {
     for (text, kind) in [
         ("SHOW AUTHORS", ShowKind::Authors),
         ("SHOW CONTRIBUTORS", ShowKind::Contributors),
-        ("SHOW LOCALES", ShowKind::Locales),
     ] {
         accepts_in(text, mariadb(), S::Show);
         accepts_in(text, maria_at(10, 6, 0), S::Show);
@@ -548,6 +550,15 @@ fn new_show_forms_have_kinds() {
         rejects_in(text, my_at(8, 4, 0));
         assert!(has_error(&tolerant(text, mysql()), E::UnsupportedFeature));
     }
+    // ## m5-t20-fr4 (named exception; server evidence, Task 20's differential, CI run 46928437175): `SHOW LOCALES` is refused on every server
+    // (MariaDB answers 1064 without the LOCALES plugin); the form still answers its kind.
+    for ctx in [mariadb(), maria_at(10, 6, 0), mysql(), my_at(8, 4, 0)] {
+        rejects_in("SHOW LOCALES", ctx);
+    }
+    assert_eq!(
+        show_kind(&stmt("SHOW LOCALES", mariadb())),
+        Some(ShowKind::Locales)
+    );
     // `COUNT` must touch its `(` (the server reads `COUNT` as a function word only then;
     // IGNORE_SPACE is not modelled: fail closed).
     for text in [

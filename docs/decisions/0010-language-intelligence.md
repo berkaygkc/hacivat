@@ -7766,3 +7766,27 @@ dropping the relation re-resolution fails `insertion_reresolves_to_the_target`.
   pins is unchanged.
 - **Corpus runner:** one `config` maps both tasks' keys (`completion.aliases` sets the relation
   items' mode and `JoinSettings::use_aliases`; `completion.name_heuristics` reads a boolean).
+
+## m5-t20-fr4 — the third CI run: two Task 16b forms the servers refuse
+
+(CI run 46928437175, `docker-full` on `94b1422e`: SQLite dangerous 0; MySQL 8.0 and 8.4 3
+dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named exceptions in Task
+16b's files: `grammar/mysql/{select,utility}.rs`, `t16b_probes.txt`, `probes.txt`,
+`stmt_probes.txt`, `mysql_t16b.rs`, and the two goldens below, removed.)
+
+- **`JSON_TABLE … NESTED '…' COLUMNS`** (no `PATH`) answers 1064 on MySQL 8.0.46 and 8.4.13:
+  `PATH` is required on both products (Task 16b had read it as optional on MySQL). The golden
+  `query/json_table_nested.txt` existed for that form and is removed; its probe rows are `err`.
+- **MariaDB `SHOW LOCALES`** answers 1064 on 10.6, 10.11 and 11.4 (the LOCALES plugin is not
+  installed by default): Strict refuses it on every server (fail closed), the form still answers
+  its `ShowKind`. The golden `utility/show_locales_mariadb.txt` is removed, its probes are `err`
+  (`SHOW LOCALES LIKE 'en%'` was a `gap`, now `err`). The read corpus row `SHOW LOCALES` stays
+  and joins `sql-safety/tests/own_backend.rs`'s `OWN_READ_GAPS` errata (R-M5-75: a corpus entry
+  the server itself rejects; named exception).
+- **Listings pinned** from this run's artifact, reviewed: the Task 16b forms now read (`JSON_TABLE`,
+  `SHOW COUNT(*)`, `SHOW AUTHORS|CONTRIBUTORS`) left the we-reject listings; Task 16b's probes the
+  servers accept but Strict refuses (executable comments in a column list, `ENUM` column types, a
+  `JSON_TABLE` without an alias, which the servers refuse after the parse: MySQL 3667, MariaDB
+  4177) entered them; MariaDB's two 1221 rows of `m5-t20-fr3` are we-rejects. Neither fix above
+  moves a listed row (both statements were dangerous rows only), so the confirming run's listings
+  equal these.

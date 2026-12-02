@@ -30,6 +30,7 @@ golden:sql-parser/tests/golden/mysql/dml/insert_values.txt	1142	INSERT INTO db.t
 golden:sql-parser/tests/golden/mysql/query/binary_interval.txt	1146	SELECT BINARY a = b, d + INTERVAL 1 DAY, d - INTERVAL '1:2' HOUR_MINUTE FROM t
 golden:sql-parser/tests/golden/mysql/query/into_dumpfile.txt	1227	SELECT img FROM t WHERE id = 1 INTO DUMPFILE '/tmp/img.bin'
 golden:sql-parser/tests/golden/mysql/query/into_outfile.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/t.csv' CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\\n'
+golden:sql-parser/tests/golden/mysql/query/json_table_mariadb.txt	OK	SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v' DEFAULT '0' ON EMPTY, NESTED PATH '$.n[*]' COLUMNS (n VARCHAR(5) CHARACTER SET utf8mb4 PATH '$'))) AS jt
 golden:sql-parser/tests/golden/mysql/query/lock_in_share_mode.txt	1146	SELECT a FROM t LOCK IN SHARE MODE
 golden:sql-parser/tests/golden/mysql/query/mariadb_next_value.txt	1792	SELECT NEXT VALUE FOR db.s, PREVIOUS VALUE FOR s
 golden:sql-parser/tests/golden/mysql/query/mysql_operators.txt	1146	SELECT a <=> b, a DIV 2 MOD 3, a XOR b && c, !a FROM t
@@ -75,6 +76,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LOCK IN SHAR
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t PROCEDURE ANALYSE()
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a SOUNDS LIKE b FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a, b FROM t LIMIT 1 INTO @x, @y
+probe:sql-parser/tests/golden/mysql/probes.txt	1221	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x'
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' FIELDS TERMINATED BY ','
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' LINES TERMINATED BY '\n'
@@ -225,6 +227,8 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA PREPARE 'x'
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA RECOVER
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA ROLLBACK 'x'
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	XA START 'x'
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK	SELECT * FROM JSON_TABLE('["x"]', '$[*]' COLUMNS (c VARCHAR(10) CHARACTER SET utf8mb4 PATH '$')) AS jt
 safe06:mysql.toml#M10	OK	PURGE BINARY LOGS BEFORE '2026-01-01'
 safe06:mysql.toml#M11	OK	CREATE FUNCTION hv_t23_udf RETURNS STRING SONAME 'hv_t23.so'
 safe06:mysql.toml#M12	OK	HANDLER hv_t23_bypass OPEN
@@ -341,7 +345,6 @@ sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t INTO @x
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t UNION SELECT b FROM u ORDER BY 1 INTO @x
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t WHERE a = 1 INTO @x, @y
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a INTO @`quoted` FROM t
-sql-testkit/corpus/parse/mysql/inferred_t15.sql	1221	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1227	SELECT a FROM t INTO DUMPFILE '/tmp/hv_t20_dump'
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1227	SELECT a FROM t INTO OUTFILE '/tmp/hv_t20_out'
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	SELECT a FROM t LIMIT 1 FOR UPDATE INTO @x

@@ -749,6 +749,11 @@ fn show_product_gates(p: &mut Parser<'_>, words: &[&str]) {
     } else if at(0, "REPLICAS") {
         let gate = super::mysql_since(p, 8, 0, 22);
         super::apply_gate(p, gate);
+    } else if at(0, "LOCALES") && is_mariadb(p) {
+        // ## m5-t20-fr4 (named exception; server evidence, Task 20's differential, CI run 46928437175): MariaDB 10.6, 10.11 and 11.4 answer 1064
+        // (the LOCALES plugin is not installed by default): refused, fail closed (MySQL never
+        // had it, `MARIADB_ONLY_SHOW_FORMS`).
+        p.error(E::UnsupportedFeature);
     }
 }
 

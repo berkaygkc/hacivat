@@ -29,12 +29,12 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	UPDATE t, u SET 
 probe:sql-parser/tests/golden/mysql/probes.txt	1221 [supported]	SELECT ALL DISTINCT a FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1327 [supported]	SELECT * INTO t2 FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1327 [supported]	SELECT 1 INTO x
+probe:sql-parser/tests/golden/mysql/probes.txt	3667 [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
 probe:sql-parser/tests/golden/mysql/probes.txt	3942 [supported]	VALUES ROW()
 probe:sql-parser/tests/golden/mysql/probes.txt	3953 [supported]	SELECT 1 INTO @a INTO @b
 probe:sql-parser/tests/golden/mysql/probes.txt	3954 [supported]	SELECT * FROM t WHERE a IN (SELECT a INTO @x FROM u)
 probe:sql-parser/tests/golden/mysql/probes.txt	3954 [supported]	SELECT 1 INTO @x UNION SELECT 2
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT ((SELECT 1) UNION (SELECT 2))
-probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT 1 /*!50000 , (SELECT 1) */
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT 1 UNION SELECT 2 INTO @x
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT @`quoted`
@@ -67,7 +67,6 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 [supported]	CREATE TABL
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 [unsupported]	DROP TABLESPACE ts
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 [unsupported]	EXPLAIN FOR CONNECTION 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 [unsupported]	LOAD XML INFILE 'x' INTO TABLE t
-probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1295 [unsupported]	SHOW COUNT(*) WARNINGS
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1313 [supported]	CREATE PROCEDURE p() RETURN 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1314 [supported]	CREATE TRIGGER tr AFTER UPDATE ON t FOR EACH ROW HANDLER t OPEN
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1445 [supported]	CREATE TRIGGER tr AFTER UPDATE ON t FOR EACH ROW SET autocommit = 1
@@ -89,6 +88,13 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	GRANT PROXY
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SET DEFAULT ROLE r TO u
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SET ROLE r
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW PROFILE CPU FOR QUERY 1
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	1235 [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$' '[*]' COLUMNS (v INT PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (b INT EXISTS PATH '$' NULL ON EMPTY)) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v ENUM('a', 'b') PATH '$')) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' /*!, x INT PATH '$' */)) AS jt
+probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
 safe06:mysql.toml#M1	1142 [unsupported]	/*!50000 INSERT INTO hv_t23_bypass VALUES (50) */
 safe06:mysql.toml#M1	OK [supported]	SELECT 1 /*!50000 , (SELECT GET_LOCK('hv_t23_m1', 0)) */
 safe06:mysql.toml#M1	OK [supported]	SELECT 1 /*!50000 , (SELECT GET_LOCK('x',10)) */
@@ -114,9 +120,7 @@ sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT INTERVAL(a, 
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT LAG(a) RESPECT NULLS OVER (ORDER BY a) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT MID(a FROM 2 FOR 3) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT SUBSTR(a FROM 2) FROM t
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (n FOR ORDINALITY, v VARCHAR(10) PATH '$.v' DEFAULT '0' ON EMPTY)) AS jt
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	TABLE t LIMIT 1 INTO @x
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT * FROM JSON_TABLE('[1, 2]', '$[*]' COLUMNS (a INT PATH '$')) AS jt
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT @'quoted', @"quoted"
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT @`quoted var`
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT UTC_TIMESTAMP, CURRENT_DATE, LOCALTIME
@@ -160,7 +164,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [unsupported]	CREATE SERVER s F
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [unsupported]	CREATE TABLESPACE ts ADD DATAFILE 'ts.ibd'
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [unsupported]	EXPLAIN FORMAT=JSON FOR CONNECTION 1
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [unsupported]	LOAD XML INFILE '/tmp/x' INTO TABLE t ROWS IDENTIFIED BY '<row>'
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [unsupported]	SHOW COUNT(*) ERRORS
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [unsupported]	START GROUP_REPLICATION
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	ALTER TABLE t ADD COLUMN (c INT, d INT)
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	ALTER TABLE t ADD PARTITION (PARTITION p3 VALUES LESS THAN (30))
@@ -236,5 +239,3 @@ sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK [unsupported]	SET DEFAULT ROL
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK [unsupported]	SET ROLE ALL
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK [unsupported]	SET ROLE DEFAULT
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	OK [unsupported]	SET ROLE NONE
-sql-testkit/corpus/read/mariadb.sql	OK [supported]	SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v')) AS jt
-sql-testkit/corpus/read/mysql.sql	OK [supported]	SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
