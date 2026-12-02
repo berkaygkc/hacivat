@@ -3783,3 +3783,210 @@ test hooks".
 - **Task 43:** a pass makes two O(n) copies: `DocSyntax::clone` of the published syntax inside
   the job, and the key map plus the new item vector. It also compares each kept statement's
   bytes. Measure them with the 50,000-statement document.
+
+## m5-t30 — the PostgreSQL and MySQL/MariaDB builders, presets and alignment
+
+Task 30 (SQL-FMT-01 steps 1-5; R-M5-19, R-M5-29, R-M5-55, R-M5-69, R-M5-70). `format_range`
+is no longer Task 1a's stub: it formats PostgreSQL (and PG-wire), MySQL and MariaDB statements;
+every other dialect gets the keyword-case normaliser (SQLite in v1, SQL-FMT-03).
+
+### The pipeline (`build/mod.rs`; binding: `## m5-t29` carry)
+
+Per statement that the range touches, fail closed, any error leaving it verbatim with its
+`SkipReason` (the enumerated list R-M5-29 counts: `ParseError`, `VerifyFailed`, `Unsupported`,
+`OracleUnavailable`, new `FormatOff` and `CommentUnplaceable`; `NotImplemented` stays in the
+append-only enum but is no longer returned):
+
+1. A `-- hacivat-format: off` … `on` region overlapping it → `FormatOff` (the marker is a line
+   comment, `--` or `#`, body `hacivat-format: off|on`, ASCII case and blanks ignored; an `off`
+   without `on` runs to the end).
+2. The parse must be of the statement's text (`SyntaxNode::text() == text[range]`), else
+   `Unsupported`; then **Strict**: `validate_strict` Ok (no `ERROR`/`UNKNOWN_STMT`, no parse or
+   lexer error, no classifier-unsupported construct), else `ParseError` (`Unsupported` for a
+   grammar not written yet).
+3. Build (below); a comment before the statement node's first code token or after its last, or
+   an emitted-comment count that differs from the statement's comments → `CommentUnplaceable`.
+4. Print with the file's dominant EOL.
+5. `verify::idempotent` with a reparse (Tolerant parse + Strict validation + build + print) per
+   pass; a pass that fails to parse or build → `VerifyFailed` (never applied).
+6. `verified_edits(original, stable, KeywordCaseOnly)`: tokens, comments, MySQL call and dot
+   spacing, client-command lines, PostgreSQL's fingerprint of the text **as Run sends it**
+   (R-M5-69: placeholders rewritten by `scan_params`; "both rejected" passes only for
+   keyword-case-and-trailing-blank changes, so a statement libpg_query rejects is never laid
+   out), continuations. Any error → `skip_reason()`.
+
+**Between statements** (step 7): only a gap between two *adjacent, both formatted* statements
+that lexes as blanks around at most one `;` is rewritten, to `;` + EOL × (blank lines + 1)
+(`semicolon_newline`: EOL `;` …); a gap holding a comment, a custom delimiter or a client command,
+and any gap next to a verbatim statement, is left alone; a `;` is never added. These edits are
+checked once more over the whole text (same tokens, same comments) and dropped if that fails.
+`final_newline` (off in every preset) adds one EOL after the last statement's terminator when
+the text ends right there.
+
+**Edits never touch** (found here): `minimal_edits` (Task 29) can return an insertion at offset
+X next to a re-casing at X..Y; an applier that sorts by start descending (the corpus runner, a
+naive editor) applies them in the wrong order and garbles the keyword. `format_range` merges
+touching edits into one (`coalesced`), so any application order gives the same text. **Carry
+(Tasks 31, 40):** `verified_edits` itself still returns touching edits; a lint fix applier must
+merge them the same way or apply strictly in reverse order of `(start, end)` with insertions
+after the replacement that starts at the same offset.
+
+**Threading.** Parsing and PostgreSQL's fingerprints block: `format_range` runs on the parse
+pool (R-M5-25), never on the UI thread; each fingerprint is a `Format` job (R-M5-28), one per
+text, so a classification overtakes a long reformat between statements. Task 40 calls it from a
+pool job (carry, with N11: the pool job waits on the oracle queue).
+
+### The builders (`build/core.rs`, `pg.rs`, `mysql.rs`, `align.rs`, `comments.rs`)
+
+- **Elements and gaps.** A node is laid out as its elements (child nodes and code tokens). Every
+  comment lies in the gap between two code tokens and is emitted by the shallowest node in which
+  it separates two elements: a comment before a node's first code token (or after its last)
+  belongs to the parent's gap (alg/13's "deepest enclosing node whose boundaries are adjacent"
+  becomes "the node whose two elements it separates": the same placement in the output, and
+  each comment is emitted exactly once). Trailing (same line as the element before, up to the
+  first own-line comment): a line comment is a `LineSuffix` + `BreakParent` and forces the next
+  separator to a line break (unless the next element is `,` `)` `]`, which follow it before the
+  break); a block comment stays inline. Leading (from the first own-line comment): each on its
+  own line before the element, one blank line before it kept. Optimizer hints are always inline
+  after the element before them (they stay next to their keyword). Dangling (`f(/* c */)`) is a
+  gap between brackets.
+- **Token emission** (step 4): a `WORD` token (the parser's keyword; a word read as a name is an
+  `IDENT`) is re-cased only where `verify::check` allows its case to change, computed from the
+  same lexer reading (PostgreSQL: any lexer keyword; MySQL/MariaDB/Generic: reserved in every
+  server line the context may mean, not next to a `.`). So **non-reserved MySQL keywords stay
+  as typed** (`SHOW status`, `ON duplicate KEY UPDATE`, `begin … end IF`): the binding T29 carry,
+  no declared-keyword allowance added. Spacing between two tokens on one line is `Sep::Auto`:
+  glued before `,` `)` `]` `;`, after `(` `[`, around `.` and `::`, `[` after its operand, a
+  prefix operator to its operand, a call's or type modifier's `(` to its name; a space before
+  the `(` of `IN`, `EXISTS`, `ANY`, `VALUES`, a column list, a subquery; otherwise as written
+  for an unknown `(`; else one space. **MySQL keeps as written** (whatever the layout asks): a
+  word and its `(`, a `.` and its neighbours, an executable comment's edges, a label's `:`.
+  `needs_space`/`needs_newline` (Task 29) still guard every pair at print time.
+- **Verbatim.** Opaque clauses (`PARTITION_OPTIONS`, `ADMIN_STMT`, `PARTITION_BOUND`,
+  `MODULE_ARG_LIST`) and, in any node, a run of direct tokens starting at an `IDENT` that is no
+  name (the T16 carry: partition clauses, admin arguments, `SHOW STATUS`, `ISOLATION LEVEL read
+  committed`) are their source text; so is a variable reference (`VAR_EXPR`: the printer's
+  `needs_space` reads `@@session` + `.` as one variable, so it cannot reprint
+  `@@session.sql_mode` glued and verification would refuse the statement). Dollar bodies,
+  strings, executable comments are single tokens, printed verbatim.
+- **Layouts** (step 3). A statement is a group of clause lines; a statement clause is
+  `Group(keywords Indent(Line body))`; the select list (and an `UPDATE … SET` list) with two or
+  more items has its line breaks in the **statement's** group (each item on its own line when
+  the statement breaks; alg/13's width-20 case `a,`/`b`); an `AND`/`OR` chain that is a clause's
+  whole body breaks with the clause (alg/13: "`AND` on its own line"), elsewhere it is its own
+  group, operators before (or after) the line break, continuation lines at the chain's
+  indentation; `( … )` spans are `Group("(" Indent(SoftLine …) SoftLine ")")`; each `JOIN`
+  starts a line at clause level with its `ON`/`USING` on the next line, indented (both in the
+  statement's group); `CASE` is one line if it fits, else `WHEN`/`ELSE` indented below `CASE`
+  and `END` under it; `IN (…)` lists are a `Fill` (a trailing comma counts in its item's width);
+  set operators on their own lines, each operand its own group; `WITH`'s first CTE on the
+  keyword's line, the others on lines of their own; `CREATE TABLE`'s element list one per line
+  when broken; MySQL stored-program blocks (`BEGIN`, `IF`, `CASE`, `LOOP`, `WHILE`, `REPEAT`):
+  each `stmt;` on its own line indented, branches and closing words at the block's level, the
+  block's `;` glued to its statement (T16 carry). Any other node: its tokens on one line, a list
+  of it breaking at its commas with continuation lines indented.
+- **Dialect split.** PostgreSQL's and MySQL's trees share the core node kinds, so the layouts
+  are one (`core.rs`); `pg.rs` holds `::` and `[`, `mysql.rs` the kept spacing and the blocks.
+  **Deviation:** `build/core.rs` is a file beyond the Files line (`build/{mod,pg,mysql}`): the
+  shared builder would otherwise live in `mod.rs` beside the pipeline.
+
+### Options and presets (`options.rs`, `presets.rs`; R-M5-19, R-M5-55)
+
+`FormatOptions` has one field per `hacivat-settings` `[format]` option (Task 1c's 16; no
+settings option was added: the append-only list needed nothing) plus `preset`, `clause_break`
+(the presets' layout rule, no setting) and `max_align_width` (40). Numbers are clamped where they
+are read (`line_width()` 20..=1000, `indent_style()` 1..=8 spaces, `blank_lines()` 1..=2), so no
+value can upset the printer. `literal_case: None` follows `keyword_case` (FMT-07 lower-cases
+`null`). Presets: **Default** (R-M5-19: UPPER, 4 spaces, width 100, trailing commas, `AND`/`OR`
+before, one blank line, VALUES matrix on, type and function names as written, final newline
+off); **Compact** (tab indent, `ClauseBreak::Always`: every statement broken and each statement
+clause keyword on its own line with its body one tab below, alg/13's DBeaver scenario byte for
+byte; a clause inside an expression or a DDL statement only when it does not fit); **Aligned**
+(Default + aliases, column definitions and `SET` assignments aligned).
+
+**R-M5-70** is documented where users and the app read it: `sql_fmt::options` (module docs),
+`build/mod.rs`, and `hacivat-settings`' `FormatSettings` doc comment (doc-only edit, named).
+**Carry (Task 42):** the formatter settings' help text says it (MySQL/MariaDB/SQLite result
+column names of unaliased expressions follow their text; alias them).
+
+### Alignment (`align.rs`; step 5)
+
+The printer measures (Task 29); this task decides. **"Rows that don't fit" (this task's
+rule):** alignment applies only where its rows are on lines of their own: the VALUES matrix
+forces one row per line; aliases, `SET` assignments and column definitions use their aligned
+form only when the list is broken (`IfBreak` on the list's group), so a list that fits on one
+line is never padded; a padded row that then passes the width overflows (alg/13: overflow
+allowed), a cell over 40 columns leaves its row out (Task 29's rule). Column definitions force
+the list to break when two or more columns are aligned (alg/13's `CREATE TABLE t (id int primary
+key, name text not null)` test is short and still aligned). The VALUES matrix: 2..=1,000 rows,
+each row `(` cells `)` with a cell = value + comma; above 1,000 rows (FMT-13) or with one row a
+plain list (one row per line when broken, unpadded, linear); MySQL `VALUES(` glued as written
+gets no matrix. With leading commas the first aligned row is indented by two columns so its
+cells line up with the `, ` rows.
+
+### Open layout choices the goldens settle (R-M5-55; T10-fr1 list)
+
+- Where a clause body breaks: on the keyword's line when the whole clause fits, else the
+  keyword alone and the body indented below (Compact: always the latter).
+- `JOIN … ON`: the join on its own line at clause level, `ON` on the next line indented, when
+  the statement breaks (alg/13 "with ON indented"); a short statement stays on one line.
+- `name (` vs `name(`: a space before the column list of `INSERT INTO t (…)` and
+  `CREATE TABLE t (…)`, `UNIQUE (…)`, `IN (…)`, `VALUES (…)`; glued for calls and type
+  modifiers (`count(*)`, `varchar(100)`); MySQL keeps every word-`(` pair as written.
+- Compact: tab indent; every statement clause keyword alone on its line.
+- Aligned: alias column, column definitions (name, type, rest), `SET` `=` column.
+- VALUES matrix: `VALUES` alone on its line, rows indented one unit, cells left-aligned
+  (numbers are not right-aligned).
+- Type-name case: as written (`type_case` Preserve; most type names are names to the grammar);
+  function names as written (`function_case` Preserve); `NULL`/`TRUE`/`FALSE` follow the
+  keyword case.
+- The select list: one item per line when the statement breaks (two or more items); one item
+  stays on the keyword's line when it fits.
+
+### The corpus (Task 10 flip list; R-M5-55)
+
+FMT-01..07, -09, -11..-14 flipped to `active` (the 12 rows T30 owns; FMT-08/-10 were T29's). The
+runner (`sql-fmt/tests/corpus.rs`) maps `format.preset`, `keyword_case`, `comma`,
+`logical_operator` and `indent` onto `FormatOptions`. The eight text-dump goldens
+(`corpus/datagrip/fmt/FMT-0{1..7}.sql`, `FMT-14.sql`) were written with `HACIVAT_BLESS=1` and
+checked line by line against SQL-FMT-01 step 3 and R-M5-19 (the T10 carry): keywords upper
+(FMT-07 lower, `null` included), identifiers and literals as written, 4 spaces (FMT-06: 2, FMT-02:
+tabs), width ≤ 100, trailing commas (FMT-04 leading, the matrix's first row lifted by two),
+`AND`/`OR` before (FMT-05: no chain of FX-FMT-01 breaks at width 100, so its golden equals
+FMT-01's; the after-style is pinned by `presets.rs`), one blank line between statements, the
+VALUES matrix padded (`1,  12.5`), the dollar body of FMT-14 byte for byte; every spec-fixed
+property of the rows is still asserted by the runner.
+
+### Tests and facts
+
+`sql-fmt/tests/{pg,mysql,presets,regress_idempotent}.rs` (plan names: `short_select_stays_on_one_line`,
+`narrow_width_breaks_per_clause`, `trailing_line_comment_stays_on_its_line`,
+`aligned_column_defs`, `error_statement_is_left_verbatim`, `turkish_identifier_untouched`,
+`values_matrix_off_above_1000_rows`, `compact_preset_matches_dbeaver_like_goldens`,
+`pg_regress_formats_idempotently`, `mysql_corpus_formats_idempotently`; Global Constraint 4:
+`minus_minus_never_becomes_a_comment` (PG and MySQL), `continuation_newline_is_kept`; review
+probes: comments between every token, a line comment before `;`, MySQL `1--1`, a hint on the
+next line; plus the oracle-unavailable fail-closed path, a parse of another text, format-off
+regions, CRLF, ranges). `tests/seams.rs`: the stub test is replaced by the seam contract.
+
+- **R-M5-29 / E4** (REL_17_2, release, `--ignored`): **38,190 Strict-accepted statements, 38,190
+  formatted (100.0 %), 0 skipped, 0 verification failures**; 21,877 of them changed by the
+  Default preset. The same corpus with Compact and Aligned at width 60 (far more breaking and
+  aligning): 0 skipped, 0 failures (31,557 and 24,862 changed). The test formats each statement
+  alone, re-checks it with `verify::check` (fingerprint included) and formats the output again
+  (no edit). About 50 s in release for the three runs.
+- **MySQL corpora** (read corpora, the DDL-effects corpus under MySQL and MariaDB, the five
+  FX-SPLIT-MY fixtures; all three presets): 757 of 781 statements formatted with Default
+  (read/mysql 322/324, read/mariadb 328/334, DDL 49/52 under each), every skip a parse error,
+  each output verified against its input and idempotent. The fixtures' low counts (8/19) are
+  the test harness's split, which has no mysql-client reading of `DELIMITER` (the editor's
+  split has it); the misread statements are refused by Strict, as they must be. The T20 parse corpus
+  (`corpus/parse/`) is not in `m5` yet: **carry (Task 20 or the controller)** to add it to
+  `mysql_corpus_formats_idempotently`.
+
+**Deviation:** `pg_regress_formats_idempotently` is `#[ignore]`d rather than
+`#[cfg(feature = "differential")]`: `sql-fmt` has no such feature and Task 30 makes no manifest
+edit (a `cfg` on an undeclared feature is also an `unexpected_cfgs` warning). It needs the
+fetched corpus (`cargo xtask fetch-pg-regress`), checks its FNV digest, and runs in the gate's
+`--ignored` line (release) and belongs in the nightly `sql-differential` job (**carry,
+controller:** add `cargo test --release -p sql-fmt --test regress_idempotent -- --ignored` there).
