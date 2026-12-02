@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:1acdeda3a3d0310c
+// grammar-digest: fnv1a-64:d68b80cbfa2eb290
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1482,6 +1482,71 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_signed_number(&mut self, node: &ast::SignedNumber) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_enum_value_list(&mut self, node: &ast::EnumValueList) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_extension_option(&mut self, node: &ast::ExtensionOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_policy_using(&mut self, node: &ast::PolicyUsing) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_policy_check(&mut self, node: &ast::PolicyCheck) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_copy_options(&mut self, node: &ast::CopyOptions) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_copy_option(&mut self, node: &ast::CopyOption) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_lock_mode(&mut self, node: &ast::LockMode) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_fetch_direction(&mut self, node: &ast::FetchDirection) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_partition_spec(&mut self, node: &ast::PartitionSpec) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_partition_elem(&mut self, node: &ast::PartitionElem) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
+    fn visit_vacuum_target(&mut self, node: &ast::VacuumTarget) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk {
         let _ = node;
         Walk::Children
@@ -2375,6 +2440,45 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
             syntax: node.clone(),
         }),
+        K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {
+            syntax: node.clone(),
+        }),
+        K::SIGNED_NUMBER => v.visit_signed_number(&ast::SignedNumber {
+            syntax: node.clone(),
+        }),
+        K::ENUM_VALUE_LIST => v.visit_enum_value_list(&ast::EnumValueList {
+            syntax: node.clone(),
+        }),
+        K::EXTENSION_OPTION => v.visit_extension_option(&ast::ExtensionOption {
+            syntax: node.clone(),
+        }),
+        K::POLICY_USING => v.visit_policy_using(&ast::PolicyUsing {
+            syntax: node.clone(),
+        }),
+        K::POLICY_CHECK => v.visit_policy_check(&ast::PolicyCheck {
+            syntax: node.clone(),
+        }),
+        K::COPY_OPTIONS => v.visit_copy_options(&ast::CopyOptions {
+            syntax: node.clone(),
+        }),
+        K::COPY_OPTION => v.visit_copy_option(&ast::CopyOption {
+            syntax: node.clone(),
+        }),
+        K::LOCK_MODE => v.visit_lock_mode(&ast::LockMode {
+            syntax: node.clone(),
+        }),
+        K::FETCH_DIRECTION => v.visit_fetch_direction(&ast::FetchDirection {
+            syntax: node.clone(),
+        }),
+        K::PARTITION_SPEC => v.visit_partition_spec(&ast::PartitionSpec {
+            syntax: node.clone(),
+        }),
+        K::PARTITION_ELEM => v.visit_partition_elem(&ast::PartitionElem {
+            syntax: node.clone(),
+        }),
+        K::VACUUM_TARGET => v.visit_vacuum_target(&ast::VacuumTarget {
+            syntax: node.clone(),
+        }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {
             syntax: node.clone(),
         }),
@@ -2992,6 +3096,32 @@ pub trait VisitExhaustive {
     fn visit_expr_fragment(&mut self, node: &ast::ExprFragment) -> Walk;
 
     fn visit_sort_list_fragment(&mut self, node: &ast::SortListFragment) -> Walk;
+
+    fn visit_sequence_option(&mut self, node: &ast::SequenceOption) -> Walk;
+
+    fn visit_signed_number(&mut self, node: &ast::SignedNumber) -> Walk;
+
+    fn visit_enum_value_list(&mut self, node: &ast::EnumValueList) -> Walk;
+
+    fn visit_extension_option(&mut self, node: &ast::ExtensionOption) -> Walk;
+
+    fn visit_policy_using(&mut self, node: &ast::PolicyUsing) -> Walk;
+
+    fn visit_policy_check(&mut self, node: &ast::PolicyCheck) -> Walk;
+
+    fn visit_copy_options(&mut self, node: &ast::CopyOptions) -> Walk;
+
+    fn visit_copy_option(&mut self, node: &ast::CopyOption) -> Walk;
+
+    fn visit_lock_mode(&mut self, node: &ast::LockMode) -> Walk;
+
+    fn visit_fetch_direction(&mut self, node: &ast::FetchDirection) -> Walk;
+
+    fn visit_partition_spec(&mut self, node: &ast::PartitionSpec) -> Walk;
+
+    fn visit_partition_elem(&mut self, node: &ast::PartitionElem) -> Walk;
+
+    fn visit_vacuum_target(&mut self, node: &ast::VacuumTarget) -> Walk;
 
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk;
 
@@ -3869,6 +3999,45 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::SORT_LIST_FRAGMENT => v.visit_sort_list_fragment(&ast::SortListFragment {
+            syntax: node.clone(),
+        }),
+        K::SEQUENCE_OPTION => v.visit_sequence_option(&ast::SequenceOption {
+            syntax: node.clone(),
+        }),
+        K::SIGNED_NUMBER => v.visit_signed_number(&ast::SignedNumber {
+            syntax: node.clone(),
+        }),
+        K::ENUM_VALUE_LIST => v.visit_enum_value_list(&ast::EnumValueList {
+            syntax: node.clone(),
+        }),
+        K::EXTENSION_OPTION => v.visit_extension_option(&ast::ExtensionOption {
+            syntax: node.clone(),
+        }),
+        K::POLICY_USING => v.visit_policy_using(&ast::PolicyUsing {
+            syntax: node.clone(),
+        }),
+        K::POLICY_CHECK => v.visit_policy_check(&ast::PolicyCheck {
+            syntax: node.clone(),
+        }),
+        K::COPY_OPTIONS => v.visit_copy_options(&ast::CopyOptions {
+            syntax: node.clone(),
+        }),
+        K::COPY_OPTION => v.visit_copy_option(&ast::CopyOption {
+            syntax: node.clone(),
+        }),
+        K::LOCK_MODE => v.visit_lock_mode(&ast::LockMode {
+            syntax: node.clone(),
+        }),
+        K::FETCH_DIRECTION => v.visit_fetch_direction(&ast::FetchDirection {
+            syntax: node.clone(),
+        }),
+        K::PARTITION_SPEC => v.visit_partition_spec(&ast::PartitionSpec {
+            syntax: node.clone(),
+        }),
+        K::PARTITION_ELEM => v.visit_partition_elem(&ast::PartitionElem {
+            syntax: node.clone(),
+        }),
+        K::VACUUM_TARGET => v.visit_vacuum_target(&ast::VacuumTarget {
             syntax: node.clone(),
         }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {

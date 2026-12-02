@@ -1,0 +1,36 @@
+-- construct: CREATE TYPE AS composite
+-- kind: CreateCompositeType
+CREATE TYPE pair AS (k text COLLATE "C", v int)
+----
+SOURCE_FILE
+  CREATE_TYPE_STMT
+    WORD "CREATE"
+    WORD "TYPE"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "pair"
+    WORD "AS"
+    TABLE_ELEMENT_LIST
+      L_PAREN "("
+      COLUMN_DEF
+        NAME
+          IDENT "k"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "text"
+        COLUMN_CONSTRAINT
+          COLLATE_CONSTRAINT
+            WORD "COLLATE"
+            QUALIFIED_NAME
+              NAME_REF
+                QUOTED_IDENT "\"C\""
+      COMMA ","
+      COLUMN_DEF
+        NAME
+          IDENT "v"
+        TYPE_REF
+          QUALIFIED_NAME
+            NAME_REF
+              IDENT "int"
+      R_PAREN ")"

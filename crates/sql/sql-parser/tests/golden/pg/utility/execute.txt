@@ -1,0 +1,16 @@
+-- construct: EXECUTE
+-- kind: Execute
+EXECUTE q (1, 'x')
+----
+SOURCE_FILE
+  EXECUTE_STMT
+    WORD "EXECUTE"
+    NAME
+      IDENT "q"
+    L_PAREN "("
+    LITERAL
+      NUMBER "1"
+    COMMA ","
+    LITERAL
+      STRING "'x'"
+    R_PAREN ")"

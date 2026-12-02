@@ -141,7 +141,8 @@ fn limits_are_the_alg11_values() {
 #[test]
 fn stub_statement_head_is_none() {
     assert!(statement_head("CREATE VIEW v AS SELECT 1", &mysql()).is_none());
-    assert!(statement_head("CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ $$", &pg()).is_none());
+    // ## m5-t14b (named exception): PostgreSQL's rows answer (`tests/pg_head.rs`).
+    assert!(statement_head("CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ $$", &pg()).is_some());
     // ## m5-t17 (named exception): SQLite's rows answer (`tests/sqlite_head.rs`).
     assert!(
         statement_head(
@@ -516,7 +517,9 @@ fn core_ungram_declares_every_dialects_optional_children() {
     has(
         "CreateTableStmt",
         &[
-            "PartitionByClause?",
+            // ## m5-t14b (named exception): PostgreSQL's `PARTITION BY RANGE|LIST|HASH (…)` is
+            // `pg_stmt.ungram`'s `PartitionSpec`.
+            "(PartitionByClause | PartitionSpec)?",
             "InheritsClause?",
             "TableOptions?",
             "CreateTableAs?",
@@ -603,12 +606,39 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "AnalyzeStmt",
     "CreateVirtualTableStmt",
     "RaiseExpr",
+    // ## m5-t14b: PostgreSQL's statements and `CreateTableStmt`'s partition key (`pg_stmt.ungram`).
+    "CreateSequenceStmt",
+    "AlterSequenceStmt",
+    "CreateTypeStmt",
+    "CreateDomainStmt",
+    "CreateExtensionStmt",
+    "CreatePolicyStmt",
+    "AlterStmt",
+    "RenameStmt",
+    "CommentStmt",
+    "ResetStmt",
+    "CopyStmt",
+    "CallStmt",
+    "DoStmt",
+    "LockStmt",
+    "PrepareStmt",
+    "ExecuteStmt",
+    "DeallocateStmt",
+    "DeclareCursorStmt",
+    "FetchStmt",
+    "CloseStmt",
+    "ListenStmt",
+    "UnlistenStmt",
+    "NotifyStmt",
+    "DiscardStmt",
+    "RefreshMatviewStmt",
+    "PartitionSpec",
 ];
 
 #[test]
 fn every_core_rule_is_referenced_or_a_root_and_defined_before_use() {
     let rules = core_rules();
-    let fragments: String = ["../grammar/sqlite_stmt.ungram"]
+    let fragments: String = ["../grammar/sqlite_stmt.ungram", "../grammar/pg_stmt.ungram"]
         .iter()
         .map(|f| {
             std::fs::read_to_string(

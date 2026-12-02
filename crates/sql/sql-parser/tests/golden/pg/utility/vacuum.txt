@@ -1,0 +1,40 @@
+-- construct: VACUUM
+-- kind: Vacuum
+VACUUM (VERBOSE, ANALYZE, PARALLEL 2) t (a, b), u
+----
+SOURCE_FILE
+  VACUUM_STMT
+    WORD "VACUUM"
+    EXPLAIN_OPTIONS
+      L_PAREN "("
+      EXPLAIN_OPTION
+        NAME
+          IDENT "VERBOSE"
+      COMMA ","
+      EXPLAIN_OPTION
+        NAME
+          IDENT "ANALYZE"
+      COMMA ","
+      EXPLAIN_OPTION
+        NAME
+          IDENT "PARALLEL"
+        LITERAL
+          NUMBER "2"
+      R_PAREN ")"
+    VACUUM_TARGET
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      COLUMN_LIST
+        L_PAREN "("
+        NAME_REF
+          IDENT "a"
+        COMMA ","
+        NAME_REF
+          IDENT "b"
+        R_PAREN ")"
+    COMMA ","
+    VACUUM_TARGET
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "u"

@@ -1,0 +1,22 @@
+-- construct: ANALYZE
+-- kind: Analyze
+ANALYZE VERBOSE t (a), u
+----
+SOURCE_FILE
+  ANALYZE_STMT
+    WORD "ANALYZE"
+    WORD "VERBOSE"
+    VACUUM_TARGET
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "t"
+      COLUMN_LIST
+        L_PAREN "("
+        NAME_REF
+          IDENT "a"
+        R_PAREN ")"
+    COMMA ","
+    VACUUM_TARGET
+      QUALIFIED_NAME
+        NAME_REF
+          IDENT "u"

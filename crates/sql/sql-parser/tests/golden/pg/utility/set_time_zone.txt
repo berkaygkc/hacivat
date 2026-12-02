@@ -1,0 +1,13 @@
+-- construct: SET TIME ZONE
+-- kind: Set
+SET TIME ZONE 'UTC'
+----
+SOURCE_FILE
+  SET_STMT
+    WORD "SET"
+    SET_ASSIGNMENT
+      WORD "TIME"
+      WORD "ZONE"
+      SET_VALUE
+        LITERAL
+          STRING "'UTC'"

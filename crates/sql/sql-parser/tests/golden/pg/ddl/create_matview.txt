@@ -1,0 +1,54 @@
+-- construct: CREATE MATERIALIZED VIEW
+-- kind: CreateMaterializedView
+CREATE MATERIALIZED VIEW IF NOT EXISTS m AS SELECT a, count(*) FROM t GROUP BY a WITH NO DATA
+----
+SOURCE_FILE
+  CREATE_VIEW_STMT
+    WORD "CREATE"
+    WORD "MATERIALIZED"
+    WORD "VIEW"
+    IF_NOT_EXISTS
+      WORD "IF"
+      WORD "NOT"
+      WORD "EXISTS"
+    QUALIFIED_NAME
+      NAME_REF
+        IDENT "m"
+    WORD "AS"
+    SELECT_STMT
+      SELECT_CORE
+        WORD "SELECT"
+        TARGET_LIST
+          TARGET
+            COLUMN_REF
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "a"
+          COMMA ","
+          TARGET
+            CALL_EXPR
+              QUALIFIED_NAME
+                NAME_REF
+                  IDENT "count"
+              ARG_LIST
+                L_PAREN "("
+                ARG
+                  STAR
+                    OP "*"
+                R_PAREN ")"
+        FROM_CLAUSE
+          WORD "FROM"
+          TABLE_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "t"
+        GROUP_BY_CLAUSE
+          WORD "GROUP"
+          WORD "BY"
+          COLUMN_REF
+            QUALIFIED_NAME
+              NAME_REF
+                IDENT "a"
+    WORD "WITH"
+    WORD "NO"
+    WORD "DATA"

@@ -1,0 +1,9 @@
+-- construct: DEALLOCATE
+-- kind: Deallocate
+DEALLOCATE PREPARE ALL
+----
+SOURCE_FILE
+  DEALLOCATE_STMT
+    WORD "DEALLOCATE"
+    WORD "PREPARE"
+    WORD "ALL"

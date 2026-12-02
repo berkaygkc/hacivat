@@ -1,0 +1,196 @@
+// PostgreSQL's own statements and nodes (M5 Task 14b; SQL-PARSE-02 PG, R-M5-10). Grammar facts
+// from the PostgreSQL documentation and the server's grammar as libpg_query (PG 18) parses it
+// (Inferred, alg/11 :193); `sql-safety/tests/pg_query_oracle.rs` checks every statement Strict
+// accepts against it.
+//
+// Every statement here is one Task 1a declared ahead (`CREATE_SEQUENCE_STMT`, …); the shared
+// `Stmt` enum of `core.ungram` names them (## m5-t14b, a controller-serialised shared-rule
+// change), as do `CreateTableStmt` (`PartitionSpec`) and SQLite's `VacuumStmt`/`AnalyzeStmt`
+// (`VacuumTarget`). Bodies of routines and `DO` blocks are one string token (D-04).
+
+// `CREATE [TEMP|TEMPORARY|UNLOGGED] SEQUENCE [IF NOT EXISTS] name [option …]` (`CreateSeqStmt`).
+CreateSequenceStmt =
+  'CREATE' ('TEMPORARY' | 'TEMP' | 'UNLOGGED')? 'SEQUENCE' IfNotExists? QualifiedName
+  SequenceOption*
+
+// `ALTER SEQUENCE [IF EXISTS] name option …` (`AlterSeqStmt`).
+AlterSequenceStmt =
+  'ALTER' 'SEQUENCE' IfExists? QualifiedName SequenceOption SequenceOption*
+
+// One sequence option (the server's `SeqOptElem`).
+SequenceOption =
+  'AS' TypeRef
+| ('CACHE' | 'MAXVALUE' | 'MINVALUE') SignedNumber
+| 'INCREMENT' 'BY'? SignedNumber
+| 'START' 'WITH'? SignedNumber
+| 'RESTART' ('WITH'? SignedNumber)?
+| 'NO' ('CYCLE' | 'MAXVALUE' | 'MINVALUE')
+| 'CYCLE'
+| 'OWNED' 'BY' (QualifiedName | 'NONE')
+
+// A signed number (the server's `NumericOnly`, `SignedIconst`): `1`, `-1`, `+1.5`.
+SignedNumber =
+  'op'? 'number'
+
+// `CREATE TYPE name AS ENUM ('a', …)` (`CreateEnumStmt`) or `CREATE TYPE name AS (attr type
+// [COLLATE c], …)` (`CompositeTypeStmt`).
+CreateTypeStmt =
+  'CREATE' 'TYPE' QualifiedName 'AS' ('ENUM' EnumValueList | TableElementList)
+
+EnumValueList =
+  '(' ('string' (',' 'string')*)? ')'
+
+// `CREATE DOMAIN name [AS] type [COLLATE c] [DEFAULT e] [[CONSTRAINT n] NOT NULL | NULL |
+// CHECK (e)] …` (`CreateDomainStmt`).
+CreateDomainStmt =
+  'CREATE' 'DOMAIN' QualifiedName 'AS'? TypeRef ColumnConstraint*
+
+// `CREATE EXTENSION [IF NOT EXISTS] name [WITH] [SCHEMA s] [VERSION v] [CASCADE]`
+// (`CreateExtensionStmt`).
+CreateExtensionStmt =
+  'CREATE' 'EXTENSION' IfNotExists? Name 'WITH'? ExtensionOption*
+
+ExtensionOption =
+  'SCHEMA' Name
+| 'VERSION' ('ident' | 'string')
+| 'CASCADE'
+
+// `CREATE POLICY name ON table [AS PERMISSIVE|RESTRICTIVE] [FOR ALL|SELECT|INSERT|UPDATE|DELETE]
+// [TO role, …] [USING (e)] [WITH CHECK (e)]` (`CreatePolicyStmt`).
+CreatePolicyStmt =
+  'CREATE' 'POLICY' Name 'ON' QualifiedName ('AS' 'ident')?
+  ('FOR' ('ALL' | 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE'))?
+  ('TO' Grantee (',' Grantee)*)?
+  PolicyUsing?
+  PolicyCheck?
+
+PolicyUsing =
+  'USING' '(' Expr ')'
+
+PolicyCheck =
+  'WITH' 'CHECK' '(' Expr ')'
+
+// `ALTER TABLE|VIEW|MATERIALIZED VIEW|SEQUENCE [IF EXISTS] name SET SCHEMA s` (the server's
+// `AlterObjectSchemaStmt`; `StmtKind::AlterOther`, outside R-M5-10's list).
+AlterStmt =
+  'ALTER' ObjectKind IfExists? QualifiedName SetSchema
+
+// `ALTER TABLE|VIEW|MATERIALIZED VIEW|INDEX|SEQUENCE|SCHEMA|TYPE [IF EXISTS] [ONLY] name [*]
+// RENAME [[COLUMN] a | CONSTRAINT a] TO b` (`RenameStmt`).
+RenameStmt =
+  'ALTER' ObjectKind IfExists? 'ONLY'? QualifiedName 'op'?
+  'RENAME' ('COLUMN' | 'CONSTRAINT')? NameRef? 'TO' Name
+
+// `COMMENT ON kind name [(arg types)] [ON table] IS 'text' | NULL` (`CommentStmt`).
+CommentStmt =
+  'COMMENT' 'ON' ObjectKind QualifiedName ParamList? ('ON' QualifiedName)? 'IS' ('string' | 'NULL')
+
+// `RESET name | ALL | TIME ZONE | SESSION AUTHORIZATION | TRANSACTION ISOLATION LEVEL` (the
+// server's `VariableSetStmt` with `VAR_RESET`).
+ResetStmt =
+  'RESET'
+  ('ALL' | 'TIME' 'ZONE' | 'SESSION' 'AUTHORIZATION' | 'TRANSACTION' 'ISOLATION' 'LEVEL'
+   | QualifiedName)
+
+// `COPY table [(cols)] FROM|TO 'file' | PROGRAM 'cmd' | STDIN | STDOUT [[WITH] options]
+// [WHERE e]` and `COPY (query) TO …` (`CopyStmt`). The query is a statement node (a
+// data-modifying one needs `RETURNING`).
+CopyStmt =
+  'COPY' (QualifiedName ColumnList? | '(' Stmt ')') ('FROM' | 'TO')
+  ('PROGRAM'? 'string' | 'STDIN' | 'STDOUT')
+  'WITH'? CopyOptions? WhereClause?
+
+// `(option [value], …)` or the old unparenthesised options (`CSV HEADER`, `DELIMITER ','`).
+CopyOptions =
+  '(' CopyOption (',' CopyOption)* ')'
+| CopyOption CopyOption*
+
+// A COPY option (the server's `copy_generic_opt_elem`/`copy_opt_item`): a name, then a value: a
+// constant, a word, `ON`, `DEFAULT`, `*` or a column list.
+CopyOption =
+  Name ('AS'? Expr | 'ident' | 'ON' | 'DEFAULT' | 'op' | ColumnList)?
+
+// `CALL proc(args)` (`CallStmt`).
+CallStmt =
+  'CALL' CallExpr
+
+// `DO [LANGUAGE l] 'code' [LANGUAGE l]` (`DoStmt`): the code is one string token (D-04).
+DoStmt =
+  'DO' ('LANGUAGE' Name)? 'string' ('LANGUAGE' Name)?
+
+// `LOCK [TABLE] [ONLY] t [*], … [IN mode MODE] [NOWAIT]` (`LockStmt`).
+LockStmt =
+  'LOCK' 'TABLE'? TableRef (',' TableRef)* LockMode? 'NOWAIT'?
+
+// `IN ACCESS SHARE MODE`, …, `IN ACCESS EXCLUSIVE MODE`.
+LockMode =
+  'IN' 'ident' 'ident'* 'MODE'
+
+// `PREPARE name [(type, …)] AS statement` (`PrepareStmt`).
+PrepareStmt =
+  'PREPARE' Name ('(' TypeRef (',' TypeRef)* ')')? 'AS' Stmt
+
+// `EXECUTE name [(arg, …)]` (`ExecuteStmt`).
+ExecuteStmt =
+  'EXECUTE' Name ('(' Expr (',' Expr)* ')')?
+
+// `DEALLOCATE [PREPARE] name | ALL` (`DeallocateStmt`).
+DeallocateStmt =
+  'DEALLOCATE' 'PREPARE'? (Name | 'ALL')
+
+// `DECLARE name [BINARY] [ASENSITIVE|INSENSITIVE] [[NO] SCROLL] CURSOR [WITH|WITHOUT HOLD] FOR
+// query` (`DeclareCursorStmt`).
+DeclareCursorStmt =
+  'DECLARE' Name ('BINARY' | 'ASENSITIVE' | 'INSENSITIVE' | 'NO' | 'SCROLL')*
+  'CURSOR' (('WITH' | 'WITHOUT') 'HOLD')? 'FOR' SelectStmt
+
+// `FETCH|MOVE [direction] [FROM|IN] cursor` (`FetchStmt`).
+FetchStmt =
+  ('FETCH' | 'MOVE') FetchDirection? ('FROM' | 'IN')? NameRef
+
+FetchDirection =
+  'NEXT'
+| 'PRIOR'
+| 'FIRST'
+| 'LAST'
+| 'ALL'
+| ('ABSOLUTE' | 'RELATIVE') SignedNumber
+| SignedNumber
+| ('FORWARD' | 'BACKWARD') (SignedNumber | 'ALL')?
+
+// `CLOSE cursor | ALL` (`ClosePortalStmt`).
+CloseStmt =
+  'CLOSE' (NameRef | 'ALL')
+
+// `LISTEN channel` (`ListenStmt`).
+ListenStmt =
+  'LISTEN' Name
+
+// `UNLISTEN channel | *` (`UnlistenStmt`).
+UnlistenStmt =
+  'UNLISTEN' (Name | 'op')
+
+// `NOTIFY channel [, 'payload']` (`NotifyStmt`).
+NotifyStmt =
+  'NOTIFY' Name (',' 'string')?
+
+// `DISCARD ALL | PLANS | SEQUENCES | TEMP | TEMPORARY` (`DiscardStmt`).
+DiscardStmt =
+  'DISCARD' ('ALL' | 'PLANS' | 'SEQUENCES' | 'TEMP' | 'TEMPORARY')
+
+// `REFRESH MATERIALIZED VIEW [CONCURRENTLY] name [WITH [NO] DATA]` (`RefreshMatViewStmt`).
+RefreshMatviewStmt =
+  'REFRESH' 'MATERIALIZED' 'VIEW' 'CONCURRENTLY'? QualifiedName ('WITH' 'NO'? 'DATA')?
+
+// A partitioned table's key: `PARTITION BY RANGE|LIST|HASH (elem, …)` (`PartitionSpec`); each
+// element a column, a call or a parenthesised expression with an optional `COLLATE` (in the
+// expression) and an operator class.
+PartitionSpec =
+  'PARTITION' 'BY' 'ident' '(' PartitionElem (',' PartitionElem)* ')'
+
+PartitionElem =
+  Expr NameRef?
+
+// One relation of `VACUUM`/`ANALYZE` with its columns (`vacuum_relation`).
+VacuumTarget =
+  QualifiedName ColumnList?
