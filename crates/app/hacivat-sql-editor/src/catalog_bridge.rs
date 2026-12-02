@@ -190,6 +190,14 @@ impl Bridge {
         }
     }
 
+    // ## m5-t36-fr2 (1)
+    /// The catalog panicked when it was written: the binding failed (its status says so) and
+    /// the host holds it no more.
+    pub(crate) fn fail(&mut self) {
+        self.state.closed.store(true, Ordering::Relaxed);
+        self.events = None;
+    }
+
     /// The binding is gone: the connection's snapshot is replaced by an empty view (the trees
     /// and arenas it held are released; nothing resolves against it any more).
     pub(crate) fn release(&mut self, db: &mut SqlDb) {

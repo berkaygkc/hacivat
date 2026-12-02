@@ -95,8 +95,12 @@ pub(crate) trait ReadJob: Send + 'static {
     /// Reads `a` (the file's text at `version`); runs on a pool thread. Drops `a` before it
     /// returns.
     fn run(self: Box<Self>, a: Analysis, version: u64) -> Next;
-    /// The host could not run it (the file is not open, no thread could start).
+    /// The host could not run it (no thread could start, or the host is going).
     fn abandon(self: Box<Self>);
+    // ## m5-t36-fr2 (1)
+    /// The host does not hold the file (it was lost in a reset, or closed): the service opens
+    /// it again.
+    fn not_open(self: Box<Self>);
 }
 
 /// What the host is told.
@@ -190,6 +194,9 @@ pub(crate) struct HostStats {
     pub resets: AtomicU64,
     /// Reads that gave up after `MAX_RETRIES` cancellations in a row.
     pub gave_up: AtomicU64,
+    // ## m5-t36-fr2
+    /// The catalog bindings the host holds.
+    pub bridges: AtomicUsize,
 }
 
 impl HostStats {
@@ -364,6 +371,12 @@ impl AnalysisHost {
         self.stats.gave_up.load(Ordering::Relaxed)
     }
 
+    /// How many catalog bindings the host holds (a test hook).
+    #[doc(hidden)]
+    pub fn open_bridges(&self) -> usize {
+        self.stats.bridges.load(Ordering::Relaxed)
+    }
+
     /// How often a panicking write made the database again (a test hook).
     #[doc(hidden)]
     pub fn resets(&self) -> u64 {
@@ -529,8 +542,16 @@ impl HostThread {
             }
             st.apply(batch);
             st.guarded(HostState::poll_bridges);
-            st.guarded(HostState::maybe_sweep);
-            st.dispatch();
+            // ## m5-t36-fr2 (4): until neither changes anything (a failed spawn can end the
+            // last read in flight, which lets a pending sweep run).
+            loop {
+                let mut swept = false;
+                st.guarded(|st| swept = st.maybe_sweep());
+                let dispatched = st.dispatch();
+                if !swept && !dispatched {
+                    break;
+                }
+            }
         }
         // Every holder is gone. Queued reads are abandoned; the database (and its trees) is
         // dropped here, on this big stack.
@@ -559,6 +580,9 @@ impl HostState {
         }
     }
 
+    // ## m5-t36-fr2 (1): each catalog, session and file is rebuilt on its own; only the item
+    // that panics again is dropped (a failed catalog says so through its status; a lost file
+    // answers `NotOpen`, and its service opens it again). Never every file at once.
     fn reset(&mut self) {
         self.stats.panicked("an analysis host write");
         self.stats.resets.fetch_add(1, Ordering::Relaxed);
@@ -568,24 +592,57 @@ impl HostState {
         self.sweep_pending = false;
         let queued: Vec<_> = self.after_sweep.drain(..).collect();
         self.queue.extend(queued);
-        let rebuilt = catch_unwind(AssertUnwindSafe(|| {
-            for b in self.bridges.values_mut() {
-                b.write_current(&mut self.db);
+        let conns: Vec<ConnId> = self.bridges.keys().copied().collect();
+        for conn in conns {
+            let Some(mut b) = self.bridges.remove(&conn) else {
+                continue;
+            };
+            let db = &mut self.db;
+            if catch_unwind(AssertUnwindSafe(|| b.write_current(db))).is_ok() {
+                self.bridges.insert(conn, b);
+            } else {
+                b.fail();
+                self.sessions.remove(&conn);
+                self.rebuild_db_if_poisoned();
             }
-            for (conn, s) in &self.sessions {
-                self.db.set_session(*conn, s.clone());
+        }
+        let sessions: Vec<(ConnId, PinnedSession)> =
+            self.sessions.iter().map(|(c, s)| (*c, s.clone())).collect();
+        for (conn, session) in sessions {
+            let db = &mut self.db;
+            if catch_unwind(AssertUnwindSafe(|| db.set_session(conn, session))).is_err() {
+                self.sessions.remove(&conn);
             }
-            for (file, f) in &self.files {
-                self.db
-                    .open(*file, text_of(&f.buffer), f.ctx, f.flavor, &f.config);
+        }
+        let files: Vec<FileId> = self.files.keys().copied().collect();
+        for file in files {
+            let Some(f) = self.files.get(&file) else {
+                continue;
+            };
+            let db = &mut self.db;
+            let opened = catch_unwind(AssertUnwindSafe(|| {
+                db.open(file, text_of(&f.buffer), f.ctx, f.flavor, &f.config);
+            }));
+            if opened.is_err() {
+                self.files.remove(&file);
             }
-        }));
-        if rebuilt.is_err() {
-            // The state itself makes it panic: start empty (every read of a file is abandoned
-            // until the editor opens it again).
-            self.db = SqlDb::with_green_cache(self.green.clone());
-            self.files.clear();
-            self.stats.open_files.store(0, Ordering::Relaxed);
+        }
+        self.stats
+            .bridges
+            .store(self.bridges.len(), Ordering::Relaxed);
+        self.stats
+            .open_files
+            .store(self.files.len(), Ordering::Relaxed);
+    }
+
+    /// After a panic inside a rebuild step nothing is known about the half-made database:
+    /// nothing written so far is lost by starting it again (the steps before are re-run by
+    /// the caller's loop only for what is still held).
+    fn rebuild_db_if_poisoned(&mut self) {
+        self.db = SqlDb::with_green_cache(self.green.clone());
+        for b in self.bridges.values_mut() {
+            let db = &mut self.db;
+            let _ = catch_unwind(AssertUnwindSafe(|| b.write_current(db)));
         }
     }
 
@@ -684,8 +741,18 @@ impl HostState {
                 state,
             } => {
                 let mut b = Bridge::new(conn, source, state);
-                b.write_current(&mut self.db);
-                self.bridges.insert(conn, b);
+                // ## m5-t36-fr2 (1): a catalog that panics when written is a failed binding
+                // (its status says `Failed`), never a lost host; the database is made again.
+                let db = &mut self.db;
+                if catch_unwind(AssertUnwindSafe(|| b.write_current(db))).is_ok() {
+                    self.bridges.insert(conn, b);
+                    self.stats
+                        .bridges
+                        .store(self.bridges.len(), Ordering::Relaxed);
+                } else {
+                    b.fail();
+                    self.reset();
+                }
             }
             Cmd::Unbind { conn } => {
                 self.sessions.remove(&conn);
@@ -693,6 +760,9 @@ impl HostState {
                     // The snapshot it wrote is released (an empty view of the same rules).
                     b.release(&mut self.db);
                 }
+                self.stats
+                    .bridges
+                    .store(self.bridges.len(), Ordering::Relaxed);
             }
             Cmd::Session { conn, session } => {
                 self.sessions.insert(conn, session.clone());
@@ -737,27 +807,41 @@ impl HostState {
     // ## m5-t36-fr1 (I1)
     /// Sweeps once no read is in flight (a sweep cancels every reader: two chunked passes
     /// sweeping under each other would starve both); the reads that waited for it go on.
-    fn maybe_sweep(&mut self) {
+    fn maybe_sweep(&mut self) -> bool {
         if !self.sweep_pending || self.inflight > 0 {
-            return;
+            return false;
         }
         self.sweep_pending = false;
         self.db.sweep();
         self.stats.sweeps.fetch_add(1, Ordering::Relaxed);
         let waiting: Vec<_> = self.after_sweep.drain(..).collect();
         self.queue.extend(waiting);
+        true
     }
 
-    /// Sends what can run to the pool; a background read waits for a free slot, and for a
-    /// pending sweep.
-    fn dispatch(&mut self) {
+    /// Sends what can run to the pool; `true` when it sent or dropped anything.
+    ///
+    /// ## m5-t36-fr2 (2, ruling R-M5-89): while a sweep is pending no read of either lane
+    /// starts, so the sweep waits at most for the reads already in flight; then the held reads
+    /// go, immediate ones first. A background read also waits for a free slot.
+    fn dispatch(&mut self) -> bool {
+        if self.sweep_pending {
+            return false;
+        }
+        let mut changed = false;
         let mut waiting = VecDeque::new();
-        while let Some(job) = self.queue.pop_front() {
+        let (immediate, background): (VecDeque<_>, VecDeque<_>) = self
+            .queue
+            .drain(..)
+            .partition(|j| j.lane() == Lane::Immediate);
+        for job in immediate.into_iter().chain(background) {
             if job.cancelled() {
+                changed = true;
                 continue;
             }
             let Some(version) = self.files.get(&job.file()).map(|f| f.version) else {
-                job.abandon();
+                changed = true;
+                job.not_open();
                 continue;
             };
             let lane = job.lane();
@@ -771,6 +855,7 @@ impl HostState {
                     .background
                     .store(self.background, Ordering::Relaxed);
             }
+            changed = true;
             self.inflight += 1;
             self.stats.reads.fetch_add(1, Ordering::Relaxed);
             let a = self.db.analysis();
@@ -782,12 +867,14 @@ impl HostState {
                 let Some(job) = guard.0.take() else {
                     return;
                 };
+                // ## m5-t36-fr2 (3): `Finished` is sent however the job ends (unwinding too).
+                let mut report = Report {
+                    me,
+                    lane,
+                    next: None,
+                };
                 stats.wait_released();
-                let next = job.run(a, version);
-                // The host is gone only when every holder let go: nothing to tell then.
-                if let Some(tx) = me.upgrade() {
-                    let _ = tx.send(Cmd::Finished { lane, next });
-                }
+                report.next = Some(job.run(a, version));
             }));
             if spawned.is_err() {
                 self.inflight = self.inflight.saturating_sub(1);
@@ -797,6 +884,28 @@ impl HostState {
             }
         }
         self.queue = waiting;
+        changed
+    }
+}
+
+// ## m5-t36-fr2 (3)
+/// Tells the host a pool job ended, on drop: what it asks next, or nothing when it unwound.
+struct Report {
+    me: HostTx,
+    lane: Lane,
+    next: Option<Next>,
+}
+
+impl Drop for Report {
+    fn drop(&mut self) {
+        let next = self.next.take().unwrap_or(Next::Done);
+        // The host is gone only when every holder let go: nothing to tell then.
+        if let Some(tx) = self.me.upgrade() {
+            let _ = tx.send(Cmd::Finished {
+                lane: self.lane,
+                next,
+            });
+        }
     }
 }
 
@@ -878,6 +987,9 @@ pub(crate) enum Outcome<T> {
     /// No answer: cancelled by writes more often than [`MAX_RETRIES`] in a row, or the host
     /// could not run it. Never an empty answer: what was shown stays, and it is asked again.
     GaveUp,
+    // ## m5-t36-fr2 (1)
+    /// The host does not hold the file (a reset lost it): the service sends `Open` again.
+    NotOpen,
 }
 
 /// Where a pool job puts its outcome for the UI thread's poller (which looks every
@@ -1004,6 +1116,10 @@ impl<T: Send + 'static> ReadJob for PointRead<T> {
 
     fn abandon(self: Box<Self>) {
         self.slot.put(Outcome::GaveUp);
+    }
+
+    fn not_open(self: Box<Self>) {
+        self.slot.put(Outcome::NotOpen);
     }
 }
 
@@ -1173,5 +1289,9 @@ impl ReadJob for DiagPass {
 
     fn abandon(self: Box<Self>) {
         self.slot.put(Outcome::GaveUp);
+    }
+
+    fn not_open(self: Box<Self>) {
+        self.slot.put(Outcome::NotOpen);
     }
 }

@@ -7714,3 +7714,66 @@ was merged first; the ADR appends of both sides are kept.)
   pass on every keystroke. Each pass cancels the previous one, so only the last runs to its
   end. Measure it on the 16,000-statement file, and consider asking only the edited
   statements' parse errors.
+
+## m5-t36-fr2 — review fix round 2 (supersedes the m5-t36-fr1 points named below)
+
+(Re-review of `8fc53392`: I1–I3 verified fixed. One more Important finding, a new ruling,
+and minors. The reviewer's two probes are now the tests `a_rebuild_failure_drops_only_what_panics`
+and `a_hover_stream_never_postpones_the_sweep`, in `tests/host_fr2.rs`.)
+
+- **1: a failed rebuild dropped every file for good.** This supersedes `## m5-t36-fr1`'s
+  reset minor.
+  - **Item by item.** `reset` rebuilds each bound catalog, each session and each file under
+    its own `catch_unwind`, and drops only the item that panics again. It never clears every
+    file.
+  - **A catalog that panics** (in the rebuild, or on the bind path before it is held) is a
+    failed binding. `Bridge::fail` sets its `ConnState`, `status()` answers
+    `CatalogFreshness::Failed`, and the host holds it no more.
+  - **A file the host does not hold** answers `NotOpen` to every read (never the old
+    "abandon"). The service then sends `Open` again from what it keeps (`Lang.opened`: the
+    context, the flavor, the configuration last sent; the newest rope; the editor's version),
+    and asks the read again within the retry bound.
+  - **Tests** (in `tests/host_fr2.rs` and `tests/host_fr1.rs`):
+    - `a_rebuild_failure_drops_only_what_panics` (the reviewer's probe 1): every file is kept,
+      both panicking bindings are `Failed`, and an unbound console's new diagnostics land;
+    - `a_bind_that_panics_ends_failed`;
+    - `a_panicking_write_resets_the_host` (`host_fr1.rs`) now also asserts the lost binding's
+      status and that the file is kept.
+- **2: the deferred sweep had no upper bound. Ruling R-M5-89:**
+  - While a sweep is pending, **no read of either lane starts**.
+  - Completion and hover then wait at most for the reads already in flight. The sweep runs,
+    then the held reads start, immediate ones first.
+  - This supersedes `## m5-t36-fr1` I1's "Immediate reads still start at once".
+  - **Test:** `a_hover_stream_never_postpones_the_sweep` (a hover every ~20 ms, each read
+    ~40 ms): the 3,000-statement document's diagnostics land while the stream runs. It fails
+    when immediate reads may start during a pending sweep.
+- **Minors:**
+  - **3: `Finished` on every exit.** A `Report` guard sends `Finished { lane, next }` when a pool
+    job ends, `Next::Done` if it unwound, so a lane is never frozen.
+  - **4: sweep and dispatch loop.** The host repeats `maybe_sweep` and `dispatch` until
+    neither changes anything, so a failed spawn that ends the last read lets a pending sweep
+    run in the same turn.
+  - **5: an explicit invoke always answers.** `Trigger::Invoked` with a `GaveUp` (or
+    `NotOpen`) answers as the timeout does (empty, `timed_out`). Automatic triggers stay
+    silent. Test: `an_invoked_completion_that_gives_up_still_answers`.
+  - **6: the catalog watcher.** Each diagnostics request records the generation it was sent
+    at (`asked_generation`). The watcher asks again only when the bridge wrote a newer one
+    after its first write, so binding no longer restarts the first pass.
+  - **7: viewport-tier results.**
+    - The pull from `statements()` is gone. Once a pass finds the document in sema's
+      viewport-only tier, a task with `App` looks at the viewport every 50 ms
+      (`VIEWPORT_POLL`) while the document stays large, and asks both stages again when the
+      viewport moved.
+    - Their landing calls the `on_diagnostics` listener.
+  - **8: retry counts.** Edit- and context-driven requests reset the stage's retry count; only
+    the retry path counts.
+  - **9: tests tightened.**
+    - The concurrent pass test asserts that no stage of any document falls below full once it
+      landed.
+    - `a_pass_that_gives_up_…` asserts the re-asks stop after 3 per stage (8 give-ups), and
+      that an edit starts the count again.
+    - `dropping_a_service_frees_its_files` asserts the binding is released (new hook
+      `AnalysisHost::open_bridges`).
+  - **10: a second `open` of an open document** also clears the mapped cache, the retry counts,
+    the viewport read last and its watcher.
+- **Tests:** the host, host fix-round 1 and 2, bridge and service suites ran 10 times each.

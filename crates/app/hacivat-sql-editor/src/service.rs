@@ -193,26 +193,27 @@ struct Lang {
     retries: HashMap<Stage, u8>,
     /// The viewport the last passes read (the viewport-only tier asks again when it moves).
     read_viewport: Option<Range<usize>>,
-    /// Viewport passes asked from `statements()` (no `App` there): landed when the diagnostics
-    /// are read.
-    pulled: Vec<Pulled>,
     /// Watches the bound connection's catalog: a new generation asks the diagnostics again
     /// (UI-EDIT-15 step 5).
     watch: Option<Task<()>>,
+    // ## m5-t36-fr2
+    /// The catalog generation the newest diagnostics request was sent at (the watcher asks
+    /// again only for a newer one, 6).
+    asked_generation: u64,
+    /// In sema's viewport-only tier: asks the diagnostics again when the viewport moves, from a
+    /// task that lands them with the listener (7).
+    viewport_watch: Option<Task<()>>,
+    /// What the host was told of the file (sent again when the host lost it, 1).
+    opened: Option<Opened>,
 }
 
-/// A viewport pass asked from `statements()`.
-struct Pulled {
-    stage: Stage,
-    version: u64,
-    slot: Arc<Slot<DiagAnswer>>,
-    ticket: Arc<Ticket>,
-}
-
-impl Drop for Pulled {
-    fn drop(&mut self) {
-        self.ticket.cancel();
-    }
+// ## m5-t36-fr2 (1)
+/// What `Open` told the host, kept to tell it again.
+#[derive(Clone)]
+struct Opened {
+    ctx: DialectCtx,
+    flavor: ClientFlavor,
+    config: FileConfig,
 }
 
 /// A bound connection.
@@ -687,6 +688,9 @@ pub(crate) const SEMANTIC_DEBOUNCE: std::time::Duration = std::time::Duration::f
 /// How often a diagnostics pass that timed out or gave up is asked again in a row (its stored
 /// diagnostics stay meanwhile).
 pub(crate) const DIAG_RETRIES: u8 = 3;
+// ## m5-t36-fr2 (7)
+/// How often the viewport-only tier looks whether the viewport moved.
+pub(crate) const VIEWPORT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 // ## m5-t36
 /// A completion answer of the analysis host (`sql-ide`'s list, offsets in `version`'s text).
@@ -887,6 +891,10 @@ impl SqlLanguageService {
         // again at once (a context change, UI-EDIT-15 step 5).
         let file = e.shared.lang.borrow().file;
         if let (Some(file), Some(host)) = (file, self.host.get()) {
+            if let Some(o) = e.shared.lang.borrow_mut().opened.as_mut() {
+                o.ctx = ctx;
+                o.flavor = flavor;
+            }
             host.send(Cmd::Dialect { file, ctx, flavor });
             let sh = e.shared.clone();
             drop(docs);
@@ -1140,6 +1148,9 @@ impl SqlLanguageService {
         let file = sh.lang.borrow().file;
         if let (Some(file), Some(host)) = (file, self.host.get()) {
             let config = config_of(sh, self.mode_of(doc, sh));
+            if let Some(o) = sh.lang.borrow_mut().opened.as_mut() {
+                o.config = config.clone();
+            }
             host.send(Cmd::Config { file, config });
         }
     }
@@ -1187,21 +1198,22 @@ impl SqlLanguageService {
             let watched = state.clone();
             let watch_host = host.clone();
             let ex = cx.background_executor().clone();
+            // ## m5-t36-fr2 (6): only a generation newer than the one the newest request was
+            // sent at asks again (binding writes the first one; the bind's own request reads it).
             let watch = cx.spawn(async move |cx| {
-                let mut seen = watched.generation.load(Ordering::Relaxed);
                 loop {
                     ex.timer(crate::host::BRIDGE_POLL).await;
                     let now = watched.generation.load(Ordering::Relaxed);
-                    if now == seen {
-                        continue;
-                    }
-                    seen = now;
                     let Some(sh) = weak.upgrade() else {
                         return;
                     };
+                    let asked = sh.lang.borrow().asked_generation;
+                    if now <= asked || watched.writes.load(Ordering::Relaxed) <= 1 {
+                        continue;
+                    }
                     cx.update(|cx| {
-                        request_diagnostics(&sh, &watch_host, readers, Stage::Parse, cx);
-                        request_diagnostics(&sh, &watch_host, readers, Stage::Semantic, cx);
+                        request_diagnostics(&sh, &watch_host, readers, Stage::Parse, false, cx);
+                        request_diagnostics(&sh, &watch_host, readers, Stage::Semantic, false, cx);
                     });
                 }
             });
@@ -1255,10 +1267,10 @@ impl SqlLanguageService {
             return;
         }
         let readers = self.readers.get();
-        request_diagnostics(sh, &host, readers, Stage::Parse, cx);
+        request_diagnostics(sh, &host, readers, Stage::Parse, false, cx);
         if now {
             sh.lang.borrow_mut().semantic_timer = None;
-            request_diagnostics(sh, &host, readers, Stage::Semantic, cx);
+            request_diagnostics(sh, &host, readers, Stage::Semantic, false, cx);
             return;
         }
         let timer = cx.background_executor().timer(SEMANTIC_DEBOUNCE);
@@ -1268,7 +1280,7 @@ impl SqlLanguageService {
             let Some(sh) = weak.upgrade() else {
                 return;
             };
-            cx.update(|cx| request_diagnostics(&sh, &host, readers, Stage::Semantic, cx));
+            cx.update(|cx| request_diagnostics(&sh, &host, readers, Stage::Semantic, false, cx));
         });
         // The older timer is dropped (cancelled) here, after the borrow.
         let old = sh.lang.borrow_mut().semantic_timer.replace(task);
@@ -1286,7 +1298,6 @@ impl SqlLanguageService {
         if version != sh.editor_version.get() {
             return Vec::new();
         }
-        sh.land_pulled();
         let all = sh.mapped_diagnostics(version);
         all.iter()
             .filter(|d| {
@@ -1344,6 +1355,7 @@ impl SqlLanguageService {
         let weak = Rc::downgrade(&sh);
         let ex = cx.background_executor().clone();
         let t = ticket.clone();
+        let reopen_host = host.clone();
         let poll = cx.spawn(async move |cx| {
             let wait = move |d| ex.timer(d);
             let answer = match wait_outcome(&slot, COMPLETION_TIMEOUT, &wait).await {
@@ -1366,7 +1378,21 @@ impl SqlLanguageService {
                     list: empty_list(at),
                     timed_out: false,
                 }),
-                Some(Outcome::Stale | Outcome::GaveUp) => None,
+                // ## m5-t36-fr2 (5): an explicit invoke gets the timeout's answer ("No suggestions
+                // (timed out)"); typing stays silent (the next keystroke asks again).
+                Some(o @ (Outcome::GaveUp | Outcome::NotOpen)) => {
+                    if matches!(o, Outcome::NotOpen)
+                        && let Some(sh) = weak.upgrade()
+                    {
+                        reopen(&sh, &reopen_host);
+                    }
+                    (trigger == Trigger::Invoked).then(|| CompletionAnswer {
+                        version,
+                        list: empty_list(at),
+                        timed_out: true,
+                    })
+                }
+                Some(Outcome::Stale) => None,
             };
             if let Some(answer) = answer {
                 cx.update(|cx| reply(answer, cx));
@@ -1417,12 +1443,19 @@ impl SqlLanguageService {
         let weak = Rc::downgrade(&sh);
         let ex = cx.background_executor().clone();
         let t = ticket.clone();
+        let reopen_host = host.clone();
         let poll = cx.spawn(async move |cx| {
             let wait = move |d| ex.timer(d);
             let Some(outcome) = wait_outcome(&slot, OTHER_TIMEOUT, &wait).await else {
                 t.cancel();
                 return;
             };
+            if matches!(outcome, Outcome::NotOpen)
+                && let Some(sh) = weak.upgrade()
+            {
+                // ## m5-t36-fr2 (1)
+                reopen(&sh, &reopen_host);
+            }
             let Outcome::Ready {
                 version: v,
                 value: Some(info),
@@ -1449,54 +1482,6 @@ impl SqlLanguageService {
         );
         drop(old);
         id
-    }
-
-    // ## m5-t36-fr1 (minor): the viewport-only tier asks again when the viewport moves.
-    /// In sema's viewport-only tier, asks both stages for `range` when the last passes read
-    /// another viewport (no `App` here: their outcomes land when the diagnostics are read).
-    fn pull_viewport(&self, sh: &DocShared, range: &Range<usize>) {
-        let (file, go) = {
-            let lang = sh.lang.borrow();
-            (
-                lang.file,
-                lang.large && lang.read_viewport.as_ref() != Some(range),
-            )
-        };
-        let (Some(file), true, Some(host)) = (file, go, self.host.get()) else {
-            return;
-        };
-        let readers = self.readers.get();
-        let version = sh.editor_version.get();
-        let mut pulled = Vec::new();
-        for stage in [Stage::Parse, Stage::Semantic] {
-            let slot = Slot::new();
-            let ticket = Arc::new(Ticket::default());
-            host.send(Cmd::Read(Box::new(DiagPass {
-                file,
-                stage,
-                read: readers.diagnostics,
-                viewport: Some(text_range(range)),
-                slot: slot.clone(),
-                ticket: ticket.clone(),
-                stats: host.stats.clone(),
-                tries: 0,
-                at: None,
-                next: 0,
-                acc: Vec::new(),
-            })));
-            pulled.push(Pulled {
-                stage,
-                version,
-                slot,
-                ticket,
-            });
-        }
-        let old = {
-            let mut lang = sh.lang.borrow_mut();
-            lang.read_viewport = Some(range.clone());
-            std::mem::replace(&mut lang.pulled, pulled)
-        };
-        drop(old);
     }
 
     /// The document, its host and its file when a read at `version` can be asked.
@@ -1670,11 +1655,24 @@ fn request_diagnostics(
     host: &Arc<AnalysisHost>,
     readers: Readers,
     stage: Stage,
+    retry: bool,
     cx: &mut App,
 ) {
     let Some(file) = sh.lang.borrow().file else {
         return;
     };
+    {
+        let mut lang = sh.lang.borrow_mut();
+        // ## m5-t36-fr2 (8): an edit or a context change starts the count of re-asks again.
+        if !retry {
+            lang.retries.remove(&stage);
+        }
+        // ## m5-t36-fr2 (6): the catalog generation this request reads (at least).
+        if let Some(b) = &lang.binding {
+            let g = b.state.generation.load(Ordering::Relaxed);
+            lang.asked_generation = lang.asked_generation.max(g);
+        }
+    }
     let version = sh.editor_version.get();
     let viewport = sh.viewport.borrow().as_ref().map(text_range);
     let slot = Slot::new();
@@ -1706,6 +1704,16 @@ fn request_diagnostics(
         match outcome {
             Some(o @ (Outcome::Ready { .. } | Outcome::Empty)) => {
                 let listener = sh.land_diagnostics(stage, version, o);
+                // ## m5-t36-fr2 (7): the viewport-only tier asks again when the viewport moves.
+                let large = sh.lang.borrow().large;
+                let watching = sh.lang.borrow().viewport_watch.is_some();
+                if large && !watching {
+                    let task = cx.update(|cx| watch_viewport(&sh, &again_host, readers, cx));
+                    sh.lang.borrow_mut().viewport_watch = Some(task);
+                } else if !large && watching {
+                    let old = sh.lang.borrow_mut().viewport_watch.take();
+                    drop(old);
+                }
                 drop(sh);
                 if let Some(listener) = listener {
                     cx.update(|cx| listener(cx));
@@ -1714,8 +1722,12 @@ fn request_diagnostics(
             Some(Outcome::Stale) => {}
             // ## m5-t36-fr1 (I1): timed out (5 s, UI-EDIT-15 step 6) or gave up: what is shown
             // stays, and the pass is asked again on the next idle (a few times in a row).
-            None | Some(Outcome::GaveUp) => {
+            // ## m5-t36-fr2 (1): the host lost the file: it is opened again first.
+            None | Some(Outcome::GaveUp | Outcome::NotOpen) => {
                 t.cancel();
+                if matches!(outcome, Some(Outcome::NotOpen)) {
+                    reopen(&sh, &again_host);
+                }
                 if !sh.note_retry(stage) {
                     return;
                 }
@@ -1724,7 +1736,7 @@ fn request_diagnostics(
                 let Some(sh) = weak.upgrade() else {
                     return;
                 };
-                cx.update(|cx| request_diagnostics(&sh, &again_host, readers, stage, cx));
+                cx.update(|cx| request_diagnostics(&sh, &again_host, readers, stage, true, cx));
             }
         }
     });
@@ -1737,6 +1749,58 @@ fn request_diagnostics(
         },
     );
     drop(old);
+}
+
+// ## m5-t36-fr2 (1)
+/// Tells the host the document again (it lost the file in a reset): its newest text, context
+/// and configuration.
+fn reopen(sh: &DocShared, host: &AnalysisHost) {
+    let lang = sh.lang.borrow();
+    let (Some(file), Some(buffer), Some(o)) = (lang.file, lang.buffer.clone(), lang.opened.clone())
+    else {
+        return;
+    };
+    drop(lang);
+    host.send(Cmd::Open {
+        file,
+        buffer,
+        version: sh.editor_version.get(),
+        ctx: o.ctx,
+        flavor: o.flavor,
+        config: o.config,
+    });
+}
+
+// ## m5-t36-fr2 (7)
+/// In sema's viewport-only tier: looks at the editor's viewport every `VIEWPORT_POLL` and asks
+/// both stages again when it moved off the one read last (their landing calls the listener).
+fn watch_viewport(
+    sh: &Rc<DocShared>,
+    host: &Arc<AnalysisHost>,
+    readers: Readers,
+    cx: &mut App,
+) -> Task<()> {
+    let weak = Rc::downgrade(sh);
+    let host = host.clone();
+    let ex = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        loop {
+            ex.timer(VIEWPORT_POLL).await;
+            let Some(sh) = weak.upgrade() else {
+                return;
+            };
+            let moved = {
+                let lang = sh.lang.borrow();
+                lang.large && *sh.viewport.borrow() != lang.read_viewport
+            };
+            if moved {
+                cx.update(|cx| {
+                    request_diagnostics(&sh, &host, readers, Stage::Parse, false, cx);
+                    request_diagnostics(&sh, &host, readers, Stage::Semantic, false, cx);
+                });
+            }
+        }
+    })
 }
 
 /// A completion answer for `v` accepted at the editor's version: as it is when `v` is the
@@ -1832,7 +1896,7 @@ impl DocShared {
             // A panic: an empty result (UI-EDIT-15 step 7).
             Outcome::Empty => (asked, DiagAnswer::default()),
             // ## m5-t36-fr1 (I1): never stored (what is shown stays).
-            Outcome::Stale | Outcome::GaveUp => return None,
+            Outcome::Stale | Outcome::GaveUp | Outcome::NotOpen => return None,
         };
         let mut lang = self.lang.borrow_mut();
         if lang.diags.get(&stage).is_some_and(|(v, _)| *v > version) {
@@ -1896,26 +1960,6 @@ impl DocShared {
         let n = lang.retries.entry(stage).or_insert(0);
         *n += 1;
         *n <= DIAG_RETRIES
-    }
-
-    // ## m5-t36-fr1 (minor)
-    /// Lands the viewport passes `statements()` asked that are ready.
-    fn land_pulled(&self) {
-        let ready: Vec<(Stage, u64, Outcome<DiagAnswer>)> = {
-            let mut lang = self.lang.borrow_mut();
-            let mut out = Vec::new();
-            lang.pulled.retain(|p| match p.slot.take() {
-                Some(o) => {
-                    out.push((p.stage, p.version, o));
-                    false
-                }
-                None => true,
-            });
-            out
-        };
-        for (stage, version, o) in ready {
-            let _ = self.land_diagnostics(stage, version, o);
-        }
     }
 }
 
@@ -2063,10 +2107,20 @@ impl LanguageService for SqlLanguageService {
             lang.diags.clear();
             lang.semantic_timer = None;
             lang.large = false;
+            // ## m5-t36-fr2 (10): nothing of an earlier open stays.
+            lang.mapped = None;
+            lang.retries.clear();
+            lang.read_viewport = None;
+            lang.viewport_watch = None;
             lang.buffer = Some(snap.buffer.clone());
             *lang.file.get_or_insert_with(|| host.file_id())
         };
         let config = config_of(sh, mode);
+        sh.lang.borrow_mut().opened = Some(Opened {
+            ctx: e.ctx,
+            flavor: e.flavor,
+            config: config.clone(),
+        });
         host.send(Cmd::Open {
             file,
             buffer: snap.buffer.clone(),
@@ -2209,8 +2263,6 @@ impl LanguageService for SqlLanguageService {
             Some(e) => {
                 // ## m5-t18: the viewport the syntax is parsed around.
                 e.note_viewport(&range);
-                // ## m5-t36-fr1: and, in sema's viewport-only tier, the diagnostics read there.
-                self.pull_viewport(&e.shared, &range);
                 e.shared.clone()
             }
             None => return Arc::from(Vec::new()),

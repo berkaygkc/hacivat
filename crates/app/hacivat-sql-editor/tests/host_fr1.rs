@@ -64,16 +64,27 @@ fn concurrent_chunked_passes_end_with_full_diagnostics(cx: &mut TestAppContext) 
     ];
     let want = [15_000, 9_000, 9_000];
     let until = Instant::now() + Duration::from_secs(120);
+    // ## m5-t36-fr2 (9): which stages of which document landed in full so far.
+    let mut full = [[false; 2]; 3];
     loop {
         pass_fake(cx, 20);
         let got: Vec<(usize, usize)> = docs
             .iter()
             .map(|d| (count(d, "fake.bad"), count(d, "fake.oops")))
             .collect();
+        // Never an empty (or smaller) list once a stage landed in full.
+        for (i, (g, w)) in got.iter().zip(want).enumerate() {
+            for (k, n) in [g.0, g.1].into_iter().enumerate() {
+                assert!(
+                    !full[i][k] || n == w,
+                    "document {i} stage {k} fell from {w} to {n}"
+                );
+                full[i][k] |= n == w;
+            }
+        }
         if got.iter().zip(want).all(|(g, w)| *g == (w, w)) {
             break;
         }
-        // Never an empty list once a stage landed in full.
         assert!(
             Instant::now() < until,
             "diagnostics never landed in full: {got:?}, reads {:?}, sweeps {}",
@@ -115,6 +126,20 @@ fn a_pass_that_gives_up_keeps_the_shown_diagnostics(cx: &mut TestAppContext) {
     wait_until(cx, "the passes gave up", || host.reads().1 >= retries + 10);
     pass_fake(cx, 1_000);
     assert_eq!(d.diags().len(), 1, "what was shown stays: {:?}", d.diags());
+    // ## m5-t36-fr2 (9): the re-asks stop after `DIAG_RETRIES` (3) per stage: each pass is
+    // one read and 5 re-issues, so both stages make 2 x (1 + 3) passes, 48 reads in all.
+    let (reads, _) = host.reads();
+    pass_fake(cx, 2_000);
+    assert_eq!(host.reads().0, reads, "no more re-asks");
+    assert_eq!(
+        host.gave_up(),
+        8,
+        "two stages, the first pass and three re-asks each"
+    );
+    // An edit starts the count again (8).
+    let mut d = d;
+    d.edit(cx, 0..0, " ");
+    wait_until(cx, "the edit's passes gave up too", || host.gave_up() >= 16);
 }
 
 /// I3: a dropped service closes its documents on the host and ends their bindings.
@@ -140,6 +165,8 @@ fn dropping_a_service_frees_its_files(cx: &mut TestAppContext) {
         cx.run_until_parked();
         wait_until(cx, "the files are closed", || host.open_files() == 0);
         assert_eq!(host.open_files(), 0, "round {round}");
+        // ## m5-t36-fr2 (9): and the binding is released.
+        wait_until(cx, "the binding is released", || host.open_bridges() == 0);
     }
 }
 
@@ -221,6 +248,12 @@ fn a_panicking_write_resets_the_host(cx: &mut TestAppContext) {
     };
     cx.update(|cx| d.svc.set_connection(d.doc, Some(bind(1, true)), cx));
     wait_until(cx, "the host reset", || host.resets() >= 1);
+    // ## m5-t36-fr2 (1, 9): the binding that panicked is lost and says so; the file is kept.
+    wait_until(cx, "the binding failed", || {
+        d.svc.status(d.doc).catalog == hacivat_ui_editor::CatalogFreshness::Failed
+    });
+    assert_eq!(host.open_bridges(), 0);
+    assert_eq!(host.open_files(), 1);
     // The host lives on: an edit and a new pass land.
     let mut d = d;
     d.edit(cx, 0..0, "SELECT bad;\n");
