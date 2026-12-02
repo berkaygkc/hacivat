@@ -320,8 +320,7 @@ pub fn seed_ctx(tag: &str) -> ClassifyCtx {
 }
 
 fn seeds() -> Vec<Case> {
-    let seeds: Seeds =
-        toml::from_str(&read(testkit("corpus/fuzz/classifier_seeds.toml"))).unwrap();
+    let seeds: Seeds = toml::from_str(&read(testkit("corpus/fuzz/classifier_seeds.toml"))).unwrap();
     seeds
         .row
         .into_iter()
