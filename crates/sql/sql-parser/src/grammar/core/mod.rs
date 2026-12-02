@@ -43,11 +43,13 @@ pub(crate) fn is_sqlite(p: &Parser<'_>) -> bool {
 /// MySQL's categories and SQLite the keywords its grammar has no identifier fallback for
 /// (`grammar::sqlite::RESERVED`, Task 17); Task 15 refines MariaDB's.
 pub(crate) fn nth_reserved(p: &Parser<'_>, n: usize) -> bool {
-    if p.nth(n) != K::WORD {
-        return false;
-    }
-    let ctx = *p.ctx();
-    let word = p.nth_text(n);
+    p.nth(n) == K::WORD && reserved_word(p.ctx(), p.nth_text(n))
+}
+
+// ## m5-t29 (forced edit, ADR 0010 `## m5-t29`): the body of `nth_reserved`, public through
+// `sql_parser::is_reserved_word` for the keyword-case normaliser (SQL-FMT-03).
+/// Whether the dialect of `ctx` reserves `word` (see [`nth_reserved`]).
+pub(crate) fn reserved_word(ctx: &sql_dialect::DialectCtx, word: &str) -> bool {
     match ctx.id {
         // ## m5-t17: SQLite's list is Task 17's (`grammar::sqlite::RESERVED`).
         DialectId::Sqlite => crate::grammar::sqlite::reserved(word),
