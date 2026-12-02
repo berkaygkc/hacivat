@@ -2802,3 +2802,49 @@ fn a_subquery_band_never_hides_the_statement_run_sends(cx: &mut TestAppContext) 
         );
     }
 }
+
+// ## m5-t28-fr2
+/// The chooser's count left out while the map is missing (I1 c) fills in when the map lands:
+/// in a two-statement document, a caret moved into a runnable subquery before its map landed
+/// draws the statement with no count; the map's landing asks again (no caret move, no timer),
+/// and the band then shows Run's chooser count (subquery, statement, whole script).
+#[gpui::test]
+fn the_choices_hint_fills_in_when_the_map_lands(cx: &mut TestAppContext) {
+    use hacivat_ui_editor::{EditorConfig, EditorView};
+    let text = "SELECT * FROM (SELECT 1 FROM t) s;\nSELECT 2;\n";
+    let svc = hacivat_sql_editor::SqlLanguageService::new();
+    svc.set_fast_budget(std::time::Duration::MAX);
+    // The parse passes wait: no map lands before the caret moves.
+    svc.hold_parse_passes(true);
+    let (ctx, flavor) = pg();
+    cx.update(|cx| svc.set_sql_context(DOC, ctx, flavor, cx));
+    let service: Rc<dyn LanguageService> = svc.clone();
+    let (editor, vcx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            DOC,
+            text,
+            EditorConfig::default(),
+            service,
+            Rc::new(|_: &gpui::App| "Console 1".into()),
+            window,
+            cx,
+        )
+    });
+    editor.update(vcx, |v, cx| v.set_doc_context(support::connected(), cx));
+    vcx.run_until_parked();
+    let inside = text.find("1 FROM t").expect("the subquery");
+    editor.update(vcx, |v, cx| v.select_range(inside..inside, cx));
+    let (_, want) = run_answer(&editor, vcx, None);
+    let want = want.expect("Run runs or asks here");
+    assert_eq!(want.2, PreviewState::AskPreselected);
+    assert_eq!(
+        want.3, 3,
+        "the subquery, the statement and the whole script"
+    );
+    let before = drawn_band(&editor, vcx, text).expect("a band without the map");
+    assert_eq!((&before.1, before.2, before.3), (&want.1, want.2, 0));
+    svc.hold_parse_passes(false);
+    settle_syntax(vcx, &svc);
+    let after = drawn_band(&editor, vcx, text).expect("a band once the map landed");
+    assert_eq!(after, want, "the hint is Run's chooser count");
+}

@@ -442,3 +442,21 @@ fn a_qualified_star_of_an_outer_table_is_correlated() {
         sub("SELECT u.* FROM u")
     );
 }
+
+// ## m5-t28-fr2
+/// An `ANALYZE` option turned off with a quoted value is off: no subquery offered.
+#[test]
+fn a_quoted_analyze_off_is_off() {
+    for marked in [
+        "EXPLAIN (ANALYZE 'off') SELECT * FROM (SELECT 1┃) s;",
+        "EXPLAIN (ANALYZE 'false') SELECT * FROM (SELECT 1┃) s;",
+        "EXPLAIN (ANALYZE \"false\") SELECT * FROM (SELECT 1┃) s;",
+        "EXPLAIN (ANALYZE '0') SELECT * FROM (SELECT 1┃) s;",
+    ] {
+        assert_eq!(subquery(marked), None, "{marked}");
+    }
+    assert_eq!(
+        subquery("EXPLAIN (ANALYZE 'on') SELECT * FROM (SELECT 1┃) s;"),
+        sub("SELECT 1")
+    );
+}

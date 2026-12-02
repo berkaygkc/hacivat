@@ -192,9 +192,11 @@ fn explain_analyzes(node: &SyntaxNode) -> bool {
             SyntaxKind::EXPLAIN_OPTION => {
                 tokens.first().is_some_and(|t| analyze(t.text()))
                     && tokens.get(1).is_none_or(|v| {
+                        // ## m5-t28-fr2: a quoted value (`'off'`, `"false"`) reads the same.
+                        let value = v.text().trim_matches(|c| c == '\'' || c == '"');
                         !["false", "off", "0", "no"]
                             .iter()
-                            .any(|f| v.text().eq_ignore_ascii_case(f))
+                            .any(|f| value.eq_ignore_ascii_case(f))
                     })
             }
             _ => false,

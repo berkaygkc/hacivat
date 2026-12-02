@@ -5517,3 +5517,15 @@ Named exceptions added: `sql-resolve/src/lookup.rs` (`NoCatalog::with_ctx`); `sc
 (`find_cte`'s ASCII rule, the qualified-star reference); `sql-split/src/exec_range/mod.rs`
 (`ask`/`ask_with`); `hacivat-ui-editor/src/{service,preview}.rs` (`ReachZone::narrowed`, the
 landing re-ask).
+
+## m5-t28-fr2 — re-review follow-ups
+
+- **The chooser count fills in.** `exec_preview` marks the document as waiting for the subquery
+  map on every oracle miss, also when it answered with the count left out (`m5-t28-fr1` I1 c),
+  so the map's landing asks again and the "N choices" hint becomes Run's count. Test
+  `the_choices_hint_fills_in_when_the_map_lands` (two statements, parse passes held until the
+  caret is in the subquery: no count, then Run's 3 once the map lands, with no caret move or
+  timer).
+- **A quoted `ANALYZE` value.** `explain_analyzes` strips `'` and `"` before comparing the value:
+  `EXPLAIN (ANALYZE 'off')`, `('false')`, `("false")`, `('0')` run nothing and offer no subquery;
+  `('on')` does. Test `a_quoted_analyze_off_is_off`.

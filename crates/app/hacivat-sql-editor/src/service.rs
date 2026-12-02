@@ -1180,7 +1180,7 @@ impl LanguageService for SqlLanguageService {
                     Some(h) => oracle.with_holds(h),
                     None => oracle,
                 };
-                match preview_with_oracle(
+                let answer = preview_with_oracle(
                     &doc,
                     at,
                     action,
@@ -1188,13 +1188,13 @@ impl LanguageService for SqlLanguageService {
                     sh.remembered.get(),
                     &sh.policy.get(),
                     &oracle,
-                ) {
-                    Some(p) => p,
-                    None => {
-                        sh.wants_subqueries.set(true);
-                        return None;
-                    }
+                );
+                // ## m5-t28-fr2: any miss (no answer, or one with the chooser count left out)
+                // asks again when the map lands, so the hint fills in.
+                if oracle.missed() {
+                    sh.wants_subqueries.set(true);
                 }
+                answer?
             } else {
                 preview_alike(
                     &doc,
