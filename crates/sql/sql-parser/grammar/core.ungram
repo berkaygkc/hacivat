@@ -1241,8 +1241,9 @@ ReturnsClause =
 // `COMMENT`. Opaque: a keyword run with its arguments.
 // ## m5-t14b (shared-rule change): PostgreSQL's `SET param = value | FROM CURRENT` and `COST n`,
 // `ROWS n`.
+// ## m5-t14c (shared-rule change): PostgreSQL's `LANGUAGE 'sql'` (`NonReservedWord_or_Sconst`).
 RoutineOption =
-  'LANGUAGE' Name
+  'LANGUAGE' (Name | 'string')
 | SqlSecurity
 | 'COMMENT' 'string'
 | 'ident' 'op'*
@@ -1518,14 +1519,23 @@ ExplainOption =
 // `GRANT privs ON [kind] objects TO grantees [WITH GRANT OPTION]`, role grants (`GRANT r TO
 // u`).
 // ## m5-t16 (shared-rule change): MySQL's privilege levels `*`, `*.*`, `db.*` (`PrivLevel`).
+// ## m5-t14c (shared-rule change): PostgreSQL's routines with their argument types, `LARGE OBJECT
+// n, …`, `GRANTED BY role` and PG 16's role-grant options (`WITH INHERIT TRUE, SET FALSE`).
 GrantStmt =
-  'GRANT' PrivilegeList ('ON' 'ident'* (QualifiedName | PrivLevel) (',' (QualifiedName | PrivLevel))*)?
-  'TO' Grantee (',' Grantee)* ('WITH' ('GRANT' | 'ADMIN') 'OPTION')?
+  'GRANT' PrivilegeList
+  ('ON' 'ident'* (QualifiedName ParamList? | PrivLevel | SignedNumber)
+   (',' (QualifiedName ParamList? | PrivLevel | SignedNumber))*)?
+  'TO' Grantee (',' Grantee)*
+  ('WITH' (('GRANT' | 'ADMIN') 'OPTION' | ('ADMIN' | 'ident') ('OPTION' | 'TRUE' | 'FALSE')
+   (',' ('ADMIN' | 'ident') ('OPTION' | 'TRUE' | 'FALSE'))*))?
+  ('GRANTED' 'BY' Name)?
 
+// ## m5-t14c (shared-rule change): as `GrantStmt`; `REVOKE INHERIT|SET OPTION FOR role`.
 RevokeStmt =
-  'REVOKE' (('GRANT' | 'ADMIN') 'OPTION' 'FOR')? PrivilegeList
-  ('ON' 'ident'* (QualifiedName | PrivLevel) (',' (QualifiedName | PrivLevel))*)?
-  'FROM' Grantee (',' Grantee)* ('CASCADE' | 'RESTRICT')?
+  'REVOKE' (('GRANT' | 'ADMIN' | 'ident') 'OPTION' 'FOR')? PrivilegeList
+  ('ON' 'ident'* (QualifiedName ParamList? | PrivLevel | SignedNumber)
+   (',' (QualifiedName ParamList? | PrivLevel | SignedNumber))*)?
+  'FROM' Grantee (',' Grantee)* ('GRANTED' 'BY' Name)? ('CASCADE' | 'RESTRICT')?
 
 PrivilegeList =
   Privilege (',' Privilege)*

@@ -2170,6 +2170,7 @@ mod tests {
             "SequenceOption",
             "RelOptions",
             "ObjectSignature",
+            "SignedNumber",
             // ## m5-t15: MySQL/MariaDB `MATCH … AGAINST`, `FROM DUAL` (`mysql_query.ungram`).
             "MatchExpr",
             "DualTable",

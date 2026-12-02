@@ -44,6 +44,9 @@ use crate::parser::Parser;
 
 /// `GENERATED ALWAYS AS (e)` without `STORED` (a virtual column) and `[NOT] ENFORCED` (18).
 const PG18: ServerVersion = ServerVersion::new(18, 0, 0);
+/// ## m5-t14c: PG 16's role-grant options (`WITH INHERIT|SET|ADMIN TRUE|FALSE`, `REVOKE INHERIT
+/// OPTION FOR`).
+const PG16: ServerVersion = ServerVersion::new(16, 0, 0);
 
 // ---------------------------------------------------------------- shared helpers
 
@@ -2343,12 +2346,11 @@ fn routine_option(p: &mut Parser<'_>) -> bool {
             let n = p.start();
             ident_token(p);
             n.complete(p, K::NAME);
+        } else if p.at(K::STRING) {
+            // ## m5-t14c: `LANGUAGE 'sql'` (`NonReservedWord_or_Sconst`), a `'string'` token.
+            p.bump();
         } else {
-            // `LANGUAGE 'sql'`, a string: no place in the tree.
-            p.error(E::UnsupportedFeature);
-            if p.at(K::STRING) {
-                p.bump();
-            }
+            p.error(E::ExpectedIdentifier);
         }
     } else if [
         "IMMUTABLE",
@@ -4041,25 +4043,20 @@ fn grant(p: &mut Parser<'_>) -> StmtKind {
         grantees(p);
     }
     if p.at_kw(kw::WITH) {
-        // ## m5-t14b-fr1: the word is `GRANT` for privileges, `ADMIN` for roles (`WITH OPTION
-        // OPTION` is an error on the server).
-        let word_ok = if on {
-            p.nth_at_kw(1, kw::GRANT)
+        if on {
+            // ## m5-t14b-fr1: `WITH GRANT OPTION` for privileges.
+            if p.nth_at_kw(1, kw::GRANT) && p.nth_at_kw(2, kw::OPTION) {
+                p.bump();
+                p.bump();
+                p.bump();
+            } else {
+                p.error(E::UnexpectedToken);
+            }
         } else {
-            p.nth_at_kw(1, kw::ADMIN)
-        };
-        if word_ok && p.nth_at_kw(2, kw::OPTION) {
-            p.bump();
-            p.bump();
-            p.bump();
-        } else {
-            // PG 16's `WITH INHERIT|SET …` role options and anything else.
-            p.error(E::UnsupportedFeature);
+            role_grant_options(p);
         }
     }
-    if p.at_kw(kw::GRANTED) {
-        p.error(E::UnsupportedFeature);
-    }
+    granted_by(p);
     if on {
         StmtKind::Grant
     } else {
@@ -4071,12 +4068,19 @@ fn grant(p: &mut Parser<'_>) -> StmtKind {
 /// PRIVILEGE_LIST ('ON' …)? 'FROM' GRANTEE (',' GRANTEE)* ('CASCADE' | 'RESTRICT')? }`.
 pub(crate) fn revoke_statement(p: &mut Parser<'_>) -> StmtKind {
     p.bump(); // REVOKE
-    let option_for = (p.at_kw(kw::GRANT) || p.at_kw(kw::ADMIN))
+    // ## m5-t14c: `REVOKE ColId OPTION FOR roles` (`ADMIN`, PG 16's `INHERIT`, `SET`).
+    let role_option = !p.at_kw(kw::GRANT) && nth_is_name(p, 0) && nth_name_ok(p, 0, Pos::ColId);
+    let option_for = (p.at_kw(kw::GRANT) || role_option)
         && p.nth_at_kw(1, kw::OPTION)
         && p.nth_at_kw(2, kw::FOR);
-    let admin = option_for && p.at_kw(kw::ADMIN);
+    let admin = option_for && !p.at_kw(kw::GRANT);
     if option_for {
-        p.bump();
+        if admin && !p.at_kw(kw::ADMIN) {
+            since(p, PG16);
+            ident_token(p);
+        } else {
+            p.bump();
+        }
         p.bump();
         p.bump();
     }
@@ -4095,9 +4099,7 @@ pub(crate) fn revoke_statement(p: &mut Parser<'_>) -> StmtKind {
     if p.expect_kw(kw::FROM) {
         grantees(p);
     }
-    if p.at_kw(kw::GRANTED) {
-        p.error(E::UnsupportedFeature);
-    }
+    granted_by(p);
     drop_behavior(p);
     finish_statement(p);
     StmtKind::Revoke
@@ -4187,6 +4189,26 @@ fn privilege_target(p: &mut Parser<'_>) {
     } else if ["FUNCTION", "PROCEDURE", "ROUTINE"].iter().any(|s| w(p, s)) {
         ident_token(p);
         routine = true;
+    } else if w(p, "FOREIGN") && nth_word(p, 1, "DATA") && nth_word(p, 2, "WRAPPER") {
+        // ## m5-t14c: `FOREIGN DATA WRAPPER name, …`.
+        for _ in 0..3 {
+            ident_token(p);
+        }
+        plain = true;
+    } else if w(p, "FOREIGN") && nth_word(p, 1, "SERVER") {
+        ident_token(p);
+        ident_token(p);
+        plain = true;
+    } else if w(p, "LARGE") && nth_word(p, 1, "OBJECT") {
+        // ## m5-t14c: `LARGE OBJECT n, …` (`NumericOnly_list`).
+        ident_token(p);
+        ident_token(p);
+        loop {
+            signed_number(p, false);
+            if !p.eat(K::COMMA) {
+                return;
+            }
+        }
     } else if ["FOREIGN", "LARGE", "PARAMETER"].iter().any(|s| w(p, s)) {
         p.error(E::UnsupportedFeature);
         return;
@@ -4203,14 +4225,52 @@ fn privilege_target(p: &mut Parser<'_>) {
         } else if routine {
             routine_name(p);
             if p.at(K::L_PAREN) {
-                // Argument types have no place in the tree.
-                p.error(E::UnsupportedFeature);
+                // ## m5-t14c: the argument types (`function_with_argtypes`).
+                param_list(p, false);
             }
         } else {
             relation_name(p);
         }
         if !p.eat(K::COMMA) {
             break;
+        }
+    }
+}
+
+/// ## m5-t14c: `GRANTED BY RoleSpec` when it is here (tokens and a `NAME` of the statement).
+fn granted_by(p: &mut Parser<'_>) {
+    if p.at_kw(kw::GRANTED) && p.nth_at_kw(1, kw::BY) {
+        p.bump();
+        p.bump();
+        role_spec(p);
+    }
+}
+
+/// ## m5-t14c: a role grant's `WITH option value, …` (`grant_role_opt_list`: a `ColLabel`, then
+/// `OPTION`, `TRUE` or `FALSE`; PG 16's form but `ADMIN OPTION`), at `WITH`.
+fn role_grant_options(p: &mut Parser<'_>) {
+    p.bump(); // WITH
+    loop {
+        if !nth_is_name(p, 0) {
+            p.error(E::ExpectedIdentifier);
+            return;
+        }
+        let admin_option = p.at_kw(kw::ADMIN) && p.nth_at_kw(1, kw::OPTION);
+        if !admin_option {
+            since(p, PG16);
+        }
+        if p.at_kw(kw::ADMIN) {
+            p.bump();
+        } else {
+            ident_token(p);
+        }
+        if p.at_kw(kw::OPTION) || p.at_kw(kw::TRUE) || p.at_kw(kw::FALSE) {
+            p.bump();
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+        if !p.eat(K::COMMA) {
+            return;
         }
     }
 }

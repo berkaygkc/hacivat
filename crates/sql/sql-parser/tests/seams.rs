@@ -652,6 +652,7 @@ const FRAGMENT_RULES_NAMED_BY_CORE: &[&str] = &[
     "SequenceOption",
     "RelOptions",
     "ObjectSignature",
+    "SignedNumber",
     // ## m5-t15 (named exception): `mysql_query.ungram`'s `MatchExpr`, `DualTable`.
     "MatchExpr",
     "DualTable",
